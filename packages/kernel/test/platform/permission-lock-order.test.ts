@@ -12,6 +12,7 @@ import { DevicesService } from "../../src/devices/devices.service.js";
 import { AccountsService } from "../../src/identity/accounts.js";
 import { SettingsService } from "../../src/identity/settings.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
@@ -124,11 +125,12 @@ const waitingLocks = async (): Promise<number> =>
  * A prelude-first reader (an approval job, a review): the shared authority locks of `subject`,
  * paused, then tree X's root row.
  */
-function reader(subject: AuthoritySubject, rootId: string) {
+function reader(subject: AuthoritySubject, rootId: string, afterAuthority?: () => Promise<void>) {
   const held = deferred();
   const go = deferred();
   const done = k.app.get(TransactionHost).run(async () => {
     await k.app.get(PermissionAuthorityLock).acquire(subject, { kind: "admit" });
+    await afterAuthority?.();
     held.resolve();
     await go.promise;
     await k.app
@@ -147,8 +149,9 @@ async function againstReader(
   f: Fixture,
   subject: AuthoritySubject,
   write: () => Promise<unknown>,
+  afterAuthority?: () => Promise<void>,
 ): Promise<void> {
-  const r = reader(subject, f.rootId);
+  const r = reader(subject, f.rootId, afterAuthority);
   await r.held;
   let settled = false;
   const op = k.app
@@ -179,7 +182,9 @@ describe("ceiling writers reached from a tool step lock in the ordered prelude",
   it("devices.delete: the device write lock precedes the run's root row", async () => {
     const f = await seed();
     await againstReader(f, treeSubject(f, true), () =>
-      k.app.get(DevicesService).remove(f.orgId, f.accountId, f.deviceId),
+      withOrgScope(f.orgId, () =>
+        k.app.get(DevicesService).remove(f.orgId, f.accountId, f.deviceId),
+      ),
     );
     const row = await f.db
       .selectFrom("devices")
@@ -279,6 +284,26 @@ describe("ceiling writers reached from a tool step lock in the ordered prelude",
       k.app.get(AccountsService).updateAccount(target, { status: "disabled" }, f.accountId),
     );
     expect((await k.app.get(AccountsService).get(target))?.status).toBe("disabled");
+  });
+
+  it("locks platform retention before a tool write acquires its conversation rows", async () => {
+    const f = await seed();
+    const patch = { retention: { conversationDays: null } };
+    await k.app.get(SettingsService).update(patch, f.accountId);
+    await againstReader(
+      f,
+      treeSubject(f),
+      () => k.app.get(SettingsService).update(patch, f.accountId),
+      async () => {
+        await k.app
+          .get(KernelDb)
+          .selectFrom("deployment_settings")
+          .select("key")
+          .where("key", "=", "retention")
+          .forShare()
+          .executeTakeFirstOrThrow();
+      },
+    );
   });
 
   it("admin.update-settings turning Full off: the platform write lock precedes the run's root row", async () => {
@@ -429,7 +454,9 @@ describe("conversation deletion re-checks its prelude's subject", () => {
     }) as never);
     // the seeded agent has no version row (its view refuses); the owner check is not under test
     vi.spyOn(conversations, "writable").mockResolvedValue({} as never);
-    await expect(conversations.remove(f.orgId, f.rootId, f.accountId)).rejects.toMatchObject({
+    await expect(
+      withOrgScope(f.orgId, () => conversations.remove(f.orgId, f.rootId, f.accountId)),
+    ).rejects.toMatchObject({
       code: "conflict",
     });
     const row = await f.db
@@ -503,7 +530,9 @@ describe("more fenced ceiling writes commit", () => {
       })
       .execute();
     await againstReader(f, treeSubject(f, true), () =>
-      k.app.get(DevicesService).remove(f.orgId, f.accountId, f.deviceId),
+      withOrgScope(f.orgId, () =>
+        k.app.get(DevicesService).remove(f.orgId, f.accountId, f.deviceId),
+      ),
     );
     const machine = await f.db
       .selectFrom("device_machines")
@@ -549,12 +578,130 @@ describe("the fenced lock order guard", () => {
   it("an HTTP caller (no fence) keeps its order: the prelude runs first in its transaction", async () => {
     const f = await seed();
     // no run fence in context: the device write commits as before
-    await k.app.get(DevicesService).remove(f.orgId, f.accountId, f.deviceId);
+    await withOrgScope(f.orgId, () =>
+      k.app.get(DevicesService).remove(f.orgId, f.accountId, f.deviceId),
+    );
     const row = await f.db
       .selectFrom("devices")
       .select("deleted_at")
       .where("id", "=", f.deviceId)
       .executeTakeFirstOrThrow();
     expect(row.deleted_at).not.toBeNull();
+  });
+});
+
+describe("retention admission", () => {
+  const candidate = async (days?: number) => {
+    const f = await seedConversation(raw);
+    await sql`UPDATE capybara.conversations SET updated_at = now() - interval '60 days'
+      WHERE id = ${f.conversationId}`.execute(raw);
+    if (days !== undefined)
+      await sql`UPDATE capybara.orgs SET settings = settings || ${JSON.stringify({
+        retention: { conversationDays: days },
+      })}::jsonb WHERE id = ${f.orgId}`.execute(raw);
+    return f;
+  };
+  const expire = (f: Awaited<ReturnType<typeof candidate>>) =>
+    withOrgScope(f.orgId, () =>
+      k.app.get(ConversationsService).expireForRetention(f.orgId, f.conversationId, new Date()),
+    );
+
+  it("an explicit deletion owes purge with age-based retention off", async () => {
+    const f = await candidate();
+    expect(await expire(f)).toBe(false);
+    const service = k.app.get(ConversationsService);
+    vi.spyOn(service, "writable").mockResolvedValue({} as never);
+    await withOrgScope(f.orgId, () => service.remove(f.orgId, f.conversationId, f.accountId));
+    const work = await sql`SELECT id FROM capybara.retention_work
+      WHERE kind = 'purge' AND target = ${f.conversationId} AND org_id = ${f.orgId}`.execute(raw);
+    expect(work.rows).toHaveLength(1);
+    expect(await expire(f)).toBe(false);
+  });
+
+  it("waits for platform authority before reading the locked policy", async () => {
+    const f = await candidate();
+    await sql`INSERT INTO capybara.deployment_settings (key, value)
+      VALUES ('retention', '{"conversationDays":30}')
+      ON CONFLICT (key) DO UPDATE SET value = excluded.value`.execute(raw);
+    const held = deferred();
+    const write = deferred();
+    const writer = k.app.get(TransactionHost).run(async () => {
+      await k.app.get(PermissionAuthorityLock).acquire({}, { kind: "write", level: "platform" });
+      held.resolve();
+      await write.promise;
+      await k.app
+        .get(KernelDb)
+        .updateTable("deployment_settings")
+        .set({ value: JSON.stringify({ conversationDays: null }) })
+        .where("key", "=", "retention")
+        .execute();
+    });
+    await held.promise;
+    const expiry = expire(f);
+    try {
+      await expect.poll(waitingLocks).toBeGreaterThan(0);
+    } finally {
+      write.resolve();
+    }
+    const [settings, expired] = await Promise.allSettled([writer, expiry]);
+    expect(settings).toMatchObject({ status: "fulfilled" });
+    expect(expired).toEqual({ status: "fulfilled", value: false });
+  });
+
+  it("uses the longer live policy when a previously selected candidate reaches admission", async () => {
+    const f = await candidate(90);
+    expect(await expire(f)).toBe(false);
+    const service = k.app.get(ConversationsService);
+    const earlierCutoff = new Date(Date.now() - 120 * 86_400_000);
+    await sql`UPDATE capybara.orgs SET settings = '{"retention":{"conversationDays":30}}'
+      WHERE id = ${f.orgId}`.execute(raw);
+    expect(
+      await withOrgScope(f.orgId, () =>
+        service.expireForRetention(f.orgId, f.conversationId, earlierCutoff),
+      ),
+    ).toBe(false);
+    expect(await expire(f)).toBe(true);
+  });
+
+  it.each(["queued", "running", "waiting"])("keeps a tree with a %s child run", async (status) => {
+    const f = await candidate(30);
+    const child = randomUUID();
+    await sql`INSERT INTO capybara.conversations
+      (id, org_id, agent_id, account_id, parent_conversation_id, kind, updated_at)
+      VALUES (${child}, ${f.orgId}, ${f.agentId}, ${f.accountId}, ${f.conversationId},
+        'subagent', now() - interval '60 days')`.execute(raw);
+    await sql`INSERT INTO capybara.runs (id, conversation_id, status, agent_version, trigger_account_id, trigger_seq)
+      VALUES (${randomUUID()}, ${child}, ${status}, 1, ${f.accountId}, 1)`.execute(raw);
+    expect(await expire(f)).toBe(false);
+    await sql`DELETE FROM capybara.runs WHERE conversation_id = ${child}`.execute(raw);
+    expect(await expire(f)).toBe(true);
+    expect(await expire(f)).toBe(false);
+  });
+
+  it("rechecks a child's new activity after waiting for its row lock", async () => {
+    const f = await candidate(30);
+    const child = randomUUID();
+    await sql`INSERT INTO capybara.conversations
+      (id, org_id, agent_id, account_id, parent_conversation_id, kind, updated_at)
+      VALUES (${child}, ${f.orgId}, ${f.agentId}, ${f.accountId}, ${f.conversationId},
+        'subagent', now() - interval '60 days')`.execute(raw);
+    const writing = deferred();
+    const release = deferred();
+    const writer = raw.transaction().execute(async (tx) => {
+      await sql`UPDATE capybara.conversations SET updated_at = now() WHERE id = ${child}`.execute(
+        tx,
+      );
+      writing.resolve();
+      await release.promise;
+    });
+    await writing.promise;
+    const attempt = expire(f);
+    try {
+      await vi.waitFor(async () => expect(await waitingLocks()).toBeGreaterThan(0));
+    } finally {
+      release.resolve();
+      await writer;
+    }
+    expect(await attempt).toBe(false);
   });
 });

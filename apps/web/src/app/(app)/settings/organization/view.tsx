@@ -7,6 +7,7 @@ import {
   Field,
   FormSection,
   formatBytes,
+  Input,
   RadioGroup,
   Select,
   SettingsPage,
@@ -22,8 +23,17 @@ import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { ExtensionSlot } from "../../../../components/extension-ui/ExtensionSlot";
 import { NoAccess } from "../../../../components/NoAccess";
 import { OrgNetworkSection } from "../../../../components/OrgNetworkAllowances";
+import {
+  BudgetFields,
+  EffectiveLimit,
+  UsageFigures,
+} from "../../../../components/settings/BudgetFields";
 import { CompactionSection } from "../../../../components/settings/CompactionSection";
 import { PromptCacheSection } from "../../../../components/settings/PromptCacheSection";
+import {
+  RetentionConfirmation,
+  RetentionSection,
+} from "../../../../components/settings/RetentionSection";
 import { useOrgSettingsNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useSession } from "../../../../components/shell/session";
@@ -31,6 +41,13 @@ import { timeZoneOptions } from "../../../../lib/account-preferences";
 import { navigateBrowser } from "../../../../lib/browser";
 import { type CompactionSettingsPatch, effectiveCompaction } from "../../../../lib/compaction";
 import { myRole } from "../../../../lib/members";
+import {
+  type BudgetDraft,
+  draftOf,
+  orgBudgetKeys,
+  readBudgets,
+  validCount,
+} from "../../../../lib/model-budgets";
 import {
   canUpdateOrg,
   type OrgSettings,
@@ -44,6 +61,13 @@ import { useAppMutation } from "../../../../lib/query/mutation";
 import { usePageQuery } from "../../../../lib/query/page-query";
 import { orgSettingsQuery } from "../../../../lib/query/settings";
 import { resetSession, useWorkspace } from "../../../../lib/query/workspace";
+import {
+  ORG_RETENTION_FIELDS,
+  type OrgRetention,
+  type RetentionDraft,
+  readRetentionDraft,
+  retentionConfirmationRequired,
+} from "../../../../lib/retention";
 import { HOME_PATH } from "../../../../lib/routes";
 import { broadcastSession } from "../../../../lib/session-sync";
 import { useErrorMessage } from "../../../../lib/use-error-message";
@@ -61,7 +85,7 @@ export default function OrganizationSettingsView() {
   const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <OrganizationSettings orgId={ws.orgId} />;
+  return <OrganizationSettings key={ws.orgId} orgId={ws.orgId} />;
 }
 
 /**
@@ -72,6 +96,9 @@ type OrgDraft = Pick<
   Partial<OrgSettings>,
   "toolSearch" | "locale" | "platformTool" | "timeZone" | "externalSharing" | "promptSuggestions"
 > & {
+  budgets?: Partial<Record<(typeof orgBudgetKeys)[number], BudgetDraft>>;
+  cap?: string;
+  retention?: RetentionDraft<keyof OrgRetention>;
   compaction?: CompactionSettingsPatch | null;
   /** null: follow the platform again; `{}`: follow turned off, nothing chosen yet. */
   promptCache?: { longTtl?: boolean } | null;
@@ -81,6 +108,7 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("orgSettings");
+  const tb = useTranslations("modelBudgets");
   const tc = useTranslations("common");
   const tcp = useTranslations("compaction");
   const tpc = useTranslations("promptCache");
@@ -93,10 +121,14 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
   const qc = useQueryClient();
   const read = usePageQuery(orgSettingsQuery(orgId));
   const [draft, setDraft] = useState<OrgDraft>({});
+  const [retentionConfirmation, setRetentionConfirmation] = useState<OrgSettingsPatch>();
   // PATCH updates the settings and effective values. The storage count comes from GET.
   const update = useAppMutation({
     fn: (patch: OrgSettingsPatch) => updateOrgSettings(orgId, patch),
-    invalidates: () => [],
+    invalidates: (patch) =>
+      patch.modelBudgets !== undefined || patch.memberRunConcurrency !== undefined
+        ? [orgSettingsQuery(orgId).queryKey]
+        : [],
     onSuccess: (res) =>
       qc.setQueryData<OrgSettingsResponse>(orgSettingsQuery(orgId).queryKey, (old) => ({
         ...old,
@@ -186,6 +218,15 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
             ],
           }}
         />
+        {manage && (
+          <FormSection
+            id="model-budgets"
+            title={tb("title")}
+            description={tb("description")}
+            loading={{ fields: Array.from({ length: 7 }, () => ({ control: "input" as const })) }}
+          />
+        )}
+        <RetentionSection scope="org" />
         {manage ? (
           <FormSection
             id="file-library-storage"
@@ -246,7 +287,18 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
       ? undefined
       : cacheDraft;
   // Submit only the fields that changed
+  const currency = read.data.modelBudgetUsage?.priceCurrency ?? "USD";
+  const budget = readBudgets(orgBudgetKeys, saved.modelBudgets, draft.budgets ?? {}, currency);
+  const cap = draft.cap ?? saved.memberRunConcurrency?.toString() ?? "";
+  const retention = readRetentionDraft(ORG_RETENTION_FIELDS, saved.retention, draft.retention);
   const patch: OrgSettingsPatch = {
+    ...(Object.keys(retention.patch).length > 0 && { retention: retention.patch }),
+    ...(budget.changed && {
+      modelBudgets: Object.keys(budget.budgets).length ? budget.budgets : null,
+    }),
+    ...(cap !== (saved.memberRunConcurrency?.toString() ?? "") && {
+      memberRunConcurrency: cap === "" ? null : Number(cap),
+    }),
     ...(toolSearch !== saved.toolSearch ? { toolSearch } : {}),
     ...(locale !== (saved.locale ?? "en") ? { locale } : {}),
     ...(platformTool !== saved.platformTool ? { platformTool } : {}),
@@ -262,16 +314,24 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
     ...(compactionPatch !== undefined ? { compaction: compactionPatch } : {}),
     ...(promptCachePatch !== undefined ? { promptCache: promptCachePatch } : {}),
   };
-  const unsaved = Object.keys(patch).length;
+  const unsaved =
+    Object.keys(patch).length + (retention.errors > 0 && patch.retention === undefined ? 1 : 0);
   const dirty = unsaved > 0;
 
-  async function save() {
+  async function save(attempt: OrgSettingsPatch) {
     try {
-      await update.mutateAsync(patch);
+      await update.mutateAsync(attempt);
+      setRetentionConfirmation(undefined);
       setDraft({});
       toast.success(t("saved"));
     } catch (e) {
-      toast.error(errorMessage(e));
+      if (retentionConfirmationRequired(e) && !attempt.confirmRetentionShortening) {
+        setRetentionConfirmation(attempt);
+        return;
+      }
+      const message = errorMessage(e);
+      if (attempt.confirmRetentionShortening) throw new Error(message);
+      toast.error(message);
     }
   }
 
@@ -285,7 +345,12 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
             actionRow: {
               unsaved,
               cancel: { label: tc("cancel"), onSelect: () => setDraft({}) },
-              primary: { label: t("save"), onSelect: () => void save(), loading: update.isPending },
+              primary: {
+                label: t("save"),
+                onSelect: () => void save(patch),
+                loading: update.isPending,
+                disabled: !budget.valid || !validCount(cap) || retention.errors > 0,
+              },
             },
           }
         : {})}
@@ -448,6 +513,56 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
         }}
         onChange={(next) => setDraft((d) => ({ ...d, promptCache: { longTtl: next } }))}
       />
+      {manage && (
+        <FormSection id="model-budgets" title={tb("title")} description={tb("description")}>
+          {orgBudgetKeys.map((key) => (
+            <BudgetFields
+              key={key}
+              title={tb(key)}
+              currency={currency}
+              draft={draft.budgets?.[key] ?? draftOf(saved.modelBudgets?.[key])}
+              onChange={(next) =>
+                setDraft((old) => ({ ...old, budgets: { ...old.budgets, [key]: next } }))
+              }
+            />
+          ))}
+          <Field
+            label={tb("concurrency")}
+            help={tb("capHelp", {
+              value: read.data.deployment.memberRunConcurrency || tb("unlimited"),
+            })}
+            {...(!validCount(cap) && { error: tb("invalid.tokens") })}
+          >
+            <Input value={cap} onChange={(e) => setDraft({ ...draft, cap: e.target.value })} />
+          </Field>
+          {read.data.effectiveModelBudgets && (
+            <>
+              <EffectiveLimit
+                title={tb("effectiveOrg")}
+                budget={read.data.effectiveModelBudgets.org}
+              />
+              <EffectiveLimit
+                title={tb("effectiveMember")}
+                budget={read.data.effectiveModelBudgets.member}
+              />
+            </>
+          )}
+          {read.data.modelBudgetUsage && (
+            <UsageFigures scope="org" usage={read.data.modelBudgetUsage} />
+          )}
+        </FormSection>
+      )}
+      <RetentionSection
+        scope="org"
+        saved={saved.retention}
+        draft={draft.retention}
+        deployment={read.data.deployment.retention}
+        effective={read.data.effectiveRetention}
+        disabled={!manage || update.isPending}
+        onChange={(field, value) =>
+          setDraft((old) => ({ ...old, retention: { ...old.retention, [field]: value } }))
+        }
+      />
       {manage && fileLibraryBytes !== undefined ? (
         <FormSection id="file-library-storage" title={t("fileLibraryStorage")}>
           <Text>{formatBytes(fileLibraryBytes)}</Text>
@@ -456,6 +571,12 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
       {manage ? <OrgNetworkSection orgId={orgId} /> : null}
       {manage ? <ExtensionSlot slot="org.settings.section" args={{ orgId }} /> : null}
       {myRole(me) === "owner" ? <DeleteOrg orgId={orgId} /> : null}
+      {retentionConfirmation && (
+        <RetentionConfirmation
+          onClose={() => setRetentionConfirmation(undefined)}
+          onConfirm={() => save({ ...retentionConfirmation, confirmRetentionShortening: true })}
+        />
+      )}
     </SettingsPage>
   );
 }

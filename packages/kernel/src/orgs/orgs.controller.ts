@@ -11,6 +11,7 @@ import {
 } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam } from "../infra/validation/zod-params.js";
+import { MemberBudgetBody } from "../models/budget-policy.js";
 import { type Member, MembersService } from "./members.service.js";
 import { OrgNetworkAllowances } from "./network-allowances.service.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "./org.guard.js";
@@ -38,6 +39,7 @@ const ServiceTokenSchema = z.object({
   expiresAt: FutureIsoDate.optional(),
 });
 class ServiceTokenBody extends createZodDto(ServiceTokenSchema, "ServiceTokenBody") {}
+class MemberBudgetDto extends createZodDto(MemberBudgetBody, "MemberBudget") {}
 class MemberRoleBodyDto extends createZodDto(MemberRoleBody, "MemberRoleBody") {}
 class MemberParamsDto extends createZodDto(MemberParams, "MemberParams") {}
 
@@ -138,6 +140,33 @@ export class OrgsController {
     @CurrentOrg() org: OrgContext,
   ): Promise<{ allowances: NetworkAllowanceView[] }> {
     return { allowances: (await this.allowances.list(org.orgId)).map(networkAllowanceView) };
+  }
+
+  @Get(":orgId/members/:accountId/model-budget")
+  @OrgAction("org.members.manage")
+  modelBudget(
+    @CurrentOrg() org: OrgContext,
+    @ZParam(MemberParamsDto) { accountId }: z.infer<typeof MemberParams>,
+  ) {
+    return this.members.modelBudget(org.orgId, accountId);
+  }
+
+  @Patch(":orgId/members/:accountId/model-budget")
+  @OrgAction("org.members.manage")
+  setModelBudget(
+    @CurrentPrincipal() principal: Principal,
+    @CurrentOrg() org: OrgContext,
+    @ZParam(MemberParamsDto) { accountId }: z.infer<typeof MemberParams>,
+    @ZBody(MemberBudgetDto) body: z.infer<typeof MemberBudgetBody>,
+  ) {
+    const person = requireUser(principal);
+    return this.members.setModelBudget(
+      org.orgId,
+      accountId,
+      body.budget,
+      person.account.id,
+      patTokenId(person),
+    );
   }
 
   @Patch(":orgId/members/:accountId")

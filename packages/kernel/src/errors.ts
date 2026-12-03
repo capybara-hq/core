@@ -71,6 +71,7 @@ export const ERROR_CODES = {
   "org.security_ceiling_not_allowed": 400,
   "org.security_widening_not_allowed": 403,
   "org.security_revision_conflict": 409,
+  "retention.confirmation_required": 409,
   "org.security_confirmation_required": 409,
   "org.permission_profile_not_allowed": 400,
   /** The org's default device provider names an extension that is not a `device-provider@1` provider on in the org. */
@@ -740,6 +741,9 @@ export const ERROR_CODES = {
   "model.provider_not_found": 404,
   /** An extension's `ctx.models.embed` call was denied by a `model.request` policy hook. */
   "model.hook_denied": 403,
+  "model.budget_exceeded": 429,
+  "model.budget_currency_mismatch": 409,
+  "model.budget_unavailable": 503,
   "eval.result_not_found": 404,
   /**
    * A push registration names a provider that is not loaded or whose credentials do not cover

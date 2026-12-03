@@ -101,7 +101,10 @@ extension tools use the trusted invocation context. Org-only extension and syste
 against the org. Key member totals by org and account so removing and re-adding a membership
 cannot reset them.
 
-Use PostgreSQL monthly counters keyed by UTC period and org or member. Increment them in
+Use PostgreSQL monthly counters keyed by UTC period and org or member. The org counter
+has 16 shards per pricing bucket. Usage appends hash the conversation id. Other writes
+hash the model usage row id or, for direct evals settled on the eval run, the eval run id.
+Admission sums the org shards, and member counters keep the account key. Increment them in
 the same transaction as each new settled usage record, using the existing write's
 idempotency boundary so retries and copied replay seeds cannot double-count. Use the usage
 record's timestamp for period assignment. Store integer tokens and fixed-precision spend per
@@ -116,14 +119,19 @@ checked. Return an actionable English error for the model and a stable error cod
 details (scope, constraint and reset time where applicable) for en/zh person-facing text.
 Refusals are terminal for the step. Keep any new model-visible guidance in the append-only
 log with a `DriftReason`. Overshoot is bounded by the usage of calls already admitted when
-the settled total reaches its limit, including calls whose usage has yet to commit. There
-is no fixed token or dollar bound per call. Once the threshold is visible, the next
-admission check refuses the call.
+the settled total reaches its limit, including calls whose usage has yet to commit. The
+embedding broker still writes one usage record per extension invocation, so answered batches
+accumulate in that invocation until its write commits. Each later batch still checks the latest
+committed totals. There is no fixed token or dollar bound per call. Once the threshold is visible,
+the next admission check refuses the call.
 
 Start counters with usage writes from upgraded replicas. Configure budgets after all
 model-serving replicas have upgraded and report the coverage start for the first partial
-month. Budget settings can take effect immediately on the settled totals, including after a
-currency correction within the same UTC period.
+month. Admission caches platform and org policy in shared Redis for up to 30 seconds.
+Platform, org and member budget writes evict the applicable policy after commit. A warmed
+unconfigured check needs no counter or settings query. Settings views tolerate malformed
+stored platform policy so an administrator can repair it. Admission refuses when the
+policy cannot be parsed. A currency correction applies within the same UTC period.
 
 The optional member concurrency setting defaults to no member cap. When enabled, use the
 lower of the configured member cap and the effective org slots. Take the member and org
@@ -147,9 +155,10 @@ bounds. An unset org override inherits the platform policy. With no effective po
 corresponding age-based sweep leaves the data alone. A shortening applies on future sweeps
 after an audited confirmation that explains the effect.
 
-Explicit conversation and org deletion still owe purge, and account erasure still owes its
-cleanup. Keep the 30-day product recovery hold for a soft-deleted conversation. Recheck
-this hold and the separate device notice obligation (acknowledged or expired under its
+Explicit root conversation and org deletion still owe purge, and account erasure still owes
+its cleanup. A deleted child stays with its root until the root is purged or expires, preserving
+the parent run's sub-agent dispatches. Keep the 30-day product recovery hold for a soft-deleted
+conversation. Recheck this hold and the separate device notice obligation (acknowledged or expired under its
 existing device-service restore contract) before dropping the parent. The hold introduces
 no restore route.
 
@@ -181,7 +190,8 @@ Each destructive phase checks the current state and admission fences again.
   obligations and usage-report deliveries. Bulk-delete events in bounded batches keyed by
   conversation ID and sequence, then remove dependent rows and finally the conversation.
   FKs cover small bounded dependents. Explicitly remove blocking approval/grant references
-  and other non-cascading dependents. Keep reusable personal files. Revoke existing shares
+  and other non-cascading dependents. Keep reusable personal files and shared agent skill-change
+  requests by clearing their conversation provenance in batches. Revoke existing shares
   and release snapshot/attachment references through the file and blob collection paths.
 - **Org.** Build on the existing org tombstone/admission fence, cleanup hooks and
   `storage/purge.ts` claim/finish model. Drain running work, lifecycle and cleanup obligations
@@ -205,10 +215,15 @@ Each destructive phase checks the current state and admission fences again.
   that must remain. Dispose of other structured personal references and account identities
   before deleting the account row. Remove the member's usage counters and preserve the
   surviving org's settled totals. Use file/blob cleanup to release referenced bytes. Keep
-  an access-restricted request status with an opaque operation ID and bounded retention. Expose outstanding external cleanup and content held by other users
-  (such as quotes) as explicit scope boundaries. Account success covers the account's
-  kernel-managed data, including structured references, after the dependency inventory and
-  cleanup checks pass.
+  an access-restricted request status with an opaque operation ID and bounded retention.
+  Report mentions in other people's append-only conversation events as a scope boundary.
+  Detect those mentions with a bounded, resumable pass outside the account lock. The receipt
+  records only the boundary. Later mentions can still be added to other people's conversations.
+  Account success covers the account's kernel-managed data, including typed personal references.
+  Finalization checks typed references in a serializable transaction before deleting the account.
+  PostgreSQL checks foreign-key changes made since the transaction's snapshot when it deletes the
+  account. External cleanup or catalog ownership evidence can be recorded for the current blocker
+  by a super admin in a human session. The kernel audits the evidence and rechecks the request.
 
 The implementation must inventory foreign keys and non-FK ownership before enabling the
 destructive workers. Include conversations, eval fixtures, search/library indexes, audit detail,
@@ -220,7 +235,34 @@ old workers drain, the replacement storage scheduler waits for the purge prerequ
 before claiming the prefix. A prefix already purged by a previous replica is a completed
 storage phase if verification confirms the prefix is empty. Turn on the new destructive paths
 only after all prior workers and API roles drain and the replacement prerequisites are enabled.
-The SQL changes and bounded discovery can ship with the destructive gate off.
+Org purge and account erasure also require `retention.erasureEnabled`, a separate default-off
+gate. The existing conversation retention setting alone cannot opt a deployment into erasure.
+The [deletion map](../plans/2026-12-03-erasure-deletion-map.md) records the reviewed selectors
+and external disposition boundaries.
+The SQL changes and bounded discovery can ship with the destructive gate off. For conversation
+purge and age-based sweeps, this gate is `retention.destructiveEnabled`, which defaults to false.
+After older API and worker replicas drain, enable it on model-serving replicas as well as purge
+workers. The setting also enables durable usage delivery obligations at the producer. Upgraded
+reporters clear them when delivery settles. An operator can explicitly abandon an irrecoverable
+report, recording the decision in audit before the source becomes eligible for retention.
+The [deployment runbook](../../deploy/README.md#disposing-of-irrecoverable-usage-reports)
+defines the queue and outbox checks for this operation. Outbox and queue checks protect
+outstanding work written before tracking was enabled. A sweep enrolls earlier root tombstones
+independently of age-policy parsing. The super admin health overview shows blocked work IDs
+and reasons, excluding ordinary recovery holds.
+
+Conversation purge removes event detail and owned dependents from leaves toward the root. Each
+transaction preserves the parent needed by the next batch. The worker waits for outstanding
+usage-report delivery in both the transactional outbox and the queue. It keeps attachment rows
+until the existing sweep has removed their objects, preserves reusable library files, and lets
+reference removal release unshared blobs. Independently saved eval case snapshots and audit
+records follow their own lifecycles. Channel mappings and device grants are conversation-scoped.
+Credentials and device records have their own lifecycles. Call-scoped sealed copies can be removed
+with their conversation. Background task rows stay until their managed launch and cancellation
+settle. Run checkpoints and temporary trigger handles are removed.
+Fixed-conversation automations are paused and unlinked. Historical automation run metadata is
+kept with its purged conversation and run links cleared. Retention coverage records affected
+usage and run time ranges so the overview can flag overlapping report windows.
 
 **Tenancy sequencing.** Resolve the conversation org via the parent, then delete children
 using a parent-scoped predicate and their existing key. Before #1195 phase 4b the event table

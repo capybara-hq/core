@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { tracingEnabled } from "../src/tracing-env.js";
+import { metricsEnabled, tracingEnabled } from "../src/tracing-env.js";
 import { cleanEnv, REPO_ROOT } from "./support/cli.js";
 
 function run(
@@ -34,12 +35,30 @@ function baseEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+it("enables metrics independently from tracing and respects SDK disablement", () => {
+  const env = { OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "http://otel:4318/v1/metrics" };
+  expect(metricsEnabled(env)).toBe(true);
+  expect(tracingEnabled(env)).toBe(false);
+  expect(metricsEnabled({ ...env, OTEL_METRICS_EXPORTER: "none" })).toBe(false);
+  expect(metricsEnabled({ ...env, OTEL_SDK_DISABLED: "true" })).toBe(false);
+  expect(metricsEnabled({})).toBe(false);
+  expect(metricsEnabled({ OTEL_METRICS_EXPORTER: "console" })).toBe(true);
+  expect(metricsEnabled({ OTEL_METRICS_EXPORTER: "prometheus" })).toBe(true);
+  expect(metricsEnabled({ ...env, OTEL_METRICS_EXPORTER: "console,none" })).toBe(false);
+});
+
 describe("tracingEnabled", () => {
   it("is on only with an OTLP endpoint and not disabled", () => {
     expect(tracingEnabled({})).toBe(false);
     expect(tracingEnabled({ OTEL_EXPORTER_OTLP_ENDPOINT: " " })).toBe(false);
     expect(tracingEnabled({ OTEL_SERVICE_NAME: "x" })).toBe(false);
     expect(tracingEnabled({ OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel:4318" })).toBe(true);
+    expect(
+      tracingEnabled({
+        OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel:4318",
+        OTEL_TRACES_EXPORTER: "none",
+      }),
+    ).toBe(false);
     expect(
       tracingEnabled({ OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "http://otel:4318/v1/traces" }),
     ).toBe(true);
@@ -90,8 +109,9 @@ registerHooks({
     return (await readFile(record, "utf8")).split("\n").filter((l) => l !== "");
   }
 
-  it("without an endpoint no OpenTelemetry module is loaded", async () => {
-    expect(await start(baseEnv(), join(dir, "off.txt"))).toEqual([]);
+  it("without an endpoint the OpenTelemetry SDK is not loaded", async () => {
+    const loaded = await start(baseEnv(), join(dir, "off.txt"));
+    expect(loaded.some((u) => u.includes("/@opentelemetry/sdk-"))).toBe(false);
   }, 60_000);
 
   it("with an endpoint the SDK loads (control for the test above)", async () => {
@@ -164,4 +184,65 @@ describe("spans", () => {
     expect(handled?.spanId).toEqual(expect.any(String));
     expect(out.logs.find((l) => l.msg === "outside")).not.toHaveProperty("traceId");
   }, 120_000);
+});
+
+it("sends metrics-only OTLP to a receiver and flushes on shutdown", async () => {
+  const received: { path: string | undefined; payload: unknown }[] = [];
+  const receiver = createServer((request, reply) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      received.push({ path: request.url, payload: JSON.parse(body) });
+      reply.writeHead(200, { "content-type": "application/json" }).end("{}");
+    });
+  });
+  await new Promise<void>((resolve) => receiver.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = receiver.address() as { port: number };
+    const result = await run(
+      "pnpm",
+      [
+        "exec",
+        "tsx",
+        "--tsconfig",
+        "tsconfig.base.json",
+        "--conditions=@capybara-hq/source",
+        "apps/capybara/test/support/metrics-fixture.ts",
+      ],
+      {
+        ...baseEnv(),
+        OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: `http://127.0.0.1:${port}/v1/metrics`,
+        OTEL_EXPORTER_OTLP_METRICS_PROTOCOL: "http/json",
+        OTEL_SERVICE_NAME: "cap-metric-test",
+      },
+    );
+    expect(result.code, result.stderr).toBe(0);
+    expect(received).toHaveLength(1);
+    expect(received[0]?.path).toBe("/v1/metrics");
+    expect(JSON.stringify(received[0]?.payload)).toContain("capybara.test.probe");
+    expect(JSON.stringify(received[0]?.payload)).toContain("cap-metric-test");
+    expect(JSON.stringify(received[0]?.payload)).toContain("service.instance.id");
+  } finally {
+    await new Promise<void>((resolve) => receiver.close(() => resolve()));
+  }
+});
+
+it("keeps an explicitly selected console metrics exporter", async () => {
+  const result = await run(
+    "pnpm",
+    [
+      "exec",
+      "tsx",
+      "--tsconfig",
+      "tsconfig.base.json",
+      "--conditions=@capybara-hq/source",
+      "apps/capybara/test/support/metrics-fixture.ts",
+    ],
+    { ...baseEnv(), OTEL_METRICS_EXPORTER: "console" },
+  );
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout).toContain("capybara.test.probe");
 });

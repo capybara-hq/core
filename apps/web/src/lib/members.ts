@@ -1,4 +1,5 @@
 import { apiFetch } from "./api";
+import type { BudgetUsage, EffectiveBudget, ModelBudget } from "./model-budgets";
 
 /** 组织内角色，由低到高（与内核 `orgs/roles.ts` 一致）。 */
 export const ORG_ROLES = ["guest", "member", "admin", "owner"] as const;
@@ -27,7 +28,7 @@ export interface Invitation {
   id: string;
   orgId: string;
   role: InvitableRole;
-  createdBy: string;
+  createdBy: string | null;
   createdAt: string;
   expiresAt: string;
   acceptedAt: string | null;
@@ -119,3 +120,17 @@ export function myRole(me: {
 /** `role` 是否不低于 `min`。 */
 export const roleAtLeast = (role: OrgRole | undefined, min: OrgRole): boolean =>
   role !== undefined && ORG_ROLES.indexOf(role) >= ORG_ROLES.indexOf(min);
+
+type MemberBudgetView = {
+  budget: ModelBudget | null;
+  effective: EffectiveBudget;
+};
+const budgetPath = (orgId: string, accountId: string) =>
+  `${org(orgId)}/members/${encodeURIComponent(accountId)}/model-budget`;
+export const getMemberBudget = (orgId: string, accountId: string) =>
+  apiFetch<MemberBudgetView & { modelBudgetUsage: BudgetUsage }>(budgetPath(orgId, accountId));
+export const updateMemberBudget = (
+  orgId: string,
+  accountId: string,
+  budget: MemberBudgetView["budget"],
+) => apiFetch<MemberBudgetView>(budgetPath(orgId, accountId), json("PATCH", { budget }));

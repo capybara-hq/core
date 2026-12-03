@@ -31,7 +31,29 @@ export const PLATFORM_EXCLUSIONS: readonly {
     category: "human-only",
     reason: "Interactive owner session permission selection and device-bound consent",
   },
-  // platform-admin: every route is an operation (Task 7)
+  {
+    route: "POST /api/v1/admin/accounts/:accountId/erasure",
+    category: "human-only",
+    reason:
+      "A super admin confirms irreversible erasure in a human session. The account operation opens the confirmation page.",
+  },
+  {
+    route: "GET /api/v1/admin/account-erasures/:workId",
+    category: "human-only",
+    reason:
+      "Only the super admin's human session can read a receipt. The status operation opens its web page.",
+  },
+  {
+    route: "GET /api/v1/admin/erasure-requests/:workId",
+    category: "human-only",
+    reason: "Only a super admin using a web session reads the erasure receipt.",
+  },
+  {
+    route: "POST /api/v1/admin/erasure-requests/:workId/external-disposition",
+    category: "human-only",
+    reason:
+      "A super admin verifies the current erasure blocker and records evidence in a human session. The Platform operation opens the receipt.",
+  },
   // extensions-admin
   {
     route: "GET /api/v1/admin/extensions/:name/org-overrides",

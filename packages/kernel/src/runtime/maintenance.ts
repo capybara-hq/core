@@ -39,6 +39,8 @@ import {
   type HostServicesStopJobData,
 } from "../device-access/host-service-stop.js";
 import { HostServiceAccess } from "../device-access/host-services.js";
+import { DATA_ERASURE_JOB } from "../erasure/jobs.js";
+import { ErasureWorker, ErasureWorkerModule } from "../erasure/worker.js";
 import {
   BLOB_DELETE_JOB,
   type BlobDeleteData,
@@ -68,6 +70,8 @@ import type { KernelLogger } from "../log.js";
 import { DIRECTORY_SYNC_JOB, DirectorySync, type SyncJobData } from "../orgs/directory-sync.js";
 import { Offboarding, RUN_STOP_JOB, type RunStopJobData } from "../orgs/offboarding.js";
 import { OrgsModule } from "../orgs/orgs.module.js";
+import { RETENTION_JOB } from "../retention/jobs.js";
+import { RetentionWorker, RetentionWorkerModule } from "../retention/worker.js";
 import {
   runSandboxDestroyFor,
   runSandboxResetFiles,
@@ -187,6 +191,8 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     private readonly hostServices: Pick<HostServiceAccess, "deliverOwedStops">,
     @Inject(EventOrgBackfillJob)
     private readonly eventOrgBackfill: Pick<EventOrgBackfillJob, "runBatch">,
+    @Inject(RetentionWorker) private readonly retention: Pick<RetentionWorker, "run">,
+    @Inject(ErasureWorker) private readonly erasure: Pick<ErasureWorker, "run">,
   ) {
     super();
   }
@@ -231,6 +237,12 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
 
   private async dispatch(job: Job, token: string | undefined): Promise<void> {
     switch (job.name) {
+      case DATA_ERASURE_JOB:
+        await this.erasure.run(job.data.requestId, job.id);
+        return;
+      case RETENTION_JOB:
+        await this.retention.run((job.data as { workId: string }).workId, job.id);
+        return;
       case PERMISSION_APPROVAL_RECHECK:
         await this.permissionApprovals.recheck(job.data as PermissionRecheckData);
         return;
@@ -458,6 +470,8 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     FileLibraryJobsModule,
     // batched conversation_events.org_id backfill
     EventOrgBackfillModule,
+    RetentionWorkerModule,
+    ErasureWorkerModule,
     // the platform icon object deletion
     PlatformIconObjectsModule,
     // a deleted conversation's notice to its device's services

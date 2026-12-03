@@ -42,6 +42,85 @@ afterAll(async () => {
 });
 
 describe("SettingsService", () => {
+  it("requires confirmation to repair a malformed platform policy even when clearing all defaults", async () => {
+    const s = settingsFor(db);
+    const admin = await accountsFor(db).createLocal({
+      login: "retention-repair",
+      displayName: "Admin",
+      password: "correct horse battery",
+      superAdmin: true,
+    });
+    await db
+      .insertInto("deployment_settings")
+      .values({ key: "retention", value: JSON.stringify({ conversationDays: "broken" }) })
+      .execute();
+    const patch = {
+      retention: { conversationDays: null },
+      confirmRetentionShortening: true as const,
+    };
+    await expect(s.update(patch, admin.id, "pat")).rejects.toMatchObject({
+      code: "retention.confirmation_required",
+    });
+    await expect(s.update(patch, admin.id)).resolves.toMatchObject({
+      retention: { conversationDays: null },
+    });
+  });
+  it("audits confirmed retention activation and refuses token or agent confirmation", async () => {
+    const s = settingsFor(db);
+    const admin = await accountsFor(db).createLocal({
+      login: "retention-admin",
+      displayName: "Admin",
+      password: "correct horse battery",
+      superAdmin: true,
+    });
+    const retention = { platformAuditDays: 10 };
+    await expect(s.update({ retention }, admin.id)).rejects.toMatchObject({
+      code: "retention.confirmation_required",
+    });
+    await expect(
+      s.update({ retention, confirmRetentionShortening: true }, admin.id, undefined, undefined, {
+        onlyNarrows: true,
+      }),
+    ).rejects.toMatchObject({ code: "retention.confirmation_required" });
+    await s.update({ retention, confirmRetentionShortening: true }, admin.id);
+    const event = await db
+      .selectFrom("audit_events")
+      .select("detail")
+      .where("actor_account_id", "=", admin.id)
+      .where("action", "=", "deployment.settings.updated")
+      .executeTakeFirstOrThrow();
+    expect(event.detail).toMatchObject({
+      retentionShortening: { after: { platformAuditDays: 10 } },
+    });
+    expect(
+      (await s.update({ retention: { platformAuditDays: null } }, admin.id)).retention
+        .platformAuditDays,
+    ).toBeNull();
+  });
+  it("requires a current super admin to configure and clear live model budgets", async () => {
+    const s = settingsFor(db);
+    const accounts = accountsFor(db);
+    const person = await accounts.createLocal({
+      login: "budget-user",
+      displayName: "Member",
+      password: "correct horse battery",
+    });
+    const admin = await accounts.createLocal({
+      login: "budget-admin",
+      displayName: "Admin",
+      password: "correct horse battery",
+      superAdmin: true,
+    });
+    const modelBudgets = {
+      orgCeiling: { tokens: 0 },
+      memberDefault: { spend: { amount: "0.125", currency: "USD" } },
+    };
+    await expect(s.update({ modelBudgets }, person.id)).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    expect((await s.update({ modelBudgets }, admin.id)).modelBudgets).toEqual(modelBudgets);
+    expect((await s.update({ modelBudgets: null }, admin.id)).modelBudgets).toEqual({});
+  });
   it("默认 anyone；更新后读到新值；非法值抛 validation_failed", async () => {
     const s = settingsFor(db);
     const admin = await accountsFor(db).createLocal({
@@ -85,6 +164,13 @@ describe("SettingsService", () => {
       orgCreation: "anyone",
       runConcurrencyOverrides: {},
       uiArrangement: {},
+      retention: {
+        conversationDays: null,
+        auditDays: null,
+        usageDays: null,
+        platformAuditDays: null,
+      },
+      modelBudgets: {},
       priceCurrency: "USD",
       sandboxLimitOverrides: {},
       subagentLimitOverrides: {},

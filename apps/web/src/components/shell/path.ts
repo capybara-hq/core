@@ -175,6 +175,7 @@ export const APP_PAGES: readonly string[] = [
   "/admin/connectors/[id]",
   "/admin/connectors/templates",
   "/admin/connectors/templates/[id]",
+  "/admin/erasure-requests/[workId]",
   "/admin/extensions",
   "/admin/extensions/[name]",
   "/admin/inbox",

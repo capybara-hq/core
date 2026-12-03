@@ -516,6 +516,7 @@ describe("run-orphan-check", () => {
       .selectFrom("outbox")
       .select(["queue", "job_id"])
       .where("org_id", "=", orgId)
+      .where("queue", "in", [RUN_QUEUE_NAME, USAGE_REPORT_QUEUE])
       .execute();
     expect(left).toEqual([
       { queue: USAGE_REPORT_QUEUE, job_id: usageReportJobId(owed.conv, owed.seq) },

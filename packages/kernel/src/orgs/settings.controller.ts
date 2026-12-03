@@ -7,6 +7,8 @@ import {
 } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZQuery } from "../infra/validation/zod-params.js";
+import { resolveModelBudgets } from "../models/budget-policy.js";
+import { resolveRetention } from "../retention/policy.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "./org.guard.js";
 import {
   type OrgSecurityPatch,
@@ -55,9 +57,12 @@ export class OrgSettingsController {
       undefined,
       { onlyNarrows: patTokenId(p) !== undefined },
     );
+    const deployment = await this.settings.deployment();
     return {
       settings,
-      deployment: await this.settings.deployment(),
+      deployment,
+      effectiveRetention: resolveRetention(deployment.retention, settings.retention),
+      effectiveModelBudgets: resolveModelBudgets(deployment.modelBudgets, settings),
       effectiveNetwork: this.settings.effectiveNetwork(settings),
       sandboxLimits: await this.settings.sandboxLimits(org.orgId),
     };

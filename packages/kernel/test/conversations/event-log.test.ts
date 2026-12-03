@@ -9,6 +9,7 @@ import { createBus, createBusSubscriber } from "../../src/ctx/bus.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { createLogger } from "../../src/log.js";
+import { readSettledModelUsage } from "../../src/models/budget-counters.js";
 import { eventLogFor, legacyDbFor } from "../helpers/conversations.js";
 import { truncateTables } from "../helpers/db.js";
 import { handlesFor } from "../helpers/identity.js";
@@ -105,6 +106,55 @@ describe("EventLog", () => {
     const events = await logA.readAfter(conversationId, 0, 500);
     expect(events.map((e) => e.seq)).toEqual(Array.from({ length: 100 }, (_, i) => i + 1));
     expect(await lastSeq()).toBe(100);
+  });
+
+  it("settles usage appends in different org counter shards while the first transaction is open", async () => {
+    const first = "usage-conversation-a";
+    const second = "usage-conversation-b";
+    const otherAccount = randomUUID();
+    await sql`INSERT INTO capybara.accounts (id, display_name) VALUES (${otherAccount}, 'U2')`.execute(
+      rawA,
+    );
+    await sql`INSERT INTO capybara.conversations (id, org_id, agent_id, account_id)
+      SELECT ${first}, org_id, agent_id, account_id FROM capybara.conversations
+      WHERE id = ${conversationId}
+      UNION ALL
+      SELECT ${second}, org_id, agent_id, ${otherAccount} FROM capybara.conversations
+      WHERE id = ${conversationId}`.execute(rawA);
+    const usage = {
+      type: "usage" as const,
+      idemKey: "settled",
+      payload: {
+        provider: "unpriced-shard-test",
+        model: "model",
+        step: 0,
+        inputTokens: 11,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      },
+    };
+
+    await handlesFor(dbA).txHost.run(async () => {
+      await logA.appendIn(first, [usage]);
+      await handlesFor(dbB).txHost.run(
+        async () => {
+          await sql`SET LOCAL lock_timeout = '500ms'`.execute(handlesFor(dbB).db.db);
+          await logB.appendIn(second, [usage]);
+        },
+        { propagation: "requires_new" },
+      );
+    });
+    await logB.append(second, [usage]);
+    const { org_id: orgId } = await dbA
+      .selectFrom("conversations")
+      .select("org_id")
+      .where("id", "=", first)
+      .executeTakeFirstOrThrow();
+    expect(await readSettledModelUsage(dbA, orgId, otherAccount, new Date())).toMatchObject({
+      org: { tokens: "22", unpricedTokens: "22" },
+      member: { tokens: "11", unpricedTokens: "11" },
+    });
   });
 
   it("一次 append 多条事件分配连续 seq，并按顺序返回", async () => {
@@ -297,6 +347,26 @@ it("captures the price once per usage write across retries and replicas", async 
       { priceSnapshot: { status: "priced", currency: "CNY", inputPerMTok: "5" } },
       { priceSnapshot: { status: "unpriced", currency: "CNY" } },
     ]);
+    const { org_id: orgId } = await dbA
+      .selectFrom("conversations")
+      .select("org_id")
+      .where("id", "=", conversationId)
+      .executeTakeFirstOrThrow();
+    const expected = {
+      tokens: "330",
+      amounts: { USD: "0.00003", CNY: "0.00053" },
+      unpricedTokens: "110",
+      historicalUnknownTokens: "0",
+    };
+    expect(await readSettledModelUsage(dbA, orgId, accountId, new Date())).toMatchObject({
+      org: expected,
+      member: expected,
+    });
+    await dbB.deleteFrom("conversations").where("id", "=", conversationId).execute();
+    expect(await readSettledModelUsage(dbA, orgId, accountId, new Date())).toMatchObject({
+      org: expected,
+      member: expected,
+    });
   } finally {
     await sql`DELETE FROM capybara.deployment_settings WHERE key = 'priceCurrency'`.execute(rawB);
     await sql`DELETE FROM capybara.model_prices WHERE provider = 'snapshot-test'`.execute(rawB);

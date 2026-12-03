@@ -25,6 +25,7 @@ describe("configFields", () => {
     expect(byPath.get("masterKeyPrevious")?.secret).toBe(true);
     expect(fields.filter((f) => f.meta?.hot).map((f) => f.path)).toEqual([
       "platform.name",
+      "runtime.memberRunConcurrency",
       "runtime.orgConcurrency",
       "tools.git.enabled",
       "attachments.readImagesPerRequest",

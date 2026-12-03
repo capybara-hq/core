@@ -32,8 +32,13 @@ import {
   LoginMethodsSection,
 } from "../../../../components/LoginMethodsSection";
 import { NoAccess } from "../../../../components/NoAccess";
+import { BudgetFields } from "../../../../components/settings/BudgetFields";
 import { CompactionSection } from "../../../../components/settings/CompactionSection";
 import { PromptCacheSection } from "../../../../components/settings/PromptCacheSection";
+import {
+  RetentionConfirmation,
+  RetentionSection,
+} from "../../../../components/settings/RetentionSection";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { builtinChoice, type ThemeChoice, ThemePicker } from "../../../../components/ThemePicker";
 import {
@@ -64,6 +69,12 @@ import {
 import { componentName, type PlatformComponent } from "../../../../lib/components";
 import { extensionLabel, labelLocale } from "../../../../lib/extension-label";
 import {
+  type BudgetDraft,
+  draftOf,
+  platformBudgetKeys,
+  readBudgets,
+} from "../../../../lib/model-budgets";
+import {
   type DeviceNetworkMode,
   type DevicesNetworkView,
   type DevicesOutsideSandboxView,
@@ -75,9 +86,8 @@ import { useProductName } from "../../../../lib/product-name";
 import {
   adminExtensionsQuery,
   deploymentSettingsQuery,
-  invalidateAttribution,
-  invalidateCompactionSettings,
   invalidateDeviceModes,
+  invalidateOrgSettings,
   settingsChangeKeys,
 } from "../../../../lib/query/admin";
 import { retryOnMountOf } from "../../../../lib/query/client";
@@ -87,6 +97,13 @@ import { useAppMutation } from "../../../../lib/query/mutation";
 import { usePageQuery } from "../../../../lib/query/page-query";
 import { invalidatePlatformTheme } from "../../../../lib/query/themes";
 import { useAdmin } from "../../../../lib/query/workspace";
+import {
+  PLATFORM_RETENTION_FIELDS,
+  type PlatformRetention,
+  type RetentionDraft,
+  readRetentionDraft,
+  retentionConfirmationRequired,
+} from "../../../../lib/retention";
 import { useSecureCookiesBlocked } from "../../../../lib/secure-origin";
 import { themeOffOrgs } from "../../../../lib/themes";
 import { useErrorMessage } from "../../../../lib/use-error-message";
@@ -140,6 +157,7 @@ function AdminSettingsRead() {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
   const t = useTranslations("admin.settings");
+  const tb = useTranslations("modelBudgets");
   const tc = useTranslations("common");
   const read = usePageQuery(deploymentSettingsQuery());
   const ta = useTranslations("appearance.platform");
@@ -178,6 +196,17 @@ function AdminSettingsRead() {
           loading={LOGIN_METHODS_LOADING}
         />
         {section("currency", "currency", [{ help: true }])}
+        <FormSection
+          id="model-budgets"
+          title={tb("title")}
+          description={tb("description")}
+          loading={{
+            fields: Array.from({ length: platformBudgetKeys.length * 3 }, () => ({
+              control: "input" as const,
+            })),
+          }}
+        />
+        <RetentionSection scope="platform" />
         {section("customConnectors", "customConnectors", RADIOS)}
         {section("customSkills", "customSkills", RADIOS)}
         <FormSection
@@ -282,6 +311,7 @@ function AdminSettings({
   saved: DeploymentSettings;
 }) {
   const t = useTranslations("admin.settings");
+  const tb = useTranslations("modelBudgets");
   const ta = useTranslations("appearance");
   const tps = useTranslations("promptSuggestions");
   const locale = useLocale();
@@ -305,22 +335,28 @@ function AdminSettings({
         patch.devicesProjectReach !== undefined
       )
         await invalidateDeviceModes(qc);
-      // the attribution defaults ride on every org's settings (the agent page's help text)
-      if (patch.attribution !== undefined) await invalidateAttribution(qc);
-      // the platform's compaction defaults are what an org that follows the platform shows, and
-      // the prompt suggestion switch locks the org's (both ride on every org's settings)
+      // Organizations and their member budgets inherit the platform's policy and pricing currency.
       if (
+        patch.attribution !== undefined ||
+        patch.priceCurrency !== undefined ||
+        patch.modelBudgets !== undefined ||
         patch.compaction !== undefined ||
         patch.promptCache !== undefined ||
-        patch.promptSuggestions !== undefined
+        patch.promptSuggestions !== undefined ||
+        patch.retention !== undefined
       )
-        await invalidateCompactionSettings(qc);
+        await invalidateOrgSettings(qc);
       return r;
     },
     invalidates: (patch) => settingsChangeKeys(patch),
     onSuccess: (r) => qc.setQueryData(deploymentSettingsQuery().queryKey, r),
   });
   const [draft, setDraft] = useState<Partial<Simple>>({});
+  const [retentionDraft, setRetentionDraft] = useState<RetentionDraft<keyof PlatformRetention>>({});
+  const [retentionConfirmation, setRetentionConfirmation] = useState<DeploymentSettingsPatch>();
+  const [budgetDraft, setBudgetDraft] = useState<
+    Partial<Record<(typeof platformBudgetKeys)[number], BudgetDraft>>
+  >({});
   const [themeDraft, setThemeDraft] = useState<string | null | undefined>(undefined);
   const [clientDraft, setClientDraft] = useState<ClientExtensionsSetting | undefined>(undefined);
   const [attributionDraft, setAttributionDraft] = useState<AttributionDraft>({});
@@ -354,7 +390,10 @@ function AdminSettings({
   const value = <K extends keyof Simple>(k: K): Simple[K] | undefined => draft[k] ?? saved[k];
   const currency = value("priceCurrency") ?? "";
   const currencyValid = isCurrencyCode(currency);
+  const budget = readBudgets(platformBudgetKeys, saved.modelBudgets, budgetDraft, currency);
   const patch: DeploymentSettingsPatch = {};
+  if (budget.changed)
+    patch.modelBudgets = Object.keys(budget.budgets).length ? budget.budgets : null;
   for (const k of ["orgCreation", "priceCurrency", "customConnectors", "customSkills"] as const) {
     const v = draft[k];
     if (v !== undefined && v !== saved[k]) Object.assign(patch, { [k]: v });
@@ -410,14 +449,21 @@ function AdminSettings({
     patch.promptSuggestions = promptSuggestions === "on" ? null : "off";
   const sharing = sharingOf(saved, sharingDraft);
   Object.assign(patch, sharing.patch);
-  const unsaved = Object.keys(patch).length;
+  const retention = readRetentionDraft(PLATFORM_RETENTION_FIELDS, saved.retention, retentionDraft);
+  if (Object.keys(retention.patch).length > 0) patch.retention = retention.patch;
+  const unsaved =
+    Object.keys(patch).length + (retention.errors > 0 && patch.retention === undefined ? 1 : 0);
+  const errors = Number(!currencyValid) + Number(!budget.valid) + sharing.errors + retention.errors;
 
-  async function save() {
+  async function save(attempt: DeploymentSettingsPatch) {
     setPending(true);
     try {
-      await update.mutateAsync(patch);
+      await update.mutateAsync(attempt);
+      setRetentionConfirmation(undefined);
+      setRetentionDraft({});
       setDraft({});
       setThemeDraft(undefined);
+      setBudgetDraft({});
       setClientDraft(undefined);
       setAttributionDraft({});
       setOutsideDraft(undefined);
@@ -430,12 +476,17 @@ function AdminSettings({
       setSharingDraft({});
       toast.success(t("saved"));
     } catch (e) {
+      if (retentionConfirmationRequired(e) && !attempt.confirmRetentionShortening) {
+        setRetentionConfirmation(attempt);
+        return;
+      }
       const off = themeOffOrgs(e);
-      toast.error(
+      const message =
         off.length > 0
           ? ta("platform.notAvailable", { orgs: off.join(locale === "zh" ? "、" : ", ") })
-          : errorMessage(e),
-      );
+          : errorMessage(e);
+      if (attempt.confirmRetentionShortening) throw new Error(message);
+      toast.error(message);
     } finally {
       setPending(false);
     }
@@ -462,14 +513,14 @@ function AdminSettings({
       header={header}
       actionRow={{
         unsaved,
-        ...(currencyValid && sharing.errors === 0
-          ? {}
-          : { errors: (currencyValid ? 0 : 1) + sharing.errors }),
+        ...(errors > 0 && { errors }),
         cancel: {
           label: tc("cancel"),
           onSelect: () => {
             setDraft({});
             setThemeDraft(undefined);
+            setBudgetDraft({});
+            setRetentionDraft({});
             setClientDraft(undefined);
             setAttributionDraft({});
             setOutsideDraft(undefined);
@@ -484,9 +535,9 @@ function AdminSettings({
         },
         primary: {
           label: t("save"),
-          onSelect: () => void save(),
+          onSelect: () => void save(patch),
           loading: pending,
-          disabled: !currencyValid || sharing.errors > 0 || unsaved === 0,
+          disabled: errors > 0 || unsaved === 0,
         },
       }}
     >
@@ -528,6 +579,24 @@ function AdminSettings({
           />
         </Field>
       </FormSection>
+      <FormSection id="model-budgets" title={tb("title")} description={tb("description")}>
+        {platformBudgetKeys.map((key) => (
+          <BudgetFields
+            key={key}
+            title={tb(key)}
+            currency={currency}
+            draft={budgetDraft[key] ?? draftOf(saved.modelBudgets?.[key])}
+            onChange={(next) => setBudgetDraft((old) => ({ ...old, [key]: next }))}
+          />
+        ))}
+      </FormSection>
+      <RetentionSection
+        scope="platform"
+        saved={saved.retention}
+        draft={retentionDraft}
+        disabled={pending}
+        onChange={(field, value) => setRetentionDraft((old) => ({ ...old, [field]: value }))}
+      />
       {policy("customConnectors")}
       {policy("customSkills")}
       {saved.devicesOutsideSandbox !== undefined && (
@@ -600,6 +669,12 @@ function AdminSettings({
       <ClientCodeSection value={client} onChange={setClientDraft} />
       <UiReplacementsSection scope={{ kind: "platform" }} canEdit />
       <UiPlacementSection scope={{ kind: "platform" }} canEdit />
+      {retentionConfirmation && (
+        <RetentionConfirmation
+          onClose={() => setRetentionConfirmation(undefined)}
+          onConfirm={() => save({ ...retentionConfirmation, confirmRetentionShortening: true })}
+        />
+      )}
     </FormPage>
   );
 }

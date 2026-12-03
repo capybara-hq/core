@@ -19,6 +19,9 @@ import { createDb } from "../../src/db/pool.js";
 import { reconstructRequest } from "../../src/evals/reconstruct.js";
 import { takeSnapshot, toEvents } from "../../src/evals/snapshot.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { throttlerKey } from "../../src/infra/throttler/named-throttlers.js";
+import { throttlerRedisKey } from "../../src/infra/throttler/redis-throttler-storage.js";
+import { REDIS } from "../../src/infra/tokens.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { RunDrafts } from "../../src/runtime/run-drafts.js";
 import { ConversationStreams } from "../../src/runtime/stream.js";
@@ -724,7 +727,18 @@ describe("会话 SSE（单副本 api+worker）", () => {
     }
   });
 
-  it("每 sseHeartbeatMs 发一次 `: ping`", async () => {
+  it("counts one SSE handshake and sends periodic heartbeats", async () => {
+    const actor = await db
+      .selectFrom("conversations")
+      .select("account_id")
+      .where("id", "=", convId)
+      .executeTakeFirstOrThrow();
+    const redis = k.app.get<Redis>(REDIS);
+    const key = throttlerRedisKey(
+      throttlerKey("api-default", `account:${actor.account_id}`),
+      "api-default",
+    );
+    const before = Number(await redis.get(key));
     const s = await openSse(streamUrl(k, orgId, convId), { cookie: owner.cookie() });
     try {
       await s.until(
@@ -732,6 +746,7 @@ describe("会话 SSE（单副本 api+worker）", () => {
         3_000,
         "3 heartbeats",
       );
+      expect(Number(await redis.get(key))).toBe(before + 1);
     } finally {
       s.close();
     }

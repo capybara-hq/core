@@ -338,3 +338,101 @@ describe("External sharing on /admin/settings", () => {
     expect(within(section).getByText(/sharing\.external/)).toBeTruthy();
   });
 });
+
+it("saves a zero token ceiling and exact default-currency spend", async () => {
+  const calls = routes();
+  await renderRouteWithCache("/admin/settings", lastStubRoutes());
+  const user = userEvent.setup();
+  await user.type(
+    await screen.findByRole("textbox", { name: "Maximum organization budget · Token limit" }),
+    "0",
+  );
+  const amount = "98765432101234567890.123456789012345678";
+  await user.type(
+    screen.getByRole("textbox", { name: "Default member budget · Spend limit" }),
+    amount,
+  );
+  await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
+  expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
+    modelBudgets: {
+      orgCeiling: { tokens: 0 },
+      memberDefault: { spend: { amount, currency: "USD" } },
+    },
+  });
+});
+
+it("clears the stored spend while keeping an explicit zero token limit and invalidates budgets in every org", async () => {
+  const calls = stubApi({
+    ...routeMap(),
+    "GET /api/v1/admin/settings": () =>
+      json(200, {
+        ...SETTINGS,
+        modelBudgets: { orgCeiling: { tokens: 0, spend: { amount: "1.25", currency: "EUR" } } },
+      }),
+  });
+  const { client } = await renderRouteWithCache("/admin/settings", lastStubRoutes());
+  const budgetKeys = [keys.org("o1").orgSettings(), keys.org("o2").memberBudget("a2")];
+  for (const key of budgetKeys) client.setQueryData(key, {});
+  const user = userEvent.setup();
+  await user.clear(
+    await screen.findByRole("textbox", { name: "Maximum organization budget · Spend limit" }),
+  );
+  await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
+  expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
+    modelBudgets: { orgCeiling: { tokens: 0 } },
+  });
+  await waitFor(() =>
+    expect(budgetKeys.map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([true, true]),
+  );
+});
+
+it("invalidates organization and member budget reads when only the pricing currency changes", async () => {
+  routes();
+  const { client } = await renderRouteWithCache("/admin/settings", lastStubRoutes());
+  const budgetKeys = [keys.org("o1").orgSettings(), keys.org("o2").memberBudget("a2")];
+  for (const key of budgetKeys) client.setQueryData(key, {});
+  const user = userEvent.setup();
+  const currency = await screen.findByRole("textbox", { name: en.admin.settings.currency.label });
+  await user.clear(currency);
+  await user.type(currency, "EUR");
+  await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
+  await waitFor(() =>
+    expect(budgetKeys.map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([true, true]),
+  );
+});
+
+it("asks for confirmation before shortening platform retention and resubmits the same settings", async () => {
+  const retention = {
+    conversationDays: null,
+    auditDays: null,
+    usageDays: null,
+    platformAuditDays: 90,
+  };
+  const calls = stubApi({
+    ...routeMap(),
+    "GET /api/v1/admin/settings": () => json(200, { ...SETTINGS, retention }),
+    "PUT /api/v1/admin/settings": (c) => {
+      const body = bodyOf(c) as { confirmRetentionShortening?: true };
+      return body.confirmRetentionShortening
+        ? json(200, { ...SETTINGS, retention: { ...retention, platformAuditDays: 30 } })
+        : json(409, { error: { code: "retention.confirmation_required", message: "Confirm" } });
+    },
+  });
+  await renderRouteWithCache("/admin/settings", lastStubRoutes());
+  const field = await screen.findByRole("textbox", { name: "Platform audit retention (days)" });
+  const user = userEvent.setup();
+  await user.clear(field);
+  await user.type(field, "30");
+  await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
+  const confirm = await screen.findByRole("dialog", { name: "Shorten data retention?" });
+  expect(within(confirm).getByText(/future sweeps/i)).toBeTruthy();
+  expect(calls.filter((c) => c.method === "PUT").map(bodyOf)).toEqual([
+    { retention: { platformAuditDays: 30 } },
+  ]);
+  await user.click(within(confirm).getByRole("button", { name: "Confirm shorter retention" }));
+  expect(await screen.findByText(en.admin.settings.saved)).toBeTruthy();
+  expect(calls.filter((c) => c.method === "PUT").map(bodyOf)).toEqual([
+    { retention: { platformAuditDays: 30 } },
+    { retention: { platformAuditDays: 30 }, confirmRetentionShortening: true },
+  ]);
+});

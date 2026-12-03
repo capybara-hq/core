@@ -2223,7 +2223,22 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       consumedUpToSeq: seqNo,
     }),
   ),
-  ev("run_failed", z.object({ error: z.object({ code: z.string(), message: z.string() }) })),
+  ev(
+    "run_failed",
+    z.object({
+      error: z.object({
+        code: z.string(),
+        message: z.string(),
+        budget: z
+          .object({
+            scope: z.enum(["org", "member"]).optional(),
+            constraint: z.enum(["tokens", "spend"]).optional(),
+            resetAt: z.iso.datetime().optional(),
+          })
+          .optional(),
+      }),
+    }),
+  ),
   ev(
     "run_aborted",
     z.object({

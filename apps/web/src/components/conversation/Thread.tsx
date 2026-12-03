@@ -665,7 +665,7 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
         ? e.hook.plugin !== null
           ? te("run.hook_denied", { plugin: e.hook.plugin })
           : te("run.hook_denied_unknown")
-        : errorMessage(new ApiClientError(0, e.code, e.code));
+        : errorMessage(new ApiClientError(0, e.code, e.code, [], e.budget ? [e.budget] : []));
     const detail = e.hook?.reason ?? e.message;
     const canRetry =
       !e.retried && e.retry !== null && e.hook === null && e.key === lastFailed && onRetry;
@@ -1027,6 +1027,7 @@ function DividerView({
   c: EntryContext;
 }): ReactNode {
   const t = useTranslations("chat");
+  const errorMessage = useErrorMessage();
   /** An effort's label in the reader's language (an unknown value as it was logged). */
   const effortName = (v: string) => (t.has(`effort.${v}`) ? t(`effort.${v}`) : v);
   switch (e.divider) {
@@ -1060,7 +1061,18 @@ function DividerView({
     case "compact-skipped":
       return <RunDivider kind="notice" text={t("divider.compactSkipped")} />;
     case "compact-failed":
-      return <RunDivider kind="notice" text={t("divider.compactFailed", { reason: e.reason })} />;
+      return (
+        <RunDivider
+          kind="notice"
+          text={t("divider.compactFailed", {
+            reason: e.budgetError
+              ? errorMessage(
+                  new ApiClientError(0, e.budgetError.code, e.reason, [], [e.budgetError.budget]),
+                )
+              : e.reason,
+          })}
+        />
+      );
     case "compact-stopped":
       return <RunDivider kind="notice" text={t("divider.compactStopped")} />;
     case "switched": {

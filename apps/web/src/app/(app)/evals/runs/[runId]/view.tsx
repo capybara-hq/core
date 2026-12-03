@@ -30,7 +30,7 @@ import { NoAccess } from "../../../../../components/NoAccess";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { grouped, useFormatCost } from "../../../../../components/TrajectoryParts";
 import { Link } from "../../../../../i18n/navigation";
-import type { ApiClientError } from "../../../../../lib/api";
+import { ApiClientError } from "../../../../../lib/api";
 import { lineDiff } from "../../../../../lib/diff";
 import {
   cancelEvalRun,
@@ -48,6 +48,7 @@ import {
   sideOf,
   type ToolCallDiffEntry,
 } from "../../../../../lib/evals";
+import { type BudgetFailure, isBudgetError } from "../../../../../lib/model-budgets";
 import { retryOnMountOf } from "../../../../../lib/query/client";
 import {
   type EvalRunState,
@@ -706,7 +707,12 @@ function ResultInspector({
   const t = useTranslations("evals.run");
   const td = useTranslations("evals.drift");
   const te = useTranslations("errors");
-  const reason = (code: string) => (te.has(code) ? te(code) : code);
+  const errorMessage = useErrorMessage();
+  const reason = (code: string, failure?: { message?: string; budget?: BudgetFailure }) => {
+    if (!isBudgetError(code)) return te.has(code) ? te(code) : code;
+    const details = failure?.budget ? [failure.budget] : [];
+    return errorMessage(new ApiClientError(0, code, failure?.message ?? "", [], details));
+  };
   const base = sideOf(mode, r.baseline);
   const cand = sideOf(mode, r.candidate);
   const textDiff = lineDiff(base.text, cand.text);
@@ -735,7 +741,7 @@ function ResultInspector({
     ) : j !== null ? (
       <Text variant="prose" tone="fail">
         {t("inspector.judgeError", {
-          reason: j.error === "unparseable" ? t("inspector.unparseable") : reason(j.error),
+          reason: j.error === "unparseable" ? t("inspector.unparseable") : reason(j.error, j),
         })}
       </Text>
     ) : (
@@ -776,7 +782,12 @@ function ResultInspector({
                 ]
               : []),
             ...(r.error !== null
-              ? [{ k: t("inspector.error"), v: <Text tone="fail">{reason(r.error.code)}</Text> }]
+              ? [
+                  {
+                    k: t("inspector.error"),
+                    v: <Text tone="fail">{reason(r.error.code, r.error)}</Text>,
+                  },
+                ]
               : []),
             ...(r.evalConversationId !== null
               ? [

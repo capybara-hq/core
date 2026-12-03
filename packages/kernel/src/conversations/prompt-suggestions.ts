@@ -27,6 +27,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { ModelBudgetRefused } from "../models/budget-admission.js";
 import { OrgSettingsModule, OrgSettingsService } from "../orgs/settings.service.js";
 import { resolveCompactionSettings } from "../runtime/compaction-settings.service.js";
 import {
@@ -277,6 +278,7 @@ export class PromptSuggestionGenerator {
           this.log,
         );
       } catch (err) {
+        if (err instanceof ModelBudgetRefused) return;
         if (!(err instanceof ModelRequestDenied)) throw err;
         await this.recordDenial(scope, err.verdict);
         return;
@@ -498,6 +500,7 @@ export class PromptSuggestionGenerator {
   ): Promise<ConversationEvent | undefined> {
     const event: AppendEvent = {
       type: "usage",
+      usageAccountRunId: runId,
       idemKey: usageIdemKey(runId),
       payload: {
         step: 0,

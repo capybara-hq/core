@@ -84,6 +84,7 @@ const config = () =>
     { pg: pgc.url, redis: rd.url },
     {
       roles: ["api", "worker"],
+      runtime: { orgConcurrency: 1, memberRunConcurrency: 1 },
       extensions: [MODEL_FAKE, MODEL_SCRIPT, OBJECT_STORE],
       extensionConfig: {
         "model-script": { rules: RULES },
@@ -199,7 +200,7 @@ const ofType = <T extends ConversationEvent["type"]>(events: ConversationEvent[]
   events.filter((e): e is Ev<T> => e.type === type);
 
 describe("forked skills across two replicas", () => {
-  it("invoked on A, the sub-agent runs on B, the parent resumes on A", async () => {
+  it("at one slot the child defers for the root member, runs on B and the parent resumes on A", async () => {
     const a = await boot();
     const reqA = await login(a);
     const { orgId, conv } = await setup(a, reqA);
@@ -211,7 +212,40 @@ describe("forked skills across two replicas", () => {
     // B runs the child; the parent's resume waits in the paused run queue for A
     await runQueue.pause();
     const b = await boot();
+    const client = redisClient();
+    const orgKey = `capk:org-runs:${orgId}`;
+    const memberKey = `capk:member-runs:{${orgKey}}:${ownerId}`;
+    expect(await client.exists(orgKey, memberKey)).toBe(0);
+    const [job] = await subQueue.getWaiting();
+    const [child] = children;
+    if (!child) throw new Error("missing forked child");
+    expect(job?.data).toEqual({ conversationId: child.conversationId, runId: child.runId });
+    const other = await accountsFor(db).createLocal({
+      login: "other",
+      password: PW,
+      displayName: "Other",
+    });
+    await db
+      .updateTable("runs")
+      .set({ trigger_account_id: other.id, budget_run_id: null })
+      .where("id", "=", child.runId)
+      .execute();
+    await client.zadd(memberKey, Date.now() + 60_000, "occupied");
     await subQueue.resume();
+    await waitFor(
+      async () => (await job?.getState()) === "delayed",
+      10_000,
+      "child deferred for its root member",
+    );
+    expect(await client.zcard(orgKey)).toBe(0);
+    // The distinct trigger above isolates attribution. Restore the child’s execution identity
+    // before the full run loads its tool permissions.
+    await db
+      .updateTable("runs")
+      .set({ trigger_account_id: ownerId, budget_run_id: runId })
+      .where("id", "=", child.runId)
+      .execute();
+    await client.zrem(memberKey, "occupied");
     await waitFor(
       async () => {
         const [run] = await runsOf(db, conv);

@@ -198,6 +198,18 @@ describe("registration and who may call", () => {
     expect(op("orgs.update").confirm).toBe("org");
     expect(op("accounts.list").confirm).toBe("read");
   });
+
+  it("opens a person-only erasure evidence handoff without recording a disposition", async () => {
+    const input = { workId: randomUUID() };
+    const operation = op("platform.record-erasure-evidence");
+    expect(operation.personOnly).toBe(true);
+    const result = await run(operation.id, input);
+    expect(result).toEqual(input);
+    expect(operation.handoff?.(input, result, ctxOf(rootId))).toMatchObject({
+      kind: "handoff",
+      target: { type: "link", url: `/admin/erasure-requests/${input.workId}` },
+    });
+  });
 });
 
 describe("accounts", () => {
@@ -528,9 +540,21 @@ describe("admin and models", () => {
     });
   });
 
+  it("hands retention activation to the person without changing settings", async () => {
+    const operation = op("admin.update-settings");
+    const input = { retention: { auditDays: 31 } };
+    expect(operation.input.safeParse({ ...input, confirmRetentionShortening: true }).success).toBe(
+      false,
+    );
+    const result = await run(operation.id, input);
+    expect(result).toMatchObject({ applied: false, code: "retention.confirmation_required" });
+    expect(operation.handoff?.(input, result, ctxOf(rootId))).toMatchObject({
+      target: { type: "link", url: "/admin/settings" },
+    });
+  });
+
   it("admin.update-settings directs security ceiling widenings to the web before confirmation", async () => {
     const id = "admin.update-settings";
-    expect(op(id).noHandoff).toBeTruthy();
     const narrowed = {
       devicesAllowedProfiles: { value: ["request-approval"] },
       devicesProjectReach: { ceiling: "paths" },

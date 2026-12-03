@@ -1,5 +1,19 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.131
+
+### Minor Changes
+
+- 67c86b1: Add opt-in monthly model token and spend budgets and an optional member run concurrency limit.
+- 9b94a7a: Export kernel operational metrics over OpenTelemetry and apply a shared default request quota to authenticated principals and anonymous public API clients.
+- 69ca45e: Add opt-in retention for conversations, audit records and standalone usage, and process recoverable conversation deletion through bounded purge jobs. Keep settled budget totals independent of retention.
+  
+  The retention migration (0217) builds indexes on `audit_events`, `model_usage` and `conversations`.
+  These builds block writes to the affected tables for the duration of the build transaction.
+- 9fa8212: Add default-off org purge and account erasure. Track cleanup in bounded, replay-safe batches and expose incomplete work to super admins. Preserve other tenants, shared data, and surviving org budget totals.
+  
+  Account receipts report mentions in surviving conversation history. A super admin can record evidence for a specific external cleanup or ownership blocker from its web receipt.
+
 ## 0.1.0-rc.130
 
 ### Minor Changes

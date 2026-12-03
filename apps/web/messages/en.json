@@ -119,6 +119,9 @@
     }
   },
   "errors": {
+    "retention": {
+      "confirmation_required": "Confirm the shorter retention periods to save these settings."
+    },
     "unknown": "Something went wrong. Please try again later.",
     "network": "Cannot reach the server. Check your network connection.",
     "http_error": "The server returned an unexpected response.",
@@ -551,7 +554,10 @@
       "auth": "The model provider rejected the credentials.",
       "invalid_request": "The model provider rejected the request.",
       "context_overflow": "The request exceeds the model's context length.",
-      "aborted": "The model request was aborted."
+      "aborted": "The model request was aborted.",
+      "budget_exceeded": "The monthly model budget has been reached. Wait for the reset or ask an administrator to adjust the limit.",
+      "budget_currency_mismatch": "The budget currencies conflict. Ask an administrator to align the budget and pricing currencies.",
+      "budget_unavailable": "Model usage could not be verified. Try again later or contact an administrator."
     },
     "payload_too_large": "The request is over the size limit.",
     "theme": {
@@ -695,6 +701,13 @@
       "scheme_not_allowed": "This platform does not yet allow this app to authorize in the browser. Contact your platform admin.",
       "invalid": "This authorization link has expired or was already used. Go back to the app and click Connect again.",
       "account_mismatch": "This link belongs to {login}. Sign in with that account, or go back to the app and start again."
+    },
+    "budgetContext": {
+      "org": "Organization budget.",
+      "member": "Member budget.",
+      "tokens": "Token limit.",
+      "spend": "Spend limit.",
+      "reset": "Resets {at}."
     }
   },
   "agents": {
@@ -4559,6 +4572,21 @@
           "worker": "worker",
           "gateway": "gateway"
         },
+        "retention": {
+          "title": "Blocked retention work",
+          "workId": "Work ID",
+          "org": "Organization ID",
+          "platform": "Platform",
+          "reason": "Reason",
+          "reasons": {
+            "live_conversation": "The conversation is still active",
+            "tree_obligation": "Conversation deletion is waiting for related work",
+            "dependent_cleanup": "Dependent records still need cleanup",
+            "processing_failed": "Retention processing failed",
+            "external-cleanup-unverified": "External cleanup needs verification",
+            "catalog-or-tool-ownership-unverified": "Catalog or tool ownership needs verification"
+          }
+        },
         "noReplicas": {
           "api": "No api replica online: the API cannot be reached",
           "worker": "No worker replica online: runs will not start",
@@ -4634,6 +4662,8 @@
         "totalPartial": "{total}. {coverage}. <link>Model prices</link>",
         "costWithCoverage": "{amount} ({coverage})",
         "unpricedTokens": "{count, number} unpriced tokens",
+        "usageIncomplete": "Usage history is incomplete from {date} due to data retention or deletion.",
+        "runsIncomplete": "Run history is incomplete from {date} due to data retention or deletion.",
         "historicalUnknownTokens": "{count, number} tokens with unknown historical prices",
         "images": "{count, plural, one {# image generated} other {# images generated}}",
         "ranking": {
@@ -4745,6 +4775,7 @@
         "accountCreated": "Created an account",
         "accountUpdated": "Updated an account",
         "accountProfileUpdated": "Edited their profile",
+        "erasureExternalVerified": "Verified external cleanup for an erasure request",
         "authAppAuthorized": "Allowed an app to sign in",
         "authAppSignedIn": "An app signed in",
         "platformIconUpdated": "Changed the platform icon",
@@ -4885,6 +4916,7 @@
         "orgInvitationRevoked": "Revoked an invitation",
         "orgMemberAdded": "Added a member",
         "orgMemberLeft": "Left the organization",
+        "orgMemberModelBudgetUpdated": "Updated a member's model budget",
         "orgMemberOffboarded": "Offboarded a member",
         "orgMemberRemoved": "Removed a member",
         "orgMemberRoleChanged": "Changed a member's role",
@@ -4931,6 +4963,22 @@
         "automationAcceptanceChanged": "Changed how they accept work",
         "automationOfferAccepted": "Accepted offered work",
         "automationOfferDeclined": "Declined offered work"
+      }
+    },
+    "erasureEvidence": {
+      "title": "Review erasure evidence",
+      "receipt": "Erasure receipt {workId}",
+      "back": "Back to overview",
+      "record": "Record verification",
+      "recorded": "Verification recorded. The worker will recheck the request.",
+      "unavailable": "There is no external blocker awaiting verification.",
+      "instructions": "Verify the cleanup or preservation of shared data for this blocker. Record your reason and a reference that an operator can use to review the evidence.",
+      "evidence": "Evidence reference",
+      "evidenceHelp": "Use an opaque ticket or verification reference. Keep credentials and personal data out of these fields.",
+      "reason": "Reason",
+      "blockers": {
+        "external-cleanup-unverified": "External cleanup needs verification",
+        "catalog-or-tool-ownership-unverified": "Catalog or tool ownership needs verification"
       }
     },
     "accounts": {
@@ -4984,6 +5032,27 @@
         "superAdmin": "Make super admin",
         "submit": "Create",
         "created": "Created account \"{name}\"."
+      },
+      "erasure": {
+        "find": "Load more accounts",
+        "off": "Account erasure is disabled on this deployment.",
+        "nextPage": "Load the next page to find the selected account.",
+        "missing": "The selected account no longer appears in the account list.",
+        "close": "Close",
+        "action": "Erase account",
+        "confirm": "Permanently erase {name}?",
+        "cancel": "Cancel",
+        "warning": "This immediately disables the account and revokes its credentials. Erasing its personal data cannot be undone.",
+        "status": "Account erasure status",
+        "done": "Erasure complete.",
+        "blocked": "Cleanup is blocked. The following dependency needs attention.",
+        "pending": "Erasure is queued.",
+        "running": "Erasure is in progress.",
+        "loading": "Loading status…",
+        "bookmark": "Bookmark this page to return to this receipt after the account is removed.",
+        "scope": "This request covers kernel-managed data. Backups, records held by external providers and copies quoted by other people may remain.",
+        "reviewEvidence": "Review erasure evidence",
+        "thirdPartyContent": "Other people's conversation records still refer to this account. Those records are outside this erasure."
       }
     },
     "orgs": {
@@ -7776,6 +7845,62 @@
       "confirmHint": "Events from {source} wait in your inbox until you accept or decline them.",
       "off": "Never",
       "offHint": "Nothing runs; {source} shows them as not accepted."
+    }
+  },
+  "retention": {
+    "title": "Data retention",
+    "description": {
+      "platform": "Set the default and maximum retention period for organizations. Leave a field blank to turn off that platform retention rule.",
+      "org": "Leave a field blank to follow the platform setting. The shorter period applies when the organization and the platform both set a limit."
+    },
+    "conversationDays": "Conversation retention (days)",
+    "auditDays": "Organization audit retention (days)",
+    "usageDays": "Standalone usage detail retention (days)",
+    "platformAuditDays": "Platform audit retention (days)",
+    "orgHelp": "Platform {platform} · Current effective period {effective}",
+    "off": "Off",
+    "inherit": "Follow platform",
+    "days": "{days, plural, one {# day} other {# days}}",
+    "invalid": "Enter a whole number from 1 to {max, number}.",
+    "confirmation": {
+      "title": "Shorten data retention?",
+      "description": "Shorter periods take effect on future sweeps. Depending on the periods changed, sweeps may expire inactive conversations or permanently delete audit records or usage details sooner. Expired conversations are permanently deleted after their recovery hold and required device notices.",
+      "confirm": "Confirm shorter retention"
+    }
+  },
+  "modelBudgets": {
+    "title": "Monthly model budgets",
+    "description": "Leave limits blank to inherit. Zero is an explicit limit. Spend uses the pricing currency unless you enter another currency.",
+    "orgDefault": "Default organization budget",
+    "orgCeiling": "Maximum organization budget",
+    "memberDefault": "Default member budget",
+    "memberCeiling": "Maximum member budget",
+    "org": "Organization budget",
+    "member": "Member budget",
+    "editMember": "Model budget for {name}",
+    "tokens": "Token limit",
+    "amount": "Spend limit",
+    "currency": "Currency",
+    "field": "{group} · {field}",
+    "concurrency": "Concurrent runs per member",
+    "capHelp": "Leave blank to use the platform setting ({value}). Zero removes the member cap.",
+    "unlimited": "Unlimited",
+    "effectiveOrg": "Effective organization limits",
+    "effectiveMember": "Effective member limits",
+    "effectiveTokens": "Tokens · {value}",
+    "effectiveSpend": "Spend · {value}",
+    "conflict": "The budget currencies conflict. Align the currencies before using models.",
+    "usage": "Settled monthly usage",
+    "usedTokens": "Tokens used · {value}",
+    "priced": "Priced usage · {amount} {currency}",
+    "period": "Billing period",
+    "coverage": "Cost coverage starts",
+    "incomplete": "Excluded from cost · {unpriced} unpriced tokens and {unknown} tokens with unknown historical prices",
+    "save": "Save budget",
+    "invalid": {
+      "tokens": "Enter a nonnegative whole number.",
+      "amount": "Enter a nonnegative amount with up to 30 integer digits and 18 decimal places.",
+      "currency": "Enter a three-letter currency code."
     }
   }
 }

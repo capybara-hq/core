@@ -14,8 +14,9 @@ import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { RunAbort } from "../../src/runtime/abort.js";
 import { ConversationLock } from "../../src/runtime/conversation-lock.js";
 import { subagentsWaitId } from "../../src/runtime/loop.js";
+import { OrgQuota } from "../../src/runtime/quota.js";
 import { RunDeletion } from "../../src/runtime/run-deletion.js";
-import { RUN_QUEUE_NAME } from "../../src/runtime/run-queue.js";
+import { RUN_QUEUE_NAME, runJobId } from "../../src/runtime/run-queue.js";
 import { processDeliverToParent, processStopTree } from "../../src/runtime/subagents/tree-jobs.js";
 import { MAINTENANCE_QUEUE_NAME, Waits, waitTimeoutJobId } from "../../src/runtime/waits.js";
 import {
@@ -238,6 +239,49 @@ async function fireTimeout(table: "approvals" | "questions", id: string): Promis
   const job = await waitFor(() => maint.getJob(waitTimeoutJobId(id)), 5_000, "timeout job");
   await job.promote();
 }
+
+it("another member reaches the worker while a saturated member is deferred", async () => {
+  await db
+    .updateTable("orgs")
+    .set({ settings: JSON.stringify({ memberRunConcurrency: 1 }) })
+    .where("id", "=", orgId)
+    .execute();
+  await db
+    .insertInto("deployment_settings")
+    .values({ key: "runConcurrencyOverrides", value: JSON.stringify({ [orgId]: 2 }) })
+    .execute();
+  const other = await accountsFor(db).createLocal({
+    login: "other",
+    password: PW,
+    displayName: "Other",
+  });
+  await testMembers(db).add(orgId, other.id, "member", ownerId);
+  const otherReq = await session(k, "other");
+  const blocked = await createConv(req, orgId, agentId);
+  const free = await createConv(otherReq, orgId, agentId);
+  const quota = new OrgQuota(redis);
+  const member = { accountId: ownerId, limit: 1 };
+  expect(await quota.tryEnter(orgId, "busy/lease", 2, 60_000, member)).toBe(true);
+  try {
+    const seq = await postMessage(req, orgId, blocked, "echo:later");
+    const jobId = runJobId(blocked, seq);
+    await waitFor(
+      async () => (await (await runQueue.getJob(jobId))?.getState()) === "delayed",
+      10_000,
+      "saturated member deferred",
+    );
+    await postMessage(otherReq, orgId, free, "echo:quick");
+    await waitForTerminal(db, free, 1);
+    expect(ofType(await eventsOf(db, blocked), "run_started")).toHaveLength(0);
+  } finally {
+    await quota.leave(orgId, "busy/lease", member);
+    await db
+      .deleteFrom("deployment_settings")
+      .where("key", "=", "runConcurrencyOverrides")
+      .execute();
+  }
+  await waitForTerminal(db, blocked, 1);
+});
 
 describe("审批等待", () => {
   it("ask → run 变 waiting，锁与配额已释放（满配额组织里另一会话可立刻运行），checkpoint 保留", async () => {

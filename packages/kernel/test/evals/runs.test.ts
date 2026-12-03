@@ -823,8 +823,40 @@ describe("运行", () => {
 });
 
 describe("失败计费与熔断", () => {
-  it("流出一部分后失败的请求按估算计费，越过上限即 capped", async () => {
+  it("stores the member token refusal for a step denied before dispatch", async () => {
     const setId = await seededSet(1);
+    const configured = await owner({
+      method: "PATCH",
+      url: `/api/v1/orgs/${orgId}/settings`,
+      payload: { modelBudgets: { memberDefault: { tokens: 0 } } },
+    });
+    expect(configured.statusCode, configured.body).toBe(200);
+    const run = await startRun(setId, { mode: "step", candidate: { model: EVAL_1 } });
+    const results = await settled(run.id);
+    expect(results[0]).toMatchObject({
+      status: "error",
+      error: {
+        code: "model.budget_exceeded",
+        message: expect.any(String),
+        budget: { scope: "member", constraint: "tokens", resetAt: expect.any(String) },
+      },
+    });
+    expect(evalModelState().requests).toHaveLength(0);
+    expect((await getRun(run.id)).tokensUsed).toBe(0);
+  });
+
+  it("prices streamed output on an incomplete attempt and caps its combined tokens", async () => {
+    const setId = await seededSet(1);
+    await db
+      .insertInto("model_prices")
+      .values({
+        ...EVAL_1,
+        input_per_mtok: "1",
+        output_per_mtok: "9",
+        cache_read_per_mtok: null,
+        cache_write_per_mtok: null,
+      })
+      .execute();
     const s = evalModelState();
     s.streamThenFail = { text: "y".repeat(400), error: new ModelError("server", "boom") };
     const run = await startRun(setId, {
@@ -837,6 +869,15 @@ describe("失败计费与熔断", () => {
     expect(final.status).toBe("capped");
     // 输入按估算器（> 0）+ 输出 400 字符 / 4 = 100
     expect(final.tokensUsed).toBeGreaterThan(100);
+    const charge = await db
+      .selectFrom("model_budget_member_usage")
+      .select(["amount", "tokens"])
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", adminId)
+      .where("bucket", "=", "USD")
+      .executeTakeFirstOrThrow();
+    expect(Number(charge.tokens)).toBe(final.tokensUsed);
+    expect(Number(charge.amount)).toBe((final.tokensUsed - 100 + 100 * 9) / 1_000_000);
     // 第一次尝试计费后越限：可重试的错误不再重试，之后的结果也不再发
     expect(s.requests).toHaveLength(1);
     expect(results.map((r) => r.status)).toEqual(["skipped", "skipped"]);

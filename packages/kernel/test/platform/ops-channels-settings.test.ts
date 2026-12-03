@@ -113,7 +113,8 @@ const ctxOf = (accountId: string): OperationContext => ({
 });
 const run = (id: string, input: unknown, accountId = ownerId) => {
   const o = op(id);
-  return o.run(o.input.parse(input), ctxOf(accountId)).catch((e: unknown) => {
+  const ctx = ctxOf(accountId);
+  return withOrgScope(ctx.orgId, () => o.run(o.input.parse(input), ctx)).catch((e: unknown) => {
     throw toToolError(e, (code) => nextStepFor(o.errors, code, "orgAdmin"));
   });
 };
@@ -369,6 +370,19 @@ describe("org settings", () => {
       expect(res.json()).not.toHaveProperty("fileLibraryBytes");
     }
     expect(nonMemberResponse.statusCode, nonMemberResponse.body).toBe(404);
+  });
+
+  it("hands retention activation to the person without changing settings", async () => {
+    const operation = op("org-settings.update");
+    const input = { retention: { auditDays: 31 } };
+    expect(operation.input.safeParse({ ...input, confirmRetentionShortening: true }).success).toBe(
+      false,
+    );
+    const result = await run(operation.id, input);
+    expect(result).toMatchObject({ applied: false, code: "retention.confirmation_required" });
+    expect(operation.handoff?.(input, result, ctxOf(ownerId))).toMatchObject({
+      target: { type: "link", url: "/settings/organization" },
+    });
   });
 
   it("writes with the agent audit detail", async () => {

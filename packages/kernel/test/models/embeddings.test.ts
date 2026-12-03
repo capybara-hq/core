@@ -2,11 +2,13 @@ import { fileURLToPath } from "node:url";
 import { type ExtensionContext, ModelError } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { ModelBudgetAdmission } from "../../src/models/budget-admission.js";
+import { readSettledModelUsage } from "../../src/models/budget-counters.js";
 import { ModelEmbeddings } from "../../src/models/embeddings.js";
 import { embedConsumer } from "../fixtures/plugins/embed-consumer/index.js";
 import { embedProbe } from "../fixtures/plugins/model-embed-probe/index.js";
@@ -79,7 +81,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await truncateTables(
     raw,
-    "capybara.model_usage, capybara.model_disabled, capybara.model_purpose_mappings, capybara.extension_org_configs",
+    "capybara.model_usage, capybara.model_budget_org_usage, capybara.model_budget_member_usage, capybara.model_disabled, capybara.model_purpose_mappings, capybara.extension_org_configs",
   );
   const cached = await redis.keys("cache:capk:model-disabled:*");
   if (cached.length > 0) await redis.del(...cached);
@@ -131,9 +133,44 @@ async function seenB(id: string): Promise<number> {
 }
 
 describe("ctx.models.embed", () => {
+  it("checks settled organization usage at the next provider dispatch", async () => {
+    await map(PROBE);
+    const setBudget = async (modelBudgets: { org: { tokens: number } } | null) => {
+      const response = await owner({
+        method: "PATCH",
+        url: `/api/v1/orgs/${orgId}/settings`,
+        payload: { modelBudgets },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+    };
+    await setBudget({ org: { tokens: 4 } });
+    try {
+      await ctx().models.embed({ orgId, purpose: PURPOSE, input: texts(4) });
+      expect(await readSettledModelUsage(db, orgId, null, new Date())).toMatchObject({
+        org: { tokens: "4", unpricedTokens: "4" },
+        member: null,
+      });
+      await expect(
+        ctx().models.embed({ orgId, purpose: PURPOSE, input: texts(1) }),
+      ).rejects.toMatchObject({
+        code: "model.budget_exceeded",
+        details: [{ scope: "org", constraint: "tokens", resetAt: expect.any(String) }],
+      });
+      expect(embedProbe().calls).toHaveLength(1);
+    } finally {
+      await setBudget(null);
+    }
+  });
+
   it("splits the input by the model's maxBatch and returns the vectors in input order", async () => {
     await map(PROBE);
-    const out = await ctx().models.embed({ orgId, purpose: PURPOSE, input: texts(10) });
+    const check = vi.spyOn(k.app.get(ModelBudgetAdmission), "check");
+    const out = await ctx()
+      .models.embed({ orgId, purpose: PURPOSE, input: texts(10) })
+      .finally(() => {
+        expect(check).toHaveBeenCalledTimes(3);
+        check.mockRestore();
+      });
     expect(embedProbe().calls.map((c) => c.input)).toEqual([
       ["t0", "t1", "t2", "t3"],
       ["t4", "t5", "t6", "t7"],

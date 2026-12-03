@@ -45,6 +45,8 @@ import {
   prepareImageGeneration,
 } from "../runtime/providers.js";
 import { UsageReportJobs } from "../runtime/usage-report-jobs.js";
+import { readModelBudgetAccount } from "./budget-admission.js";
+import { recordSettledModelUsage } from "./budget-counters.js";
 import type { DeclaredModelPurposes } from "./embeddings.js";
 import { imageInputCaps } from "./image-usable.js";
 import { readPriceSnapshot } from "./price-snapshot.js";
@@ -284,8 +286,16 @@ export class ModelImages {
         }),
         output_images: billedImages(res),
       })
-      .returning("id")
+      .returning(["id", "occurred_at"])
       .executeTakeFirstOrThrow();
+    await recordSettledModelUsage(this.kdb.db, {
+      orgId,
+      accountId: await readModelBudgetAccount(this.kdb.db, orgId),
+      usageSourceId: row.id,
+      at: row.occurred_at,
+      usage: res.usage,
+      snapshot: priceSnapshot,
+    });
     await this.usage.oweModelUsage(row.id, orgId);
   }
 
@@ -393,6 +403,7 @@ export class ModelImages {
       hooks,
       signal,
       ref,
+      who.kind === "conversation" ? (who.scope ?? undefined) : undefined,
     );
 
     const sentAt = Date.now();

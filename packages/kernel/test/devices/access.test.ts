@@ -18,6 +18,8 @@ import {
   type DeviceView,
 } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
+import { AccountDeviceCleanup } from "../../src/erasure/device-cleanup.js";
+import { eraseOrgBatch } from "../../src/erasure/org-batches.js";
 import type { ApiError } from "../../src/errors.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
@@ -27,6 +29,7 @@ import { REDIS } from "../../src/infra/tokens.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
+import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -139,6 +142,120 @@ const codeOf = (p: Promise<unknown>) =>
   );
 
 describe("device access", () => {
+  it("retires an unused former member's device and requires provider verification by name", async () => {
+    const me = await newMember("erase");
+    const devices = k.app.get(DevicesService);
+    const deviceId = await devices.ensureDefault(orgId, me.id);
+    if (!deviceId) throw new Error("expected default device");
+    await sql`DELETE FROM capybara.memberships WHERE org_id=${orgId} AND account_id=${me.id}`.execute(
+      raw,
+    );
+    await sql`UPDATE capybara.accounts SET erasure_requested=true,status='disabled' WHERE id=${me.id}`.execute(
+      raw,
+    );
+    const tx = k.app.get(TransactionHost);
+    const cleanup = new AccountDeviceCleanup(k.app.get(KernelDb), tx, devices);
+    const batch = () => withOrgScope(orgId, () => tx.run(() => cleanup.batch(orgId, me.id)));
+    expect(await batch()).toEqual({ done: false });
+    expect(
+      await db
+        .selectFrom("devices")
+        .select("deleted_at")
+        .where("id", "=", deviceId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ deleted_at: expect.any(Date) });
+    expect(await batch()).toEqual({ done: false });
+    expect(await batch()).toMatchObject({ blocked: "device-destruction-unverified" });
+    await withOrgScope(orgId, () => k.app.get(SandboxService).destroyDevice(deviceId));
+    expect(
+      await db
+        .selectFrom("devices")
+        .select("files_destroyed_at")
+        .where("id", "=", deviceId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ files_destroyed_at: expect.any(Date) });
+    let pass = await batch();
+    for (let n = 0; n < 12 && !pass.done && !pass.blocked; n++) pass = await batch();
+    expect(pass).toEqual({ done: true });
+  });
+
+  it("revokes only the erased person's historical machine binding on a surviving device", async () => {
+    const me = await newMember("old-machine");
+    const survivor = await k.app.get(DevicesService).ensureDefault(orgId, ownerId);
+    if (!survivor) throw new Error("expected surviving device");
+    const machine = randomUUID();
+    await sql`INSERT INTO capybara.device_machines(id,org_id,device_id,account_id,credential_hash,name,os,arch)
+      VALUES(${machine},${orgId},${survivor},${me.id},${machine},'old','linux','arm')`.execute(raw);
+    await sql`UPDATE capybara.accounts SET erasure_requested=true,status='disabled' WHERE id=${me.id}`.execute(
+      raw,
+    );
+    const tx = k.app.get(TransactionHost);
+    const cleanup = new AccountDeviceCleanup(k.app.get(KernelDb), tx, k.app.get(DevicesService));
+    const batch = () => withOrgScope(orgId, () => tx.run(() => cleanup.batch(orgId, me.id)));
+    expect(await batch()).toEqual({ done: false });
+    expect(
+      await db
+        .selectFrom("device_machines")
+        .select("revoked_at")
+        .where("id", "=", machine)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ revoked_at: expect.any(Date) });
+    expect(await batch()).toEqual({ done: false });
+    expect(await batch()).toEqual({ done: true });
+    expect(
+      await db
+        .selectFrom("devices")
+        .select("deleted_at")
+        .where("id", "=", survivor)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ deleted_at: null });
+  });
+
+  it("reconciles an org tombstone with no instance row using its bound provider", async () => {
+    const org = randomUUID(),
+      device = randomUUID();
+    await sql`INSERT INTO capybara.orgs(id,name,slug,deleted_at) VALUES (${org},'Gone',${org},now())`.execute(
+      raw,
+    );
+    await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider)
+      VALUES(${device},${org},'personal',${ownerId},'device-fake')`.execute(raw);
+    const tx = k.app.get(TransactionHost);
+    const cleanup = new AccountDeviceCleanup(k.app.get(KernelDb), tx, k.app.get(DevicesService));
+    const batch = () => withOrgScope(org, () => tx.run(() => cleanup.verifyOrgBatch(org)));
+    expect(await batch()).toEqual({ done: false });
+    expect(await batch()).toMatchObject({ blocked: "device-destruction-unverified" });
+    const rows = () =>
+      withOrgScope(org, () => tx.run(() => eraseOrgBatch(k.app.get(KernelDb).db, org, "rows")));
+    expect(await rows()).toMatchObject({ blocked: "device-destruction-unverified" });
+    await withOrgScope(org, () => k.app.get(SandboxService).destroyDevice(device));
+    expect(await batch()).toEqual({ done: true });
+    // The fixture dispatched this exact queued destruction above.
+    await sql`DELETE FROM capybara.outbox WHERE org_id=${org} AND job_id=${`device-destroy-${device}`}`.execute(
+      raw,
+    );
+    await sql`INSERT INTO capybara.device_projects(device_id,name,path) SELECT ${device},'project-'||n,'/project/'||n FROM generate_series(1,129) AS n`.execute(
+      raw,
+    );
+    let result = await rows();
+    const pages = [];
+    for (let pass = 0; pass < 16 && result.removed > 0; pass++) {
+      pages.push(result.removed);
+      result = await rows();
+    }
+    expect(result).toEqual({ removed: 0 });
+    expect(pages).toContain(128);
+    expect(
+      await db.selectFrom("devices").select("id").where("id", "=", device).executeTakeFirst(),
+    ).toBeUndefined();
+    expect(
+      await db
+        .selectFrom("device_projects")
+        .select("name")
+        .where("device_id", "=", device)
+        .execute(),
+    ).toEqual([]);
+  });
+
   it("ensureDefault is idempotent under concurrency", async () => {
     const service = k.app.get(DevicesService);
     const ids = await Promise.all(

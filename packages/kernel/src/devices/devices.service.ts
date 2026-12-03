@@ -292,7 +292,7 @@ export class DevicesService {
     /** Each device's provider (whether it serves its devices over the dial-in channel). */
     @Inject(DeviceProviders) private readonly providers: Pick<DeviceProviders, "forDevice">,
     @Inject(DialInMachines)
-    private readonly machines: Pick<DialInMachines, "revokeActive">,
+    private readonly machines: Pick<DialInMachines, "revokeActive" | "revokeMachine">,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
     @Inject(PermissionFacts)
     private readonly facts: Pick<PermissionFacts, "deviceSandbox" | "deviceSandboxFacts">,
@@ -1037,11 +1037,126 @@ export class DevicesService {
   ): Promise<void> {
     // held since the prelude (the row and the lock are the same; naming them again re-checks)
     const before = await this.lockOwn(orgId, accountId, id);
+    await this.retireLocked(orgId, accountId, id);
+    await audit(this.db.db, {
+      actorAccountId: accountId,
+      ...(actorTokenId !== undefined && { actorTokenId }),
+      orgId,
+      action: "device.deleted",
+      target: id,
+      detail: { name: before.name, isDefault: before.is_default, ...auditDetail },
+    });
+  }
+
+  /** The erasure worker already holds the request and org fence. Former members have no
+   * membership to lock, so verify the disabled account and ownership on the locked row. */
+  @Transactional({ propagation: "mandatory" })
+  async retireForErasure(orgId: string, accountId: string, id: string): Promise<void> {
+    await this.db
+      .selectFrom("devices as d")
+      .innerJoin("accounts as a", "a.id", "d.owner_account_id")
+      .select("d.id")
+      .where("d.id", "=", id)
+      .where("d.org_id", "=", orgId)
+      .where("d.owner_kind", "=", "personal")
+      .where("d.owner_account_id", "=", accountId)
+      .where("d.deleted_at", "is", null)
+      .where("a.status", "=", "disabled")
+      .where("a.erasure_requested", "=", true)
+      .forUpdate("d")
+      .executeTakeFirstOrThrow();
+    await this.retireLocked(orgId, accountId, id);
+  }
+
+  /** Close one remaining enrollment under the deleted org's recovery fence. */
+  @Transactional({ propagation: "mandatory" })
+  async revokeOrgMachine(orgId: string): Promise<boolean> {
+    const machine = await this.db
+      .selectFrom("device_machines as m")
+      .innerJoin("devices as d", "d.id", "m.device_id")
+      .innerJoin("orgs as o", "o.id", "d.org_id")
+      .select("m.device_id")
+      .where("m.org_id", "=", orgId)
+      .where("d.org_id", "=", orgId)
+      .where("o.deleted_at", "is not", null)
+      .where("m.revoked_at", "is", null)
+      .orderBy("m.id")
+      .limit(1)
+      .forUpdate("d")
+      .executeTakeFirst();
+    if (!machine) return false;
+    await this.machines.revokeActive(machine.device_id, "deleted");
+    return true;
+  }
+
+  /** A historical enrollment may name the erased account on a different owner's device.
+   * Revoke that credential by machine id without stopping or removing the surviving device. */
+  @Transactional({ propagation: "mandatory" })
+  async eraseHistoricalMachine(orgId: string, accountId: string): Promise<boolean> {
+    const machine = await this.db
+      .selectFrom("device_machines as m")
+      .innerJoin("devices as d", "d.id", "m.device_id")
+      .innerJoin("accounts as a", "a.id", "m.account_id")
+      .select(["m.id", "m.revoked_at"])
+      .where("m.org_id", "=", orgId)
+      .where("d.org_id", "=", orgId)
+      .where("a.id", "=", accountId)
+      .where("a.status", "=", "disabled")
+      .where("a.erasure_requested", "=", true)
+      .where("d.owner_account_id", "!=", accountId)
+      .orderBy("m.id")
+      .limit(1)
+      .forUpdate("d")
+      .executeTakeFirst();
+    if (!machine) return false;
+    if (!machine.revoked_at) {
+      await this.machines.revokeMachine(machine.id);
+    } else {
+      await this.db
+        .deleteFrom("device_machines")
+        .where("org_id", "=", orgId)
+        .where("account_id", "=", accountId)
+        .where("id", "=", machine.id)
+        .where("revoked_at", "is not", null)
+        .execute();
+    }
+    return true;
+  }
+
+  /** Recreate only the deterministic destruction intent when there are no handles to use.
+   * A device with an unknown historical provider needs independent reconciliation. */
+  @Transactional({ propagation: "mandatory" })
+  async oweErasureVerification(orgId: string, id: string): Promise<string | undefined> {
+    const device = await this.db
+      .selectFrom("devices as d")
+      .innerJoin("orgs as o", "o.id", "d.org_id")
+      .select(["d.provider", "d.demoted_from_provider"])
+      .where("d.id", "=", id)
+      .where("d.org_id", "=", orgId)
+      .where("d.files_destroyed_at", "is", null)
+      .where((eb) =>
+        eb.or([eb("d.deleted_at", "is not", null), eb("o.deleted_at", "is not", null)]),
+      )
+      .forUpdate("d")
+      .executeTakeFirstOrThrow();
+    const provider = this.providers.forDevice(device.provider);
+    if (!provider || device.demoted_from_provider) return "device-provider-unavailable";
+    if (servesDialIn(provider)) return "device-local-destruction-unverified";
+    await this.db
+      .insertInto("device_instances")
+      .values({ device_id: id, org_id: orgId, provider: provider.plugin, status: "creating" })
+      .onConflict((conflict) => conflict.column("device_id").doNothing())
+      .execute();
+    await oweDeviceDestroy(this.outbox, id, orgId);
+    return undefined;
+  }
+
+  private async retireLocked(orgId: string, accountId: string, id: string): Promise<void> {
     await this.ceilings.lock({ orgId, deviceId: id }, "device");
     await this.ceilings.publishLocked({ orgId, deviceId: id }, "device", true, true);
     await this.db
       .updateTable("devices")
-      .set({ deleted_at: sql<Date>`now()`, updated_at: sql<Date>`now()` })
+      .set({ deleted_at: sql<Date>`now()`, updated_at: sql<Date>`now()`, files_destroyed_at: null })
       .where("id", "=", id)
       .where("org_id", "=", orgId)
       .execute();
@@ -1055,16 +1170,8 @@ export class DevicesService {
     // its loopback port grants end with it (browser loopback port grants design §4)
     await revokeLoopbackGrantsOfDevice(this.db.db, this.outbox, { orgId, deviceId: id });
     await revokeSiteGrantsOfDevice(this.db.db, { orgId, deviceId: id });
-    // its host services end with it (local agents spec, call 5)
+    // its host services end with it (local agents spec, call 5): a removal and an erasure alike
     await oweHostServicesStopOnDevices(this.db.db, this.outbox, { orgId, deviceIds: [id] });
-    await audit(this.db.db, {
-      actorAccountId: accountId,
-      ...(actorTokenId !== undefined && { actorTokenId }),
-      orgId,
-      action: "device.deleted",
-      target: id,
-      detail: { name: before.name, isDefault: before.is_default, ...auditDetail },
-    });
     await oweDeviceDestroy(this.outbox, id, orgId);
   }
 

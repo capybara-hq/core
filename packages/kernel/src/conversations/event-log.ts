@@ -2,14 +2,19 @@ import { Inject, Injectable, Module, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import { oweDelivery } from "../channels/deliver-job.js";
 import { ApiError } from "../errors.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { recordRun } from "../infra/metrics/kernel-metrics.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { recordSettledModelUsage, settledUsageBucket } from "../models/budget-counters.js";
 import { readPriceSnapshots } from "../models/price-snapshot.js";
 import { PushOwed, PushOwedModule } from "../push/push-owed.js";
+import { currentExecutionClaim } from "../runtime/run-execution.js";
+import { runPrincipalAccount } from "../runtime/run-principal.js";
 import type { DeliveryScope, ScopeArtifact } from "./delivery-scope.js";
 import {
   type ConversationEvent,
@@ -28,6 +33,8 @@ export interface EventBus {
 export interface AppendEvent {
   type: ConversationEventType;
   runId?: string;
+  /** For a run-less usage event, the persisted run whose trigger account incurred it. */
+  usageAccountRunId?: string;
   /** 幂等键：同一会话内已有同键事件时返回已有事件，不分配新 seq。 */
   idemKey?: string;
   payload: unknown;
@@ -671,6 +678,87 @@ export class EventLog {
       )
       .returning(EVENT_COLUMNS)
       .execute();
+    for (const row of inserted) {
+      if (row.type === "run_started") afterCommit(() => recordRun("started"));
+    }
+    // Only the inserted rows count. Replay seeds bypass the live append, and an event
+    // referencing a run of another conversation cannot settle usage for this conversation.
+    const actors = new Map<string, { accountId: string | null } | undefined>();
+    const freshUsage = inserted.flatMap((row) => {
+      if (row.type !== "usage") return [];
+      const event = toEvent(row, true);
+      if (event.type !== "usage") return [];
+      const inputIndex = fresh[Number(row.seq) - base - 1];
+      const sourceRunId =
+        event.runId ??
+        (inputIndex === undefined ? undefined : events[inputIndex]?.usageAccountRunId);
+      return [{ event, sourceRunId }];
+    });
+    // All rows share the transaction timestamp and conversation shard. Resolve member keys
+    // before taking locks so appends acquire buckets and member rows in a stable order.
+    const settlements = [];
+    const claim = currentExecutionClaim();
+    let conversationAccount: string | undefined;
+    for (const { event, sourceRunId } of freshUsage) {
+      let accountId: string | null;
+      if (sourceRunId === undefined) {
+        conversationAccount ??= (
+          await t
+            .selectFrom("conversations")
+            .select("account_id")
+            .where("id", "=", conversationId)
+            .where("org_id", "=", conv.org_id)
+            .executeTakeFirstOrThrow()
+        ).account_id;
+        accountId = conversationAccount;
+      } else {
+        // Device review can surface its usage on the root log while a child owns the run.
+        const owningConversation =
+          event.payload.purpose === "review" &&
+          claim?.runId === sourceRunId &&
+          claim.rootId === conversationId &&
+          claim.orgId === conv.org_id
+            ? claim.conversationId
+            : conversationId;
+        const principalKey = `${owningConversation}/${sourceRunId}`;
+        if (!actors.has(principalKey)) {
+          const run = await t
+            .selectFrom("runs")
+            .select(["id", "trigger_account_id", "budget_run_id", "compact_origin"])
+            .where("id", "=", sourceRunId)
+            .where("conversation_id", "=", owningConversation)
+            .executeTakeFirst();
+          actors.set(
+            principalKey,
+            run && {
+              accountId:
+                (await runPrincipalAccount(
+                  t.db,
+                  run,
+                  owningConversation === conversationId ? conv.kind : "subagent",
+                )) ?? null,
+            },
+          );
+        }
+        const actor = actors.get(principalKey);
+        if (!actor) continue;
+        accountId = actor.accountId;
+      }
+      settlements.push({
+        orgId: conv.org_id,
+        accountId,
+        usageSourceId: conversationId,
+        at: event.createdAt,
+        usage: event.payload,
+        snapshot: event.payload.priceSnapshot ?? null,
+      });
+    }
+    settlements.sort(
+      (a, b) =>
+        settledUsageBucket(a.snapshot).localeCompare(settledUsageBucket(b.snapshot), "en") ||
+        (a.accountId ?? "").localeCompare(b.accountId ?? "", "en"),
+    );
+    for (const entry of settlements) await recordSettledModelUsage(t.db, entry);
     if (conv.im) await oweDelivery(this.outbox, { conversationId, orgId: conv.org_id, seq: toSeq });
     const bySeq = new Map(inserted.map((r) => [Number(r.seq), toEvent(r)]));
     await this.push.oweIn(conversationId, conv.org_id, conv.kind, [...bySeq.values()]);

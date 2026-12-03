@@ -1,11 +1,13 @@
 import type { QueryClient } from "@tanstack/react-query";
 import {
   type DeploymentSettingsPatch,
+  getAccountErasure,
   getAdminAttention,
   getAdminHealth,
   getAdminOverview,
   getAdminUsage,
   getDeploymentSettings,
+  getErasureRequest,
   listAdminAccounts,
   listAdminOrgs,
   listOutboxDead,
@@ -119,6 +121,12 @@ export const adminAccountsQuery = (after?: string) =>
     freshness: "deployment",
   });
 
+export const accountErasureQuery = (id: string) =>
+  defineQuery({ key: d().accountErasure(id), fn: () => getAccountErasure(id), freshness: "live" });
+
+export const erasureRequestQuery = (id: string) =>
+  defineQuery({ key: d().erasureRequest(id), fn: () => getErasureRequest(id), freshness: "live" });
+
 /** The deployment's orgs (`{ orgs }`). */
 export const adminOrgsQuery = () =>
   defineQuery({ key: d().adminOrgs(), fn: () => listAdminOrgs(), freshness: "deployment" });
@@ -179,23 +187,8 @@ export function invalidateDeviceModes(qc: QueryClient): Promise<void> {
   });
 }
 
-/**
- * After a change of the platform's conversation compaction defaults: every cached org's settings
- * are stale (the org settings page's "follow the platform" state and the values it shows ride on
- * them, as `deployment.compaction`).
- */
-export function invalidateCompactionSettings(qc: QueryClient): Promise<void> {
-  return qc.invalidateQueries({
-    predicate: ({ queryKey: k }) =>
-      k[0] === "org" && typeof k[1] === "string" && under(k, keys.org(k[1]).orgSettings()),
-  });
-}
-
-/**
- * After a change of the platform's attribution defaults: every cached org's settings are stale
- * (the agent page shows the defaults in its attribution section), like the sandbox levels.
- */
-export function invalidateAttribution(qc: QueryClient): Promise<void> {
+/** Mark all organizations' settings and their dependent member budget reads stale. */
+export function invalidateOrgSettings(qc: QueryClient): Promise<void> {
   return qc.invalidateQueries({
     predicate: ({ queryKey: k }) =>
       k[0] === "org" && typeof k[1] === "string" && under(k, keys.org(k[1]).orgSettings()),

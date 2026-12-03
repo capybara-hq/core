@@ -306,6 +306,7 @@ describe("AdminUsageService.week", () => {
     await seedTwoOrgs();
     const week = await replica().week("UTC");
     expect(week).toEqual({
+      retentionCoverage: { usageIncompleteSince: null, runsIncompleteSince: null },
       from: "2026-11-05T00:00:00.000Z",
       to: "2026-11-12T00:00:00.000Z",
       tz: "UTC",
@@ -495,7 +496,7 @@ describe("AdminUsageService.week", () => {
     });
     // no per-account, per-agent or per-conversation numbers (spec §9)
     expect(Object.keys(week).sort()).toEqual(
-      ["cost", "days", "from", "orgs", "otherOrgs", "to", "tz"].sort(),
+      ["cost", "days", "from", "orgs", "otherOrgs", "retentionCoverage", "to", "tz"].sort(),
     );
     for (const o of week.orgs)
       expect(Object.keys(o).sort()).toEqual(["cost", "images", "name", "orgId", "runs", "tokens"]);
@@ -519,7 +520,7 @@ describe("AdminUsageService.week", () => {
     expect(q1).toHaveBeenCalledTimes(1);
     expect(q2).not.toHaveBeenCalled();
     const ttl = await new Redis(rdc.url).ttl(
-      "cache:admin-usage-price-coverage:Asia/Shanghai:2026-11-05",
+      "cache:admin-usage-retention-coverage:Asia/Shanghai:2026-11-05",
     );
     expect(ttl).toBeGreaterThan(290);
     expect(ttl).toBeLessThanOrEqual(300);
@@ -649,4 +650,21 @@ describe("AdminUsageService.week", () => {
     );
     await expect(svc.week("UTC")).rejects.toThrow("boom");
   });
+});
+
+it("shows retention loss only for the affected usage and run reporting windows", async () => {
+  await seedOrg("coverage-org", "Coverage");
+  await sql`INSERT INTO capybara.retention_coverage
+    (org_id,usage_incomplete_since,usage_incomplete_through,runs_incomplete_since,runs_incomplete_through)
+    VALUES ('coverage-org','2026-11-04T12:00:00Z','2026-11-08T12:00:00Z',
+      '2026-10-01T00:00:00Z','2026-10-30T00:00:00Z')`.execute(raw);
+
+  expect((await replica().week("UTC")).retentionCoverage).toEqual({
+    usageIncompleteSince: "2026-11-04T12:00:00.000Z",
+    runsIncompleteSince: null,
+  });
+  expect(
+    (await replica({ now: () => Date.parse("2026-11-29T12:00:00Z") }).week("UTC"))
+      .retentionCoverage,
+  ).toEqual({ usageIncompleteSince: null, runsIncompleteSince: null });
 });

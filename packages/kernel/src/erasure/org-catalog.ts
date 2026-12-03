@@ -1,0 +1,36 @@
+import { sql } from "kysely";
+import type { KernelSchemaDb } from "../db/kernel-schema.js";
+
+// PostgreSQL 17 after 0218. Re-review the ownership map before updating this fingerprint.
+// It includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
+// columns and actions, including FKs from outside the kernel schema.
+export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
+  const { rows } = await sql<{ fingerprint: string }>`
+WITH catalog AS (
+  SELECT jsonb_build_array('relation', c.relname, c.relkind)::text AS entry
+    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'capybara' AND c.relkind IN ('r','p','f')
+  UNION ALL
+  SELECT jsonb_build_array('column', c.relname, a.attname, t.typname)::text
+    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+    JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+    WHERE n.nspname = 'capybara' AND c.relkind IN ('r','p','f') AND a.attnum > 0 AND NOT a.attisdropped
+  UNION ALL
+  SELECT jsonb_build_array('constraint', n.nspname, c.relname, k.contype, k.conname,
+    ARRAY(SELECT a.attname FROM unnest(k.conkey) WITH ORDINALITY u(num, ord)
+      JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = u.num ORDER BY u.ord),
+    tn.nspname, target.relname, k.confdeltype, k.confupdtype,
+    ARRAY(SELECT a.attname FROM unnest(k.confkey) WITH ORDINALITY u(num, ord)
+      JOIN pg_catalog.pg_attribute a ON a.attrelid = target.oid AND a.attnum = u.num ORDER BY u.ord)
+  )::text
+    FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_class c ON c.oid = k.conrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    LEFT JOIN pg_catalog.pg_class target ON target.oid = k.confrelid
+    LEFT JOIN pg_catalog.pg_namespace tn ON tn.oid = target.relnamespace
+    WHERE (n.nspname = 'capybara' OR tn.nspname = 'capybara') AND k.contype IN ('f','p','u')
+)
+SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
+`.execute(db);
+  return rows[0]?.fingerprint === "9823a80414192184ec8c3993da6372fe" ? undefined : "schema-drift";
+}

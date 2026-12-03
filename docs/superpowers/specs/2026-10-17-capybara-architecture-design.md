@@ -355,7 +355,12 @@ Message arrives (Web / IM / API / scheduled)
 
 - Only one turn runs per conversation at a time (conversation-level lock).
 - **Interjection**: a new message during a run does not interrupt the current turn; it is inserted into the context at the next gap between steps; to change course completely, click stop.
-- **Org-level concurrency quota** (Redis counter), to stop a single org from filling all workers; the enterprise admin can adjust it per org.
+- **Run concurrency quotas** use Redis leases across replicas. The super admin can adjust the org
+  limit per org. An optional member limit defaults to zero (disabled). The org setting inherits
+  the platform default until overridden. An attributed run takes slots in both scopes atomically,
+  with the member limit bounded by the org limit. A child charges its root run's trigger account.
+  A waiting parent releases both slots on durable suspension and reacquires on resume. Unattributed
+  runs use just the org slot. The separate eval queue retains its own allowance.
 - Crash recovery: after a job times out, another worker resumes from the latest snapshot.
 - **Tools with side effects are not blindly rerun**: a "call started" event is written before the call; on recovery, calls that have a start but no result are reported to the model as "result unknown", and the model verifies or asks the user.
 - The abort signal is broadcast via Redis, so a run on any replica receives it.

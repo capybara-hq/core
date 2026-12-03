@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { ClientAccess } from "../../src/client/client-access.service.js";
 import { type OrgEnv, startOrgEnv } from "../catalog/org-env.js";
 import { accountsFor } from "../helpers/identity.js";
 import { createOrg, enableExtensions, PW } from "../helpers/runs.js";
@@ -162,6 +163,35 @@ describe("client reports", () => {
     );
     expect(raced).toHaveLength(1);
     expect(raced[0]?.count).toBe(2);
+  });
+
+  it("refuses a report whose org was tombstoned after the client access check", async () => {
+    const service = env.k.app.get(ClientAccess);
+    const original = service.fetchable.bind(service);
+    const fetchable = vi.spyOn(service, "fetchable").mockImplementationOnce(async (...args) => {
+      const result = await original(...args);
+      expect(result).not.toBeNull();
+      await env.db
+        .updateTable("orgs")
+        .set({ deleted_at: new Date() })
+        .where("id", "=", env.orgId)
+        .execute();
+      return result;
+    });
+    try {
+      const res = await post(racer, env.orgId, body({ message: "late discarded report" }));
+      expect(res.statusCode, res.body).toBe(404);
+      expect(await rows()).not.toContainEqual(
+        expect.objectContaining({ last_message: "late discarded report" }),
+      );
+    } finally {
+      fetchable.mockRestore();
+      await env.db
+        .updateTable("orgs")
+        .set({ deleted_at: null })
+        .where("id", "=", env.orgId)
+        .execute();
+    }
   });
 
   it("a message over 500 characters is 400", async () => {

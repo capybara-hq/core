@@ -24,6 +24,7 @@ import { ApiError } from "../errors.js";
 import type { CaseSnapshot } from "../evals/snapshot.js";
 import { ExtensionUnloadedError } from "../extensions/inflight.js";
 import type { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { type ModelBudgetErrorDetail, ModelBudgetRefused } from "../models/budget-admission.js";
 import { hasInvocation, skillLoadOffered } from "../skills/catalog.js";
 import type { ToolRegistry, UnavailableTool } from "../tools/registry.js";
 import { type CompactionModelPort, chooseSummarizer, type Summarizer } from "./compaction-model.js";
@@ -433,6 +434,7 @@ export class RunError extends Error {
   constructor(
     readonly code: string,
     message: string,
+    readonly budgetDetail?: ModelBudgetErrorDetail,
   ) {
     super(message);
     this.name = "RunError";
@@ -1887,6 +1889,7 @@ export async function runCompaction(
   let lastChunkSize = baseChunkSize;
 
   let failure: string | null = null;
+  let budgetRefusal: ModelBudgetRefused | undefined;
   /** The 1-based chunk whose call failed or was denied, when the compaction was chunked. */
   let failedChunk: number | null = null;
   let denial: { verdict: HookDenial; chunk: number } | null = null;
@@ -1964,6 +1967,7 @@ export async function runCompaction(
             ...ref,
             orgId: input.orgId,
             purpose: input.conversationKind === "eval" ? "eval" : "compaction",
+            budgetSite: { conversationId, runId },
             scope,
             step,
             attempt: retry ? 2 : 1,
@@ -1976,6 +1980,10 @@ export async function runCompaction(
         if (signal.aborted) {
           deps.compactionProgress?.clear(runId);
           throw new StepAborted();
+        }
+        if (err instanceof ModelBudgetRefused) {
+          budgetRefusal = err;
+          break;
         }
         if (!(err instanceof ModelRequestDenied)) throw err;
         denial = { verdict: err.verdict, chunk: chunkNo };
@@ -2087,14 +2095,14 @@ export async function runCompaction(
       }
       break;
     }
-    if (failure !== null || denial !== null) break;
+    if (failure !== null || denial !== null || budgetRefusal) break;
     // the whole transcript was this one call, or its last chunk is done
     if (remaining === null) break;
   }
 
   // only a compaction that still has something to write shows the writing phase: a failed or denied
   // one jumps straight to its failure event (folded review Minor)
-  if (failure === null && denial === null) {
+  if (failure === null && denial === null && !budgetRefusal) {
     progressOf({ phase: "writing", step, startedAt });
   }
 
@@ -2116,6 +2124,15 @@ export async function runCompaction(
         ...(chunk !== undefined ? { chunk, chunks: attempted } : {}),
       },
     }));
+
+  if (budgetRefusal) {
+    try {
+      if (usages.length > 0) await appendCounted(deps, input, usageEvents());
+    } finally {
+      deps.compactionProgress?.clear(runId);
+    }
+    throw new RunError(budgetRefusal.code, budgetRefusal.message, budgetRefusal.budgetDetail);
+  }
 
   if (denial !== null) {
     // compaction fails (generic reason in the log, raw detail only in the audit row, R12); the
@@ -2521,6 +2538,7 @@ async function ladder(
               ...rung.ref,
               orgId: input.orgId,
               purpose: input.conversationKind === "eval" ? "eval" : "step",
+              budgetSite: { conversationId, runId },
               scope,
               step,
               attempt,
@@ -2646,6 +2664,8 @@ async function ladder(
         if (err instanceof PermissionContextBeforeRequestError) throw err.toRunError();
         // a hook denial is final (not retried, not reclassified)
         if (err instanceof RunError) throw err;
+        if (err instanceof ModelBudgetRefused)
+          throw new RunError(err.code, err.message, err.budgetDetail);
         if (err instanceof BudgetUsedUp) throw err;
         if (err instanceof NoReactiveTrim) {
           // nothing was sent for this attempt: it takes no number, and the overflow that asked for

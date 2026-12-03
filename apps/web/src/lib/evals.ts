@@ -2,6 +2,7 @@ import type { StatusMark } from "@capybara-hq/design";
 import type { ParamValue } from "./agents";
 import { apiFetch } from "./api";
 import type { ModelRef } from "./conversations";
+import type { BudgetFailure } from "./model-budgets";
 import type { TrajectoryRun } from "./trajectories";
 
 /**
@@ -135,7 +136,7 @@ export interface StructuralDiff {
 /** 评委结论，或没有结论时的原因（`unparseable` 或错误码）。 */
 export type JudgeOutcome =
   | { verdict: EvalLabel; score: number; reason: string; provider: string; model: string }
-  | { error: string; provider?: string; model?: string };
+  | { error: string; provider?: string; model?: string; message?: string; budget?: BudgetFailure };
 
 export interface EvalResult {
   id: string;
@@ -150,7 +151,7 @@ export interface EvalResult {
   judge: JudgeOutcome | null;
   judgeStatus: JudgeStatus;
   drift: string[];
-  error: { code: string; message: string } | null;
+  error: { code: string; message: string; budget?: BudgetFailure } | null;
   evalConversationId: string | null;
   label: EvalLabel | null;
   labelNote: string | null;

@@ -440,6 +440,132 @@ otherwise.
   and all clients share one login rate limit. If `api` is also reachable another way, use a list of
   trusted proxy addresses instead of a hop count, e.g. `CAPYBARA_HTTP__TRUST_PROXY='["10.0.0.0/8"]'`.
 
+### Disposing of irrecoverable usage reports
+
+When destructive retention is enabled, a durable delivery obligation keeps the source
+available after a failed job expires from BullMQ. Retry a failed job with the queue's
+remaining target list when delivery can still be recovered. For an irrecoverable report,
+a deployment database operator may abandon one exact obligation with a super admin's
+recorded approval and a reason. Abandonment releases the retention hold on the source
+and records the undelivered report in the org audit log.
+
+1. Identify the org and the exact `job_id` from `capybara.usage_report_obligations`.
+   Conversation report IDs are `usage-<conversation-id>-<seq>`; standalone usage
+   report IDs are `usage-model-<usage-id>`.
+2. Verify that the job is absent or terminally failed in `cap-kernel-usage-report`.
+   Remove that exact failed job from BullMQ if it still exists. Keep manual requeue
+   disabled for that job during the operation. Leave any waiting, active, delayed,
+   or outbox-owned delivery to its normal worker.
+3. Set the psql variables `org_id`, `job_id`, `actor_account_id` (the approving super
+   admin) and `reason` (a nonempty reason without report content). Run this transaction
+   using the deployment maintenance role. One returned row confirms abandonment and
+   the audit entry. Zero rows means no disposition was applied. The next eligible
+   retention batch rechecks its normal recovery, policy, and deletion conditions.
+
+```sql
+BEGIN;
+WITH abandoned AS (
+  DELETE FROM capybara.usage_report_obligations AS obligation
+  WHERE obligation.org_id = :'org_id' AND obligation.job_id = :'job_id'
+    AND btrim(:'reason') <> ''
+    AND NOT EXISTS (
+      SELECT 1 FROM capybara.outbox AS owed
+      WHERE owed.org_id = obligation.org_id AND owed.job_id = obligation.job_id
+        AND owed.queue = 'cap-kernel-usage-report'
+    )
+  RETURNING obligation.org_id, obligation.job_id
+), finished AS (
+  UPDATE capybara.model_usage AS usage
+  SET reported_at = COALESCE(usage.reported_at, now())
+  FROM abandoned
+  WHERE usage.org_id = abandoned.org_id
+    AND 'usage-model-' || usage.id::text = abandoned.job_id
+)
+INSERT INTO capybara.audit_events (org_id, actor_account_id, action, target, detail)
+SELECT org_id, :'actor_account_id', 'retention.usage_report_abandoned', job_id,
+  jsonb_build_object('reason', :'reason')
+FROM abandoned
+RETURNING id;
+COMMIT;
+```
+
+### Org purge and account erasure
+
+Erasure requires both `retention.destructiveEnabled` and `retention.erasureEnabled`. The latter
+defaults to false. Set them after previous API, model-serving, gateway, and worker replicas
+have drained and the object and device providers used by the deployment are available.
+The previous prefix scheduler operates until the erasure gate is enabled. The replacement
+worker verifies an earlier storage purge by listing the target prefixes again.
+Requests remember a keyed fingerprint of the object-store version and its full configuration.
+Keep the provider configuration and active sealing key stable while work is pending. If
+`storage-provider-changed` blocks a request, restore the captured provider configuration and
+key before resuming. For tombstones recorded without a provider fingerprint, verify every historical
+location when recording external evidence. A current empty prefix alone cannot verify an
+older bucket.
+
+Deleting an org records a purge request. It keeps the recovery hold and waits for the
+configured storage deadline. A super admin can submit an account erasure in **Accounts**,
+after transferring the last active ownership of any surviving org. The request disables the
+account and revokes credentials. Keep the opaque receipt URL to follow progress after the
+account leaves the list. Completed receipts expire after 30 days. The super admin health
+overview lists blockers for both kinds of work.
+
+An external or ownership blocker preserves the sources needed to resolve it. If the kernel
+cannot verify an adapter or earlier cleanup, open the work ID in **Admin → Health → Blocked retention work**
+and use the [reviewed deletion map](../superpowers/plans/2026-12-03-erasure-deletion-map.md)
+to check the corresponding resources. Confirm the version and exact target in each adapter,
+check its outstanding jobs and writes, and verify the cleanup or preservation of shared data.
+Use the report abandonment procedure above for irrecoverable usage deliveries.
+An absent queue job or an older storage completion timestamp is insufficient evidence.
+
+A `usage-delivery` blocker can include an older standalone usage row with neither a recorded
+outcome nor an obligation. After following the queue checks above, verify delivery from the
+receiver or get approval to abandon that exact report. A deployment database operator may
+then mark it settled and audit the disposition in the same transaction. Use the same variables
+as the report abandonment procedure and a nonempty evidence reference or abandonment reason.
+
+```sql
+BEGIN;
+WITH settled AS (
+  UPDATE capybara.model_usage AS usage
+  SET reported_at = now()
+  FROM capybara.accounts AS actor
+  WHERE usage.org_id = :'org_id'
+    AND 'usage-model-' || usage.id::text = :'job_id'
+    AND usage.reported_at IS NULL
+    AND actor.id = :'actor_account_id' AND actor.is_super_admin AND actor.status = 'active'
+    AND btrim(:'reason') <> ''
+    AND NOT EXISTS (
+      SELECT 1 FROM capybara.usage_report_obligations AS obligation
+      WHERE obligation.org_id = usage.org_id AND obligation.job_id = :'job_id'
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM capybara.outbox AS owed
+      WHERE owed.org_id = usage.org_id AND owed.job_id = :'job_id'
+        AND owed.queue = 'cap-kernel-usage-report'
+    )
+  RETURNING usage.org_id
+)
+INSERT INTO capybara.audit_events (org_id, actor_account_id, action, target, detail)
+SELECT org_id, :'actor_account_id', 'retention.legacy_usage_report_resolved', :'job_id',
+  jsonb_build_object('reason', :'reason')
+FROM settled
+RETURNING id;
+COMMIT;
+```
+
+A super admin with a web session can record verification from the receipt for
+`external-cleanup-unverified` or `catalog-or-tool-ownership-unverified`. The account receipt
+also links to this form for its external blocker. Record the reason and an opaque evidence
+reference, keeping personal data and credentials out of both fields. The kernel writes the
+approval to the platform audit log and queues the worker to recheck the request. Evidence is
+specific to the blocker displayed on the receipt. If another blocker appears, verify that
+dependency separately before recording its evidence.
+
+Remote messages, provider backups, and free-form quotes on other people's records may persist.
+The kernel verifies managed cleanup where it has a provider contract and reports unresolved
+managed effects as blockers.
+
 ## Extensions
 
 Every extension is installed from a plugin package (an npm-pack tgz with
@@ -1010,27 +1136,59 @@ before a record reaches any output.
   one note a minute. The settings take effect at start (restart to change them); only `log.level`
   is hot.
 
-## Tracing (OpenTelemetry)
+## Observability (OpenTelemetry)
 
-Off unless an OTLP endpoint is set; then `capybara start` exports traces over OTLP http/protobuf.
-It reads only the standard variables, because tracing starts before the kernel config (or Nacos) is
-read:
+`capybara start` initializes the OpenTelemetry SDK when tracing or metrics are enabled.
+Configuration uses standard environment variables because the SDK starts before kernel configuration
+is read. Set these on each replica whose telemetry you want to collect.
 
 | Variable | Effect |
 |---|---|
-| `OTEL_EXPORTER_OTLP_ENDPOINT` (e.g. `http://otel-collector:4318`) or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Turns tracing on |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Enables tracing over OTLP HTTP/protobuf |
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | Enables metrics independently, with a signal-specific endpoint such as `http://otel-collector:4318/v1/metrics` |
+| `OTEL_METRICS_EXPORTER=otlp` | Enables metrics using the standard shared endpoint or the SDK default when the signal endpoint is absent |
+| `OTEL_METRICS_EXPORTER=console` or `OTEL_METRICS_EXPORTER=prometheus` | Preserves the explicitly selected SDK exporter. The Prometheus exporter runs its configured scrape listener |
+| `OTEL_METRICS_EXPORTER=none` or `OTEL_TRACES_EXPORTER=none` | Disables the selected signal |
 | `OTEL_SERVICE_NAME` | Service name, default `capybara` |
-| `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`, `OTEL_RESOURCE_ATTRIBUTES`, ... | Honored by the SDK as usual |
-| `OTEL_SDK_DISABLED=true` | Turns it off again |
+| `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_SAMPLER`, `OTEL_METRIC_EXPORT_INTERVAL` | Standard SDK settings |
+| `OTEL_SDK_DISABLED=true` | Disables the SDK |
 
-Without an endpoint no OpenTelemetry module is even loaded. With one, the spans cover incoming
-HTTP requests (not `/healthz` / `/readyz`), Nest handlers, outgoing HTTP and `fetch` (model
-providers, connectors, downloads; not the Loki pushes), PostgreSQL and Redis commands made inside
-another span, and one consumer span per BullMQ job (`<queue> process`). Resources carry
-`service.version` and `capybara.roles`. Metrics and OTel logs stay off unless
-`OTEL_METRICS_EXPORTER` / `OTEL_LOGS_EXPORTER` ask for them. While a span is active, log records
-carry `traceId` and `spanId` (the pretty console shows `[traceId=...]`). An unreachable collector
-never stops the kernel; buffered spans are flushed, errors ignored, on shutdown.
+For a metrics-only deployment, set just the metrics endpoint and enable an OTLP HTTP receiver and
+metrics pipeline in the collector. Verify that the collector sees the `capybara.kernel` meter and
+`service.name=capybara` on requests to `/v1/metrics`. The SDK flushes telemetry on shutdown.
+Export errors stay in the SDK. Health remains available on `/healthz` and `/readyz`.
+
+Traces cover HTTP requests, Nest handlers, outgoing HTTP and `fetch`, PostgreSQL and Redis commands
+inside an active span, and BullMQ consumers. Probe requests and Loki pushes are excluded. Log records
+written in an active span include `traceId` and `spanId`. Resources include `service.version` and
+`capybara.roles` and a unique `service.instance.id` for each replica process.
+
+| Kernel instrument | Unit and dimensions |
+|---|---|
+| `capybara.run.transitions` | Runs by outcome, including the initial start |
+| `capybara.model.tokens` | Tokens by model kind, purpose and token class |
+| `capybara.model.attempt.duration` | Seconds by model kind, purpose and outcome |
+| `capybara.http.throttle` | Decisions by policy and outcome |
+| `capybara.queue.depth` | Jobs by registered queue and state |
+| `capybara.outbox.oldest_due.age` | Seconds since the oldest live row became eligible by both schedule and next attempt |
+| `capybara.outbox.dead` | Dead rows |
+| `capybara.operations.sample.fresh` | Validity by source (`queue` or `outbox`), 1 for fresh and 0 otherwise |
+
+Sum process counters across replicas. A worker samples the shared gauges under the replica lock
+every 30 seconds. For each source, keep replica series whose freshness gauge is 1 and whose most
+recent export is within 90 seconds, then take the maximum. A cumulative reader can repeat its
+last gauge when it has no fresh measurement, so apply the freshness filter before aggregating.
+An empty successful sample exports zero with freshness 1. A failed or expired sample exports
+freshness 0. Metric attributes contain no tenant, account, request, run, or model identifiers.
+
+The default HTTP quota is 600 Nest API requests per minute per authenticated principal and 600 per
+client IP for anonymous public API requests. The deployment can change the limits through
+`CAPYBARA_HTTP__PRINCIPAL_REQUESTS_PER_MINUTE` and
+`CAPYBARA_HTTP__ANONYMOUS_REQUESTS_PER_MINUTE` with a restart. Configure `http.trustProxy` to match
+the actual trusted proxy addresses. A limited client receives `429 rate_limited` with `Retry-After`.
+The default quota allows requests when the Redis connection is unavailable or the check takes
+more than 250 ms. The kernel counts every unavailable decision and logs at most one warning
+per policy per minute on each replica. Credential checks retain their stricter limits.
 
 ## Kubernetes
 

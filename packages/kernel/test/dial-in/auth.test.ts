@@ -96,7 +96,12 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker", "gateway"],
-        http: { port: 0, publicUrl: `${PUBLIC_URL}/` },
+        http: {
+          port: 0,
+          publicUrl: `${PUBLIC_URL}/`,
+          // Leave enough room for the device poll test to reach its route quota.
+          anonymousRequestsPerMinute: 1_000,
+        },
         devices: { maxPersonal: 50 },
       },
     ),
@@ -628,8 +633,11 @@ describe("device authorization", () => {
   });
 
   it("token polls are limited to 600 per address in 15 minutes", async () => {
-    for (let i = 0; i < 600; i++) await token("nope");
-    const over = await token("nope");
+    const unknownCode = `cap_dvc_${"A".repeat(43)}`;
+    for (let i = 0; i < 600; i++) {
+      expect(errCode(await token(unknownCode))).toBe("device_sign_in.expired");
+    }
+    const over = await token(unknownCode);
     expect(over.statusCode).toBe(429);
     expect(errCode(over)).toBe("auth.rate_limited");
   });

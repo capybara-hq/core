@@ -1,0 +1,164 @@
+import { startTestPostgres } from "@capybara-hq/testing";
+import { sql } from "kysely";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { kernelDb } from "../../src/db/kernel-schema.js";
+import { migrate } from "../../src/db/migrator.js";
+import { createDb } from "../../src/db/pool.js";
+import { eraseOrgBatch, orgCatalogDrift, orgResidual } from "../../src/erasure/org-batches.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { seedConversation } from "../helpers/tool-fixtures.js";
+
+let server: Awaited<ReturnType<typeof startTestPostgres>>;
+let pool: ReturnType<typeof createDb>;
+beforeAll(async () => {
+  server = await startTestPostgres();
+  await migrate(server.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+  pool = createDb(server.url, 2);
+});
+afterAll(async () => {
+  await pool?.destroy();
+  await server?.stop();
+});
+
+it("bounds late audit cleanup, retains deployment audit, and blocks on live outbox work", async () => {
+  const db = kernelDb(pool);
+  await sql`insert into capybara.orgs (id,slug,name,deleted_at) values ('target','target','Target',now())`.execute(
+    db,
+  );
+  await sql`insert into capybara.audit_events(org_id,action) select 'target','action' from generate_series(1,129)`.execute(
+    db,
+  );
+  await sql`insert into capybara.audit_events(action) values ('platform')`.execute(db);
+  await withOrgScope("target", async () => {
+    const batch = () =>
+      db.transaction().execute((handle) => eraseOrgBatch(handle, "target", "late"));
+    expect(await batch()).toEqual({ removed: 128 });
+    expect(await batch()).toEqual({ removed: 1 });
+    expect(await orgResidual(db, "target")).toBeUndefined();
+    await sql`insert into capybara.outbox(queue,job_name,job_id,org_id,data) values ('q','pending','one','target','{}')`.execute(
+      db,
+    );
+    expect(await batch()).toEqual({ removed: 0, blocked: "outbox" });
+    expect(await orgResidual(db, "target")).toBe("outbox");
+  });
+  expect(await db.selectFrom("audit_events").select("action").execute()).toEqual([
+    { action: "platform" },
+  ]);
+});
+
+it("does not cascade or detach another org's artifact that still uses a target agent", async () => {
+  const db = kernelDb(pool);
+  await sql`insert into capybara.orgs(id,slug,name,deleted_at) values
+    ('former','former','Former',now()), ('survivor','survivor','Survivor',null)`.execute(db);
+  await sql`insert into capybara.accounts(id,display_name) values ('person','Person')`.execute(db);
+  await sql`insert into capybara.agents(id,org_id,owner_account_id,visibility,current_version)
+    values ('shared-reference','former','person','org',1)`.execute(db);
+  await sql`insert into capybara.agent_versions(agent_id,version,definition,created_by)
+    values ('shared-reference',1,'{}','person')`.execute(db);
+  await sql`insert into capybara.eval_sets(org_id,agent_id,name,created_by)
+    values ('survivor','shared-reference','Surviving eval','person')`.execute(db);
+  await withOrgScope("former", async () => {
+    const batch = () =>
+      db.transaction().execute((handle) => eraseOrgBatch(handle, "former", "rows"));
+    expect(await batch()).toEqual({ removed: 0, blocked: "agents" });
+    expect(await orgResidual(db, "former")).toBe("agents");
+  });
+  expect(
+    await db
+      .selectFrom("agent_versions")
+      .select("version")
+      .where("agent_id", "=", "shared-reference")
+      .execute(),
+  ).toEqual([{ version: 1 }]);
+  expect(
+    await db.selectFrom("eval_sets").select("agent_id").where("org_id", "=", "survivor").execute(),
+  ).toEqual([{ agent_id: "shared-reference" }]);
+  expect(
+    await db.selectFrom("orgs").select("id").where("id", "=", "former").executeTakeFirst(),
+  ).toBeDefined();
+});
+
+it("requires disposition for detached lifecycle work and preserves unrelated queue payloads", async () => {
+  const db = kernelDb(pool);
+  await sql`insert into capybara.orgs(id,slug,name,deleted_at) values ('detached','detached','Detached',now())`.execute(
+    db,
+  );
+  await sql`insert into capybara.outbox(queue,job_name,job_id,org_id,data,dead_at) values
+    ('unrelated','lifecycle','other',null,'{"mount":"org.deleted","payload":{"orgId":"detached"}}',now()),
+    ('cap-kernel-lifecycle','lifecycle','matched',null,'{"mount":"org.deleted","payload":{"orgId":"detached"}}',now())`.execute(
+    db,
+  );
+  await withOrgScope("detached", async () => {
+    expect(await orgResidual(db, "detached")).toBe("outbox");
+    await sql`delete from capybara.outbox where job_id = 'matched'`.execute(db);
+    expect(await orgResidual(db, "detached")).toBeUndefined();
+  });
+  expect(
+    await db.selectFrom("outbox").select("job_id").where("job_id", "=", "other").executeTakeFirst(),
+  ).toBeDefined();
+});
+
+it("sees legacy events through their parent under enforced org RLS", async () => {
+  const seed = await seedConversation(pool);
+  await sql`UPDATE capybara.orgs SET deleted_at=now() WHERE id=${seed.orgId}`.execute(pool);
+  await sql`INSERT INTO capybara.conversation_events(conversation_id,org_id,seq,type,payload)
+    VALUES (${seed.conversationId},NULL,1,'user_message','{}')`.execute(pool);
+  const scoped = kernelDb(createDb(server.url, 1, undefined, { rls: "enforce" }));
+  const rollback = new Error("restore the temporary role and policies");
+  try {
+    await expect(
+      withOrgScope(seed.orgId, () =>
+        scoped.transaction().execute(async (handle) => {
+          const role = sql.id(`erasure_rls_${seed.orgId.replaceAll("-", "")}`);
+          await sql`CREATE ROLE ${role} NOSUPERUSER NOBYPASSRLS`.execute(handle);
+          await sql`GRANT USAGE ON SCHEMA capybara TO ${role}`.execute(handle);
+          await sql`GRANT SELECT, UPDATE, DELETE ON ALL TABLES IN SCHEMA capybara TO ${role}`.execute(
+            handle,
+          );
+          await sql`ALTER TABLE capybara.conversation_events ENABLE ROW LEVEL SECURITY`.execute(
+            handle,
+          );
+          await sql`ALTER TABLE capybara.conversation_events FORCE ROW LEVEL SECURITY`.execute(
+            handle,
+          );
+          await sql`SET LOCAL ROLE ${role}`.execute(handle);
+          expect(
+            await handle
+              .selectFrom("conversation_events")
+              .select("seq")
+              .where("conversation_id", "=", seed.conversationId)
+              .execute(),
+          ).toEqual([]);
+          expect(await orgResidual(handle, seed.orgId)).toBe("conversation_events");
+          expect(
+            await handle
+              .selectFrom("conversation_events")
+              .select("seq")
+              .where("conversation_id", "=", seed.conversationId)
+              .execute(),
+          ).toEqual([]);
+          throw rollback;
+        }),
+      ),
+    ).rejects.toBe(rollback);
+  } finally {
+    await scoped.destroy();
+  }
+});
+
+it("blocks for an unknown relation or a new cascade on a reviewed relation", async () => {
+  const db = kernelDb(pool);
+  expect(await orgCatalogDrift(db)).toBeUndefined();
+  await db.transaction().execute(async (handle) => {
+    await sql`create table capybara.unreviewed_tenant (org_id text references capybara.orgs on delete cascade)`.execute(
+      handle,
+    );
+    expect(await orgCatalogDrift(handle)).toBeDefined();
+    await sql`drop table capybara.unreviewed_tenant`.execute(handle);
+    await sql`alter table capybara.platform_icons add column erased_org text references capybara.orgs on delete cascade`.execute(
+      handle,
+    );
+    expect(await orgCatalogDrift(handle)).toBeDefined();
+  });
+});

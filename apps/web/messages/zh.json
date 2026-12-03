@@ -119,6 +119,9 @@
     }
   },
   "errors": {
+    "retention": {
+      "confirmation_required": "请确认缩短保留期限后再保存设置。"
+    },
     "unknown": "出错了，请稍后重试。",
     "network": "无法连接服务器，请检查网络。",
     "http_error": "服务器返回了异常响应。",
@@ -551,7 +554,10 @@
       "auth": "模型供应商认证失败。",
       "invalid_request": "模型供应商拒绝了请求。",
       "context_overflow": "超出模型的上下文长度。",
-      "aborted": "模型请求被中止。"
+      "aborted": "模型请求被中止。",
+      "budget_exceeded": "本月模型预算已用尽。请等待重置，或联系管理员调整额度。",
+      "budget_currency_mismatch": "预算币种冲突。请联系管理员统一预算和定价币种。",
+      "budget_unavailable": "暂时无法核实模型用量。请稍后重试或联系管理员。"
     },
     "payload_too_large": "内容超过大小上限。",
     "theme": {
@@ -695,6 +701,13 @@
       "scheme_not_allowed": "这个平台还没有允许该应用打开浏览器授权，请联系平台管理员。",
       "invalid": "这个授权链接已经失效或用过了。回到应用里重新点「连接」。",
       "account_mismatch": "这个链接属于 {login}。请用该账号登录，或回到应用重新发起。"
+    },
+    "budgetContext": {
+      "org": "组织预算。",
+      "member": "成员预算。",
+      "tokens": "令牌额度。",
+      "spend": "金额额度。",
+      "reset": "重置时间：{at}。"
     }
   },
   "agents": {
@@ -4547,6 +4560,21 @@
           "worker": "worker（后台任务）",
           "gateway": "gateway（长连接）"
         },
+        "retention": {
+          "title": "受阻的保留任务",
+          "workId": "任务 ID",
+          "org": "组织 ID",
+          "platform": "平台",
+          "reason": "原因",
+          "reasons": {
+            "live_conversation": "会话仍处于活动状态",
+            "tree_obligation": "会话删除正在等待相关任务",
+            "dependent_cleanup": "仍需清理依赖记录",
+            "processing_failed": "保留任务处理失败",
+            "external-cleanup-unverified": "需要核验外部清理",
+            "catalog-or-tool-ownership-unverified": "需要核验目录或工具的归属"
+          }
+        },
         "noReplicas": {
           "api": "没有在线的 api：接口无法访问",
           "worker": "没有在线的 worker：运行不会开始",
@@ -4622,6 +4650,8 @@
         "totalPartial": "{total}。{coverage}。<link>模型价格</link>",
         "costWithCoverage": "{amount}（{coverage}）",
         "unpricedTokens": "{count, number} 个未定价 token",
+        "usageIncomplete": "受数据保留规则或删除影响，自 {date} 起的用量记录不完整。",
+        "runsIncomplete": "受数据保留规则或删除影响，自 {date} 起的运行记录不完整。",
         "historicalUnknownTokens": "{count, number} 个历史价格未知的 token",
         "images": "生成图片 {count, number} 张",
         "ranking": {
@@ -4733,6 +4763,7 @@
         "accountCreated": "创建了账号",
         "accountUpdated": "修改了账号",
         "accountProfileUpdated": "修改了个人资料",
+        "erasureExternalVerified": "已核验清除请求的外部清理情况",
         "authAppAuthorized": "授权应用登录",
         "authAppSignedIn": "应用已登录",
         "platformIconUpdated": "更换了平台图标",
@@ -4873,6 +4904,7 @@
         "orgInvitationRevoked": "撤销了邀请",
         "orgMemberAdded": "添加了成员",
         "orgMemberLeft": "退出了组织",
+        "orgMemberModelBudgetUpdated": "更新了成员的模型预算",
         "orgMemberOffboarded": "为成员办理了离职",
         "orgMemberRemoved": "移除了成员",
         "orgMemberRoleChanged": "修改了成员角色",
@@ -4919,6 +4951,22 @@
         "automationAcceptanceChanged": "修改了接受工作的规则",
         "automationOfferAccepted": "接受了指派的工作",
         "automationOfferDeclined": "拒绝了指派的工作"
+      }
+    },
+    "erasureEvidence": {
+      "title": "审核清除凭据",
+      "receipt": "清除处理回执 {workId}",
+      "back": "返回概览",
+      "record": "记录核验结果",
+      "recorded": "已记录核验结果。后台会重新检查此请求。",
+      "unavailable": "目前没有需要核验的外部阻塞项。",
+      "instructions": "请核验此阻塞项涉及的数据清理结果，或确认共享数据得到保留。记录核验理由和可供运维人员查证的凭据编号。",
+      "evidence": "凭据编号",
+      "evidenceHelp": "请填写工单号或核验记录编号。请勿填写凭据密钥或个人数据。",
+      "reason": "理由",
+      "blockers": {
+        "external-cleanup-unverified": "需要核验外部清理",
+        "catalog-or-tool-ownership-unverified": "需要核验目录或工具的归属"
       }
     },
     "accounts": {
@@ -4972,6 +5020,27 @@
         "superAdmin": "设为超级管理员",
         "submit": "新建",
         "created": "已新建账号「{name}」。"
+      },
+      "erasure": {
+        "find": "加载更多账号",
+        "off": "此部署已停用账号清除功能。",
+        "nextPage": "加载下一页以查找选定的账号。",
+        "missing": "账号列表中已找不到选定的账号。",
+        "close": "关闭",
+        "action": "清除账号",
+        "confirm": "永久清除 {name} 的账号？",
+        "cancel": "取消",
+        "warning": "此操作会立即停用账号并撤销其凭据。清除个人数据后无法恢复。",
+        "status": "账号清除进度",
+        "done": "清除已完成。",
+        "blocked": "清除受阻。请处理下列依赖项。",
+        "pending": "清除请求已排队。",
+        "running": "正在清除。",
+        "loading": "正在加载进度…",
+        "bookmark": "将此页加入书签，账号移除后仍可通过该链接查看回执。",
+        "scope": "此请求涵盖内核管理的数据。备份、外部服务商持有的记录以及他人引用的内容可能保留。",
+        "reviewEvidence": "审核清除凭据",
+        "thirdPartyContent": "其他人的会话记录仍提及此账号。这些记录不在此次清除范围内。"
       }
     },
     "orgs": {
@@ -7764,6 +7833,62 @@
       "confirmHint": "来自{source}的事件在收件箱中等你接受或拒绝。",
       "off": "从不",
       "offHint": "不运行任何内容；{source}会显示未被接受。"
+    }
+  },
+  "retention": {
+    "title": "数据保留",
+    "description": {
+      "platform": "设置组织的默认保留期限和最长保留期限。留空可关闭对应的平台保留规则。",
+      "org": "留空时沿用平台设置。组织和平台均设定期限时，以较短的期限为准。"
+    },
+    "conversationDays": "会话保留期限（天）",
+    "auditDays": "组织审计记录保留期限（天）",
+    "usageDays": "独立用量明细保留期限（天）",
+    "platformAuditDays": "平台审计记录保留期限（天）",
+    "orgHelp": "平台设置：{platform} · 当前生效期限：{effective}",
+    "off": "关闭",
+    "inherit": "沿用平台",
+    "days": "{days, number} 天",
+    "invalid": "请输入 1 到 {max, number} 之间的整数。",
+    "confirmation": {
+      "title": "缩短数据保留期限？",
+      "description": "缩短后的期限将在后续清理中生效。根据所修改的期限，清理可能会更早将不活跃会话标记为过期，或永久删除审计记录或用量明细。过期会话会在恢复保留期结束且所需的设备通知处理完毕后永久删除。",
+      "confirm": "确认缩短保留期限"
+    }
+  },
+  "modelBudgets": {
+    "title": "每月模型预算",
+    "description": "留空表示继承，零表示额度为零。未填写币种时，金额使用定价币种。",
+    "orgDefault": "组织默认预算",
+    "orgCeiling": "组织预算上限",
+    "memberDefault": "成员默认预算",
+    "memberCeiling": "成员预算上限",
+    "org": "组织预算",
+    "member": "成员预算",
+    "editMember": "{name} 的模型预算",
+    "tokens": "令牌额度",
+    "amount": "金额额度",
+    "currency": "币种",
+    "field": "{group} · {field}",
+    "concurrency": "每位成员的并发运行数",
+    "capHelp": "留空使用平台设置（{value}）。零表示不限制成员并发数。",
+    "unlimited": "无限制",
+    "effectiveOrg": "组织实际额度",
+    "effectiveMember": "成员实际额度",
+    "effectiveTokens": "令牌 · {value}",
+    "effectiveSpend": "金额 · {value}",
+    "conflict": "预算币种冲突。请统一币种后再使用模型。",
+    "usage": "本月已结算用量",
+    "usedTokens": "已用令牌 · {value}",
+    "priced": "已定价用量 · {amount} {currency}",
+    "period": "结算周期",
+    "coverage": "费用统计开始时间",
+    "incomplete": "未计入费用：{unpriced} 个未定价令牌，{unknown} 个历史价格未知的令牌",
+    "save": "保存预算",
+    "invalid": {
+      "tokens": "请输入非负整数。",
+      "amount": "请输入非负金额（整数最多 30 位，小数最多 18 位）。",
+      "currency": "请输入三位字母币种代码。"
     }
   }
 }

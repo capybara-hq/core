@@ -346,6 +346,13 @@ export const keys = {
       /** The org's settings (with the deployment's defaults and the sandbox limits). */
       orgSecurity: (cursor?: string): readonly unknown[] =>
         cursor === undefined ? [...all, "orgSecurity"] : [...all, "orgSecurity", cursor],
+      /** Under orgSettings so a policy or pricing change also refreshes every member budget. */
+      memberBudget: (accountId: string): readonly unknown[] => [
+        ...all,
+        "orgSettings",
+        "memberBudget",
+        accountId,
+      ],
       orgSettings: (): readonly unknown[] => [...all, "orgSettings"],
       /** The internal endpoints a super admin allowed the org's extension requests (org admins read). */
       networkAllowances: (): readonly unknown[] => [...all, "networkAllowances"],
@@ -755,6 +762,8 @@ export const keys = {
       /** How many items wait in the super admin's inbox (the admin sidebar's count). */
       adminInboxCount: (): readonly unknown[] => [...all, "adminInboxCount"],
       /** Every page of the accounts list (an invalidation prefix). */
+      accountErasure: (id: string): readonly unknown[] => [...all, "accountErasure", id],
+      erasureRequest: (id: string): readonly unknown[] => [...all, "erasureRequest", id],
       adminAccountsAll: (): readonly unknown[] => [...all, "adminAccounts"],
       /** A page of the accounts list: the first (`after: ""`) or the one after a cursor. */
       adminAccounts: (after = ""): readonly unknown[] => [...all, "adminAccounts", after],

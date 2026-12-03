@@ -7,7 +7,10 @@ import type {
   OrgSettingsResponse,
 } from "../../src/lib/org-settings";
 
+const RETENTION_OFF = { conversationDays: null, auditDays: null, usageDays: null };
+
 export const ORG_SETTINGS: OrgSettingsResponse = {
+  effectiveRetention: RETENTION_OFF,
   settings: {
     toolSearch: "on",
     locale: "en",
@@ -15,6 +18,7 @@ export const ORG_SETTINGS: OrgSettingsResponse = {
     automations: AUTOMATION_SETTINGS_DEFAULTS,
   },
   deployment: {
+    retention: RETENTION_OFF,
     allowedProfiles: {
       value: ["request-approval", "approve-for-me", "full-access"],
       source: "default",

@@ -14,6 +14,7 @@ import type { ModelRef } from "../../agents/definition.js";
 import type { AppendEvent, EventLog } from "../../conversations/event-log.js";
 import type { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
+import { ModelBudgetRefused } from "../../models/budget-admission.js";
 import { type ModelPurposesService, PurposeAttemptError } from "../../models/purposes.js";
 import { estimateTokens } from "../../runtime/context/tokens.js";
 import type { ConversationKindForHooks, HookRunner } from "../../runtime/hook-calls.js";
@@ -672,8 +673,8 @@ export async function reviewModelLimits(
  * Sends one prepared review call on the `review` purpose: the `model.request` policy hook, the
  * call bounded by `sandbox.review.timeoutMs` and the run's signal, `model.response`, the `usage`
  * event (a sent call that failed billed at its estimate), and the strict parse of the answer.
- * Never throws: a hook denial, a timeout, an error or an unparseable answer is `ask`, and so is an
- * `allow` on a truncated message.
+ * A budget refusal denies the action with its actionable model-facing reason. A hook denial,
+ * timeout, provider error or unparseable answer is `ask`, as is `allow` on a truncated message.
  */
 export async function callReviewModel(
   deps: ReviewClassifierDeps,
@@ -740,6 +741,9 @@ export async function callReviewModel(
       },
     );
   } catch (err) {
+    if (err instanceof ModelBudgetRefused) {
+      return { decision: "deny", reason: err.message };
+    }
     observe(deps, hookBase, sent, null, err, args.signal);
     deps.log.warn(`${outcomes.label} call failed`, {
       conversationId: args.conversationId,

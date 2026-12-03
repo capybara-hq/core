@@ -772,6 +772,27 @@ export const KernelConfigSchema = z.strictObject({
         .max(65535)
         .default(8080)
         .meta(meta({ description: "HTTP listen port" })),
+      principalRequestsPerMinute: z
+        .number()
+        .int()
+        .positive()
+        .default(600)
+        .meta(
+          meta({
+            description: "Platform-wide API requests per minute for each authenticated principal",
+          }),
+        ),
+      anonymousRequestsPerMinute: z
+        .number()
+        .int()
+        .positive()
+        .default(600)
+        .meta(
+          meta({
+            description:
+              "Platform-wide public API requests per minute for each anonymous client IP",
+          }),
+        ),
       trustProxy: z
         .preprocess(
           // Also accept a comma-separated string of addresses / CIDRs (an env value that is not JSON
@@ -842,7 +863,7 @@ export const KernelConfigSchema = z.strictObject({
           }),
         ),
     })
-    .default({ port: 8080, trustProxy: false, swagger: false }),
+    .prefault({}),
   roles: z
     .preprocess(
       // Also accept a comma-separated string (CAPYBARA_ROLES=api,worker; env values that are not
@@ -941,6 +962,18 @@ export const KernelConfigSchema = z.strictObject({
           meta({
             description:
               "Maximum model steps per agent run before the final wrap-up; 0 (the default) means no limit: a run goes on until the model stops calling tools or someone stops it",
+          }),
+        ),
+      memberRunConcurrency: z
+        .number()
+        .int()
+        .nonnegative()
+        .default(0)
+        .meta(
+          meta({
+            hot: true,
+            description:
+              "Maximum concurrent runs per member in an organization. Zero means no member cap. An organization can override the platform value.",
           }),
         ),
       wakeOnBackgroundTask: z
@@ -1052,6 +1085,7 @@ export const KernelConfigSchema = z.strictObject({
     })
     .default({
       maxSteps: 0,
+      memberRunConcurrency: 0,
       wakeOnBackgroundTask: true,
       maxRunSeconds: 0,
       streamIdleMs: 60000,
@@ -1450,6 +1484,28 @@ export const KernelConfigSchema = z.strictObject({
         ),
     })
     .prefault({} as never),
+  retention: z
+    .strictObject({
+      destructiveEnabled: z
+        .boolean()
+        .default(false)
+        .meta(
+          meta({
+            description:
+              "Allow retention and conversation purge workers to remove records after all older API and worker replicas have drained.",
+          }),
+        ),
+      erasureEnabled: z
+        .boolean()
+        .default(false)
+        .meta(
+          meta({
+            description:
+              "Enable org purge and account erasure after all older writers have drained. Purging their conversation roots also requires retention.destructiveEnabled.",
+          }),
+        ),
+    })
+    .default({ destructiveEnabled: false, erasureEnabled: false }),
   storage: z
     .strictObject({
       purgeDeletedOrgsAfterDays: z

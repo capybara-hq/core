@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ContentBlock } from "@capybara-hq/plugin-sdk";
+import type { ContentBlock, ModelUsage } from "@capybara-hq/plugin-sdk";
 import { isModelError, isRetryableKind, type Logger } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { DelayedError, type Job, type Worker } from "bullmq";
@@ -18,6 +18,9 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { type ModelBudgetErrorDetail, ModelBudgetRefused } from "../models/budget-admission.js";
+import { recordSettledModelUsage } from "../models/budget-counters.js";
+import { readPriceSnapshot } from "../models/price-snapshot.js";
 import { ModelPurposesService, PurposeAttemptError } from "../models/purposes.js";
 import { KyselyCheckpointSaver } from "../runtime/checkpointer.js";
 import { type AuditEntry, evalDeniedAudit, type HookDenial } from "../runtime/hook-calls.js";
@@ -113,6 +116,7 @@ interface EvalWorkerDeps {
 }
 
 interface Failure {
+  budget?: ModelBudgetErrorDetail;
   retryable: boolean;
   code: string;
   message: string;
@@ -165,6 +169,14 @@ export function replayLoopDeps(
 
 /** 回放出错的分类（与运行时的降级梯子同一套码）。 */
 function classify(err: unknown): Failure {
+  if (err instanceof ModelBudgetRefused || err instanceof RunError) {
+    return {
+      retryable: false,
+      code: err.code,
+      message: err.message,
+      ...(err.budgetDetail && { budget: err.budgetDetail }),
+    };
+  }
   if (err instanceof ModelRequestDenied) {
     return { retryable: false, code: err.code, message: err.message, denial: err.verdict };
   }
@@ -179,8 +191,6 @@ function classify(err: unknown): Failure {
   if (err instanceof MediaUnavailableError) {
     return { retryable: true, code: "run.storage_unavailable", message: err.message };
   }
-  // 整轮回放的 loop 失败（降级梯子已在 loop 内重试过）：沿用运行时的码
-  if (err instanceof RunError) return { retryable: false, code: err.code, message: err.message };
   // 供应商插件在请求途中被撤销 / 升级 / 重新加载：与运行时一致按可重试处理，重试时实时取到新实例
   if (isPluginUnloaded(err) || err instanceof ProviderListError) {
     return {
@@ -485,7 +495,7 @@ export class EvalWorker {
     data: EvalJobData,
     resultId: string,
     claim: string,
-    error: { code: string; message: string },
+    error: { code: string; message: string; budget?: ModelBudgetErrorDetail },
     denial?: AuditEntry,
   ): Promise<boolean> {
     const db = this.d.db;
@@ -508,7 +518,7 @@ export class EvalWorker {
   private async writeResultErrorIn(
     resultId: string,
     claim: string,
-    error: { code: string; message: string },
+    error: { code: string; message: string; budget?: ModelBudgetErrorDetail },
     denial?: AuditEntry,
   ): Promise<boolean> {
     const db = this.d.db;
@@ -631,12 +641,14 @@ export class EvalWorker {
           return;
         }
         try {
-          out = await replayStep(this.d.replay, s, call, resolved, signal);
+          out = await replayStep(this.d.replay, s, call, resolved, signal, { evalRunId: runId });
           break;
         } catch (err) {
           // 已发出的请求没有正常收完：按估算计入预算（与成功的请求走同一个原子累加，越限同样置 capped）。
           // 不以认领为条件：钱已经花出去了
-          if (err instanceof ReplayAttemptError) await consumeTokens(db, runId, err.tokens);
+          if (err instanceof ReplayAttemptError) {
+            await this.consumeDirectUsage(data.orgId, runId, err.tokens, resolved.model, err.usage);
+          }
           if (signal.aborted) throw new Aborted();
           const f = classify(err instanceof ReplayAttemptError ? err.cause : err);
           if (!f.retryable || attempt >= EVAL_MAX_RETRIES) {
@@ -655,7 +667,13 @@ export class EvalWorker {
         const entry =
           f.denial && evalDeniedAudit({ ...data, resultId: r.id, evaluation: "step" }, f.denial);
         if (
-          await this.resultError(data, r.id, claim, { code: f.code, message: f.message }, entry)
+          await this.resultError(
+            data,
+            r.id,
+            claim,
+            { code: f.code, message: f.message, ...(f.budget && { budget: f.budget }) },
+            entry,
+          )
         ) {
           return;
         }
@@ -669,7 +687,7 @@ export class EvalWorker {
         { ...b, stopReason: result.baseline.stopReason },
         { ...c, stopReason: result.candidate.stopReason },
       );
-      const outcome = await this.writeStepResultIn(runId, r.id, claim, result, diff, grade, tokens);
+      const outcome = await this.writeStepResultIn(data, r.id, claim, result, diff, grade, tokens);
       // 失去认领：这个用例已由别的执行接手，本次停下
       if (outcome === "lost") return;
       if (outcome === "capped") {
@@ -763,6 +781,7 @@ export class EvalWorker {
               denial = verdict;
             },
             maxOutputTokens: this.d.config.get().evals.judgeMaxOutputTokens,
+            budgetSite: { evalRunId: data.runId },
           },
           data.orgId,
           input,
@@ -770,7 +789,9 @@ export class EvalWorker {
         );
       } catch (err) {
         // 中止时已发出的评委请求：按估算计费（与失败的回放尝试一致）
-        if (err instanceof PurposeAttemptError) await consumeTokens(db, data.runId, err.tokens);
+        if (err instanceof PurposeAttemptError) {
+          await this.consumeDirectUsage(data.orgId, data.runId, err.tokens, err, err.usage);
+        }
         if (signal.aborted) throw new Aborted();
         throw err;
       }
@@ -782,7 +803,13 @@ export class EvalWorker {
       ) {
         break;
       }
-      const { capped } = await consumeTokens(db, data.runId, v.tokens);
+      const { capped } = await this.consumeDirectUsage(
+        data.orgId,
+        data.runId,
+        v.tokens,
+        v,
+        v.usage,
+      );
       if (capped || !(await runActive(db, data.runId))) {
         await db
           .updateTable("eval_results")
@@ -795,11 +822,13 @@ export class EvalWorker {
       await sleep(RETRY_DELAYS_MS[attempt] ?? 4000, signal);
     }
     const tokens = "error" in v ? v.tokens : usageTokens(v.usage);
-    const { capped } = await consumeTokens(db, data.runId, tokens);
+    const { capped } = await this.consumeDirectUsage(data.orgId, data.runId, tokens, v, v.usage);
     const stored =
       "error" in v
         ? {
             error: v.error,
+            ...(v.message && { message: v.message }),
+            ...(v.budget && { budget: v.budget }),
             ...(v.provider !== undefined && { provider: v.provider }),
             ...(v.model !== undefined && { model: v.model }),
           }
@@ -913,7 +942,11 @@ export class EvalWorker {
       // 下一次执行删掉这次的评测对话、从头重跑（C6）；用尽后 failed 事件把结果记 error
       if (!isReplayFailure(err)) throw err;
       const f = classify(err);
-      await this.resultError(data, resultId, claim, { code: f.code, message: f.message });
+      await this.resultError(data, resultId, claim, {
+        code: f.code,
+        message: f.message,
+        ...(f.budget && { budget: f.budget }),
+      });
       return;
     }
     if (signal.aborted) throw new Aborted();
@@ -960,13 +993,44 @@ export class EvalWorker {
     );
   }
 
+  /** Step eval and judge calls have no conversation usage event. Settle them with eval usage. */
+  @Transactional()
+  private async consumeDirectUsage(
+    orgId: string,
+    runId: string,
+    tokens: number,
+    ref: { provider?: string; model?: string },
+    usage?: ModelUsage,
+  ): Promise<{ capped: boolean }> {
+    const db = this.d.db;
+    const result = await consumeTokens(db, runId, tokens);
+    if (!usage || !ref.provider || !ref.model) return result;
+    const run = await db
+      .selectFrom("eval_runs")
+      .select(["org_id", "created_by", sql<Date>`now()`.as("settled_at")])
+      .where("id", "=", runId)
+      .where("org_id", "=", orgId)
+      .executeTakeFirst();
+    if (run) {
+      await recordSettledModelUsage(db, {
+        orgId: run.org_id,
+        accountId: run.created_by,
+        usageSourceId: runId,
+        at: run.settled_at,
+        usage,
+        snapshot: await readPriceSnapshot(db, { provider: ref.provider, model: ref.model }),
+      });
+    }
+    return result;
+  }
+
   /**
    * 写一条单步回放的结果：只在仍由本次执行认领时写结果（stalled 后被接手的旧执行不覆盖结果）。用量照样计入（请求确实
    * 发出且已付费，与失败尝试一样不以认领为条件），走同一个原子 consumeTokens。
    */
   @Transactional({ propagation: "requires_new" })
   private async writeStepResultIn(
-    runId: string,
+    { orgId, runId }: EvalJobData,
     resultId: string,
     claim: string,
     result: Awaited<ReturnType<typeof replayStep>>,
@@ -993,11 +1057,17 @@ export class EvalWorker {
       .where("claimed_by", "=", claim)
       .executeTakeFirst();
     if (Number(w.numUpdatedRows) === 0) {
-      await consumeTokens(db, runId, tokens);
+      await this.consumeDirectUsage(orgId, runId, tokens, result.candidate, result.candidate.usage);
       return "lost";
     }
     await recordOutcome(db, runId, true, this.d.config.get().evals.maxConsecutiveErrors);
-    const { capped } = await consumeTokens(db, runId, tokens);
+    const { capped } = await this.consumeDirectUsage(
+      orgId,
+      runId,
+      tokens,
+      result.candidate,
+      result.candidate.usage,
+    );
     return capped ? "capped" : "ok";
   }
 

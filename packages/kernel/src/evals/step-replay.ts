@@ -13,6 +13,7 @@ import {
   sameModel,
 } from "../conversations/selection.js";
 import type { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import type { ModelBudgetSite } from "../models/budget-admission.js";
 import type { CompactionSettingsService } from "../runtime/compaction-settings.service.js";
 import { estimateTokens } from "../runtime/context/tokens.js";
 import type { HookRunner } from "../runtime/hook-calls.js";
@@ -207,11 +208,18 @@ function withInstructions(def: AgentDefinition, instructions: string | undefined
  * `cause` 是原始错误（调用方按它分类重试）。请求发出之前的失败（解析模型、取附件）原样抛出，不计费。
  */
 export class ReplayAttemptError extends Error {
+  readonly usage: ModelUsage;
+  get tokens(): number {
+    return this.usage.inputTokens + this.usage.outputTokens;
+  }
+
   constructor(
     override readonly cause: unknown,
-    readonly tokens: number,
+    inputTokens: number,
+    outputTokens = 0,
   ) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.usage = { inputTokens, outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0 };
     this.name = "ReplayAttemptError";
   }
 }
@@ -264,6 +272,7 @@ export async function replayStep(
   call: { seq: number; step: number; assistantSeq: number },
   candidate: ResolvedCandidate,
   signal: AbortSignal,
+  budgetSite?: ModelBudgetSite,
 ): Promise<{
   baseline: { content: ContentBlock[]; stopReason: StopReason; usage: ModelUsage | null };
   candidate: ReplayOutput;
@@ -310,6 +319,7 @@ export async function replayStep(
       orgId: s.orgId,
       purpose: "eval",
       hooks: d.hooks,
+      budgetSite,
       step: call.step,
       attempt: 1,
     },
@@ -326,7 +336,7 @@ export async function replayStep(
     // 请求已发出：供应商流里不带中途用量（model-provider@2 只在 message_complete 给 usage），
     // 按估算计费——输入 = 与运行时同一个估算器，输出 = 已流出的字符数 / 4
     const input = estimateTokens(request.messages, request.system, request.tools, mediaTokens);
-    throw new ReplayAttemptError(err, input + Math.ceil(streamedChars / 4));
+    throw new ReplayAttemptError(err, input, Math.ceil(streamedChars / 4));
   }
   return {
     baseline,

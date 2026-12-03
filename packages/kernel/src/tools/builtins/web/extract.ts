@@ -11,6 +11,7 @@ import {
 import type { ModelRef } from "../../../agents/definition.js";
 import type { AppendEvent, EventLog } from "../../../conversations/event-log.js";
 import type { KernelConfigService } from "../../../infra/config/kernel-config.service.js";
+import { ModelBudgetRefused } from "../../../models/budget-admission.js";
 import { type ModelPurposesService, PurposeAttemptError } from "../../../models/purposes.js";
 import { estimateTokens } from "../../../runtime/context/tokens.js";
 import {
@@ -238,6 +239,7 @@ export async function extractAnswer(
       },
     );
   } catch (err) {
+    if (err instanceof ModelBudgetRefused) throw err;
     if (err instanceof ExtractionDenied) throw new ToolError(WEB_FETCH_DENIED_TEXT);
     observe(deps, hookBase, sent, null, err, ctx.signal);
     deps.log.warn("WebFetch extraction call failed", {

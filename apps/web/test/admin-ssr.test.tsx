@@ -7,7 +7,7 @@ import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
-import { bodyOf, json, stubApi } from "./support/api";
+import { bodyOf, json, noContent, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import {
   hydrateRouteWithCache,
@@ -615,7 +615,10 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     // ... plus the login methods (rows), the prompt suggestion switch, the compaction section (a
     // switch and four numbers, no card radios), the prompt cache switch and the sharing section (a
     // switch, a number and a list)
-    expect(document.querySelectorAll(".cb-form-section")).toHaveLength(15);
+    expect(screen.getByRole("heading", { name: en.modelBudgets.title })).toBeTruthy();
+    const retention = screen.getByRole("heading", { name: en.retention.title }).closest("section");
+    expect(retention?.querySelectorAll('[data-part="loading-field"]')).toHaveLength(4);
+    expect(document.querySelectorAll(".cb-form-section")).toHaveLength(17);
     await release();
   });
 
@@ -729,6 +732,81 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       expect(client.getQueryState(["org", "o2", "orgSettings"])?.isInvalidated).toBe(true),
     );
     expect(client.getQueryState(["deployment", "adminModels"])?.isInvalidated).toBe(true);
+  });
+
+  it("requires an explicit erasure confirmation and opens the receipt by its opaque id", async () => {
+    const receipt = {
+      id: "41c06acb-c207-4497-a74e-fb043625fdc4",
+      stage: "pending",
+      blockedReason: null,
+    };
+    const enabled = {
+      ...ROUTES,
+      "GET /api/v1/admin/accounts": () =>
+        json(200, { accounts: [ACCOUNT("a2", "Alice")], next: null, erasureEnabled: true }),
+      "POST /api/v1/admin/accounts/a2/erasure": () => json(202, receipt),
+    };
+    const calls = stubApi(enabled);
+    await renderRouteWithCache("/admin/accounts?eraseAccount=a2", enabled);
+    const dialog = screen.getByRole("dialog", { name: "Permanently erase Alice?" });
+    expect(calls).toHaveLength(0);
+    await userEvent
+      .setup()
+      .click(within(dialog).getByRole("button", { name: en.admin.accounts.erasure.action }));
+    expect(bodyOf(calls.find((call) => call.method === "POST"))).toEqual({ confirm: true });
+    expect(router.replace).toHaveBeenCalledWith(`/admin/accounts?erasure=${receipt.id}`);
+  });
+
+  it("reads a completed receipt after the account has been removed", async () => {
+    const id = "41c06acb-c207-4497-a74e-fb043625fdc4";
+    expectNoFirstPaintFetch();
+    await renderRouteWithCache(`/admin/accounts?erasure=${id}`, {
+      ...ROUTES,
+      "GET /api/v1/admin/accounts": () =>
+        json(200, { accounts: [], next: null, erasureEnabled: false }),
+      [`GET /api/v1/admin/account-erasures/${id}`]: () =>
+        json(200, {
+          id,
+          stage: "done",
+          blockedReason: null,
+          scopeBoundaries: ["third-party-conversation-content"],
+        }),
+    });
+    expect(screen.getByText(en.admin.accounts.erasure.done)).toBeTruthy();
+    expect(screen.getByText(en.admin.accounts.erasure.thirdPartyContent)).toBeTruthy();
+  });
+
+  it("records evidence from the receipt for the displayed blocker only", async () => {
+    const id = "41c06acb-c207-4497-a74e-fb043625fdc4";
+    const blocker = "catalog-or-tool-ownership-unverified";
+    const path = `/api/v1/admin/erasure-requests/${id}`;
+    let verified = false;
+    const routes = {
+      ...ROUTES,
+      [`GET ${path}`]: () =>
+        json(200, { id, stage: "pending", blockedReason: verified ? null : blocker }),
+      [`POST ${path}/external-disposition`]: () => {
+        verified = true;
+        return noContent();
+      },
+    };
+    const calls = stubApi(routes);
+    await renderRouteWithCache(`/admin/erasure-requests/${id}`, routes);
+    const t = en.admin.erasureEvidence;
+    expect(calls).toHaveLength(0);
+    expect(screen.getByRole("heading", { name: t.blockers[blocker] })).toBeTruthy();
+    const record = screen.getByRole("button", { name: t.record });
+    expect(record).toHaveProperty("disabled", true);
+    const user = userEvent.setup();
+    await user.type(screen.getByRole("textbox", { name: t.evidence }), "ops-278");
+    await user.type(screen.getByRole("textbox", { name: t.reason }), "Checked catalog ownership");
+    await user.click(record);
+    expect(bodyOf(calls.find((call) => call.method === "POST"))).toEqual({
+      blocker,
+      evidence: "ops-278",
+      reason: "Checked catalog ownership",
+    });
+    expect(await screen.findByText(t.unavailable)).toBeTruthy();
   });
 
   it("/admin/accounts: creating an account adds it to the cached list and invalidates the overview", async () => {

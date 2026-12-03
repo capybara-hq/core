@@ -8,6 +8,7 @@ import {
   Dialog,
   Field,
   Input,
+  LinkButton,
   ListPage,
   PersonName,
   Stack,
@@ -15,21 +16,25 @@ import {
   Text,
   useToast,
 } from "@capybara-hq/design";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { FormError } from "../../../../components/form-error";
 import { NoAccess } from "../../../../components/NoAccess";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
+import { useRouter } from "../../../../i18n/navigation";
 import {
   type AccountPatch,
   type AdminAccount,
   type AdminAccountsPage,
   createAdminAccount,
+  erasureReceiptHref,
+  isErasureDispositionBlocker,
+  requestAccountErasure,
   updateAdminAccount,
 } from "../../../../lib/admin";
-import { adminAccountsQuery } from "../../../../lib/query/admin";
+import { accountErasureQuery, adminAccountsQuery } from "../../../../lib/query/admin";
 import { keys } from "../../../../lib/query/keys";
 import { useAppMutation } from "../../../../lib/query/mutation";
 import { usePageQuery } from "../../../../lib/query/page-query";
@@ -53,14 +58,16 @@ const PATCH: Record<Pending["action"], AccountPatch> = {
   enable: { status: "active" },
 };
 
-export default function AdminAccountsView() {
+type ErasureSelection = { eraseAccount?: string; receipt?: string };
+
+export default function AdminAccountsView(props: ErasureSelection) {
   const gate = useAdmin();
   if (gate.kind === "pending") return null;
   if (gate.kind === "noAccess") return <NoAccess need={gate.need} />;
-  return <AdminAccounts />;
+  return <AdminAccounts {...props} />;
 }
 
-function AdminAccounts() {
+function AdminAccounts(props: ErasureSelection) {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
   const t = useTranslations("admin.accounts");
@@ -77,7 +84,7 @@ function AdminAccounts() {
       />
     );
   }
-  return <Accounts header={header} first={read.data} />;
+  return <Accounts header={header} first={read.data} {...props} />;
 }
 
 type T = ReturnType<typeof useTranslations<"admin.accounts">>;
@@ -110,11 +117,14 @@ const accountColumns = (t: T): Column<AdminAccount>[] => [
 function Accounts({
   header,
   first,
-}: {
+  eraseAccount,
+  receipt,
+}: ErasureSelection & {
   header: { path: { label: string; href?: string }[]; title: string };
   first: AdminAccountsPage;
 }) {
   const t = useTranslations("admin.accounts");
+  const router = useRouter();
   const errorMessage = useErrorMessage();
   const qc = useQueryClient();
   // Later pages belong to the first page they continue (a newer first page starts over).
@@ -153,6 +163,16 @@ function Accounts({
     setMore({ source: nextFirst, pages: pages.map(swap) });
   };
 
+  const eraseTarget = first.erasureEnabled && rows.find((a) => a.id === eraseAccount);
+  const closeErasure = () => router.replace("/admin/accounts");
+  const erase = useAppMutation({
+    fn: requestAccountErasure,
+    invalidates: () => [keys.deployment().adminAccountsAll(), keys.deployment().platformAuditAll()],
+    onSuccess: (result) => {
+      qc.setQueryData(accountErasureQuery(result.id).queryKey, result);
+      router.replace(`/admin/accounts?erasure=${encodeURIComponent(result.id)}`);
+    },
+  });
   const columns = accountColumns(t);
   return (
     <ListPage
@@ -199,6 +219,18 @@ function Accounts({
                   label: t("menu.enable"),
                   onSelect: () => setPending({ account: a, action: "enable" }),
                 },
+            ...(first.erasureEnabled
+              ? [
+                  {
+                    label: t("erasure.action"),
+                    danger: true,
+                    onSelect: () => {
+                      erase.reset();
+                      router.push(`/admin/accounts?eraseAccount=${encodeURIComponent(a.id)}`);
+                    },
+                  },
+                ]
+              : []),
           ];
         }}
         onLoadMore={loadMore}
@@ -206,6 +238,69 @@ function Accounts({
         loadingMore={loadingMore}
         loadMoreError={moreError}
       />
+      {receipt ? (
+        <ErasureStatus id={receipt} onClose={closeErasure} />
+      ) : eraseTarget ? (
+        <Dialog
+          open
+          danger
+          initialFocus="cancel"
+          title={t("erasure.confirm", { name: eraseTarget.displayName })}
+          onOpenChange={(open) => {
+            if (!open && !erase.isPending) closeErasure();
+          }}
+          footer={
+            <>
+              <Button variant="ghost" disabled={erase.isPending} onClick={closeErasure}>
+                {t("erasure.cancel")}
+              </Button>
+              <Button
+                variant="danger-solid"
+                loading={erase.isPending}
+                onClick={() => erase.mutate(eraseTarget.id)}
+              >
+                {t("erasure.action")}
+              </Button>
+            </>
+          }
+        >
+          <Stack gap={8}>
+            <Text variant="prose">{t("erasure.warning")}</Text>
+            {erase.error && <FormError message={errorMessage(erase.error)} />}
+          </Stack>
+        </Dialog>
+      ) : eraseAccount ? (
+        <Dialog
+          open
+          title={t("erasure.action")}
+          onOpenChange={(open) => {
+            if (!open) closeErasure();
+          }}
+          footer={
+            <>
+              <Button variant="ghost" onClick={closeErasure}>
+                {t("erasure.close")}
+              </Button>
+              {first.erasureEnabled && next !== null && (
+                <Button loading={loadingMore} onClick={loadMore}>
+                  {t("erasure.find")}
+                </Button>
+              )}
+            </>
+          }
+        >
+          <Text variant="prose">
+            {t(
+              !first.erasureEnabled
+                ? "erasure.off"
+                : next !== null
+                  ? "erasure.nextPage"
+                  : "erasure.missing",
+            )}
+          </Text>
+          {moreError && <FormError message={moreError} />}
+        </Dialog>
+      ) : null}
       {pending !== null && (
         <ConfirmDialog
           pending={pending}
@@ -299,6 +394,59 @@ function ConfirmDialog({
       <Stack gap={8}>
         <Text variant="prose">{t(`confirm.${action}Hint`, { name })}</Text>
         {error !== null && <FormError message={error} />}
+      </Stack>
+    </Dialog>
+  );
+}
+
+function ErasureStatus({ id, onClose }: { id: string; onClose(): void }) {
+  const t = useTranslations("admin.accounts.erasure");
+  const message = useErrorMessage();
+  const query = useQuery({
+    ...accountErasureQuery(id),
+    refetchInterval: (q) => (q.state.error || q.state.data?.stage === "done" ? false : 5000),
+  });
+  const data = query.data;
+  return (
+    <Dialog
+      open
+      title={t("status")}
+      footer={
+        <Button variant="ghost" onClick={onClose}>
+          {t("close")}
+        </Button>
+      }
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <Stack gap={8}>
+        {query.error ? (
+          <FormError message={message(query.error)} />
+        ) : (
+          <Text variant="prose">
+            {data
+              ? t(
+                  data.stage === "done"
+                    ? "done"
+                    : data.blockedReason
+                      ? "blocked"
+                      : data.stage === "pending"
+                        ? "pending"
+                        : "running",
+                )
+              : t("loading")}
+          </Text>
+        )}
+        {!query.error && data?.blockedReason && <Text variant="small">{data.blockedReason}</Text>}
+        {!query.error && data?.blockedReason && isErasureDispositionBlocker(data.blockedReason) && (
+          <LinkButton href={erasureReceiptHref(id)}>{t("reviewEvidence")}</LinkButton>
+        )}
+        {data?.scopeBoundaries?.includes("third-party-conversation-content") && (
+          <Text variant="prose">{t("thirdPartyContent")}</Text>
+        )}
+        <Text variant="prose">{t("bookmark")}</Text>
+        <Text variant="prose">{t("scope")}</Text>
       </Stack>
     </Dialog>
   );

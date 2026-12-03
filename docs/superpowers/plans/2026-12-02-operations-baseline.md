@@ -75,13 +75,15 @@ Do not reserve numbers for this plan. Keep applied migrations immutable.
   templates. Add en/zh errors, shared-schema Platform operations for new routes, and parity
   coverage. Regenerate config docs and align stale default values in the sub-agents spec
   with the existing zero run defaults.
-- [ ] Add monthly org/member counter tables with dark org policies. Update the counters in
-  the existing usage-write transactions for fresh live usage. Cover write rollback,
+- [ ] Add monthly org/member counter tables with dark org policies. Use 16 org shards per
+  pricing bucket, keep member rows keyed by account, and sum org shards on reads. Update the
+  counters in the existing usage-write transactions for fresh live usage. Cover concurrent
+  appends to distinct org shards, write rollback,
   duplicate event writes, copied replay seeds, trusted member attribution, unknown and
   zero prices, independent currency buckets, UTC rollover and partial coverage during
   a mixed-version rollout. Show that conversation purge leaves settled totals intact.
-- [ ] Check settled totals at the common live model entry in `runtime/providers.ts`. Cover
-  the fully unconfigured path, independently configured token and spend limits, org and member
+- [ ] Check settled totals at the common live model entry in `runtime/providers.ts`. Cache
+  settings across replicas and evict after budget writes commit. Cover the warmed unconfigured path, independently configured token and spend limits, org and member
   rejection, actionable localized errors, failure to read totals and currency mismatch with
   same-period correction. Test two replicas admitting calls below the threshold, then refusing
   the next call once committed usage reaches it. Include retries, fallbacks, policy denial,
@@ -119,7 +121,7 @@ Do not reserve numbers for this plan. Keep applied migrations immutable.
 
 ## PR 4. Org purge and account erasure
 
-- [ ] Record a reviewed table-by-table and external-resource deletion map in this PR.
+- [ ] Record the reviewed [table-by-table and external-resource deletion map](2026-12-03-erasure-deletion-map.md) in this PR.
   Derive the inventory from `pg_catalog`, actual schema and ownership code. Make each
   disposition explicit (delete, transfer, redact, or wait for verified cleanup). Use a
   fixture with live rows for every blocking dependency and representative text/JSON
@@ -128,8 +130,11 @@ Do not reserve numbers for this plan. Keep applied migrations immutable.
   `identity/accounts.ts` and admin accounts surface. Add tenant-scoped progress, sensitive
   routes and schema-derived Platform operations with human confirmation handoffs. Cover
   final-admin/owner guards, no reactivation, disabled credentials, platform/tenant auth,
-  idempotent requests and visible external cleanup blockers. Verify that account erasure
-  removes member counters and preserves settled totals for surviving orgs.
+  idempotent requests and visible external cleanup blockers. Let a super admin in a human
+  session record evidence for the exact current blocker from its receipt. Audit the action
+  and owe a new generation in the same transaction. Verify that account erasure removes member
+  counters and preserves settled totals for surviving orgs. Test that a mention in another
+  person’s append-only conversation is reported in the receipt and does not block finalization.
 - [ ] Stage bounded cleanup with `storage/purge.ts`, `files/blob-sweep.job.ts`, and the
   existing device and extension lifecycle paths. Give fenced deleted orgs an explicit scoped
   blob-sweep entry and cover its sequencing with the legacy prefix purge. Test object store removal

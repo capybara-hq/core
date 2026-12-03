@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import { CatalogModule } from "../catalog/catalog.module.js";
 import { EventLogModule } from "../conversations/event-log.js";
+import { ErasureModule } from "../erasure/erasure.module.js";
 import { EvalBudgetModule } from "../evals/budget.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { LifecycleHooksModule } from "../extensions/lifecycle-hooks.js";
@@ -10,6 +11,7 @@ import { PlatformModule } from "../platform/platform.module.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { RuntimeModule } from "../runtime/runtime.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
+import { StorageModule } from "../storage/storage.module.js";
 import { ToolsModule } from "../tools/tools.module.js";
 import { DirectorySync } from "./directory-sync.js";
 import { InvitationsService } from "./invitations.service.js";
@@ -29,6 +31,8 @@ import { OrgSettingsModule } from "./settings.service.js";
 @Module({
   imports: [
     IdentityModule,
+    ErasureModule,
+    StorageModule,
     // offboarding publishes the events it cancelled
     EventLogModule,
     OrgLockModule,

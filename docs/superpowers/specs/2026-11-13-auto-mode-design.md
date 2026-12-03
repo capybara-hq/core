@@ -266,7 +266,8 @@ others; absent = no classifier). Input: the command, the cwd, the mode, the last
 the root conversation (what the person asked for), and the rule hits. Never the agent's reasoning
 or text, which a prompt injection controls **(designer's call, the same split as Claude Code's
 auto mode)**. Output: `allow` / `ask` / `deny` and a one-sentence reason. Bounded: 1,500 input tokens
-of messages, a 10 s timeout; a timeout, an error or an unparseable answer is **ask**.
+of messages, a 10 s timeout. A monthly model budget refusal denies the action with the
+refusal reason. A timeout, other provider error or unparseable answer is **ask**.
 
 Without a `review` model the classifier step is skipped and **unsure** becomes **ask**.
 

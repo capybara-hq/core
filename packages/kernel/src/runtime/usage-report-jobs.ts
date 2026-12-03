@@ -1,6 +1,8 @@
 import { Inject, Injectable, Module } from "@nestjs/common";
+import { sql } from "kysely";
 import type { ConversationEvent } from "../conversations/events.js";
 import { UsageSubscribers, UsageSubscribersModule } from "../extensions/usage-subscribers.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
@@ -56,6 +58,7 @@ export class UsageReportJobs {
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     @Inject(UsageSubscribers) private readonly subscribers: Pick<UsageSubscribers, "any">,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
   ) {}
 
   /**
@@ -71,14 +74,11 @@ export class UsageReportJobs {
       .selectFrom("conversations")
       .select("org_id")
       .where("id", "=", conversationId)
-      .executeTakeFirst();
+      .executeTakeFirstOrThrow();
     for (const e of usage) {
-      await this.outbox.add<UsageReportJob>({
-        queue: USAGE_REPORT_QUEUE,
-        name: USAGE_REPORT_JOB,
-        jobId: usageReportJobId(conversationId, e.seq),
-        data: { conversationId, seq: e.seq },
-        ...(conv !== undefined && { orgId: conv.org_id }),
+      await this.owe(conv.org_id, usageReportJobId(conversationId, e.seq), {
+        conversationId,
+        seq: e.seq,
       });
     }
   }
@@ -86,12 +86,34 @@ export class UsageReportJobs {
   /** Owes the delivery of one `model_usage` row (job `usage-model-<rowId>`). */
   @Transactional({ propagation: "mandatory" })
   async oweModelUsage(usageId: string, orgId: string): Promise<void> {
-    if (!(await this.subscribers.any())) return;
+    if (await this.subscribers.any()) {
+      await this.owe(orgId, modelUsageJobId(usageId), { usageId });
+    } else if (this.config.get().retention.erasureEnabled) {
+      // Erasure must distinguish an intentionally unreported row from a lost legacy delivery.
+      await this.kdb
+        .updateTable("model_usage")
+        .set({ reported_at: sql<Date>`now()` })
+        .where("org_id", "=", orgId)
+        .where("id", "=", usageId)
+        .execute();
+    }
+  }
+
+  private async owe(orgId: string, jobId: string, data: UsageReportJob) {
+    // Enable tracking after all reporters support settlement. An older reporter would leave
+    // every successfully delivered obligation outstanding.
+    if (this.config.get().retention.destructiveEnabled) {
+      await this.kdb
+        .insertInto("usage_report_obligations")
+        .values({ org_id: orgId, job_id: jobId })
+        .onConflict((oc) => oc.columns(["org_id", "job_id"]).doNothing())
+        .execute();
+    }
     await this.outbox.add<UsageReportJob>({
       queue: USAGE_REPORT_QUEUE,
       name: USAGE_REPORT_JOB,
-      jobId: modelUsageJobId(usageId),
-      data: { usageId },
+      jobId,
+      data,
       orgId,
     });
   }

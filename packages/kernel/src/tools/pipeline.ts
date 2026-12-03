@@ -5238,7 +5238,13 @@ export class ToolPipeline {
     if (e instanceof DeviceAccessError) return { kind: "error", message: e.message };
     // an extension tool's ctx.models.embed denied by a policy hook (spec B §5.4): the model sees the
     // deny text (sanitized reason), as for a denied tool call, not a generic failure
-    if (e instanceof ApiError && e.code === "model.hook_denied") {
+    if (
+      e instanceof ApiError &&
+      (e.code === "model.hook_denied" ||
+        e.code === "model.budget_exceeded" ||
+        e.code === "model.budget_currency_mismatch" ||
+        e.code === "model.budget_unavailable")
+    ) {
       return { kind: "error", message: e.message };
     }
     // 提供工具的插件实例在调用进行中被撤销（停用 / 升级），排空时限到后中止（C17）

@@ -4,6 +4,13 @@ import type { FastifyRequest } from "fastify";
 /** The counting window of every credential throttler, ms (first attempt starts it). */
 export const CREDENTIAL_WINDOW_MS = 900_000;
 
+/** Deployment-wide quota shared across the Nest API routes. */
+export const API_DEFAULT_THROTTLER = {
+  name: "api-default",
+  ttl: 60_000,
+  message: "Too many requests; try again later",
+} as const;
+
 /** A named throttler: a limit over a tracker, answering 429 `auth.rate_limited` with `message`. */
 export interface NamedThrottler {
   name: string;

@@ -4,12 +4,14 @@ import {
   type Column,
   DataTable,
   formatCompact,
+  formatDateTime,
   OverviewSection,
   Stack,
   Subsection,
   Text,
   TextLink,
   TrendChart,
+  useTimeZone,
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
@@ -111,6 +113,7 @@ export function UsageSection() {
 
 function UsageWeek({ week, t }: { week: AdminUsageWeek; t: T }) {
   const locale = useLocale();
+  const zone = useTimeZone();
   const compact = (n: number) => formatCompact(n, locale);
   const coverageText = (cost: UsageCost) =>
     formatUsageCoverage(cost, (key, count) => t(key, { count }));
@@ -123,6 +126,7 @@ function UsageWeek({ week, t }: { week: AdminUsageWeek; t: T }) {
   };
   const coverage = coverageText(week.cost);
   const columns = rankColumns(t, { compact, costText });
+  const { usageIncompleteSince, runsIncompleteSince } = week.retentionCoverage ?? {};
   const days = week.days;
   const tokens = days.map(dayTokens);
   const images = days.reduce((n, day) => n + day.images, 0);
@@ -137,6 +141,16 @@ function UsageWeek({ week, t }: { week: AdminUsageWeek; t: T }) {
   ];
   return (
     <Stack gap={16}>
+      {usageIncompleteSince && (
+        <Text variant="prose" tone="warn" icon="circle-alert">
+          {t("usageIncomplete", { date: formatDateTime(usageIncompleteSince, "full", zone) })}
+        </Text>
+      )}
+      {runsIncompleteSince && (
+        <Text variant="prose" tone="warn" icon="circle-alert">
+          {t("runsIncomplete", { date: formatDateTime(runsIncompleteSince, "full", zone) })}
+        </Text>
+      )}
       <Stack gap={8}>
         <TrendChart
           label={t("chart")}

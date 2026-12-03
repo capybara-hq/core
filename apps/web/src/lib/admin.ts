@@ -2,6 +2,7 @@ import type { ExtensionStatus } from "./admin-extensions";
 import { apiFetch } from "./api";
 import type { LocalizedName } from "./catalog";
 import type { CompactionSettings, CompactionSettingsPatch } from "./compaction";
+import type { PlatformBudgets } from "./model-budgets";
 import type {
   DeviceNetworkMode,
   DeviceSandboxSource,
@@ -10,6 +11,7 @@ import type {
 } from "./org-settings";
 import type { DeviceProjectReach, PermissionProfile } from "./permissions";
 import { DEFAULT_PLATFORM_NAME } from "./platform-icons";
+import type { PlatformRetention } from "./retention";
 import type { UiArrangementEntry } from "./ui";
 import type { UsageCost } from "./usage-cost";
 
@@ -145,6 +147,12 @@ export interface AdminHealthQueue {
 /** A source the kernel could not read right now (its numbers are null). */
 export type AdminHealthSource = "redis" | "database";
 
+export interface AdminRetentionBlocker {
+  workId: string;
+  orgId: string | null;
+  reason: string;
+}
+
 /**
  * `GET /admin/overview/health` (kernel `admin/health.service.ts`): the kernel version, the live
  * replicas and their roles, the kernel queues, and channel, device and sandbox counts. Each
@@ -152,6 +160,7 @@ export type AdminHealthSource = "redis" | "database";
  * the sources.
  */
 export interface AdminHealth {
+  retentionBlockers: AdminRetentionBlocker[] | null;
   kernel: { version: string };
   /** Live replicas, oldest start first. */
   replicas: AdminHealthReplica[] | null;
@@ -221,6 +230,7 @@ export interface AdminUsageOrg {
  * that used the most tokens, the rest summed in `otherOrgs`.
  */
 export interface AdminUsageWeek {
+  retentionCoverage: { usageIncompleteSince: string | null; runsIncompleteSince: string | null };
   from: string;
   to: string;
   tz: string;
@@ -306,6 +316,8 @@ export type CustomPolicy = "allow" | "deny";
 
 /** 部署设置（`GET /admin/settings`）。 */
 export interface DeploymentSettings {
+  retention: PlatformRetention;
+  modelBudgets?: PlatformBudgets;
   orgCreation: "anyone" | "super_admin";
   runConcurrencyOverrides: Record<string, number>;
   priceCurrency: string;
@@ -465,6 +477,8 @@ export const CLIENT_EXTENSIONS_DEFAULT: ClientExtensionsSetting = { enabled: tru
 export type DeploymentSettingsPatch = Partial<
   Omit<
     DeploymentSettings,
+    | "retention"
+    | "modelBudgets"
     | "runConcurrencyOverrides"
     | "sandboxLimitOverrides"
     | "subagentLimitOverrides"
@@ -482,6 +496,9 @@ export type DeploymentSettingsPatch = Partial<
     | "promptSuggestions"
   >
 > & {
+  retention?: Partial<PlatformRetention>;
+  confirmRetentionShortening?: true;
+  modelBudgets?: PlatformBudgets | null;
   /** `allow` / `deny`; null clears the stored choice (back to deny). */
   externalSharing?: "allow" | "deny" | null;
   /** 1..365 days; null clears the stored choice (back to 30). */
@@ -532,6 +549,7 @@ const json = (method: string, body: unknown): RequestInit => ({
 
 /** One page of accounts. */
 export interface AdminAccountsPage {
+  erasureEnabled?: boolean;
   accounts: AdminAccount[];
   next: string | null;
 }
@@ -602,6 +620,52 @@ export const listAdminAccounts = (after?: string) =>
   apiFetch<AdminAccountsPage>(
     `/api/v1/admin/accounts?limit=200${after === undefined ? "" : `&after=${encodeURIComponent(after)}`}`,
   );
+
+export interface AccountErasureReceipt {
+  id: string;
+  stage: string;
+  blockedReason: string | null;
+  scopeBoundaries?: readonly string[];
+}
+
+export type ErasureDispositionBlocker =
+  | "external-cleanup-unverified"
+  | "catalog-or-tool-ownership-unverified";
+
+export function isErasureDispositionBlocker(
+  value: string | null,
+): value is ErasureDispositionBlocker {
+  return (
+    value === "external-cleanup-unverified" || value === "catalog-or-tool-ownership-unverified"
+  );
+}
+
+export const erasureReceiptHref = (id: string) =>
+  `/admin/erasure-requests/${encodeURIComponent(id)}`;
+
+export interface ErasureDispositionInput {
+  blocker: ErasureDispositionBlocker;
+  reason: string;
+  evidence: string;
+}
+
+export const getErasureRequest = (id: string) =>
+  apiFetch<AccountErasureReceipt>(`/api/v1/admin/erasure-requests/${encodeURIComponent(id)}`);
+
+export const recordErasureDisposition = (id: string, input: ErasureDispositionInput) =>
+  apiFetch<void>(
+    `/api/v1/admin/erasure-requests/${encodeURIComponent(id)}/external-disposition`,
+    json("POST", input),
+  );
+
+export const requestAccountErasure = (id: string) =>
+  apiFetch<AccountErasureReceipt>(
+    `/api/v1/admin/accounts/${encodeURIComponent(id)}/erasure`,
+    json("POST", { confirm: true as const }),
+  );
+
+export const getAccountErasure = (id: string) =>
+  apiFetch<AccountErasureReceipt>(`/api/v1/admin/account-erasures/${encodeURIComponent(id)}`);
 
 export const createAdminAccount = (input: NewAccountInput) =>
   apiFetch<{ account: AdminAccount }>("/api/v1/admin/accounts", json("POST", input));

@@ -1,3 +1,4 @@
+import { EventEmitter, once } from "node:events";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -5,19 +6,28 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { ErasureRequests } from "../../src/erasure/requests.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import type { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { SessionService } from "../../src/identity/sessions.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
+import { MembersService } from "../../src/orgs/members.service.js";
 import type { OrgsService } from "../../src/orgs/orgs.service.js";
 import { OrgQuota, orgRunLimit } from "../../src/runtime/quota.js";
 import { PermissionConfigPublication } from "../../src/sandbox/permission-config-publication.js";
 import { HTML_CDN_ALLOWLIST_DEFAULT } from "../../src/shares/settings.js";
 import { truncateTables } from "../helpers/db.js";
 import { asUser, cookieJar, setCookies } from "../helpers/http.js";
-import { accountsFor, apiTokensFor, orgsFor, settingsFor } from "../helpers/identity.js";
-import { startKernel, type TestKernel } from "../helpers/runs.js";
+import {
+  accountsFor,
+  apiTokensFor,
+  externalFor,
+  orgsFor,
+  settingsFor,
+} from "../helpers/identity.js";
+import { startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
 
 let pgc: TestContainer;
 let rd: TestContainer;
@@ -565,6 +575,13 @@ describe("超级管理员端点", () => {
       orgCreation: "anyone",
       runConcurrencyOverrides: {},
       uiArrangement: {},
+      retention: {
+        conversationDays: null,
+        auditDays: null,
+        usageDays: null,
+        platformAuditDays: null,
+      },
+      modelBudgets: {},
       priceCurrency: "USD",
       sandboxLimitOverrides: {},
       subagentLimitOverrides: {},
@@ -593,6 +610,13 @@ describe("超级管理员端点", () => {
       orgCreation: "super_admin",
       runConcurrencyOverrides: {},
       uiArrangement: {},
+      retention: {
+        conversationDays: null,
+        auditDays: null,
+        usageDays: null,
+        platformAuditDays: null,
+      },
+      modelBudgets: {},
       priceCurrency: "USD",
       sandboxLimitOverrides: {},
       subagentLimitOverrides: {},
@@ -641,6 +665,13 @@ describe("超级管理员端点", () => {
       orgCreation: "anyone",
       runConcurrencyOverrides: { orgA: 1, orgB: 5 },
       uiArrangement: {},
+      retention: {
+        conversationDays: null,
+        auditDays: null,
+        usageDays: null,
+        platformAuditDays: null,
+      },
+      modelBudgets: {},
       priceCurrency: "USD",
       sandboxLimitOverrides: {},
       subagentLimitOverrides: {},
@@ -677,6 +708,13 @@ describe("超级管理员端点", () => {
       orgCreation: "anyone",
       runConcurrencyOverrides: { orgB: 5, orgC: 2 },
       uiArrangement: {},
+      retention: {
+        conversationDays: null,
+        auditDays: null,
+        usageDays: null,
+        platformAuditDays: null,
+      },
+      modelBudgets: {},
       priceCurrency: "USD",
       sandboxLimitOverrides: {},
       subagentLimitOverrides: {},
@@ -714,6 +752,13 @@ describe("超级管理员端点", () => {
       orgCreation: "anyone",
       runConcurrencyOverrides: { orgB: 5, orgC: 2 },
       uiArrangement: {},
+      retention: {
+        conversationDays: null,
+        auditDays: null,
+        usageDays: null,
+        platformAuditDays: null,
+      },
+      modelBudgets: {},
       priceCurrency: "USD",
       sandboxLimitOverrides: {},
       subagentLimitOverrides: {},
@@ -1200,5 +1245,290 @@ describe("启动提示", () => {
     } finally {
       await second.kk.close();
     }
+  });
+});
+
+describe("account erasure admission", () => {
+  function enableErasure() {
+    const service = k.app.get(KernelConfigService);
+    const cfg = service.get();
+    return vi.spyOn(service, "get").mockReturnValue({
+      ...cfg,
+      retention: { ...cfg.retention, destructiveEnabled: true, erasureEnabled: true },
+    });
+  }
+
+  it("requires a confirmed human admin session, deduplicates admission, and permanently fences credentials", async () => {
+    const admin = await accounts.createLocal({ ...setupBody(), superAdmin: true });
+    const target = await accounts.createLocal({
+      login: "target",
+      password: PW,
+      displayName: "Private name",
+    });
+    const req = await session("root");
+    const memberReq = await session("target");
+    const adminPat = await tokens.createPersonal(admin.id, { name: "automation" });
+    const targetPat = await tokens.createPersonal(target.id, { name: "personal" });
+    const url = `/api/v1/admin/accounts/${target.id}/erasure`;
+    const gate = enableErasure();
+    try {
+      expect((await req({ method: "POST", url, payload: {} })).statusCode).toBe(400);
+      expect(
+        (await memberReq({ method: "POST", url, payload: { confirm: true } })).statusCode,
+      ).toBe(403);
+      const pat = await k.http.inject({
+        method: "POST",
+        url,
+        payload: { confirm: true },
+        headers: { authorization: `Bearer ${adminPat.token}` },
+      });
+      expect(errCode(pat)).toBe("auth.session_required");
+      const admit = () => req({ method: "POST", url, payload: { confirm: true } });
+      const result = await Promise.all([admit(), admit()]);
+      expect(result.map((r) => r.statusCode)).toEqual([202, 202]);
+      const targetSession = await db
+        .selectFrom("sessions")
+        .select("id")
+        .where("account_id", "=", target.id)
+        .executeTakeFirstOrThrow();
+      expect(await redis.get(`capk:revoked-sid:${targetSession.id}`)).toBe("1");
+      const receipt = result[0].json();
+      expect(result[1].json().id).toBe(receipt.id);
+      expect(Object.keys(receipt).sort()).toEqual([
+        "blockedReason",
+        "completedAt",
+        "dueAt",
+        "id",
+        "kind",
+        "scopeBoundaries",
+        "stage",
+      ]);
+      const status = await req({
+        method: "GET",
+        url: `/api/v1/admin/account-erasures/${receipt.id}`,
+      });
+      expect(status.json().id).toBe(receipt.id);
+      expect((await memberReq({ method: "GET", url: "/api/v1/me" })).statusCode).toBe(401);
+      expect(
+        (
+          await k.http.inject({
+            method: "GET",
+            url: "/api/v1/me",
+            headers: { authorization: `Bearer ${targetPat.token}` },
+          })
+        ).statusCode,
+      ).toBe(401);
+      await expect(tokens.createPersonal(target.id, { name: "late" })).rejects.toMatchObject({
+        code: "conflict",
+      });
+      await expect(
+        accounts.updateAccount(target.id, { status: "active" }, admin.id),
+      ).rejects.toMatchObject({ code: "conflict" });
+    } finally {
+      gate.mockRestore();
+    }
+  });
+
+  it("a bind waiting on erasure admission rechecks the committed account fence", async () => {
+    await accounts.createLocal({ ...setupBody(), superAdmin: true });
+    const target = await accounts.createLocal({
+      login: "target",
+      password: PW,
+      displayName: "Target",
+    });
+    const admin = await session("root");
+    const gate = enableErasure();
+    const events = new EventEmitter();
+    const entered = once(events, "entered");
+    const release = once(events, "release");
+    const enqueue = ErasureRequests.prototype.enqueue;
+    const paused = vi
+      .spyOn(ErasureRequests.prototype, "enqueue")
+      .mockImplementation(async function (this: ErasureRequests, kind, id) {
+        events.emit("entered");
+        await release;
+        return enqueue.call(this, kind, id);
+      });
+    const admission = admin({
+      method: "POST",
+      url: `/api/v1/admin/accounts/${target.id}/erasure`,
+      payload: { confirm: true },
+    });
+    try {
+      await Promise.race([
+        entered,
+        admission.then(() => {
+          throw new Error("Admission did not reach the request transaction");
+        }),
+      ]);
+      const link = externalFor(db).link(target.id, {
+        source: "example:tenant",
+        tenantId: "tenant",
+        externalId: "late",
+        displayName: "Late",
+        emailVerified: false,
+      });
+      const rejection = expect(link).rejects.toMatchObject({ code: "conflict" });
+      await waitFor(async () => {
+        const r = await sql<{
+          waiting: boolean;
+        }>`select exists (select 1 from pg_stat_activity where datname=current_database() and wait_event_type='Lock' and query ilike '%erasure_requested%for share%') as waiting`.execute(
+          raw,
+        );
+        return r.rows[0]?.waiting;
+      });
+      events.emit("release");
+      expect((await admission).statusCode).toBe(202);
+      await rejection;
+      expect(await externalFor(db).findAccount("example:tenant", "late")).toBeUndefined();
+    } finally {
+      events.emit("release");
+      paused.mockRestore();
+      gate.mockRestore();
+    }
+  });
+
+  it("serializes the erasure of two owners and preserves the last active super admin", async () => {
+    const admin = await accounts.createLocal({ ...setupBody(), superAdmin: true });
+    const req = await session("root");
+    const owner = (login: string) =>
+      accounts.createLocal({ login, password: PW, displayName: login });
+    const owners = await Promise.all([owner("one"), owner("two")]);
+    const org = await orgs.create({ name: "Surviving org" }, owners[0]);
+    await db
+      .insertInto("memberships")
+      .values({ org_id: org.id, account_id: owners[1].id, role: "owner" })
+      .execute();
+    const gate = enableErasure();
+    try {
+      const admit = (id: string) =>
+        req({
+          method: "POST",
+          url: `/api/v1/admin/accounts/${id}/erasure`,
+          payload: { confirm: true },
+        });
+      expect(errCode(await admit(admin.id))).toBe("account.last_super_admin");
+      const results = await Promise.all(owners.map((a) => admit(a.id)));
+      expect(results.map((r) => r.statusCode).sort()).toEqual([202, 409]);
+      expect(results.filter((r) => r.statusCode === 409).map(errCode)).toEqual(["org.last_owner"]);
+      const [erasing, remaining] =
+        results[0]?.statusCode === 202 ? owners : ([owners[1], owners[0]] as const);
+      const members = k.app.get(MembersService);
+      await expect(
+        withOrgScope(org.id, () => members.transferOwnership(org.id, remaining.id, erasing.id)),
+      ).rejects.toMatchObject({ code: "conflict" });
+      await expect(
+        withOrgScope(org.id, () => members.changeRole(org.id, remaining.id, "admin", remaining.id)),
+      ).rejects.toMatchObject({ code: "org.last_owner" });
+      await expect(orgs.create({ name: "Late org" }, erasing)).rejects.toMatchObject({
+        code: "conflict",
+      });
+    } finally {
+      gate.mockRestore();
+    }
+  });
+
+  it("refuses acceptance until the rollout gate opens", async () => {
+    const admin = await accounts.createLocal({ ...setupBody(), superAdmin: true });
+    const req = await session("root");
+    const res = await req({
+      method: "POST",
+      url: `/api/v1/admin/accounts/${admin.id}/erasure`,
+      payload: { confirm: true },
+    });
+    expect(res.statusCode).toBe(409);
+    expect((await accounts.get(admin.id))?.status).toBe("active");
+  });
+});
+
+describe("erasure evidence", () => {
+  it("requires a super-admin session and releases only the exact blocker with an audit", async () => {
+    const admin = await accounts.createLocal({ ...setupBody(), superAdmin: true });
+    const member = await accounts.createLocal({
+      login: "operator-fixture",
+      password: PW,
+      displayName: "Member",
+    });
+    const adminReq = await session("root");
+    const memberReq = await session("operator-fixture");
+    const token = await tokens.createPersonal(admin.id, { name: "fixture PAT" });
+    const org = await orgs.create({ name: "Awaiting cleanup" }, member);
+    await db.updateTable("orgs").set({ deleted_at: sql`now()` }).where("id", "=", org.id).execute();
+    const work = await db
+      .insertInto("data_erasure_requests")
+      .values({
+        kind: "org",
+        org_id: org.id,
+        target_id: org.id,
+        stage: "pending",
+        blocked_reason: "catalog-or-tool-ownership-unverified",
+        due_at: sql`now() + interval '1 day'`,
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const status = `/api/v1/admin/erasure-requests/${work.id}`;
+    const url = `${status}/external-disposition`;
+    const payload = {
+      blocker: "catalog-or-tool-ownership-unverified",
+      reason: "Checked shared tool and catalog references",
+      evidence: "operator-review-278",
+    };
+    expect((await adminReq({ method: "GET", url: status })).json()).toMatchObject({
+      id: work.id,
+      kind: "org",
+      stage: "pending",
+      blockedReason: payload.blocker,
+    });
+    expect((await memberReq({ method: "POST", url, payload })).statusCode).toBe(403);
+    expect(
+      errCode(
+        await k.http.inject({
+          method: "POST",
+          url,
+          payload,
+          headers: { authorization: `Bearer ${token.token}` },
+        }),
+      ),
+    ).toBe("auth.session_required");
+    expect(
+      (
+        await adminReq({
+          method: "POST",
+          url,
+          payload: { ...payload, blocker: "external-cleanup-unverified" },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await adminReq({
+          method: "POST",
+          url,
+          payload: { ...payload, evidence: " " },
+        })
+      ).statusCode,
+    ).toBe(400);
+    const results = await Promise.all([1, 2].map(() => adminReq({ method: "POST", url, payload })));
+    expect(results.map((response) => response.statusCode).sort()).toEqual([204, 409]);
+    const audit = await db
+      .selectFrom("audit_events")
+      .select(["actor_account_id", "org_id", "target", "detail"])
+      .where("action", "=", "data_erasure.external_verified")
+      .execute();
+    expect(audit).toEqual([
+      {
+        actor_account_id: admin.id,
+        org_id: null,
+        target: work.id,
+        detail: payload,
+      },
+    ]);
+    expect(
+      await db
+        .selectFrom("data_erasure_requests")
+        .select(["stage", "generation", "blocked_reason"])
+        .where("id", "=", work.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ stage: "pending", generation: 1, blocked_reason: null });
   });
 });

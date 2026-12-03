@@ -1,4 +1,5 @@
 import { type DynamicModule, Module } from "@nestjs/common";
+import { DiscoveryModule } from "@nestjs/core";
 import { AutomationFireModule } from "../automations/fire.js";
 import { BackgroundModule } from "../background/background.module.js";
 import { BackgroundTaskPollJob } from "../background/poll.job.js";
@@ -25,11 +26,13 @@ import {
 import { HostServiceStopSweepJob } from "../device-access/host-service-stop-sweep.js";
 import { DeviceServiceEventWorkersModule } from "../device-access/service-events.js";
 import { DeviceSiteGrantsModule } from "../device-access/site-grants.module.js";
+import { ErasureModule } from "../erasure/erasure.module.js";
+import { ErasureSweep } from "../erasure/sweep.job.js";
 import { EvalWorkersModule } from "../evals/evals.module.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { PluginsReconcileJob } from "../extensions/lifecycle.js";
 import { LifecycleHookWorkersModule } from "../extensions/lifecycle-hooks.js";
-import { BlobSweepJob } from "../files/blob-sweep.job.js";
+import { BlobSweepModule } from "../files/blob-sweep.job.js";
 import { FileDraftCleanupJob } from "../files/draft-cleanup.job.js";
 import { FileLibraryKickoffJob } from "../files/hash-job.js";
 import { LibraryFilesModule } from "../files/library.module.js";
@@ -37,12 +40,17 @@ import { FileLibraryJobsModule } from "../files/library-jobs.module.js";
 import { AccountAvatarCleanupJob } from "../identity/account-avatars.service.js";
 import { IdentityModule } from "../identity/identity.module.js";
 import { InitialPasswordCleanupJob } from "../identity/initial-passwords.job.js";
+import {
+  OperationalMetricsSampler,
+  operationalMetricsEnabled,
+} from "../infra/metrics/operational-metrics.js";
 import { OutboxRelayModule } from "../infra/outbox/outbox-relay.module.js";
 import { KernelScheduleModule } from "../infra/schedule/schedule.module.js";
 import { DirectoryScanJob } from "../orgs/directory-sync.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
 import { OrgsModule } from "../orgs/orgs.module.js";
 import { PushWorkersModule } from "../push/push-processor.js";
+import { RetentionSweep } from "../retention/sweep.job.js";
 import { MaintenanceModule } from "../runtime/maintenance.js";
 import { RunJobsModule } from "../runtime/run-jobs.js";
 import { RunOrphanCheck } from "../runtime/run-orphan-check.job.js";
@@ -77,6 +85,7 @@ export class WorkerModule {
     return {
       module: WorkerModule,
       imports: [
+        DiscoveryModule,
         DeviceSiteGrantsModule,
         KernelScheduleModule,
         // the outbox relay (`@LockedInterval`): delivers what the fast path did not
@@ -87,6 +96,8 @@ export class WorkerModule {
         EvalWorkersModule.forRoot(config),
         ChannelWorkersModule.forRoot(config),
         MaintenanceModule,
+        ErasureModule,
+        BlobSweepModule,
         PluginScopeWorkersModule,
         LifecycleHookWorkersModule,
         // push deliveries (`cap-push-deliver`) and the daily stale registration prune
@@ -130,17 +141,19 @@ export class WorkerModule {
         ConversationNoticesModule,
       ],
       providers: [
+        ...(operationalMetricsEnabled() ? [OperationalMetricsSampler] : []),
         // the one repair of a run nobody runs (transactional outbox spec §8.3)
         RunOrphanCheck,
         AttachmentCleanupJob,
         // expired uploads and composer drafts of the file library (file library spec §3)
         FileDraftCleanupJob,
         // the daily blob sweep and the hourly kickoff of hashing and the catch-up copy (§7, §9)
-        BlobSweepJob,
         FileLibraryKickoffJob,
         // the periodic kickoff of the batched conversation_events.org_id backfill (issue #1175)
         EventOrgBackfillKickoffJob,
         StoragePurgeJob,
+        RetentionSweep,
+        ErasureSweep,
         SandboxSweepJobs,
         BackgroundTaskPollJob,
         // owed conversation notices to devices' services (close tabs on delete design §4.3)

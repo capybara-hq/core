@@ -6,6 +6,7 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import type { ApiError } from "../../src/errors.js";
 import { COMPACTION_SETTINGS, readPromptSuggestions } from "../../src/identity/settings.js";
+import { resolveModelBudgets } from "../../src/models/budget-policy.js";
 import {
   type DeviceNetworkSetting,
   effectivePromptSuggestions,
@@ -52,6 +53,7 @@ const settingsWith = (
   const cfg = {
     sandbox: { limits: { ...LIMITS, ...limits } },
     devices: { outsideSandbox: opts.outsideSandbox, network: { ceiling: opts.networkCeiling } },
+    runtime: { memberRunConcurrency: 3 },
     attribution: {},
     platform: {},
     http: { publicUrl: undefined },
@@ -110,6 +112,150 @@ beforeEach(async () => {
   accountId = alice.id;
   const org = await orgsFor(db).create({ name: "Acme" }, alice);
   orgId = org.id;
+});
+
+describe("organization retention", () => {
+  it("requires a person to repair a blocked sweep even when the parsed policy looks unchanged", async () => {
+    const s = settingsWith();
+    await db
+      .insertInto("deployment_settings")
+      .values({ key: "retention", value: JSON.stringify({ conversationDays: 20 }) })
+      .execute();
+    await db
+      .updateTable("orgs")
+      .set({ settings: JSON.stringify({ retention: { usageDays: "invalid" } }) })
+      .where("id", "=", orgId)
+      .execute();
+    await s.update(orgId, { locale: "zh" }, accountId);
+    await expect(s.effectiveRetention(orgId)).rejects.toThrow();
+    for (const extra of [{}, { locale: "en" as const }]) {
+      await expect(
+        s.update(
+          orgId,
+          { ...extra, retention: { usageDays: null }, confirmRetentionShortening: true },
+          accountId,
+          "pat",
+        ),
+      ).rejects.toMatchObject({ code: "retention.confirmation_required" });
+      expect((await s.get(orgId)).locale).toBe("zh");
+    }
+    await s.update(
+      orgId,
+      { retention: { usageDays: null }, confirmRetentionShortening: true },
+      accountId,
+    );
+    expect((await s.effectiveRetention(orgId)).conversationDays).toBe(20);
+  });
+
+  it("inherits each platform limit and requires a person to shorten the effective period", async () => {
+    const s = settingsWith();
+    expect(await s.effectiveRetention(orgId)).toEqual({
+      conversationDays: null,
+      auditDays: null,
+      usageDays: null,
+    });
+    await db
+      .insertInto("deployment_settings")
+      .values({
+        key: "retention",
+        value: JSON.stringify({ conversationDays: 20, auditDays: 40 }),
+      })
+      .execute();
+    const patch = {
+      retention: { conversationDays: 10 },
+      confirmRetentionShortening: true as const,
+    };
+    await expect(s.update(orgId, { retention: patch.retention }, accountId)).rejects.toMatchObject({
+      code: "retention.confirmation_required",
+    });
+    await expect(
+      s.update(orgId, patch, accountId, undefined, undefined, { onlyNarrows: true }),
+    ).rejects.toMatchObject({ code: "retention.confirmation_required" });
+    await s.update(orgId, patch, accountId);
+    expect(await s.effectiveRetention(orgId)).toEqual({
+      conversationDays: 10,
+      auditDays: 40,
+      usageDays: null,
+    });
+    await expect(
+      s.update(orgId, { retention: { auditDays: 41 } }, accountId),
+    ).rejects.toMatchObject({ code: "validation_failed" });
+    await s.update(orgId, { retention: { conversationDays: null } }, accountId);
+    expect((await s.effectiveRetention(orgId)).conversationDays).toBe(20);
+  });
+});
+
+describe("organization model budgets", () => {
+  it.each([{ org: { tokens: 22 } }, null])(
+    "isolates malformed org budgets until an authorized repair (%j)",
+    async (repair) => {
+      const s = settingsWith();
+      const malformed = { org: { tokens: "broken" } };
+      await db
+        .updateTable("orgs")
+        .set({ settings: JSON.stringify({ modelBudgets: malformed }) })
+        .where("id", "=", orgId)
+        .execute();
+      const raw = async () =>
+        (
+          await db
+            .selectFrom("orgs")
+            .select("settings")
+            .where("id", "=", orgId)
+            .executeTakeFirstOrThrow()
+        ).settings;
+      expect((await s.get(orgId)).modelBudgets).toBeUndefined();
+      await s.update(orgId, { locale: "zh" }, accountId);
+      expect(await raw()).toMatchObject({ modelBudgets: malformed, locale: "zh" });
+      const storedAfterLocaleUpdate = await raw();
+      expect(() => resolveModelBudgets({}, storedAfterLocaleUpdate)).toThrow();
+      await s.update(orgId, { modelBudgets: repair }, accountId);
+      expect(resolveModelBudgets({}, await raw()).org).toEqual(repair?.org ?? {});
+    },
+  );
+
+  it("keeps member overrides private and preserves them across organization writes", async () => {
+    const s = settingsWith();
+    await db
+      .updateTable("orgs")
+      .set({ settings: JSON.stringify({ memberModelBudgets: { [accountId]: { tokens: 1 } } }) })
+      .where("id", "=", orgId)
+      .execute();
+    await db
+      .insertInto("deployment_settings")
+      .values({
+        key: "modelBudgets",
+        value: JSON.stringify({ orgCeiling: { tokens: 12 }, memberDefault: { tokens: 3 } }),
+      })
+      .execute();
+    expect(
+      await s.update(
+        orgId,
+        { modelBudgets: { org: { tokens: 15 } }, memberRunConcurrency: 0 },
+        accountId,
+      ),
+    ).toMatchObject({ modelBudgets: { org: { tokens: 15 } }, memberRunConcurrency: 0 });
+    const view = await s.view(orgId, "member");
+    expect(view.settings).not.toHaveProperty("memberModelBudgets");
+    expect(view.effectiveModelBudgets).toEqual({ org: { tokens: 12 }, member: { tokens: 3 } });
+    expect(view.deployment.memberRunConcurrency).toBe(3);
+    const cleared = await s.update(
+      orgId,
+      { modelBudgets: null, memberRunConcurrency: null },
+      accountId,
+    );
+    expect(cleared.modelBudgets).toBeUndefined();
+    expect(cleared.memberRunConcurrency).toBeUndefined();
+    expect(
+      (
+        await db
+          .selectFrom("orgs")
+          .select("settings")
+          .where("id", "=", orgId)
+          .executeTakeFirstOrThrow()
+      ).settings,
+    ).toMatchObject({ memberModelBudgets: { [accountId]: { tokens: 1 } } });
+  });
 });
 
 describe("org outsideSandbox", () => {
@@ -534,6 +680,9 @@ describe("org deviceNetwork", () => {
     await storePlatformNetwork({ default: "allowlist" });
     const s = settingsWith();
     expect(await s.deployment()).toEqual({
+      retention: { conversationDays: null, auditDays: null, usageDays: null },
+      modelBudgets: {},
+      memberRunConcurrency: 3,
       outsideSandbox: { permission: "off", source: "db" },
       allowedProfiles: {
         value: ["request-approval", "approve-for-me", "full-access"],

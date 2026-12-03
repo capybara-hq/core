@@ -1,7 +1,12 @@
 import type { Logger } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
 import { z } from "zod";
-import { AccountListQuery, AccountParams, CreateAccountBody } from "../../admin/admin.schemas.js";
+import {
+  AccountListQuery,
+  AccountParams,
+  CreateAccountBody,
+  ErasureWorkParams,
+} from "../../admin/admin.schemas.js";
 import { ApiError } from "../../errors.js";
 import { type Account, AccountsService } from "../../identity/accounts.js";
 import { InitialPasswords } from "../../identity/initial-passwords.js";
@@ -253,6 +258,66 @@ export class AccountsOperations implements OnModuleInit {
           const login = (await this.accounts.localLogins([account.id])).get(account.id) ?? null;
           return { account: accountView(account, login), initialPassword: INITIAL_PASSWORD_NOTE };
         },
+      }),
+      defineOperation({
+        id: "accounts.request-erasure",
+        description:
+          "Open the accounts page so a super admin can review and confirm permanent erasure of the selected account. Opening the link never submits the request.",
+        input: AccountParams.strict(),
+        example: { accountId: "00000000-0000-4000-8000-000000000000" },
+        authz: { superAdmin: true },
+        mirrors: [],
+        confirm: "read",
+        personOnly: true,
+        run: async (input) => ({ accountId: (await this.account(input.accountId)).id }),
+        handoff: (input) => ({
+          kind: "handoff",
+          title: { en: "Review account erasure", zh: "审核账号清除请求" },
+          target: {
+            type: "link",
+            url: `/admin/accounts?eraseAccount=${encodeURIComponent(input.accountId)}`,
+          },
+        }),
+      }),
+      defineOperation({
+        id: "accounts.erasure-status",
+        description:
+          "Open the access-restricted account erasure receipt on the web. A super admin uses a human session to read its status.",
+        input: ErasureWorkParams.strict(),
+        example: { workId: "00000000-0000-4000-8000-000000000000" },
+        authz: { superAdmin: true },
+        mirrors: [],
+        confirm: "read",
+        personOnly: true,
+        run: async (input) => ({ workId: input.workId }),
+        handoff: (input) => ({
+          kind: "handoff",
+          title: { en: "View erasure status", zh: "查看清除进度" },
+          target: {
+            type: "link",
+            url: `/admin/accounts?erasure=${encodeURIComponent(input.workId)}`,
+          },
+        }),
+      }),
+      defineOperation({
+        id: "platform.record-erasure-evidence",
+        description:
+          "Open an erasure receipt so a super admin can review the current blocker and record verified evidence on the web. Use the work ID shown in the blocked retention list.",
+        input: ErasureWorkParams.strict(),
+        example: { workId: "00000000-0000-4000-8000-000000000000" },
+        authz: { superAdmin: true },
+        mirrors: [],
+        confirm: "read",
+        personOnly: true,
+        run: async ({ workId }) => ({ workId }),
+        handoff: ({ workId }) => ({
+          kind: "handoff",
+          title: { en: "Review erasure evidence", zh: "审核清除凭据" },
+          target: {
+            type: "link",
+            url: `/admin/erasure-requests/${encodeURIComponent(workId)}`,
+          },
+        }),
       }),
       defineOperation({
         id: "accounts.disable",

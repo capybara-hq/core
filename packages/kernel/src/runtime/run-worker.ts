@@ -9,7 +9,7 @@ import {
   type ConversationEvent,
   isAbsorbable,
 } from "../conversations/events.js";
-import { resolveConversationOrg } from "../conversations/job-org.js";
+import { resolveConversationOrg, resolveRunOrg } from "../conversations/job-org.js";
 import { PromptSuggestionQueue } from "../conversations/prompt-suggestions.js";
 import {
   effectiveDefinition,
@@ -32,6 +32,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import type { LeaseHandle } from "../infra/lock/lock.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
+import { parseOrgSettings } from "../orgs/settings.service.js";
 import { SkillsCatalogService } from "../skills/catalog.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { RunAbort, type RunAbortBy, type RunAbortDetail, type RunAbortReason } from "./abort.js";
@@ -52,6 +53,7 @@ import { RunDrafts, streamSink } from "./run-drafts.js";
 import { type ExecutionClaim, ExecutionRevoked, RunExecution } from "./run-execution.js";
 import { type FinishRunArgs, RunFinish } from "./run-finish.js";
 import { type RunJobData, TERMINAL_STATUSES } from "./run-jobs.js";
+import { runPrincipalAccount } from "./run-principal.js";
 import { RunQueue } from "./run-queue.js";
 import { AgentLoops, RunSteps } from "./run-steps.js";
 import { dispatchOfChildRun, rootConversationOf } from "./subagents/child.js";
@@ -478,10 +480,15 @@ export class RunWorker {
   /** One run job (the `@Processor`s of both run queues call it). */
   async process(job: Job<RunJobData>, token: string | undefined): Promise<ProcessResult> {
     if (this.closing) return requeue(job, token, 0);
-    const orgId = await resolveConversationOrg(this.db, job.data.conversationId);
+    const { runId, conversationId } = job.data;
+    const orgId = await resolveRunOrg(this.db, runId, conversationId);
     if (orgId === undefined) {
-      await this.dropCheckpoints(job.data.runId);
-      return;
+      // An inconsistent delivery must not delete a different conversation's checkpoints.
+      if ((await resolveRunOrg(this.db, runId)) !== undefined) return;
+      await this.dropCheckpoints(runId);
+      return (await resolveConversationOrg(this.db, conversationId)) !== undefined
+        ? "ensure"
+        : undefined;
     }
     return withOrgScope(orgId, () => this.processInOrg(job, token));
   }
@@ -506,6 +513,7 @@ export class RunWorker {
         "compact_origin",
         "idle_mode",
       ])
+      .where("conversation_id", "=", conversationId)
       .where("id", "=", runId)
       .executeTakeFirst();
     // 重复投递的任务发现运行已不存在或已结束（例如上一个处理者写完终态后、做后续检查前崩溃）：
@@ -519,11 +527,19 @@ export class RunWorker {
     // 运行在等人处理（例如暂停后本任务被 stalled 机制重新投递）：不执行，续跑由处理 / 超时发起的新任务负责。
     if (run.status === "waiting") return;
     await this.hooks?.afterRunRead?.(runId, conversationId);
-    // org-filter: kernel-written conversation id scoped to its resolved org
     const conv = await this.db
       .selectFrom("conversations")
-      .select(["org_id", "agent_id", "kind", "subagent_depth", "source", "account_id"])
-      .where("id", "=", conversationId)
+      .innerJoin("orgs", "orgs.id", "conversations.org_id")
+      .select([
+        "org_id",
+        "agent_id",
+        "kind",
+        "subagent_depth",
+        "source",
+        "account_id",
+        "orgs.settings",
+      ])
+      .where("conversations.id", "=", conversationId)
       .executeTakeFirst();
     if (!conv) return;
 
@@ -589,11 +605,19 @@ export class RunWorker {
     let delayMs: number | null = null;
     try {
       const limit = await orgRunLimit(this.settings, this.config, conv.org_id);
+      const memberLimit = Math.min(
+        limit,
+        parseOrgSettings(conv.settings).memberRunConcurrency ??
+          this.config.get().runtime.memberRunConcurrency,
+      );
+      const accountId =
+        memberLimit > 0 ? await runPrincipalAccount(this.db, run, conv.kind) : undefined;
       const slot = await this.quota.enter(
         conv.org_id,
         `${runId}/${lease.executionId}`,
         limit,
         ORG_QUOTA_LEASE_MS,
+        accountId ? { accountId, limit: memberLimit } : undefined,
       );
       if (slot !== undefined) state.quota = slot;
       entered = slot !== undefined;
@@ -1016,7 +1040,13 @@ export class RunWorker {
         // 用户看到 run_failed 后可以重发。
         await this.finish(conversationId, runId, "failed", absorbed, {
           type: "run_failed",
-          payload: { error: { code: err.code, message: err.message } },
+          payload: {
+            error: {
+              code: err.code,
+              message: err.message,
+              ...(err.budgetDetail && { budget: err.budgetDetail }),
+            },
+          },
         });
         return "finished";
       } finally {
@@ -1212,7 +1242,18 @@ export class RunWorker {
       if (abortedBy === undefined) {
         // a shutdown abort: nothing terminal, the job goes back for another replica
         if (state.shutdown.signal.aborted) return "interrupted";
-        throw err;
+        if (!(err instanceof RunError)) throw err;
+        await this.finish(conversationId, runId, "failed", null, {
+          type: "run_failed",
+          payload: {
+            error: {
+              code: err.code,
+              message: err.message,
+              ...(err.budgetDetail && { budget: err.budgetDetail }),
+            },
+          },
+        });
+        return "finished";
       }
       await this.finish(conversationId, runId, "aborted", null, {
         type: "run_aborted",

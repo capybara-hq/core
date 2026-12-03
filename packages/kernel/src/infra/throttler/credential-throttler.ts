@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { getStorageToken, type ThrottlerStorage } from "@nestjs/throttler";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { ApiError } from "../../errors.js";
+import { recordThrottle } from "../metrics/kernel-metrics.js";
 import { NAMED_THROTTLERS, type NamedThrottler, throttlerKey } from "./named-throttlers.js";
 import type { RedisThrottlerStorage } from "./redis-throttler-storage.js";
 
@@ -39,11 +40,17 @@ export class CredentialThrottler {
    */
   async reserve(names: readonly string[], req: FastifyRequest, reply: FastifyReply): Promise<void> {
     const ts = this.resolve(names);
-    const r = await this.redisStorage().reserve(
-      ts.map((t) => credentialRedisKey(t, t.getTracker(req))),
-      ts.map((t) => t.limit),
-      ts[0]?.ttl ?? 0,
-    );
+    const r = await this.redisStorage()
+      .reserve(
+        ts.map((t) => credentialRedisKey(t, t.getTracker(req))),
+        ts.map((t) => t.limit),
+        ts[0]?.ttl ?? 0,
+      )
+      .catch((error: unknown) => {
+        recordThrottle("credential", "unavailable");
+        throw error;
+      });
+    recordThrottle("credential", r.allowed ? "allowed" : "limited");
     if (r.allowed) return;
     reply.header("retry-after", String(r.retryAfterSeconds));
     throw new ApiError(ts[0]?.code ?? "auth.rate_limited", ts[0]?.message ?? "");

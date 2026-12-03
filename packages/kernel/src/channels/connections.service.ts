@@ -118,7 +118,7 @@ export interface ChannelConnectionView {
   guideAck: GuideAck | null;
   config: Record<string, unknown>;
   secrets: { path: string; set: boolean }[];
-  createdBy: string;
+  createdBy: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -427,7 +427,7 @@ export class ChannelConnections implements OnApplicationShutdown {
       bot_user_id: string | null;
       tenant_id: string | null;
       guide_ack: GuideAck | null;
-      created_by: string;
+      created_by: string | null;
       created_at: Date;
       updated_at: Date;
     },

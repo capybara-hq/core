@@ -112,10 +112,13 @@ export class StoragePurgeJob {
 
   @LockedCron("0 * * * *", { name: STORAGE_PURGE_JOB })
   async run(): Promise<void> {
+    const config = this.config.get();
+    // The erasure worker owns the prefix once it can verify the database and external drains.
+    if (config.retention.erasureEnabled) return;
     await purgeDeletedOrgStorage({
       db: this.db,
       storage: this.storage,
-      afterDays: this.config.get().storage.purgeDeletedOrgsAfterDays,
+      afterDays: config.storage.purgeDeletedOrgsAfterDays,
       log: this.log,
     });
   }

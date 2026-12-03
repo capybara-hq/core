@@ -1,0 +1,360 @@
+import type { KernelDatabase } from "../db/kernel-schema.js";
+
+// Ownership and order follow the reviewed org deletion map. Only literals in this file
+// supply identifiers, predicates and ordering to SQL. Catalog inspection can only block.
+export type OrgTable = keyof KernelDatabase;
+export interface OrgRule {
+  table: OrgTable;
+  order: string;
+  predicate: string;
+}
+export const directOrg = "org_id = (SELECT id FROM subject)";
+function rule(table: OrgTable, order: string, predicate = directOrg): OrgRule {
+  return { table, order, predicate };
+}
+
+export const epochRule = rule(
+  "permission_authority_epochs",
+  "kind, id",
+  "(kind = 'org' AND id = (SELECT id FROM subject)) OR (kind = 'device' AND id IN (SELECT id FROM capybara.devices WHERE org_id = (SELECT id FROM subject))) OR (kind = 'root' AND id IN (SELECT id FROM capybara.conversations WHERE org_id = (SELECT id FROM subject) AND parent_conversation_id IS NULL))",
+);
+const ownedRetired = "owner_org_id = (SELECT id FROM subject) AND deleted_at IS NOT NULL";
+const ownsCatalogVersion = (table: OrgTable, column: string) =>
+  `${column} IN (SELECT id FROM capybara.${table} WHERE ${ownedRetired})`;
+
+export const rowRules: OrgRule[] = [
+  rule(
+    "agent_members",
+    "agent_id, account_id",
+    "agent_id IN (SELECT id FROM capybara.agents WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule(
+    "agent_template_versions",
+    "template_id, version",
+    "template_id IN (SELECT id FROM capybara.agent_templates WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule(
+    "agent_versions",
+    "agent_id, version",
+    "agent_id IN (SELECT id FROM capybara.agents WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule("api_tokens", "id"),
+  rule("automation_acceptance", "org_id, account_id, source"),
+  rule("automation_conversations", "automation_id, subject_kind, subject_id"),
+  rule("automation_event_deliveries", "automation_id, event_id"),
+  rule(
+    "automation_grants",
+    "automation_id, tool_key",
+    "automation_id IN (SELECT id FROM capybara.automations WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule("automation_offers", "id"),
+  rule("automation_runs", "id"),
+  rule("catalog_item_org_switches", "item_id, org_id"),
+  rule("catalog_item_scope_orgs", "item_id, org_id"),
+  rule("catalog_org_grants", "item_id, org_id"),
+  rule("catalog_requests", "id"),
+  rule(
+    "channel_card_messages",
+    "conversation_id, connection_id, card_kind, card_id",
+    "connection_id IN (SELECT id FROM capybara.channel_connections WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule(
+    "channel_deliveries",
+    "conversation_id",
+    "connection_id IN (SELECT id FROM capybara.channel_connections WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule(
+    "channel_threads",
+    "id",
+    "connection_id IN (SELECT id FROM capybara.channel_connections WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule("component_org_switches", "kind, component_id, org_id"),
+  rule("component_scope_orgs", "kind, component_id, org_id"),
+  rule("connector_tool_account_policies", "connector_id, account_id, tool_name"),
+  rule(
+    "connector_tools",
+    "connector_id, name",
+    "connector_id IN (SELECT id FROM capybara.connectors WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule("directory_exclusions", "org_id, account_id, plugin"),
+  rule("eval_results", "id"),
+  rule("extension_client_reports", "plugin, build, org_id, contribution, kind"),
+  rule("extension_org_configs", "plugin, org_id"),
+  rule("extension_org_overrides", "plugin, org_id"),
+  rule("file_previewers", "org_id, plugin, previewer_id"),
+  rule("inbox_items", "id"),
+  rule("invitations", "id"),
+  rule("memberships", "org_id, account_id"),
+  rule("model_budget_member_usage", "org_id, account_id, period_start, bucket"),
+  rule("model_budget_org_usage", "org_id, period_start, bucket, shard"),
+  rule("model_disabled", "org_id, provider, model"),
+  rule("model_purpose_mappings", "org_id, purpose"),
+  rule("org_extension_point_defaults", "org_id, point"),
+  rule("org_git_push_denials", "org_id, target"),
+  rule("org_network_allowances", "id"),
+  rule("org_notices", "id"),
+  rule("org_tool_policies", "org_id, tool_key"),
+  rule("platform_sealed_reveals", "id"),
+  rule(
+    "plugin_install_components",
+    "install_id, kind, ref",
+    "install_id IN (SELECT id FROM capybara.plugin_installs WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule("plugin_scope_sync_failures", "item_id, org_id"),
+  rule("questions", "id"),
+  rule("retention_work", "id"),
+  rule("secrets", "namespace, org_id, key"),
+  rule("skill_change_requests", "id"),
+  rule(
+    "skill_versions",
+    "skill_id, version",
+    "skill_id IN (SELECT id FROM capybara.skills WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule("tool_grants", "org_id, account_id, agent_id, tool_key"),
+  rule("tool_outputs", "id"),
+  rule("trigger_cause_handles", "id"),
+  rule("agent_templates", "id"),
+  rule("automations", "id"),
+  rule("channel_connections", "id"),
+  rule("eval_cases", "id"),
+  rule("plugin_installs", "id"),
+  rule("skills", "id"),
+  rule("trigger_events", "id"),
+  rule("permission_call_grants", "id"),
+  rule("approvals", "id"),
+  rule("connectors", "id"),
+  rule("eval_runs", "id"),
+  rule("eval_sets", "id"),
+  rule("agents", "id"),
+  rule("accounts", "id", "last_org_id = (SELECT id FROM subject)"),
+  rule("sessions", "id", "current_org_id = (SELECT id FROM subject)"),
+  epochRule,
+  rule("device_defaults", "org_id, account_id"),
+  rule(
+    "device_generation_high_water",
+    "device_id",
+    "device_id::text IN (SELECT id FROM capybara.devices WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule(
+    "device_instance_destructions",
+    "device_id, provider, instance_generation",
+    "device_id IN (SELECT id FROM capybara.devices WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule("device_loopback_grants", "id"),
+  rule("device_machines", "id"),
+  rule(
+    "device_permission_reports",
+    "device_id",
+    "device_id IN (SELECT id FROM capybara.devices WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule(
+    "device_projects",
+    "device_id, name",
+    "device_id IN (SELECT id FROM capybara.devices WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule("device_site_grants", "id"),
+  rule("devices", "id"),
+  rule("plugin_import_staging", "id"),
+  rule(
+    "platform_agent_template_versions",
+    "template_id, version",
+    ownsCatalogVersion("platform_agent_templates", "template_id"),
+  ),
+  rule(
+    "platform_skill_versions",
+    "skill_id, version",
+    ownsCatalogVersion("platform_skills", "skill_id"),
+  ),
+  rule(
+    "platform_theme_versions",
+    "theme_id, version",
+    ownsCatalogVersion("platform_themes", "theme_id"),
+  ),
+  rule("platform_agent_templates", "id", ownedRetired),
+  rule("platform_connector_templates", "id", ownedRetired),
+  rule("platform_skills", "id", ownedRetired),
+  rule("platform_themes", "id", ownedRetired),
+  rule("catalog_item_versions", "item_id, version", ownsCatalogVersion("catalog_items", "item_id")),
+  rule("catalog_items", "id", ownedRetired),
+];
+export const anonymousAccountRule = rule("org_anonymous_accounts", "org_id");
+export const lateRules = [
+  rule("retention_coverage", "org_id"),
+  rule("audit_events", "id"),
+  rule("outbox", "id"),
+  rule("org_data_keys", "org_id"),
+];
+// These records belong to separate phases that verify external effects or preserve shared data.
+export const delegatedRules = [
+  rule("model_usage", "id"),
+  rule(
+    "account_initial_passwords",
+    "account_id",
+    "conversation_id IN (SELECT id FROM capybara.conversations WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule("attachments", "id"),
+  rule("background_tasks", "id"),
+  rule("blobs", "id"),
+  rule("catalog_items", "id", "owner_org_id = (SELECT id FROM subject) AND deleted_at IS NULL"),
+  rule(
+    "conversation_events",
+    "conversation_id, seq",
+    "org_id = (SELECT id FROM subject) OR conversation_id IN (SELECT id FROM capybara.conversations WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule("conversation_files", "conversation_id, file_id"),
+  rule(
+    "conversation_queue",
+    "id",
+    "conversation_id IN (SELECT id FROM capybara.conversations WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule(
+    "conversation_tool_grants",
+    "conversation_id, tool_key",
+    "conversation_id IN (SELECT id FROM capybara.conversations WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule("conversations", "id"),
+  rule("device_conversation_notices", "id"),
+  rule("device_instances", "device_id"),
+  rule("file_shares", "id"),
+  rule("files", "id"),
+  rule(
+    "lg_checkpoint_writes",
+    "thread_id, checkpoint_ns, checkpoint_id, task_id, idx",
+    "thread_id IN (SELECT r.id FROM capybara.runs r JOIN capybara.conversations c ON c.id = r.conversation_id WHERE c.org_id = (SELECT id FROM subject))",
+  ),
+  rule(
+    "lg_checkpoints",
+    "thread_id, checkpoint_ns, checkpoint_id",
+    "thread_id IN (SELECT r.id FROM capybara.runs r JOIN capybara.conversations c ON c.id = r.conversation_id WHERE c.org_id = (SELECT id FROM subject))",
+  ),
+  rule(
+    "platform_agent_templates",
+    "id",
+    "owner_org_id = (SELECT id FROM subject) AND deleted_at IS NULL",
+  ),
+  rule(
+    "platform_connector_templates",
+    "id",
+    "owner_org_id = (SELECT id FROM subject) AND deleted_at IS NULL",
+  ),
+  rule(
+    "platform_sealed_inputs",
+    "approval_id",
+    "conversation_id IN (SELECT id FROM capybara.conversations WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule("platform_skills", "id", "owner_org_id = (SELECT id FROM subject) AND deleted_at IS NULL"),
+  rule("platform_themes", "id", "owner_org_id = (SELECT id FROM subject) AND deleted_at IS NULL"),
+  rule(
+    "runs",
+    "id",
+    "conversation_id IN (SELECT id FROM capybara.conversations WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule("sandbox_operation_intents", "operation_id"),
+  rule(
+    "sandbox_operation_payload_chunks",
+    "operation_id, slot, sequence",
+    "operation_id IN (SELECT operation_id FROM capybara.sandbox_operation_intents WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule(
+    "subagent_dispatches",
+    "parent_run_id, parent_call_id",
+    "parent_conversation_id IN (SELECT id FROM capybara.conversations WHERE org_id = (SELECT id FROM subject)) OR child_conversation_id IN (SELECT id FROM capybara.conversations WHERE org_id = (SELECT id FROM subject))",
+  ),
+  rule("usage_report_obligations", "org_id, job_id"),
+];
+// A matching child may belong to a survivor. Check every incoming FK before removing its parent,
+// including SET NULL and CASCADE, so a batch cannot change an unselected row.
+export const childReferences: Partial<Record<OrgTable, ReadonlyArray<[OrgTable, string]>>> = {
+  platform_agent_templates: [
+    ["agent_templates", "child.platform_template_id = parent.id"],
+    ["platform_agent_template_versions", "child.template_id = parent.id"],
+  ],
+  platform_connector_templates: [["connectors", "child.platform_template_id = parent.id"]],
+  platform_skills: [
+    ["skills", "child.platform_skill_id = parent.id"],
+    ["platform_skill_versions", "child.skill_id = parent.id"],
+  ],
+  platform_themes: [["platform_theme_versions", "child.theme_id = parent.id"]],
+  catalog_items: [
+    ["catalog_item_org_switches", "child.item_id = parent.id"],
+    ["catalog_item_scope_orgs", "child.item_id = parent.id"],
+    ["catalog_item_versions", "child.item_id = parent.id"],
+    ["catalog_org_grants", "child.item_id = parent.id"],
+    ["catalog_requests", "child.item_id = parent.id"],
+    ["connectors", "child.catalog_item_id = parent.id"],
+    ["extension_catalog_sources", "child.item_id = parent.id"],
+    ["extension_installs", "child.catalog_item_id = parent.id"],
+    ["platform_agent_templates", "child.catalog_item_id = parent.id"],
+    ["platform_connector_templates", "child.catalog_item_id = parent.id"],
+    ["platform_skills", "child.catalog_item_id = parent.id"],
+    ["platform_themes", "child.catalog_item_id = parent.id"],
+    ["plugin_installs", "child.item_id = parent.id"],
+    ["plugin_scope_sync_failures", "child.item_id = parent.id"],
+    ["skill_versions", "child.catalog_item_id = parent.id"],
+    ["skills", "child.catalog_item_id = parent.id"],
+  ],
+  devices: [
+    ["conversations", "child.device_id = parent.id"],
+    ["automations", "child.device_id = parent.id"],
+    ["device_conversation_notices", "child.device_id = parent.id"],
+    ["device_defaults", "child.device_id = parent.id"],
+    ["device_loopback_grants", "child.device_id = parent.id"],
+    ["device_machines", "child.device_id = parent.id"],
+    ["device_projects", "child.device_id = parent.id"],
+    ["device_site_grants", "child.device_id = parent.id"],
+  ],
+  agent_templates: [["agent_template_versions", "child.template_id = parent.id"]],
+  agents: [
+    ["agent_members", "child.agent_id = parent.id"],
+    ["agent_versions", "child.agent_id = parent.id"],
+    ["catalog_requests", "child.agent_id = parent.id"],
+    ["channel_connections", "child.agent_id = parent.id"],
+    ["conversations", "child.agent_id = parent.id"],
+    ["eval_sets", "child.agent_id = parent.id"],
+    ["skill_change_requests", "child.agent_id = parent.id"],
+    ["skills", "child.origin_agent_id = parent.id"],
+    ["skills", "child.agent_id = parent.id"],
+    ["tool_grants", "child.agent_id = parent.id"],
+  ],
+  approvals: [
+    ["device_loopback_grants", "child.approval_id = parent.id"],
+    ["device_site_grants", "child.approval_id = parent.id"],
+    ["permission_call_grants", "child.approval_id = parent.id"],
+    ["platform_sealed_inputs", "child.approval_id = parent.id"],
+  ],
+  automations: [
+    ["automation_conversations", "child.automation_id = parent.id"],
+    ["automation_event_deliveries", "child.automation_id = parent.id"],
+    ["automation_grants", "child.automation_id = parent.id"],
+    ["automation_runs", "child.automation_id = parent.id"],
+  ],
+  channel_connections: [
+    ["channel_card_messages", "child.connection_id = parent.id"],
+    ["channel_deliveries", "child.connection_id = parent.id"],
+    ["channel_threads", "child.connection_id = parent.id"],
+  ],
+  connectors: [
+    ["approvals", "child.connector_id = parent.id"],
+    ["connector_tool_account_policies", "child.connector_id = parent.id"],
+    ["connector_tools", "child.connector_id = parent.id"],
+  ],
+  eval_cases: [["eval_results", "child.case_id = parent.id"]],
+  eval_runs: [
+    ["conversations", "child.eval_run_id = parent.id"],
+    ["eval_results", "child.run_id = parent.id"],
+  ],
+  eval_sets: [
+    ["eval_cases", "child.set_id = parent.id"],
+    ["eval_runs", "child.set_id = parent.id"],
+  ],
+  permission_call_grants: [["sandbox_operation_intents", "child.permission_grant_id = parent.id"]],
+  plugin_installs: [["plugin_install_components", "child.install_id = parent.id"]],
+  skills: [
+    ["skill_change_requests", "child.skill_id = parent.id"],
+    ["skill_versions", "child.skill_id = parent.id"],
+  ],
+  trigger_events: [
+    ["automation_event_deliveries", "child.event_id = parent.id"],
+    ["automation_offers", "child.event_id = parent.id"],
+  ],
+};

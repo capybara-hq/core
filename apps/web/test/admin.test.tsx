@@ -1144,6 +1144,29 @@ describe("/admin 概览（OverviewPage）", () => {
     }
   });
 
+  it("shows a retention work item that needs operator attention", async () => {
+    stubApi(
+      overviewRoutes({
+        "GET /api/v1/admin/overview/health": () =>
+          json(200, {
+            ...HEALTH,
+            retentionBlockers: [
+              { workId: "work-123", orgId: "o1", reason: "dependent_cleanup" },
+              { workId: "work-456", orgId: null, reason: "external-cleanup-unverified" },
+            ],
+          }),
+      }),
+    );
+    await renderRouteWithCache("/admin", lastStubRoutes());
+    const table = await screen.findByRole("table", { name: "Blocked retention work" });
+    expect(within(table).getByText("work-123")).toBeTruthy();
+    expect(within(table).getByText("o1")).toBeTruthy();
+    expect(within(table).getByText("Dependent records still need cleanup")).toBeTruthy();
+    expect(within(table).getByRole("link", { name: "work-456" }).getAttribute("href")).toBe(
+      "/admin/erasure-requests/work-456",
+    );
+  });
+
   /** The 用量 section once loaded. */
   const usageBox = async (title: string) =>
     vi.waitFor(
@@ -1166,6 +1189,25 @@ describe("/admin 概览（OverviewPage）", () => {
     [...box.querySelectorAll('[data-part="trend-chart"] table tbody tr')].map((tr) =>
       [...tr.children].map((c) => c.textContent ?? ""),
     );
+  it("shows independent usage and run report coverage after retention", async () => {
+    stubApi(
+      overviewRoutes({
+        "GET /api/v1/admin/overview/usage": () =>
+          json(200, {
+            ...USAGE,
+            retentionCoverage: {
+              usageIncompleteSince: "2026-11-08T12:00:00Z",
+              runsIncompleteSince: "2026-11-09T12:00:00Z",
+            },
+          }),
+      }),
+    );
+    await renderRouteWithCache("/admin", lastStubRoutes());
+    const box = await usageBox(en.admin.overview.usage.title);
+    expect(within(box).getByText(/Usage history is incomplete.*2026-11-08/)).toBeTruthy();
+    expect(within(box).getByText(/Run history is incomplete.*2026-11-09/)).toBeTruthy();
+  });
+
   const usageCalls = (calls: { url: string }[]) =>
     calls.filter((c) => new URL(c.url, "http://x").pathname === "/api/v1/admin/overview/usage");
 
