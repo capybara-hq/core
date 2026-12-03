@@ -156,6 +156,8 @@ export interface StagedDeviceOptions {
   /** The image id (`sha256:…`) the docker-mode device's running container was created from. */
   containerImageDigest?: (containerName: string, signal: AbortSignal) => Promise<string>;
   startWorker?: (request: MacWorkerRequest, signal: AbortSignal) => Promise<MacWorkerHandle>;
+  /** The owner's login environment host services start with (default: {@link loginEnvironment}). */
+  hostLoginEnv?: () => Promise<Record<string, string>>;
   linux?: LinuxBackendDependencies;
   backendDependencies?: Pick<LinuxBackendDependencies, "now" | "watch">;
 }
@@ -193,7 +195,11 @@ export interface StagedDevice {
    * settled when `signal` aborts reports `cancel-pending`.
    */
   cancelOwners(signal: AbortSignal): Promise<OwnedStop[]>;
-  /** Releases what construction acquired (a stop before the program connected). */
+  /**
+   * The program's end: stops every service, host services included, and releases what
+   * construction acquired. `start` calls it on every end for good (a stop before the program
+   * connected, and every terminal end of the connection), never on a network loss.
+   */
   dispose(): Promise<void>;
 }
 
@@ -412,7 +418,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       log(`Stopped ${killed.length} host service process(es) left by a previous run`);
   }
   const hostLauncher = hostServiceLauncher({
-    loginEnv: loginEnvironment(),
+    loginEnv: o.hostLoginEnv ?? loginEnvironment(),
     recordDir: hostRecordDir,
   });
   const services = new ServiceSupervisor({

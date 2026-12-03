@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -23,6 +24,7 @@ import {
   outdatedMessage,
   REPLACED_MESSAGE,
 } from "../src/client.js";
+import { start } from "../src/commands/start.js";
 import { connectionDir, machineDirOfConnection } from "../src/connections.js";
 import { SANDBOX_IMAGE_PIN } from "../src/exec/docker-image.js";
 import type { OperationContainerHost } from "../src/exec/docker-operations.js";
@@ -33,12 +35,14 @@ import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import type { EnvironmentInputs } from "../src/exec/runtime-manifest.js";
 import { PolicyStore } from "../src/policy-store.js";
 import { readProjectRoots, recordProjectRoot } from "../src/project-roots.js";
+import { HostConsentStore } from "../src/services/host-consent.js";
+import { serveServiceOp } from "../src/services/ops.js";
 import {
   CREDENTIAL_CHANGED_MESSAGE,
   connectStaged,
   KERNEL_STOPPED_MESSAGE,
 } from "../src/staged-connect.js";
-import { createStagedDevice, UNBOUND_SUPPORT } from "../src/staged-device.js";
+import { createStagedDevice, HOST_RECORD_DIR, UNBOUND_SUPPORT } from "../src/staged-device.js";
 import { PROGRAM_RUN_ID } from "../src/staged-session.js";
 import {
   type Credential,
@@ -190,6 +194,8 @@ function staged(
     home: join(root, "home"),
     platform: o.platform ?? "darwin",
     startWorker: w.startWorker,
+    // host services start with this environment, never the login shell's
+    hostLoginEnv: async () => ({ PATH: process.env.PATH ?? "/usr/bin:/bin" }),
     ...(o.container && { container: o.container }),
     ...(o.dispose && { dispose: o.dispose }),
     selfCheckRetryMs: o.clock ? 100 : 0,
@@ -1209,5 +1215,131 @@ describe("staged connection (W3-M)", () => {
     const started = Date.now();
     expect(await conn.done).toBe(0);
     expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+  });
+});
+
+describe("start: the program's end stops host services", () => {
+  const HOST_KEY = "ext.agents";
+  // a real host process: it listens on its socket until it is stopped
+  const HOST_MAIN = `require("node:net").createServer(() => {}).listen(process.env.${DEVICE_SERVICE_SOCKET_ENV});
+process.on("SIGTERM", () => process.exit(0));
+`;
+  const hostEnsure = () => ({
+    op: "service.ensure",
+    host: true,
+    spec: {
+      name: HOST_KEY,
+      entry: "main.cjs",
+      args: [],
+      files: { "main.cjs": Buffer.from(HOST_MAIN, "utf8").toString("base64") },
+    },
+  });
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  let pids = 4500;
+
+  /** `start` serving a staged device whose consented host service runs as a real process. */
+  async function serving() {
+    const k = new FakeKernel();
+    await k.start();
+    cleanups.push(() => k.stop());
+    const cred = credential({ connectUrl: k.url });
+    writeCredential(state, cred);
+    const s = staged({ cred });
+    mkdirSync(join(root, "device", "workspace"), { recursive: true });
+    // the first ensure asks for the owner's consent; the owner allows it on the machine
+    await serveServiceOp(s.device.services, hostEnsure(), signal());
+    new HostConsentStore(state).allow(HOST_KEY);
+    expect(await serveServiceOp(s.device.services, hostEnsure(), signal())).toMatchObject({
+      ok: true,
+      result: { state: "running" },
+    });
+    const pid = (
+      JSON.parse(readFileSync(join(state, HOST_RECORD_DIR, `${HOST_KEY}.json`), "utf8")) as {
+        pid: number;
+      }
+    ).pid;
+    cleanups.push(() => s.device.services.stopAll({ includeHost: true, signal: signal() }));
+    expect(alive(pid)).toBe(true);
+    const proc = Object.assign(new EventEmitter(), { pid: pids++ });
+    const errs: string[] = [];
+    const ended = start({
+      stateDir: state,
+      out: () => {},
+      err: (l) => errs.push(l),
+      proc: proc as never,
+      createStaged: () => s.device,
+      connectStaged: (device, opts) =>
+        connectStaged(device, { ...opts, bootId: null, sleep: async () => {} }),
+    });
+    await k.waitFor("hello", () => k.of("hello")[0]);
+    return { k, s, pid, proc, errs, ended };
+  }
+  /** The host service and its process are gone, and so is its run record. */
+  async function hostStopped(s: ReturnType<typeof staged>, pid: number) {
+    expect(s.device.services.status(HOST_KEY).state).toBe("stopped");
+    await vi.waitFor(() => expect(alive(pid)).toBe(false));
+    expect(readdirSync(join(state, HOST_RECORD_DIR))).toEqual([]);
+  }
+
+  it("a 4003 deleted close stops running host services and the program exits", async () => {
+    const { k, s, pid, errs, ended } = await serving();
+    k.sockets[0]?.close(4003, "the device was deleted");
+    expect(await ended).toBe(0);
+    expect(errs).toContain(DELETED_MESSAGE);
+    await hostStopped(s, pid);
+  });
+
+  it("a 401 stops running host services and the program exits", async () => {
+    const { k, s, pid, errs, ended } = await serving();
+    // the credential no longer authenticates: the reconnect is refused
+    k.rejectWith = 401;
+    k.sockets[0]?.terminate();
+    expect(await ended).toBe(0);
+    expect(errs).toContain(DISCONNECTED_MESSAGE);
+    await hostStopped(s, pid);
+  });
+
+  it("a replaced machine (4002) stops running host services and the program exits", async () => {
+    const { k, s, pid, errs, ended } = await serving();
+    k.sockets[0]?.close(4002, "replaced");
+    expect(await ended).toBe(0);
+    expect(errs).toContain(REPLACED_MESSAGE);
+    await hostStopped(s, pid);
+  });
+
+  it("a credential change stops running host services and the program exits", async () => {
+    const { k, s, pid, errs, ended } = await serving();
+    // a new login on the machine, read before the reconnect
+    writeCredential(state, credential({ connectUrl: k.url, credential: "cap_dev_b" }));
+    k.sockets[0]?.terminate();
+    expect(await ended).toBe(1);
+    expect(errs).toContain(CREDENTIAL_CHANGED_MESSAGE);
+    await hostStopped(s, pid);
+  });
+
+  it("SIGTERM stops host services", async () => {
+    const { s, pid, proc, ended } = await serving();
+    proc.emit("SIGTERM");
+    expect(await ended).toBe(0);
+    await hostStopped(s, pid);
+  });
+
+  it("a network loss keeps host services running", async () => {
+    const { k, s, pid, proc, ended } = await serving();
+    // the connection drops; the program reconnects and serves on
+    k.sockets[0]?.terminate();
+    await k.waitFor("second hello", () => k.of("hello")[1]);
+    expect(s.device.services.status(HOST_KEY).state).toBe("running");
+    expect(alive(pid)).toBe(true);
+    proc.emit("SIGTERM");
+    expect(await ended).toBe(0);
+    await hostStopped(s, pid);
   });
 });

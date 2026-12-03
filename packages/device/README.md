@@ -92,7 +92,10 @@ in `svc-host/` and `svc-host-install/` of the working directory, apart from sand
 the shared install cache. Host services keep running through idle suspensions and new instances,
 and never outlive the program: each is tied to it by a pipe and ends when the program ends, even
 when it is killed, and each running one is recorded in the connection directory
-(`host-services-run/`) so the next start stops any that were left.
+(`host-services-run/`) so the next start stops any that were left. The program stops every host
+service and exits when its connection ends for good: the device was deleted or disconnected, its
+credential is refused, another machine replaced it, a new login, `stop`, `drain`, SIGTERM or
+SIGINT. A lost network connection keeps them running while the program reconnects.
 
 State lives in `$XDG_CONFIG_HOME/capybara-device` (default `~/.config/capybara-device`), the
 machine directory: `machine.json` (format version), `run/` (the control sockets, 0700) and one

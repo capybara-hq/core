@@ -449,7 +449,7 @@ describe("a login service", () => {
 });
 
 describe("start: the staged protocol (W3-M)", () => {
-  /** A staged program's parts as start sees them: only the binder's recovery is called. */
+  /** A staged program's parts as start sees them: the binder's recovery and the program's end. */
   const fakeStaged = (calls: string[]) =>
     ({
       binder: {
@@ -457,6 +457,9 @@ describe("start: the staged protocol (W3-M)", () => {
           calls.push("recover");
           return undefined;
         },
+      },
+      dispose: async () => {
+        calls.push("dispose");
       },
     }) as unknown as StagedDevice;
 
@@ -479,7 +482,8 @@ describe("start: the staged protocol (W3-M)", () => {
       },
     });
     expect(code).toBe(0);
-    expect(calls).toEqual(["staged", "recover", "connectStaged"]);
+    // the connection ended for good: the program's end stops every service, host ones included
+    expect(calls).toEqual(["staged", "recover", "connectStaged", "dispose"]);
   });
 
   it("without the program's parts in the build, start refuses (no other path)", async () => {
@@ -533,7 +537,7 @@ describe("start: the staged protocol (W3-M)", () => {
     proc.emit("SIGUSR2");
     proc.emit("SIGTERM");
     expect(await p).toBe(0);
-    expect(calls).toEqual(["staged", "recover", "connectStaged", "drain", "stop"]);
+    expect(calls).toEqual(["staged", "recover", "connectStaged", "drain", "stop", "dispose"]);
     expect(existsSync(pidPath(dir))).toBe(false);
   });
 
