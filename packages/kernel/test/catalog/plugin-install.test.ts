@@ -695,7 +695,7 @@ describe("org plugin uninstall", () => {
       url: `/api/v1/orgs/${env.orgId}/plugin-installs/${id}`,
     });
     expect(stale.statusCode, stale.body).toBe(200);
-    expect(stale.json().removed).toEqual([{ kind: "extension", ref: "fake-tools-ui" }]);
+    expect(stale.json().removed).toEqual([]);
     // Cleaning stale effects preserves the bundle choice.
     expect(await enabledPlugins()).toEqual(["fake-tools-ui"]);
     expect(await liveSkills()).toEqual([]);

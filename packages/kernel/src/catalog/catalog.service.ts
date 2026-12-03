@@ -106,7 +106,7 @@ export interface CatalogItemView {
    * shareable`, P3-1); false for platform items, which pass the gate anyway.
    */
   shareable: boolean;
-  /** Orgs it is on in: orgs with a live plugin install of it (every org for a builtin plugin). */
+  /** Organizations where the plugin is usable. */
   enabledOrgs: number;
   /**
    * Orgs whose admin switched it off while its scope is `all` (layering spec §4: on in every org
@@ -748,7 +748,10 @@ export class CatalogService {
       list.push(v);
       byItem.set(v.item_id, list);
     }
-    const installs = await countInstalls(this.db, items, byItem);
+    const installs = await countInstalls(
+      this.db,
+      items.map((item) => item.id),
+    );
     const latest = await marketplaceLatest(this.db, this.config.get(), items, byItem);
     const facts = await itemScopeFacts(
       this.db,
@@ -792,7 +795,7 @@ export class CatalogService {
       ),
     );
     const byItem = new Map([[item.id, rows]]);
-    const installs = await countInstalls(this.db, [item], byItem);
+    const installs = await countInstalls(this.db, [item.id]);
     const latest = await marketplaceLatest(this.db, this.config.get(), [item], byItem);
     const facts = await itemScopeFacts(
       this.db,

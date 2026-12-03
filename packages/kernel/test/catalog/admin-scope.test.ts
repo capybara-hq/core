@@ -150,6 +150,21 @@ describe("plugin scope", () => {
     expect(row).toMatchObject({ componentCounts: counts, sourceFormat: "capybara" });
   });
 
+  it("counts committed intent before any organization setup effects run", async () => {
+    const itemId = await importSkill(env);
+    await env.db
+      .updateTable("catalog_items")
+      .set({ scope: "all" })
+      .where("id", "=", itemId)
+      .execute();
+    const orgs = await env.db
+      .selectFrom("orgs")
+      .select("id")
+      .where("deleted_at", "is", null)
+      .execute();
+    expect(await itemOf(itemId)).toMatchObject({ enabledOrgs: orgs.length, installs: 0 });
+  });
+
   it("all -> optional: the preview lists the orgs with installs and the agent using the skill", async () => {
     const itemId = await importSkill(env);
     expect(await itemOf(itemId)).toMatchObject({
