@@ -74,6 +74,11 @@ export class DatabaseModule {
               {
                 connectTimeoutMs: db.connectTimeoutMs,
                 idleTimeoutMs: db.idleTimeoutMs,
+                // Short kernel requests can get expensive JIT plans from correlated permission
+                // and intent checks. Compilation delays requests and ties up pool connections.
+                onConnect: async (client) => {
+                  await client.query("SET jit = off");
+                },
                 onClientError: (err) => log.warn("pg client error", { err }),
                 rls: db.rls === "off" && unscopedQueryCheck() ? "scoped" : db.rls,
               },

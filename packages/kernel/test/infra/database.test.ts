@@ -47,6 +47,8 @@ describe("DatabaseModule", () => {
     expect(app.get(TransactionHost)).toBeDefined();
     const r = await sql<{ n: number }>`select 1 as n`.execute(kdb.pool);
     expect(r.rows[0]?.n).toBe(1);
+    const settings = await sql<{ jit: string }>`SHOW jit`.execute(kdb.pool);
+    expect(settings.rows[0]?.jit).toBe("off");
     // the proxied query builders resolve against the kernel schema
     expect(kdb.selectFrom("agents").selectAll().compile().sql).toContain('"capybara"."agents"');
     const pool = app.get(KERNEL_POOL);
