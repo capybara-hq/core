@@ -7,6 +7,7 @@ import type {
 } from "./device-provider.js";
 import type { SiteAccessAction, SiteAccessAsk, SiteGrantView } from "./device-site-access.js";
 import type { DevicesCtx, DialInChannel } from "./dial-in.js";
+import type { ExtensionOutbox } from "./durable-effects.js";
 import type { ExtensionPointRef } from "./extension-point.js";
 import type { AvailableHook, HookHandler, HookOptions } from "./hooks.js";
 import type { RouteCaller } from "./http-access.js";
@@ -468,6 +469,8 @@ export class DeviceAccessError extends Error {
  * writes must carry a TTL.
  */
 export interface ExtensionContext {
+  /** Own queued jobs and inbox resolutions that are owed on commit. */
+  outbox: ExtensionOutbox;
   kv: {
     get(key: string): Promise<string | null>;
     set(key: string, value: string, opts: { ttlSeconds: number }): Promise<void>;

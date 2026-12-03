@@ -1,4 +1,4 @@
-import type { InboxCtx, InboxPost } from "@capybara-hq/plugin-sdk";
+import type { ExtensionContext, InboxCtx, InboxPost } from "@capybara-hq/plugin-sdk";
 import {
   fakeExtensionEntry,
   startTestPostgres,
@@ -6,12 +6,17 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
+import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { ExtensionEffectKeys } from "../../src/ctx/durable-keys.js";
+import { ExtensionEffectRelay } from "../../src/ctx/durable-relay.js";
+import { provisionExtensionHandoff } from "../../src/db/extension-handoff-schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { InboxItemsService } from "../../src/inbox/inbox-items.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
+import { createLogger } from "../../src/log.js";
 import { PUSH_QUEUE } from "../../src/push/jobs.js";
 import { resolveRecipients } from "../../src/push/recipients.js";
 import { truncateTables } from "../helpers/db.js";
@@ -19,6 +24,7 @@ import { accountsFor } from "../helpers/identity.js";
 import {
   createOrg,
   PW,
+  prepareRlsTestConfig,
   type Req,
   runConfig,
   session,
@@ -36,6 +42,7 @@ import {
  */
 
 const PLUGIN = "fake-trigger-source";
+const legacyWarnings: { msg: string; plugin: string }[] = [];
 
 let pgc: TestContainer;
 let rd: TestContainer;
@@ -50,6 +57,8 @@ let orgId: string;
 
 type Probe = {
   inbox?: InboxCtx;
+  effects?: Pick<ExtensionContext, "db" | "outbox" | "triggers">;
+  queueEffects?: unknown[];
   actions?: { actionId: string; accountId: string; role: string; payload: unknown }[];
 };
 const probe = () => {
@@ -63,9 +72,11 @@ const inbox = (): InboxCtx => {
   return i;
 };
 
+const postInbox = (p: InboxPost) => inbox().post(p, { idempotencyKey: crypto.randomUUID() });
+
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
-  k = await startKernel(
+  const config = await prepareRlsTestConfig(
     runConfig(
       { pg: pgc.url, redis: rd.url },
       {
@@ -74,12 +85,35 @@ beforeAll(async () => {
         http: { port: 0, publicUrl: "https://capybara.example" },
       },
     ),
-    {
-      overrides: [
-        { provide: OUTBOX_DISPATCH_FAILS, useValue: (queue: string) => queue === PUSH_QUEUE },
-      ],
-    },
   );
+  if (config.db.extensionsUrl !== undefined) {
+    const admin = new pg.Client({ connectionString: pgc.url });
+    try {
+      await admin.connect();
+      await admin.query("begin");
+      await provisionExtensionHandoff(
+        admin,
+        "plugin_fake_trigger_source",
+        "capybara_extensions",
+        "capybara_runtime",
+      );
+      await admin.query("commit");
+    } finally {
+      await admin.end();
+    }
+  }
+  k = await startKernel(config, {
+    logger: createLogger("warn", {
+      write: (line) => {
+        const record = JSON.parse(line) as { msg: string; plugin: string };
+        if (record.plugin === PLUGIN && record.msg.includes("deprecated"))
+          legacyWarnings.push(record);
+      },
+    }),
+    overrides: [
+      { provide: OUTBOX_DISPATCH_FAILS, useValue: (queue: string) => queue === PUSH_QUEUE },
+    ],
+  });
   raw = createDb(pgc.url, 3);
   db = kernelDb(raw);
 });
@@ -158,9 +192,107 @@ const stateOf = async (id: string) =>
 const fanouts = () =>
   db.selectFrom("outbox").selectAll().where("job_name", "=", "push-fanout").execute();
 
+describe("legacy direct extension effects", () => {
+  it("emits the old call shape and preserves the trigger dedupe identity", async () => {
+    const effects = probe().effects;
+    if (!effects) throw new Error("Missing effect probe");
+    const event = {
+      orgId,
+      type: "item.created",
+      subject: { kind: "item", id: "CAP-12", title: "Export reports" },
+      facts: {},
+      summary: "CAP-12 was created.",
+      dedupeKey: "legacy-event",
+      cause: { accountId: ownerId },
+    };
+    const first = await effects.triggers.emit(event);
+    expect(first.duplicate).toBe(false);
+    await expect(
+      effects.triggers.emit({ ...event, summary: "The copy was updated before the retry." }),
+    ).resolves.toEqual({ eventId: first.eventId, duplicate: true });
+    expect(legacyWarnings.filter(({ msg }) => msg.includes("ctx.triggers.emit"))).toHaveLength(1);
+  });
+
+  it("posts the old call shape with the same dedupe key for different recipients", async () => {
+    const post = item({ dedupeKey: "legacy-notice" });
+    const first = await inbox().post(post);
+    await expect(
+      inbox().post({ ...post, title: "The copy changed before retry" }),
+    ).resolves.toEqual(first);
+    const other = await inbox().post({ ...post, accountId: ownerId });
+    expect(other.itemId).not.toBe(first.itemId);
+    expect((await listOf(member)).map((row) => row.id)).toEqual([first.itemId]);
+    expect((await listOf(owner)).map((row) => row.id)).toEqual([other.itemId]);
+    expect(legacyWarnings.filter(({ msg }) => msg.includes("ctx.inbox.post"))).toHaveLength(1);
+  });
+
+  it("derives a stable key for a legacy post without a dedupe key", async () => {
+    const post = item({ title: { en: "Export reports", zh: "导出报告" } });
+    const first = await inbox().post(post);
+    await expect(
+      inbox().post({ ...post, title: { zh: "导出报告", en: "Export reports" } }),
+    ).resolves.toEqual(first);
+    expect((await listOf(member)).map((row) => row.id)).toEqual([first.itemId]);
+  });
+});
+
 describe("ctx.inbox.post", () => {
+  it("stages effects atomically and delivers a duplicate across key rotation", async () => {
+    const effects = probe().effects;
+    if (!effects) throw new Error("Missing effect probe");
+    const p = item({ dedupeKey: "stage-one" });
+    await expect(
+      effects.db.transaction().execute(async (tx) => {
+        await inbox().post(p, { idempotencyKey: "stage-one", tx });
+        throw new Error("Abort domain write");
+      }),
+    ).rejects.toThrow("Abort domain write");
+    expect(await listOf(member)).toHaveLength(0);
+    await expect(
+      effects.db
+        .transaction()
+        .execute((tx) => inbox().post(p, { idempotencyKey: "stage-one", tx })),
+    ).resolves.toEqual({ status: "staged", idempotencyKey: "stage-one" });
+    await k.app.get(ExtensionEffectKeys).rotate();
+    await k.app.get(ExtensionEffectRelay).relay();
+    await expect.poll(() => listOf(member), { timeout: 10000 }).toHaveLength(1);
+    const { itemId } = await inbox().post(p, { idempotencyKey: "stage-one" });
+    expect((await listOf(member))[0]?.id).toBe(itemId);
+  });
+
+  it("records an early resolution so a delayed post never appears", async () => {
+    const effects = probe().effects;
+    if (!effects) throw new Error("Missing effect probe");
+    await effects.outbox.add(
+      { kind: "inbox.resolve", orgId, accountId: memberId, postKey: "early" },
+      { idempotencyKey: "resolve-early" },
+    );
+    const { itemId } = await inbox().post(item({ dedupeKey: "early" }), {
+      idempotencyKey: "early",
+    });
+    expect(await stateOf(itemId)).toBe("resolved");
+    expect(await listOf(member)).toHaveLength(0);
+  });
+
+  it("dispatches a committed extension queue effect with its original payload", async () => {
+    const effects = probe().effects;
+    if (!effects) throw new Error("Missing effect probe");
+    probe().queueEffects = [];
+    const data = { itemId: "CAP-44" };
+    const effect = { kind: "queue" as const, orgId, queue: "durable-test", data };
+    await expect(
+      effects.outbox.add({ ...effect, queue: "wrong-queue" }, { idempotencyKey: "wrong" }),
+    ).rejects.toThrow("queue is not registered");
+    await effects.db.transaction().execute(async (tx) => {
+      await effects.outbox.add(effect, { idempotencyKey: "notify-44", tx });
+      expect(probe().queueEffects).toEqual([]);
+    });
+    await k.app.get(ExtensionEffectRelay).relay();
+    await expect.poll(() => probe().queueEffects, { timeout: 10000 }).toEqual([data]);
+  });
+
   it("an item appears only in its person's inbox, without the UI actions it calls", async () => {
-    const { itemId } = await inbox().post(item());
+    const { itemId } = await postInbox(item());
     const mine = await listOf(member);
     expect(mine).toHaveLength(1);
     expect(mine[0]).toMatchObject({
@@ -186,7 +318,7 @@ describe("ctx.inbox.post", () => {
   it("keeps a { zh, en } title and body as given; the single strings read its English", async () => {
     const title = { zh: "CAP-12 已分配给你", en: "CAP-12 was assigned to you" };
     const body = { zh: "导出 PDF 报表", en: "Export reports as PDF" };
-    const { itemId } = await inbox().post(item({ title, body }));
+    const { itemId } = await postInbox(item({ title, body }));
     const [listed] = await listOf(member);
     expect(listed?.item).toMatchObject({ id: itemId, title, body });
     expect(
@@ -206,9 +338,7 @@ describe("ctx.inbox.post", () => {
       conversationTitle: title,
     });
     // a string title with a bilingual body, and the reverse, each keep their own form
-    const { itemId: mixed } = await inbox().post(
-      item({ title: "Plain", body, dedupeKey: "mixed" }),
-    );
+    const { itemId: mixed } = await postInbox(item({ title: "Plain", body, dedupeKey: "mixed" }));
     const rows = await listOf(member);
     expect(rows.find((r) => r.id === mixed)?.item).toMatchObject({ title: "Plain", body });
   });
@@ -221,7 +351,7 @@ describe("ctx.inbox.post", () => {
       { body: { zh: "a", en: "b", fr: "c" } },
       { body: 42 },
     ] as unknown as Partial<InboxPost>[]) {
-      await expect(inbox().post(item(over)), JSON.stringify(over)).rejects.toMatchObject({
+      await expect(postInbox(item(over)), JSON.stringify(over)).rejects.toMatchObject({
         name: "InboxError",
         code: "invalid_item",
       });
@@ -234,7 +364,7 @@ describe("ctx.inbox.post", () => {
       label: { zh: id, en: id },
       uiAction: { contribution: "requests", actionId: "accept" },
     }));
-    await expect(inbox().post(item({ actions: four }))).rejects.toMatchObject({
+    await expect(postInbox(item({ actions: four }))).rejects.toMatchObject({
       name: "InboxError",
       code: "invalid_item",
     });
@@ -243,9 +373,9 @@ describe("ctx.inbox.post", () => {
       "/admin",
       "https://evil.example/p/fake-trigger-source/x",
     ]) {
-      await expect(inbox().post(item({ link }))).rejects.toMatchObject({ code: "invalid_item" });
+      await expect(postInbox(item({ link }))).rejects.toMatchObject({ code: "invalid_item" });
     }
-    await expect(inbox().post(item({ accountId: "nobody" }))).rejects.toMatchObject({
+    await expect(postInbox(item({ accountId: "nobody" }))).rejects.toMatchObject({
       code: "invalid_item",
     });
     expect(await db.selectFrom("inbox_items").select("id").execute()).toEqual([]);
@@ -258,7 +388,7 @@ describe("ctx.inbox.post", () => {
       payload: { enabled: false },
     });
     expect(off.statusCode, off.body).toBe(200);
-    await expect(inbox().post(item())).rejects.toMatchObject({ code: "org_disabled" });
+    await expect(postInbox(item())).rejects.toMatchObject({ code: "org_disabled" });
   });
 
   it("refuses a deleted org", async () => {
@@ -267,17 +397,17 @@ describe("ctx.inbox.post", () => {
       .set({ deleted_at: sql<Date>`now()` })
       .where("id", "=", orgId)
       .execute();
-    await expect(inbox().post(item())).rejects.toMatchObject({ code: "invalid_item" });
+    await expect(postInbox(item())).rejects.toMatchObject({ code: "invalid_item" });
   });
 
   it("a dedupe key returns the open item instead of adding another", async () => {
-    const a = await inbox().post(item({ dedupeKey: "assign-CAP-12" }));
-    const b = await inbox().post(item({ dedupeKey: "assign-CAP-12", title: "Again" }));
+    const a = await postInbox(item({ dedupeKey: "assign-CAP-12" }));
+    const b = await postInbox(item({ dedupeKey: "assign-CAP-12", title: "Again" }));
     expect(b.itemId).toBe(a.itemId);
     expect(await listOf(member)).toHaveLength(1);
     // once resolved, the key posts a new item
     await inbox().resolve({ orgId, itemId: a.itemId });
-    const c = await inbox().post(item({ dedupeKey: "assign-CAP-12" }));
+    const c = await postInbox(item({ dedupeKey: "assign-CAP-12" }));
     expect(c.itemId).not.toBe(a.itemId);
     expect((await fanouts()).map((r) => r.job_id).sort()).toEqual(
       [`push-fanout-inbox-${a.itemId}`, `push-fanout-inbox-${c.itemId}`].sort(),
@@ -285,7 +415,7 @@ describe("ctx.inbox.post", () => {
   });
 
   it("owes a push fanout whose recipients are the item's person, category inbox", async () => {
-    const { itemId } = await inbox().post(item());
+    const { itemId } = await postInbox(item());
     const rows = await fanouts();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
@@ -310,7 +440,7 @@ describe("ctx.inbox.post", () => {
   });
 
   it("an expired item vanishes: not listed, not clickable, not dismissable", async () => {
-    const { itemId } = await inbox().post(item({ expiresInSeconds: 60 }));
+    const { itemId } = await postInbox(item({ expiresInSeconds: 60 }));
     await db
       .updateTable("inbox_items")
       .set({ expires_at: sql<Date>`now() - interval '1 second'` })
@@ -323,7 +453,7 @@ describe("ctx.inbox.post", () => {
   });
 
   it("resolve closes only this plugin's item", async () => {
-    const { itemId } = await inbox().post(item());
+    const { itemId } = await postInbox(item());
     const kernelItem = await withOrgScope(orgId, () =>
       k.app
         .get(InboxItemsService)
@@ -345,7 +475,7 @@ describe("ctx.inbox.post", () => {
 
 describe("clicking an action", () => {
   it("calls the plugin's UI action as the clicking person, then resolves the item", async () => {
-    const { itemId } = await inbox().post(item());
+    const { itemId } = await postInbox(item());
     const res = await click(member, itemId);
     expect(res.statusCode, res.body).toBe(200);
     expect(res.json()).toEqual({ toast: { zh: "已接受", en: "Accepted" } });
@@ -360,14 +490,14 @@ describe("clicking an action", () => {
   });
 
   it("another member and the org's owner cannot click or dismiss it (404)", async () => {
-    const { itemId } = await inbox().post(item());
+    const { itemId } = await postInbox(item());
     for (const req of [owner]) {
       const r = await click(req, itemId);
       expect(r.statusCode).toBe(404);
       expect(r.json()).toMatchObject({ error: { code: "inbox.item_not_found" } });
       expect((await dismiss(req, itemId)).statusCode).toBe(404);
     }
-    const other = await inbox().post(item({ accountId: ownerId }));
+    const other = await postInbox(item({ accountId: ownerId }));
     expect((await click(member, other.itemId)).statusCode).toBe(404);
     expect((await dismiss(member, other.itemId)).statusCode).toBe(404);
     expect(probe().actions).toEqual([]);
@@ -376,7 +506,7 @@ describe("clicking an action", () => {
   });
 
   it("an unknown action is 404 and a failing action leaves the item open", async () => {
-    const { itemId } = await inbox().post(
+    const { itemId } = await postInbox(
       item({
         actions: [
           {
@@ -396,7 +526,7 @@ describe("clicking an action", () => {
   });
 
   it("dismiss resolves without calling the plugin", async () => {
-    const { itemId } = await inbox().post(item());
+    const { itemId } = await postInbox(item());
     const res = await dismiss(member, itemId);
     expect(res.statusCode, res.body).toBe(204);
     expect(await stateOf(itemId)).toBe("resolved");

@@ -43,6 +43,20 @@ const SCOPE_JOB_OPTS = {
  * name without one does not type-check as an `OutboxJobName` (`add` does not check it at runtime).
  */
 export const OUTBOX_JOBS = {
+  "extension-queue-effect": {
+    queue: "cap-kernel-maintenance",
+    processedIn: "packages/kernel/src/infra/outbox/outbox.dispatcher.ts",
+    idempotent:
+      "Adds a plugin queue job with a deterministic destination ID. Plugin job handlers are idempotent.",
+    opts: {},
+  },
+  "extension-effect-redrive": {
+    queue: "cap-kernel-maintenance",
+    processedIn: "packages/kernel/src/ctx/durable-relay.ts",
+    idempotent:
+      "Verifies the original signed effect and checks its durable receipt before applying it.",
+    opts: {},
+  },
   "data-erasure": {
     queue: "cap-kernel-maintenance",
     idempotent:

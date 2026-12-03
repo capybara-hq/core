@@ -350,6 +350,10 @@ old replicas drain. The steps below do not change the default Compose service UR
    original bootstrap administrator. All three URLs point to the same database.
    The migrator checks known plugin schemas under their migration locks. It transfers their
    owned objects and journals to the extension identity while preserving existing data and checksums.
+   It also provisions the durable handoff table in each known extension schema. The extension
+   can append. The serving kernel can read and settle that table. If the runtime role is named
+   differently, set `CAPYBARA_DB__EXTENSION_EFFECT_RELAY_LOGIN` on the one-shot migration command.
+   A split-role deployment provisions newly imported extensions before they stage effects.
    If a schema or object has an unexpected owner, review the reported object before proceeding.
 2. Before starting the new serving replicas, use a Compose override or equivalent environment
    configuration to set `CAPYBARA_DB__URL` to the restricted runtime URL and

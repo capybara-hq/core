@@ -22,6 +22,7 @@ export * from "./device-service.js";
 export * from "./device-site-access.js";
 export * from "./dial-in.js";
 export * from "./directory.js";
+export * from "./durable-effects.js";
 export * from "./extension-point.js";
 export * from "./file-preview.js";
 export * from "./git-hosts.js";

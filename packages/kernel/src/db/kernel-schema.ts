@@ -2111,6 +2111,22 @@ export interface StoredInboxAction {
 
 export type InboxItemState = "open" | "resolved" | "expired";
 
+export interface ExtensionEffectCancellationsTable {
+  id: string;
+  plugin: string;
+  reason: string;
+  cancelled_at: Ts;
+}
+
+export interface ExtensionEffectReceiptsTable {
+  org_id: string;
+  plugin: string;
+  kind: string;
+  effect_key: string;
+  payload_hash: string;
+  result: Json<unknown>;
+}
+
 /** 0192: a personal inbox item (collaboration spec §4.9), for one person in one org. */
 export interface InboxItemsTable {
   id: string;
@@ -2409,6 +2425,8 @@ export interface KernelDatabase {
   trigger_events: TriggerEventsTable;
   trigger_cause_handles: TriggerCauseHandlesTable;
   inbox_items: InboxItemsTable;
+  extension_effect_receipts: ExtensionEffectReceiptsTable;
+  extension_effect_cancellations: ExtensionEffectCancellationsTable;
   automation_acceptance: AutomationAcceptanceTable;
   automation_offers: AutomationOffersTable;
   automation_event_deliveries: AutomationEventDeliveriesTable;

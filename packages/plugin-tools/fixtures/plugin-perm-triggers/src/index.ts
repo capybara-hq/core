@@ -15,7 +15,7 @@ export const undeclared = defineExtension({
   sdk: "^0.1.0-rc.0",
   provides: [],
   setup(ctx) {
-    void ctx.triggers.emit(event); // FLAG
+    void ctx.triggers.emit(event, { idempotencyKey: event.dedupeKey }); // FLAG
   },
 });
 
@@ -26,6 +26,6 @@ export const declared = defineExtension({
   provides: [],
   permissions: { triggers: { emit: ["item.created"] } },
   setup(ctx) {
-    void ctx.triggers.emit(event);
+    void ctx.triggers.emit(event, { idempotencyKey: event.dedupeKey });
   },
 });

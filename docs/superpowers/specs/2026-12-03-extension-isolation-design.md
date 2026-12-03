@@ -211,9 +211,12 @@ kernel transaction before acknowledging. For an effect owed by a plugin-domain w
 following handoff preserves commit atomicity without sharing a connection or using 2PC.
 
 1. The SDK accepts an optional local extension transaction, `tx`, on `ctx.outbox.add`,
-   `ctx.triggers.emit` and `ctx.inbox.post`. Each requires a stable `idempotencyKey` through
-   its required durable options. `ctx.outbox.add` accepts only a job on a declared queue owned
-   by the extension, or a typed inbox resolution by recipient and post key. It accepts an
+   `ctx.triggers.emit` and `ctx.inbox.post`. Pass a stable `idempotencyKey` in the durable options.
+   The SDK and kernel support the one-argument direct trigger and inbox calls for one release.
+   The kernel derives their keys from the normalized effects and logs a deprecation warning.
+   A repeat of an identical legacy inbox post returns its stored receipt, including when the caller
+   left out `dedupeKey`. `ctx.outbox.add` accepts only a job on a declared queue owned by the
+   extension, or a typed inbox resolution by recipient and post key. It accepts an
    absolute `runAt` for genuine delayed jobs. Direct trigger and inbox calls keep returning
    their existing committed result. The transaction-bound overload returns a staged receipt
    with a stable key and no delivered-result claim. Reuse existing trigger and inbox dedupe
@@ -227,9 +230,9 @@ following handoff preserves commit atomicity without sharing a connection or usi
    the signature and checks that `issuedAt` falls within that interval and is no later than
    the relay clock plus allowed replica skew. Use the signed snapshot for later delivery,
    including delivery after the original handle expires. New signatures use the active key ID.
-   Deploy the verification key before activating it and retain retired verification keys until
-   all obligations signed with them have settled. The envelope contains no secret config or bearer
-   capabilities. The SDK writes it through the exact local transaction. The transaction stays
+   Publish the keyring and its active ID atomically. Once a key is inactive, the kernel retires
+   it only after in-flight writes and all unsettled handoffs, including parked rows, release it.
+   The envelope contains no secret config or bearer capabilities. The SDK writes it through the exact local transaction. The transaction stays
    local to the extension. A rollback erases both the plugin write and the intent. A copied or
    edited envelope cannot gain scope, change its payload or select another destination.
 3. A kernel-owned relay reads committed envelopes through a deployment-provisioned narrow
@@ -246,10 +249,12 @@ following handoff preserves commit atomicity without sharing a connection or usi
    the table when the extension process is absent. A wake after commit is an optimization.
 4. Recheck org enablement, permission, target scope and recipient eligibility at delivery.
    Keep an owed item visible during temporary failure or disablement. Park exhausted or
-   permanently refused work in existing admin dead-letter handling with safe diagnostics and
-   redrive, or record an explicit terminal cancellation on org/target removal. No age-based
-   disappearance. Keep receipt tombstones through source replay and migration and apply the
-   org data lifecycle to their retention. Verify tenant isolation in receipt policies.
+   permanently refused work in existing admin dead-letter handling with classified diagnostics
+   and a per-extension cap. Park the source row ID, payload hash and size. Redrive loads the
+   original envelope from its extension table and verifies it again. On org removal, record
+   a terminal cancellation. No age-based disappearance. Keep receipt tombstones through source
+   replay and migration, then remove the org's receipts during final erasure. Verify tenant
+   isolation in receipt policies.
    A queued callback can execute more than once, so handlers remain idempotent. Inbox
    resolution by post key is monotonic. If resolution delivers first, record a tombstone so
    a delayed post cannot recreate the actionable item. For new durable posts, the receipt
@@ -266,13 +271,13 @@ implementation requires a Platform operation with the route's exported schemas o
 
 ## Collab migration and cutover
 
-The same release train publishes the SDK with required `idempotencyKey`, a kernel that serves
-it, and the Collab release that updates all plugins-repo callers. Those callers are
+The SDK and kernel publish the durable options and the one-release bridge for existing direct calls.
+Update all plugins-repo callers in the Collab release before the bridge is removed. Those callers are
 `plugins/collab/src/notices.ts`, `plugins/collab/src/decisions-queue.ts`, and
 `plugins/collab/src/events/emitter.ts`. Move the emitter's calls to mutation-time staging as
 part of its removal. Keep existing trigger and per-recipient inbox dedupe identities and
-preserve decision generation keys. Update the published minimum kernel/SDK version and test
-the exact train as a unit before promotion. Each deployment switches Collab writers and
+preserve decision generation keys. Update the published minimum kernel/SDK version and verify
+the Collab cutover against the published versions. Each deployment switches Collab writers and
 kernel together at the cutover. Any old Collab drain runs on the old kernel/SDK pair.
 
 Each new mutation stages trigger and assignment, handoff and watcher notices with the domain

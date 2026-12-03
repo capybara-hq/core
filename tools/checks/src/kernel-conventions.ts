@@ -254,6 +254,20 @@ export const KC_EXCEPTIONS: readonly KcException[] = [
   },
   {
     rule: "kc-lock",
+    path: "packages/kernel/src/infra/database/extension-effect-key-lock.ts",
+    within: "pinSigningKey",
+    reason:
+      "the pin lives in the extension's local transaction, outside the kernel transaction host",
+  },
+  {
+    rule: "kc-lock",
+    path: "packages/kernel/src/infra/database/extension-effect-key-lock.ts",
+    within: "tryLockRetiredKey",
+    reason:
+      "key retirement must skip an active pin without waiting for a separate extension transaction",
+  },
+  {
+    rule: "kc-lock",
     path: "packages/kernel/src/extensions/migrate-lock.ts",
     reason:
       "the extension migration runner's advisory lock serialises an extension's migrations " +

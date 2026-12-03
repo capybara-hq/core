@@ -1,5 +1,6 @@
 import {
   defineExtension,
+  type ExtensionContext,
   type InboxCtx,
   type RunLifecyclePayload,
   type ToolCallContext,
@@ -44,6 +45,8 @@ export interface FakeTriggerSourceProbe {
   causeOf?: (call: ToolCallContext) => Promise<string>;
   /** The extension's `ctx.inbox`, set by its setup. */
   inbox?: InboxCtx;
+  effects?: Pick<ExtensionContext, "db" | "outbox" | "triggers">;
+  queueEffects?: unknown[];
   /** Every `run.lifecycle` payload the extension received (it subscribes), in order. */
   lifecycle?: RunLifecyclePayload[];
   /** The calls of the `requests` view's UI action, in order. */
@@ -123,9 +126,20 @@ export default defineExtension({
   setup(ctx) {
     ctx.provide("trigger-source@1", source);
     const probe = fakeTriggerSourceProbe();
-    probe.emit = (event) => ctx.triggers.emit(event);
+    probe.emit = (event) =>
+      ctx.triggers.emit(event, {
+        idempotencyKey:
+          new TextEncoder().encode(event.dedupeKey).byteLength > 256
+            ? "over-limit"
+            : event.dedupeKey,
+      });
     probe.causeOf = (call) => ctx.triggers.causeOf(call);
     probe.inbox = ctx.inbox;
+    probe.effects = { db: ctx.db, outbox: ctx.outbox, triggers: ctx.triggers };
+    ctx.queue.define("durable-test", async (data) => {
+      probe.queueEffects ??= [];
+      probe.queueEffects.push(data);
+    });
     ctx.hooks.on(
       "run.lifecycle",
       (p) => {
@@ -154,7 +168,7 @@ export default defineExtension({
     ctx.tools.register(EMIT, async (input, call) => {
       const event = { orgId: call.orgId, ...(input as object), cause: { call } } as TriggerEvent;
       try {
-        const r = await ctx.triggers.emit(event);
+        const r = await ctx.triggers.emit(event, { idempotencyKey: event.dedupeKey });
         return { content: [{ type: "text", text: JSON.stringify(r) }] };
       } catch (err) {
         if (err instanceof TriggerError)

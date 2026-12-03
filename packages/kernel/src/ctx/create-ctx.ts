@@ -1,3 +1,8 @@
+import type {
+  DurableEffectOptions,
+  ExtensionOutbox,
+  ExtensionOutboxEffect,
+} from "@capybara-hq/plugin-sdk";
 import {
   type AgentsCtx,
   type AvailableHook,
@@ -69,6 +74,7 @@ import { checkHookRegistration, type RegisteredHook } from "../extensions/hooks.
 import { RegistrationLedger } from "../extensions/ledger.js";
 import { audit } from "../identity/audit.js";
 import type { InboxItemsService } from "../inbox/inbox-items.service.js";
+import { appendEffect, isExtensionTransaction } from "../infra/database/extension-handoff.js";
 import { currentScope, withOrgScope } from "../infra/database/org-scope.js";
 import type { LockService } from "../infra/lock/lock.service.js";
 import type { ModelEmbeddings } from "../models/embeddings.js";
@@ -92,6 +98,11 @@ import {
 } from "../ui/registry.js";
 import { type BusSubscriber, createBus } from "./bus.js";
 import { checkDeviceProvider } from "./device-provider-check.js";
+import {
+  assertEffectKey,
+  type ExtensionEffect,
+  type ExtensionEffects,
+} from "./durable-effects.service.js";
 import { createKv } from "./kv.js";
 import { createLock } from "./lock.js";
 import { createExtensionNet, type ExtensionNetServices } from "./net.js";
@@ -181,6 +192,7 @@ export interface KernelDeps {
    * `ctx.inbox` calls reject.
    */
   inbox?: () => InboxBackend | undefined;
+  durableEffects?: () => Pick<ExtensionEffects, "commit" | "prepare"> | undefined;
   /**
    * What `ctx.agents`, `ctx.conversations` and `ctx.people` call through (`PluginReadsService`),
    * found at the time of use like `inbox`. Absent, or resolving to undefined: those calls reject.
@@ -429,9 +441,12 @@ async function recordDenial(deps: KernelDeps, plugin: string, item: string): Pro
  *   受控事务的 `Command`）：其方法收到的回调拿到的 Kysely（`transaction().execute(cb)`、
  *   `connection().execute(cb)`）与返回的 Promise 结果（`startTransaction().execute()` 得到的受控事务）。
  */
-// biome-ignore lint/suspicious/noExplicitAny: 内核不持有表结构类型
-function guardDb(db: Kysely<any>, plugin: string): Kysely<any> {
-  return new Proxy(db, {
+function guardDb(
+  db: Kysely<unknown>,
+  plugin: string,
+  transactions: WeakMap<object, Kysely<unknown>>,
+): Kysely<unknown> {
+  const guarded = new Proxy(db, {
     get(target, prop) {
       // `await using` 经 Symbol.asyncDispose 调用 destroy，同样拦截
       if (prop === "destroy" || prop === Symbol.asyncDispose) {
@@ -444,9 +459,15 @@ function guardDb(db: Kysely<any>, plugin: string): Kysely<any> {
       const value: unknown = Reflect.get(target, prop, target);
       if (typeof value !== "function") return value;
       return (...args: unknown[]) =>
-        guardValue((value as (...a: unknown[]) => unknown).apply(target, args), plugin);
+        guardValue(
+          (value as (...a: unknown[]) => unknown).apply(target, args),
+          plugin,
+          transactions,
+        );
     },
   });
+  if (isExtensionTransaction(db)) transactions.set(guarded, db);
+  return guarded;
 }
 
 /** 能（经回调或返回值）再拿到 Kysely 的构建器类。 */
@@ -455,15 +476,22 @@ const BUILDERS = [ConnectionBuilder, TransactionBuilder, ControlledTransactionBu
 const isBuilder = (v: unknown): v is object => BUILDERS.some((B) => v instanceof B);
 
 /** Kysely → guardDb；构建器 → guardBuilder；其余原样返回。 */
-function guardValue(v: unknown, plugin: string): unknown {
-  // biome-ignore lint/suspicious/noExplicitAny: 内核不持有表结构类型
-  if (v instanceof Kysely) return guardDb(v as Kysely<any>, plugin);
-  if (isBuilder(v)) return guardBuilder(v, plugin);
+function guardValue(
+  v: unknown,
+  plugin: string,
+  transactions: WeakMap<object, Kysely<unknown>>,
+): unknown {
+  if (v instanceof Kysely) return guardDb(v as Kysely<unknown>, plugin, transactions);
+  if (isBuilder(v)) return guardBuilder(v, plugin, transactions);
   return v;
 }
 
 /** 包装构建器：回调参数里的 Kysely、返回值与 Promise 结果都经 guardValue。 */
-function guardBuilder<T extends object>(builder: T, plugin: string): T {
+function guardBuilder<T extends object>(
+  builder: T,
+  plugin: string,
+  transactions: WeakMap<object, Kysely<unknown>>,
+): T {
   return new Proxy(builder, {
     get(target, prop) {
       const value: unknown = Reflect.get(target, prop, target);
@@ -472,14 +500,19 @@ function guardBuilder<T extends object>(builder: T, plugin: string): T {
         const wrapped = args.map((a) =>
           typeof a === "function"
             ? (...cbArgs: unknown[]) =>
-                (a as (...x: unknown[]) => unknown)(...cbArgs.map((c) => guardValue(c, plugin)))
+                (a as (...x: unknown[]) => unknown)(
+                  ...cbArgs.map((c) => guardValue(c, plugin, transactions)),
+                )
             : a,
         );
         const out = guardValue(
           (value as (...a: unknown[]) => unknown).apply(target, wrapped),
           plugin,
+          transactions,
         );
-        return out instanceof Promise ? out.then((r: unknown) => guardValue(r, plugin)) : out;
+        return out instanceof Promise
+          ? out.then((r: unknown) => guardValue(r, plugin, transactions))
+          : out;
       };
     },
   });
@@ -499,6 +532,8 @@ export type UiResolution = ReturnType<typeof resolveUiSlots>;
 export type KernelExtensionContext = ExtensionContext & {
   /** 本实例的登记账（C17）：每次登记记一笔，撤销时逐项撤销。 */
   ledger: RegistrationLedger;
+  hasEffectQueue(name: string): boolean;
+  dispatchEffectQueue(name: string, data: unknown, jobId: string, delayMs?: number): Promise<void>;
   /**
    * 撤销第一步：停止取新的队列任务；`deadline`（epoch 毫秒）之后撤销队列 worker 时不再等进行中的任务。
    */
@@ -896,22 +931,73 @@ export function createExtensionContext(
         } satisfies DeviceAccessCtx;
       })()
     : undefined;
+  const effectTransactions = new WeakMap<object, Kysely<unknown>>();
+  const warnedLegacyEffects = new Set<"trigger" | "inbox.post">();
+  const durable = async (
+    orgId: string,
+    effect: ExtensionEffect,
+    options: DurableEffectOptions | undefined,
+  ) => {
+    const backend = deps.durableEffects?.();
+    if (!backend) throw new Error("Durable extension effects are not available in this process.");
+    const scope = currentScope();
+    if (scope?.kind === "org" && scope.orgId !== orgId) {
+      throw new Error("Extension effect org does not match the invocation scope");
+    }
+    if (options === undefined && (effect.kind === "trigger" || effect.kind === "inbox.post")) {
+      if (!warnedLegacyEffects.has(effect.kind)) {
+        const method = effect.kind === "trigger" ? "ctx.triggers.emit" : "ctx.inbox.post";
+        deps.log.warn(
+          `${method} without idempotencyKey is deprecated and will be removed in the next release`,
+          {
+            plugin: name,
+          },
+        );
+        warnedLegacyEffects.add(effect.kind);
+      }
+      return withOrgScope(orgId, () => backend.commit(name, orgId, undefined, effect));
+    }
+    const key = options?.idempotencyKey;
+    assertEffectKey(key);
+    const tx = options?.tx && effectTransactions.get(options.tx);
+    if (options?.tx !== undefined && !tx) {
+      throw new Error("The effect requires a live transaction from this extension's ctx.db");
+    }
+    if (tx === undefined) {
+      return withOrgScope(orgId, () => backend.commit(name, orgId, key, effect));
+    }
+    const envelope = await withOrgScope(orgId, () => backend.prepare(name, orgId, key, effect, tx));
+    await appendEffect(tx, name, envelope);
+    return { status: "staged", idempotencyKey: key };
+  };
+  const addOutbox = (async (effect: ExtensionOutboxEffect, options: DurableEffectOptions) => {
+    const snapshot = structuredClone(effect);
+    if (!snapshot?.orgId || typeof snapshot.orgId !== "string") {
+      throw new Error("An extension outbox effect requires an org id");
+    }
+    if (snapshot.kind === "inbox.resolve" && !perms.inbox) {
+      throw new Error("Resolving an inbox item requires inbox permission");
+    }
+    if (snapshot.kind !== "inbox.resolve" && snapshot.kind !== "queue") {
+      throw new Error("Unknown extension outbox effect kind");
+    }
+    const result = await durable(snapshot.orgId, snapshot, options);
+    return options.tx ? result : undefined;
+  }) as ExtensionOutbox["add"];
+
   // ctx.triggers: only with permissions.triggers; the event types come from the approved manifest
   // (a frozen copy: the extension changing its manifest object later changes nothing), and the
   // event is stored in its own org's scope (TriggerEventsService checks the rest)
   const triggersApi: TriggersCtx | undefined = perms.triggers
     ? (() => {
-        const declared: readonly string[] = Object.freeze([...(perms.triggers?.emit ?? [])]);
         return {
-          emit: async (event) => {
-            const b = deps.triggers?.();
-            if (!b) throw new Error("Trigger events are not available in this process.");
+          emit: (async (event: TriggerEvent, options?: DurableEffectOptions) => {
             // one snapshot, read once: what is checked is what is stored
             const snap = snapshotTriggerEvent(event);
             if (typeof snap.orgId !== "string" || snap.orgId === "")
               throw new TriggerError("invalid_event", "invalid event: missing_org_id");
-            return withOrgScope(snap.orgId, () => b.emit(name, declared, snap));
-          },
+            return durable(snap.orgId, { kind: "trigger", data: snap }, options);
+          }) as TriggersCtx["emit"],
           // a handle bound to this extension and the call's run, in the call's org (the service
           // checks the context is the pipeline's and its run is of that org)
           causeOf: async (call) => {
@@ -935,9 +1021,7 @@ export function createExtensionContext(
   // copy read once (what is checked is what is stored)
   const inboxApi: InboxCtx | undefined = perms.inbox
     ? ({
-        post: async (p) => {
-          const b = deps.inbox?.();
-          if (!b) throw new Error("The inbox is not available in this process.");
+        post: (async (p: InboxPost, options?: DurableEffectOptions) => {
           let snap: InboxPost;
           try {
             snap = structuredClone(p);
@@ -951,9 +1035,8 @@ export function createExtensionContext(
             snap.orgId === ""
           )
             throw new InboxError("invalid_item", "invalid inbox item: missing_org_id");
-          const orgId = snap.orgId;
-          return withOrgScope(orgId, () => b.post({ kind: "plugin", plugin: name }, snap));
-        },
+          return durable(snap.orgId, { kind: "inbox.post", data: snap }, options);
+        }) as InboxCtx["post"],
         resolve: async (args) => {
           const b = deps.inbox?.();
           if (!b) throw new Error("The inbox is not available in this process.");
@@ -1233,7 +1316,14 @@ export function createExtensionContext(
       },
       add: queue.add,
     },
-    db: guardDb((identity.db ?? deps.db).withSchema(pluginSchemaName(name)), name),
+    db: guardDb(
+      (identity.db ?? deps.db).withSchema(pluginSchemaName(name)),
+      name,
+      effectTransactions,
+    ),
+    hasEffectQueue: queue.hasDefined,
+    dispatchEffectQueue: queue.dispatchEffect,
+    outbox: { add: addOutbox },
     http: {
       route(method, path, handler) {
         if (typeof path !== "string" || !path.startsWith("/")) {

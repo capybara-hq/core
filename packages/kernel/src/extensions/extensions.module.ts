@@ -1,7 +1,11 @@
 import { Module } from "@nestjs/common";
+import { TriggerEventsModule } from "../automations/events/events.module.js";
+import { ExtensionEffects } from "../ctx/durable-effects.service.js";
+import { ExtensionEffectKeys } from "../ctx/durable-keys.js";
 import { ConfiguredExtensionDbIdentity } from "../db/extension-db.js";
 import { DialInRelayModule } from "../dial-in/relay.module.js";
 import { SuperAdminLockModule } from "../identity/super-admin.js";
+import { InboxItemsModule } from "../inbox/inbox-items.service.js";
 import { ModelsModule } from "../models/models.module.js";
 import { OrgNetworkAllowancesModule } from "../orgs/network-allowances.service.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
@@ -43,6 +47,8 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
 @Module({
   imports: [
     ExtensionRegistryModule,
+    TriggerEventsModule,
+    InboxItemsModule,
     SuperAdminLockModule,
     OrgLockModule,
     StorageModule,
@@ -71,6 +77,8 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ReplicaStatusStore,
     ConfiguredExtensionDbIdentity,
     ExtensionHost,
+    ExtensionEffects,
+    ExtensionEffectKeys,
     ExtensionLifecycle,
     ExtensionAdmin,
     ExtensionAdminOps,
@@ -92,6 +100,8 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ReplicaStatusStore,
     ConfiguredExtensionDbIdentity,
     ExtensionHost,
+    ExtensionEffects,
+    ExtensionEffectKeys,
     ExtensionLifecycle,
     ExtensionAdmin,
     ExtensionAdminOps,

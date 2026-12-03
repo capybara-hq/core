@@ -47,6 +47,32 @@ it("bounds late audit cleanup, retains deployment audit, and blocks on live outb
   ]);
 });
 
+it("removes only the deleted org's durable receipts and retains the cancellation record", async () => {
+  const db = kernelDb(pool);
+  await sql`insert into capybara.orgs (id,slug,name,deleted_at) values
+    ('effect-target','effect-target','Target',now()), ('effect-survivor','effect-survivor','Survivor',null)`.execute(
+    db,
+  );
+  await sql`insert into capybara.extension_effect_receipts (org_id,plugin,kind,effect_key,payload_hash) values
+    ('effect-target','test-extension','trigger','key','hash'),
+    ('effect-survivor','test-extension','trigger','key','hash')`.execute(db);
+  await sql`insert into capybara.extension_effect_cancellations (id,plugin,reason) values
+    ('effect-cancellation','test-extension','organization_deleted')`.execute(db);
+  await withOrgScope("effect-target", async () => {
+    expect(await orgResidual(db, "effect-target")).toBe("extension_effect_receipts");
+    expect(
+      await db.transaction().execute((handle) => eraseOrgBatch(handle, "effect-target", "late")),
+    ).toEqual({ removed: 1 });
+    expect(await orgResidual(db, "effect-target")).toBeUndefined();
+  });
+  expect(await db.selectFrom("extension_effect_receipts").select("org_id").execute()).toEqual([
+    { org_id: "effect-survivor" },
+  ]);
+  expect(
+    await db.selectFrom("extension_effect_cancellations").select("id").executeTakeFirst(),
+  ).toEqual({ id: "effect-cancellation" });
+});
+
 it("does not cascade or detach another org's artifact that still uses a target agent", async () => {
   const db = kernelDb(pool);
   await sql`insert into capybara.orgs(id,slug,name,deleted_at) values

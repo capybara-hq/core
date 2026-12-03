@@ -20,6 +20,7 @@
   "conversations/compact.dual.test.ts",
   "conversations/queue.dual.test.ts",
   "conversations/titles.dual.test.ts",
+  "ctx/durable-relay.dual.test.ts",
   "device-access/conversation-notices.test.ts",
   "device-access/loopback-grants.dual.test.ts",
   "device-access/viewer.dual.test.ts",

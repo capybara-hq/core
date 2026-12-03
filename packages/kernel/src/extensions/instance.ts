@@ -155,6 +155,19 @@ export class ExtensionInstance {
     this.inflight = new InflightTracker(this.name);
   }
 
+  hasEffectQueue(name: string): boolean {
+    return this.ctx.hasEffectQueue(name);
+  }
+
+  async enqueueEffect(
+    queue: string,
+    data: unknown,
+    jobId: string,
+    delayMs?: number,
+  ): Promise<void> {
+    await this.ctx.dispatchEffectQueue(queue, data, jobId, delayMs);
+  }
+
   /** 此刻的部署配置（hot 改动后是新值）。 */
   get config(): unknown {
     return this.live.value;

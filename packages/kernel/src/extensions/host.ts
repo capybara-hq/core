@@ -43,6 +43,7 @@ import {
   type Route,
   type TriggersBackend,
 } from "../ctx/create-ctx.js";
+import { ExtensionEffects } from "../ctx/durable-effects.service.js";
 import { EXTENSION_NET_SEAMS, type ExtensionNetSeams } from "../ctx/net.js";
 import type { Keyring } from "../ctx/secrets.js";
 import {
@@ -52,6 +53,7 @@ import {
   extensionDbIdentity,
   extensionDbPool,
 } from "../db/extension-db.js";
+import { ensureLocalExtensionHandoff } from "../db/extension-handoff-schema.js";
 import { transferKnownExtensionSchemas } from "../db/extension-schema-transfer.js";
 import { kernelDb } from "../db/kernel-schema.js";
 import { migrate } from "../db/migrator.js";
@@ -506,6 +508,7 @@ export class ExtensionHost {
     specifiers: string[],
     opts: {
       dbUrl: string;
+      handoffRuntimeLogin?: string;
       extensionIdentity?: ExtensionDbIdentity;
       resolveFrom?: string;
       connectTimeoutMs?: number;
@@ -523,7 +526,13 @@ export class ExtensionHost {
     for (const manifest of ordered) assertSecretsReachable(manifest);
     const identity = opts.extensionIdentity ?? extensionDbIdentity({ url: opts.dbUrl });
     if (opts.extensionIdentity) {
-      await transferKnownExtensionSchemas(opts.dbUrl, identity, dirs.keys(), opts.connectTimeoutMs);
+      await transferKnownExtensionSchemas(
+        opts.dbUrl,
+        identity,
+        dirs.keys(),
+        opts.connectTimeoutMs,
+        opts.handoffRuntimeLogin,
+      );
     }
     let toMigrate = ordered;
     if (!opts.autoApprove && ordered.length > 0) {
@@ -748,6 +757,7 @@ export class ExtensionHost {
     modules?: {
       get(token: typeof DEVICE_ACCESS_BACKEND, opts: { strict: false }): DeviceAccessBackend;
       get(token: typeof SERVICE_EVENTS_BACKEND, opts: { strict: false }): ServiceEventsBackend;
+      get(token: typeof ExtensionEffects, opts: { strict: false }): ExtensionEffects;
       get(token: typeof TRIGGER_EVENTS_BACKEND, opts: { strict: false }): TriggersBackend;
       get(token: typeof INBOX_ITEMS_BACKEND, opts: { strict: false }): InboxBackend;
       get(token: typeof PLUGIN_READS_BACKEND, opts: { strict: false }): PluginReadsBackend;
@@ -794,6 +804,13 @@ export class ExtensionHost {
       serviceEvents: () => {
         try {
           return modules?.get(SERVICE_EVENTS_BACKEND, { strict: false });
+        } catch {
+          return undefined;
+        }
+      },
+      durableEffects: () => {
+        try {
+          return modules?.get(ExtensionEffects, { strict: false });
         } catch {
           return undefined;
         }
@@ -2200,25 +2217,33 @@ export class ExtensionHost {
     let ctx: KernelExtensionContext | undefined;
     const name = spec.manifest.name;
     const identity = this.dbIdentity.resolve(name);
-    const extensionDb = identity.separate
-      ? extensionDbPool(identity, name, this.config.get().db, (err) =>
-          this.log.warn("extension database pool error", { plugin: name, err }),
-        )
-      : undefined;
-    const p = setupInstance(this.loadDeps, spec.manifest, {
-      entryUrl: spec.entryUrl,
-      source: spec.source,
-      sha256: spec.sha256,
-      config: spec.config,
-      configHash: spec.configHash,
-      permissions: spec.permissions,
-      ...(extensionDb && { extensionDb }),
-      onCtx: (c) => {
-        if (c) ctx = c;
-        if (c || this.settingUp === ctx) this.settingUp = c;
-      },
-    }).catch(async (error: unknown) => {
-      if (!ctx) await extensionDb?.destroy();
+    const extensionDb = extensionDbPool(identity, name, this.config.get().db, (err) =>
+      this.log.warn("extension database pool error", { plugin: name, err }),
+    );
+    const p = (async () => {
+      if (!identity.separate) {
+        await ensureLocalExtensionHandoff(
+          this.deps.db,
+          this.deps.dbUrl,
+          pluginSchemaName(name),
+          this.deps.connectTimeoutMs,
+        );
+      }
+      return setupInstance(this.loadDeps, spec.manifest, {
+        entryUrl: spec.entryUrl,
+        source: spec.source,
+        sha256: spec.sha256,
+        config: spec.config,
+        configHash: spec.configHash,
+        permissions: spec.permissions,
+        extensionDb,
+        onCtx: (c) => {
+          if (c) ctx = c;
+          if (c || this.settingUp === ctx) this.settingUp = c;
+        },
+      });
+    })().catch(async (error: unknown) => {
+      if (!ctx) await extensionDb.destroy();
       throw error;
     });
     if (timeoutMs === undefined) return p.then((inst) => this.logUiResolution(inst));
