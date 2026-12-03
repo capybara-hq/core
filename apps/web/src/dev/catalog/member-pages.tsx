@@ -171,6 +171,8 @@ export const AUTOMATIONS: AutomationListItem[] = TASKS.map(([id, name, agentId, 
 const conversation = (id: string, agentId: string, title: string, at: string): Conversation => ({
   id,
   orgId: ORG,
+  kind: "chat",
+  external: null,
   agentId,
   title,
   titleSource: "generated",

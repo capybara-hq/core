@@ -1666,6 +1666,12 @@
       "failed": "失败",
       "idle": "空闲"
     },
+    "external": {
+      "ended": "已结束",
+      "modelLocked": "本地智能体沿用自己的模型和强度",
+      "answered": "已回答",
+      "turnFailed": "本地智能体的这一轮失败了"
+    },
     "stats": "第 {n} 轮 · 已用 {elapsed}",
     "contextPct": "上下文 {n}%",
     "handoff": {

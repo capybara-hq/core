@@ -11,12 +11,17 @@ import type { ConversationEvent } from "./conversations";
 export const STOP_FALLBACK_MS = 15_000;
 
 /**
- * The newest run end of a log (its terminal event's seq; 0 without one). A seq, not a count, so
+ * The newest run end (or a local agent's turn end) of a log (its terminal event's seq; 0 without one). A seq, not a count, so
  * earlier pages of the log loaded meanwhile (history paging spec §5) never look like a new end.
  */
 export const runEnds = (events: readonly ConversationEvent[]): number =>
   events.findLast(
-    (e) => e.type === "run_finished" || e.type === "run_failed" || e.type === "run_aborted",
+    (e) =>
+      e.type === "run_finished" ||
+      e.type === "run_failed" ||
+      e.type === "run_aborted" ||
+      // a local agent's turn (external conversation) has no run: its end is its `external_turn`
+      e.type === "external_turn",
   )?.seq ?? 0;
 
 /**

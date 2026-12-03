@@ -43,6 +43,8 @@ const GROUP: ConversationGroup = {
     {
       id: "c1",
       orgId: "o/1",
+      kind: "chat",
+      external: null,
       agentId: "ag 1",
       title: null,
       titleSource: null,

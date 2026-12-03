@@ -44,9 +44,12 @@ export interface ConversationTargetItem {
   target: ConversationTargetInfo;
 }
 
-/** The id a target has in the agent row (never an agent's id). */
+/** The id a target has in the agent row (never an agent's id), and in `/?agent=<id>`. */
+export const targetPickId = (extension: string, targetKey: string): string =>
+  `target:${extension}:${targetKey}`;
+
 export const targetRowId = (t: Pick<ConversationTargetItem, "extension" | "target">): string =>
-  `target:${t.extension}:${t.target.key}`;
+  targetPickId(t.extension, t.target.key);
 
 export const listConversationTargets = (orgId: string) =>
   apiFetch<{ targets: ConversationTargetItem[] }>(

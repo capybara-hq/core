@@ -159,7 +159,8 @@ export function useNewConversationPage(
   const targets =
     useQuery({ ...targetsQ, retryOnMount: retryOnMountOf(targetsQ.queryKey) }).data?.targets ?? [];
   // A local agent picked in the row (its id never equals an agent's): no agent then.
-  const pickedTarget = targets.find((x) => targetRowId(x) === picked);
+  // (`/?agent=target:<extension>:<key>` starts with one picked, as a sidebar group's plus button does)
+  const pickedTarget = targets.find((x) => targetRowId(x) === (picked ?? preferredAgent));
   const agent =
     pickedTarget !== undefined
       ? undefined

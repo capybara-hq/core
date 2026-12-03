@@ -890,11 +890,29 @@ export interface Selection {
   effort: string | null;
 }
 
+/** What kind of conversation it is (kernel `ConversationKind`): `external` is a local agent's. */
+export type ConversationKind = "chat" | "subagent" | "eval" | "external";
+
+/** The state a local agent last reported for its conversation (SDK `ExternalConversationState`). */
+export type ExternalConversationState = "running" | "waiting" | "idle" | "ended";
+
+/** An external conversation's target and state (kernel `ConversationView.external`). */
+export interface ExternalConversationView {
+  extension: string;
+  targetKey: string;
+  /** The target's name for people (its newest label). */
+  label: string;
+  state: ExternalConversationState;
+}
+
 export interface Conversation {
   id: string;
   orgId: string;
+  kind: ConversationKind;
   /** Its agent; null for a local agent's (external) conversation. */
   agentId: string | null;
+  /** The local agent a conversation is held with; null for every other kind. */
+  external: ExternalConversationView | null;
   title: string | null;
   /** Who wrote `title`. */
   titleSource: "generated" | "manual" | null;
@@ -1341,6 +1359,8 @@ export const listConversations = (
   orgId: string,
   opts: {
     agentId?: string;
+    /** Only a local agent's conversations: `<extension>/<targetKey>`. */
+    target?: string;
     after?: string;
     limit?: number;
     withTotal?: boolean;
@@ -1349,6 +1369,7 @@ export const listConversations = (
   apiFetch<ConversationListPage>(
     `${base(orgId)}${query({
       agentId: opts.agentId,
+      target: opts.target,
       after: opts.after,
       limit: opts.limit,
       withTotal: opts.withTotal === true && opts.after === undefined ? "true" : undefined,
@@ -1562,6 +1583,21 @@ export const readBackgroundTaskOutput = (orgId: string, id: string, taskId: stri
  */
 export const abortRun = (orgId: string, id: string) =>
   apiFetch<{ runId: string | null }>(`${one(orgId, id)}/abort`, { method: "POST" });
+
+/**
+ * The person's answer to a local agent's request (`external_request`): 202 `{ event }`, the
+ * `external_request_answered` written once; a second answer is 409 `conversation.request_answered`.
+ */
+export const answerExternalRequest = (
+  orgId: string,
+  id: string,
+  requestId: string,
+  optionId: string,
+) =>
+  apiFetch<{ event: ConversationEvent }>(
+    `${one(orgId, id)}/external-requests/${encodeURIComponent(requestId)}`,
+    { method: "POST", body: JSON.stringify({ optionId }) },
+  );
 
 /** 会话事件流的 URL（SSE，经同源代理）。 */
 export const streamUrl = (orgId: string, id: string, after: number) =>

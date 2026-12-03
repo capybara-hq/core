@@ -1666,6 +1666,12 @@
       "failed": "Failed",
       "idle": "Idle"
     },
+    "external": {
+      "ended": "Ended",
+      "modelLocked": "A local agent keeps its own model and effort",
+      "answered": "Answered",
+      "turnFailed": "The local agent's turn failed"
+    },
     "stats": "Turn {n} · {elapsed} elapsed",
     "contextPct": "Context {n}%",
     "handoff": {

@@ -1506,6 +1506,15 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     expect(input().getAttribute("aria-placeholder")).toBe("What should Codex CLI do?");
   });
 
+  it("`?agent=target:<extension>:<key>` (a sidebar group's ＋) starts with the local agent picked", async () => {
+    await renderRouteWithCache(
+      `/?agent=${encodeURIComponent("target:agent-codex:codex")}`,
+      withTargets([targetItem("codex", "Codex CLI", [deviceOptions("e2", true)])]),
+    );
+    expect(await screen.findByText(en.chat.targetDeviceOnly)).toBeTruthy();
+    expect(input().getAttribute("aria-placeholder")).toBe("What should Codex CLI do?");
+  });
+
   it("pickers show the target's models, efforts and modes", async () => {
     await renderRouteWithCache(
       "/",

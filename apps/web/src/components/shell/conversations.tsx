@@ -11,10 +11,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "../../i18n/navigation";
 import { avatarValue } from "../../lib/agents";
+import { targetPickId } from "../../lib/conversation-targets";
 import {
   archiveConversation,
   type Conversation,
-  type ConversationAgent,
   type ConversationGroup,
   type ConversationGroupsPage,
   type ConversationSearch,
@@ -279,13 +279,18 @@ export function useConversationGroups(
     setPaged(f(l));
   };
 
-  const onMore = async (g: ConversationGroup & { agent: ConversationAgent }) => {
+  const onMore = async (g: ConversationGroup) => {
     const last = g.conversations.at(-1);
     const k = key;
     try {
       const page = await qc.fetchQuery(
         moreConversationsQuery(orgId, {
-          agentId: g.agent.id,
+          // an agent's group, or a local agent's (`<extension>/<targetKey>`)
+          ...(g.agent !== null
+            ? { agentId: g.agent.id }
+            : g.target !== null
+              ? { target: `${g.target.extension}/${g.target.targetKey}` }
+              : {}),
           ...(last ? { after: last.id } : {}),
           ...searchOf(view),
         }),
@@ -322,8 +327,9 @@ export function useConversationGroups(
     }
   };
 
-  // Group ＋ opens a new conversation with that agent picked; it is created on first send.
-  const onNew = (agentId: string) => router.push(newConversationPath(agentId));
+  // Group ＋ opens a new conversation with that agent (or local agent) picked; it is created on
+  // first send.
+  const onNew = (pickId: string) => router.push(newConversationPath(pickId));
 
   // A row that left this view goes at once, from the cached first page and from the paged rows (a
   // merge keeps rows the fresh page lacks, so it would bring the row back); every view is then
@@ -388,19 +394,34 @@ export function useConversationGroups(
   });
   // The group titles' avatars come with the groups (the sidebar reads no agents list); an agent
   // without an avatar shows the initial of its name.
-  // a local agent's group (external conversations, `target`) is not drawn here yet
-  const groups: SidebarGroup[] = (mine?.groups ?? []).flatMap((g) => {
+  // A local agent's group (external conversations, `target`) is one group per target, named by
+  // the target's label, its plus button starting a new conversation with that local agent picked.
+  const groups: SidebarGroup[] = (mine?.groups ?? []).flatMap((g): SidebarGroup[] => {
     const agent = g.agent;
-    if (agent === null) return [];
+    if (agent !== null) {
+      return [
+        {
+          agentId: agent.id,
+          agentName: agent.name,
+          agentAvatar: agent.profile ? avatarValue(agent, orgId) : null,
+          conversations: g.conversations.map(toRow),
+          more: g.more,
+          onMore: () => void onMore(g),
+          onNew: () => onNew(agent.id),
+        },
+      ];
+    }
+    const target = g.target;
+    if (target === null) return [];
     return [
       {
-        agentId: agent.id,
-        agentName: agent.name,
-        agentAvatar: agent.profile ? avatarValue(agent, orgId) : null,
+        agentId: g.key,
+        agentName: target.label,
+        agentAvatar: null,
         conversations: g.conversations.map(toRow),
         more: g.more,
-        onMore: () => void onMore({ ...g, agent }),
-        onNew: () => onNew(agent.id),
+        onMore: () => void onMore(g),
+        onNew: () => onNew(targetPickId(target.extension, target.targetKey)),
       },
     ];
   });
