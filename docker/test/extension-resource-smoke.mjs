@@ -21,7 +21,13 @@ const sandboxes = [];
 let sequence = 0;
 
 async function launch(handle, entry = "index.mjs") {
-  const sandbox = await startExtensionSandbox({ engineUrl, image, packageRoot, stagingDir: sharedDirectory, sandboxId: randomUUID() });
+  const sandbox = await startExtensionSandbox({
+    engineUrl,
+    image,
+    packageRoot,
+    stagingDir: sharedDirectory,
+    sandboxId: randomUUID(),
+  });
   sandboxes.push(sandbox);
   sandbox.stderr.on("data", (chunk) => process.stderr.write(chunk));
   const peer = new IsolatedRpcPeer(sandbox.output, sandbox.input, {
