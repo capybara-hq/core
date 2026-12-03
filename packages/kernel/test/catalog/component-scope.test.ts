@@ -340,6 +340,30 @@ describe("component scope (super admin)", () => {
     expect(await skillNames(env.orgId)).toEqual(["platform:pdf-tools"]);
   });
 
+  it("a skill with its own named scope stays usable when its bundle is turned off in the listed org", async () => {
+    const { itemId, skillId } = await crmInBoth();
+    const body = { scope: "named", orgs: [org2] };
+    const pv = await previewScope("skill", skillId, body);
+    const updated = await env.root({
+      method: "PUT",
+      url: `/api/v1/admin/components/skill/${skillId}/scope`,
+      payload: { ...body, scopeHash: pv.scopeHash },
+    });
+    expect(updated.statusCode, updated.body).toBe(200);
+
+    const url = `/api/v1/orgs/${org2}/catalog/${itemId}/switch`;
+    const off = await env.root({ method: "PUT", url, payload: { enabled: false } });
+    expect(off.statusCode, off.body).toBe(200);
+    const confirmed = await env.root({
+      method: "PUT",
+      url,
+      payload: { enabled: false, confirm: off.json().confirm },
+    });
+    expect(confirmed.statusCode, confirmed.body).toBe(200);
+    expect(await skillNames(env.orgId)).toEqual([]);
+    expect(await skillNames(org2)).toEqual(["platform:pdf-tools"]);
+  });
+
   it("a scope change that would offer the skill to an org with its own skill of that name is listed and refused", async () => {
     const itemId = await seedPlugin(env, { name: "crm", skills: ["pdf-tools"], templates: false });
     await setScope(env, itemId, "named", [env.orgId]);

@@ -238,6 +238,38 @@ describe("plugin scope", () => {
     await waitFor(async () => (await liveOrgs(itemId)).join() === orgB, 30_000, "named install");
   });
 
+  it("point, list and preview agree for an opted-in plugin narrowed to the same org", async () => {
+    const itemId = await importSkill(env, { name: "scope-projections" });
+    const enabled = await env.boss({
+      method: "PUT",
+      url: `/api/v1/orgs/${env.orgId}/catalog/${itemId}/switch`,
+      payload: { enabled: true },
+    });
+    expect(enabled.statusCode, enabled.body).toBe(200);
+
+    const adminViews = async () => {
+      const list = await env.root({ method: "GET", url: base });
+      expect(list.statusCode, list.body).toBe(200);
+      return [
+        await itemOf(itemId),
+        (list.json() as { items: { id: string }[] }).items.find((item) => item.id === itemId),
+      ];
+    };
+    for (const item of await adminViews()) {
+      expect(item).toMatchObject({ id: itemId, scope: "optional", enabledOrgs: 1 });
+    }
+    expect((await preview(itemId, { scope: "named", orgs: [orgB] })).affected).toEqual([
+      expect.objectContaining({ orgId: env.orgId }),
+    ]);
+    expect((await preview(itemId, { scope: "named", orgs: [env.orgId] })).affected).toEqual([]);
+
+    await changeScope(itemId, "named", [env.orgId]);
+    for (const item of await adminViews()) {
+      expect(item).toMatchObject({ id: itemId, scope: "named", enabledOrgs: 1 });
+    }
+    expect(await liveOrgs(itemId)).toEqual([env.orgId]);
+  });
+
   it("a new version of a named or an all item keeps its scope, org list and scope version", async () => {
     const named = await importSkill(env, { name: "named-v" });
     await changeScope(named, "named", [orgB]);
