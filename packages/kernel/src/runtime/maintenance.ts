@@ -62,6 +62,8 @@ import type { KernelLogger } from "../log.js";
 import { DIRECTORY_SYNC_JOB, DirectorySync, type SyncJobData } from "../orgs/directory-sync.js";
 import { Offboarding, RUN_STOP_JOB, type RunStopJobData } from "../orgs/offboarding.js";
 import { OrgsModule } from "../orgs/orgs.module.js";
+import { RETENTION_JOB } from "../retention/jobs.js";
+import { RetentionWorker, RetentionWorkerModule } from "../retention/worker.js";
 import {
   runSandboxDestroyFor,
   runSandboxResetFiles,
@@ -178,6 +180,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(LoopbackGrants) private readonly loopback: Pick<LoopbackGrants, "refresh">,
     @Inject(EventOrgBackfillJob)
     private readonly eventOrgBackfill: Pick<EventOrgBackfillJob, "runBatch">,
+    @Inject(RetentionWorker) private readonly retention: Pick<RetentionWorker, "run">,
   ) {
     super();
   }
@@ -222,6 +225,9 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
 
   private async dispatch(job: Job, token: string | undefined): Promise<void> {
     switch (job.name) {
+      case RETENTION_JOB:
+        await this.retention.run((job.data as { workId: string }).workId, job.id);
+        return;
       case PERMISSION_APPROVAL_RECHECK:
         await this.permissionApprovals.recheck(job.data as PermissionRecheckData);
         return;
@@ -444,6 +450,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     FileLibraryJobsModule,
     // batched conversation_events.org_id backfill
     EventOrgBackfillModule,
+    RetentionWorkerModule,
     // the platform icon object deletion
     PlatformIconObjectsModule,
     // a deleted conversation's notice to its device's services

@@ -32,6 +32,8 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { cacheWriteTierRows } from "../models/cache-write-usage.js";
+import { oweConversationPurge } from "../retention/jobs.js";
+import { readOrgRetention } from "../retention/policy.js";
 import { projectSkillOf } from "../runtime/context/project-root.js";
 import { ProviderRegistry } from "../runtime/providers.js";
 import { RunControl as RunControlService } from "../runtime/run-control.js";
@@ -1137,20 +1139,82 @@ export class ConversationsService {
    * are stopped after the conversation is marked deleted, so no finish
    * (the stops' own, or one the poller writes meanwhile) can wake a run on it: `ensureRun` refuses a
    * deleted conversation (the stops' finishes carry `stoppedBy: "deletion"` as well). The event
-   * log, runs and trajectory stay (super admins still see them).
+   * log, runs and trajectory remain available during the product recovery hold.
    */
   async remove(orgId: string, conversationId: string, accountId: string): Promise<void> {
     await this.writable(orgId, conversationId, accountId);
-    // Close entrances before the direct stop. The outbox owes the same claim-revoking cleanup.
-    // The root authority lock is the transaction's ordered prelude: inside a run's fence (a
-    // Platform call) it follows the org row and precedes the conversation rows
     const subject = await this.deletionSubject(orgId, conversationId);
-    await withTransactionFencePrelude(
-      () => this.ceilings.lock(subject, "root"),
-      () => this.markDeleted(orgId, conversationId, accountId, subject),
+    await this.tombstone(orgId, conversationId, accountId, subject);
+  }
+
+  /** Re-admit an expiry candidate found by a sweep. The root may already have disappeared. */
+  async expireForRetention(
+    orgId: string,
+    conversationId: string,
+    cutoff: Date,
+    claimScan?: () => Promise<boolean>,
+  ): Promise<boolean> {
+    const root = await this.db
+      .selectFrom("conversations")
+      .select(["account_id", "device_id"])
+      .where("org_id", "=", orgId)
+      .where("id", "=", conversationId)
+      .where("parent_conversation_id", "is", null)
+      .where("kind", "=", "chat")
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    if (!root) return false;
+    return this.tombstone(
+      orgId,
+      conversationId,
+      root.account_id,
+      {
+        orgId,
+        rootConversationId: conversationId,
+        ...(root.device_id && { deviceId: root.device_id }),
+      },
+      cutoff,
+      claimScan,
     );
+  }
+
+  private async tombstone(
+    orgId: string,
+    conversationId: string,
+    accountId: string,
+    subject: { orgId: string; rootConversationId: string; deviceId?: string },
+    cutoff?: Date,
+    claimScan?: () => Promise<boolean>,
+  ): Promise<boolean> {
+    const expiry = cutoff ? { cutoff, days: null as number | null, admitted: true } : undefined;
+    const deleted = await withTransactionFencePrelude(
+      async () => {
+        // A competing delivery can advance the scan after candidate selection. Lock its
+        // generation before the org and authority rows, in the same transaction as expiry.
+        if (expiry && claimScan) {
+          expiry.admitted = await claimScan();
+          if (!expiry.admitted) return;
+        }
+        // Settings writers take the org row, authority, policy row, then the fenced root.
+        if (expiry)
+          await this.db
+            .selectFrom("orgs")
+            .select("id")
+            .where("id", "=", orgId)
+            .forShare()
+            .executeTakeFirstOrThrow();
+        await this.ceilings.lock(subject, "root");
+        if (expiry)
+          expiry.days = (
+            await readOrgRetention(this.db.db, orgId, { lock: true })
+          ).conversationDays;
+      },
+      () => this.markDeleted(orgId, conversationId, accountId, subject, expiry),
+    );
+    if (!deleted) return false;
     await this.deletion.stopTree(conversationId, accountId);
     await this.eventLog.publishChanged(conversationId, "deleted");
+    return true;
   }
 
   /** The authority subject a deletion locks: the tree's root and its device, read without locks. */
@@ -1200,21 +1264,10 @@ export class ConversationsService {
     conversationId: string,
     accountId: string,
     locked: { orgId: string; rootConversationId: string; deviceId?: string },
-  ): Promise<void> {
-    // the prelude locked `locked`; a root or device that changed since is not covered by it
-    const subject = await this.deletionSubject(orgId, conversationId);
-    if (
-      subject.rootConversationId !== locked.rootConversationId ||
-      subject.deviceId !== locked.deviceId
-    )
-      throw new ApiError("conflict", "The conversation's device changed; retry the deletion");
-    await this.ceilings.lock(subject, "root");
-    await this.ceilings.publishLocked(
-      subject,
-      "root",
-      (_scope, intent) =>
-        conversationId === subject.rootConversationId || intent.conversation_id === conversationId,
-    );
+    expiry?: { cutoff: Date; days: number | null; admitted: boolean },
+  ): Promise<boolean> {
+    if (expiry && !expiry.admitted) return false;
+    await this.ceilings.lock(locked, "root");
     const row = await this.db
       .selectFrom("conversations")
       .select("id")
@@ -1224,7 +1277,30 @@ export class ConversationsService {
       .where("deleted_at", "is", null)
       .forUpdate()
       .executeTakeFirst();
-    if (!row) throw notFound();
+    if (!row) {
+      if (expiry) return false;
+      throw notFound();
+    }
+    // The prelude locked this authority. Recheck the subject before revoking it.
+    const subject = await this.deletionSubject(orgId, conversationId);
+    if (
+      subject.rootConversationId !== locked.rootConversationId ||
+      subject.deviceId !== locked.deviceId
+    ) {
+      if (expiry) return false;
+      throw new ApiError("conflict", "The conversation's device changed; retry the deletion");
+    }
+    if (expiry) {
+      const days = expiry.days;
+      if (days === null || !(await this.treeExpired(orgId, conversationId, expiry.cutoff, days)))
+        return false;
+    }
+    await this.ceilings.publishLocked(
+      subject,
+      "root",
+      (_scope, intent) =>
+        conversationId === subject.rootConversationId || intent.conversation_id === conversationId,
+    );
     await this.db
       .updateTable("conversations")
       .set({ deleted_at: sql<Date>`now()` })
@@ -1256,6 +1332,39 @@ export class ConversationsService {
       rootConversationId: conversationId,
     });
     await revokeSiteGrantsOfConversation(this.db.db, { orgId, rootConversationId: conversationId });
+    // Dispatches for a child still belong to the root's run history.
+    if (conversationId === subject.rootConversationId)
+      await oweConversationPurge(this.db.db, this.outbox, { orgId, conversationId });
+    return true;
+  }
+
+  /** The root lock excludes dispatch and claimed writes. Lock children in tree order for
+   * unfenced writes, then use a fresh READ COMMITTED snapshot for the eligibility decision. */
+  private async treeExpired(
+    orgId: string,
+    root: string,
+    cutoff: Date,
+    days: number,
+  ): Promise<boolean> {
+    const tree = await conversationTree(this.db.db, root);
+    const ids = tree.map(({ id }) => id);
+    // The root is already locked. Every tree locker takes descendants by level, then id.
+    await sql`SELECT c.id FROM unnest(${ids}::text[]) WITH ORDINALITY nodes(id, n)
+      JOIN capybara.conversations c ON c.id = nodes.id AND c.org_id = ${orgId}
+      ORDER BY nodes.n FOR NO KEY UPDATE OF c`.execute(this.db.db);
+    const bound = sql`LEAST(${cutoff}::timestamptz, now() - ${days} * interval '24 hours')`;
+    const result = await sql<{ expired: boolean }>`SELECT NOT EXISTS (
+      SELECT 1 FROM capybara.conversations c WHERE c.org_id = ${orgId}
+        AND c.id = ANY(${ids}::text[]) AND (
+          c.updated_at >= ${bound}
+          OR EXISTS (SELECT 1 FROM capybara.runs r WHERE r.conversation_id = c.id
+            AND r.status IN ('queued', 'running', 'waiting'))
+          OR EXISTS (SELECT 1 FROM capybara.conversation_queue q WHERE q.conversation_id = c.id
+            AND q.updated_at >= ${bound})
+          OR (SELECT e.created_at FROM capybara.conversation_events e WHERE e.conversation_id = c.id
+            ORDER BY e.seq DESC LIMIT 1) >= ${bound}
+        )) AS expired`.execute(this.db.db);
+    return result.rows[0]?.expired === true;
   }
 
   /** 读会话：非所有者、或 agent 已对所有者不可用 → `conversation.not_found`。 */

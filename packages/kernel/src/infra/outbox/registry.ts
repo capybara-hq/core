@@ -43,6 +43,13 @@ const SCOPE_JOB_OPTS = {
  * name without one does not type-check as an `OutboxJobName` (`add` does not check it at runtime).
  */
 export const OUTBOX_JOBS = {
+  "retention-batch": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "Locks the work row and checks the queued generation before committing one batch and its continuation",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: { attempts: 5, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
+  },
   // `automations/job-ids.ts` TRIGGER_DISPATCH_JOB: owed by the transaction that stores a trigger
   // event (`TriggerEventsService.emit`, collaboration spec §4.2), under `trigger-dispatch-<eventId>`
   "trigger-dispatch": {

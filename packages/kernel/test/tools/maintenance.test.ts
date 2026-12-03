@@ -275,8 +275,10 @@ describe("MaintenanceProcessor (the one consumer)", () => {
           return { updated: 0, last: null, next: null, done: true };
         },
       },
+      { run: async (workId, jobId) => void calls.push(["retention", workId, jobId]) },
     );
     const job = (name: string, data: unknown) => ({ name, data, id: `${name}-1` }) as never;
+    await processor.process(job("retention-batch", { workId: "row" }));
     await processor.process(job("wait-timeout", wait), "tok");
     await processor.process(job("sandbox-destroy-for", { deviceIds: ["c1"] }));
     await processor.process(job("sandbox-reset-files", { deviceId: "e1" }));
@@ -324,6 +326,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       );
     }
     expect(calls).toEqual([
+      ["retention", "row", "retention-batch-1"],
       ["wait", wait, "tok"],
       ["sandbox", "c1"],
       ["reset", "e1"],

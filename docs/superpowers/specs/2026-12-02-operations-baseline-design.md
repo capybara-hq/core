@@ -155,9 +155,10 @@ bounds. An unset org override inherits the platform policy. With no effective po
 corresponding age-based sweep leaves the data alone. A shortening applies on future sweeps
 after an audited confirmation that explains the effect.
 
-Explicit conversation and org deletion still owe purge, and account erasure still owes its
-cleanup. Keep the 30-day product recovery hold for a soft-deleted conversation. Recheck
-this hold and the separate device notice obligation (acknowledged or expired under its
+Explicit root conversation and org deletion still owe purge, and account erasure still owes
+its cleanup. A deleted child stays with its root until the root is purged or expires, preserving
+the parent run's sub-agent dispatches. Keep the 30-day product recovery hold for a soft-deleted
+conversation. Recheck this hold and the separate device notice obligation (acknowledged or expired under its
 existing device-service restore contract) before dropping the parent. The hold introduces
 no restore route.
 
@@ -189,7 +190,8 @@ Each destructive phase checks the current state and admission fences again.
   obligations and usage-report deliveries. Bulk-delete events in bounded batches keyed by
   conversation ID and sequence, then remove dependent rows and finally the conversation.
   FKs cover small bounded dependents. Explicitly remove blocking approval/grant references
-  and other non-cascading dependents. Keep reusable personal files. Revoke existing shares
+  and other non-cascading dependents. Keep reusable personal files and shared agent skill-change
+  requests by clearing their conversation provenance in batches. Revoke existing shares
   and release snapshot/attachment references through the file and blob collection paths.
 - **Org.** Build on the existing org tombstone/admission fence, cleanup hooks and
   `storage/purge.ts` claim/finish model. Drain running work, lifecycle and cleanup obligations
@@ -228,7 +230,30 @@ old workers drain, the replacement storage scheduler waits for the purge prerequ
 before claiming the prefix. A prefix already purged by a previous replica is a completed
 storage phase if verification confirms the prefix is empty. Turn on the new destructive paths
 only after all prior workers and API roles drain and the replacement prerequisites are enabled.
-The SQL changes and bounded discovery can ship with the destructive gate off.
+The SQL changes and bounded discovery can ship with the destructive gate off. For conversation
+purge and age-based sweeps, this gate is `retention.destructiveEnabled`, which defaults to false.
+After older API and worker replicas drain, enable it on model-serving replicas as well as purge
+workers. The setting also enables durable usage delivery obligations at the producer. Upgraded
+reporters clear them when delivery settles. An operator can explicitly abandon an irrecoverable
+report, recording the decision in audit before the source becomes eligible for retention.
+The [deployment runbook](../../deploy/README.md#disposing-of-irrecoverable-usage-reports)
+defines the queue and outbox checks for this operation. Outbox and queue checks protect
+outstanding work written before tracking was enabled. A sweep enrolls earlier root tombstones
+independently of age-policy parsing. The super admin health overview shows blocked work IDs
+and reasons, excluding ordinary recovery holds.
+
+Conversation purge removes event detail and owned dependents from leaves toward the root. Each
+transaction preserves the parent needed by the next batch. The worker waits for outstanding
+usage-report delivery in both the transactional outbox and the queue. It keeps attachment rows
+until the existing sweep has removed their objects, preserves reusable library files, and lets
+reference removal release unshared blobs. Independently saved eval case snapshots and audit
+records follow their own lifecycles. Channel mappings and device grants are conversation-scoped.
+Credentials and device records have their own lifecycles. Call-scoped sealed copies can be removed
+with their conversation. Background task rows stay until their managed launch and cancellation
+settle. Run checkpoints and temporary trigger handles are removed.
+Fixed-conversation automations are paused and unlinked. Historical automation run metadata is
+kept with its purged conversation and run links cleared. Retention coverage records affected
+usage and run time ranges so the overview can flag overlapping report windows.
 
 **Tenancy sequencing.** Resolve the conversation org via the parent, then delete children
 using a parent-scoped predicate and their existing key. Before #1195 phase 4b the event table

@@ -118,6 +118,8 @@ export interface AdminHealth {
     suspended: number;
     byProvider: { provider: string; running: number }[];
   } | null;
+  /** Up to ten recent retention blockers, oldest due first. Recovery holds are expected. */
+  retentionBlockers: { workId: string; orgId: string | null; reason: string }[] | null;
   unavailable: AdminHealthSource[];
 }
 
@@ -127,6 +129,7 @@ interface RedisFacts {
 }
 
 interface DbFacts {
+  retentionBlockers: NonNullable<AdminHealth["retentionBlockers"]>;
   channels: { status: string; mode: string; n: number }[];
   devices: { provider: string | null; n: number }[];
   instances: { provider: string | null; status: string; n: number }[];
@@ -288,6 +291,7 @@ export class AdminHealthService {
       },
       devices: { online: devicesOnline, dialIn, byProvider: devicesByProvider },
       sandboxes,
+      retentionBlockers: db?.retentionBlockers ?? null,
       unavailable,
     };
   }
@@ -327,7 +331,7 @@ export class AdminHealthService {
 
   private async readDb(): Promise<DbFacts> {
     const db = this.db.db;
-    const [channels, devices, instances] = await Promise.all([
+    const [channels, devices, instances, retentionBlockers] = await Promise.all([
       db
         .selectFrom("channel_connections as c")
         .innerJoin("orgs as o", "o.id", "c.org_id")
@@ -357,8 +361,24 @@ export class AdminHealthService {
         .where("o.deleted_at", "is", null)
         .groupBy(["i.provider", "i.status"])
         .execute(),
+      asPlatform("read retention blockers across organizations", () => {
+        // org-filter: deployment-wide retention blockers for the super admin health overview
+        return db
+          .selectFrom("retention_work")
+          .select(["id as workId", "org_id as orgId", "blocked_reason as reason"])
+          .where("state", "=", "blocked")
+          .where("blocked_reason", "!=", "recovery_hold")
+          .orderBy("due_at")
+          .orderBy("id")
+          .limit(10)
+          .execute();
+      }),
     ]);
     return {
+      retentionBlockers: retentionBlockers.map((row) => ({
+        ...row,
+        reason: row.reason ?? "processing_failed",
+      })),
       channels: channels.map((c) => ({ status: c.status, mode: c.mode, n: Number(c.n) })),
       devices: devices.map((d) => ({ provider: d.provider, n: Number(d.n) })),
       instances: instances.map((i) => ({

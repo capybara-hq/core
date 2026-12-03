@@ -115,9 +115,13 @@ describe("GET /admin/overview/usage", () => {
     expect(res.statusCode, res.body).toBe(200);
     const week = res.json() as AdminUsageWeek;
     expect(Object.keys(week).sort()).toEqual(
-      ["cost", "days", "from", "orgs", "otherOrgs", "to", "tz"].sort(),
+      ["cost", "days", "from", "orgs", "otherOrgs", "retentionCoverage", "to", "tz"].sort(),
     );
     expect(week.tz).toBe("UTC");
+    expect(week.retentionCoverage).toEqual({
+      usageIncompleteSince: null,
+      runsIncompleteSince: null,
+    });
     expect(week.days).toHaveLength(7);
     const today = week.days[6];
     expect(today).toMatchObject({ runs: 1, tokens: { input: 100, output: 20, embedding: 0 } });
@@ -147,7 +151,7 @@ describe("GET /admin/overview/usage", () => {
     const other = await usage(rootB, "UTC");
     expect(other.statusCode, other.body).toBe(200);
     expect(other.json()).toEqual(week);
-    const keys = await redis.keys("cache:admin-usage-price-coverage:UTC:*");
+    const keys = await redis.keys("cache:admin-usage-retention-coverage:UTC:*");
     expect(keys).toHaveLength(1);
   });
 
@@ -199,7 +203,7 @@ describe("GET /admin/overview/usage", () => {
       release();
       await holder;
     }
-    expect(await redis.keys("cache:admin-usage-price-coverage:Europe/Paris:*")).toEqual([]);
+    expect(await redis.keys("cache:admin-usage-retention-coverage:Europe/Paris:*")).toEqual([]);
     expect((await usage(rootA, "Europe/Paris")).statusCode).toBe(200);
   });
 });

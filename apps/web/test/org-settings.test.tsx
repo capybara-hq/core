@@ -350,3 +350,85 @@ it("clears organization overrides, shows settled usage and distinguishes an inhe
   });
   expect(client.getQueryState(otherKey)?.isInvalidated).toBe(false);
 });
+
+it("shows the effective retention and clears only the edited organization override", async () => {
+  const deployment = { retention: { conversationDays: 30, auditDays: null, usageDays: null } };
+  const calls = stubApi({
+    [`GET ${SETTINGS}`]: () =>
+      json(200, {
+        ...orgSettingsReply({ settings: { retention: { conversationDays: 90, usageDays: 20 } } }),
+        deployment: { ...ORG_SETTINGS.deployment, ...deployment },
+        effectiveRetention: { conversationDays: 30, auditDays: null, usageDays: 20 },
+      }),
+    [`GET ${CONTRIBUTIONS}`]: () => json(200, { items: [] }),
+    [`GET ${NETWORK}`]: () => json(200, { allowances: [] }),
+    [`PATCH ${SETTINGS}`]: () =>
+      json(
+        200,
+        orgSettingsReply({
+          settings: { retention: { usageDays: 20 } },
+          deployment,
+          effectiveRetention: { conversationDays: 30, auditDays: null, usageDays: 20 },
+        }),
+      ),
+  });
+  await renderRouteWithCache("/settings/organization", lastStubRoutes());
+  const field = await screen.findByRole("textbox", { name: "Conversation retention (days)" });
+  expect(field).toHaveProperty("value", "90");
+  expect(field.getAttribute("aria-describedby")).toBeTruthy();
+  expect(screen.getByText(/Platform 30 days.*Current effective period 30 days/)).toBeTruthy();
+  expect(screen.queryByRole("textbox", { name: "Platform audit retention (days)" })).toBeNull();
+  const user = userEvent.setup();
+  await user.clear(field);
+  await user.type(field, "0");
+  expect(screen.getByRole("button", { name: en.orgSettings.save })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  await user.clear(field);
+  await user.click(screen.getByRole("button", { name: en.orgSettings.save }));
+  expect(await screen.findByText(en.orgSettings.saved)).toBeTruthy();
+  expect(calls.filter((c) => c.method === "PATCH").map(bodyOf)).toEqual([
+    { retention: { conversationDays: null } },
+  ]);
+});
+
+it("lets an organization cancel a shortening and asks again before submitting approval", async () => {
+  const calls = stubApi({
+    [`GET ${SETTINGS}`]: () => json(200, ORG_SETTINGS),
+    [`GET ${CONTRIBUTIONS}`]: () => json(200, { items: [] }),
+    [`GET ${NETWORK}`]: () => json(200, { allowances: [] }),
+    [`PATCH ${SETTINGS}`]: (call) =>
+      (bodyOf(call) as { confirmRetentionShortening?: true }).confirmRetentionShortening
+        ? json(
+            200,
+            orgSettingsReply({
+              settings: { retention: { auditDays: 10 } },
+              effectiveRetention: { conversationDays: null, auditDays: 10, usageDays: null },
+            }),
+          )
+        : json(409, { error: { code: "retention.confirmation_required", message: "Confirm" } }),
+  });
+  await renderRouteWithCache("/settings/organization", lastStubRoutes());
+  const user = userEvent.setup();
+  const field = await screen.findByRole("textbox", { name: "Organization audit retention (days)" });
+  await user.type(field, "10");
+  await user.click(screen.getByRole("button", { name: en.orgSettings.save }));
+  const dialog = await screen.findByRole("dialog", { name: "Shorten data retention?" });
+  await user.click(within(dialog).getByRole("button", { name: en.common.cancel }));
+  expect(screen.queryByRole("dialog", { name: "Shorten data retention?" })).toBeNull();
+  expect(field).toHaveProperty("value", "10");
+  expect(calls.filter((c) => c.method === "PATCH").map(bodyOf)).toEqual([
+    { retention: { auditDays: 10 } },
+  ]);
+
+  await user.click(screen.getByRole("button", { name: en.orgSettings.save }));
+  const reopened = await screen.findByRole("dialog", { name: "Shorten data retention?" });
+  await user.click(within(reopened).getByRole("button", { name: "Confirm shorter retention" }));
+  expect(await screen.findByText(en.orgSettings.saved)).toBeTruthy();
+  expect(calls.filter((c) => c.method === "PATCH").map(bodyOf)).toEqual([
+    { retention: { auditDays: 10 } },
+    { retention: { auditDays: 10 } },
+    { retention: { auditDays: 10 }, confirmRetentionShortening: true },
+  ]);
+});

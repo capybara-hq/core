@@ -160,6 +160,7 @@ const QUEUE = (name: string, over: Partial<AdminHealthQueue> = {}): AdminHealthQ
 });
 
 const HEALTH: AdminHealth = {
+  retentionBlockers: [],
   kernel: { version: "0.1.0" },
   replicas: [
     { id: "kernel-7f9c2", roles: ["api"], version: "0.1.0", startedAt: T, httpReplicaId: "a" },
@@ -217,6 +218,7 @@ const USAGE_DAYS: [string, number, number, number | null][] = [
 ];
 
 const USAGE: AdminUsageWeek = {
+  retentionCoverage: { usageIncompleteSince: null, runsIncompleteSince: null },
   from: "2026-11-03T16:00:00.000Z",
   to: "2026-11-10T16:00:00.000Z",
   tz: "Asia/Shanghai",

@@ -11,6 +11,7 @@ import type {
 } from "./org-settings";
 import type { DeviceProjectReach, PermissionProfile } from "./permissions";
 import { DEFAULT_PLATFORM_NAME } from "./platform-icons";
+import type { PlatformRetention } from "./retention";
 import type { UiArrangementEntry } from "./ui";
 import type { UsageCost } from "./usage-cost";
 
@@ -146,6 +147,12 @@ export interface AdminHealthQueue {
 /** A source the kernel could not read right now (its numbers are null). */
 export type AdminHealthSource = "redis" | "database";
 
+export interface AdminRetentionBlocker {
+  workId: string;
+  orgId: string | null;
+  reason: string;
+}
+
 /**
  * `GET /admin/overview/health` (kernel `admin/health.service.ts`): the kernel version, the live
  * replicas and their roles, the kernel queues, and channel, device and sandbox counts. Each
@@ -153,6 +160,7 @@ export type AdminHealthSource = "redis" | "database";
  * the sources.
  */
 export interface AdminHealth {
+  retentionBlockers: AdminRetentionBlocker[] | null;
   kernel: { version: string };
   /** Live replicas, oldest start first. */
   replicas: AdminHealthReplica[] | null;
@@ -222,6 +230,7 @@ export interface AdminUsageOrg {
  * that used the most tokens, the rest summed in `otherOrgs`.
  */
 export interface AdminUsageWeek {
+  retentionCoverage: { usageIncompleteSince: string | null; runsIncompleteSince: string | null };
   from: string;
   to: string;
   tz: string;
@@ -307,6 +316,7 @@ export type CustomPolicy = "allow" | "deny";
 
 /** 部署设置（`GET /admin/settings`）。 */
 export interface DeploymentSettings {
+  retention: PlatformRetention;
   modelBudgets?: PlatformBudgets;
   orgCreation: "anyone" | "super_admin";
   runConcurrencyOverrides: Record<string, number>;
@@ -467,6 +477,7 @@ export const CLIENT_EXTENSIONS_DEFAULT: ClientExtensionsSetting = { enabled: tru
 export type DeploymentSettingsPatch = Partial<
   Omit<
     DeploymentSettings,
+    | "retention"
     | "modelBudgets"
     | "runConcurrencyOverrides"
     | "sandboxLimitOverrides"
@@ -485,6 +496,8 @@ export type DeploymentSettingsPatch = Partial<
     | "promptSuggestions"
   >
 > & {
+  retention?: Partial<PlatformRetention>;
+  confirmRetentionShortening?: true;
   modelBudgets?: PlatformBudgets | null;
   /** `allow` / `deny`; null clears the stored choice (back to deny). */
   externalSharing?: "allow" | "deny" | null;

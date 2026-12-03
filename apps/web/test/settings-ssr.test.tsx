@@ -320,7 +320,9 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       });
     };
     await loading(as("owner"));
-    expect(document.querySelectorAll('[data-part="form-section"]')).toHaveLength(10);
+    expect(document.querySelectorAll('[data-part="form-section"]')).toHaveLength(11);
+    const retention = screen.getByRole("heading", { name: en.retention.title }).closest("section");
+    expect(retention?.querySelectorAll('[data-part="loading-field"]')).toHaveLength(3);
     expect(screen.getByRole("heading", { name: en.modelBudgets.title })).toBeTruthy();
     expect(screen.getByRole("heading", { name: en.orgSettings.toolSearch.title })).toBeTruthy();
     expect(screen.getByRole("heading", { name: en.orgSettings.timeZone.title })).toBeTruthy();

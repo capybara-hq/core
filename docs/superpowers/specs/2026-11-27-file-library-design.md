@@ -44,8 +44,8 @@ it again.
 - Storage quotas. Usage is computed and shown (see §8); limits are a follow-up once usage is visible.
 - Model-facing copies (`attachments` purpose `read`: Read images, tool-result images) and the other
   non-chat purposes (`skill-package`, `agent-avatar`): they stay in `attachments` as they are.
-- A conversation purge. Deleted conversations are soft-deleted today and nothing purges them; this
-  project does not add one (see open question Q1 for what deleting a conversation does to its files).
+- Conversation purge belongs to the [operations baseline](2026-12-02-operations-baseline-design.md#3-retention-and-erasure).
+  It removes conversation references and shares while preserving reusable files and their blobs.
 - Dedup across orgs.
 
 ## Anti-goals (a failure even if it works)

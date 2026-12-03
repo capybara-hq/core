@@ -1,0 +1,343 @@
+import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { Queue } from "bullmq";
+import { Redis } from "ioredis";
+import { sql } from "kysely";
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
+import { migrate } from "../../src/db/migrator.js";
+import { createDb } from "../../src/db/pool.js";
+import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import {
+  PURGE_BATCH_SIZE,
+  prepareConversationBatch,
+  purgeConversationBatch,
+} from "../../src/retention/purge-batch.js";
+import { RetentionReportObligations } from "../../src/retention/report-obligations.js";
+import {
+  USAGE_REPORT_JOB,
+  USAGE_REPORT_QUEUE,
+  usageReportJobId,
+} from "../../src/runtime/usage-report-jobs.js";
+import { truncateTables } from "../helpers/db.js";
+import { handlesFor } from "../helpers/identity.js";
+
+let pg: TestContainer;
+let rd: TestContainer;
+let raw: ReturnType<typeof createDb>;
+let db: KernelSchemaDb;
+let redis: Redis;
+let queue: Queue;
+let reports: RetentionReportObligations;
+const target = { orgId: "retention-org", conversationId: "retention-root" };
+
+beforeAll(async () => {
+  [pg, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+  raw = createDb(pg.url, 4);
+  db = kernelDb(raw);
+  redis = new Redis(rd.url);
+  queue = new Queue(USAGE_REPORT_QUEUE, { connection: redis });
+  reports = new RetentionReportObligations(handlesFor(db).db, queue);
+});
+afterAll(async () => {
+  await queue?.close();
+  redis?.disconnect();
+  await raw?.destroy();
+  await Promise.all([pg?.stop(), rd?.stop()]);
+});
+
+beforeEach(async () => {
+  await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.outbox");
+  await queue.obliterate();
+  await sql`INSERT INTO capybara.accounts (id,display_name) VALUES ('owner','Owner')`.execute(raw);
+  await sql`INSERT INTO capybara.orgs (id,slug,name,created_by)
+    VALUES (${target.orgId},'retention','Retention','owner'), ('other-org','other','Other','owner')`.execute(
+    raw,
+  );
+  await sql`INSERT INTO capybara.agents (id,org_id,owner_account_id,visibility,current_version)
+    VALUES ('root-agent',${target.orgId},'owner','org',1), ('other-agent','other-org','owner','org',1)`.execute(
+    raw,
+  );
+  await sql`INSERT INTO capybara.conversations (id,org_id,account_id,agent_id,deleted_at)
+    VALUES (${target.conversationId},${target.orgId},'owner','root-agent',now()-interval '40 days'),
+      ('other-root','other-org','owner','other-agent',null)`.execute(raw);
+});
+
+async function batch() {
+  const prepared = await prepareConversationBatch(db, target, reports);
+  return db.transaction().execute((tx) => purgeConversationBatch(tx, target, prepared));
+}
+
+it("purges a mixed-ownership tree in slices and preserves reusable file blobs and settled totals", async () => {
+  await sql`INSERT INTO capybara.conversations
+    (id,org_id,account_id,agent_id,kind,parent_conversation_id,deleted_at)
+    VALUES ('leaf',${target.orgId},'owner','root-agent','subagent',${target.conversationId},
+      now()-interval '40 days')`.execute(raw);
+  await sql`INSERT INTO capybara.conversation_events (conversation_id,org_id,seq,type,payload,created_at)
+    SELECT 'leaf',CASE WHEN seq % 2 = 0 THEN ${target.orgId} END,seq,
+      CASE WHEN seq = 3 THEN 'usage' ELSE 'user_message' END,'{}',now()-interval '40 days'
+    FROM generate_series(1,${PURGE_BATCH_SIZE + 1}) seq`.execute(raw);
+  await sql`INSERT INTO capybara.conversation_events (conversation_id,org_id,seq,type,payload)
+    VALUES ('other-root','other-org',1,'user_message','{}')`.execute(raw);
+  await sql`INSERT INTO capybara.runs (id,conversation_id,agent_version,trigger_account_id,status)
+    VALUES ('leaf-run','leaf',1,'owner','completed')`.execute(raw);
+  await sql`INSERT INTO capybara.blobs (id,org_id,size,object_key,status)
+    VALUES ('blob',${target.orgId},1,'blobs/blob','ready')`.execute(raw);
+  await sql`INSERT INTO capybara.files
+    (id,org_id,account_id,blob_id,name,content_type,size,origin,status,source_conversation_id)
+    VALUES ('file',${target.orgId},'owner','blob','File','text/plain',1,'upload','ready','leaf')`.execute(
+    raw,
+  );
+  await sql`INSERT INTO capybara.conversation_files (conversation_id,file_id,org_id,role)
+    VALUES ('leaf','file',${target.orgId},'attached')`.execute(raw);
+  await sql`INSERT INTO capybara.file_shares
+    (id,org_id,code,conversation_id,file_id,source_file_id,created_by,audience,name,content_type,size,blob_id,revoked_at)
+    VALUES (gen_random_uuid(),${target.orgId},'share','leaf','file','file','owner','internal',
+      'File','text/plain',1,'blob',now())`.execute(raw);
+  await sql`INSERT INTO capybara.model_budget_org_usage (org_id,period_start,bucket,tokens,amount,shard)
+    VALUES (${target.orgId},'2026-10-01','unpriced',123,0,0)`.execute(raw);
+
+  expect(await batch()).toBe("more");
+  expect(
+    await db
+      .selectFrom("conversation_events")
+      .select("seq")
+      .where("conversation_id", "=", "leaf")
+      .execute(),
+  ).toEqual([{ seq: String(PURGE_BATCH_SIZE + 1) }]);
+  for (let pass = 0; pass < 6; pass++) expect(await batch()).toBe("more");
+  expect(await batch()).toBe("done");
+  expect(await batch()).toBe("done");
+
+  expect(await db.selectFrom("conversations").select("id").execute()).toEqual([
+    { id: "other-root" },
+  ]);
+  expect(await db.selectFrom("conversation_events").select("conversation_id").execute()).toEqual([
+    { conversation_id: "other-root" },
+  ]);
+  expect(await db.selectFrom("file_shares").select("id").execute()).toEqual([]);
+  expect(await db.selectFrom("conversation_files").select("file_id").execute()).toEqual([]);
+  expect(
+    await db.selectFrom("files").select(["blob_id", "source_conversation_id"]).execute(),
+  ).toEqual([{ blob_id: "blob", source_conversation_id: null }]);
+  expect(await db.selectFrom("model_budget_org_usage").select("tokens").execute()).toEqual([
+    { tokens: "123" },
+  ]);
+  expect(
+    await db
+      .selectFrom("retention_coverage")
+      .select(["usage_incomplete_since", "runs_incomplete_since"])
+      .executeTakeFirst(),
+  ).toEqual({ usage_incomplete_since: expect.any(Date), runs_incomplete_since: expect.any(Date) });
+});
+
+it("keeps detail while the usage delivery is owed by Postgres or queued in Redis", async () => {
+  await sql`INSERT INTO capybara.conversation_events (conversation_id,seq,type,payload)
+    VALUES (${target.conversationId},1,'usage','{}')`.execute(raw);
+  const jobId = usageReportJobId(target.conversationId, 1);
+  await sql`INSERT INTO capybara.outbox (org_id,queue,job_name,job_id,data)
+    VALUES (${target.orgId},${USAGE_REPORT_QUEUE},${USAGE_REPORT_JOB},${jobId},'{}')`.execute(raw);
+  expect(await batch()).toBe("blocked");
+
+  // A relay puts it on the queue before dropping the outbox row.
+  const job = await queue.add(
+    USAGE_REPORT_JOB,
+    { conversationId: target.conversationId, seq: 1 },
+    { jobId },
+  );
+  await db.deleteFrom("outbox").where("job_id", "=", jobId).execute();
+  expect(await batch()).toBe("blocked");
+  expect(await db.selectFrom("conversation_events").select("seq").execute()).toEqual([
+    { seq: "1" },
+  ]);
+
+  await job.remove();
+  expect(await batch()).toBe("more");
+  expect(await batch()).toBe("done");
+});
+
+it("uses the existing parent key when there is no event ownership column", async () => {
+  const rollback = new Error("restore the expanded fixture");
+  await expect(
+    db.transaction().execute(async (tx) => {
+      await sql`ALTER TABLE capybara.conversation_events DROP COLUMN org_id CASCADE`.execute(tx);
+      await sql`INSERT INTO capybara.conversation_events (conversation_id,seq,type,payload)
+      VALUES (${target.conversationId},1,'user_message','{}')`.execute(tx);
+      const prepared = await prepareConversationBatch(tx, target, reports);
+      expect(await purgeConversationBatch(tx, target, prepared)).toBe("more");
+      expect(await purgeConversationBatch(tx, target, undefined)).toBe("done");
+      throw rollback;
+    }),
+  ).rejects.toBe(rollback);
+});
+
+it("removes grants before their approval and waits for existing attachment cleanup", async () => {
+  await sql`INSERT INTO capybara.runs (id,conversation_id,agent_version,trigger_account_id,status)
+    VALUES ('owner-run',${target.conversationId},1,'owner','completed')`.execute(raw);
+  await sql`INSERT INTO capybara.devices (id,org_id,owner_kind,owner_account_id)
+    VALUES ('device',${target.orgId},'personal','owner')`.execute(raw);
+  await sql`INSERT INTO capybara.approvals
+    (id,org_id,conversation_id,run_id,call_id,tool_key,requested_for,status,expires_at,spec_hash)
+    VALUES ('approval',${target.orgId},${target.conversationId},'owner-run','call','Bash',
+      'owner','approved',now(),'spec')`.execute(raw);
+  await sql`INSERT INTO capybara.permission_call_grants
+    (id,org_id,root_conversation_id,conversation_id,device_id,account_id,run_id,call_id,tool_key,
+      spec_hash,call_input_hash,resolved_input_hash,profile,profile_revision,scope_revision,
+      authority_revision,binding_hash,expansion,expansion_hash,candidate_hash,scope_kind,source,
+      approval_id,decided_by)
+    VALUES (gen_random_uuid(),${target.orgId},${target.conversationId},${target.conversationId},
+      'device','owner','owner-run','call','Bash','spec','input','resolved','request-approval',
+      1,'scope','authority','binding','{}','expansion','candidate','directories-and-hosts',
+      'human','approval','owner')`.execute(raw);
+  await sql`INSERT INTO capybara.attachments
+    (id,org_id,conversation_id,account_id,name,content_type,size,object_key,status,purpose)
+    VALUES ('attachment',${target.orgId},${target.conversationId},'owner','Attachment','image/png',
+      1,'attachments/read','ready','read')`.execute(raw);
+
+  expect(await batch()).toBe("blocked");
+  expect(await db.selectFrom("permission_call_grants").select("approval_id").execute()).toEqual([
+    { approval_id: "approval" },
+  ]);
+
+  // The attachment sweep has confirmed byte removal and removes its own record.
+  await db.deleteFrom("attachments").where("id", "=", "attachment").execute();
+  expect(await batch()).toBe("more");
+  expect(await db.selectFrom("permission_call_grants").select("id").execute()).toEqual([]);
+  expect(await db.selectFrom("approvals").select("id").execute()).toEqual([{ id: "approval" }]);
+  expect(await batch()).toBe("more");
+  expect(await batch()).toBe("more");
+  expect(await batch()).toBe("done");
+  expect(await db.selectFrom("approvals").select("id").execute()).toEqual([]);
+});
+
+it("removes event detail under an enforced tenant policy after ownership backfill", async () => {
+  const rollback = new Error("restore the enforcement fixture");
+  await expect(
+    db.transaction().execute(async (tx) => {
+      await sql`INSERT INTO capybara.conversation_events (conversation_id,org_id,seq,type,payload)
+      VALUES (${target.conversationId},${target.orgId},1,'user_message','{}'),
+        ('other-root','other-org',1,'user_message','{}')`.execute(tx);
+      await sql`CREATE ROLE event_purge_fixture NOSUPERUSER NOBYPASSRLS`.execute(tx);
+      await sql`GRANT USAGE ON SCHEMA capybara TO event_purge_fixture`.execute(tx);
+      await sql`GRANT SELECT, UPDATE, DELETE ON ALL TABLES IN SCHEMA capybara TO event_purge_fixture`.execute(
+        tx,
+      );
+      await sql`ALTER TABLE capybara.conversation_events ENABLE ROW LEVEL SECURITY`.execute(tx);
+      await sql`ALTER TABLE capybara.conversation_events FORCE ROW LEVEL SECURITY`.execute(tx);
+      await sql`SET LOCAL ROLE event_purge_fixture`.execute(tx);
+      await sql`SELECT set_config('capybara.rls','enforce',true),
+      set_config('capybara.scope','org',true),set_config('capybara.org_id',${target.orgId},true)`.execute(
+        tx,
+      );
+
+      expect(
+        await tx.selectFrom("conversation_events").select("conversation_id").execute(),
+      ).toEqual([{ conversation_id: target.conversationId }]);
+      const prepared = await prepareConversationBatch(tx, target, reports);
+      expect(await purgeConversationBatch(tx, target, prepared)).toBe("more");
+      expect(
+        await tx.selectFrom("conversation_events").select("conversation_id").execute(),
+      ).toEqual([]);
+      await sql`RESET ROLE`.execute(tx);
+      expect(
+        await tx.selectFrom("conversation_events").select("conversation_id").execute(),
+      ).toEqual([{ conversation_id: "other-root" }]);
+      throw rollback;
+    }),
+  ).rejects.toBe(rollback);
+});
+
+it("can append to another conversation in the org while a purge batch holds its locks", async () => {
+  await sql`INSERT INTO capybara.conversations (id,org_id,account_id,agent_id)
+    VALUES ('live',${target.orgId},'owner','root-agent')`.execute(raw);
+  await sql`INSERT INTO capybara.conversation_events (conversation_id,org_id,seq,type,payload)
+    SELECT ${target.conversationId},${target.orgId},seq,'user_message','{}'
+    FROM generate_series(1,10000) seq`.execute(raw);
+  const prepared = await prepareConversationBatch(db, target, reports);
+
+  await db.transaction().execute(async (purge) => {
+    await purge
+      .selectFrom("conversations")
+      .select("id")
+      .where("id", "=", target.conversationId)
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    expect(await purgeConversationBatch(purge, target, prepared)).toBe("more");
+    await db.transaction().execute(async (writer) => {
+      await sql`SET LOCAL lock_timeout = '500ms'`.execute(writer);
+      await writer
+        .updateTable("conversations")
+        .set({ last_seq: 1 })
+        .where("id", "=", "live")
+        .execute();
+      await sql`INSERT INTO capybara.conversation_events (conversation_id,org_id,seq,type,payload)
+        VALUES ('live',${target.orgId},1,'user_message','{}')`.execute(writer);
+    });
+  });
+  const count = await db
+    .selectFrom("conversation_events")
+    .select((eb) => eb.fn.countAll().as("n"))
+    .where("conversation_id", "=", target.conversationId)
+    .executeTakeFirstOrThrow();
+  expect(Number(count.n)).toBe(10000 - PURGE_BATCH_SIZE);
+  expect(
+    await db
+      .selectFrom("conversation_events")
+      .select("seq")
+      .where("conversation_id", "=", "live")
+      .execute(),
+  ).toEqual([{ seq: "1" }]);
+});
+
+it("detaches pending skill change requests in slices before deleting their source", async () => {
+  await sql`INSERT INTO capybara.skill_change_requests
+    (id,org_id,agent_id,proposed_version,object_prefix,requested_by_account,requested_in_conversation)
+    SELECT 'request-' || n,${target.orgId},'root-agent',
+      jsonb_build_object('manifest',jsonb_build_object('name','skill-' || n)),
+      'draft-' || n,'owner',${target.conversationId}
+    FROM generate_series(1,${PURGE_BATCH_SIZE + 1}) n`.execute(raw);
+
+  expect(await batch()).toBe("more");
+  expect(
+    await db
+      .selectFrom("skill_change_requests")
+      .select("id")
+      .where("requested_in_conversation", "=", target.conversationId)
+      .execute(),
+  ).toHaveLength(1);
+  expect(await batch()).toBe("more");
+  expect(await batch()).toBe("done");
+  const requests = await db
+    .selectFrom("skill_change_requests")
+    .select(["status", "requested_in_conversation"])
+    .execute();
+  expect(requests).toHaveLength(PURGE_BATCH_SIZE + 1);
+  expect(
+    requests.every((row) => row.status === "pending" && row.requested_in_conversation === null),
+  ).toBe(true);
+});
+
+it("preserves a lost background task until its provider cancellation settles", async () => {
+  await sql`INSERT INTO capybara.background_tasks
+    (id,org_id,conversation_id,sandbox_conversation_id,run_id,call_id,trigger_account_id,
+      description,command,output_path,status,deadline_at,launch_state,operation_id,
+      working_root,retain_until,input_digest,run_execution_id,task_tag,instance_id,
+      instance_provider,instance_provider_version,instance_generation,profile_revision,ceiling_revision)
+    VALUES ('task',${target.orgId},${target.conversationId},${target.conversationId},
+      'run','call','owner','Example','example','/tmp/output','lost',now(),'cancel-pending','op',
+      '/tmp',now(),'digest','execution','tag','instance','provider','v1','1',1,'ceiling')`.execute(
+    raw,
+  );
+
+  expect(await batch()).toBe("blocked");
+  expect(await db.selectFrom("background_tasks").select("launch_state").execute()).toEqual([
+    { launch_state: "cancel-pending" },
+  ]);
+  await db
+    .updateTable("background_tasks")
+    .set({ launch_state: "terminal" })
+    .where("id", "=", "task")
+    .execute();
+  expect(await batch()).toBe("more");
+  expect(await batch()).toBe("done");
+});

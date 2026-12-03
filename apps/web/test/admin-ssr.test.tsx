@@ -616,7 +616,9 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     // switch and four numbers, no card radios), the prompt cache switch and the sharing section (a
     // switch, a number and a list)
     expect(screen.getByRole("heading", { name: en.modelBudgets.title })).toBeTruthy();
-    expect(document.querySelectorAll(".cb-form-section")).toHaveLength(16);
+    const retention = screen.getByRole("heading", { name: en.retention.title }).closest("section");
+    expect(retention?.querySelectorAll('[data-part="loading-field"]')).toHaveLength(4);
+    expect(document.querySelectorAll(".cb-form-section")).toHaveLength(17);
     await release();
   });
 

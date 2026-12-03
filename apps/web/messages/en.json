@@ -119,6 +119,9 @@
     }
   },
   "errors": {
+    "retention": {
+      "confirmation_required": "Confirm the shorter retention periods to save these settings."
+    },
     "unknown": "Something went wrong. Please try again later.",
     "network": "Cannot reach the server. Check your network connection.",
     "http_error": "The server returned an unexpected response.",
@@ -4567,6 +4570,19 @@
           "worker": "worker",
           "gateway": "gateway"
         },
+        "retention": {
+          "title": "Blocked retention work",
+          "workId": "Work ID",
+          "org": "Organization ID",
+          "platform": "Platform",
+          "reason": "Reason",
+          "reasons": {
+            "live_conversation": "The conversation is still active",
+            "tree_obligation": "Conversation deletion is waiting for related work",
+            "dependent_cleanup": "Dependent records still need cleanup",
+            "processing_failed": "Retention processing failed"
+          }
+        },
         "noReplicas": {
           "api": "No api replica online: the API cannot be reached",
           "worker": "No worker replica online: runs will not start",
@@ -4642,6 +4658,8 @@
         "totalPartial": "{total}. {coverage}. <link>Model prices</link>",
         "costWithCoverage": "{amount} ({coverage})",
         "unpricedTokens": "{count, number} unpriced tokens",
+        "usageIncomplete": "Usage history is incomplete from {date} due to data retention or deletion.",
+        "runsIncomplete": "Run history is incomplete from {date} due to data retention or deletion.",
         "historicalUnknownTokens": "{count, number} tokens with unknown historical prices",
         "images": "{count, plural, one {# image generated} other {# images generated}}",
         "ranking": {
@@ -7785,6 +7803,27 @@
       "confirmHint": "Events from {source} wait in your inbox until you accept or decline them.",
       "off": "Never",
       "offHint": "Nothing runs; {source} shows them as not accepted."
+    }
+  },
+  "retention": {
+    "title": "Data retention",
+    "description": {
+      "platform": "Set the default and maximum retention period for organizations. Leave a field blank to turn off that platform retention rule.",
+      "org": "Leave a field blank to follow the platform setting. The shorter period applies when the organization and the platform both set a limit."
+    },
+    "conversationDays": "Conversation retention (days)",
+    "auditDays": "Organization audit retention (days)",
+    "usageDays": "Standalone usage detail retention (days)",
+    "platformAuditDays": "Platform audit retention (days)",
+    "orgHelp": "Platform {platform} · Current effective period {effective}",
+    "off": "Off",
+    "inherit": "Follow platform",
+    "days": "{days, plural, one {# day} other {# days}}",
+    "invalid": "Enter a whole number from 1 to {max, number}.",
+    "confirmation": {
+      "title": "Shorten data retention?",
+      "description": "Shorter periods take effect on future sweeps. Depending on the periods changed, sweeps may expire inactive conversations or permanently delete audit records or usage details sooner. Expired conversations are permanently deleted after their recovery hold and required device notices.",
+      "confirm": "Confirm shorter retention"
     }
   },
   "modelBudgets": {

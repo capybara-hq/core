@@ -46,6 +46,17 @@ import {
   resolveModelBudgets,
 } from "../models/budget-policy.js";
 import {
+  confirmRetentionChange,
+  mergeOrgRetention,
+  OFF_RETENTION,
+  type OrgRetention,
+  OrgRetentionSchema,
+  platformRetentionRow,
+  readOrgRetention,
+  readPlatformRetention,
+  resolveRetention,
+} from "../retention/policy.js";
+import {
   type DeviceNetworkMode,
   hostGrantable,
   hostGrantCeiling,
@@ -295,6 +306,8 @@ export const OrgSettingsSchema = z.object({
   deviceNetwork: OrgDeviceSandboxStoredSchema.shape.deviceNetwork,
   /** The org's default device provider; absent follows the platform. */
   deviceDefaultProvider: DeviceProviderName.optional().catch(undefined),
+  // Workers validate raw policy before deleting. Unrelated org settings remain readable.
+  retention: OrgRetentionSchema.partial().optional().catch(undefined),
   // Admission validates the raw policy separately. General org reads tolerate malformed budgets.
   modelBudgets: OrgModelBudgetsSchema.optional().catch(undefined),
   memberRunConcurrency: z.number().int().nonnegative().optional().catch(undefined),
@@ -353,6 +366,8 @@ export const OrgSettingsPatchSchema = z
      */
     deviceDefaultProvider: DeviceProviderName.nullable().optional(),
     /** null clears (follow the deployment again). */
+    retention: OrgRetentionSchema.partial().optional(),
+    confirmRetentionShortening: z.literal(true).optional(),
     modelBudgets: OrgModelBudgetsSchema.nullable().optional(),
     memberRunConcurrency: z.number().int().nonnegative().nullable().optional(),
     wakeOnBackgroundTask: z.boolean().nullable().optional(),
@@ -476,6 +491,7 @@ export interface OrgSettingsDeployment {
   externalSharing: ExternalSharingView;
   /** The longest expiry a share may take, in days. */
   shareMaxExpiryDays: number;
+  retention: OrgRetention;
   modelBudgets: PlatformModelBudgets;
   memberRunConcurrency: number;
   /** The platform's prompt suggestions switch (off: the org's own switch has no effect). */
@@ -486,6 +502,7 @@ export interface OrgSettingsDeployment {
 export interface OrgSettingsResponse {
   settings: OrgSettingsView;
   deployment: OrgSettingsDeployment;
+  effectiveRetention: OrgRetention;
   effectiveModelBudgets: ReturnType<typeof resolveModelBudgets>;
   effectiveNetwork: OrgEffectiveNetwork;
   sandboxLimits: OrgSandboxLimits;
@@ -680,6 +697,7 @@ export class OrgSettingsService {
       shareMaxExpiry,
       promptSuggestions,
       modelBudgets,
+      retention,
     ] = await Promise.all([
       readDeviceSandboxSettingsView(this.db.db, this.config, this.log),
       readPlatformAttribution(this.db.db, this.config, this.log),
@@ -689,6 +707,7 @@ export class OrgSettingsService {
       readShareMaxExpiry(this.db.db, this.config, this.log),
       readPromptSuggestions(this.db.db, this.log),
       readPlatformModelBudgets(this.db.db),
+      readPlatformRetention(this.db.db),
     ]);
     return {
       outsideSandbox: deviceSandbox.outsideSandbox,
@@ -702,6 +721,7 @@ export class OrgSettingsService {
       },
       attribution,
       modelBudgets,
+      retention: resolveRetention(retention),
       memberRunConcurrency: this.config.get().runtime.memberRunConcurrency,
       publicUrl: this.config.get().http.publicUrl !== undefined,
       compaction,
@@ -841,12 +861,17 @@ export class OrgSettingsService {
     };
   }
 
+  effectiveRetention(orgId: string): Promise<OrgRetention> {
+    return readOrgRetention(this.db.db, orgId);
+  }
+
   async view(orgId: string, role: OrgRole | null): Promise<OrgSettingsResponse> {
     const settings = await this.get(orgId);
     const deployment = await this.deployment();
     return {
       settings,
       deployment,
+      effectiveRetention: resolveRetention(deployment.retention, settings.retention),
       effectiveModelBudgets: resolveModelBudgets(deployment.modelBudgets, settings),
       effectiveNetwork: this.effectiveNetwork(settings),
       sandboxLimits: await this.sandboxLimits(orgId),
@@ -1000,6 +1025,7 @@ export class OrgSettingsService {
     await this.orgLock.lockAndAuthorize(orgId, actorAccountId, "org.update");
     if (patch.outsideSandbox !== undefined || patch.deviceNetwork !== undefined)
       await this.ceilings.lock({ orgId }, "org");
+    if (patch.retention !== undefined) await platformRetentionRow(this.db.db, "share");
   }
 
   /**
@@ -1081,7 +1107,7 @@ export class OrgSettingsService {
     if (opts?.onlyNarrows) await this.assertOnlyNarrows(before, patch);
     const changes = Object.fromEntries(
       Object.entries(patch)
-        .filter(([, v]) => v !== undefined)
+        .filter(([key, v]) => key !== "confirmRetentionShortening" && v !== undefined)
         // null clears outsideSandbox / deviceNetwork / wakeOnBackgroundTask (follow the deployment
         // again), externalSharing (off) and promptSuggestions (follow the platform)
         .map(([k, v]) => [k, v === null ? undefined : v]),
@@ -1094,6 +1120,24 @@ export class OrgSettingsService {
     delete changes.automations;
     delete changes.compaction;
     const after: OrgSettings = { ...before, ...changes };
+    let retentionAudit = {};
+    let repairsRetention = false;
+    if (patch.retention !== undefined) {
+      const platform = await readPlatformRetention(this.db.db);
+      repairsRetention = Object.hasOwn(stored, "retention") && before.retention === undefined;
+      const merged = mergeOrgRetention(platform, before.retention, patch.retention);
+      retentionAudit = confirmRetentionChange(
+        repairsRetention
+          ? resolveRetention(OFF_RETENTION)
+          : resolveRetention(platform, before.retention),
+        resolveRetention(platform, merged),
+        patch.confirmRetentionShortening === true &&
+          !opts?.onlyNarrows &&
+          actorTokenId === undefined,
+      );
+      if (Object.keys(merged).length) after.retention = merged;
+      else delete after.retention;
+    }
     if (patch.automations !== undefined) {
       after.automations = AutomationsSettingsSchema.parse({
         ...before.automations,
@@ -1138,7 +1182,7 @@ export class OrgSettingsService {
     if (after.externalSharing === undefined) delete after.externalSharing;
     if (after.promptSuggestions === undefined) delete after.promptSuggestions;
     const clearsStoredBudget = patch.modelBudgets === null && Object.hasOwn(stored, "modelBudgets");
-    if (!clearsStoredBudget && sameSettings(before, after)) return before;
+    if (!repairsRetention && !clearsStoredBudget && sameSettings(before, after)) return before;
     // Lock order: the org row (orgLock above), then the theme's catalog item and its row FOR
     // SHARE (assertThemeOnIn), then the check, so no scope writer changes what it read first
     if (patch.theme?.id != null && patch.theme.id !== before.theme?.id) {
@@ -1148,6 +1192,7 @@ export class OrgSettingsService {
     const {
       memberRunConcurrency: _oldMemberConcurrency,
       modelBudgets: _oldBudgets,
+      retention: _oldRetention,
       allowedProfiles: _oldProfiles,
       projectReach: _oldReach,
       outsideSandbox: _oldOutside,
@@ -1166,6 +1211,9 @@ export class OrgSettingsService {
       ...rest
     } = stored;
     const written: Record<string, unknown> = { ...rest, ...after };
+    if (patch.retention === undefined && Object.hasOwn(stored, "retention")) {
+      written.retention = stored.retention;
+    }
     // Only an explicit budget change may repair a malformed raw policy and reopen admission.
     if (patch.modelBudgets === undefined && Object.hasOwn(stored, "modelBudgets")) {
       written.modelBudgets = stored.modelBudgets;
@@ -1188,7 +1236,7 @@ export class OrgSettingsService {
       orgId,
       action: "org.settings_updated",
       target: orgId,
-      detail: { before, after, ...auditDetail },
+      detail: { before, after, ...retentionAudit, ...auditDetail },
     });
     if (patch.outsideSandbox !== undefined || patch.deviceNetwork !== undefined) {
       // the consent reset follows the effective values as every reader sees them (re-read from
