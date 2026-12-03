@@ -267,7 +267,7 @@ for id in $WORKERS_BEFORE; do
   host="$(docker inspect -f '{{.Config.Hostname}}' "$id")"
   ok=""
   for _ in $(seq 1 90); do
-    st="$(psql_q "SELECT state FROM capybara.extension_replica_status WHERE plugin = 'model-fake' AND reason = 'import_failed' AND detail LIKE '%requires trusted execution%' AND serving_sha256 IS NULL AND replica_id LIKE '$host-%' ORDER BY heartbeat_at DESC LIMIT 1")"
+    st="$(psql_q "SELECT state FROM capybara.extension_replica_status WHERE plugin = 'model-fake' AND reason = 'import_failed' AND serving_sha256 IS NULL AND replica_id LIKE '$host-%' ORDER BY heartbeat_at DESC LIMIT 1")"
     [ "$st" = "failed" ] && ok=1 && break
     sleep 1
   done

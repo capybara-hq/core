@@ -3,7 +3,11 @@ import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { extname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { declaredExtensionNames, KernelConfigSchema } from "@capybara-hq/kernel";
+import {
+  declaredExtensionNames,
+  KERNEL_FIXTURE_TRUST,
+  KernelConfigSchema,
+} from "@capybara-hq/kernel";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
 import { Redis } from "ioredis";
 import {
@@ -391,7 +395,9 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
       fixtureDb.rls === "enforce";
     if (enforceTestRls() && opts.extensions.length > 0) {
       await registerTestExtensionNames(
-        await declaredExtensionNames(opts.extensions, opts.resolveFrom),
+        await declaredExtensionNames(opts.extensions, opts.resolveFrom, {
+          [KERNEL_FIXTURE_TRUST]: true,
+        }),
       );
     }
     const replicaDb =

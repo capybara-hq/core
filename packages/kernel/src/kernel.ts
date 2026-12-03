@@ -23,8 +23,9 @@ export const KERNEL_SCHEMA = "capybara";
 export function declaredExtensionNames(
   specifiers: string[],
   resolveFrom?: string,
+  fixtures: KernelFixtureTrust = {},
 ): Promise<Set<string>> {
-  return ExtensionHost.declaredNames(specifiers, resolveFrom === undefined ? {} : { resolveFrom });
+  return ExtensionHost.declaredNames(specifiers, { resolveFrom, ...fixtures });
 }
 
 const coreMigrations = { schema: KERNEL_SCHEMA, dir: KERNEL_MIGRATIONS_DIR };
