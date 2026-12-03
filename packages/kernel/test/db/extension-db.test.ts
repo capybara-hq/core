@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EXTENSION_QUEUE_EFFECT_JOB } from "../../src/ctx/durable-job.js";
 import { ExtensionEffectRelay } from "../../src/ctx/durable-relay.js";
 import { extensionDbIdentity, extensionDbPool } from "../../src/db/extension-db.js";
+import { ensureLocalExtensionHandoff } from "../../src/db/extension-handoff-schema.js";
 import { transferKnownExtensionSchemas } from "../../src/db/extension-schema-transfer.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
@@ -385,6 +386,114 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
       await pool.destroy();
     }
   });
+
+  it.each(["capybara", "fixture_legacy_owner"])(
+    "keeps pending handoff rows when splitting the %s login into dedicated roles",
+    async (legacyLogin) => {
+      const name = "db-handoff-cutover";
+      const schema = "plugin_db_handoff_cutover";
+      const file = join(extensionCredentialsDir, `${name}.password`);
+      const table = sql.table(handoffTable(name));
+      const qualified = sql.id(schema, EXTENSION_EFFECT_HANDOFF);
+      const id = "11111111-1111-4111-8111-111111111111";
+      const envelope = { keyId: "legacy-key", payload: "pending before the role split" };
+      const connection = roleUrl(legacyLogin);
+      const {
+        rows: [identity],
+      } = await sql<{ name: string; provisioner: string }>`
+      select current_database() as name, current_user as provisioner
+    `.execute(admin);
+      if (!identity) throw new Error("Missing database identity");
+      await sql`create role ${sql.id(legacyLogin)} login password 'disposable-extension-roles-test'`.execute(
+        admin,
+      );
+      const legacy = createDb(connection, 1);
+      let legacyClosed = false;
+      try {
+        await sql`grant create on database ${sql.id(identity.name)} to ${sql.id(legacyLogin)}`.execute(
+          admin,
+        );
+        await ensureLocalExtensionHandoff(legacy, connection, schema, undefined);
+        await sql`insert into ${table} (id, envelope, attempts)
+        values (${id}, ${JSON.stringify(envelope)}::jsonb, 2)`.execute(legacy);
+        await sql`grant select (envelope) on ${table} to capybara_extensions`.execute(legacy);
+        await legacy.destroy();
+        legacyClosed = true;
+        await writeFile(file, "disposable-cutover-handoff-password", { mode: 0o600 });
+        const provisioning = new URL(pg.url);
+        if (legacyLogin !== "capybara") {
+          provisioning.searchParams.set(
+            "options",
+            `-c capybara.bootstrap_legacy_role=${legacyLogin}`,
+          );
+        }
+        const config = runConfig(
+          { pg: url, redis: redis.url },
+          {
+            extensions: [],
+            db: {
+              url,
+              migrationUrl: ownerUrl,
+              extensionsUrl,
+              extensionCredentialsDir,
+              extensionProvisioningUrl: provisioning.href,
+              extensionConnectionLimit: 3,
+            },
+          },
+        );
+        await migrateAll(config);
+        await migrateAll(config);
+        expect(
+          (await sql`select id, envelope, attempts from ${table}`.execute(runtime)).rows,
+        ).toEqual([{ id, envelope, attempts: 2 }]);
+        expect(
+          (
+            await sql`select pg_get_userbyid(relowner) as owner from pg_class
+        where oid = ${handoffTable(name)}::regclass`.execute(admin)
+          ).rows,
+        ).toEqual([{ owner: identity.provisioner }]);
+        expect(
+          (
+            await sql`select has_column_privilege('capybara_extensions', ${handoffTable(name)}, 'envelope', 'select') as granted`.execute(
+              admin,
+            )
+          ).rows,
+        ).toEqual([{ granted: false }]);
+        const writer = extensionDbPool(dedicated().resolve(name), name, {
+          rls: "enforce",
+          extensionPoolMax: 1,
+        });
+        try {
+          await expect(sql`select id from ${table}`.execute(writer)).rejects.toHaveProperty(
+            "code",
+            "42501",
+          );
+          await sql`insert into ${table} (id, envelope) values (gen_random_uuid(), '{}')`.execute(
+            writer,
+          );
+        } finally {
+          await writer.destroy();
+        }
+        await sql`alter table ${qualified} owner to capybara_runtime`.execute(admin);
+        await expect(migrateAll(config)).rejects.toThrow(
+          `Invalid handoff owner or type for ${schema}`,
+        );
+        await sql`drop table ${qualified}`.execute(admin);
+        await sql`create view ${qualified} as select 1 as value`.execute(admin);
+        await expect(migrateAll(config)).rejects.toThrow(
+          `Invalid handoff owner or type for ${schema}`,
+        );
+      } finally {
+        if (!legacyClosed) await legacy.destroy();
+        await rm(file, { force: true });
+        await sql`drop schema if exists ${sql.id(schema)} cascade`.execute(admin);
+        await sql`revoke create on database ${sql.id(identity.name)} from ${sql.id(legacyLogin)}`.execute(
+          admin,
+        );
+        await sql`drop role ${sql.id(legacyLogin)}`.execute(admin);
+      }
+    },
+  );
 
   it("refuses stale logins and rotates credentials after the sessions drain", async () => {
     const name = "db-peer";
