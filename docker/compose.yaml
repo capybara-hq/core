@@ -438,7 +438,10 @@ services:
     profiles: ["extension-isolation"]
     image: haproxy:3.2-alpine
     restart: unless-stopped
-    depends_on: [extension-engine-guard]
+    depends_on:
+      extension-engine-guard:
+        condition: service_started
+        restart: true
     environment:
       EXTENSION_ENGINE_GUARD: extension-engine-guard:2376
     configs:
