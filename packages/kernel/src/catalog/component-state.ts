@@ -4,7 +4,7 @@
 // (skills/usable.ts, agents/templates.ts), the component scope service and the plugin scope preview
 // all decide with the same predicates.
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
-import { orgUsable } from "./org-intent.js";
+import { orgCatalogAdmits, orgUsable } from "./org-intent.js";
 import { type PluginScope, visibleTo, wantedOn } from "./scope.js";
 import { templateDescription } from "./template-description.js";
 
@@ -44,6 +44,7 @@ export interface PluginFacts {
   scope: PluginScope;
   listed: boolean;
   usable: boolean;
+  admitted?: boolean;
 }
 
 /** The component or its plugin stops it everywhere: disabled, or the plugin disabled or deleted. */
@@ -98,7 +99,11 @@ export function componentOffered(
 ): boolean {
   if (stopped(c, p)) return false;
   if (c.scopeMode === "follow") {
-    return p !== null && (p.usable || p.builtin || visibleTo({ scope: p.scope }, p.listed));
+    return (
+      p !== null &&
+      p.admitted !== false &&
+      (p.usable || p.builtin || visibleTo({ scope: p.scope }, p.listed))
+    );
   }
   return visibleTo({ scope: c.scope }, listed);
 }
@@ -262,6 +267,7 @@ export interface ScopeState {
   plugins: Map<string, { scope: PluginScope; builtin: boolean; disabled: boolean }>;
   pluginListed: Map<string, Set<string>>;
   usable: Map<string, Set<string>>;
+  admitted: Map<string, Set<string>>;
   listed: Map<string, Set<string>>;
   switches: Map<string, Map<string, boolean>>;
 }
@@ -292,6 +298,7 @@ export async function loadScopeState(
     plugins: new Map(),
     pluginListed: new Map(),
     usable: new Map(),
+    admitted: new Map(),
     listed: new Map(),
     switches: new Map(),
   };
@@ -319,20 +326,29 @@ export async function loadScopeState(
       (r) => r.item_id,
       (r) => r.org_id,
     );
-    const usableQuery = db
+    const intentQuery = db
       .selectFrom("catalog_items as candidate")
       .crossJoin("orgs as org")
       .select(["candidate.id as item_id", "org.id as org_id"])
+      .select(({ ref }) => [
+        orgUsable(db, ref("org.id"), ref("candidate.id")).as("usable"),
+        orgCatalogAdmits(db, ref("org.id"), ref("candidate.id")).as("admitted"),
+      ])
       .where("candidate.id", "in", itemIds)
-      .where(({ ref }) => orgUsable(db, ref("org.id"), ref("candidate.id")));
-    const usable = await (orgId === undefined
-      ? usableQuery
-      : usableQuery.where("org.id", "=", orgId)
+      .where("org.deleted_at", "is", null);
+    const facts = await (orgId === undefined
+      ? intentQuery
+      : intentQuery.where("org.id", "=", orgId)
     ).execute();
     state.usable = groupBy(
-      usable,
-      (r) => r.item_id,
-      (r) => r.org_id,
+      facts.filter((row) => row.usable),
+      (row) => row.item_id,
+      (row) => row.org_id,
+    );
+    state.admitted = groupBy(
+      facts.filter((row) => row.admitted),
+      (row) => row.item_id,
+      (row) => row.org_id,
     );
   }
   if (ids.length > 0) {
@@ -396,6 +412,7 @@ export function pluginFactsOf(
     scope: p.scope,
     listed: st.pluginListed.get(itemId)?.has(orgId) ?? false,
     usable: st.usable.get(itemId)?.has(orgId) ?? false,
+    admitted: st.admitted.get(itemId)?.has(orgId) ?? false,
   };
 }
 

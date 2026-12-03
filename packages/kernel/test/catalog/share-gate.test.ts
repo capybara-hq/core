@@ -259,7 +259,7 @@ describe("share gate", () => {
     expect(cShown.statusCode, cShown.body).toBe(200);
   });
 
-  it("shareable turned off keeps associations", async () => {
+  it("turning off sharing hides the plugin and following skill while keeping associations", async () => {
     const { itemId, skillId } = await ownedPlugin({ shareable: true, shown: true });
     await grantB(itemId);
     await waitFor(
@@ -268,8 +268,9 @@ describe("share gate", () => {
       "the scope sync installs the item in org B",
     );
     await setShareable(itemId, false);
-    expect((await orgCatalog(env.orgId)).find((i) => i.id === itemId)?.state).toBe("on");
-    expect((await orgSkills(env.orgId)).find((c) => c.id === skillId)?.on).toBe(true);
+    expect(await listed(itemId)).toEqual([orgA, env.orgId].sort());
+    expect((await orgCatalog(env.orgId)).find((i) => i.id === itemId)).toBeUndefined();
+    expect((await orgSkills(env.orgId)).find((c) => c.id === skillId)).toBeUndefined();
     // org C no longer sees it, and its request is refused as for an invisible item
     expect((await orgCatalog(orgC, env.root)).map((i) => i.id)).not.toContain(itemId);
     expect(errorOf(await requestAccess(orgC, itemId, env.root))).toEqual([
@@ -446,8 +447,8 @@ describe("share gate", () => {
       "catalog.item_not_found",
     ]);
     expect((await orgSkills(orgC, env.root)).map((c) => c.id)).not.toContain(skillId);
-    // org B keeps it, and the owner keeps it
-    expect((await orgCatalog(env.orgId)).find((i) => i.id === itemId)?.state).toBe("on");
+    // Org B keeps the independently scoped skill. The owner still sees the plugin.
+    expect((await orgCatalog(env.orgId)).find((i) => i.id === itemId)).toBeUndefined();
     expect((await orgSkills(env.orgId)).find((c) => c.id === skillId)?.on).toBe(true);
     expect((await orgCatalog(orgA, env.root)).map((i) => i.id)).toContain(itemId);
   });

@@ -530,7 +530,14 @@ describe("channel long connections: fair share across gateway replicas", () => {
     const deps = {
       db: kernelDb(raw),
       redis,
-      locks: new LockService(redis, createLogger("error", { write: () => {} })),
+      locks: {
+        async lease(key: string, value: string, ttlMs: number) {
+          expect(key).toBe(gatewayMissingWarnedKey);
+          expect(ttlMs).toBe(500);
+          // The test clears the key at the boundary of each warning window.
+          return (await redis.set(key, value, "NX")) === "OK";
+        },
+      },
       config: { get: () => ({ channels }) },
       log: { warn: (msg: string, fields?: Record<string, unknown>) => warns.push({ msg, fields }) },
       everyMs: 1000,

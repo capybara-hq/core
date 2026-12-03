@@ -52,6 +52,13 @@ function orgCatalogItems(db: KernelSchemaDb, orgId: Key, isAdmin: boolean) {
     .$if(!isAdmin, (q) => q.where("item.disabled", "=", false));
 }
 
+/** Shared ownership gate used before applying the subject's offer or intent. */
+export function orgCatalogAdmits(db: KernelSchemaDb, orgId: Key, itemId: Key) {
+  return sql<boolean>`exists (${orgCatalogItems(db, orgId, true)
+    .select("item.id")
+    .where("item.id", "=", itemId)})`;
+}
+
 /** Catalog visibility for one org. A named association never widens the owner's share gate. */
 export function orgSees(
   db: KernelSchemaDb,
@@ -154,9 +161,9 @@ function edgeApplies(orgId: Key, proposal?: ProposedPluginScope) {
       WHERE template.id = edge.template_id
         AND template.deleted_at IS NULL AND NOT template.disabled
         AND (template.owner_org_id IS NULL OR template.owner_org_id = ${orgId} OR template.shareable)
-        AND CASE WHEN parent.builtin AND parent.owner_org_id IS NULL THEN true
-          WHEN ${follows} THEN
-            CASE WHEN template.file->>'defaultEnabled' = 'false'
+        AND CASE WHEN ${follows} THEN
+            CASE WHEN (NOT parent.builtin OR parent.owner_org_id IS NOT NULL)
+                AND template.file->>'defaultEnabled' = 'false'
               THEN choice.enabled IS TRUE ELSE choice.enabled IS NOT FALSE END
           WHEN template.scope = 'optional' THEN choice.enabled IS TRUE
           ELSE (template.scope = 'all' OR named.component_id IS NOT NULL)
