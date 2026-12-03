@@ -758,8 +758,8 @@ describe("leaked values", () => {
         parent_conversation_id: convId,
       })
       .execute();
-    await sql`INSERT INTO capybara.conversation_events (conversation_id, seq, type, payload)
-      SELECT ${child}, g, 'tool_result',
+    await sql`INSERT INTO capybara.conversation_events (conversation_id, org_id, seq, type, payload)
+      SELECT ${child}, ${orgId}, g, 'tool_result',
         jsonb_build_object('type', 'tool_result', 'output', repeat('lorem ipsum ', 80) || g)
       FROM generate_series(1, 5000) g`.execute(db);
     expect((await submit(si.id, { apiKey: "sk-big-tree-Pq52Ld09" })).statusCode).toBe(200);

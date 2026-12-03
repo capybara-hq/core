@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import type { QueryExecutorProvider } from "kysely";
 import type { KernelConfig } from "./config/schema.js";
+import { extensionDbIdentity } from "./db/extension-db.js";
 import { canMigrateKernel, migrate, verifyMigrations } from "./db/migrator.js";
 import { createDb } from "./db/pool.js";
 import type { PendingExtension } from "./extensions/approvals.js";
@@ -63,6 +64,9 @@ export async function migrateAll(
   });
   const plugins = await ExtensionHost.migrateOnly(config.extensions, {
     dbUrl: config.db.url,
+    ...(config.db.extensionsUrl !== undefined && {
+      extensionIdentity: extensionDbIdentity(config.db),
+    }),
     connectTimeoutMs,
     autoApprove: config.extensionPermissions.autoApprove,
     ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),

@@ -262,6 +262,7 @@ async function referenced(title: string | null) {
       .insertInto("conversation_events")
       .values({
         conversation_id: id,
+        org_id: orgId,
         seq: 1,
         type: "user_message",
         payload: JSON.stringify({

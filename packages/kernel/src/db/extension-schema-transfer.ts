@@ -1,0 +1,184 @@
+import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
+import pg from "pg";
+import {
+  assertExtensionSession,
+  type ExtensionDbConnection,
+  type ExtensionDbIdentity,
+  pluginSchemaName,
+} from "./extension-db.js";
+import { assertSameMigrationDatabase, lockMigrationSchema } from "./migrator.js";
+import { pgConnectOptions } from "./pool.js";
+
+type ExtensionObject = {
+  identity: string;
+  kind: string | null;
+  owner: string | null;
+  attached_sequence: boolean;
+  extension_member: boolean;
+};
+
+async function transferExtensionSchema(
+  client: pg.ClientBase,
+  schema: string,
+  target: string,
+  sources: ReadonlySet<string>,
+): Promise<void> {
+  await lockMigrationSchema(client, schema, "transaction");
+  const {
+    rows: [namespace],
+  } = await client.query<{ oid: number; owner: string }>(
+    `select oid, pg_catalog.pg_get_userbyid(nspowner) as owner
+       from pg_catalog.pg_namespace where nspname = $1`,
+    [schema],
+  );
+  if (!namespace) return;
+  if (namespace.owner !== target && !sources.has(namespace.owner)) {
+    throw new Error(`Unexpected owner ${namespace.owner} for extension schema ${schema}`);
+  }
+
+  const { rows: objects } = await client.query<ExtensionObject>(
+    `
+    with objects(classid, objid) as (
+      select 'pg_class'::regclass::oid, oid from pg_class
+        where relnamespace = $1::oid and relkind in ('r', 'p', 'v', 'm', 'S', 'f')
+      union
+      select 'pg_proc'::regclass::oid, oid from pg_proc where pronamespace = $1::oid
+      union
+      select d.classid, d.objid from pg_depend d
+        where d.refclassid = 'pg_namespace'::regclass and d.refobjid = $1::oid
+          and d.objsubid = 0 and d.deptype = 'n' and d.classid <> 'pg_extension'::regclass
+    )
+    select object.identity,
+      case
+        when c.relkind in ('r', 'p') then 'TABLE'
+        when c.relkind = 'v' then 'VIEW'
+        when c.relkind = 'm' then 'MATERIALIZED VIEW'
+        when c.relkind = 'f' then 'FOREIGN TABLE'
+        when c.relkind = 'S' then 'SEQUENCE'
+        when p.oid is not null then 'ROUTINE'
+        when t.typtype = 'd' then 'DOMAIN'
+        when t.oid is not null then 'TYPE'
+      end as kind,
+      pg_get_userbyid(coalesce(c.relowner, p.proowner, t.typowner)) as owner,
+      c.relkind = 'S' and exists (
+        select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid
+          and d.refclassid = 'pg_class'::regclass and d.deptype in ('a', 'i')
+      ) as attached_sequence,
+      exists (
+        select from pg_depend d where d.classid = o.classid and d.objid = o.objid
+          and d.objsubid = 0 and d.refclassid = 'pg_extension'::regclass and d.deptype = 'e'
+      ) as extension_member
+    from objects o
+    cross join lateral pg_identify_object(o.classid, o.objid, 0) object
+    left join pg_class c on o.classid = 'pg_class'::regclass and c.oid = o.objid
+    left join pg_proc p on o.classid = 'pg_proc'::regclass and p.oid = o.objid
+    left join pg_type t on o.classid = 'pg_type'::regclass and t.oid = o.objid
+    order by object.identity
+  `,
+    [namespace.oid],
+  );
+  const unexpected = objects.filter(
+    (object) =>
+      !object.kind ||
+      object.extension_member ||
+      (object.owner !== target && object.owner !== namespace.owner),
+  );
+  if (unexpected.length) {
+    const names = unexpected.map(
+      (object) => `${object.identity} (owner ${object.owner ?? "unknown"})`,
+    );
+    throw new Error(`Unexpected objects in extension schema ${schema}: ${names.join(", ")}`);
+  }
+
+  const quotedTarget = pg.escapeIdentifier(target);
+  if (namespace.owner !== target) {
+    await client.query(`alter schema ${pg.escapeIdentifier(schema)} owner to ${quotedTarget}`);
+  }
+  // PostgreSQL moves table-owned sequences, row types and indexes with their parent table.
+  for (const object of objects) {
+    if (object.kind && object.owner !== target && !object.attached_sequence) {
+      // Kind is from the fixed catalog mapping. PostgreSQL returns the quoted object identity.
+      await client.query(`alter ${object.kind} ${object.identity} owner to ${quotedTarget}`);
+    }
+  }
+}
+
+async function confirmTargetDatabase(
+  owner: pg.ClientBase,
+  target: ExtensionDbConnection,
+  connectTimeoutMs?: number,
+) {
+  const client = new pg.Client({
+    connectionString: target.url,
+    ...pgConnectOptions({ connectTimeoutMs }),
+  });
+  client.on("error", () => {});
+  try {
+    await client.connect();
+    await assertExtensionSession(client, target.login);
+    await assertSameMigrationDatabase(owner, client);
+  } catch (cause) {
+    throw new Error(
+      `Cannot verify extension database login ${target.login}. Check db.extensionsUrl and use the same database as db.url.`,
+      { cause },
+    );
+  } finally {
+    await client.end();
+  }
+}
+
+/**
+ * One-shot cutover. The URL authenticates the bootstrap/legacy login, which must be able
+ * to transfer ownership. Run before starting replicas with the new extension identity.
+ */
+export async function transferKnownExtensionSchemas(
+  bootstrapUrl: string,
+  identity: ExtensionDbIdentity,
+  declaredNames: Iterable<string>,
+  connectTimeoutMs?: number,
+): Promise<void> {
+  const owner = new pg.Client({
+    connectionString: bootstrapUrl,
+    ...pgConnectOptions({ connectTimeoutMs }),
+  });
+  owner.on("error", () => {});
+  try {
+    await owner.connect();
+    await owner.query("begin");
+    try {
+      await owner.query("set local search_path = pg_catalog");
+      await owner.query("set local lock_timeout = '30s'");
+      const {
+        rows: [legacy],
+      } = await owner.query<{ login: string }>("select current_user as login");
+      if (!legacy) throw new Error("Could not verify the schema transfer login");
+      const { rows: registered } = await owner.query<{ name: string }>(
+        `select name from capybara.extension_name_owners
+         union select name from capybara.extension_installs`,
+      );
+      const names = new Set([...declaredNames, ...registered.map((row) => row.name)]);
+      const resolved = [...names].sort().map((name) => {
+        if (!EXTENSION_NAME_RE.test(name)) throw new Error(`Invalid extension name: ${name}`);
+        return { schema: pluginSchemaName(name), target: identity.resolve(name) };
+      });
+      const sources = new Set([legacy.login, ...resolved.map(({ target }) => target.login)]);
+      if (identity.sharedLogin !== undefined) sources.add(identity.sharedLogin);
+      const targets = resolved.filter(({ target }) => target.separate);
+      const validated = new Set<string>();
+      for (const { target } of targets) {
+        if (validated.has(target.url)) continue;
+        await confirmTargetDatabase(owner, target, connectTimeoutMs);
+        validated.add(target.url);
+      }
+      for (const { schema, target } of targets) {
+        await transferExtensionSchema(owner, schema, target.login, sources);
+      }
+      await owner.query("commit");
+    } catch (error) {
+      await owner.query("rollback").catch(() => {});
+      throw error;
+    }
+  } finally {
+    await owner.end();
+  }
+}

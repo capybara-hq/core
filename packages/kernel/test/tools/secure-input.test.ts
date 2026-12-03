@@ -304,8 +304,8 @@ describe("submitting and cancelling a secure input", () => {
 
   it("refuses a value seen in the conversation, records the path, then takes a fresh one", async () => {
     const leaked = value("leak");
-    await sql`INSERT INTO capybara.conversation_events (conversation_id, seq, type, payload)
-      VALUES (${conversationId}, 1000, 'user_message',
+    await sql`INSERT INTO capybara.conversation_events (conversation_id, org_id, seq, type, payload)
+      VALUES (${conversationId}, ${orgId}, 1000, 'user_message',
         ${JSON.stringify({ text: `my key is ${leaked}` })}::jsonb)`.execute(raw);
     const a = await requestSecureInput();
     const res = await submit(a.id, { apiKey: leaked });

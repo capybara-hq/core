@@ -64,8 +64,9 @@ it("expands conversation_events with nullable org_id, NOT VALID composite FK, an
     db,
   );
 
-  // Run the actual migration through the migrator.
-  await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+  // Stop at this historical boundary so the contract's backfill guard does not run.
+  copyFileSync(join(KERNEL_MIGRATIONS_DIR, FILE), join(earlier, FILE));
+  await migrate(pg.url, { schema: "capybara", dir: earlier });
 
   // Column is nullable text with no default (metadata-only ADD COLUMN).
   const col = await sql<{

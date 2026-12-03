@@ -50,6 +50,9 @@ export function createDb(
      * `scoped-dialect.ts`). Unset = `off`, a plain pool.
      */
     rls?: RlsMode | undefined;
+    onConnect?: (client: pg.ClientBase) => Promise<void>;
+    /** The owner has already drained callers and may close any connection they still hold. */
+    closeActiveOnDestroy?: boolean;
   } = {},
   // biome-ignore lint/suspicious/noExplicitAny: 内核不持有表结构类型，由调用方自行收窄
 ): Kysely<any> {
@@ -60,12 +63,49 @@ export function createDb(
     ...(opts.idleTimeoutMs !== undefined && { idleTimeoutMillis: opts.idleTimeoutMs }),
     // a client kept idle longer must notice a dead peer (a dropped VPN, a NAT timeout) by itself
     keepAlive: true,
+    ...(opts.onConnect && { onConnect: opts.onConnect }),
   });
   pool.on("error", onError);
   pool.on("connect", (client) => client.on("error", opts.onClientError ?? onError));
   const rls = opts.rls ?? "off";
   return new Kysely({
-    dialect: new ScopedPostgresDialect({ pool }, rls),
+    dialect: new ScopedPostgresDialect(
+      {
+        pool: opts.closeActiveOnDestroy ? disposablePool(pool) : pool,
+      },
+      rls,
+    ),
     plugins: rls !== "off" && unscopedQueryCheck() ? [captureUnscopedQueryOrigins] : [],
   });
+}
+
+// pg.Pool.end waits for every checkout. After the host's drain, release remaining clients with
+// an error so PostgreSQL closes their sessions. Late transaction cleanup can release safely.
+function disposablePool(pool: pg.Pool) {
+  const active = new Set<pg.PoolClient>();
+  let closing: Promise<void> | undefined;
+  return {
+    Client: pg.Client,
+    options: pool.options,
+    async connect() {
+      const client = await pool.connect();
+      if (closing) {
+        client.release(true);
+        throw new Error("Extension database pool is closing");
+      }
+      const release = client.release.bind(client);
+      client.release = (error) => {
+        if (active.delete(client)) release(error);
+      };
+      active.add(client);
+      return client;
+    },
+    end() {
+      if (!closing) {
+        closing = pool.end();
+        for (const client of active) client.release(true);
+      }
+      return closing;
+    },
+  };
 }

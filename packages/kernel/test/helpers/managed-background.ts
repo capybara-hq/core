@@ -412,7 +412,7 @@ export async function managedTaskFixture(opts: {
     // the kernel may have appended events of its own since (a launch's notices)
     const conv = await db
       .selectFrom("conversations")
-      .select("last_seq")
+      .select(["last_seq", "org_id"])
       .where("id", "=", conversationId)
       .executeTakeFirstOrThrow();
     seq = Math.max(seq, Number(conv.last_seq)) + 1;
@@ -420,6 +420,7 @@ export async function managedTaskFixture(opts: {
       .insertInto("conversation_events")
       .values({
         conversation_id: conversationId,
+        org_id: conv.org_id,
         run_id: runId,
         seq,
         type,

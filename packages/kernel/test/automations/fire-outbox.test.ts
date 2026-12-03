@@ -593,8 +593,8 @@ describe("scheduled fires through the outbox", () => {
       await sql`INSERT INTO capybara.conversations
           (id, org_id, account_id, agent_id, automation_id, create_request_id, consumed_seq)
         VALUES (${conv}, ${orgId}, ${ownerId}, ${agentId}, ${t.id}, ${run.id}, 0)`.execute(raw);
-      await sql`INSERT INTO capybara.conversation_events (conversation_id, seq, type, payload)
-        VALUES (${conv}, 1, 'user_message',
+      await sql`INSERT INTO capybara.conversation_events (conversation_id, org_id, seq, type, payload)
+        VALUES (${conv}, ${orgId}, 1, 'user_message',
           ${JSON.stringify({ content: [], schedule: { taskRunId: run.id } })}::jsonb)`.execute(raw);
 
       const before = Date.now();

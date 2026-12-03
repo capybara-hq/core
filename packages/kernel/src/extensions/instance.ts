@@ -20,7 +20,9 @@ import {
   type RegisteredTool,
   type Route,
 } from "../ctx/create-ctx.js";
+import type { extensionDbPool } from "../db/extension-db.js";
 import type { ServiceEventHandler } from "../device-access/service-events.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import type { UiActionHandler, UiQueryHandler, UiRender } from "../ui/registry.js";
 import type { RegisteredHook } from "./hooks.js";
 import { InflightTracker } from "./inflight.js";
@@ -406,15 +408,17 @@ export async function setupInstance(
     permissions: PermissionSet;
     /** 已建好 ctx、setup 进行中时回调（宿主据此在 close() 时立即关闭它）。 */
     onCtx?: (ctx: KernelExtensionContext | undefined) => void;
+    extensionDb?: ReturnType<typeof extensionDbPool>;
   },
 ): Promise<ExtensionInstance> {
   const live = new LiveConfig(input.config);
   const ctx = createExtensionContext(deps.kernel, manifest, live, deps.extensionPointAccess, {
     sha256: input.sha256,
+    ...(input.extensionDb && { db: input.extensionDb }),
   });
   input.onCtx?.(ctx);
   try {
-    await manifest.setup(ctx);
+    await asPlatform("initialize an extension on this replica", () => manifest.setup(ctx));
     ctx.sealTools();
     for (const cap of manifest.provides) {
       if (!ctx.provided.has(cap)) {
@@ -463,6 +467,7 @@ export async function loadInstance(
     /** 安装记录的包内静态清单与插件名（审阅过的那份）。 */
     section?: { name: string; manifest: StaticExtensionManifest };
     onCtx?: (ctx: KernelExtensionContext | undefined) => void;
+    extensionDb?: ReturnType<typeof extensionDbPool>;
   },
 ): Promise<ExtensionInstance> {
   const label = input.section?.name ?? input.entryUrl;

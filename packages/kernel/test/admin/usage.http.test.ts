@@ -88,8 +88,8 @@ beforeAll(async () => {
     cacheReadTokens: 0,
     cacheWriteTokens: 0,
   };
-  await sql`INSERT INTO capybara.conversation_events (conversation_id, seq, type, payload)
-    VALUES (${conv}, 1, 'usage', ${JSON.stringify(payload)}::jsonb)`.execute(raw);
+  await sql`INSERT INTO capybara.conversation_events (conversation_id, org_id, seq, type, payload)
+    VALUES (${conv}, ${seeded.orgId}, 1, 'usage', ${JSON.stringify(payload)}::jsonb)`.execute(raw);
 });
 
 afterAll(async () => {

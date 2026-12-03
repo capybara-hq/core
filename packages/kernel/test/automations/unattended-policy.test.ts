@@ -475,9 +475,9 @@ async function runCalls(list: Call[], over: Partial<ToolStepContext> = {}) {
 async function modelCall(step: number, absorbedUpToSeq: number): Promise<void> {
   await sql`WITH s AS (
       UPDATE capybara.conversations SET last_seq = last_seq + 1 WHERE id = ${seed.conversationId}
-      RETURNING last_seq)
-    INSERT INTO capybara.conversation_events (conversation_id, seq, type, run_id, idem_key, payload)
-    SELECT ${seed.conversationId}, s.last_seq, 'model_call', ${runId},
+      RETURNING last_seq, org_id)
+    INSERT INTO capybara.conversation_events (conversation_id, org_id, seq, type, run_id, idem_key, payload)
+    SELECT ${seed.conversationId}, s.org_id, s.last_seq, 'model_call', ${runId},
       ${modelCallIdemKey(runId, step, 1)},
       ${JSON.stringify({ step, attempt: 1, request: { absorbedUpToSeq } })}::jsonb
     FROM s`.execute(raw);

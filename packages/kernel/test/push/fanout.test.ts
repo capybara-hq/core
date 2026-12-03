@@ -200,17 +200,18 @@ async function seedEvent(
   payload: unknown,
   runId: string | null,
 ): Promise<PushFanoutData> {
-  const { last_seq } = await db
+  const { last_seq, org_id } = await db
     .updateTable("conversations")
     .set({ last_seq: sql`last_seq + 1` })
     .where("id", "=", convId)
-    .returning("last_seq")
+    .returning(["last_seq", "org_id"])
     .executeTakeFirstOrThrow();
   const seq = Number(last_seq);
   await db
     .insertInto("conversation_events")
     .values({
       conversation_id: convId,
+      org_id,
       seq,
       type: type as never,
       run_id: runId,
