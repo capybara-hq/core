@@ -172,7 +172,7 @@ describe.each([
           runConfig(
             { pg: runtimeUrl, redis: redis.url },
             {
-              db: { url: runtimeUrl, extensionsUrl, rls: "enforce" },
+              db: { url: runtimeUrl, rls: "enforce" },
               roles: ["api"],
               extensions: [],
             },
