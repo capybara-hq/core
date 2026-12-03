@@ -1,6 +1,7 @@
 import {
   type AgentsCtx,
   type AvailableHook,
+  CONVERSATION_TARGET_EXTENSION_POINT,
   type ConversationsCtx,
   CtxReadError,
   DEVICE_PROVIDER_EXTENSION_POINT,
@@ -965,25 +966,37 @@ export function createExtensionContext(
         },
       } satisfies AgentsCtx)
     : undefined;
-  const conversationsApi: ConversationsCtx | undefined = perms.conversations
-    ? ({
-        bySubject: async (args) => {
-          const a = readArgs(args);
-          const s = a.subject as { kind?: unknown; id?: unknown } | null;
-          if (
-            typeof s !== "object" ||
-            s === null ||
-            typeof s.kind !== "string" ||
-            s.kind === "" ||
-            typeof s.id !== "string" ||
-            s.id === ""
-          )
-            throw new CtxReadError("invalid_args", "subject needs a kind and an id");
-          const subject = { kind: s.kind, id: s.id };
-          return withOrgScope(a.orgId, () => readsBackend().bySubject(name, a.orgId, subject));
-        },
-      } satisfies ConversationsCtx)
-    : undefined;
+  // bySubject needs `permissions.conversations`; the external-conversation methods belong to a
+  // `conversation-target@1` provider (each a throwing stub until the kernel side lands)
+  const providesTarget = manifest.provides.includes(CONVERSATION_TARGET_EXTENSION_POINT);
+  const targetStub = (): never => {
+    if (!providesTarget) deny(`provides ${CONVERSATION_TARGET_EXTENSION_POINT}`);
+    throw new Error("conversation targets are not available yet");
+  };
+  const conversationsApi: ConversationsCtx | undefined =
+    perms.conversations || providesTarget
+      ? ({
+          bySubject: async (args) => {
+            if (!perms.conversations) deny("permissions.conversations");
+            const a = readArgs(args);
+            const s = a.subject as { kind?: unknown; id?: unknown } | null;
+            if (
+              typeof s !== "object" ||
+              s === null ||
+              typeof s.kind !== "string" ||
+              s.kind === "" ||
+              typeof s.id !== "string" ||
+              s.id === ""
+            )
+              throw new CtxReadError("invalid_args", "subject needs a kind and an id");
+            const subject = { kind: s.kind, id: s.id };
+            return withOrgScope(a.orgId, () => readsBackend().bySubject(name, a.orgId, subject));
+          },
+          appendExternal: async () => targetStub(),
+          setExternalState: async () => targetStub(),
+          streamExternalText: () => targetStub(),
+        } satisfies ConversationsCtx)
+      : undefined;
   const peopleApi: PeopleCtx | undefined = perms.people
     ? ({
         get: async (args) => {

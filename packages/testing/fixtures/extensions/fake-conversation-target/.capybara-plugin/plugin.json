@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "name": "fake-conversation-target",
+  "version": "0.1.0",
+  "publisher": "Capybara",
+  "description": "Test fake: a conversation target (conversation-target@1) that echoes messages back"
+}

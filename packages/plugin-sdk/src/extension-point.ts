@@ -125,6 +125,13 @@ export const EXTENSION_POINTS: Record<string, ExtensionPointInfo> = {
     true,
     true,
   ),
+  "conversation-target": info(
+    [1],
+    "Runs conversations on a person's own devices (a local coding agent) and mirrors them into Capybara.",
+    "multi",
+    true,
+    true,
+  ),
   "web-fetch": info(
     [1],
     "Fetches and extracts web pages for the WebFetch tool; each org picks a default provider.",
@@ -160,6 +167,9 @@ export const DIRECTORY_EXTENSION_POINT = "directory@1";
 
 /** Context provider extension point ref (see `context.ts`). */
 export const CONTEXT_EXTENSION_POINT = "context@1";
+
+/** Conversation target extension point ref (see `conversation-target.ts`). */
+export const CONVERSATION_TARGET_EXTENSION_POINT = "conversation-target@1";
 
 /** Parses an extension point ref; throws when the format is invalid. */
 export function parseExtensionPoint(ref: string): { name: string; major: number } {

@@ -150,6 +150,7 @@ look like `channel@1`: name and major version. The registered points:
 | `web-search` | multi | yes | Searches the web for the WebSearch tool; each org picks a default provider. |
 | `context` | multi | yes | Adds text to the model's context at run start in conversations of orgs that enable it. |
 | `trigger-source` | multi | yes | Declares the events an extension emits and which people may see their subjects. |
+| `conversation-target` | multi | yes | Runs conversations on a person's own devices (a local coding agent) and mirrors them into Capybara. |
 | `web-fetch` | multi | yes | Fetches and extracts web pages for the WebFetch tool; each org picks a default provider. |
 | `push-provider` | multi | no | Delivers push notifications to people's mobile apps through one channel (APNs, FCM, an aggregator). |
 <!-- /generated -->

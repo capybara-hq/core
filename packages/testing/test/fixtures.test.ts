@@ -92,6 +92,7 @@ const EXPECTED: Record<FakeExtensionName, { provides: string[]; requires?: strin
   "fake-client-page": { provides: [] },
   "fake-watch": { provides: [] },
   "fake-trigger-source": { provides: ["trigger-source@1"] },
+  "fake-conversation-target": { provides: ["conversation-target@1"] },
 };
 
 let out: string;
