@@ -203,9 +203,8 @@ afterEach(async () => {
   vi.restoreAllMocks();
   scriptRules([]);
   // no service process outlives the test
-  await k.app
-    .get(DeviceServices)
-    .stop(
+  await withOrgScope(orgId, () =>
+    k.app.get(DeviceServices).stop(
       {
         orgId,
         deviceId: s.deviceId,
@@ -214,8 +213,8 @@ afterEach(async () => {
       },
       SERVICE_ID,
       AbortSignal.timeout(30_000),
-    )
-    .catch(() => {});
+    ),
+  ).catch(() => {});
 });
 
 /** The conversation's permission profile (Full access with the device's current consent). */
