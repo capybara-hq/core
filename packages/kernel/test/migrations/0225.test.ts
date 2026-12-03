@@ -7,6 +7,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import {
   initializeCatalogDependencyEdges,
   refreshCatalogDependencyEdges,
+  retireCatalogDependencyEdges,
 } from "../../src/catalog/dependency-edges.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
@@ -174,5 +175,27 @@ it("backfills the selected dependency versions and refreshes the projection atom
   await expect(publish(false)).rejects.toThrow("abort publication");
   expect(await edges()).toEqual([missing, target]);
   await publish(true);
+  expect(await edges()).toEqual([missing, { ...target, dependency_version: null }]);
+  await db.transaction().execute(async (trx) => {
+    const kernel = kernelDb(trx);
+    await kernel
+      .updateTable("catalog_items")
+      .set({ platform_synced_version: "1.0.0" })
+      .where("name", "=", "dep-target")
+      .execute();
+    await refreshCatalogDependencyEdges(kernel);
+  });
+  expect(await edges()).toEqual([missing, target]);
+
+  await db.transaction().execute(async (trx) => {
+    const kernel = kernelDb(trx);
+    const { id } = await kernel
+      .updateTable("catalog_items")
+      .set({ deleted_at: new Date() })
+      .where("name", "=", "dep-target")
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await retireCatalogDependencyEdges(kernel, id);
+  });
   expect(await edges()).toEqual([missing, { ...target, dependency_version: null }]);
 });

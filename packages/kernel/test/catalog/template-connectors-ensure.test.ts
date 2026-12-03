@@ -379,10 +379,6 @@ describe("the template connector sweep", () => {
       templates: false,
     });
     await setBuiltin(env, ext);
-    await env.db
-      .insertInto("extension_catalog_sources")
-      .values({ plugin: "fake-connector", item_id: ext })
-      .execute();
     await connectorExtensionOff();
     const itemId = await seedPlugin(env, { name: "crm", skills: [] });
     await seedInstalled(itemId);

@@ -90,8 +90,10 @@ An unresolved range has no target. The point query starts at the requested versi
 walks the reverse edge index to authorized roots. It checks each candidate root’s required
 graph against the same live item and share predicates, and denies unresolved, blocked or
 over-deep paths. A direct on still owes setup so a blocked dependency can report its error.
-The projection never stores org enablement. The existing extension list reports the bundle’s
-intent in `pluginUsable`; its own `enabled` field still reports the extension switch outcome.
+Retiring an item removes its outgoing edges and clears the targets of incoming edges while
+keeping the declared requirements. The erasure inventory checks for either reference before
+deleting an owned item. The projection stores no org enablement. The existing extension list
+reports the bundle's intent in `pluginUsable` and the extension switch outcome in `enabled`.
 
 Deployment desired state and permission approval, availability on the serving replica, valid
 effective config, provider dependency and cardinality checks, and model, tool and connector

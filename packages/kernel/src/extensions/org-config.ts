@@ -287,7 +287,7 @@ export class OrgExtensionConfigs {
     const itemIds = [
       ...new Set([...items.values()].flatMap((sources) => sources.map((source) => source.id))),
     ];
-    const shown = await itemsSeenBy(t, orgId, itemIds);
+    const shown = await itemsSeenBy(t, orgId, itemIds, "offered");
     const usable = new Set(
       itemIds.length === 0
         ? []
@@ -719,6 +719,7 @@ export async function extensionVisibleTo(
     db,
     orgId,
     items.map((item) => item.id),
+    "offered",
   );
   return visible.size > 0;
 }

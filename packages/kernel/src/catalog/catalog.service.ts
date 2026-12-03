@@ -31,6 +31,7 @@ import {
   versionUsable,
 } from "./catalog-items.js";
 import type { TranslationReport } from "./claude/report.js";
+import { retireCatalogDependencyEdges } from "./dependency-edges.js";
 import {
   expandGitUrl,
   type GitLocation,
@@ -996,6 +997,7 @@ export class CatalogService {
         ...opts.auditDetail,
       },
     });
+    await retireCatalogDependencyEdges(t, itemId);
     return { name: row.name };
   }
 }

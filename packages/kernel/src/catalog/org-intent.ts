@@ -53,13 +53,18 @@ function orgCatalogItems(db: KernelSchemaDb, orgId: Key, isAdmin: boolean) {
 }
 
 /** Catalog visibility for one org. A named association never widens the owner's share gate. */
-export function orgSees(db: KernelSchemaDb, orgId: Key, isAdmin: boolean) {
+export function orgSees(
+  db: KernelSchemaDb,
+  orgId: Key,
+  isAdmin: boolean,
+  view: "catalog" | "offered" = "catalog",
+) {
   return orgCatalogItems(db, orgId, isAdmin).where((eb) =>
     eb.or([
       eb("item.builtin", "=", true),
       eb("item.scope", "!=", "named"),
       eb("named.item_id", "is not", null),
-      eb("item.shown_to_others", "=", true),
+      ...(view === "catalog" ? [eb("item.shown_to_others", "=", true)] : []),
       orgUsable(db, orgId, eb.ref("item.id")),
     ]),
   );

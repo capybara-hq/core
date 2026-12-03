@@ -78,9 +78,10 @@ export async function itemsSeenBy(
   db: KernelSchemaDb,
   orgId: string,
   itemIds: readonly string[],
+  view: "catalog" | "offered" = "catalog",
 ): Promise<Set<string>> {
   if (itemIds.length === 0) return new Set();
-  const items = await orgSees(db, orgId, true)
+  const items = await orgSees(db, orgId, true, view)
     .select("item.id")
     .where("item.id", "in", [...itemIds])
     .execute();

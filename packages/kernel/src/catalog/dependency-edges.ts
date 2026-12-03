@@ -64,6 +64,20 @@ async function lockCatalogDependencyEdges(db: KernelSchemaDb): Promise<void> {
   await sql`LOCK TABLE capybara.catalog_dependency_edges IN SHARE ROW EXCLUSIVE MODE`.execute(db);
 }
 
+/** Remove the retired source's edges and make incoming requirements unresolved. */
+export async function retireCatalogDependencyEdges(
+  db: KernelSchemaDb,
+  itemId: string,
+): Promise<void> {
+  await lockCatalogDependencyEdges(db);
+  await db.deleteFrom("catalog_dependency_edges").where("item_id", "=", itemId).execute();
+  await db
+    .updateTable("catalog_dependency_edges")
+    .set({ dependency_item_id: null, dependency_version: null })
+    .where("dependency_item_id", "=", itemId)
+    .execute();
+}
+
 /** Complete the cutover once, including after an interruption before the projection committed. */
 export async function initializeCatalogDependencyEdges(db: KernelSchemaDb): Promise<void> {
   const initialized = () =>

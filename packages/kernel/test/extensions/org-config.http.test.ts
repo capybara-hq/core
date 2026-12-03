@@ -393,7 +393,7 @@ describe("org extension HTTP", () => {
       expect((await list()).map((e) => e.plugin)).toEqual(["fixture", "orgcfg", "fake-web"]);
     });
 
-    it("enabled:false on an all plugin not installed here writes nothing (its plugin's switch is untouched), on a builtin one is plugin.scope_locked; an extension without an item is unchanged", async () => {
+    it("a usable bundle supports an independent extension stop before setup and builtin stays locked", async () => {
       const req = await session("owner");
       const orgId = await createOrg(req);
       const itemId = await seedItem("orgcfg", "all");
@@ -410,7 +410,7 @@ describe("org extension HTTP", () => {
       });
       expect(off.statusCode, off.body).toBe(200);
       expect(off.json()).toMatchObject({
-        extension: { plugin: "orgcfg", enabled: false, pluginUsable: false },
+        extension: { plugin: "orgcfg", enabled: false, pluginUsable: true },
       });
       expect(
         await db
@@ -420,6 +420,15 @@ describe("org extension HTTP", () => {
           .where("org_id", "=", orgId)
           .executeTakeFirst(),
       ).toBeUndefined();
+      expect(
+        await db
+          .selectFrom("component_org_switches")
+          .select("enabled")
+          .where("kind", "=", "extension")
+          .where("component_id", "=", "orgcfg")
+          .where("org_id", "=", orgId)
+          .executeTakeFirst(),
+      ).toEqual({ enabled: false });
       await db
         .updateTable("catalog_items")
         .set({ builtin: true })
