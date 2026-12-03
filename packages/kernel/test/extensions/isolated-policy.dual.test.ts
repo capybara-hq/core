@@ -63,8 +63,8 @@ it("both replicas enforce an approved policy through startup, reclassification a
     await db.insertInto("orgs").values({ id: orgId, name: "Policy org", slug: "policy" }).execute();
     await withOrgScope(orgId, () =>
       db
-        .insertInto("extension_org_configs")
-        .values({ org_id: orgId, plugin: name, enabled: true })
+        .insertInto("component_org_switches")
+        .values({ org_id: orgId, kind: "extension", component_id: name, enabled: true })
         .execute(),
     );
     const digest = createHash("sha256").update(trusted).digest("hex");

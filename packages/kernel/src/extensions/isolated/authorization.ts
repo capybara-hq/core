@@ -31,7 +31,7 @@ export async function readIsolatedGrant(
     );
   }
   if (orgId !== undefined) {
-    const enabled = enabledExtensionsQuery(db, orgId).as("enabled");
+    const enabled = enabledExtensionsQuery(db, orgId, plugin).as("enabled");
     query = query.where(({ exists, selectFrom }) =>
       exists(
         selectFrom("orgs")
