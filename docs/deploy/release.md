@@ -229,27 +229,73 @@ uncommitted `package.json` changes, so only reviewed versions ship.
 
 ### Extension isolation promotion
 
-Record the exact core revision, plugin versions and digests, and rehearsal results with the
-promotion PR. Use a disposable deployment with the [dedicated extension logins](README.md#provision-and-transfer-dedicated-extension-logins)
-and policy-bearing packages from the release train.
+Promote the image release that contains both the supervised extension host and the reviewed
+marketplace pins. Record the core tag and commit, the four serving image digests, the marketplace
+commit, the extension-runtime image ID, and the canary results. The Marketplace commit pins the
+published plugin revisions and the Compose sandbox contexts. It does not upgrade existing catalog
+items. Import or upgrade those through the official marketplace with publisher proof required.
+Rehearse existing imports and approvals against the new host before fencing serving replicas.
 
-1. Rehearse the tenant boundaries with the non-owner runtime login, separate extension logins,
-   and enforcement enabled. Verify two-org reads, writes and cleanup in each policy-bearing
-   plugin, including indirectly owned rows. For Device Local, confirm its first dial-in write
-   uses the authenticated org and reconcile any unowned connections before enforcing its policy.
-   Exercise old and new queue payloads, activation,
-   revocation and pool shutdown across replicas. Restore a backup and repeat the ownership and
-   tenant checks.
-2. Measure the accepted [RLS budgets](../superpowers/specs/2026-11-23-postgres-rls-design.md#8-cost-and-how-to-measure-it)
-   against the same revision in off and enforce modes. Use the Task 5 Linux control and isolated
-   runner under one and 32 calls, recording warm p50, p95 and p99 and cold startup. Gate promotion
-   on the [isolated unary latency budget](../superpowers/specs/2026-12-03-extension-isolation-design.md).
-3. Fence serving replicas before changing credentials or trust tier, then verify replica
-   readiness and canaries after transfer. Collab's durable revision requires a verified drain of
-   old event, notice and decision delivery work. Retire its old delivery jobs only after the
-   workers are fenced. Keep pending reminder, escalation and expiry jobs during the switch.
-   The separate contract release follows verification that every old reader, writer and
-   consumer is gone.
+#### Build the extension-runtime image
+
+The Release workflow publishes the four serving images. Build the separate `extension-runtime`
+target from a clean checkout of their exact GitHub release tag. Match the architecture of the
+dedicated Linux Engine. The operator loads the image through their Engine access, then inspects
+it on the target Engine and records the local `sha256:…` image ID.
+
+```sh
+release_commit=$(git rev-parse "${release_tag}^{commit}")
+git worktree add --detach "$release_checkout" "$release_commit"
+docker build --target extension-runtime -f "$release_checkout/docker/kernel.Dockerfile" \
+  --label "org.opencontainers.image.revision=$release_commit" \
+  -t "capybara-extension-runtime:$release_tag" "$release_checkout"
+docker save -o "$runtime_archive" "capybara-extension-runtime:$release_tag"
+docker --host "$operator_engine" load -i "$runtime_archive"
+docker --host "$operator_engine" image inspect \
+  --format '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}' \
+  "capybara-extension-runtime:$release_tag"
+```
+
+Run the build on a host of the same architecture or select the matching build platform.
+Use a dedicated Engine with Linux cgroup v2, the built-in seccomp profile and user namespace
+remapping or rootless Docker with systemd. Provision and rehearse a restricted Unix Engine API
+proxy using the endpoint and request-body policy in the release's deployment guide. A generic
+Docker socket mount or the device sandbox proxy grants a different boundary. Give the serving
+roles only the proxy socket. Keep image management on the operator endpoint. Use per-replica
+package caches that the kernel and daemon see at the same absolute paths, and keep the upstream
+PostgreSQL socket and lane sockets outside those caches. The kernel binds only the verified
+package and the matching private lane socket into each sandbox.
+
+#### Promotion and rollback gates
+
+- Built-in and optional distribution pins run trusted when their reviewed bytes match. Other
+  official packages run trusted when their installed official marketplace revision carries
+  matching kernel-verified publisher evidence and integrity. Missing or mismatched evidence
+  for an official marketplace revision refuses activation. Direct npm, local archives and
+  extra bootstrap entries use isolated admission, even if their package names are official.
+  Policy hooks and model, device, channel and object-store providers require trusted execution.
+- Rehearse with separate extension logins and kernel RLS enforced. Verify that both orgs see
+  their own data and cannot access the sibling's rows. Exercise durable queue work, activation,
+  revocation and pool shutdown across replicas. Restore a backup in a disposable deployment
+  and repeat the checks. Keep policy activation sequenced per the
+  [tenancy plan](../superpowers/plans/2026-12-01-db-roles-tenancy.md#5-enforce-in-ci-then-production).
+  Device Local still needs authenticated org attribution on its first dial-in write before its
+  plugin policies can be forced.
+- Measure the [RLS budgets](../superpowers/specs/2026-11-23-postgres-rls-design.md#8-cost-and-how-to-measure-it)
+  and the [isolated unary latency budget](../superpowers/specs/2026-12-03-extension-isolation-design.md)
+  with the released kernel, runtime and proxy under one and 32 concurrent calls. Record warm p50,
+  p95 and p99 and cold startup. Gate on at most 5 ms added warm unary p95 at 32 calls.
+- Stop ingress and fence old serving replicas before running init on the released image. Pass the
+  owner and extension provisioning URLs only to init. Keep real Collab reminder, escalation and
+  expiry jobs. Ensure any deployment moving to the Collab contract has already verified its
+  legacy drain and fenced old writers. Start the new replicas, then check readiness, trusted
+  providers and an isolated tool in two orgs. A required policy that is refused or unavailable
+  must deny its protected action without running the tool.
+- If the supervisor fails, fence the replicas and restore the reviewed configuration with
+  isolation unset on the same supported release. Leave split credentials and kernel RLS enforced.
+  Isolated revisions become unavailable and required policies still fail closed. A binary rollback
+  needs a rehearsed schema-compatible image and proof that the older host cannot run isolated
+  revisions in-process. Keep ingress fenced until required policy and trusted-path canaries pass.
 
 ### The compose image tag
 
