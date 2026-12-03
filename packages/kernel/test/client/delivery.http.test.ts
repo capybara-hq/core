@@ -205,6 +205,20 @@ describe("client delivery", () => {
     }
   });
 
+  it("asset delivery and the shell list agree on a standalone extension's org switch", async () => {
+    const asset = url(PLAIN, plainSha, "client.mjs");
+    const shellPlugins = async (person: Person, orgId: string) => {
+      const r = await person.req({ method: "GET", url: `/api/v1/orgs/${orgId}/ui/client` });
+      expect(r.statusCode, r.body).toBe(200);
+      return r.json<{ items: { plugin: string }[] }>().items.map((item) => item.plugin);
+    };
+    expect(await shellPlugins(mem, env.orgId)).toContain(PLAIN);
+    expect((await rawGet(env, asset, mem.cookie())).status).toBe(200);
+    expect(await shellPlugins(bmem, orgB)).not.toContain(PLAIN);
+    const hidden = await rawGet(env, asset, bmem.cookie());
+    expectNotFound(hidden, rawCode(hidden));
+  });
+
   it("a staged platform build returns 404 before deployment", async () => {
     const name = "cx-staged";
     const bytes = await clientPlugin({
