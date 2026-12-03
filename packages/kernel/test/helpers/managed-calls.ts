@@ -67,7 +67,7 @@ export async function recordCallStarted(
   await db.transaction().execute(async (tx) => {
     const conv = await tx
       .selectFrom("conversations")
-      .select("last_seq")
+      .select(["last_seq", "org_id"])
       .where("id", "=", conversationId)
       .forUpdate()
       .executeTakeFirstOrThrow();
@@ -76,6 +76,7 @@ export async function recordCallStarted(
       .insertInto("conversation_events")
       .values({
         conversation_id: conversationId,
+        org_id: conv.org_id,
         run_id: runId,
         seq,
         type: "tool_call_started",

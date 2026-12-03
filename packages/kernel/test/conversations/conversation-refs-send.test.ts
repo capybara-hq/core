@@ -87,7 +87,7 @@ type Seed =
 async function seed(conv: string, events: Seed[], authorAccountId = "x"): Promise<number> {
   const row = await db
     .selectFrom("conversations")
-    .select("last_seq")
+    .select(["last_seq", "org_id"])
     .where("id", "=", conv)
     .executeTakeFirstOrThrow();
   let seq = Number(row.last_seq);
@@ -116,7 +116,13 @@ async function seed(conv: string, events: Seed[], authorAccountId = "x"): Promis
               ];
     await db
       .insertInto("conversation_events")
-      .values({ conversation_id: conv, seq, type, payload: JSON.stringify(payload) })
+      .values({
+        conversation_id: conv,
+        org_id: row.org_id,
+        seq,
+        type,
+        payload: JSON.stringify(payload),
+      })
       .execute();
   }
   await db.updateTable("conversations").set({ last_seq: seq }).where("id", "=", conv).execute();

@@ -17,12 +17,6 @@ import {
 import { BackgroundModule } from "../background/background.module.js";
 import { BG_WAKE_JOB, type BgWakeJobData } from "../background/wake-rules.js";
 import { EventLogModule } from "../conversations/event-log.js";
-import {
-  EVENT_ORG_BACKFILL_JOB,
-  type EventOrgBackfillData,
-  EventOrgBackfillJob,
-} from "../conversations/event-org-backfill.js";
-import { EventOrgBackfillModule } from "../conversations/event-org-backfill.module.js";
 import { resolveConversationOrg, resolveRunOrg } from "../conversations/job-org.js";
 import {
   ConversationNoticeDelivery,
@@ -180,8 +174,6 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(IdleCompactionJob) private readonly idleCompaction: Pick<IdleCompactionJob, "fire">,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(LoopbackGrants) private readonly loopback: Pick<LoopbackGrants, "refresh">,
-    @Inject(EventOrgBackfillJob)
-    private readonly eventOrgBackfill: Pick<EventOrgBackfillJob, "runBatch">,
     @Inject(RetentionWorker) private readonly retention: Pick<RetentionWorker, "run">,
     @Inject(ErasureWorker) private readonly erasure: Pick<ErasureWorker, "run">,
   ) {
@@ -405,10 +397,6 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         );
         return;
       }
-      // batched backfill of conversation_events.org_id from conversations (issue #1175)
-      case EVENT_ORG_BACKFILL_JOB:
-        await this.eventOrgBackfill.runBatch((job.data ?? { after: null }) as EventOrgBackfillData);
-        return;
       default:
         if (await this.scheduled.runNow(job.name)) return;
         // never completed unrun: in a rolling deploy an old worker meets a job a newer replica
@@ -454,8 +442,6 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     BlobObjectsModule,
     // the file library's hashing
     FileLibraryJobsModule,
-    // batched conversation_events.org_id backfill
-    EventOrgBackfillModule,
     RetentionWorkerModule,
     ErasureWorkerModule,
     // the platform icon object deletion

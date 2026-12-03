@@ -1047,6 +1047,7 @@ describe("cloud installed evidence in the real lifecycle", () => {
       .insertInto("conversation_events")
       .values({
         conversation_id: f.conversationId,
+        org_id: f.orgId,
         run_id: f.runId,
         seq,
         type: "tool_call_started",
@@ -1137,6 +1138,7 @@ describe("cloud installed evidence in the real lifecycle", () => {
         .insertInto("conversation_events")
         .values({
           conversation_id: f.conversationId,
+          org_id: f.orgId,
           run_id: f.runId,
           seq,
           type: "tool_call_started",

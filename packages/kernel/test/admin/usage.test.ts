@@ -134,8 +134,9 @@ async function seedUsage(
     priceSnapshot: u.priceSnapshot,
     outputImages: u.outputImages,
   };
-  await sql`INSERT INTO capybara.conversation_events (conversation_id, seq, type, run_id, payload, created_at)
-    VALUES (${conv}, ${++seq}, 'usage', ${u.runId ?? null}, ${JSON.stringify(payload)}::jsonb, ${at})`.execute(
+  await sql`INSERT INTO capybara.conversation_events (conversation_id, org_id, seq, type, run_id, payload, created_at)
+    VALUES (${conv}, (SELECT org_id FROM capybara.conversations WHERE id = ${conv}),
+      ${++seq}, 'usage', ${u.runId ?? null}, ${JSON.stringify(payload)}::jsonb, ${at})`.execute(
     raw,
   );
 }
@@ -621,8 +622,8 @@ describe("AdminUsageService.week", () => {
     const { conv } = await seedOrg("org-a", "Alpha");
     for (const inputTokens of [1.5, "x", null, "12"]) {
       const payload = { step: 1, provider: "fake", model: "m1", inputTokens, outputTokens: 1 };
-      await sql`INSERT INTO capybara.conversation_events (conversation_id, seq, type, payload, created_at)
-        VALUES (${conv}, ${++seq}, 'usage', ${JSON.stringify(payload)}::jsonb,
+      await sql`INSERT INTO capybara.conversation_events (conversation_id, org_id, seq, type, payload, created_at)
+        VALUES (${conv}, 'org-a', ${++seq}, 'usage', ${JSON.stringify(payload)}::jsonb,
           '2026-11-10T10:00:00Z')`.execute(raw);
     }
     const week = await replica().week("UTC");

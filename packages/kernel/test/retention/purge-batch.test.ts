@@ -68,13 +68,13 @@ async function batch() {
   return db.transaction().execute((tx) => purgeConversationBatch(tx, target, prepared));
 }
 
-it("purges a mixed-ownership tree in slices and preserves reusable file blobs and settled totals", async () => {
+it("purges a conversation tree in slices and preserves reusable file blobs and settled totals", async () => {
   await sql`INSERT INTO capybara.conversations
     (id,org_id,account_id,agent_id,kind,parent_conversation_id,deleted_at)
     VALUES ('leaf',${target.orgId},'owner','root-agent','subagent',${target.conversationId},
       now()-interval '40 days')`.execute(raw);
   await sql`INSERT INTO capybara.conversation_events (conversation_id,org_id,seq,type,payload,created_at)
-    SELECT 'leaf',CASE WHEN seq % 2 = 0 THEN ${target.orgId} END,seq,
+    SELECT 'leaf',${target.orgId},seq,
       CASE WHEN seq = 3 THEN 'usage' ELSE 'user_message' END,'{}',now()-interval '40 days'
     FROM generate_series(1,${PURGE_BATCH_SIZE + 1}) seq`.execute(raw);
   await sql`INSERT INTO capybara.conversation_events (conversation_id,org_id,seq,type,payload)
@@ -132,8 +132,8 @@ it("purges a mixed-ownership tree in slices and preserves reusable file blobs an
 });
 
 it("keeps detail while the usage delivery is owed by Postgres or queued in Redis", async () => {
-  await sql`INSERT INTO capybara.conversation_events (conversation_id,seq,type,payload)
-    VALUES (${target.conversationId},1,'usage','{}')`.execute(raw);
+  await sql`INSERT INTO capybara.conversation_events (conversation_id,org_id,seq,type,payload)
+    VALUES (${target.conversationId},${target.orgId},1,'usage','{}')`.execute(raw);
   const jobId = usageReportJobId(target.conversationId, 1);
   await sql`INSERT INTO capybara.outbox (org_id,queue,job_name,job_id,data)
     VALUES (${target.orgId},${USAGE_REPORT_QUEUE},${USAGE_REPORT_JOB},${jobId},'{}')`.execute(raw);

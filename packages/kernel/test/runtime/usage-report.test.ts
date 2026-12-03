@@ -357,6 +357,7 @@ describe("usage.report delivery", () => {
         .insertInto("conversation_events")
         .values({
           conversation_id: conv,
+          org_id: orgId,
           seq: String(next),
           type: "usage",
           run_id: runId,

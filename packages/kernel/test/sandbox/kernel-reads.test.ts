@@ -1144,6 +1144,7 @@ describe("agents.register-skill's file read (a managed operation of its tool cal
       .insertInto("conversation_events")
       .values({
         conversation_id: f.conversationId,
+        org_id: f.orgId,
         run_id: run.runId,
         seq: 1,
         type: "tool_call_started",
@@ -1190,6 +1191,7 @@ describe("a provider's typed failure answer is a definite outcome (#903)", () =>
       .insertInto("conversation_events")
       .values({
         conversation_id: f.conversationId,
+        org_id: f.orgId,
         run_id: run.runId,
         seq: 1,
         type: "tool_call_started",
