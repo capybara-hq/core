@@ -8,6 +8,8 @@ import {
   startFakeNpmRegistry,
 } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { isOfficialPublisherMarketplace } from "../../src/catalog/marketplace-fetch.js";
+import { MARKETPLACE_OFFICIAL_URL_DEFAULT } from "../../src/config/schema.js";
 import type { LookupFn, NetPolicy } from "../../src/net/public-address.js";
 import { verifyOfficialPublisher } from "../../src/packages/official-publisher.js";
 import {
@@ -236,6 +238,37 @@ describe("official npm publisher proof", () => {
       evidenceDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
       policyVersion: 1,
     });
+  });
+
+  it("reserves official admission for the canonical marketplace source", () => {
+    expect(isOfficialPublisherMarketplace("official", MARKETPLACE_OFFICIAL_URL_DEFAULT)).toBe(true);
+    expect(isOfficialPublisherMarketplace("copy", MARKETPLACE_OFFICIAL_URL_DEFAULT)).toBe(false);
+    expect(isOfficialPublisherMarketplace("official", "https://example.org/plugins.git")).toBe(
+      false,
+    );
+  });
+
+  it("rejects a changed repository ID, owner ID, workflow, ref or registry publish identity", () => {
+    const variants = [
+      ["repository_id", "1436732756"],
+      ["repository_owner_id", "343699165"],
+      [".github/workflows/release.yml", ".github/workflows/other.yml"],
+      ["refs/heads/main", "refs/heads/develop"],
+      ["https://registry.npmjs.org", "https://example.org"],
+    ] as const;
+    for (const [claim, replacement] of variants) {
+      const evidence = readFixture();
+      const entry = evidence.attestations[claim === "https://registry.npmjs.org" ? 0 : 1];
+      const envelope = entry.bundle.dsseEnvelope;
+      const payload = Buffer.from(envelope.payload, "base64").toString("utf8");
+      const changed =
+        claim === "repository_id" || claim === "repository_owner_id"
+          ? payload.replace(new RegExp(`"${claim}":"[0-9]+"`), `"${claim}":"${replacement}"`)
+          : payload.replaceAll(claim, replacement);
+      expect(changed).not.toBe(payload);
+      envelope.payload = Buffer.from(changed).toString("base64");
+      expect(() => verifyOfficialPublisher(evidence, revision)).toThrow();
+    }
   });
 
   it("rejects attestations for a different tarball, package or version", () => {
