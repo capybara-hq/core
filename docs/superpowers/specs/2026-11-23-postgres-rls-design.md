@@ -291,8 +291,28 @@ pool. Their deltas measure the combined effect of plan reuse and RLS. The five-m
 224.78 ms enforced in the first pair (−8.4%), and 199.91 ms off and 203.06 ms enforced in the
 second (+1.6%). Both pairs met the turn bar. [Larger turn sample and raw results](https://github.com/capybara-hq/core/actions/runs/47085996786)
 
-Production activation remains subject to the rollout prerequisites in §10. The RTTs characterize
-the benchmark's database path.
+#### RLS overhead with equal prepared-read caching
+
+A dedicated four-vCPU Linux runner compared `off` and `enforce` on the hardened revision
+(`a6946bfb2`) with the same bounded `ReadPlans` cache in both pools. A benchmark-only pool
+wrapper enabled the cache in `off` without sending scope settings. The PostgreSQL 17.12
+runtime login, 50 HTTP users, five-minute window, 200-event page and 20 turns per mode matched
+the five-minute run above. PostgreSQL recorded 67 plans for the event page in each mode,
+across 33,912 off executions and 31,812 enforced executions. Application-to-PostgreSQL p95
+RTT was 0.190 ms off and 0.181 ms enforced. [Equal-cache benchmark and raw results](https://github.com/capybara-hq/core/actions/runs/47093910497)
+
+| Equal-cache measurement | Off | Enforce | Change | Phase 5 bar |
+| --- | ---: | ---: | ---: | ---: |
+| Workspace home p95 | 288.04 ms | 306.24 ms | +6.3% | +5% |
+| Conversation open p95 | 193.73 ms | 207.82 ms | +7.3% | +5% |
+| Agent turn p95 | 398.84 ms | 428.87 ms | +7.5% | +3% |
+| Database container CPU per completed HTTP flow | 2.233 ms | 2.705 ms | +21.1% | +10% |
+| Database container CPU per completed turn | 82.212 ms | 97.925 ms | +19.1% | +10% |
+
+The equal-cache comparison measures the added cost of scope setup and policy enforcement.
+All measured overheads exceeded the phase 5 bars. The turn comparison has 20 observations per
+mode, as in the preceding five-minute run where turn p95 rose 6.1%. Production enforcement
+remains gated by the equal-cache results and the rollout prerequisites in §10.
 
 ## 9. Open questions for the maintainer
 
