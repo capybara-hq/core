@@ -2699,7 +2699,7 @@ export interface CatalogItemsTable {
   /** 0084: the uploaded version not yet confirmed. */
 }
 
-/** 0227: selected deployment versions and their resolved dependency targets. */
+/** 0228: selected deployment versions and their resolved dependency targets. */
 export interface CatalogDependencyEdgesTable {
   item_id: string;
   item_version: string;

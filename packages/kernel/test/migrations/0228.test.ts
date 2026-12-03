@@ -150,6 +150,17 @@ it("backfills the selected dependency versions and refreshes the projection atom
   const initialize = () =>
     db.transaction().execute((trx) => initializeCatalogDependencyEdges(kernelDb(trx)));
   await Promise.all([initialize(), initialize()]);
+  const inventory = await sql`
+    SELECT relname, relrowsecurity AS enabled, relforcerowsecurity AS forced
+    FROM pg_catalog.pg_class
+    WHERE relnamespace = 'capybara'::regnamespace
+      AND relname IN ('catalog_dependency_edges', 'component_org_switches')
+    ORDER BY relname
+  `.execute(db);
+  expect(inventory.rows).toEqual([
+    { relname: "catalog_dependency_edges", enabled: false, forced: false },
+    { relname: "component_org_switches", enabled: true, forced: true },
+  ]);
   const edges = () =>
     kernelDb(db)
       .selectFrom("catalog_dependency_edges")
