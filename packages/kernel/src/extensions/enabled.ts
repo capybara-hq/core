@@ -1,5 +1,6 @@
-import { type Expression, sql } from "kysely";
+import type { Expression } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { extensionSourcesQuery } from "./plugin-items.js";
 
 /**
  * Which extensions an organization has enabled. Two sources, and every reader goes through these
@@ -21,41 +22,36 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
  * The names of the always-on extensions (a subquery with one column, `plugin`): required bootstrap
  * plugins and the extensions of live builtin platform plugins (see the file header).
  */
-export function alwaysOnExtensionsQuery(db: KernelSchemaDb) {
-  return db
+export function alwaysOnExtensionsQuery(db: KernelSchemaDb, plugin?: string | Expression<string>) {
+  const required = db
     .selectFrom("extension_installs as ri")
     .select("ri.name as plugin")
-    .where("ri.required", "=", true)
-    .union(
-      db
-        .selectFrom("extension_installs as ei")
-        .innerJoin("catalog_items as ci", "ci.id", "ei.catalog_item_id")
-        .select("ei.name as plugin")
-        .where("ci.builtin", "=", true)
-        .where("ci.disabled", "=", false)
-        .where("ci.deleted_at", "is", null)
-        .where("ci.owner_org_id", "is", null),
-    )
-    .union(
-      db
-        .selectFrom("extension_catalog_sources as cs")
-        .innerJoin("catalog_items as si", "si.id", "cs.item_id")
-        .select("cs.plugin as plugin")
-        .where("si.builtin", "=", true)
-        .where("si.disabled", "=", false)
-        .where("si.deleted_at", "is", null)
-        .where("si.owner_org_id", "is", null),
-    );
+    .where("ri.required", "=", true);
+  const builtin = db
+    .selectFrom(extensionSourcesQuery(db, plugin).as("source"))
+    .innerJoin("catalog_items as item", "item.id", "source.item_id")
+    .select("source.plugin")
+    .where("item.builtin", "=", true)
+    .where("item.disabled", "=", false)
+    .where("item.deleted_at", "is", null)
+    .where("item.owner_org_id", "is", null);
+  return (plugin === undefined ? required : required.where("ri.name", "=", plugin)).union(builtin);
 }
 
 /** The names of the extensions enabled in `orgId` (a subquery with one column, `plugin`). */
-export function enabledExtensionsQuery(db: KernelSchemaDb, orgId: string | Expression<string>) {
-  return db
+export function enabledExtensionsQuery(
+  db: KernelSchemaDb,
+  orgId: string | Expression<string>,
+  plugin?: string | Expression<string>,
+) {
+  const switches = db
     .selectFrom("extension_org_configs as eoc")
     .select("eoc.plugin as plugin")
     .where("eoc.org_id", "=", orgId)
-    .where("eoc.enabled", "=", true)
-    .union(db.selectFrom(alwaysOnExtensionsQuery(db).as("ao")).select("ao.plugin as plugin"));
+    .where("eoc.enabled", "=", true);
+  return (plugin === undefined ? switches : switches.where("eoc.plugin", "=", plugin)).union(
+    alwaysOnExtensionsQuery(db, plugin),
+  );
 }
 
 /**
@@ -83,12 +79,10 @@ export async function isExtensionEnabled(
   orgId: string,
   plugin: string,
 ): Promise<boolean> {
-  const row = await db
-    .selectFrom(enabledExtensionsQuery(db, orgId).as("en"))
-    .select(sql<number>`1`.as("one"))
-    .where("en.plugin", "=", plugin)
-    .executeTakeFirst();
-  return row !== undefined;
+  const enabled = await db
+    .selectNoFrom((eb) => eb.exists(enabledExtensionsQuery(db, orgId, plugin)).as("enabled"))
+    .executeTakeFirstOrThrow();
+  return enabled.enabled === true;
 }
 
 /**

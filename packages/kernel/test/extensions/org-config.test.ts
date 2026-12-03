@@ -10,6 +10,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import type { ApiError } from "../../src/errors.js";
+import { isExtensionEnabled } from "../../src/extensions/enabled.js";
 import type { ExtensionHost } from "../../src/extensions/host.js";
 import type { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
@@ -103,6 +104,31 @@ const codeOf = async (p: Promise<unknown>) => {
 };
 
 describe("OrgExtensionConfigs", () => {
+  it("checks one org and extension with one boolean query", async () => {
+    await svc.put(org.id, "orgcfg", { enabled: true }, A.id);
+    const compiled = new WeakMap<object, string>();
+    const queries: (string | undefined)[] = [];
+    const checked = db.withPlugin({
+      transformQuery({ node, queryId }) {
+        compiled.set(queryId, db.getExecutor().compileQuery(node, queryId).sql);
+        return node;
+      },
+      async transformResult({ queryId, result }) {
+        queries.push(compiled.get(queryId));
+        return result;
+      },
+    });
+
+    expect(await isExtensionEnabled(checked, org.id, "orgcfg")).toBe(true);
+    expect(queries).toHaveLength(1);
+    expect(queries[0]).toMatch(/^select exists \(/);
+    expect(queries[0]).toMatch(/"org_id" = \$\d+/);
+    expect(queries[0]).toMatch(/"source_catalog"\."plugin" = \$\d+/);
+    expect(queries[0]).toMatch(/"source_install"\."name" = \$\d+/);
+    expect(queries[0]).not.toContain('"plugin_installs"');
+    expect(queries[0]).not.toContain('"extension_org_overrides"');
+  });
+
   it("each org has its own switch; the view says whether the extension has overridable fields", async () => {
     await svc.put(org.id, "orgcfg", { enabled: true }, A.id);
     expect(await svc.get(org.id, "orgcfg")).toEqual({ enabled: true });

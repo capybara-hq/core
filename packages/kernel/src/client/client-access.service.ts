@@ -272,7 +272,9 @@ export class ClientAccess {
               .select(sql`1`.as("one"))
               .where("m.account_id", "=", accountId)
               .where("o.deleted_at", "is", null)
-              .where((w) => w("i.name", "in", enabledExtensionsQuery(db, w.ref("m.org_id")))),
+              .where((w) =>
+                w.exists(enabledExtensionsQuery(db, w.ref("m.org_id"), w.ref("i.name"))),
+              ),
           )
           .as("member"),
       ]);

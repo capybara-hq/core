@@ -1,3 +1,4 @@
+import { type Expression, sql } from "kysely";
 import { LIVE_INSTALL_STATUSES } from "../catalog/install-status.js";
 import { type PluginScope, visibleTo } from "../catalog/scope.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
@@ -8,6 +9,23 @@ export interface ExtensionPluginItem {
   scope: PluginScope;
   builtin: boolean;
   disabled: boolean;
+}
+
+/** All recorded sources, including retired items so they cannot masquerade as standalone. */
+export function extensionSourcesQuery(db: KernelSchemaDb, plugin?: string | Expression<string>) {
+  const installed = db
+    .selectFrom("extension_installs as source_install")
+    .select(["source_install.name as plugin", "source_install.catalog_item_id as item_id"])
+    .where("source_install.catalog_item_id", "is not", null)
+    .$narrowType<{ item_id: string }>();
+  const associated = db
+    .selectFrom("extension_catalog_sources as source_catalog")
+    .select(["source_catalog.plugin", "source_catalog.item_id"]);
+  return plugin === undefined
+    ? installed.union(associated)
+    : installed
+        .where("source_install.name", "=", plugin)
+        .union(associated.where("source_catalog.plugin", "=", plugin));
 }
 
 /**
@@ -22,28 +40,21 @@ export async function pluginItemsOf(
 ): Promise<Map<string, ExtensionPluginItem[]>> {
   const out = new Map<string, ExtensionPluginItem[]>();
   if (names.length === 0) return out;
-  const add = (plugin: string, item: ExtensionPluginItem) => {
-    const list = out.get(plugin) ?? [];
-    if (!list.some((i) => i.id === item.id)) list.push(item);
-    out.set(plugin, list);
-  };
-  const own = await db
-    .selectFrom("extension_installs as e")
-    .innerJoin("catalog_items as i", "i.id", "e.catalog_item_id")
-    .select(["e.name as plugin", "i.id", "i.scope", "i.builtin", "i.disabled"])
-    .where("e.name", "in", [...names])
+  const rows = await db
+    .selectFrom(extensionSourcesQuery(db).as("source"))
+    .innerJoin("catalog_items as i", "i.id", "source.item_id")
+    .leftJoin("extension_installs as e", "e.name", "source.plugin")
+    .select(["source.plugin", "i.id", "i.scope", "i.builtin", "i.disabled"])
+    .where("source.plugin", "in", [...names])
     .where("i.deleted_at", "is", null)
-    .execute();
-  for (const r of own) add(r.plugin, r);
-  const sources = await db
-    .selectFrom("extension_catalog_sources as s")
-    .innerJoin("catalog_items as i", "i.id", "s.item_id")
-    .select(["s.plugin", "i.id", "i.scope", "i.builtin", "i.disabled"])
-    .where("s.plugin", "in", [...names])
-    .where("i.deleted_at", "is", null)
+    .orderBy(sql`(i.id = e.catalog_item_id) desc nulls last`)
     .orderBy("i.id")
     .execute();
-  for (const r of sources) add(r.plugin, r);
+  for (const { plugin, ...item } of rows) {
+    const sources = out.get(plugin);
+    if (sources === undefined) out.set(plugin, [item]);
+    else sources.push(item);
+  }
   return out;
 }
 
