@@ -26,6 +26,20 @@ Extension upgrades need no restart and are separate from kernel upgrades. Instal
 the admin console or with `capybara extensions install`. See
 [.agents/skills/writing-extensions](../../.agents/skills/writing-extensions/SKILL.md).
 
+### Organization extension switches
+
+An upgrade that applies `0225_extension_org_switches.sql` requires a maintenance window.
+Pull the new images, stop the API, worker and gateway and any other kernel writers, and
+take a full PostgreSQL dump. With all old roles stopped, run migration and bootstrap using
+the new image, then start the new roles together. Keep the existing PostgreSQL database,
+Redis and object storage. The migration copies eligible extension switches into the component
+switch table. The new roles use it immediately, while the unused legacy column remains until
+the contract migration.
+
+For rollback, stop the new roles and other writers, restore the pre-upgrade dump, and
+start the previous images. The retained column contains the pre-upgrade snapshot and
+does not track changes after the upgrade.
+
 ### Permission configuration rollout
 
 `sandbox.limits.egress`, `orgHosts` and `allowHosts` require restart. `devices.outsideSandbox`,

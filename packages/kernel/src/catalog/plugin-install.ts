@@ -1700,7 +1700,7 @@ export class PluginInstaller {
     if (outcome === "kept") {
       report.kept.push({ kind: "plugin", ref: installId, reason: "used_by_other_install" });
     }
-    if (itemId !== undefined && outcome === "removed") {
+    if (itemId !== undefined && (outcome === "removed" || outcome === "kept")) {
       await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: itemId }, orgId, false, actor);
     }
     afterCommit(async () => {

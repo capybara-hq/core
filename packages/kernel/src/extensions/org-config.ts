@@ -11,6 +11,8 @@ import {
   pluginItemDisabled,
 } from "../catalog/request-rules.js";
 import type { PluginScope } from "../catalog/scope.js";
+import { wantedByScope } from "../catalog/scope-state.js";
+import { writeComponentSwitch } from "../catalog/scope-writer.js";
 import { oweTemplateConnectors } from "../catalog/template-connector-jobs.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { oweHostServicesStop } from "../device-access/host-service-stop.js";
@@ -25,7 +27,13 @@ import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { EffectiveConfigs } from "./effective-config.js";
-import { alwaysOnExtensions, enabledExtensionsQuery, requiredExtensions } from "./enabled.js";
+import {
+  alwaysOnExtensions,
+  enabledExtensionsQuery,
+  extensionSwitch,
+  isExtensionEnabled,
+  requiredExtensions,
+} from "./enabled.js";
 import { ExtensionHost } from "./host.js";
 import { ExtensionInstalls } from "./installs.js";
 import { fieldLevels } from "./org-levels.js";
@@ -177,7 +185,7 @@ function scopeFields(
 }
 
 /**
- * Org-level extension enablement (`capybara.extension_org_configs.enabled`) and the org's view of
+ * Org-level extension intent and the org's view of
  * each extension. OrgOverrides manages the org's copy of overridable deployment fields.
  * EffectiveConfigs validates the config used for org-bound calls. Each replica reads enablement
  * from PostgreSQL.
@@ -282,15 +290,10 @@ export class OrgExtensionConfigs {
     installed: { name: string; version: string }[],
   ): Promise<OrgExtensionView[]> {
     const t = this.db;
-    const rows = await t
-      .selectFrom("extension_org_configs")
-      .select(["plugin", "enabled"])
-      .where("org_id", "=", orgId)
-      .execute();
-    // Required bootstrap plugins and builtin plugins' extensions are listed enabled (no org
-    // config row needed, spec §7; enabled.ts)
+    const enabled = new Set(
+      (await enabledExtensionsQuery(t, orgId).execute()).map((row) => row.plugin),
+    );
     const required = await requiredExtensions(t);
-    const on = await alwaysOnExtensions(t);
     const loaded = this.host.manifests();
     const items = await pluginItemsOf(t, [
       ...loaded.map((m) => m.name),
@@ -303,22 +306,13 @@ export class OrgExtensionConfigs {
     const seen = (name: string) =>
       offeredToOrg({
         required: required.has(name),
-        enabled: on.has(name) || (rows.find((r) => r.plugin === name)?.enabled ?? false),
+        enabled: enabled.has(name),
         items: items.get(name),
         listed,
       });
     const views = loaded
       .filter((m) => seen(m.name))
-      .map((m) =>
-        this.view(
-          m,
-          rows.find((r) => r.plugin === m.name),
-          required.has(m.name),
-          items.get(m.name),
-          on.has(m.name),
-          live,
-        ),
-      );
+      .map((m) => this.view(m, enabled.has(m.name), required.has(m.name), items.get(m.name), live));
     const names = new Set(loaded.map((m) => m.name));
     const unavailable = installed
       .filter((i) => !names.has(i.name) && seen(i.name))
@@ -327,7 +321,7 @@ export class OrgExtensionConfigs {
         (i): OrgExtensionView => ({
           plugin: i.name,
           version: i.version,
-          enabled: on.has(i.name) || (rows.find((r) => r.plugin === i.name)?.enabled ?? false),
+          enabled: enabled.has(i.name),
           configurable: false,
           permissions: [],
           available: false,
@@ -365,7 +359,7 @@ export class OrgExtensionConfigs {
     if (!enabled && items.some(itemLocked)) return { kind: "locked" };
     const itemId = pluginPathItem(items, required);
     if (!enabled || itemId === null) return { kind: "direct" };
-    return (await liveInstalledItems(t, orgId)).has(itemId)
+    return (await wantedByScope(t, orgId, itemId))
       ? { kind: "direct" }
       : { kind: "not_installed", itemId };
   }
@@ -416,44 +410,43 @@ export class OrgExtensionConfigs {
   ): Promise<OrgExtensionView> {
     const t = this.db;
     await this.orgLock.lockFor(orgId, actorAccountId, "org.extensions.manage");
-    const row = await t
-      .selectFrom("extension_org_configs")
-      .select(["enabled"])
-      .where("plugin", "=", plugin)
-      .where("org_id", "=", orgId)
-      .executeTakeFirst();
+    const row = await extensionSwitch(t, orgId, plugin).executeTakeFirst();
     const required = (await requiredExtensions(t)).has(plugin);
-    // Always on (required, or its plugin is builtin): enabled in every org (enabled.ts)
-    const on = required || (await alwaysOnExtensions(t)).has(plugin);
+    const locked = required || (await alwaysOnExtensions(t)).has(plugin);
     const item = (await pluginItemsOf(t, [plugin])).get(plugin);
+    const before = await isExtensionEnabled(t, orgId, plugin);
     if (required && input.enabled === false) throw requiredError(plugin);
-    if (on && input.enabled === false) throw scopeLockedError();
-    // The org's live installs matter only to an extension with a plugin path
+    if (locked && input.enabled === false) throw scopeLockedError();
     const pathItem = pluginPathItem(item, required);
     const live = pathItem === null ? new Set<string>() : await liveInstalledItems(t, orgId);
-    if (opts.ifDisabled && (row?.enabled === true || on)) {
-      opts.ifDisabled.skipped = true;
-      return this.view(manifest, row, required, item, on, live);
+    const snapshot = () => this.view(manifest, before, required, item, live);
+    if (opts.viaItem !== undefined) {
+      // A bundle applies effects. The org's extension choice belongs to its own switch.
+      if (locked || pathItem !== opts.viaItem || row?.enabled === false) {
+        if (opts.ifDisabled) opts.ifDisabled.skipped = true;
+        return snapshot();
+      }
+      await this.assertSwitchRules(t, orgId, manifest, input, before, locked, opts);
+      await oweTemplateConnectors(this.outbox, t, orgId);
+      return snapshot();
     }
-    // Not the install itself (`viaItem`): a plugin path needs the plugin installed here
-    if (opts.viaItem === undefined && !on && pathItem !== null && !live.has(pathItem)) {
+    if (input.enabled === true && !before && (item ?? []).some((source) => source.disabled)) {
+      throw pluginItemDisabled([plugin]);
+    }
+    if (!locked && pathItem !== null && !before && !(await wantedByScope(t, orgId, pathItem))) {
       if (input.enabled === true) throw await pluginNotInstalledError(t, plugin, pathItem);
-      if (row?.enabled !== true) return this.view(manifest, row, required, item, on, live);
+      return snapshot();
     }
-    // An always-on extension is enabled whatever the row said (it may predate `required` / builtin)
-    const enabled = on || (input.enabled ?? row?.enabled ?? false);
-    await this.assertSwitchRules(t, orgId, manifest, input, row, on, opts);
-    await t
-      .insertInto("extension_org_configs")
-      .values({ plugin, org_id: orgId, enabled, updated_by: actorAccountId })
-      .onConflict((oc) =>
-        oc.columns(["plugin", "org_id"]).doUpdateSet({
-          enabled,
-          updated_by: actorAccountId,
-          updated_at: new Date(),
-        }),
-      )
-      .execute();
+    if (input.enabled === undefined || locked) return snapshot();
+    await this.assertSwitchRules(t, orgId, manifest, input, before, locked, opts);
+    await writeComponentSwitch(
+      t,
+      { kind: "extension", id: plugin },
+      orgId,
+      input.enabled,
+      actorAccountId,
+    );
+    const enabled = await isExtensionEnabled(t, orgId, plugin);
     if (!enabled) {
       await revokeSiteGrantsOfExtension(t, { orgId, extensionName: plugin });
       // its host services on the org's machines stop (local agents spec, call 5)
@@ -462,7 +455,7 @@ export class OrgExtensionConfigs {
     // Switched on: it may provide the connector kind of a template whose plugin is installed in
     // the org without its connector; a worker creates the connectors it never had, once the
     // extension is loaded there (ruling R27)
-    if (input.enabled === true && row?.enabled !== true) {
+    if (enabled && !before) {
       await oweTemplateConnectors(this.outbox, t, orgId);
     }
     await audit(t, {
@@ -477,7 +470,7 @@ export class OrgExtensionConfigs {
         ...opts.auditDetail,
       },
     });
-    const view = this.view(manifest, { enabled }, required, item, on, live);
+    const view = this.view(manifest, enabled, required, item, live);
     // Only once the root transaction committed (an outer caller's too): a rolled-back write
     // disconnects nothing
     afterCommit(async () => {
@@ -496,12 +489,12 @@ export class OrgExtensionConfigs {
     orgId: string,
     manifest: ExtensionManifest,
     input: OrgExtensionInput,
-    row: { enabled: boolean } | undefined,
+    enabledBefore: boolean,
     alwaysOn: boolean,
     opts: OrgExtensionPutOptions,
   ): Promise<void> {
     const plugin = manifest.name;
-    if (input.enabled === true && row?.enabled !== true && !alwaysOn) {
+    if (input.enabled === true && !enabledBefore && !alwaysOn) {
       // 插件自己的条目 disabled 是总开关，任何途径都不能新启用（裁决 M-5）
       const killed = await disabledPluginItems(t, [plugin]);
       if (killed.length > 0) throw pluginItemDisabled(killed);
@@ -517,23 +510,17 @@ export class OrgExtensionConfigs {
   }
 
   /**
-   * Whether `plugin` is enabled in the org: an always-on extension (a required bootstrap plugin, or
-   * its plugin is builtin: `enabled.ts`) is enabled without a row; no row otherwise -> undefined.
+   * The extension's committed intent in the org; absent when it is off and has no explicit switch.
    * Inside a caller's transaction it reads in that transaction (it sees the caller's uncommitted
    * writes). The extension's config for the org is its effective config ({@link EffectiveConfigs}).
    */
   async get(orgId: string, plugin: string): Promise<{ enabled: boolean } | undefined> {
     this.manifest(plugin);
     const t = this.db;
-    const row = await t
-      .selectFrom("extension_org_configs")
-      .select(["enabled"])
-      .where("plugin", "=", plugin)
-      .where("org_id", "=", orgId)
-      .executeTakeFirst();
-    const on = (await alwaysOnExtensions(t)).has(plugin);
-    if (!row && !on) return undefined;
-    return { enabled: on || row?.enabled === true };
+    const enabled = await isExtensionEnabled(t, orgId, plugin);
+    if (enabled) return { enabled };
+    const row = await extensionSwitch(t, orgId, plugin).executeTakeFirst();
+    return row === undefined ? undefined : { enabled };
   }
 
   /**
@@ -574,15 +561,8 @@ export class OrgExtensionConfigs {
     const t = this.db;
     // An always-on extension (required, or its plugin is builtin) stays enabled in every org
     if ((await alwaysOnExtensions(t)).has(plugin)) return false;
-    const r = await t
-      .updateTable("extension_org_configs")
-      .set({ enabled: false, updated_by: actorAccountId, updated_at: new Date() })
-      .where("plugin", "=", plugin)
-      .where("org_id", "=", orgId)
-      .where("enabled", "=", true)
-      .returning("plugin")
-      .executeTakeFirst();
-    if (!r) return false;
+    const row = await extensionSwitch(t, orgId, plugin).executeTakeFirst();
+    if (row?.enabled === false) return false;
     await revokeSiteGrantsOfExtension(t, { orgId, extensionName: plugin });
     await oweHostServicesStop(t, this.outbox, { orgId, extension: plugin });
     await audit(t, {
@@ -685,11 +665,9 @@ export class OrgExtensionConfigs {
 
   private view(
     m: ExtensionManifest,
-    row: { enabled: boolean } | undefined,
+    enabled: boolean,
     required: boolean,
     items: readonly ExtensionPluginItem[] | undefined,
-    /** Always on in every org (enabled.ts): required, or its plugin is builtin. */
-    alwaysOn: boolean,
     /** The items with a live install in the org ({@link liveInstalledItems}). */
     liveItems: ReadonlySet<string>,
   ): OrgExtensionView {
@@ -697,7 +675,7 @@ export class OrgExtensionConfigs {
     return {
       plugin: m.name,
       version: m.version,
-      enabled: alwaysOn || (row?.enabled ?? false),
+      enabled,
       configurable,
       permissions: permissionGroups(this.permissionsOf(m.name)),
       available: true,

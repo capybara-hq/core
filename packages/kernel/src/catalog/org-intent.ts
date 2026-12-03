@@ -1,7 +1,8 @@
+import type { Expression } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 
 /** Catalog visibility for one org. A named association never widens the owner's share gate. */
-export function orgSees(db: KernelSchemaDb, orgId: string, isAdmin: boolean) {
+export function orgSees(db: KernelSchemaDb, orgId: string | Expression<string>, isAdmin: boolean) {
   return db
     .selectFrom("catalog_items as item")
     .leftJoin("catalog_item_scope_orgs as named", (join) =>
@@ -37,7 +38,11 @@ export function orgSees(db: KernelSchemaDb, orgId: string, isAdmin: boolean) {
 }
 
 /** Project a catalog item's direct intent, before considering dependency roots. */
-export function orgPluginDirectIntent(db: KernelSchemaDb, orgId: string, isAdmin: boolean) {
+export function orgPluginDirectIntent(
+  db: KernelSchemaDb,
+  orgId: string | Expression<string>,
+  isAdmin: boolean,
+) {
   return orgSees(db, orgId, isAdmin)
     .leftJoin("catalog_item_org_switches as org_switch", (join) =>
       join.onRef("org_switch.item_id", "=", "item.id").on("org_switch.org_id", "=", orgId),

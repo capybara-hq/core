@@ -293,8 +293,8 @@ describe("ctx.ui.invalidate", () => {
     );
     await sql`INSERT INTO capybara.memberships (org_id, account_id, role)
       VALUES (${orgId}, ${accountId}, ${role})`.execute(deps.db);
-    await sql`INSERT INTO capybara.extension_org_configs (plugin, org_id, enabled)
-      VALUES ('ui-test', ${orgId}, ${enabled})`.execute(deps.db);
+    await sql`INSERT INTO capybara.component_org_switches (kind, component_id, org_id, enabled)
+      VALUES ('extension', 'ui-test', ${orgId}, ${enabled})`.execute(deps.db);
     return { orgId, accountId };
   };
   /** 该组织里的一个对话（连带一个 agent）。 */
@@ -338,7 +338,7 @@ describe("ctx.ui.invalidate", () => {
     const c = await seed();
     const token = issue(c);
     const setEnabled = (on: boolean) =>
-      sql`UPDATE capybara.extension_org_configs SET enabled = ${on} WHERE org_id = ${c.orgId}`.execute(
+      sql`UPDATE capybara.component_org_switches SET enabled = ${on} WHERE kind = 'extension' AND org_id = ${c.orgId}`.execute(
         deps.db,
       );
     expect(await ctx.ui.verifyEmbedToken(token)).not.toBeNull();

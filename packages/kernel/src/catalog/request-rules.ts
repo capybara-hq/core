@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
+import { extensionSourcesQuery } from "../extensions/plugin-items.js";
 import { audit } from "../identity/audit.js";
 import { isUsable } from "./ownership.js";
 import { visibleTo } from "./scope.js";
@@ -134,16 +135,30 @@ export async function assertPluginSourcesInstallable(
   plugin: string,
 ): Promise<void> {
   const rows = await t
-    .selectFrom("extension_catalog_sources as s")
-    .innerJoin("catalog_items as i", "i.id", "s.item_id")
-    .select(["i.id", "i.disabled", "i.scope", "i.builtin"])
-    .where("s.plugin", "=", plugin)
-    .where("i.deleted_at", "is", null)
+    .selectFrom(extensionSourcesQuery(t, plugin).as("source"))
+    .innerJoin("catalog_items as i", "i.id", "source.item_id")
+    .select([
+      "i.id",
+      "i.disabled",
+      "i.scope",
+      "i.builtin",
+      "i.deleted_at",
+      "i.owner_org_id",
+      "i.shareable",
+    ])
     .orderBy("i.id")
     .forShare("i")
     .execute();
-  if (rows.some((r) => r.disabled)) throw itemDisabled();
-  for (const r of rows) if (!(await offeredTo(t, orgId, r))) throw notOffered();
+  const live = rows.filter((row) => row.deleted_at === null);
+  if (live.some((row) => row.disabled)) throw itemDisabled();
+  if (rows.length > 0 && live.length === 0) throw notOffered();
+  for (const row of live) {
+    if (
+      (row.owner_org_id !== null && row.owner_org_id !== orgId && !row.shareable) ||
+      !(await offeredTo(t, orgId, row))
+    )
+      throw notOffered();
+  }
 }
 
 /** The PAT recorded in the audit (when a personal access token made the call). */

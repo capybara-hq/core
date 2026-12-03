@@ -1,6 +1,8 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
+import { extensionSourcesQuery } from "../extensions/plugin-items.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -16,6 +18,33 @@ export const COMPONENT_SCOPE_TABLE = {
 } as const satisfies Record<ComponentKind, string>;
 
 type ScopeSubject = { kind: "plugin" | ComponentKind; id: string };
+/** Persist one component choice in the caller's org transaction. */
+export async function writeComponentSwitch(
+  db: KernelSchemaDb,
+  subject: { kind: ComponentKind | "extension"; id: string },
+  orgId: string,
+  enabled: boolean,
+  actor: string | null,
+): Promise<void> {
+  await db
+    .insertInto("component_org_switches")
+    .values({
+      kind: subject.kind,
+      component_id: subject.id,
+      org_id: orgId,
+      enabled,
+      updated_by: actor,
+    })
+    .onConflict((oc) =>
+      oc.columns(["kind", "component_id", "org_id"]).doUpdateSet({
+        enabled,
+        updated_by: actor,
+        updated_at: sql<Date>`now()`,
+      }),
+    )
+    .execute();
+}
+
 type ScopeListChange =
   | { kind: "plugin"; id: string; scope: PluginScope; orgs: string[] }
   | {
@@ -147,12 +176,20 @@ export class ScopeWriter {
         .values({ item_id: subject.id, ...values })
         .onConflict((oc) => oc.columns(["item_id", "org_id"]).doUpdateSet(update))
         .execute();
+      if (!enabled) {
+        const extensions = db
+          .selectFrom(extensionSourcesQuery(db).as("source"))
+          .select("source.plugin")
+          .where("source.item_id", "=", subject.id);
+        await db
+          .deleteFrom("component_org_switches")
+          .where("org_id", "=", orgId)
+          .where("kind", "=", "extension")
+          .where("component_id", "in", extensions)
+          .execute();
+      }
     } else {
-      await db
-        .insertInto("component_org_switches")
-        .values({ kind: subject.kind, component_id: subject.id, ...values })
-        .onConflict((oc) => oc.columns(["kind", "component_id", "org_id"]).doUpdateSet(update))
-        .execute();
+      await writeComponentSwitch(db, { kind: subject.kind, id: subject.id }, orgId, enabled, actor);
     }
   }
 }

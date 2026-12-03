@@ -122,7 +122,9 @@ const setSuperAdmin = (accountId: string, on: boolean) =>
 describe("platform UI routes", () => {
   it("a platform page renders while no org has the extension on", async () => {
     const enabled = await sql<{ n: number }>`SELECT count(*)::int AS n
-      FROM capybara.extension_org_configs WHERE plugin = 'ui-slots' AND enabled`.execute(raw);
+      FROM capybara.component_org_switches WHERE kind = 'extension' AND component_id = 'ui-slots' AND enabled`.execute(
+      raw,
+    );
     expect(enabled.rows[0]?.n).toBe(0);
     const r = await root({ method: "GET", url: `${ADMIN_UI}/views/ui-slots/platform-home` });
     expect(r.statusCode, r.body).toBe(200);
@@ -288,7 +290,9 @@ describe("platform UI routes", () => {
       const forged = tokens.issue({ ...org, contribution: "platform-embed" }).token;
       expect((await verify(forged)).statusCode).toBe(401);
     } finally {
-      await sql`DELETE FROM capybara.extension_org_configs WHERE plugin = 'ui-slots'`.execute(raw);
+      await sql`DELETE FROM capybara.component_org_switches WHERE kind = 'extension' AND component_id = 'ui-slots'`.execute(
+        raw,
+      );
     }
   });
 
@@ -329,7 +333,9 @@ describe("platform UI routes", () => {
       ]);
     } finally {
       for (const s of streams) s.close();
-      await sql`DELETE FROM capybara.extension_org_configs WHERE plugin = 'ui-slots'`.execute(raw);
+      await sql`DELETE FROM capybara.component_org_switches WHERE kind = 'extension' AND component_id = 'ui-slots'`.execute(
+        raw,
+      );
     }
   });
 

@@ -191,8 +191,8 @@ describe("依赖按主版本匹配与未加载提供方", () => {
 
   it("未加载（如待批准）的提供方即使留有已启用记录也算缺席", async () => {
     const { put, orgId } = await setup();
-    await sql`INSERT INTO capybara.extension_org_configs (plugin, org_id, enabled)
-      VALUES ('pending-chan', ${orgId}, true)`.execute(raw);
+    await sql`INSERT INTO capybara.component_org_switches (kind, component_id, org_id, enabled)
+      VALUES ('extension', 'pending-chan', ${orgId}, true)`.execute(raw);
     const res = await put("cap-consumer", { enabled: true });
     expect(res.statusCode).toBe(409);
     expect((res.json() as Err).error?.code).toBe("extension.dependency_missing");

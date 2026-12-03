@@ -326,8 +326,9 @@ describe("org extension HTTP", () => {
     expect(errCode(extra)).toBe("validation_failed");
     expect(
       await db
-        .selectFrom("extension_org_configs")
-        .select("plugin")
+        .selectFrom("component_org_switches")
+        .where("kind", "=", "extension")
+        .select("component_id as plugin")
         .where("org_id", "=", orgId)
         .execute(),
     ).toEqual([]);
@@ -495,9 +496,10 @@ describe("org extension HTTP", () => {
       ).toBeUndefined();
       expect(
         await db
-          .selectFrom("extension_org_configs")
+          .selectFrom("component_org_switches")
+          .where("kind", "=", "extension")
           .select("enabled")
-          .where("plugin", "=", "orgcfg")
+          .where("component_id", "=", "orgcfg")
           .where("org_id", "=", orgId)
           .executeTakeFirst(),
       ).toBeUndefined();
@@ -513,10 +515,10 @@ describe("org extension HTTP", () => {
     it("the admin list reports scope, enabledOrgs and builtin", async () => {
       const req = await session("owner");
       const orgId = await createOrg(req);
-      await seedItem("orgcfg", "optional");
+      const itemId = await seedItem("orgcfg", "optional");
       await db
-        .insertInto("extension_org_configs")
-        .values({ plugin: "orgcfg", org_id: orgId, enabled: true })
+        .insertInto("catalog_item_org_switches")
+        .values({ item_id: itemId, org_id: orgId, enabled: true })
         .execute();
       await accounts.createLocal({
         login: "root",

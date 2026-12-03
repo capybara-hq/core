@@ -256,9 +256,10 @@ describe("a deployment from before bootstrap (built-in extensions, no install re
     );
     expect(
       await db
-        .selectFrom("extension_org_configs")
-        .select("plugin")
-        .where("plugin", "=", "fake-bootstrap-a")
+        .selectFrom("component_org_switches")
+        .where("kind", "=", "extension")
+        .select("component_id as plugin")
+        .where("component_id", "=", "fake-bootstrap-a")
         .execute(),
     ).toEqual([]);
     const ref = { provider: "fake-bootstrap-a", model: "fake-a-1" };

@@ -3,7 +3,7 @@ import { defineExtension, secret, staticManifestOf } from "@capybara-hq/plugin-s
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
-import { enabledExtensionsQuery } from "../../src/extensions/enabled.js";
+import { enabledExtensionsQuery, isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { type PluginIconScope, PluginIcons } from "../../src/extensions/plugin-icons.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -422,13 +422,7 @@ describe("组织从目录安装：三档策略", () => {
     const itemId = await seedPluginItem(env, "fake-tools-ui");
     const ok = await install(env.boss, env, itemId);
     expect(ok.statusCode, ok.body).toBe(201);
-    const enabled = await env.db
-      .selectFrom("extension_org_configs")
-      .select("enabled")
-      .where("org_id", "=", env.orgId)
-      .where("plugin", "=", "fake-tools-ui")
-      .executeTakeFirstOrThrow();
-    expect(enabled.enabled).toBe(true);
+    expect(await isExtensionEnabled(env.db, env.orgId, "fake-tools-ui")).toBe(true);
     // 停用后再装 = 新装，受策略约束
     await env.root({
       method: "PUT",
@@ -476,45 +470,36 @@ describe("组织从目录安装：三档策略", () => {
     expect(nd.json().error.code).toBe("catalog.not_deployed");
   });
 
-  it("the extension's own item disabled is a master switch for newly enabling it; already enabled is unaffected (Ruling M-5)", async () => {
-    const appId = await seedPlugin(env, {
-      name: "fake-tools-ui",
-      extension: true,
-      templates: false,
-      policy: "disabled",
-    });
-    const r = await install(env.boss, env, appId);
-    expect(r.statusCode, r.body).toBe(409);
-    expect(r.json().error.code).toBe("plugin.disabled");
-    expect(await env.db.selectFrom("plugin_installs").select("id").execute()).toEqual([]);
+  it("deployment disable cuts extension intent while retaining the org's switch", async () => {
+    const appId = await seedPluginItem(env, "fake-tools-ui", "disabled");
     const enable = () =>
       env.boss({
         method: "PUT",
         url: `/api/v1/orgs/${env.orgId}/extensions/fake-tools-ui`,
         payload: { enabled: true },
       });
-    // Enabling it directly is refused too (no source row needed)
+    const enabled = () => isExtensionEnabled(env.db, env.orgId, "fake-tools-ui");
     expect((await enable()).json().error.code).toBe("catalog.item_disabled");
     await setPolicy(env, appId, "allow");
+    expect((await enable()).json().error.code).toBe("extension.plugin_not_installed");
+
+    const installed = await install(env.boss, env, appId);
+    expect(installed.statusCode, installed.body).toBe(201);
     expect((await enable()).statusCode).toBe(200);
+    expect(await enabled()).toBe(true);
+
     await setPolicy(env, appId, "disabled");
-    const cfg = await env.db
-      .selectFrom("extension_org_configs")
-      .select("enabled")
-      .where("org_id", "=", env.orgId)
-      .where("plugin", "=", "fake-tools-ui")
-      .executeTakeFirstOrThrow();
-    expect(cfg.enabled).toBe(true);
-    // Enabled before: an install records the extension created=false
-    await setPolicy(env, appId, "allow");
-    const ok = await install(env.boss, env, appId);
-    expect(ok.statusCode, ok.body).toBe(201);
-    const comps = await env.db
-      .selectFrom("plugin_install_components")
-      .select(["kind", "ref", "created"])
+    expect(await enabled()).toBe(false);
+    const choice = await env.db
+      .selectFrom("component_org_switches")
       .where("kind", "=", "extension")
-      .execute();
-    expect(comps).toEqual([{ kind: "extension", ref: "fake-tools-ui", created: false }]);
+      .where("org_id", "=", env.orgId)
+      .where("component_id", "=", "fake-tools-ui")
+      .select("enabled")
+      .executeTakeFirstOrThrow();
+    expect(choice.enabled).toBe(true);
+    await setPolicy(env, appId, "allow");
+    expect(await enabled()).toBe(true);
   });
 
   it("a template's connector extension pluginVersion not satisfied by the loaded one -> catalog.not_deployed at install; refused at import too", async () => {
@@ -581,6 +566,7 @@ describe("直接启用来自目录的插件（C22，按全部来源条目判定�
     await env.db
       .insertInto("extension_catalog_sources")
       .values({ plugin: "dirplug", item_id: appId })
+      .onConflict((oc) => oc.doNothing())
       .execute();
     const enable = (enabled: boolean) =>
       env.boss({
@@ -1720,6 +1706,7 @@ describe("the org switch (plugin scope)", () => {
     await env.db
       .insertInto("extension_catalog_sources")
       .values({ plugin: "fake-tools-ui", item_id: itemId })
+      .onConflict((oc) => oc.doNothing())
       .execute();
     expect((await put(env.boss, itemId, { enabled: true })).statusCode).toBe(200);
     const url = `/api/v1/orgs/${env.orgId}/extensions/fake-tools-ui`;
@@ -1880,9 +1867,10 @@ describe("the org switch (plugin scope)", () => {
     expect(await switchRow(itemId)).toBeUndefined();
     expect(
       await env.db
-        .selectFrom("extension_org_configs")
+        .selectFrom("component_org_switches")
+        .where("kind", "=", "extension")
         .select("enabled")
-        .where("plugin", "=", "scoped-ext")
+        .where("component_id", "=", "scoped-ext")
         .execute(),
     ).toEqual([]);
     // the plugin's switch installs it and starts the extension
@@ -2178,6 +2166,7 @@ describe("the org switch (plugin scope)", () => {
     await env.db
       .insertInto("extension_catalog_sources")
       .values({ plugin: "fake-tools-ui", item_id: itemId })
+      .onConflict((oc) => oc.doNothing())
       .execute();
     await setScope(env, itemId, "named", []);
     const enable = () =>

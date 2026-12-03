@@ -223,9 +223,11 @@ describe("client shell reads", () => {
       expect((await orgRead(env.root, orgB)).items.map((i) => i.plugin)).toEqual([PLAIN]);
     } finally {
       await env.db
-        .deleteFrom("extension_org_configs")
+        .updateTable("component_org_switches")
+        .set({ enabled: false })
+        .where("kind", "=", "extension")
         .where("org_id", "=", orgB)
-        .where("plugin", "=", PLAIN)
+        .where("component_id", "=", PLAIN)
         .execute();
     }
     // a member of A is no member of B

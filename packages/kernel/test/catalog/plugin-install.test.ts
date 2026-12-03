@@ -82,13 +82,14 @@ function failNextConnectorCreate(): void {
  */
 async function enabledPlugins(withConnector = false): Promise<string[]> {
   const rows = await env.db
-    .selectFrom("extension_org_configs")
-    .select("plugin")
+    .selectFrom("component_org_switches")
+    .where("kind", "=", "extension")
+    .select("component_id as plugin")
     .where("org_id", "=", env.orgId)
     .where("enabled", "=", true)
-    .$if(!withConnector, (q) => q.where("plugin", "!=", "fake-connector"))
-    .where("plugin", "!=", "model-fake")
-    .orderBy("plugin")
+    .$if(!withConnector, (q) => q.where("component_id", "!=", "fake-connector"))
+    .where("component_id", "!=", "model-fake")
+    .orderBy("component_id")
     .execute();
   return rows.map((r) => r.plugin);
 }
@@ -126,9 +127,10 @@ async function enable(plugin: string): Promise<void> {
 async function installConnectorPlugin(): Promise<{ itemId: string; connectorId: string }> {
   const itemId = await seedPlugin(env, { name: "fake-connector", extension: true });
   await env.db
-    .deleteFrom("extension_org_configs")
+    .deleteFrom("component_org_switches")
+    .where("kind", "=", "extension")
     .where("org_id", "=", env.orgId)
-    .where("plugin", "=", "fake-connector")
+    .where("component_id", "=", "fake-connector")
     .execute();
   const r = await installConfigured(env.boss, env, itemId);
   expect(r.statusCode, r.body).toBe(201);
@@ -262,6 +264,7 @@ describe("org plugin install", () => {
       .insertInto("extension_catalog_sources")
       .values({ plugin: "fake-connector", item_id: itemId })
       .onConflict((oc) => oc.doNothing())
+      .onConflict((oc) => oc.doNothing())
       .execute();
     const url = `/api/v1/orgs/${env.orgId}/extensions/fake-connector`;
     const installer = env.k.app.get(PluginInstaller);
@@ -311,9 +314,10 @@ describe("org plugin uninstall", () => {
     const b = await seedPlugin(env, { name: "notes", templates: false, skills: ["notes"] });
     // The install under test is what enables the connector extension here
     await env.db
-      .deleteFrom("extension_org_configs")
+      .deleteFrom("component_org_switches")
+      .where("kind", "=", "extension")
       .where("org_id", "=", env.orgId)
-      .where("plugin", "=", "fake-connector")
+      .where("component_id", "=", "fake-connector")
       .execute();
     const ra = await installConfigured(env.boss, env, a);
     expect(ra.statusCode, ra.body).toBe(201);
@@ -380,9 +384,10 @@ describe("org plugin uninstall", () => {
   it("switching the plugin back on reuses the connector an earlier switch-off disabled and switches it back on", async () => {
     const a = await seedPlugin(env, { name: "fake-connector", extension: true });
     await env.db
-      .deleteFrom("extension_org_configs")
+      .deleteFrom("component_org_switches")
+      .where("kind", "=", "extension")
       .where("org_id", "=", env.orgId)
-      .where("plugin", "=", "fake-connector")
+      .where("component_id", "=", "fake-connector")
       .execute();
     const ra = await installConfigured(env.boss, env, a);
     expect(ra.statusCode, ra.body).toBe(201);
@@ -774,9 +779,10 @@ describe("org plugin uninstall", () => {
 describe("org plugin install: the template's connector extension is an implied dependency", () => {
   const offConnector = () =>
     env.db
-      .deleteFrom("extension_org_configs")
+      .deleteFrom("component_org_switches")
+      .where("kind", "=", "extension")
       .where("org_id", "=", env.orgId)
-      .where("plugin", "=", "fake-connector")
+      .where("component_id", "=", "fake-connector")
       .execute();
 
   it("switches the provider on first, records it as a dependency, and an uninstall hands it back", async () => {
@@ -832,9 +838,10 @@ describe("org plugin install: the template's connector extension is an implied d
 describe("org plugin install: implied providers, scope and state", () => {
   const offConnector = () =>
     env.db
-      .deleteFrom("extension_org_configs")
+      .deleteFrom("component_org_switches")
+      .where("kind", "=", "extension")
       .where("org_id", "=", env.orgId)
-      .where("plugin", "=", "fake-connector")
+      .where("component_id", "=", "fake-connector")
       .execute();
 
   it("a named provider whose list excludes the org is not installed into it: 409, nothing written", async () => {

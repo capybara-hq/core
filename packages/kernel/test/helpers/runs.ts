@@ -318,9 +318,25 @@ export async function enableExtensions(
 ): Promise<void> {
   await withOrgScope(orgId, async () => {
     for (const plugin of plugins) {
-      await sql`INSERT INTO capybara.extension_org_configs (plugin, org_id, enabled)
-        VALUES (${plugin}, ${orgId}, true)
-        ON CONFLICT (plugin, org_id) DO UPDATE SET enabled = true`.execute(db);
+      // A catalog extension follows its single source, so fixture enablement opts into that bundle.
+      await sql`
+        WITH source AS (
+          SELECT catalog_item_id AS item_id FROM capybara.extension_installs
+          WHERE name = ${plugin} AND catalog_item_id IS NOT NULL
+          UNION
+          SELECT item_id FROM capybara.extension_catalog_sources WHERE plugin = ${plugin}
+        )
+        INSERT INTO capybara.catalog_item_org_switches (item_id, org_id, enabled)
+        SELECT item.id, ${orgId}, true
+        FROM source JOIN capybara.catalog_items AS item ON item.id = source.item_id
+        WHERE item.deleted_at IS NULL AND item.builtin = false
+          AND (SELECT count(*) FROM source JOIN capybara.catalog_items AS i
+               ON i.id = source.item_id WHERE i.deleted_at IS NULL) = 1
+        ON CONFLICT (item_id, org_id) DO UPDATE SET enabled = true
+      `.execute(db);
+      await sql`INSERT INTO capybara.component_org_switches (kind, component_id, org_id, enabled)
+        VALUES ('extension', ${plugin}, ${orgId}, true)
+        ON CONFLICT (kind, component_id, org_id) DO UPDATE SET enabled = true`.execute(db);
     }
   });
 }

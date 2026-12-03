@@ -851,15 +851,15 @@ describe("通讯录同步", () => {
     });
     // enabled without a copy: the platform leaves the required directoryUrl empty (needs_config)
     const invalid = await createOrgWithProviders(k, ownerReq, "Invalid cfg");
-    await sql`INSERT INTO capybara.extension_org_configs (plugin, org_id, enabled)
-      VALUES ('dir-mini', ${invalid}, true)`.execute(raw);
+    await sql`INSERT INTO capybara.component_org_switches (kind, component_id, org_id, enabled)
+      VALUES ('extension', 'dir-mini', ${invalid}, true)`.execute(raw);
     const unconfigured = await createOrgWithProviders(k, ownerReq, "Unconfigured");
     const deleted = await setupOrg();
     await sql`UPDATE capybara.orgs SET deleted_at = now() WHERE id = ${deleted.orgId}`.execute(raw);
     // 启用了不提供 directory@1 的插件
-    await sql`INSERT INTO capybara.extension_org_configs (plugin, org_id, enabled)
-      VALUES ('model-fake', ${unconfigured}, true)
-      ON CONFLICT (plugin, org_id) DO UPDATE SET enabled = true`.execute(raw);
+    await sql`INSERT INTO capybara.component_org_switches (kind, component_id, org_id, enabled)
+      VALUES ('extension', 'model-fake', ${unconfigured}, true)
+      ON CONFLICT (kind, component_id, org_id) DO UPDATE SET enabled = true`.execute(raw);
 
     const first = await k.app.get(DirectorySync).scan();
     const mine = (orgId: string) => first.filter((t) => t.orgId === orgId);

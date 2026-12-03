@@ -616,9 +616,10 @@ describe("插件生命周期（单副本，不重启）", () => {
     ).toHaveLength(1);
     expect(
       await db
-        .selectFrom("extension_org_configs")
+        .selectFrom("component_org_switches")
+        .where("kind", "=", "extension")
         .select("enabled")
-        .where("plugin", "=", "life")
+        .where("component_id", "=", "life")
         .where("org_id", "=", orgId)
         .execute(),
     ).toEqual([{ enabled: true }]);

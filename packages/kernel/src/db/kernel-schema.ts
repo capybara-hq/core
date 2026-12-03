@@ -2857,7 +2857,7 @@ export interface ComponentScopeOrgsTable {
 
 /** 0081: an org's on / off switch of a component. */
 export interface ComponentOrgSwitchesTable {
-  kind: ComponentKind;
+  kind: ComponentKind | "extension";
   component_id: string;
   org_id: string;
   enabled: boolean;

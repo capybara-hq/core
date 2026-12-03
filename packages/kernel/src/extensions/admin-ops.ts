@@ -741,7 +741,14 @@ async function hasRetainedData(db: KernelSchemaDb, name: string): Promise<boolea
       )
       .union(
         db
-          .selectFrom("extension_org_configs")
+          .selectFrom("component_org_switches")
+          .select(sql<number>`1`.as("x"))
+          .where("kind", "=", "extension")
+          .where("component_id", "=", name),
+      )
+      .union(
+        db
+          .selectFrom("extension_org_overrides")
           .select(sql<number>`1`.as("x"))
           .where("plugin", "=", name),
       )

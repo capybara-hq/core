@@ -229,8 +229,10 @@ describe("GET /device/connect routes by the device's provider", () => {
 
   it("answers 403 device.provider_unavailable when the device's provider is off in the org", async () => {
     const d = await device();
-    await sql`UPDATE capybara.extension_org_configs SET enabled = false
-      WHERE plugin = 'fake-dial-in' AND org_id = ${orgId}`.execute(raw);
+    await sql`UPDATE capybara.component_org_switches SET enabled = false
+      WHERE kind = 'extension' AND component_id = 'fake-dial-in' AND org_id = ${orgId}`.execute(
+      raw,
+    );
     try {
       const e = (await rejection(
         FakeDialInMachine.connect({ url, credential: d.credential, hello: {} }),
@@ -451,8 +453,10 @@ describe("ctx.dialIn", () => {
 
   it("ctx.dialIn.request for its own device is refused while the provider is off in the org", async () => {
     const d = await device();
-    await sql`UPDATE capybara.extension_org_configs SET enabled = false
-      WHERE plugin = 'fake-dial-in' AND org_id = ${orgId}`.execute(raw);
+    await sql`UPDATE capybara.component_org_switches SET enabled = false
+      WHERE kind = 'extension' AND component_id = 'fake-dial-in' AND org_id = ${orgId}`.execute(
+      raw,
+    );
     try {
       const e = await rejection(
         provider().stat({ id: d.deviceId }, "/w/a", AbortSignal.timeout(10_000)),

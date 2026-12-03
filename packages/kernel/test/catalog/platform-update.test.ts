@@ -1475,9 +1475,10 @@ describe("platform plugin update: template connectors (plugin pages spec §5.2.3
     await installIn(org2, item);
     // org2 switched the template's connector extension off
     await env.db
-      .deleteFrom("extension_org_configs")
+      .deleteFrom("component_org_switches")
+      .where("kind", "=", "extension")
       .where("org_id", "=", org2)
-      .where("plugin", "=", "fake-connector")
+      .where("component_id", "=", "fake-connector")
       .execute();
     const p = await previewOk(item, "1.1.0");
     const byOrg = new Map(p.connectorOrgs.map((o) => [o.orgId, o]));

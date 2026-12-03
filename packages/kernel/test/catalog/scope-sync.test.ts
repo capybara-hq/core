@@ -6,6 +6,7 @@ import { LIVE_INSTALL_STATUSES } from "../../src/catalog/install-status.js";
 import { PluginInstaller } from "../../src/catalog/plugin-install.js";
 import { ScopeNoLongerWanted, ScopeStillWanted } from "../../src/catalog/scope-state.js";
 import { PLUGIN_SCOPE_QUEUE, PluginScopeSync } from "../../src/catalog/scope-sync.js";
+import { isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
@@ -14,6 +15,7 @@ import { usableSkills } from "../../src/skills/usable.js";
 import { createOrg, enableConnectorExtensions, waitFor } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
 import {
+  importDeployedPlugin,
   type OrgEnv,
   resetOrgCatalog,
   scopeQueueIdle,
@@ -264,6 +266,36 @@ describe("plugin scope sync", () => {
       "install in the new org",
     );
     expect(await liveOrgs(itemId)).not.toContain(env.orgId);
+  });
+
+  it("preserves an explicit extension stop across platform scope loss and restore", async () => {
+    const name = "scope-restored-extension";
+    const { itemId } = await importDeployedPlugin(env, name);
+    await idle();
+    const enabled = () =>
+      withOrgScope(env.orgId, () => isExtensionEnabled(env.db, env.orgId, name));
+    const named = (orgs: string[]) => setScope(env, itemId, "named", orgs);
+
+    await named([env.orgId]);
+    await sync().syncPair(itemId, env.orgId);
+    expect(await liveOrgs(itemId)).toEqual([env.orgId]);
+    expect(await enabled()).toBe(true);
+    const stop = await env.boss({
+      method: "PUT",
+      url: `/api/v1/orgs/${env.orgId}/extensions/${name}`,
+      payload: { enabled: false },
+    });
+    expect(stop.statusCode, stop.body).toBe(200);
+    expect(await enabled()).toBe(false);
+
+    await named([]);
+    await sync().syncPair(itemId, env.orgId);
+    expect(await liveOrgs(itemId)).toEqual([]);
+    expect(await enabled()).toBe(false);
+    await named([env.orgId]);
+    await sync().syncPair(itemId, env.orgId);
+    expect(await liveOrgs(itemId)).toEqual([env.orgId]);
+    expect(await enabled()).toBe(false);
   });
 
   it("named [A, B] with B switched off: A installed, B and C not", async () => {

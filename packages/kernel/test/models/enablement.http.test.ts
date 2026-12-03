@@ -591,7 +591,11 @@ describe("a provider is on only in orgs that enabled it", () => {
 
   it("a provider never enabled in an org is absent and refused there; enabling it makes it usable", async () => {
     // createOrg switched every loaded provider on: back to never enabled
-    await db.deleteFrom("extension_org_configs").where("plugin", "=", "model-fake-b").execute();
+    await db
+      .deleteFrom("component_org_switches")
+      .where("kind", "=", "extension")
+      .where("component_id", "=", "model-fake-b")
+      .execute();
     expect(await bIds(org1)).toBeUndefined();
     expect((await catalog(admin, org1)).map((p) => p.provider)).not.toContain("model-fake-b");
     const registry = k.app.get(ProviderRegistry);

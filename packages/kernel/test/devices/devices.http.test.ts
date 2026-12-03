@@ -113,8 +113,8 @@ const setDefaultProvider = (plugin: string | null) =>
 
 /** Switches `plugin` on or off in the org (its row of the org's own switch). */
 const setEnabled = (plugin: string, enabled: boolean) =>
-  sql`UPDATE capybara.extension_org_configs SET enabled = ${enabled}
-    WHERE plugin = ${plugin} AND org_id = ${orgId}`.execute(raw);
+  sql`UPDATE capybara.component_org_switches SET enabled = ${enabled}
+    WHERE kind = 'extension' AND component_id = ${plugin} AND org_id = ${orgId}`.execute(raw);
 
 const base = () => `/api/v1/orgs/${orgId}/devices`;
 const errCode = (res: { json(): unknown }) =>

@@ -193,8 +193,14 @@ beforeAll(async () => {
     .values({ org_id: otherOrgId, account_id: ids.eve, role: "owner" })
     .execute();
   await db
-    .insertInto("extension_org_configs")
-    .values({ plugin: PLUGIN, org_id: orgId, enabled: true })
+    .insertInto("component_org_switches")
+    .values({
+      kind: "extension",
+      component_id: PLUGIN,
+      updated_by: null,
+      org_id: orgId,
+      enabled: true,
+    })
     .execute();
   orgAgent = await agent(ids.alice, "org", "Shared helper");
   alicePrivate = await agent(ids.alice, "private", "Alice private");

@@ -47,6 +47,11 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
   Platform. Preserve previews, impact hash, collision checks, role recheck, audit, lock order
   and existing sensitive handoffs. Store extension switches in `component_org_switches`.
   Keep site-grant revocation and connector effects owed in the appropriate transaction.
+- [ ] Apply the extension switch cutover in A2 (provisional migration
+  `0225_extension_org_switches.sql`). Widen the existing kind CHECK, copy eligible switches
+  using the approved rules, and activate the new reader and writer together. Test inherited
+  and fresh databases. Stop all kernel roles and other writers, take a full `pg_dump`,
+  migrate, then start the new roles together. Keep the unused column until A4.
 - [ ] Check every path in `plugin-install.ts` and `plugin-upgrade.ts` that formerly toggled
   the extension or read install status for intent. Effects never overwrite an extension switch.
 
@@ -71,14 +76,12 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
 
 ### A4. Convert and cut over in SQL
 
-- [ ] Use the next free migration number. Extend the existing 0081 CHECK without editing the
-  applied file. Copy the switch rules in the spec once and drop `extension_org_configs.enabled`.
-  Consolidate old applied ownership and last failure per pair. Owe pending work and retire the
+- [ ] Use the next free migration number. Drop `extension_org_configs.enabled` after the A2
+  conversion. Consolidate old applied ownership and last failure per pair. Owe pending work and retire the
   old scope outbox rows in the same migration. Preserve config, credentials and state outside
   the scope change. Justify destructive statements with the migration exemption comments.
-- [ ] Exercise inherited and fresh fixtures, including installed false, uninstalled and
-  unauthorized on, standalone extension opt-in, builtin and required, interrupted effects,
-  failure and retained ownership. Run schema drift, migration and org-filter checks.
+- [ ] Exercise inherited and fresh fixtures for interrupted effects, failure, and retained
+  ownership. Run schema drift, migration and org-filter checks.
 - [ ] Document the cutover in the release instructions. Stop all kernel roles and writers,
   take a full `pg_dump`, migrate the existing database, then start the new roles. Roll back
   with the dump and previous images.

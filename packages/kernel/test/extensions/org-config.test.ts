@@ -121,7 +121,7 @@ describe("OrgExtensionConfigs", () => {
 
     expect(await isExtensionEnabled(checked, org.id, "orgcfg")).toBe(true);
     expect(queries).toHaveLength(1);
-    expect(queries[0]).toMatch(/^select exists \(/);
+    expect(queries[0]).toMatch(/^select\s+exists \(/);
     expect(queries[0]).toMatch(/"org_id" = \$\d+/);
     expect(queries[0]).toMatch(/"source_catalog"\."plugin" = \$\d+/);
     expect(queries[0]).toMatch(/"source_install"\."name" = \$\d+/);
@@ -170,10 +170,11 @@ describe("OrgExtensionConfigs", () => {
     const seen = await txHost.run(async () => {
       // uncommitted in this transaction: only a read on the same connection sees it
       await kdb.db
-        .updateTable("extension_org_configs")
+        .updateTable("component_org_switches")
+        .where("kind", "=", "extension")
         .set({ enabled: false })
         .where("org_id", "=", org.id)
-        .where("plugin", "=", "orgcfg")
+        .where("component_id", "=", "orgcfg")
         .execute();
       return svc.get(org.id, "orgcfg");
     });

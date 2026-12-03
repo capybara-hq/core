@@ -173,16 +173,18 @@ describe("client delivery", () => {
     await enableExtensions(env.db, orgB, PLAIN);
     expect((await rawGet(env, url(PLAIN, plainSha, "client.mjs"), bmem.cookie())).status).toBe(200);
     await env.db
-      .updateTable("extension_org_configs")
+      .updateTable("component_org_switches")
+      .where("kind", "=", "extension")
       .set({ enabled: false })
-      .where("plugin", "=", PLAIN)
+      .where("component_id", "=", PLAIN)
       .execute();
     const off = await rawGet(env, url(PLAIN, plainSha, "client.mjs"), guest.cookie());
     expectNotFound(off, rawCode(off));
     await enableExtensions(env.db, env.orgId, PLAIN);
     await env.db
-      .deleteFrom("extension_org_configs")
-      .where("plugin", "=", PLAIN)
+      .deleteFrom("component_org_switches")
+      .where("kind", "=", "extension")
+      .where("component_id", "=", PLAIN)
       .where("org_id", "=", orgB)
       .execute();
     // a deleted org is not a live org
@@ -198,14 +200,16 @@ describe("client delivery", () => {
     } finally {
       await env.db.updateTable("orgs").set({ deleted_at: null }).where("id", "=", orgB).execute();
       await env.db
-        .deleteFrom("extension_org_configs")
-        .where("plugin", "=", PLAIN)
+        .updateTable("component_org_switches")
+        .set({ enabled: false })
+        .where("kind", "=", "extension")
+        .where("component_id", "=", PLAIN)
         .where("org_id", "=", orgB)
         .execute();
     }
   });
 
-  it("asset delivery and the shell list agree on a standalone extension's org switch", async () => {
+  it("asset delivery and the shell list agree on a catalog extension's org switch", async () => {
     const asset = url(PLAIN, plainSha, "client.mjs");
     const shellPlugins = async (person: Person, orgId: string) => {
       const r = await person.req({ method: "GET", url: `/api/v1/orgs/${orgId}/ui/client` });

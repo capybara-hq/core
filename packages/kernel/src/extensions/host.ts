@@ -2181,7 +2181,7 @@ export class ExtensionHost {
   }
 
   /**
-   * Extensions enabled in the org: `extension_org_configs.enabled` plus every always-on extension
+   * Extensions enabled in the org: the org intent projection
    * (required bootstrap plugins, builtin plugins' extensions; see `enabled.ts`); queried every
    * time, not cached.
    * Cost (M-4): hooks call this on every run, so one PG query per model attempt and per tool call.
@@ -2195,7 +2195,7 @@ export class ExtensionHost {
   /**
    * The access behind an extension's `ctx.extensionPoints`: only active instances in the registry
    * (dependencies load in topological order, so the depended-on are ready first); org enablement is
-   * read from `extension_org_configs` every time, not cached. Resolved live on every call: once a
+   * read from PostgreSQL every time, not cached. Resolved live on every call: once a
    * provider is revoked it is no longer returned.
    */
   private readonly extensionPointAccess: ExtensionPointAccess = {

@@ -588,8 +588,14 @@ describe("M6 第三段双副本验收（平台目录）", () => {
     // Enabled without a plugin install (the row, as an enable before the plugin existed left it):
     // `PUT extensions/:name {enabled}` needs its plugin installed once one brings it
     await db
-      .insertInto("extension_org_configs")
-      .values({ plugin: "fake-dep-provider", org_id: orgId, enabled: true })
+      .insertInto("component_org_switches")
+      .values({
+        kind: "extension",
+        component_id: "fake-dep-provider",
+        updated_by: null,
+        org_id: orgId,
+        enabled: true,
+      })
       .execute();
     // The app's connector template is for the connector extension, which the org has on
     await enableExtensions(raw, orgId, "fake-connector");
@@ -664,12 +670,13 @@ describe("M6 第三段双副本验收（平台目录）", () => {
       dropped: false,
     });
     const enabled = await db
-      .selectFrom("extension_org_configs")
-      .select("plugin")
+      .selectFrom("component_org_switches")
+      .where("kind", "=", "extension")
+      .select("component_id as plugin")
       .where("org_id", "=", orgId)
       .where("enabled", "=", true)
-      .where("plugin", "!=", "model-fake")
-      .orderBy("plugin")
+      .where("component_id", "!=", "model-fake")
+      .orderBy("component_id")
       .execute();
     expect(enabled.map((r) => r.plugin)).toEqual([
       "fake-connector",
@@ -751,11 +758,12 @@ describe("M6 第三段双副本验收（平台目录）", () => {
       { kind: "plugin", ref: counterInstallId },
     ]);
     const enabled = await db
-      .selectFrom("extension_org_configs")
-      .select("plugin")
+      .selectFrom("component_org_switches")
+      .where("kind", "=", "extension")
+      .select("component_id as plugin")
       .where("org_id", "=", orgId)
       .where("enabled", "=", true)
-      .where("plugin", "!=", "model-fake")
+      .where("component_id", "!=", "model-fake")
       .execute();
     expect(enabled.map((r) => r.plugin).sort()).toEqual(["fake-connector", "fake-dep-provider"]);
     const listed = (await ok("boss", 1, "GET", `${base}/skills`)).skills as { id: string }[];

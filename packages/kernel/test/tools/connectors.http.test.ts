@@ -424,8 +424,8 @@ describe("连接器 HTTP", () => {
     expect(before.statusCode, before.body).toBe(200);
     expect(before.json()).toEqual({ kinds: [] });
 
-    await sql`INSERT INTO capybara.extension_org_configs (plugin, org_id, enabled)
-      VALUES ('mem-connector', ${orgId}, true)`.execute(raw);
+    await sql`INSERT INTO capybara.component_org_switches (kind, component_id, org_id, enabled)
+      VALUES ('extension', 'mem-connector', ${orgId}, true)`.execute(raw);
     const after = await ownerReq({ method: "GET", url });
     expect(after.json()).toEqual({ kinds: [{ kind: "mem", plugin: "mem-connector" }] });
 

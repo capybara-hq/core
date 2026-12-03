@@ -1,22 +1,9 @@
-import type { Expression } from "kysely";
+import { type Expression, sql } from "kysely";
+import { orgPluginDirectIntent } from "../catalog/org-intent.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { extensionSourcesQuery } from "./plugin-items.js";
 
-/**
- * Which extensions an organization has enabled. Two sources, and every reader goes through these
- * helpers so none of them misses one:
- * - `extension_org_configs.enabled` (the org's own switch);
- * - every always-on extension ({@link alwaysOnExtensionsQuery}): enabled in every org, existing and
- *   future, without an org config row, whatever such a row says. That is a required bootstrap
- *   plugin (`extension_installs.required`, package ecosystem spec §7) and an extension shipped in a
- *   builtin platform plugin (a live `catalog_items` row with `builtin`, recorded on its install or in
- *   `extension_catalog_sources`; a `builtin: true` bootstrap entry is builtin without being
- *   required). A builtin plugin is on in every org and its org switch is locked (`wantedOn`,
- *   `itemLocked`), so its extension must be on too: the scope sync leaves builtin items alone.
- * Neither checks that the extension is loaded on this replica or enabled on the deployment; callers
- * that need that check it themselves, as before. Plain SQL read on every call (no cache), so every
- * replica sees a change at once. `db` may be a transaction.
- */
+type Key = string | Expression<string>;
 
 /**
  * The names of the always-on extensions (a subquery with one column, `plugin`): required bootstrap
@@ -38,51 +25,111 @@ export function alwaysOnExtensionsQuery(db: KernelSchemaDb, plugin?: string | Ex
   return (plugin === undefined ? required : required.where("ri.name", "=", plugin)).union(builtin);
 }
 
-/** The names of the extensions enabled in `orgId` (a subquery with one column, `plugin`). */
-export function enabledExtensionsQuery(
-  db: KernelSchemaDb,
-  orgId: string | Expression<string>,
-  plugin?: string | Expression<string>,
-) {
-  const switches = db
-    .selectFrom("extension_org_configs as eoc")
-    .select("eoc.plugin as plugin")
-    .where("eoc.org_id", "=", orgId)
-    .where("eoc.enabled", "=", true);
-  return (plugin === undefined ? switches : switches.where("eoc.plugin", "=", plugin)).union(
-    alwaysOnExtensionsQuery(db, plugin),
-  );
+/** The stored choice for this extension. An absent choice follows its source or default. */
+export function extensionSwitch(db: KernelSchemaDb, orgId: Key, plugin: Key) {
+  return db
+    .selectFrom("component_org_switches as extension_switch")
+    .select("extension_switch.enabled")
+    .where("extension_switch.kind", "=", "extension")
+    .where("extension_switch.org_id", "=", orgId)
+    .where("extension_switch.component_id", "=", plugin);
 }
 
-/**
- * Every (org, extension) pair that is enabled, for queries that join it (columns `org_id`,
- * `plugin`): `.innerJoin(enabledExtensionsByOrg(db).as("en"), (j) => j.onRef("en.org_id", …)…)`.
- * Soft-deleted orgs are included, as their org config rows are; callers filter `orgs.deleted_at`.
- */
-// org-filter: every (org, extension) pair by design; callers join it on their own org column
+/** The same intent predicate for point, org-list and membership-correlated reads. */
+function extensionIntent(db: KernelSchemaDb, orgId: Key, plugin: Key) {
+  const org = db
+    .selectFrom("orgs")
+    .select("id")
+    .where("id", "=", orgId)
+    .where("deleted_at", "is", null);
+  const direct = orgPluginDirectIntent(db, orgId, false).select("item.id");
+  const sources = db
+    .selectFrom(extensionSourcesQuery(db, plugin).as("source"))
+    .innerJoin("catalog_items as source_item", "source_item.id", "source.item_id")
+    .leftJoin("catalog_item_scope_orgs as source_org", (join) =>
+      join.onRef("source_org.item_id", "=", "source.item_id").on("source_org.org_id", "=", orgId),
+    )
+    .select((eb) => [
+      eb("source_item.deleted_at", "is", null).as("live"),
+      eb
+        .and([
+          eb("source_item.disabled", "=", false),
+          eb.or([
+            eb("source_item.owner_org_id", "is", null),
+            eb("source_item.owner_org_id", "=", orgId),
+            eb("source_item.shareable", "=", true),
+          ]),
+          eb.or([eb("source_item.scope", "!=", "named"), eb("source_org.item_id", "is not", null)]),
+        ])
+        .as("authorized"),
+      eb
+        .exists(
+          db
+            .selectFrom(direct.as("direct_scope"))
+            .select("direct_scope.id")
+            .where("direct_scope.id", "=", eb.ref("source.item_id"))
+            .where("direct_scope.directIntent", "=", true),
+        )
+        .as("follows"),
+    ]);
+  return sql<boolean>`
+    exists (${org}) AND (
+      exists (${alwaysOnExtensionsQuery(db, plugin)})
+      OR (
+        SELECT CASE
+          WHEN count(*) = 0 THEN (${extensionSwitch(db, orgId, plugin)}) IS TRUE
+          WHEN count(*) FILTER (WHERE live) = 1 THEN
+            coalesce(bool_or(follows) FILTER (WHERE live), false)
+            AND (${extensionSwitch(db, orgId, plugin)}) IS NOT FALSE
+          WHEN count(*) FILTER (WHERE live) > 1 THEN
+            bool_and(authorized) FILTER (WHERE live)
+            AND (${extensionSwitch(db, orgId, plugin)}) IS TRUE
+          ELSE false
+        END
+        FROM (${sources}) AS source_intent
+      )
+    )`;
+}
+
+/** The names enabled in an org, optionally narrowed to one extension in the outer query. */
+export function enabledExtensionsQuery(db: KernelSchemaDb, orgId: Key, plugin?: Key) {
+  if (plugin !== undefined) {
+    return db
+      .selectNoFrom(sql<string>`${plugin}`.as("plugin"))
+      .where(extensionIntent(db, orgId, plugin));
+  }
+  const installed = db.selectFrom("extension_installs").select("name as plugin");
+  const sources = db.selectFrom("extension_catalog_sources").select("plugin");
+  const switches = db
+    .selectFrom("component_org_switches")
+    .select("component_id as plugin")
+    .where("kind", "=", "extension")
+    .where("org_id", "=", orgId);
+  return db
+    .selectFrom(installed.union(sources).union(switches).as("candidate"))
+    .select("candidate.plugin")
+    .where((eb) => extensionIntent(db, orgId, eb.ref("candidate.plugin")));
+}
+
+/** The enabled (org, extension) pairs for deployment-wide readers. */
 export function enabledExtensionsByOrg(db: KernelSchemaDb) {
   return db
-    .selectFrom("extension_org_configs as eoc")
-    .select(["eoc.org_id as org_id", "eoc.plugin as plugin"])
-    .where("eoc.enabled", "=", true)
-    .union(
-      db
-        .selectFrom("orgs as ro")
-        .innerJoin(alwaysOnExtensionsQuery(db).as("ao"), (j) => j.onTrue())
-        .select(["ro.id as org_id", "ao.plugin as plugin"]),
-    );
+    .selectFrom("orgs as enabled_org")
+    .crossJoinLateral((eb) => enabledExtensionsQuery(db, eb.ref("enabled_org.id")).as("en"))
+    .select(["enabled_org.id as org_id", "en.plugin"])
+    .where("enabled_org.deleted_at", "is", null);
 }
 
-/** Whether `plugin` is enabled in `orgId` (see the file header). */
+/** Whether the extension has committed intent in the org. Execution checks remain at the caller. */
 export async function isExtensionEnabled(
   db: KernelSchemaDb,
   orgId: string,
   plugin: string,
 ): Promise<boolean> {
-  const enabled = await db
-    .selectNoFrom((eb) => eb.exists(enabledExtensionsQuery(db, orgId, plugin)).as("enabled"))
+  const { enabled } = await db
+    .selectNoFrom(extensionIntent(db, orgId, plugin).as("enabled"))
     .executeTakeFirstOrThrow();
-  return enabled.enabled === true;
+  return enabled;
 }
 
 /**

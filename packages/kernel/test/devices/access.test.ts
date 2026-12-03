@@ -108,8 +108,8 @@ afterAll(async () => {
 });
 
 const setEnabled = (plugin: string, enabled: boolean) =>
-  sql`UPDATE capybara.extension_org_configs SET enabled = ${enabled}
-    WHERE plugin = ${plugin} AND org_id = ${orgId}`.execute(raw);
+  sql`UPDATE capybara.component_org_switches SET enabled = ${enabled}
+    WHERE kind = 'extension' AND component_id = ${plugin} AND org_id = ${orgId}`.execute(raw);
 
 /** A member of the org with a fresh login. */
 async function newMember(prefix: string): Promise<{ id: string; req: Req }> {

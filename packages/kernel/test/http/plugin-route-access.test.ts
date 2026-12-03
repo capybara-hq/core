@@ -421,8 +421,8 @@ describe("embed routes", () => {
     expect(copy.statusCode, copy.body).toBe(200);
     const token = await issue(orgD);
     expect((await call({ url: "/plugins/route-access/ui/data", token })).statusCode).toBe(200);
-    await sql`UPDATE capybara.extension_org_configs SET enabled = false
-      WHERE plugin = 'route-access' AND org_id = ${orgD}`.execute(raw);
+    await sql`UPDATE capybara.component_org_switches SET enabled = false
+      WHERE kind = 'extension' AND component_id = 'route-access' AND org_id = ${orgD}`.execute(raw);
     const r = await call({ url: "/plugins/route-access/ui/data", token });
     expect(r.statusCode).toBe(401);
     expect(errCode(r)).toBe("auth.required");
