@@ -9,6 +9,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
 import type { OrgsService } from "../../src/orgs/orgs.service.js";
@@ -151,10 +152,12 @@ async function target(
   by: Account,
   opts: { dispatchable?: boolean; visibility?: "private" | "org" | "members" } = {},
 ): Promise<string> {
-  const { agent } = await agents.create(orgId, by.id, {
-    definition: def({ name: "Analyst", subagents: { dispatchable: opts.dispatchable ?? true } }),
-    visibility: opts.visibility ?? "org",
-  });
+  const { agent } = await withOrgScope(orgId, () =>
+    agents.create(orgId, by.id, {
+      definition: def({ name: "Analyst", subagents: { dispatchable: opts.dispatchable ?? true } }),
+      visibility: opts.visibility ?? "org",
+    }),
+  );
   return agent.id;
 }
 
@@ -172,13 +175,16 @@ const problems = async (p: Promise<unknown>) => {
 };
 
 const create = (definition: AgentDefinition, by: Account = owner) =>
-  agents.create(orgId, by.id, { definition, visibility: "org" });
+  withOrgScope(orgId, () => agents.create(orgId, by.id, { definition, visibility: "org" }));
+
+const update = (agentId: string, definition: AgentDefinition) =>
+  withOrgScope(orgId, () => agents.update(orgId, agentId, owner.id, { definition }));
 
 describe("agent definition subagents (save checks)", () => {
   it("a definition without subagents saves without a new version", async () => {
     const { agent } = await create(def());
     expect(agent.definition.subagents).toBeUndefined();
-    const r = await agents.update(orgId, agent.id, owner.id, { definition: def() });
+    const r = await update(agent.id, def());
     expect(r.agent.currentVersion).toBe(1);
   });
 
@@ -291,9 +297,10 @@ describe("agent definition subagents (save checks)", () => {
   it("an inline skill may be one of the agent's own skills", async () => {
     const { agent } = await create(def());
     const own = await skill("mine", agent.id);
-    const r = await agents.update(orgId, agent.id, owner.id, {
-      definition: def({ subagents: { inline: [inline("scout", { skills: [own] })] } }),
-    });
+    const r = await update(
+      agent.id,
+      def({ subagents: { inline: [inline("scout", { skills: [own] })] } }),
+    );
     expect(r.agent.currentVersion).toBe(2);
   });
 
@@ -316,7 +323,7 @@ describe("agent definition subagents (save checks)", () => {
   it("dispatchable false on the target → agent_not_available", async () => {
     const off = await target(owner, { dispatchable: false });
     const deleted = await target(owner);
-    await agents.softDelete(orgId, deleted, owner.id);
+    await withOrgScope(orgId, () => agents.softDelete(orgId, deleted, owner.id));
     expect(await isAgentVisibleTo(db, deleted, owner.id)).toBe(false);
     expect(
       await problems(
@@ -343,12 +350,8 @@ describe("agent definition subagents (save checks)", () => {
     const a = await target(owner);
     const block = { agents: [{ agentId: a, as: "analyst", description: "d" }] };
     const { agent } = await create(def({ subagents: block }));
-    await agents.update(orgId, a, owner.id, {
-      definition: def({ name: "Analyst", subagents: { dispatchable: false } }),
-    });
-    const r = await agents.update(orgId, agent.id, owner.id, {
-      definition: def({ instructions: "changed", subagents: block }),
-    });
+    await update(a, def({ name: "Analyst", subagents: { dispatchable: false } }));
+    const r = await update(agent.id, def({ instructions: "changed", subagents: block }));
     expect(r.agent.currentVersion).toBe(2);
   });
 
@@ -356,14 +359,15 @@ describe("agent definition subagents (save checks)", () => {
     const { agent } = await create(def({ subagents: { dispatchable: true } }));
     expect(
       await problems(
-        agents.update(orgId, agent.id, owner.id, {
-          definition: def({
+        update(
+          agent.id,
+          def({
             subagents: {
               dispatchable: true,
               agents: [{ agentId: agent.id, as: "me", description: "d" }],
             },
           }),
-        }),
+        ),
       ),
     ).toEqual([["self", "subagents.agents.0.agentId"]]);
   });
