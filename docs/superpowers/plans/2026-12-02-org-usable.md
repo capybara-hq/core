@@ -79,6 +79,11 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
   edit, transaction rollback, duplicate jobs, stale generations and worker loss before
   settlement. Assert applied ownership and the prior error survive until the next result
   commits. Verify off intent cuts access immediately.
+- [ ] Bound the extension names evaluated for the platform admin counts to one page, or precompute
+  counts per extension name with the same intent semantics. The A2 benchmark measured a 1.45 s
+  median for 50 names across 1,000 orgs. Re-run the 1,000-org, 500-item benchmark against the chosen
+  path and check that page latency is independent of the total number of extensions. If counts are
+  precomputed, verify that committed scope, source and org changes refresh them.
 
 ### A4. Convert and cut over in SQL
 
@@ -86,6 +91,7 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
   conversion. Consolidate old applied ownership and last failure per pair. Owe pending work and retire the
   old scope outbox rows in the same migration. Preserve config, credentials and state outside
   the scope change. Justify destructive statements with the migration exemption comments.
+- [ ] Confirm the A3 admin count bound and benchmark results before cutover.
 - [ ] Exercise inherited and fresh fixtures for interrupted effects, failure, and retained
   ownership. Run schema drift, migration and org-filter checks.
 - [ ] Document the cutover in the release instructions. Stop all kernel roles and writers,
