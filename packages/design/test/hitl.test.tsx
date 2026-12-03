@@ -436,6 +436,28 @@ describe("QuestionBlock buttons (choices: one mechanism for confirm and one-valu
     expect(onAnswer).toHaveBeenCalledWith({ end: "end" });
   });
 
+  it("more than two choice buttons mark the row to stack at compact; two do not", () => {
+    const field = (n: number) => ({
+      key: "pick",
+      label: "选择",
+      kind: "enum" as const,
+      options: Array.from({ length: n }, (_, i) => `o${i}`),
+      required: true,
+      choices: Array.from({ length: n }, (_, i) => ({ value: `o${i}`, label: `选项 ${i}` })),
+    });
+    const three = wrap(
+      <QuestionBlock title="三个" fields={[field(3)]} state={{ kind: "pending" }} />,
+    );
+    expect(
+      three.container.querySelector(".cb-hcard-actions")?.getAttribute("data-stack"),
+    ).toBe("true");
+    three.unmount();
+    const two = wrap(<QuestionBlock title="两个" fields={[field(2)]} state={{ kind: "pending" }} />);
+    expect(two.container.querySelector(".cb-hcard-actions")?.hasAttribute("data-stack")).toBe(
+      false,
+    );
+  });
+
   it("choices on an optional field draw the ordinary control", () => {
     wrap(
       <QuestionBlock
