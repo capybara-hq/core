@@ -489,6 +489,53 @@ RETURNING id;
 COMMIT;
 ```
 
+### Org purge and account erasure
+
+Erasure requires both `retention.destructiveEnabled` and `retention.erasureEnabled`. The latter
+defaults to false. Set them after previous API, model-serving, gateway, and worker replicas
+have drained and the object and device providers used by the deployment are available.
+The previous prefix scheduler operates until the erasure gate is enabled. The replacement
+worker verifies an earlier storage purge by listing the target prefixes again.
+
+Deleting an org records a purge request. It keeps the recovery hold and waits for the
+configured storage deadline. A super admin can submit an account erasure in **Accounts**,
+after transferring the last active ownership of any surviving org. The request disables the
+account and revokes credentials. Keep the opaque receipt URL to follow progress after the
+account leaves the list. Completed receipts expire after 30 days. The super admin health
+overview lists blockers for both kinds of work.
+
+An external or ownership blocker preserves the sources needed to resolve it. If the kernel
+cannot verify an adapter or earlier cleanup, inspect the exact request in
+`capybara.data_erasure_requests` and use the [reviewed deletion map](../superpowers/plans/2026-12-03-erasure-deletion-map.md)
+to check the corresponding resources. Confirm the version and exact target in each adapter,
+check its outstanding jobs and writes, and verify the cleanup or preservation of shared data.
+Use the report abandonment procedure above for irrecoverable usage deliveries.
+An absent queue job or an older storage completion timestamp is insufficient evidence.
+
+When the displayed blocker is `external-cleanup-unverified` or
+`catalog-or-tool-ownership-unverified`, a deployment database operator can record verified
+cleanup for a single pending request. Use an active super admin as the approving actor and
+record the evidence reference and reason without inserting account data or credentials.
+The worker rechecks the request and all other cleanup prerequisites on its next generation.
+
+```sql
+INSERT INTO capybara.audit_events (actor_account_id, action, target, detail)
+SELECT :'approver', 'data_erasure.external_verified', request.id::text,
+       jsonb_build_object('reason', :'reason', 'evidence', :'evidence')
+FROM capybara.data_erasure_requests request
+JOIN capybara.accounts actor ON actor.id = :'approver'
+WHERE request.id = :'request_id'::uuid
+  AND request.stage = 'pending'
+  AND request.blocked_reason IN ('external-cleanup-unverified', 'catalog-or-tool-ownership-unverified')
+  AND actor.is_super_admin AND actor.status = 'active'
+  AND btrim(:'reason') <> '' AND btrim(:'evidence') <> ''
+RETURNING id;
+```
+
+Remote messages, provider backups, and free-form quotes on other people's records may persist.
+The kernel verifies managed cleanup where it has a provider contract and reports unresolved
+managed effects as blockers.
+
 ## Extensions
 
 Every extension is installed from a plugin package (an npm-pack tgz with

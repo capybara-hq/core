@@ -133,6 +133,7 @@ export interface SandboxOperationIntentsTable {
 }
 
 export interface AccountsTable {
+  erasure_requested: Generated<boolean>;
   id: string;
   display_name: string;
   email: string | null;
@@ -301,7 +302,7 @@ export interface InvitationsTable {
   org_id: string;
   role: "admin" | "member" | "guest";
   token_hash: string;
-  created_by: string;
+  created_by: string | null;
   created_at: Ts;
   expires_at: ColumnType<Date, Date | string, Date | string>;
   accepted_at: TsNullable;
@@ -332,7 +333,7 @@ export interface ApiTokensTable {
   role: "admin" | "member" | "guest" | null;
   name: string;
   token_hash: string;
-  created_by: string;
+  created_by: string | null;
   created_at: Ts;
   last_used_at: TsNullable;
   expires_at: TsNullable;
@@ -459,7 +460,7 @@ export interface AgentVersionsTable {
   agent_id: string;
   version: number;
   definition: Json;
-  created_by: string;
+  created_by: string | null;
   created_at: Ts;
 }
 
@@ -1018,7 +1019,7 @@ export interface ChannelConnectionsTable {
    * `{ guideId, version, hash, mode }`; null when unknown.
    */
   guide_ack: ColumnType<GuideAckJson | null, string | null | undefined, string | null>;
-  created_by: string;
+  created_by: string | null;
   created_at: Ts;
   updated_at: Ts;
   deleted_at: TsNullable;
@@ -1314,6 +1315,7 @@ type InstanceHandle = ColumnType<
  * instance plus a kept file system; a dial-in device's machine signs in (device_machines).
  */
 export interface DevicesTable {
+  files_destroyed_at: TsNullable;
   id: string;
   org_id: string;
   owner_kind: "personal";
@@ -1430,7 +1432,7 @@ export interface DeviceProjectsTable {
   name: string;
   /** The project's absolute path on the device. */
   path: string;
-  created_by: string;
+  created_by: string | null;
   created_at: Ts;
 }
 
@@ -1546,7 +1548,7 @@ export interface EvalSetsTable {
   name: string;
   description: ColumnType<string, string | undefined, string>;
   rubric: string | null;
-  created_by: string;
+  created_by: string | null;
   created_at: Ts;
   updated_at: Ts;
   deleted_at: TsNullable;
@@ -1569,7 +1571,7 @@ export interface EvalCasesTable {
   plan_run: Json<unknown>;
   /** 用例原版本的模型（`ModelRef`）；没有定义时为 null。 */
   base_model: ColumnType<unknown | null, string | null | undefined, string | null>;
-  added_by: string;
+  added_by: string | null;
   created_at: Ts;
 }
 
@@ -1591,7 +1593,7 @@ export interface EvalRunsTable {
   consecutive_errors: ColumnType<number, number | undefined, number>;
   error: ColumnType<unknown | null, string | null | undefined, string | null>;
   estimate: Json<unknown>;
-  created_by: string;
+  created_by: string | null;
   created_at: Ts;
   started_at: TsNullable;
   finished_at: TsNullable;
@@ -2226,6 +2228,31 @@ export interface UsageReportObligationsTable {
   job_id: string;
 }
 
+export interface DataErasureRequestsTable {
+  id: Generated<string>;
+  kind: "org" | "account";
+  org_id: string | null;
+  target_id: string | null;
+  generation: Generated<number>;
+  stage: Generated<
+    | "pending"
+    | "blocked"
+    | "roots"
+    | "objects"
+    | "rows"
+    | "prefix"
+    | "late"
+    | "account-orgs"
+    | "account-external"
+    | "account-final"
+    | "done"
+  >;
+  progress: ColumnType<Record<string, unknown> | null, string | null | undefined, string | null>;
+  blocked_reason: NullableCol<string>;
+  due_at: Ts;
+  completed_at: TsNullable;
+}
+
 export interface RetentionWorkTable {
   id: Generated<string>;
   org_id: string | null;
@@ -2248,6 +2275,7 @@ export interface RetentionCoverageTable {
 }
 
 export interface KernelDatabase {
+  data_erasure_requests: DataErasureRequestsTable;
   retention_work: RetentionWorkTable;
   usage_report_obligations: UsageReportObligationsTable;
   retention_coverage: RetentionCoverageTable;

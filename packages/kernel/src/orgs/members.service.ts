@@ -4,6 +4,7 @@ import { ApiError } from "../errors.js";
 import { avatarColumns, personAvatarUrl } from "../identity/account-avatar.js";
 import type { Account } from "../identity/accounts.js";
 import { audit } from "../identity/audit.js";
+import { lockAccountForAdmission } from "../identity/erasure-admission.js";
 import { CacheService } from "../infra/cache/cache.service.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -20,6 +21,7 @@ import {
 } from "../models/budget-policy.js";
 import { Offboarding, type OffboardResult } from "./offboarding.js";
 import { OrgLock } from "./org-lock.js";
+import { survivingOwners } from "./org-owner.js";
 import type { OrgRole } from "./roles.js";
 
 export interface Member {
@@ -203,6 +205,7 @@ export class MembersService {
     actorAccountId: string,
   ): Promise<void> {
     await this.orgLock.lock(orgId);
+    await lockAccountForAdmission(this.db, accountId);
     await rejectAnonymousGuest(this.db.db, accountId);
     if (await this.roleIn(orgId, accountId)) {
       throw new ApiError("member.already_exists", "Account is already a member");
@@ -389,6 +392,7 @@ export class MembersService {
     await rejectAnonymousGuest(this.db.db, toAccountId);
     await this.setRole(orgId, toAccountId, "owner");
     await this.setRole(orgId, fromAccountId, "admin");
+    await this.assertHasOwner(orgId);
     await audit(this.db.db, {
       actorAccountId: fromAccountId,
       ...(actorTokenId !== undefined && { actorTokenId }),
@@ -421,6 +425,7 @@ export class MembersService {
   }
 
   private async setRole(orgId: string, accountId: string, role: OrgRole): Promise<void> {
+    if (role === "owner") await lockAccountForAdmission(this.db, accountId);
     await this.db
       .updateTable("memberships")
       .set({ role, updated_at: new Date() })
@@ -430,13 +435,8 @@ export class MembersService {
   }
 
   private async assertHasOwner(orgId: string): Promise<void> {
-    const r = await this.db
-      .selectFrom("memberships")
-      .select((eb) => eb.fn.countAll<string>().as("n"))
-      .where("org_id", "=", orgId)
-      .where("role", "=", "owner")
-      .executeTakeFirstOrThrow();
-    if (Number(r.n) === 0) {
+    const owner = await survivingOwners(this.db.db, orgId).select("accounts.id").executeTakeFirst();
+    if (!owner) {
       throw new ApiError("org.last_owner", "An organization must keep at least one owner");
     }
   }

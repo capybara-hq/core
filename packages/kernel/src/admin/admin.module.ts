@@ -4,6 +4,7 @@ import { TemplateConnectorsQueueModule } from "../catalog/template-connector-job
 import { ChannelsModule } from "../channels/channels.module.js";
 import { PromptSuggestionsModule } from "../conversations/prompt-suggestions.js";
 import { TitlesModule } from "../conversations/titles.js";
+import { ErasureModule } from "../erasure/erasure.module.js";
 import { EvalsModule } from "../evals/evals.module.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { LifecycleHooksModule } from "../extensions/lifecycle-hooks.js";
@@ -16,8 +17,10 @@ import { ProvidersModule } from "../runtime/providers.js";
 import { RunJobsModule } from "../runtime/run-jobs.js";
 import { UsageReportModule } from "../runtime/usage-report.js";
 import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
+import { StorageModule } from "../storage/storage.module.js";
 import { ConnectorToolsQueueModule } from "../tools/connector-tools-jobs.js";
 import { ToolWatchQueueModule } from "../tools/tool-watch-queue.module.js";
+import { AccountErasures } from "./account-erasures.js";
 import { AuditLogService } from "./audit-log.service.js";
 import { AdminHealthService } from "./health.service.js";
 import { OrgNetworkAdmin } from "./org-network.service.js";
@@ -35,6 +38,8 @@ import { AdminUsageService } from "./usage.service.js";
  */
 @Module({
   imports: [
+    ErasureModule,
+    StorageModule,
     SandboxProviderRegistryModule,
     IdentityModule,
     OrgsModule,
@@ -62,6 +67,7 @@ import { AdminUsageService } from "./usage.service.js";
     ModelsModule,
   ],
   providers: [
+    AccountErasures,
     SetupService,
     AuditLogService,
     AdminOverviewService,
@@ -71,6 +77,7 @@ import { AdminUsageService } from "./usage.service.js";
     OrgNetworkAdmin,
   ],
   exports: [
+    AccountErasures,
     SetupService,
     AuditLogService,
     AdminOverviewService,

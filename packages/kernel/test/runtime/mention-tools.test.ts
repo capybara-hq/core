@@ -140,7 +140,9 @@ async function connector(server: FakeMcpServer, name: string, slug: string): Pro
     auth: { type: "bearer", ownership: "org" },
     credential: { token: TOKEN },
   });
-  expect(await service.listToolsForJob({ orgId, connectorId })).toBe("listed");
+  expect(await withOrgScope(orgId, () => service.listToolsForJob({ orgId, connectorId }))).toBe(
+    "listed",
+  );
   return connectorId;
 }
 

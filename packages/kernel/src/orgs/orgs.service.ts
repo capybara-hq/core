@@ -5,12 +5,14 @@ import { OwnedItems } from "../catalog/owned-items.js";
 import { cancelPendingRequests } from "../catalog/request-rules.js";
 import { PluginScopeSync } from "../catalog/scope-sync.js";
 import type { OrgsTable } from "../db/kernel-schema.js";
+import { ErasureRequests } from "../erasure/requests.js";
 import { ApiError } from "../errors.js";
 import { EvalBudget } from "../evals/budget.js";
 import { LifecycleHooks } from "../extensions/lifecycle-hooks.js";
 import type { Account } from "../identity/accounts.js";
 import { ApiTokenService } from "../identity/api-tokens.js";
 import { audit } from "../identity/audit.js";
+import { lockAccountForAdmission } from "../identity/erasure-admission.js";
 import { SettingsService } from "../identity/settings.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -23,6 +25,7 @@ import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { STOP_DELETED_ORG_JOB, type StopDeletedOrgData } from "../runtime/run-deletion.js";
 import { USAGE_REPORT_QUEUE } from "../runtime/usage-report-jobs.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
+import { StorageService } from "../storage/storage.service.js";
 import { OrgLock } from "./org-lock.js";
 import type { OrgRole } from "./roles.js";
 
@@ -106,6 +109,8 @@ export class OrgsService {
     @Inject(LifecycleHooks)
     private readonly lifecycle: Pick<LifecycleHooks, "recordIn">,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
+    @Inject(ErasureRequests) private readonly erasure: Pick<ErasureRequests, "enqueue">,
+    @Inject(StorageService) private readonly storage: Pick<StorageService, "erasureIdentity">,
   ) {}
 
   /**
@@ -136,6 +141,7 @@ export class OrgsService {
     const name = checkName(input.name);
     const slug = input.slug ?? slugFromName(name);
     checkSlug(slug);
+    await lockAccountForAdmission(this.db, actor.id);
     const row = await this.db
       .insertInto("orgs")
       .values({ id: randomUUID(), slug, name, created_by: actor.id })
@@ -303,6 +309,14 @@ export class OrgsService {
       jobId: `stop-deleted-org-${orgId}`,
       data: { orgId, byAccountId: actor.id },
     });
+    const installs = await this.db
+      .selectFrom("plugin_installs as i")
+      .innerJoin("catalog_items as c", "c.id", "i.item_id")
+      .select("c.name")
+      .where("i.org_id", "=", orgId)
+      .distinct()
+      .orderBy("c.name")
+      .execute();
     // after the org is marked deleted, so it counts as no user of what it shared (P3-18)
     await this.ownedItems.onOrgDeleted(orgId, actor.id, {
       ...(actorTokenId !== undefined && { actorTokenId }),
@@ -335,7 +349,14 @@ export class OrgsService {
       target: orgId,
     });
     // owed with the delete, carrying no org id, so the org's own outbox cleanup keeps them
-    await this.lifecycle.recordIn("org.deleted", { orgId });
+    const lifecyclePlugins = await this.lifecycle.recordIn("org.deleted", { orgId });
+    await this.erasure.enqueue("org", orgId, {
+      plugins: [
+        ...new Set([...installs.map((install) => install.name), ...lifecyclePlugins]),
+      ].sort(),
+      lifecyclePlugins,
+      storageIdentity: this.storage.erasureIdentity(),
+    });
     // channel connections follow the org after the root commit (none after a rollback)
     afterCommit(() => this.events.emit("org.deleted", { orgId }));
   }

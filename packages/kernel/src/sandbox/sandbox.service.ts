@@ -4168,13 +4168,24 @@ export class SandboxService {
       this.log.info("sandbox instance destroyed", { deviceId: id });
       return;
     }
-    const r = await this.db
-      .deleteFrom("device_instances")
-      .where("device_id", "=", id)
-      .where("org_id", "=", row.org_id)
-      .where("generation", "=", fence.gen)
-      .executeTakeFirst();
-    if (Number(r.numDeletedRows) !== 1) throw new SandboxLockLostError(id, "generation");
+    // The acknowledgement and removal of its exact handles commit together. A dial-in
+    // provider may acknowledge an offline machine without having destroyed its files.
+    const result = await sql<{ retired: boolean }>`
+      WITH removed AS (
+        DELETE FROM capybara.device_instances WHERE device_id = ${id}
+          AND org_id = ${row.org_id} AND generation = ${fence.gen}
+        RETURNING device_id, org_id, provider
+      ), proof AS (
+        UPDATE capybara.devices d SET files_destroyed_at = now() FROM removed r
+        WHERE d.id = r.device_id AND d.org_id = r.org_id
+          AND d.provider = r.provider AND r.provider = ${p.plugin}
+          AND d.demoted_from_provider IS NULL AND ${!servesDialIn(p)}
+          AND (d.deleted_at IS NOT NULL OR EXISTS (
+            SELECT FROM capybara.orgs o WHERE o.id = d.org_id AND o.deleted_at IS NOT NULL
+          ))
+      ) SELECT EXISTS (SELECT FROM removed) AS retired
+    `.execute(this.db.db);
+    if (!result.rows[0]?.retired) throw new SandboxLockLostError(id, "generation");
     this.log.info("device destroyed", { deviceId: id });
   }
 

@@ -426,6 +426,13 @@ export async function purgeConversationBatch(
     )
     .executeTakeFirst();
   if (automations.numUpdatedRows > 0n) return "more";
+  if (leaf.id === conversationId) {
+    await db
+      .deleteFrom("permission_authority_epochs")
+      .where("kind", "=", "root")
+      .where("id", "=", leaf.id)
+      .execute();
+  }
   await db
     .deleteFrom("conversations")
     .where("org_id", "=", orgId)

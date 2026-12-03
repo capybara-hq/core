@@ -300,3 +300,28 @@ describe("部署级存储 deployment()", () => {
     );
   });
 });
+
+describe("verified organization storage purge", () => {
+  it("checks captured plugin namespaces even after a plugin is unloaded", async () => {
+    const { svc } = setup(["bb"]);
+    const opts = { contentType: "text/plain" };
+    await svc.forPlugin("aa").put(ORG_A, "one", bytes("one"), opts);
+    await svc.forPlugin("bb").put(ORG_A, "two", bytes("two"), opts);
+    await svc.forPlugin("aa").put(ORG_B, "other", bytes("other"), opts);
+    await svc.deployment().put("shared", bytes("shared"), opts);
+    expect(await svc.deleteVerifiedOrg(ORG_A, ["aa"])).toBe(2);
+    expect(await svc.forPlugin("aa").head(ORG_B, "other")).not.toBeNull();
+    expect(await svc.deployment().head("shared")).not.toBeNull();
+    expect(await svc.deleteVerifiedOrg(ORG_A, ["aa"])).toBe(0);
+  });
+
+  it("rejects a deletion acknowledgement while the provider still lists an object", async () => {
+    const { mem, svc } = setup([]);
+    await svc.kernel(ORG_A).put("one", bytes("one"), { contentType: "text/plain" });
+    mem.deletePrefix = async () => 0;
+    await expect(svc.deleteVerifiedOrg(ORG_A, [])).rejects.toThrow(
+      "Organization storage is still present",
+    );
+    expect(await svc.kernel(ORG_A).head("one")).not.toBeNull();
+  });
+});

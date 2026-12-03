@@ -4635,12 +4635,6 @@
   "packages/kernel/src/orgs/org-lock.ts|OrgLock.precheck|memberships|8af93d85252cf4c4": [
     "sandbox/managed-device-context.test.ts"
   ],
-  "packages/kernel/src/orgs/org-owner.ts|firstOrgOwner|memberships|be90097153062ed5": [
-    "agents/mentionable-connectors.test.ts",
-    "conversations/inline-tokens-send.test.ts",
-    "evals/reconstruct.test.ts",
-    "runtime/mention-tools.test.ts"
-  ],
   "packages/kernel/src/orgs/org.guard.ts|authorizeOrgAction|memberships|fcff18255c1d479b": [
     "catalog/org-upload-extension.test.ts",
     "catalog/org-upload-update.test.ts",

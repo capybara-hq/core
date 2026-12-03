@@ -14,6 +14,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KEYRING, REDIS } from "../infra/tokens.js";
 import { deletePushRegistrationsForSessions } from "../push/registration-cleanup.js";
 import { ACCOUNT_COLUMNS, type Account, toAccount } from "./accounts.js";
+import { lockAccountForAdmission } from "./erasure-admission.js";
 import { sha256Hex } from "./hash.js";
 
 export interface IssuedSession {
@@ -67,10 +68,12 @@ export class SessionService {
    * signup write it with the account, rolled back together); the caller sets the cookies after the
    * commit.
    */
+  @Transactional()
   async create(
     accountId: string,
     meta: { userAgent?: string; ip?: string },
   ): Promise<IssuedSession> {
+    await lockAccountForAdmission(this.db, accountId);
     const id = randomUUID();
     const refreshToken = newRefreshToken();
     const refreshTtlDays = this.config.get().auth.refreshTokenTtlDays;

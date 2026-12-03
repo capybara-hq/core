@@ -748,6 +748,9 @@ export class AccountsService {
     auditAs: { actorAccountId?: string; actorTokenId?: string; detail: Record<string, unknown> },
   ): Promise<{ account: Account; revokedSessionIds: string[] }> {
     const id = before.id;
+    if (before.erasure_requested && patch.status === "active") {
+      throw new ApiError("conflict", "Account erasure is in progress");
+    }
     const values: Updateable<AccountsTable> = { updated_at: new Date() };
     if (patch.displayName !== undefined) {
       values.display_name = checkDisplayNameChange(before.display_name, patch.displayName);

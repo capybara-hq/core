@@ -230,6 +230,10 @@ old workers drain, the replacement storage scheduler waits for the purge prerequ
 before claiming the prefix. A prefix already purged by a previous replica is a completed
 storage phase if verification confirms the prefix is empty. Turn on the new destructive paths
 only after all prior workers and API roles drain and the replacement prerequisites are enabled.
+Org purge and account erasure also require `retention.erasureEnabled`, a separate default-off
+gate. The existing conversation retention setting alone cannot opt a deployment into erasure.
+The [deletion map](../plans/2026-12-03-erasure-deletion-map.md) records the reviewed selectors
+and external disposition boundaries.
 The SQL changes and bounded discovery can ship with the destructive gate off. For conversation
 purge and age-based sweeps, this gate is `retention.destructiveEnabled`, which defaults to false.
 After older API and worker replicas drain, enable it on model-serving replicas as well as purge

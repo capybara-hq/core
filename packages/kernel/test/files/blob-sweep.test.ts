@@ -21,6 +21,7 @@ import {
   startKernel,
   type TestKernel,
 } from "../helpers/runs.js";
+import { seedConversation } from "../helpers/tool-fixtures.js";
 
 /**
  * File library spec §7: the daily blob sweep deletes `deleted` files past the retention
@@ -331,4 +332,98 @@ describe("blob sweep", () => {
     await sweep();
     expect(await blobRow(failing.blobId)).toEqual({ status: "ready" });
   });
+});
+
+it("sweeps fenced deleted org files without applying the normal deleted-file age", async () => {
+  const file = await seeded("erased-org");
+  const cut = new Date();
+  await markFileDeleted(db, file.fileId);
+  await db
+    .updateTable("files")
+    .set({ deleted_at: new Date(cut.getTime() - 60_000) })
+    .where("id", "=", file.fileId)
+    .execute();
+  const service = k.app.get(BlobSweepJob);
+  await expect(withOrgScope(orgId, () => service.sweepFencedOrgBatch(orgId, cut))).rejects.toThrow(
+    "Organization must be fenced for erasure",
+  );
+  await db.updateTable("orgs").set({ deleted_at: cut }).where("id", "=", orgId).execute();
+  try {
+    const result = await withOrgScope(orgId, () => service.sweepFencedOrgBatch(orgId, cut));
+    expect(result.filesDeleted).toBeGreaterThan(0);
+    expect(
+      await db.selectFrom("files").select("id").where("id", "=", file.fileId).execute(),
+    ).toEqual([]);
+  } finally {
+    await db.updateTable("orgs").set({ deleted_at: null }).where("id", "=", orgId).execute();
+  }
+});
+
+it("blocks erased-org batch on another org's conversation reference", async () => {
+  const file = await seeded("foreign-reference-file");
+  const foreign = await seedConversation(raw);
+  const cut = new Date();
+  await db
+    .updateTable("files")
+    .set({ status: "deleted", deleted_at: new Date(cut.getTime() - 60_000) })
+    .where("id", "=", file.fileId)
+    .execute();
+  await db
+    .insertInto("conversation_files")
+    .values({
+      org_id: foreign.orgId,
+      conversation_id: foreign.conversationId,
+      file_id: file.fileId,
+      role: "attached",
+    })
+    .execute();
+  await db.updateTable("orgs").set({ deleted_at: cut }).where("id", "=", orgId).execute();
+  try {
+    await expect(
+      withOrgScope(orgId, () => k.app.get(BlobSweepJob).sweepFencedOrgBatch(orgId, cut)),
+    ).rejects.toThrow("A file has a reference owned by another organization");
+    expect(
+      await db
+        .selectFrom("conversation_files")
+        .select("file_id")
+        .where("file_id", "=", file.fileId)
+        .execute(),
+    ).toEqual([{ file_id: file.fileId }]);
+  } finally {
+    await db.deleteFrom("conversation_files").where("file_id", "=", file.fileId).execute();
+    await db.updateTable("orgs").set({ deleted_at: null }).where("id", "=", orgId).execute();
+  }
+});
+
+it("leaves blob bytes intact when another org still references them", async () => {
+  const orphan = await orphanBlob("foreign-reference-blob", "2 days");
+  const foreign = await seedConversation(raw);
+  const foreignFile = randomUUID();
+  await db
+    .insertInto("files")
+    .values({
+      id: foreignFile,
+      org_id: foreign.orgId,
+      account_id: foreign.accountId,
+      blob_id: orphan.blobId,
+      name: "Foreign",
+      content_type: "text/plain",
+      size: 1,
+      status: "ready",
+      origin: "upload",
+    })
+    .execute();
+  const cut = new Date();
+  await db.updateTable("orgs").set({ deleted_at: cut }).where("id", "=", orgId).execute();
+  try {
+    // An earlier fixture may leave a batch of releasable files behind. No phase can remove the foreign reference.
+    await expect(
+      withOrgScope(orgId, () => k.app.get(BlobSweepJob).sweepFencedOrgBatch(orgId, cut)),
+    ).rejects.toThrow("A blob has a reference owned by another organization");
+    expect(await blobRow(orphan.blobId)).toMatchObject({ status: "ready" });
+    expect(await store().head(orphan.key)).not.toBeNull();
+  } finally {
+    await db.deleteFrom("files").where("id", "=", foreignFile).execute();
+    await db.updateTable("orgs").set({ deleted_at: null }).where("id", "=", orgId).execute();
+  }
 });

@@ -23,11 +23,13 @@ import {
   ConversationNoticesModule,
 } from "../device-access/conversation-notice-delivery.js";
 import { DeviceSiteGrantsModule } from "../device-access/site-grants.module.js";
+import { ErasureModule } from "../erasure/erasure.module.js";
+import { ErasureSweep } from "../erasure/sweep.job.js";
 import { EvalWorkersModule } from "../evals/evals.module.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { PluginsReconcileJob } from "../extensions/lifecycle.js";
 import { LifecycleHookWorkersModule } from "../extensions/lifecycle-hooks.js";
-import { BlobSweepJob } from "../files/blob-sweep.job.js";
+import { BlobSweepModule } from "../files/blob-sweep.job.js";
 import { FileDraftCleanupJob } from "../files/draft-cleanup.job.js";
 import { FileLibraryKickoffJob } from "../files/hash-job.js";
 import { LibraryFilesModule } from "../files/library.module.js";
@@ -86,6 +88,8 @@ export class WorkerModule {
         EvalWorkersModule.forRoot(config),
         ChannelWorkersModule.forRoot(config),
         MaintenanceModule,
+        ErasureModule,
+        BlobSweepModule,
         PluginScopeWorkersModule,
         LifecycleHookWorkersModule,
         // push deliveries (`cap-push-deliver`) and the daily stale registration prune
@@ -133,12 +137,12 @@ export class WorkerModule {
         // expired uploads and composer drafts of the file library (file library spec §3)
         FileDraftCleanupJob,
         // the daily blob sweep and the hourly kickoff of hashing and the catch-up copy (§7, §9)
-        BlobSweepJob,
         FileLibraryKickoffJob,
         // the periodic kickoff of the batched conversation_events.org_id backfill (issue #1175)
         EventOrgBackfillKickoffJob,
         StoragePurgeJob,
         RetentionSweep,
+        ErasureSweep,
         SandboxSweepJobs,
         BackgroundTaskPollJob,
         // owed conversation notices to devices' services (close tabs on delete design §4.3)

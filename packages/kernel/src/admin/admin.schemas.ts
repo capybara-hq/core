@@ -22,6 +22,9 @@ export const CreateAccountBody = z.object({
 
 export const AccountParams = z.object({ accountId: z.string().min(1).max(100) });
 
+export const AccountErasureBody = z.strictObject({ confirm: z.literal(true) });
+export const ErasureWorkParams = z.object({ workId: z.uuid() });
+
 export const UpdateAccountBody = z.object({
   /** A body sanity bound; a changed name must have at most 64 code points (the service checks). */
   displayName: z.string().trim().min(1).max(1000).optional(),
@@ -48,6 +51,12 @@ export const ADMIN_ROUTES: readonly RouteSchemas[] = [
     params: AccountParams,
     body: UpdateAccountBody,
   },
+  {
+    route: "POST /api/v1/admin/accounts/:accountId/erasure",
+    params: AccountParams,
+    body: AccountErasureBody,
+  },
+  { route: "GET /api/v1/admin/account-erasures/:workId", params: ErasureWorkParams },
   { route: "GET /api/v1/admin/orgs" },
   // `:orgId` is the conversation's org for the operation, so never an operation field
   { route: "GET /api/v1/admin/orgs/:orgId/members" },

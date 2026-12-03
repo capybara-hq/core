@@ -5011,6 +5011,25 @@
         "superAdmin": "Make super admin",
         "submit": "Create",
         "created": "Created account \"{name}\"."
+      },
+      "erasure": {
+        "find": "Load more accounts",
+        "off": "Account erasure is disabled on this deployment.",
+        "nextPage": "Load the next page to find the selected account.",
+        "missing": "The selected account no longer appears in the account list.",
+        "close": "Close",
+        "action": "Erase account",
+        "confirm": "Permanently erase {name}?",
+        "cancel": "Cancel",
+        "warning": "This immediately disables the account and revokes its credentials. Erasing its personal data cannot be undone.",
+        "status": "Account erasure status",
+        "done": "Erasure complete.",
+        "blocked": "Cleanup is blocked. The following dependency needs attention.",
+        "pending": "Erasure is queued.",
+        "running": "Erasure is in progress.",
+        "loading": "Loading status…",
+        "bookmark": "Bookmark this page to return to this receipt after the account is removed.",
+        "scope": "This request covers kernel-managed data. Backups, records held by external providers and copies quoted by other people may remain."
       }
     },
     "orgs": {

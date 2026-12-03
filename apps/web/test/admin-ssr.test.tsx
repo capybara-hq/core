@@ -734,6 +734,42 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(client.getQueryState(["deployment", "adminModels"])?.isInvalidated).toBe(true);
   });
 
+  it("requires an explicit erasure confirmation and opens the receipt by its opaque id", async () => {
+    const receipt = {
+      id: "41c06acb-c207-4497-a74e-fb043625fdc4",
+      stage: "pending",
+      blockedReason: null,
+    };
+    const enabled = {
+      ...ROUTES,
+      "GET /api/v1/admin/accounts": () =>
+        json(200, { accounts: [ACCOUNT("a2", "Alice")], next: null, erasureEnabled: true }),
+      "POST /api/v1/admin/accounts/a2/erasure": () => json(202, receipt),
+    };
+    const calls = stubApi(enabled);
+    await renderRouteWithCache("/admin/accounts?eraseAccount=a2", enabled);
+    const dialog = screen.getByRole("dialog", { name: "Permanently erase Alice?" });
+    expect(calls).toHaveLength(0);
+    await userEvent
+      .setup()
+      .click(within(dialog).getByRole("button", { name: en.admin.accounts.erasure.action }));
+    expect(bodyOf(calls.find((call) => call.method === "POST"))).toEqual({ confirm: true });
+    expect(router.replace).toHaveBeenCalledWith(`/admin/accounts?erasure=${receipt.id}`);
+  });
+
+  it("reads a completed receipt after the account has been removed", async () => {
+    const id = "41c06acb-c207-4497-a74e-fb043625fdc4";
+    expectNoFirstPaintFetch();
+    await renderRouteWithCache(`/admin/accounts?erasure=${id}`, {
+      ...ROUTES,
+      "GET /api/v1/admin/accounts": () =>
+        json(200, { accounts: [], next: null, erasureEnabled: false }),
+      [`GET /api/v1/admin/account-erasures/${id}`]: () =>
+        json(200, { id, stage: "done", blockedReason: null }),
+    });
+    expect(screen.getByText(en.admin.accounts.erasure.done)).toBeTruthy();
+  });
+
   it("/admin/accounts: creating an account adds it to the cached list and invalidates the overview", async () => {
     const calls = stubApi({
       ...ROUTES,

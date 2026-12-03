@@ -4076,7 +4076,9 @@ describe("reconstructRequest: composer inline tokens (composer inline tokens spe
       credential: { token: MCP_TOKEN },
     });
     try {
-      expect(await service.listToolsForJob({ orgId, connectorId })).toBe("listed");
+      expect(await withOrgScope(orgId, () => service.listToolsForJob({ orgId, connectorId }))).toBe(
+        "listed",
+      );
       // only the connector's two tools: over the threshold, so the org's tool search is on
       const agentId = await createAgent({ provider: "model-fake", model: "fake-1" });
       const conv = await createConv(owner, orgId, agentId);

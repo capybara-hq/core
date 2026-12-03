@@ -549,6 +549,7 @@ const json = (method: string, body: unknown): RequestInit => ({
 
 /** One page of accounts. */
 export interface AdminAccountsPage {
+  erasureEnabled?: boolean;
   accounts: AdminAccount[];
   next: string | null;
 }
@@ -619,6 +620,21 @@ export const listAdminAccounts = (after?: string) =>
   apiFetch<AdminAccountsPage>(
     `/api/v1/admin/accounts?limit=200${after === undefined ? "" : `&after=${encodeURIComponent(after)}`}`,
   );
+
+export interface AccountErasureReceipt {
+  id: string;
+  stage: string;
+  blockedReason: string | null;
+}
+
+export const requestAccountErasure = (id: string) =>
+  apiFetch<AccountErasureReceipt>(
+    `/api/v1/admin/accounts/${encodeURIComponent(id)}/erasure`,
+    json("POST", { confirm: true as const }),
+  );
+
+export const getAccountErasure = (id: string) =>
+  apiFetch<AccountErasureReceipt>(`/api/v1/admin/account-erasures/${encodeURIComponent(id)}`);
 
 export const createAdminAccount = (input: NewAccountInput) =>
   apiFetch<{ account: AdminAccount }>("/api/v1/admin/accounts", json("POST", input));

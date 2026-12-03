@@ -27,7 +27,7 @@ export type Invitation = {
   id: string;
   orgId: string;
   role: InvitableRole;
-  createdBy: string;
+  createdBy: string | null;
   createdAt: Date;
   expiresAt: Date;
   acceptedAt: Date | null;

@@ -508,6 +508,8 @@ export async function replayRun(
     .where("org_id", "=", s.orgId)
     .executeTakeFirstOrThrow();
   const accountId = run.created_by;
+  if (accountId === null)
+    throw new ApiError("forbidden", "Replay requires an existing evaluation run creator");
   const R = start.seq;
   const seeds = s.events.filter((e) => e.seq < R);
   // 原运行开始时会话的 consumed_seq：此前最近一次正常结束记下的位置（失败 / 中止的终态不带位置，取不到时为 0）

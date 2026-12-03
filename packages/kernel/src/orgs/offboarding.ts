@@ -28,6 +28,7 @@ import { ApprovalsService } from "../tools/approvals.service.js";
 import { Credentials } from "../tools/credentials.js";
 import { QuestionsService } from "../tools/questions.service.js";
 import { OrgLock } from "./org-lock.js";
+import { survivingOwners } from "./org-owner.js";
 import type { OrgRole } from "./roles.js";
 
 /** 离职原因：管理员移出、本人离开、通讯录同步判定离职。 */
@@ -217,12 +218,9 @@ export class Offboarding {
       ...questionConvs,
     ]);
     const isLocked = new Set(locked);
-    const owner = await this.db
-      .selectFrom("memberships")
-      .select("account_id")
-      .where("org_id", "=", orgId)
-      .where("role", "=", "owner")
-      .orderBy("created_at")
+    const owner = await survivingOwners(this.db.db, orgId)
+      .select("memberships.account_id")
+      .orderBy("memberships.created_at")
       .orderBy("account_id")
       .limit(1)
       .executeTakeFirst();

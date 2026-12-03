@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import {
   type DeploymentSettingsPatch,
+  getAccountErasure,
   getAdminAttention,
   getAdminHealth,
   getAdminOverview,
@@ -118,6 +119,9 @@ export const adminAccountsQuery = (after?: string) =>
     fn: () => listAdminAccounts(after),
     freshness: "deployment",
   });
+
+export const accountErasureQuery = (id: string) =>
+  defineQuery({ key: d().accountErasure(id), fn: () => getAccountErasure(id), freshness: "live" });
 
 /** The deployment's orgs (`{ orgs }`). */
 export const adminOrgsQuery = () =>

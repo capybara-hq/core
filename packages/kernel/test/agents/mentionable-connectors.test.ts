@@ -128,11 +128,13 @@ async function connector(
   }
   const ready = accountId !== undefined || over.credential !== undefined || !("credential" in over);
   if (ready) {
-    const r = await service().listToolsForJob({
-      orgId: inOrg,
-      connectorId: id,
-      ...(accountId !== undefined && { accountId }),
-    });
+    const r = await withOrgScope(inOrg, () =>
+      service().listToolsForJob({
+        orgId: inOrg,
+        connectorId: id,
+        ...(accountId !== undefined && { accountId }),
+      }),
+    );
     expect(r).toBe("listed");
   }
   return id;

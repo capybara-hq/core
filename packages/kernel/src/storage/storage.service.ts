@@ -43,6 +43,7 @@ export function clampPresignTtl(ttlSeconds: number): number {
 export interface StorageSource {
   /** 当前的 `object-store@1` 提供方；每次调用时取（提供方在插件加载过程中才就绪）。 */
   provider: () => ObjectStore | undefined;
+  erasureIdentity?: () => string | null;
   /** 可能存过数据的插件名（删除组织数据时逐个删 `plugins/<插件>/<orgId>/`）。 */
   plugins: () => Promise<string[]>;
 }
@@ -141,6 +142,43 @@ export class PrefixedStorage {
     return n;
   }
 
+  /** The provider version and validated deployment configuration fingerprint. */
+  erasureIdentity(): string | null {
+    return this.d.erasureIdentity?.() ?? null;
+  }
+
+  /** Verify the exact account prefix with a single provider instance. */
+  async deleteVerifiedAccountAvatars(accountId: string): Promise<void> {
+    const store = this.require();
+    const prefix = `${DEPLOYMENT_PREFIX}account-avatars/${normalizeOrgId(accountId)}/`;
+    await store.deletePrefix(prefix);
+    await this.verifyAbsent(store, prefix);
+    if (this.require() !== store) throw new Error("Object storage provider changed during erasure");
+  }
+
+  private async verifyAbsent(store: ObjectStore, prefix: string) {
+    const remaining = await store.list(prefix, { limit: 1 });
+    if (remaining.items.length !== 0 || remaining.cursor !== undefined)
+      throw new Error("Organization storage is still present or could not be verified");
+  }
+
+  /** Verify each deleted prefix with the same provider before confirming the external phase. */
+  async deleteVerifiedOrg(orgId: string, capturedPlugins: readonly string[]): Promise<number> {
+    const store = this.require();
+    const plugins = new Set([...capturedPlugins, ...(await this.d.plugins())]);
+    const prefixes = [
+      kernelPrefix(orgId),
+      ...[...plugins].sort().map((p) => pluginPrefix(p, orgId)),
+    ];
+    let removed = 0;
+    for (const prefix of prefixes) {
+      removed += await store.deletePrefix(prefix);
+      await this.verifyAbsent(store, prefix);
+    }
+    if (this.require() !== store) throw new Error("Object storage provider changed during erasure");
+    return removed;
+  }
+
   private require(): ObjectStore {
     const store = this.d.provider();
     if (!store) throw storageUnavailable();
@@ -160,10 +198,16 @@ export class StorageService extends PrefixedStorage {
     @Inject(ExtensionRegistry) registry: ExtensionRegistry,
     @Inject(KernelDb) db: KernelDb,
   ) {
+    const selected = () =>
+      registry
+        .list("object-store")
+        .find((entry) => entry.capability === OBJECT_STORE_EXTENSION_POINT);
     super({
-      provider: () =>
-        registry.list("object-store").find((e) => e.capability === OBJECT_STORE_EXTENSION_POINT)
-          ?.impl as ObjectStore | undefined,
+      provider: () => selected()?.impl as ObjectStore | undefined,
+      erasureIdentity: () => {
+        const entry = selected();
+        return entry ? JSON.stringify([entry.plugin, entry.version, entry.configHash]) : null;
+      },
       plugins: async () => {
         const rows = await db
           .selectFrom("extension_permission_snapshots")
