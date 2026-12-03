@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
-import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
+import { bodyOf, type Call, json, lastStubRoutes, stubApi as stubFetch } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 
@@ -141,6 +141,27 @@ const rowNames = () =>
     .slice(1)
     .map((r) => r.querySelector(".cb-cell-title-name")?.textContent);
 const tableRow = (name: string) => screen.getByRole("row", { name: new RegExp(name) });
+
+function stubApi(routes: Parameters<typeof stubFetch>[0]) {
+  const list = routes["GET /api/v1/admin/extensions"];
+  if (!list) throw new Error("The extension list fixture is required");
+  return stubFetch({
+    "GET /api/v1/admin/extensions/counts/orgs": async (call) => {
+      const names = new URL(call.url, "http://localhost").searchParams.get("names")?.split(",");
+      const { extensions } = (await (await list(call)).json()) as { extensions: View[] };
+      return json(200, {
+        counts: extensions
+          .filter((extension) => names?.includes(String(extension.name)))
+          .map(({ name, enabledOrgs = 0, orgsNeedingConfig }) => ({
+            name,
+            enabledOrgs,
+            orgsNeedingConfig,
+          })),
+      });
+    },
+    ...routes,
+  });
+}
 
 /** The extension list and, for a Sheet, the deployment config of each (no platform guides). */
 function listRoutes(extensions: View[]) {
