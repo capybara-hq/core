@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { loadCliObjectStore } from "../../src/catalog/cli.js";
 import type { PermissionSnapshot } from "../../src/extensions/approvals.js";
 import type { ExtensionCli } from "../../src/extensions/cli.js";
@@ -71,7 +72,7 @@ async function cliOf(
   autoApprove = false,
   installed: Installed[] = [],
 ): Promise<Parameters<typeof loadCliObjectStore>[0]> {
-  const inspected = await ExtensionHost.inspect(plugins);
+  const inspected = await ExtensionHost.inspect(plugins, { [KERNEL_FIXTURE_TRUST]: true });
   const packages = new Map(installed.map((i) => [i.desired.sha256, i.bytes]));
   const packageSet = async (sha256: string) =>
     permissionSetOfPackage(

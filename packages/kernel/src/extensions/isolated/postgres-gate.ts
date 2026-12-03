@@ -150,7 +150,7 @@ function forwardSession(
   let closing: Promise<void> | undefined;
   const backendKey = new BackendKey();
   const stop = () => {
-    void close();
+    void close().catch(() => undefined);
   };
   const age = setTimeout(stop, MAX_AGE_MS);
   const startup = setTimeout(stop, STARTUP_MS);
@@ -223,6 +223,7 @@ export async function startPostgresGate(options: PostgresGateOptions): Promise<P
     const close = forwardSession(client, options, () => sessions.delete(close));
     sessions.add(close);
   });
+  server.maxConnections = MAX_CONNECTIONS;
   let stopping: Promise<void> | undefined;
   const abort = () => {
     void close().catch(() => undefined);
@@ -260,6 +261,7 @@ export async function startPostgresGate(options: PostgresGateOptions): Promise<P
     const socket = join(directory, name);
     server.listen(socket);
     await once(server, "listening");
+    server.on("error", abort);
     await chmod(socket, 0o666);
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) throw new Error("PostgreSQL gate admission cancelled");

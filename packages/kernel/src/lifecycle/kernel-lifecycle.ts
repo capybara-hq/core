@@ -10,7 +10,6 @@ import {
 import type { Redis } from "ioredis";
 import { type Kysely, sql } from "kysely";
 import type { KernelAppOptions } from "../app.js";
-import { KERNEL_FIXTURE_TRUST } from "../app.js";
 import { MarketplacesService } from "../catalog/marketplaces.service.js";
 import { PluginImport } from "../catalog/plugin-import.js";
 import { PlatformPluginUpdater } from "../catalog/plugin-upgrade.js";
@@ -62,7 +61,7 @@ import { WorkerRole } from "../roles/worker-role.js";
 import { UsageReporter } from "../runtime/usage-report.js";
 import { PermissionConfigPublication } from "../sandbox/permission-config-publication.js";
 import { sandboxConfigWarnings } from "../sandbox/sandbox.service.js";
-import { KERNEL_APP_OPTIONS } from "./tokens.js";
+import { KERNEL_APP_OPTIONS, KERNEL_FIXTURE_TRUST } from "./tokens.js";
 
 /**
  * The stop phase budgets. Each phase waits `min(its budget, what is left of the total)`, where the

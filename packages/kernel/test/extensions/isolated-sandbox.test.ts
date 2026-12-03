@@ -24,6 +24,7 @@ let options: Record<string, unknown>;
 let securityOptions: string[];
 let imageVolumes: Record<string, object> | null;
 let createWarning: string[];
+let unsuccessfulRemovals: number;
 
 function dockerFrame(type: number, value: string): Buffer {
   const bytes = Buffer.from(value);
@@ -46,6 +47,7 @@ beforeEach(async () => {
   securityOptions = ["name=userns", "name=seccomp,profile=builtin", "name=cgroupns"];
   imageVolumes = null;
   createWarning = [];
+  unsuccessfulRemovals = 0;
   postgres = createSocket();
   postgres.listen(postgresSocket);
   daemon = createServer(async (req, res) => {
@@ -78,8 +80,13 @@ beforeEach(async () => {
       attached?.write(Buffer.concat([stdout.subarray(4), dockerFrame(2, "diagnostic")]));
       res.writeHead(204).end();
     } else if (req.method === "DELETE") {
-      attached?.end();
-      res.writeHead(204).end();
+      if (unsuccessfulRemovals > 0) {
+        unsuccessfulRemovals--;
+        res.writeHead(500).end();
+      } else {
+        attached?.end();
+        res.writeHead(204).end();
+      }
     } else {
       res.writeHead(404).end();
     }
@@ -198,6 +205,16 @@ describe("isolated extension OCI runner", () => {
     const running = await start(false);
     expect(options.HostConfig).toMatchObject({ Mounts: [{ Target: "/app/extension" }] });
     await running.close();
+  });
+
+  it("retries failed removal without reopening the private transport", async () => {
+    const running = await start();
+    unsuccessfulRemovals = 1;
+    await expect(running.close()).rejects.toThrow();
+    await running.exited;
+    await Promise.all([running.close(), running.close()]);
+    expect(requests.filter((r) => r.startsWith("DELETE"))).toHaveLength(2);
+    expect(requests.filter((r) => r.startsWith("ATTACH"))).toHaveLength(1);
   });
 
   it("removes a stopped container when the daemon warns about resource limits", async () => {

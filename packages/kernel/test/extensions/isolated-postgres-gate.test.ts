@@ -11,6 +11,8 @@ let upstream: ReturnType<typeof createServer>;
 let gate: Awaited<ReturnType<typeof startPostgresGate>>;
 let startupMessages: string[];
 let activeUpstream: Set<Socket>;
+let backendKey: Buffer | undefined;
+let cancelled: Buffer[];
 
 const LOGIN = "extension_alpha";
 const DB = "capybara";
@@ -28,13 +30,21 @@ beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "cap-pg-gate-"));
   const upstreamSocket = join(directory, ".s.PGSQL.5432");
   startupMessages = [];
+  cancelled = [];
+  backendKey = undefined;
   activeUpstream = new Set();
   upstream = createServer((socket) => {
     activeUpstream.add(socket);
     socket.once("close", () => activeUpstream.delete(socket));
     socket.once("data", (bytes) => {
+      if (bytes.length === 16 && bytes.readUInt32BE(4) === 80877102) {
+        cancelled.push(bytes.subarray(8));
+        socket.end();
+        return;
+      }
       startupMessages.push(bytes.subarray(8).toString());
-      socket.write("connected");
+      if (backendKey) socket.write(backendKey);
+      else socket.write("connected");
     });
   });
   upstream.listen(upstreamSocket);
@@ -107,4 +117,16 @@ it("bounds live connections to the child lane", async () => {
   const third = createConnection(gate.socket);
   await once(third, "close");
   expect(activeUpstream.size).toBe(2);
+});
+
+it("cancels only the backend key captured on a child's already-approved connection", async () => {
+  const key = Buffer.from([0, 0, 0, 42, 1, 2, 3, 4]);
+  backendKey = Buffer.concat([Buffer.from([75, 0, 0, 0, 12]), key]);
+  const socket = await connect();
+  const ready = once(socket, "data");
+  socket.write(allowed());
+  expect(Buffer.from((await ready)[0])).toEqual(backendKey);
+  expect(cancelled).toEqual([]);
+  await gate.close();
+  expect(cancelled).toEqual([key]);
 });

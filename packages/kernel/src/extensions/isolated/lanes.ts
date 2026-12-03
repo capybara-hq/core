@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { canonicalJson } from "../../tools/canonical-json.js";
+import { type PostgresGate, startPostgresGate } from "./postgres-gate.js";
 import {
   createRpcBudget,
   IsolatedRpcError,
@@ -8,18 +9,25 @@ import {
   type RpcBudget,
   RpcByteChunk,
 } from "./rpc.js";
-import { type ExtensionSandboxOptions, startExtensionSandbox } from "./sandbox.js";
+import {
+  type ExtensionSandboxOptions,
+  ExtensionSandboxUnconfirmedCleanupError,
+  startExtensionSandbox,
+} from "./sandbox.js";
 
 export const MAX_ISOLATED_LANES = 4;
 const IDLE_MS = 60_000;
 const ADMISSION_TIMEOUT_MS = 15_000;
 const MAX_CALLS = 32;
 
+export type ServingRole = "api" | "worker" | "gateway";
+
 type InvocationMode = "org" | "deployment" | "setupCheck";
 
 export interface Invocation {
   orgId?: string | undefined;
   mode: InvocationMode;
+  role?: ServingRole;
   config?: unknown;
   signal?: AbortSignal | undefined;
   toolCall?: unknown;
@@ -37,11 +45,13 @@ export interface IsolatedLaneOptions {
   entry: string;
   manifest: StaticExtensionManifest;
   configSchemas?: unknown;
-  credential: { login: string; url: string };
+  credential: { login: string; url: string; database: string };
+  socketDir: string;
   rls: "off" | "scoped" | "enforce";
   signal: AbortSignal;
   broker: BrokerCall;
   quota: IsolatedExtensionQuota;
+  cleanupFault: () => void;
 }
 
 export class IsolatedExtensionQuota {
@@ -90,6 +100,20 @@ function envelope(value: unknown) {
   return value as Record<string, unknown>;
 }
 
+async function waitForLane(opening: Promise<Lane>, signal: AbortSignal): Promise<Lane> {
+  if (signal.aborted) throw new IsolatedRpcError("cancelled");
+  let abort = () => {};
+  const interrupted = new Promise<never>((_resolve, reject) => {
+    abort = () => reject(new IsolatedRpcError("cancelled"));
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    return await Promise.race([opening, interrupted]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 /** Owns only this revision's authenticated pipes, lanes and live invocation handles. */
 export class IsolatedLanes {
   private closed = false;
@@ -121,13 +145,14 @@ export class IsolatedLanes {
     const callSignal = AbortSignal.any([
       controller.signal,
       this.shutdown.signal,
+      AbortSignal.timeout(60_000),
       ...(scope.signal ? [scope.signal] : []),
     ]);
     try {
       lane =
         scope.mode === "setupCheck"
           ? await this.start(scope.mode, scope.orgId, scope.signal)
-          : await this.get(scope.mode, scope.orgId);
+          : await waitForLane(this.get(scope.mode, scope.orgId, scope.role), callSignal);
       clearTimeout(lane.timer);
       lane.calls++;
       lane.invocations.set(invocation, { ...scope, signal: callSignal, cleanup });
@@ -142,7 +167,7 @@ export class IsolatedLanes {
         error instanceof IsolatedRpcError &&
         (error.code === "deadline" || error.code === "cancelled")
       )
-        await lane.close();
+        void lane.close().catch(() => this.options.cleanupFault());
       throw error;
     } finally {
       controller.abort();
@@ -153,26 +178,40 @@ export class IsolatedLanes {
       if (lane) {
         lane.invocations.delete(invocation);
         lane.calls--;
-        if (scope.mode === "setupCheck") await lane.close();
-        else if (lane.calls === 0) {
-          const active = lane;
-          lane.timer = setTimeout(() => void active.close(), IDLE_MS);
-          lane.timer.unref();
-        }
+        if (scope.mode === "setupCheck") void lane.close().catch(() => this.options.cleanupFault());
+        else if (lane.calls === 0) this.evictWhenIdle(lane);
       }
       release();
     }
   }
 
-  private get(mode: "org" | "deployment", orgId?: string): Promise<Lane> {
-    const key = orgId === undefined ? "deployment" : `org:${orgId}`;
+  private get(mode: "org" | "deployment", orgId?: string, role?: ServingRole): Promise<Lane> {
+    if (!role) return Promise.reject(new IsolatedRpcError("refused"));
+    const key = JSON.stringify([role, mode, orgId]);
     const existing = this.lanes.get(key);
     if (existing) return existing;
     const opening = this.start(mode, orgId, undefined, () => {
       if (this.lanes.get(key) === opening) this.lanes.delete(key);
     });
     this.lanes.set(key, opening);
+    void opening.then(
+      (lane) => {
+        if (lane.calls === 0) this.evictWhenIdle(lane);
+      },
+      () => {
+        if (this.lanes.get(key) === opening) this.lanes.delete(key);
+      },
+    );
     return opening;
+  }
+
+  private evictWhenIdle(lane: Lane): void {
+    clearTimeout(lane.timer);
+    lane.timer = setTimeout(
+      () => void lane.close().catch(() => this.options.cleanupFault()),
+      IDLE_MS,
+    );
+    lane.timer.unref();
   }
 
   private async start(
@@ -190,11 +229,22 @@ export class IsolatedLanes {
     const nonce = randomUUID();
     const invocations = new Map<string, Invocation>();
     let close: (() => Promise<void>) | undefined;
+    let gate: PostgresGate | undefined;
     try {
       const { postgresSocket, ...sandboxOptions } = this.options.sandbox;
+      if (mode === "org") {
+        if (!postgresSocket) throw new IsolatedRpcError("refused");
+        gate = await startPostgresGate({
+          directory: this.options.socketDir,
+          upstreamSocket: postgresSocket,
+          login: this.options.credential.login,
+          database: this.options.credential.database,
+          signal: end,
+        });
+      }
       const sandbox = await startExtensionSandbox({
         ...sandboxOptions,
-        ...(mode === "org" && postgresSocket && { postgresSocket }),
+        ...(gate && { postgresSocket: gate.socket }),
         signal: end,
       });
       let closing: Promise<void> | undefined;
@@ -232,12 +282,23 @@ export class IsolatedLanes {
         closing ??= Promise.resolve().then(async () => {
           invocations.clear();
           rpc.close();
+          removed?.();
+          const closeGate = gate?.close().catch(() => this.options.cleanupFault());
+          let removedSandbox = false;
           try {
             await sandbox.close();
-          } finally {
-            release();
-            removed?.();
+            removedSandbox = true;
+          } catch {
+            try {
+              await sandbox.close();
+              removedSandbox = true;
+            } catch {
+              this.options.cleanupFault();
+            }
           }
+          await closeGate;
+          // An unconfirmed container still owns its process allowance.
+          if (removedSandbox) release();
         });
         return closing;
       };
@@ -251,7 +312,10 @@ export class IsolatedLanes {
             nonce,
             mode,
             ...(orgId && { orgId }),
-            ...(mode === "org" && { db: this.options.credential, rls: this.options.rls }),
+            ...(mode === "org" && {
+              db: { login: this.options.credential.login, url: this.options.credential.url },
+              rls: this.options.rls,
+            }),
           },
           { signal: end, timeoutMs: ADMISSION_TIMEOUT_MS },
         ),
@@ -272,7 +336,9 @@ export class IsolatedLanes {
     } catch (error) {
       if (close) await close().catch(() => {});
       else {
-        release();
+        await gate?.close().catch(() => {});
+        if (error instanceof ExtensionSandboxUnconfirmedCleanupError) this.options.cleanupFault();
+        else release();
         removed?.();
       }
       throw error;

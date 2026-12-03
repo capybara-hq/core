@@ -7,7 +7,7 @@ import {
 } from "@capybara-hq/testing";
 import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { closeKernelApp, createKernelApp } from "../../src/app.js";
+import { closeKernelApp, createKernelApp, KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
@@ -35,6 +35,7 @@ beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   app = await createKernelApp(await prepareRlsTestConfig(KernelConfigSchema.parse(rawConfig())), {
     env: {},
+    [KERNEL_FIXTURE_TRUST]: true,
     logger: createLogger("error", { write: () => {} }),
   });
 });

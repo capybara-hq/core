@@ -1,12 +1,12 @@
 import { fileURLToPath } from "node:url";
 import type { QueryExecutorProvider } from "kysely";
-import { KERNEL_FIXTURE_TRUST, type KernelFixtureTrust } from "./app.js";
 import type { KernelConfig } from "./config/schema.js";
 import { extensionDbIdentity, validateExtensionCredentials } from "./db/extension-db.js";
 import { canMigrateKernel, migrate, verifyMigrations } from "./db/migrator.js";
 import { createDb } from "./db/pool.js";
 import type { PendingExtension } from "./extensions/approvals.js";
 import { ExtensionHost } from "./extensions/host.js";
+import { KERNEL_FIXTURE_TRUST, type KernelFixtureTrust } from "./lifecycle/tokens.js";
 
 /**
  * The kernel migrations directory. `src/` and `dist/` are both one level below the package root,

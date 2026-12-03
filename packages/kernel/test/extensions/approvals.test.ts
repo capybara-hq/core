@@ -3,6 +3,7 @@ import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { createBusSubscriber } from "../../src/ctx/bus.js";
 import type { KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
@@ -52,7 +53,7 @@ const schemaExists = async (schema: string) =>
 
 /** 用 inspect 计算的权限集合直接批准各插件（模拟 `capybara extensions approve`）。 */
 async function approve(...specs: string[]): Promise<void> {
-  for (const p of await ExtensionHost.inspect(specs)) {
+  for (const p of await ExtensionHost.inspect(specs, { [KERNEL_FIXTURE_TRUST]: true })) {
     await approvals().approve(p.manifest.name, p.manifest.version, p.permissions, {
       source: "cli",
     });
@@ -189,7 +190,7 @@ describe("the permission snapshot gate of ExtensionHost.load", () => {
     expect(snap?.version).toBe("0.2.0");
     expect(JSON.stringify(snap?.permissions)).toContain("b.example.com");
     // 并发场景下的兜底：直接调用 refresh 也不会用旧版本覆盖
-    const [v1] = await ExtensionHost.inspect([fx("perm-a")]);
+    const [v1] = await ExtensionHost.inspect([fx("perm-a")], { [KERNEL_FIXTURE_TRUST]: true });
     expect(await approvals().refresh("perm-a", "0.1.0", v1?.permissions as never)).toBe(false);
     expect((await snapshot("perm-a"))?.version).toBe("0.2.0");
     const next = host();
@@ -218,6 +219,7 @@ describe("the permission snapshot gate of ExtensionHost.migrateOnly", () => {
   it("待批准的插件不迁移，经 onPending 报告；autoApprove 时照常迁移", async () => {
     const seen: string[] = [];
     const r = await ExtensionHost.migrateOnly([fx("perm-a")], {
+      [KERNEL_FIXTURE_TRUST]: true,
       dbUrl: deps.dbUrl,
       onPending: (p) => seen.push(...p.map((x) => x.plugin)),
     });
@@ -225,6 +227,7 @@ describe("the permission snapshot gate of ExtensionHost.migrateOnly", () => {
     expect(seen).toEqual(["perm-a"]);
     expect(await schemaExists("plugin_perm_a")).toBe(false);
     const r2 = await ExtensionHost.migrateOnly([fx("perm-a")], {
+      [KERNEL_FIXTURE_TRUST]: true,
       dbUrl: deps.dbUrl,
       autoApprove: true,
     });
@@ -235,7 +238,9 @@ describe("the permission snapshot gate of ExtensionHost.migrateOnly", () => {
 
 describe("ExtensionHost.inspect", () => {
   it("不调用 setup、不需要 Redis：返回拓扑序的清单、目录与权限集合", async () => {
-    const r = await ExtensionHost.inspect([fx("perm-dep"), fx("perm-a"), fx("throws")]);
+    const r = await ExtensionHost.inspect([fx("perm-dep"), fx("perm-a"), fx("throws")], {
+      [KERNEL_FIXTURE_TRUST]: true,
+    });
     expect(r.map((x) => x.manifest.name)).toEqual(["perm-a", "perm-dep", "thrower"]);
     expect(r[0]?.permissions.tables).toEqual(["perm_items"]);
   });

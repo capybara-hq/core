@@ -48,6 +48,13 @@ export class ExtensionSandboxError extends Error {
   override readonly name = "ExtensionSandboxError";
 }
 
+/** The daemon may have accepted create or start before its response arrived. */
+export class ExtensionSandboxUnconfirmedCleanupError extends ExtensionSandboxError {
+  constructor() {
+    super("The isolated sandbox could not be confirmed removed");
+  }
+}
+
 function deadline(signal?: AbortSignal): AbortSignal {
   const timeout = AbortSignal.timeout(ENGINE_TIMEOUT_MS);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -389,24 +396,34 @@ export async function startExtensionSandbox(
         stderr.end();
       });
     await engine.json("POST", `/containers/${id}/start`, [204], undefined, options.signal);
-    let closing: Promise<void> | undefined;
+    let disconnected = false;
+    let removal: Promise<void> | undefined;
     return {
       input: transport,
       output,
       stderr,
       exited,
       close: () => {
-        closing ??= (async () => {
+        if (!disconnected) {
+          disconnected = true;
           stop.abort();
           transport.destroy();
-          await engine.remove(id);
-        })();
-        return closing;
+        }
+        removal ??= engine.remove(id).catch((error: unknown) => {
+          // A transport disconnection does not confirm removal. Keep the same identity for retry.
+          removal = undefined;
+          throw error;
+        });
+        return removal;
       },
     };
   } catch (error) {
     channel?.destroy();
-    await engine.remove(id).catch(() => undefined);
+    try {
+      await engine.remove(id);
+    } catch {
+      throw new ExtensionSandboxUnconfirmedCleanupError();
+    }
     throw error;
   }
 }

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import {
+  assertIsolatedToolSchema,
   isolatedDeploymentSchema,
   isTrustedPublisherRevision,
 } from "../../src/extensions/isolated/admission.js";
@@ -38,4 +39,25 @@ it("validates declarative config and refuses arbitrary patterns, references and 
       "Unsupported isolated extension config schema",
     );
   }
+});
+
+it("refuses executable or recursive tool schema features before kernel registration", () => {
+  expect(() =>
+    assertIsolatedToolSchema({
+      type: "object",
+      properties: { plain: { type: "string", pattern: "word" } },
+    }),
+  ).toThrow("Unsupported isolated extension tool schema");
+  expect(() =>
+    assertIsolatedToolSchema({
+      type: "object",
+      properties: { nested: { $ref: "#" } },
+    }),
+  ).toThrow("Unsupported isolated extension tool schema");
+  expect(() =>
+    assertIsolatedToolSchema({
+      type: "object",
+      properties: { name: { type: "string", minLength: 1 } },
+    }),
+  ).not.toThrow();
 });

@@ -7,6 +7,7 @@ import { startPostgresContainer, startTestRedis, type TestContainer } from "@cap
 import { sql } from "kysely";
 import postgres from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { extensionDbIdentity, extensionDbPool } from "../../src/db/extension-db.js";
 import { transferKnownExtensionSchemas } from "../../src/db/extension-schema-transfer.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
@@ -127,6 +128,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
           extensions: [fixture],
         },
       ),
+      { [KERNEL_FIXTURE_TRUST]: true },
     );
     await sql`create table public.operator_private (id int)`.execute(admin);
   });

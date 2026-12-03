@@ -814,6 +814,36 @@ other plugins) go through the catalog:
 - **Packages in the pre-0.1.0 format** are refused with a message asking to repack them with
   `capybara-plugin pack` (`pnpm pack-plugin <dir>` in a core checkout).
 
+
+### Supervised third-party extensions
+
+Third-party executable plugins require the Linux extension runner and dedicated PostgreSQL roles.
+Build the runtime from the same core revision as the kernel and load it into a dedicated local
+Docker Engine with cgroup v2 and either rootless isolation or user namespace remapping.
+
+```sh
+docker build -f docker/kernel.Dockerfile --target extension-runtime -t capybara-extension-runtime .
+docker image inspect --format '{{.Id}}' capybara-extension-runtime
+```
+
+Use the local image ID and the following kernel configuration fields.
+
+- `extensionHost.isolation.dockerSocket` is the supervisor's local Engine socket. Keep this socket
+  in the trusted kernel control plane.
+- `extensionHost.isolation.image` is the immutable image ID.
+- `extensionHost.isolation.socketDir` is a short absolute directory writable by the kernel
+  and visible at the same path to the daemon. The kernel creates private per-lane socket paths.
+- `extensionHost.isolation.postgresSocket` is the upstream PostgreSQL Unix socket on the same
+  database as the dedicated logins. The kernel verifies that database and mounts only its
+  per-lane gateway socket into each workload.
+- `extensionHost.dir` must be visible to the daemon at the same absolute path. The mapped
+  sandbox user needs read access to the verified package tree.
+
+Provision each dedicated login and schema with the tenancy operator procedure before activation.
+Without a healthy supervisor or a verified dedicated database identity, third-party code remains
+unavailable. The bundled bootstrap pins and verified official marketplace packages run through
+the existing trusted path.
+
 ## IM channels: files
 
 When an agent delivers a file in a conversation reached through an IM channel whose plugin implements

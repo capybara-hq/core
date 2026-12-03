@@ -11,6 +11,7 @@ import {
 import { Redis } from "ioredis";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { KERNEL_FIXTURE_TRUST } from "../src/app.js";
 import type { ConfigSource } from "../src/config/load.js";
 import {
   type KernelConfig,
@@ -54,7 +55,7 @@ async function migrateFixture(config: KernelConfig, opts?: Parameters<typeof mig
   const runtime = await prepareRlsTestConfig(config, opts?.resolveFrom);
   return migrateAll(
     { ...runtime, db: { ...runtime.db, migrationUrl: await testMigrationUrl(config.db.url) } },
-    opts,
+    { [KERNEL_FIXTURE_TRUST]: true, ...opts },
   );
 }
 

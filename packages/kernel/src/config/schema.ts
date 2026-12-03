@@ -560,6 +560,15 @@ export const KernelConfigSchema = z.strictObject({
                 description: "Local immutable image ID of the isolated extension runtime.",
               }),
             ),
+          socketDir: z
+            .string()
+            .min(1)
+            .meta(
+              meta({
+                description:
+                  "Short absolute directory shared with the supervisor daemon for private per-lane PostgreSQL sockets.",
+              }),
+            ),
           postgresSocket: z
             .string()
             .min(1)

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ExtensionContext, Lease, TriggerEvent } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import type { KernelExtensionContext } from "../../ctx/create-ctx.js";
@@ -44,7 +44,7 @@ class Handles {
       entries = new Map();
       this.owners.set(scope, entries);
     }
-    if (entries.size >= STREAMS_PER_CALL) {
+    if (scope.signal?.aborted || entries.size >= STREAMS_PER_CALL) {
       void Promise.resolve()
         .then(close)
         .catch(() => {});
@@ -134,6 +134,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
   type Upload = {
     writer: WritableStreamDefaultWriter<Uint8Array>;
     result: ReturnType<ExtensionContext["storage"]["put"]>;
+    writing: boolean;
   };
   const own = (org: string, supplied: unknown) => {
     if (org !== supplied) return refuse();
@@ -190,7 +191,31 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     "bus.publish": ([topic, payload], org) =>
       ctx.bus.publish(string(topic), { orgId: org, payload }),
 
-    "queue.add": unary("queue", "add"),
+    "queue.add": ([name, data, opts], org) => {
+      const queue = string(name);
+      if (!ctx.hasEffectQueue(queue)) return refuse();
+      const { jobId, delayMs } = z
+        .strictObject({
+          jobId: z.string().min(1).max(256).optional(),
+          delayMs: z
+            .number()
+            .int()
+            .min(0)
+            .max(365 * 24 * 60 * 60 * 1_000)
+            .optional(),
+        })
+        .parse(opts ?? {});
+      const scopedId =
+        jobId === undefined
+          ? undefined
+          : createHash("sha256")
+              .update(JSON.stringify([org, jobId]))
+              .digest("hex");
+      return ctx.queue.add(queue, data, {
+        ...(scopedId && { jobId: scopedId }),
+        ...(delayMs !== undefined && { delayMs }),
+      });
+    },
     "ui.invalidate": unary("ui", "invalidate", "object"),
     "agents.usableBy": unary("agents", "usableBy", "object"),
     "conversations.bySubject": unary("conversations", "bySubject", "object"),
@@ -289,16 +314,24 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         ...(scope.signal && { signal: scope.signal }),
       });
       void result.catch(() => {});
-      return uploads.add<Upload>(scope, { writer, result }, () => writer.abort());
+      return uploads.add<Upload>(scope, { writer, result, writing: false }, () => writer.abort());
     },
-    "storage.write": ([id, chunk], _org, scope) =>
-      uploads
-        .get<Upload>(scope, id)
-        .writer.write(
-          chunk instanceof Uint8Array && chunk.length <= CHUNK_BYTES ? chunk : refuse(),
-        ),
+    "storage.write": async ([id, chunk], _org, scope) => {
+      const upload = uploads.get<Upload>(scope, id);
+      if (upload.writing || !(chunk instanceof Uint8Array) || chunk.length > CHUNK_BYTES) {
+        return refuse();
+      }
+      upload.writing = true;
+      try {
+        await upload.writer.write(chunk);
+      } finally {
+        upload.writing = false;
+      }
+    },
     "storage.finishPut": async ([id], _org, scope) => {
       const upload = uploads.get<Upload>(scope, id);
+      if (upload.writing) return refuse();
+      upload.writing = true;
       await upload.writer.close();
       try {
         return await upload.result;
@@ -356,7 +389,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         const now = performance.now();
         if (now - loggedAt >= 1_000) {
           loggedAt = now;
-          ctx.log.debug("Isolated extension log event", { level: name.slice(4) });
+          ctx.log.info("Isolated extension log event", { level: name.slice(4) });
         }
         return;
       }

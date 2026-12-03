@@ -83,7 +83,7 @@ async function installLibrary(nm: string, name: string, pkgDir: string): Promise
 
 const LOAD_TEST = `import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { ExtensionHost } from "@capybara-hq/kernel";
+import { ExtensionHost, KERNEL_FIXTURE_TRUST } from "@capybara-hq/kernel";
 import { expect, it } from "vitest";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -95,12 +95,12 @@ it("resolves model-fake by package name", () => {
 });
 
 it("loads model-fake by package name", async () => {
-  const r = await ExtensionHost.inspect(["${MODEL_FAKE}"], { resolveFrom: root });
+  const r = await ExtensionHost.inspect(["${MODEL_FAKE}"], { resolveFrom: root, [KERNEL_FIXTURE_TRUST]: true });
   expect(r.map((x) => x.manifest.name)).toEqual(["model-fake"]);
 });
 
 it("loads a TypeScript plugin by path", async () => {
-  const r = await ExtensionHost.inspect([root + "plugins/demo/src/index.ts"], { resolveFrom: root });
+  const r = await ExtensionHost.inspect([root + "plugins/demo/src/index.ts"], { resolveFrom: root, [KERNEL_FIXTURE_TRUST]: true });
   expect(r.map((x) => x.manifest.name)).toEqual(["demo"]);
 });
 `;

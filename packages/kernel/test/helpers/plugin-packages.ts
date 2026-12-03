@@ -1,16 +1,17 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import {
   type BootstrapEntry,
   type BootstrapManifest,
   bootstrapFileName,
+  configJsonSchema,
   defineExtension,
   type ExtensionManifest,
   PLUGIN_MANIFEST_FILE,
@@ -25,6 +26,40 @@ import { pack as tarPack } from "tar-stream";
 import { readPluginPackage } from "../../src/catalog/plugin-package.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
+
+/** CLI review must use the package metadata without evaluating the server entry. */
+export async function writeStaticReviewFixture(entry: string, root: string): Promise<string> {
+  const { default: manifest } = (await import(pathToFileURL(entry).href)) as {
+    default: ExtensionManifest;
+  };
+  const path = join(root, PLUGIN_MANIFEST_FILE);
+  await mkdir(dirname(path), { recursive: true });
+  if (manifest.migrations) {
+    await cp(resolve(dirname(entry), manifest.migrations), join(root, "migrations"), {
+      recursive: true,
+    });
+  }
+  const schema = manifest.config?.deployment;
+  await writeFile(
+    path,
+    JSON.stringify({
+      schemaVersion: 1,
+      name: manifest.name,
+      version: manifest.version,
+      publisher: "Test fixtures",
+      description: "A repository test fixture",
+      extension: {
+        entry: "./index.mjs",
+        manifest: staticManifestOf(manifest),
+        ...(manifest.migrations && { migrations: "./migrations" }),
+        ...(schema && { configSchemas: { deployment: configJsonSchema(schema) } }),
+      },
+    }),
+  );
+  const packed = join(root, "index.mjs");
+  await writeFile(packed, 'throw new Error("CLI review evaluated a plugin entry");\n');
+  return packed;
+}
 
 /** 用 tar-stream 拼一个 gzip 后的 tar（文件条目都在 `package/` 下由调用方写明）。 */
 export async function tgz(entries: { name: string; data: string | Buffer }[]): Promise<Uint8Array> {

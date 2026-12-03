@@ -23,7 +23,7 @@ import { Inject, Injectable, Optional } from "@nestjs/common";
 import { ModuleRef } from "@nestjs/core";
 import type { Redis } from "ioredis";
 import type { core, z } from "zod";
-import { KERNEL_FIXTURE_TRUST, type KernelAppOptions, type KernelFixtureTrust } from "../app.js";
+import type { KernelAppOptions } from "../app.js";
 import { TRIGGER_EVENTS_BACKEND } from "../automations/events/token.js";
 import {
   changedPaths,
@@ -72,7 +72,11 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_LOGGER, KEYRING, REDIS, REDIS_SUBSCRIBER } from "../infra/tokens.js";
-import { KERNEL_APP_OPTIONS } from "../lifecycle/tokens.js";
+import {
+  KERNEL_APP_OPTIONS,
+  KERNEL_FIXTURE_TRUST,
+  type KernelFixtureTrust,
+} from "../lifecycle/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { ModelEmbeddings } from "../models/embeddings.js";
 import { ModelImages } from "../models/images.js";
@@ -311,6 +315,7 @@ async function packageNameOf(dir: string): Promise<string | undefined> {
 
 /** One item of {@link ExtensionHost.inspect}. */
 export interface InspectedExtension {
+  isolated?: true;
   /** Always `config`: the startup config `extensions` list. */
   source: "config";
   manifest: ExtensionManifest;
@@ -594,7 +599,7 @@ export class ExtensionHost {
     },
   ): Promise<{ plugin: string; schema: string; applied: string[] }[]> {
     const from = resolvePath(opts.resolveFrom ?? process.cwd());
-    const entries = await importEntries(specifiers, from, opts[KERNEL_FIXTURE_TRUST] === true);
+    const entries = await importEntries(specifiers, from, opts[KERNEL_FIXTURE_TRUST] !== undefined);
     const dirs = new Map(entries.map((e) => [e.manifest.name, e.dir]));
     const isolation = new Map(
       entries.flatMap((e) => (e.isolated ? [[e.manifest.name, e.isolated] as const] : [])),
@@ -666,7 +671,7 @@ export class ExtensionHost {
     const entries = await importEntries(
       specifiers,
       resolvePath(opts.resolveFrom ?? process.cwd()),
-      opts[KERNEL_FIXTURE_TRUST] === true,
+      opts[KERNEL_FIXTURE_TRUST] !== undefined,
     );
     return new Set(entries.map((e) => e.manifest.name));
   }
@@ -680,7 +685,7 @@ export class ExtensionHost {
     opts: KernelFixtureTrust & { resolveFrom?: string } = {},
   ): Promise<InspectedExtension[]> {
     const from = resolvePath(opts.resolveFrom ?? process.cwd());
-    const entries = await importEntries(specifiers, from, opts[KERNEL_FIXTURE_TRUST] === true);
+    const entries = await importEntries(specifiers, from, opts[KERNEL_FIXTURE_TRUST] !== undefined);
     const dirs = new Map(entries.map((e) => [e.manifest.name, e.dir]));
     const isolation = new Map(
       entries.flatMap((e) => (e.isolated ? [[e.manifest.name, e.isolated] as const] : [])),
@@ -694,9 +699,19 @@ export class ExtensionHost {
     const out: InspectedExtension[] = [];
     for (const manifest of ordered) {
       const dir = dirs.get(manifest.name) as string;
+      const source = isolation.get(manifest.name);
+      let inspected = manifest;
+      if (source) {
+        try {
+          inspected = isolatedManifestOf(source.section);
+        } catch {
+          // The static permission review remains available for an inadmissible config schema.
+        }
+      }
       out.push({
         source: "config",
-        manifest,
+        ...(source && { isolated: true }),
+        manifest: inspected,
         dir,
         permissions: sets.get(manifest.name) as PermissionSet,
         displayName: (await declaredDisplayName(dir, manifest.name)).displayName ?? null,
@@ -1042,7 +1057,7 @@ export class ExtensionHost {
     const entries = await importEntries(
       p.config ?? [],
       this.resolveFrom,
-      this.options[KERNEL_FIXTURE_TRUST] === true,
+      this.options[KERNEL_FIXTURE_TRUST] !== undefined,
     );
     for (const { manifest, isolated } of entries) {
       if (isolated) this.declaredIsolation.set(manifest.name, isolated);
@@ -1337,9 +1352,11 @@ export class ExtensionHost {
       if (this.closed) throw new Error(CLOSED_DURING_LOAD);
       let tier: ExtensionTier = "refused";
       try {
-        tier = this.options[KERNEL_FIXTURE_TRUST]
-          ? "trusted"
-          : ((await loader.tier?.(d)) ?? "isolated");
+        const fixtures = this.options[KERNEL_FIXTURE_TRUST];
+        tier =
+          fixtures === true || fixtures?.installDigests.includes(d.sha256)
+            ? "trusted"
+            : ((await loader.tier?.(d)) ?? "isolated");
       } catch {
         this.log.warn("Extension revision integrity could not be verified", { plugin: d.name });
       }
@@ -2438,18 +2455,45 @@ export class ExtensionHost {
               .executeTakeFirst();
             if (!desired || desired.sha256 !== spec.sha256) return false;
           }
-          return orgId === undefined || (await this.enabledPlugins(orgId)).has(name);
+          const org =
+            orgId === undefined
+              ? undefined
+              : await db
+                  .selectFrom("orgs")
+                  .select("id")
+                  .where("id", "=", orgId)
+                  .where("deleted_at", "is", null)
+                  .executeTakeFirst();
+          const enabled =
+            orgId === undefined ||
+            (org !== undefined && (await this.enabledPlugins(orgId)).has(name));
+          return enabled && !this.closed && this.registry.current(name) === active;
         };
         const declared = spec.manifest.permissions?.network ?? [];
         manifest = await isolatedRevision({
           manifest,
           section: spec.isolated.section,
           identity,
-          sandbox: { ...isolation, packageRoot: spec.isolated.root },
+          sandbox: {
+            dockerSocket: isolation.dockerSocket,
+            image: isolation.image,
+            postgresSocket: isolation.postgresSocket,
+            packageRoot: spec.isolated.root,
+          },
+          socketDir: isolation.socketDir,
           runtimeUrl: this.config.get().db.url,
           signal: this.abort.signal,
           quota,
+          cleanupFault: () => {
+            this.log.error("Isolated extension sandbox removal could not be confirmed", {
+              plugin: name,
+            });
+            void this.status
+              .note(name, "Isolated sandbox cleanup could not be confirmed")
+              .catch(() => {});
+          },
           rls: this.config.get().db.rls,
+          roles: this.config.get().roles,
           effective: (orgId) => this.effective.get(orgId, name),
           broker: {
             plugin: name,

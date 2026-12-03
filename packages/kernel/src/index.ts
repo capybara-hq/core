@@ -2,6 +2,7 @@ export { SetupService } from "./admin/setup.service.js";
 export {
   closeKernelApp,
   createKernelApp,
+  KERNEL_FIXTURE_TRUST,
   type KernelAppOptions,
   kernelAppHttp,
   kernelAppPort,

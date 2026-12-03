@@ -14,7 +14,11 @@ import {
 } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 // 内核测试的插件包夹具（生命周期用的 life 插件）
-import { legacyTgz, lifePkg } from "../../../packages/kernel/test/helpers/plugin-packages.js";
+import {
+  legacyTgz,
+  lifePkg,
+  writeStaticReviewFixture,
+} from "../../../packages/kernel/test/helpers/plugin-packages.js";
 import { parseInstallTarget } from "../src/commands/extensions.js";
 import { runCli, runCliInProcess } from "./support/cli.js";
 
@@ -34,14 +38,38 @@ const UI_A_EMBED = kernelFixture("ui-a-embed");
 const SANDBOX_FAKE = kernelFixture("device-fake");
 /** An object store declared in the config list: reviewed like any config-declared extension. */
 const OBJECT_STORE = fakeExtensionEntry("fake-object-store");
+const BAD_CONFIG = kernelFixture("badconfig");
 
 let pg: TestContainer;
+let staticFixtureRoot: string;
+const staticFixtures = new Map<string, string>();
 
 beforeAll(async () => {
   pg = await startTestPostgres();
+  staticFixtureRoot = await mkdtemp(join(tmpdir(), "capybara-cli-static-fixtures-"));
+  await Promise.all(
+    [
+      TOOLS_UI,
+      COUNTER,
+      PERM_A,
+      PERM_DEP,
+      UI_A,
+      UI_A_VIEW,
+      UI_A_EMBED,
+      SANDBOX_FAKE,
+      OBJECT_STORE,
+      BAD_CONFIG,
+    ].map(async (entry, index) => {
+      staticFixtures.set(
+        entry,
+        await writeStaticReviewFixture(entry, join(staticFixtureRoot, String(index))),
+      );
+    }),
+  );
 }, 120_000);
 afterAll(async () => {
   await pg?.stop();
+  if (staticFixtureRoot) await rm(staticFixtureRoot, { recursive: true, force: true });
 });
 
 /** 测试库的环境变量：剥掉父进程的 CAPYBARA_*，Redis 给不可达地址（extensions 命令不应连接它）。 */
@@ -58,7 +86,13 @@ function testEnv(
     CAPYBARA_DB__URL: pg.url,
     CAPYBARA_REDIS__URL: redisUrl,
     CAPYBARA_MASTER_KEY: Buffer.alloc(32, 7).toString("base64"),
-    CAPYBARA_EXTENSIONS: JSON.stringify(plugins),
+    CAPYBARA_EXTENSIONS: JSON.stringify(
+      plugins.map((entry) => {
+        const fixture = staticFixtures.get(entry);
+        if (!fixture) throw new Error("Use a packaged CLI review fixture");
+        return fixture;
+      }),
+    ),
   };
 }
 
@@ -453,10 +487,8 @@ describe("capybara extensions install / enable / disable / uninstall（运行中
 });
 
 describe("capybara extensions review：部署配置问题（C10）", () => {
-  const BADCONFIG = kernelFixture("badconfig");
-
   it("缺必填字段时列出路径与说明（不含值）；PG 里补上后不再列出", async () => {
-    const r = await run(["extensions", "review"], "", [BADCONFIG]);
+    const r = await run(["extensions", "review"], "", [BAD_CONFIG]);
     expect(r.code, r.stderr).toBe(0);
     expect(r.stdout).toContain("badconfig 0.1.0: not loaded until its deployment config is fixed:");
     expect(r.stdout).toContain("  ! port: expected number");
@@ -471,7 +503,7 @@ describe("capybara extensions review：部署配置问题（C10）", () => {
     } finally {
       await raw.destroy();
     }
-    const after = await run(["extensions", "review"], "", [BADCONFIG]);
+    const after = await run(["extensions", "review"], "", [BAD_CONFIG]);
     expect(after.code, after.stderr).toBe(0);
     expect(after.stdout).not.toContain("badconfig 0.1.0: not loaded");
   }, 60_000);

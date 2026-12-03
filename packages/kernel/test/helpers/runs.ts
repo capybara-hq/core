@@ -116,10 +116,10 @@ export async function prepareRlsTestConfig(
 ): Promise<KernelConfig> {
   if (process.env.CAPYBARA_TEST_RLS === "enforce" && config.extensions.length > 0) {
     await registerTestExtensionNames(
-      await ExtensionHost.declaredNames(
-        config.extensions,
-        resolveFrom === undefined ? {} : { resolveFrom },
-      ),
+      await ExtensionHost.declaredNames(config.extensions, {
+        [KERNEL_FIXTURE_TRUST]: true,
+        ...(resolveFrom !== undefined && { resolveFrom }),
+      }),
     );
   }
   return { ...config, db: await prepareRlsTestDb(config.db) };

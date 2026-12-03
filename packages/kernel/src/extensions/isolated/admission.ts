@@ -165,6 +165,15 @@ export function isolatedDeploymentSchema(input: unknown): z.ZodType {
   return compile(input, 0);
 }
 
+/** The kernel must never compile executable or unbounded schema features from a child. */
+export function assertIsolatedToolSchema(input: unknown): void {
+  try {
+    isolatedDeploymentSchema(input);
+  } catch {
+    throw new Error("Unsupported isolated extension tool schema");
+  }
+}
+
 export function assertIsolatedSection(section: PluginExtensionSection): void {
   const { manifest, client } = section;
   const permissions = manifest.permissions;

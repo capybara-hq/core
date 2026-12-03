@@ -7,7 +7,12 @@ import { SchedulerRegistry } from "@nestjs/schedule";
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { buildKernelApp, closeKernelApp, createKernelApp } from "../../src/app.js";
+import {
+  buildKernelApp,
+  closeKernelApp,
+  createKernelApp,
+  KERNEL_FIXTURE_TRUST,
+} from "../../src/app.js";
 import { BACKGROUND_PRUNE_JOB, BackgroundTaskPollJob } from "../../src/background/poll.job.js";
 import { BackgroundTaskStore } from "../../src/background/store.js";
 import { PLUGIN_SCOPE_QUEUE } from "../../src/catalog/scope-sync.js";
@@ -330,6 +335,7 @@ describe("role modules", () => {
         ),
         {
           env: {},
+          [KERNEL_FIXTURE_TRUST]: true,
           logger: createLogger("info", { write: (l) => lines.push(JSON.parse(l)) }),
         },
       );

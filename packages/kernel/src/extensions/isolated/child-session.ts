@@ -64,7 +64,7 @@ function dbFor(init: ChildInit, plugin: string) {
   if (client.user !== init.db.login || client.host !== "/run/extension-postgres") {
     throw new Error("The isolated database endpoint is invalid");
   }
-  return extensionDbPool({ ...init.db, separate: true }, plugin, {
+  return extensionDbPool({ ...init.db, separate: true, dedicated: true }, plugin, {
     rls: init.rls ?? "enforce",
     extensionPoolMax: 2,
     connectTimeoutMs: 3000,

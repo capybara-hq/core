@@ -8,6 +8,7 @@ import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { createBusSubscriber } from "../../src/ctx/bus.js";
 import { createExtensionContext, type KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
@@ -415,6 +416,7 @@ describe("createExtensionContext rules", () => {
 describe("ExtensionHost.migrateOnly", () => {
   it("只跑迁移、不调用 setup；返回每个有迁移的插件", async () => {
     const r = await ExtensionHost.migrateOnly([fx("fixture"), fx("throws")], {
+      [KERNEL_FIXTURE_TRUST]: true,
       dbUrl: deps.dbUrl,
       autoApprove: true,
     });
@@ -425,6 +427,7 @@ describe("ExtensionHost.migrateOnly", () => {
   it("插件的 secret 不在对象路径叶子上：同样拒绝（不迁移）", async () => {
     await expect(
       ExtensionHost.migrateOnly([fx("fixture2"), fx("secretunion")], {
+        [KERNEL_FIXTURE_TRUST]: true,
         dbUrl: deps.dbUrl,
         autoApprove: true,
       }),
@@ -436,6 +439,7 @@ describe("ExtensionHost.migrateOnly", () => {
   it("依赖解析失败同样报错（不迁移）", async () => {
     await expect(
       ExtensionHost.migrateOnly([fx("fixture"), fx("fixture")], {
+        [KERNEL_FIXTURE_TRUST]: true,
         dbUrl: deps.dbUrl,
         autoApprove: true,
       }),
