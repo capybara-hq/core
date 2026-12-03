@@ -4,6 +4,7 @@ import { TemplateConnectorsProcessor } from "../catalog/template-connectors.proc
 import { ChannelsProcessor } from "../channels/channels.module.js";
 import { ChannelOutbound } from "../channels/outbound.js";
 import type { KernelConfig } from "../config/schema.js";
+import { ExternalCallsProcessor } from "../conversations/external/external-calls.processor.js";
 import { PromptSuggestionQueue } from "../conversations/prompt-suggestions.js";
 import { TitleQueue } from "../conversations/titles.js";
 import { ServiceEventProcessor } from "../device-access/service-events.js";
@@ -74,6 +75,7 @@ export class WorkerRole {
     private readonly templateConnectorsProcessor: TemplateConnectorsProcessor,
     @Inject(ToolWatchProcessor) private readonly toolWatchProcessor: ToolWatchProcessor,
     @Inject(ServiceEventProcessor) private readonly serviceEventProcessor: ServiceEventProcessor,
+    @Inject(ExternalCallsProcessor) private readonly externalCallsProcessor: ExternalCallsProcessor,
   ) {
     this.config = config.get();
   }
@@ -101,6 +103,7 @@ export class WorkerRole {
     this.templateConnectorsProcessor.start();
     // device service events, after the extensions registered their handlers
     this.serviceEventProcessor.start();
+    this.externalCallsProcessor.start();
     this.channelOutbound.startWorker(this.channelsProcessor.worker);
     this.usageReport.startWorker(this.usageProcessor.worker);
     this.titles.startWorker(this.titleProcessor.worker);
@@ -151,6 +154,7 @@ export class WorkerRole {
       this.toolWatchProcessor.close(),
       this.templateConnectorsProcessor.close(),
       this.serviceEventProcessor.close(),
+      this.externalCallsProcessor.close(),
     ]);
   }
 }

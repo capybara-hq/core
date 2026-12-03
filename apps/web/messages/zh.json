@@ -219,6 +219,11 @@
         "empty": "引用的会话还没有消息。请移除它后再试。"
       },
       "reference_self": "不能在会话里引用这个会话本身。请移除这个引用。",
+      "target_unavailable": "这个本地智能体暂时无法使用。请确认它的插件已开启，且已在你的设备上配置好，然后重试。",
+      "target_fields": "这些选项与所选智能体不匹配。请刷新页面后重试。",
+      "external_fields": "本地智能体的会话只接受文字。请移除附件、引用、技能和模型切换后再发送。",
+      "request_not_found": "这个请求已不存在。请刷新会话。",
+      "request_answered": "这个请求已经回答过了。",
       "connector_unavailable": {
         "default": "消息中的连接器不能使用，移除后再试。",
         "not_found": "这个连接器已不存在或已停用",

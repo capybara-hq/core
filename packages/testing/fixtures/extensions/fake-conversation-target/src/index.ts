@@ -10,7 +10,9 @@ import {
  * append an `external_message` (assistant, `"echo: <text>"`, message id `<messageId>-echo`) and an
  * `external_turn` `ended`, then set it `idle`; `answer` appends an `external_message`
  * `"answered <optionId>"` (message id `<requestId>-answer`); `stop` and `deleted` only record.
- * Every call is recorded on the probe ({@link fakeTargetCalls}; in-process kernels only).
+ * Every call is recorded on the probe ({@link fakeTargetCalls}; in-process kernels only);
+ * {@link setFakeTargetOnCall} sees each call's full arguments, {@link setFakeTargetFail} makes
+ * methods throw, {@link fakeTargetConversations} hands out its `ctx.conversations`.
  */
 
 /** One recorded call: the method and its arguments minus `signal`, `config` and `person`. */
@@ -21,6 +23,12 @@ export interface FakeTargetCall {
 
 interface FakeTargetProbe {
   calls: FakeTargetCall[];
+  /** Called at the start of every call with its full arguments (`person` included). */
+  onCall?: ((method: FakeTargetCall["method"], args: Record<string, unknown>) => void) | undefined;
+  /** When set, the named methods throw this message instead of answering. */
+  fail?: Partial<Record<FakeTargetCall["method"], string>> | undefined;
+  /** The extension's `ctx.conversations` (set at setup), for tests that mirror by hand. */
+  conversations?: ConversationsCtx;
 }
 
 function probe(): FakeTargetProbe {
@@ -34,9 +42,33 @@ export function fakeTargetCalls(): FakeTargetCall[] {
   return probe().calls;
 }
 
+/**
+ * Sets the hook called at the start of every call with its full arguments (the kernel's person
+ * handle included), or clears it.
+ */
+export function setFakeTargetOnCall(fn: FakeTargetProbe["onCall"]): void {
+  probe().onCall = fn;
+}
+
+/** Makes the named methods throw `message` (after recording the call), or clears that. */
+export function setFakeTargetFail(fail: FakeTargetProbe["fail"]): void {
+  probe().fail = fail;
+}
+
+/** The extension's own `ctx.conversations` (after its setup), to append or stream by hand. */
+export function fakeTargetConversations(): ConversationsCtx {
+  const c = probe().conversations;
+  if (!c) throw new Error("fake-conversation-target is not set up");
+  return c;
+}
+
 function record(method: FakeTargetCall["method"], a: object): void {
+  const p = probe();
+  p.onCall?.(method, a as Record<string, unknown>);
   const { signal: _s, config: _c, person: _p, ...args } = a as Record<string, unknown>;
-  probe().calls.push({ method, args });
+  p.calls.push({ method, args });
+  const failure = p.fail?.[method];
+  if (failure !== undefined) throw new Error(failure);
 }
 
 function target(conversations: ConversationsCtx): ConversationTarget {
@@ -113,6 +145,7 @@ export default defineExtension({
   provides: ["conversation-target@1"],
   permissions: {},
   setup(ctx) {
+    probe().conversations = ctx.conversations;
     ctx.provide("conversation-target@1", target(ctx.conversations));
   },
 });

@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { CacheWriteByTtl, ConversationSource, TriggerSubject } from "@capybara-hq/plugin-sdk";
+import type {
+  CacheWriteByTtl,
+  ConversationSource,
+  ExternalConversationState,
+  TriggerSubject,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { AgentLookup, visibleTo } from "../agents/agent-lookup.js";
@@ -8,7 +13,12 @@ import type { AgentDefinition, ModelRef } from "../agents/definition.js";
 import type { AgentAvatar, AgentAvatarView } from "../agents/profile.js";
 import type { AutomationEventMarker, ScheduleMarker } from "../automations/types.js";
 import { unbindConversation } from "../channels/threads.js";
-import type { ConversationSubject, TitleSource } from "../db/kernel-schema.js";
+import type {
+  ConversationKind,
+  ConversationSubject,
+  ExternalRef,
+  TitleSource,
+} from "../db/kernel-schema.js";
 import { oweConversationDeletedNotice } from "../device-access/conversation-notices.js";
 import { revokeSiteGrantsOfConversation } from "../device-access/site-grants.js";
 import {
@@ -20,6 +30,7 @@ import { DeviceProjectsService } from "../devices/device-projects.service.js";
 import { projectFilePath } from "../devices/project-paths.js";
 import { clipped } from "../devices/project-rules.js";
 import { ApiError } from "../errors.js";
+import { ExtensionPointDefaults } from "../extensions/point-defaults.js";
 import { LibraryFilesService } from "../files/library-files.service.js";
 import { loadPeople, type PersonRef } from "../identity/account-avatar.js";
 import { afterCommit } from "../infra/database/after-commit.js";
@@ -56,11 +67,12 @@ import { type QuestionRecord, QuestionsService } from "../tools/questions.servic
 import { READ_RESOURCE } from "../tools/resources.js";
 import { ConversationAccess, parentReachable } from "./access.js";
 import { type AgentTreeNode, readAgentTree } from "./agent-tree.js";
-import { agentIdOf } from "./conversation-agent.js";
+import { agentIdOf, agentIdOfView } from "./conversation-agent.js";
 import { conversationRefText, REF_TURN_MESSAGES, refMessageText } from "./conversation-ref.js";
 import { type AppendEvent, EventLog } from "./event-log.js";
 import { peopleOfEvents } from "./event-people.js";
 import { type ConversationEvent, type LogContentBlock, refFileId } from "./events.js";
+import { externalCallJob, ownedExternal } from "./external/external-calls.js";
 import { userMessageIdemKey } from "./idem-keys.js";
 import {
   connectorMentionText,
@@ -94,7 +106,15 @@ import { conversationTree } from "./tree.js";
 export interface ConversationView {
   id: string;
   orgId: string;
-  agentId: string;
+  /** What kind of conversation it is: `external` is held with a conversation target (no agent). */
+  kind: ConversationKind;
+  /** Its agent; null exactly for an external conversation. */
+  agentId: string | null;
+  /**
+   * The conversation target an external conversation is held with (local agents spec Part 2) and
+   * the state the target last reported; null for every other kind.
+   */
+  external: ExternalConversationView | null;
   accountId: string;
   title: string | null;
   /** Who wrote `title`: the title job, a rename, or nobody yet (UI refresh B). */
@@ -144,6 +164,14 @@ export interface ConversationView {
   activity: "running" | "waiting" | null;
 }
 
+/** An external conversation's target and state ({@link ConversationView.external}). */
+export interface ExternalConversationView {
+  extension: string;
+  targetKey: string;
+  label: string;
+  state: ExternalConversationState;
+}
+
 /** The state a conversation's latest `project_root` event records ({@link ConversationView}). */
 export type ProjectState =
   | { loaded: true; agentsMd: boolean }
@@ -168,7 +196,7 @@ function projectStateSql(ref: string) {
 }
 
 /** The columns of a single-conversation response: {@link COLUMNS} and its project state. */
-const viewColumns = () =>
+export const viewColumns = () =>
   [...COLUMNS, projectStateSql("conversations").as("project_state")] as const;
 
 /** Escapes `\`, `%` and `_` so user text is matched literally by `LIKE … ESCAPE '\'`. */
@@ -519,12 +547,19 @@ const COLUMNS = [
   "subject",
   "project_name",
   "project_path",
+  "kind",
+  "external",
+  "external_state",
 ] as const;
 
-function toView(r: {
+/** A conversation row (its {@link COLUMNS}) as the {@link ConversationView} the routes answer. */
+export function toView(r: {
   id: string;
   org_id: string;
+  kind: ConversationKind;
   agent_id: string | null;
+  external: ExternalRef | null;
+  external_state: ExternalConversationState;
   account_id: string;
   title: string | null;
   title_source: TitleSource | null;
@@ -546,7 +581,17 @@ function toView(r: {
   return {
     id: r.id,
     orgId: r.org_id,
-    agentId: agentIdOf(r),
+    kind: r.kind,
+    agentId: r.agent_id,
+    external:
+      r.external === null
+        ? null
+        : {
+            extension: r.external.extension,
+            targetKey: r.external.targetKey,
+            label: r.external.label,
+            state: r.external_state,
+          },
     accountId: r.account_id,
     title: r.title,
     titleSource: r.title_source,
@@ -754,6 +799,8 @@ export class ConversationsService {
     /** The agent's tools for a message naming connectors or resources (inline tokens §3.4). */
     @Inject(MentionableConnectorsService)
     private readonly mentions: Pick<MentionableConnectorsService, "resolveForMessage">,
+    /** Whether an external conversation's target serves the org (its deletion). */
+    @Inject(ExtensionPointDefaults) private readonly points: Pick<ExtensionPointDefaults, "serves">,
   ) {}
 
   /**
@@ -1143,7 +1190,11 @@ export class ConversationsService {
    * log, runs and trajectory remain available during the product recovery hold.
    */
   async remove(orgId: string, conversationId: string, accountId: string): Promise<void> {
-    await this.writable(orgId, conversationId, accountId);
+    // an external conversation is deleted by its owner while its target serves the org (local
+    // agents spec Part 2); every other kind as `writable` says
+    const ext = await ownedExternal(this.db.db, this.points, orgId, conversationId, accountId);
+    if (ext === null) await this.writable(orgId, conversationId, accountId);
+    else if (!ext.serves) throw notFound();
     const subject = await this.deletionSubject(orgId, conversationId);
     await this.tombstone(orgId, conversationId, accountId, subject);
   }
@@ -1294,7 +1345,7 @@ export class ConversationsService {
     await this.ceilings.lock(locked, "root");
     const row = await this.db
       .selectFrom("conversations")
-      .select("id")
+      .select(["id", "kind", "last_seq"])
       .where("id", "=", conversationId)
       .where("org_id", "=", orgId)
       .where("account_id", "=", accountId)
@@ -1349,6 +1400,11 @@ export class ConversationsService {
         deviceId: subject.deviceId,
         conversationId,
       });
+    // an external conversation's target releases what it holds for it (local agents spec Part 2)
+    if (row.kind === "external")
+      await this.outbox.add(
+        externalCallJob({ orgId, conversationId, call: "deleted", seq: Number(row.last_seq) }),
+      );
     // a root's loopback port grants end with it and its services are refreshed without them (a
     // sub-agent's conversation holds none)
     await revokeLoopbackGrantsOfConversation(this.db.db, this.outbox, {
@@ -1397,8 +1453,7 @@ export class ConversationsService {
     conversationId: string,
     viewerAccountId: string,
   ): Promise<ConversationView> {
-    const { kind: _kind, ...row } = await this.readable(orgId, conversationId, viewerAccountId);
-    return toView(row);
+    return toView(await this.readable(orgId, conversationId, viewerAccountId));
   }
 
   /**
@@ -1410,8 +1465,8 @@ export class ConversationsService {
     conversationId: string,
     accountId: string,
   ): Promise<ConversationView> {
-    const { kind, ...row } = await this.readable(orgId, conversationId, accountId);
-    if (kind === "subagent") {
+    const row = await this.readable(orgId, conversationId, accountId);
+    if (row.kind === "subagent") {
       throw new ApiError("conversation.read_only", "A sub-agent's conversation takes no messages");
     }
     return toView(row);
@@ -1421,7 +1476,7 @@ export class ConversationsService {
   private async readable(orgId: string, conversationId: string, viewerAccountId: string) {
     const row = await this.db
       .selectFrom("conversations")
-      .select([...viewColumns(), "kind"])
+      .select(viewColumns())
       .where("id", "=", conversationId)
       .where("org_id", "=", orgId)
       .where("account_id", "=", viewerAccountId)
@@ -1614,6 +1669,9 @@ export class ConversationsService {
       device_id: string | null;
       project_name: string | null;
       project_path: string | null;
+      kind: ConversationKind;
+      external: ExternalRef | null;
+      external_state: ExternalConversationState;
       activity: "running" | "waiting" | null;
     }>`
       WITH g AS (
@@ -1633,7 +1691,7 @@ export class ConversationsService {
         a.profile_avatar, a.profile_updated_at, cs.id, cs.org_id, cs.account_id, cs.title, cs.title_source, cs.selection, cs.last_seq,
         cs.created_at, cs.updated_at, cs.parent_conversation_id, cs.subagent_type,
         cs.archived_at, cs.device_id, cs.automation_id, cs.subject, cs.project_name, cs.project_path,
-        cs.activity
+        cs.kind, cs.external, cs.external_state, cs.activity
       FROM page
       JOIN capybara.agents a ON a.id = page.agent_id
       JOIN capybara.agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
@@ -1641,7 +1699,7 @@ export class ConversationsService {
         SELECT c.id, c.org_id, c.account_id, c.title, c.title_source, c.selection, c.last_seq,
           c.created_at, c.updated_at, c.parent_conversation_id, c.subagent_type,
           c.archived_at, c.device_id, c.automation_id, c.subject, c.project_name, c.project_path,
-          ${activitySql("c")} AS activity
+          c.kind, c.external, c.external_state, ${activitySql("c")} AS activity
         FROM capybara.conversations c
         WHERE c.org_id = ${orgId} AND c.account_id = ${accountId} AND c.kind = 'chat'
           AND c.deleted_at IS NULL AND ${archivedFilter} ${searchFilter} ${stateFilter}
@@ -1938,7 +1996,7 @@ export class ConversationsService {
       input.skill !== undefined ||
       namesConnectors;
     const agent = needsAgent
-      ? (await this.agents.get(orgId, conv.agentId, accountId)).definition
+      ? (await this.agents.get(orgId, agentIdOfView(conv), accountId)).definition
       : undefined;
     const extra = await this.resolveExtra(
       orgId,
@@ -1959,7 +2017,7 @@ export class ConversationsService {
         : await this.prepareSkill(
             orgId,
             accountId,
-            conv.agentId,
+            agentIdOfView(conv),
             { conversationId, deviceId: conv.deviceId },
             agent,
             {
@@ -2115,7 +2173,7 @@ export class ConversationsService {
     pick: Pick<UserMessageInput, "model" | "effort">,
   ): Promise<void> {
     if (pick.model === undefined && pick.effort === undefined) return;
-    const agent = await this.agents.get(orgId, conv.agentId, accountId);
+    const agent = await this.agents.get(orgId, agentIdOfView(conv), accountId);
     await this.planSwitch(orgId, agent.definition, conv.selection, pick);
   }
 
@@ -2307,11 +2365,11 @@ export class ConversationsService {
     input: Pick<UserMessageInput, "skill" | "text">,
   ): Promise<RenderedInvocation | undefined> {
     if (input.skill === undefined) return undefined;
-    const agent = await this.agents.get(orgId, conv.agentId, accountId);
+    const agent = await this.agents.get(orgId, agentIdOfView(conv), accountId);
     return this.prepareSkill(
       orgId,
       accountId,
-      conv.agentId,
+      agentIdOfView(conv),
       { conversationId: conv.id, deviceId: conv.deviceId },
       agent.definition,
       input,

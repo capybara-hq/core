@@ -30,6 +30,8 @@ import {
   secretValues,
   unreachableSecrets,
 } from "../config/fields.js";
+import type { ExternalConversationsBackend } from "../conversations/external/external-conversations.service.js";
+import { EXTERNAL_CONVERSATIONS_BACKEND } from "../conversations/external/token.js";
 import type { BusSubscriber } from "../ctx/bus.js";
 import {
   type DeviceAccessBackend,
@@ -741,6 +743,8 @@ export class ExtensionHost {
      * `TriggerEventsService` (`ctx.triggers`, {@link TRIGGER_EVENTS_BACKEND}) and
      * `InboxItemsService` (`ctx.inbox`, {@link INBOX_ITEMS_BACKEND}) and `PluginReadsService`
      * (`ctx.agents`, `ctx.conversations`, `ctx.people`, {@link PLUGIN_READS_BACKEND}) and
+     * `ExternalConversationsService` (`ctx.conversations`' external methods,
+     * {@link EXTERNAL_CONVERSATIONS_BACKEND}) and
      * `ServiceEvents` (`ctx.devices.serviceEvent`, {@link SERVICE_EVENTS_BACKEND}) likewise.
      */
     @Optional()
@@ -751,6 +755,10 @@ export class ExtensionHost {
       get(token: typeof TRIGGER_EVENTS_BACKEND, opts: { strict: false }): TriggersBackend;
       get(token: typeof INBOX_ITEMS_BACKEND, opts: { strict: false }): InboxBackend;
       get(token: typeof PLUGIN_READS_BACKEND, opts: { strict: false }): PluginReadsBackend;
+      get(
+        token: typeof EXTERNAL_CONVERSATIONS_BACKEND,
+        opts: { strict: false },
+      ): ExternalConversationsBackend;
     },
     /** Tests only: `ctx.net`'s DNS and dispatcher seams (`EXTENSION_NET_SEAMS`). */
     @Optional() @Inject(EXTENSION_NET_SEAMS) netSeams?: ExtensionNetSeams,
@@ -815,6 +823,13 @@ export class ExtensionHost {
       pluginReads: () => {
         try {
           return modules?.get(PLUGIN_READS_BACKEND, { strict: false });
+        } catch {
+          return undefined;
+        }
+      },
+      externalConversations: () => {
+        try {
+          return modules?.get(EXTERNAL_CONVERSATIONS_BACKEND, { strict: false });
         } catch {
           return undefined;
         }

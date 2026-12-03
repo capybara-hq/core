@@ -23,3 +23,8 @@ export function agentKindOf(kind: ConversationKind): AgentConversationKind {
   }
   return kind;
 }
+
+/** {@link agentIdOf} for a conversation view (`ConversationView.agentId`). */
+export function agentIdOfView(view: { agentId: string | null }): string {
+  return agentIdOf({ agent_id: view.agentId });
+}

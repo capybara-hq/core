@@ -33,7 +33,7 @@ export function conversationRow(c: ConversationListRow, orgId: string): Conversa
     href: `/chat/${encodeURIComponent(c.id)}`,
     agent: c.agent
       ? { name: c.agent.name, avatar: avatarValue(c.agent, orgId) }
-      : { name: c.agentId, avatar: null },
+      : { name: c.agentId ?? "", avatar: null },
     activity: c.activity,
   };
 }

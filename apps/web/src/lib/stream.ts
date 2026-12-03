@@ -78,7 +78,8 @@ export type ConversationChange =
   | "files"
   | "archived"
   | "deleted"
-  | "background";
+  | "background"
+  | "external_state";
 const CHANGES = new Set<string>([
   "title",
   "queue",
@@ -87,6 +88,7 @@ const CHANGES = new Set<string>([
   "archived",
   "deleted",
   "background",
+  "external_state",
 ]);
 
 /**

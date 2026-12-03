@@ -163,6 +163,8 @@ export function conversationsFor(
     { add: async () => true },
     // no connectors here: a message naming one refuses
     { resolveForMessage: refuse("resolveForMessage") },
+    // no conversation targets here: no external conversation is served
+    { serves: async () => false },
   );
 }
 

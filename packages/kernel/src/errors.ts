@@ -420,6 +420,27 @@ export const ERROR_CODES = {
    * "not_offered" }]`.
    */
   "conversation.connector_unavailable": 422,
+  /**
+   * The conversation target cannot be used now (local agents spec Part 2): its extension does not
+   * serve `conversation-target@1` in the org, it does not list the target (or the chosen device),
+   * or it did not answer.
+   */
+  "conversation.target_unavailable": 409,
+  /**
+   * A first message mixes the fields of the two kinds: `permission` (or a message model, effort,
+   * skill, tokens or files) with a `target`, or a target's `model` / `effort` / `mode` with an
+   * `agentId`.
+   */
+  "conversation.target_fields": 400,
+  /**
+   * A message to an external conversation carries more than its text (tokens, files, a model or
+   * effort switch, a skill, a retry); `interrupt` is for external conversations only.
+   */
+  "conversation.external_fields": 400,
+  /** The external conversation has no request of that id (`external_request`). */
+  "conversation.request_not_found": 404,
+  /** The request was already answered; the first answer stands. */
+  "conversation.request_answered": 409,
   "run.not_active": 409,
   /** A run that is not one of the conversation's (the live draft route, spec 2026-11-07 §3.2). */
   "run.not_found": 404,

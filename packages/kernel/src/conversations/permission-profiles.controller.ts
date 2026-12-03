@@ -1,6 +1,7 @@
 import { Controller, Get, Inject, Patch, Post, Res } from "@nestjs/common";
 import type { FastifyReply } from "fastify";
-import type { z } from "zod";
+import { z } from "zod";
+import { ApiError } from "../errors.js";
 import { requestSignal } from "../http/request-signal.js";
 import {
   CurrentPrincipal,
@@ -12,7 +13,13 @@ import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
 import { CreateBody } from "./conversations.controller.js";
-import { ConversationsService } from "./conversations.service.js";
+import { ConversationsService, type ConversationView } from "./conversations.service.js";
+import type { ConversationEvent } from "./events.js";
+import { ExternalTargetRef, TargetOptionId } from "./external/external.schemas.js";
+import {
+  type ConversationTargetItem,
+  ExternalConversationsService,
+} from "./external/external-conversations.service.js";
 import {
   PermissionGetParams,
   PermissionPatchBody,
@@ -20,9 +27,39 @@ import {
   PermissionSelectionSchema,
 } from "./permission-profiles.schemas.js";
 import { PermissionProfilesService } from "./permission-profiles.service.js";
+/**
+ * `POST …/conversations/first-message`: exactly one of `agentId` (with `permission`) or `target`
+ * (local agents spec Part 2: an external conversation, with the target's `model`, `effort` and
+ * `mode`; `deviceId` and `project` as for an agent). Mixing the two kinds' fields is
+ * `conversation.target_fields`.
+ */
 export const FirstMessageBody = CreateBody.required({ message: true })
-  .extend({ permission: PermissionSelectionSchema })
-  .strict();
+  .extend({
+    agentId: z.string().min(1).max(100).optional(),
+    permission: PermissionSelectionSchema.optional(),
+    target: ExternalTargetRef.optional(),
+    model: TargetOptionId.optional(),
+    effort: TargetOptionId.optional(),
+    mode: TargetOptionId.optional(),
+  })
+  .strict()
+  .superRefine((b, ctx) => {
+    if ((b.agentId === undefined) === (b.target === undefined))
+      ctx.addIssue({
+        code: "custom",
+        message: "Give exactly one of agentId or target",
+        path: ["agentId"],
+      });
+    else if (b.agentId !== undefined && b.permission === undefined)
+      ctx.addIssue({
+        code: "custom",
+        message: "permission is required with agentId",
+        path: ["permission"],
+      });
+  });
+
+/** The message fields a first message to a target does not take (it has its own options). */
+const NOT_TARGET_MESSAGE_FIELDS = ["tokens", "files", "model", "effort", "skill"] as const;
 class PermissionParamsDto extends createZodDto(PermissionGetParams, "PermissionParams") {}
 class PermissionPatchDto extends createZodDto(PermissionPatchBody, "PermissionPatch") {}
 class PermissionPreviewDto extends createZodDto(PermissionPreviewQuery, "PermissionPreview") {}
@@ -32,7 +69,23 @@ export class PermissionProfilesController {
   constructor(
     @Inject(PermissionProfilesService) private readonly permissions: PermissionProfilesService,
     @Inject(ConversationsService) private readonly conversations: ConversationsService,
+    @Inject(ExternalConversationsService)
+    private readonly external: Pick<ExternalConversationsService, "targets" | "createWithMessage">,
   ) {}
+
+  /**
+   * The conversation targets (local agents) the caller can start a conversation with, from every
+   * `conversation-target@1` provider serving the org (local agents spec Part 2); a provider that
+   * fails or does not answer within `tools.timeoutMs` is left out.
+   */
+  @Get("conversation-targets")
+  @OrgAction("agents.use")
+  async targets(
+    @CurrentOrg() org: OrgContext,
+    @CurrentPrincipal() p: Principal,
+  ): Promise<{ targets: ConversationTargetItem[] }> {
+    return { targets: await this.external.targets(org.orgId, requireUser(p).account.id) };
+  }
   @Get("conversations/:id/permissions")
   @SessionOnly()
   @OrgAction("agents.use")
@@ -72,11 +125,52 @@ export class PermissionProfilesController {
     @CurrentPrincipal() p: Principal,
     @ZBody(FirstMessageDto) body: z.infer<typeof FirstMessageBody>,
     @Res({ passthrough: true }) reply: FastifyReply,
-  ) {
-    const { permission, agentId, message, deviceId, project } = body;
+  ): Promise<{
+    conversation: ConversationView;
+    event: ConversationEvent;
+    events: ConversationEvent[];
+  }> {
+    const { permission, agentId, target, message, deviceId, project } = body;
+    const accountId = requireUser(p).account.id;
+    if (target !== undefined) {
+      const mixed = [
+        ...(permission !== undefined ? ["permission"] : []),
+        ...NOT_TARGET_MESSAGE_FIELDS.filter((k) => message[k] !== undefined).map(
+          (k) => `message.${k}`,
+        ),
+      ];
+      if (mixed.length > 0)
+        throw new ApiError(
+          "conversation.target_fields",
+          `A first message to a target takes no ${mixed.join(", ")}`,
+        );
+      const out = await this.external.createWithMessage(org.orgId, accountId, {
+        extension: target.extension,
+        targetKey: target.targetKey,
+        text: message.text,
+        clientMessageId: message.clientMessageId,
+        ...(deviceId !== undefined && { deviceId }),
+        ...(project !== undefined && { project }),
+        ...(body.model !== undefined && { model: body.model }),
+        ...(body.effort !== undefined && { effort: body.effort }),
+        ...(body.mode !== undefined && { mode: body.mode }),
+        ...(message.locale !== undefined && { locale: message.locale }),
+      });
+      reply.status(out.created ? 201 : 200);
+      return { conversation: out.conversation, event: out.event, events: out.events };
+    }
+    const mixed = (["model", "effort", "mode"] as const).filter((k) => body[k] !== undefined);
+    if (mixed.length > 0)
+      throw new ApiError(
+        "conversation.target_fields",
+        `A first message to an agent takes no ${mixed.join(", ")}`,
+      );
+    // the refinement made both present
+    if (agentId === undefined || permission === undefined)
+      throw new ApiError("validation_failed", "agentId and permission are required");
     const out = await this.conversations.createWithMessage(
       org.orgId,
-      requireUser(p).account.id,
+      accountId,
       agentId,
       {
         text: message.text,

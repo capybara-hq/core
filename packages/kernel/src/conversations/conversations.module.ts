@@ -2,6 +2,7 @@ import { Module } from "@nestjs/common";
 import { AgentLookupModule } from "../agents/agent-lookup.js";
 import { BackgroundModule } from "../background/background.module.js";
 import { DevicesModule } from "../devices/devices.module.js";
+import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { LibraryReadModule } from "../files/library-read.module.js";
 import { ProvidersModule } from "../runtime/providers.js";
 import { RuntimeModule } from "../runtime/runtime.module.js";
@@ -17,6 +18,7 @@ import { AttachmentsModule } from "./attachments.module.js";
 import { ConversationsService } from "./conversations.service.js";
 import { ConversationDeviceStatus } from "./device-status.js";
 import { EventLogModule } from "./event-log.js";
+import { ExternalConversationsModule } from "./external/external-conversations.service.js";
 import { ConversationFiles } from "./files.js";
 import { ConversationLeakCheckModule } from "./leak-check.js";
 import { ConversationOutputs } from "./outputs-read.js";
@@ -54,6 +56,10 @@ import { ConversationQueue } from "./queue.service.js";
     BackgroundModule,
     // the leak check of a person's card values (its own module: the tools module uses it too)
     ConversationLeakCheckModule,
+    // external conversations (their deletion is the conversation's; their routes share ours)
+    ExternalConversationsModule,
+    // whether an external conversation's target serves the org
+    ExtensionsModule,
   ],
   providers: [
     PermissionProfilesService,
@@ -78,6 +84,7 @@ import { ConversationQueue } from "./queue.service.js";
     ConversationFiles,
     ConversationDeviceStatus,
     ConversationLeakCheckModule,
+    ExternalConversationsModule,
   ],
 })
 export class ConversationsModule {}

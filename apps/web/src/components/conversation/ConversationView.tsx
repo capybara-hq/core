@@ -565,7 +565,7 @@ export function useConversationPage(
             project={conv.conversation?.project ?? null}
             state={conv.conversation?.projectState ?? null}
             deviceId={conv.conversation?.deviceId ?? device.data?.id}
-            agentId={conv.conversation?.agentId}
+            agentId={conv.conversation?.agentId ?? undefined}
             open={projectOpen}
             onOpenChange={setProjectOpen}
           />
@@ -600,7 +600,7 @@ export function useConversationPage(
         <ComposerBar
           orgId={orgId}
           sendDisabled={sendDisabled}
-          agentId={conv.conversation?.agentId}
+          agentId={conv.conversation?.agentId ?? undefined}
           {...(agent !== undefined && canEditAgent(session.me, agent)
             ? { skillsHref: `/agents/${encodeURIComponent(agent.id)}?s=skills` }
             : {})}

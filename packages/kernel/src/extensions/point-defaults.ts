@@ -236,9 +236,22 @@ export class ExtensionPointDefaults {
    * provider evaluated. A provider whose status cannot be read counts as not serving (logged).
    */
   async serves(orgId: string, point: string, extension: string): Promise<boolean> {
+    return (await this.providerOf(orgId, point, extension)) !== null;
+  }
+
+  /**
+   * The one provider `extension` of `point` when it {@link serves} `orgId` now (same criteria),
+   * with its implementation and effective config for the org; null otherwise.
+   */
+  async providerOf<T>(
+    orgId: string,
+    point: string,
+    extension: string,
+  ): Promise<PointProvider<T> | null> {
     const entry = this.registry.list(point).find((e) => e.plugin === extension);
-    if (!entry || !(await isExtensionEnabled(this.kdb.db, orgId, extension))) return false;
-    return (await this.evaluate(orgId, point, extension, entry.impl, new Set())) !== undefined;
+    if (!entry || !(await isExtensionEnabled(this.kdb.db, orgId, extension))) return null;
+    const c = await this.evaluate(orgId, point, extension, entry.impl, new Set());
+    return c === undefined ? null : { extension: c.extension, impl: c.impl as T, config: c.config };
   }
 
   /**

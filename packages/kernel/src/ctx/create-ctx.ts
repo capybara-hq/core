@@ -59,6 +59,8 @@ import {
 } from "kysely";
 import type { TriggerEventsService } from "../automations/events/trigger-events.service.js";
 import { conversationTopic } from "../conversations/event-log.js";
+import { checkExternalText } from "../conversations/external/external-calls.js";
+import type { ExternalConversationsBackend } from "../conversations/external/external-conversations.service.js";
 import { pluginSchemaName } from "../db/extension-db.js";
 import { kernelDb } from "../db/kernel-schema.js";
 import type { DeviceAccessService } from "../device-access/device-access.service.js";
@@ -184,6 +186,12 @@ export interface KernelDeps {
    * found at the time of use like `inbox`. Absent, or resolving to undefined: those calls reject.
    */
   pluginReads?: () => PluginReadsBackend | undefined;
+  /**
+   * What `ctx.conversations`' external methods call through (`ExternalConversationsService`),
+   * found at the time of use like `inbox`. Absent, or resolving to undefined: those calls reject
+   * (`streamExternalText` drops its hint).
+   */
+  externalConversations?: () => ExternalConversationsBackend | undefined;
   runWorkers: boolean;
   /** 内核 logger（`debug` 可选：插件 Logger 没有它，测试可不给）。 */
   log: Logger & { debug?(msg: string, fields?: Record<string, unknown>): void };
@@ -967,11 +975,14 @@ export function createExtensionContext(
       } satisfies AgentsCtx)
     : undefined;
   // bySubject needs `permissions.conversations`; the external-conversation methods belong to a
-  // `conversation-target@1` provider (each a throwing stub until the kernel side lands)
+  // `conversation-target@1` provider, on its own conversations only (the backend checks that and
+  // that it serves the org); every call runs in the named org's scope
   const providesTarget = manifest.provides.includes(CONVERSATION_TARGET_EXTENSION_POINT);
-  const targetStub = (): never => {
+  const externalBackend = (): ExternalConversationsBackend => {
     if (!providesTarget) deny(`provides ${CONVERSATION_TARGET_EXTENSION_POINT}`);
-    throw new Error("conversation targets are not available yet");
+    const b = deps.externalConversations?.();
+    if (!b) throw new Error("External conversations are not available in this process.");
+    return b;
   };
   const conversationsApi: ConversationsCtx | undefined =
     perms.conversations || providesTarget
@@ -992,9 +1003,40 @@ export function createExtensionContext(
             const subject = { kind: s.kind, id: s.id };
             return withOrgScope(a.orgId, () => readsBackend().bySubject(name, a.orgId, subject));
           },
-          appendExternal: async () => targetStub(),
-          setExternalState: async () => targetStub(),
-          streamExternalText: () => targetStub(),
+          appendExternal: async (args) => {
+            const b = externalBackend();
+            const a = readArgs(args);
+            return withOrgScope(a.orgId, () =>
+              b.appendExternal(name, {
+                orgId: a.orgId,
+                conversationId: a.conversationId as string,
+                events: a.events,
+              }),
+            );
+          },
+          setExternalState: async (args) => {
+            const b = externalBackend();
+            const a = readArgs(args);
+            return withOrgScope(a.orgId, () =>
+              b.setExternalState(name, {
+                orgId: a.orgId,
+                conversationId: a.conversationId as string,
+                state: a.state,
+              }),
+            );
+          },
+          streamExternalText: (args) => {
+            const b = externalBackend();
+            // checked now (a wrong call throws); the publish is a hint, its failure only logged
+            const a = checkExternalText(args);
+            void withOrgScope(a.orgId, () => b.streamExternalText(name, a)).catch((err) =>
+              deps.log.warn("external partial text failed", {
+                plugin: name,
+                conversationId: a.conversationId,
+                err,
+              }),
+            );
+          },
         } satisfies ConversationsCtx)
       : undefined;
   const peopleApi: PeopleCtx | undefined = perms.people

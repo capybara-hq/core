@@ -88,6 +88,10 @@ export const conversationTopic = (conversationId: string): string => `conv.${con
  *   SSE forwards the flat data as `event: compaction`. Ephemeral, display-only, not in the log.
  * - `prompt_suggestion`: a completed run's prompt suggestion was stored (prompt suggestions spec
  *   §4, `PromptSuggestionStore`). Ephemeral, display-only, not in the log.
+ * - `external_delta`: the partial text so far of an external conversation's message `messageId`
+ *   (`ctx.conversations.streamExternalText`, local agents spec Part 2); the SSE forwards it as
+ *   `event: external_draft`. A hint, never stored: the completed message arrives as an
+ *   `external_message` event.
  */
 export type ConversationBusMessage =
   | { kind: "events"; toSeq: number }
@@ -138,7 +142,8 @@ export type ConversationBusMessage =
       runId: string;
       afterSeq: number;
       text: string;
-    };
+    }
+  | { kind: "external_delta"; messageId: string; text: string };
 
 /**
  * What changed about a conversation outside its event log (UI refresh B): the SSE stream sends it as
@@ -153,6 +158,8 @@ export const CONVERSATION_CHANGES = [
   "deleted",
   // the conversation's background tasks (or its sub-agents')
   "background",
+  // the state an external conversation's target reported (`external_state`)
+  "external_state",
 ] as const;
 export type ConversationChange = (typeof CONVERSATION_CHANGES)[number];
 

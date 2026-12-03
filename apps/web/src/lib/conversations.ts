@@ -893,7 +893,8 @@ export interface Selection {
 export interface Conversation {
   id: string;
   orgId: string;
-  agentId: string;
+  /** Its agent; null for a local agent's (external) conversation. */
+  agentId: string | null;
   title: string | null;
   /** Who wrote `title`. */
   titleSource: "generated" | "manual" | null;
@@ -1516,9 +1517,12 @@ export const readBackgroundTaskOutput = (orgId: string, id: string, taskId: stri
     `${one(orgId, id)}/background-tasks/${encodeURIComponent(taskId)}/output`,
   );
 
-/** 中止当前运行：202 `{ runId }`；没有活跃运行时内核返回 409 `run.not_active`。 */
+/**
+ * Stops the current run: 202 `{ runId }` (null for a local agent's conversation, whose target is
+ * asked to stop); with no active run the kernel answers 409 `run.not_active`.
+ */
 export const abortRun = (orgId: string, id: string) =>
-  apiFetch<{ runId: string }>(`${one(orgId, id)}/abort`, { method: "POST" });
+  apiFetch<{ runId: string | null }>(`${one(orgId, id)}/abort`, { method: "POST" });
 
 /** 会话事件流的 URL（SSE，经同源代理）。 */
 export const streamUrl = (orgId: string, id: string, after: number) =>
