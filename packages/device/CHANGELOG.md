@@ -1,5 +1,13 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.55
+
+### Patch Changes
+
+- 1ec2e3a: Guard `HostServiceEvents.send` against synchronous sink switches so a replaced connection cannot
+  mark an event sent in the new connection's resend epoch map, and remove the unused public
+  `resend()` method.
+
 ## 0.1.0-rc.54
 
 ### Minor Changes
