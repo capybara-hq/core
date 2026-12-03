@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import type { QueryExecutorProvider } from "kysely";
 import type { KernelConfig } from "./config/schema.js";
-import { extensionDbIdentity } from "./db/extension-db.js";
+import { extensionDbIdentity, validateExtensionCredentials } from "./db/extension-db.js";
 import { canMigrateKernel, migrate, verifyMigrations } from "./db/migrator.js";
 import { createDb } from "./db/pool.js";
 import type { PendingExtension } from "./extensions/approvals.js";
@@ -37,6 +37,7 @@ export async function prepareKernelDatabase(
     throw new Error("db.migrationUrl may only be set for capybara migrate");
   if (db.extensionProvisioningUrl !== undefined)
     throw new Error("db.extensionProvisioningUrl may only be set for capybara migrate");
+  validateExtensionCredentials(db);
   const prepare = async (pool: QueryExecutorProvider) => {
     if (await canMigrateKernel(pool)) {
       await migrate(db.url, coreMigrations, {
@@ -71,6 +72,7 @@ export async function migrateAll(
   const connectTimeoutMs = config.db.connectTimeoutMs;
   if (config.db.extensionProvisioningUrl !== undefined && config.db.extensionsUrl === undefined)
     throw new Error("db.extensionProvisioningUrl requires db.extensionsUrl");
+  validateExtensionCredentials(config.db);
   const kernel = await migrate(config.db.migrationUrl ?? config.db.url, coreMigrations, {
     connectTimeoutMs,
   });

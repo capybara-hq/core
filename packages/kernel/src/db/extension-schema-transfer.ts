@@ -117,6 +117,33 @@ async function transferExtensionSchema(
   }
 }
 
+async function revokeForeignSchemaGrants(
+  client: pg.ClientBase,
+  schema: string,
+  relayLogin: string,
+): Promise<string[]> {
+  const { rows } = await client.query<{ grantee: string | null; privilege: "USAGE" | "CREATE" }>(
+    `select distinct case when acl.grantee = 0 then null else pg_get_userbyid(acl.grantee) end as grantee,
+       acl.privilege_type as privilege
+     from pg_namespace n cross join lateral aclexplode(n.nspacl) acl
+     where n.nspname = $1 and acl.grantee <> n.nspowner
+       and not (acl.grantee = to_regrole($2) and acl.privilege_type = 'USAGE')
+     order by grantee, privilege`,
+    [schema, relayLogin],
+  );
+  const revoked: string[] = [];
+  for (const { grantee, privilege } of rows) {
+    const recipient = grantee === null ? "PUBLIC" : pg.escapeIdentifier(grantee);
+    await client.query(
+      `revoke ${privilege} on schema ${pg.escapeIdentifier(schema)} from ${recipient} cascade`,
+    );
+    revoked.push(
+      `Revoked foreign ${privilege} on schema ${pg.escapeIdentifier(schema)} from ${recipient}`,
+    );
+  }
+  return revoked;
+}
+
 async function confirmTargetDatabase(
   owner: pg.ClientBase,
   target: ExtensionDbConnection,
@@ -160,6 +187,16 @@ export async function transferKnownExtensionSchemas(
   owner.on("error", () => {});
   try {
     await owner.connect();
+    if (provisioning) {
+      const {
+        rows: [role],
+      } = await owner.query<{ rolsuper: boolean }>(
+        "select rolsuper from pg_catalog.pg_roles where rolname = current_user",
+      );
+      if (!role?.rolsuper)
+        throw new Error("db.extensionProvisioningUrl must authenticate as a PostgreSQL superuser");
+      await lockMigrationSchema(owner, "extension-provisioning", "session");
+    }
     await owner.query("begin");
     try {
       await owner.query("set local search_path = pg_catalog");
@@ -188,8 +225,16 @@ export async function transferKnownExtensionSchemas(
       if (identity.sharedLogin !== undefined) legacySources.add(identity.sharedLogin);
       const sources = new Set([...legacySources, ...resolved.map(({ target }) => target.login)]);
       const targets = resolved.filter(({ target }) => target.separate);
+      const unchanged = new Set<string>();
+      const revoked: string[] = [];
       if (provisioning) {
-        if (identity.sharedLogin) {
+        const { rows: owned } = await owner.query<{ schema: string; login: string }>(
+          `select nspname as schema, pg_get_userbyid(nspowner) as login
+           from pg_namespace where nspname = any($1::text[])`,
+          [targets.map(({ schema }) => schema)],
+        );
+        const owners = new Map(owned.map(({ schema, login }) => [schema, login]));
+        if (identity.sharedLogin && owned.some(({ login }) => login === identity.sharedLogin)) {
           const stale = await owner.query(
             `select 1 from pg_catalog.pg_stat_activity where usename = $1 and datname = current_database()`,
             [identity.sharedLogin],
@@ -215,8 +260,9 @@ export async function transferKnownExtensionSchemas(
         await owner.query(
           `revoke create, temporary on database ${pg.escapeIdentifier(database.name)} from public`,
         );
-        for (const { name, target } of targets) {
-          await provisionExtensionRole(owner, name, target, provisioning);
+        for (const { name, schema, target } of targets) {
+          const changed = await provisionExtensionRole(owner, name, target, provisioning);
+          if (!changed && owners.get(schema) === target.login) unchanged.add(schema);
         }
         await owner.query("commit");
         await owner.query("begin");
@@ -225,7 +271,7 @@ export async function transferKnownExtensionSchemas(
       }
       const validated = new Set<string>();
       for (const { target, schema } of targets) {
-        if (validated.has(target.url)) continue;
+        if (unchanged.has(schema) || validated.has(target.url)) continue;
         await confirmTargetDatabase(owner, target, schema, connectTimeoutMs);
         validated.add(target.url);
       }
@@ -238,12 +284,9 @@ export async function transferKnownExtensionSchemas(
           target.dedicated,
         );
         if (provisioning && target.dedicated) {
-          await provisionExtensionHandoff(
-            owner,
-            schema,
-            target.login,
-            provisioning.extensionEffectRelayLogin ?? "capybara_runtime",
-          );
+          const relayLogin = provisioning.extensionEffectRelayLogin ?? "capybara_runtime";
+          await provisionExtensionHandoff(owner, schema, target.login, relayLogin);
+          revoked.push(...(await revokeForeignSchemaGrants(owner, schema, relayLogin)));
         }
         if (target.dedicated && identity.sharedLogin) {
           const namespace = pg.escapeIdentifier(schema);
@@ -274,6 +317,7 @@ export async function transferKnownExtensionSchemas(
         }
       }
       await owner.query("commit");
+      for (const message of revoked) process.stderr.write(`${JSON.stringify(message)}\n`);
     } catch (error) {
       await owner.query("rollback").catch(() => {});
       throw error;

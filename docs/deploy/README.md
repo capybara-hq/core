@@ -343,14 +343,19 @@ schema owner.
 
 1. Keep RLS policies dark and drain serving replicas and their extension sessions. Prepare an
    operator-managed credential directory. Each enabled, installed, config-declared or staged
-   extension needs its own `<extension-name>.password` file. Use distinct passwords, expose the
-   directory to the host as read-only, and pass its path as `CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR`.
+   extension and each retained plugin schema needs its own regular `<extension-name>.password`
+   file with mode `0600` and a distinct, generated printable ASCII password. Mount the directory
+   read-only and pass its path as `CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR`. Startup checks the
+   file modes and password uniqueness.
 2. Run the one-shot migrator with the restricted runtime URL, the kernel schema owner URL in
    `CAPYBARA_DB__MIGRATION_URL`, and the PostgreSQL operator URL in
-   `CAPYBARA_DB__EXTENSION_PROVISIONING_URL`. The operator can manage roles and transfer schema
-   ownership. All connections target the same database. The migrator provisions the credentials
-   listed in the directory, checks the current ownership under each migration lock, and transfers
-   the known schema, objects and journal. It creates missing schemas for staged extensions. If a
+   `CAPYBARA_DB__EXTENSION_PROVISIONING_URL`. This URL must authenticate as a PostgreSQL
+   superuser to manage SCRAM verifiers, set `temp_file_limit`, and transfer schema ownership.
+   All connections target the same database. The migrator checks ownership under each schema's
+   migration lock, transfers the known schema, objects and journal, and reports any foreign
+   schema grants it revokes. A repeat migrate leaves already-provisioned logins in place during
+   rolling deploys. Drain the affected login before rotating its password or changing its role
+   limits. It creates missing schemas for staged extensions. If a
    role, schema or object has an unexpected owner, review the named object before proceeding.
 3. Restart serving replicas without the operator or migrator URL. A dedicated login owns its
    plugin schema, can resolve pgvector in `public`, and cannot create extra schemas or access
@@ -365,8 +370,9 @@ schema owner.
    kernel and child processes. It uses the 60-second statement and 30-second idle transaction
    limits by default. When changing those budgets, configure the watchdog session's
    `capybara.extension_watchdog.statement_ms` and `capybara.extension_watchdog.idle_transaction_ms`
-   settings to match. The session defaults alone are insufficient because a client can change
-   its own timeouts.
+   settings to match. An extension login can change its own `statement_timeout` and password.
+   The watchdog enforces the query budget independently. A password change can disrupt the
+   extension's future connections until the operator reconciles its credential.
 
 With `CAPYBARA_DB__EXTENSIONS_URL` unset, the extension host uses the existing single URL.
 

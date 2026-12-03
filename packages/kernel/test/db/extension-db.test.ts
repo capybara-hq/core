@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +19,7 @@ import { ensureMigrated, unrunMigrations } from "../../src/extensions/migrate-lo
 import { readExtensionPackage } from "../../src/extensions/package.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
-import { migrateAll } from "../../src/kernel.js";
+import { migrateAll, prepareKernelDatabase } from "../../src/kernel.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
@@ -83,7 +83,9 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
     await Promise.all(
       ["db-identity", "model-fake", "db-peer", "db-catalog", "db-lifecycle", "db-legacy-owner"].map(
         (name) =>
-          writeFile(join(extensionCredentialsDir, `${name}.password`), password, { mode: 0o600 }),
+          writeFile(join(extensionCredentialsDir, `${name}.password`), `${password}-${name}`, {
+            mode: 0o600,
+          }),
       ),
     );
     url = roleUrl("capybara_runtime");
@@ -380,23 +382,36 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
     const provision = () =>
       transferKnownExtensionSchemas(pg.url, dedicated(), [], undefined, config);
     const original = dedicated().resolve(name);
-    for (const [connectionString, message] of [
-      [extensionsUrl, /Drain shared extension database sessions/],
-      [original.url, /Drain sessions for extension db-peer/],
-    ] as const) {
-      const stale = new postgres.Client({ connectionString });
-      await stale.connect();
-      try {
-        await expect(provision()).rejects.toThrow(message);
-      } finally {
-        await stale.end();
-      }
+    const staged = join(extensionCredentialsDir, "db-staged-concurrently.password");
+    await writeFile(staged, "fixture-provisioned-concurrently", { mode: 0o600 });
+    try {
+      await expect(
+        transferKnownExtensionSchemas(ownerUrl, dedicated(), [], undefined, config),
+      ).rejects.toThrow(/must authenticate as a PostgreSQL superuser/);
+      await Promise.all([provision(), provision()]);
+    } finally {
+      await rm(staged);
     }
+    const serving = Array.from(
+      { length: 3 },
+      () => new postgres.Client({ connectionString: original.url }),
+    );
     const file = join(extensionCredentialsDir, `${name}.password`);
-    await writeFile(file, "rotated-disposable-extension-password");
+    try {
+      await Promise.all(serving.map((client) => client.connect()));
+      // Concurrent no-op provisioners can run while all of the role's connections are occupied.
+      await Promise.all([provision(), provision()]);
+      await writeFile(file, "rotated-disposable-extension-password");
+      await expect(provision()).rejects.toThrow(/Drain sessions for extension db-peer/);
+    } finally {
+      await Promise.all(serving.map((client) => client.end()));
+    }
     await provision();
     const rotated = dedicated().resolve(name);
     expect(rotated.login).toBe(original.login);
+    const { rows } = await sql<{ verifier: string }>`select rolpassword as verifier
+      from pg_catalog.pg_authid where rolname = ${rotated.login}`.execute(admin);
+    expect(rows[0]?.verifier).toMatch(/^SCRAM-SHA-256\$4096:/);
     const oldClient = new postgres.Client({ connectionString: original.url });
     const newClient = new postgres.Client({ connectionString: rotated.url });
     try {
@@ -406,6 +421,50 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
       expect(result.rows).toEqual([{ login: original.login }]);
     } finally {
       await Promise.all([oldClient.end(), newClient.end()]);
+    }
+  });
+
+  it("allows a peer to connect after foreign grants and revokes the grants during provisioning", async () => {
+    const source = dedicated().resolve("db-identity");
+    const peer = dedicated().resolve("db-peer");
+    const client = new postgres.Client({ connectionString: source.url });
+    const pool = extensionDbPool(peer, "db-peer", { rls: "off", extensionPoolMax: 1 });
+    try {
+      await client.connect();
+      await client.query("grant usage on schema plugin_db_identity to public");
+      await client.query(
+        `grant create on schema plugin_db_identity to ${postgres.escapeIdentifier(peer.login)}`,
+      );
+      expect((await sql`select current_user as login`.execute(pool)).rows).toEqual([
+        { login: peer.login },
+      ]);
+      const config = runConfig(
+        { pg: url, redis: redis.url },
+        {
+          db: { url, extensionsUrl, extensionCredentialsDir, extensionConnectionLimit: 3 },
+        },
+      ).db;
+      await transferKnownExtensionSchemas(pg.url, dedicated(), [], undefined, config);
+      const access =
+        await sql`select has_schema_privilege(${peer.login}, 'plugin_db_identity', 'USAGE,CREATE') as granted`.execute(
+          admin,
+        );
+      expect(access.rows).toEqual([{ granted: false }]);
+    } finally {
+      await Promise.all([client.end(), pool.destroy()]);
+    }
+  });
+
+  it("rejects a login that owns an object in another extension schema", async () => {
+    const peer = dedicated().resolve("db-peer");
+    const pool = extensionDbPool(peer, "db-peer", { rls: "off", extensionPoolMax: 1 });
+    try {
+      await sql`create table plugin_db_identity.foreign_owned (id int);
+        alter table plugin_db_identity.foreign_owned owner to ${sql.id(peer.login)}`.execute(admin);
+      await expect(sql`select 1`.execute(pool)).rejects.toThrow(/owns objects outside its schema/);
+    } finally {
+      await pool.destroy();
+      await sql`drop table if exists plugin_db_identity.foreign_owned`.execute(admin);
     }
   });
 
@@ -694,6 +753,29 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
         "db-unexpected",
       ]),
     ).rejects.toThrow(/plugin_db_unexpected\.intruder.*capybara_runtime/);
+  });
+
+  it("rejects exposed or reused credentials before starting the database", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "capybara-extension-credential-mode-"));
+    try {
+      const left = join(directory, "db-left.password");
+      const right = join(directory, "db-right.password");
+      await writeFile(left, "fixture-same-password", { mode: 0o644 });
+      await writeFile(right, "fixture-same-password", { mode: 0o600 });
+      const config = runConfig(
+        { pg: url, redis: redis.url },
+        {
+          db: { url, extensionsUrl, extensionCredentialsDir: directory },
+        },
+      ).db;
+      await expect(prepareKernelDatabase(config)).rejects.toThrow(/db-left.*0600/);
+      await chmod(left, 0o600);
+      await expect(prepareKernelDatabase(config)).rejects.toThrow(
+        /db-left and db-right.*distinct passwords/,
+      );
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("resolves only the selected extension credential", async () => {

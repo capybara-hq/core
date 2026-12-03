@@ -1,4 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createFreshDatabase, startPostgresContainer, startTestRedis } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -111,9 +113,16 @@ describe.each([
   });
 
   it("checks readiness with the runtime login and rejects owner configuration in a serving process", async () => {
-    await expect(
-      prepareKernelDatabase(config({ url: runtimeUrl, extensionsUrl }).db),
-    ).resolves.toBeUndefined();
+    const extensionCredentialsDir = await mkdtemp(join(tmpdir(), "capybara-role-bootstrap-"));
+    try {
+      await expect(
+        prepareKernelDatabase(
+          config({ url: runtimeUrl, extensionsUrl, extensionCredentialsDir }).db,
+        ),
+      ).resolves.toBeUndefined();
+    } finally {
+      await rm(extensionCredentialsDir, { recursive: true, force: true });
+    }
     await expect(
       prepareKernelDatabase(config({ url: runtimeUrl, migrationUrl: ownerUrl }).db),
     ).rejects.toThrow("only be set for capybara migrate");

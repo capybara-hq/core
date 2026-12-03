@@ -94,7 +94,10 @@ database tests. Use the tenancy plan's deployed prerequisites and operator workf
   database session watchdog SQL for the operator's scheduler. The provisioner reserves
   `capybara_extension_outbox` in the plugin schema, owned by `capybara_owner`, with
   `id uuid`, `envelope jsonb`, and `created_at timestamptz`. Task 4 activates the writer's
-  insert and the relay's read/settle grants after its envelope validation is available.
+  insert and the relay's read/settle grants after its envelope validation is available. The schema
+  owner can drop the table through the namespace. Task 4 verifies that the table exists with the
+  expected owner, columns and grants at every activation and relay start, and reports a health
+  fault if the contract is broken. See [#1289](https://github.com/capybara-hq/core/pull/1289).
 - Fence and drain installs, sessions and pools across roles before transfer. Transfer schema,
   owned objects and journal after exact ownership verification. Preserve checksum and digest
   rules. Check pgvector and effective PUBLIC privileges and retire the old shared role

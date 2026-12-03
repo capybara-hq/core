@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
@@ -41,6 +41,74 @@ export class ConfiguredExtensionDbIdentity implements ExtensionDbIdentity {
   }
 }
 
+function readExtensionPassword(directory: string, name: string): string {
+  if (!EXTENSION_NAME_RE.test(name)) throw new Error(`Invalid extension name: ${name}`);
+  let fd: number;
+  try {
+    fd = openSync(
+      join(directory, `${name}.password`),
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+  } catch {
+    throw new Error(
+      `Cannot open database credential for extension ${name} in db.extensionCredentialsDir`,
+    );
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || (info.mode & 0o7777) !== 0o600)
+      throw new Error(
+        `Database credential for extension ${name} must be a regular file with mode 0600`,
+      );
+    const password = readFileSync(fd, "utf8").replace(/\r?\n$/, "");
+    if (
+      !password ||
+      [...password].some((character) => {
+        const code = character.charCodeAt(0);
+        return code < 32 || code > 126;
+      })
+    ) {
+      throw new Error(
+        `Database credential for extension ${name} must contain a printable ASCII password`,
+      );
+    }
+    return password;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function credentialNames(directory: string): string[] {
+  try {
+    return readdirSync(directory)
+      .filter((file) => file.endsWith(".password"))
+      .map((file) => file.slice(0, -".password".length))
+      .sort();
+  } catch {
+    throw new Error("Cannot read db.extensionCredentialsDir");
+  }
+}
+
+export function validateExtensionCredentials(
+  db: Pick<KernelConfig["db"], "extensionsUrl" | "extensionCredentialsDir">,
+): void {
+  if (db.extensionsUrl === undefined) return;
+  const directory = db.extensionCredentialsDir;
+  if (!directory) throw new Error("db.extensionsUrl requires db.extensionCredentialsDir");
+  const seen = new Map<string, string>();
+  for (const name of credentialNames(directory)) {
+    const fingerprint = createHash("sha256")
+      .update(readExtensionPassword(directory, name))
+      .digest("hex");
+    const other = seen.get(fingerprint);
+    if (other)
+      throw new Error(
+        `Database credentials for extensions ${other} and ${name} must use distinct passwords`,
+      );
+    seen.set(fingerprint, name);
+  }
+}
+
 export function extensionDbIdentity(
   db: Pick<KernelConfig["db"], "url" | "extensionsUrl" | "extensionCredentialsDir">,
 ): ExtensionDbIdentity {
@@ -61,26 +129,11 @@ export function extensionDbIdentity(
   if (!URL.canParse(url)) throw new Error("db.extensionsUrl must be a PostgreSQL URL");
   return {
     sharedLogin: login,
-    provisionedNames() {
-      return readdirSync(directory)
-        .filter((file) => file.endsWith(".password"))
-        .map((file) => file.slice(0, -".password".length));
-    },
+    provisionedNames: () => credentialNames(directory),
     resolve(name) {
-      if (!EXTENSION_NAME_RE.test(name)) throw new Error(`Invalid extension name: ${name}`);
+      const password = readExtensionPassword(directory, name);
       const hash = createHash("sha256").update(database).update("\0").update(name).digest("hex");
       const username = `cap_ext_${hash.slice(0, 40)}`;
-      let password: string;
-      try {
-        password = readFileSync(join(directory, `${name}.password`), "utf8").replace(/\r?\n$/, "");
-      } catch {
-        throw new Error(
-          `Missing database credential for extension ${name} in db.extensionCredentialsDir`,
-        );
-      }
-      if (!password || /[\r\n\0]/.test(password)) {
-        throw new Error(`Invalid database credential for extension ${name}`);
-      }
       const target = new URL(url);
       target.searchParams.delete("user");
       target.searchParams.delete("password");
@@ -128,17 +181,22 @@ export async function assertExtensionSession(
   if (dedicatedSchema !== undefined) {
     const {
       rows: [privileges],
-    } = await client.query<{ can_create: boolean; foreign_schema: boolean }>(
+    } = await client.query<{ can_create: boolean; foreign_owner: boolean }>(
       `select pg_catalog.has_database_privilege(current_database(), 'CREATE') as can_create,
         exists (
-          select from pg_catalog.pg_namespace n
-          where left(n.nspname, 7) = 'plugin_' and n.nspname <> $1
-            and pg_catalog.has_schema_privilege(n.oid, 'USAGE,CREATE')
-        ) as foreign_schema`,
+          select from pg_catalog.pg_shdepend d
+          cross join lateral pg_catalog.pg_identify_object(d.classid, d.objid, d.objsubid) obj
+          where d.dbid = (select oid from pg_catalog.pg_database where datname = current_database())
+            and d.refclassid = 'pg_catalog.pg_authid'::regclass
+            and d.refobjid = current_user::regrole and d.deptype = 'o'
+            and coalesce(obj.schema, case when obj.type = 'schema' then obj.name end) <> $1
+        ) as foreign_owner`,
       [dedicatedSchema],
     );
-    if (!privileges || privileges.can_create || privileges.foreign_schema)
-      throw new Error(`Extension login ${login} can access objects outside its database schema`);
+    if (!privileges || privileges.can_create || privileges.foreign_owner)
+      throw new Error(
+        `Extension login ${login} has database CREATE or owns objects outside its schema`,
+      );
   }
 }
 
