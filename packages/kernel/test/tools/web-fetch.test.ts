@@ -86,11 +86,10 @@ beforeEach(async () => {
 
 /** Enables `plugin` in `org` with the org's copy holding its token (the platform leaves it empty). */
 const enable = async (org: string, plugin: string, token = "tok") => {
-  // under the org's scope, as the org guard sets it for the switch route
-  await withOrgScope(org, () =>
-    k.app.get(OrgExtensionConfigs).put(org, plugin, { enabled: true }, ownerId),
-  );
-  await k.app.get(OrgOverrides).save(org, plugin, { token }, [], { accountId: ownerId });
+  await withOrgScope(org, async () => {
+    await k.app.get(OrgExtensionConfigs).put(org, plugin, { enabled: true }, ownerId);
+    await k.app.get(OrgOverrides).save(org, plugin, { token }, [], { accountId: ownerId });
+  });
 };
 
 /** What the extraction stub was called with. */
@@ -99,7 +98,7 @@ interface Extracted {
   prompt: string;
 }
 
-function tool(extracted: Extracted[] = []) {
+function tool(extracted: Extracted[] = []): ReturnType<typeof webFetchTool> {
   const deps: WebFetchDeps = {
     points: k.app.get(ExtensionPointDefaults),
     config: k.app.get(KernelConfigService),
@@ -109,7 +108,12 @@ function tool(extracted: Extracted[] = []) {
       return `answer to ${prompt}`;
     },
   };
-  return webFetchTool(deps);
+  const builtin = webFetchTool(deps);
+  return {
+    ...builtin,
+    // Direct fixture calls enter the org scope supplied by the worker on a live run.
+    run: (input, ctx) => withOrgScope(ctx.orgId, () => builtin.run(input, ctx)),
+  };
 }
 
 const callCtx = (org = orgId) => ({
@@ -343,13 +347,14 @@ describe("WebFetch: fetching", () => {
 
   it("no provider / ambiguous → unavailable with the exact reason", async () => {
     const t = tool();
-    expect(await t.unavailable?.({ orgId })).toBe(
+    const unavailable = () => withOrgScope(orgId, () => t.unavailable?.({ orgId }));
+    expect(await unavailable()).toBe(
       "No web fetch provider is enabled in this organization; ask an org admin to enable one.",
     );
     await enable(orgId, "fake-web");
-    expect(await t.unavailable?.({ orgId })).toBeNull();
+    expect(await unavailable()).toBeNull();
     await enable(orgId, "fake-web-2");
-    expect(await t.unavailable?.({ orgId })).toBe(
+    expect(await unavailable()).toBe(
       "Several web fetch providers are enabled and none is the default; ask an org admin to choose one in the organization settings.",
     );
   });
@@ -416,7 +421,7 @@ describe("WebFetch: approval", () => {
     await enable(orgId, "fake-web");
     await enable(orgId, "fake-web-2");
     const points = k.app.get(ExtensionPointDefaults);
-    await points.setDefault(orgId, "web-fetch", "fake-web", ownerId);
+    await withOrgScope(orgId, () => points.setDefault(orgId, "web-fetch", "fake-web", ownerId));
 
     const res = await owner({
       method: "POST",
@@ -451,7 +456,7 @@ describe("WebFetch: approval", () => {
     const conv = await createConv(owner, orgId, agentId);
     await postMessage(owner, orgId, conv, call);
     await waitForTerminal(db, conv, 1, 30_000);
-    await points.setDefault(orgId, "web-fetch", "fake-web-2", ownerId);
+    await withOrgScope(orgId, () => points.setDefault(orgId, "web-fetch", "fake-web-2", ownerId));
     await postMessage(owner, orgId, conv, call);
     await waitForTerminal(db, conv, 2, 30_000);
 

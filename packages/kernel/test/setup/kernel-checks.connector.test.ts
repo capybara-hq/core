@@ -3,6 +3,7 @@ import { type FakeOAuthServer, startFakeOAuthServer } from "@capybara-hq/testing
 import type { Redis } from "ioredis";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PluginGuides } from "../../src/extensions/plugin-guides.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { REDIS } from "../../src/infra/tokens.js";
 import { createLogger } from "../../src/log.js";
@@ -170,9 +171,12 @@ async function run(
   return (r.json() as { result: State }).result;
 }
 
+const inOrg = <T>(call: () => Promise<T>) => withOrgScope(env.orgId, call);
 const credentials = () => env.k.app.get(Credentials);
 const storedClient = async () =>
-  (await credentials().oauthClient(env.orgId, connectorId)) as OAuthClientRecord;
+  (await inOrg(() => credentials().oauthClient(env.orgId, connectorId))) as OAuthClientRecord;
+const storeClient = (client: OAuthClientRecord) =>
+  inOrg(() => credentials().setOAuthClient(env.orgId, connectorId, client));
 const secretRows = async () =>
   (
     await env.db
@@ -196,14 +200,14 @@ describe("kernel connector checks", () => {
     });
     const client = await storedClient();
     const { clientSecret: _s, ...noSecret } = client;
-    await credentials().setOAuthClient(env.orgId, connectorId, { ...noSecret, authMethod: "none" });
+    await storeClient({ ...noSecret, authMethod: "none" });
     try {
       expect(await run(env.boss, "capybara:oauth-client")).toMatchObject({
         status: "failing",
         fix: KERNEL_CHECK_TEXTS.clientFix,
       });
     } finally {
-      await credentials().setOAuthClient(env.orgId, connectorId, client);
+      await storeClient(client);
     }
   });
 
@@ -239,11 +243,13 @@ describe("kernel connector checks", () => {
       status: "failing",
       fix: KERNEL_CHECK_TEXTS.connectFix,
     });
-    await credentials().setOAuthTokens(
-      env.orgId,
-      connectorId,
-      { kind: "user", accountId: env.memId },
-      { access_token: "member-access-token-41a7c", token_type: "Bearer", expires_at: null },
+    await inOrg(() =>
+      credentials().setOAuthTokens(
+        env.orgId,
+        connectorId,
+        { kind: "user", accountId: env.memId },
+        { access_token: "member-access-token-41a7c", token_type: "Bearer", expires_at: null },
+      ),
     );
     // A's own credential row is in A's fingerprint: the next view reruns at once
     expect((await run(env.mem, "capybara:connector-connected", "member")).status).toBe("ok");
@@ -285,7 +291,7 @@ describe("kernel connector checks", () => {
 
   it("oauth-token-endpoint: a wrong stored secret → failing with the copy-again fix", async () => {
     const client = await storedClient();
-    await credentials().setOAuthClient(env.orgId, connectorId, {
+    await storeClient({
       ...client,
       clientSecret: "stale-secret-77b1e0c4a9",
     });
@@ -298,7 +304,7 @@ describe("kernel connector checks", () => {
       });
       expect(JSON.stringify(r)).not.toContain("stale-secret");
     } finally {
-      await credentials().setOAuthClient(env.orgId, connectorId, client);
+      await storeClient(client);
     }
   });
 
@@ -418,22 +424,24 @@ describe("T10 trust review follow-ups", () => {
     const id = randomUUID();
     const user = "svc user";
     const pass = "p@ss/word+0123";
-    await credentials().setStatic(
-      env.orgId,
-      id,
-      { type: "basic", ownership: "org" },
-      { kind: "org" },
-      { username: user, password: pass },
-    );
-    await credentials().setStatic(
-      env.orgId,
-      id,
-      { type: "bearer", ownership: "personal" },
-      { kind: "user", accountId: env.memId },
-      { token: "tok/en+value=9876" },
-    );
+    await inOrg(async () => {
+      await credentials().setStatic(
+        env.orgId,
+        id,
+        { type: "basic", ownership: "org" },
+        { kind: "org" },
+        { username: user, password: pass },
+      );
+      await credentials().setStatic(
+        env.orgId,
+        id,
+        { type: "bearer", ownership: "personal" },
+        { kind: "user", accountId: env.memId },
+        { token: "tok/en+value=9876" },
+      );
+    });
     try {
-      const { secrets } = await credentials().checkMaterial(env.orgId, id);
+      const { secrets } = await inOrg(() => credentials().checkMaterial(env.orgId, id));
       const b64 = Buffer.from(`${user}:${pass}`).toString("base64");
       for (const v of [
         pass,
@@ -448,7 +456,7 @@ describe("T10 trust review follow-ups", () => {
         expect(secrets, v).toContain(v);
       }
     } finally {
-      await credentials().clearConnector(env.orgId, id);
+      await inOrg(() => credentials().clearConnector(env.orgId, id));
     }
   });
 });
