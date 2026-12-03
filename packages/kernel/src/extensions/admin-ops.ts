@@ -651,6 +651,7 @@ export class ExtensionAdminOps {
       .select([
         "extension_installs.sha256",
         "extension_installs.version",
+        "extension_installs.source",
         "extension_installs.desired_state",
         "extension_installs.catalog_item_id",
         "extension_installs.required",
