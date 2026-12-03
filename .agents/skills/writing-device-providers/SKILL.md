@@ -544,8 +544,10 @@ treats a dial-in device like any other (its provider, report and permission supp
   deletion (`DevicesService.remove`), a member's removal (`Offboarding.offboard`) and an
   account's disabling (`AccountsService`). The job stops each owed service and deletes its row,
   keeps the rows of a machine that is away (offline, provider off) or whose provider cannot run
-  services (`capability_missing`, no retry), and settles the rows of a deleted device (its
-  machine is closed and the program ends with its host services); `DialInMachines.recordConnect`
+  services (`capability_missing`, no retry, warned once per mark), and settles the rows of a
+  deleted device without a confirmation (its machine is closed with 4003 or refused with 401, and
+  `capybara-device` stops every host service on each terminal end and on SIGTERM / SIGINT:
+  `serveStaged` disposes the device; only a network loss keeps them); `DialInMachines.recordConnect`
   owes the delivery again when an away machine connects, and `HostServiceStopSweepJob` (every 5
   minutes) owes it again for stops owed over 10 minutes on a machine seen in the last 3 minutes
   (a job that ran out of retries) and for deleted devices. Placement writes run in

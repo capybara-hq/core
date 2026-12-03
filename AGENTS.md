@@ -194,8 +194,11 @@ Each line is the rule you must not miss; the skill has the rest.
   (`device_host_services`, intent first); switching the plugin off, the gate closing (a reach
   cap below `machine`, outside-sandbox work off), the device's deletion, its person's removal
   and their account's disabling owe its stop in the same transaction until the machine confirms
-  it, also after a reconnect (a sweep owes it again while the machine stays connected); host
-  services never get the conversation-deleted notice.
+  it, also after a reconnect (a sweep owes it again while the machine stays connected); only a
+  deleted device's stop is settled unconfirmed, because `capybara-device` stops every host
+  service on each terminal end (4003, 401, replaced, a new login, stop, drain, SIGTERM / SIGINT)
+  and keeps them only across a network loss; host services never get the conversation-deleted
+  notice.
   [browser use spec](docs/superpowers/specs/2026-11-23-browser-use-design.md),
   [local agents spec](docs/superpowers/specs/2026-12-01-local-agents-design.md)
 - **Plugins and the catalog:** plugin tgz with `.capybara-plugin/plugin.json`; downloads always

@@ -123,8 +123,14 @@ differently on mobile, makes `@` mentions and search reach into the device).
    the gate closing, the device's deletion, the person's removal from the org, their account
    being disabled, or an explicit stop. Each kernel-side change owes the stop in its own
    transaction (`device_host_services.stop_owed_at`) until the machine confirms it, delivered
-   again on the machine's next connect and by a periodic sweep while it stays connected; a
-   deleted device's machine is closed, which ends `capybara-device` and its host services.
+   again on the machine's next connect and by a periodic sweep while it stays connected.
+   `capybara-device` stops every service it runs, host services included, on each terminal end
+   of its connection (the machine deleted or revoked: 4003; its credential refused: 401;
+   replaced; a new login; `stop` or `drain`; SIGTERM / SIGINT) before it exits; only a network
+   loss keeps host services running, and the next connect then reaches one of those ends. So a
+   deleted device's owed stops are settled without a confirmation (its machine is closed at
+   once, or within a minute after the person's removal, and can never confirm); a disabled
+   account's devices are not deleted and their stops stay owed until a machine confirms them.
    "Ends" means the service's process group: the device sends SIGTERM to the group and SIGKILL
    after the grace on every end path, and a lifeline reaper kills the group if the program dies.
    A descendant that leaves the group (`setsid`, a detached spawn, a double fork) escapes these
