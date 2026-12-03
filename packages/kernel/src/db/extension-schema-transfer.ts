@@ -166,9 +166,9 @@ export async function transferKnownExtensionSchemas(
       await owner.query("set local lock_timeout = '30s'");
       const {
         rows: [legacy],
-      } = await owner.query<{ login: string; can_create: boolean }>(`
-        select current_user as login,
-          pg_catalog.has_database_privilege(pg_catalog.current_database(), 'CREATE') as can_create
+      } = await owner.query<{ login: string; kernel_owner: string }>(`
+        select current_user as login, pg_get_userbyid(nspowner) as kernel_owner
+        from pg_catalog.pg_namespace where nspname = 'capybara'
       `);
       if (!legacy) throw new Error("Could not verify the schema transfer login");
       const { rows: registered } = await owner.query<{ name: string }>(
@@ -184,8 +184,9 @@ export async function transferKnownExtensionSchemas(
         if (!EXTENSION_NAME_RE.test(name)) throw new Error(`Invalid extension name: ${name}`);
         return { name, schema: pluginSchemaName(name), target: identity.resolve(name) };
       });
-      const sources = new Set([legacy.login, ...resolved.map(({ target }) => target.login)]);
-      if (identity.sharedLogin !== undefined) sources.add(identity.sharedLogin);
+      const legacySources = new Set([legacy.login, legacy.kernel_owner]);
+      if (identity.sharedLogin !== undefined) legacySources.add(identity.sharedLogin);
+      const sources = new Set([...legacySources, ...resolved.map(({ target }) => target.login)]);
       const targets = resolved.filter(({ target }) => target.separate);
       if (provisioning) {
         if (identity.sharedLogin) {
@@ -233,9 +234,7 @@ export async function transferKnownExtensionSchemas(
           owner,
           schema,
           target.login,
-          target.dedicated
-            ? new Set([legacy.login, ...(identity.sharedLogin ? [identity.sharedLogin] : [])])
-            : sources,
+          target.dedicated ? legacySources : sources,
           target.dedicated,
         );
         if (provisioning && target.dedicated) {
