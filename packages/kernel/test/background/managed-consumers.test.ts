@@ -421,12 +421,14 @@ describe("TaskStop and the stopper on managed tasks", () => {
 
   it("a revocation's cancel-pending task with a ref reaches a terminal state through the exact stop", async () => {
     const f = await fixture();
-    await k.app.get(TransactionHost).run(async () => {
-      const ceiling = k.app.get(PermissionCeilingWrites);
-      const subject = { orgId: f.orgId, deviceId: f.deviceId };
-      await ceiling.lock(subject, "device");
-      await ceiling.publishLocked(subject, "device");
-    });
+    await withOrgScope(f.orgId, () =>
+      k.app.get(TransactionHost).run(async () => {
+        const ceiling = k.app.get(PermissionCeilingWrites);
+        const subject = { orgId: f.orgId, deviceId: f.deviceId };
+        await ceiling.lock(subject, "device");
+        await ceiling.publishLocked(subject, "device");
+      }),
+    );
     expect((await f.taskRow()).launch_state).toBe("cancel-pending");
     expect(await poller().pollOnce()).toBe(1);
     expect(await f.taskRow()).toMatchObject({ status: "stopped", launch_state: "terminal" });

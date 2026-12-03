@@ -318,13 +318,17 @@ describe("recorded permission context recorder", () => {
       permissionContextIdemKey(must(events[2]).payload, must(events[1]).seq),
     );
     // a restricted-only device authority change: same scope, new authority revision
-    await k.app.get(TransactionHost).run(async () => {
-      const subject = { orgId: f.orgId, deviceId: f.deviceId };
-      await k.app.get(PermissionAuthorityLock).acquire(subject, { kind: "write", level: "device" });
-      const epochs = k.app.get(PermissionAuthorityEpochStore);
-      const vector = await epochs.readLocked(subject);
-      await epochs.bumpLocked("device", f.deviceId, vector.device ?? 0);
-    });
+    await withOrgScope(f.orgId, () =>
+      k.app.get(TransactionHost).run(async () => {
+        const subject = { orgId: f.orgId, deviceId: f.deviceId };
+        await k.app
+          .get(PermissionAuthorityLock)
+          .acquire(subject, { kind: "write", level: "device" });
+        const epochs = k.app.get(PermissionAuthorityEpochStore);
+        const vector = await epochs.readLocked(subject);
+        await epochs.bumpLocked("device", f.deviceId, vector.device ?? 0);
+      }),
+    );
     await record(f);
     events = await contexts(raw, f.rootId);
     expect(events).toHaveLength(4);

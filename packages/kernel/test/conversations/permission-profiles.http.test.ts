@@ -660,14 +660,16 @@ describe("Conversation permission profiles", () => {
         url: `/api/v1/orgs/${orgId}/conversation-permission-preview?deviceId=${deviceId}`,
       })
     ).json();
-    await k.app.get(TransactionHost).run(async () => {
-      await k.app
-        .get(PermissionAuthorityLock)
-        .acquire({ orgId, deviceId }, { kind: "write", level: "device" });
-      await k.app
-        .get(PermissionCeilingWrites)
-        .publishLocked({ orgId, deviceId }, "device", false, true);
-    });
+    await withOrgScope(orgId, () =>
+      k.app.get(TransactionHost).run(async () => {
+        await k.app
+          .get(PermissionAuthorityLock)
+          .acquire({ orgId, deviceId }, { kind: "write", level: "device" });
+        await k.app
+          .get(PermissionCeilingWrites)
+          .publishLocked({ orgId, deviceId }, "device", false, true);
+      }),
+    );
     const first = await req({
       method: "POST",
       url: `/api/v1/orgs/${orgId}/conversations/first-message`,
