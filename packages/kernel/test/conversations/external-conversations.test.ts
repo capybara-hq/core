@@ -12,7 +12,7 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   type FakeTargetCall,
   fakeTargetCalls,
@@ -21,7 +21,6 @@ import {
   setFakeTargetFail,
   setFakeTargetOnCall,
 } from "../../../testing/fixtures/extensions/fake-conversation-target/src/index.js";
-import { ConversationAccess } from "../../src/conversations/access.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import {
   EXTERNAL_CALLS_QUEUE,
@@ -911,10 +910,6 @@ describe("the mirror", () => {
 
   it("streamExternalText reaches the SSE stream as external_draft and is not stored", async () => {
     const id = await startConversation("stream me");
-    // the stream's visibility rule for external conversations is not part of this change: admit it
-    const access = vi
-      .spyOn(k.app.get(ConversationAccess), "isAccessible")
-      .mockImplementation(async (o, c, v) => o === orgId && c === id && v === ownerId);
     const sse = await openSse(
       `http://127.0.0.1:${k.port}/api/v1/orgs/${orgId}/conversations/${id}/stream`,
       { cookie: ownerCookie() },
@@ -942,7 +937,6 @@ describe("the mirror", () => {
       expect(await eventsOf(id)).toEqual(before);
     } finally {
       sse.close();
-      access.mockRestore();
     }
   });
 });

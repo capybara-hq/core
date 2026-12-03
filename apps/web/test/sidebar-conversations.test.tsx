@@ -41,7 +41,7 @@ const conv = (id: string, agentId: string, title: string | null = null) => ({
   updatedAt: "2026-10-20T06:32:00.000Z",
 });
 type Row = ReturnType<typeof conv>;
-type Avatar = ConversationGroupsPage["groups"][number]["agent"]["profile"]["avatar"];
+type Avatar = NonNullable<ConversationGroupsPage["groups"][number]["agent"]>["profile"]["avatar"];
 const group = (
   agentId: string,
   name: string,
@@ -49,6 +49,8 @@ const group = (
   more = false,
   avatar: Avatar = { kind: "preset", id: "fox" },
 ) => ({
+  key: agentId,
+  target: null,
   agent: { id: agentId, name, profile: { avatar, updatedAt: "2026-10-20T06:32:00.000Z" } },
   latestAt: "2026-10-20T06:32:00.000Z",
   conversations: convs,

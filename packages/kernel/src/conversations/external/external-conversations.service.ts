@@ -6,6 +6,8 @@ import {
   CtxReadError,
   type ExternalConversationState,
   type ExternalEvent,
+  INBOX_LIMITS,
+  InboxError,
   type LocalizedName,
   parseExternalEvents,
 } from "@capybara-hq/plugin-sdk";
@@ -20,6 +22,7 @@ import { ApiError } from "../../errors.js";
 import { ExtensionDisplayNames } from "../../extensions/display-name.js";
 import { ExtensionsModule } from "../../extensions/extensions.module.js";
 import { ExtensionPointDefaults, type PointProvider } from "../../extensions/point-defaults.js";
+import { InboxItemsModule, InboxItemsService } from "../../inbox/inbox-items.service.js";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
@@ -125,6 +128,10 @@ const externalEnded = () =>
   );
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** The dedupe key of a request's inbox item (at most 182 characters: ids are bounded). */
+const requestItemKey = (conversationId: string, requestId: string) =>
+  `external-request-${conversationId}-${requestId}`;
+
 /** The idempotency key of an event a target appends: its own id (an activity's per status). */
 function externalIdemKey(e: ExternalEvent): string | undefined {
   switch (e.type) {
@@ -229,6 +236,9 @@ export class ExternalConversationsService {
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(LockService) private readonly locks: Pick<LockService, "acquire">,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
+    /** The owner's inbox item for each request (spec call 8). */
+    @Inject(InboxItemsService)
+    private readonly inbox: Pick<InboxItemsService, "post" | "resolveKernelItem">,
     // Optional: the Redis-free CLI has no bus; a partial text is a hint whose loss is harmless
     @Optional() @Inject(KERNEL_BUS) private readonly bus: EventBus | undefined,
   ) {}
@@ -654,6 +664,7 @@ export class ExternalConversationsService {
     ]);
     if (r.fresh[0] !== true)
       throw new ApiError("conversation.request_answered", "The request was already answered");
+    await this.inbox.resolveKernelItem(orgId, accountId, requestItemKey(conversationId, requestId));
     await this.outbox.add(
       externalCallJob({ orgId, conversationId, call: "answer", requestId, optionId }),
     );
@@ -1024,14 +1035,59 @@ export class ExternalConversationsService {
     conversationId: string,
     events: ExternalEvent[],
   ): Promise<number | null> {
-    await this.ownRow(extension, orgId, conversationId, true);
+    const { accountId } = await this.ownRow(extension, orgId, conversationId, true);
     const appends: AppendEvent[] = events.map((e) => {
       const idemKey = externalIdemKey(e);
       return { ...projectExternal(e), ...(idemKey !== undefined && { idemKey }) };
     });
     const r = await this.eventLog.appendInReport(conversationId, appends);
     const written = r.events.filter((_, i) => r.fresh[i] === true);
+    // a new request also reaches the owner's inbox (spec call 8), in the same transaction
+    for (const e of written)
+      if (e.type === "external_request")
+        await this.postRequestItem(orgId, accountId, conversationId, e.payload);
     return written.length === 0 ? null : Math.max(...written.map((e) => e.seq));
+  }
+
+  /**
+   * The owner's personal inbox item for a target's request (local agents spec call 8): a kernel
+   * item of kind `external_request` (title = the request's title, body = its detail) linking to
+   * the conversation, where the request is answered; its push is owed with it. One per request
+   * (dedupe key), resolved when the request is answered ({@link answerIn}). An owner who cannot
+   * take items (no longer an active member) gets none: the card in the conversation stays.
+   */
+  private async postRequestItem(
+    orgId: string,
+    accountId: string,
+    conversationId: string,
+    req: { requestId: string; title: string; detail?: string | undefined },
+  ): Promise<void> {
+    const title = Array.from(req.title.trim()).slice(0, INBOX_LIMITS.titleChars).join("");
+    const body = Array.from(req.detail ?? "")
+      .slice(0, INBOX_LIMITS.bodyChars)
+      .join("");
+    try {
+      await this.inbox.post(
+        { kind: "kernel" },
+        {
+          orgId,
+          accountId,
+          kind: "external_request",
+          title: title === "" ? "A local agent asks for your decision" : title,
+          ...(body.trim() !== "" && { body }),
+          link: `/chat/${conversationId}`,
+          dedupeKey: requestItemKey(conversationId, req.requestId),
+        },
+      );
+    } catch (err) {
+      if (!(err instanceof InboxError)) throw err;
+      this.log.warn("external request inbox item not posted", {
+        orgId,
+        conversationId,
+        requestId: req.requestId,
+        err: errMsg(err),
+      });
+    }
   }
 
   /** `ctx.conversations.setExternalState` of `extension` (refused as {@link appendExternal}). */
@@ -1060,7 +1116,7 @@ export class ExternalConversationsService {
     conversationId: string,
     state: ExternalConversationState,
   ): Promise<boolean> {
-    const current = await this.ownRow(extension, orgId, conversationId, true);
+    const { state: current } = await this.ownRow(extension, orgId, conversationId, true);
     if (current === state) return false;
     await this.db
       .updateTable("conversations")
@@ -1126,10 +1182,10 @@ export class ExternalConversationsService {
     orgId: string,
     conversationId: string,
     lock: boolean,
-  ): Promise<ExternalConversationState> {
+  ): Promise<{ state: ExternalConversationState; accountId: string }> {
     let q = this.db
       .selectFrom("conversations")
-      .select("external_state")
+      .select(["external_state", "account_id"])
       .where("id", "=", conversationId)
       .where("org_id", "=", orgId)
       .where("kind", "=", "external")
@@ -1142,7 +1198,7 @@ export class ExternalConversationsService {
         "invalid_args",
         "conversationId is not a live external conversation of this extension in the organization",
       );
-    return row.external_state;
+    return { state: row.external_state, accountId: row.account_id };
   }
 }
 
@@ -1166,7 +1222,13 @@ const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(EXTERNAL_CALLS_QUE
  * {@link EXTERNAL_CONVERSATIONS_BACKEND}) and the queue the outbox adds their calls to.
  */
 @Module({
-  imports: [ExtensionsModule, EventLogModule, DevicesModule, EXTERNAL_CALLS_QUEUE_MODULE],
+  imports: [
+    ExtensionsModule,
+    EventLogModule,
+    DevicesModule,
+    InboxItemsModule,
+    EXTERNAL_CALLS_QUEUE_MODULE,
+  ],
   providers: [
     ExternalConversationsService,
     { provide: EXTERNAL_CONVERSATIONS_BACKEND, useExisting: ExternalConversationsService },

@@ -47,6 +47,7 @@ import {
   PatchBody,
   SubagentsQuery,
   searchFields,
+  targetRefOf,
 } from "./conversations.schemas.js";
 import {
   type ConversationGroup,
@@ -76,8 +77,11 @@ import { ConversationQueue } from "./queue.service.js";
 const GroupsQuery = z.object({
   perGroup: z.coerce.number().int().min(1).max(20).default(5),
   limit: z.coerce.number().int().min(1).max(50).default(20),
-  /** The last group's agent id from the previous page (`next`). */
-  after: z.string().min(1).max(100).optional(),
+  /**
+   * The last group's key from the previous page (`next`): an agent id, or
+   * `target/<extension>/<targetKey>`.
+   */
+  after: z.string().min(1).max(200).optional(),
   ...searchFields,
 });
 
@@ -440,7 +444,8 @@ export class ConversationsController {
   }
 
   /**
-   * My conversations, most recently updated first, each with its agent: `next` is the next page's
+   * My conversations, most recently updated first, each with its agent (null for an external
+   * conversation; `target` keeps one target's, local agents spec Part 2): `next` is the next page's
    * cursor (passed back as `after`), null when there are no more; `total` counts every match of
    * the filters and comes only when asked (`withTotal=true`) on the first page (no `after`).
    */
@@ -460,6 +465,7 @@ export class ConversationsController {
         total: q.withTotal === "true" && q.after === undefined,
         ...(q.after !== undefined && { after: q.after }),
         ...(q.agentId !== undefined && { agentId: q.agentId }),
+        ...(q.target !== undefined && { target: targetRefOf(q.target) }),
         ...(q.q !== undefined && { q: q.q }),
         ...(q.state !== undefined && { state: q.state }),
         ...(q.archived !== undefined && { archived: true }),
@@ -471,8 +477,9 @@ export class ConversationsController {
   }
 
   /**
-   * My conversations grouped by agent, for the sidebar: groups by latest activity, `perGroup`
-   * newest conversations each with `more`; `next` is the last group's agent id (passed back as
+   * My conversations grouped by agent, and my external ones by target, for the sidebar: groups by
+   * latest activity, `perGroup` newest conversations each with `more`; `next` is the last group's
+   * key (passed back as
    * `after`), null when there are no more groups. Declared before `:id` so it is not captured.
    */
   @Get("groups")

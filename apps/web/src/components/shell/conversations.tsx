@@ -14,6 +14,7 @@ import { avatarValue } from "../../lib/agents";
 import {
   archiveConversation,
   type Conversation,
+  type ConversationAgent,
   type ConversationGroup,
   type ConversationGroupsPage,
   type ConversationSearch,
@@ -83,18 +84,18 @@ const DEFAULT_VIEW: { filter: SidebarFilter; archivedOpen: boolean; settledQ: st
 /** Typing in the filter asks the kernel once the input settles (the rows narrow at once). */
 const QUERY_SETTLE_MS = 200;
 
-/** Pages of groups merged by agent id: a group already shown is not shown twice (cursor paging). */
+/** Pages of groups merged by key: a group already shown is not shown twice (cursor paging). */
 function mergeGroups(a: ConversationGroup[], b: ConversationGroup[]): ConversationGroup[] {
-  const seen = new Set(a.map((g) => g.agent.id));
-  return [...a, ...b.filter((g) => !seen.has(g.agent.id))];
+  const seen = new Set(a.map((g) => g.key));
+  return [...a, ...b.filter((g) => !seen.has(g.key))];
 }
 
 /** Rows sort by `updatedAt` then `id`, both descending (the kernel's order within a group). */
 const rowAfter = (c: Conversation, last: Conversation) =>
   c.updatedAt < last.updatedAt || (c.updatedAt === last.updatedAt && c.id < last.id);
-/** Groups sort by `latestAt` then agent id, both descending (the kernel's group order). */
+/** Groups sort by `latestAt` then key, both descending (the kernel's group order). */
 const groupAfter = (g: ConversationGroup, last: ConversationGroup) =>
-  g.latestAt < last.latestAt || (g.latestAt === last.latestAt && g.agent.id < last.agent.id);
+  g.latestAt < last.latestAt || (g.latestAt === last.latestAt && g.key < last.key);
 
 /**
  * A refresh (route, focus, a row action) merged into what the viewer has opened (review I1): the
@@ -105,9 +106,9 @@ const groupAfter = (g: ConversationGroup, last: ConversationGroup) =>
  * the groups cursor stays the loaded one while they do.
  */
 export function mergeRefresh(old: Loaded, fresh: Loaded): Loaded {
-  const before = new Map(old.groups.map((g) => [g.agent.id, g]));
+  const before = new Map(old.groups.map((g) => [g.key, g]));
   const groups = fresh.groups.map((g) => {
-    const prev = before.get(g.agent.id);
+    const prev = before.get(g.key);
     const last = g.conversations.at(-1);
     if (!prev || !g.more || last === undefined) return g;
     const shown = new Set(g.conversations.map((c) => c.id));
@@ -118,13 +119,13 @@ export function mergeRefresh(old: Loaded, fresh: Loaded): Loaded {
       ? g
       : { ...g, conversations: [...g.conversations, ...extra], more: prev.more };
   });
-  const freshIds = new Set(fresh.groups.map((g) => g.agent.id));
+  const freshIds = new Set(fresh.groups.map((g) => g.key));
   const lastGroup = fresh.groups.at(-1);
   // Groups loaded with More groups past the fresh page (only when there are more groups at all).
   const beyond =
     fresh.next === null || lastGroup === undefined
       ? []
-      : old.groups.filter((g) => !freshIds.has(g.agent.id) && groupAfter(g, lastGroup));
+      : old.groups.filter((g) => !freshIds.has(g.key) && groupAfter(g, lastGroup));
   return {
     ...fresh,
     groups: [...groups, ...beyond],
@@ -278,7 +279,7 @@ export function useConversationGroups(
     setPaged(f(l));
   };
 
-  const onMore = async (g: ConversationGroup) => {
+  const onMore = async (g: ConversationGroup & { agent: ConversationAgent }) => {
     const last = g.conversations.at(-1);
     const k = key;
     try {
@@ -292,7 +293,7 @@ export function useConversationGroups(
       update(k, (l) => ({
         ...l,
         groups: l.groups.map((x) =>
-          x.agent.id !== g.agent.id
+          x.key !== g.key
             ? x
             : {
                 ...x,
@@ -387,15 +388,22 @@ export function useConversationGroups(
   });
   // The group titles' avatars come with the groups (the sidebar reads no agents list); an agent
   // without an avatar shows the initial of its name.
-  const groups: SidebarGroup[] = (mine?.groups ?? []).map((g) => ({
-    agentId: g.agent.id,
-    agentName: g.agent.name,
-    agentAvatar: g.agent.profile ? avatarValue(g.agent, orgId) : null,
-    conversations: g.conversations.map(toRow),
-    more: g.more,
-    onMore: () => void onMore(g),
-    onNew: () => onNew(g.agent.id),
-  }));
+  // a local agent's group (external conversations, `target`) is not drawn here yet
+  const groups: SidebarGroup[] = (mine?.groups ?? []).flatMap((g) => {
+    const agent = g.agent;
+    if (agent === null) return [];
+    return [
+      {
+        agentId: agent.id,
+        agentName: agent.name,
+        agentAvatar: agent.profile ? avatarValue(agent, orgId) : null,
+        conversations: g.conversations.map(toRow),
+        more: g.more,
+        onMore: () => void onMore({ ...g, agent }),
+        onNew: () => onNew(agent.id),
+      },
+    ];
+  });
   const next = mine?.next ?? null;
   return {
     state,

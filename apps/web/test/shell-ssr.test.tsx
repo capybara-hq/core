@@ -67,6 +67,8 @@ describe("first paint from the layout's props", () => {
         groups: {
           groups: [
             {
+              key: "a1",
+              target: null,
               agent: {
                 id: "a1",
                 name: "研究助手",

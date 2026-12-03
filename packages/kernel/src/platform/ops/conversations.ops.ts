@@ -7,12 +7,14 @@ import {
   ListQuery,
   PatchBody,
   SubagentsQuery,
+  targetRefOf,
 } from "../../conversations/conversations.schemas.js";
 import {
   type ConversationListRow,
   ConversationsService,
 } from "../../conversations/conversations.service.js";
 import { ConversationDeviceStatus } from "../../conversations/device-status.js";
+import { ExternalConversationsService } from "../../conversations/external/external-conversations.service.js";
 import { ConversationFiles } from "../../conversations/files.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { rootConversationOf } from "../../runtime/subagents/child.js";
@@ -26,13 +28,25 @@ const ConversationId = IdParams.shape.id;
 const Id = z.object({ conversationId: ConversationId }).strict();
 const EVENTS_PAGE_MAX = 100;
 
-/** A list row: the compact form (`state` is what the run is doing, else archived or idle). */
+/**
+ * A list row: the compact form (`state` is what the run is doing, else archived or idle; an
+ * external conversation has no agent and names its local agent in `target`).
+ */
 const row = (c: ConversationListRow) => ({
   id: c.id,
   name: c.title ?? "Untitled",
+  kind: c.kind,
   state: c.activity ?? (c.archivedAt === null ? "idle" : "archived"),
   agentId: c.agentId,
   agent: c.agent,
+  target:
+    c.external === null
+      ? null
+      : {
+          extension: c.external.extension,
+          targetKey: c.external.targetKey,
+          label: c.external.label,
+        },
   updatedAt: c.updatedAt,
 });
 
@@ -51,6 +65,9 @@ export class ConversationsOperations implements OnModuleInit {
     @Inject(ConversationDeviceStatus)
     private readonly device: ConversationDeviceStatus,
     @Inject(KernelDb) private readonly kdb: KernelDb,
+    /** An external conversation's stop (local agents spec Part 2). */
+    @Inject(ExternalConversationsService)
+    private readonly external: Pick<ExternalConversationsService, "find" | "stop">,
   ) {}
 
   /**
@@ -75,6 +92,11 @@ export class ConversationsOperations implements OnModuleInit {
     return precheckBy(() => this.conversations.writable(ctx.orgId, id, ctx.actorAccountId));
   }
 
+  /** A change of the conversation itself (rename, archive, delete): external ones included. */
+  private precheckOwned(id: string, ctx: OperationContext) {
+    return precheckBy(() => this.conversations.owned(ctx.orgId, id, ctx.actorAccountId));
+  }
+
   private async setArchived(id: string, archived: boolean, ctx: OperationContext) {
     return {
       conversation: await this.conversations.setArchived(
@@ -91,12 +113,13 @@ export class ConversationsOperations implements OnModuleInit {
       defineOperation({
         id: "conversations.list",
         description:
-          "List your own conversations, most recently updated first: id, name, state (running, waiting, idle or archived), agent (id, name, profile; null when no longer visible) and update time. Pages by 50: pass the returned next as params.after; the first page (no after) also returns total, the count of all matches. Filter by title text q, by agentId, by state (running or waiting), or pass archived 1 for the archived ones.",
+          "List your own conversations, most recently updated first: id, name, kind (chat, or external: held with a local agent on your device, which has no agentId and names it in target), state (running, waiting, idle or archived), agentId and agent (id, name, profile; null when no longer visible), target (extension, targetKey, label; null for a chat) and update time. Pages by 50: pass the returned next as params.after; the first page (no after) also returns total, the count of all matches. Filter by title text q, by agentId, by target (extension/targetKey), by state (running or waiting), or pass archived 1 for the archived ones.",
         input: ListQuery.pick({
           q: true,
           state: true,
           archived: true,
           agentId: true,
+          target: true,
           after: true,
         }).strict(),
         example: { q: "report" },
@@ -114,6 +137,7 @@ export class ConversationsOperations implements OnModuleInit {
               total: input.after === undefined,
               ...(input.after !== undefined && { after: input.after }),
               ...(input.agentId !== undefined && { agentId: input.agentId }),
+              ...(input.target !== undefined && { target: targetRefOf(input.target) }),
               ...(input.q !== undefined && { q: input.q }),
               ...(input.state !== undefined && { state: input.state }),
               ...(input.archived !== undefined && { archived: true }),
@@ -227,10 +251,7 @@ export class ConversationsOperations implements OnModuleInit {
           },
         ],
         confirm: "personal",
-        precheck: (i, ctx) =>
-          precheckBy(() =>
-            this.conversations.writable(ctx.orgId, i.conversationId, ctx.actorAccountId),
-          ),
+        precheck: (i, ctx) => this.precheckOwned(i.conversationId, ctx),
         summary: async (i, ctx) => {
           const old = await this.titleOf(ctx, i.conversationId);
           return {
@@ -269,7 +290,7 @@ export class ConversationsOperations implements OnModuleInit {
           },
         ],
         confirm: "personal",
-        precheck: (i, ctx) => this.precheckWritable(i.conversationId, ctx),
+        precheck: (i, ctx) => this.precheckOwned(i.conversationId, ctx),
         summary: async (i, ctx) => {
           const t = await this.titleOf(ctx, i.conversationId);
           return { zh: `归档对话「${t}」`, en: `Archive conversation "${t}"` };
@@ -297,7 +318,7 @@ export class ConversationsOperations implements OnModuleInit {
           },
         ],
         confirm: "personal",
-        precheck: (i, ctx) => this.precheckWritable(i.conversationId, ctx),
+        precheck: (i, ctx) => this.precheckOwned(i.conversationId, ctx),
         summary: async (i, ctx) => {
           const t = await this.titleOf(ctx, i.conversationId);
           return { zh: `取消归档对话「${t}」`, en: `Unarchive conversation "${t}"` };
@@ -433,7 +454,7 @@ export class ConversationsOperations implements OnModuleInit {
       defineOperation({
         id: "conversations.abort",
         description:
-          "Stop the run that is active in one of your other conversations (its sub-agents stop with it; stopping a sub-agent's conversation stops it and those below it). Nothing happens if no run is active. The conversation you are working in cannot be stopped.",
+          "Stop the run that is active in one of your other conversations (its sub-agents stop with it; stopping a sub-agent's conversation stops it and those below it). Nothing happens if no run is active. For an external conversation (kind external) its local agent is asked to stop its current turn (runId null). The conversation you are working in cannot be stopped.",
         input: Id,
         example: { conversationId: "3f2b8a40-6c1d-4e0b-9a77-5d1e2c8b9f10" },
         authz: { orgAction: "agents.use" },
@@ -474,14 +495,21 @@ export class ConversationsOperations implements OnModuleInit {
             en: `Stop the active run in conversation "${t}"`,
           };
         },
-        run: async (input, ctx) => ({
-          stopped: true,
-          runId: await this.conversations.abort(
-            ctx.orgId,
-            input.conversationId,
-            ctx.actorAccountId,
-          ),
-        }),
+        run: async (input, ctx) => {
+          // an external conversation has no runs: its local agent is asked to stop (owed)
+          if (await this.external.find(ctx.orgId, input.conversationId, ctx.actorAccountId)) {
+            await this.external.stop(ctx.orgId, input.conversationId, ctx.actorAccountId);
+            return { stopped: true, runId: null };
+          }
+          return {
+            stopped: true,
+            runId: await this.conversations.abort(
+              ctx.orgId,
+              input.conversationId,
+              ctx.actorAccountId,
+            ),
+          };
+        },
       }),
       defineOperation({
         id: "conversations.compact",
@@ -505,7 +533,7 @@ export class ConversationsOperations implements OnModuleInit {
           },
           {
             code: "conversation.read_only",
-            next: "That is a sub-agent's conversation and is compacted by its own runs; compact the conversation it belongs to.",
+            next: "That is a sub-agent's conversation, compacted by its own runs (compact the conversation it belongs to), or a local agent's conversation, which Capybara does not compact.",
           },
         ],
         confirm: "personal",
@@ -556,9 +584,7 @@ export class ConversationsOperations implements OnModuleInit {
               message: "The conversation you are running in cannot be deleted from here.",
             };
           }
-          return precheckBy(() =>
-            this.conversations.writable(ctx.orgId, i.conversationId, ctx.actorAccountId),
-          );
+          return this.precheckOwned(i.conversationId, ctx);
         },
         summary: async (i, ctx) => {
           const t = await this.titleOf(ctx, i.conversationId);

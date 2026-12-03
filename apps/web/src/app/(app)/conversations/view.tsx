@@ -78,11 +78,11 @@ function Conversations({ orgId }: { orgId: string }) {
   // Rows carry their agent; only the chips need the agents of my conversations (the groups').
   const groupsQ = conversationGroupsQuery(orgId);
   const groups = useQuery({ ...groupsQ, retryOnMount: retryOnMountOf(groupsQ.queryKey) }).data;
-  const agents = (groups?.groups ?? []).map((g) => ({
-    id: g.agent.id,
-    name: g.agent.name,
-    avatar: avatarValue(g.agent, orgId),
-  }));
+  const agents = (groups?.groups ?? []).flatMap((g) =>
+    g.agent === null
+      ? []
+      : [{ id: g.agent.id, name: g.agent.name, avatar: avatarValue(g.agent, orgId) }],
+  );
   const actions = useConversationRowActions(orgId, pathname, (e) => toast.error(errorMessage(e)));
   if (read.error?.status === 404) return <NotFound />;
   const loading = read.data === undefined && read.error === null;

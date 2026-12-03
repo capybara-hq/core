@@ -31,6 +31,8 @@ beforeEach(() => vi.unstubAllGlobals());
 afterEach(() => vi.unstubAllGlobals());
 
 const GROUP: ConversationGroup = {
+  key: "ag 1",
+  target: null,
   agent: {
     id: "ag 1",
     name: "研究助手",

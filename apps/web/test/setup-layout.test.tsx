@@ -407,6 +407,8 @@ describe("onboarding progress", () => {
         groups: {
           groups: [
             {
+              key: "recent",
+              target: null,
               agent: {
                 id: "recent",
                 name: "Recent",

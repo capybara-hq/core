@@ -6,7 +6,7 @@ import type {
   TriggerSubject,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
-import { sql } from "kysely";
+import { type SqlBool, sql } from "kysely";
 import { AgentLookup, visibleTo } from "../agents/agent-lookup.js";
 import { avatarView } from "../agents/avatar-view.js";
 import type { AgentDefinition, ModelRef } from "../agents/definition.js";
@@ -72,7 +72,7 @@ import { conversationRefText, REF_TURN_MESSAGES, refMessageText } from "./conver
 import { type AppendEvent, EventLog } from "./event-log.js";
 import { peopleOfEvents } from "./event-people.js";
 import { type ConversationEvent, type LogContentBlock, refFileId } from "./events.js";
-import { externalCallJob, ownedExternal } from "./external/external-calls.js";
+import { externalCallJob, TARGET_POINT } from "./external/external-calls.js";
 import { userMessageIdemKey } from "./idem-keys.js";
 import {
   connectorMentionText,
@@ -224,6 +224,40 @@ function activitySql(ref: string) {
   )`;
 }
 
+/** A conversation target as the lists name it (`external.extension`, `external.targetKey`). */
+export interface ConversationTargetRef {
+  extension: string;
+  targetKey: string;
+}
+
+/**
+ * SQL: the conversation row aliased/named `ref` is an external conversation of one of `serving`
+ * (the extensions serving `conversation-target@1` in the org); false when there are none.
+ */
+function externalOf(serving: readonly string[], ref: string) {
+  if (serving.length === 0) return sql<SqlBool>`false`;
+  return sql<SqlBool>`(${sql.ref(`${ref}.kind`)} = 'external'
+    AND ${sql.ref(`${ref}.external`)}->>'extension' = ANY(${[...serving]}::text[]))`;
+}
+
+/**
+ * SQL: the {@link ConversationGroup} key of the conversation row aliased/named `ref`: its agent id,
+ * or `target/<extension>/<targetKey>` for an external conversation.
+ */
+function groupKeySql(ref: string) {
+  const ext = sql.ref(`${ref}.external`);
+  return sql<string>`CASE WHEN ${sql.ref(`${ref}.kind`)} = 'external'
+    THEN 'target/' || (${ext}->>'extension') || '/' || (${ext}->>'targetKey')
+    ELSE ${sql.ref(`${ref}.agent_id`)} END`;
+}
+
+/** SQL: the conversation row aliased/named `ref` is an external conversation with target `t`. */
+function targetIs(t: ConversationTargetRef, ref: string) {
+  const ext = sql.ref(`${ref}.external`);
+  return sql<SqlBool>`(${sql.ref(`${ref}.kind`)} = 'external'
+    AND ${ext}->>'extension' = ${t.extension} AND ${ext}->>'targetKey' = ${t.targetKey})`;
+}
+
 /**
  * An agent as the conversation lists carry it: its name and the avatar half of its profile, in the
  * agents API's shape (the web draws it without reading the agents list).
@@ -257,9 +291,20 @@ export interface ConversationListRow extends ConversationView {
   agent: ConversationAgent | null;
 }
 
-/** One agent's group in the sidebar list: the caller's newest conversations with that agent. */
+/**
+ * One group in the sidebar list: the caller's newest conversations with one agent, or with one
+ * conversation target (external conversations, local agents spec Part 2). Exactly one of `agent`
+ * and `target` is set.
+ */
 export interface ConversationGroup {
-  agent: ConversationAgent;
+  /**
+   * The group's identity and the groups cursor (`after`): the agent's id, or
+   * `target/<extension>/<targetKey>` for a target's group.
+   */
+  key: string;
+  agent: ConversationAgent | null;
+  /** The target of an external conversations' group; its label is its newest conversation's. */
+  target: { extension: string; targetKey: string; label: string } | null;
   /** max(updated_at) of the group's conversations. */
   latestAt: Date;
   /** At most `perGroup`, updated_at DESC, id DESC. */
@@ -799,8 +844,9 @@ export class ConversationsService {
     /** The agent's tools for a message naming connectors or resources (inline tokens §3.4). */
     @Inject(MentionableConnectorsService)
     private readonly mentions: Pick<MentionableConnectorsService, "resolveForMessage">,
-    /** Whether an external conversation's target serves the org (its deletion). */
-    @Inject(ExtensionPointDefaults) private readonly points: Pick<ExtensionPointDefaults, "serves">,
+    /** Which extensions serve `conversation-target@1` in the org (external conversations). */
+    @Inject(ExtensionPointDefaults)
+    private readonly points: Pick<ExtensionPointDefaults, "serves" | "providersFor">,
   ) {}
 
   /**
@@ -1135,7 +1181,7 @@ export class ConversationsService {
   }
 
   /**
-   * Renames a conversation (owner only, as {@link get}): `title_source = 'manual'`, so the title
+   * Renames a conversation (owner only, as {@link owned}): `title_source = 'manual'`, so the title
    * job never overwrites it. Publishes `changed: title`. `title` is already trimmed and checked.
    */
   async rename(
@@ -1144,7 +1190,7 @@ export class ConversationsService {
     accountId: string,
     title: string,
   ): Promise<ConversationView> {
-    await this.writable(orgId, conversationId, accountId);
+    await this.owned(orgId, conversationId, accountId);
     const row = await this.db
       .updateTable("conversations")
       .set({ title, title_source: "manual" })
@@ -1166,7 +1212,7 @@ export class ConversationsService {
     accountId: string,
     archived: boolean,
   ): Promise<ConversationView> {
-    await this.writable(orgId, conversationId, accountId);
+    await this.owned(orgId, conversationId, accountId);
     const row = await this.db
       .updateTable("conversations")
       .set({ archived_at: archived ? sql<Date>`now()` : null })
@@ -1191,10 +1237,8 @@ export class ConversationsService {
    */
   async remove(orgId: string, conversationId: string, accountId: string): Promise<void> {
     // an external conversation is deleted by its owner while its target serves the org (local
-    // agents spec Part 2); every other kind as `writable` says
-    const ext = await ownedExternal(this.db.db, this.points, orgId, conversationId, accountId);
-    if (ext === null) await this.writable(orgId, conversationId, accountId);
-    else if (!ext.serves) throw notFound();
+    // agents spec Part 2)
+    await this.owned(orgId, conversationId, accountId);
     const subject = await this.deletionSubject(orgId, conversationId);
     await this.tombstone(orgId, conversationId, accountId, subject);
   }
@@ -1234,7 +1278,8 @@ export class ConversationsService {
       .where("org_id", "=", orgId)
       .where("id", "=", conversationId)
       .where("parent_conversation_id", "is", null)
-      .where("kind", "=", "chat")
+      // an external conversation expires as a chat does (local agents spec Part 2)
+      .where("kind", "in", ["chat", "external"])
       .where("deleted_at", "is", null)
       .executeTakeFirst();
     if (!root) return false;
@@ -1447,7 +1492,12 @@ export class ConversationsService {
     return result.rows[0]?.expired === true;
   }
 
-  /** 读会话：非所有者、或 agent 已对所有者不可用 → `conversation.not_found`。 */
+  /**
+   * Reads a conversation: another person's, or one whose agent the owner can no longer use →
+   * `conversation.not_found`. An external conversation (local agents spec Part 2) is read by its
+   * owner while its extension serves `conversation-target@1` in the org, else
+   * `conversation.not_found` too.
+   */
   async get(
     orgId: string,
     conversationId: string,
@@ -1457,19 +1507,37 @@ export class ConversationsService {
   }
 
   /**
-   * {@link get} for a change made by a person (a message, rename, queue, model switch): a
-   * sub-agent's conversation is read-only (sub-agents spec §6.1) → `conversation.read_only`.
+   * {@link get} for a change of the conversation itself by its owner (rename, archive, delete): a
+   * sub-agent's conversation is read-only (sub-agents spec §6.1) → `conversation.read_only`; an
+   * external conversation passes.
+   */
+  async owned(orgId: string, conversationId: string, accountId: string): Promise<ConversationView> {
+    const row = await this.readable(orgId, conversationId, accountId);
+    if (row.kind === "subagent") {
+      throw new ApiError("conversation.read_only", "A sub-agent's conversation takes no messages");
+    }
+    return toView(row);
+  }
+
+  /**
+   * {@link owned} for a change that works through Capybara's runs (a message, the queue, a model
+   * switch, compaction, an extension UI action): an external conversation is run by its local
+   * agent, not by Capybara (its messages and stop go through `ExternalConversationsService`) →
+   * `conversation.read_only` too.
    */
   async writable(
     orgId: string,
     conversationId: string,
     accountId: string,
   ): Promise<ConversationView> {
-    const row = await this.readable(orgId, conversationId, accountId);
-    if (row.kind === "subagent") {
-      throw new ApiError("conversation.read_only", "A sub-agent's conversation takes no messages");
+    const view = await this.owned(orgId, conversationId, accountId);
+    if (view.kind === "external") {
+      throw new ApiError(
+        "conversation.read_only",
+        "A local agent's conversation is run by the local agent; this change does not apply to it",
+      );
     }
-    return toView(row);
+    return view;
   }
 
   /** {@link get}'s row, with the conversation's kind. */
@@ -1486,7 +1554,7 @@ export class ConversationsService {
       .where("kind", "in", ["chat", "subagent"])
       .where(parentReachable(viewerAccountId))
       .executeTakeFirst();
-    if (!row) throw notFound();
+    if (!row) return this.readableExternal(orgId, conversationId, viewerAccountId);
     try {
       await this.agents.get(orgId, agentIdOf(row), viewerAccountId);
     } catch (e) {
@@ -1496,17 +1564,53 @@ export class ConversationsService {
     return row;
   }
 
+  /**
+   * {@link readable} for an external conversation (local agents spec Part 2): the viewer's, while
+   * its extension serves `conversation-target@1` in the org (the org guard checked the
+   * membership); anything else → `conversation.not_found`.
+   */
+  private async readableExternal(orgId: string, conversationId: string, viewerAccountId: string) {
+    const row = await this.db
+      .selectFrom("conversations")
+      .select(viewColumns())
+      .where("id", "=", conversationId)
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", viewerAccountId)
+      .where("deleted_at", "is", null)
+      .where("kind", "=", "external")
+      .executeTakeFirst();
+    if (
+      !row ||
+      row.external === null ||
+      !(await this.points.serves(orgId, TARGET_POINT, row.external.extension))
+    )
+      throw notFound();
+    return row;
+  }
+
   /** The stream's visibility check ({@link ConversationAccess.isAccessible}). */
   isAccessible(orgId: string, conversationId: string, viewerAccountId: string): Promise<boolean> {
     return this.access.isAccessible(orgId, conversationId, viewerAccountId);
   }
 
   /**
-   * My conversations, most recently updated first; only those whose agent is in this org, not
-   * deleted and visible to me. `after` is the previous page's last conversation id, continued after
-   * its current (updated_at, id); a cursor that no longer exists gives an empty page. Each row
-   * carries its agent (one batch read for the page). With `total`, also counts every conversation
-   * matching the same filters (the cursor aside) in the same statement.
+   * The extensions that serve `conversation-target@1` in the org now: the external conversations
+   * the lists show (local agents spec Part 2).
+   */
+  private async servingTargets(orgId: string): Promise<string[]> {
+    const { providers } = await this.points.providersFor(orgId, TARGET_POINT);
+    return providers.map((p) => p.extension);
+  }
+
+  /**
+   * My conversations, most recently updated first: the chat conversations whose agent is in this
+   * org, not deleted and visible to me, and the external ones whose extension serves
+   * `conversation-target@1` in the org now (local agents spec Part 2). `after` is the previous
+   * page's last conversation id, continued after its current (updated_at, id); a cursor that no
+   * longer exists gives an empty page. Each row carries its agent (one batch read for the page;
+   * null for an external conversation). `agentId` keeps one agent's, `target` one target's. With
+   * `total`, also counts every conversation matching the same filters (the cursor aside) in the
+   * same statement.
    */
   async listMine(
     orgId: string,
@@ -1515,12 +1619,14 @@ export class ConversationsService {
       after?: string;
       limit: number;
       agentId?: string;
+      target?: ConversationTargetRef;
       archived?: boolean;
       q?: string;
       state?: "running" | "waiting";
       total?: boolean;
     },
   ): Promise<{ conversations: ConversationListRow[]; total?: number }> {
+    const serving = await this.servingTargets(orgId);
     let q = this.db
       .selectFrom("conversations")
       .select(COLUMNS)
@@ -1531,12 +1637,17 @@ export class ConversationsService {
       .$if(opts.total === true, (qb) => qb.select(sql<string>`count(*) OVER ()`.as("total_count")))
       .where("org_id", "=", orgId)
       .where("account_id", "=", accountId)
-      // 评测回放的隐藏对话（kind = 'eval'）不在「我的对话」里
-      .where("kind", "=", "chat")
+      // hidden eval replay conversations (kind 'eval') are not among my conversations; external
+      // ones are while a target serves the org (the statement keeps its chat-only shape otherwise)
+      .where(
+        "kind",
+        serving.length === 0 ? "=" : "in",
+        serving.length === 0 ? "chat" : ["chat", "external"],
+      )
       .where("deleted_at", "is", null)
       .where("archived_at", opts.archived === true ? "is not" : "is", null)
-      .where((eb) =>
-        eb.exists(
+      .where((eb) => {
+        const agentVisible = eb.exists(
           eb
             .selectFrom("agents")
             .select(sql`1`.as("one"))
@@ -1544,12 +1655,16 @@ export class ConversationsService {
             .where("agents.org_id", "=", orgId)
             .where("agents.deleted_at", "is", null)
             .where(visibleTo(accountId)),
-        ),
-      )
+        );
+        return serving.length === 0
+          ? agentVisible
+          : eb.or([agentVisible, externalOf(serving, "conversations")]);
+      })
       .orderBy("updated_at", "desc")
       .orderBy("id", "desc")
       .limit(opts.limit);
     if (opts.agentId !== undefined) q = q.where("agent_id", "=", opts.agentId);
+    if (opts.target !== undefined) q = q.where(targetIs(opts.target, "conversations"));
     if (opts.q !== undefined) {
       q = q.where(sql<boolean>`conversations.title ILIKE ${`%${escapeLike(opts.q)}%`} ESCAPE '\\'`);
     }
@@ -1568,11 +1683,11 @@ export class ConversationsService {
     }
     const rows = await q.execute();
     const agents = await this.listAgents(orgId, accountId, [
-      ...new Set(rows.map((r) => agentIdOf(r))),
+      ...new Set(rows.flatMap((r) => (r.agent_id === null ? [] : [r.agent_id]))),
     ]);
     const conversations = rows.map((r) => ({
       ...toView(r),
-      agent: agents.get(agentIdOf(r)) ?? null,
+      agent: r.agent_id === null ? null : (agents.get(r.agent_id) ?? null),
     }));
     if (opts.total !== true) return { conversations };
     return { conversations, total: Number(rows[0]?.total_count ?? 0) };
@@ -1608,11 +1723,13 @@ export class ConversationsService {
   }
 
   /**
-   * My chat conversations grouped by agent (the sidebar, UI refresh spec §5.9), in one statement.
-   * Only agents that are not deleted and still visible to me (as {@link listMine}). Groups are
-   * ordered by (latestAt DESC, agent id DESC); each holds up to `perGroup` conversations and says
-   * whether it has more. `after` is the last group's agent id, re-evaluated against that group's
-   * current latestAt; a cursor agent that is no longer listed gives an empty page.
+   * My conversations grouped by agent (the sidebar, UI refresh spec §5.9), and my external
+   * conversations by target (local agents spec Part 2), in one statement. Only agents that are not
+   * deleted and still visible to me and targets whose extension serves `conversation-target@1` in
+   * the org now (as {@link listMine}). Groups are ordered by (latestAt DESC, key DESC); each holds
+   * up to `perGroup` conversations and says whether it has more. `after` is the last group's key,
+   * re-evaluated against that group's current latestAt; a cursor group that is no longer listed
+   * gives an empty page.
    */
   async listGroups(
     orgId: string,
@@ -1626,12 +1743,15 @@ export class ConversationsService {
       state?: "running" | "waiting";
     },
   ): Promise<{ groups: ConversationGroup[]; next: string | null; archivedCount: number }> {
+    const serving = await this.servingTargets(orgId);
     const visibleAgents = this.db
       .selectFrom("agents")
       .select("agents.id")
       .where("agents.org_id", "=", orgId)
       .where("agents.deleted_at", "is", null)
       .where(visibleTo(accountId));
+    // a chat conversation of a listed agent, or an external one of a serving target
+    const listed = sql`((c.kind = 'chat' AND c.agent_id IN ${visibleAgents}) OR ${externalOf(serving, "c")})`;
     const archivedFilter =
       opts.archived === true ? sql`c.archived_at IS NOT NULL` : sql`c.archived_at IS NULL`;
     const searchFilter =
@@ -1643,15 +1763,16 @@ export class ConversationsService {
     const cursor =
       opts.after === undefined
         ? sql``
-        : sql`WHERE (g.latest_at, g.agent_id) < (
-            SELECT g2.latest_at, g2.agent_id FROM g g2 WHERE g2.agent_id = ${opts.after}
+        : sql`WHERE (g.latest_at, g.group_key) < (
+            SELECT g2.latest_at, g2.group_key FROM g g2 WHERE g2.group_key = ${opts.after}
           )`;
     const { rows } = await sql<{
-      agent_id: string;
+      group_key: string;
       latest_at: Date;
+      agent_id: string | null;
       agent_name: string | null;
-      profile_avatar: AgentAvatar;
-      profile_updated_at: Date;
+      profile_avatar: AgentAvatar | null;
+      profile_updated_at: Date | null;
       id: string;
       org_id: string;
       account_id: string;
@@ -1675,51 +1796,71 @@ export class ConversationsService {
       activity: "running" | "waiting" | null;
     }>`
       WITH g AS (
-        SELECT c.agent_id, max(c.updated_at) AS latest_at
+        SELECT c.agent_id, c.external->>'extension' AS extension,
+          c.external->>'targetKey' AS target_key,
+          ${groupKeySql("c")} AS group_key, max(c.updated_at) AS latest_at
         FROM capybara.conversations c
-        WHERE c.org_id = ${orgId} AND c.account_id = ${accountId} AND c.kind = 'chat'
+        WHERE c.org_id = ${orgId} AND c.account_id = ${accountId}
           AND c.deleted_at IS NULL AND ${archivedFilter} ${searchFilter} ${stateFilter}
-          AND c.agent_id IN ${visibleAgents}
-        GROUP BY c.agent_id
+          AND ${listed}
+        GROUP BY 1, 2, 3, 4
       ), page AS (
-        SELECT g.agent_id, g.latest_at FROM g
+        SELECT g.agent_id, g.extension, g.target_key, g.group_key, g.latest_at FROM g
         ${cursor}
-        ORDER BY g.latest_at DESC, g.agent_id DESC
+        ORDER BY g.latest_at DESC, g.group_key DESC
         LIMIT ${opts.limit + 1}
       )
-      SELECT page.agent_id, page.latest_at, v.definition ->> 'name' AS agent_name,
+      SELECT page.group_key, page.latest_at, page.agent_id, v.definition ->> 'name' AS agent_name,
         a.profile_avatar, a.profile_updated_at, cs.id, cs.org_id, cs.account_id, cs.title, cs.title_source, cs.selection, cs.last_seq,
         cs.created_at, cs.updated_at, cs.parent_conversation_id, cs.subagent_type,
         cs.archived_at, cs.device_id, cs.automation_id, cs.subject, cs.project_name, cs.project_path,
         cs.kind, cs.external, cs.external_state, cs.activity
       FROM page
-      JOIN capybara.agents a ON a.id = page.agent_id
-      JOIN capybara.agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
+      LEFT JOIN capybara.agents a ON a.id = page.agent_id
+      LEFT JOIN capybara.agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
       CROSS JOIN LATERAL (
         SELECT c.id, c.org_id, c.account_id, c.title, c.title_source, c.selection, c.last_seq,
           c.created_at, c.updated_at, c.parent_conversation_id, c.subagent_type,
           c.archived_at, c.device_id, c.automation_id, c.subject, c.project_name, c.project_path,
           c.kind, c.external, c.external_state, ${activitySql("c")} AS activity
         FROM capybara.conversations c
-        WHERE c.org_id = ${orgId} AND c.account_id = ${accountId} AND c.kind = 'chat'
+        WHERE c.org_id = ${orgId} AND c.account_id = ${accountId}
           AND c.deleted_at IS NULL AND ${archivedFilter} ${searchFilter} ${stateFilter}
-          AND c.agent_id = page.agent_id
+          AND (
+            (page.agent_id IS NOT NULL AND c.kind = 'chat' AND c.agent_id = page.agent_id)
+            OR (page.agent_id IS NULL AND c.kind = 'external'
+              AND c.external->>'extension' = page.extension
+              AND c.external->>'targetKey' = page.target_key)
+          )
         ORDER BY c.updated_at DESC, c.id DESC
         LIMIT ${opts.perGroup + 1}
       ) cs
-      ORDER BY page.latest_at DESC, page.agent_id DESC, cs.updated_at DESC, cs.id DESC
+      ORDER BY page.latest_at DESC, page.group_key DESC, cs.updated_at DESC, cs.id DESC
     `.execute(this.db.db);
     const groups: ConversationGroup[] = [];
     let current: ConversationGroup | undefined;
     for (const r of rows) {
-      if (current?.agent.id !== r.agent_id) {
+      if (current?.key !== r.group_key) {
         current = {
-          agent: toConversationAgent({
-            id: r.agent_id,
-            name: r.agent_name,
-            profile_avatar: r.profile_avatar,
-            profile_updated_at: r.profile_updated_at,
-          }),
+          key: r.group_key,
+          agent:
+            r.agent_id === null || r.profile_updated_at === null
+              ? null
+              : toConversationAgent({
+                  id: r.agent_id,
+                  name: r.agent_name,
+                  profile_avatar: r.profile_avatar,
+                  profile_updated_at: r.profile_updated_at,
+                }),
+          // the newest conversation's label names its target (rows come newest first)
+          target:
+            r.agent_id === null && r.external !== null
+              ? {
+                  extension: r.external.extension,
+                  targetKey: r.external.targetKey,
+                  label: r.external.label,
+                }
+              : null,
           latestAt: r.latest_at,
           conversations: [],
           more: false,
@@ -1731,13 +1872,13 @@ export class ConversationsService {
       } else current.more = true;
     }
     const page = groups.slice(0, opts.limit);
-    const next = groups.length > opts.limit ? (page.at(-1)?.agent.id ?? null) : null;
+    const next = groups.length > opts.limit ? (page.at(-1)?.key ?? null) : null;
     // The archived entry's count ignores `q` and `state`
     const counted = await sql<{ n: string }>`
       SELECT count(*) AS n FROM capybara.conversations c
-      WHERE c.org_id = ${orgId} AND c.account_id = ${accountId} AND c.kind = 'chat'
+      WHERE c.org_id = ${orgId} AND c.account_id = ${accountId}
         AND c.deleted_at IS NULL AND c.archived_at IS NOT NULL
-        AND c.agent_id IN ${visibleAgents}
+        AND ${listed}
     `.execute(this.db.db);
     return { groups: page, next, archivedCount: Number(counted.rows[0]?.n ?? 0) };
   }
@@ -2623,7 +2764,8 @@ export class ConversationsService {
   /**
    * {@link resolveExtra}'s referenced conversations (@ conversations spec §1), read as the sender
    * outside any transaction, once each in the body's order. Each must be the sender's own chat in
-   * this org, not deleted, its agent still visible ({@link readable} plus `kind = 'chat'`); any
+   * this org, not deleted, its agent still visible ({@link readable} plus `kind = 'chat'`), or
+   * their external conversation whose extension serves the org (local agents spec Part 2); any
    * other → `conversation.reference_unavailable` (`details: [{ id }]`, the same for every case);
    * one with no `user_message` yet → the same code with `reason: "empty"`; the conversation
    * being written in → `conversation.reference_self`.
@@ -2669,23 +2811,40 @@ export class ConversationsService {
   ): Promise<{ text: string; meta: ConversationRefMeta } | "unavailable" | "empty"> {
     const row = await this.db
       .selectFrom("conversations")
-      .select(["id", "title", "agent_id", "updated_at"])
+      .select(["id", "kind", "title", "agent_id", "external", "external_state", "updated_at"])
       .select(activitySql("conversations").as("activity"))
       .where("id", "=", id)
       .where("org_id", "=", orgId)
       .where("account_id", "=", accountId)
       .where("deleted_at", "is", null)
       // a sub-agent's or an eval replay conversation is never referenced
-      .where("kind", "=", "chat")
+      .where("kind", "in", ["chat", "external"])
       .executeTakeFirst();
     if (!row) return "unavailable";
+    const external = row.kind === "external";
     let agentName: string;
-    try {
-      agentName = (await this.agents.get(orgId, agentIdOf(row), accountId)).definition.name;
-    } catch (e) {
-      if (e instanceof ApiError && e.code === "agent.not_found") return "unavailable";
-      throw e;
+    if (external) {
+      // an external conversation is named by its target (local agents spec Part 2, call 10a), and
+      // referenced while its extension serves the org
+      if (
+        row.external === null ||
+        !(await this.points.serves(orgId, TARGET_POINT, row.external.extension))
+      )
+        return "unavailable";
+      agentName = row.external.label;
+    } else {
+      try {
+        agentName = (await this.agents.get(orgId, agentIdOf(row), accountId)).definition.name;
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "agent.not_found") return "unavailable";
+        throw e;
+      }
     }
+    // an external conversation's turns are its mirrored messages (no summaries: never compacted)
+    const userType = external ? "external_user_message" : "user_message";
+    const turnTypes = external
+      ? (["external_user_message", "external_message"] as const)
+      : (["user_message", "assistant_message"] as const);
     // the latest summary (conversation_events_compaction_summary_idx), then the newest messages
     // after what it covers
     // org-filter: conversation id was verified in orgId above
@@ -2703,9 +2862,13 @@ export class ConversationsService {
       .selectFrom("conversation_events")
       .select(["seq", "type", sql<unknown>`payload`.as("payload")])
       .where("conversation_id", "=", id)
-      .where("type", "in", ["user_message", "assistant_message"])
+      .where("type", "in", turnTypes)
       // only messages with text count toward the cap (a run's tool-only steps carry none)
-      .where(sql<boolean>`payload -> 'content' @> '[{"type":"text"}]'::jsonb`)
+      .where(
+        external
+          ? sql<boolean>`payload ->> 'text' <> ''`
+          : sql<boolean>`payload -> 'content' @> '[{"type":"text"}]'::jsonb`,
+      )
       .where("seq", ">", String(summaryPayload?.coversUpToSeq ?? 0))
       .orderBy("seq", "desc")
       .limit(REF_TURN_MESSAGES)
@@ -2713,13 +2876,13 @@ export class ConversationsService {
     // nothing to quote: no summary and no message of the person yet (a long run's text replies may
     // fill the newest rows, and a files-only message has no text, so the log is asked when they
     // hold none)
-    if (summary === undefined && !rows.some((r) => r.type === "user_message")) {
+    if (summary === undefined && !rows.some((r) => r.type === userType)) {
       // org-filter: conversation id was verified in orgId above
       const anyUser = await this.db
         .selectFrom("conversation_events")
         .select("seq")
         .where("conversation_id", "=", id)
-        .where("type", "=", "user_message")
+        .where("type", "=", userType)
         .limit(1)
         .executeTakeFirst();
       if (anyUser === undefined) return "empty";
@@ -2728,7 +2891,7 @@ export class ConversationsService {
       .slice()
       .reverse()
       .map((r) => ({
-        role: r.type === "user_message" ? ("user" as const) : ("assistant" as const),
+        role: r.type === userType ? ("user" as const) : ("assistant" as const),
         text: refMessageText(r.type, r.payload),
       }))
       .filter((m) => m.text !== "");
