@@ -27,7 +27,12 @@ import {
   scopeChunkJobId,
   scopeOrgJobId,
 } from "./scope-jobs.js";
-import { pluginEffectsWanted, ScopeNoLongerWanted, ScopeStillWanted } from "./scope-state.js";
+import {
+  pluginEffectsWanted,
+  ScopeNoLongerWanted,
+  ScopeStillWanted,
+  wantedByScope,
+} from "./scope-state.js";
 import { TemplateConnectorEnsurer } from "./template-connector-ensure.js";
 
 /**
@@ -372,7 +377,8 @@ export class PluginScopeSync {
         }
         return "unchanged";
       }
-      if (!isUsable(item)) return "unchanged";
+      // A dependency-only install is owned and recorded by the enabling root's effects.
+      if (!isUsable(item) || !(await wantedByScope(this.db, orgId, itemId))) return "unchanged";
       // The platform's version (one per deployment, Task 7); the latest import before the first sync
       const version = item.platform_synced_version ?? item.latest_version;
       try {

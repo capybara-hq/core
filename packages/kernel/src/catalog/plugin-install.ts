@@ -1275,7 +1275,7 @@ export class PluginInstaller {
     if (
       ctx.via === "scope" &&
       ctx.approvedBy === undefined &&
-      !(await pluginEffectsWanted(t, orgId, itemId))
+      !(await wantedByScope(t, orgId, itemId))
     ) {
       throw new ScopeNoLongerWanted(orgId, itemId);
     }

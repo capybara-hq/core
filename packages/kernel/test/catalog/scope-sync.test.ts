@@ -577,6 +577,9 @@ describe("plugin scope sync", () => {
     expect(await env.db.selectFrom("plugin_installs").select("id").execute()).toEqual([]);
     expect(await usable(dependency)).toBe(true);
     expect(await usable(incompatible)).toBe(false);
+    // The root owns the setup record even when the dependency's own scope job runs first.
+    expect(await sync().syncPair(dependency, env.orgId)).toBe("unchanged");
+    expect(await liveOrgs(dependency)).toEqual([]);
     await setPolicy(env, first, "disabled");
     expect(await usable(dependency)).toBe(true);
     await setPolicy(env, dependency, "disabled");
