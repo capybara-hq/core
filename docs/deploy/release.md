@@ -269,8 +269,10 @@ PostgreSQL socket and lane sockets outside those caches.
   plugin policies can be forced.
 - Measure the [RLS budgets](../superpowers/specs/2026-11-23-postgres-rls-design.md#8-cost-and-how-to-measure-it)
   and the [isolated unary latency budget](../superpowers/specs/2026-12-03-extension-isolation-design.md)
-  with the released kernel, runtime and proxy under one and 32 concurrent calls. Record warm p50,
-  p95 and p99 and cold startup. Gate on at most 5 ms added warm unary p95 at 32 calls.
+  with the released kernel, runtime and proxy under one and 32 concurrent calls. Record p50,
+  p95 and p99 and cold startup against the same effective-config work. The December 4 ruling
+  sets added p95 targets of 5 ms for warm cached grants and 20 ms for cold grants at
+  32 calls. Report either miss as an advisory benchmark alert.
 - Stop ingress and fence old serving replicas before running init on the released image. Pass the
   owner and extension provisioning URLs only to init. Keep real Collab reminder, escalation and
   expiry jobs. Ensure any deployment moving to the Collab contract has already verified its
