@@ -83,6 +83,7 @@ async function event(conversationId: string, seq: number, type: string, payload:
     .insertInto("conversation_events")
     .values({
       conversation_id: conversationId,
+      org_id: orgId,
       seq: String(seq),
       type,
       payload: JSON.stringify({ type, ...(payload as object) }),

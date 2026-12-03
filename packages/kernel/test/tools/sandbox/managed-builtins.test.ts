@@ -416,6 +416,7 @@ async function started(f: Fixture, callId: string, toolKey: string): Promise<voi
     .insertInto("conversation_events")
     .values({
       conversation_id: f.conversationId,
+      org_id: f.orgId,
       run_id: f.runId,
       seq,
       type: "tool_call_started",
