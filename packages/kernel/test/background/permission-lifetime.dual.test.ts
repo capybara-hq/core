@@ -12,6 +12,7 @@ import { createDb } from "../../src/db/pool.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import type { LockService } from "../../src/infra/lock/lock.service.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
@@ -116,6 +117,19 @@ const reconciler = (k: TestKernel) =>
     k.app.get(KernelConfigService),
   );
 
+const revokeOperation = (k: TestKernel, f: { orgId: string; operationId: string }) =>
+  withOrgScope(f.orgId, () => reconciler(k).revoke(f.operationId));
+
+const revokeDevice = ({ orgId, deviceId }: { orgId: string; deviceId: string }) =>
+  withOrgScope(orgId, () =>
+    a.app.get(TransactionHost).run(async () => {
+      const ceiling = a.app.get(PermissionCeilingWrites);
+      const subject = { orgId, deviceId };
+      await ceiling.lock(subject, "device");
+      await ceiling.publishLocked(subject, "device");
+    }),
+  );
+
 /** Holds the next `n` output reads until all of them arrived (both replicas read at once). */
 function holdReads(f: Awaited<ReturnType<typeof fixture>>, n: number) {
   const all = barrier();
@@ -170,12 +184,7 @@ describe("managed background tasks across two replicas", () => {
 
   it("a revocation written on one replica is applied by the other's poller, exactly once", async () => {
     const f = await fixture();
-    await a.app.get(TransactionHost).run(async () => {
-      const ceiling = a.app.get(PermissionCeilingWrites);
-      const subject = { orgId: f.orgId, deviceId: f.deviceId };
-      await ceiling.lock(subject, "device");
-      await ceiling.publishLocked(subject, "device");
-    });
+    await revokeDevice(f);
     expect((await f.intent()).state).toBe("revoked");
     const [na, nb] = await Promise.all([poller(a).pollOnce(), poller(b).pollOnce()]);
     expect(na + nb).toBe(1);
@@ -192,12 +201,7 @@ describe("managed background tasks across two replicas", () => {
       url: `/api/v1/orgs/${f.orgId}/conversations/${f.conversationId}/background-tasks/${f.taskId}/stop`,
     });
     expect(stopped.statusCode).toBe(200);
-    await a.app.get(TransactionHost).run(async () => {
-      const ceiling = a.app.get(PermissionCeilingWrites);
-      const subject = { orgId: f.orgId, deviceId: f.deviceId };
-      await ceiling.lock(subject, "device");
-      await ceiling.publishLocked(subject, "device");
-    });
+    await revokeDevice(f);
     await f.db
       .insertInto("device_instance_destructions")
       .values({
@@ -209,8 +213,8 @@ describe("managed background tasks across two replicas", () => {
       .execute();
     // The old handle is still recorded. Definitive evidence needs no device request.
     const writes = [a, b].map((k) => vi.spyOn(k.app.get(OutboxService), "add"));
-    await Promise.all([reconciler(a).revoke(f.operationId), reconciler(b).revoke(f.operationId)]);
-    await reconciler(a).revoke(f.operationId);
+    await Promise.all([revokeOperation(a, f), revokeOperation(b, f)]);
+    await revokeOperation(a, f);
     expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: true });
     expect(await f.taskRow()).toMatchObject({
       status: "lost",
@@ -228,12 +232,7 @@ describe("managed background tasks across two replicas", () => {
 
   it("a person claiming a destroyed task before its finish commits suppresses the wake", async () => {
     const f = await fixture();
-    await a.app.get(TransactionHost).run(async () => {
-      const ceiling = a.app.get(PermissionCeilingWrites);
-      const subject = { orgId: f.orgId, deviceId: f.deviceId };
-      await ceiling.lock(subject, "device");
-      await ceiling.publishLocked(subject, "device");
-    });
+    await revokeDevice(f);
     await f.db
       .insertInto("device_instance_destructions")
       .values({
@@ -252,7 +251,7 @@ describe("managed background tasks across two replicas", () => {
       await resume.promise;
       return finish(...args);
     });
-    const settling = reconciler(a).revoke(f.operationId);
+    const settling = revokeOperation(a, f);
     try {
       await Promise.race([
         entered.promise,
@@ -260,7 +259,9 @@ describe("managed background tasks across two replicas", () => {
           throw new Error("No finish attempted");
         }),
       ]);
-      await b.app.get(BackgroundTaskStore).requestCancel(f.taskId, "person", false);
+      await withOrgScope(f.orgId, () =>
+        b.app.get(BackgroundTaskStore).requestCancel(f.taskId, "person", false),
+      );
     } finally {
       resume.resolve();
       await settling;
@@ -316,17 +317,27 @@ describe("managed background tasks across two replicas", () => {
       entered.resolve();
       await release.promise;
     };
-    const launch = runInBackgroundManaged(f.depsOf(a), await f.ctxFor(), {
-      command: "npm run dev",
-      description: "Serve",
-      run_in_background: true,
-    });
-    await entered.promise;
-    expect((await f.intent()).state).toBe("dispatching");
-    const recovery = reconciler(b).reconcile(f.operationId);
-    await recovery;
-    expect(f.provider.calls.start).toBe(1);
-    release.resolve();
+    const launch = withOrgScope(f.orgId, async () =>
+      runInBackgroundManaged(f.depsOf(a), await f.ctxFor(), {
+        command: "npm run dev",
+        description: "Serve",
+        run_in_background: true,
+      }),
+    );
+    try {
+      await Promise.race([
+        entered.promise,
+        launch.then(() => {
+          throw new Error("The launch ended before dispatch");
+        }),
+      ]);
+      expect((await f.intent()).state).toBe("dispatching");
+      await withOrgScope(f.orgId, () => reconciler(b).reconcile(f.operationId));
+      expect(f.provider.calls.start).toBe(1);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([launch]);
+    }
     expect(textOf(await launch)).toContain("Output:");
     expect(f.provider.executions.size).toBe(1);
     expect(await f.taskRow()).toMatchObject({ launch_state: "acknowledged" });

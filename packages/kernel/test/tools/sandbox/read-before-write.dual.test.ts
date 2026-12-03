@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../../src/config/schema.js";
 import { EventLog } from "../../../src/conversations/event-log.js";
 import { createDb } from "../../../src/db/pool.js";
+import { withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { BuiltinTools } from "../../../src/tools/builtins/builtin-tools.js";
 import { runClaimed, startClaimedRun } from "../../helpers/managed-calls.js";
 import { startKernel, type TestKernel } from "../../helpers/runs.js";
@@ -105,19 +106,21 @@ describe("read before write (two replicas)", () => {
         });
         if ("content" in r) {
           const text = r.content.map((c) => (c.type === "text" ? c.text : "")).join("");
-          await k.app.get(EventLog).append(conversationId, [
-            {
-              type: "tool_result",
-              payload: {
-                step,
-                callId,
-                toolKey: name,
-                content: text,
-                isError: r.isError === true,
-                ...(r.view !== undefined && { view: r.view }),
+          await withOrgScope(orgId, () =>
+            k.app.get(EventLog).append(conversationId, [
+              {
+                type: "tool_result",
+                payload: {
+                  step,
+                  callId,
+                  toolKey: name,
+                  content: text,
+                  isError: r.isError === true,
+                  ...(r.view !== undefined && { view: r.view }),
+                },
               },
-            },
-          ]);
+            ]),
+          );
           // a read-before-write refusal is a result (with the guard view), not a throw
           if (r.isError === true) return { error: text as string | null, view: r.view };
         }
