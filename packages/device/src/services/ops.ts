@@ -1,4 +1,5 @@
 import {
+  DEVICE_SERVICE_ID_RE,
   DEVICE_SERVICE_MAX_MESSAGE,
   type DeviceServiceNetwork,
   isSandboxPermissionUnsupportedError,
@@ -53,6 +54,9 @@ export const MAX_SERVICE_REQUEST_TIMEOUT_MS = 600_000;
  * - `{ op: "service.stop", name }` answers null.
  * - `{ op: "service.status", name }` answers the `DeviceServiceStatus`.
  * - `{ op: "service.request", name, body, timeoutMs }` answers `{ body }` (base64 both ways).
+ * - `{ op: "service.event.ack", name, seq }` answers null: the provider had the kernel store the
+ *   host service's event `seq` (relayed as an `event` body `{ op: "service.event", name, seq,
+ *   body }`), so the device no longer keeps it for a resend.
  */
 export type ServiceOpBody =
   | {
@@ -67,7 +71,8 @@ export type ServiceOpBody =
   | { op: "service.consent"; name: string }
   | { op: "service.stop"; name: string }
   | { op: "service.status"; name: string }
-  | { op: "service.request"; name: string; body: Uint8Array; timeoutMs: number };
+  | { op: "service.request"; name: string; body: Uint8Array; timeoutMs: number }
+  | { op: "service.event.ack"; name: string; seq: number };
 
 /** The answer body of a service op (the `res` envelope's body). */
 export type ServiceOpAnswer =
@@ -232,6 +237,14 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
       invalid(`service.request body exceeds ${DEVICE_SERVICE_MAX_MESSAGE} bytes`);
     return { op, name: str(o.name, "service.request name", 80), body: decoded, timeoutMs };
   }
+  if (op === "service.event.ack") {
+    keys(o, ["op", "name", "seq"], op);
+    if (typeof o.seq !== "number" || !Number.isSafeInteger(o.seq) || o.seq < 0)
+      invalid("service.event.ack seq must be a non-negative safe integer");
+    const name = str(o.name, "service.event.ack name", 80);
+    if (!DEVICE_SERVICE_ID_RE.test(name)) invalid("service.event.ack name must be a service id");
+    return { op, name, seq: o.seq };
+  }
   return invalid(`Unknown service operation ${String(op)}`);
 }
 
@@ -282,6 +295,9 @@ export async function serveServiceOp(
         return { ok: true, result: services.status(parsed.name) };
       case "service.consent":
         return { ok: true, result: services.consent(parsed.name) };
+      case "service.event.ack":
+        await services.ackEvent(parsed.name, parsed.seq);
+        return { ok: true, result: null };
       case "service.request": {
         const timeoutMs =
           opts.deadlineMs === undefined

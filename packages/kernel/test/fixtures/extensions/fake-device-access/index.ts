@@ -110,6 +110,37 @@ export function echoHostServiceSpec(): DeviceServiceSpec {
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
 
+/** One event the `echo-host` service-event handler saw (`body` decoded as UTF-8 text). */
+export interface FakeServiceEvent {
+  orgId: string;
+  deviceId: string;
+  accountId: string;
+  seq: number;
+  body: string;
+}
+
+type ServiceEventHooks = {
+  __fakeServiceEvents?: FakeServiceEvent[];
+  __fakeServiceEventFail?: ((e: FakeServiceEvent) => boolean) | undefined;
+};
+
+/**
+ * Every call of the `echo-host` service-event handler (`ctx.deviceAccess.onServiceEvent`), in
+ * order, failed ones included; a test clears it with `splice(0)`.
+ */
+export function fakeServiceEvents(): FakeServiceEvent[] {
+  const g = globalThis as ServiceEventHooks;
+  g.__fakeServiceEvents ??= [];
+  return g.__fakeServiceEvents;
+}
+
+/** Makes the handler throw for the events `fail` says true to (undefined: none fails). */
+export function setFakeServiceEventFail(
+  fail: ((e: FakeServiceEvent) => boolean) | undefined,
+): void {
+  (globalThis as ServiceEventHooks).__fakeServiceEventFail = fail;
+}
+
 export default defineExtension({
   name: "fake-device-access",
   version: "0.1.0",
@@ -134,6 +165,19 @@ export default defineExtension({
     },
   ],
   setup(ctx: ExtensionContext) {
+    // records each delivered event; a test may make some of them fail
+    ctx.deviceAccess.onServiceEvent("echo-host", async (e) => {
+      const seen: FakeServiceEvent = {
+        orgId: e.orgId,
+        deviceId: e.deviceId,
+        accountId: e.accountId,
+        seq: e.seq,
+        body: new TextDecoder().decode(e.body),
+      };
+      fakeServiceEvents().push(seen);
+      if ((globalThis as ServiceEventHooks).__fakeServiceEventFail?.(seen))
+        throw new Error(`fake service event ${e.seq} failed`);
+    });
     const echo = async (call: ToolCallContext, body: string): Promise<string> => {
       await ctx.deviceAccess.ensureService(call, echoServiceSpec());
       const answer = await ctx.deviceAccess.request(call, {

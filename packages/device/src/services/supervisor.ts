@@ -12,9 +12,10 @@ import {
   symlink,
   unlink,
 } from "node:fs/promises";
-import { createConnection, type Socket } from "node:net";
+import { createConnection, type Server, type Socket } from "node:net";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import {
+  DEVICE_SERVICE_EVENT_SOCKET_ENV,
   DEVICE_SERVICE_ID_RE,
   DEVICE_SERVICE_INSTALL_ENV,
   DEVICE_SERVICE_INSTALL_KEY_FILE,
@@ -32,6 +33,11 @@ import {
   ServiceMessageDecoder,
 } from "@capybara-hq/plugin-sdk";
 import { HOST_DIGEST_RE, type HostConsentStore } from "./host-consent.js";
+import {
+  HostServiceEvents,
+  SERVICE_EVENT_SOCKET_NAME,
+  type ServiceEventSink,
+} from "./host-events.js";
 import { HOST_NETWORK_KEY } from "./host-launcher.js";
 import { type InstallCache, type InstallLease, validInstallKey } from "./install-cache.js";
 
@@ -294,6 +300,8 @@ interface Running {
   stateDir: string;
   /** The connections this program opened to the service; ended when it exits. */
   conns: Set<Socket>;
+  /** A host service's event socket ({@link HostServiceEvents}); closed when it exits. */
+  events?: Server;
   /** Resolves when the process is gone and the record is cleared. */
   gone: Promise<void>;
   /** Set when this program stops it (a stop, a restart, a reconcile): it is not started again. */
@@ -508,9 +516,32 @@ export class ServiceSupervisor {
   /** A consent check is running: a notification meanwhile is covered by the next poll. */
   private consentChecking = false;
 
+  /** Host service events kept until the provider acknowledges them (`<device dir>/svc-host-events`). */
+  private readonly hostEvents: HostServiceEvents;
+
   constructor(private readonly o: ServiceSupervisorOptions) {
     this.aliasRoot = o.socketAliasRoot ?? defaultSocketAliasRoot();
     this.now = o.now ?? (() => new Date());
+    this.hostEvents = new HostServiceEvents(join(o.deviceDir, "svc-host-events"), o.warn);
+  }
+
+  /**
+   * The current connection's sender of host service events (`{ op: "service.event", name, seq,
+   * body }`), or undefined while disconnected: a new sender is first given every event the
+   * provider has not acknowledged yet, in seq order per service.
+   */
+  setEventSink(sink: ServiceEventSink | undefined): void {
+    this.hostEvents.setSink(sink);
+  }
+
+  /** Drops `sink` if it is still the current sender (its connection closed). */
+  clearEventSink(sink: ServiceEventSink): void {
+    this.hostEvents.clearSink(sink);
+  }
+
+  /** The provider acknowledged a host service's event (`service.event.ack`): no longer kept. */
+  ackEvent(name: string, seq: number): Promise<void> {
+    return this.hostEvents.ack(name, seq);
   }
 
   /**
@@ -1286,6 +1317,10 @@ export class ServiceSupervisor {
     // a socket left by an earlier run would make the bind fail
     await removeEntry(join(stateDir, SOCKET_NAME));
     if (paths.alias) await this.makeAlias(paths.alias, stateDir);
+    // a host service writes its events to a socket of this program's, beside its own socket (the
+    // same short name through the alias); a sandboxed service gets none
+    const eventSocket =
+      spec.host === true ? join(dirname(paths.socket), SERVICE_EVENT_SOCKET_NAME) : undefined;
     const env: Record<string, string> = {
       // a host service takes no env from the request (refused at the ensure): only the files are
       // consented, and env could make them load other code
@@ -1295,6 +1330,7 @@ export class ServiceSupervisor {
       [DEVICE_SERVICE_INSTALL_ENV]: install.dir,
       // resolved, as the service's grant names it
       [DEVICE_SERVICE_WORKSPACE_ENV]: await realpath(this.o.workspace),
+      ...(eventSocket !== undefined && { [DEVICE_SERVICE_EVENT_SOCKET_ENV]: eventSocket }),
     };
     await this.o.beforeLaunch?.();
     // the workspace is writable by concurrent sandboxed operations: downloads may have been
@@ -1308,31 +1344,39 @@ export class ServiceSupervisor {
     const realCode = await resolvedInside(codeDir, serviceCodeRoot(this.o.deviceDir));
     const realInstall = await resolvedInside(install.dir, o.installRoot);
     o.reach?.checkGeneration();
-    const proc = await launcher.launch(
-      {
-        name: spec.name,
-        // the code directory exactly as the status reports it (the kernel reviews that path); it
-        // was checked link-free above and resolves inside the code root
-        argv: [process.execPath, join(codeDir, spec.entry), ...spec.args],
-        cwd: stateDir,
-        env,
-        stateDir,
-        writeRoots: [realState, realDownloads, ...(install.sealed ? [] : [realInstall])],
-        // the code directory is read only: it is never a write root; so is a sealed install
-        readRoots: [
-          nodeDirectory(),
-          realCode,
-          ...(install.sealed ? [realInstall] : []),
-          this.o.workspace,
-          ...(paths.alias ? [paths.alias] : []),
-        ],
-        unixSockets: [realState, ...(paths.alias ? [paths.alias] : [])],
-        tmpDir,
-        ...(o.reach && { reach: o.reach }),
-        ...(network && { network }),
-      },
-      signal,
-    );
+    const events =
+      eventSocket !== undefined ? await this.hostEvents.listen(spec.name, eventSocket) : undefined;
+    let proc: ServiceProcess;
+    try {
+      proc = await launcher.launch(
+        {
+          name: spec.name,
+          // the code directory exactly as the status reports it (the kernel reviews that path); it
+          // was checked link-free above and resolves inside the code root
+          argv: [process.execPath, join(codeDir, spec.entry), ...spec.args],
+          cwd: stateDir,
+          env,
+          stateDir,
+          writeRoots: [realState, realDownloads, ...(install.sealed ? [] : [realInstall])],
+          // the code directory is read only: it is never a write root; so is a sealed install
+          readRoots: [
+            nodeDirectory(),
+            realCode,
+            ...(install.sealed ? [realInstall] : []),
+            this.o.workspace,
+            ...(paths.alias ? [paths.alias] : []),
+          ],
+          unixSockets: [realState, ...(paths.alias ? [paths.alias] : [])],
+          tmpDir,
+          ...(o.reach && { reach: o.reach }),
+          ...(network && { network }),
+        },
+        signal,
+      );
+    } catch (error) {
+      events?.close();
+      throw error;
+    }
     const { files: _files, ...launched } = spec;
     const record: Running = {
       proc,
@@ -1349,6 +1393,7 @@ export class ServiceSupervisor {
       socket: paths.socket,
       stateDir,
       conns: new Set(),
+      ...(events && { events }),
       gone: proc.exited.then(
         () => {},
         () => {},
@@ -1359,6 +1404,7 @@ export class ServiceSupervisor {
     record.gone = record.gone.then(async () => {
       exited = true;
       for (const c of record.conns) c.destroy();
+      record.events?.close();
       // published (or let go) before the name is free: the next start finds the sealed install
       await lease?.release();
       if (this.running.get(spec.name) === record) this.running.delete(spec.name);

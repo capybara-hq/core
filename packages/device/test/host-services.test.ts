@@ -1,16 +1,19 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Writable } from "node:stream";
 import {
+  DEVICE_SERVICE_EVENT_SOCKET_ENV,
   DEVICE_SERVICE_INSTALL_ENV,
   DEVICE_SERVICE_INSTALL_KEY_FILE,
   DEVICE_SERVICE_SOCKET_ENV,
   DEVICE_SERVICE_STATE_ENV,
   DEVICE_SERVICE_WORKSPACE_ENV,
   deviceServiceFilesDigest,
+  encodeServiceEventFrame,
 } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it, vi } from "vitest";
 import { runCli } from "../src/cli.js";
@@ -18,6 +21,7 @@ import { connectionDir } from "../src/connections.js";
 import { checkRoots, readStrictOwnerCeilingSync } from "../src/exec/operation-types.js";
 import { deviceSandboxHome, osRoots } from "../src/exec/shared.js";
 import { HOST_CONSENT_FILE, HostConsentStore } from "../src/services/host-consent.js";
+import type { ServiceEventMessage } from "../src/services/host-events.js";
 import {
   hostServiceLauncher,
   parseEnvZero,
@@ -507,6 +511,7 @@ it("a host ensure with NODE_OPTIONS in env is refused or ignored", async () => {
   await serveServiceOp(supervisor, ensure, signal());
   expect(Object.keys(host.calls[0]?.env ?? {}).sort()).toEqual(
     [
+      DEVICE_SERVICE_EVENT_SOCKET_ENV,
       DEVICE_SERVICE_INSTALL_ENV,
       DEVICE_SERVICE_SOCKET_ENV,
       DEVICE_SERVICE_STATE_ENV,
@@ -918,4 +923,76 @@ it("the lifeline reaper kills only the members it saw, as they were", async () =
   await victimGone;
   // still running, not even a zombie (the process table leaves those out)
   expect(readProcessTable(bystander.pid as number)).toHaveLength(1);
+});
+
+it("relays frames and resends unacknowledged ones after reconnect", async () => {
+  const { deviceDir, supervisor, sandboxed, host, consent } = await fixture();
+  // a sandboxed service gets no event socket
+  await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      spec: { name: "browser.browser", entry: "main.js", args: [], files: { "main.js": b64("x") } },
+    },
+    signal(),
+  );
+  expect(sandboxed.calls[0]?.env[DEVICE_SERVICE_EVENT_SOCKET_ENV]).toBeUndefined();
+
+  const sent: ServiceEventMessage[] = [];
+  let connected = true;
+  supervisor.setEventSink((m) => {
+    if (!connected) return false;
+    sent.push(m);
+    return true;
+  });
+  // the first ensure notes the files as waiting for consent; the owner allows them
+  await serveServiceOp(supervisor, hostEnsure(), signal());
+  consent.allow(KEY);
+  await serveServiceOp(supervisor, hostEnsure(), signal());
+  const socketPath = host.calls[0]?.env[DEVICE_SERVICE_EVENT_SOCKET_ENV] as string;
+  expect(socketPath).toBeDefined();
+
+  // the service writes three events on one connection
+  const conn = createConnection(socketPath);
+  cleanups.push(async () => conn.destroy());
+  await new Promise<void>((resolve) => conn.once("connect", () => resolve()));
+  const write = (seq: number, body: string) =>
+    conn.write(encodeServiceEventFrame({ seq, body: new TextEncoder().encode(body) }));
+  write(1, "one");
+  write(2, "two");
+  await vi.waitFor(() => expect(sent).toHaveLength(2));
+  expect(sent).toEqual([
+    { op: "service.event", name: KEY, seq: 1, body: b64("one") },
+    { op: "service.event", name: KEY, seq: 2, body: b64("two") },
+  ]);
+  // the provider acknowledged 1 (the kernel stored it); then the connection drops
+  expect(
+    await serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq: 1 }, signal()),
+  ).toEqual({ ok: true, result: null });
+  connected = false;
+  write(3, "three");
+  const kept = join(deviceDir, "svc-host-events", KEY);
+  await vi.waitFor(async () => expect(await readdir(kept)).toHaveLength(2));
+  expect(sent).toHaveLength(2);
+
+  // a new connection gets what was not acknowledged, in seq order
+  sent.splice(0);
+  connected = true;
+  supervisor.setEventSink((m) => {
+    sent.push(m);
+    return true;
+  });
+  await vi.waitFor(() => expect(sent.map((m) => m.seq)).toEqual([2, 3]));
+  expect(sent[1]).toEqual({ op: "service.event", name: KEY, seq: 3, body: b64("three") });
+  for (const seq of [2, 3])
+    await serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq }, signal());
+  expect(await readdir(kept)).toEqual([]);
+
+  // a malformed frame ends the writer's connection
+  conn.write(Buffer.from([0, 0, 0, 2, 0x7b, 0x7d]));
+  await new Promise<void>((resolve) => conn.once("close", () => resolve()));
+  // an ack naming no service id is refused
+  expect(
+    await serveServiceOp(supervisor, { op: "service.event.ack", name: "../x", seq: 1 }, signal()),
+  ).toMatchObject({ ok: false, error: { kind: "invalid" } });
 });

@@ -60,6 +60,7 @@ import type { TriggerEventsService } from "../automations/events/trigger-events.
 import { conversationTopic } from "../conversations/event-log.js";
 import { kernelDb } from "../db/kernel-schema.js";
 import type { DeviceAccessService } from "../device-access/device-access.service.js";
+import type { ServiceEventHandler, ServiceEventsBackend } from "../device-access/service-events.js";
 import type { DialInAccess } from "../dial-in/access.js";
 import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery, isExtensionEnabled } from "../extensions/enabled.js";
@@ -156,6 +157,12 @@ export interface KernelDeps {
    * a test, the CLI): `ctx.deviceAccess` calls are refused.
    */
   deviceAccess?: () => DeviceAccessBackend | undefined;
+  /**
+   * What `ctx.devices.serviceEvent` calls through (`ServiceEvents`), found at the time of use like
+   * `deviceAccess`. Absent, or resolving to undefined (a ctx built alone in a test, the CLI):
+   * `ctx.devices.serviceEvent` rejects.
+   */
+  serviceEvents?: () => ServiceEventsBackend | undefined;
   /**
    * What `ctx.triggers` calls through (`TriggerEventsService`), found at the time of use like
    * `deviceAccess`. Absent, or resolving to undefined (a ctx built alone in a test, the CLI):
@@ -500,6 +507,8 @@ export type KernelExtensionContext = ExtensionContext & {
   uiQueries: ReadonlyMap<string, UiQueryHandler>;
   /** Setup checks registered through `ctx.setup.check`, by id. */
   setupChecks: ReadonlyMap<string, RegisteredSetupCheck>;
+  /** Handlers registered through `ctx.deviceAccess.onServiceEvent`, by host service name. */
+  serviceEventHandlers: ReadonlyMap<string, ServiceEventHandler>;
   /**
    * setup 结束后调用：此后 `tools.register`、`ui.view`、`ui.action`、`hooks.on`、`setup.check` 抛错。
    */
@@ -587,6 +596,7 @@ export function createExtensionContext(
   // 界面刷新发在内核命名空间（会话主题 conv.<id> / 组织主题 org-ui.<orgId>），不在插件自己的命名空间
   const kernelBus = createBus(deps.redis, deps.busSubscriber, "kernel", deps.log);
   const ledger = new RegistrationLedger(name);
+  const serviceEventHandlers = new Map<string, ServiceEventHandler>();
   const lifecycle = new AbortController();
   /** 撤销时队列 worker 排空的截止时刻（epoch 毫秒）；undefined = 一直等（停机路径）。 */
   let drainDeadline: number | undefined;
@@ -737,9 +747,31 @@ export function createExtensionContext(
     DEVICE_PROVIDER_EXTENSION_POINT,
   )
     ? {
-        // stub until the kernel stores service events (host device services, later task)
-        serviceEvent: async () => {
-          throw new Error(`plugin ${name}: ctx.devices.serviceEvent is not available yet`);
+        // stored with its owed delivery (ServiceEvents); resolves once committed, so the provider
+        // acks the machine only then. An event of a service the kernel did not place there as a
+        // host service resolves too (dropped, logged): the machine stops sending it
+        serviceEvent: async (args) => {
+          const events = deps.serviceEvents?.();
+          if (!events) throw new Error(`plugin ${name}: ctx.devices.serviceEvent is not available`);
+          // one snapshot, read once: what is checked is what is stored
+          const e = {
+            deviceId: args?.deviceId,
+            service: args?.service,
+            seq: args?.seq,
+            body: args?.body,
+          } as Parameters<ServiceEventsBackend["record"]>[1];
+          const outcome = await events.record(name, e);
+          if (outcome === "not-served") {
+            const item = `devices:device ${String(e.deviceId)}`;
+            const p: Promise<void> = recordDenial(deps, name, item).finally(() => audits.delete(p));
+            audits.add(p);
+            const err = new ExtensionPermissionError(
+              name,
+              `provides ${DEVICE_PROVIDER_EXTENSION_POINT}`,
+            );
+            err.message = `device ${String(e.deviceId)} is not served by ${name}`;
+            throw err;
+          }
         },
         reportChanged: async (deviceId) => {
           const reports = deps.devices;
@@ -778,8 +810,6 @@ export function createExtensionContext(
           // read from the approved manifest: only these may run outside the device sandbox
           hostServices: [...(perms.deviceAccess?.hostServices ?? [])],
         };
-        const hostNotAvailable = () =>
-          new DeviceAccessError("host_not_declared", "Host device services are not available yet.");
         const backend = (): DeviceAccessBackend => {
           const b = deps.deviceAccess?.();
           if (!b)
@@ -808,9 +838,33 @@ export function createExtensionContext(
           hostRequest: async (at, req) => backend().hostRequest(caller, at, req),
           stopHostService: async (at, service) => backend().stopHostService(caller, at, service),
           personalDevices: async (args) => backend().personalDevices(caller, args),
-          // stub until the kernel stores service events (host device services, later task)
-          onServiceEvent: () => {
-            throw hostNotAvailable();
+          // during setup only, for a host service of the approved manifest: the deliveries
+          // (ServiceEvents, worker role) call it on whichever replica takes the job
+          onServiceEvent: (service, handler) => {
+            if (toolsSealed)
+              throw new Error(
+                `plugin ${name}: deviceAccess.onServiceEvent is only allowed during setup; setup has completed`,
+              );
+            if (typeof service !== "string" || !caller.hostServices.includes(service))
+              throw new DeviceAccessError(
+                "host_not_declared",
+                `The host service ${JSON.stringify(service)} is not declared in permissions.deviceAccess.hostServices.`,
+              );
+            if (typeof handler !== "function")
+              throw new Error(
+                `plugin ${name}: onServiceEvent("${service}") needs a handler function`,
+              );
+            if (serviceEventHandlers.has(service))
+              throw new Error(`plugin ${name}: duplicate onServiceEvent handler for "${service}"`);
+            serviceEventHandlers.set(service, handler);
+            ledger.add({
+              kind: "service.event",
+              key: service,
+              dispose: async () => {
+                if (serviceEventHandlers.get(service) === handler)
+                  serviceEventHandlers.delete(service);
+              },
+            });
           },
         } satisfies DeviceAccessCtx;
       })()
@@ -1409,6 +1463,7 @@ export function createExtensionContext(
     uiActions: uiReg.actions,
     uiQueries: uiReg.queries,
     setupChecks,
+    serviceEventHandlers,
     ledger,
     async beginDispose(deadline) {
       drainDeadline = deadline;

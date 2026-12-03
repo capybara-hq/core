@@ -1520,6 +1520,24 @@ export interface DeviceHostServicesTable {
   created_at: Ts;
 }
 
+/**
+ * 0217: an event a host device service emitted (`ctx.devices.serviceEvent`), delivered in `seq`
+ * order per (device, extension, service) to the extension's `onServiceEvent` handler;
+ * `delivered_at` is set once delivered or dropped.
+ */
+export interface DeviceServiceEventsTable {
+  org_id: string;
+  device_id: string;
+  extension: string;
+  /** The service's name as the extension declares it (the provider's id is `<extension>.<service>`). */
+  service: string;
+  /** The service's own sequence number of the event. */
+  seq: Int8;
+  body: Buffer;
+  created_at: Ts;
+  delivered_at: TsNullable;
+}
+
 /** 0088_environments.sql, renamed in 0105: the device a member's new conversations use by default. */
 export interface DeviceDefaultsTable {
   org_id: string;
@@ -2292,6 +2310,7 @@ export interface KernelDatabase {
   device_loopback_grants: DeviceLoopbackGrantsTable;
   device_site_grants: DeviceSiteGrantsTable;
   device_host_services: DeviceHostServicesTable;
+  device_service_events: DeviceServiceEventsTable;
   background_tasks: BackgroundTasksTable;
   automations: AutomationsTable;
   automation_runs: AutomationRunsTable;

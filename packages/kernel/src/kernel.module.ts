@@ -11,6 +11,7 @@ import type { KernelConfig } from "./config/schema.js";
 import { PromptSuggestionsModule } from "./conversations/prompt-suggestions.js";
 import { TitlesModule } from "./conversations/titles.js";
 import { ExtensionDeviceAccessModule } from "./device-access/device-access.module.js";
+import { DeviceServiceEventsModule } from "./device-access/service-events.js";
 import { BootstrapDefaultsService } from "./extensions/bootstrap-defaults.js";
 import { ExtensionsModule } from "./extensions/extensions.module.js";
 import { ApiModule } from "./http/api.module.js";
@@ -133,6 +134,8 @@ export class KernelModule {
         ClientModule,
         // ctx.deviceAccess: extensions' device services (the host finds it at the time of use)
         ExtensionDeviceAccessModule,
+        // ctx.devices.serviceEvent: host service events (the host finds it at the time of use)
+        DeviceServiceEventsModule,
         // ctx.triggers: the events extensions emit (the host finds it at the time of use)
         TriggerEventsModule,
         // ctx.inbox: personal inbox items extensions post (the host finds it at the time of use)

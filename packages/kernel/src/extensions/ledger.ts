@@ -10,7 +10,8 @@ export type RegistrationKind =
   | "ui.query"
   | "provide"
   | "hook"
-  | "setup.check";
+  | "setup.check"
+  | "service.event";
 
 /** 账上的一项：撤销时调用 `dispose()`。 */
 export interface Registration {

@@ -6,6 +6,7 @@ import { ChannelOutbound } from "../channels/outbound.js";
 import type { KernelConfig } from "../config/schema.js";
 import { PromptSuggestionQueue } from "../conversations/prompt-suggestions.js";
 import { TitleQueue } from "../conversations/titles.js";
+import { ServiceEventProcessor } from "../device-access/service-events.js";
 import { EvalsProcessor } from "../evals/evals.module.js";
 import { EvalWorker } from "../evals/worker.js";
 import { LifecycleHooksProcessor } from "../extensions/lifecycle-hooks.js";
@@ -72,6 +73,7 @@ export class WorkerRole {
     @Inject(TemplateConnectorsProcessor)
     private readonly templateConnectorsProcessor: TemplateConnectorsProcessor,
     @Inject(ToolWatchProcessor) private readonly toolWatchProcessor: ToolWatchProcessor,
+    @Inject(ServiceEventProcessor) private readonly serviceEventProcessor: ServiceEventProcessor,
   ) {
     this.config = config.get();
   }
@@ -97,6 +99,8 @@ export class WorkerRole {
     // watched-wait polls (`cap-kernel-tool-watch`), after the extensions loaded their watchers
     this.toolWatchProcessor.start();
     this.templateConnectorsProcessor.start();
+    // device service events, after the extensions registered their handlers
+    this.serviceEventProcessor.start();
     this.channelOutbound.startWorker(this.channelsProcessor.worker);
     this.usageReport.startWorker(this.usageProcessor.worker);
     this.titles.startWorker(this.titleProcessor.worker);
@@ -133,8 +137,9 @@ export class WorkerRole {
   /**
    * Closes the maintenance queue's worker, the plugin scope sync's (it stops between pairs), the
    * lifecycle hook deliveries' (calls in flight are aborted and retried), the push deliveries'
-   * (sends in flight finish, each bounded by the send time limit) and the connector tool
-   * listings' (each bounded by the tool timeout).
+   * (sends in flight finish, each bounded by the send time limit), the connector tool
+   * listings' (each bounded by the tool timeout) and the device service event deliveries' (calls in
+   * flight are aborted and retried).
    */
   async closeMaintenance(): Promise<void> {
     await Promise.all([
@@ -145,6 +150,7 @@ export class WorkerRole {
       this.connectorToolsProcessor.close(),
       this.toolWatchProcessor.close(),
       this.templateConnectorsProcessor.close(),
+      this.serviceEventProcessor.close(),
     ]);
   }
 }

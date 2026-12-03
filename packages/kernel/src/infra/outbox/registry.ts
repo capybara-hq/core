@@ -585,6 +585,23 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
+  // `device-access/service-events.ts` SERVICE_EVENTS_JOB: owed by the transaction that stores a
+  // device service event (`ServiceEvents.record`, local agents spec Part 1), under
+  // `serviceEventsJobId` (one per event)
+  "device-service-events": {
+    queue: "cap-device-service-events",
+    idempotent:
+      "the delivery takes the service's lock and hands on only rows not yet marked delivered, in seq order, marking each once its handler resolved; a repeat finds them delivered (handlers get each event at least once)",
+    processedIn: "packages/kernel/src/device-access/service-events.ts",
+    // 10 attempts from 2 s, doubling (about 17 min in all); removed once done, so the same event
+    // reported again owes a job that is not deduped away
+    opts: {
+      attempts: 10,
+      backoff: { type: "exponential", delay: 2_000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
   // `extensions/run-lifecycle-owe.ts` RUN_LIFECYCLE_JOB: owed by the transaction that starts a
   // run, suspends it on a person, resumes it, ends it (finished, failed, aborted) or declines,
   // expires or gives up on directed work, once per phase of a run (and wait) and plugin

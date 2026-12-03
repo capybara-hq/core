@@ -22,6 +22,7 @@ import {
   ConversationNoticeSweepJob,
   ConversationNoticesModule,
 } from "../device-access/conversation-notice-delivery.js";
+import { DeviceServiceEventWorkersModule } from "../device-access/service-events.js";
 import { DeviceSiteGrantsModule } from "../device-access/site-grants.module.js";
 import { EvalWorkersModule } from "../evals/evals.module.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
@@ -96,6 +97,8 @@ export class WorkerModule {
         // template connectors an org never had, owed by installs and extension switch-ons
         // (`cap-template-connectors`)
         TemplateConnectorsWorkersModule,
+        // device service event deliveries (`cap-device-service-events`) and their daily sweep
+        DeviceServiceEventWorkersModule,
         // the domains the fixed-period jobs call
         RuntimeModule,
         RunJobsModule,

@@ -8,6 +8,7 @@ import { TEMPLATE_CONNECTORS_QUEUE } from "../catalog/template-connector-jobs.js
 import { CHANNEL_QUEUE_NAME } from "../channels/jobs.js";
 import { PROMPT_SUGGESTION_QUEUE } from "../conversations/prompt-suggestions.js";
 import { TITLE_QUEUE } from "../conversations/titles.js";
+import { SERVICE_EVENTS_QUEUE } from "../device-access/service-events.js";
 import { EVAL_QUEUE_NAME } from "../evals/jobs.js";
 import { LIFECYCLE_QUEUE } from "../extensions/lifecycle-hooks.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -40,6 +41,7 @@ export const KERNEL_QUEUE_NAMES = [
   PUSH_QUEUE,
   CONNECTOR_TOOLS_QUEUE,
   TEMPLATE_CONNECTORS_QUEUE,
+  SERVICE_EVENTS_QUEUE,
 ] as const;
 
 /** How long each source's reads may take before the answer marks it unavailable. */

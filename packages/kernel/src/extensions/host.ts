@@ -48,7 +48,8 @@ import type { Keyring } from "../ctx/secrets.js";
 import { kernelDb } from "../db/kernel-schema.js";
 import { migrate } from "../db/migrator.js";
 import { createDb } from "../db/pool.js";
-import { DEVICE_ACCESS_BACKEND } from "../device-access/token.js";
+import type { ServiceEventsBackend } from "../device-access/service-events.js";
+import { DEVICE_ACCESS_BACKEND, SERVICE_EVENTS_BACKEND } from "../device-access/token.js";
 import { DialInAccess } from "../dial-in/access.js";
 import type { PluginRouteTable } from "../http/plugin-dispatch.js";
 import { INBOX_ITEMS_BACKEND } from "../inbox/token.js";
@@ -722,12 +723,14 @@ export class ExtensionHost {
      * Absent (a hand-built host) or not found (the CLI): `ctx.deviceAccess` calls are refused.
      * `TriggerEventsService` (`ctx.triggers`, {@link TRIGGER_EVENTS_BACKEND}) and
      * `InboxItemsService` (`ctx.inbox`, {@link INBOX_ITEMS_BACKEND}) and `PluginReadsService`
-     * (`ctx.agents`, `ctx.conversations`, `ctx.people`, {@link PLUGIN_READS_BACKEND}) likewise.
+     * (`ctx.agents`, `ctx.conversations`, `ctx.people`, {@link PLUGIN_READS_BACKEND}) and
+     * `ServiceEvents` (`ctx.devices.serviceEvent`, {@link SERVICE_EVENTS_BACKEND}) likewise.
      */
     @Optional()
     @Inject(ModuleRef)
     modules?: {
       get(token: typeof DEVICE_ACCESS_BACKEND, opts: { strict: false }): DeviceAccessBackend;
+      get(token: typeof SERVICE_EVENTS_BACKEND, opts: { strict: false }): ServiceEventsBackend;
       get(token: typeof TRIGGER_EVENTS_BACKEND, opts: { strict: false }): TriggersBackend;
       get(token: typeof INBOX_ITEMS_BACKEND, opts: { strict: false }): InboxBackend;
       get(token: typeof PLUGIN_READS_BACKEND, opts: { strict: false }): PluginReadsBackend;
@@ -765,6 +768,13 @@ export class ExtensionHost {
       deviceAccess: () => {
         try {
           return modules?.get(DEVICE_ACCESS_BACKEND, { strict: false });
+        } catch {
+          return undefined;
+        }
+      },
+      serviceEvents: () => {
+        try {
+          return modules?.get(SERVICE_EVENTS_BACKEND, { strict: false });
         } catch {
           return undefined;
         }
