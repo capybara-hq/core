@@ -13,6 +13,7 @@ import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { addPlatformNotice } from "../inbox/platform-notices.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
@@ -542,12 +543,14 @@ export class OwnedItems {
       .where("id", "=", item.id)
       .execute();
     if (item.scope === "all") {
-      // org-filter: the ownership transfer rewrites the item's whole named list (every org using it)
-      await t.deleteFrom("catalog_item_scope_orgs").where("item_id", "=", item.id).execute();
-      await t
-        .insertInto("catalog_item_scope_orgs")
-        .values(others.map((o) => ({ item_id: item.id, org_id: o.id })))
-        .execute();
+      // org-filter: deployment-wide rewrite of the transferred item's named list.
+      await asPlatform("replace the transferred plugin's named scope", async () => {
+        await t.deleteFrom("catalog_item_scope_orgs").where("item_id", "=", item.id).execute();
+        await t
+          .insertInto("catalog_item_scope_orgs")
+          .values(others.map((o) => ({ item_id: item.id, org_id: o.id })))
+          .execute();
+      });
     } else {
       await t
         .deleteFrom("catalog_item_scope_orgs")
@@ -585,18 +588,7 @@ export class OwnedItems {
         .set({ scope: "named", updated_at: now })
         .where("id", "=", c.id)
         .execute();
-      // org-filter: the ownership transfer narrows the component's whole named list to the orgs on
-      await t
-        .deleteFrom("component_scope_orgs")
-        .where("kind", "=", c.kind)
-        .where("component_id", "=", c.id)
-        .execute();
-      if (orgs.length > 0) {
-        await t
-          .insertInto("component_scope_orgs")
-          .values(orgs.map((org_id) => ({ kind: c.kind, component_id: c.id, org_id })))
-          .execute();
-      }
+      await this.replaceComponentScope(c.kind, c.id, orgs);
       await audit(t, {
         actorAccountId: actor,
         action: "component.scope_changed",
@@ -751,18 +743,7 @@ export class OwnedItems {
       .where("id", "=", id)
       .execute();
     if (narrowTo !== null) {
-      // org-filter: the ownership transfer narrows the component's whole named list to the orgs on
-      await t
-        .deleteFrom("component_scope_orgs")
-        .where("kind", "=", kind)
-        .where("component_id", "=", id)
-        .execute();
-      if (narrowTo.length > 0) {
-        await t
-          .insertInto("component_scope_orgs")
-          .values(narrowTo.map((org_id) => ({ kind, component_id: id, org_id })))
-          .execute();
-      }
+      await this.replaceComponentScope(kind, id, narrowTo);
     }
     for (const list of ["component_scope_orgs", "component_org_switches"] as const) {
       await t
@@ -804,7 +785,9 @@ export class OwnedItems {
 
   /** The live orgs other than `except` where component `c` is on now ({@link componentOn}). */
   private async componentOrgsOn(c: ComponentRow, except: string): Promise<string[]> {
-    const st = await loadScopeState(this.db, c.kind, [c]);
+    const st = await asPlatform("read the transferring component's scope in every org", () =>
+      loadScopeState(this.db, c.kind, [c]),
+    );
     const orgs = await this.db
       .selectFrom("orgs")
       .select("id")
@@ -822,6 +805,29 @@ export class OwnedItems {
           switchOf(st, c.id, o),
         ),
       );
+  }
+
+  /** Replaces a transferred component's named list in the transfer's transaction. */
+  private async replaceComponentScope(
+    kind: ComponentKind,
+    id: string,
+    orgs: readonly string[],
+  ): Promise<void> {
+    // org-filter: deployment-wide rewrite of the transferred component's named list.
+    await asPlatform("replace the transferred component's named scope", async () => {
+      const t = this.db;
+      await t
+        .deleteFrom("component_scope_orgs")
+        .where("kind", "=", kind)
+        .where("component_id", "=", id)
+        .execute();
+      if (orgs.length > 0) {
+        await t
+          .insertInto("component_scope_orgs")
+          .values(orgs.map((org_id) => ({ kind, component_id: id, org_id })))
+          .execute();
+      }
+    });
   }
 
   /**
