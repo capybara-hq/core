@@ -61,7 +61,7 @@ export async function writeStaticReviewFixture(entry: string, root: string): Pro
   const schema = manifest.config?.deployment;
   const clientEntry = "./dist/client/client.mjs";
   const clientBytes = Buffer.from("export default {};");
-  const client = manifest.permissions.client
+  const client = manifest.permissions?.client
     ? {
         entry: clientEntry,
         apiVersion: 1,
