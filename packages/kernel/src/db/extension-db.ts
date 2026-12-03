@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import pg from "pg";
 import type { KernelConfig } from "../config/schema.js";
@@ -8,12 +12,16 @@ export type ExtensionDbConnection = {
   login: string;
   url: string;
   separate: boolean;
+  /** Only dedicated identities can be handed to an isolated extension. */
+  dedicated?: true;
 };
 
 /** Kernel-owned credentials, resolved from the canonical extension name. */
 export interface ExtensionDbIdentity {
   resolve(name: string): ExtensionDbConnection;
   readonly sharedLogin?: string | undefined;
+  /** Used only by the one-shot operator to provision staged extensions. */
+  provisionedNames?(): string[];
 }
 
 @Injectable()
@@ -34,18 +42,53 @@ export class ConfiguredExtensionDbIdentity implements ExtensionDbIdentity {
 }
 
 export function extensionDbIdentity(
-  db: Pick<KernelConfig["db"], "url" | "extensionsUrl">,
+  db: Pick<KernelConfig["db"], "url" | "extensionsUrl" | "extensionCredentialsDir">,
 ): ExtensionDbIdentity {
   const url = db.extensionsUrl ?? db.url;
   const separate = db.extensionsUrl !== undefined;
-  let login: string | undefined;
+  let endpoint: pg.Client;
   try {
-    login = new pg.Client({ connectionString: url }).user;
+    endpoint = new pg.Client({ connectionString: url });
   } catch {
     throw new Error("Invalid PostgreSQL connection URL for extensions");
   }
+  const { user: login, database } = endpoint;
   if (!login) throw new Error("PostgreSQL connection needs a login");
-  return { sharedLogin: separate ? login : undefined, resolve: () => ({ login, url, separate }) };
+  const directory = db.extensionCredentialsDir;
+  if (!separate) return { resolve: () => ({ login, url, separate: false }) };
+  if (!directory) throw new Error("db.extensionsUrl requires db.extensionCredentialsDir");
+  if (!database) throw new Error("Dedicated extension connections need a PostgreSQL database");
+  if (!URL.canParse(url)) throw new Error("db.extensionsUrl must be a PostgreSQL URL");
+  return {
+    sharedLogin: login,
+    provisionedNames() {
+      return readdirSync(directory)
+        .filter((file) => file.endsWith(".password"))
+        .map((file) => file.slice(0, -".password".length));
+    },
+    resolve(name) {
+      if (!EXTENSION_NAME_RE.test(name)) throw new Error(`Invalid extension name: ${name}`);
+      const hash = createHash("sha256").update(database).update("\0").update(name).digest("hex");
+      const username = `cap_ext_${hash.slice(0, 40)}`;
+      let password: string;
+      try {
+        password = readFileSync(join(directory, `${name}.password`), "utf8").replace(/\r?\n$/, "");
+      } catch {
+        throw new Error(
+          `Missing database credential for extension ${name} in db.extensionCredentialsDir`,
+        );
+      }
+      if (!password || /[\r\n\0]/.test(password)) {
+        throw new Error(`Invalid database credential for extension ${name}`);
+      }
+      const target = new URL(url);
+      target.searchParams.delete("user");
+      target.searchParams.delete("password");
+      target.username = username;
+      target.password = encodeURIComponent(password);
+      return { login: username, url: target.toString(), separate: true, dedicated: true };
+    },
+  };
 }
 
 export function pluginSchemaName(name: string): string {
@@ -66,7 +109,11 @@ const extensionLoginCheck = `
   from pg_catalog.pg_roles r where r.rolname = $1
 `;
 
-export async function assertExtensionSession(client: pg.ClientBase, login: string): Promise<void> {
+export async function assertExtensionSession(
+  client: pg.ClientBase,
+  login: string,
+  dedicatedSchema?: string,
+): Promise<void> {
   const {
     rows: [actual],
   } = await client.query<{ login: string }>("select current_user as login");
@@ -78,6 +125,21 @@ export async function assertExtensionSession(client: pg.ClientBase, login: strin
       "db.extensionsUrl must authenticate as a restricted extension login with no access to capybara",
     );
   }
+  if (dedicatedSchema !== undefined) {
+    const {
+      rows: [privileges],
+    } = await client.query<{ can_create: boolean; foreign_schema: boolean }>(
+      `select pg_catalog.has_database_privilege(current_database(), 'CREATE') as can_create,
+        exists (
+          select from pg_catalog.pg_namespace n
+          where left(n.nspname, 7) = 'plugin_' and n.nspname <> $1
+            and pg_catalog.has_schema_privilege(n.oid, 'USAGE,CREATE')
+        ) as foreign_schema`,
+      [dedicatedSchema],
+    );
+    if (!privileges || privileges.can_create || privileges.foreign_schema)
+      throw new Error(`Extension login ${login} can access objects outside its database schema`);
+  }
 }
 
 /** A missing schema is normal before a plugin's first migration. */
@@ -85,6 +147,7 @@ export async function assertExtensionSchemaOwner(
   client: pg.ClientBase,
   schema: string,
   login: string,
+  required = false,
 ): Promise<void> {
   const {
     rows: [namespace],
@@ -93,6 +156,11 @@ export async function assertExtensionSchemaOwner(
      from pg_catalog.pg_namespace where nspname = $1`,
     [schema],
   );
+  if (required && !namespace) {
+    throw new Error(
+      `Missing extension schema ${schema}. Run the one-shot extension database provisioner.`,
+    );
+  }
   if (namespace && namespace.owner !== login) {
     throw new Error(
       `Extension schema ${schema} is owned by ${namespace.owner}, expected ${login}. Run capybara migrate with the owner URL to transfer plugin schemas.`,
@@ -120,8 +188,8 @@ export function extensionDbPool(
     closeActiveOnDestroy: true,
     onConnect: async (client) => {
       if (!identity.separate) return;
-      await assertExtensionSession(client, identity.login);
-      await assertExtensionSchemaOwner(client, schema, identity.login);
+      await assertExtensionSession(client, identity.login, identity.dedicated ? schema : undefined);
+      await assertExtensionSchemaOwner(client, schema, identity.login, identity.dedicated);
       await client.query("select pg_catalog.set_config('search_path', $1, false)", [searchPath]);
     },
   });

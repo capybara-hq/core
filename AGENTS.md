@@ -103,7 +103,9 @@ Each line is the rule you must not miss; the skill has the rest.
 - **Migrations:** plain SQL `NNNN_<snake_desc>.sql`, `IF [NOT] EXISTS`, applied files are immutable,
   kernel schema `capybara`, extension schema `plugin_<name>`; a kernel table with `org_id` ships its
   RLS policy (`org_scope` through `rls_admits(org_id)`; RLS stays disabled until phase 5) in the same
-  migration (`check:org-filter`). Extension schemas, objects and journals use the resolved
+  migration (`check:org-filter`). With `db.extensionsUrl` set, each plugin schema and its
+  journal belong to its dedicated extension login. Only the one-shot operator provisions
+  roles and transfers schema ownership. Extension schemas, objects and journals use the resolved
   extension login. The one-shot migrator validates and transfers existing schema ownership
   under the schema migration lock. Split extension migrations provide a schema-local `rls_admits`.
   [writing-migrations](.agents/skills/writing-migrations/SKILL.md)

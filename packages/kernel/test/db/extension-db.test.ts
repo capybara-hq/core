@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { startPostgresContainer, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
+import postgres from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { extensionDbIdentity, extensionDbPool } from "../../src/db/extension-db.js";
 import { transferKnownExtensionSchemas } from "../../src/db/extension-schema-transfer.js";
@@ -40,6 +41,10 @@ const bootstrap = await readFile(
   new URL("../../../../docker/db-roles.sql", import.meta.url),
   "utf8",
 );
+const watchdog = await readFile(
+  new URL("../../../../docker/extension-db-watchdog.sql", import.meta.url),
+  "utf8",
+);
 const password = "disposable-extension-roles-test";
 const digest = "a".repeat(64);
 describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on %s", (image) => {
@@ -51,6 +56,12 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
   let ownerUrl: string;
   let extensionsUrl: string;
   let pluginDir: string;
+  let extensionCredentialsDir: string;
+  const dedicated = () => extensionDbIdentity({ url, extensionsUrl, extensionCredentialsDir });
+  const sharedFixture = (connection = extensionsUrl) => {
+    const login = decodeURIComponent(new URL(connection).username);
+    return { sharedLogin: login, resolve: () => ({ login, url: connection, separate: true }) };
+  };
 
   function roleUrl(role: string) {
     const connection = new URL(pg.url);
@@ -59,9 +70,22 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
     return connection.toString();
   }
 
+  const forFixtures = (names: string[], identity: ReturnType<typeof sharedFixture>) => ({
+    ...identity,
+    resolve: (name: string) =>
+      names.includes(name) ? identity.resolve() : { ...identity.resolve(), separate: false },
+  });
+
   beforeAll(async () => {
     [pg, redis] = await Promise.all([startPostgresContainer({ image }), startTestRedis()]);
     pluginDir = await mkdtemp(join(tmpdir(), "capybara-db-identity-packages-"));
+    extensionCredentialsDir = await mkdtemp(join(tmpdir(), "capybara-db-identity-credentials-"));
+    await Promise.all(
+      ["db-identity", "model-fake", "db-peer", "db-catalog", "db-lifecycle", "db-legacy-owner"].map(
+        (name) =>
+          writeFile(join(extensionCredentialsDir, `${name}.password`), password, { mode: 0o600 }),
+      ),
+    );
     url = roleUrl("capybara_runtime");
     ownerUrl = roleUrl("capybara_owner");
     extensionsUrl = roleUrl("capybara_extensions");
@@ -74,11 +98,28 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
       await sql.raw(bootstrap).execute(tx);
     });
 
-    // Stage using the legacy administrator as the serving URL. Serving switches to runtime below.
+    await migrate(
+      extensionsUrl,
+      {
+        schema: "plugin_db_identity",
+        dir: fileURLToPath(new URL("../fixtures/plugins/db-identity/migrations", import.meta.url)),
+      },
+      { extensionLogin: "capybara_extensions" },
+    );
     await migrateAll(
       runConfig(
-        { pg: pg.url, redis: redis.url },
-        { db: { url: pg.url, migrationUrl: ownerUrl, extensionsUrl }, extensions: [fixture] },
+        { pg: url, redis: redis.url },
+        {
+          db: {
+            url,
+            migrationUrl: ownerUrl,
+            extensionsUrl,
+            extensionCredentialsDir,
+            extensionProvisioningUrl: pg.url,
+            extensionConnectionLimit: 3,
+          },
+          extensions: [fixture],
+        },
       ),
     );
     await sql`create table public.operator_private (id int)`.execute(admin);
@@ -88,6 +129,8 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
     await Promise.all([runtime?.destroy(), admin?.destroy()]);
     await Promise.all([redis?.stop(), pg?.stop()]);
     if (pluginDir) await rm(pluginDir, { recursive: true, force: true });
+    if (extensionCredentialsDir)
+      await rm(extensionCredentialsDir, { recursive: true, force: true });
   });
 
   it("leaves plugin routines and migration scope alone with the single URL", async () => {
@@ -120,11 +163,11 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
 
   it("reports the transfer step when a legacy schema still owns extension data", async () => {
     const name = "db-legacy-owner";
-    const identity = extensionDbIdentity({ url, extensionsUrl }).resolve(name);
+    const identity = dedicated().resolve(name);
     const pool = extensionDbPool(identity, name, { rls: "off", extensionPoolMax: 1 });
     const dir = await mkdtemp(join(tmpdir(), "capybara-legacy-schema-"));
     try {
-      await sql`create schema plugin_db_legacy_owner`.execute(admin);
+      await sql`alter schema plugin_db_legacy_owner owner to capybara_owner`.execute(admin);
       const hint = "Run capybara migrate with the owner URL to transfer plugin schemas";
       await expect(sql`select 1`.execute(pool)).rejects.toThrow(hint);
       await expect(
@@ -140,12 +183,12 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
     }
   });
 
-  it("uses the shared login and closes pools after failed setup, reload, upgrade, disable and shutdown", async () => {
+  it("uses the dedicated login and closes pools after failed setup, reload, upgrade, disable and shutdown", async () => {
     const app = await buildKernelWithConfig(
       runConfig(
         { pg: url, redis: redis.url },
         {
-          db: { url, extensionsUrl, rls: "enforce" },
+          db: { url, extensionsUrl, extensionCredentialsDir, rls: "enforce" },
           extensions: [fixture, MODEL_FAKE],
           extensionHost: { dir: pluginDir },
           roles: ["api", "worker"],
@@ -154,7 +197,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
     );
     const sessions = () =>
       sql<{ pid: number }>`select pid from pg_catalog.pg_stat_activity
-    where usename = 'capybara_extensions' order by pid`
+    where usename in (${dedicated().resolve("db-identity").login}, ${dedicated().resolve("db-lifecycle").login}) order by pid`
         .execute(admin)
         .then((r) => r.rows);
     try {
@@ -179,7 +222,8 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
       expect(rows.rows).toEqual(
         ["migration", "runtime", "runtime"].map((kind) => ({
           kind,
-          login: "capybara_extensions",
+          login:
+            kind === "migration" ? "capybara_extensions" : dedicated().resolve("db-identity").login,
           path: "plugin_db_identity",
           scope: "platform",
         })),
@@ -293,8 +337,93 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
     await expect.poll(sessions).toEqual([]);
   });
 
-  it("gives two extensions independent paths on the same login", async () => {
-    const identity = extensionDbIdentity({ url, extensionsUrl });
+  it("retains the journal and reserves the operator-owned handoff", async () => {
+    const { rows } = await sql`select c.relname, pg_get_userbyid(c.relowner) as owner
+      from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'plugin_db_identity' and c.relname in ('_migrations', 'capybara_extension_outbox')
+      order by c.relname`.execute(admin);
+    expect(rows).toEqual([
+      { relname: "_migrations", owner: dedicated().resolve("db-identity").login },
+      { relname: "capybara_extension_outbox", owner: "capybara_owner" },
+    ]);
+    const { rows: journal } =
+      await sql`select name from plugin_db_identity._migrations order by name`.execute(admin);
+    expect(journal).toEqual([{ name: "0001_session_info.sql" }, { name: "0002_scope_probe.sql" }]);
+    const pool = extensionDbPool(dedicated().resolve("db-identity"), "db-identity", {
+      rls: "enforce",
+      extensionPoolMax: 1,
+    });
+    try {
+      await expect(
+        sql`select * from capybara_extension_outbox`.execute(pool),
+      ).rejects.toHaveProperty("code", "42501");
+    } finally {
+      await pool.destroy();
+    }
+  });
+
+  it("enforces dedicated login limits and refuses foreign schemas", async () => {
+    const peer = dedicated().resolve("db-peer");
+    const sessions = Array.from(
+      { length: 4 },
+      () => new postgres.Client({ connectionString: peer.url }),
+    );
+    const [first, second, third, overflow] = sessions;
+    if (!first || !second || !third || !overflow) throw new Error("Missing database sessions");
+    try {
+      for (const session of [first, second, third]) await session.connect();
+      await expect(overflow.connect()).rejects.toHaveProperty("code", "53300");
+      const { rows } = await first.query(`
+        select current_setting('statement_timeout') as statement_timeout,
+          current_setting('idle_in_transaction_session_timeout') as idle_timeout,
+          current_setting('temp_file_limit') as temp_limit
+      `);
+      expect(rows).toEqual([
+        { statement_timeout: "1min", idle_timeout: "30s", temp_limit: "64MB" },
+      ]);
+      await expect(first.query("select * from capybara.orgs")).rejects.toHaveProperty(
+        "code",
+        "42501",
+      );
+      await expect(
+        first.query("select * from plugin_db_identity._migrations"),
+      ).rejects.toHaveProperty("code", "42501");
+      await expect(first.query("create schema forbidden_extension_schema")).rejects.toHaveProperty(
+        "code",
+        "42501",
+      );
+      if (image.includes("pgvector")) {
+        await expect(first.query("select '[1,2]'::vector as value")).resolves.toMatchObject({
+          rows: [{ value: "[1,2]" }],
+        });
+      }
+    } finally {
+      await Promise.all(sessions.map((session) => session.end().catch(() => {})));
+    }
+  });
+
+  it("terminates an over-budget idle extension session independently of SQL defaults", async () => {
+    const peer = new postgres.Client({ connectionString: dedicated().resolve("db-peer").url });
+    peer.on("error", () => {});
+    try {
+      await peer.connect();
+      const { rows } = await peer.query<{ pid: number }>("select pg_backend_pid() as pid");
+      const pid = rows[0]?.pid;
+      await peer.query("begin; set local idle_in_transaction_session_timeout = '0'");
+      const { rows: terminated } = await admin.transaction().execute(async (tx) => {
+        await sql`select set_config('capybara.extension_watchdog.idle_transaction_ms', '0', true)`.execute(
+          tx,
+        );
+        return sql.raw(watchdog).execute(tx);
+      });
+      expect(terminated).toEqual([{ pid, terminated: true }]);
+    } finally {
+      await peer.end();
+    }
+  });
+
+  it("gives two extensions independent logins and search paths", async () => {
+    const identity = dedicated();
     const first = extensionDbPool(identity.resolve("db-identity"), "db-identity", {
       rls: "scoped",
       extensionPoolMax: 2,
@@ -304,19 +433,22 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
       extensionPoolMax: 2,
     });
     try {
-      await sql`create schema plugin_db_peer authorization capybara_extensions`.execute(admin);
       const query = sql`select current_user as login, array_to_string(current_schemas(false), ',') as path,
       pg_backend_pid() as pid`;
       const [a, b] = await Promise.all([query.execute(first), query.execute(second)]);
       expect(a.rows).toEqual([
         {
-          login: "capybara_extensions",
+          login: dedicated().resolve("db-identity").login,
           path: "plugin_db_identity,public",
           pid: expect.any(Number),
         },
       ]);
       expect(b.rows).toEqual([
-        { login: "capybara_extensions", path: "plugin_db_peer,public", pid: expect.any(Number) },
+        {
+          login: dedicated().resolve("db-peer").login,
+          path: "plugin_db_peer,public",
+          pid: expect.any(Number),
+        },
       ]);
       expect(a.rows).not.toEqual(b.rows);
     } finally {
@@ -325,7 +457,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
   });
 
   it("evaluates the local policy predicate on a scoped extension connection", async () => {
-    const identity = extensionDbIdentity({ url, extensionsUrl }).resolve("db-identity");
+    const identity = dedicated().resolve("db-identity");
     const pool = extensionDbPool(identity, "db-identity", { rls: "enforce", extensionPoolMax: 1 });
     try {
       const query = sql`select rls_admits('one') is true as one, rls_admits('two') is true as two,
@@ -355,7 +487,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
   });
 
   it("closes an extension pool even when its drained caller still holds a transaction", async () => {
-    const identity = extensionDbIdentity({ url, extensionsUrl }).resolve("db-identity");
+    const identity = dedicated().resolve("db-identity");
     const pool = extensionDbPool(identity, "db-identity", { rls: "scoped", extensionPoolMax: 2 });
     let resolveReady = (_pid: number) => {};
     let rejectReady = (_error: unknown) => {};
@@ -403,7 +535,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
     await sql`create schema plugin_db_preflight`.execute(admin);
     const target = new URL(extensionsUrl);
     target.password = "incorrect-fixture-password";
-    const invalid = extensionDbIdentity({ url, extensionsUrl: target.toString() });
+    const invalid = sharedFixture(target.toString());
     await expect(transferKnownExtensionSchemas(pg.url, invalid, ["db-preflight"])).rejects.toThrow(
       /Cannot verify extension database login/,
     );
@@ -415,7 +547,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
       await sql`create schema capybara`.execute(wrongAdmin);
       const otherTarget = new URL(extensionsUrl);
       otherTarget.pathname = differentDb.pathname;
-      const wrong = extensionDbIdentity({ url, extensionsUrl: otherTarget.toString() });
+      const wrong = sharedFixture(otherTarget.toString());
       await expect(
         transferKnownExtensionSchemas(pg.url, wrong, ["db-preflight"]),
       ).rejects.toHaveProperty("cause.message", "The extension URL points to another database");
@@ -432,7 +564,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
     const name = "db-catalog";
     const file = "0001_items.sql";
     const db = kernelDb(runtime);
-    const login = extensionDbIdentity({ url, extensionsUrl }).resolve(name);
+    const login = dedicated().resolve(name);
     const events: unknown[] = [];
     const deps = {
       db,
@@ -497,7 +629,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
       expect(outcomes).toContain("migrated");
       expect(events).toEqual([{ plugin: name, sha256: digest }]);
       expect((await sql`select * from plugin_db_catalog.items`.execute(admin)).rows).toEqual([
-        { owner: "capybara_extensions", schema: "plugin_db_catalog" },
+        { owner: login.login, schema: "plugin_db_catalog" },
       ]);
       expect(await unrunMigrations(db, name, [{ file, sql: migration }], login)).toEqual([]);
     } finally {
@@ -509,10 +641,47 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
     await sql`create schema plugin_db_unexpected;
     create table plugin_db_unexpected.intruder (id int);
     alter table plugin_db_unexpected.intruder owner to capybara_runtime`.execute(admin);
-    const shared = extensionDbIdentity({ url, extensionsUrl });
-    await expect(transferKnownExtensionSchemas(pg.url, shared, ["db-unexpected"])).rejects.toThrow(
-      /plugin_db_unexpected\.intruder.*capybara_runtime/,
-    );
+    const shared = sharedFixture();
+    await expect(
+      transferKnownExtensionSchemas(pg.url, forFixtures(["db-unexpected"], shared), [
+        "db-unexpected",
+      ]),
+    ).rejects.toThrow(/plugin_db_unexpected\.intruder.*capybara_runtime/);
+  });
+
+  it("resolves only the selected extension credential", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "capybara-extension-credentials-"));
+    try {
+      await writeFile(join(directory, "db-left.password"), "fixture-left-password", {
+        mode: 0o600,
+      });
+      await writeFile(join(directory, "db-right.password"), "fixture-right-password", {
+        mode: 0o600,
+      });
+      const identity = extensionDbIdentity({
+        url,
+        extensionsUrl,
+        extensionCredentialsDir: directory,
+      });
+      const left = identity.resolve("db-left");
+      const right = identity.resolve("db-right");
+      expect(left.login).not.toBe(right.login);
+      expect(left.login).not.toBe("capybara_extensions");
+      expect(new URL(left.url).password).toBe("fixture-left-password");
+      expect(new URL(right.url).password).toBe("fixture-right-password");
+      expect(identity.resolve("db-left")).toEqual(left);
+      expect(() => identity.resolve("../db-left")).toThrow(/Invalid extension name/);
+      expect(() => identity.resolve("db-missing")).toThrow(/credential.*db-missing/i);
+      expect(
+        extensionDbIdentity({ url, extensionCredentialsDir: directory }).resolve("db-left"),
+      ).toEqual({
+        login: "capybara_runtime",
+        url,
+        separate: false,
+      });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("transfers known schemas and journals again to two independent owners", async () => {
@@ -529,12 +698,13 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
     create role fixture_right login password 'disposable-extension-roles-test';
     insert into capybara.extension_name_owners (name, package_name)
       values ('db-left', '@test/db-left'), ('db-right', '@test/db-right')`.execute(admin);
-    const shared = extensionDbIdentity({ url, extensionsUrl });
-    const customShared = extensionDbIdentity({ url, extensionsUrl: roleUrl("fixture_shared") });
+    const shared = sharedFixture();
+    const customShared = sharedFixture(roleUrl("fixture_shared"));
     const scoped = {
       ...customShared,
       resolve(name: string) {
-        if (name !== "db-left" && name !== "db-right") return shared.resolve(name);
+        if (name !== "db-left" && name !== "db-right")
+          return { ...shared.resolve(), separate: false };
         const login = name === "db-left" ? "fixture_left" : "fixture_right";
         return { login, url: roleUrl(login), separate: true };
       },
@@ -552,8 +722,8 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
       {
         resolve: (name) =>
           name === "db-left" || name === "db-right"
-            ? customShared.resolve(name)
-            : shared.resolve(name),
+            ? customShared.resolve()
+            : { ...shared.resolve(), separate: false },
       },
       [],
     );

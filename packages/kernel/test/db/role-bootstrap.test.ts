@@ -97,7 +97,7 @@ describe.each([
     }
     await configure(admin, legacyRole);
     await expect(migrateAll(config({ url: pg.url }))).rejects.toThrow("CAPYBARA_DB__MIGRATION_URL");
-    await migrateAll(config({ url: runtimeUrl, migrationUrl: ownerUrl, extensionsUrl }));
+    await migrateAll(config({ url: runtimeUrl, migrationUrl: ownerUrl }));
   });
 
   afterAll(async () => {
@@ -115,7 +115,7 @@ describe.each([
       prepareKernelDatabase(config({ url: runtimeUrl, extensionsUrl }).db),
     ).resolves.toBeUndefined();
     await expect(
-      prepareKernelDatabase(config({ url: runtimeUrl, migrationUrl: ownerUrl, extensionsUrl }).db),
+      prepareKernelDatabase(config({ url: runtimeUrl, migrationUrl: ownerUrl }).db),
     ).rejects.toThrow("only be set for capybara migrate");
   });
 
@@ -140,7 +140,7 @@ describe.each([
         const cfg = runConfig(
           { pg: runtimeUrl, redis: redis.url },
           {
-            db: { url: runtimeUrl, extensionsUrl, rls: "enforce" },
+            db: { url: runtimeUrl, rls: "enforce" },
             roles: ["api"],
             extensions: [],
           },

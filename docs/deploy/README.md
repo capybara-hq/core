@@ -333,37 +333,43 @@ that connection before executing the file. If the previous login was renamed, se
 The one-shot `capybara migrate` takes the owner URL through `CAPYBARA_DB__MIGRATION_URL`. The
 Compose init script unsets it before bootstrap and admin initialization. Once the serving
 configuration uses split roles, `CAPYBARA_DB__URL` is the runtime URL and
-`CAPYBARA_DB__EXTENSIONS_URL` is the shared extension URL. Serving and administrative
+`CAPYBARA_DB__EXTENSIONS_URL` identifies the PostgreSQL endpoint and the former shared login
+for transfer. Its password is not used by the serving replicas. Serving and administrative
 commands whose login lacks database `CREATE` or does not own the kernel schema verify the
 migration journal read-only. A stale schema stops startup with instructions to migrate as the
 schema owner.
 
-### Stage the extension schemas before switching serving logins
+### Provision and transfer dedicated extension logins
 
-Use a build with the split extension host and keep RLS policies dark. Rehearse the currently
-running plugins on a copy of the deployment database. Verify both versions can run while the
-old replicas drain. The steps below do not change the default Compose service URLs.
-
-1. Run the one-shot migrator with the owner URL and the extension URL set. For this run,
-   `CAPYBARA_DB__URL` still uses the legacy database login that owns the existing plugin schemas
-   and can transfer ownership to the extension login. With bundled PostgreSQL this is the
-   original bootstrap administrator. All three URLs point to the same database.
-   The migrator checks known plugin schemas under their migration locks. It transfers their
-   owned objects and journals to the extension identity while preserving existing data and checksums.
-   It also provisions the durable handoff table in each known extension schema. The extension
-   can append. The serving kernel can read and settle that table. If the runtime role is named
-   differently, set `CAPYBARA_DB__EXTENSION_EFFECT_RELAY_LOGIN` on the one-shot migration command.
-   A split-role deployment provisions newly imported extensions before they stage effects.
-   If a schema or object has an unexpected owner, review the reported object before proceeding.
-2. Before starting the new serving replicas, use a Compose override or equivalent environment
-   configuration to set `CAPYBARA_DB__URL` to the restricted runtime URL and
-   `CAPYBARA_DB__EXTENSIONS_URL` to the shared extension URL on init, API, worker and gateway.
-   Init keeps the migrator URL for the migrate command only. A repeat migration checks existing
-   ownership and requires no ownership changes after a successful transfer.
-3. Once every previous replica has drained, retire use of the old serving credential. Keep
-   the bootstrap administrator credential confined to database administration.
+1. Keep RLS policies dark and drain serving replicas and their extension sessions. Prepare an
+   operator-managed credential directory. Each enabled, installed, config-declared or staged
+   extension needs its own `<extension-name>.password` file. Use distinct passwords, expose the
+   directory to the host as read-only, and pass its path as `CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR`.
+2. Run the one-shot migrator with the restricted runtime URL, the kernel schema owner URL in
+   `CAPYBARA_DB__MIGRATION_URL`, and the PostgreSQL operator URL in
+   `CAPYBARA_DB__EXTENSION_PROVISIONING_URL`. The operator can manage roles and transfer schema
+   ownership. All connections target the same database. The migrator provisions the credentials
+   listed in the directory, checks the current ownership under each migration lock, and transfers
+   the known schema, objects and journal. It creates missing schemas for staged extensions. If a
+   role, schema or object has an unexpected owner, review the named object before proceeding.
+3. Restart serving replicas without the operator or migrator URL. A dedicated login owns its
+   plugin schema, can resolve pgvector in `public`, and cannot create extra schemas or access
+   kernel or other plugin data. The connection limit covers all sessions for one extension across
+   replicas, including lanes and migration activity. Size the per-instance pools below that
+   aggregate budget. Provision newly approved extensions before starting or enabling them.
+   When no other database uses the old shared login, disable its login with the database
+   administrator. The hostname, database name and former login still identify the transfer
+   source in the extension endpoint URL, which can omit the retired password.
+4. Schedule `docker/extension-db-watchdog.sql` on the target database using a database operator
+   with permission to inspect and terminate extension sessions. Run it independently of the
+   kernel and child processes. It uses the 60-second statement and 30-second idle transaction
+   limits by default. When changing those budgets, configure the watchdog session's
+   `capybara.extension_watchdog.statement_ms` and `capybara.extension_watchdog.idle_transaction_ms`
+   settings to match. The session defaults alone are insufficient because a client can change
+   its own timeouts.
 
 With `CAPYBARA_DB__EXTENSIONS_URL` unset, the extension host uses the existing single URL.
+
 
 ## Roles and scaling
 

@@ -1,13 +1,49 @@
-import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { KERNEL_MIGRATIONS_DIR, type KernelConfig, migrate } from "@capybara-hq/kernel";
+import { randomBytes } from "node:crypto";
+import { existsSync, rmSync } from "node:fs";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  createProvisionedExtensionSchema,
+  extensionDbIdentity,
+  KERNEL_MIGRATIONS_DIR,
+  type KernelConfig,
+  KernelConfigSchema,
+  migrate,
+  pluginSchemaName,
+  provisionExtensionRole,
+} from "@capybara-hq/kernel";
+import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
 import { isDisposableTestDatabase, sharedPgAdminUrl } from "./containers.js";
 
 const PASSWORD = "disposable-db-role-test";
-type RuntimeDb = Pick<KernelConfig["db"], "url" | "extensionsUrl" | "rls">;
+type RuntimeDb = Pick<
+  KernelConfig["db"],
+  "url" | "extensionsUrl" | "extensionCredentialsDir" | "rls"
+>;
 
 const setupByUrl = new Map<string, Promise<RuntimeDb>>();
+
+const fixtureNames = new Set<string>();
+const credentialDirectories = new Set<string>();
+process.once("exit", () => {
+  for (const dir of credentialDirectories) rmSync(dir, { force: true, recursive: true });
+});
+const fixtureDatabases = new Map<string, (names: Iterable<string>) => Promise<void>>();
+
+/** Before installing a fixture package, reserve its login on the disposable test databases. */
+export async function registerTestExtensionNames(names: Iterable<string>): Promise<void> {
+  if (!enforceTestRls()) return;
+  const registered = [...names].filter((name) => EXTENSION_NAME_RE.test(name));
+  for (const name of registered) fixtureNames.add(name);
+  const active: Promise<void>[] = [];
+  for (const [url, provision] of fixtureDatabases) {
+    if (isDisposableTestDatabase(url)) active.push(provision(registered));
+    else fixtureDatabases.delete(url);
+  }
+  await Promise.all(active);
+}
 
 export function enforceTestRls(): boolean {
   return process.env.CAPYBARA_TEST_RLS === "enforce";
@@ -37,7 +73,14 @@ async function prepare(adminUrl: string, inspect?: InspectDarkPolicies): Promise
   const ownerUrl = asLogin(adminUrl, "capybara_owner");
   const runtimeUrl = asLogin(adminUrl, "capybara_runtime");
   const extensionsUrl = asLogin(adminUrl, "capybara_extensions");
-  const runtime: RuntimeDb = { url: runtimeUrl, extensionsUrl, rls: "enforce" };
+  const extensionCredentialsDir = await mkdtemp(join(tmpdir(), "capybara-test-db-identities-"));
+  credentialDirectories.add(extensionCredentialsDir);
+  const runtime: RuntimeDb = {
+    url: runtimeUrl,
+    extensionsUrl,
+    extensionCredentialsDir,
+    rls: "enforce",
+  };
   await lock.connect();
   try {
     try {
@@ -79,6 +122,44 @@ async function prepare(adminUrl: string, inspect?: InspectDarkPolicies): Promise
       END
       $policies$;
     `);
+    const config = KernelConfigSchema.shape.db.parse(runtime);
+    const identity = extensionDbIdentity(config);
+    const pending = new Map<string, Promise<void>>();
+    const provision = async (names: Iterable<string>) => {
+      for (const name of names) {
+        let ready = pending.get(name);
+        if (!ready) {
+          ready = (async () => {
+            await writeFile(
+              join(extensionCredentialsDir, `${name}.password`),
+              randomBytes(24).toString("base64url"),
+              {
+                mode: 0o600,
+              },
+            );
+            const connection = new pg.Client({ connectionString: adminUrl });
+            try {
+              await connection.connect();
+              await connection.query("BEGIN");
+              const owner = identity.resolve(name);
+              await provisionExtensionRole(connection, name, owner, config);
+              await createProvisionedExtensionSchema(
+                connection,
+                pluginSchemaName(name),
+                owner.login,
+              );
+              await connection.query("COMMIT");
+            } finally {
+              await connection.end();
+            }
+          })();
+          pending.set(name, ready);
+        }
+        await ready;
+      }
+    };
+    await provision(fixtureNames);
+    fixtureDatabases.set(adminUrl, provision);
     return runtime;
   } finally {
     await admin.end();

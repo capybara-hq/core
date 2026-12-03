@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { extname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { KernelConfigSchema } from "@capybara-hq/kernel";
+import { declaredExtensionNames, KernelConfigSchema } from "@capybara-hq/kernel";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
 import { Redis } from "ioredis";
 import {
@@ -13,7 +13,7 @@ import {
   startTestRedis,
   type TestContainer,
 } from "./containers.js";
-import { enforceTestRls, prepareRlsTestDb } from "./rls-test-db.js";
+import { enforceTestRls, prepareRlsTestDb, registerTestExtensionNames } from "./rls-test-db.js";
 
 /** 双副本测试工具的选项。 */
 export interface DualReplicaOptions {
@@ -389,6 +389,11 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
       fixtureDb !== undefined &&
       "rls" in fixtureDb &&
       fixtureDb.rls === "enforce";
+    if (enforceTestRls() && opts.extensions.length > 0) {
+      await registerTestExtensionNames(
+        await declaredExtensionNames(opts.extensions, opts.resolveFrom),
+      );
+    }
     const replicaDb =
       enforceTestRls() || explicitEnforce
         ? await prepareRlsTestDb(

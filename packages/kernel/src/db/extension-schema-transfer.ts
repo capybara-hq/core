@@ -1,5 +1,6 @@
 import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
+import type { KernelConfig } from "../config/schema.js";
 import { EXTENSION_EFFECT_HANDOFF } from "../infra/database/extension-handoff.js";
 import {
   assertExtensionSession,
@@ -8,6 +9,10 @@ import {
   pluginSchemaName,
 } from "./extension-db.js";
 import { provisionExtensionHandoff } from "./extension-handoff-schema.js";
+import {
+  createProvisionedExtensionSchema,
+  provisionExtensionRole,
+} from "./extension-role-provision.js";
 import { assertSameMigrationDatabase, lockMigrationSchema } from "./migrator.js";
 import { pgConnectOptions } from "./pool.js";
 
@@ -25,6 +30,7 @@ async function transferExtensionSchema(
   schema: string,
   target: string,
   sources: ReadonlySet<string>,
+  dedicated = false,
 ): Promise<void> {
   await lockMigrationSchema(client, schema, "transaction");
   const {
@@ -34,7 +40,10 @@ async function transferExtensionSchema(
        from pg_catalog.pg_namespace where nspname = $1`,
     [schema],
   );
-  if (!namespace) return;
+  if (!namespace) {
+    if (dedicated) await createProvisionedExtensionSchema(client, schema, target);
+    return;
+  }
   if (namespace.owner !== target && !sources.has(namespace.owner)) {
     throw new Error(`Unexpected owner ${namespace.owner} for extension schema ${schema}`);
   }
@@ -84,9 +93,9 @@ async function transferExtensionSchema(
   const owned = objects.filter((object) => !object.handoff);
   const unexpected = owned.filter(
     (object) =>
-      !object.kind ||
-      object.extension_member ||
-      (object.owner !== target && object.owner !== namespace.owner),
+      (!object.kind ||
+        object.extension_member ||
+        (object.owner !== target && object.owner !== namespace.owner)),
   );
   if (unexpected.length) {
     const names = unexpected.map(
@@ -111,6 +120,7 @@ async function transferExtensionSchema(
 async function confirmTargetDatabase(
   owner: pg.ClientBase,
   target: ExtensionDbConnection,
+  schema: string,
   connectTimeoutMs?: number,
 ) {
   const client = new pg.Client({
@@ -120,7 +130,7 @@ async function confirmTargetDatabase(
   client.on("error", () => {});
   try {
     await client.connect();
-    await assertExtensionSession(client, target.login);
+    await assertExtensionSession(client, target.login, target.dedicated ? schema : undefined);
     await assertSameMigrationDatabase(owner, client);
   } catch (cause) {
     throw new Error(
@@ -141,7 +151,7 @@ export async function transferKnownExtensionSchemas(
   identity: ExtensionDbIdentity,
   declaredNames: Iterable<string>,
   connectTimeoutMs?: number,
-  runtimeLogin?: string,
+  provisioning?: KernelConfig["db"],
 ): Promise<void> {
   const owner = new pg.Client({
     connectionString: bootstrapUrl,
@@ -165,26 +175,103 @@ export async function transferKnownExtensionSchemas(
         `select name from capybara.extension_name_owners
          union select name from capybara.extension_installs`,
       );
-      const names = new Set([...declaredNames, ...registered.map((row) => row.name)]);
+      const names = new Set([
+        ...declaredNames,
+        ...registered.map((row) => row.name),
+        ...(provisioning ? (identity.provisionedNames?.() ?? []) : []),
+      ]);
       const resolved = [...names].sort().map((name) => {
         if (!EXTENSION_NAME_RE.test(name)) throw new Error(`Invalid extension name: ${name}`);
-        return { schema: pluginSchemaName(name), target: identity.resolve(name) };
+        return { name, schema: pluginSchemaName(name), target: identity.resolve(name) };
       });
       const sources = new Set([legacy.login, ...resolved.map(({ target }) => target.login)]);
       if (identity.sharedLogin !== undefined) sources.add(identity.sharedLogin);
       const targets = resolved.filter(({ target }) => target.separate);
+      if (provisioning) {
+        if (identity.sharedLogin) {
+          const stale = await owner.query(
+            `select 1 from pg_catalog.pg_stat_activity where usename = $1 and datname = current_database()`,
+            [identity.sharedLogin],
+          );
+          if (stale.rows.length) {
+            throw new Error(
+              "Drain shared extension database sessions before transferring ownership",
+            );
+          }
+        }
+        const runtime = new pg.Client({ connectionString: provisioning.url });
+        runtime.on("error", () => {});
+        try {
+          await runtime.connect();
+          await assertSameMigrationDatabase(owner, runtime);
+        } finally {
+          await runtime.end();
+        }
+        const {
+          rows: [database],
+        } = await owner.query<{ name: string }>("select current_database() as name");
+        if (!database) throw new Error("Could not verify the extension provisioning database");
+        await owner.query(
+          `revoke create, temporary on database ${pg.escapeIdentifier(database.name)} from public`,
+        );
+        for (const { name, target } of targets) {
+          await provisionExtensionRole(owner, name, target, provisioning);
+        }
+        await owner.query("commit");
+        await owner.query("begin");
+        await owner.query("set local search_path = pg_catalog");
+        await owner.query("set local lock_timeout = '30s'");
+      }
       const validated = new Set<string>();
-      for (const { target } of targets) {
+      for (const { target, schema } of targets) {
         if (validated.has(target.url)) continue;
-        await confirmTargetDatabase(owner, target, connectTimeoutMs);
+        await confirmTargetDatabase(owner, target, schema, connectTimeoutMs);
         validated.add(target.url);
       }
       for (const { schema, target } of targets) {
-        await transferExtensionSchema(owner, schema, target.login, sources);
-        // Repeated migrations may use the restricted runtime login. Only the one-shot
-        // provisioner can create the contract table and grant access to it.
-        if (runtimeLogin !== undefined && legacy.can_create) {
-          await provisionExtensionHandoff(owner, schema, target.login, runtimeLogin);
+        await transferExtensionSchema(
+          owner,
+          schema,
+          target.login,
+          target.dedicated
+            ? new Set([legacy.login, ...(identity.sharedLogin ? [identity.sharedLogin] : [])])
+            : sources,
+          target.dedicated,
+        );
+        if (provisioning && target.dedicated) {
+          await provisionExtensionHandoff(
+            owner,
+            schema,
+            target.login,
+            provisioning.extensionEffectRelayLogin ?? "capybara_runtime",
+          );
+        }
+        if (target.dedicated && identity.sharedLogin) {
+          const namespace = pg.escapeIdentifier(schema);
+          const old = pg.escapeIdentifier(identity.sharedLogin);
+          const { rows } = await owner.query(
+            "select 1 from pg_catalog.pg_roles where rolname = $1",
+            [identity.sharedLogin],
+          );
+          if (rows.length) {
+            await owner.query(`revoke all on schema ${namespace} from ${old}`);
+            await owner.query(`revoke all on all tables in schema ${namespace} from ${old}`);
+            await owner.query(`revoke all on all sequences in schema ${namespace} from ${old}`);
+            await owner.query(`revoke all on all routines in schema ${namespace} from ${old}`);
+          }
+        }
+      }
+      if (provisioning && identity.sharedLogin) {
+        const {
+          rows: [old],
+        } = await owner.query<{ db: string }>(
+          `select current_database() as db from pg_catalog.pg_roles where rolname = $1`,
+          [identity.sharedLogin],
+        );
+        if (old) {
+          await owner.query(
+            `revoke create on database ${pg.escapeIdentifier(old.db)} from ${pg.escapeIdentifier(identity.sharedLogin)}`,
+          );
         }
       }
       await owner.query("commit");

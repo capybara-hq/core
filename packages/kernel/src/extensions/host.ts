@@ -30,6 +30,7 @@ import {
   secretValues,
   unreachableSecrets,
 } from "../config/fields.js";
+import type { KernelConfig } from "../config/schema.js";
 import type { BusSubscriber } from "../ctx/bus.js";
 import {
   type DeviceAccessBackend,
@@ -351,6 +352,7 @@ async function migratePlugin(
         connectTimeoutMs,
         signal,
         extensionLogin: connection.separate ? connection.login : undefined,
+        extensionDedicated: connection.dedicated,
       },
     );
     return { schema, applied };
@@ -508,8 +510,8 @@ export class ExtensionHost {
     specifiers: string[],
     opts: {
       dbUrl: string;
-      handoffRuntimeLogin?: string;
       extensionIdentity?: ExtensionDbIdentity;
+      extensionProvisioning?: KernelConfig["db"];
       resolveFrom?: string;
       connectTimeoutMs?: number;
       autoApprove?: boolean;
@@ -525,13 +527,13 @@ export class ExtensionHost {
     );
     for (const manifest of ordered) assertSecretsReachable(manifest);
     const identity = opts.extensionIdentity ?? extensionDbIdentity({ url: opts.dbUrl });
-    if (opts.extensionIdentity) {
+    if (opts.extensionProvisioning?.extensionProvisioningUrl) {
       await transferKnownExtensionSchemas(
-        opts.dbUrl,
+        opts.extensionProvisioning.extensionProvisioningUrl,
         identity,
         dirs.keys(),
         opts.connectTimeoutMs,
-        opts.handoffRuntimeLogin,
+        opts.extensionProvisioning,
       );
     }
     let toMigrate = ordered;
