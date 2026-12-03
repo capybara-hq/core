@@ -64,6 +64,8 @@ const LANE_BYTES_PER_SECOND = Math.floor((4 * 1024 * 1024) / INGRESS_LANES);
 const MAX_WAITING = 32;
 const MAX_WAITING_PER_ORG = 4;
 const MAX_CALLS_PER_LANE = 8;
+const MAX_CALLS = MAX_ISOLATED_LANES * MAX_CALLS_PER_LANE;
+const MAX_PREFLIGHTS_PER_ORG = 8;
 const MAX_SERVICES = 32;
 const MAX_SERVICES_PER_LANE = Math.floor(MAX_SERVICES / INGRESS_LANES);
 const CANCELLATION_GRACE_MS = 250;
@@ -98,7 +100,9 @@ export class IsolatedExtensionQuota {
     serving: processSlots(PROCESS_LIMITS.serving),
     control: processSlots(PROCESS_LIMITS.control),
   };
+  private calls = 0;
   private services = 0;
+  private readonly preflights = new Map<string | undefined, number>();
   private readonly starts = {
     serving: createRpcBudget({ framesPerSecond: 4, bytesPerSecond: 4 }),
     control: createRpcBudget({ framesPerSecond: 2, bytesPerSecond: 2 }),
@@ -139,6 +143,33 @@ export class IsolatedExtensionQuota {
         slot.busy = false;
         for (const listener of this.available) listener();
       },
+    };
+  }
+
+  call(): () => void {
+    if (this.calls >= MAX_CALLS) throw new IsolatedRpcError("overloaded");
+    this.calls++;
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this.calls--;
+    };
+  }
+
+  admitPreflight(orgId?: string): () => void {
+    const count = this.preflights.get(orgId) ?? 0;
+    if (count >= MAX_PREFLIGHTS_PER_ORG) throw new IsolatedRpcError("overloaded");
+    const release = this.call();
+    this.preflights.set(orgId, count + 1);
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      const remaining = (this.preflights.get(orgId) ?? 0) - 1;
+      if (remaining === 0) this.preflights.delete(orgId);
+      else this.preflights.set(orgId, remaining);
+      release();
     };
   }
 
@@ -249,6 +280,7 @@ export class IsolatedLanes {
   async invoke(callback: string, args: readonly unknown[], scope: Invocation): Promise<unknown> {
     if (this.lifetime.aborted || this.expected === undefined) throw new IsolatedRpcError("closed");
     if (scope.signal?.aborted) throw new IsolatedRpcError("cancelled");
+    const release = this.options.quota.call();
 
     let serving: ServingLane | undefined;
     let lane: Lane | undefined;
@@ -288,6 +320,7 @@ export class IsolatedLanes {
         void Promise.resolve()
           .then(dispose)
           .catch(() => {});
+      release();
       if (serving) {
         serving.calls--;
         serving.lastUsed = ++this.sequence;
@@ -412,10 +445,7 @@ export class IsolatedLanes {
       admission.orgId,
       end,
       end,
-      () => {
-        slot.closing = true;
-        clearTimeout(slot.timer);
-      },
+      () => this.retire(slot),
       () => {
         this.lanes.delete(admission.key);
         if (this.draining?.slot === slot) this.draining = undefined;
@@ -451,9 +481,13 @@ export class IsolatedLanes {
     slot.timer.unref();
   }
 
-  private evict(slot: ServingLane): void {
+  private retire(slot: ServingLane): void {
     slot.closing = true;
     clearTimeout(slot.timer);
+  }
+
+  private evict(slot: ServingLane): void {
+    this.retire(slot);
     void slot.lane?.close().catch(() => this.options.cleanupFault());
   }
 
@@ -574,8 +608,6 @@ export class IsolatedLanes {
         retiring();
         end.removeEventListener("abort", unexpectedExit);
         closing = Promise.resolve().then(async () => {
-          invocations.clear();
-          rpc.close();
           const closeGate = gate?.close().catch(() => this.options.cleanupFault());
           let removedSandbox = false;
           try {
@@ -594,6 +626,8 @@ export class IsolatedLanes {
           if (removedSandbox) lease.release();
           removed();
         });
+        invocations.clear();
+        rpc.close(new IsolatedRpcError(end.aborted ? "cancelled" : "closed"));
         return closing;
       };
       end.addEventListener("abort", unexpectedExit, { once: true });
@@ -653,7 +687,9 @@ export class IsolatedLanes {
       }
     }
     for (const slot of this.lanes.values()) {
-      if (orgId === undefined || slot.orgId === orgId) slot.stop.abort();
+      if (orgId !== undefined && slot.orgId !== orgId) continue;
+      this.retire(slot);
+      slot.stop.abort();
     }
     if (this.control && (orgId === undefined || this.control.orgId === orgId)) {
       this.control.stop.abort();

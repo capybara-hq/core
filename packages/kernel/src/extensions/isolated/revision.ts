@@ -283,7 +283,15 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         section.manifest.permissions.tools ?? [],
       );
       for (const descriptor of descriptors) {
-        await bind(ctx, instance, descriptor, options.effective, options.authorize, options.roles);
+        await bind(
+          ctx,
+          instance,
+          descriptor,
+          options.effective,
+          options.authorize,
+          options.roles,
+          options.quota,
+        );
       }
     },
     async dispose() {
@@ -346,7 +354,7 @@ async function bind(
       throw new IsolatedRpcError("refused");
     }
     // Reserve against the same callback quota before decrypted config or grant queries can queue.
-    const releaseAdmission = quota.call();
+    const releaseAdmission = quota.admitPreflight(orgId);
     let config: unknown;
     let grant: IsolatedInvocationGrant | undefined;
     try {

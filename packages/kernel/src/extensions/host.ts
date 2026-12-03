@@ -2526,8 +2526,10 @@ export class ExtensionHost {
               orgId,
             })) &&
             current();
-          return this.isolatedGrants.issue(scope, () =>
-            orgId === undefined ? check() : withOrgScope(orgId, check),
+          return this.isolatedGrants.issue(
+            scope,
+            () => (orgId === undefined ? check() : withOrgScope(orgId, check)),
+            () => lanes?.revokeOrg(orgId),
           );
         };
         const declared = spec.manifest.permissions?.network ?? [];

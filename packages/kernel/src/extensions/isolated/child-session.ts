@@ -291,7 +291,12 @@ export function createChildSession(root: string, send: ChildBrokerCall) {
         verifyEmbedToken: unsupported,
       },
       agents: { usableBy: (args) => broker("agents", "usableBy", [args]) },
-      conversations: { bySubject: (args) => broker("conversations", "bySubject", [args]) },
+      conversations: {
+        bySubject: (args) => broker("conversations", "bySubject", [args]),
+        appendExternal: unsupported,
+        setExternalState: unsupported,
+        streamExternalText: unsupported,
+      },
       people: {
         get: (args) => broker("people", "get", [args]),
         search: (args) => broker("people", "search", [args]),

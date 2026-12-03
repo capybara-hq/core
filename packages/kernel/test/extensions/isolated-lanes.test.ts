@@ -544,3 +544,35 @@ it("revokes a gate while its serving lane is initializing", async () => {
     initialize.resolve();
   }
 });
+
+it("shares a bounded preflight budget across organizations and releases reservations once", async () => {
+  const quota = new IsolatedExtensionQuota();
+  const lanes = supervisor(quota);
+  await lanes.register();
+  const held = Array.from({ length: 8 }, () => quota.admitPreflight("a"));
+  try {
+    expect(() => quota.admitPreflight("a")).toThrow(
+      expect.objectContaining({ code: "overloaded" }),
+    );
+    for (const name of ["b", "c", "d"]) {
+      held.push(...Array.from({ length: 8 }, () => quota.admitPreflight(name)));
+    }
+    expect(() => quota.admitPreflight("e")).toThrow(
+      expect.objectContaining({ code: "overloaded" }),
+    );
+    await expect(lanes.invoke("run", ["full"], org("e"))).rejects.toMatchObject({
+      code: "overloaded",
+    });
+
+    held[0]?.();
+    held[0]?.();
+    const replacement = quota.admitPreflight("a");
+    held.push(replacement);
+    expect(() => quota.admitPreflight("e")).toThrow(
+      expect.objectContaining({ code: "overloaded" }),
+    );
+  } finally {
+    for (const release of held) release();
+  }
+  await expect(lanes.invoke("run", ["available"], org("e"))).resolves.toBe("available");
+});

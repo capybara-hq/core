@@ -11,9 +11,9 @@ import { closeKernelApp, KERNEL_FIXTURE_TRUST, startKernelApp } from "../../src/
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { writeSnapshot } from "../../src/extensions/approvals.js";
+import { ExtensionBlobs } from "../../src/extensions/blobs.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
-import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { IsolatedExtensionQuota, IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
 import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
@@ -68,10 +68,13 @@ it("both replicas enforce an approved policy through startup, reclassification a
         .execute(),
     );
     const digest = createHash("sha256").update(trusted).digest("hex");
-    for (const _replica of [0, 1]) {
+    for (const replica of [0, 1]) {
       apps.push(
         await startKernelApp(
-          config,
+          {
+            ...config,
+            extensionHost: { ...config.extensionHost, dir: join(root, `cache-${replica}`) },
+          },
           {
             logger: log,
             env: {},
@@ -122,19 +125,22 @@ it("both replicas enforce an approved policy through startup, reclassification a
       resumeSync = resolve;
     });
     const sync = apps.map((app) => {
-      const loader = app.get(ExtensionInstalls);
-      const original = loader.sync.bind(loader);
-      return vi.spyOn(loader, "sync").mockImplementation(async (record) => {
+      const blobs = app.get(ExtensionBlobs);
+      const original = blobs.get.bind(blobs);
+      return vi.spyOn(blobs, "get").mockImplementation(async (revision) => {
         await ready;
-        return original(record);
+        return original(revision);
       });
     });
     await asPlatform("enable policy while replicas load it", () => cli.ops.enable(name, null));
     const warming = converge();
     try {
-      await vi.waitFor(() => {
-        for (const call of sync) expect(call).toHaveBeenCalled();
-      });
+      await vi.waitFor(
+        () => {
+          for (const call of sync) expect(call).toHaveBeenCalled();
+        },
+        { timeout: 10_000 },
+      );
       await assertUnavailable();
     } finally {
       resumeSync();

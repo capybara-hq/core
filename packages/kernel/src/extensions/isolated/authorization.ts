@@ -60,6 +60,7 @@ interface ActiveGrant extends IsolatedRevocation {
   abort: AbortController;
   check: () => Promise<boolean>;
   admitted: boolean;
+  onRevoked: () => void;
 }
 
 /** Replica-local authority for callbacks that passed the deployment and org checks. */
@@ -69,8 +70,9 @@ export class IsolatedInvocationGrants {
   async issue(
     scope: IsolatedRevocation,
     check: ActiveGrant["check"],
+    onRevoked: () => void = () => {},
   ): Promise<IsolatedInvocationGrant | undefined> {
-    const entry = { ...scope, abort: new AbortController(), check, admitted: false };
+    const entry = { ...scope, abort: new AbortController(), check, admitted: false, onRevoked };
     this.active.add(entry);
     const release = () => {
       this.active.delete(entry);
@@ -108,6 +110,7 @@ export class IsolatedInvocationGrants {
         if (!entry.admitted || (await entry.check().catch(() => false))) return;
         entry.abort.abort();
         this.active.delete(entry);
+        entry.onRevoked();
       }),
     );
   }
