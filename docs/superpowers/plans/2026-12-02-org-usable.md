@@ -39,7 +39,7 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
   and `client/client-access.service.ts` with projections of one evaluator. Use `orgSees` for
   catalog lists and the `extensions/plugin-icons.ts`/guide paths. Retire enabled and live-install
   membership reads. Keep effect ownership queries and existing execution gates.
-- [ ] Create and backfill the deployment dependency projection (`0226_catalog_dependency_edges.sql`).
+- [ ] Create and backfill the deployment dependency projection (`0229_catalog_dependency_edges.sql`).
   Keep range resolution in the catalog SemVer resolver. Publish the edges with selected
   catalog versions and index the target version for reverse traversal. Verify declared and
   implied providers, version changes, and denial of blocked paths without install rows.
@@ -52,7 +52,7 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
   and existing sensitive handoffs. Store extension switches in `component_org_switches`.
   Keep site-grant revocation and connector effects owed in the appropriate transaction.
 - [ ] Apply the extension switch cutover in A2 (provisional migration
-  `0225_extension_org_switches.sql`). Widen the existing kind CHECK, copy eligible switches
+  `0228_extension_org_switches.sql`). Widen the existing kind CHECK, copy eligible switches
   using the approved rules, and activate the new reader and writer together. Test inherited
   and fresh databases. Stop all kernel roles and other writers, take a full `pg_dump`,
   migrate, then start the new roles together. Keep the unused column until A4.

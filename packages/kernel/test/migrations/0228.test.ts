@@ -14,7 +14,7 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 
-const cutover = "0225_extension_org_switches.sql";
+const cutover = "0228_extension_org_switches.sql";
 let pg: Awaited<ReturnType<typeof startTestPostgres>>;
 let db: ReturnType<typeof createDb>;
 let dir: string;
@@ -143,7 +143,7 @@ it("backfills the selected dependency versions and refreshes the projection atom
       ('00000000-0000-4000-8000-000000000002', '2.0.0', '{}', 'file', 'fixture', '[]', 1);
   `.execute(db);
 
-  for (const name of [cutover, "0226_catalog_dependency_edges.sql"]) {
+  for (const name of [cutover, "0229_catalog_dependency_edges.sql"]) {
     copyFileSync(join(KERNEL_MIGRATIONS_DIR, name), join(dir, name));
   }
   await migrate(pg.url, { schema: "capybara", dir });

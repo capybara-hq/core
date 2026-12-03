@@ -28,7 +28,7 @@ the admin console or with `capybara extensions install`. See
 
 ### Organization extension switches
 
-An upgrade that applies `0225_extension_org_switches.sql` and `0226_catalog_dependency_edges.sql` requires a maintenance window.
+An upgrade that applies `0228_extension_org_switches.sql` and `0229_catalog_dependency_edges.sql` requires a maintenance window.
 Pull the new images, stop the API, worker and gateway and any other kernel writers, and
 take a full PostgreSQL dump. With all old roles stopped, run migration and bootstrap using
 the new image, then start the new roles together. Keep the existing PostgreSQL database,
