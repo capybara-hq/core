@@ -215,9 +215,9 @@ kernel migration to the existing database, then start the new roles together. Ke
 Redis and storage. The rollout has one authority at a time. Rollback uses the dump and previous
 images. A2 widens the component kind check and converts the extension switches once in SQL while all
 kernel roles are stopped. Its new readers and writers start together and use only the new
-switch rows. A4 drops the unused column and converts the effects records, with the same
-stop, dump, migrate, and start sequence. Install A2 and A4 in order; skipping directly to
-A4 runs both migrations in the same stopped-role upgrade.
+switch rows. A3 converts the effects records before the new worker starts. A4 drops the
+unused column and failure table. A deployment that skips the intermediate releases runs
+the migrations in order during the same maintenance window.
 
 - The A2 migration creates the deployment dependency projection. The kernel resolves and
   backfills existing versions before any new role serves reads. It writes the completion

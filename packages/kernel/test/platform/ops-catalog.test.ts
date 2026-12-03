@@ -334,6 +334,30 @@ describe("plugins in the org", () => {
     expect(listed.items).toEqual([expect.objectContaining({ id: item, state: "on" })]);
     expect(listed.next).toBeNull();
 
+    const skill = await env.db
+      .selectFrom("platform_skills")
+      .select("id")
+      .where("catalog_item_id", "=", item)
+      .executeTakeFirstOrThrow();
+    const agent = await env.boss({
+      method: "POST",
+      url: `/api/v1/orgs/${env.orgId}/agents`,
+      payload: {
+        definition: {
+          name: "Uses the plugin",
+          instructions: "Use the skill.",
+          model: { provider: "model-fake", model: "fake-1" },
+          subagents: {
+            inline: [
+              { name: "helper", description: "Helps.", instructions: "Help.", skills: [skill.id] },
+            ],
+          },
+        },
+        visibility: "org",
+      },
+    });
+    expect(agent.statusCode, agent.body).toBe(201);
+
     // switching off needs confirm (schema), taken from plugins.disable-preview (org admins)
     expect(
       op("plugins.set-enabled").input.safeParse({ itemId: item, enabled: false }).success,
@@ -342,11 +366,13 @@ describe("plugins in the org", () => {
     const got = await run("plugins.get", { itemId: item }, ctxOf(env.memId));
     expect(got).toMatchObject({ item: { id: item, state: "on" } });
     const preview = (await run("plugins.disable-preview", { itemId: item }, ctxOf(env.bossId))) as {
-      preview: { removed: unknown[] };
+      preview: { agents: { id: string }[] };
       confirm: string;
     };
     expect(preview.confirm).toMatch(/\S/);
-    expect(preview.preview).toBeTruthy();
+    expect(preview.preview.agents).toEqual([
+      expect.objectContaining({ id: agent.json().agent.id }),
+    ]);
     const stale = await failure(
       run(
         "plugins.set-enabled",
@@ -362,10 +388,10 @@ describe("plugins in the org", () => {
       ctxOf(env.bossId),
     );
     expect(offCard?.en).toMatch(
-      new RegExp(`^Disable plugin "${en}" in the org: removes \\d+ components; 0 agents use it$`),
+      new RegExp(`^Disable plugin "${en}" in the org: removes \\d+ components; 1 agents use it$`),
     );
     expect(offCard?.zh).toMatch(
-      new RegExp(`^在本组织停用插件「${zh}」：移除 \\d+ 个组件，0 个智能体在用$`),
+      new RegExp(`^在本组织停用插件「${zh}」：移除 \\d+ 个组件，1 个智能体在用$`),
     );
     const off = await run(
       "plugins.set-enabled",

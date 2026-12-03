@@ -15,7 +15,7 @@ import {
   setScope,
   startOrgEnv,
 } from "./org-env.js";
-import { mcpTemplate } from "./packages.js";
+import { mcpTemplate, templateFiles } from "./packages.js";
 
 /**
  * Themes spec §6-§7 (plan Task 7): themes are components with scope, org switches and previews;
@@ -57,9 +57,8 @@ const themePlugin = (
         [`themes/${o.themeId ?? "neon-grid"}.json`]: themeJson(),
         "fonts/Fixture-Regular.woff2": FONT,
       }),
-      ...(o.endpoint !== undefined && {
-        "connectors/test.json": JSON.stringify(mcpTemplate({ endpoint: { url: o.endpoint } })),
-      }),
+      ...(o.endpoint !== undefined &&
+        templateFiles("test", mcpTemplate({ endpoint: { url: o.endpoint } }))),
       ...(o.skill !== undefined && { [`skills/${o.skill}/SKILL.md`]: SKILL_MD(o.skill) }),
     },
   });
