@@ -57,6 +57,13 @@ export const OUTBOX_JOBS = {
       "Verifies the original signed effect and checks its durable receipt before applying it.",
     opts: {},
   },
+  "data-erasure": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "Each generation claims the durable request under a row lock. Stale and completed deliveries do nothing.",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: { attempts: 1, removeOnComplete: true, removeOnFail: true },
+  },
   "retention-batch": {
     queue: "cap-kernel-maintenance",
     idempotent:
