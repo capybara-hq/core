@@ -105,3 +105,16 @@ export async function prepareRlsTestDb(
   const { migrationUrl: _, ...options } = db;
   return { ...options, ...(await ready) };
 }
+
+/** The schema owner login for an explicitly rerun migration on a disposable test database. */
+export async function testMigrationUrl(adminUrl: string): Promise<string> {
+  if (!isDisposableTestDatabase(adminUrl)) {
+    throw new Error(
+      "Migration fixtures require a disposable database allocated by the test harness",
+    );
+  }
+  const prepared = setupByUrl.get(adminUrl);
+  if (prepared === undefined) return adminUrl;
+  await prepared;
+  return asLogin(adminUrl, "capybara_owner");
+}
