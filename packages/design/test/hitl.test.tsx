@@ -448,11 +448,13 @@ describe("QuestionBlock buttons (choices: one mechanism for confirm and one-valu
     const three = wrap(
       <QuestionBlock title="三个" fields={[field(3)]} state={{ kind: "pending" }} />,
     );
-    expect(
-      three.container.querySelector(".cb-hcard-actions")?.getAttribute("data-stack"),
-    ).toBe("true");
+    expect(three.container.querySelector(".cb-hcard-actions")?.getAttribute("data-stack")).toBe(
+      "true",
+    );
     three.unmount();
-    const two = wrap(<QuestionBlock title="两个" fields={[field(2)]} state={{ kind: "pending" }} />);
+    const two = wrap(
+      <QuestionBlock title="两个" fields={[field(2)]} state={{ kind: "pending" }} />,
+    );
     expect(two.container.querySelector(".cb-hcard-actions")?.hasAttribute("data-stack")).toBe(
       false,
     );

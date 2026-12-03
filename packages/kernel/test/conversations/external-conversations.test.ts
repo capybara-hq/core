@@ -399,7 +399,9 @@ describe("targets and the first message", () => {
     expect(later.statusCode).toBe(400);
     expect(errCode(later)).toBe("validation_failed");
     expect(
-      (await eventsOf(id)).filter((e) => e.type === "external_user_message").map((e) => Number(e.seq)),
+      (await eventsOf(id))
+        .filter((e) => e.type === "external_user_message")
+        .map((e) => Number(e.seq)),
     ).toEqual([1]);
     // exactly at the limit fits
     const fits = await send(id, { text: "a".repeat(EXTERNAL_EVENT_LIMITS.textBytes) });
