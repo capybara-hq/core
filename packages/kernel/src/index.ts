@@ -69,6 +69,7 @@ export {
   rewrapToCurrentMasterKey,
 } from "./ctx/secrets.js";
 export { extensionDbIdentity } from "./db/extension-db.js";
+export { provisionExtensionHandoff } from "./db/extension-handoff-schema.js";
 export {
   createProvisionedExtensionSchema,
   provisionExtensionRole,
