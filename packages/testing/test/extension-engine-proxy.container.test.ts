@@ -158,7 +158,7 @@ it("validates requests at a real HTTP proxy and only attaches to the caller's sa
       req.on("response", (res) => reject(new Error(`Upgrade failed: ${res.statusCode}`)));
       req.on("upgrade", (_res, stream, head) => {
         const chunks = [head];
-        stream.on("data", (chunk) => chunks.push(chunk));
+        stream.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
         stream.on("end", () => resolve(Buffer.concat(chunks).toString()));
       });
       req.end();
