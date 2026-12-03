@@ -146,24 +146,16 @@ async function platformRowsOn(
   if (ids !== undefined) q = q.where("p.id", "in", [...ids]);
   // A foreign skill stays available after unsharing only through an explicit association.
   // The parent plugin's implicit defaults cannot grant access to another org's skill.
-  const gate = (r: {
-    owner_org_id: string | null;
-    shareable: boolean;
-    listed: unknown;
-    plugin_usable: boolean;
-    plugin_associated: boolean | null;
-    switch: boolean | null;
-  }) =>
-    r.owner_org_id === null ||
-    r.owner_org_id === orgId ||
-    r.shareable ||
-    Boolean(r.listed) ||
-    (r.plugin_usable && r.plugin_associated === true) ||
-    r.switch === true;
-  // the predicate of component scope (catalog/component-state.ts); `disabled` is filtered above
-  return (await q.execute()).filter(
-    (r) =>
-      gate(r) &&
+  return (await q.execute()).filter((r) => {
+    const admitted =
+      r.owner_org_id === null ||
+      r.owner_org_id === orgId ||
+      r.shareable ||
+      Boolean(r.listed) ||
+      (r.plugin_usable && Boolean(r.plugin_associated)) ||
+      r.switch === true;
+    return (
+      admitted &&
       componentOn(
         { scopeMode: r.scope_mode, scope: r.scope, disabled: false, itemId: r.catalog_item_id },
         r.catalog_item_id === null
@@ -179,8 +171,9 @@ async function platformRowsOn(
             },
         Boolean(r.listed),
         r.switch ?? null,
-      ),
-  );
+      )
+    );
+  });
 }
 
 /**
