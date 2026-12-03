@@ -122,6 +122,7 @@ export interface FakeServiceEvent {
 type ServiceEventHooks = {
   __fakeServiceEvents?: FakeServiceEvent[];
   __fakeServiceEventFail?: ((e: FakeServiceEvent) => boolean) | undefined;
+  __fakeServiceEventGate?: ((e: FakeServiceEvent) => Promise<void> | undefined) | undefined;
 };
 
 /**
@@ -132,6 +133,13 @@ export function fakeServiceEvents(): FakeServiceEvent[] {
   const g = globalThis as ServiceEventHooks;
   g.__fakeServiceEvents ??= [];
   return g.__fakeServiceEvents;
+}
+
+/** Makes the handler await what `gate` returns for an event before it resolves (undefined: none). */
+export function setFakeServiceEventGate(
+  gate: ((e: FakeServiceEvent) => Promise<void> | undefined) | undefined,
+): void {
+  (globalThis as ServiceEventHooks).__fakeServiceEventGate = gate;
 }
 
 /** Makes the handler throw for the events `fail` says true to (undefined: none fails). */
@@ -175,6 +183,7 @@ export default defineExtension({
         body: new TextDecoder().decode(e.body),
       };
       fakeServiceEvents().push(seen);
+      await (globalThis as ServiceEventHooks).__fakeServiceEventGate?.(seen);
       if ((globalThis as ServiceEventHooks).__fakeServiceEventFail?.(seen))
         throw new Error(`fake service event ${e.seq} failed`);
     });

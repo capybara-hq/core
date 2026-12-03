@@ -60,6 +60,8 @@ async function fixture(
     installCache?: InstallCache;
     /** The owner's outside-sandbox ceiling, read live (default: no ceiling applies). */
     hostAllowed?: () => boolean;
+    /** The first wait of the host event resend timer. */
+    eventResendMs?: number;
   } = {},
 ) {
   const root = o.root ?? (await realpath(await mkdtemp(join(tmpdir(), "cap-host-"))));
@@ -84,6 +86,7 @@ async function fixture(
     ...(o.pollMs !== undefined && { hostConsentPollMs: o.pollMs }),
     ...(o.watch !== undefined && { hostConsentWatch: o.watch }),
     socketAliasRoot: join(root, "a"),
+    ...(o.eventResendMs !== undefined && { eventResendMs: o.eventResendMs }),
   });
   cleanups.push(() => supervisor.stopAll({ includeHost: true, signal: signal() }));
   return { root, deviceDir, connDir, supervisor, sandboxed, host, consent };
@@ -952,14 +955,15 @@ it("relays frames and resends unacknowledged ones after reconnect", async () => 
   const socketPath = host.calls[0]?.env[DEVICE_SERVICE_EVENT_SOCKET_ENV] as string;
   expect(socketPath).toBeDefined();
 
-  // the service writes three events on one connection
+  // the service writes events on one connection; the device numbers them 1, 2, 3, … whatever
+  // seq the service put in its frames
   const conn = createConnection(socketPath);
   cleanups.push(async () => conn.destroy());
   await new Promise<void>((resolve) => conn.once("connect", () => resolve()));
   const write = (seq: number, body: string) =>
     conn.write(encodeServiceEventFrame({ seq, body: new TextEncoder().encode(body) }));
-  write(1, "one");
-  write(2, "two");
+  write(10, "one");
+  write(20, "two");
   await vi.waitFor(() => expect(sent).toHaveLength(2));
   expect(sent).toEqual([
     { op: "service.event", name: KEY, seq: 1, body: b64("one") },
@@ -970,9 +974,11 @@ it("relays frames and resends unacknowledged ones after reconnect", async () => 
     await serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq: 1 }, signal()),
   ).toEqual({ ok: true, result: null });
   connected = false;
-  write(3, "three");
+  write(30, "three");
   const kept = join(deviceDir, "svc-host-events", KEY);
-  await vi.waitFor(async () => expect(await readdir(kept)).toHaveLength(2));
+  const keptSeqs = async () =>
+    (await readdir(kept)).filter((f) => /^\d+$/.test(f)).map((f) => Number(f));
+  await vi.waitFor(async () => expect(await keptSeqs()).toEqual([2, 3]));
   expect(sent).toHaveLength(2);
 
   // a new connection gets what was not acknowledged, in seq order
@@ -986,13 +992,49 @@ it("relays frames and resends unacknowledged ones after reconnect", async () => 
   expect(sent[1]).toEqual({ op: "service.event", name: KEY, seq: 3, body: b64("three") });
   for (const seq of [2, 3])
     await serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq }, signal());
-  expect(await readdir(kept)).toEqual([]);
+  expect(await keptSeqs()).toEqual([]);
 
   // a malformed frame ends the writer's connection
   conn.write(Buffer.from([0, 0, 0, 2, 0x7b, 0x7d]));
   await new Promise<void>((resolve) => conn.once("close", () => resolve()));
+
+  // numbering goes on across a stop and start of the service: no seq is used twice
+  await serveServiceOp(supervisor, { op: "service.stop", name: KEY }, signal());
+  await serveServiceOp(supervisor, hostEnsure(), signal());
+  const again = createConnection(host.calls.at(-1)?.env[DEVICE_SERVICE_EVENT_SOCKET_ENV] as string);
+  cleanups.push(async () => again.destroy());
+  await new Promise<void>((resolve) => again.once("connect", () => resolve()));
+  sent.splice(0);
+  again.write(encodeServiceEventFrame({ seq: 1, body: new TextEncoder().encode("four") }));
+  await vi.waitFor(() => expect(sent.map((m) => m.seq)).toEqual([4]));
   // an ack naming no service id is refused
   expect(
     await serveServiceOp(supervisor, { op: "service.event.ack", name: "../x", seq: 1 }, signal()),
   ).toMatchObject({ ok: false, error: { kind: "invalid" } });
+});
+
+it("resends unacknowledged events on a timer while connected, backing off", async () => {
+  const { supervisor, host, consent } = await fixture({ eventResendMs: 50 });
+  await serveServiceOp(supervisor, hostEnsure(), signal());
+  consent.allow(KEY);
+  await serveServiceOp(supervisor, hostEnsure(), signal());
+  const sentAt: number[] = [];
+  const sent: ServiceEventMessage[] = [];
+  supervisor.setEventSink((m) => {
+    sent.push(m);
+    sentAt.push(Date.now());
+    return true;
+  });
+  const conn = createConnection(host.calls[0]?.env[DEVICE_SERVICE_EVENT_SOCKET_ENV] as string);
+  cleanups.push(async () => conn.destroy());
+  await new Promise<void>((resolve) => conn.once("connect", () => resolve()));
+  // the provider's store failed: no ack comes, and the connection stays up
+  conn.write(encodeServiceEventFrame({ seq: 0, body: new TextEncoder().encode("x") }));
+  await vi.waitFor(() => expect(sent.length).toBeGreaterThanOrEqual(4), { timeout: 5_000 });
+  expect(new Set(sent.map((m) => m.seq))).toEqual(new Set([1]));
+  // the waits between resends grow
+  const gaps = sentAt.slice(1).map((t, i) => t - (sentAt[i] as number));
+  expect(gaps[2] as number).toBeGreaterThan(gaps[0] as number);
+  await serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq: 1 }, signal());
+  supervisor.setEventSink(undefined);
 });

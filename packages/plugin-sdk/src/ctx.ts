@@ -282,7 +282,10 @@ export interface DeviceAccessCtx {
   /**
    * Registers the handler of the events a host service of this extension emits (the service
    * writes frames to the socket named by `DEVICE_SERVICE_EVENT_SOCKET_ENV`; the kernel delivers
-   * each stored event, at least once, in `seq` order per device and service).
+   * each stored event, at least once, in `seq` order per device and service). `seq` is the
+   * device's numbering: it starts at 1 and rises by exactly 1 per (device, service), kept across
+   * restarts and a stop and start of the service; a seq missing for longer than a few minutes is
+   * skipped (logged), so a handler may see a jump but never an earlier seq after a later one.
    */
   onServiceEvent(
     service: string,

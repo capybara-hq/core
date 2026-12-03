@@ -32,6 +32,15 @@
  * to the kernel as `service.event` messages; the kernel stores them and delivers them to the
  * extension's `onServiceEvent` handler.
  *
+ * **Event seqs.** The seq an event is delivered with is the device's: it numbers the events of a
+ * service in the order it accepts them, starting at 1 and rising by exactly 1 per (device,
+ * service), kept across restarts of the service and across a stop and start of it. The seq a
+ * service writes in its frame is not relayed. The device keeps each event until the provider
+ * acknowledges it (`{ op: "service.event.ack", name, seq }`, sent once `ctx.devices.serviceEvent`
+ * resolved) and resends what is unacknowledged; the kernel stores each seq once and delivers in
+ * seq order, waiting for a missing seq at most a few minutes before it skips past it with a
+ * warning.
+ *
  * **Kernel requests.** Besides the extension's own requests (`ctx.deviceAccess.request`), the
  * kernel sends two request bodies of its own: the roll check ({@link DEVICE_SERVICE_ROLL_CHECK})
  * and the conversation-deleted notice ({@link encodeConversationDeleted}).
@@ -373,7 +382,7 @@ export const DEVICE_SERVICE_EVENT_MAX_BODY = 256 * 1024;
 
 /**
  * Frames one service event: a length-prefixed JSON message `{ seq, body }` with the body in
- * base64. Throws a `RangeError` for a `seq` that is not a non-negative safe integer or a body
+ * base64. The `seq` is the service's own count (the device numbers relayed events itself). Throws a `RangeError` for a `seq` that is not a non-negative safe integer or a body
  * above {@link DEVICE_SERVICE_EVENT_MAX_BODY}.
  */
 export function encodeServiceEventFrame(e: { seq: number; body: Uint8Array }): Uint8Array {

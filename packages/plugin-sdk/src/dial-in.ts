@@ -357,7 +357,9 @@ export interface DevicesCtx {
   reportChanged(deviceId: string): Promise<void>;
   /**
    * A host service on the device emitted an event (a `service.event` message of the dial-in
-   * protocol). Resolves once the kernel stored it; the provider acks the device only then.
+   * protocol). Resolves once the kernel stored it; the provider acks the device only then
+   * (`{ op: "service.event.ack", name, seq }`), and a rejected call is not acked (the device resends
+   * it). `seq` is the device's numbering (from 1, rising by 1 per device and service).
    */
   serviceEvent(args: {
     deviceId: string;

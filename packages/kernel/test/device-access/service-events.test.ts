@@ -22,6 +22,7 @@ import {
   type FakeServiceEvent,
   fakeServiceEvents,
   setFakeServiceEventFail,
+  setFakeServiceEventGate,
 } from "../fixtures/extensions/fake-device-access/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -94,9 +95,15 @@ beforeAll(async () => {
   await waitFor(async () => k.app.get(DeviceProviders).forDevice(PROVIDER) ?? null);
 });
 
-afterEach(() => {
+/** The devices a test made (an owner may have at most 10 in an org): deleted after it. */
+const madeDevices: string[] = [];
+
+afterEach(async () => {
+  for (const id of madeDevices.splice(0))
+    await db.deleteFrom("devices").where("id", "=", id).execute();
   holdDeliveries = false;
   setFakeServiceEventFail(undefined);
+  setFakeServiceEventGate(undefined);
   fakeServiceEvents().splice(0);
 });
 
@@ -117,6 +124,7 @@ async function deviceWithHostService(): Promise<string> {
       return id;
     }),
   );
+  madeDevices.push(deviceId);
   await db
     .insertInto("device_host_services")
     .values({ org_id: orgId, device_id: deviceId, extension: EXT, service: SERVICE })
@@ -200,16 +208,24 @@ it("delivers events in seq order to the handler", async () => {
 it("a duplicate seq is stored once", async () => {
   const deviceId = await deviceWithHostService();
   holdDeliveries = true;
-  expect(await report(deviceId, 7, "first")).toBe("stored");
-  // the machine resends an event its provider did not ack in time: the same row
-  expect(await report(deviceId, 7, "again")).toBe("stored");
+  expect(await report(deviceId, 1, "first")).toBe("stored");
+  // the machine resends an event its provider did not ack in time: the same row (another body
+  // under a stored seq breaks the seq contract: logged, the first kept)
+  expect(await report(deviceId, 1, "again")).toBe("stored");
+  expect(
+    logLines.some(
+      (l) =>
+        l.includes("device service event seq stored before with another body") &&
+        l.includes(deviceId),
+    ),
+  ).toBe(true);
   const rows = await rowsOf(deviceId);
   expect(rows).toHaveLength(1);
   expect(Buffer.from(rows[0]?.body ?? []).toString()).toBe("first");
 
   await release();
   await waitFor(async () => (await rowsOf(deviceId))[0]?.delivered_at != null, 30_000, "delivered");
-  expect(seen(deviceId).map((e) => [e.seq, e.body])).toEqual([[7, "first"]]);
+  expect(seen(deviceId).map((e) => [e.seq, e.body])).toEqual([[1, "first"]]);
 });
 
 it("a failing handler is retried and later events wait", async () => {
@@ -332,4 +348,67 @@ it("an event whose delivery exhausted its retries is delivered by the sweep", as
   // delivered: a later sweep neither owes it nor logs it again
   await sweep.runOnce();
   expect(stallLines()).toBe(1);
+});
+
+it("a gap is waited out one stall window, then skipped with a warning", async () => {
+  const deviceId = await deviceWithHostService();
+  await report(deviceId, 1, "e1");
+  await waitFor(async () => seen(deviceId).length === 1, 30_000, "first event delivered");
+  // 2 never arrives (the device lost it); 3 waits behind the gap until its window passed
+  await report(deviceId, 3, "e3");
+  await waitFor(
+    async () =>
+      logLines.some(
+        (l) => l.includes("device service events wait for a missing seq") && l.includes(deviceId),
+      ),
+    30_000,
+    "held at the gap",
+  );
+  await db
+    .updateTable("device_service_events")
+    .set({ created_at: sql<Date>`now() - interval '10 minutes'` as unknown as Date })
+    .where("device_id", "=", deviceId)
+    .where("seq", "=", "3")
+    .execute();
+  await k.app.get(ServiceEventSweepJob).runOnce();
+  await drainOutbox(k.app, { queue: SERVICE_EVENTS_QUEUE });
+  await waitFor(async () => seen(deviceId).length === 2, 30_000, "3 delivered past the gap");
+  expect(seen(deviceId).map((e) => e.seq)).toEqual([1, 3]);
+  expect(
+    logLines.some(
+      (l) => l.includes("device service events skipped missing seqs 2..2") && l.includes(deviceId),
+    ),
+  ).toBe(true);
+  // 2 arriving late is below the cursor: marked delivered, never handed on out of order
+  await report(deviceId, 2, "e2");
+  await waitFor(
+    async () => (await rowsOf(deviceId)).every((r) => r.delivered_at !== null),
+    30_000,
+    "late 2 settled",
+  );
+  expect(seen(deviceId).map((e) => e.seq)).toEqual([1, 3]);
+});
+
+it("a burst from one service does not delay another service's delivery", async () => {
+  const busy = await deviceWithHostService();
+  const other = await deviceWithHostService();
+  let open: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  // the busy service's first event is held in its handler; its other events' jobs find the lock
+  // taken and end at once instead of waiting in the worker's slots
+  setFakeServiceEventGate((e) => (e.deviceId === busy && e.seq === 1 ? gate : undefined));
+  try {
+    for (let seq = 1; seq <= 12; seq++) await report(busy, seq, `b${seq}`);
+    await waitFor(async () => seen(busy).length === 1, 30_000, "busy service held");
+    await report(other, 1, "o1");
+    await waitFor(async () => seen(other).length === 1, 5_000, "the other service delivered");
+    expect(seen(busy).map((e) => e.seq)).toEqual([1]);
+  } finally {
+    open();
+  }
+  // the holder goes on through the burst once its handler resolves
+  await waitFor(async () => seen(busy).length === 12, 30_000, "burst delivered");
+  expect(seen(busy).map((e) => e.seq)).toEqual(Array.from({ length: 12 }, (_, i) => i + 1));
 });

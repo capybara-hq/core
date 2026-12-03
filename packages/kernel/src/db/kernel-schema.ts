@@ -1540,6 +1540,16 @@ export interface DeviceServiceEventsTable {
   stalled_at: TsNullable;
 }
 
+/** 0217: the last seq delivered per (device, extension, service); never swept. */
+export interface DeviceServiceEventCursorsTable {
+  org_id: string;
+  device_id: string;
+  extension: string;
+  service: string;
+  delivered_seq: Int8;
+  updated_at: Ts;
+}
+
 /** 0088_environments.sql, renamed in 0105: the device a member's new conversations use by default. */
 export interface DeviceDefaultsTable {
   org_id: string;
@@ -2313,6 +2323,7 @@ export interface KernelDatabase {
   device_site_grants: DeviceSiteGrantsTable;
   device_host_services: DeviceHostServicesTable;
   device_service_events: DeviceServiceEventsTable;
+  device_service_event_cursors: DeviceServiceEventCursorsTable;
   background_tasks: BackgroundTasksTable;
   automations: AutomationsTable;
   automation_runs: AutomationRunsTable;

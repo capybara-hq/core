@@ -36,3 +36,19 @@ CREATE INDEX IF NOT EXISTS device_service_events_delivered_idx
 
 DROP POLICY IF EXISTS org_scope ON device_service_events;
 CREATE POLICY org_scope ON device_service_events USING (rls_admits(org_id)) WITH CHECK (rls_admits(org_id));
+
+-- The delivery cursor of each (device, extension, service): the last seq delivered (seqs start at 1
+-- and rise by 1, numbered by the device), moved with GREATEST in the transaction that marks an
+-- event delivered. Never swept: one row per service on a device, so a quiet service keeps its place.
+CREATE TABLE IF NOT EXISTS device_service_event_cursors (
+  org_id text NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
+  device_id text NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  extension text NOT NULL,
+  service text NOT NULL,
+  delivered_seq bigint NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (device_id, extension, service)
+);
+
+DROP POLICY IF EXISTS org_scope ON device_service_event_cursors;
+CREATE POLICY org_scope ON device_service_event_cursors USING (rls_admits(org_id)) WITH CHECK (rls_admits(org_id));

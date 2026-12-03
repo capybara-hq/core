@@ -334,6 +334,8 @@ export interface ServiceSupervisorOptions {
   hostConsentWatch?: boolean;
   /** The private alias root of the short socket path strategy ({@link servicePaths}). */
   socketAliasRoot?: string;
+  /** A test seam: the first wait of the host event resend timer (`SERVICE_EVENT_RESEND_MS`). */
+  eventResendMs?: number;
   readyTimeoutMs?: number;
   /** A test seam: runs right before the launch, after every directory was made and checked. */
   beforeLaunch?: () => Promise<void>;
@@ -522,7 +524,9 @@ export class ServiceSupervisor {
   constructor(private readonly o: ServiceSupervisorOptions) {
     this.aliasRoot = o.socketAliasRoot ?? defaultSocketAliasRoot();
     this.now = o.now ?? (() => new Date());
-    this.hostEvents = new HostServiceEvents(join(o.deviceDir, "svc-host-events"), o.warn);
+    this.hostEvents = new HostServiceEvents(join(o.deviceDir, "svc-host-events"), o.warn, {
+      ...(o.eventResendMs !== undefined && { resendMs: o.eventResendMs }),
+    });
   }
 
   /**

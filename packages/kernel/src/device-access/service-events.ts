@@ -34,12 +34,10 @@ export const SERVICE_EVENTS_RETAIN_DAYS = 7;
 /** One handler call's time limit. */
 export const SERVICE_EVENT_HANDLER_TIMEOUT_MS = 30_000;
 
-/** Concurrent deliveries per worker replica (each holds its service's lock). */
+/** Concurrent deliveries per worker replica (a job whose service is busy ends at once). */
 const DELIVERY_CONCURRENCY = 4;
 /** The lifetime of a delivery lock without renewal (renewed while held). */
 const DELIVERY_LOCK_TTL_MS = 30_000;
-/** How long a delivery waits for another delivery of the same service before it is retried. */
-const DELIVERY_LOCK_WAIT_MS = 10_000;
 /** Undelivered events read per round of a delivery. */
 const DELIVERY_BATCH = 100;
 /** Delivered events deleted per statement of the sweep. */
@@ -190,7 +188,7 @@ export class ServiceEvents {
       .where("service", "=", d.service)
       .executeTakeFirst();
     if (!placed) return false;
-    await this.kdb.db
+    const inserted = await this.kdb.db
       .insertInto("device_service_events")
       .values({
         org_id: d.orgId,
@@ -201,7 +199,29 @@ export class ServiceEvents {
         body,
       })
       .onConflict((oc) => oc.columns(["device_id", "extension", "service", "seq"]).doNothing())
-      .execute();
+      .executeTakeFirst();
+    if (Number(inserted.numInsertedOrUpdatedRows ?? 0) === 0) {
+      // a resend is the same event; another body under a stored seq breaks the seq contract
+      const kept = await this.kdb.db
+        .selectFrom("device_service_events")
+        .select("body")
+        .where("org_id", "=", d.orgId)
+        .where("device_id", "=", d.deviceId)
+        .where("extension", "=", d.extension)
+        .where("service", "=", d.service)
+        .where("seq", "=", String(seq))
+        .executeTakeFirst();
+      if (kept && !kept.body.equals(body))
+        this.log.warn(
+          "device service event seq stored before with another body; the first is kept",
+          {
+            deviceId: d.deviceId,
+            extension: d.extension,
+            service: d.service,
+            seq,
+          },
+        );
+    }
     // owed again for a seq stored before: a delivery whose retries ran out resumes with it
     await this.outbox.add({
       queue: SERVICE_EVENTS_QUEUE,
@@ -215,83 +235,123 @@ export class ServiceEvents {
 
   /**
    * One delivery job (the consumer {@link ServiceEventProcessor} calls it, in the job's org
-   * scope): the service's undelivered events in `seq` order, under the service's lock.
+   * scope). Order per service: the seqs right after the service's cursor (the last seq delivered,
+   * `device_service_event_cursors`, 0 before the first: seqs start at 1) go out in turn. A gap (a
+   * seq not stored yet: the device resends what it was not acked for) holds the delivery, at most
+   * {@link SERVICE_EVENTS_STALL_MS} after the event behind it was stored; then the missing seqs are
+   * skipped with a warning (the sweep owes the held delivery again). A seq at or below the cursor
+   * is a duplicate: marked delivered without a call.
+   *
+   * The service's lock is only tried, never waited for: a busy lock ends the job at once (no
+   * worker slot waits). The holder reads until nothing is deliverable, and after releasing the
+   * lock checks once more and owes a `-tail` job when an event stored meanwhile became deliverable.
    */
   async deliver(d: ServiceEventsJobData, stop: AbortSignal): Promise<void> {
-    // order per service: only the run of seqs right after the last delivered one goes out; a gap
-    // (a seq the provider has not stored yet: the device resends what it was not acked for) stops
-    // the delivery until the missing seq is stored and owes its own job
     const lock = await this.locks.acquire(deliveryLockKey(d), {
       ttlMs: DELIVERY_LOCK_TTL_MS,
-      waitMs: DELIVERY_LOCK_WAIT_MS,
+      waitMs: 0,
       signal: stop,
     });
-    // the holder delivers this job's event too, or this job's retry does
-    if (!lock) throw new Error("another delivery of the service's events runs; retried");
+    // the holder delivers this job's event too, or owes the tail that does
+    if (!lock) return;
     try {
       const signal = AbortSignal.any([stop, lock.lost]);
-      let last = await this.lastDelivered(d);
+      let cursor = await this.cursorOf(d);
       for (;;) {
         signal.throwIfAborted();
-        const rows = await this.kdb.db
-          .selectFrom("device_service_events")
-          .select(["seq", "body"])
-          .where("org_id", "=", d.orgId)
-          .where("device_id", "=", d.deviceId)
-          .where("extension", "=", d.extension)
-          .where("service", "=", d.service)
-          .where("delivered_at", "is", null)
-          .orderBy("seq")
-          .limit(DELIVERY_BATCH)
-          .execute();
-        if (rows.length === 0) return;
+        const rows = await this.undelivered(d, DELIVERY_BATCH);
+        if (rows.length === 0) break;
+        let held = false;
         for (const row of rows) {
           signal.throwIfAborted();
           const seq = Number(row.seq);
-          if (last !== undefined && seq > last + 1) {
-            this.log.info("device service events wait for a missing seq", {
-              deviceId: d.deviceId,
-              extension: d.extension,
-              service: d.service,
-              missing: last + 1,
-              next: seq,
-            });
-            return;
+          if (seq <= cursor) {
+            // the same event stored again under its seq after the cursor passed it
+            await this.markDelivered(d, seq);
+            continue;
           }
-          // a seq at or below the last delivered one comes only from a service that numbered its
-          // events again from a lower seq (a restart): delivered, never held back forever
-          if (last !== undefined && seq <= last)
-            this.log.warn(
-              "device service event below the last delivered seq; delivered as it came",
-              {
+          if (seq > cursor + 1) {
+            if (!gapExpired(row.created_at)) {
+              this.log.info("device service events wait for a missing seq", {
                 deviceId: d.deviceId,
                 extension: d.extension,
                 service: d.service,
-                seq,
-                last,
-              },
-            );
+                missing: cursor + 1,
+                next: seq,
+              });
+              held = true;
+              break;
+            }
+            this.log.warn(`device service events skipped missing seqs ${cursor + 1}..${seq - 1}`, {
+              deviceId: d.deviceId,
+              extension: d.extension,
+              service: d.service,
+              from: cursor + 1,
+              to: seq - 1,
+            });
+          }
           await this.deliverOne(d, seq, row.body, signal);
-          last = last === undefined ? seq : Math.max(last, seq);
+          cursor = seq;
         }
+        if (held) break;
       }
     } finally {
       await lock.release();
     }
+    await this.oweTailIfDeliverable(d);
   }
 
-  /** The highest delivered seq of the service still kept (undefined: none, the first goes). */
-  private async lastDelivered(d: ServiceEventsJobData): Promise<number | undefined> {
-    const row = await this.kdb.db
+  /**
+   * After the lock is released: when the service's first undelivered event can go now (an event
+   * stored while the holder was past its last read, whose own job found the lock busy), owes one
+   * tail delivery for it.
+   */
+  private async oweTailIfDeliverable(d: ServiceEventsJobData): Promise<void> {
+    const [first] = await this.undelivered(d, 1);
+    if (!first) return;
+    const seq = Number(first.seq);
+    const cursor = await this.cursorOf(d);
+    if (seq > cursor + 1 && !gapExpired(first.created_at)) return;
+    await this.oweTail(d, seq);
+  }
+
+  @Transactional()
+  private async oweTail(d: ServiceEventsJobData, seq: number): Promise<void> {
+    await this.outbox.add({
+      queue: SERVICE_EVENTS_QUEUE,
+      name: SERVICE_EVENTS_JOB,
+      jobId: `${serviceEventsJobId(d, seq)}-tail`,
+      data: d,
+      orgId: d.orgId,
+    });
+  }
+
+  /** The service's undelivered events in seq order (at most `limit`). */
+  private undelivered(d: ServiceEventsJobData, limit: number) {
+    return this.kdb.db
       .selectFrom("device_service_events")
-      .select((eb) => eb.fn.max("seq").as("last"))
+      .select(["seq", "body", "created_at"])
       .where("org_id", "=", d.orgId)
       .where("device_id", "=", d.deviceId)
       .where("extension", "=", d.extension)
       .where("service", "=", d.service)
-      .where("delivered_at", "is not", null)
+      .where("delivered_at", "is", null)
+      .orderBy("seq")
+      .limit(limit)
+      .execute();
+  }
+
+  /** The last seq delivered for the service (0 before the first). */
+  private async cursorOf(d: ServiceEventsJobData): Promise<number> {
+    const row = await this.kdb.db
+      .selectFrom("device_service_event_cursors")
+      .select("delivered_seq")
+      .where("org_id", "=", d.orgId)
+      .where("device_id", "=", d.deviceId)
+      .where("extension", "=", d.extension)
+      .where("service", "=", d.service)
       .executeTakeFirst();
-    return row?.last == null ? undefined : Number(row.last);
+    return row ? Number(row.delivered_seq) : 0;
   }
 
   /**
@@ -416,7 +476,25 @@ export class ServiceEvents {
     return row?.owner_account_id;
   }
 
+  /** Marks the event delivered and moves the service's cursor to it, in one transaction. */
+  @Transactional()
   private async markDelivered(d: ServiceEventsJobData, seq: number): Promise<void> {
+    await this.kdb.db
+      .insertInto("device_service_event_cursors")
+      .values({
+        org_id: d.orgId,
+        device_id: d.deviceId,
+        extension: d.extension,
+        service: d.service,
+        delivered_seq: seq,
+      })
+      .onConflict((oc) =>
+        oc.columns(["device_id", "extension", "service"]).doUpdateSet({
+          delivered_seq: sql`GREATEST(device_service_event_cursors.delivered_seq, excluded.delivered_seq)`,
+          updated_at: sql`now()`,
+        }),
+      )
+      .execute();
     await this.kdb.db
       .updateTable("device_service_events")
       .set({ delivered_at: sql<Date>`now()` as unknown as Date })
@@ -448,6 +526,10 @@ export class ServiceEvents {
     else this.log.warn("device service event delivery failed; retrying", fields);
   }
 }
+
+/** Whether a gap held before the event stored at `createdAt` has been waited out. */
+const gapExpired = (createdAt: Date): boolean =>
+  Date.now() - new Date(createdAt).getTime() >= SERVICE_EVENTS_STALL_MS;
 
 /** Runs `fn`, rejecting after {@link SERVICE_EVENT_HANDLER_TIMEOUT_MS} or when `signal` aborts. */
 async function callWithin(fn: () => Promise<void>, signal: AbortSignal): Promise<void> {
