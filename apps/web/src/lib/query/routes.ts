@@ -57,6 +57,7 @@ import {
   catalogItemsQuery,
   deploymentRequestsQuery,
   deploymentSettingsQuery,
+  erasureRequestQuery,
   extensionConfigQuery,
   loginSourcesQuery,
   marketplaceEntriesQuery,
@@ -356,6 +357,11 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
       const receipt = search.get("erasure");
       return [q(adminAccountsQuery()), ...(receipt ? [q(accountErasureQuery(receipt))] : [])];
     },
+  },
+  {
+    pattern: "/admin/erasure-requests/[workId]",
+    queries: ({ me, params }) =>
+      superAdmin(me) && params.workId !== undefined ? [q(erasureRequestQuery(params.workId))] : [],
   },
   {
     pattern: "/admin/extensions",

@@ -130,8 +130,11 @@ Do not reserve numbers for this plan. Keep applied migrations immutable.
   `identity/accounts.ts` and admin accounts surface. Add tenant-scoped progress, sensitive
   routes and schema-derived Platform operations with human confirmation handoffs. Cover
   final-admin/owner guards, no reactivation, disabled credentials, platform/tenant auth,
-  idempotent requests and visible external cleanup blockers. Verify that account erasure
-  removes member counters and preserves settled totals for surviving orgs.
+  idempotent requests and visible external cleanup blockers. Let a super admin in a human
+  session record evidence for the exact current blocker from its receipt. Audit the action
+  and owe a new generation in the same transaction. Verify that account erasure removes member
+  counters and preserves settled totals for surviving orgs. Test that a mention in another
+  person’s append-only conversation is reported in the receipt and does not block finalization.
 - [ ] Stage bounded cleanup with `storage/purge.ts`, `files/blob-sweep.job.ts`, and the
   existing device and extension lifecycle paths. Give fenced deleted orgs an explicit scoped
   blob-sweep entry and cover its sequencing with the legacy prefix purge. Test object store removal

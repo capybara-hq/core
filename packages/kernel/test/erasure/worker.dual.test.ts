@@ -69,14 +69,23 @@ afterAll(async () => {
   await Promise.all([pg?.stop(), redis?.stop(), s3?.stop()]);
 });
 
-async function verifyFixture(requestId: string) {
+async function verifyFixture(
+  requestId: string,
+  blockers = ["external-cleanup-unverified", "catalog-or-tool-ownership-unverified"],
+) {
   await db
     .insertInto("audit_events")
-    .values({
-      action: "data_erasure.external_verified",
-      target: requestId,
-      detail: '{"reason":"Fixture confirms fake provider cleanup"}',
-    })
+    .values(
+      blockers.map((blocker) => ({
+        action: "data_erasure.external_verified",
+        target: requestId,
+        detail: JSON.stringify({
+          blocker,
+          reason: "Fixture confirms fake provider cleanup",
+          evidence: "fixture",
+        }),
+      })),
+    )
     .execute();
 }
 
@@ -101,10 +110,14 @@ async function orgFixture(hold = old(), plugins: string[] = [], verified = true)
   return { orgId, id: req.id };
 }
 
-async function stepUntil(id: string, stage: string) {
+async function stepUntil(
+  id: string,
+  stage: string,
+  when: (row: Awaited<ReturnType<typeof work>>) => boolean = () => true,
+) {
   for (let step = 0; step < 40; step++) {
     const row = await work(id);
-    if (row.stage === stage) return row;
+    if (row.stage === stage && when(row)) return row;
     expect(row.blocked_reason).toBeNull();
     await run(step % 2 === 0 ? first : second, id, row.generation);
   }
@@ -398,4 +411,224 @@ it("scrubs an account receipt and erases avatar bytes without touching a differe
   ).toEqual([]);
   expect(await store.head(`account-avatars/${accountId}/gone`)).toBeNull();
   expect(await store.head(`account-avatars/${other}/kept`)).not.toBeNull();
+});
+
+it("erases an account while retaining another person's append-only operation history", async () => {
+  const accountId = randomUUID();
+  const author = randomUUID();
+  const orgId = randomUUID();
+  const agentId = randomUUID();
+  const conversationId = randomUUID();
+  await db
+    .insertInto("accounts")
+    .values([
+      {
+        id: accountId,
+        display_name: "Erase",
+        status: "disabled",
+        erasure_requested: true,
+        updated_at: old(),
+      },
+      { id: author, display_name: "Reviewer" },
+    ])
+    .execute();
+  await db
+    .insertInto("orgs")
+    .values({ id: orgId, slug: orgId, name: "Reviewer organization" })
+    .execute();
+  await db
+    .insertInto("agents")
+    .values({
+      id: agentId,
+      org_id: orgId,
+      owner_account_id: author,
+      visibility: "private",
+      current_version: 1,
+    })
+    .execute();
+  await db
+    .insertInto("conversations")
+    .values({
+      id: conversationId,
+      org_id: orgId,
+      agent_id: agentId,
+      account_id: author,
+    })
+    .execute();
+  // The event containing the subject is beyond the first bounded page.
+  await sql`INSERT INTO capybara.conversation_events (org_id, conversation_id, seq, type, payload)
+    SELECT ${orgId}, ${conversationId}, seq, 'tool_call', '{}' FROM generate_series(1, 1024) seq`.execute(
+    db,
+  );
+  const call = { name: "accounts.request-erasure", input: { accountId } };
+  await db
+    .insertInto("conversation_events")
+    .values({
+      org_id: orgId,
+      conversation_id: conversationId,
+      seq: "1025",
+      type: "tool_call",
+      payload: JSON.stringify(call),
+    })
+    .execute();
+  const req = await asPlatform("create a fenced account erasure fixture", () =>
+    first.app
+      .get(TransactionHost)
+      .run(() => first.app.get(ErasureRequests).enqueue("account", accountId)),
+  );
+  await verifyFixture(req.id);
+  await stepUntil(req.id, "done");
+  const status = await asPlatform("read account erasure receipt", () =>
+    second.app.get(ErasureRequests).status(req.id),
+  );
+  expect(status).toMatchObject({
+    stage: "done",
+    scopeBoundaries: ["third-party-conversation-content"],
+  });
+  expect(
+    await db.selectFrom("accounts").select("id").where("id", "=", accountId).execute(),
+  ).toEqual([]);
+  expect(
+    await db
+      .selectFrom("conversation_events")
+      .select("payload")
+      .where("conversation_id", "=", conversationId)
+      .where("seq", "=", "1025")
+      .executeTakeFirst(),
+  ).toEqual({ payload: call });
+});
+
+it("keeps a new incoming reference when it races the account's final delete", async () => {
+  const accountId = randomUUID();
+  const orgId = randomUUID();
+  await db
+    .insertInto("orgs")
+    .values({ id: orgId, slug: orgId, name: "Concurrent writer" })
+    .execute();
+  await db
+    .insertInto("accounts")
+    .values({
+      id: accountId,
+      display_name: "Fenced",
+      status: "disabled",
+      erasure_requested: true,
+      updated_at: old(),
+    })
+    .execute();
+  const req = await asPlatform("create a fenced account erasure fixture", () =>
+    first.app
+      .get(TransactionHost)
+      .run(() => first.app.get(ErasureRequests).enqueue("account", accountId)),
+  );
+  await verifyFixture(req.id);
+  const ready = await stepUntil(
+    req.id,
+    "account-final",
+    (row) => row.progress?.historyComplete === true,
+  );
+
+  const inserted = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const inboxId = randomUUID();
+  const write = db.transaction().execute(async (tx) => {
+    await tx
+      .insertInto("inbox_items")
+      .values({
+        id: inboxId,
+        org_id: orgId,
+        account_id: accountId,
+        source: "kernel",
+        kind: "fixture",
+        title: "Keep the incoming record",
+        body: "",
+        expires_at: new Date(),
+      })
+      .execute();
+    inserted.resolve();
+    await release.promise;
+  });
+  await Promise.race([inserted.promise, write]);
+  const attempt = run(second, req.id, ready.generation).catch((error: unknown) => error);
+  try {
+    await expect
+      .poll(
+        async () =>
+          (
+            await sql`SELECT 1 FROM pg_stat_activity
+      WHERE wait_event_type = 'Lock' AND query LIKE 'delete from "capybara"."accounts"%'`.execute(
+              db,
+            )
+          ).rows.length,
+      )
+      .toBeGreaterThan(0);
+  } finally {
+    release.resolve();
+  }
+  await write;
+  expect(await attempt).toMatchObject({ code: "40001" });
+  expect(
+    await db.selectFrom("inbox_items").select("id").where("id", "=", inboxId).execute(),
+  ).toEqual([{ id: inboxId }]);
+  expect(
+    await db.selectFrom("accounts").select("id").where("id", "=", accountId).execute(),
+  ).toEqual([{ id: accountId }]);
+});
+
+it("requires separate operator evidence for the external and copied-tool blockers", async () => {
+  const f = await orgFixture(old(), ["unverified-extension"], false);
+  const owner = randomUUID();
+  const agent = randomUUID();
+  const conversation = randomUUID();
+  await db.insertInto("accounts").values({ id: owner, display_name: "Fixture owner" }).execute();
+  await db
+    .insertInto("agents")
+    .values({
+      id: agent,
+      org_id: f.orgId,
+      owner_account_id: owner,
+      visibility: "private",
+      current_version: 1,
+    })
+    .execute();
+  await db
+    .insertInto("conversations")
+    .values({
+      id: conversation,
+      org_id: f.orgId,
+      agent_id: agent,
+      account_id: owner,
+    })
+    .execute();
+  await db
+    .insertInto("conversation_events")
+    .values({
+      org_id: f.orgId,
+      conversation_id: conversation,
+      seq: "1",
+      type: "run_start",
+      payload: "{}",
+    })
+    .execute();
+  await run(first, f.id, (await work(f.id)).generation);
+  expect(await work(f.id)).toMatchObject({ blocked_reason: "external-cleanup-unverified" });
+
+  await verifyFixture(f.id, ["external-cleanup-unverified"]);
+  await db
+    .updateTable("data_erasure_requests")
+    .set({ due_at: old() })
+    .where("id", "=", f.id)
+    .execute();
+  await run(second, f.id, (await work(f.id)).generation);
+  expect(await work(f.id)).toMatchObject({
+    blocked_reason: "catalog-or-tool-ownership-unverified",
+  });
+
+  await verifyFixture(f.id, ["catalog-or-tool-ownership-unverified"]);
+  await db
+    .updateTable("data_erasure_requests")
+    .set({ due_at: old() })
+    .where("id", "=", f.id)
+    .execute();
+  await run(first, f.id, (await work(f.id)).generation);
+  expect(await work(f.id)).toMatchObject({ stage: "roots", blocked_reason: null });
 });

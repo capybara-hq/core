@@ -8,6 +8,7 @@ import {
   Dialog,
   Field,
   Input,
+  LinkButton,
   ListPage,
   PersonName,
   Stack,
@@ -28,6 +29,8 @@ import {
   type AdminAccount,
   type AdminAccountsPage,
   createAdminAccount,
+  erasureReceiptHref,
+  isErasureDispositionBlocker,
   requestAccountErasure,
   updateAdminAccount,
 } from "../../../../lib/admin";
@@ -436,6 +439,12 @@ function ErasureStatus({ id, onClose }: { id: string; onClose(): void }) {
           </Text>
         )}
         {!query.error && data?.blockedReason && <Text variant="small">{data.blockedReason}</Text>}
+        {!query.error && data?.blockedReason && isErasureDispositionBlocker(data.blockedReason) && (
+          <LinkButton href={erasureReceiptHref(id)}>{t("reviewEvidence")}</LinkButton>
+        )}
+        {data?.scopeBoundaries?.includes("third-party-conversation-content") && (
+          <Text variant="prose">{t("thirdPartyContent")}</Text>
+        )}
         <Text variant="prose">{t("bookmark")}</Text>
         <Text variant="prose">{t("scope")}</Text>
       </Stack>

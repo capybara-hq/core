@@ -57,13 +57,19 @@ import {
   AdminOrgParams,
   CreateAccountBody,
   DeploymentSettingsBody,
+  ErasureDispositionBody,
   ErasureWorkParams,
   PurposeParams,
   UpdateAccountBody,
 } from "./admin.schemas.js";
+import { ErasureDispositions } from "./erasure-dispositions.js";
 import { type LimitDefaults, limitDefaults } from "./limit-defaults.js";
 
 class AccountErasureBodyDto extends createZodDto(AccountErasureBody, "AccountErasureBody") {}
+class ErasureDispositionBodyDto extends createZodDto(
+  ErasureDispositionBody,
+  "ErasureDispositionBody",
+) {}
 class ErasureWorkParamsDto extends createZodDto(ErasureWorkParams, "ErasureWorkParams") {}
 class AccountListQueryDto extends createZodDto(AccountListQuery, "AccountListQuery") {}
 class CreateAccountBodyDto extends createZodDto(CreateAccountBody, "CreateAccountBody") {}
@@ -87,6 +93,7 @@ const ModelPriceBody = createZodDto(MODEL_PRICE_PUT, "ModelPricePut");
 export class AdminController {
   constructor(
     @Inject(AccountErasures) private readonly erasures: AccountErasures,
+    @Inject(ErasureDispositions) private readonly erasureDispositions: ErasureDispositions,
     @Inject(AccountsService) private readonly accounts: AccountsService,
     @Inject(SessionService) private readonly sessions: SessionService,
     @Inject(KERNEL_LOGGER) private readonly log: Logger,
@@ -147,6 +154,23 @@ export class AdminController {
     @ZParam(ErasureWorkParamsDto) { workId }: z.infer<typeof ErasureWorkParams>,
   ) {
     return this.erasures.status(workId);
+  }
+
+  @Get("erasure-requests/:workId")
+  @SessionOnly()
+  async erasureStatus(@ZParam(ErasureWorkParamsDto) { workId }: z.infer<typeof ErasureWorkParams>) {
+    return this.erasureDispositions.status(workId);
+  }
+
+  @Post("erasure-requests/:workId/external-disposition")
+  @SessionOnly()
+  @HttpCode(204)
+  async recordErasureDisposition(
+    @CurrentPrincipal() principal: Principal,
+    @ZParam(ErasureWorkParamsDto) { workId }: z.infer<typeof ErasureWorkParams>,
+    @ZBody(ErasureDispositionBodyDto) body: z.infer<typeof ErasureDispositionBody>,
+  ) {
+    await this.erasureDispositions.record(workId, requireUser(principal).account.id, body);
   }
 
   @Post("accounts")

@@ -1286,6 +1286,12 @@ describe("account erasure admission", () => {
       const admit = () => req({ method: "POST", url, payload: { confirm: true } });
       const result = await Promise.all([admit(), admit()]);
       expect(result.map((r) => r.statusCode)).toEqual([202, 202]);
+      const targetSession = await db
+        .selectFrom("sessions")
+        .select("id")
+        .where("account_id", "=", target.id)
+        .executeTakeFirstOrThrow();
+      expect(await redis.get(`capk:revoked-sid:${targetSession.id}`)).toBe("1");
       const receipt = result[0].json();
       expect(result[1].json().id).toBe(receipt.id);
       expect(Object.keys(receipt).sort()).toEqual([
@@ -1294,6 +1300,7 @@ describe("account erasure admission", () => {
         "dueAt",
         "id",
         "kind",
+        "scopeBoundaries",
         "stage",
       ]);
       const status = await req({
@@ -1431,5 +1438,97 @@ describe("account erasure admission", () => {
     });
     expect(res.statusCode).toBe(409);
     expect((await accounts.get(admin.id))?.status).toBe("active");
+  });
+});
+
+describe("erasure evidence", () => {
+  it("requires a super-admin session and releases only the exact blocker with an audit", async () => {
+    const admin = await accounts.createLocal({ ...setupBody(), superAdmin: true });
+    const member = await accounts.createLocal({
+      login: "operator-fixture",
+      password: PW,
+      displayName: "Member",
+    });
+    const adminReq = await session("root");
+    const memberReq = await session("operator-fixture");
+    const token = await tokens.createPersonal(admin.id, { name: "fixture PAT" });
+    const org = await orgs.create({ name: "Awaiting cleanup" }, member);
+    await db.updateTable("orgs").set({ deleted_at: sql`now()` }).where("id", "=", org.id).execute();
+    const work = await db
+      .insertInto("data_erasure_requests")
+      .values({
+        kind: "org",
+        org_id: org.id,
+        target_id: org.id,
+        stage: "pending",
+        blocked_reason: "catalog-or-tool-ownership-unverified",
+        due_at: sql`now() + interval '1 day'`,
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    const status = `/api/v1/admin/erasure-requests/${work.id}`;
+    const url = `${status}/external-disposition`;
+    const payload = {
+      blocker: "catalog-or-tool-ownership-unverified",
+      reason: "Checked shared tool and catalog references",
+      evidence: "operator-review-278",
+    };
+    expect((await adminReq({ method: "GET", url: status })).json()).toMatchObject({
+      id: work.id,
+      kind: "org",
+      stage: "pending",
+      blockedReason: payload.blocker,
+    });
+    expect((await memberReq({ method: "POST", url, payload })).statusCode).toBe(403);
+    expect(
+      errCode(
+        await k.http.inject({
+          method: "POST",
+          url,
+          payload,
+          headers: { authorization: `Bearer ${token.token}` },
+        }),
+      ),
+    ).toBe("auth.session_required");
+    expect(
+      (
+        await adminReq({
+          method: "POST",
+          url,
+          payload: { ...payload, blocker: "external-cleanup-unverified" },
+        })
+      ).statusCode,
+    ).toBe(409);
+    expect(
+      (
+        await adminReq({
+          method: "POST",
+          url,
+          payload: { ...payload, evidence: " " },
+        })
+      ).statusCode,
+    ).toBe(400);
+    const results = await Promise.all([1, 2].map(() => adminReq({ method: "POST", url, payload })));
+    expect(results.map((response) => response.statusCode).sort()).toEqual([204, 409]);
+    const audit = await db
+      .selectFrom("audit_events")
+      .select(["actor_account_id", "org_id", "target", "detail"])
+      .where("action", "=", "data_erasure.external_verified")
+      .execute();
+    expect(audit).toEqual([
+      {
+        actor_account_id: admin.id,
+        org_id: null,
+        target: work.id,
+        detail: payload,
+      },
+    ]);
+    expect(
+      await db
+        .selectFrom("data_erasure_requests")
+        .select(["stage", "generation", "blocked_reason"])
+        .where("id", "=", work.id)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ stage: "pending", generation: 1, blocked_reason: null });
   });
 });

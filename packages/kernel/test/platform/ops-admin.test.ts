@@ -198,6 +198,18 @@ describe("registration and who may call", () => {
     expect(op("orgs.update").confirm).toBe("org");
     expect(op("accounts.list").confirm).toBe("read");
   });
+
+  it("opens a person-only erasure evidence handoff without recording a disposition", async () => {
+    const input = { workId: randomUUID() };
+    const operation = op("platform.record-erasure-evidence");
+    expect(operation.personOnly).toBe(true);
+    const result = await run(operation.id, input);
+    expect(result).toEqual(input);
+    expect(operation.handoff?.(input, result, ctxOf(rootId))).toMatchObject({
+      kind: "handoff",
+      target: { type: "link", url: `/admin/erasure-requests/${input.workId}` },
+    });
+  });
 });
 
 describe("accounts", () => {

@@ -381,7 +381,7 @@ it("blocks erased-org batch on another org's conversation reference", async () =
   try {
     await expect(
       withOrgScope(orgId, () => k.app.get(BlobSweepJob).sweepFencedOrgBatch(orgId, cut)),
-    ).rejects.toThrow("A file has a reference owned by another organization");
+    ).resolves.toMatchObject({ blocked: "foreign-file-reference", filesDeleted: 0 });
     expect(
       await db
         .selectFrom("conversation_files")
@@ -419,7 +419,7 @@ it("leaves blob bytes intact when another org still references them", async () =
     // An earlier fixture may leave a batch of releasable files behind. No phase can remove the foreign reference.
     await expect(
       withOrgScope(orgId, () => k.app.get(BlobSweepJob).sweepFencedOrgBatch(orgId, cut)),
-    ).rejects.toThrow("A blob has a reference owned by another organization");
+    ).resolves.toMatchObject({ blocked: "foreign-blob-reference", blobsReleased: 0 });
     expect(await blobRow(orphan.blobId)).toMatchObject({ status: "ready" });
     expect(await store().head(orphan.key)).not.toBeNull();
   } finally {

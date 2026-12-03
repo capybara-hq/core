@@ -2,7 +2,6 @@ import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { asPlatform, currentScope } from "../infra/database/org-scope.js";
 import { PURGE_BATCH_SIZE } from "../retention/purge-batch.js";
-import { accountSelectorResidual } from "./account-residual.js";
 import { orgCatalogDrift } from "./org-catalog.js";
 import {
   childReferences,
@@ -40,19 +39,26 @@ const auditFields = [
   "subjectAccountId",
   "memberAccountId",
 ];
-const auditDetail = auditFields
-  .map(
-    (key) => `jsonb_path_exists(detail,'$.**.${key} ? (@ == $subject)',
-  jsonb_build_object('subject', ${id}))`,
-  )
-  .join(" OR ");
-const identityDetail = `EXISTS (SELECT FROM capybara.identities ident WHERE ident.account_id = ${id}
-  AND (jsonb_path_exists(detail,'$.** ? (@.source == $source && @.externalId == $external)',
-    jsonb_build_object('source',ident.source,'external',ident.external_id)) OR
-    (ident.source='local' AND jsonb_path_exists(detail,'$.**.login ? (@ == $login)',
-    jsonb_build_object('login',ident.external_id))) OR
-    (ident.email IS NOT NULL AND jsonb_path_exists(detail,'$.**.email ? (@ == $email)',
-    jsonb_build_object('email',ident.email))))) OR EXISTS (
+const peopleFields = ["account", "actor", "owner", "member", "recipient", "declinedBy"];
+function accountInJson(column: string) {
+  const paths = [
+    ...auditFields.map((key) => `$.**.${key} ? (@ == $subject)`),
+    ...peopleFields.map((key) => `$.**.${key} ? (@.id.type() == "string" && @.id == $subject)`),
+  ];
+  return paths
+    .map((path) => `jsonb_path_exists(${column},'${path}',jsonb_build_object('subject',${id}))`)
+    .join(" OR ");
+}
+const auditDetail = accountInJson("detail");
+const pairedIdentity = `jsonb_path_exists(detail,'$.** ? (@.source.type() == "string" && @.externalId.type() == "string" && @.source == $source && @.externalId == $external)',
+    jsonb_build_object('source',ident.source,'external',ident.external_id))`;
+const knownLogin = `ident.source='local' AND jsonb_path_exists(detail,'$.**.login ? (@ == $login)',
+    jsonb_build_object('login',ident.external_id))`;
+const knownEmail = `ident.email IS NOT NULL AND jsonb_path_exists(detail,'$.**.email ? (@ == $email)',
+    jsonb_build_object('email',ident.email))`;
+const relevantIdentities = `FROM capybara.identities ident WHERE ident.account_id=${id}
+  AND (${pairedIdentity} OR (${knownLogin}) OR (${knownEmail}))`;
+const identityDetail = `EXISTS (SELECT ${relevantIdentities}) OR EXISTS (
     SELECT FROM capybara.accounts a WHERE a.id = ${id} AND a.email IS NOT NULL AND
     jsonb_path_exists(detail,'$.**.email ? (@ == $email)',jsonb_build_object('email',a.email)))`;
 const auditToken = `actor_token_id IN (${token})`;
@@ -185,33 +191,200 @@ const rules: Rule[] = [
   rule("identities", match("account_id"), undefined, deployment, "source,external_id"),
 ];
 
+type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+type Identity = { source: string; external_id: string; email: string | null };
+interface Subject {
+  id: string;
+  identities?: Identity[];
+  email?: string | null;
+}
+const profileFields = new Set([
+  "id",
+  "name",
+  "displayName",
+  "display_name",
+  "login",
+  "email",
+  "externalId",
+  "avatar",
+  "avatarUrl",
+  "avatar_url",
+]);
+
+// Only a typed person reference identifies a personal snapshot. A creator ID on an ordinary
+// resource does not make the resource's name, description or nested records personal.
+function personalSnapshot(value: { [key: string]: JsonValue }, subject: Subject, field: string) {
+  const scopedPerson = peopleFields.includes(field) && value.id === subject.id;
+  const identity = subject.identities?.some(
+    (i) => i.source === value.source && i.external_id === value.externalId,
+  );
+  const explicitAccount = value.accountId === subject.id || value.account_id === subject.id;
+  const personFieldsOnly = Object.keys(value).every(
+    (key) => profileFields.has(key) || key === "accountId" || key === "account_id",
+  );
+  return (
+    scopedPerson ||
+    identity ||
+    (explicitAccount &&
+      (peopleFields.includes(field) || value.id === subject.id || personFieldsOnly))
+  );
+}
+
+// Apply only removal paths to the original PostgreSQL value. This preserves unrelated fields,
+// including JSON numbers outside JavaScript's safe integer range.
+function redactions(
+  value: JsonValue,
+  subject: Subject,
+  knownProfile = false,
+  path: string[] = [],
+  field = "",
+): string[][] {
+  if (value === null || typeof value !== "object") {
+    if (typeof value !== "string") return [];
+    const account = auditFields.includes(field) && value === subject.id;
+    const email =
+      field === "email" &&
+      (value === subject.email || subject.identities?.some((i) => i.email === value));
+    const login =
+      field === "login" &&
+      subject.identities?.some((i) => i.source === "local" && i.external_id === value);
+    return account || email || login ? [path] : [];
+  }
+  const array = Array.isArray(value);
+  const profile = !array && (knownProfile || personalSnapshot(value, subject, field));
+  const entries = Object.entries(value);
+  // Removing array elements in descending order keeps subsequent paths valid.
+  if (array) entries.reverse();
+  const removed = entries.flatMap(([key, item]) => {
+    const nested = [...path, key];
+    return profile && profileFields.has(key)
+      ? [nested]
+      : redactions(item, subject, false, nested, array ? field : key);
+  });
+  // Drop a person-only snapshot as a unit. Leave a pre-existing empty object or array intact.
+  return removed.length > 0 &&
+    removed.length === entries.length &&
+    removed.every((p) => p.length === path.length + 1)
+    ? [path]
+    : removed;
+}
+function redactColumn(column: "a.detail" | "i.detail", empty: "'{}'::jsonb" | "NULL::jsonb") {
+  return sql`(WITH RECURSIVE edited(n,value) AS (
+    SELECT 0,${sql.raw(column)}
+    UNION ALL SELECT n+1,CASE WHEN r.paths->n='[]'::jsonb THEN ${sql.raw(empty)}
+      ELSE value #- ARRAY(SELECT jsonb_array_elements_text(r.paths->n)) END
+      FROM edited WHERE n<jsonb_array_length(r.paths)
+  ) SELECT value FROM edited WHERE n=jsonb_array_length(r.paths))`;
+}
+
 async function redactAudit(
   db: KernelSchemaDb,
   accountId: string,
   orgId: string | null,
 ): Promise<Result> {
   const subject = sql`subject AS (SELECT ${accountId}::text AS account)`;
-  // org-filter: deployment-wide read of personal token IDs used by audit rows in the selected scope
+  // org-filter: deployment-wide read of the selected scope's audit rows with hidden personal-token selectors
   const page = await asPlatform("look up personal audit selectors", () =>
-    sql<{ id: string; actor: boolean; token: boolean; target: boolean }>`
-    WITH ${subject} SELECT id,actor_account_id=${accountId} AS actor,
-      (actor_account_id=${accountId} OR ${sql.raw(auditToken)}) AS token, (${sql.raw(auditTarget)}) AS target
+    sql<{
+      id: string;
+      actor: boolean;
+      token: boolean;
+      target: boolean;
+      action: string;
+      detail: JsonValue;
+      identities: Identity[] | null;
+      email: string | null;
+    }>`WITH ${subject} SELECT id,actor_account_id=${accountId} AS actor,
+    (${sql.raw(auditToken)}) AS token,(${sql.raw(auditTarget)}) AS target,action,detail,
+    (SELECT jsonb_agg(jsonb_build_object('source',ident.source,'external_id',ident.external_id,'email',ident.email))
+      ${sql.raw(relevantIdentities)}) AS identities,
+    (SELECT email FROM capybara.accounts WHERE id=${accountId}) AS email
     FROM capybara.audit_events WHERE org_id IS NOT DISTINCT FROM ${orgId} AND (
       actor_account_id=${accountId} OR ${sql.raw(auditToken)} OR ${sql.raw(auditTarget)} OR
       ${sql.raw(auditDetail)} OR ${sql.raw(identityDetail)})
     ORDER BY id LIMIT ${PURGE_BATCH_SIZE} FOR UPDATE`.execute(db),
   );
   if (!page.rows.length) return { removed: 0 };
-  const cleared = (field: "actor" | "token" | "target") =>
-    page.rows.filter((row) => row[field]).map((row) => row.id);
-  const result = await sql`UPDATE capybara.audit_events SET detail='{}',
-    actor_account_id=CASE WHEN id=ANY(${cleared("actor")}::bigint[]) THEN NULL ELSE actor_account_id END,
-    actor_token_id=CASE WHEN id=ANY(${cleared("token")}::bigint[]) THEN NULL ELSE actor_token_id END,
-    target=CASE WHEN id=ANY(${cleared("target")}::bigint[]) THEN NULL ELSE target END
-    WHERE org_id IS NOT DISTINCT FROM ${orgId} AND id=ANY(${page.rows.map((row) => row.id)}::bigint[])`.execute(
-    db,
-  );
+  const rows = page.rows.map((row) => {
+    const knownProfile =
+      row.target &&
+      (row.action.startsWith("account.") ||
+        row.action.startsWith("identity.") ||
+        row.action.startsWith("token."));
+    const paths = redactions(
+      row.detail,
+      { id: accountId, email: row.email, identities: row.identities ?? [] },
+      knownProfile,
+    );
+    return { id: row.id, actor: row.actor, token: row.token, target: row.target, paths };
+  });
+  const result =
+    await sql`UPDATE capybara.audit_events a SET detail=${redactColumn("a.detail", "'{}'::jsonb")},
+    actor_account_id=CASE WHEN r.actor THEN NULL ELSE a.actor_account_id END,
+    actor_token_id=CASE WHEN r.token THEN NULL ELSE a.actor_token_id END,
+    target=CASE WHEN r.target THEN NULL ELSE a.target END
+    FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS r(id bigint,actor boolean,token boolean,target boolean,paths jsonb)
+    WHERE a.org_id IS NOT DISTINCT FROM ${orgId} AND a.id=r.id`.execute(db);
   return { removed: Number(result.numAffectedRows) };
+}
+
+async function redactInbox(db: KernelSchemaDb, accountId: string, orgId: string): Promise<Result> {
+  const subject = sql`subject AS (SELECT ${accountId}::text AS account)`;
+  // URI encoding leaves these four regexp metacharacters literal.
+  const escaped = encodeURIComponent(accountId).replace(/[.*()]/g, "\\$&");
+  const linkPattern = `(/(accounts?|members?|users?)/|[?&](accountId|userId|memberId)=)${escaped}([/?&#]|$)`;
+  const dedupePattern = `(^|:)(account|member|user):${escaped}(:|$)`;
+  const detailSelector = accountInJson("detail");
+  const actionSelector = accountInJson("a.value");
+  const result = await sql<{
+    id: string;
+    detail: JsonValue;
+    keep_actions: number[];
+    kind: string;
+    source: string;
+    declined: boolean;
+    personal_link: boolean;
+    personal_dedupe: boolean;
+    personal_subject_link: boolean;
+  }>`WITH ${subject}, selected AS (
+    SELECT id,detail,actions,kind,source,detail->'declinedBy'->>'id'=${accountId} AS declined,
+      link ~ ${linkPattern} AS personal_link, (dedupe_key=${accountId} OR dedupe_key ~ ${dedupePattern}) AS personal_dedupe
+    FROM capybara.inbox_items WHERE org_id=${orgId} AND account_id<>${accountId} AND (
+      ${sql.raw(detailSelector)} OR EXISTS (SELECT FROM jsonb_array_elements(actions) a(value) WHERE ${sql.raw(actionSelector)})
+      OR link ~ ${linkPattern} OR dedupe_key=${accountId} OR dedupe_key ~ ${dedupePattern}
+      OR detail->>'subjectUrl' ~ ${linkPattern})
+    ORDER BY id LIMIT ${PURGE_BATCH_SIZE} FOR UPDATE
+  ) SELECT id,detail,kind,source,declined,personal_link,personal_dedupe,
+    ARRAY(SELECT ord::int FROM jsonb_array_elements(actions) WITH ORDINALITY a(value,ord)
+      WHERE NOT (${sql.raw(actionSelector)})) AS keep_actions,
+    detail->>'subjectUrl' ~ ${linkPattern} AS personal_subject_link
+    FROM selected`.execute(db);
+  const updates = result.rows.map((row) => {
+    const paths = redactions(row.detail, { id: accountId });
+    if (row.personal_subject_link) paths.push(["subjectUrl"]);
+    return {
+      id: row.id,
+      paths,
+      keep_actions: row.keep_actions,
+      personal_link: row.personal_link,
+      personal_dedupe: row.personal_dedupe,
+      remove_body:
+        row.source === "kernel" && row.kind === "automation_offer_declined" && row.declined,
+    };
+  });
+  if (!updates.length) return { removed: 0 };
+  const changed =
+    await sql`UPDATE capybara.inbox_items i SET detail=${redactColumn("i.detail", "NULL::jsonb")},
+    actions=coalesce((SELECT jsonb_agg(a.value ORDER BY a.ord) FROM jsonb_array_elements(i.actions)
+      WITH ORDINALITY a(value,ord) WHERE a.ord=ANY(r.keep_actions)),'[]'),
+    link=CASE WHEN r.personal_link THEN NULL ELSE i.link END,
+    body=CASE WHEN r.remove_body THEN '' ELSE i.body END,
+    body_localized=CASE WHEN r.remove_body THEN NULL ELSE i.body_localized END,
+    dedupe_key=CASE WHEN r.personal_dedupe THEN NULL ELSE i.dedupe_key END
+    FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) r(id text,paths jsonb,keep_actions integer[],remove_body boolean,
+      personal_link boolean,personal_dedupe boolean)
+    WHERE i.org_id=${orgId} AND i.id=r.id`.execute(db);
+  return { removed: Number(changed.numAffectedRows) };
 }
 async function removePrivateAgent(
   db: KernelSchemaDb,
@@ -468,7 +641,7 @@ export async function accountErasureBatch(
   const drift = await orgCatalogDrift(db);
   if (drift) return blocked(drift);
   const fence = await sql`SELECT FROM capybara.accounts WHERE id = ${accountId}
-    AND erasure_requested AND status = 'disabled' FOR UPDATE`.execute(db);
+    AND erasure_requested AND status = 'disabled'`.execute(db);
   if (!fence.rows.length) return blocked("account-fence");
   if (orgId !== null) {
     const automation = await erasePrivateAutomation(db, orgId, accountId);
@@ -478,6 +651,10 @@ export async function accountErasureBatch(
   }
   const auditBatch = await redactAudit(db, accountId, orgId);
   if (auditBatch.removed) return auditBatch;
+  if (orgId !== null) {
+    const inbox = await redactInbox(db, accountId, orgId);
+    if (inbox.removed) return inbox;
+  }
   const subject = sql`subject AS (SELECT ${accountId}::text AS account, ${orgId}::text AS id)`;
   const tests = rules.map(
     (r, i) => sql`WHEN EXISTS (SELECT FROM ${sql.id("capybara", r.table)}
@@ -499,8 +676,6 @@ export async function accountErasureBatch(
       ${sql.raw(`(${auditToken}) OR (${auditTarget}) OR (${identityDetail})`)} LIMIT 1`.execute(db),
     );
     if (audit.rows.length) return blocked("account-audit-selectors");
-    const selector = await accountSelectorResidual(db, accountId);
-    if (selector) return blocked(selector);
   }
   if (r.table === "memberships") {
     const last = await sql`SELECT FROM capybara.memberships m JOIN capybara.orgs o ON o.id=m.org_id

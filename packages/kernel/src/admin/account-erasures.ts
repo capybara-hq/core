@@ -2,8 +2,10 @@ import { Inject, Injectable } from "@nestjs/common";
 import { ErasureRequests } from "../erasure/requests.js";
 import { ApiError } from "../errors.js";
 import { AccountsService } from "../identity/accounts.js";
+import { SessionService } from "../identity/sessions.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -16,6 +18,7 @@ export class AccountErasures {
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(AccountsService) private readonly accounts: AccountsService,
+    @Inject(SessionService) private readonly sessions: SessionService,
     @Inject(ErasureRequests) private readonly requests: ErasureRequests,
     @Inject(SuperAdminLock) private readonly admins: SuperAdminLock,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
@@ -57,9 +60,16 @@ export class AccountErasures {
 
         // Disabling takes the permission authority lock, revokes credentials, and holds the target
         // account row. A concurrent grant to the account must finish before this write or wait for it.
-        await this.accounts.updateAccount(accountId, { status: "disabled" }, actor, undefined, {
-          auditDetail: { erasureRequested: true },
-        });
+        const { revokedSessionIds } = await this.accounts.updateAccount(
+          accountId,
+          { status: "disabled" },
+          actor,
+          undefined,
+          {
+            auditDetail: { erasureRequested: true },
+          },
+        );
+        afterCommit(() => this.sessions.markRevoked(revokedSessionIds));
         const current = await owned().select("orgs.id").execute();
         const known = new Set(locked.map((row) => row.id));
         if (current.some((row) => !known.has(row.id))) {

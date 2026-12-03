@@ -300,6 +300,26 @@ export class AccountsOperations implements OnModuleInit {
         }),
       }),
       defineOperation({
+        id: "platform.record-erasure-evidence",
+        description:
+          "Open an erasure receipt so a super admin can review the current blocker and record verified evidence on the web. Use the work ID shown in the blocked retention list.",
+        input: ErasureWorkParams.strict(),
+        example: { workId: "00000000-0000-4000-8000-000000000000" },
+        authz: { superAdmin: true },
+        mirrors: [],
+        confirm: "read",
+        personOnly: true,
+        run: async ({ workId }) => ({ workId }),
+        handoff: ({ workId }) => ({
+          kind: "handoff",
+          title: { en: "Review erasure evidence", zh: "审核清除凭据" },
+          target: {
+            type: "link",
+            url: `/admin/erasure-requests/${encodeURIComponent(workId)}`,
+          },
+        }),
+      }),
+      defineOperation({
         id: "accounts.disable",
         description:
           "Disable an account (super admin): it can no longer sign in, and its sessions and personal access tokens are revoked at once (enabling it again does not bring them back). You cannot disable your own account or the last active super admin.",

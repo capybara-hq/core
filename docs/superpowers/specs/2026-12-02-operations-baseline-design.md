@@ -215,10 +215,15 @@ Each destructive phase checks the current state and admission fences again.
   that must remain. Dispose of other structured personal references and account identities
   before deleting the account row. Remove the member's usage counters and preserve the
   surviving org's settled totals. Use file/blob cleanup to release referenced bytes. Keep
-  an access-restricted request status with an opaque operation ID and bounded retention. Expose outstanding external cleanup and content held by other users
-  (such as quotes) as explicit scope boundaries. Account success covers the account's
-  kernel-managed data, including structured references, after the dependency inventory and
-  cleanup checks pass.
+  an access-restricted request status with an opaque operation ID and bounded retention.
+  Report mentions in other people's append-only conversation events as a scope boundary.
+  Detect those mentions with a bounded, resumable pass outside the account lock. The receipt
+  records only the boundary. Later mentions can still be added to other people's conversations.
+  Account success covers the account's kernel-managed data, including typed personal references.
+  Finalization checks typed references in a serializable transaction before deleting the account.
+  PostgreSQL checks foreign-key changes made since the transaction's snapshot when it deletes the
+  account. External cleanup or catalog ownership evidence can be recorded for the current blocker
+  by a super admin in a human session. The kernel audits the evidence and rechecks the request.
 
 The implementation must inventory foreign keys and non-FK ownership before enabling the
 destructive workers. Include conversations, eval fixtures, search/library indexes, audit detail,

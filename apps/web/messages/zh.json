@@ -4568,7 +4568,9 @@
             "live_conversation": "会话仍处于活动状态",
             "tree_obligation": "会话删除正在等待相关任务",
             "dependent_cleanup": "仍需清理依赖记录",
-            "processing_failed": "保留任务处理失败"
+            "processing_failed": "保留任务处理失败",
+            "external-cleanup-unverified": "需要核验外部清理",
+            "catalog-or-tool-ownership-unverified": "需要核验目录或工具的归属"
           }
         },
         "noReplicas": {
@@ -4759,6 +4761,7 @@
         "accountCreated": "创建了账号",
         "accountUpdated": "修改了账号",
         "accountProfileUpdated": "修改了个人资料",
+        "erasureExternalVerified": "已核验清除请求的外部清理情况",
         "authAppAuthorized": "授权应用登录",
         "authAppSignedIn": "应用已登录",
         "platformIconUpdated": "更换了平台图标",
@@ -4948,6 +4951,22 @@
         "automationOfferDeclined": "拒绝了指派的工作"
       }
     },
+    "erasureEvidence": {
+      "title": "审核清除凭据",
+      "receipt": "清除处理回执 {workId}",
+      "back": "返回概览",
+      "record": "记录核验结果",
+      "recorded": "已记录核验结果。后台会重新检查此请求。",
+      "unavailable": "目前没有需要核验的外部阻塞项。",
+      "instructions": "请核验此阻塞项涉及的数据清理结果，或确认共享数据得到保留。记录核验理由和可供运维人员查证的凭据编号。",
+      "evidence": "凭据编号",
+      "evidenceHelp": "请填写工单号或核验记录编号。请勿填写凭据密钥或个人数据。",
+      "reason": "理由",
+      "blockers": {
+        "external-cleanup-unverified": "需要核验外部清理",
+        "catalog-or-tool-ownership-unverified": "需要核验目录或工具的归属"
+      }
+    },
     "accounts": {
       "title": "账号",
       "new": "新建账号",
@@ -5017,7 +5036,9 @@
         "running": "正在清除。",
         "loading": "正在加载进度…",
         "bookmark": "将此页加入书签，账号移除后仍可通过该链接查看回执。",
-        "scope": "此请求涵盖内核管理的数据。备份、外部服务商持有的记录以及他人引用的内容可能保留。"
+        "scope": "此请求涵盖内核管理的数据。备份、外部服务商持有的记录以及他人引用的内容可能保留。",
+        "reviewEvidence": "审核清除凭据",
+        "thirdPartyContent": "其他人的会话记录仍提及此账号。这些记录不在此次清除范围内。"
       }
     },
     "orgs": {

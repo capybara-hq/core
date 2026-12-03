@@ -7,7 +7,7 @@ import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
-import { bodyOf, json, stubApi } from "./support/api";
+import { bodyOf, json, noContent, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import {
   hydrateRouteWithCache,
@@ -765,9 +765,48 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       "GET /api/v1/admin/accounts": () =>
         json(200, { accounts: [], next: null, erasureEnabled: false }),
       [`GET /api/v1/admin/account-erasures/${id}`]: () =>
-        json(200, { id, stage: "done", blockedReason: null }),
+        json(200, {
+          id,
+          stage: "done",
+          blockedReason: null,
+          scopeBoundaries: ["third-party-conversation-content"],
+        }),
     });
     expect(screen.getByText(en.admin.accounts.erasure.done)).toBeTruthy();
+    expect(screen.getByText(en.admin.accounts.erasure.thirdPartyContent)).toBeTruthy();
+  });
+
+  it("records evidence from the receipt for the displayed blocker only", async () => {
+    const id = "41c06acb-c207-4497-a74e-fb043625fdc4";
+    const blocker = "catalog-or-tool-ownership-unverified";
+    const path = `/api/v1/admin/erasure-requests/${id}`;
+    let verified = false;
+    const routes = {
+      ...ROUTES,
+      [`GET ${path}`]: () =>
+        json(200, { id, stage: "pending", blockedReason: verified ? null : blocker }),
+      [`POST ${path}/external-disposition`]: () => {
+        verified = true;
+        return noContent();
+      },
+    };
+    const calls = stubApi(routes);
+    await renderRouteWithCache(`/admin/erasure-requests/${id}`, routes);
+    const t = en.admin.erasureEvidence;
+    expect(calls).toHaveLength(0);
+    expect(screen.getByRole("heading", { name: t.blockers[blocker] })).toBeTruthy();
+    const record = screen.getByRole("button", { name: t.record });
+    expect(record).toHaveProperty("disabled", true);
+    const user = userEvent.setup();
+    await user.type(screen.getByRole("textbox", { name: t.evidence }), "ops-278");
+    await user.type(screen.getByRole("textbox", { name: t.reason }), "Checked catalog ownership");
+    await user.click(record);
+    expect(bodyOf(calls.find((call) => call.method === "POST"))).toEqual({
+      blocker,
+      evidence: "ops-278",
+      reason: "Checked catalog ownership",
+    });
+    expect(await screen.findByText(t.unavailable)).toBeTruthy();
   });
 
   it("/admin/accounts: creating an account adds it to the cached list and invalidates the overview", async () => {

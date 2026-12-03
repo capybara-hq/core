@@ -43,6 +43,17 @@ export const PLATFORM_EXCLUSIONS: readonly {
     reason:
       "Only the super admin's human session can read a receipt. The status operation opens its web page.",
   },
+  {
+    route: "GET /api/v1/admin/erasure-requests/:workId",
+    category: "human-only",
+    reason: "Only a super admin using a web session reads the erasure receipt.",
+  },
+  {
+    route: "POST /api/v1/admin/erasure-requests/:workId/external-disposition",
+    category: "human-only",
+    reason:
+      "A super admin verifies the current erasure blocker and records evidence in a human session. The Platform operation opens the receipt.",
+  },
   // extensions-admin
   {
     route: "GET /api/v1/admin/extensions/:name/org-overrides",

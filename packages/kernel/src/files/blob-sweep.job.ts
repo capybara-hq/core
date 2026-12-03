@@ -174,7 +174,14 @@ export class BlobSweepJob {
 
   /** One bounded file and blob sweep for a tombstoned org after its recovery hold. */
   @Transactional()
-  async sweepFencedOrgBatch(orgId: string, cutoff: Date) {
+  async sweepFencedOrgBatch(
+    orgId: string,
+    cutoff: Date,
+  ): Promise<{
+    filesDeleted: number;
+    blobsReleased: number;
+    blocked?: "foreign-file-reference" | "foreign-blob-reference";
+  }> {
     const scope = currentScope();
     if (scope?.kind !== "org" || scope.orgId !== orgId)
       throw new Error("An erasure blob sweep requires the organization scope");
@@ -187,20 +194,24 @@ export class BlobSweepJob {
       .executeTakeFirst();
     if (!fenced) throw new Error("Organization must be fenced for erasure");
 
-    const filesDeleted = await this.deleteFilesBefore(orgId, sql<Date>`${cutoff}`, true);
+    const files = await this.deleteFilesBefore(orgId, sql<Date>`${cutoff}`, true);
+    const filesDeleted = files.deleted;
+    if (files.blocked) return { filesDeleted, blobsReleased: 0, blocked: files.blocked };
     const blobs = await this.releaseBatch(
       orgId,
       { statuses: ["ready", "gone", "pending"], olderThanHours: 0, verifyForeignReferences: true },
       null,
     );
+    if (blobs.blocked) return { filesDeleted, blobsReleased: 0, blocked: blobs.blocked };
     if (!filesDeleted && !blobs.released) {
       // The normal sweep skips fenced orgs. Re-owe interrupted deletions under the same job IDs.
       // Let the erasure worker defer until these jobs settle instead of spinning on them.
-      await this.releaseBatch(
+      const deleting = await this.releaseBatch(
         orgId,
         { statuses: ["deleting"], olderThanHours: 0, verifyForeignReferences: true },
         null,
       );
+      if (deleting.blocked) return { filesDeleted, blobsReleased: 0, blocked: deleting.blocked };
     }
     return { filesDeleted, blobsReleased: blobs.released };
   }
@@ -231,14 +242,15 @@ export class BlobSweepJob {
   @Transactional()
   async deleteExpiredFiles(orgId: string): Promise<number> {
     const days = this.config.get().files.deletedRetentionDays;
-    return this.deleteFilesBefore(orgId, sql<Date>`now() - make_interval(days => ${days})`);
+    return (await this.deleteFilesBefore(orgId, sql<Date>`now() - make_interval(days => ${days})`))
+      .deleted;
   }
 
   private async deleteFilesBefore(
     orgId: string,
     cutoff: ReturnType<typeof sql<Date>>,
     verifyForeignReferences = false,
-  ) {
+  ): Promise<{ deleted: number; blocked?: "foreign-file-reference" }> {
     const trx = this.db.db;
     const claimed = await trx
       .selectFrom("files")
@@ -251,7 +263,7 @@ export class BlobSweepJob {
       .forUpdate()
       .skipLocked()
       .execute();
-    if (claimed.length === 0) return 0;
+    if (claimed.length === 0) return { deleted: 0 };
     const ids = claimed.map((r) => r.id);
     if (verifyForeignReferences) {
       // org-filter: deployment-wide read of incoming references to already locked candidate files.
@@ -263,8 +275,7 @@ export class BlobSweepJob {
           trx,
         ),
       );
-      if (conflict.rows.length)
-        throw new Error("A file has a reference owned by another organization");
+      if (conflict.rows.length) return { deleted: 0, blocked: "foreign-file-reference" };
     }
     await revokeSharesIn(trx, { orgId, fileIds: ids }, "file_deleted");
     const rows = await trx
@@ -274,7 +285,7 @@ export class BlobSweepJob {
       .where("status", "=", "deleted")
       .returning("id")
       .execute();
-    return rows.length;
+    return { deleted: rows.length };
   }
 
   /**
@@ -287,7 +298,7 @@ export class BlobSweepJob {
     orgId: string,
     kind: ReleaseKind,
     after: string | null,
-  ): Promise<{ released: number; last: string | null }> {
+  ): Promise<{ released: number; last: string | null; blocked?: "foreign-blob-reference" }> {
     const trx = this.db.db;
     const old = sql<Date>`now() - make_interval(hours => ${kind.olderThanHours})`;
     const candidates = await trx
@@ -313,7 +324,7 @@ export class BlobSweepJob {
           AND blob_id = ANY(${ids}::text[]) LIMIT 1`.execute(trx),
       );
       if (conflict.rows.length)
-        throw new Error("A blob has a reference owned by another organization");
+        return { released: 0, last: null, blocked: "foreign-blob-reference" };
     }
 
     // a statement of its own (READ COMMITTED: a fresh snapshot): a reference committed after the

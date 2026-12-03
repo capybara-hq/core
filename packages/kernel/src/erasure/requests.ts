@@ -16,6 +16,7 @@ const statusColumns = [
   "kind",
   "stage",
   "blocked_reason as blockedReason",
+  "scope_boundaries as scopeBoundaries",
   "due_at as dueAt",
   "completed_at as completedAt",
 ] as const;
@@ -133,6 +134,7 @@ export class ErasureRequests {
     blockedReason: string | null,
     dueAt: Date,
     progress?: Record<string, unknown> | null,
+    scopeBoundaries?: ErasureRow["scope_boundaries"],
   ) {
     const next = await this.transition(row)
       .set({
@@ -140,6 +142,7 @@ export class ErasureRequests {
         blocked_reason: blockedReason,
         due_at: dueAt,
         generation: row.generation + 1,
+        ...(scopeBoundaries !== undefined && { scope_boundaries: scopeBoundaries }),
         ...(progress !== undefined && {
           progress: progress === null ? null : JSON.stringify(progress),
         }),

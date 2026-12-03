@@ -22,6 +22,7 @@ import { ConnectorToolsQueueModule } from "../tools/connector-tools-jobs.js";
 import { ToolWatchQueueModule } from "../tools/tool-watch-queue.module.js";
 import { AccountErasures } from "./account-erasures.js";
 import { AuditLogService } from "./audit-log.service.js";
+import { ErasureDispositions } from "./erasure-dispositions.js";
 import { AdminHealthService } from "./health.service.js";
 import { OrgNetworkAdmin } from "./org-network.service.js";
 import { OutboxDeadService } from "./outbox-dead.service.js";
@@ -68,6 +69,7 @@ import { AdminUsageService } from "./usage.service.js";
   ],
   providers: [
     AccountErasures,
+    ErasureDispositions,
     SetupService,
     AuditLogService,
     AdminOverviewService,
@@ -78,6 +80,7 @@ import { AdminUsageService } from "./usage.service.js";
   ],
   exports: [
     AccountErasures,
+    ErasureDispositions,
     SetupService,
     AuditLogService,
     AdminOverviewService,

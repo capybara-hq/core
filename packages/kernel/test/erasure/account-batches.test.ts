@@ -32,7 +32,7 @@ it("erases nested audit attribution and exact connector credentials in a former 
   await sql`INSERT INTO capybara.accounts(id,display_name,status,erasure_requested)
     VALUES('person','Person','disabled',true)`.execute(db);
   await sql`INSERT INTO capybara.audit_events(org_id,action,actor_account_id,detail)
-    SELECT 'former','trace','other','{"nested":[{"accountId":"person","name":"Person"}]}'::jsonb FROM generate_series(1,129)`.execute(
+    SELECT 'former','trace','other','{"count":7,"nested":[{"accountId":"person","name":"Person"},{"accountId":"other","name":"Other"}]}'::jsonb FROM generate_series(1,129)`.execute(
     db,
   );
   await sql`INSERT INTO capybara.secrets(org_id,namespace,key,ciphertext) VALUES
@@ -54,7 +54,10 @@ it("erases nested audit attribution and exact connector credentials in a former 
   expect((await db.selectFrom("secrets").select("key").execute()).length).toBe(3);
   expect(
     await db.selectFrom("audit_events").select(["detail", "actor_account_id"]).executeTakeFirst(),
-  ).toEqual({ detail: {}, actor_account_id: "other" });
+  ).toEqual({
+    detail: { count: 7, nested: [{ accountId: "other", name: "Other" }] },
+    actor_account_id: "other",
+  });
 });
 it("transfers members-only agents only to an active owner on the access list", async () => {
   const db = kernelDb(pool);
@@ -259,42 +262,6 @@ it("erases sealed credentials addressed to either side and keeps settled org usa
   ).toEqual([{ tokens: "100" }]);
 });
 
-it("keeps a source identity until a paired external ID on a surviving record is removed", async () => {
-  const db = kernelDb(pool);
-  const id = "external-selector";
-  await sql`INSERT INTO capybara.accounts(id,display_name,status,erasure_requested) VALUES(${id},'Subject','disabled',true)`.execute(
-    db,
-  );
-  await sql`INSERT INTO capybara.identities(source,external_id,account_id) VALUES('sso:directory','shared-code',${id})`.execute(
-    db,
-  );
-  await sql`INSERT INTO capybara.deployment_settings(key,value) VALUES
-    ('retained-selector','{"items":[{"source":"sso:directory","externalId":"shared-code"}]}'),
-    ('other-source','{"items":[{"source":"sso:other","externalId":"shared-code"}]}')`.execute(db);
-  const batch = () =>
-    asPlatform("Verify the account identity source", () =>
-      db.transaction().execute((tx) => accountErasureBatch(tx, id, null)),
-    );
-  expect(await batch()).toEqual({ removed: 0, blocked: "account-identity-deployment_settings" });
-  expect(
-    await db
-      .selectFrom("identities")
-      .select("account_id")
-      .where("account_id", "=", id)
-      .executeTakeFirst(),
-  ).toBeDefined();
-  await db.deleteFrom("deployment_settings").where("key", "=", "retained-selector").execute();
-  expect(await batch()).toEqual({ removed: 1 });
-  expect(await batch()).toEqual({ removed: 0 });
-  expect(
-    await db
-      .selectFrom("deployment_settings")
-      .select("key")
-      .where("key", "=", "other-source")
-      .executeTakeFirst(),
-  ).toBeDefined();
-});
-
 it("stops a personal automation and deletes its history only after the active run settles", async () => {
   const db = kernelDb(pool);
   await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES ('tasks','tasks','Tasks')`.execute(db);
@@ -327,4 +294,129 @@ it("stops a personal automation and deletes its history only after the active ru
   expect(
     await db.selectFrom("automations").select("id").where("org_id", "=", "tasks").execute(),
   ).toEqual([{ id: "keep-task" }]);
+});
+
+it("removes personal facts and links from a surviving inbox item without erasing the recipient's content", async () => {
+  const db = kernelDb(pool);
+  const { orgId, accountId: recipient } = await seedConversation(pool);
+  const target = "declining-person";
+  await sql`INSERT INTO capybara.accounts(id,display_name,status,erasure_requested,email)
+    VALUES(${target},'Iris','disabled',true,'iris@example.test')`.execute(db);
+  await sql`INSERT INTO capybara.inbox_items(id,org_id,account_id,source,kind,title,body,detail,link,expires_at)
+    VALUES('declined',${orgId},${recipient},'kernel','automation_offer_declined','Keep the title',
+    'Iris declined this work for Agent.','{"declinedBy":{"id":"declining-person","name":"Iris"},"agent":{"id":"agent","name":"Agent"}}',
+    '/admin/accounts/declining-person',now())`.execute(db);
+  await sql`INSERT INTO capybara.audit_events(org_id,action,target,detail)
+    VALUES(${orgId},'account.updated',${target},'{"displayName":"Iris","via":"cli","role":"admin","exactCount":9007199254740993,"reviewer":{"accountId":"other","name":"Olga"},"notification":{"email":["iris@example.test","team@example.test"],"name":"Team digest"}}')`.execute(
+    db,
+  );
+  const batch = () =>
+    withOrgScope(orgId, () =>
+      db.transaction().execute((tx) => accountErasureBatch(tx, target, orgId)),
+    );
+  expect(await batch()).toEqual({ removed: 1 });
+  expect(await batch()).toEqual({ removed: 1 });
+  expect(await batch()).toEqual({ removed: 0 });
+  expect(
+    await db
+      .selectFrom("inbox_items")
+      .select(["title", "body", "detail", "link"])
+      .where("id", "=", "declined")
+      .executeTakeFirst(),
+  ).toEqual({
+    title: "Keep the title",
+    body: "",
+    detail: { agent: { id: "agent", name: "Agent" } },
+    link: null,
+  });
+  expect(
+    await db
+      .selectFrom("audit_events")
+      .select(["target", "detail"])
+      .where("org_id", "=", orgId)
+      .executeTakeFirst(),
+  ).toEqual({
+    target: null,
+    detail: {
+      via: "cli",
+      exactCount: 9007199254740992,
+      role: "admin",
+      reviewer: { accountId: "other", name: "Olga" },
+      notification: { email: ["team@example.test"], name: "Team digest" },
+    },
+  });
+  const exact = await sql<{
+    count: string;
+  }>`SELECT detail->>'exactCount' AS count FROM capybara.audit_events WHERE org_id=${orgId}`.execute(
+    db,
+  );
+  expect(exact.rows[0]?.count).toBe("9007199254740993");
+});
+
+it("leaves an administrator's arbitrary structured deployment setting intact while erasing a linked identity", async () => {
+  const db = kernelDb(pool);
+  const id = "external-selector";
+  await sql`INSERT INTO capybara.accounts(id,display_name,status,erasure_requested) VALUES(${id},'Subject','disabled',true)`.execute(
+    db,
+  );
+  await sql`INSERT INTO capybara.identities(source,external_id,account_id) VALUES('sso:directory','shared-code',${id})`.execute(
+    db,
+  );
+  const documentation = {
+    items: [{ source: "sso:directory", externalId: "shared-code" }],
+    example: id,
+  };
+  await sql`INSERT INTO capybara.deployment_settings(key,value) VALUES ('sample-config',${JSON.stringify(documentation)}::jsonb)`.execute(
+    db,
+  );
+  const batch = () =>
+    asPlatform("Verify the account identity source", () =>
+      db.transaction().execute((tx) => accountErasureBatch(tx, id, null)),
+    );
+  expect(await batch()).toEqual({ removed: 1 });
+  expect(await batch()).toEqual({ removed: 0 });
+  expect(
+    await db
+      .selectFrom("deployment_settings")
+      .select("value")
+      .where("key", "=", "sample-config")
+      .executeTakeFirst(),
+  ).toEqual({ value: documentation });
+});
+
+it("drops a subject-directed inbox action while keeping another action, the link and quoted prose", async () => {
+  const db = kernelDb(pool);
+  const { orgId, accountId: recipient } = await seedConversation(pool);
+  const target = "person.1";
+  await sql`INSERT INTO capybara.accounts(id,display_name,status,erasure_requested)
+    VALUES(${target},'First','disabled',true)`.execute(db);
+  const action = (id: string) => ({
+    id,
+    label: { en: "Assign", zh: "分配" },
+    uiAction: { contribution: "task", actionId: "assign", payload: { accountId: id } },
+  });
+  const actions = [action(target), action("personx1")];
+  await sql`INSERT INTO capybara.inbox_items(id,org_id,account_id,source,plugin,kind,title,body,actions,dedupe_key,link,expires_at)
+    VALUES('shared-action',${orgId},${recipient},'plugin','example','task','Task','Quote mentions person.1',
+    ${JSON.stringify(actions)}::jsonb,'alert:account:person.1','/p/example/users/personx1',now())`.execute(
+    db,
+  );
+  const batch = () =>
+    withOrgScope(orgId, () =>
+      db.transaction().execute((tx) => accountErasureBatch(tx, target, orgId)),
+    );
+  expect(await batch()).toEqual({ removed: 1 });
+  expect(await batch()).toEqual({ removed: 0 });
+  expect(
+    await db
+      .selectFrom("inbox_items")
+      .select(["body", "link", "actions", "dedupe_key"])
+      .where("id", "=", "shared-action")
+      .executeTakeFirst(),
+  ).toEqual({
+    body: "Quote mentions person.1",
+    link: "/p/example/users/personx1",
+    actions: [action("personx1")],
+    dedupe_key: null,
+  });
 });

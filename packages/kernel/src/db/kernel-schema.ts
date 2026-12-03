@@ -2247,6 +2247,7 @@ export interface DataErasureRequestsTable {
     | "account-final"
     | "done"
   >;
+  scope_boundaries: Generated<"third-party-conversation-content"[]>;
   progress: ColumnType<Record<string, unknown> | null, string | null | undefined, string | null>;
   blocked_reason: NullableCol<string>;
   due_at: Ts;

@@ -1150,7 +1150,10 @@ describe("/admin 概览（OverviewPage）", () => {
         "GET /api/v1/admin/overview/health": () =>
           json(200, {
             ...HEALTH,
-            retentionBlockers: [{ workId: "work-123", orgId: "o1", reason: "dependent_cleanup" }],
+            retentionBlockers: [
+              { workId: "work-123", orgId: "o1", reason: "dependent_cleanup" },
+              { workId: "work-456", orgId: null, reason: "external-cleanup-unverified" },
+            ],
           }),
       }),
     );
@@ -1159,6 +1162,9 @@ describe("/admin 概览（OverviewPage）", () => {
     expect(within(table).getByText("work-123")).toBeTruthy();
     expect(within(table).getByText("o1")).toBeTruthy();
     expect(within(table).getByText("Dependent records still need cleanup")).toBeTruthy();
+    expect(within(table).getByRole("link", { name: "work-456" }).getAttribute("href")).toBe(
+      "/admin/erasure-requests/work-456",
+    );
   });
 
   /** The 用量 section once loaded. */

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { externalDispositionBlockers } from "../erasure/external-evidence.js";
 import { MAX_PASSWORD_LENGTH } from "../identity/login.js";
 import { DEPLOYMENT_SETTINGS_PATCH } from "../identity/settings.js";
 import { ModelDisabledPatch, ModelProviderParams } from "../models/enablement.controller.js";
@@ -24,6 +25,11 @@ export const AccountParams = z.object({ accountId: z.string().min(1).max(100) })
 
 export const AccountErasureBody = z.strictObject({ confirm: z.literal(true) });
 export const ErasureWorkParams = z.object({ workId: z.uuid() });
+export const ErasureDispositionBody = z.strictObject({
+  blocker: z.enum(externalDispositionBlockers),
+  reason: z.string().trim().min(1).max(500),
+  evidence: z.string().trim().min(1).max(255),
+});
 
 export const UpdateAccountBody = z.object({
   /** A body sanity bound; a changed name must have at most 64 code points (the service checks). */
@@ -57,6 +63,12 @@ export const ADMIN_ROUTES: readonly RouteSchemas[] = [
     body: AccountErasureBody,
   },
   { route: "GET /api/v1/admin/account-erasures/:workId", params: ErasureWorkParams },
+  { route: "GET /api/v1/admin/erasure-requests/:workId", params: ErasureWorkParams },
+  {
+    route: "POST /api/v1/admin/erasure-requests/:workId/external-disposition",
+    params: ErasureWorkParams,
+    body: ErasureDispositionBody,
+  },
   { route: "GET /api/v1/admin/orgs" },
   // `:orgId` is the conversation's org for the operation, so never an operation field
   { route: "GET /api/v1/admin/orgs/:orgId/members" },

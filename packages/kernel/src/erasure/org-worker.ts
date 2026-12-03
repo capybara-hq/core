@@ -160,7 +160,11 @@ export class OrgErasure {
     progress: OrgProgress,
     storageIdentity: string,
   ) {
-    const verified = await hasExternalDisposition(this.db.db, work.id);
+    const verified = await hasExternalDisposition(
+      this.db.db,
+      work.id,
+      "external-cleanup-unverified",
+    );
     // An empty current install list says nothing about previously approved code's data.
     if (
       !verified &&
@@ -193,7 +197,10 @@ export class OrgErasure {
       .where("org_id", "=", orgId)
       .limit(1)
       .executeTakeFirst();
-    if (!verified && (copiedSpecs || catalog || staging)) {
+    if (
+      (copiedSpecs || catalog || staging) &&
+      !(await hasExternalDisposition(this.db.db, work.id, "catalog-or-tool-ownership-unverified"))
+    ) {
       await this.defer(work, "catalog-or-tool-ownership-unverified");
       return;
     }
@@ -306,6 +313,10 @@ export class OrgErasure {
       return;
     }
     const swept = await this.blobs.sweepFencedOrgBatch(orgId, new Date());
+    if (swept.blocked) {
+      await this.defer(work, swept.blocked);
+      return;
+    }
     if (swept.filesDeleted || swept.blobsReleased) {
       await this.requests.advance(work, "objects", null, new Date());
       return;

@@ -1,4 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
+import { sql } from "kysely";
 import { z } from "zod";
 import { ConversationsService } from "../conversations/conversations.service.js";
 import { BlobObjects } from "../files/blob-objects.js";
@@ -9,13 +10,14 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { StorageService } from "../storage/storage.service.js";
-import { accountErasureBatch, accountResidual, accountRootBatch } from "./account-batches.js";
+import { accountErasureBatch, accountRootBatch } from "./account-batches.js";
 import {
   type AccountFileIntent,
   accountFileBatch,
   accountFileIntentSchema,
   verifyAccountFileObjects,
 } from "./account-files.js";
+import { accountHistoryPage, accountResidual } from "./account-residual.js";
 import { AccountDeviceCleanup } from "./device-cleanup.js";
 import { hasExternalDisposition, hasOpaqueExtensionHistory } from "./external-evidence.js";
 import { ErasureRequests, type ErasureRow } from "./requests.js";
@@ -23,13 +25,17 @@ import { ErasureRequests, type ErasureRow } from "./requests.js";
 const RECHECK_MS = 5 * 60_000;
 const DAY = 24 * 60 * 60_000;
 const IN_FLIGHT_WINDOW_MS = DAY;
+const HistoryKey = z.object({ conversationId: z.string(), seq: z.string().regex(/^\d+$/) });
 const Progress = z.object({
   inaccessibleSince: z.iso.datetime(),
   storageIdentity: z.string(),
   afterOrg: z.string().optional(),
   file: accountFileIntentSchema.optional(),
+  historyComplete: z.boolean().optional(),
+  historyCursor: z.object({ end: HistoryKey, after: HistoryKey.optional() }).optional(),
 });
 type AccountExternal =
+  | { kind: "final" }
   | { kind: "avatar"; accountId: string; storageIdentity: string }
   | { kind: "file"; accountId: string; intent: AccountFileIntent; storageIdentity: string };
 
@@ -49,8 +55,10 @@ export class AccountErasure {
 
   async run(id: string, generation: number) {
     return asPlatform("worker entry for an opaque account erasure request", async () => {
-      const action = await this.runStage(id, generation);
+      const history = await this.prepareHistory(id, generation);
+      const action = await this.runStage(id, generation, history);
       if (!action) return;
+      if (action.kind === "final") return this.finishAccount(id, generation);
       if (action.kind === "file") {
         try {
           await withOrgScope(action.intent.orgId, () =>
@@ -88,8 +96,30 @@ export class AccountErasure {
     return this.requests.advance(row, row.stage, reason, dueAt);
   }
 
+  private async prepareHistory(id: string, generation: number) {
+    if (!this.enabled()) return;
+    const work = await this.db
+      .selectFrom("data_erasure_requests")
+      .select(["target_id", "progress"])
+      .where("id", "=", id)
+      .where("org_id", "is", null)
+      .where("kind", "=", "account")
+      .where("generation", "=", generation)
+      .where("stage", "=", "account-final")
+      .where("due_at", "<=", sql<Date>`now()`)
+      .executeTakeFirst();
+    if (!work?.target_id) return;
+    const progress = Progress.safeParse(work.progress);
+    if (!progress.success || progress.data.historyComplete) return;
+    return accountHistoryPage(this.db.db, work.target_id, progress.data.historyCursor);
+  }
+
   @Transactional()
-  private async runStage(id: string, generation: number): Promise<AccountExternal | undefined> {
+  private async runStage(
+    id: string,
+    generation: number,
+    history: Awaited<ReturnType<typeof accountHistoryPage>> | undefined,
+  ): Promise<AccountExternal | undefined> {
     if (!this.enabled()) return;
     const work = await this.requests.claim(id, generation);
     if (work?.kind !== "account" || !work.target_id) return;
@@ -180,11 +210,29 @@ export class AccountErasure {
     }
     if (work.stage === "account-external")
       return { kind: "avatar", accountId, storageIdentity: observedStorage };
-    if (work.stage === "account-final") await this.finalize(work, accountId);
+    if (work.stage !== "account-final") return;
+    if (!progress.data.historyComplete) {
+      if (!history) return;
+      await this.requests.advance(
+        work,
+        "account-final",
+        null,
+        new Date(),
+        {
+          ...progress.data,
+          historyComplete: history.next === undefined,
+          historyCursor: history.next,
+        },
+        history.hit ? ["third-party-conversation-content"] : undefined,
+      );
+      return;
+    }
+    if (await this.clearFinalRows(work, accountId)) return { kind: "final" };
   }
 
   private async externalEvidence(work: ErasureRow, accountId: string, unknownStorage: boolean) {
-    if (await hasExternalDisposition(this.db.db, work.id)) return true;
+    if (await hasExternalDisposition(this.db.db, work.id, "external-cleanup-unverified"))
+      return true;
     if (unknownStorage) return false;
     const [identity, extensions] = await Promise.all([
       this.db
@@ -294,7 +342,7 @@ export class AccountErasure {
     }
   }
 
-  private async finalize(work: ErasureRow, accountId: string) {
+  private async clearFinalRows(work: ErasureRow, accountId: string): Promise<boolean> {
     const avatarBatch = await this.db
       .deleteFrom("account_avatar_uploads")
       .where("account_id", "=", accountId)
@@ -310,29 +358,52 @@ export class AccountErasure {
       .executeTakeFirst();
     if (avatarBatch.numDeletedRows > 0n) {
       await this.requests.advance(work, "account-final", null, new Date());
-      return;
+      return false;
     }
     const batch = await accountErasureBatch(this.db.db, accountId, null);
     if (batch.blocked) {
       await this.defer(work, batch.blocked);
-      return;
+      return false;
     }
     if (batch.removed) {
       await this.requests.advance(work, "account-final", null, new Date());
-      return;
+      return false;
     }
+    return true;
+  }
+
+  // Check typed references before taking the account lock. PostgreSQL checks FK deltas during
+  // DELETE and aborts a serializable snapshot if a concurrent writer introduced a reference.
+  @Transactional({ isolationLevel: "serializable" })
+  private async finishAccount(id: string, generation: number) {
+    if (!this.enabled()) return;
+    const work = await this.requests.claim(id, generation);
+    if (work?.kind !== "account" || work.stage !== "account-final" || !work.target_id) return;
+    const progress = Progress.safeParse(work.progress);
+    if (
+      !progress.success ||
+      !progress.data.historyComplete ||
+      progress.data.storageIdentity !== this.storage.erasureIdentity()
+    )
+      return;
+    const accountId = work.target_id;
     const residual = await accountResidual(this.db.db, accountId);
     if (residual) {
       await this.defer(work, residual);
       return;
     }
-    if (!(await this.requests.complete(work)))
-      throw new Error("Account receipt changed during erasure");
-    await this.db
+    const erased = await this.db
       .deleteFrom("accounts")
       .where("id", "=", accountId)
       .where("status", "=", "disabled")
       .where("erasure_requested", "=", true)
-      .execute();
+      .returning("id")
+      .executeTakeFirst();
+    if (!erased) {
+      await this.defer(work, "account-fence");
+      return;
+    }
+    if (!(await this.requests.complete(work)))
+      throw new Error("Account receipt changed during erasure");
   }
 }

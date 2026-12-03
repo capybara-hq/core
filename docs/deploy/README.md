@@ -511,8 +511,8 @@ account leaves the list. Completed receipts expire after 30 days. The super admi
 overview lists blockers for both kinds of work.
 
 An external or ownership blocker preserves the sources needed to resolve it. If the kernel
-cannot verify an adapter or earlier cleanup, inspect the exact request in
-`capybara.data_erasure_requests` and use the [reviewed deletion map](../superpowers/plans/2026-12-03-erasure-deletion-map.md)
+cannot verify an adapter or earlier cleanup, open the work ID in **Admin → Health → Blocked retention work**
+and use the [reviewed deletion map](../superpowers/plans/2026-12-03-erasure-deletion-map.md)
 to check the corresponding resources. Confirm the version and exact target in each adapter,
 check its outstanding jobs and writes, and verify the cleanup or preservation of shared data.
 Use the report abandonment procedure above for irrecoverable usage deliveries.
@@ -554,25 +554,13 @@ RETURNING id;
 COMMIT;
 ```
 
-When the displayed blocker is `external-cleanup-unverified` or
-`catalog-or-tool-ownership-unverified`, a deployment database operator can record verified
-cleanup for a single pending request. Use an active super admin as the approving actor and
-record the evidence reference and reason without inserting account data or credentials.
-The worker rechecks the request and all other cleanup prerequisites on its next generation.
-
-```sql
-INSERT INTO capybara.audit_events (actor_account_id, action, target, detail)
-SELECT :'approver', 'data_erasure.external_verified', request.id::text,
-       jsonb_build_object('reason', :'reason', 'evidence', :'evidence')
-FROM capybara.data_erasure_requests request
-JOIN capybara.accounts actor ON actor.id = :'approver'
-WHERE request.id = :'request_id'::uuid
-  AND request.stage = 'pending'
-  AND request.blocked_reason IN ('external-cleanup-unverified', 'catalog-or-tool-ownership-unverified')
-  AND actor.is_super_admin AND actor.status = 'active'
-  AND btrim(:'reason') <> '' AND btrim(:'evidence') <> ''
-RETURNING id;
-```
+A super admin with a web session can record verification from the receipt for
+`external-cleanup-unverified` or `catalog-or-tool-ownership-unverified`. The account receipt
+also links to this form for its external blocker. Record the reason and an opaque evidence
+reference, keeping personal data and credentials out of both fields. The kernel writes the
+approval to the platform audit log and queues the worker to recheck the request. Evidence is
+specific to the blocker displayed on the receipt. If another blocker appears, verify that
+dependency separately before recording its evidence.
 
 Remote messages, provider backups, and free-form quotes on other people's records may persist.
 The kernel verifies managed cleanup where it has a provider contract and reports unresolved
