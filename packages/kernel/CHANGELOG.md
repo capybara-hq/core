@@ -1,5 +1,48 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.136
+
+### Minor Changes
+
+- 27fcc44: Run external conversations through `conversation-target@1` providers (local agents spec, Part 2):
+  `GET …/conversation-targets` lists what serving providers offer per personal device; a first
+  message with a `target` creates a conversation of kind `external` (migration 0227: `external`,
+  `external_state`, `external_delivered_seq`; `agent_id` nullable) bound to a device the target lists,
+  with start options checked against that device (`conversation.target_fields`) and messages limited
+  to the external text limit. The kernel never runs it: `start`, `send`, `answer`, `stop` and
+  `deleted` are owed through the outbox (`cap-external-calls`) and delivered in order under a
+  per-conversation lock with a stall sweep; the provider mirrors through `ctx.conversations`
+  (`appendExternal`, `setExternalState`, `streamExternalText`). A target's request posts a personal
+  inbox item. External conversations appear in lists, groups (one per target), search, `@` mentions,
+  retention and the Platform tool, with their activity taken from the reported state.
+
+### Patch Changes
+
+- Updated dependencies [5a1a152]
+- Updated dependencies [32508f2]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.100
+
+## 0.1.0-rc.135
+
+### Patch Changes
+
+- 2b7245e: Provision individually authenticated database logins and scoped schema ownership for extensions.
+- 838306d: Migration 0226 enables and forces row-level security on kernel tables with an org ID during
+  the normal upgrade, including Compose init. Stop API, worker, and gateway replicas before
+  running the upgrade. A non-superuser schema owner can still serve requests with
+  `db.rls=off` or `scoped`, which admit every row.
+  
+  For backups taken as an owner subject to RLS, use `pg_dump --enable-row-security`. A
+  superuser or a role with `BYPASSRLS` and the required grants can take a full dump and
+  restore data through `COPY FROM`. For a restore as a role subject to RLS, use an
+  `--inserts` dump and enable row security during restore.
+  
+  After upgrading, configure separate database roles and set `db.rls=enforce` explicitly.
+  The expected schema owner defaults to `capybara_owner` and is configurable with
+  `db.rlsOwnerRole`. Enforce startup checks the serving login and the installed policies.
+- de8ff1c: Refresh the official marketplace and sandbox build pins to the published Collab durable-effects
+  release. Verify the exact bootstrap packages and rehearse the enforcement cutover.
+
 ## 0.1.0-rc.134
 
 ### Minor Changes

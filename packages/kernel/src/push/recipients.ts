@@ -1,3 +1,4 @@
+import { agentIdOf } from "../conversations/conversation-agent.js";
 import { resolveConversationOrg } from "../conversations/job-org.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
@@ -113,7 +114,10 @@ async function resolveConversation(
     .where("id", "=", conversationId)
     .where("org_id", "=", orgId)
     .executeTakeFirst();
-  if (!conv || conv.kind === "eval" || conv.deleted_at !== null) return null;
+  // an external conversation pushes nothing: its events are no push triggers and it has no agent
+  if (!conv || conv.kind === "eval" || conv.kind === "external" || conv.deleted_at !== null) {
+    return null;
+  }
   // org-filter: conversationId was verified in orgId above
   const event = await db
     .selectFrom("conversation_events")
@@ -234,7 +238,7 @@ async function resolveConversation(
     category: trigger.category,
     path,
     threadId: rootId,
-    title: await agentName(db, orgId, rootRow.agent_id),
+    title: await agentName(db, orgId, agentIdOf(rootRow)),
     conversationTitle: rootRow.title,
     text: trigger.text,
   };

@@ -1,5 +1,18 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.100
+
+### Minor Changes
+
+- 5a1a152: Add the extension point `conversation-target@1` (`ConversationTarget`, `ExternalEvent`,
+  `parseExternalEvents`, `EXTERNAL_EVENT_LIMITS`) for plugins that run conversations on a person's own
+  devices, and the `ctx.conversations` methods `appendExternal`, `setExternalState` and
+  `streamExternalText` for a provider of it.
+
+### Patch Changes
+
+- 32508f2: Publish the remaining core packages through npm trusted publishing.
+
 ## 0.1.0-rc.99
 
 ### Minor Changes

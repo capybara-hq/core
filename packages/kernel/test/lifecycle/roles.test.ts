@@ -21,6 +21,7 @@ import { GATEWAY_CHECK_JOB } from "../../src/channels/job-ids.js";
 import { CHANNEL_QUEUE_NAME } from "../../src/channels/jobs.js";
 import { ChannelSupervisor } from "../../src/channels/supervisor.js";
 import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.js";
+import { EXTERNAL_CALLS_QUEUE } from "../../src/conversations/external/external-calls.js";
 import { PROMPT_SUGGESTION_QUEUE } from "../../src/conversations/prompt-suggestions.js";
 import { TITLE_QUEUE } from "../../src/conversations/titles.js";
 import { SERVICE_EVENTS_QUEUE } from "../../src/device-access/service-events.js";
@@ -75,6 +76,7 @@ const KERNEL_QUEUES = [
   TEMPLATE_CONNECTORS_QUEUE,
   TOOL_WATCH_QUEUE,
   SERVICE_EVENTS_QUEUE,
+  EXTERNAL_CALLS_QUEUE,
 ];
 
 let pgc: TestContainer;
@@ -265,6 +267,7 @@ describe("role modules", () => {
       "DirectoryScanJob",
       "ErasureSweep",
       "ExtensionEffectRelay",
+      "ExternalCallsSweepJob",
       "FileDraftCleanupJob",
       "FileLibraryKickoffJob",
       "GatewayCheckJob",
@@ -290,7 +293,7 @@ describe("role modules", () => {
   it("all roles in one process: the same crons and consumers, once each", async () => {
     const a = await start(["api", "worker", "gateway"]);
     const { jobHosts, processors } = scan(a);
-    expect(jobHosts).toHaveLength(28);
+    expect(jobHosts).toHaveLength(29);
     // the same cron jobs and intervals as the worker-only process, each registered once
     expect(workerSchedules).toBeDefined();
     expect(schedulesOf(a)).toEqual(workerSchedules);

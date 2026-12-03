@@ -209,6 +209,7 @@
       "queue_full": "排队的消息已满。请等排队消息发出，或删掉一些。",
       "queue_item_not_found": "这条排队消息已发出或已删除。",
       "read_only": "这是子智能体的会话，不能在这里发消息。",
+      "external_read_only": "这个会话由本地智能体进行，不在这里运行。",
       "project_file_unavailable": {
         "default": "引用的项目文件已不可用。请确认它仍在项目中，移除后再试。",
         "no_project": "这个会话没有绑定设备项目，无法引用项目文件。请移除它们，或在项目中开始会话。"
@@ -219,6 +220,13 @@
         "empty": "引用的会话还没有消息。请移除它后再试。"
       },
       "reference_self": "不能在会话里引用这个会话本身。请移除这个引用。",
+      "target_unavailable": "这个本地智能体暂时无法使用。请确认它的插件已开启，且已在你的设备上配置好，然后重试。",
+      "target_fields": "这些选项与所选智能体不匹配。请刷新页面后重试。",
+      "target_device": "这个本地智能体还没有在你可用的设备上配置。请先在你的某台设备上添加它，然后重试。",
+      "external_ended": "本地智能体没能开始这个会话。请新建一个会话。",
+      "external_fields": "本地智能体的会话只接受文字。请移除附件、引用、技能和模型切换后再发送。",
+      "request_not_found": "这个请求已不存在。请刷新会话。",
+      "request_answered": "这个请求已经回答过了。",
       "connector_unavailable": {
         "default": "消息中的连接器不能使用，移除后再试。",
         "not_found": "这个连接器已不存在或已停用",
@@ -1660,6 +1668,12 @@
       "failed": "失败",
       "idle": "空闲"
     },
+    "external": {
+      "ended": "已结束",
+      "modelLocked": "本地智能体沿用自己的模型和强度",
+      "answered": "已回答",
+      "turnFailed": "本地智能体的这一轮失败了"
+    },
     "stats": "第 {n} 轮 · 已用 {elapsed}",
     "contextPct": "上下文 {n}%",
     "handoff": {
@@ -1708,6 +1722,10 @@
     },
     "deviceDeleted": "设备已删除",
     "pickEffort": "思考档位",
+    "pickMode": "模式",
+    "targetNotReady": "此设备上未就绪",
+    "targetDeviceOnly": "这个本地智能体只在这台设备上",
+    "targetNoFiles": "本地智能体只接收文字。请移除附件后再发送。",
     "nextMessage": "从下一条消息起生效",
     "agentDefault": "智能体默认",
     "effort": {
@@ -1862,6 +1880,7 @@
       "open": "打开它的对话",
       "summary": "“{text}”，{profile}，设备 {device}。",
       "summaryNoDevice": "“{text}”，{profile}，无设备。",
+      "summaryTarget": "“{text}”，发给设备 {device} 上的本地智能体。",
       "changed": "之后你改了选择：现在发送会是一个新的请求，“重试原消息”则按原样再次发送。"
     },
     "composerMenu": {

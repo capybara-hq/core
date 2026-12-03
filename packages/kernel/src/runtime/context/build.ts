@@ -1412,6 +1412,14 @@ export function buildModelRequest(input: BuildModelRequestInput): {
       // an automatic decision of a person's ask is display and audit only; the model sees the
       // call's tool result
       case "tool_ask_decided":
+      // the mirror of an external conversation (local agents spec Part 2): such a conversation has
+      // no runs, so no request is ever built from these
+      case "external_user_message":
+      case "external_message":
+      case "external_activity":
+      case "external_request":
+      case "external_request_answered":
+      case "external_turn":
         break;
       default: {
         const unrendered: never = e;

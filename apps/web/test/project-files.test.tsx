@@ -450,6 +450,7 @@ describe("a new conversation in a project", () => {
     [`GET ${ORG}/agents`]: () => json(200, AGENTS),
     [`GET ${ORG}/models`]: () => json(200, MODELS),
     [`GET ${ORG}/devices`]: () => json(200, DEVICES),
+    [`GET ${ORG}/conversation-targets`]: () => json(200, { targets: [] }),
     [`GET ${ORG}/devices/e1/projects`]: () =>
       json(200, {
         projects: [{ ...CORE, createdAt: "2026-11-15T00:00:00.000Z" }],
@@ -516,6 +517,7 @@ describe("a new conversation in a project: refusals and project changes", () => 
     [`GET ${ORG}/agents`]: () => json(200, AGENTS),
     [`GET ${ORG}/models`]: () => json(200, MODELS),
     [`GET ${ORG}/devices`]: () => json(200, DEVICES),
+    [`GET ${ORG}/conversation-targets`]: () => json(200, { targets: [] }),
     [`GET ${ORG}/devices/e1/projects`]: projects([CORE, { name: "web", path: "/Users/o/src/web" }]),
     [`GET ${ORG}/conversation-permission-preview?deviceId=e1`]: () =>
       json(200, permissionPreview({ deviceId: "e1" })),

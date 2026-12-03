@@ -16,6 +16,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { type AgentDefinition, normalizeStoredDefinition } from "../../agents/definition.js";
+import { agentIdOf } from "../../conversations/conversation-agent.js";
 import type { EventLog } from "../../conversations/event-log.js";
 import type { ConversationEvent } from "../../conversations/events.js";
 import type { KernelSchemaDb, SkillManifest } from "../../db/kernel-schema.js";
@@ -408,7 +409,7 @@ async function runAgent(
     .where("conversations.org_id", "=", ctx.orgId)
     .executeTakeFirst();
   return row
-    ? { agentId: row.agent_id, definition: normalizeStoredDefinition(row.definition) }
+    ? { agentId: agentIdOf(row), definition: normalizeStoredDefinition(row.definition) }
     : undefined;
 }
 
@@ -444,7 +445,7 @@ async function invocationScope(
     .executeTakeFirst();
   return row
     ? {
-        agentId: row.agent_id,
+        agentId: agentIdOf(row),
         definition: normalizeStoredDefinition(row.definition),
         conversationId: dispatch.parentConversationId,
       }

@@ -12,6 +12,7 @@ import {
   type ModelInfo,
   type ProviderModels,
 } from "../../lib/agents";
+import type { TargetDeviceOptions, TargetOption } from "../../lib/conversation-targets";
 import type { ModelRef, Selection } from "../../lib/conversations";
 import {
   chosenDeviceId,
@@ -262,7 +263,15 @@ const PROJECT_ITEM = "project:";
  * without one), and the menu holds only "New device" (the Devices page's new-device dialog, which
  * `create` asks the composer to draw) and the note.
  */
-export function useDeviceChoice(orgId: string, list: DeviceList | undefined): DeviceChoice {
+export function useDeviceChoice(
+  orgId: string,
+  fullList: DeviceList | undefined,
+  /**
+   * A local agent is chosen: only the devices it is on are listed, one where it is not ready is
+   * shown disabled with the readiness hint, and the single device left is locked.
+   */
+  target?: readonly TargetDeviceOptions[],
+): DeviceChoice {
   const t = useTranslations("chat");
   const te = useTranslations("devices");
   const nameOf = useDeviceName();
@@ -270,7 +279,15 @@ export function useDeviceChoice(orgId: string, list: DeviceList | undefined): De
   /** The project picked, with the device it belongs to. */
   const [pickedProject, setPickedProject] = useState<{ device: string; name: string } | null>(null);
   const [creating, setCreating] = useState(false);
-  const id = list === undefined ? undefined : chosenDeviceId(list, picked);
+  const list =
+    fullList !== undefined && target !== undefined
+      ? {
+          ...fullList,
+          items: fullList.items.filter((e) => target.some((d) => d.deviceId === e.id)),
+        }
+      : fullList;
+  const notReady = new Set(target?.filter((d) => d.ready === false).map((d) => d.deviceId));
+  const id = list === undefined ? undefined : chosenDeviceId(list, picked, notReady);
   // prefetched with the page for the device it starts on (the route's `then`)
   const projectsQ = deviceProjectsQuery(orgId, id ?? "");
   const projectsRead = useQuery({
@@ -314,15 +331,26 @@ export function useDeviceChoice(orgId: string, list: DeviceList | undefined): De
   const tagOf = (e: Device) => {
     const state = deviceState(e);
     if (deviceStateBlocksUse(state)) return { disabled: true, tag: te(`state.${state}`) };
+    if (notReady.has(e.id)) return { disabled: true, tag: t("targetNotReady") };
     if (state === "online") return { tag: te("state.online") };
     return {};
   };
   const name = current ? nameOf(current) : "—";
+  // the one device a local agent is on: shown, not changeable
+  const locked =
+    target !== undefined && list.items.length === 1 && current !== undefined
+      ? lockedDevicePicker(
+          { label: t("pickDevice"), hint: t("targetDeviceOnly"), deleted: "—" },
+          id,
+          current,
+          nameOf,
+        )
+      : undefined;
   return {
     deviceId: id,
     project,
     ...(id === undefined && list.providers.length === 0 ? { unavailable: t("deviceOffline") } : {}),
-    picker: {
+    picker: locked ?? {
       label: t("pickDevice"),
       value: name,
       groups: [
@@ -416,5 +444,94 @@ export function lockedProjectPicker(
     locked: { hint: text.hint },
     groups: [],
     onPick: () => {},
+  };
+}
+
+/** What a local agent's first message carries from the composer's pickers. */
+export type TargetPicks = { model?: string; effort?: string; mode?: string };
+
+export type TargetChoice = {
+  /** The model, effort and mode the first message carries (the person's pick, else the default). */
+  picks: TargetPicks;
+  modelPicker: PickerProps;
+  /** Undefined when the agent offers no effort on the device (the picker hides). */
+  effortPicker: PickerProps | undefined;
+  /** Takes the permission picker's place; undefined when the agent offers no mode. */
+  modePicker: PickerProps | undefined;
+};
+
+/**
+ * The composer's pickers for a local agent on its chosen device: models, efforts and modes are
+ * what the target lists for that device, each starting on the target's default. A pick belongs to
+ * its target and device (another one starts again from the defaults).
+ */
+export function useTargetChoice(
+  scope: string,
+  device: TargetDeviceOptions | undefined,
+): TargetChoice {
+  const t = useTranslations("chat");
+  const locale = useLocale() === "zh" ? "zh" : "en";
+  const [picked, setPicked] = useState<{ scope: string; picks: TargetPicks }>({
+    scope,
+    picks: {},
+  });
+  const mine = picked.scope === scope ? picked.picks : {};
+  const pick = (p: TargetPicks) => setPicked({ scope, picks: { ...mine, ...p } });
+  const known = (id: string | undefined, options: readonly { id: string }[]) =>
+    id !== undefined && options.some((o) => o.id === id) ? id : undefined;
+  const models = device?.models ?? [];
+  const modes = device?.modes ?? [];
+  const efforts = device?.efforts ?? [];
+  const model = known(mine.model, models) ?? known(device?.defaults.model, models);
+  const mode = known(mine.mode, modes) ?? known(device?.defaults.mode, modes);
+  const effort =
+    (mine.effort !== undefined && efforts.includes(mine.effort) ? mine.effort : undefined) ??
+    (device?.defaults.effort !== undefined && efforts.includes(device.defaults.effort)
+      ? device.defaults.effort
+      : undefined);
+  const optionLabel = (o: TargetOption) => o.label[locale];
+  const effortLabel = (e: string) => (t.has(`effort.${e}`) ? t(`effort.${e as Effort}`) : e);
+  const items = (options: readonly TargetOption[], current: string | undefined) => [
+    { items: options.map((o) => ({ id: o.id, label: optionLabel(o), checked: o.id === current })) },
+  ];
+  return {
+    picks: {
+      ...(model !== undefined ? { model } : {}),
+      ...(effort !== undefined ? { effort } : {}),
+      ...(mode !== undefined ? { mode } : {}),
+    },
+    modelPicker: {
+      label: t("pickModel"),
+      value: models.find((o) => o.id === model)?.label[locale] ?? t("effortDefault"),
+      groups: items(models, model),
+      disabled: models.length === 0,
+      onPick: (id) => pick({ model: id }),
+    },
+    effortPicker:
+      efforts.length === 0
+        ? undefined
+        : {
+            label: t("pickEffort"),
+            value: effort !== undefined ? effortLabel(effort) : t("effortDefault"),
+            groups: [
+              {
+                items: efforts.map((e) => ({
+                  id: e,
+                  label: effortLabel(e),
+                  checked: e === effort,
+                })),
+              },
+            ],
+            onPick: (id) => pick({ effort: id }),
+          },
+    modePicker:
+      modes.length === 0
+        ? undefined
+        : {
+            label: t("pickMode"),
+            value: modes.find((o) => o.id === mode)?.label[locale] ?? t("effortDefault"),
+            groups: items(modes, mode),
+            onPick: (id) => pick({ mode: id }),
+          },
   };
 }

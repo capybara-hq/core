@@ -8,6 +8,7 @@ import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { agentIdOf } from "../../src/conversations/conversation-agent.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
@@ -184,11 +185,13 @@ afterAll(async () => {
 });
 
 it("decides a site session on two replicas and retries the action only once", async () => {
-  const { agent_id: agentId } = await db
-    .selectFrom("conversations")
-    .select("agent_id")
-    .where("id", "=", conversationId)
-    .executeTakeFirstOrThrow();
+  const agentId = agentIdOf(
+    await db
+      .selectFrom("conversations")
+      .select("agent_id")
+      .where("id", "=", conversationId)
+      .executeTakeFirstOrThrow(),
+  );
   const siteConversation = await createConv(req, orgId, agentId);
   await db
     .updateTable("conversations")

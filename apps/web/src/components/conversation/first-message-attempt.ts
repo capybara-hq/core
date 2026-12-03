@@ -1,5 +1,9 @@
 import { ApiClientError } from "../../lib/api";
-import { type FirstMessageRequest, serializeFirstMessage } from "../../lib/conversations";
+import {
+  type FirstMessageRequest,
+  isTargetRequest,
+  serializeFirstMessage,
+} from "../../lib/conversations";
 import type { PermissionProfile } from "../../lib/permissions";
 import type { ComposerMessage } from "./ComposerBar";
 
@@ -21,7 +25,8 @@ export type FirstMessageAttemptState = "sending" | "outcome-unknown" | "rejected
 export interface FirstMessageAttempt {
   state: FirstMessageAttemptState;
   orgId: string;
-  agentId: string;
+  /** The agent the request names (null: a local agent, see `target`). */
+  agentId: string | null;
   clientMessageId: string;
   /** What makes two sends the same logical request (see {@link firstMessageIntent}). */
   intentKey: string;
@@ -35,19 +40,30 @@ export interface FirstMessageAttempt {
   message: ComposerMessage;
   /** The device the request names (null: none), for its recovery line and its preview refresh. */
   deviceId: string | null;
-  /** The profile the request carries, for its recovery line. */
-  profile: PermissionProfile;
+  /** The profile the request carries, for its recovery line (null: a local agent has none). */
+  profile: PermissionProfile | null;
   /** The choices apart from the message itself (see {@link firstMessageControls}). */
   controlsKey: string;
   result?: { conversationId: string };
 }
 
 /**
- * The composer's choices apart from the message contents: agent, device, project, profile with its
- * consent revision, model and effort. The page knows these without the draft, so it can tell that
+ * The composer's choices apart from the message contents: agent (or local agent), device, project,
+ * profile with its consent revision, model and effort (a local agent: model, effort and mode). The page knows these without the draft, so it can tell that
  * an unchanged-looking send would still be a new request.
  */
 export function firstMessageControls(orgId: string, r: FirstMessageRequest): string {
+  if (isTargetRequest(r))
+    return JSON.stringify([
+      orgId,
+      r.target.extension,
+      r.target.targetKey,
+      r.model ?? null,
+      r.effort ?? null,
+      r.mode ?? null,
+      r.deviceId ?? null,
+      r.project ?? null,
+    ]);
   return JSON.stringify([
     orgId,
     r.agentId,
@@ -66,6 +82,18 @@ export function firstMessageControls(orgId: string, r: FirstMessageRequest): str
  * composer's narrower draft key is not the authority here.
  */
 export function firstMessageIntent(orgId: string, r: FirstMessageRequest): string {
+  if (isTargetRequest(r))
+    return JSON.stringify([
+      orgId,
+      r.target.extension,
+      r.target.targetKey,
+      r.message.text,
+      r.model ?? null,
+      r.effort ?? null,
+      r.mode ?? null,
+      r.deviceId ?? null,
+      r.project ?? null,
+    ]);
   const m = r.message;
   return JSON.stringify([
     orgId,
@@ -93,7 +121,7 @@ export function startFirstMessage(
   return {
     state: "sending",
     orgId,
-    agentId: r.agentId,
+    agentId: isTargetRequest(r) ? null : r.agentId,
     clientMessageId,
     intentKey: firstMessageIntent(orgId, r),
     serializedBody: serializeFirstMessage(r, clientMessageId),
@@ -101,7 +129,7 @@ export function startFirstMessage(
     conflict: false,
     message: { ...message, clientMessageId },
     deviceId: r.deviceId ?? null,
-    profile: r.permission.profile,
+    profile: isTargetRequest(r) ? null : r.permission.profile,
     controlsKey: firstMessageControls(orgId, r),
   };
 }

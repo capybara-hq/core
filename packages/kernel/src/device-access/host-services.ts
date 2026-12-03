@@ -120,8 +120,10 @@ function resolveAt(at: HostAt): Resolved {
     return { orgId: call.orgId, accountId: call.accountId, deviceId, call };
   }
   const person = personOf((at as Partial<DevicePersonScope>).person);
-  if (person === null) throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
-  return { ...person, deviceId, call: null };
+  // a handle bound to one device (a conversation target's call) reaches that device only
+  if (person === null || (person.deviceId !== undefined && person.deviceId !== deviceId))
+    throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
+  return { orgId: person.orgId, accountId: person.accountId, deviceId, call: null };
 }
 
 /**

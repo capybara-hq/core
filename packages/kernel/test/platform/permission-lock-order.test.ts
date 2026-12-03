@@ -473,7 +473,7 @@ describe("conversation deletion re-checks its prelude's subject", () => {
       return subject;
     }) as never);
     // the seeded agent has no version row (its view refuses); the owner check is not under test
-    vi.spyOn(conversations, "writable").mockResolvedValue({} as never);
+    vi.spyOn(conversations, "owned").mockResolvedValue({} as never);
     await expect(
       withOrgScope(f.orgId, () => conversations.remove(f.orgId, f.rootId, f.accountId)),
     ).rejects.toMatchObject({
@@ -630,7 +630,7 @@ describe("retention admission", () => {
     const f = await candidate();
     expect(await expire(f)).toBe(false);
     const service = k.app.get(ConversationsService);
-    vi.spyOn(service, "writable").mockResolvedValue({} as never);
+    vi.spyOn(service, "owned").mockResolvedValue({} as never);
     await withOrgScope(f.orgId, () => service.remove(f.orgId, f.conversationId, f.accountId));
     const work = await sql`SELECT id FROM capybara.retention_work
       WHERE kind = 'purge' AND target = ${f.conversationId} AND org_id = ${f.orgId}`.execute(raw);

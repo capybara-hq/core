@@ -45,3 +45,15 @@ describe("device-provider@1", () => {
     expect(DEVICE_PROVIDER_EXTENSION_POINT).toBe("device-provider@1");
   });
 });
+
+describe("conversation-target@1", () => {
+  it("is a multi, brokered, org-scoped point", () => {
+    expect(EXTENSION_POINTS["conversation-target"]).toMatchObject({
+      majors: [1],
+      cardinality: "multi",
+      brokered: true,
+      orgScoped: true,
+    });
+    expect(EXTENSION_POINTS["conversation-target"]?.selection).toBeUndefined();
+  });
+});

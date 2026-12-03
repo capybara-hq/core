@@ -464,6 +464,8 @@ describe("AppFrame（(app) 布局的 App Shell）", () => {
         groups: {
           groups: [
             {
+              key: "a1",
+              target: null,
               agent: {
                 id: "a1",
                 name: "研究助手",

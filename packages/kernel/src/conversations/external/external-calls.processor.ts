@@ -1,0 +1,139 @@
+import { OnWorkerEvent, Processor, WorkerHost } from "@nestjs/bullmq";
+import { Inject, Injectable, Module } from "@nestjs/common";
+import type { Job, Worker } from "bullmq";
+import { LockService } from "../../infra/lock/lock.service.js";
+import { runJob } from "../../infra/queue/run-job.js";
+import { LockedCron } from "../../infra/schedule/locked-cron.decorator.js";
+import { KERNEL_LOGGER } from "../../infra/tokens.js";
+import type { KernelLogger } from "../../log.js";
+import {
+  type EXTERNAL_CALL_JOBS,
+  EXTERNAL_CALLS_QUEUE,
+  type ExternalCall,
+  type ExternalCallJobData,
+} from "./external-calls.js";
+import {
+  ExternalConversationsModule,
+  ExternalConversationsService,
+} from "./external-conversations.service.js";
+
+/** Concurrent target calls per worker replica. */
+const CALL_CONCURRENCY = 8;
+
+/** The call each job name of the queue runs (`EXTERNAL_CALL_JOBS` the other way round). */
+const CALL_OF_JOB: Record<string, ExternalCall> = {
+  "external-start": "start",
+  "external-send": "send",
+  "external-answer": "answer",
+  "external-stop": "stop",
+  "external-deleted": "deleted",
+} satisfies Record<(typeof EXTERNAL_CALL_JOBS)[ExternalCall], ExternalCall>;
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * The consumer of {@link EXTERNAL_CALLS_QUEUE}: each owed target call
+ * ({@link ExternalConversationsService.deliver}), with whether this is its last attempt (then a
+ * failing call is dropped with a failed turn instead of failing the job). Worker role only
+ * (`ExternalCallWorkersModule`); built with `autorun: false`, started by the worker role after
+ * the extensions loaded (the providers are registered at their setup).
+ */
+@Injectable()
+@Processor(EXTERNAL_CALLS_QUEUE, { autorun: false, concurrency: CALL_CONCURRENCY })
+export class ExternalCallsProcessor extends WorkerHost<Worker<ExternalCallJobData>> {
+  private readonly stopping = new AbortController();
+
+  constructor(
+    @Inject(ExternalConversationsService)
+    private readonly external: Pick<ExternalConversationsService, "deliver">,
+    @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn" | "error">,
+  ) {
+    super();
+  }
+
+  async process(job: Job<ExternalCallJobData>): Promise<void> {
+    // only the queue's own jobs; anything else (a malformed add) is never run without its org
+    const d = job.data as Partial<ExternalCallJobData> | undefined;
+    if (
+      typeof d?.orgId !== "string" ||
+      d.orgId === "" ||
+      typeof d.conversationId !== "string" ||
+      d.conversationId === "" ||
+      CALL_OF_JOB[job.name] === undefined ||
+      CALL_OF_JOB[job.name] !== d.call
+    ) {
+      this.log.error("external call job ignored: not an owed call", {
+        jobId: job.id,
+        name: job.name,
+      });
+      return;
+    }
+    const last = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+    return runJob(EXTERNAL_CALLS_QUEUE, job, () =>
+      this.external.deliver(job.data, last, this.stopping.signal),
+    );
+  }
+
+  /** Starts consuming (worker role, after the extensions loaded). */
+  start(): void {
+    void this.worker.run().catch((err) => this.error(err));
+  }
+
+  /** Aborts the calls in flight (retried) and closes the worker. */
+  async close(): Promise<void> {
+    this.stopping.abort(new Error("replica stopping"));
+    await this.worker.close();
+  }
+
+  @OnWorkerEvent("failed")
+  failed(job: Job<ExternalCallJobData> | undefined, err: Error): void {
+    if (!job) return;
+    this.log.warn("external call failed; retrying", {
+      jobId: job.id,
+      conversationId: job.data.conversationId,
+      call: job.data.call,
+      attempt: job.attemptsMade,
+      error: errMsg(err),
+    });
+  }
+
+  @OnWorkerEvent("error")
+  error(err: Error): void {
+    this.log.error("external call worker error", { err });
+  }
+}
+
+/** The stall sweep's scheduler key and lock (no `:`). */
+export const EXTERNAL_CALLS_SWEEP_JOB = "external-calls-sweep";
+
+/**
+ * The external calls' stall sweep, every minute (a `@LockedCron`, once per tick across replicas,
+ * under `WorkerModule`): owes again the next delivery of every conversation stalled for longer
+ * than `EXTERNAL_STALL_MS` ({@link ExternalConversationsService.resumeStalled}).
+ */
+@Injectable()
+export class ExternalCallsSweepJob {
+  constructor(
+    @Inject(ExternalConversationsService)
+    private readonly external: Pick<ExternalConversationsService, "resumeStalled">,
+    @Inject(LockService) readonly lockService: LockService,
+    @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
+  ) {}
+
+  @LockedCron("* * * * *", { name: EXTERNAL_CALLS_SWEEP_JOB })
+  async sweep(signal?: AbortSignal): Promise<void> {
+    await this.runOnce(signal);
+  }
+
+  /** One sweep (the test seam): how many stalled conversations were owed again. */
+  runOnce(signal?: AbortSignal): Promise<number> {
+    return this.external.resumeStalled(signal);
+  }
+}
+
+/** The external calls' consumer and stall sweep; imported only by the worker role (`WorkerModule`). */
+@Module({
+  imports: [ExternalConversationsModule],
+  providers: [ExternalCallsProcessor, ExternalCallsSweepJob],
+  exports: [ExternalCallsProcessor],
+})
+export class ExternalCallWorkersModule {}

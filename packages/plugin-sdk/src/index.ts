@@ -1,4 +1,4 @@
-export const SDK_VERSION = "0.1.0-rc.99";
+export const SDK_VERSION = "0.1.0-rc.100";
 export * from "./agent-template.js";
 export * from "./agents-ctx.js";
 export * from "./avatar-presets.js";
@@ -12,6 +12,7 @@ export * from "./config-url-fetch.js";
 export * from "./connector.js";
 export * from "./connector-auth.js";
 export * from "./context.js";
+export * from "./conversation-target.js";
 export * from "./ctx.js";
 export * from "./define-extension.js";
 export { DEVICE_DEFAULT_STATE_PATH, DEVICE_DENIED_SECRET_PATHS } from "./device-denied-paths.js";

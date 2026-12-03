@@ -15,6 +15,7 @@ import type { KernelConfig } from "../config/schema.js";
 import { AttachmentsModule } from "../conversations/attachments.module.js";
 import { AttachmentCleanupJob } from "../conversations/attachments.service.js";
 import { EventLogModule } from "../conversations/event-log.js";
+import { ExternalCallWorkersModule } from "../conversations/external/external-calls.processor.js";
 import { PromptSuggestionsModule } from "../conversations/prompt-suggestions.js";
 import { TitlesModule } from "../conversations/titles.js";
 import { ExtensionEffectRelay } from "../ctx/durable-relay.js";
@@ -110,6 +111,8 @@ export class WorkerModule {
         TemplateConnectorsWorkersModule,
         // device service event deliveries (`cap-device-service-events`) and their 5-minute sweep
         DeviceServiceEventWorkersModule,
+        // owed conversation target calls (`cap-external-calls`)
+        ExternalCallWorkersModule,
         // the domains the fixed-period jobs call
         RuntimeModule,
         RunJobsModule,

@@ -33,6 +33,7 @@ import {
 } from "../runtime/hook-calls.js";
 import { UsageReportJobs, UsageReportJobsModule } from "../runtime/usage-report-jobs.js";
 import { HIDDEN_FORMAT_RE } from "../text.js";
+import { agentIdOf } from "./conversation-agent.js";
 import { type AppendEvent, EventLog, EventLogModule } from "./event-log.js";
 import { type ConversationEvent, typedInvocation } from "./events.js";
 import { resolveConversationOrg } from "./job-org.js";
@@ -252,6 +253,7 @@ export async function runTitleJob(
     .returning(["org_id", "account_id", "agent_id"])
     .executeTakeFirst();
   if (!claimed) return;
+  const agentId = agentIdOf(claimed);
   const started = await d.eventLog.latestOfType(conversationId, "run_started");
   const fallback: ModelRef | undefined = started?.payload.model;
   const signal = AbortSignal.any([
@@ -261,10 +263,9 @@ export async function runTitleJob(
   const scope: HookScope = {
     orgId: claimed.org_id,
     accountId: claimed.account_id,
-    agentId: claimed.agent_id,
+    agentId,
     agentVersion:
-      started?.payload.agentVersion ??
-      (await agentVersionOf(d.db, claimed.org_id, claimed.agent_id)),
+      started?.payload.agentVersion ?? (await agentVersionOf(d.db, claimed.org_id, agentId)),
     conversationId,
     runId: "",
   };

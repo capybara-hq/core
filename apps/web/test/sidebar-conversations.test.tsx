@@ -31,6 +31,8 @@ afterEach(() => {
 const conv = (id: string, agentId: string, title: string | null = null) => ({
   id,
   orgId: "o1",
+  kind: "chat" as const,
+  external: null,
   agentId,
   title,
   titleSource: null,
@@ -41,7 +43,7 @@ const conv = (id: string, agentId: string, title: string | null = null) => ({
   updatedAt: "2026-10-20T06:32:00.000Z",
 });
 type Row = ReturnType<typeof conv>;
-type Avatar = ConversationGroupsPage["groups"][number]["agent"]["profile"]["avatar"];
+type Avatar = NonNullable<ConversationGroupsPage["groups"][number]["agent"]>["profile"]["avatar"];
 const group = (
   agentId: string,
   name: string,
@@ -49,6 +51,8 @@ const group = (
   more = false,
   avatar: Avatar = { kind: "preset", id: "fox" },
 ) => ({
+  key: agentId,
+  target: null,
   agent: { id: agentId, name, profile: { avatar, updatedAt: "2026-10-20T06:32:00.000Z" } },
   latestAt: "2026-10-20T06:32:00.000Z",
   conversations: convs,
@@ -234,6 +238,68 @@ describe("useConversationGroups", () => {
     await userEvent.click(screen.getByRole("button", { name: "与 研究助手 新建会话" }));
     expect(router.push).toHaveBeenCalledWith("/?agent=a1");
     expect(calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  describe("a local agent's group (external conversations)", () => {
+    const ext = (id: string, title: string) => ({
+      ...conv(id, "x", title),
+      kind: "external" as const,
+      agentId: null as string | null,
+      external: {
+        extension: "local-agents",
+        targetKey: "claude-code",
+        label: "Claude Code",
+        state: "running" as const,
+      },
+      activity: "running" as "running" | "waiting" | null,
+    });
+    const targetGroup = (convs: ReturnType<typeof ext>[], more = false) => ({
+      key: "target/local-agents/claude-code",
+      agent: null,
+      target: { extension: "local-agents", targetKey: "claude-code", label: "Claude Code" },
+      latestAt: "2026-10-20T06:32:00.000Z",
+      conversations: convs,
+      more,
+    });
+    const GROUPS = "GET /api/v1/orgs/o1/conversations/groups";
+
+    it("is one group per target, named by its label, with its conversations as rows", async () => {
+      stubApi({
+        [GROUPS]: () =>
+          json(200, {
+            groups: [
+              group("a1", "研究助手", [conv("c1", "a1", "一")]),
+              targetGroup([ext("e1", "修复构建")]),
+            ],
+            next: null,
+          }),
+      });
+      show("o1", "/chat/e1");
+      const row = await screen.findByRole("link", { name: "修复构建" });
+      expect(row.getAttribute("href")).toBe("/chat/e1");
+      expect(row.getAttribute("aria-current")).toBe("page");
+      expect(screen.getByRole("button", { name: "Claude Code" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "研究助手" })).toBeTruthy();
+    });
+
+    it("More asks for the target's next conversations; ＋ picks the local agent", async () => {
+      const calls = stubApi({
+        [GROUPS]: () => json(200, { groups: [targetGroup([ext("e1", "一")], true)], next: null }),
+        "GET /api/v1/orgs/o1/conversations?target=local-agents%2Fclaude-code&after=e1": () =>
+          json(200, { conversations: [ext("e0", "二")], next: null }),
+      });
+      show("o1");
+      await screen.findByRole("link", { name: "一" });
+      await userEvent.click(within(section()).getByRole("button", { name: "显示更多" }));
+      expect(await screen.findByRole("link", { name: "二" })).toBeTruthy();
+      expect(
+        calls.some((c) =>
+          c.url.endsWith("/conversations?target=local-agents%2Fclaude-code&after=e1"),
+        ),
+      ).toBe(true);
+      await userEvent.click(screen.getByRole("button", { name: "与 Claude Code 新建会话" }));
+      expect(router.push).toHaveBeenCalledWith("/?agent=target%3Alocal-agents%3Aclaude-code");
+    });
   });
 
   it("reloads when its query is invalidated (a conversation's title changed)", async () => {

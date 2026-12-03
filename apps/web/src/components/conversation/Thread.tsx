@@ -83,6 +83,7 @@ import { useErrorMessage } from "../../lib/use-error-message";
 import { ApprovalCard } from "../ApprovalCard";
 import { ConnectCard, useConnectConnector } from "../ConnectCard";
 import { DeviceCodeCard } from "../DeviceCodeCard";
+import { ExternalRequestCard } from "../ExternalRequestCard";
 import { useSlotContributions } from "../extension-ui/ExtensionSlot";
 import { InitialPasswordReveal } from "../InitialPasswordReveal";
 import { InvitationLinkReveal } from "../InvitationLinkReveal";
@@ -975,6 +976,22 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
         );
       case "connect":
         return <ConnectCard orgId={orgId} item={e.item} />;
+      case "external-request":
+        return <ExternalRequestCard orgId={orgId} conversationId={conversationId} item={e.item} />;
+      case "external-turn":
+        // the target's own error text under the existing failed-run row
+        return (
+          <RunRow
+            status="failed"
+            parts={[]}
+            error={{
+              summary: t("external.turnFailed"),
+              ...(e.error !== "" ? { detail: e.error } : {}),
+            }}
+            facts={[]}
+            links={[]}
+          />
+        );
       case "card":
         return renderCard?.(e) ?? null;
       case "device-code":

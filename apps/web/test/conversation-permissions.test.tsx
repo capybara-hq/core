@@ -119,6 +119,7 @@ const homeRoutes = (devices: unknown = DEVICES) => ({
   "GET /api/v1/orgs/o1/models": () => json(200, MODELS),
   "GET /api/v1/orgs/o1/files/limits": () => json(200, LIMITS),
   "GET /api/v1/orgs/o1/devices": () => json(200, devices),
+  "GET /api/v1/orgs/o1/conversation-targets": () => json(200, { targets: [] }),
   ...noProjects(),
 });
 

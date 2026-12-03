@@ -13,6 +13,7 @@ import {
 } from "@capybara-hq/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AgentsService } from "../../src/agents/agents.service.js";
+import { agentIdOf } from "../../src/conversations/conversation-agent.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -176,11 +177,13 @@ async function putFile(
   const deviceId = await withOrgScope(orgId, () =>
     k.app.get(ConversationDevices).forTool(orgId, convId),
   );
-  const { agent_id: agentId } = await db
-    .selectFrom("conversations")
-    .select("agent_id")
-    .where("id", "=", convId)
-    .executeTakeFirstOrThrow();
+  const agentId = agentIdOf(
+    await db
+      .selectFrom("conversations")
+      .select("agent_id")
+      .where("id", "=", convId)
+      .executeTakeFirstOrThrow(),
+  );
   const holder = await setupConversationOn(raw, { orgId, agentId, accountId, deviceId });
   return managedUseOn(
     k,

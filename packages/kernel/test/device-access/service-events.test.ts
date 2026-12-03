@@ -210,10 +210,10 @@ it("delivers events in seq order to the handler", async () => {
 
   await release();
   await waitDelivered(deviceId, 3, "three events delivered");
+  const rows = await rowsOf(deviceId);
   expect(seen(deviceId)).toEqual(
     [1, 2, 3].map((seq) => ({ orgId, deviceId, accountId: ownerId, seq, body: `e${seq}` })),
   );
-  const rows = await rowsOf(deviceId);
   expect(rows.map((r) => [Number(r.seq), r.org_id, r.delivered_at !== null])).toEqual([
     [1, orgId, true],
     [2, orgId, true],

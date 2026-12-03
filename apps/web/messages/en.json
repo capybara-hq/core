@@ -209,6 +209,7 @@
       "queue_full": "The queue is full. Wait for queued messages to go out, or remove some.",
       "queue_item_not_found": "The queued message has already been sent or removed.",
       "read_only": "This is a sub-agent's conversation; it doesn't take messages.",
+      "external_read_only": "This conversation is with a local agent; it does not run here.",
       "project_file_unavailable": {
         "default": "A referenced project file is no longer available. Check that it still exists in the project, then remove it and try again.",
         "no_project": "This conversation has no device project, so it can't reference project files. Remove them, or start the conversation in a project."
@@ -219,6 +220,13 @@
         "empty": "A referenced conversation has no messages yet. Remove it and try again."
       },
       "reference_self": "A conversation can't reference itself. Remove that reference.",
+      "target_unavailable": "This local agent can't be used right now. Check that its plugin is on and the agent is set up on your device, then try again.",
+      "target_fields": "These options don't fit the chosen agent. Reload the page and try again.",
+      "target_device": "This local agent isn't set up on a device you can use. Add it on one of your devices, then try again.",
+      "external_ended": "The local agent never started this conversation. Start a new conversation.",
+      "external_fields": "A local agent's conversation takes text only. Remove attachments, references, skills and model changes, then send again.",
+      "request_not_found": "This request no longer exists. Reload the conversation.",
+      "request_answered": "This request has already been answered.",
       "connector_unavailable": {
         "default": "A connector in this message can't be used. Remove it and try again.",
         "not_found": "This connector no longer exists or is turned off",
@@ -1660,6 +1668,12 @@
       "failed": "Failed",
       "idle": "Idle"
     },
+    "external": {
+      "ended": "Ended",
+      "modelLocked": "A local agent keeps its own model and effort",
+      "answered": "Answered",
+      "turnFailed": "The local agent's turn failed"
+    },
     "stats": "Turn {n} · {elapsed} elapsed",
     "contextPct": "Context {n}%",
     "handoff": {
@@ -1708,6 +1722,10 @@
     },
     "deviceDeleted": "Device deleted",
     "pickEffort": "Effort",
+    "pickMode": "Mode",
+    "targetNotReady": "Not set up on this device",
+    "targetDeviceOnly": "The only device this local agent is on",
+    "targetNoFiles": "A local agent takes text only. Remove the attached files and send again.",
     "nextMessage": "Applies from the next message",
     "agentDefault": "agent default",
     "effort": {
@@ -1874,6 +1892,7 @@
       "open": "Open its conversation",
       "summary": "“{text}” with {profile} on {device}.",
       "summaryNoDevice": "“{text}” with {profile}, without a device.",
+      "summaryTarget": "“{text}” to a local agent on {device}.",
       "changed": "Your choices changed since: sending now starts a new request, and Retry original sends it as it was."
     },
     "composerMenu": {

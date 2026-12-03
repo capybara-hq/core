@@ -1,6 +1,7 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { AutomationRunTracker } from "../automations/run-tracker.js";
+import { agentIdOf } from "../conversations/conversation-agent.js";
 import { type AppendEvent, EventLog } from "../conversations/event-log.js";
 import type { ConversationEvent } from "../conversations/events.js";
 import { pauseQueueIn } from "../conversations/queue.js";
@@ -179,7 +180,7 @@ export class RunFinish {
           orgId: conv.org_id,
           conversationId: a.conversationId,
           runId: a.runId,
-          agentId: conv.agent_id,
+          agentId: agentIdOf(conv),
           agentVersion: run.agent_version,
           accountId: run.trigger_account_id,
           subject: conv.subject,

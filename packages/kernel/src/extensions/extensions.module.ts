@@ -31,6 +31,7 @@ import { OrgOverrides } from "./org-overrides.js";
 import { PluginGuides } from "./plugin-guides.js";
 import { PluginIcons } from "./plugin-icons.js";
 import { ExtensionPointDefaults } from "./point-defaults.js";
+import { ExtensionPointServingModule } from "./point-serving.js";
 import { ExtensionRegistryModule } from "./registry.js";
 import { SingleProviderGuard } from "./single-provider.js";
 import { ReplicaStatusStore } from "./sources.js";
@@ -47,6 +48,8 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
 @Module({
   imports: [
     ExtensionRegistryModule,
+    // one provider's candidacy for a point, shared with the conversation access check
+    ExtensionPointServingModule,
     TriggerEventsModule,
     InboxItemsModule,
     SuperAdminLockModule,

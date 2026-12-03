@@ -1,5 +1,31 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.164
+
+### Minor Changes
+
+- 27fcc44: Hold conversations with local agents on the web: the new conversation page picks a local agent
+  with its device and options, the conversation page renders the mirrored messages, activity,
+  requests (answered in place; more than two choices stack on compact) and turns, and the sidebar
+  groups them per target with their working and waiting state.
+
+### Patch Changes
+
+- Updated dependencies [27fcc44]
+  - @capybara-hq/kernel@0.1.0-rc.136
+
+## 0.1.0-rc.163
+
+### Patch Changes
+
+- 2b7245e: Provision individually authenticated database logins and scoped schema ownership for extensions.
+- de8ff1c: Refresh the official marketplace and sandbox build pins to the published Collab durable-effects
+  release. Verify the exact bootstrap packages and rehearse the enforcement cutover.
+- Updated dependencies [2b7245e]
+- Updated dependencies [838306d]
+- Updated dependencies [de8ff1c]
+  - @capybara-hq/kernel@0.1.0-rc.135
+
 ## 0.1.0-rc.162
 
 ### Patch Changes

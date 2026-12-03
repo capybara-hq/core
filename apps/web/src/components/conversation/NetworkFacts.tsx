@@ -115,7 +115,7 @@ function AskAdminDialog({
       requestNetworkHosts(orgId, {
         hosts,
         conversationId,
-        ...(agentId !== undefined ? { agentId } : {}),
+        ...(agentId !== undefined && agentId !== null ? { agentId } : {}),
         ...(note.trim() !== "" ? { note: note.trim() } : {}),
       }),
     invalidates: () => [],

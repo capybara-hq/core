@@ -14,7 +14,8 @@ export function orderAgents(
   const usable = new Set(agents.map((a) => a.id));
   const recent: string[] = [];
   for (const g of groups) {
-    if (usable.has(g.agent.id) && !recent.includes(g.agent.id)) recent.push(g.agent.id);
+    const id = g.agent?.id;
+    if (id !== undefined && usable.has(id) && !recent.includes(id)) recent.push(id);
   }
   const rank = new Map(recent.map((id, i) => [id, i]));
   const ordered = [...agents].sort((a, b) => {

@@ -423,7 +423,8 @@ export class UsageReporter {
       purpose: p.purpose ?? "step",
       orgId: row.org_id,
       accountId: row.trigger_account_id ?? row.account_id,
-      agentId: row.agent_id,
+      // an external conversation has no agent (and records no usage: it never calls a model)
+      ...(row.agent_id !== null && { agentId: row.agent_id }),
       conversationId,
       // a sub-agent's calls report "chat" (spec §11: the SDK union is not widened)
       conversationKind: row.kind === "eval" ? "eval" : "chat",

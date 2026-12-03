@@ -6,6 +6,7 @@ import type {
 import {
   type AgentsCtx,
   type AvailableHook,
+  CONVERSATION_TARGET_EXTENSION_POINT,
   type ConversationsCtx,
   CtxReadError,
   DEVICE_PROVIDER_EXTENSION_POINT,
@@ -57,6 +58,8 @@ import type { Redis } from "ioredis";
 import type { Kysely } from "kysely";
 import type { TriggerEventsService } from "../automations/events/trigger-events.service.js";
 import { conversationTopic } from "../conversations/event-log.js";
+import { checkExternalText } from "../conversations/external/external-calls.js";
+import type { ExternalConversationsBackend } from "../conversations/external/external-conversations.service.js";
 import { pluginSchemaName } from "../db/extension-db.js";
 import { kernelDb } from "../db/kernel-schema.js";
 import type { DeviceAccessService } from "../device-access/device-access.service.js";
@@ -193,6 +196,12 @@ export interface KernelDeps {
    * found at the time of use like `inbox`. Absent, or resolving to undefined: those calls reject.
    */
   pluginReads?: () => PluginReadsBackend | undefined;
+  /**
+   * What `ctx.conversations`' external methods call through (`ExternalConversationsService`),
+   * found at the time of use like `inbox`. Absent, or resolving to undefined: those calls reject
+   * (`streamExternalText` drops its hint).
+   */
+  externalConversations?: () => ExternalConversationsBackend | undefined;
   runWorkers: boolean;
   /** 内核 logger（`debug` 可选：插件 Logger 没有它，测试可不给）。 */
   log: Logger & { debug?(msg: string, fields?: Record<string, unknown>): void };
@@ -982,25 +991,71 @@ export function createExtensionContext(
         },
       } satisfies AgentsCtx)
     : undefined;
-  const conversationsApi: ConversationsCtx | undefined = perms.conversations
-    ? ({
-        bySubject: async (args) => {
-          const a = readArgs(args);
-          const s = a.subject as { kind?: unknown; id?: unknown } | null;
-          if (
-            typeof s !== "object" ||
-            s === null ||
-            typeof s.kind !== "string" ||
-            s.kind === "" ||
-            typeof s.id !== "string" ||
-            s.id === ""
-          )
-            throw new CtxReadError("invalid_args", "subject needs a kind and an id");
-          const subject = { kind: s.kind, id: s.id };
-          return withOrgScope(a.orgId, () => readsBackend().bySubject(name, a.orgId, subject));
-        },
-      } satisfies ConversationsCtx)
-    : undefined;
+  // bySubject needs `permissions.conversations`; the external-conversation methods belong to a
+  // `conversation-target@1` provider, on its own conversations only (the backend checks that and
+  // that it serves the org); every call runs in the named org's scope
+  const providesTarget = manifest.provides.includes(CONVERSATION_TARGET_EXTENSION_POINT);
+  const externalBackend = (): ExternalConversationsBackend => {
+    if (!providesTarget) deny(`provides ${CONVERSATION_TARGET_EXTENSION_POINT}`);
+    const b = deps.externalConversations?.();
+    if (!b) throw new Error("External conversations are not available in this process.");
+    return b;
+  };
+  const conversationsApi: ConversationsCtx | undefined =
+    perms.conversations || providesTarget
+      ? ({
+          bySubject: async (args) => {
+            if (!perms.conversations) deny("permissions.conversations");
+            const a = readArgs(args);
+            const s = a.subject as { kind?: unknown; id?: unknown } | null;
+            if (
+              typeof s !== "object" ||
+              s === null ||
+              typeof s.kind !== "string" ||
+              s.kind === "" ||
+              typeof s.id !== "string" ||
+              s.id === ""
+            )
+              throw new CtxReadError("invalid_args", "subject needs a kind and an id");
+            const subject = { kind: s.kind, id: s.id };
+            return withOrgScope(a.orgId, () => readsBackend().bySubject(name, a.orgId, subject));
+          },
+          appendExternal: async (args) => {
+            const b = externalBackend();
+            const a = readArgs(args);
+            return withOrgScope(a.orgId, () =>
+              b.appendExternal(name, {
+                orgId: a.orgId,
+                conversationId: a.conversationId as string,
+                events: a.events,
+              }),
+            );
+          },
+          setExternalState: async (args) => {
+            const b = externalBackend();
+            const a = readArgs(args);
+            return withOrgScope(a.orgId, () =>
+              b.setExternalState(name, {
+                orgId: a.orgId,
+                conversationId: a.conversationId as string,
+                state: a.state,
+              }),
+            );
+          },
+          streamExternalText: (args) => {
+            const b = externalBackend();
+            // checked now (a wrong call throws); the publish is a hint, its failure only logged
+            const a = checkExternalText(args);
+            void withOrgScope(a.orgId, () => b.streamExternalText(name, a)).catch((err) =>
+              deps.log.warn("external partial text failed", {
+                plugin: name,
+                conversationId: a.conversationId,
+                err,
+              }),
+            );
+          },
+        } satisfies ConversationsCtx)
+      : undefined;
   const peopleApi: PeopleCtx | undefined = perms.people
     ? ({
         get: async (args) => {

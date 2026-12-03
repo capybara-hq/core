@@ -154,7 +154,7 @@ Computed child-first FK layers for direct org and simple parent-owned rows only.
 | `conversation_files` | org_id = O | Remove in bounded dependency order after drains. |
 | `conversation_queue` | conversation_id IN (SELECT id FROM conversations WHERE org_id=O) | Remove before parent, after obligations. |
 | `conversation_tool_grants` | conversation_id IN (SELECT id FROM conversations WHERE org_id=O) | Remove before parent, after obligations. |
-| `conversations` | org_id = O | Delegate root tree purge. Lock, drain, remove leaves first. |
+| `conversations` | org_id = O | Delegate root tree purge. Lock, drain, remove leaves first. 0227 columns: `external` (target extension, key, label and start options; target config, no personal data), `external_state` and `external_delivered_seq` (operational) are row-scoped with no FK and go with the row, like `title`; `agent_id` became nullable with its FK unchanged. Account erasure tombstones an external root through `markDeleted`, which also owes `deleted` to the target; no new rule. |
 | `deployment_settings` | none | Retain account or deployment resource. No org-owned row selection. |
 | `device_conversation_notices` | org_id = O | Confirm delivery or contractual recovery expiry before deleting. |
 | `device_defaults` | org_id = O | Remove in bounded dependency order after drains. |

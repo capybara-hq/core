@@ -1566,6 +1566,7 @@ const NEW_CHAT = {
   "GET /api/v1/orgs/o1/agents": () => json(200, AGENTS),
   "GET /api/v1/orgs/o1/models": () => json(200, MODELS),
   "GET /api/v1/orgs/o1/devices": () => json(200, DEVICES),
+  "GET /api/v1/orgs/o1/conversation-targets": () => json(200, { targets: [] }),
   ...noProjects(),
   "GET /api/v1/orgs/o1/conversations/groups": () => json(200, { groups: [], next: null }),
 };
@@ -2236,5 +2237,266 @@ describe("automations on the conversation page", () => {
     // read with the first paint on the server, not again in the browser
     expect(calls.some((c) => c.url === `${SCHED}?conversationId=c1`)).toBe(true);
     expect(browser.some((c) => c.url.startsWith(SCHED))).toBe(false);
+  });
+});
+
+describe("an external conversation (a local agent's, local agents spec Part 2)", () => {
+  const external = (state: "running" | "waiting" | "idle" | "ended" = "running") =>
+    CONV("c1", {
+      kind: "external",
+      agentId: null,
+      deviceId: "d1",
+      external: {
+        extension: "local-agents",
+        targetKey: "claude-code",
+        label: "Claude Code",
+        state,
+      },
+    });
+  const O = "o1";
+  const x = (seq: number, type: string, payload: unknown) => ev(seq, type, payload, null);
+  const options = [
+    { id: "yes", label: { zh: "允许", en: "Allow" } },
+    { id: "no", label: { zh: "拒绝", en: "Deny" } },
+  ];
+  const log = [
+    x(1, "external_user_message", {
+      messageId: "u1",
+      text: "fix the bug",
+      interrupt: false,
+      deliverySeq: 1,
+    }),
+    x(2, "external_activity", { activityId: "a1", title: "Run tests", status: "running" }),
+    x(3, "external_activity", {
+      activityId: "a1",
+      title: "Run tests",
+      status: "done",
+      detail: "12 passed",
+    }),
+    x(4, "external_activity", { activityId: "a2", title: "Edit app.ts", status: "done" }),
+    x(5, "external_message", { messageId: "m1", role: "assistant", text: "Fixed it." }),
+    x(6, "external_request", {
+      requestId: "q1",
+      title: "Run rm -rf build?",
+      detail: "in /tmp",
+      options,
+    }),
+  ];
+  const apiExternal = (
+    state: "running" | "waiting" | "idle" | "ended" = "running",
+    events: ConversationEventLike[] = log,
+    extra: Record<string, (c: Call) => Response | Promise<Response>> = {},
+  ) =>
+    stubApi({
+      [`GET ${BASE}`]: () => json(200, external(state)),
+      [`GET ${BASE}/events`]: () => json(200, { events }),
+      [`GET /api/v1/orgs/${O}/agents`]: () => json(200, AGENTS),
+      [`GET /api/v1/orgs/${O}/models`]: () => json(200, MODELS),
+      [`GET ${BASE}/queue`]: () => json(200, { items: [], paused: false }),
+      [`GET ${BASE}/tools`]: () => json(200, { tools: [] }),
+      [`GET ${BASE}/files`]: () => json(200, { files: [], next: null }),
+      [`GET ${BASE}/device`]: () => json(200, { device: null }),
+      "GET /api/v1/orgs/o1/ui/contributions": () => json(200, { items: [] }),
+      "GET /api/v1/orgs/o1/files/limits": () => json(200, LIMITS),
+      ...extra,
+    });
+  type ConversationEventLike = ReturnType<typeof ev>;
+
+  it("draws the thread as a Capybara agent's: bubble, one process block, prose, the request", async () => {
+    apiExternal();
+    const { container } = await renderChat("en");
+    await screen.findByText("fix the bug");
+    expect(
+      screen.getByText("fix the bug").closest("[data-entry]")?.getAttribute("data-entry"),
+    ).toBe("user");
+    // the two activities between the messages are one collapsed block, updated in place
+    const blocks = container.querySelectorAll('[data-entry="process"]');
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]?.getAttribute("data-tool-status")).toBe("done done");
+    expect(screen.getByText("Fixed it.").closest("[data-entry]")?.getAttribute("data-entry")).toBe(
+      "prose",
+    );
+    // the request: its options are buttons in the page's language
+    expect(screen.getByText("Run rm -rf build?")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Allow" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
+  });
+
+  it("names the target in the title bar path and the state in the meta line; the status is announced", async () => {
+    apiExternal("waiting");
+    const { container } = await renderChat("en");
+    await screen.findByText("fix the bug");
+    const bar = container.querySelector('[data-part="title-bar"]') as HTMLElement;
+    expect(within(bar).getByText("Claude Code")).toBeTruthy();
+    expect(screen.getByText(`Claude Code · ${en.chat.status.waiting}`)).toBeTruthy();
+    expect(container.querySelector('[role="status"][data-part="run-announce"]')?.textContent).toBe(
+      en.chat.status.waiting,
+    );
+  });
+
+  it("settles the live block from the reported state: running keeps it going, idle finishes it", async () => {
+    apiExternal("running", [
+      log[0] as never,
+      x(2, "external_activity", { activityId: "a1", title: "Run tests", status: "running" }),
+    ]);
+    const { container } = await renderChat("en");
+    await screen.findByText("fix the bug");
+    expect(container.querySelector('[data-entry="process"]')?.getAttribute("data-state")).toBe(
+      "running",
+    );
+    cleanup();
+    apiExternal("idle", [
+      log[0] as never,
+      x(2, "external_activity", { activityId: "a1", title: "Run tests", status: "done" }),
+    ]);
+    const idle = await renderChat("en");
+    await screen.findByText("fix the bug");
+    expect(idle.container.querySelector('[data-entry="process"]')?.getAttribute("data-state")).toBe(
+      "finished",
+    );
+  });
+
+  it("answers a request through the route and then reads the chosen option", async () => {
+    const calls = apiExternal("waiting", log, {
+      [`POST ${BASE}/external-requests/q1`]: () =>
+        json(202, {
+          event: x(7, "external_request_answered", {
+            requestId: "q1",
+            optionId: "yes",
+            byAccountId: "a1",
+          }),
+        }),
+    });
+    await renderChat("en");
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Allow" }));
+    const sent = posts(calls, `${BASE}/external-requests/q1`);
+    expect(sent).toHaveLength(1);
+    expect(bodyOf(sent[0] as Call)).toEqual({ optionId: "yes" });
+    await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Allow" })).toBeNull());
+    expect(document.querySelector('[data-part="question-done"]')?.textContent).toContain("Allow");
+  });
+
+  it("zh: the request's buttons use the zh labels", async () => {
+    apiExternal("waiting");
+    await renderChat("zh");
+    expect(await screen.findByRole("button", { name: "允许" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "拒绝" })).toBeTruthy();
+  });
+
+  it("a 409 conversation.request_answered shows the request answered", async () => {
+    apiExternal("waiting", log, {
+      [`POST ${BASE}/external-requests/q1`]: () =>
+        json(409, { error: { code: "conversation.request_answered", message: "answered" } }),
+    });
+    await renderChat("en");
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Deny" }));
+    await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Deny" })).toBeNull());
+    expect(document.querySelector('[data-part="question-done"]')?.textContent).toContain(
+      en.chat.external.answered,
+    );
+  });
+
+  it("a request answered in the log reads answered with the option, with no buttons", async () => {
+    apiExternal("running", [
+      ...log,
+      x(7, "external_request_answered", { requestId: "q1", optionId: "no", byAccountId: "a1" }),
+    ]);
+    await renderChat("en");
+    await screen.findByText("Run rm -rf build?");
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(document.querySelector('[data-part="question-done"]')?.textContent).toContain("Deny");
+  });
+
+  it("a failed turn is the error divider with the target's error text", async () => {
+    apiExternal("idle", [
+      log[0] as never,
+      x(2, "external_turn", { state: "failed", error: "the agent crashed" }),
+    ]);
+    const { container } = await renderChat("en");
+    await screen.findByText("fix the bug");
+    const row = container.querySelector('[data-entry="external-turn"]') as HTMLElement;
+    expect(row.textContent).toContain(en.chat.external.turnFailed);
+    // the target's own text stays behind the raw-error toggle, as every failure's does
+    await userEvent.setup().click(within(row).getByRole("button", { name: "Raw error" }));
+    expect(row.textContent).toContain("the agent crashed");
+  });
+
+  it("streams a message from external_draft frames until the stored message replaces it", async () => {
+    apiExternal("running", [log[0] as never]);
+    const { container } = await renderChat("en");
+    await screen.findByText("fix the bug");
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    act(() => es.emit("external_draft", { messageId: "m1", text: "Hel" }));
+    expect(screen.getByText("Hel").closest("[data-entry]")?.getAttribute("data-streaming")).toBe(
+      "true",
+    );
+    act(() => es.emit("external_draft", { messageId: "m1", text: "Hello wor" }));
+    expect(screen.getByText("Hello wor")).toBeTruthy();
+    act(() =>
+      es.emit(
+        "event",
+        x(2, "external_message", { messageId: "m1", role: "assistant", text: "Hello world" }),
+      ),
+    );
+    expect(screen.getByText("Hello world")).toBeTruthy();
+    expect(screen.queryByText("Hello wor")).toBeNull();
+    expect(container.querySelectorAll('[data-entry="prose"]')).toHaveLength(1);
+    expect(container.querySelector("[data-streaming]")).toBeNull();
+  });
+
+  it("a state change frame reads the row again", async () => {
+    let state: "running" | "idle" = "running";
+    apiExternal("running", [log[0] as never], {
+      [`GET ${BASE}`]: () => json(200, external(state)),
+    });
+    await renderChat("en");
+    await screen.findByText("fix the bug");
+    expect(screen.getByRole("button", { name: en.chat.stop })).toBeTruthy();
+    state = "idle";
+    act(() => FakeEventSource.instances[0]?.emit("changed", { what: "external_state" }));
+    await vi.waitFor(() => expect(screen.queryByRole("button", { name: en.chat.stop })).toBeNull());
+    expect(document.querySelector('[role="status"][data-part="run-announce"]')?.textContent).toBe(
+      en.chat.status.idle,
+    );
+  });
+
+  it("Stop posts the abort route", async () => {
+    const calls = apiExternal("running", [log[0] as never], {
+      [`POST ${BASE}/abort`]: () => json(202, { runId: null }),
+    });
+    await renderChat("en");
+    await userEvent.setup().click(await screen.findByRole("button", { name: en.chat.stop }));
+    await vi.waitFor(() => expect(posts(calls, `${BASE}/abort`)).toHaveLength(1));
+  });
+
+  it("the composer takes text only: + is disabled, the model is shown locked, not chosen", async () => {
+    apiExternal("idle", [log[0] as never]);
+    const { container } = await renderChat("en");
+    await screen.findByText("fix the bug");
+    const bar = container.querySelector('[data-part="composer"]') as HTMLElement;
+    expect(bar.querySelector(".cb-composer-attach")?.hasAttribute("disabled")).toBe(true);
+    expect(within(bar).queryByRole("button", { name: /Switch model/ })).toBeNull();
+    expect([...bar.querySelectorAll('[data-locked="true"]')].map((e) => e.textContent)).toContain(
+      "Claude Code",
+    );
+  });
+
+  it.each([
+    ["conversation.external_ended", 409],
+    ["conversation.external_read_only", 409],
+    ["conversation.target_unavailable", 409],
+  ] as const)("sending refused with %s shows its copy", async (code, status) => {
+    apiExternal("idle", [log[0] as never], {
+      [`POST ${BASE}/messages`]: () => json(status, { error: { code, message: "x" } }),
+    });
+    await renderChat("en");
+    await screen.findByText("fix the bug");
+    typeComposer("hello");
+    sendComposer();
+    const name = code.split(".")[1] as
+      | "external_ended"
+      | "external_read_only"
+      | "target_unavailable";
+    await screen.findByText(en.errors.conversation[name]);
   });
 });

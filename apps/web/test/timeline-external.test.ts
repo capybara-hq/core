@@ -1,0 +1,164 @@
+import { describe, expect, it } from "vitest";
+import type { ConversationEvent } from "../src/lib/conversations";
+import { groupProcess, type ProcessEntry } from "../src/lib/process";
+import {
+  buildExternalTimeline,
+  settleExternalBlocks,
+  withExternalDrafts,
+} from "../src/lib/timeline-external";
+
+let at = Date.parse("2026-12-03T10:00:00.000Z");
+function ev(seq: number, type: string, payload: unknown, afterMs = 1000): ConversationEvent {
+  at += afterMs;
+  return {
+    conversationId: "c1",
+    seq,
+    type,
+    payload,
+    runId: null,
+    createdAt: new Date(at).toISOString(),
+  } as ConversationEvent;
+}
+const user = (seq: number, id: string, text: string) =>
+  ev(seq, "external_user_message", { messageId: id, text, interrupt: false, deliverySeq: seq });
+const msg = (seq: number, id: string, text: string) =>
+  ev(seq, "external_message", { messageId: id, role: "assistant", text });
+const act = (seq: number, id: string, title: string, status: string, detail?: string) =>
+  ev(seq, "external_activity", {
+    activityId: id,
+    title,
+    status,
+    ...(detail === undefined ? {} : { detail }),
+  });
+const options = [
+  { id: "yes", label: { zh: "允许", en: "Allow" } },
+  { id: "no", label: { zh: "拒绝", en: "Deny" } },
+];
+
+describe("buildExternalTimeline", () => {
+  it("maps a person's message to a user entry and the target's message to prose", () => {
+    const entries = buildExternalTimeline([user(1, "u1", "fix it"), msg(2, "m1", "Done")]);
+    expect(entries).toEqual([
+      expect.objectContaining({ kind: "user", text: "fix it", seq: 1, files: [], attachments: [] }),
+      expect.objectContaining({
+        kind: "prose",
+        text: "Done",
+        streaming: false,
+        narration: false,
+        key: "ext-msg:m1",
+      }),
+    ]);
+  });
+
+  it("makes one tools row per activity and updates it in place by activityId", () => {
+    const entries = buildExternalTimeline([
+      act(1, "a1", "Run tests", "running"),
+      act(2, "a2", "Edit file", "running"),
+      act(3, "a1", "Run tests", "done", "12 passed"),
+      act(4, "a2", "Edit file", "failed", "permission denied\nsecond line"),
+    ]);
+    expect(entries.map((e) => e.kind)).toEqual(["tools", "tools"]);
+    const [first, second] = entries.map((e) => (e.kind === "tools" ? e.rows[0] : undefined));
+    expect(first?.row).toMatchObject({
+      id: "a1",
+      name: "Run tests",
+      status: "done",
+      durationMs: 2000,
+      detail: { output: "12 passed" },
+    });
+    expect(second?.row).toMatchObject({
+      status: "failed",
+      error: "permission denied",
+      detail: { errorText: "permission denied\nsecond line" },
+    });
+  });
+
+  it("cancels an activity still running when the turn ends", () => {
+    const entries = buildExternalTimeline([
+      act(1, "a1", "Run tests", "running"),
+      ev(2, "external_turn", { state: "ended" }),
+    ]);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ kind: "tools", rows: [{ row: { status: "cancelled" } }] });
+  });
+
+  it("maps a request with its options and fills the answer from external_request_answered", () => {
+    const open = buildExternalTimeline([
+      ev(1, "external_request", { requestId: "q1", title: "Run rm?", detail: "in /tmp", options }),
+    ]);
+    expect(open[0]).toMatchObject({
+      kind: "external-request",
+      item: { requestId: "q1", title: "Run rm?", detail: "in /tmp", options, answered: null },
+    });
+    const done = buildExternalTimeline([
+      ev(1, "external_request", { requestId: "q1", title: "Run rm?", options }),
+      ev(2, "external_request_answered", { requestId: "q1", optionId: "yes", byAccountId: "a1" }),
+    ]);
+    expect(done[0]).toMatchObject({
+      kind: "external-request",
+      item: { answered: { optionId: "yes", byAccountId: "a1" } },
+    });
+  });
+
+  it("maps a failed turn to the error divider and an ended turn to nothing", () => {
+    const entries = buildExternalTimeline([
+      ev(1, "external_turn", { state: "failed", error: "agent crashed" }),
+      ev(2, "external_turn", { state: "ended" }),
+    ]);
+    expect(entries).toEqual([
+      expect.objectContaining({ kind: "external-turn", error: "agent crashed" }),
+    ]);
+  });
+});
+
+describe("withExternalDrafts", () => {
+  it("adds a streaming prose under the key its stored message will have", () => {
+    const base = buildExternalTimeline([user(1, "u1", "hi")]);
+    expect(withExternalDrafts(base, {})).toBe(base);
+    const shown = withExternalDrafts(base, { m1: "Hel" });
+    expect(shown.at(-1)).toMatchObject({
+      kind: "prose",
+      key: "ext-msg:m1",
+      text: "Hel",
+      streaming: true,
+    });
+    // the stored message takes the draft's place with the same key
+    const stored = buildExternalTimeline([user(1, "u1", "hi"), msg(2, "m1", "Hello")]);
+    expect(stored.at(-1)?.key).toBe("ext-msg:m1");
+  });
+});
+
+describe("process blocks of an external thread", () => {
+  const log = [
+    user(1, "u1", "go"),
+    act(2, "a1", "Read", "done"),
+    act(3, "a2", "Edit", "running"),
+    act(4, "a2", "Edit", "done"),
+    msg(5, "m1", "Edited"),
+    act(6, "a3", "Test", "running"),
+  ];
+  const grouped = () => groupProcess(buildExternalTimeline(log));
+
+  it("groups the activities between messages into one block each", () => {
+    const blocks = grouped().filter((e): e is ProcessEntry => e.kind === "process");
+    expect(blocks.map((b) => b.steps.length)).toEqual([2, 1]);
+  });
+
+  it("settles the blocks from the reported state, with the time the activities took", () => {
+    const running = settleExternalBlocks(grouped(), "running");
+    const [a, b] = running.filter((e): e is ProcessEntry => e.kind === "process");
+    expect(a).toMatchObject({ state: "finished", clock: null });
+    expect(a?.durationMs).toBe(2000);
+    expect(b).toMatchObject({ state: "running", durationMs: null });
+    expect(b?.clock?.resumedAt).toBeGreaterThan(0);
+    const waiting = settleExternalBlocks(grouped(), "waiting");
+    expect(waiting.filter((e): e is ProcessEntry => e.kind === "process").at(-1)).toMatchObject({
+      state: "waiting",
+      clock: null,
+    });
+    const idle = settleExternalBlocks(grouped(), "idle");
+    expect(idle.filter((e): e is ProcessEntry => e.kind === "process").map((x) => x.state)).toEqual(
+      ["finished", "finished"],
+    );
+  });
+});

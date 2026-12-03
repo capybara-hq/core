@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   type FirstMessageAttempt,
   failureOutcome,
+  firstMessageControls,
   firstMessageIntent,
   isRecoverable,
   recoverableFor,
@@ -12,9 +13,13 @@ import {
   startFirstMessage,
 } from "../src/components/conversation/first-message-attempt";
 import { ApiClientError } from "../src/lib/api";
-import type { FirstMessageRequest } from "../src/lib/conversations";
+import type {
+  AgentFirstMessageRequest,
+  FirstMessageRequest,
+  TargetFirstMessageRequest,
+} from "../src/lib/conversations";
 
-const request = (over: Partial<FirstMessageRequest> = {}): FirstMessageRequest => ({
+const request = (over: Partial<AgentFirstMessageRequest> = {}): AgentFirstMessageRequest => ({
   agentId: "ag1",
   message: { text: "go" },
   permission: { profile: "approve-for-me" },
@@ -29,7 +34,7 @@ describe("first-message intent: what makes it the same logical request", () => {
   it("ignores nothing the person chose: profile, consent, device, project, model and effort all count", () => {
     const base = firstMessageIntent("o1", request());
     expect(firstMessageIntent("o1", request())).toBe(base);
-    const changes: FirstMessageRequest[] = [
+    const changes: AgentFirstMessageRequest[] = [
       request({ permission: { profile: "request-approval" } }),
       request({ permission: { profile: "full-access", consentScopeRevision: "scope-2" } }),
       request({ deviceId: "d2" }),
@@ -130,5 +135,57 @@ describe("the attempt lifecycle", () => {
         firstMessageIntent("o1", request({ permission: { profile: "request-approval" } })),
       ),
     ).toBeUndefined();
+  });
+});
+
+describe("a first message to a local agent", () => {
+  const toTarget = (over: Partial<TargetFirstMessageRequest> = {}): TargetFirstMessageRequest => ({
+    target: { extension: "agent-codex", targetKey: "codex" },
+    message: { text: "go" },
+    deviceId: "d1",
+    model: "m1",
+    mode: "plan",
+    ...over,
+  });
+
+  it("every choice makes another logical request, and it is not an agent's", () => {
+    const base = firstMessageIntent("o1", toTarget());
+    expect(firstMessageIntent("o1", toTarget())).toBe(base);
+    const changes: TargetFirstMessageRequest[] = [
+      toTarget({ target: { extension: "agent-codex", targetKey: "other" } }),
+      toTarget({ target: { extension: "agent-x", targetKey: "codex" } }),
+      toTarget({ message: { text: "go!" } }),
+      toTarget({ deviceId: "d2" }),
+      toTarget({ project: "core" }),
+      toTarget({ model: "m2" }),
+      toTarget({ effort: "high" }),
+      toTarget({ mode: "build" }),
+    ];
+    for (const changed of changes) expect(firstMessageIntent("o1", changed)).not.toBe(base);
+    expect(firstMessageIntent("o1", request())).not.toBe(base);
+  });
+
+  it("starts an attempt without an agent or a profile, with the target body frozen", () => {
+    const a = startFirstMessage("o1", toTarget(), composed, "id-1");
+    expect(a.agentId).toBeNull();
+    expect(a.profile).toBeNull();
+    expect(a.deviceId).toBe("d1");
+    expect(JSON.parse(a.serializedBody)).toMatchObject({
+      target: { extension: "agent-codex", targetKey: "codex" },
+      message: { text: "go", clientMessageId: "id-1" },
+      deviceId: "d1",
+      model: "m1",
+      mode: "plan",
+    });
+    expect(JSON.parse(a.serializedBody)).not.toHaveProperty("permission");
+    // an unanswered send is the same request again
+    const lost = settleFirstMessage(a, { error: network() });
+    expect(recoverableFor([lost], firstMessageIntent("o1", toTarget()))).toBe(lost);
+  });
+
+  it("a changed pick changes the controls the page compares", () => {
+    const a: FirstMessageRequest = toTarget();
+    const b: FirstMessageRequest = toTarget({ mode: "build" });
+    expect(firstMessageControls("o1", a)).not.toBe(firstMessageControls("o1", b));
   });
 });

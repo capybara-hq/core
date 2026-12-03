@@ -58,6 +58,8 @@ export const keys = {
         "agentTemplateDeletePreview",
         id,
       ],
+      /** The local agents (conversation targets) the person can start a conversation with. */
+      conversationTargets: (): readonly unknown[] => [...all, "conversationTargets"],
       /** The person's devices in the org. */
       devices: (): readonly unknown[] => [...all, "devices"],
       /** One of the person's devices. */

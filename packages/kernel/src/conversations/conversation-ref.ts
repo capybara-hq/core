@@ -23,7 +23,7 @@ export interface ConversationRefSource {
   id: string;
   /** The title at send time; null: untitled. */
   title: string | null;
-  /** The name of the conversation's agent. */
+  /** The name of the conversation's agent; an external conversation's target label. */
   agentName: string;
   /** When the conversation was last active (its `updated_at`). */
   lastActiveAt: Date;
@@ -102,9 +102,14 @@ export function conversationRefText(src: ConversationRefSource): string {
  * no nested blocks), an `assistant_message`'s text blocks (no thinking, tool calls or results).
  * A skill invocation contributes what the person typed (`/name args`), never the rendered skill
  * in `content[0]`; a template sub-agent's skill (or its notice) contributes nothing, like
- * `caseTitle` (evals/sets.service.ts).
+ * `caseTitle` (evals/sets.service.ts). An external conversation's `external_user_message` and
+ * `external_message` contribute their text (local agents spec Part 2).
  */
 export function refMessageText(type: string, payload: unknown): string {
+  if (type === "external_user_message" || type === "external_message") {
+    const text = (payload as { text?: unknown } | null)?.text;
+    return typeof text === "string" ? text.trim() : "";
+  }
   const content = (payload as { content?: unknown } | null)?.content;
   if (!Array.isArray(content)) return "";
   const textOf = (b: unknown): string | undefined => {

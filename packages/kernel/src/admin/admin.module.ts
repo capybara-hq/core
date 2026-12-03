@@ -2,6 +2,7 @@ import { Module } from "@nestjs/common";
 import { CatalogModule } from "../catalog/catalog.module.js";
 import { TemplateConnectorsQueueModule } from "../catalog/template-connector-jobs.js";
 import { ChannelsModule } from "../channels/channels.module.js";
+import { ExternalConversationsModule } from "../conversations/external/external-conversations.service.js";
 import { PromptSuggestionsModule } from "../conversations/prompt-suggestions.js";
 import { TitlesModule } from "../conversations/titles.js";
 import { DeviceServiceEventsModule } from "../device-access/service-events.js";
@@ -67,6 +68,8 @@ import { AdminUsageService } from "./usage.service.js";
     TemplateConnectorsQueueModule,
     // the device service events queue the overview counts
     DeviceServiceEventsModule,
+    // the external conversation calls queue the overview counts
+    ExternalConversationsModule,
     // the price table of the usage aggregate
     ModelsModule,
   ],

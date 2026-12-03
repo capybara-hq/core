@@ -121,6 +121,7 @@ const routes = (agents: unknown = AGENTS, groups: unknown = GROUPS) => ({
   [`GET ${ORG}/agents`]: () => json(200, agents),
   [`GET ${ORG}/models`]: () => json(200, MODELS),
   [`GET ${ORG}/devices`]: () => json(200, DEVICES),
+  [`GET ${ORG}/conversation-targets`]: () => json(200, { targets: [] }),
   ...noProjects(),
   [`GET ${ORG}/conversations/groups`]: () => json(200, groups),
 });
@@ -1433,5 +1434,163 @@ describe("the first send carries the permission choice (atomic first message, Ta
     await screen.findByText("hi");
     expect(screen.queryByText("Auto")).toBeNull();
     expect(calls.filter((c) => c.url.endsWith("/permissions"))).toEqual([]);
+  });
+});
+
+describe("local agents on the new conversation page (local agents spec Part 2)", () => {
+  const FIRST = `POST ${ORG}/conversations/first-message`;
+  const opt = (id: string, en: string) => ({ id, label: { zh: en, en } });
+  const deviceOptions = (deviceId: string, ready: boolean | null, over: object = {}) => ({
+    deviceId,
+    ready,
+    models: [opt("m1", "Model One"), opt("m2", "Model Two")],
+    efforts: ["low", "high"],
+    modes: [opt("plan", "Plan only"), opt("build", "Build")],
+    defaults: { model: "m1", effort: "low", mode: "plan" },
+    ...over,
+  });
+  const targetItem = (key: string, name: string, devices: unknown[]) => ({
+    extension: "agent-codex",
+    label: "Codex",
+    displayName: { zh: "Codex 本地", en: "Codex local" },
+    target: { key, label: { zh: name, en: name }, devices },
+  });
+  const withTargets = (targets: unknown[]) => ({
+    ...routes(),
+    [`GET ${ORG}/conversation-targets`]: () => json(200, { targets }),
+  });
+  const created = () =>
+    json(201, {
+      ...CONV("c9", { agentId: null }),
+      event: userMsg(1, "go"),
+      events: [userMsg(1, "go")],
+    });
+  const chip = (name: string) =>
+    within(row() as HTMLElement).getByRole("button", { name: new RegExp(name) });
+  const picker = (label: string) =>
+    screen.queryByRole("button", { name: new RegExp(`^${label}: `) });
+
+  it("lists targets after agents", async () => {
+    await renderRouteWithCache(
+      "/",
+      withTargets([targetItem("codex", "Codex CLI", [deviceOptions("e1", true)])]),
+    );
+    await screen.findByRole("heading", {
+      name: String(en.chat.greeting.morning[0]).replace("{name}", "Grant"),
+    });
+    const chips = within(row() as HTMLElement).getAllByRole("button");
+    // five chips of the seven agents first, then the rest in the panel (the target after them)
+    expect(chips.map((c) => c.textContent?.trim()).at(-1)).toBe("More +3");
+    await userEvent.setup().click(chips.at(-1) as HTMLElement);
+    const options = (await screen.findAllByRole("option")).map((o) => o.textContent);
+    expect(options.findIndex((t) => t?.includes("Codex CLI"))).toBe(options.length - 1);
+    expect(options.at(-1)).toContain("Codex local");
+  });
+
+  it("choosing a target with one device locks the device", async () => {
+    await renderRouteWithCache(
+      "/",
+      withTargets([targetItem("codex", "Codex CLI", [deviceOptions("e2", true)])]),
+    );
+    const user = userEvent.setup();
+    await user.click(await within(row() as HTMLElement).findByRole("button", { name: "More +3" }));
+    await user.click(await screen.findByRole("option", { name: /Codex CLI/ }));
+    // locked: plain text with the hint, no button to open
+    expect(picker(en.chat.pickDevice)).toBeNull();
+    const hint = await screen.findByText(en.chat.targetDeviceOnly);
+    const device = hint.closest('[data-part="composer-place-chip"]') as HTMLElement;
+    expect(device.getAttribute("data-locked")).toBe("true");
+    expect(device.textContent).toContain("Build box");
+    await user.click(device);
+    expect(screen.queryByRole("menuitemradio")).toBeNull();
+    expect(input().getAttribute("aria-placeholder")).toBe("What should Codex CLI do?");
+  });
+
+  it("`?agent=target:<extension>:<key>` (a sidebar group's ＋) starts with the local agent picked", async () => {
+    await renderRouteWithCache(
+      `/?agent=${encodeURIComponent("target:agent-codex:codex")}`,
+      withTargets([targetItem("codex", "Codex CLI", [deviceOptions("e2", true)])]),
+    );
+    expect(await screen.findByText(en.chat.targetDeviceOnly)).toBeTruthy();
+    expect(input().getAttribute("aria-placeholder")).toBe("What should Codex CLI do?");
+  });
+
+  it("pickers show the target's models, efforts and modes", async () => {
+    await renderRouteWithCache(
+      "/",
+      withTargets([targetItem("codex", "Codex CLI", [deviceOptions("e2", true)])]),
+    );
+    const user = userEvent.setup();
+    await user.click(await within(row() as HTMLElement).findByRole("button", { name: "More +3" }));
+    await user.click(await screen.findByRole("option", { name: /Codex CLI/ }));
+    const model = picker(en.chat.pickModel) as HTMLElement;
+    expect(model.textContent).toContain("Model One");
+    await user.click(model);
+    expect((await screen.findAllByRole("menuitemradio")).map((i) => i.textContent?.trim())).toEqual(
+      ["Model One", "Model Two"],
+    );
+    await user.keyboard("{Escape}");
+    const mode = picker(en.chat.pickMode) as HTMLElement;
+    expect(mode.textContent).toContain("Plan only");
+    await user.click(mode);
+    expect(
+      (await screen.findAllByRole("menuitemradio")).map((i) => i.textContent?.trim()),
+      // the mode menu also holds the efforts
+    ).toEqual(["Plan only", "Build", "Low", "High"]);
+    await user.keyboard("{Escape}");
+    // the agent's permission picker is gone
+    expect(picker(en.chat.permission.label)).toBeNull();
+  });
+
+  it("send posts a target first message", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    await renderRouteWithCache(
+      "/",
+      withTargets([targetItem("codex", "Codex CLI", [deviceOptions("e2", true)])]),
+    );
+    const user = userEvent.setup();
+    await user.click(await within(row() as HTMLElement).findByRole("button", { name: "More +3" }));
+    await user.click(await screen.findByRole("option", { name: /Codex CLI/ }));
+    await user.click(picker(en.chat.pickMode) as HTMLElement);
+    await user.click(await screen.findByRole("menuitemradio", { name: "Build" }));
+    sendComposer("go");
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    const body = bodyOf(calls.find((c) => c.method === "POST")) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      target: { extension: "agent-codex", targetKey: "codex" },
+      deviceId: "e2",
+      model: "m1",
+      effort: "low",
+      mode: "build",
+      message: { text: "go" },
+    });
+    expect(body).not.toHaveProperty("agentId");
+    expect(body).not.toHaveProperty("permission");
+  });
+
+  it("a not-ready device is disabled and a device that cannot tell is selectable", async () => {
+    await renderRouteWithCache(
+      "/",
+      withTargets([
+        targetItem("codex", "Codex CLI", [deviceOptions("e1", false), deviceOptions("e2", null)]),
+      ]),
+    );
+    const user = userEvent.setup();
+    await user.click(await within(row() as HTMLElement).findByRole("button", { name: "More +3" }));
+    await user.click(await screen.findByRole("option", { name: /Codex CLI/ }));
+    // the not-ready device is never the starting one
+    const device = picker(en.chat.pickDevice) as HTMLElement;
+    expect(device.textContent).toContain("Build box");
+    await user.click(device);
+    const notReady = await screen.findByRole("menuitemradio", {
+      name: new RegExp(en.devices.personal),
+    });
+    expect(notReady.hasAttribute("data-disabled")).toBe(true);
+    expect(notReady.textContent).toContain(en.chat.targetNotReady);
+    // a device that has no deviceOptions is not listed at all
+    expect(screen.queryByRole("menuitemradio", { name: /Old box/ })).toBeNull();
+    expect(
+      screen.getByRole("menuitemradio", { name: /Build box/ }).hasAttribute("data-disabled"),
+    ).toBe(false);
   });
 });

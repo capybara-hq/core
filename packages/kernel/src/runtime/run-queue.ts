@@ -6,6 +6,7 @@ import { visibleTo } from "../agents/agent-lookup.js";
 import { linkStartedRunIn } from "../automations/run-tracker.js";
 import { automationRunAt } from "../automations/unattended.js";
 import { wakeDecisionIn } from "../background/wake-rules.js";
+import { agentIdOf } from "../conversations/conversation-agent.js";
 import { EventLog } from "../conversations/event-log.js";
 import { dispatchQueuedIn, pauseQueueWith } from "../conversations/queue.js";
 import { conversationTree } from "../conversations/tree.js";
@@ -367,7 +368,7 @@ export class RunQueue {
   @Transactional({ propagation: "requires_new" })
   private async ensureRunIn(conversationId: string, st: EnsureState): Promise<string | null> {
     const t = this.db;
-    const conv = await t
+    const found = await t
       .selectFrom("conversations")
       .select([
         "consumed_seq",
@@ -384,7 +385,8 @@ export class RunQueue {
       .forUpdate()
       .executeTakeFirst();
     // 评测回放的隐藏对话：运行由评测 worker 在里面直接驱动（工具只回放记录），绝不为它起真实运行
-    if (conv?.kind !== "chat" && conv?.kind !== "subagent") return null;
+    if (found?.kind !== "chat" && found?.kind !== "subagent") return null;
+    const conv = { ...found, agent_id: agentIdOf(found) };
     // A deleted conversation starts no run, whatever is still unconsumed or queued
     if (!isLive(conv.deleted_at)) return null;
     if (!(await orgIsLive(t, conv.org_id))) return null;

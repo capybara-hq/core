@@ -78,7 +78,8 @@ export type ConversationChange =
   | "files"
   | "archived"
   | "deleted"
-  | "background";
+  | "background"
+  | "external_state";
 const CHANGES = new Set<string>([
   "title",
   "queue",
@@ -87,6 +88,7 @@ const CHANGES = new Set<string>([
   "archived",
   "deleted",
   "background",
+  "external_state",
 ]);
 
 /**
@@ -195,6 +197,11 @@ export interface StreamHandlers {
    * are held until a draft read covers them (then one `draft` replaces the step's draft).
    */
   onDelta(d: StreamDelta): void;
+  /**
+   * `event: external_draft`: a local agent's message so far (`text` is the whole partial text of
+   * `messageId`, not a delta; ephemeral, replaced by the stored `external_message`).
+   */
+  onExternalDraft?(d: { messageId: string; text: string }): void;
   /** `event: subagent_progress`: one of this conversation's sub-agents made progress. */
   onSubagentProgress?(p: SubagentProgress): void;
   /** `event: compaction`: a run of this conversation is compacting (ephemeral). */
@@ -315,6 +322,12 @@ export function openConversationStream(
     if (!closed && typeof what === "string" && CHANGES.has(what))
       handlers.onChanged?.(what as ConversationChange);
   });
+  es.addEventListener("external_draft", (e) => {
+    if (opts.eventsOnly) return;
+    const data = parse(e) as { messageId?: unknown; text?: unknown } | undefined;
+    if (closed || typeof data?.messageId !== "string" || typeof data.text !== "string") return;
+    handlers.onExternalDraft?.({ messageId: data.messageId, text: data.text });
+  });
   es.addEventListener("subagent_progress", (e) => {
     const data = parse(e) as Partial<SubagentProgress> | undefined;
     if (closed || typeof data?.subagentId !== "string" || typeof data.toolCalls !== "number")
@@ -399,10 +412,19 @@ export interface ChatState {
   waiting: boolean;
   /** The latest progress of each sub-agent (ephemeral stream messages), by sub-agent id. */
   progress: Readonly<Record<string, SubagentProgress>>;
+  /**
+   * A local agent's messages as they stream (`event: external_draft`), by `messageId`: the whole
+   * text so far. A message whose `external_message` is in the log is not here.
+   */
+  externalDrafts: Readonly<Record<string, string>>;
+  /** The `messageId`s whose `external_message` is in the log: a late draft frame is ignored. */
+  externalDone: Readonly<Record<string, true>>;
 }
 
 export type ChatInput =
   | { kind: "events"; events: ConversationEvent[] }
+  /** A local agent's message so far (`event: external_draft`). */
+  | { kind: "external_draft"; messageId: string; text: string }
   | { kind: "delta"; delta: StreamDelta }
   /** The deltas of one animation frame, applied in order (one render per frame, I3). */
   | { kind: "deltas"; deltas: readonly StreamDelta[] }
@@ -425,6 +447,8 @@ export const initialChatState: ChatState = {
   running: false,
   waiting: false,
   progress: {},
+  externalDrafts: {},
+  externalDone: {},
 };
 
 const TERMINAL = new Set<ConversationEvent["type"]>(["run_finished", "run_failed", "run_aborted"]);
@@ -471,6 +495,7 @@ function mergeEvents(state: ChatState, incoming: ConversationEvent[]): ChatState
   let events: ConversationEvent[] | undefined;
   const finalized: Record<string, true> = { ...state.finalized };
   const closedRuns: Record<string, true> = { ...state.closedRuns };
+  const externalDone: Record<string, true> = { ...state.externalDone };
   for (const e of incoming) {
     const list = events ?? state.events;
     const { at, found } = locate(list, e.seq);
@@ -481,9 +506,16 @@ function mergeEvents(state: ChatState, incoming: ConversationEvent[]): ChatState
       finalized[stepKey(e.runId, e.payload.step)] = true;
     } else if (TERMINAL.has(e.type) && e.runId !== null) {
       closedRuns[e.runId] = true;
+    } else if (e.type === "external_message") {
+      externalDone[e.payload.messageId] = true;
     }
   }
   if (events === undefined) return state;
+  const stillStreaming = Object.entries(state.externalDrafts).filter(([id]) => !externalDone[id]);
+  const externalDrafts =
+    stillStreaming.length === Object.keys(state.externalDrafts).length
+      ? state.externalDrafts
+      : Object.fromEntries(stillStreaming);
   const drafts = state.drafts.filter(
     (d) => !finalized[stepKey(d.runId, d.step)] && !closedRuns[d.runId],
   );
@@ -494,6 +526,8 @@ function mergeEvents(state: ChatState, incoming: ConversationEvent[]): ChatState
     finalized,
     closedRuns,
     progress: state.progress,
+    externalDrafts,
+    externalDone,
     ...runPhase(events),
   };
 }
@@ -683,6 +717,14 @@ export function reduceChat(state: ChatState, input: ChatInput): ChatState {
     // stream messages can arrive out of order: keep the furthest step
     if (prev !== undefined && prev.step > p.step) return state;
     return { ...state, progress: { ...state.progress, [p.subagentId]: p } };
+  }
+  if (input.kind === "external_draft") {
+    if (state.externalDone[input.messageId] || state.externalDrafts[input.messageId] === input.text)
+      return state;
+    return {
+      ...state,
+      externalDrafts: { ...state.externalDrafts, [input.messageId]: input.text },
+    };
   }
   if (input.kind === "deltas") return input.deltas.reduce(applyDelta, state);
   return input.kind === "events"

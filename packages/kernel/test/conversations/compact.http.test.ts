@@ -7,6 +7,7 @@ import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { normalizeStoredDefinition } from "../../src/agents/definition.js";
+import { agentIdOf } from "../../src/conversations/conversation-agent.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
 import { type IdleMode, type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
@@ -599,7 +600,7 @@ describe("idle compaction core (idle compaction spec §4.3, §5)", () => {
       conversationId: conv,
       runId: randomUUID(),
       accountId: ownerId,
-      agentId: row.agent_id,
+      agentId: agentIdOf(row),
       agent: normalizeStoredDefinition(version.definition),
       agentVersion: version.version,
       source: row.source as ConversationSource,
