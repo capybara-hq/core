@@ -3,6 +3,7 @@ import { ApiError } from "../errors.js";
 import { type Account, AccountsService } from "../identity/accounts.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { type Org, OrgsService } from "../orgs/orgs.service.js";
@@ -74,12 +75,15 @@ export class SetupService {
       input.orgName !== undefined
         ? await this.orgs.create({ name: input.orgName }, account)
         : undefined;
-    await audit(this.db.db, {
-      actorAccountId: account.id,
-      action: "deployment.setup_completed",
-      target: account.id,
-      ...(org && { orgId: org.id, detail: { orgId: org.id } }),
-    });
+    const recordSetup = () =>
+      audit(this.db.db, {
+        actorAccountId: account.id,
+        action: "deployment.setup_completed",
+        target: account.id,
+        ...(org && { orgId: org.id, detail: { orgId: org.id } }),
+      });
+    if (org) await withOrgScope(org.id, recordSetup);
+    else await recordSetup();
     const extra = inTx ? await inTx(account) : undefined;
     return { account, ...(org && { org }), extra };
   }
