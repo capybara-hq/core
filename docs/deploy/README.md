@@ -496,6 +496,11 @@ defaults to false. Set them after previous API, model-serving, gateway, and work
 have drained and the object and device providers used by the deployment are available.
 The previous prefix scheduler operates until the erasure gate is enabled. The replacement
 worker verifies an earlier storage purge by listing the target prefixes again.
+Requests remember the selected object-store version and configuration fingerprint. If
+`storage-provider-changed` blocks a request, restore that provider configuration before
+resuming. For tombstones recorded without a provider fingerprint, verify every historical
+location when recording external evidence. A current empty prefix alone cannot verify an
+older bucket.
 
 Deleting an org records a purge request. It keeps the recovery hold and waits for the
 configured storage deadline. A super admin can submit an account erasure in **Accounts**,
