@@ -75,7 +75,7 @@ whose platform rows (`org_id` NULL) every org reads adds a second, read-only pol
 platform_defaults_read ON t FOR SELECT USING (org_id IS NULL)`), never an `OR org_id IS NULL` in
 `org_scope` (that would let an org delete them).
 
-## Expand -> contract (two-step column drop)
+## Expand during overlap, contract after drain
 
 During a multi-replica rolling release, old and new versions of the code are online at the same time, so you **cannot both stop using a column and drop it in one version**.
 
@@ -86,7 +86,10 @@ Version N (expand): add the new column, change the code to read and write the ne
 ALTER TABLE events ADD COLUMN IF NOT EXISTS label text;
 ```
 
-Version N+1 (contract): after confirming that no running version still reads or writes the old column, drop it.
+A later release (contract): fence all versions that can still read or write the old state. Drain
+the work owed by that state or verify it was transferred to the new format, including queued
+jobs and outbox rows. Add a SQL guard before removing storage when pending work can be identified
+from its data. Record the drain and fencing evidence in the contract PR before release.
 
 ```sql
 -- 0003_drop_old_name.sql

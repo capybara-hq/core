@@ -149,7 +149,9 @@ Each line is the rule you must not miss; the skill has the rest.
   input needs a `DriftReason`. Run the zero-drift fixture tests before and after changing request
   building. [replay-evals](.agents/skills/replay-evals/SKILL.md)
 - **Extensions:** in-process, full trust (approval is governance, not a sandbox); lifecycle changes
-  never restart; migrations expand-only; split `ctx.db` pools authenticate directly as the resolved
+  never restart. Migrations expand during replica overlap and contract in a later release after
+  old readers and writers are fenced and queued work is drained or transferred.
+  Split `ctx.db` pools authenticate directly as the resolved
   extension login and are bounded per active instance, with its schema followed by `public` in
   `search_path`. The host closes them with the instance. Never change roles on a shared connection.
   Bootstrap plugins are pinned in `packages/kernel/bootstrap.json`
