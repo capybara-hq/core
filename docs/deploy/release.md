@@ -4,6 +4,7 @@ Releases come from `.github/workflows/release.yml`, which runs on push to `main`
 never on pull requests. One run publishes:
 
 - **npm:** `@capybara-hq/plugin-sdk`, `@capybara-hq/kernel`, `@capybara-hq/testing`,
+  `@capybara-hq/plugin-client`, `@capybara-hq/device`,
   `@capybara-hq/plugin-tools` (the `capybara-plugin` toolchain), and `@capybara-hq/plugin-model-fake`
   (the scripted model provider, which stays in core), each with npm provenance. The root `release`
   script passes `--plugins plugins/model-fake`, so no other plugin under `plugins/` is ever published
