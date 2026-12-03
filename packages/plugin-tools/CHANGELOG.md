@@ -1,5 +1,18 @@
 # @capybara-hq/plugin-tools
 
+## 0.1.0-rc.30
+
+### Patch Changes
+
+- 32508f2: Publish the remaining core packages through npm trusted publishing.
+- 27fcc44: `capybara-plugin check` lets a `conversation-target@1` provider use `ctx.conversations` (its
+  external-conversation methods) without declaring `permissions.conversations`.
+- Updated dependencies [5a1a152]
+- Updated dependencies [32508f2]
+- Updated dependencies [27fcc44]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.100
+  - @capybara-hq/kernel@0.1.0-rc.136
+
 ## 0.1.0-rc.29
 
 ### Patch Changes

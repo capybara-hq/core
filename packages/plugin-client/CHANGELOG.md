@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-client
 
+## 0.1.0-rc.13
+
+### Patch Changes
+
+- 32508f2: Publish the remaining core packages through npm trusted publishing.
+
 ## 0.1.0-rc.12
 
 ### Minor Changes

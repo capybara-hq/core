@@ -1,5 +1,23 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.56
+
+### Minor Changes
+
+- 27fcc44: Add the `fake-conversation-target` fixture extension (in `FAKE_EXTENSIONS`): an echo
+  `conversation-target@1` provider with its probe (`fakeTargetCalls`, `setFakeTargetDevices`,
+  `setFakeTargetFail`, `setFakeTargetOnCall`, `fakeTargetConversations`).
+
+### Patch Changes
+
+- Updated dependencies [5a1a152]
+- Updated dependencies [32508f2]
+- Updated dependencies [27fcc44]
+- Updated dependencies [27fcc44]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.100
+  - @capybara-hq/plugin-tools@0.1.0-rc.30
+  - @capybara-hq/kernel@0.1.0-rc.136
+
 ## 0.1.0-rc.55
 
 ### Patch Changes
