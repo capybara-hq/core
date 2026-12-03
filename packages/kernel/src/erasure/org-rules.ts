@@ -180,6 +180,11 @@ export const rowRules: OrgRule[] = [
   rule("platform_connector_templates", "id", ownedRetired),
   rule("platform_skills", "id", ownedRetired),
   rule("platform_themes", "id", ownedRetired),
+  rule(
+    "catalog_dependency_edges",
+    "item_id, dependency_name, template_id",
+    ownsCatalogVersion("catalog_items", "item_id"),
+  ),
   rule("catalog_item_versions", "item_id, version", ownsCatalogVersion("catalog_items", "item_id")),
   rule("catalog_items", "id", ownedRetired),
 ];
@@ -283,6 +288,10 @@ export const childReferences: Partial<Record<OrgTable, ReadonlyArray<[OrgTable, 
   ],
   platform_themes: [["platform_theme_versions", "child.theme_id = parent.id"]],
   catalog_items: [
+    [
+      "catalog_dependency_edges",
+      "child.item_id = parent.id OR child.dependency_item_id = parent.id",
+    ],
     ["catalog_item_org_switches", "child.item_id = parent.id"],
     ["catalog_item_scope_orgs", "child.item_id = parent.id"],
     ["catalog_item_versions", "child.item_id = parent.id"],

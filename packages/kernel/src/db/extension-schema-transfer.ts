@@ -203,8 +203,9 @@ export async function transferKnownExtensionSchemas(
       await owner.query("set local lock_timeout = '30s'");
       const {
         rows: [legacy],
-      } = await owner.query<{ login: string; kernel_owner: string }>(`
-        select current_user as login, pg_get_userbyid(nspowner) as kernel_owner
+      } = await owner.query<{ login: string; kernel_owner: string; single_login: string }>(`
+        select current_user as login, pg_get_userbyid(nspowner) as kernel_owner,
+          coalesce(nullif(current_setting('capybara.bootstrap_legacy_role', true), ''), 'capybara') as single_login
         from pg_catalog.pg_namespace where nspname = 'capybara'
       `);
       if (!legacy) throw new Error("Could not verify the schema transfer login");
@@ -222,6 +223,7 @@ export async function transferKnownExtensionSchemas(
         return { name, schema: pluginSchemaName(name), target: identity.resolve(name) };
       });
       const legacySources = new Set([legacy.login, legacy.kernel_owner]);
+      if (provisioning) legacySources.add(legacy.single_login);
       if (identity.sharedLogin !== undefined) legacySources.add(identity.sharedLogin);
       const sources = new Set([...legacySources, ...resolved.map(({ target }) => target.login)]);
       const targets = resolved.filter(({ target }) => target.separate);
@@ -285,7 +287,13 @@ export async function transferKnownExtensionSchemas(
         );
         if (provisioning && target.dedicated) {
           const relayLogin = provisioning.extensionEffectRelayLogin ?? "capybara_runtime";
-          await provisionExtensionHandoff(owner, schema, target.login, relayLogin);
+          await provisionExtensionHandoff(
+            owner,
+            schema,
+            target.login,
+            relayLogin,
+            legacy.single_login,
+          );
           revoked.push(...(await revokeForeignSchemaGrants(owner, schema, relayLogin)));
         }
         if (target.dedicated && identity.sharedLogin) {

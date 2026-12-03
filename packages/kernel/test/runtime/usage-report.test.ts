@@ -973,8 +973,14 @@ describe("UsageReporter (standalone, own Valkey)", () => {
       .execute();
     for (const plugin of ["gone", "gone-cfg"]) {
       await db
-        .insertInto("extension_org_configs")
-        .values({ plugin, org_id: orgId, enabled: true })
+        .insertInto("component_org_switches")
+        .values({
+          kind: "extension",
+          component_id: plugin,
+          updated_by: null,
+          org_id: orgId,
+          enabled: true,
+        })
         .execute();
     }
     try {
@@ -1008,8 +1014,9 @@ describe("UsageReporter (standalone, own Valkey)", () => {
       await r.stop();
     } finally {
       await db
-        .deleteFrom("extension_org_configs")
-        .where("plugin", "in", ["gone", "gone-cfg"])
+        .deleteFrom("component_org_switches")
+        .where("kind", "=", "extension")
+        .where("component_id", "in", ["gone", "gone-cfg"])
         .execute();
       await db
         .deleteFrom("extension_replica_status")

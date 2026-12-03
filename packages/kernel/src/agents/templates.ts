@@ -3,7 +3,7 @@ import type { AgentTemplate, AgentTemplateTier, Logger } from "@capybara-hq/plug
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { componentOn } from "../catalog/component-state.js";
-import { LIVE_INSTALL_STATUSES } from "../catalog/install-status.js";
+import { orgUsable } from "../catalog/org-intent.js";
 import { type Owner, ownerOf, ownersOf } from "../catalog/ownership.js";
 import type { KernelSchemaDb, SourceFormat } from "../db/kernel-schema.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -177,16 +177,7 @@ async function platformRowsOn(
       "c.id as item_id",
       "c.disabled as item_disabled",
       "c.builtin as item_builtin",
-      eb
-        .exists(
-          eb
-            .selectFrom("plugin_installs as a")
-            .select("a.id")
-            .whereRef("a.item_id", "=", "p.catalog_item_id")
-            .where("a.org_id", "=", orgId)
-            .where("a.status", "in", [...LIVE_INSTALL_STATUSES]),
-        )
-        .as("installed"),
+      orgUsable(db, orgId, eb.ref("p.catalog_item_id")).as("plugin_usable"),
       eb
         .exists(
           eb
@@ -221,7 +212,7 @@ async function platformRowsOn(
             // the plugin's own scope and list do not decide whether a component is on
             scope: "optional",
             listed: false,
-            installed: Boolean(r.installed),
+            usable: r.plugin_usable,
           },
       Boolean(r.listed),
       r.switch ?? null,

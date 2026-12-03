@@ -508,8 +508,8 @@ describe("automation tools (spec §11)", () => {
   it("a chat on a channel plugin disabled in the org is hidden and refused at create", async () => {
     const conv = await createConv(alice, orgId, agentId);
     const connectionId = await seedDm(conv, aliceId);
-    await sql`UPDATE capybara.extension_org_configs SET enabled = false
-      WHERE org_id = ${orgId} AND plugin = 'fake-im'`.execute(raw);
+    await sql`UPDATE capybara.component_org_switches SET enabled = false
+      WHERE kind = 'extension' AND org_id = ${orgId} AND component_id = 'fake-im'`.execute(raw);
     const listed = textOf(await runTool("AutomationTargets", {}, callCtx(aliceId, conv)));
     expect(listed).toContain("no IM chats");
     const input = {

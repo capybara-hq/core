@@ -459,8 +459,10 @@ describe("identity operations under enforced RLS", () => {
       values ('bind-agent', ${ORG_A}, ${alice}, 'org', 1)`.execute(raw);
     await sql`insert into capybara.channel_connections (id, org_id, plugin, name, agent_id, created_by)
       values ('bind-conn', ${ORG_A}, 'bind-test', 'Bind', 'bind-agent', ${alice})`.execute(raw);
-    await sql`insert into capybara.extension_org_configs (org_id, plugin, enabled)
-      values (${ORG_A}, 'bind-test', true), (${ORG_B}, 'bind-test', true)`.execute(raw);
+    await sql`insert into capybara.component_org_switches (kind, org_id, component_id, enabled)
+      values ('extension', ${ORG_A}, 'bind-test', true), ('extension', ${ORG_B}, 'bind-test', true)`.execute(
+      raw,
+    );
     const binding = k.app.get(IdentityBinding);
     const url = await binding.createBindToken({
       connectionId: "bind-conn",
@@ -476,7 +478,7 @@ describe("identity operations under enforced RLS", () => {
     await expect(withOrgScope(ORG_B, () => binding.peek(token))).resolves.toMatchObject({
       connectionId: "bind-conn",
     });
-    await sql`update capybara.extension_org_configs set enabled = false where org_id = ${ORG_A} and plugin = 'bind-test'`.execute(
+    await sql`update capybara.component_org_switches set enabled = false WHERE kind = 'extension' AND org_id = ${ORG_A} and component_id = 'bind-test'`.execute(
       raw,
     );
     await expect(withOrgScope(ORG_B, () => binding.peek(token))).rejects.toMatchObject({

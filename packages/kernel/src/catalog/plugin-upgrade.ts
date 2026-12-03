@@ -74,15 +74,17 @@ import {
   themeIdClashes,
 } from "./component-state.js";
 import { credentialKey } from "./credential-key.js";
+import { refreshCatalogDependencyEdges } from "./dependency-edges.js";
 import { LIVE_INSTALL_STATUSES } from "./install-status.js";
 import { CatalogItemLock } from "./locks.js";
 import { requireMarketplacePublisher } from "./marketplace-fetch.js";
+import { orgPluginEffectIntent } from "./org-intent.js";
 import { isUsable } from "./ownership.js";
 import { PlanStale, PlatformComponents, type PreparedSync } from "./platform-components.js";
 import { catalogSkillNames, PluginInstaller } from "./plugin-install.js";
 import { assertDeclarativeUpload } from "./plugin-package.js";
 import { OFFICIAL_MARKETPLACE_ID, officialPublisherProofMode } from "./publisher-policy.js";
-import { type PluginScope, wantedOn } from "./scope.js";
+import type { PluginScope } from "./scope.js";
 import { PluginScopeSync } from "./scope-sync.js";
 import { oweTemplateConnectors } from "./template-connector-jobs.js";
 import { compareVersions, satisfiesRange } from "./versions.js";
@@ -1043,6 +1045,7 @@ export class PlatformPluginUpdater {
         .execute();
       await markVersionApplied(t, itemId, diff.to.version);
     }
+    await refreshCatalogDependencyEdges(t);
     // The orgs using a shared org-owned plugin are told, one notice per plugin (a platform-owned
     // plugin tells nobody); a plugin never synced before has no version to come from
     if (diff.from !== null) {
@@ -2058,8 +2061,8 @@ export class PlatformPluginUpdater {
 
   /**
    * {@link PlatformUpdatePreview.scopeInstalls}: the live orgs without a live install (`onOrgs`
-   * are those with one) whose scope wants the plugin on, as the scope sync decides it
-   * (`wantedOn`). None for a builtin plugin (on everywhere without an install) or one not usable.
+   * are those with one) that owe setup under the scope worker's intent predicate.
+   * Builtin or unavailable plugins have no org setup plan.
    */
   private async scopeInstallsOf(
     item: {
@@ -2072,22 +2075,13 @@ export class PlatformPluginUpdater {
     onOrgs: readonly string[],
   ): Promise<PlatformUpdatePreview["scopeInstalls"]> {
     if (item.builtin || !isUsable(item)) return [];
-    const [orgs, listed, switches, failures] = await Promise.all([
+    const [orgs, failures] = await Promise.all([
       this.db
         .selectFrom("orgs")
         .select(["id", "name"])
         .where("deleted_at", "is", null)
+        .where(({ ref }) => orgPluginEffectIntent(this.db, ref("orgs.id"), item.id))
         .orderBy("id")
-        .execute(),
-      this.db
-        .selectFrom("catalog_item_scope_orgs")
-        .select("org_id")
-        .where("item_id", "=", item.id)
-        .execute(),
-      this.db
-        .selectFrom("catalog_item_org_switches")
-        .select(["org_id", "enabled"])
-        .where("item_id", "=", item.id)
         .execute(),
       this.db
         .selectFrom("plugin_scope_sync_failures")
@@ -2097,10 +2091,8 @@ export class PlatformPluginUpdater {
     ]);
     const failed = new Map(failures.map((r) => [r.org_id, r.message]));
     const on = new Set(onOrgs);
-    const inList = new Set(listed.map((r) => r.org_id));
-    const sw = new Map(switches.map((r) => [r.org_id, r.enabled]));
     return orgs
-      .filter((o) => !on.has(o.id) && wantedOn(item, inList.has(o.id), sw.get(o.id) ?? null))
+      .filter((o) => !on.has(o.id))
       .map((o) => {
         const lastFailure = failed.get(o.id);
         return {

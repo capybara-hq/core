@@ -235,14 +235,19 @@ describe("agent templates from platform components", () => {
       .execute();
     expect(await types(definition)).toEqual(["general-purpose"]);
     expect(await listed()).toEqual([]);
-    await env.db.deleteFrom("component_org_switches").execute();
+    await env.db
+      .deleteFrom("component_org_switches")
+      .where("kind", "=", "agent_template")
+      .where("component_id", "=", p)
+      .where("org_id", "=", env.orgId)
+      .execute();
 
     // disabled on the platform: off
     await env.db.updateTable("platform_agent_templates").set({ disabled: true }).execute();
     expect(await types(definition)).toEqual(["general-purpose"]);
     await env.db.updateTable("platform_agent_templates").set({ disabled: false }).execute();
 
-    // follow: on only while the plugin is installed in the org
+    // A follow template takes the plugin's org intent.
     await env.db
       .updateTable("platform_agent_templates")
       .set({ scope_mode: "follow", catalog_item_id: await catalogItem("crm") })

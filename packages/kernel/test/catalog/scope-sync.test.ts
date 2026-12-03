@@ -3,9 +3,11 @@ import { getQueueToken } from "@nestjs/bullmq";
 import type { Queue } from "bullmq";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { LIVE_INSTALL_STATUSES } from "../../src/catalog/install-status.js";
+import { orgUsable } from "../../src/catalog/org-intent.js";
 import { PluginInstaller } from "../../src/catalog/plugin-install.js";
 import { ScopeNoLongerWanted, ScopeStillWanted } from "../../src/catalog/scope-state.js";
 import { PLUGIN_SCOPE_QUEUE, PluginScopeSync } from "../../src/catalog/scope-sync.js";
+import { isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
@@ -14,10 +16,12 @@ import { usableSkills } from "../../src/skills/usable.js";
 import { createOrg, enableConnectorExtensions, waitFor } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
 import {
+  importDeployedPlugin,
   type OrgEnv,
   resetOrgCatalog,
   scopeQueueIdle,
   seedPlugin,
+  setPolicy,
   setScope,
   startOrgEnv,
   templateConnectors,
@@ -266,6 +270,59 @@ describe("plugin scope sync", () => {
     expect(await liveOrgs(itemId)).not.toContain(env.orgId);
   });
 
+  it("preserves an explicit extension stop across platform scope loss and restore", async () => {
+    const name = "scope-restored-extension";
+    const { itemId } = await importDeployedPlugin(env, name);
+    await idle();
+    const enabled = () =>
+      withOrgScope(env.orgId, () => isExtensionEnabled(env.db, env.orgId, name));
+    const named = (orgs: string[]) => setScope(env, itemId, "named", orgs);
+
+    await named([env.orgId]);
+    await sync().syncPair(itemId, env.orgId);
+    expect(await liveOrgs(itemId)).toEqual([env.orgId]);
+    expect(await enabled()).toBe(true);
+    const stop = await env.boss({
+      method: "PUT",
+      url: `/api/v1/orgs/${env.orgId}/extensions/${name}`,
+      payload: { enabled: false },
+    });
+    expect(stop.statusCode, stop.body).toBe(200);
+    expect(await enabled()).toBe(false);
+
+    await named([]);
+    await sync().syncPair(itemId, env.orgId);
+    expect(await liveOrgs(itemId)).toEqual([]);
+    expect(await enabled()).toBe(false);
+    await named([env.orgId]);
+    await sync().syncPair(itemId, env.orgId);
+    expect(await liveOrgs(itemId)).toEqual([env.orgId]);
+    expect(await enabled()).toBe(false);
+
+    const url = `/api/v1/orgs/${env.orgId}/catalog/${itemId}/switch`;
+    const preview = await env.boss({ method: "PUT", url, payload: { enabled: false } });
+    expect(preview.statusCode, preview.body).toBe(200);
+    const off = await env.boss({
+      method: "PUT",
+      url,
+      payload: { enabled: false, confirm: preview.json().confirm },
+    });
+    expect(off.statusCode, off.body).toBe(200);
+    expect(
+      await env.db
+        .selectFrom("component_org_switches")
+        .select("enabled")
+        .where("kind", "=", "extension")
+        .where("org_id", "=", env.orgId)
+        .where("component_id", "=", name)
+        .executeTakeFirst(),
+    ).toBeUndefined();
+
+    const on = await env.boss({ method: "PUT", url, payload: { enabled: true } });
+    expect(on.statusCode, on.body).toBe(200);
+    expect(await enabled()).toBe(true);
+  });
+
   it("named [A, B] with B switched off: A installed, B and C not", async () => {
     const a = await createOrg(env.root, "Named A");
     const b = await createOrg(env.root, "Named B");
@@ -487,7 +544,70 @@ describe("plugin scope sync", () => {
     expect(await sync().syncPair(itemId, env.orgId)).toBe("unchanged");
   });
 
-  it("a failed scope install leaves the plugin off in the org, and the next sync retries it", async () => {
+  function usable(itemId: string): Promise<boolean> {
+    return withOrgScope(env.orgId, async () => {
+      const result = await env.db
+        .selectNoFrom(orgUsable(env.db, env.orgId, itemId).as("usable"))
+        .executeTakeFirstOrThrow();
+      return result.usable;
+    });
+  }
+
+  it("keeps declared dependencies usable while any valid root needs them without install rows", async () => {
+    const dependency = await seedPlugin(env, {
+      name: "shared-dependency",
+      skills: [],
+      templates: false,
+    });
+    const seedRoot = (name: string, version: string) =>
+      seedPlugin(env, {
+        name,
+        skills: [],
+        templates: false,
+        dependencies: [{ name: "shared-dependency", version }],
+      });
+    const first = await seedRoot("first-root", "^1.0.0");
+    const second = await seedRoot("second-root", "^1.0.0");
+    const incompatible = await seedRoot("incompatible-root", "^2.0.0");
+    await setScope(env, dependency, "named", []);
+    await setScope(env, first, "all");
+    await setScope(env, second, "named", [env.orgId]);
+    await setScope(env, incompatible, "all");
+
+    expect(await env.db.selectFrom("plugin_installs").select("id").execute()).toEqual([]);
+    expect(await usable(dependency)).toBe(true);
+    expect(await usable(incompatible)).toBe(false);
+    // The root owns the setup record even when the dependency's own scope job runs first.
+    expect(await sync().syncPair(dependency, env.orgId)).toBe("unchanged");
+    expect(await liveOrgs(dependency)).toEqual([]);
+    await setPolicy(env, first, "disabled");
+    expect(await usable(dependency)).toBe(true);
+    await setPolicy(env, dependency, "disabled");
+    expect(await usable(second)).toBe(false);
+    await setPolicy(env, dependency, "allow");
+    expect(await usable(second)).toBe(true);
+    await setScope(env, second, "optional");
+    expect(await usable(dependency)).toBe(false);
+  });
+
+  it("fails closed for a cycle in the selected catalog versions", async () => {
+    await seedPlugin(env, {
+      name: "first-cycle",
+      skills: [],
+      templates: false,
+      dependencies: [{ name: "second-cycle", version: "^1.0.0" }],
+    });
+    const root = await seedPlugin(env, {
+      name: "second-cycle",
+      skills: [],
+      templates: false,
+      dependencies: [{ name: "first-cycle", version: "^1.0.0" }],
+    });
+    await setScope(env, root, "all");
+    expect(await usable(root)).toBe(false);
+  });
+
+  it("a failed scope install preserves on intent, and the next sync retries the effects", async () => {
     // the org's own skill of the same name makes the install fail (plugin.skill_conflict)
     const md = new TextEncoder().encode(SKILL_MD("clash-skill"));
     const own = await withOrgScope(env.orgId, () =>
@@ -509,13 +629,13 @@ describe("plugin scope sync", () => {
     const failed = await auditRows("plugin.scope_sync_failed");
     expect(failed).toHaveLength(1);
     expect(failed[0]?.detail).toMatchObject({ op: "install", code: "plugin.skill_conflict" });
-    // wanted on, not installed, needs nothing: off, so an org admin can switch it on
+    // The failed setup keeps its audit record and leaves the desired state on.
     const r = await env.boss({ method: "GET", url: `/api/v1/orgs/${env.orgId}/catalog` });
     expect(r.statusCode, r.body).toBe(200);
     const item = (r.json() as { items: { id: string; state: string }[] }).items.find(
       (i) => i.id === itemId,
     );
-    expect(item?.state).toBe("off");
+    expect(item?.state).toBe("on");
     // the conflict goes away; the next sync of the item (a later scope change) installs it
     await env.db
       .updateTable("skills")

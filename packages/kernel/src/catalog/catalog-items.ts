@@ -15,7 +15,6 @@ import type { KernelConfig } from "../config/schema.js";
 import type { KernelSchemaDb, SourceFormat } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import type { ExtensionAdmin } from "../extensions/admin-view.js";
-import { enabledExtensionsByOrg } from "../extensions/enabled.js";
 import { blockingKeys } from "../extensions/permission-set.js";
 import { audit } from "../identity/audit.js";
 import type { StorageService } from "../storage/storage.service.js";
@@ -30,7 +29,6 @@ import type {
 } from "./catalog.service.js";
 import type { TranslationReport } from "./claude/report.js";
 import { gitLocationIdentity } from "./git-source.js";
-import { LIVE_INSTALL_STATUSES } from "./install-status.js";
 import {
   entryCompatible,
   entryContentChanged,
@@ -39,6 +37,7 @@ import {
   sourceEffective,
   unimportable,
 } from "./marketplaces.service.js";
+import { orgUsable } from "./org-intent.js";
 import { type Owner, ownerOf, ownersOf, PLATFORM_OWNER, packageOwner } from "./ownership.js";
 import { schemaHasPath } from "./schema-path.js";
 import type { PluginScope } from "./scope.js";
@@ -206,7 +205,7 @@ export interface CatalogVersionWrite {
 async function liveItem(db: KernelSchemaDb, name: string) {
   const item = await db
     .selectFrom("catalog_items")
-    .select(["id", "package_name", "latest_version", "marketplace_id"])
+    .select(["id", "package_name", "latest_version", "platform_synced_version", "marketplace_id"])
     .where("name", "=", name)
     .where("deleted_at", "is", null)
     .executeTakeFirst();
@@ -388,17 +387,19 @@ export async function precheckCatalogImport(
  * the release with the same content; `version` not taken meanwhile), creates the item when there is
  * none or adds the version (latest and display fields change only for a newer version, a version
  * equal but for build metadata being newer as the later import), and writes the version row (with
- * its content digest) and the `catalog.imported` audit. Returns the item id.
+ * its content digest) and the `catalog.imported` audit. The caller refreshes dependency edges if
+ * the selected version changed, after applying the new item's components.
  */
 export async function writeCatalogVersion(
   db: KernelSchemaDb,
   w: CatalogVersionWrite,
-): Promise<{ id: string; created: boolean }> {
+): Promise<{ id: string; created: boolean; selectedVersionChanged: boolean }> {
   const t = db;
   const { name, version, listing } = w;
   const live = await liveItem(t, name);
   let id: string;
   const created = live === undefined;
+  let selectedVersionChanged = created;
   if (live) {
     id = live.id;
     assertSameSource(live, w.packageName, sourceIdentity(w.source.detail, w.marketplaceId));
@@ -415,6 +416,7 @@ export async function writeCatalogVersion(
     );
     if (existing.some((v) => v.version === version)) throw versionExists(version, false, true);
     const newer = w.keepLatest !== true && compareVersions(version, live.latest_version) >= 0;
+    selectedVersionChanged = newer && live.platform_synced_version === null;
     await t
       .updateTable("catalog_items")
       .set({
@@ -488,7 +490,7 @@ export async function writeCatalogVersion(
       ...w.auditDetail,
     },
   });
-  return { id, created };
+  return { id, created, selectedVersionChanged };
 }
 
 /**
@@ -659,46 +661,22 @@ export async function marketplaceLatest(
   return out;
 }
 
-/** Org install counts per item (see {@link CatalogItemView.installs}). */
+/** How many organizations have applied setup effects for each item. */
 export async function countInstalls(
   db: KernelSchemaDb,
-  items: { id: string; name: string; latest_version: string }[],
-  versions: ReadonlyMap<string, { version: string; extension_sha256: string | null }[]>,
+  itemIds: string[],
 ): Promise<Map<string, number>> {
-  const orgs = new Map<string, Set<string>>(items.map((i) => [i.id, new Set<string>()]));
-  // org-filter: the platform catalog's install count per item (super admin's catalog view): it
-  // counts the orgs on purpose and returns no org row
-  const installed = await db
-    .selectFrom("plugin_installs")
-    .select(["item_id", "org_id"])
-    .where(
-      "item_id",
-      "in",
-      items.map((i) => i.id),
-    )
-    .where("status", "=", "installed")
+  if (itemIds.length === 0) return new Map();
+  const applied = await db
+    .selectFrom("plugin_installs as install")
+    .innerJoin("orgs as org", "org.id", "install.org_id")
+    .select(["install.item_id", (eb) => eb.fn.count<string>("install.org_id").distinct().as("n")])
+    .where("install.item_id", "in", itemIds)
+    .where("install.status", "=", "installed")
+    .where("org.deleted_at", "is", null)
+    .groupBy("install.item_id")
     .execute();
-  for (const r of installed) orgs.get(r.item_id)?.add(r.org_id);
-  const withExtension = items.filter(
-    (i) =>
-      (versions.get(i.id) ?? []).find((v) => v.version === i.latest_version)?.extension_sha256 !=
-      null,
-  );
-  if (withExtension.length > 0) {
-    const enabled = await db
-      .selectFrom(enabledExtensionsByOrg(db).as("en"))
-      .select(["en.plugin", "en.org_id"])
-      .where(
-        "en.plugin",
-        "in",
-        withExtension.map((p) => p.name),
-      )
-      .execute();
-    for (const i of withExtension) {
-      for (const r of enabled) if (r.plugin === i.name) orgs.get(i.id)?.add(r.org_id);
-    }
-  }
-  return new Map([...orgs].map(([id, set]) => [id, set.size]));
+  return new Map(applied.map((row) => [row.item_id, Number(row.n)]));
 }
 
 /**
@@ -850,13 +828,13 @@ export async function itemScopeFacts(
     .execute();
   for (const r of listed) out.get(r.item_id)?.scopeOrgs.push(r.org_id);
   const live = await db
-    .selectFrom("plugin_installs as a")
-    .innerJoin("orgs as o", "o.id", "a.org_id")
-    .select(["a.item_id", (eb) => eb.fn.count<string>("a.org_id").distinct().as("n")])
-    .where("a.item_id", "in", ids)
-    .where("a.status", "in", [...LIVE_INSTALL_STATUSES])
-    .where("o.deleted_at", "is", null)
-    .groupBy("a.item_id")
+    .selectFrom("catalog_items as item")
+    .crossJoin("orgs as org")
+    .select(["item.id as item_id", (eb) => eb.fn.countAll<string>().as("n")])
+    .where("item.id", "in", ids)
+    .where("org.deleted_at", "is", null)
+    .where(({ ref }) => orgUsable(db, ref("org.id"), ref("item.id")))
+    .groupBy("item.id")
     .execute();
   for (const r of live) {
     const f = out.get(r.item_id);
@@ -877,17 +855,6 @@ export async function itemScopeFacts(
     for (const r of off) {
       const f = out.get(r.item_id);
       if (f) f.offCount = Number(r.n);
-    }
-  }
-  if (items.some((i) => i.builtin)) {
-    const orgs = await db
-      .selectFrom("orgs")
-      .select((eb) => eb.fn.countAll<string>().as("n"))
-      .where("deleted_at", "is", null)
-      .executeTakeFirstOrThrow();
-    for (const i of items) {
-      const f = out.get(i.id);
-      if (i.builtin && f) f.enabledOrgs = Number(orgs.n);
     }
   }
   return out;

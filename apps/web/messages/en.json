@@ -300,7 +300,7 @@
     "extension": {
       "not_found": "The extension is not installed.",
       "not_enabled": "The extension is not enabled for this organization. Enable it under Settings → Extensions.",
-      "plugin_not_installed": "Its plugin is not installed in this organization: enable the plugin on the Plugins page first.",
+      "plugin_not_installed": "Its plugin is off in this organization. Turn it on from the Plugins page first.",
       "config_invalid": "The config is invalid:",
       "dependency_missing": "Enable the extensions it depends on first.",
       "has_dependents": "Other enabled extensions depend on this extension.",

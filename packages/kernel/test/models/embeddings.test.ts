@@ -81,7 +81,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await truncateTables(
     raw,
-    "capybara.model_usage, capybara.model_budget_org_usage, capybara.model_budget_member_usage, capybara.model_disabled, capybara.model_purpose_mappings, capybara.extension_org_configs",
+    "capybara.model_usage, capybara.model_budget_org_usage, capybara.model_budget_member_usage, capybara.model_disabled, capybara.model_purpose_mappings, capybara.component_org_switches",
   );
   const cached = await redis.keys("cache:capk:model-disabled:*");
   if (cached.length > 0) await redis.del(...cached);
@@ -243,7 +243,7 @@ describe("ctx.models.embed", () => {
 
   it("an org that did not enable the extension cannot be embedded for", async () => {
     await map(PROBE);
-    await truncateTables(raw, "capybara.extension_org_configs");
+    await truncateTables(raw, "capybara.component_org_switches");
     const e = await rejection(ctx().models.embed({ orgId, purpose: PURPOSE, input: ["t1"] }));
     expect((e as ApiError).code).toBe("extension.not_enabled");
     expect(embedProbe().calls).toEqual([]);

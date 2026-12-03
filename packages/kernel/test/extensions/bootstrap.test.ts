@@ -116,7 +116,7 @@ async function reset(): Promise<void> {
   await stopAll();
   await truncateTables(
     db,
-    "capybara.bootstrap_runs, capybara.catalog_files, capybara.extension_replica_status, capybara.extension_installs, capybara.extension_blobs, capybara.extension_packages, capybara.extension_permission_snapshots, capybara.extension_name_owners, capybara.extension_org_configs, capybara.extension_catalog_sources, capybara.catalog_item_versions, capybara.catalog_items, capybara.plugin_import_staging, capybara.audit_events, capybara.memberships, capybara.orgs, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
+    "capybara.bootstrap_runs, capybara.catalog_files, capybara.extension_replica_status, capybara.extension_installs, capybara.extension_blobs, capybara.extension_packages, capybara.extension_permission_snapshots, capybara.extension_name_owners, capybara.component_org_switches, capybara.extension_catalog_sources, capybara.catalog_item_versions, capybara.catalog_items, capybara.plugin_import_staging, capybara.audit_events, capybara.memberships, capybara.orgs, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
   );
 }
 
@@ -330,8 +330,9 @@ describe("a fresh deployment", () => {
     const orgId = await createOrgWithProviders(k, admin, "Later");
     expect(
       await db
-        .selectFrom("extension_org_configs")
-        .select("plugin")
+        .selectFrom("component_org_switches")
+        .where("kind", "=", "extension")
+        .select("component_id as plugin")
         .where("org_id", "=", orgId)
         .execute(),
     ).toEqual([]);
@@ -350,7 +351,7 @@ describe("a fresh deployment", () => {
     // The shared helpers every direct reader uses
     expect(await isExtensionEnabled(db, orgId, "alpha")).toBe(true);
     expect(await isExtensionEnabled(db, orgId, "beta")).toBe(false);
-    const pairs = await enabledExtensionsByOrg(db).execute();
+    const pairs = await enabledExtensionsByOrg(db, ["alpha", "beta"]).execute();
     expect(pairs).toContainEqual({ org_id: orgId, plugin: "alpha" });
     expect(pairs).not.toContainEqual({ org_id: orgId, plugin: "beta" });
     // A required plugin's tools are available to the org's agents
@@ -605,10 +606,11 @@ describe("a required entry that becomes optional (core#720)", () => {
     expect(await isExtensionEnabled(db, orgId, "alpha")).toBe(true);
     expect(
       await db
-        .selectFrom("extension_org_configs")
-        .select("plugin")
+        .selectFrom("component_org_switches")
+        .where("kind", "=", "extension")
+        .select("component_id as plugin")
         .where("org_id", "=", orgId)
-        .where("plugin", "=", "alpha")
+        .where("component_id", "=", "alpha")
         .execute(),
     ).toEqual([]);
     await stopAll();
@@ -642,12 +644,13 @@ describe("a required entry that becomes optional (core#720)", () => {
     expect(await isExtensionEnabled(db, orgId, "alpha")).toBe(true);
     expect(
       await db
-        .selectFrom("extension_org_configs")
+        .selectFrom("component_org_switches")
+        .where("kind", "=", "extension")
         .select("enabled")
         .where("org_id", "=", orgId)
-        .where("plugin", "=", "alpha")
+        .where("component_id", "=", "alpha")
         .executeTakeFirst(),
-    ).toEqual({ enabled: true });
+    ).toBeUndefined();
   });
 });
 
@@ -1638,10 +1641,11 @@ describe("a builtin entry", () => {
       // No org config row: the builtin item alone turns it on
       expect(
         await db
-          .selectFrom("extension_org_configs")
-          .select("plugin")
+          .selectFrom("component_org_switches")
+          .where("kind", "=", "extension")
+          .select("component_id as plugin")
           .where("org_id", "=", orgId)
-          .where("plugin", "=", "eta")
+          .where("component_id", "=", "eta")
           .execute(),
       ).toEqual([]);
       const enabled = await withOrgScope(orgId, () =>
@@ -1649,7 +1653,7 @@ describe("a builtin entry", () => {
       );
       expect(enabled.has("eta")).toBe(true);
       expect(await isExtensionEnabled(db, orgId, "eta")).toBe(true);
-      expect(await enabledExtensionsByOrg(db).execute()).toContainEqual({
+      expect(await enabledExtensionsByOrg(db, ["eta"]).execute()).toContainEqual({
         org_id: orgId,
         plugin: "eta",
       });

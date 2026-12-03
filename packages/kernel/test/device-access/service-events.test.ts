@@ -263,8 +263,8 @@ it("a failing handler is retried and later events wait", async () => {
 it("an event for a disabled extension is dropped with a log line", async () => {
   const deviceId = await deviceWithHostService();
   await withOrgScope(orgId, () =>
-    sql`UPDATE capybara.extension_org_configs SET enabled = false
-      WHERE plugin = ${EXT} AND org_id = ${orgId}`.execute(raw),
+    sql`UPDATE capybara.component_org_switches SET enabled = false
+      WHERE kind = 'extension' AND component_id = ${EXT} AND org_id = ${orgId}`.execute(raw),
   );
   try {
     expect(await report(deviceId, 1, "e1")).toBe("stored");

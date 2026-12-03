@@ -96,13 +96,8 @@ export interface OrgExtension {
   catalogItem?: { itemId: string; scope: PluginScope } | null;
   /** The org admin can switch it: never for a required one or a builtin plugin's. */
   switchable?: boolean;
-  /**
-   * Whether the plugin that brings it is installed in the org (kernel `OrgExtensionView.pluginInstall`):
-   * `installed` / `not_installed` with a plugin path, null without one (required, config-declared,
-   * several sources, builtin). The org's lists leave out a `not_installed` one that is off
-   * ({@link listedInOrg}); the Plugins page installs it.
-   */
-  pluginInstall?: "installed" | "not_installed" | null;
+  /** Effective intent of the plugin whose switch this extension follows. */
+  pluginUsable?: boolean | null;
   /**
    * The extension points it provides (`web-search@1`, names only), for every role: members get no
    * permissions but this.
@@ -170,14 +165,9 @@ export interface PutOrgExtensionInput {
   force?: boolean;
 }
 
-/**
- * Whether the org's lists of its extensions (the Extensions page, Model services on the Models
- * page) show `e`: all but one whose plugin is not installed in the org and that is off (the
- * Plugins page installs it; one left on shows, so it can be stopped). The kernel's `listedInOrg`
- * is the same rule (`extensions.list`).
- */
-export const listedInOrg = (e: Pick<OrgExtension, "pluginInstall" | "enabled">): boolean =>
-  e.pluginInstall !== "not_installed" || e.enabled;
+/** The kernel's management list rule for Extensions and Model services. */
+export const listedInOrg = (e: Pick<OrgExtension, "pluginUsable" | "enabled">): boolean =>
+  e.pluginUsable !== false || e.enabled;
 
 const base = (orgId: string) => `/api/v1/orgs/${encodeURIComponent(orgId)}/extensions`;
 

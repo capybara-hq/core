@@ -681,8 +681,8 @@ describe("device stream viewer", () => {
     const viewers = k.app.get(DeviceStreamViewers);
     viewers.recheckMs = 50;
     const setEnabled = (plugin: string, enabled: boolean) =>
-      sql`UPDATE capybara.extension_org_configs SET enabled = ${enabled}
-        WHERE plugin = ${plugin} AND org_id = ${orgId}`.execute(raw);
+      sql`UPDATE capybara.component_org_switches SET enabled = ${enabled}
+        WHERE kind = 'extension' AND component_id = ${plugin} AND org_id = ${orgId}`.execute(raw);
     try {
       // the extension is switched off in the org mid-view
       const v = viewer(await mint());

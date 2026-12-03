@@ -35,6 +35,7 @@ import {
   themeIdClashes,
 } from "./component-state.js";
 import { LIVE_INSTALL_STATUSES } from "./install-status.js";
+import { orgUsable } from "./org-intent.js";
 import {
   assertOwnerListed,
   assertShareable,
@@ -43,9 +44,10 @@ import {
 } from "./ownership.js";
 import { type PluginConfirmResult, PluginImport } from "./plugin-import.js";
 import { PluginInstaller } from "./plugin-install.js";
-import { type PluginScope, wantedOn } from "./scope.js";
+import type { PluginScope } from "./scope.js";
 import { addScopeOrg } from "./scope-orgs.js";
 import { PluginScopeSync } from "./scope-sync.js";
+import { ScopeWriter } from "./scope-writer.js";
 import { narrowComponentOnUnshare, narrowItemOnUnshare } from "./unshare.js";
 
 /**
@@ -126,12 +128,6 @@ const builtinError = () =>
     "plugin.builtin",
     "This plugin is built in: it is on in every organization and its scope cannot be changed or disabled",
   );
-const staleError = () =>
-  new ApiError(
-    "plugin.scope_stale",
-    "What this change affects has changed since the preview; preview it again and confirm the new hash",
-  );
-
 /** The hash of a preview: sha256 over its sorted JSON, the target included. */
 function scopeHash(target: Target, p: Omit<ScopePreview, "scopeHash">): string {
   return createHash("sha256")
@@ -188,6 +184,7 @@ export class CatalogScopeService {
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
+    @Inject(ScopeWriter) private readonly scopeWriter: ScopeWriter,
     @Inject(CatalogService) private readonly catalog: CatalogService,
     @Inject(PluginImport) private readonly pluginImport: PluginImport,
     @Inject(PluginInstaller) private readonly installer: PluginInstaller,
@@ -382,7 +379,6 @@ export class CatalogScopeService {
     });
   }
 
-  @Transactional()
   private async writeScope(
     actor: string,
     itemId: string,
@@ -390,64 +386,60 @@ export class CatalogScopeService {
     hash: string,
     opts: ActorOpts,
   ): Promise<void> {
-    await this.adminLock.lockAndAuthorize(actor);
-    const item = await this.item(itemId, true);
-    const t = await this.targetOf(item, target);
-    const from = await this.listed(itemId);
-    // The owner stays listed (P3-17); widening goes through the share gate (P3-16)
-    assertOwnerListed(item, t);
-    assertShareableTarget(item, { scope: item.scope, orgs: from }, t);
-    // A scope change sends every theme back to following the plugin (rule 2): each is `all` after
-    // only when the plugin is (themes spec §7)
-    await this.assertKeepsPlatformDefault(item.id, (c) =>
-      c.disabled || item.disabled ? "gone" : t.scope === "all" ? "all" : "narrower",
-    );
-    const p = await this.compute(item, t);
-    if (p.scopeHash !== hash) throw staleError();
-    if (p.conflicts.length > 0) throw conflictsError(p.conflicts);
-    if (item.scope === t.scope && from.join() === t.orgs.join() && p.replaced.length === 0) return;
-    await this.followAgain(actor, itemId, p.replaced, opts);
-    await this.db
-      .updateTable("catalog_items")
-      .set({
-        scope: t.scope,
-        updated_at: sql<Date>`now()` as unknown as Date,
-      })
-      .where("id", "=", itemId)
-      .execute();
-    await this.db.deleteFrom("catalog_item_scope_orgs").where("item_id", "=", itemId).execute();
-    if (t.orgs.length > 0) {
-      await this.db
-        .insertInto("catalog_item_scope_orgs")
-        .values(t.orgs.map((org_id) => ({ item_id: itemId, org_id })))
-        .execute();
-    }
-    const shared = newlySharedWith({ scope: item.scope, orgs: from }, t);
-    if (shared === "all_orgs" || shared.length > 0) {
-      await notifyItemShared(
-        this.db,
-        item.owner_org_id,
-        { kind: "plugin", id: itemId },
-        item.name,
-        shared,
+    await this.scopeWriter.platformChange(actor, { kind: "scope", hash }, async () => {
+      const item = await this.item(itemId, true);
+      const t = await this.targetOf(item, target);
+      const from = await this.listed(itemId);
+      // The owner stays listed (P3-17); widening goes through the share gate (P3-16)
+      assertOwnerListed(item, t);
+      assertShareableTarget(item, { scope: item.scope, orgs: from }, t);
+      // A scope change sends every theme back to following the plugin (rule 2): each is `all` after
+      // only when the plugin is (themes spec §7)
+      await this.assertKeepsPlatformDefault(item.id, (c) =>
+        c.disabled || item.disabled ? "gone" : t.scope === "all" ? "all" : "narrower",
       );
-    }
-    await audit(this.db, {
-      actorAccountId: actor,
-      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
-      action: "catalog.scope_changed",
-      target: itemId,
-      detail: {
-        name: item.name,
-        from: { scope: item.scope, orgs: from },
-        to: { scope: t.scope, orgs: t.orgs },
-        ...opts.auditDetail,
-      },
+      const p = await this.compute(item, t);
+      return {
+        preview: p,
+        conflict: conflictsError,
+        apply: async () => {
+          if (item.scope === t.scope && from.join() === t.orgs.join() && p.replaced.length === 0)
+            return;
+          await this.followAgain(actor, itemId, p.replaced, opts);
+          await this.scopeWriter.replaceScope({
+            kind: "plugin",
+            id: itemId,
+            scope: t.scope,
+            orgs: t.orgs,
+          });
+          const shared = newlySharedWith({ scope: item.scope, orgs: from }, t);
+          if (shared === "all_orgs" || shared.length > 0) {
+            await notifyItemShared(
+              this.db,
+              item.owner_org_id,
+              { kind: "plugin", id: itemId },
+              item.name,
+              shared,
+            );
+          }
+          await audit(this.db, {
+            actorAccountId: actor,
+            ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
+            action: "catalog.scope_changed",
+            target: itemId,
+            detail: {
+              name: item.name,
+              from: { scope: item.scope, orgs: from },
+              to: { scope: t.scope, orgs: t.orgs },
+              ...opts.auditDetail,
+            },
+          });
+          await this.enqueue(itemId);
+        },
+      };
     });
-    await this.enqueue(itemId);
   }
 
-  @Transactional()
   private async writeDisabled(
     actor: string,
     itemId: string,
@@ -455,38 +447,40 @@ export class CatalogScopeService {
     hash: string | undefined,
     opts: ActorOpts,
   ): Promise<void> {
-    await this.adminLock.lockAndAuthorize(actor);
-    const item = await this.item(itemId, true);
-    if (item.disabled === disabled) return;
-    if (disabled) await this.assertKeepsPlatformDefault(item.id, () => "gone");
-    const p = await this.compute(
-      item,
-      disabled
-        ? await this.targetOf(item, { disabled: true })
-        : { scope: item.scope, orgs: await this.listed(itemId), disabled, scopeChange: false },
-    );
-    if (disabled && p.scopeHash !== hash) throw staleError();
-    if (p.conflicts.length > 0) throw conflictsError(p.conflicts);
-    await this.db
-      .updateTable("catalog_items")
-      .set({
-        disabled,
-        updated_at: sql<Date>`now()` as unknown as Date,
-      })
-      .where("id", "=", itemId)
-      .execute();
-    await audit(this.db, {
-      actorAccountId: actor,
-      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
-      action: "catalog.scope_changed",
-      target: itemId,
-      detail: {
-        name: item.name,
-        disabled: { from: item.disabled, to: disabled },
-        ...opts.auditDetail,
+    await this.scopeWriter.platformChange(
+      actor,
+      disabled ? { kind: "disable", hash } : { kind: "enable" },
+      async () => {
+        const item = await this.item(itemId, true);
+        if (item.disabled === disabled) return;
+        if (disabled) await this.assertKeepsPlatformDefault(item.id, () => "gone");
+        const p = await this.compute(
+          item,
+          disabled
+            ? await this.targetOf(item, { disabled: true })
+            : { scope: item.scope, orgs: await this.listed(itemId), disabled, scopeChange: false },
+        );
+        return {
+          preview: p,
+          conflict: conflictsError,
+          apply: async () => {
+            await this.scopeWriter.setDisabled({ kind: "plugin", id: itemId }, disabled);
+            await audit(this.db, {
+              actorAccountId: actor,
+              ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
+              action: "catalog.scope_changed",
+              target: itemId,
+              detail: {
+                name: item.name,
+                disabled: { from: item.disabled, to: disabled },
+                ...opts.auditDetail,
+              },
+            });
+            await this.enqueue(itemId);
+          },
+        };
       },
-    });
-    await this.enqueue(itemId);
+    );
   }
 
   /**
@@ -648,14 +642,18 @@ export class CatalogScopeService {
     const orgs = await db
       .selectFrom("orgs")
       .select(["id", "name"])
+      .select(({ ref }) => [
+        orgUsable(db, ref("orgs.id"), item.id).as("onNow"),
+        orgUsable(db, ref("orgs.id"), item.id, {
+          itemId: item.id,
+          scope: target.scope,
+          orgs: target.orgs,
+          disabled: target.disabled,
+          resetComponents: target.scopeChange,
+        }).as("onAfter"),
+      ])
       .where("deleted_at", "is", null)
       .orderBy("id")
-      .execute();
-    const listedNow = new Set(await this.listed(item.id));
-    const switches = await db
-      .selectFrom("catalog_item_org_switches")
-      .select(["org_id", "enabled"])
-      .where("item_id", "=", item.id)
       .execute();
     const installs = await db
       .selectFrom("plugin_installs")
@@ -663,24 +661,13 @@ export class CatalogScopeService {
       .where("item_id", "=", item.id)
       .where("status", "in", [...LIVE_INSTALL_STATUSES])
       .execute();
-    const sw = new Map(switches.map((s) => [s.org_id, s.enabled]));
-    const live = new Map(installs.map((a) => [a.org_id, a.id]));
-    const listedAfter = new Set(target.orgs);
-    const after = { scope: target.scope, disabled: target.disabled, builtin: false };
+    const live = new Map(installs.map((install) => [install.org_id, install.id]));
     const affected: ScopePreview["affected"] = [];
     const needsConfig: string[] = [];
-    /** The orgs the plugin will be on in after the change (a live install kept or made). */
-    const onAfter = new Set<string>();
+    const onAfter = new Set(orgs.filter((org) => org.onAfter).map((org) => org.id));
     for (const org of orgs) {
-      const s = sw.get(org.id) ?? null;
-      const wanted = wantedOn(after, listedAfter.has(org.id), s);
       const installId = live.get(org.id);
-      if (installId !== undefined) {
-        // A live install another one depends on stays (spec §5 rule 9, as the sync does)
-        if (wanted || (await this.sync.dependedOn(org.id, installId))) {
-          onAfter.add(org.id);
-          continue;
-        }
+      if (installId !== undefined && !org.onAfter) {
         const p = await this.installer.previewUninstall(org.id, installId);
         affected.push({
           orgId: org.id,
@@ -692,7 +679,7 @@ export class CatalogScopeService {
         });
         continue;
       }
-      if (!wanted || wantedOn(item, listedNow.has(org.id), s)) continue;
+      if (!org.onAfter || org.onNow || installId !== undefined) continue;
       let needs = false;
       try {
         needs = await this.sync.needsConfig(org.id, item.id, item.latest_version);
@@ -704,7 +691,6 @@ export class CatalogScopeService {
       // the sync installs it either way (no install asks for input, plugin pages spec §5.2.2);
       // `needsConfig` names the orgs where its extension waits for the org's config
       if (needs) needsConfig.push(org.id);
-      onAfter.add(org.id);
     }
     const { replaced, conflicts, themesLost } = await this.componentChanges(
       item,
@@ -766,7 +752,7 @@ export class CatalogScopeService {
             scope: target.scope,
             disabled: target.disabled,
             listed: target.orgs.includes(org.id),
-            installed: onAfter.has(org.id),
+            usable: onAfter.has(org.id),
           };
           const listed = listedIn(st, c.id, org.id);
           const s = switchOf(st, c.id, org.id);
@@ -842,28 +828,12 @@ export class CatalogScopeService {
     opts: ActorOpts,
   ): Promise<void> {
     for (const r of replaced) {
-      const table =
-        r.kind === "skill"
-          ? "platform_skills"
-          : r.kind === "agent_template"
-            ? "platform_agent_templates"
-            : r.kind === "theme"
-              ? "platform_themes"
-              : "platform_connector_templates";
-      await this.db
-        .updateTable(table as "platform_skills")
-        .set({
-          scope_mode: "follow",
-          updated_at: sql<Date>`now()` as unknown as Date,
-        })
-        .where("id", "=", r.id)
-        .where("scope_mode", "=", "own")
-        .execute();
-      await this.db
-        .deleteFrom("component_scope_orgs")
-        .where("kind", "=", r.kind)
-        .where("component_id", "=", r.id)
-        .execute();
+      await this.scopeWriter.replaceScope({
+        kind: r.kind,
+        id: r.id,
+        scopeMode: "follow",
+        orgs: [],
+      });
       await audit(this.db, {
         actorAccountId: actor,
         ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),

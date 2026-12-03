@@ -97,9 +97,10 @@ async function seedInstalled(itemId: string, orgId = env.orgId): Promise<void> {
 /** Switches the template connector extension off in the org (its kind is then unavailable). */
 async function connectorExtensionOff(): Promise<void> {
   await env.db
-    .deleteFrom("extension_org_configs")
+    .deleteFrom("component_org_switches")
+    .where("kind", "=", "extension")
     .where("org_id", "=", env.orgId)
-    .where("plugin", "=", "fake-connector")
+    .where("component_id", "=", "fake-connector")
     .execute();
 }
 
@@ -378,10 +379,6 @@ describe("the template connector sweep", () => {
       templates: false,
     });
     await setBuiltin(env, ext);
-    await env.db
-      .insertInto("extension_catalog_sources")
-      .values({ plugin: "fake-connector", item_id: ext })
-      .execute();
     await connectorExtensionOff();
     const itemId = await seedPlugin(env, { name: "crm", skills: [] });
     await seedInstalled(itemId);

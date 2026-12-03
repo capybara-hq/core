@@ -39,14 +39,25 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
   and `client/client-access.service.ts` with projections of one evaluator. Use `orgSees` for
   catalog lists and the `extensions/plugin-icons.ts`/guide paths. Retire enabled and live-install
   membership reads. Keep effect ownership queries and existing execution gates.
+- [ ] Create and backfill the deployment dependency projection (`0229_catalog_dependency_edges.sql`).
+  Keep range resolution in the catalog SemVer resolver. Publish the edges with selected
+  catalog versions and index the target version for reverse traversal. Verify declared and
+  implied providers, version changes, and denial of blocked paths without install rows.
 - [ ] Measure the narrow per-call boolean before review. Attest to one indexed query, p95 ≤ 3 ms
   and p99 ≤ 10 ms on the warmed PG fixture in the spec. Save query plans and report timings.
-  Use query-shape and query-count assertions in CI.
+  Use query-shape and query-count assertions in CI. Run the opt-in benchmark with
+  for the point read and the deployment-wide enabled-org counts:
+  `CAPYBARA_BENCH_ORG_USABLE=1 pnpm exec vitest run --disableConsoleIntercept packages/kernel/test/extensions/org-usable-benchmark.test.ts`.
 - [ ] Route `catalog-scope.service.ts` and `component-scope.service.ts` through one typed
   command pipeline, including extension switches, import, upgrades, ownership, org creation and
   Platform. Preserve previews, impact hash, collision checks, role recheck, audit, lock order
   and existing sensitive handoffs. Store extension switches in `component_org_switches`.
   Keep site-grant revocation and connector effects owed in the appropriate transaction.
+- [ ] Apply the extension switch cutover in A2 (provisional migration
+  `0228_extension_org_switches.sql`). Widen the existing kind CHECK, copy eligible switches
+  using the approved rules, and activate the new reader and writer together. Test inherited
+  and fresh databases. Stop all kernel roles and other writers, take a full `pg_dump`,
+  migrate, then start the new roles together. Keep the unused column until A4.
 - [ ] Check every path in `plugin-install.ts` and `plugin-upgrade.ts` that formerly toggled
   the extension or read install status for intent. Effects never overwrite an extension switch.
 
@@ -68,17 +79,21 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
   edit, transaction rollback, duplicate jobs, stale generations and worker loss before
   settlement. Assert applied ownership and the prior error survive until the next result
   commits. Verify off intent cuts access immediately.
+- [ ] Bound the extension names evaluated for the platform admin counts to one page, or precompute
+  counts per extension name with the same intent semantics. The A2 benchmark measured a 1.45 s
+  median for 50 names across 1,000 orgs. Re-run the 1,000-org, 500-item benchmark against the chosen
+  path and check that page latency is independent of the total number of extensions. If counts are
+  precomputed, verify that committed scope, source and org changes refresh them.
 
 ### A4. Convert and cut over in SQL
 
-- [ ] Use the next free migration number. Extend the existing 0081 CHECK without editing the
-  applied file. Copy the switch rules in the spec once and drop `extension_org_configs.enabled`.
-  Consolidate old applied ownership and last failure per pair. Owe pending work and retire the
+- [ ] Use the next free migration number. Drop `extension_org_configs.enabled` after the A2
+  conversion. Consolidate old applied ownership and last failure per pair. Owe pending work and retire the
   old scope outbox rows in the same migration. Preserve config, credentials and state outside
   the scope change. Justify destructive statements with the migration exemption comments.
-- [ ] Exercise inherited and fresh fixtures, including installed false, uninstalled and
-  unauthorized on, standalone extension opt-in, builtin and required, interrupted effects,
-  failure and retained ownership. Run schema drift, migration and org-filter checks.
+- [ ] Confirm the A3 admin count bound and benchmark results before cutover.
+- [ ] Exercise inherited and fresh fixtures for interrupted effects, failure, and retained
+  ownership. Run schema drift, migration and org-filter checks.
 - [ ] Document the cutover in the release instructions. Stop all kernel roles and writers,
   take a full `pg_dump`, migrate the existing database, then start the new roles. Roll back
   with the dump and previous images.

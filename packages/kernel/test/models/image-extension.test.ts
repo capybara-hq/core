@@ -94,7 +94,7 @@ beforeEach(async () => {
   failUsage = false;
   await truncateTables(
     raw,
-    "capybara.model_usage, capybara.model_purpose_mappings, capybara.extension_org_configs",
+    "capybara.model_usage, capybara.model_purpose_mappings, capybara.component_org_switches",
   );
   await db.deleteFrom("audit_events").where("action", "=", "hook.denied").execute();
   await enableExtensions(raw, orgId, "image-consumer", "hooks-probe", "model-fake");
@@ -202,9 +202,10 @@ describe("ctx.models.generateImage: admission", () => {
   it("refuses an org where the extension is off", async () => {
     await map(ART, FAKE_IMAGE);
     const before = (await probeRequests()).count;
-    await raw
-      .deleteFrom("capybara.extension_org_configs" as never)
-      .where("plugin" as never, "=", "image-consumer" as never)
+    await db
+      .deleteFrom("component_org_switches")
+      .where("kind", "=", "extension")
+      .where("component_id", "=", "image-consumer")
       .execute();
     const e = await rejection(ctx().models.generateImage({ orgId, purpose: ART, prompt: PROMPT }));
     expect((e as ApiError).code).toBe("extension.not_enabled");

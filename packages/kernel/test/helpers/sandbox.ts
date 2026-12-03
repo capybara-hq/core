@@ -214,9 +214,9 @@ export async function enableFakeProvider(
   orgId: string,
   plugin = "device-fake",
 ): Promise<void> {
-  await sql`INSERT INTO capybara.extension_org_configs (plugin, org_id, enabled)
-    VALUES (${plugin}, ${orgId}, true)
-    ON CONFLICT (plugin, org_id) DO UPDATE SET enabled = true`.execute(raw);
+  await sql`INSERT INTO capybara.component_org_switches (kind, component_id, org_id, enabled)
+    VALUES ('extension', ${plugin}, ${orgId}, true)
+    ON CONFLICT (kind, component_id, org_id) DO UPDATE SET enabled = true`.execute(raw);
 }
 
 /**

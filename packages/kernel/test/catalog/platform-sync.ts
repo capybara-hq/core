@@ -1,8 +1,10 @@
 import type { INestApplicationContext } from "@nestjs/common";
+import { refreshCatalogDependencyEdges } from "../../src/catalog/dependency-edges.js";
 import {
   PlatformComponents,
   type PlatformSyncResult,
 } from "../../src/catalog/platform-components.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 
 /**
@@ -18,5 +20,9 @@ export async function syncPlatformComponents(
 ): Promise<PlatformSyncResult> {
   const platform = app.get(PlatformComponents);
   const prepared = await platform.prepareSync(itemId, version);
-  return app.get(TransactionHost).run(() => platform.applySyncIn(prepared));
+  return app.get(TransactionHost).run(async () => {
+    const result = await platform.applySyncIn(prepared);
+    await refreshCatalogDependencyEdges(app.get(KernelDb).db);
+    return result;
+  });
 }

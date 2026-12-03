@@ -656,9 +656,7 @@ describe("host device services", () => {
           Number(
             (
               await sql<{ n: string }>`SELECT count(*) AS n FROM pg_stat_activity
-                WHERE wait_event_type = 'Lock' AND query ILIKE '%extension_org_configs%'`.execute(
-                raw,
-              )
+                WHERE wait_event_type = 'Lock' AND query ILIKE '%orgs%FOR SHARE%'`.execute(raw)
             ).rows[0]?.n ?? 0,
           ) > 0,
         30_000,

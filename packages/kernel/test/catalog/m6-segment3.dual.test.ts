@@ -23,6 +23,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { enabledExtensionsQuery, isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -585,17 +586,23 @@ describe("M6 第三段双副本验收（平台目录）", () => {
     base = `/api/v1/orgs/${orgId}`;
     await testMembers(db).add(orgId, ids.boss, "admin", ids.root);
     await testMembers(db).add(orgId, ids.mem, "member", ids.root);
-    // Enabled without a plugin install (the row, as an enable before the plugin existed left it):
-    // `PUT extensions/:name {enabled}` needs its plugin installed once one brings it
+    // A stored on choice cannot activate a single-source extension without its bundle's intent.
     await db
-      .insertInto("extension_org_configs")
-      .values({ plugin: "fake-dep-provider", org_id: orgId, enabled: true })
+      .insertInto("component_org_switches")
+      .values({
+        kind: "extension",
+        component_id: "fake-dep-provider",
+        updated_by: null,
+        org_id: orgId,
+        enabled: true,
+      })
       .execute();
+    expect(await isExtensionEnabled(db, orgId, "fake-dep-provider")).toBe(false);
     // The app's connector template is for the connector extension, which the org has on
     await enableExtensions(raw, orgId, "fake-connector");
   });
 
-  it("2. 应用包：引入、一次审阅装到部署（两边不重启加载），B 上组织安装，agent 用到连接器、扩展工具与技能", async () => {
+  it("2. Deploy a bundle once, then use its connector, extension tool and skill across replicas", async () => {
     const staged = await at(
       "root",
       0,
@@ -638,8 +645,7 @@ describe("M6 第三段双副本验收（平台目录）", () => {
     expect(inst.status, JSON.stringify(inst.json)).toBe(201);
     await configureOn(1, appItem);
     pluginInstallId = (inst.json.installed as { pluginInstallId: string }).pluginInstallId;
-    // The dependency fake-dep-provider got its own install, recorded as a component of the plugin's
-    // (its extension was already enabled in the org: created=false there)
+    // The dependency gets its own setup record when the bundle supplies its only on intent.
     const installs = (await ok("boss", 0, "GET", `${base}/plugin-installs`)).installs as {
       id: string;
       name: string;
@@ -650,7 +656,7 @@ describe("M6 第三段双副本验收（平台目录）", () => {
       {
         kind: "extension",
         ref: "fake-dep-provider",
-        created: false,
+        created: true,
         skillVersion: null,
         dropped: false,
       },
@@ -663,19 +669,13 @@ describe("M6 第三段双副本验收（平台目录）", () => {
       skillVersion: null,
       dropped: false,
     });
-    const enabled = await db
-      .selectFrom("extension_org_configs")
-      .select("plugin")
-      .where("org_id", "=", orgId)
-      .where("enabled", "=", true)
-      .where("plugin", "!=", "model-fake")
-      .orderBy("plugin")
-      .execute();
-    expect(enabled.map((r) => r.plugin)).toEqual([
-      "fake-connector",
-      "fake-dep-provider",
-      "fake-tools-ui",
-    ]);
+    const enabled = await enabledExtensionsQuery(db, orgId).execute();
+    expect(
+      enabled
+        .map((r) => r.plugin)
+        .filter((plugin) => plugin !== "model-fake")
+        .sort(),
+    ).toEqual(["fake-connector", "fake-dep-provider", "fake-object-store", "fake-tools-ui"]);
     const conn = await db
       .selectFrom("connectors")
       .select(["id", "slug", "catalog_item_id"])
@@ -736,28 +736,27 @@ describe("M6 第三段双副本验收（平台目录）", () => {
     expect(String(r3.content)).toContain("# crm-notes");
   });
 
-  it("3. 卸载：kept 列出之前已启用的插件与被停用的连接器，其余移除，agent 仍能运行", async () => {
+  it("3. Keep the disabled connector and remove bundle and dependency access after uninstall", async () => {
     // the agent has the skill on but does not name it (skills default-on spec §11): it is removed
     const rep = await ok("boss", 0, "DELETE", `${base}/plugin-installs/${pluginInstallId}`);
     const byKey = (xs: { kind: string; ref: string }[]) =>
       [...xs].sort((a, b) => `${a.kind}${a.ref}`.localeCompare(`${b.kind}${b.ref}`));
     expect(byKey(rep.kept as { kind: string; ref: string }[])).toEqual([
       { kind: "connector", ref: connectorId, reason: "disabled_with_plugin" },
-      { kind: "extension", ref: "fake-dep-provider", reason: "pre_existing" },
     ]);
     // phase 2: the plugin's skill is a platform component; it goes off in the org with the plugin
     expect(byKey(rep.removed as { kind: string; ref: string }[])).toEqual([
+      { kind: "extension", ref: "fake-dep-provider" },
       { kind: "extension", ref: "fake-tools-ui" },
       { kind: "plugin", ref: counterInstallId },
     ]);
-    const enabled = await db
-      .selectFrom("extension_org_configs")
-      .select("plugin")
-      .where("org_id", "=", orgId)
-      .where("enabled", "=", true)
-      .where("plugin", "!=", "model-fake")
-      .execute();
-    expect(enabled.map((r) => r.plugin).sort()).toEqual(["fake-connector", "fake-dep-provider"]);
+    const enabled = await enabledExtensionsQuery(db, orgId).execute();
+    expect(
+      enabled
+        .map((r) => r.plugin)
+        .filter((plugin) => plugin !== "model-fake")
+        .sort(),
+    ).toEqual(["fake-connector", "fake-object-store"]);
     const listed = (await ok("boss", 1, "GET", `${base}/skills`)).skills as { id: string }[];
     expect(listed.map((x) => x.id)).not.toContain(appSkillId);
     expect((await ok("boss", 1, "GET", `${base}/plugin-installs`)).installs).toEqual([]);

@@ -2495,6 +2495,7 @@ export interface KernelDatabase {
   plugin_import_staging: PluginImportStagingTable;
   catalog_requests: CatalogRequestsTable;
   catalog_org_grants: CatalogOrgGrantsTable;
+  catalog_dependency_edges: CatalogDependencyEdgesTable;
   catalog_item_scope_orgs: CatalogItemScopeOrgsTable;
   catalog_item_org_switches: CatalogItemOrgSwitchesTable;
   platform_skills: PlatformSkillsTable;
@@ -2698,6 +2699,16 @@ export interface CatalogItemsTable {
   /** 0084: the uploaded version not yet confirmed. */
 }
 
+/** 0229: selected deployment versions and their resolved dependency targets. */
+export interface CatalogDependencyEdgesTable {
+  item_id: string;
+  item_version: string;
+  dependency_name: string;
+  template_id: string;
+  dependency_item_id: string | null;
+  dependency_version: string | null;
+}
+
 /** 0075: the orgs a `named` item is offered to. */
 export interface CatalogItemScopeOrgsTable {
   item_id: string;
@@ -2857,7 +2868,7 @@ export interface ComponentScopeOrgsTable {
 
 /** 0081: an org's on / off switch of a component. */
 export interface ComponentOrgSwitchesTable {
-  kind: ComponentKind;
+  kind: ComponentKind | "extension";
   component_id: string;
   org_id: string;
   enabled: boolean;

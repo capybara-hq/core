@@ -11,6 +11,7 @@ import type { Redis } from "ioredis";
 import { type Kysely, sql } from "kysely";
 import type { KernelAppOptions } from "../app.js";
 import { MarketplacesService } from "../catalog/marketplaces.service.js";
+import { PlatformComponents } from "../catalog/platform-components.js";
 import { PluginImport } from "../catalog/plugin-import.js";
 import { PlatformPluginUpdater } from "../catalog/plugin-upgrade.js";
 import { ChannelJobs } from "../channels/jobs.js";
@@ -155,6 +156,7 @@ export class KernelLifecycle
     @Inject(MarketplacesService) private readonly marketplaces: MarketplacesService,
     @Inject(PluginImport) private readonly pluginImport: PluginImport,
     @Inject(PlatformPluginUpdater) private readonly pluginUpdater: PlatformPluginUpdater,
+    @Inject(PlatformComponents) private readonly platformComponents: PlatformComponents,
     @Inject(KERNEL_BUS)
     private readonly bus: Pick<ExtensionContext["bus"], "publish" | "subscribe">,
     // the producers closed on every role (their consumers are the worker role's)
@@ -237,6 +239,8 @@ export class KernelLifecycle
     await this.shutdown.trackInFlight(
       prepareKernelDatabase(config.db, { pool: this.pool, signal: this.shutdown.signal }),
     );
+    this.checkpoint();
+    await this.shutdown.trackInFlight(this.platformComponents.initializeDependencyEdges());
     this.checkpoint();
     const publication = await this.shutdown.trackInFlight(
       this.permissionConfig.initialize({

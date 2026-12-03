@@ -105,9 +105,9 @@ beforeEach(async () => {
 });
 
 const setEnabled = (orgId: string, plugin: string, enabled: boolean) =>
-  sql`INSERT INTO capybara.extension_org_configs (plugin, org_id, enabled)
-    VALUES (${plugin}, ${orgId}, ${enabled})
-    ON CONFLICT (plugin, org_id) DO UPDATE SET enabled = ${enabled}`.execute(raw);
+  sql`INSERT INTO capybara.component_org_switches (kind, component_id, org_id, enabled)
+    VALUES ('extension', ${plugin}, ${orgId}, ${enabled})
+    ON CONFLICT (kind, component_id, org_id) DO UPDATE SET enabled = ${enabled}`.execute(raw);
 const names = async (orgId: string) =>
   (await withOrgScope(orgId, () => selection.onInOrg(orgId))).map((e) => e.plugin);
 const isOnInOrg = (orgId: string, provider: string) =>

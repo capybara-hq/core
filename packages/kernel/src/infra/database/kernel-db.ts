@@ -1,6 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import type { Kysely, Transaction } from "kysely";
-import { type KernelDatabase, kernelDb } from "../../db/kernel-schema.js";
+import { type KernelDatabase, type KernelSchemaDb, kernelDb } from "../../db/kernel-schema.js";
 import { KERNEL_POOL } from "../tokens.js";
 import { TransactionHost } from "./transaction-host.js";
 
@@ -57,3 +57,11 @@ Object.defineProperty(KernelDb.prototype, "fn", {
     return this.db.fn;
   },
 });
+
+/** Run a CLI migration backfill before the application and its transaction provider exist. */
+export async function runMigrationBackfill(
+  pool: View,
+  backfill: (db: KernelSchemaDb) => Promise<void>,
+): Promise<void> {
+  await pool.transaction().execute((trx) => backfill(kernelDb(trx)));
+}

@@ -36,6 +36,7 @@ import {
   themeAssetsDigest,
 } from "./catalog-content.js";
 import { putCatalogFiles } from "./catalog-items.js";
+import { initializeCatalogDependencyEdges } from "./dependency-edges.js";
 import { CatalogItemLock } from "./locks.js";
 import { relinkDeletedItemConnectors } from "./plugin-connectors.js";
 
@@ -247,6 +248,11 @@ export class PlatformComponents {
     return this.kdb.db;
   }
 
+  @Transactional()
+  async initializeDependencyEdges(): Promise<void> {
+    await initializeCatalogDependencyEdges(this.db);
+  }
+
   /** CLI only (see `PluginImport.useCliStorage`): files go to the object store the CLI set up. */
   useCliStorage(storage: PrefixedStorage): void {
     this.files = storage;
@@ -282,7 +288,8 @@ export class PlatformComponents {
 
   /**
    * The second phase: writes the prepared rows in the caller's transaction and records
-   * `platform_synced_version`. A component changed since the plan -> {@link PlanStale} (the caller
+   * `platform_synced_version`. The caller refreshes edges after all version and component changes.
+   * A component changed since the plan -> {@link PlanStale} (the caller
    * prepares again).
    */
   @Transactional({ propagation: "mandatory" })
