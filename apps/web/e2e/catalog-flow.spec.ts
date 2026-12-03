@@ -58,42 +58,59 @@ test("catalog: refresh the official marketplace -> import a dependency plugin wi
     gitRow.getByText(fill(D.admin.entries.reason.host_not_allowed, { host: "github.com" })),
   ).toBeVisible();
 
-  // 3. Import crm-core: its extension is reviewed and installed on the deployment
-  await importEntry(page, "@test/plugin-crm-core");
-  const ext = page.getByRole("region", { name: D.components.extension });
-  // The header's version chip says what is installed
-  await expect(
-    page.getByText(fill(D.admin.review.action.install, { version: "v1.0.0" })),
-  ).toBeVisible();
-  await expect(ext).toBeVisible();
-  // The scope sits under the review; confirming installs the extension; it defaults to the org's own choice (the optional scope)
-  await expect(page.getByText(D.admin.review.deployOn)).toBeVisible();
-  await expect(page.getByRole("radio", { name: new RegExp(D.scope.optional) })).toBeChecked();
-  await page.getByRole("button", { name: D.admin.review.confirm }).click();
-  await expect(page).toHaveURL(/\/admin\/plugins\/[0-9a-f-]{36}$/, { timeout: 60_000 });
+  // The official marketplace fixture is a private mirror with unsigned packages.
+  const setPublisherPolicy = async (officialPublisherProof: "pin-only" | "require") => {
+    const response = await page.request.put("/api/v1/admin/settings", {
+      headers: CSRF,
+      data: { officialPublisherProof },
+    });
+    await expect(response).toBeOK();
+  };
+  await setPublisherPolicy("pin-only");
+  try {
+    // 3. Import crm-core: its extension is reviewed and installed on the deployment
+    await importEntry(page, "@test/plugin-crm-core");
+    const ext = page.getByRole("region", { name: D.components.extension });
+    // The header's version chip says what is installed
+    await expect(
+      page.getByText(fill(D.admin.review.action.install, { version: "v1.0.0" })),
+    ).toBeVisible();
+    await expect(ext).toBeVisible();
+    // The scope sits under the review; confirming installs the extension; it defaults to the org's own choice (the optional scope)
+    await expect(page.getByText(D.admin.review.deployOn)).toBeVisible();
+    await expect(page.getByRole("radio", { name: new RegExp(D.scope.optional) })).toBeChecked();
+    await page.getByRole("button", { name: D.admin.review.confirm }).click();
+    await expect(page).toHaveURL(/\/admin\/plugins\/[0-9a-f-]{36}$/, { timeout: 60_000 });
 
-  // 4. Import crm: one review of its skill, template and dependency (resolved to crm-core 1.0.0)
-  await importEntry(page, "@acme/plugin-crm");
-  await expect(
-    page.getByRole("region", { name: D.components.dependencies }).getByText(
-      fill(D.components.dependencyResolved, {
-        name: "crm-core",
-        range: "^1.0.0",
-        version: "v1.0.0",
-      }),
-    ),
-  ).toBeVisible();
-  // The template row shows the connector's display name and the endpoint host
-  await expect(
-    page.getByRole("region", { name: D.components.templates }).getByText("GitHub", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("region", { name: D.components.skills }).getByText("crm-notes", { exact: true }),
-  ).toBeVisible();
-  // No extension: nothing to install on the deployment
-  await expect(page.getByText(D.admin.review.noExtension)).toBeVisible();
-  await page.getByRole("button", { name: D.admin.review.confirm }).click();
-  await expect(page).toHaveURL(/\/admin\/plugins\/[0-9a-f-]{36}$/);
+    // 4. Import crm: one review of its skill, template and dependency (resolved to crm-core 1.0.0)
+    await importEntry(page, "@acme/plugin-crm");
+    await expect(
+      page.getByRole("region", { name: D.components.dependencies }).getByText(
+        fill(D.components.dependencyResolved, {
+          name: "crm-core",
+          range: "^1.0.0",
+          version: "v1.0.0",
+        }),
+      ),
+    ).toBeVisible();
+    // The template row shows the connector's display name and the endpoint host
+    await expect(
+      page
+        .getByRole("region", { name: D.components.templates })
+        .getByText("GitHub", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page
+        .getByRole("region", { name: D.components.skills })
+        .getByText("crm-notes", { exact: true }),
+    ).toBeVisible();
+    // No extension: nothing to install on the deployment
+    await expect(page.getByText(D.admin.review.noExtension)).toBeVisible();
+    await page.getByRole("button", { name: D.admin.review.confirm }).click();
+    await expect(page).toHaveURL(/\/admin\/plugins\/[0-9a-f-]{36}$/);
+  } finally {
+    await setPublisherPolicy("require");
+  }
   await expect(page.locator('[data-template="DetailPage"]')).toBeVisible();
   // The icon is the 40 px mark beside the title (an <img> of the kernel route); the components are
   // listed
