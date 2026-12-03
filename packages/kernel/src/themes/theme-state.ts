@@ -17,6 +17,8 @@ import {
   listedIn,
   loadComponents,
   loadScopeState,
+  type PluginFacts,
+  platformBuiltin,
   pluginFactsOf,
   type ScopeState,
   switchOf,
@@ -285,9 +287,11 @@ export async function themesOnIn(db: KernelSchemaDb, orgId: string): Promise<Com
  * plugin live and not disabled, and its effective scope `all` (its own, or its plugin's when it
  * follows; a builtin plugin is `all`).
  */
-function platformDefaultEligible(st: ScopeState, c: ComponentRow): boolean {
+function platformDefaultEligible(
+  c: ComponentRow,
+  p: Pick<PluginFacts, "scope" | "builtin" | "disabled"> | undefined,
+): boolean {
   if (c.ownerOrgId !== null || c.disabled) return false;
-  const p = c.itemId === null ? undefined : st.plugins.get(c.itemId);
   if (c.itemId !== null && (p === undefined || p.disabled)) return false;
   if (c.scopeMode === "own") return c.scope === "all";
   return p !== undefined && (p.builtin || p.scope === "all");
@@ -300,8 +304,18 @@ export async function eligiblePlatformDefault(
 ): Promise<ComponentRow | null> {
   const [c] = await loadComponents(db, "theme", { ids: [id] });
   if (!c) return null;
-  const st = await loadScopeState(db, "theme", [c]);
-  return platformDefaultEligible(st, c) ? c : null;
+  // The public theme read needs only catalog metadata. Per-org availability is checked on writes.
+  const item =
+    c.itemId === null
+      ? undefined
+      : await db
+          .selectFrom("catalog_items")
+          .select(["scope", "builtin", "disabled", "owner_org_id"])
+          .where("id", "=", c.itemId)
+          .where("deleted_at", "is", null)
+          .executeTakeFirst();
+  const plugin = item && { ...item, builtin: platformBuiltin(item) };
+  return platformDefaultEligible(c, plugin) ? c : null;
 }
 
 /**
@@ -355,7 +369,8 @@ export async function lockThemeShared(db: KernelSchemaDb, id: string): Promise<v
 export async function assertPlatformDefaultEligible(db: KernelSchemaDb, id: string): Promise<void> {
   const [c] = await loadComponents(db, "theme", { ids: [id] });
   const st = c && (await loadScopeState(db, "theme", [c]));
-  if (!c || !st || !platformDefaultEligible(st, c)) {
+  const plugin = c?.itemId == null ? undefined : st?.plugins.get(c.itemId);
+  if (!c || !st || !platformDefaultEligible(c, plugin)) {
     throw themeNotAvailable(id, "as the platform default (a platform theme whose scope is all)");
   }
   const orgs = await db

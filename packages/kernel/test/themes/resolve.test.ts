@@ -215,7 +215,8 @@ describe("ThemeRef.key", () => {
     await writeUiTheme(env, id);
     // The listing, the platform default and the resolved theme all carry the same key (not the
     // `platform_themes` uuid).
-    expect((await themes.listForOrg(env.orgId)).map((t) => t.key)).toEqual(["neon/neon-grid"]);
+    const listed = await withOrgScope(env.orgId, () => themes.listForOrg(env.orgId));
+    expect(listed.map((t) => t.key)).toEqual(["neon/neon-grid"]);
     expect((await themes.platformDefault())?.key).toBe("neon/neon-grid");
     expect((await resolveTheme(env.memId))?.key).toBe("neon/neon-grid");
   });
