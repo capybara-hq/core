@@ -12,7 +12,8 @@ export interface CheckEntry {
   /**
    * Whether CI runs the check on every PR ("full") or only when the diff touches its area
    * ("diff"). A "full" check may still inspect just the diff (`takesBase`). On `main` everything
-   * runs. The README entry names the same word first in its parentheses.
+   * runs. Standalone scheduled checks use the scope of their own workflow. The README entry
+   * names the same word first in its parentheses.
    */
   ciMode: "full" | "diff";
   /** The check takes `--base <sha>` and inspects the diff against it (its own PR-only CI step). */
@@ -117,6 +118,14 @@ export const CHECKS: readonly CheckEntry[] = [
     reason: `${CHEAP}; its network half (\`--network\`) has its own CI step that runs by diff`,
     description: "bootstrap.json is valid, pinned and consistent with the compose files.",
     inAll: true,
+  },
+  {
+    name: "sigstore-root",
+    cli: "sigstore-root",
+    ciMode: "full",
+    reason: "the weekly workflow checks both bundled trust targets and upcoming expiry",
+    description: "The bundled Sigstore trust material matches TUF and covers the next 30 days.",
+    inAll: false,
   },
   {
     name: "i18n",

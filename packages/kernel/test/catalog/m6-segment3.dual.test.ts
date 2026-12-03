@@ -505,6 +505,7 @@ describe("M6 第三段双副本验收（平台目录）", () => {
     expect(sk.item).toMatchObject({ name: "sql-helper" });
 
     // B: refresh the official marketplace and import an entry
+    await ok("root", 0, "PUT", "/api/v1/admin/settings", { officialPublisherProof: "pin-only" });
     const off = await ok("root", 1, "POST", "/api/v1/admin/marketplaces/official/refresh");
     expect(off.lastStatus).toBe("ok");
     const imported = await at(

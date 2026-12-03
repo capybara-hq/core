@@ -11,7 +11,7 @@
   "homepage": "https://github.com/capybara-hq/core/tree/main/packages/kernel#readme",
   "type": "module",
   "engines": {
-    "node": ">=24"
+    "node": "^24.15.0 || >=26.0.0"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -59,6 +59,9 @@
     "@nestjs/terminus": "12.1.0",
     "@nestjs/throttler": "6.7.1",
     "@opentelemetry/api": "1.9.1",
+    "@sigstore/bundle": "^5.0.1",
+    "@sigstore/protobuf-specs": "^0.5.2",
+    "@sigstore/verify": "^4.1.4",
     "ajv": "^8.20.0",
     "bullmq": "^6.3.15",
     "cron": "4.4.0",

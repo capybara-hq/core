@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -8,6 +9,7 @@ import {
 } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { LookupFn, NetPolicy } from "../../src/net/public-address.js";
+import { verifyOfficialPublisher } from "../../src/packages/official-publisher.js";
 import {
   fetchProvenance,
   parseAttestations,
@@ -206,5 +208,82 @@ describe("sameRepository", () => {
   it("ignores git+, .git, a trailing slash and case", () => {
     expect(sameRepository("git+https://GitHub.com/Acme/Plugins.git", `${REPO}/`)).toBe(true);
     expect(sameRepository(REPO, "https://github.com/acme/other")).toBe(false);
+  });
+});
+
+describe("official npm publisher proof", () => {
+  // npm's public metadata for this version names a user publisher without a trustedPublisher
+  // marker. The two attestations still authenticate the registry and build, independently.
+  const readFixture = () =>
+    JSON.parse(
+      readFileSync(
+        new URL("./fixtures/unenrolled-but-provenanced-object-store-s3.json", import.meta.url),
+        "utf8",
+      ),
+    );
+  const revision = {
+    name: "@capybara-hq/plugin-object-store-s3",
+    version: "0.1.0-rc.13",
+    integrity:
+      "sha512-J0bhmRafIoifcZsI6ESTTKClZMSN/cPLVFKfVBIjGTzhGcZobAuTY5+m+j3zMeZCQcEzirBhtF3t76KpslWTZg==",
+  };
+
+  it("verifies unenrolled-but-provenanced object-store-s3 offline", () => {
+    const proof = verifyOfficialPublisher(readFixture(), revision);
+    expect(proof).toMatchObject({
+      checked: true,
+      repository: "https://github.com/capybara-hq/plugins",
+      workflow: ".github/workflows/release.yml",
+      commit: "e5cc914a56d4c1dbb1383ba1729fcac8233dfd16",
+      evidenceDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
+      policyVersion: 1,
+    });
+  });
+
+  it.each([
+    [
+      "signed-other-repository.json",
+      "@capybara-hq/plugin-model-fake",
+      "0.1.0-rc.98",
+      "sha512-+Z9kL6P/R1yiw6V6NKSQihzSeoFezbr+w5cQBEV+K8Wi10R4Xikk5CXdDSNlfL057ic1siAK3AwzYqRVq3uo2A==",
+      "The signing certificate does not match the official repository identity",
+    ],
+    [
+      "signed-other-workflow-and-ref.json",
+      "@playwright/mcp",
+      "0.0.86",
+      "sha512-4SL9OSINmik3+EObCYJIxH8BkhcqqGU6CM8XIgztW015iBVR9WR6Q0xF180Ery+xuEVyyK5r6nC2bOg3zjgCoA==",
+      "The signing certificate does not match the official release workflow or main ref",
+    ],
+  ])(
+    "rejects valid signatures from %s by signing identity",
+    (file, name, version, integrity, error) => {
+      const bundle = JSON.parse(
+        readFileSync(new URL(`./fixtures/${file}`, import.meta.url), "utf8"),
+      );
+      expect(() => verifyOfficialPublisher(bundle, { name, version, integrity })).toThrow(error);
+    },
+  );
+
+  it("rejects attestations for a different tarball, package or version", () => {
+    for (const wrong of [
+      { integrity: sri(other) },
+      { name: "@capybara-hq/plugin-other" },
+      { version: "0.1.0-rc.14" },
+    ]) {
+      expect(() => verifyOfficialPublisher(readFixture(), { ...revision, ...wrong })).toThrow();
+    }
+  });
+
+  it("rejects a missing attestation, a changed signed envelope or a missing inclusion proof", () => {
+    const missing = readFixture();
+    missing.attestations.shift();
+    expect(() => verifyOfficialPublisher(missing, revision)).toThrow();
+    const tampered = readFixture();
+    tampered.attestations[1].bundle.dsseEnvelope.signatures[0].sig = "AAAA";
+    expect(() => verifyOfficialPublisher(tampered, revision)).toThrow();
+    const noProof = readFixture();
+    delete noProof.attestations[1].bundle.verificationMaterial.tlogEntries[0].inclusionProof;
+    expect(() => verifyOfficialPublisher(noProof, revision)).toThrow();
   });
 });

@@ -317,6 +317,7 @@ export type CustomPolicy = "allow" | "deny";
 /** 部署设置（`GET /admin/settings`）。 */
 export interface DeploymentSettings {
   retention: PlatformRetention;
+  officialPublisherProof: "require" | "pin-only";
   modelBudgets?: PlatformBudgets;
   orgCreation: "anyone" | "super_admin";
   runConcurrencyOverrides: Record<string, number>;

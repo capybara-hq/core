@@ -63,6 +63,7 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import type { ProvenanceResult } from "../packages/provenance.js";
+import { sha512Hex } from "../packages/provenance.js";
 import { packagePath, packPackageTgz } from "../packages/tgz.js";
 import { checkSkillFiles, SkillArchiveError, type SkillPackageFile } from "../skills/package.js";
 import { type PrefixedStorage, StorageService } from "../storage/storage.service.js";
@@ -105,6 +106,7 @@ import {
 } from "./claude/report.js";
 import { isClaudePluginTree, translateClaudePlugin } from "./claude/translate.js";
 import { CatalogItemLock } from "./locks.js";
+import { requireMarketplacePublisher } from "./marketplace-fetch.js";
 import {
   assertNameFree,
   assertPackageFree,
@@ -122,6 +124,7 @@ import {
   readPluginPackage,
   themeApiError,
 } from "./plugin-package.js";
+import { OFFICIAL_MARKETPLACE_ID, officialPublisherProofMode } from "./publisher-policy.js";
 import { hasImportRequests, importRequestOf, resolveImportRequests } from "./request-rules.js";
 import { assertNameNotReserved } from "./reserved-names.js";
 import type { PluginScope } from "./scope.js";
@@ -391,9 +394,8 @@ export interface PluginReview {
   dependencies: { name: string; range: string; resolved: string | null }[];
   source: PluginImportSource;
   /**
-   * npm provenance (spec §5.5, display only): "built from `repository`@`commit` by `workflow`" for
-   * npm and npm-backed marketplace imports when the registry has it; otherwise not checked, with
-   * the reason ("not an npm package" for every other source).
+   * npm provenance names the build repository, commit and workflow. Official marketplace reviews
+   * carry verified publisher proof in the source detail; other npm provenance is display only.
    */
   provenance: ProvenanceResult;
   /** A git marketplace's repository differs from the attested one (a warning, never a refusal). */
@@ -1337,6 +1339,37 @@ export class PluginImport {
     const staged = row.manifest as StagedPlugin;
     const src = row.source as PluginImportSource;
     if (input.reviewHash !== review.reviewHash) throw reviewStale(review);
+    const official = src.kind === "marketplace" && src.marketplaceId === OFFICIAL_MARKETPLACE_ID;
+    const requireProof = official && (await officialPublisherProofMode(this.db)) === "require";
+    if (official) {
+      const publisherProof =
+        src.detail && "registry" in src.detail ? src.detail.publisherProof : undefined;
+      if (
+        !staged.packageName ||
+        src.ref !== `${OFFICIAL_MARKETPLACE_ID}:${staged.packageName}@${staged.manifest.version}` ||
+        !src.integrity ||
+        sha512Hex(src.integrity) === undefined ||
+        canonicalJson(src) !== canonicalJson(review.source) ||
+        pluginReviewHash(review, staged.files) !== review.reviewHash
+      ) {
+        throw reviewStale(review);
+      }
+      if (requireProof) {
+        if (
+          !publisherProof ||
+          publisherProof.revision.name !== staged.packageName ||
+          publisherProof.revision.version !== staged.manifest.version ||
+          publisherProof.revision.integrity !== src.integrity
+        ) {
+          throw reviewStale(review);
+        }
+        const verified = await requireMarketplacePublisher(
+          this.config.get(),
+          publisherProof.revision,
+        );
+        if (canonicalJson(verified) !== canonicalJson(publisherProof)) throw reviewStale(review);
+      }
+    }
     const manifest = staged.manifest;
     if (owner !== undefined) assertDeclarativeUpload(manifest);
     const reviewed = review.extension;
@@ -1350,7 +1383,15 @@ export class PluginImport {
 
     const committed = await this.commit(
       actor,
-      { stagingId, review, staged, src, manifest, objectPrefix: row.object_prefix },
+      {
+        stagingId,
+        review,
+        staged,
+        src,
+        manifest,
+        objectPrefix: row.object_prefix,
+        publisherRechecked: requireProof,
+      },
       {
         scope,
         orgs: [...new Set(orgs ?? [])].sort(),
@@ -1442,6 +1483,7 @@ export class PluginImport {
       src: PluginImportSource;
       manifest: StagedPlugin["manifest"];
       objectPrefix: string | null;
+      publisherRechecked: boolean;
     },
     scope: { scope: PluginScope; orgs: string[]; owner?: ImportOwner; shareable?: boolean },
     stored: ExtensionPackage | undefined,
@@ -1462,6 +1504,17 @@ export class PluginImport {
     const { owner } = scope;
     await this.authorizeActor(actor, owner);
     const t = this.db;
+    // The settings writer takes the same super-admin lock. A staged pin-only import
+    // must be reviewed again if the platform switches to require before commit.
+    if (
+      src.kind === "marketplace" &&
+      src.marketplaceId === OFFICIAL_MARKETPLACE_ID &&
+      !c.publisherRechecked &&
+      (await officialPublisherProofMode(t)) === "require"
+    ) {
+      throw stale();
+    }
+
     // org-filter: ownStaging(owner) pins the row to the caller's org (org_id NULL for the platform)
     const used = await t
       .deleteFrom("plugin_import_staging")
@@ -1607,6 +1660,9 @@ export class PluginImport {
       licenseTruncated: staged.licenseTruncated === true,
       auditDetail: {
         stagingId,
+        ...(src.detail && "registry" in src.detail && src.detail.publisherProof
+          ? { publisherProof: src.detail.publisherProof }
+          : {}),
         scope: actual.scope,
         ...(actual.scope === "named" && { orgs: actual.orgs }),
         ...(now && { extension: { name: now.name, version: now.version, action: now.action } }),
@@ -2406,6 +2462,7 @@ export function pluginReviewHash(
     | "themes"
     | "skills"
     | "dependencies"
+    | "source"
     | "format"
     | "translation"
     | "licenseText"
@@ -2420,6 +2477,9 @@ export function pluginReviewHash(
   // so a template's auth / endpoint object would hash differently at confirm (plugin.review_stale
   // on every import of a plugin whose connector template has a non-trivial auth block).
   const canonical = canonicalJson([
+    ...(r.source.detail && "registry" in r.source.detail && r.source.detail.publisherProof
+      ? [r.source]
+      : []),
     r.name,
     r.version,
     r.contentDigest,

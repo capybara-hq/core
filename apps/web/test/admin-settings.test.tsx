@@ -47,6 +47,7 @@ const NETWORK: Network = {
 };
 
 const SETTINGS = {
+  officialPublisherProof: "require",
   orgCreation: "anyone",
   runConcurrencyOverrides: {},
   priceCurrency: "USD",
@@ -260,6 +261,22 @@ describe("Permission profile and reach ceilings on /admin/settings", () => {
       devicesProjectReach: { ceiling: "workspace" },
     });
   });
+});
+
+it("saves the official marketplace publisher policy as a platform setting", async () => {
+  const calls = routes();
+  await renderRouteWithCache("/admin/settings", lastStubRoutes());
+  const labels = en.admin.settings.publisherProof;
+  const section = await sectionOf(labels.title);
+  expect(radioIn(section, labels.require).checked).toBe(true);
+  const user = userEvent.setup();
+  await user.click(radioIn(section, labels["pin-only"]));
+  await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
+  await waitFor(() =>
+    expect(bodyOf(calls.find((call) => call.method === "PUT"))).toEqual({
+      officialPublisherProof: "pin-only",
+    }),
+  );
 });
 
 describe("External sharing on /admin/settings", () => {

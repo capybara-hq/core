@@ -105,6 +105,7 @@ export const ERROR_CODES = {
    * Platform tool (only lowering and removing).
    */
   "deployment.sharing_widen_not_allowed": 400,
+  "deployment.publisher_policy_requires_session": 403,
   /** No live share with this code (unknown, revoked, expired, or its creator lost access). */
   "share.not_found": 404,
   /** An internal share opened without a session: sign in as a member of its org. */
@@ -316,6 +317,7 @@ export const ERROR_CODES = {
   "marketplace.fetch_failed": 502,
   "marketplace.invalid": 502,
   "marketplace.integrity_mismatch": 502,
+  "marketplace.publisher_unverified": 502,
   "marketplace.private_address": 422,
   "marketplace.redirect": 422,
   "marketplace.incompatible": 409,

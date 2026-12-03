@@ -30,6 +30,8 @@ import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
+import type { OfficialPublisherProof } from "../packages/official-publisher.js";
+import { sha512Hex } from "../packages/provenance.js";
 import { packagePath } from "../packages/tgz.js";
 import { StorageService } from "../storage/storage.service.js";
 import {
@@ -74,10 +76,12 @@ import {
 import { credentialKey } from "./credential-key.js";
 import { LIVE_INSTALL_STATUSES } from "./install-status.js";
 import { CatalogItemLock } from "./locks.js";
+import { requireMarketplacePublisher } from "./marketplace-fetch.js";
 import { isUsable } from "./ownership.js";
 import { PlanStale, PlatformComponents, type PreparedSync } from "./platform-components.js";
 import { catalogSkillNames, PluginInstaller } from "./plugin-install.js";
 import { assertDeclarativeUpload } from "./plugin-package.js";
+import { OFFICIAL_MARKETPLACE_ID, officialPublisherProofMode } from "./publisher-policy.js";
 import { type PluginScope, wantedOn } from "./scope.js";
 import { PluginScopeSync } from "./scope-sync.js";
 import { oweTemplateConnectors } from "./template-connector-jobs.js";
@@ -230,6 +234,10 @@ interface VersionRow extends CatalogVersionFiles {
   version: string;
   manifest: PluginManifest;
   extension_sha256: string | null;
+  source?: string;
+  source_ref?: string | null;
+  source_detail?: unknown;
+  integrity?: string | null;
 }
 
 /**
@@ -272,6 +280,7 @@ interface Pre {
   extension: ExtensionStep | null;
   /** The orgs the diff creates connectors in (locked with the other orgs, before the item). */
   createOrgs: string[];
+  publisherProof?: OfficialPublisherProof;
 }
 
 /** A connector the update creates from a template it turns on in an org. */
@@ -657,7 +666,7 @@ export class PlatformPluginUpdater {
     input: { version: string; diffHash: string },
     opts: { actorTokenId?: string; auditDetail?: Record<string, unknown> } = {},
   ): Promise<PlatformUpdateResult> {
-    return this.updateLocked(actor, itemId, input, opts);
+    return this.updateLocked(actor, itemId, input, opts, undefined, true);
   }
 
   /**
@@ -681,12 +690,19 @@ export class PlatformPluginUpdater {
     input: { version: string; diffHash: string },
     opts: { actorTokenId?: string; auditDetail?: Record<string, unknown> },
     owner?: OwnerMode,
+    verifiedDuringImport = false,
   ): Promise<PlatformUpdateResult> {
     // Storage is read and written here, before any transaction (see the class comment)
     const checked = await this.diff(itemId, input.version, {
       ...(owner && { owner }),
     });
     if (checked.diffHash !== input.diffHash) throw stale();
+    // A combined import/update already rechecked the proof before approval. Bootstrap
+    // authorizes its own revision through the reviewed pin, without an attestation lookup.
+    const publisherProof =
+      actor !== null && owner === undefined && !verifiedDuringImport
+        ? await this.verifyStoredPublisher(checked.to)
+        : undefined;
     const prepared = await this.platform.prepareSync(itemId, input.version);
     const ext = checked.extension;
     // The extension admin re-checks the actor: a super admin, or for an owner update the owner
@@ -743,6 +759,7 @@ export class PlatformPluginUpdater {
           contents: checked.contents,
           extension: ext,
           createOrgs: [...new Set(checked.creates.map((c) => c.orgId))],
+          ...(publisherProof !== undefined && { publisherProof }),
         },
         prepared,
         owner,
@@ -831,6 +848,42 @@ export class PlatformPluginUpdater {
     });
   }
 
+  /** Checks a marketplace revision chosen directly from the stored version list. */
+  private async verifyStoredPublisher(to: VersionRow): Promise<OfficialPublisherProof | undefined> {
+    const prefix = `${OFFICIAL_MARKETPLACE_ID}:`;
+    if (to.source !== "marketplace" || !to.source_ref?.startsWith(prefix)) return undefined;
+    const version = to.manifest.version;
+    const suffix = `@${version}`;
+    const name = to.source_ref.slice(prefix.length, -suffix.length);
+    if (
+      !name ||
+      !to.source_ref.endsWith(suffix) ||
+      !to.integrity ||
+      sha512Hex(to.integrity) === undefined
+    ) {
+      throw new ApiError(
+        "marketplace.publisher_unverified",
+        "The official marketplace revision has no exact npm identity",
+      );
+    }
+    if (to.extension_sha256 !== null) {
+      const bytes = await this.blobs.get(to.extension_sha256);
+      const actual = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+      if (to.integrity !== actual) {
+        throw new ApiError(
+          "marketplace.integrity_mismatch",
+          "The stored revision does not match the marketplace SHA-512",
+        );
+      }
+    }
+    if ((await officialPublisherProofMode(this.db)) === "pin-only") return undefined;
+    return requireMarketplacePublisher(this.config.get(), {
+      name,
+      version,
+      integrity: to.integrity,
+    });
+  }
+
   /**
    * The update's transaction (see the class comment): the super admin re-checked, the diff
    * recomputed under the item name's lock, then every write. Returns the diff it applied.
@@ -871,6 +924,27 @@ export class PlatformPluginUpdater {
     });
     if (diff.diffHash !== input.diffHash) throw stale();
     const t = this.db;
+
+    if (pre.publisherProof !== undefined) {
+      const { revision } = pre.publisherProof;
+      if (
+        diff.to.integrity !== revision.integrity ||
+        diff.to.source_ref !== `official:${revision.name}@${revision.version}`
+      ) {
+        throw stale();
+      }
+      await t
+        .updateTable("catalog_item_versions")
+        .set({
+          source_detail: JSON.stringify({
+            ...(diff.to.source_detail as object | null),
+            publisherProof: pre.publisherProof,
+          }),
+        })
+        .where("item_id", "=", itemId)
+        .where("version", "=", input.version)
+        .execute();
+    }
 
     // The platform versions (files copied before the transaction; rows only here)
     try {
@@ -1132,7 +1206,18 @@ export class PlatformPluginUpdater {
     const name = item.name;
     const versions = (await db
       .selectFrom("catalog_item_versions")
-      .select(["version", "manifest", "object_prefix", "files", "extension_sha256", "applied_at"])
+      .select([
+        "version",
+        "manifest",
+        "object_prefix",
+        "files",
+        "extension_sha256",
+        "applied_at",
+        "source",
+        "source_ref",
+        "source_detail",
+        "integrity",
+      ])
       .where("item_id", "=", itemId)
       .execute()) as (VersionRow & { applied_at: Date | null })[];
     const to = o.target ?? versions.find((v) => v.version === version);

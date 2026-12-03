@@ -13,6 +13,10 @@ import {
   readStoredPlatformAttribution,
   resolvePlatformAttribution,
 } from "../attribution/platform-attribution.js";
+import {
+  OfficialPublisherProofMode,
+  officialPublisherProofMode,
+} from "../catalog/publisher-policy.js";
 import { productName } from "../config/product-name.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import {
@@ -315,6 +319,7 @@ export const DEPLOYMENT_SETTINGS = z.object({
   runConcurrencyOverrides: z.record(z.string().min(1), z.number().int().positive()).default({}),
   retention: StoredPlatformRetentionSchema.default(OFF_RETENTION),
   modelBudgets: PlatformModelBudgetsSchema.default({}),
+  officialPublisherProof: OfficialPublisherProofMode.default("require"),
   /** The currency of model prices used for cost estimates, without conversion. */
   priceCurrency: PriceCurrency.default(DEFAULT_PRICE_CURRENCY),
   /** 按组织覆盖沙箱 cpu / 内存（orgId → 覆盖，C19）；只对之后新建的沙箱生效。组织管理员只读。 */
@@ -449,6 +454,7 @@ export const DEPLOYMENT_SETTINGS_PATCH = z
     retention: PlatformRetentionSchema.partial().optional(),
     confirmRetentionShortening: z.literal(true).optional(),
     modelBudgets: PlatformModelBudgetsSchema.nullable().optional(),
+    officialPublisherProof: OfficialPublisherProofMode.optional(),
     priceCurrency: PriceCurrency.optional(),
     sandboxLimitOverrides: z
       .record(z.string().min(1), SANDBOX_LIMIT_OVERRIDE.nullable())
@@ -1051,7 +1057,7 @@ export class SettingsService {
    * `onlyNarrows` (an API token, the Platform tool): `devicesOutsideSandbox` may only turn it off,
    * `devicesNetwork` may only narrow to the allowlist,
    * `externalSharing` may only turn external sharing off, `shareMaxExpiryDays` may only decrease and
-   * `htmlRenderCdnAllowlist` may only shrink.
+   * `htmlRenderCdnAllowlist` may only shrink. Only a web session may choose pin-only publisher proof.
    */
   async update(
     patch: DeploymentSettingsPatch,
@@ -1167,6 +1173,17 @@ export class SettingsService {
       next.retention = after;
     }
     if (patch.orgCreation !== undefined) next.orgCreation = patch.orgCreation;
+    let officialPublisherProofPrevious: DeploymentSettings["officialPublisherProof"] | undefined;
+    if (patch.officialPublisherProof !== undefined) {
+      if (opts.onlyNarrows && patch.officialPublisherProof === "pin-only") {
+        throw new ApiError(
+          "deployment.publisher_policy_requires_session",
+          "Switch to pin-only from the admin console in a super admin session",
+        );
+      }
+      officialPublisherProofPrevious = await officialPublisherProofMode(this.db.db);
+      next.officialPublisherProof = patch.officialPublisherProof;
+    }
     if (patch.priceCurrency !== undefined) next.priceCurrency = patch.priceCurrency;
     if (patch.customConnectors !== undefined) next.customConnectors = patch.customConnectors;
     if (patch.customSkills !== undefined) next.customSkills = patch.customSkills;
@@ -1392,6 +1409,7 @@ export class SettingsService {
       detail: {
         ...patch,
         ...retentionAudit,
+        ...(officialPublisherProofPrevious !== undefined && { officialPublisherProofPrevious }),
         ...(deviceSandboxChange !== undefined && { deviceSandboxEffective: deviceSandboxChange }),
         ...auditDetail,
       },

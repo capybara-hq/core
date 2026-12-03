@@ -6,6 +6,37 @@ import { type LookupFn, NetDeniedError, type NetPolicy } from "../net/public-add
 import { describeFetchError, safeFetch } from "../net/safe-fetch.js";
 import { isLoopback, readCapped } from "../packages/npm.js";
 
+import {
+  fetchOfficialPublisher,
+  type OfficialNpmRevision,
+  type OfficialPublisherProof,
+} from "../packages/official-publisher.js";
+
+export async function requireMarketplacePublisher(
+  config: Pick<KernelConfig, "packages" | "marketplaces" | "net">,
+  revision: OfficialNpmRevision,
+  signal?: AbortSignal,
+): Promise<OfficialPublisherProof> {
+  try {
+    return await fetchOfficialPublisher(
+      {
+        registry: config.packages.npmRegistry,
+        maxBytes: config.packages.maxBytes,
+        net: marketplaceNetPolicy(config),
+        ...(config.packages.npmToken !== undefined && { token: config.packages.npmToken }),
+      },
+      revision,
+      signal,
+    );
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new ApiError(
+      "marketplace.publisher_unverified",
+      `Cannot verify the official publisher for ${revision.name}@${revision.version}: ${reason}`,
+    );
+  }
+}
+
 /**
  * Fetching a marketplace manifest `marketplace.json` (C26, spec §5.2) and a marketplace's archive
  * sources. The URLs come from a super admin or the config, but responses are always hostile

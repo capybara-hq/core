@@ -18,6 +18,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OrgLock } from "../orgs/org-lock.js";
+import type { OfficialPublisherProof } from "../packages/official-publisher.js";
 import { sameRepository } from "../packages/provenance.js";
 import { assertNotPlatformDefault } from "../themes/theme-usage.js";
 import {
@@ -44,6 +45,7 @@ import {
   fetchMarketplaceArchive,
   marketplaceNetPolicy,
   marketplaceUrlProblem,
+  requireMarketplacePublisher,
 } from "./marketplace-fetch.js";
 import {
   assertEntryNotDeprecated,
@@ -58,6 +60,7 @@ import {
 import type { Owner } from "./ownership.js";
 import { switchOffItemConnectors } from "./plugin-connectors.js";
 import { PluginImport, type PluginReview, type ReviewProvenance } from "./plugin-import.js";
+import { OFFICIAL_MARKETPLACE_ID, officialPublisherProofMode } from "./publisher-policy.js";
 import { cancelPendingRequests } from "./request-rules.js";
 import type { PluginScope } from "./scope.js";
 import { newestFirst } from "./versions.js";
@@ -181,7 +184,10 @@ export interface GitSourceDetail {
 }
 
 /** Where a catalog version came from: a git location, an archive URL (origin + path), an npm registry. */
-export type SourceDetail = GitSourceDetail | { url: string } | { registry: string };
+export type SourceDetail =
+  | GitSourceDetail
+  | { url: string }
+  | { registry: string; publisherProof?: OfficialPublisherProof };
 
 /** The source kinds of a catalog version. */
 export type CatalogVersionSource = "file" | "npm" | "marketplace" | "git" | "bootstrap";
@@ -404,6 +410,13 @@ export class CatalogService {
     }
     assertEntryNotDeprecated(entry);
     const src = entry.source;
+    const official = marketplace.builtin && input.marketplaceId === OFFICIAL_MARKETPLACE_ID;
+    if (official && !("npm" in src)) {
+      throw new ApiError(
+        "marketplace.publisher_unverified",
+        "Official marketplace entries must name a published npm revision with publisher proof",
+      );
+    }
     const host = entrySourceHost(entry);
     if (host !== undefined && !hostAllowed(host, config)) {
       throw new ApiError(
@@ -437,14 +450,34 @@ export class CatalogService {
         );
         ref = `${input.marketplaceId}:${src.npm.package}@${src.npm.version}`;
         detail = { registry: new URL(config.packages.npmRegistry).origin };
-        const p = await this.installs.fetchProvenance(
-          { package: src.npm.package, version: src.npm.version, integrity: got.integrity },
-          opts.signal,
-        );
-        // a git marketplace declares its repository: an attestation from another one is a warning
-        const mismatch =
-          p.checked && marketplace.form === "git" && !sameRepository(p.repository, marketplace.url);
-        provenance = { provenance: p, ...(mismatch && { warning: "repository_mismatch" }) };
+        if (official && (await officialPublisherProofMode(this.db)) === "require") {
+          const publisherProof = await requireMarketplacePublisher(
+            config,
+            { name: src.npm.package, version: src.npm.version, integrity: got.integrity },
+            opts.signal,
+          );
+          detail.publisherProof = publisherProof;
+          provenance = { provenance: publisherProof };
+        } else if (official) {
+          provenance = {
+            provenance: {
+              checked: false,
+              reason: "The platform uses SHA-512 pins for the official marketplace",
+              reasonCode: "official_pin_only",
+            },
+          };
+        } else {
+          const p = await this.installs.fetchProvenance(
+            { package: src.npm.package, version: src.npm.version, integrity: got.integrity },
+            opts.signal,
+          );
+          // A git marketplace may point to packages built in a different repository.
+          const mismatch =
+            p.checked &&
+            marketplace.form === "git" &&
+            !sameRepository(p.repository, marketplace.url);
+          provenance = { provenance: p, ...(mismatch && { warning: "repository_mismatch" }) };
+        }
       } else {
         got = await this.fetchArchive(src.archive, opts.signal);
         ref = `${input.marketplaceId}:${archiveRef(src.archive.url)}`;
