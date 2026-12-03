@@ -23,6 +23,7 @@ import {
 } from "../catalog/component-state.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { packagePath } from "../packages/tgz.js";
 import { THEME_PRESET_KEY_RE } from "./avatar-preset-key.js";
 
@@ -396,17 +397,20 @@ export async function themeOnForAccount(
   accountId: string,
   id: string,
 ): Promise<boolean> {
-  const orgs = await db
-    .selectFrom("memberships as m")
-    .innerJoin("orgs as o", "o.id", "m.org_id")
-    .select("m.org_id")
-    .where("m.account_id", "=", accountId)
-    .where("o.deleted_at", "is", null)
-    .execute();
-  const [c] = await loadComponents(db, "theme", { ids: [id] });
-  if (!c || orgs.length === 0) return false;
-  const st = await loadScopeState(db, "theme", [c]);
-  return orgs.some((o) => onIn(st, c, o.org_id));
+  // org-filter: deployment-wide lookup of the authenticated account's live memberships.
+  const orgs = await asPlatform("Resolve the account's orgs for a personal theme", () =>
+    db
+      .selectFrom("memberships as m")
+      .innerJoin("orgs as o", "o.id", "m.org_id")
+      .select("m.org_id")
+      .where("m.account_id", "=", accountId)
+      .where("o.deleted_at", "is", null)
+      .execute(),
+  );
+  for (const { org_id: orgId } of orgs) {
+    if (await withOrgScope(orgId, () => themeOnIn(db, orgId, id))) return true;
+  }
+  return false;
 }
 
 /**

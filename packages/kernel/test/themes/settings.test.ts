@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { type OrgEnv, resetOrgCatalog, setScope, startOrgEnv } from "../catalog/org-env.js";
 import {
@@ -293,7 +294,10 @@ describe("theme settings", () => {
     const summary = async (id: string, input: unknown, accountId: string) => {
       const o = env.k.app.get(PlatformOperations).get(id);
       if (o === null) throw new Error(id);
-      return o.summary?.(o.input.parse(input) as never, ctx(accountId));
+      const render = () => o.summary?.(o.input.parse(input) as never, ctx(accountId));
+      return "superAdmin" in o.authz
+        ? asPlatform(`Test super admin operation ${id}`, render)
+        : withOrgScope(env.orgId, render);
     };
 
     it("set-preferences shows a theme off in your orgs by its id, one on by its name", async () => {
@@ -368,7 +372,7 @@ describe("theme settings", () => {
       );
     });
 
-    it("a theme on in another of the person's orgs is accepted", async () => {
+    it("a theme on in another org requires the person to be a member there", async () => {
       const created = await env.root({
         method: "POST",
         url: "/api/v1/orgs",
@@ -376,12 +380,18 @@ describe("theme settings", () => {
       });
       expect(created.statusCode, created.body).toBe(201);
       const second = (created.json() as { org: { id: string } }).org.id;
+      await setThemeSwitch(env, second, off, true);
+      const refused = await prefs({ theme: off });
+      expect(refused.statusCode, refused.body).toBe(400);
+      expect(refused.json().error.code).toBe("theme.not_available");
+
       await env.db
         .insertInto("memberships")
         .values({ org_id: second, account_id: env.memId, role: "member" })
         .execute();
-      await setThemeSwitch(env, second, off, true);
-      expect((await prefs({ theme: off })).json()).toMatchObject({ theme: off });
+      const accepted = await prefs({ theme: off });
+      expect(accepted.statusCode, accepted.body).toBe(200);
+      expect(accepted.json()).toMatchObject({ theme: off });
     });
   });
 });
