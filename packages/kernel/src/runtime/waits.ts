@@ -3,6 +3,7 @@ import { Inject, Injectable, type OnApplicationShutdown } from "@nestjs/common";
 import { DelayedError, type Job } from "bullmq";
 import { sql } from "kysely";
 import { BackgroundTaskStopper } from "../background/stop.js";
+import { agentIdOf } from "../conversations/conversation-agent.js";
 import { type AppendEvent, EventLog } from "../conversations/event-log.js";
 import { conversationTree } from "../conversations/tree.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
@@ -220,7 +221,7 @@ export class Waits implements OnApplicationShutdown {
           orgId: row.org_id,
           conversationId: row.conversation_id,
           runId,
-          agentId: row.agent_id,
+          agentId: agentIdOf(row),
           agentVersion: row.agent_version,
           accountId: row.trigger_account_id,
           subject: row.subject,

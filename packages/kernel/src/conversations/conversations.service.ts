@@ -56,6 +56,7 @@ import { type QuestionRecord, QuestionsService } from "../tools/questions.servic
 import { READ_RESOURCE } from "../tools/resources.js";
 import { ConversationAccess, parentReachable } from "./access.js";
 import { type AgentTreeNode, readAgentTree } from "./agent-tree.js";
+import { agentIdOf } from "./conversation-agent.js";
 import { conversationRefText, REF_TURN_MESSAGES, refMessageText } from "./conversation-ref.js";
 import { type AppendEvent, EventLog } from "./event-log.js";
 import { peopleOfEvents } from "./event-people.js";
@@ -523,7 +524,7 @@ const COLUMNS = [
 function toView(r: {
   id: string;
   org_id: string;
-  agent_id: string;
+  agent_id: string | null;
   account_id: string;
   title: string | null;
   title_source: TitleSource | null;
@@ -545,7 +546,7 @@ function toView(r: {
   return {
     id: r.id,
     orgId: r.org_id,
-    agentId: r.agent_id,
+    agentId: agentIdOf(r),
     accountId: r.account_id,
     title: r.title,
     titleSource: r.title_source,
@@ -1432,7 +1433,7 @@ export class ConversationsService {
       .executeTakeFirst();
     if (!row) throw notFound();
     try {
-      await this.agents.get(orgId, row.agent_id, viewerAccountId);
+      await this.agents.get(orgId, agentIdOf(row), viewerAccountId);
     } catch (e) {
       if (e instanceof ApiError && e.code === "agent.not_found") throw notFound();
       throw e;
@@ -1512,11 +1513,11 @@ export class ConversationsService {
     }
     const rows = await q.execute();
     const agents = await this.listAgents(orgId, accountId, [
-      ...new Set(rows.map((r) => r.agent_id)),
+      ...new Set(rows.map((r) => agentIdOf(r))),
     ]);
     const conversations = rows.map((r) => ({
       ...toView(r),
-      agent: agents.get(r.agent_id) ?? null,
+      agent: agents.get(agentIdOf(r)) ?? null,
     }));
     if (opts.total !== true) return { conversations };
     return { conversations, total: Number(rows[0]?.total_count ?? 0) };
@@ -2622,7 +2623,7 @@ export class ConversationsService {
     if (!row) return "unavailable";
     let agentName: string;
     try {
-      agentName = (await this.agents.get(orgId, row.agent_id, accountId)).definition.name;
+      agentName = (await this.agents.get(orgId, agentIdOf(row), accountId)).definition.name;
     } catch (e) {
       if (e instanceof ApiError && e.code === "agent.not_found") return "unavailable";
       throw e;

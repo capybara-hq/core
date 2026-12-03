@@ -6,6 +6,7 @@ import {
   type ContentBlock,
   DOCUMENT_MEDIA_TYPES,
   type Effort,
+  EXTERNAL_EVENT_LIMITS,
   hasControlChars,
   IMAGE_MEDIA_TYPES,
   isAttachmentId,
@@ -915,6 +916,16 @@ export const PluginContextSchema = z.object({
   }),
   hash: z.string().regex(/^[0-9a-f]{64}$/),
 });
+
+/** A text of an external event: at most `EXTERNAL_EVENT_LIMITS.textBytes` UTF-8 bytes. */
+const externalText = z
+  .string()
+  .refine((t) => Buffer.byteLength(t, "utf8") <= EXTERNAL_EVENT_LIMITS.textBytes, {
+    message: `at most ${EXTERNAL_EVENT_LIMITS.textBytes} UTF-8 bytes`,
+  });
+const externalTitle = z.string().min(1).max(EXTERNAL_EVENT_LIMITS.titleChars);
+/** An id a target chooses: any non-empty string, as `parseExternalEvents` takes it. */
+const externalId = z.string().min(1);
 
 /**
  * 会话事件（`type` + `payload`）的判别联合。事件日志只追加，写入前用它校验 payload；
@@ -2257,6 +2268,81 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
         .enum(["cancelled", "capped", "too_many_errors", "claim_lost", "shutdown", "wait_timeout"])
         .optional(),
     }),
+  ),
+  // External conversations (local agents spec Part 2): the log mirrors a conversation held with a
+  // `conversation-target@1` target. None of these events is model-visible: external conversations
+  // have no runs, so request building and compaction skip them and they need no DriftReason.
+  /**
+   * The person's message to the target, written by the kernel. `deliverySeq` orders the messages
+   * the target receives (1 = the first message, delivered with `start`); `interrupt` asks the
+   * target to stop its current turn. Not model-visible; external conversations have no runs, no
+   * DriftReason.
+   */
+  ev(
+    "external_user_message",
+    z.object({
+      messageId: externalId,
+      text: externalText,
+      interrupt: z.boolean(),
+      deliverySeq: z.number().int().positive(),
+    }),
+  ),
+  /**
+   * A completed message of the target (`ExternalEvent`). Not model-visible; external conversations
+   * have no runs, no DriftReason.
+   */
+  ev(
+    "external_message",
+    z.object({ messageId: externalId, role: z.literal("assistant"), text: externalText }),
+  ),
+  /**
+   * What the target is doing or did (a command, an edit). Not model-visible; external
+   * conversations have no runs, no DriftReason.
+   */
+  ev(
+    "external_activity",
+    z.object({
+      activityId: externalId,
+      title: externalTitle,
+      detail: externalText.optional(),
+      status: z.enum(["running", "done", "failed"]),
+    }),
+  ),
+  /**
+   * A choice the target asks the person to make. Not model-visible; external conversations have
+   * no runs, no DriftReason.
+   */
+  ev(
+    "external_request",
+    z.object({
+      requestId: externalId,
+      title: externalTitle,
+      detail: externalText.optional(),
+      options: z
+        .array(
+          z.object({
+            id: externalId,
+            label: z.object({ zh: z.string(), en: z.string() }),
+          }),
+        )
+        .min(1),
+    }),
+  ),
+  /**
+   * The person's answer to an `external_request`, written by the kernel once per request. Not
+   * model-visible; external conversations have no runs, no DriftReason.
+   */
+  ev(
+    "external_request_answered",
+    z.object({ requestId: externalId, optionId: externalId, byAccountId: z.string() }),
+  ),
+  /**
+   * The end of the target's turn: `ended`, or `failed` with the error shown to the person. Not
+   * model-visible; external conversations have no runs, no DriftReason.
+   */
+  ev(
+    "external_turn",
+    z.object({ state: z.enum(["ended", "failed"]), error: externalText.optional() }),
   ),
 ]);
 

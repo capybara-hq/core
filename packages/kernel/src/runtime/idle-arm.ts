@@ -1,4 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
+import { agentKindOf } from "../conversations/conversation-agent.js";
 import type { ConversationEvent } from "../conversations/events.js";
 import type { ConversationKind } from "../db/kernel-schema.js";
 import { AccountsService } from "../identity/accounts.js";
@@ -154,7 +155,8 @@ export class IdleArm {
     outcome: IdleArmOutcome,
   ): Promise<IdleCompactionIntent | undefined> {
     const t = this.kdb.db;
-    const known: Partial<IdleArmFacts> = { conversationKind: conv.kind, outcome };
+    // a finished run makes it an agent conversation (an external one has no runs)
+    const known: Partial<IdleArmFacts> = { conversationKind: agentKindOf(conv.kind), outcome };
     const skip = (reason: IdleArmSkip): undefined => {
       this.log.debug("idle compaction not armed", {
         context: "IdleCompaction",

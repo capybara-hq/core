@@ -47,6 +47,7 @@ import {
   prepareModelStream,
 } from "../runtime/providers.js";
 import { UsageReportJobs, UsageReportJobsModule } from "../runtime/usage-report-jobs.js";
+import { agentIdOf } from "./conversation-agent.js";
 import { type AppendEvent, EventLog, EventLogModule } from "./event-log.js";
 import type { ConversationEvent, EventPayload } from "./events.js";
 import { resolveConversationOrg } from "./job-org.js";
@@ -384,7 +385,7 @@ export class PromptSuggestionGenerator {
     if (!eligible) return "not_eligible";
     return {
       orgId: conv.org_id,
-      agentId: conv.agent_id,
+      agentId: agentIdOf(conv),
       accountId: s.triggerAccountId,
       agentVersion: s.agentVersion,
       afterSeq: Number(finished.seq),

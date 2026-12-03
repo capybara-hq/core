@@ -760,9 +760,39 @@ type EventBody =
         durationMs: number;
         usage: ConversationUsage;
       };
-    };
+    }
+  // An external conversation's mirror (kernel `events.ts`, local agents spec Part 2): written
+  // by the kernel (the person's messages and answers) or appended by the target
+  | {
+      type: "external_user_message";
+      payload: { messageId: string; text: string; interrupt: boolean; deliverySeq: number };
+    }
+  | { type: "external_message"; payload: { messageId: string; role: "assistant"; text: string } }
+  | {
+      type: "external_activity";
+      payload: {
+        activityId: string;
+        title: string;
+        detail?: string;
+        status: "running" | "done" | "failed";
+      };
+    }
+  | {
+      type: "external_request";
+      payload: {
+        requestId: string;
+        title: string;
+        detail?: string;
+        options: { id: string; label: { zh: string; en: string } }[];
+      };
+    }
+  | {
+      type: "external_request_answered";
+      payload: { requestId: string; optionId: string; byAccountId: string };
+    }
+  | { type: "external_turn"; payload: { state: "ended" | "failed"; error?: string } };
 
-/** The `skill` of a person's invocation message (kernel `user_message.skill`, phase D). */
+/** The `skill` of a person''s invocation message (kernel `user_message.skill`, phase D). */
 export interface SkillInvocationRecord {
   id: string;
   version: number;

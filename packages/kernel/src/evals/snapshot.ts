@@ -1,5 +1,6 @@
 import type { ConversationSource, ToolSpec } from "@capybara-hq/plugin-sdk";
 import { type AgentDefinition, normalizeStoredDefinition } from "../agents/definition.js";
+import { agentIdOf } from "../conversations/conversation-agent.js";
 import type {
   ConversationEvent,
   ConversationEventType,
@@ -117,7 +118,8 @@ async function conversationRun(
   if (!conv || !run) {
     throw new ApiError("conversation.not_found", "Conversation or run not found");
   }
-  return { conv, agentVersion: run.agent_version };
+  // the run makes it an agent conversation (an external one has no runs)
+  return { conv: { ...conv, agent_id: agentIdOf(conv) }, agentVersion: run.agent_version };
 }
 
 /**

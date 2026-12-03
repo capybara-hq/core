@@ -2,6 +2,7 @@ import type { ConversationSource } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { visibleTo } from "../agents/agent-lookup.js";
 import { normalizeStoredDefinition } from "../agents/definition.js";
+import { agentIdOf } from "../conversations/conversation-agent.js";
 import { effectiveDefinition, readSelection, sameModel } from "../conversations/selection.js";
 import { AccountsService } from "../identity/accounts.js";
 import { COMPACTION_SETTINGS } from "../identity/settings.js";
@@ -293,7 +294,7 @@ export class IdleCompactionJob {
       {
         orgId,
         conversationId,
-        agentId: conv.agent_id,
+        agentId: agentIdOf(conv),
         agent: definition,
         agentVersion: agent.current_version,
         source: conv.source as ConversationSource,

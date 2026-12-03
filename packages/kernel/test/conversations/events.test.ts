@@ -1,9 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
   ContentBlockSchema,
+  type ConversationEventBody,
   ConversationEventSchema,
   refFileId,
 } from "../../src/conversations/events.js";
+import { buildModelRequest } from "../../src/runtime/context/build.js";
+import { compactionPlan } from "../../src/runtime/context/compaction.js";
+import {
+  AGENT,
+  compactionSettings,
+  Log,
+  MODEL,
+  NO_TAIL_LIMIT,
+} from "../runtime/context/fixtures.js";
 
 describe("ContentBlockSchema", () => {
   it("text 块的 opaque 原样保留（如 OpenAI message 输出项 id，回放时要用）", () => {
@@ -370,5 +380,94 @@ describe("run_started.compactOrigin and run_aborted superseded", () => {
         payload: { byAccountId: null, reason: "superseded" },
       }).success,
     ).toBe(true);
+  });
+});
+
+describe("external conversation events", () => {
+  const label = { zh: "允许", en: "Allow" };
+  const EXTERNAL: ConversationEventBody[] = [
+    {
+      type: "external_user_message",
+      payload: { messageId: "m1", text: "fix the build", interrupt: false, deliverySeq: 1 },
+    },
+    {
+      type: "external_message",
+      payload: { messageId: "a1", role: "assistant", text: "Looking at the build." },
+    },
+    {
+      type: "external_activity",
+      payload: { activityId: "t1", title: "Run pnpm build", detail: "exit 1", status: "failed" },
+    },
+    {
+      type: "external_request",
+      payload: { requestId: "r1", title: "Edit package.json?", options: [{ id: "yes", label }] },
+    },
+    {
+      type: "external_request_answered",
+      payload: { requestId: "r1", optionId: "yes", byAccountId: "acc-1" },
+    },
+    {
+      type: "external_turn",
+      payload: { state: "failed", error: "The local agent is unavailable" },
+    },
+  ];
+
+  it("each event parses as written", () => {
+    for (const e of EXTERNAL) expect(ConversationEventSchema.parse(e)).toEqual(e);
+    expect(
+      ConversationEventSchema.parse({ type: "external_turn", payload: { state: "ended" } }),
+    ).toEqual({ type: "external_turn", payload: { state: "ended" } });
+  });
+
+  it("refuses what a target may not append", () => {
+    const bad = (e: unknown) => ConversationEventSchema.safeParse(e).success;
+    expect(
+      bad({ type: "external_message", payload: { messageId: "a", role: "user", text: "x" } }),
+    ).toBe(false);
+    expect(
+      bad({
+        type: "external_activity",
+        payload: { activityId: "t", title: "x".repeat(201), status: "running" },
+      }),
+    ).toBe(false);
+    expect(
+      bad({ type: "external_request", payload: { requestId: "r", title: "x", options: [] } }),
+    ).toBe(false);
+    expect(
+      bad({
+        type: "external_message",
+        payload: { messageId: "a", role: "assistant", text: "x".repeat(64 * 1024 + 1) },
+      }),
+    ).toBe(false);
+    expect(
+      bad({
+        type: "external_user_message",
+        payload: { messageId: "m", text: "x", interrupt: false, deliverySeq: 0 },
+      }),
+    ).toBe(false);
+    expect(bad({ type: "external_turn", payload: { state: "running" } })).toBe(false);
+  });
+
+  it("request building and the compaction transcript skip them (not model-visible)", () => {
+    const plain = new Log();
+    plain.turn(1);
+    plain.turn(2);
+    const mixed = new Log();
+    mixed.turn(1);
+    for (const e of EXTERNAL) mixed.add(e, null);
+    mixed.turn(2);
+    const build = (log: Log) =>
+      buildModelRequest({
+        events: log.events,
+        agent: AGENT,
+        agentVersion: 1,
+        model: MODEL,
+        step: 1,
+      }).request.messages;
+    expect(build(mixed)).toEqual(build(plain));
+    const plan = (log: Log) =>
+      compactionPlan(log.events, compactionSettings({ keepRecentTurns: 1 }), NO_TAIL_LIMIT)
+        ?.transcript;
+    expect(plan(mixed)).toBe(plan(plain));
   });
 });

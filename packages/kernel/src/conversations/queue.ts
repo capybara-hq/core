@@ -8,6 +8,7 @@ import {
   type RenderedInvocation,
   recordedSkillBlocked,
 } from "../skills/invoke.js";
+import { agentIdOf } from "./conversation-agent.js";
 import type { ResolvedExtra } from "./conversations.service.js";
 import { type AppendEvent, type EventLog, payloadJson } from "./event-log.js";
 import type { ConversationEvent, LogContentBlock } from "./events.js";
@@ -317,7 +318,7 @@ async function currentAgent(t: KernelTrx, conversationId: string) {
     .executeTakeFirstOrThrow();
   return {
     orgId: row.org_id,
-    agentId: row.agent_id,
+    agentId: agentIdOf(row),
     definition: normalizeStoredDefinition(row.definition),
   };
 }

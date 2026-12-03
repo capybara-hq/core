@@ -2,6 +2,7 @@ import { type Logger, parseToolKey, type ToolWatchContext } from "@capybara-hq/p
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { DelayedError, type Job } from "bullmq";
 import { sql } from "kysely";
+import { agentIdOf } from "../conversations/conversation-agent.js";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -152,7 +153,8 @@ export class ToolWatchService {
       ...extensionCallContext({
         orgId: row.org_id,
         accountId: row.trigger_account_id,
-        agentId: row.agent_id,
+        // a question belongs to a run: its conversation has an agent (an external one has none)
+        agentId: agentIdOf(row),
         conversationId: row.conversation_id,
         rootConversationId,
         runId: row.run_id,

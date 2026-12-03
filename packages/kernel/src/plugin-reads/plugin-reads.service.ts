@@ -13,6 +13,7 @@ import { Inject, Injectable, Module } from "@nestjs/common";
 import { sql } from "kysely";
 import { AgentLookup, AgentLookupModule } from "../agents/agent-lookup.js";
 import type { AgentAvatarView } from "../agents/profile.js";
+import { agentIdOf } from "../conversations/conversation-agent.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { avatarColumns, personAvatarUrl } from "../identity/account-avatar.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -74,6 +75,8 @@ export class PluginReadsService {
       .select(["id", "title", "account_id", "agent_id", "updated_at"])
       .where("org_id", "=", orgId)
       .where("deleted_at", "is", null)
+      // an external conversation has no agent (and never a subject)
+      .where("kind", "<>", "external")
       .where(sql<string>`subject->>'source'`, "=", plugin)
       .where(sql<string>`subject->>'kind'`, "=", subject.kind)
       .where(sql<string>`subject->>'id'`, "=", subject.id)
@@ -106,7 +109,7 @@ export class PluginReadsService {
         id: c.id,
         title: c.title,
         ownerAccountId: c.account_id,
-        agentId: c.agent_id,
+        agentId: agentIdOf(c),
         state,
         lastActivityAt: c.updated_at.toISOString(),
       };

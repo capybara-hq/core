@@ -22,6 +22,7 @@ import {
 } from "../automations/grant-rules.js";
 import { AutomationStore } from "../automations/store.js";
 import { unattendedRunOf, unattendedTaskRunOf } from "../automations/unattended.js";
+import { agentIdOf } from "../conversations/conversation-agent.js";
 import { EventLog } from "../conversations/event-log.js";
 import {
   COMMAND_ASK_TEXT_MAX_CHARS,
@@ -2486,7 +2487,8 @@ export class ApprovalsService {
         .values({
           org_id: orgId,
           account_id: before.requestedFor,
-          agent_id: ctx.agent_id,
+          // a run's conversation always has an agent (an external one has no runs)
+          agent_id: agentIdOf(ctx),
           tool_key: before.toolKey,
           spec_hash: hash,
           connector_id: connectorId,
@@ -3305,7 +3307,9 @@ export class ApprovalsService {
         "conversations.parent_conversation_id",
       ])
       .where("runs.id", "in", [...new Set(recs.map((r) => r.runId))])
-      .execute();
+      .execute()
+      // a run's conversation always has an agent (an external one has no runs)
+      .then((rows) => rows.map((r) => ({ ...r, agent_id: agentIdOf(r) })));
     const ctx = new Map(ctxRows.map((r) => [r.id, r]));
     // a sub-agent's approval links to the root conversation of its tree (agent map spec §7)
     const roots = new Map<string, string>();

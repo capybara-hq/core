@@ -583,6 +583,13 @@ function transcriptLine(e: ConversationEvent, notes: ReadonlyMap<number, string>
     case "permission_reviewed":
     // an automatic decision of a person's ask is display and audit only
     case "tool_ask_decided":
+    // an external conversation's mirror: such a conversation has no runs and is never compacted
+    case "external_user_message":
+    case "external_message":
+    case "external_activity":
+    case "external_request":
+    case "external_request_answered":
+    case "external_turn":
       return null;
     default: {
       const unrendered: never = e;
