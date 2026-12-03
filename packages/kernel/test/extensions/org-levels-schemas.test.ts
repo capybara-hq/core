@@ -8,6 +8,7 @@ import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { truncateTables } from "../helpers/db.js";
@@ -80,14 +81,15 @@ afterAll(async () => {
 });
 
 const host = () => k.app.get(ExtensionHost);
-const effective = () => k.app.get(EffectiveConfigs);
+const effective = (plugin: string) =>
+  withOrgScope(orgId, () => k.app.get(EffectiveConfigs).get(orgId, plugin));
 const adminUrl = (p: string) => `/api/v1/admin/extensions/${p}/config`;
 const ovUrl = (p: string) => `/api/v1/orgs/${orgId}/extensions/${p}/overrides`;
 
 describe("a refined deployment schema", () => {
   it("loads with the overridable field empty; following orgs must configure it", async () => {
     expect(host().current("orgrefined")?.config).toEqual({ mode: "strict" });
-    expect(await effective().get(orgId, "orgrefined")).toEqual({
+    expect(await effective("orgrefined")).toEqual({
       ok: false,
       issues: [
         {
@@ -123,7 +125,7 @@ describe("a refined deployment schema", () => {
       mode: "strict",
       endpoint: "https://p.example",
     });
-    expect(await effective().get(orgId, "orgrefined")).toMatchObject({
+    expect(await effective("orgrefined")).toMatchObject({
       ok: true,
       source: "platform",
     });
@@ -154,7 +156,7 @@ describe("a refined deployment schema", () => {
       payload: { values: { endpoint: "https://org.example" } },
     });
     expect(good.statusCode, good.body).toBe(200);
-    expect(await effective().get(orgId, "orgrefined")).toEqual({
+    expect(await effective("orgrefined")).toEqual({
       ok: true,
       source: "copy",
       config: { mode: "strict", endpoint: "https://org.example" },
@@ -164,7 +166,7 @@ describe("a refined deployment schema", () => {
 
 describe("an extension not running on this replica", () => {
   it("has no effective config, flagged notRunning (the pipeline answers the unloaded error)", async () => {
-    expect(await effective().get(orgId, "nosuchext")).toEqual({
+    expect(await effective("nosuchext")).toEqual({
       ok: false,
       notRunning: true,
       issues: [{ path: "", segments: [], message: "the extension is not running" }],
@@ -185,7 +187,7 @@ describe("a platform-only field wrapped in .optional()", () => {
       payload: { values: { region: "us" } },
     });
     expect(saved.statusCode, saved.body).toBe(200);
-    expect(await effective().get(orgId, "orgwrapped")).toEqual({
+    expect(await effective("orgwrapped")).toEqual({
       ok: true,
       source: "copy",
       config: { host: "h", region: "us" },
