@@ -20,7 +20,7 @@ export interface RpcBudget {
   take(bytes: number): boolean;
 }
 
-/** Use one budget for every inbound lane of an extension on this replica. */
+/** Bound the number and size of frames admitted over time. */
 export function createRpcBudget({
   framesPerSecond = 512,
   bytesPerSecond = 4 * 1024 * 1024,
@@ -72,6 +72,7 @@ export type RpcHandler = (
 export interface IsolatedRpcOptions {
   limits?: Partial<RpcLimits>;
   budget?: RpcBudget;
+  requestBudget?: RpcBudget;
   handle?: RpcHandler;
   onClose?: (error: IsolatedRpcError) => void;
 }
@@ -79,12 +80,16 @@ export interface IsolatedRpcOptions {
 export interface RpcCallOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** Keep the call pending through cancellation until its handler exits or this grace expires. */
+  cancelGraceMs?: number;
 }
 
 interface Pending {
   resolve(value: unknown): void;
   reject(error: IsolatedRpcError): void;
   cleanup(): void;
+  cancellation?: IsolatedRpcError;
+  graceTimer?: ReturnType<typeof setTimeout>;
 }
 
 /** One authenticated supervisor pipe. The caller owns higher-level identity and method authority. */
@@ -133,27 +138,35 @@ export class IsolatedRpcPeer {
   async call(
     method: string,
     payload: unknown,
-    { signal, timeoutMs = this.limits.timeoutMs }: RpcCallOptions = {},
+    { signal, timeoutMs = this.limits.timeoutMs, cancelGraceMs }: RpcCallOptions = {},
   ): Promise<unknown> {
     if (this.failure) throw this.failure;
     if (signal?.aborted) throw new IsolatedRpcError("cancelled");
-    if (!isMethod(method) || !isId(timeoutMs) || timeoutMs > this.limits.timeoutMs) {
+    if (
+      !isMethod(method) ||
+      !isId(timeoutMs) ||
+      timeoutMs > this.limits.timeoutMs ||
+      (cancelGraceMs !== undefined &&
+        (!isId(cancelGraceMs) || cancelGraceMs > this.limits.timeoutMs))
+    ) {
       throw new IsolatedRpcError("invalid");
     }
     if (this.outgoing.size >= this.limits.inFlight) throw new IsolatedRpcError("overloaded");
     const id = ++this.lastSent;
     if (!isId(id)) throw new IsolatedRpcError("overloaded");
     return new Promise((resolve, reject) => {
-      const onAbort = () => this.cancelOutgoing(id, "cancelled");
-      const timer = setTimeout(() => this.cancelOutgoing(id, "deadline"), timeoutMs);
-      this.outgoing.set(id, {
+      const onAbort = () => this.cancelOutgoing(id, "cancelled", cancelGraceMs);
+      const timer = setTimeout(() => this.cancelOutgoing(id, "deadline", cancelGraceMs), timeoutMs);
+      const pending: Pending = {
         resolve,
         reject,
         cleanup: () => {
           clearTimeout(timer);
+          clearTimeout(pending.graceTimer);
           signal?.removeEventListener("abort", onAbort);
         },
-      });
+      };
+      this.outgoing.set(id, pending);
       signal?.addEventListener("abort", onAbort, { once: true });
       try {
         this.write({ v: VERSION, t: "request", id, method, payload: payload ?? null, timeoutMs });
@@ -169,7 +182,7 @@ export class IsolatedRpcPeer {
     this.body = undefined;
     for (const pending of this.outgoing.values()) {
       pending.cleanup();
-      pending.reject(error);
+      pending.reject(pending.cancellation ?? error);
     }
     this.outgoing.clear();
     for (const ctrl of this.incoming.values()) ctrl.abort(error);
@@ -192,10 +205,19 @@ export class IsolatedRpcPeer {
     return pending;
   }
 
-  private cancelOutgoing(id: number, code: "cancelled" | "deadline"): void {
-    const pending = this.takeOutgoing(id);
-    if (!pending) return;
-    pending.reject(new IsolatedRpcError(code));
+  private cancelOutgoing(id: number, code: "cancelled" | "deadline", graceMs?: number): void {
+    const pending = this.outgoing.get(id);
+    if (!pending || pending.cancellation) return;
+    const cancellation = new IsolatedRpcError(code);
+    if (graceMs === undefined) {
+      this.takeOutgoing(id);
+      pending.reject(cancellation);
+    } else {
+      pending.cancellation = cancellation;
+      pending.cleanup();
+      pending.graceTimer = setTimeout(() => this.close(), graceMs);
+      pending.graceTimer.unref();
+    }
     this.writeOrClose({ v: VERSION, t: "cancel", id });
   }
 
@@ -239,9 +261,10 @@ export class IsolatedRpcPeer {
         this.bodyLength += copied;
         offset += copied;
         if (this.bodyLength === this.body.length) {
+          const bytes = this.body.length + HEADER_BYTES;
           const frame = decodeFrame(this.body, this.bodyIsBinary, this.limits.timeoutMs);
           this.body = undefined;
-          this.receive(frame);
+          this.receive(frame, bytes);
         }
       }
     } catch (error) {
@@ -249,12 +272,15 @@ export class IsolatedRpcPeer {
     }
   }
 
-  private receive(frame: RpcFrame): void {
+  private receive(frame: RpcFrame, bytes: number): void {
     switch (frame.t) {
       case "request":
         if (frame.id <= this.lastReceived) throw new IsolatedRpcError("invalid");
         this.lastReceived = frame.id;
-        if (this.incoming.size >= this.limits.inFlight) {
+        if (
+          this.incoming.size >= this.limits.inFlight ||
+          this.options.requestBudget?.take(bytes) === false
+        ) {
           this.writeOrClose({ v: VERSION, t: "error", id: frame.id, code: "overloaded" });
           return;
         }
@@ -269,7 +295,8 @@ export class IsolatedRpcPeer {
         if (frame.id > this.lastSent) throw new IsolatedRpcError("invalid");
         // A reply to a cancelled outgoing request may already be in the pipe.
         const pending = this.takeOutgoing(frame.id);
-        if (frame.t === "reply") pending?.resolve(frame.payload);
+        if (pending?.cancellation) pending.reject(pending.cancellation);
+        else if (frame.t === "reply") pending?.resolve(frame.payload);
         else pending?.reject(new IsolatedRpcError(frame.code));
       }
     }
@@ -277,33 +304,32 @@ export class IsolatedRpcPeer {
 
   private async dispatch(frame: RpcRequest): Promise<void> {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => {
-      ctrl.abort(new IsolatedRpcError("deadline"));
-      this.writeOrClose({ v: VERSION, t: "error", id: frame.id, code: "deadline" });
-    }, frame.timeoutMs);
-    // A cancelled handler occupies its slot until it exits, preventing unbounded orphaned work.
+    const timer = setTimeout(() => ctrl.abort(new IsolatedRpcError("deadline")), frame.timeoutMs);
+    // Every terminal frame acknowledges that the handler has exited.
     const clear = () => clearTimeout(timer);
     ctrl.signal.addEventListener("abort", clear, { once: true });
     this.incoming.set(frame.id, ctrl);
+    let terminal: RpcFrame;
     try {
       if (!this.options.handle) throw new IsolatedRpcError("refused");
       const result = await this.options.handle(frame.method, frame.payload, ctrl.signal);
-      if (!ctrl.signal.aborted && !this.closed) {
-        this.writeOrClose({ v: VERSION, t: "reply", id: frame.id, payload: result ?? null });
-      }
+      terminal = { v: VERSION, t: "reply", id: frame.id, payload: result ?? null };
     } catch (error) {
-      if (!ctrl.signal.aborted && !this.closed) {
-        this.writeOrClose({
-          v: VERSION,
-          t: "error",
-          id: frame.id,
-          code: safeError(error, "failed").code,
-        });
-      }
+      terminal = { v: VERSION, t: "error", id: frame.id, code: safeError(error, "failed").code };
     } finally {
       clear();
       this.incoming.delete(frame.id);
     }
+    if (this.closed) return;
+    if (ctrl.signal.aborted) {
+      terminal = {
+        v: VERSION,
+        t: "error",
+        id: frame.id,
+        code: safeError(ctrl.signal.reason, "cancelled").code,
+      };
+    }
+    this.writeOrClose(terminal);
   }
 
   private writeOrClose(frame: RpcFrame): void {

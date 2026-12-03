@@ -1,0 +1,235 @@
+import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { defineExtension, staticManifestOf } from "@capybara-hq/plugin-sdk";
+import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import { expect, it, vi } from "vitest";
+import { closeKernelApp, KERNEL_FIXTURE_TRUST, startKernelApp } from "../../src/app.js";
+import { kernelDb } from "../../src/db/kernel-schema.js";
+import { createDb } from "../../src/db/pool.js";
+import { writeSnapshot } from "../../src/extensions/approvals.js";
+import { openExtensionCli } from "../../src/extensions/cli.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
+import { ExtensionInstalls } from "../../src/extensions/installs.js";
+import { IsolatedExtensionQuota, IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
+import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
+import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { KernelEvents } from "../../src/infra/events/kernel-events.js";
+import { prepareKernelDatabase } from "../../src/kernel.js";
+import { createLogger } from "../../src/log.js";
+import { lifePkg } from "../helpers/plugin-packages.js";
+import { runConfig } from "../helpers/runs.js";
+
+vi.mock("../../src/extensions/isolated/sandbox.js", { spy: true });
+
+it("both replicas enforce an approved policy through startup, reclassification and disablement", async () => {
+  const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  const root = await mkdtemp(join(tmpdir(), "capybara-policy-dual-"));
+  const raw = createDb(postgres.url, 2);
+  const db = kernelDb(raw);
+  const name = "reclassified-policy";
+  const orgId = "78a6ab1b-d22a-4358-b9c1-619e0064c464";
+  const log = createLogger("error");
+  const config = runConfig(
+    { pg: postgres.url, redis: redis.url },
+    {
+      extensions: [],
+      extensionPermissions: { autoApprove: false },
+      extensionHost: { dir: join(root, "cache") },
+      roles: ["api"],
+    },
+  );
+  const apps: Awaited<ReturnType<typeof startKernelApp>>[] = [];
+  const lanes: IsolatedLanes[] = [];
+  await prepareKernelDatabase(config.db);
+  const cli = await openExtensionCli(config, log);
+  try {
+    const trusted = await lifePkg({ name, version: "1.0.0", policy: true });
+    const isolated = await lifePkg({ name, version: "2.0.0", policy: true });
+    const install = async (artifact: Uint8Array) =>
+      asPlatform("test deployment policy installs", async () => {
+        const review = await cli.installs.ingest(null, artifact, { source: "file", ref: "policy" });
+        await cli.ops.install(name, review.sha256, null);
+        await writeSnapshot(db, name, review.version, await cli.packageSet(review.sha256), {
+          source: "auto",
+        });
+      });
+    await install(isolated);
+    await asPlatform("test deployment policy enablement", () => cli.ops.enable(name, null));
+    await db.insertInto("orgs").values({ id: orgId, name: "Policy org", slug: "policy" }).execute();
+    await withOrgScope(orgId, () =>
+      db
+        .insertInto("extension_org_configs")
+        .values({ org_id: orgId, plugin: name, enabled: true })
+        .execute(),
+    );
+    const digest = createHash("sha256").update(trusted).digest("hex");
+    for (const _replica of [0, 1]) {
+      apps.push(
+        await startKernelApp(
+          config,
+          {
+            logger: log,
+            env: {},
+            [KERNEL_FIXTURE_TRUST]: { config: true, installDigests: [digest] },
+          },
+          { signals: new EventEmitter() },
+        ),
+      );
+    }
+    const hosts = apps.map((app) => app.get(ExtensionHost));
+    const outcomes = () =>
+      Promise.all(
+        hosts.map((host) =>
+          withOrgScope(orgId, () =>
+            host.hooks.run(
+              "tool.preExecute",
+              {
+                orgId,
+                accountId: "account",
+                agentId: "agent",
+                agentVersion: 1,
+                conversationId: "conversation",
+                runId: "run",
+                step: 1,
+                callId: "call",
+                toolKey: "echo",
+                specHash: "hash",
+                input: { deny: true },
+              },
+              new AbortController().signal,
+            ),
+          ),
+        ),
+      );
+    const converge = () => Promise.all(hosts.map((host) => host.converge()));
+    const assertUnavailable = async () => {
+      for (const result of await outcomes()) {
+        expect(result).toMatchObject({ allowed: false, plugin: name, notLoaded: true });
+      }
+    };
+    await assertUnavailable();
+    await asPlatform("start from a disabled policy upgrade", () => cli.ops.disable(name, null));
+    await converge();
+    expect(await outcomes()).toEqual([{ allowed: true }, { allowed: true }]);
+    await install(trusted);
+    let resumeSync!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      resumeSync = resolve;
+    });
+    const sync = apps.map((app) => {
+      const loader = app.get(ExtensionInstalls);
+      const original = loader.sync.bind(loader);
+      return vi.spyOn(loader, "sync").mockImplementation(async (record) => {
+        await ready;
+        return original(record);
+      });
+    });
+    await asPlatform("enable policy while replicas load it", () => cli.ops.enable(name, null));
+    const warming = converge();
+    try {
+      await vi.waitFor(() => {
+        for (const call of sync) expect(call).toHaveBeenCalled();
+      });
+      await assertUnavailable();
+    } finally {
+      resumeSync();
+      await warming;
+      for (const call of sync) call.mockRestore();
+    }
+    for (const result of await outcomes()) {
+      expect(result).toMatchObject({ allowed: false, plugin: name, cause: "deny" });
+    }
+    await install(isolated);
+    await converge();
+    await assertUnavailable();
+
+    // Substitute only the private attachment. A live handle from one replica is invalid on
+    // the other replica's pipe even while both invocations and the required policy are active.
+    const handles: string[] = [];
+    let release!: () => void;
+    const paired = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const staticManifest = staticManifestOf(
+      defineExtension({ name, version: "1.0.0", sdk: "*", provides: [], setup() {} }),
+    );
+    vi.mocked(startExtensionSandbox).mockImplementation(async () => {
+      const input = new PassThrough();
+      const output = new PassThrough();
+      const stderr = new PassThrough();
+      let exit!: () => void;
+      const exited = new Promise<void>((resolve) => {
+        exit = resolve;
+      });
+      const peer = new IsolatedRpcPeer(input, output, {
+        onClose: () => exit(),
+        async handle(method, payload) {
+          if (method === "initialize") {
+            return {
+              nonce: (payload as { nonce: string }).nonce,
+              manifest: staticManifest,
+              callbacks: [],
+            };
+          }
+          const { invocation } = payload as { invocation: string };
+          handles.push(invocation);
+          if (handles.length === 2) release();
+          await paired;
+          const other = handles.find((handle) => handle !== invocation);
+          await expect(
+            peer.call("broker.kv.get", { invocation: other, args: ["x"] }),
+          ).rejects.toMatchObject({ code: "refused" });
+          return peer.call("broker.kv.get", { invocation, args: ["x"] });
+        },
+      });
+      return { input, output, stderr, exited, close: async () => peer.close() };
+    });
+    for (const _host of hosts) {
+      const lane = new IsolatedLanes({
+        sandbox: { dockerSocket: "/engine", image: "test", packageRoot: root },
+        entry: "index.mjs",
+        manifest: staticManifest,
+        credential: { login: "unused", url: "postgresql:///db", database: "db" },
+        socketDir: root,
+        rls: "enforce",
+        revision: digest,
+        signal: new AbortController().signal,
+        quota: new IsolatedExtensionQuota(),
+        cleanupFault: () => {},
+        broker: async () => "admitted",
+      });
+      lanes.push(lane);
+      await lane.register();
+    }
+    expect(
+      await Promise.all(
+        lanes.map((lane) => lane.invoke("check", [], { mode: "deployment", role: "api" })),
+      ),
+    ).toEqual(["admitted", "admitted"]);
+    const [first] = apps;
+    const [, second] = hosts;
+    if (!first || !second) throw new Error("Both replicas must be available");
+    const remoteRevocation = vi.spyOn(second, "revokeIsolatedInvocations");
+    await first.get(KernelEvents).emit("extension.org-disabled", { orgId, plugin: name });
+    await vi.waitFor(() => {
+      expect(remoteRevocation).toHaveBeenCalledWith({ orgId, plugin: name });
+    });
+    remoteRevocation.mockRestore();
+    await assertUnavailable();
+    await asPlatform("test policy revocation", () => cli.ops.disable(name, null));
+    await converge();
+    expect(await outcomes()).toEqual([{ allowed: true }, { allowed: true }]);
+  } finally {
+    await Promise.allSettled(lanes.map((lane) => lane.close()));
+    await Promise.allSettled(apps.map((app) => closeKernelApp(app)));
+    await cli.close();
+    await raw.destroy();
+    vi.restoreAllMocks();
+    await Promise.all([postgres.stop(), redis.stop(), rm(root, { force: true, recursive: true })]);
+  }
+});

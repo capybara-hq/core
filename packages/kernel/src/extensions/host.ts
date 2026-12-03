@@ -69,6 +69,7 @@ import { INBOX_ITEMS_BACKEND } from "../inbox/token.js";
 import { waitWithin } from "../infra/close-within.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_LOGGER, KEYRING, REDIS, REDIS_SUBSCRIBER } from "../infra/tokens.js";
 import {
@@ -116,11 +117,17 @@ import {
 } from "./instance.js";
 import { assertIsolatedSection, isolatedDeploymentSchema } from "./isolated/admission.js";
 import {
+  IsolatedInvocationGrants,
+  type IsolatedRevocation,
+  readIsolatedGrant,
+} from "./isolated/authorization.js";
+import {
   readConfiguredExtensionPackage,
   stageConfiguredExtensionPackage,
 } from "./isolated/configured-package.js";
-import { IsolatedExtensionQuota } from "./isolated/lanes.js";
+import { IsolatedExtensionQuota, type IsolatedLanes } from "./isolated/lanes.js";
 import { isolatedRevision } from "./isolated/revision.js";
+import { sweepExtensionSandboxOrphans } from "./isolated/sandbox.js";
 import type { ExtensionTier } from "./isolated/tier.js";
 import { parseLoadGate } from "./org-levels.js";
 import { declaredDisplayName, permissionSetOfSection, readMigrationSql } from "./package.js";
@@ -738,6 +745,9 @@ export class ExtensionHost {
    */
   private readonly declaredIsolation = new Map<string, IsolatedSource>();
   private readonly quota = new Map<string, IsolatedExtensionQuota>();
+  private readonly isolatedAuthority = new WeakMap<ExtensionInstance, AbortController>();
+  private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
+  private readonly isolatedGrants = new IsolatedInvocationGrants();
   private readonly executionTier = new Map<string, ExtensionTier>();
   private policyExpected = new Map<string, readonly string[]>();
   /**
@@ -1066,6 +1076,12 @@ export class ExtensionHost {
     this.didLoad = true;
     const p: ExtensionLoadPlan = Array.isArray(plan) ? { config: plan } : plan;
     this.installLoader = p.installs;
+    const isolation = this.config.get().extensionHost.isolation;
+    if (isolation) {
+      await sweepExtensionSandboxOrphans(isolation.dockerSocket).catch(() => {
+        this.log.error("Could not sweep exited isolated extension sandboxes");
+      });
+    }
     const entries = await importEntries(
       p.config ?? [],
       this.resolveFrom,
@@ -1074,7 +1090,15 @@ export class ExtensionHost {
       this.config.get().extensionHost.dir,
     );
     for (const { manifest, isolated } of entries) {
-      if (isolated) this.declaredIsolation.set(manifest.name, isolated);
+      if (!isolated) continue;
+      try {
+        assertIsolatedSection(isolated.section);
+      } catch (cause) {
+        throw new Error(`Configured extension ${manifest.name} was refused: ${errMsg(cause)}`, {
+          cause,
+        });
+      }
+      this.declaredIsolation.set(manifest.name, isolated);
     }
     await this.claimNames(entries);
     await this.noteDisplayNames(entries);
@@ -1123,7 +1147,7 @@ export class ExtensionHost {
           manifest,
           decisions.get(manifest.name) as ApprovalDecision,
         ),
-        fatal: !this.declaredIsolation.has(manifest.name),
+        fatal: true,
       });
     }
 
@@ -1151,7 +1175,7 @@ export class ExtensionHost {
     if (deferred.length > 0) {
       await this.loadDeferred(deferred, dirs, urls, snapshots, approvals, installProviders);
     }
-    await this.refreshPolicyExpectations(p.installs ? desired : []);
+    await this.refreshPolicyExpectations(desired ?? []);
 
     const orphans = Object.keys(this.extensionConfig).filter((k) => !this.sources.has(k));
     if (orphans.length > 0) {
@@ -1786,7 +1810,7 @@ export class ExtensionHost {
             blockedBy,
           },
         },
-        fatal: !this.declaredIsolation.has(m.name),
+        fatal: true,
       });
     }
     const loadable = deferred.filter((m) => !blocked.includes(m));
@@ -1820,7 +1844,7 @@ export class ExtensionHost {
           manifest,
           decisions.get(manifest.name) as ApprovalDecision,
         ),
-        fatal: !this.declaredIsolation.has(manifest.name),
+        fatal: true,
       });
     }
   }
@@ -1919,6 +1943,9 @@ export class ExtensionHost {
     const failSoft = async (reason: InstallFailureReason, e: unknown): Promise<undefined> => {
       this.logFailure(name, a.sha256, reason, e, { version: manifest.version });
       await this.writeStatus({ ...base, state: "failed", reason, detail: errMsg(e) });
+      if (a.fatal && a.isolated) {
+        throw new Error(`Configured extension ${name} was refused: ${errMsg(e)}`, { cause: e });
+      }
       return undefined;
     };
     // Approved trusted installs may import here. Pending installs use only their static manifest.
@@ -2094,7 +2121,7 @@ export class ExtensionHost {
       }
     } catch (e) {
       if (this.closed) throw new Error(CLOSED_DURING_LOAD, { cause: e });
-      if (a.fatal) throw e;
+      if (a.fatal && !a.isolated) throw e;
       return failSoft("migration_failed", e);
     } finally {
       this.migrating = undefined;
@@ -2115,7 +2142,7 @@ export class ExtensionHost {
       inst = await this.setup(spec, setupTimeoutMs);
     } catch (e) {
       if (this.closed) throw new Error(CLOSED_DURING_LOAD, { cause: e });
-      if (a.fatal) throw e;
+      if (a.fatal && !a.isolated) throw e;
       return failSoft("setup_failed", e);
     }
     if (this.closed) {
@@ -2129,6 +2156,7 @@ export class ExtensionHost {
     if (a.source !== "install") this.declaredActivations.set(name, a);
     this.unloadedForDependency.delete(name);
     const old = this.registry.activate(inst);
+    if (old) this.isolatedAuthority.get(old)?.abort();
     this.loggedFailures.delete(name);
     await this.writeStatus({
       ...base,
@@ -2197,68 +2225,44 @@ export class ExtensionHost {
     return this.serial(() => this.activatePendingNow());
   }
 
+  revokeIsolatedInvocations(scope: IsolatedRevocation): void {
+    this.isolatedGrants.revoke(scope);
+    for (const instance of this.registry.all()) {
+      if (scope.plugin !== undefined && scope.plugin !== instance.name) continue;
+      this.isolatedLanes.get(instance)?.revokeOrg(scope.orgId);
+    }
+  }
+
+  revalidateIsolatedInvocations(): Promise<void> {
+    return this.isolatedGrants.revalidate();
+  }
+
   /**
-   * 本副本收敛到部署的期望状态（T14 reconcile 的一步，与 unload / reload 串行）：
-   * 1. 待定的配置声明插件（批准后、或运行中加载失败的）按此刻的快照与生效的提供方重试；
-   * 2. 安装记录按 PG 期望状态收敛（见 {@link applyInstalls}：停用 / 卸载的卸下，换包的先加载新再撤销旧，
-   *    失败的每次重试），之后做依赖方连锁；
-   * 3. 再试一次第 1 步（安装记录提供的能力可能放行了依赖它的配置声明插件）。
-   * 读不到安装记录时只做第 1 步并抛错（调用方记日志，下一个周期再来）。
+   * Publish approved policy expectations before doing work that might leave a handler temporarily
+   * unavailable. Re-read after activation, which may have persisted new permission approvals.
    */
   converge(): Promise<void> {
     return this.serial(async () => {
-      await this.activatePendingNow();
       const loader = this.installLoader;
-      if (!loader) return;
-      const desired = await loader.desired();
-      // N-2: drop plugins no longer desired before applyInstalls unloads them (the drain can take
-      // extensionHost.drainSeconds; meanwhile a disabled policy plugin must not fail calls closed).
-      // Shrink only: plugins that are newly expected are added after they had their chance to load.
-      await this.refreshPolicyExpectations(desired, { shrinkOnly: true });
-      await this.applyInstalls(loader, desired, false);
-      if (this.pendingActivations.size > 0) await this.activatePendingNow();
+      const desired = (await loader?.desired()) ?? [];
+      await this.refreshPolicyExpectations(desired);
+      await this.activatePendingNow();
+      if (loader) {
+        await this.applyInstalls(loader, desired, false);
+        if (this.pendingActivations.size > 0) await this.activatePendingNow();
+      }
       await this.refreshPolicyExpectations(desired);
     });
   }
 
-  /**
-   * Refreshes {@link policyExpected} from deployment state (M-1):
-   * config-declared plugins and enabled installs (`desired`) from their approved permission snapshot.
-   * `desired` undefined (install records unreadable) keeps the previous install entries.
-   * `shrinkOnly`: only remove entries (a plugin no longer desired or approved), never add new ones.
-   */
-  private async refreshPolicyExpectations(
-    desired: readonly DesiredExtension[] | undefined,
-    opts: { shrinkOnly?: boolean } = {},
-  ) {
+  /** Policy expectations follow approval and deployment state for every execution tier. */
+  private async refreshPolicyExpectations(desired: readonly DesiredExtension[]) {
     const snapshots = await this.approvals.all();
+    const names = new Set([...this.declaredInfo.keys(), ...desired.map(({ name }) => name)]);
     const next = new Map<string, readonly string[]>();
-    const add = (name: string, set: PermissionSet | undefined) => {
-      const mounts = set?.permissions?.policyHooks ?? [];
+    for (const name of names) {
+      const mounts = snapshots.get(name)?.permissions.permissions.policyHooks ?? [];
       if (mounts.length > 0) next.set(name, [...mounts]);
-    };
-    for (const name of this.declaredInfo.keys()) {
-      if (!this.declaredIsolation.has(name)) add(name, snapshots.get(name)?.permissions);
-    }
-    const declared = this.declared();
-    if (desired === undefined) {
-      for (const [name, mounts] of this.policyExpected) {
-        if (!this.declaredInfo.has(name)) next.set(name, mounts);
-      }
-    } else {
-      for (const d of desired) {
-        const permissions = snapshots.get(d.name)?.permissions;
-        if (declared.has(d.name) || !permissions?.permissions?.policyHooks?.length) continue;
-        const loader = this.installLoader;
-        if (loader && (await this.tierOf(loader, d, false)) !== "isolated") {
-          add(d.name, permissions);
-        }
-      }
-    }
-    if (opts.shrinkOnly) {
-      for (const name of [...next.keys()]) {
-        if (!this.policyExpected.has(name)) next.delete(name);
-      }
     }
     this.policyExpected = next;
   }
@@ -2472,6 +2476,8 @@ export class ExtensionHost {
     }
     let ctx: KernelExtensionContext | undefined;
     let active: ExtensionInstance | undefined;
+    let lanes: IsolatedLanes | undefined;
+    const authority = spec.isolated ? new AbortController() : undefined;
     const name = spec.manifest.name;
     const identity = this.dbIdentity.resolve(name);
     const extensionDb = extensionDbPool(identity, name, this.config.get().db, (err) =>
@@ -2479,7 +2485,7 @@ export class ExtensionHost {
     );
     const p = (async () => {
       let manifest = spec.manifest;
-      if (spec.isolated) {
+      if (spec.isolated && authority) {
         const isolation = this.config.get().extensionHost.isolation;
         if (!isolation) throw new Error("The isolated extension supervisor is not configured");
         let quota = this.quota.get(name);
@@ -2489,46 +2495,30 @@ export class ExtensionHost {
         }
         const modules = this.modules;
         const db = kernelDb(this.deps.db);
-        const authorize = async (orgId?: string) => {
-          if (!active || this.registry.current(name) !== active || this.closed) return false;
-          const snapshot = await db
-            .selectFrom("extension_permission_snapshots")
-            .select("permissions")
-            .where("plugin", "=", name)
-            .executeTakeFirst();
-          if (
-            !snapshotCovers(
-              snapshot as { permissions: PermissionSet } | undefined,
-              spec.permissions,
-            )
-          )
-            return false;
-          if (spec.source === "install") {
-            const desired = await db
-              .selectFrom("extension_installs")
-              .select("sha256")
-              .where("name", "=", name)
-              .where("desired_state", "=", "enabled")
-              .executeTakeFirst();
-            if (!desired || desired.sha256 !== spec.sha256) return false;
-          }
-          const org =
-            orgId === undefined
-              ? undefined
-              : await db
-                  .selectFrom("orgs")
-                  .select("id")
-                  .where("id", "=", orgId)
-                  .where("deleted_at", "is", null)
-                  .executeTakeFirst();
-          const enabled =
-            orgId === undefined ||
-            (org !== undefined && (await this.enabledPlugins(orgId)).has(name));
-          return enabled && !this.closed && this.registry.current(name) === active;
+        const current = () =>
+          active !== undefined &&
+          !authority.signal.aborted &&
+          !this.closed &&
+          this.registry.current(name) === active;
+        const authorize = (orgId?: string) => {
+          const scope = orgId === undefined ? { plugin: name } : { plugin: name, orgId };
+          const check = async () =>
+            current() &&
+            (await readIsolatedGrant(db, {
+              plugin: name,
+              installedSha: spec.source === "install" ? spec.sha256 : undefined,
+              permissions: spec.permissions,
+              orgId,
+            })) &&
+            current();
+          return this.isolatedGrants.issue(scope, () =>
+            orgId === undefined ? check() : withOrgScope(orgId, check),
+          );
         };
         const declared = spec.manifest.permissions?.network ?? [];
         manifest = await isolatedRevision({
           manifest,
+          revision: spec.sha256 ?? spec.entryUrl,
           section: spec.isolated.section,
           identity,
           sandbox: {
@@ -2539,8 +2529,20 @@ export class ExtensionHost {
           },
           socketDir: isolation.socketDir,
           runtimeUrl: this.config.get().db.url,
-          signal: this.abort.signal,
+          signal: AbortSignal.any([this.abort.signal, authority.signal]),
           quota,
+          onLanes: (value) => {
+            lanes = value;
+          },
+          onCrash: (retryAfterMs) => {
+            this.log.warn("Isolated extension sandbox exited unexpectedly", {
+              plugin: name,
+              retryAfterMs,
+            });
+            void this.status
+              .note(name, `Isolated sandbox crashed. Retry is delayed by ${retryAfterMs} ms.`)
+              .catch(() => {});
+          },
           cleanupFault: () => {
             this.log.error("Isolated extension sandbox removal could not be confirmed", {
               plugin: name,
@@ -2552,9 +2554,10 @@ export class ExtensionHost {
           rls: this.config.get().db.rls,
           roles: this.config.get().roles,
           effective: (orgId) => this.effective.get(orgId, name),
+          authorize,
           broker: {
             plugin: name,
-            authorize,
+            current,
             effects: () => {
               if (!modules) throw new Error("Extension effects are unavailable");
               return modules.get(ExtensionEffects, { strict: false });
@@ -2596,8 +2599,11 @@ export class ExtensionHost {
           if (c || this.settingUp === ctx) this.settingUp = c;
         },
       });
+      if (authority) this.isolatedAuthority.set(active, authority);
+      if (lanes) this.isolatedLanes.set(active, lanes);
       return active;
     })().catch(async (error: unknown) => {
+      authority?.abort();
       if (!ctx) await extensionDb.destroy();
       throw error;
     });
@@ -3118,6 +3124,7 @@ export class ExtensionHost {
     if (this.closed) throw new Error("plugin host is closed");
     const inst = this.registry.deactivate(plugin);
     if (!inst) return undefined;
+    this.isolatedAuthority.get(inst)?.abort();
     if (reason === "dependency") this.unloadedForDependency.add(plugin);
     else this.unloadedForDependency.delete(plugin);
     await this.disposeQuietly(inst, drainMs);
@@ -3176,6 +3183,7 @@ export class ExtensionHost {
     }
     this.unloadedForDependency.delete(plugin);
     const old = this.registry.activate(inst);
+    if (old) this.isolatedAuthority.get(old)?.abort();
     await this.writeStatus({
       plugin,
       version: inst.version,
@@ -3297,6 +3305,7 @@ export class ExtensionHost {
   async close(opts: { lifecycleWaitMs?: number } = {}): Promise<void> {
     this.closed = true;
     this.abort.abort();
+    this.revokeIsolatedInvocations({});
     await this.migrating?.catch(() => {});
     const lifecycleWaitMs = opts.lifecycleWaitMs ?? CLOSE_LIFECYCLE_WAIT_MS;
     await waitWithin(

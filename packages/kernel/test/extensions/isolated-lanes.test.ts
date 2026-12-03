@@ -1,0 +1,546 @@
+import { PassThrough } from "node:stream";
+import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  type Invocation,
+  IsolatedExtensionQuota,
+  IsolatedLanes,
+  type ServingRole,
+} from "../../src/extensions/isolated/lanes.js";
+import {
+  IsolatedRpcError,
+  IsolatedRpcPeer,
+  RpcByteChunk,
+  type RpcHandler,
+} from "../../src/extensions/isolated/rpc.js";
+import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
+
+vi.mock("../../src/extensions/isolated/postgres-gate.js", () => ({
+  startPostgresGate: async ({ signal }: { signal: AbortSignal }) => {
+    gateSignals.push(signal);
+    return { socket: "/gate/.s.PGSQL.5432", close: async () => {} };
+  },
+}));
+vi.mock("../../src/extensions/isolated/sandbox.js", { spy: true });
+
+const manifest = { name: "isolated-fixture" } as StaticExtensionManifest;
+const live = new Set<IsolatedRpcPeer>();
+const gateSignals: AbortSignal[] = [];
+const supervisors: IsolatedLanes[] = [];
+let handleInvocation: RpcHandler;
+let beforeInitialize: ((orgId: string | undefined) => Promise<void> | undefined) | undefined;
+
+function supervisor(
+  quota = new IsolatedExtensionQuota(),
+  revision = "revision-a",
+  onCrash = vi.fn(),
+) {
+  const lanes = new IsolatedLanes({
+    entry: "index.js",
+    manifest,
+    sandbox: {
+      dockerSocket: "/docker.sock",
+      image: "test-image",
+      postgresSocket: "/db/.s.PGSQL.5432",
+      packageRoot: "/test-extension",
+    },
+    credential: { login: "test", url: "postgresql:///db", database: "db" },
+    socketDir: "/test-gates",
+    rls: "enforce",
+    signal: new AbortController().signal,
+    quota,
+    revision,
+    onCrash,
+    cleanupFault: () => {},
+    broker: async (_method, _args, invocation) => ({
+      org: invocation.orgId,
+      role: invocation.role,
+    }),
+  });
+  supervisors.push(lanes);
+  return lanes;
+}
+
+type Request = {
+  callback: string;
+  invocation: string;
+  args: unknown[];
+};
+type FixtureLane = {
+  org?: string;
+  peer: IsolatedRpcPeer;
+  scope: string;
+};
+const created: FixtureLane[] = [];
+
+beforeEach(() => {
+  created.length = 0;
+  gateSignals.length = 0;
+  beforeInitialize = undefined;
+  handleInvocation = (_method, payload) => (payload as Request).args.at(0);
+  vi.mocked(startExtensionSandbox).mockImplementation(async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const stderr = new PassThrough();
+    let finish!: () => void;
+    const exited = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const peer = new IsolatedRpcPeer(input, output, {
+      onClose: () => {
+        live.delete(peer);
+        finish();
+      },
+      handle: async (method, payload, signal) => {
+        if (method === "initialize") {
+          const init = payload as { nonce: string; mode: string; orgId?: string };
+          created.push({
+            peer,
+            scope: init.mode,
+            ...(init.orgId !== undefined ? { org: init.orgId } : {}),
+          });
+          await beforeInitialize?.(init.orgId);
+          return { nonce: init.nonce, manifest, callbacks: [] };
+        }
+        return handleInvocation(method, payload, signal);
+      },
+    });
+    live.add(peer);
+    return {
+      input,
+      output,
+      stderr,
+      exited,
+      close: async () => {
+        peer.close();
+      },
+    };
+  });
+});
+
+afterEach(async () => {
+  await Promise.all(supervisors.splice(0).map((lanes) => lanes.close()));
+  for (const peer of live) peer.close();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+function gate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function org(orgId: string, role: ServingRole = "api", signal?: AbortSignal): Invocation {
+  return { orgId, role, mode: "org", signal };
+}
+
+it("evicts the least recently used idle lane when a fifth organization arrives", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  for (const name of ["a", "b", "c", "d", "a", "e"]) {
+    await expect(lanes.invoke("run", [name], org(name))).resolves.toBe(name);
+  }
+  expect(created.filter((lane) => lane.scope === "org").map((lane) => lane.org)).toEqual([
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+  ]);
+  expect(created.filter((lane) => live.has(lane.peer)).map((lane) => lane.org)).toEqual([
+    "a",
+    "c",
+    "d",
+    "e",
+  ]);
+});
+
+it("waits for a serving lane while running setup in the reserved slot", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  const started = gate();
+  const release = gate();
+  let serving = 0;
+  handleInvocation = async (_method, payload) => {
+    const [arg] = (payload as Request).args;
+    if (arg === "hold") {
+      if (++serving === 4) started.resolve();
+      await release.promise;
+    }
+    return arg;
+  };
+  const active = ["a", "b", "c", "d"].map((name) => lanes.invoke("run", ["hold"], org(name)));
+  const fifth = lanes.invoke("run", ["fifth"], org("e"));
+  const result = expect(fifth).resolves.toBe("fifth");
+  await started.promise;
+  try {
+    await expect(
+      lanes.invoke("setup.check:probe", ["setup"], { mode: "setupCheck" }),
+    ).resolves.toBe("setup");
+    expect(created.some((lane) => lane.org === "e")).toBe(false);
+  } finally {
+    release.resolve();
+  }
+  await Promise.all(active);
+  await result;
+});
+
+it("binds invocation handles to their admitted organization and serving role", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  let firstHandle = "";
+  const started = gate();
+  const finish = gate();
+  handleInvocation = async (_method, payload) => {
+    const { invocation, args } = payload as Request;
+    const [name, mode] = args;
+    const lane = created.at(-1);
+    if (!lane) throw new Error("Expected a serving lane");
+    const call = (handle: string) =>
+      lane.peer.call("broker.scope", { invocation: handle, args: [] });
+    if (mode === "save") {
+      firstHandle = invocation;
+      started.resolve();
+      await finish.promise;
+    }
+    if (mode === "probe") {
+      await expect(call("invented")).rejects.toMatchObject({ code: "refused" });
+      await expect(call(firstHandle)).rejects.toMatchObject({ code: "refused" });
+      await expect(
+        lane.peer.call("broker.scope", { invocation, args: [], orgId: "forged" }),
+      ).rejects.toMatchObject({ code: "refused" });
+    }
+    return call(invocation).then((scope) => ({ name, scope }));
+  };
+  const firstCall = lanes.invoke("run", ["first", "save"], org("a"));
+  await started.promise;
+  try {
+    await expect(lanes.invoke("run", ["second", "probe"], org("a", "worker"))).resolves.toEqual({
+      name: "second",
+      scope: { org: "a", role: "worker" },
+    });
+    await expect(lanes.invoke("run", ["third", "probe"], org("b"))).resolves.toEqual({
+      name: "third",
+      scope: { org: "b", role: "api" },
+    });
+  } finally {
+    finish.resolve();
+  }
+  await expect(firstCall).resolves.toEqual({ name: "first", scope: { org: "a", role: "api" } });
+  const first = created.find((lane) => lane.org === "a");
+  if (!first) throw new Error("Expected the first serving lane");
+  await expect(
+    first.peer.call("broker.scope", { invocation: firstHandle, args: [] }),
+  ).rejects.toMatchObject({ code: "refused" });
+});
+
+it("keeps a sibling callback and serving lane alive when a cancelled callback settles", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  const started = gate();
+  handleInvocation = async (_method, payload, signal) => {
+    const [arg] = (payload as Request).args;
+    if (arg === "cancel") {
+      const aborted = gate();
+      signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+      started.resolve();
+      await aborted.promise;
+    }
+    return arg;
+  };
+  const controller = new AbortController();
+  const cancelled = lanes.invoke("run", ["cancel"], org("a", "api", controller.signal));
+  const result = expect(cancelled).rejects.toMatchObject({ code: "cancelled" });
+  await started.promise;
+  const sibling = lanes.invoke("run", ["sibling"], org("a"));
+  controller.abort();
+  await expect(sibling).resolves.toBe("sibling");
+  await result;
+  await expect(lanes.invoke("run", ["later"], org("a"))).resolves.toBe("later");
+  expect(created.filter((lane) => lane.org === "a")).toHaveLength(1);
+});
+
+it("backs off a crashed revision without blocking a different revision", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const quota = new IsolatedExtensionQuota();
+  const onCrash = vi.fn();
+  const lanes = supervisor(quota, "revision-a", onCrash);
+  await lanes.register();
+  await lanes.invoke("run", ["a"], org("a"));
+  created.at(-1)?.peer.close(new IsolatedRpcError("failed"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(onCrash).toHaveBeenCalledWith(1_000);
+  await expect(lanes.invoke("run", ["a"], org("a"))).rejects.toMatchObject({ code: "overloaded" });
+  const retry = supervisor(quota, "revision-a");
+  await expect(retry.register()).rejects.toMatchObject({ code: "overloaded" });
+  const other = supervisor(quota, "revision-b");
+  await expect(other.register()).resolves.toEqual([]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect(retry.register()).resolves.toEqual([]);
+});
+
+it("bounds each organization's queue and rotates admission across organizations", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  const ready = gate();
+  const active = new Map(["a", "b", "c", "d"].map((name) => [name, gate()]));
+  let serving = 0;
+  handleInvocation = async (_method, payload) => {
+    const [name] = (payload as Request).args as [string];
+    const held = active.get(name);
+    if (held) {
+      if (++serving === 4) ready.resolve();
+      await held.promise;
+    }
+    return name;
+  };
+  const running = [...active.keys()].map((name) => lanes.invoke("run", [name], org(name)));
+  await ready.promise;
+  const cancel = new AbortController();
+  const cancelled = lanes.invoke("run", ["cancelled"], org("e", "gateway", cancel.signal));
+  const rejection = expect(cancelled).rejects.toMatchObject({ code: "cancelled" });
+  const first = lanes.invoke("run", ["e-api"], org("e"));
+  const second = lanes.invoke("run", ["e-worker"], org("e", "worker"));
+  const third = lanes.invoke("run", ["e-worker-2"], org("e", "worker"));
+  const other = lanes.invoke("run", ["f"], org("f"));
+  try {
+    await expect(lanes.invoke("run", ["overflow"], org("e"))).rejects.toMatchObject({
+      code: "overloaded",
+    });
+    cancel.abort();
+    await rejection;
+    active.get("a")?.resolve();
+    active.get("b")?.resolve();
+    await expect(Promise.all([first, other])).resolves.toEqual(["e-api", "f"]);
+    const newcomers = created.filter((lane) => lane.org === "e" || lane.org === "f");
+    expect(newcomers.slice(0, 2).map((lane) => lane.org)).toEqual(["e", "f"]);
+  } finally {
+    for (const held of active.values()) held.resolve();
+    await Promise.allSettled([...running, first, second, third, other]);
+  }
+});
+
+it("rejects excess ingress on its own lane and preserves another organization's capacity", async () => {
+  vi.useFakeTimers({ toFake: ["performance"] });
+  const lanes = supervisor();
+  await lanes.register();
+  await lanes.invoke("run", ["warm"], org("b"));
+  handleInvocation = async (_method, payload) => {
+    const { invocation, args } = payload as Request;
+    if (args[0] === "other") {
+      const other = created.find((lane) => lane.org === "b");
+      return other?.peer.call("broker.scope", { invocation, args: [] });
+    }
+    const current = created.find((lane) => lane.org === "a");
+    if (!current) throw new Error("Expected a serving lane");
+    const upload = new RpcByteChunk({ invocation, args: [] }, new Uint8Array(220 * 1024));
+    await expect(current.peer.call("broker.storage.write", upload)).resolves.toEqual({
+      org: "a",
+      role: "api",
+    });
+    await expect(current.peer.call("broker.storage.write", upload)).rejects.toMatchObject({
+      code: "overloaded",
+    });
+    return current.peer.call("broker.scope", { invocation, args: [] });
+  };
+  await expect(lanes.invoke("run", ["burst"], org("a"))).resolves.toEqual({
+    org: "a",
+    role: "api",
+  });
+  await expect(lanes.invoke("run", ["other"], org("b"))).resolves.toEqual({
+    org: "b",
+    role: "api",
+  });
+});
+
+it("backs off registration failures across attempts of the same revision", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const quota = new IsolatedExtensionQuota();
+  const onCrash = vi.fn();
+  const first = supervisor(quota, "revision-a", onCrash);
+  vi.mocked(startExtensionSandbox).mockRejectedValueOnce(new Error("sandbox unavailable"));
+  await expect(first.register()).rejects.toThrow("sandbox unavailable");
+  expect(onCrash).toHaveBeenLastCalledWith(1_000);
+  await expect(supervisor(quota, "revision-a").register()).rejects.toMatchObject({
+    code: "overloaded",
+  });
+  await vi.advanceTimersByTimeAsync(1_000);
+  const retry = supervisor(quota, "revision-a", onCrash);
+  vi.mocked(startExtensionSandbox).mockRejectedValueOnce(new Error("sandbox unavailable"));
+  await expect(retry.register()).rejects.toThrow("sandbox unavailable");
+  expect(onCrash).toHaveBeenLastCalledWith(2_000);
+});
+
+it("keeps the selected lane draining as warm organizations renew their calls", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const lanes = supervisor();
+  await lanes.register();
+  const oldestReady = gate();
+  const ready = gate();
+  const held = new Map(["a-first", "a-second", "b", "c", "d"].map((name) => [name, gate()]));
+  const started: string[] = [];
+  handleInvocation = async (_method, payload) => {
+    const [name] = (payload as Request).args as [string];
+    started.push(name);
+    if (started.length === 2) oldestReady.resolve();
+    if (started.length === held.size) ready.resolve();
+    await held.get(name)?.promise;
+    return name;
+  };
+  const active = ["a-first", "a-second"].map((name) => lanes.invoke("run", [name], org("a")));
+  await oldestReady.promise;
+  active.push(...["b", "c", "d"].map((name) => lanes.invoke("run", [name], org(name))));
+  await ready.promise;
+
+  const stop = new AbortController();
+  const cold = lanes.invoke("run", ["e"], org("e", "api", stop.signal));
+  void cold.catch(() => {});
+  let renewal: Promise<unknown> | undefined;
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    held.get("a-first")?.resolve();
+    await active[0];
+    renewal = lanes.invoke("run", ["a-renewed"], org("a", "api", stop.signal));
+    void renewal.catch(() => {});
+    const other = lanes.invoke("run", ["b-renewed"], org("b", "api", stop.signal));
+    void other.catch(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(started).toContain("b-renewed");
+    expect(started).not.toContain("a-renewed");
+
+    held.get("a-second")?.resolve();
+    await active[1];
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(cold).resolves.toBe("e");
+  } finally {
+    stop.abort();
+    for (const pending of held.values()) pending.resolve();
+    await Promise.allSettled([...active, cold, renewal]);
+  }
+});
+
+it("rechecks a queued cold organization when an abandoned startup becomes idle", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const lanes = supervisor();
+  await lanes.register();
+  const opening = gate();
+  const initialized = gate();
+  beforeInitialize = (orgId) => {
+    if (orgId !== "a") return;
+    opening.resolve();
+    return initialized.promise;
+  };
+  const ready = gate();
+  const release = gate();
+  let serving = 0;
+  handleInvocation = async (_method, payload) => {
+    const [name] = (payload as Request).args;
+    if (name !== "e") {
+      if (++serving === 3) ready.resolve();
+      await release.promise;
+    }
+    return name;
+  };
+
+  const stopOpening = new AbortController();
+  const abandoned = lanes.invoke("run", ["a"], org("a", "api", stopOpening.signal));
+  void abandoned.catch(() => {});
+  const active = ["b", "c", "d"].map((name) => lanes.invoke("run", [name], org(name)));
+  await Promise.all([opening.promise, ready.promise]);
+  const stopCold = new AbortController();
+  const cold = lanes.invoke("run", ["e"], org("e", "api", stopCold.signal));
+  void cold.catch(() => {});
+  try {
+    stopOpening.abort();
+    await expect(abandoned).rejects.toMatchObject({ code: "cancelled" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(created.some((lane) => lane.org === "e")).toBe(false);
+
+    initialized.resolve();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(created.some((lane) => lane.org === "e")).toBe(true);
+    await expect(cold).resolves.toBe("e");
+  } finally {
+    stopCold.abort();
+    initialized.resolve();
+    release.resolve();
+    await Promise.allSettled([...active, abandoned, cold]);
+  }
+});
+
+it("inherits the ingress allowance of a reused serving slot", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const lanes = supervisor();
+  await lanes.register();
+  handleInvocation = async (_method, payload) => {
+    const { invocation, args } = payload as Request;
+    const [name] = args;
+    const lane = created.find((entry) => entry.org === name);
+    if (!lane) throw new Error("Expected a serving lane");
+    const upload = (size: number) =>
+      lane.peer.call(
+        "broker.storage.write",
+        new RpcByteChunk({ invocation, args: [] }, new Uint8Array(size * 1024)),
+      );
+    if (name === "a") {
+      await upload(220);
+      await upload(170);
+    }
+    if (name === "e") {
+      try {
+        await upload(220);
+      } catch (error) {
+        if (error instanceof IsolatedRpcError) return error.code;
+        throw error;
+      }
+    }
+    return name;
+  };
+  for (const name of ["a", "b", "c", "d"]) await lanes.invoke("run", [name], org(name));
+  const replacement = lanes.invoke("run", ["e"], org("e"));
+  await vi.advanceTimersByTimeAsync(250);
+  await expect(replacement).resolves.toBe("overloaded");
+});
+
+it("revokes an idle organization's gate immediately and leaves other lanes available", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  await lanes.invoke("run", ["a"], org("a"));
+  await lanes.invoke("run", ["b"], org("b"));
+  const [revoked, unaffected] = gateSignals;
+
+  lanes.revokeOrg("a");
+
+  expect(revoked?.aborted).toBe(true);
+  expect(unaffected?.aborted).toBe(false);
+  await expect(lanes.invoke("run", ["still running"], org("b"))).resolves.toBe("still running");
+  expect(created.find((lane) => lane.org === "a")?.peer.closed).toBe(true);
+  expect(created.filter((lane) => lane.org === "b")).toHaveLength(1);
+});
+
+it("revokes a gate while its serving lane is initializing", async () => {
+  const lanes = supervisor();
+  await lanes.register();
+  const opening = gate();
+  const initialize = gate();
+  beforeInitialize = (orgId) => {
+    if (orgId !== "a") return;
+    opening.resolve();
+    return initialize.promise;
+  };
+  const invocation = lanes.invoke("run", ["a"], org("a"));
+  void invocation.catch(() => {});
+  await opening.promise;
+
+  try {
+    lanes.revokeOrg();
+    expect(gateSignals[0]?.aborted).toBe(true);
+    await expect(invocation).rejects.toMatchObject({ code: "cancelled" });
+    expect(created.find((lane) => lane.org === "a")?.peer.closed).toBe(true);
+  } finally {
+    initialize.resolve();
+  }
+});

@@ -2,25 +2,13 @@
 
 Agents act through "tools". Tools come from three sources: builtin (`AskUserQuestion`, `ReadToolOutput`, `Platform`, and `ToolSearch`, which is added automatically when there are many tools), extensions (such as the task-list tool of `@capybara-hq/plugin-todo`), and **connectors** (which bring a remote MCP service or an HTTP API described by OpenAPI into an org). Write operations trigger approval by default; the run pauses until confirmed and doesn't hold the conversation lock.
 
-Install the connector extensions (deployment level, no per-org enablement needed):
+Import `connector-mcp`, `connector-openapi`, and `todo` through the official marketplace as a super
+admin. Confirm each revision's review, enable its extension on the deployment, and turn on the plugins
+for the org where you want to use them. Choose a configured model provider for the agent.
 
-```bash
-export CAPYBARA_EXTENSIONS='["@capybara-hq/plugin-model-fake"]'
-for p in connector-mcp connector-openapi todo; do
-  pnpm capybara extensions install npm:@capybara-hq/plugin-$p --yes
-  pnpm capybara extensions approve $p --yes
-  pnpm capybara extensions enable $p
-done
-# connector requests go through the kernel's guarded client (ctx.net): https only, and private addresses only
-# for endpoints a super admin allowed for the org; loopback is refused. For local integration against a
-# server on 127.0.0.1 set the tests-only kernel switch (never in production):
-export CAPYBARA_NET__ALLOW_INSECURE_LOOPBACK=true
-```
-
-The official connector plugins move to `ctx.net` in their next release. Until then the pinned
-`connector-mcp` still requests with the global `fetch` and keeps its own `allowInsecureLoopback`
-deployment config (set `extensionConfig.connector-mcp.allowInsecureLoopback: true` for a local
-server on 127.0.0.1); the kernel switch above applies to connectors that use `ctx.net`.
+Connector requests through `ctx.net` require HTTPS and the org's approved destinations. The local
+integration test switch `CAPYBARA_NET__ALLOW_INSECURE_LOOPBACK=true` permits loopback for extensions
+that use that client.
 
 **Web wizard** (org admins): after logging in, open "Connectors" → "Install" (`/connectors/install`): pick the endpoint type (MCP service / OpenAPI document) → fill in the endpoint (for OpenAPI, give a document URL or upload JSON / YAML, up to 2 MB; `baseUrl` can override the document's servers) → pick the auth (for OpenAPI it is prefilled from the `securitySchemes` the document declares, and the operations are listed for you to tick) → preview the tools and default policies → install. On the installed connector's detail page you can enable or disable each tool, adjust its default policy, and review drift (see below). Select the connector's tools in the agent form; the agent won't use them otherwise.
 

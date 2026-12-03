@@ -5,8 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { expect, it } from "vitest";
-import { closeKernelApp, startKernelApp } from "../../src/app.js";
-import { ExtensionHost } from "../../src/extensions/host.js";
+import { startKernelApp } from "../../src/app.js";
 import {
   readConfiguredExtensionPackage,
   stageConfiguredExtensionPackage,
@@ -62,7 +61,7 @@ it("limits archive size and refuses symlinks, live entries, and network URLs", a
   }
 });
 
-it("refuses unavailable isolation without evaluating configured third-party code or stopping startup", async () => {
+it("fails startup for an approved declaration without isolation before evaluating code", async () => {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-isolated-admission-"));
   const archive = join(root, "fixture.tgz");
@@ -81,27 +80,24 @@ throw new Error("The fixture must be supervised before execution");`,
       }),
     );
     const seen: string[] = [];
-    const app = await startKernelApp(
-      runConfig(
-        { pg: postgres.url, redis: redis.url },
-        {
-          extensions: [archive],
-          extensionHost: { dir: join(root, "cache") },
-          roles: ["api"],
-        },
+    await expect(
+      startKernelApp(
+        runConfig(
+          { pg: postgres.url, redis: redis.url },
+          {
+            extensions: [archive],
+            extensionHost: { dir: join(root, "cache") },
+            roles: ["api"],
+          },
+        ),
+        { env: {}, logger: createLogger("warn", { write: (line) => seen.push(line) }) },
+        { signals: new EventEmitter() },
       ),
-      { env: {}, logger: createLogger("warn", { write: (line) => seen.push(line) }) },
-      { signals: new EventEmitter() },
-    );
-    try {
-      expect(app.get(ExtensionHost).current(name)).toBeUndefined();
-      expect(
-        seen.some((line) => line.includes("isolated extension supervisor is not configured")),
-      ).toBe(true);
-      await expect(readFile(evaluated)).rejects.toMatchObject({ code: "ENOENT" });
-    } finally {
-      await closeKernelApp(app);
-    }
+    ).rejects.toThrow(`Configured extension ${name} was refused`);
+    expect(
+      seen.some((line) => line.includes("isolated extension supervisor is not configured")),
+    ).toBe(true);
+    await expect(readFile(evaluated)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     await Promise.all([postgres.stop(), redis.stop(), rm(root, { recursive: true, force: true })]);
   }

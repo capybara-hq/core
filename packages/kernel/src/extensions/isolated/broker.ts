@@ -29,6 +29,14 @@ function string(value: unknown): string {
 
 const CHUNK_BYTES = 64 * 1024;
 const STREAMS_PER_CALL = 4;
+const LOG_INPUT_MAX = 8_192;
+const LOG_MESSAGE_MAX = 1_024;
+
+const LOG_METHODS = {
+  "log.info": "info",
+  "log.warn": "warn",
+  "log.error": "error",
+} as const;
 
 interface Reader {
   reader: ReadableStreamDefaultReader<Uint8Array>;
@@ -131,14 +139,15 @@ export interface BrokerOptions {
   plugin: string;
   effects: () => ExtensionEffects;
   keys: () => ExtensionEffectKeys;
-  authorize: (orgId?: string) => Promise<boolean>;
+  current: () => boolean;
   network: (url: URL, orgId?: string) => Promise<boolean>;
+  redactLog?: (message: string, config: unknown) => string;
 }
 
 /** The only route from an isolated process to kernel services. Authority comes from the live call. */
 export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
   const { ctx } = options;
-  let loggedAt = 0;
+  let loggedAt = -Infinity;
   let modelRequests = 0;
   const readers = new Handles();
   const leases = new Handles();
@@ -212,7 +221,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     signal: AbortSignal,
   ) => {
     const url = new URL(string(urlValue));
-    if (!(await options.network(url, org))) return refuse();
+    if (!(await options.network(url, org)) || signal.aborted) return refuse();
     const init = requestInit.parse(initValue);
     return ctx.net.fetch(
       url.href,
@@ -341,9 +350,9 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         scope,
       );
     },
-    "net.fetch": async ([url, init, requested], org, scope) => {
+    "net.fetch": async ([url, init, requested], org, scope, signal) => {
       if (requested !== undefined && requested !== null) own(org, record(requested).orgId ?? org);
-      const response = await fetch(url, init, org, scope.signal ?? AbortSignal.timeout(10_000));
+      const response = await fetch(url, init, org, signal);
       return {
         status: response.status,
         statusText: response.statusText,
@@ -351,15 +360,15 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         ...(response.body && { stream: openReader(scope, response.body) }),
       };
     },
-    "storage.get": async ([supplied, key, opts], org, scope) => {
+    "storage.get": async ([supplied, key, opts], org, scope, signal) => {
       own(org, supplied);
       const found = await ctx.storage.get(org, string(key), {
         ...record(opts ?? {}),
-        ...(scope.signal && { signal: scope.signal }),
+        signal,
       });
       return found && { head: found.head, stream: openReader(scope, found.body) };
     },
-    "storage.openPut": ([supplied, key, opts], org, scope) => {
+    "storage.openPut": ([supplied, key, opts], org, scope, signal) => {
       own(org, supplied);
       const { contentType, size } = z
         .strictObject({
@@ -372,7 +381,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       const result = ctx.storage.put(org, string(key), stream.readable, {
         contentType,
         ...(size !== undefined && { size }),
-        ...(scope.signal && { signal: scope.signal }),
+        signal,
       });
       void result.catch(() => {});
       return uploads.add<Upload>(scope, { writer, result, writing: false }, () => writer.abort());
@@ -441,18 +450,23 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     const org = scope.orgId;
     const name = method.slice("broker.".length);
     const run = async () => {
-      if (!(await options.authorize(org)) || signal.aborted) return refuse();
-      // Extension-provided log strings may contain runtime secrets. Record the event without them.
-      if (
-        name === "log.debug" ||
-        name === "log.info" ||
-        name === "log.warn" ||
-        name === "log.error"
-      ) {
+      if (!options.current() || signal.aborted) return refuse();
+      if (Object.hasOwn(LOG_METHODS, name)) {
+        const [message] = args;
+        if (typeof message !== "string" || message.length > LOG_INPUT_MAX || args.length > 2)
+          return refuse();
         const now = performance.now();
         if (now - loggedAt >= 1_000) {
           loggedAt = now;
-          ctx.log.info("Isolated extension log event", { level: name.slice(4) });
+          const level = LOG_METHODS[name as keyof typeof LOG_METHODS];
+          const redacted = options.redactLog?.(message, scope.config) ?? message;
+          // The logger redacts organization secrets in structured values. Keep child text under a
+          // fixed field and discard arbitrary fields that could spoof kernel metadata.
+          ctx.log[level]("Isolated extension log event", {
+            extensionMessage: redacted
+              .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")
+              .slice(0, LOG_MESSAGE_MAX),
+          });
         }
         return;
       }
@@ -466,8 +480,10 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         return refuse();
       return dispatch[name]?.(args, org, scope, signal);
     };
-    return org === undefined
+    const result = await (org === undefined
       ? asPlatform("Dispatch an isolated deployment callback", run)
-      : withOrgScope(org, run);
+      : withOrgScope(org, run));
+    if (!options.current() || signal.aborted) return refuse();
+    return result;
   };
 }

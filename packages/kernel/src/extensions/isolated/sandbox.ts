@@ -18,6 +18,11 @@ const NANO_CPUS = 500_000_000;
 const PROCESS_LIMIT = 32;
 const FD_LIMIT = 128;
 const SANDBOX_USER = "10001:10001";
+const SANDBOX_LABEL = "com.capybara.extension-sandbox";
+const OWNER_LABEL = "com.capybara.extension-sandbox.owner";
+const SANDBOX_OWNER = randomUUID();
+const OWNER_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const CONTAINER_ID = /^[a-f0-9]{64}$/;
 const SHA256 = /^sha256:[a-f0-9]{64}$/;
 const PINNED_IMAGE = /^(?:[a-z0-9][a-z0-9._:/-]*@)?sha256:[a-f0-9]{64}$/;
 const POSTGRES_SOCKET = /^\.s\.PGSQL\.([1-9][0-9]{0,4})$/;
@@ -166,6 +171,47 @@ interface EngineInfo {
   PidsLimit?: boolean;
 }
 
+interface StoppedContainer {
+  Id?: string;
+  State?: string;
+  Labels?: Record<string, string>;
+}
+
+/** On a shared Engine, only a terminal state can establish that another replica is done. */
+export async function sweepExtensionSandboxOrphans(dockerSocket: string): Promise<void> {
+  const engine = new Engine(await verifiedPath(dockerSocket, "socket"));
+  const signal = deadline();
+  const filters = new URLSearchParams({
+    all: "true",
+    filters: JSON.stringify({ label: [`${SANDBOX_LABEL}=1`], status: ["exited", "dead"] }),
+  });
+  const stopped = await engine.json<StoppedContainer[]>(
+    "GET",
+    `/containers/json?${filters}`,
+    [200],
+    undefined,
+    signal,
+  );
+  for (const candidate of stopped) {
+    if (
+      candidate?.Id &&
+      CONTAINER_ID.test(candidate.Id) &&
+      (candidate.State === "exited" || candidate.State === "dead") &&
+      candidate.Labels?.[SANDBOX_LABEL] === "1" &&
+      OWNER_ID.test(candidate.Labels[OWNER_LABEL] ?? "")
+    ) {
+      // The daemon refuses to remove a running container if its state changed after listing.
+      await engine.json(
+        "DELETE",
+        `/containers/${candidate.Id}?v=true`,
+        [204, 404, 409],
+        undefined,
+        signal,
+      );
+    }
+  }
+}
+
 async function checkEngine(engine: Engine, image: string, signal?: AbortSignal): Promise<void> {
   const info = await engine.json<EngineInfo>("GET", "/info", [200], undefined, signal);
   const security = new Set(info?.SecurityOptions ?? []);
@@ -277,6 +323,7 @@ function containerOptions(image: string, fsMounts: Awaited<ReturnType<typeof mou
     Hostname: "extension",
     WorkingDir: SANDBOX_PACKAGE_ROOT,
     Entrypoint: ["/usr/local/bin/node", "/app/sandbox-entry.mjs"],
+    Labels: { [SANDBOX_LABEL]: "1", [OWNER_LABEL]: SANDBOX_OWNER },
     Cmd: [],
     Env: [],
     Healthcheck: { Test: ["NONE"] },
@@ -376,7 +423,7 @@ export async function startExtensionSandbox(
       containerOptions(options.image, fsMounts),
       options.signal,
     );
-    if (!created?.Id || !/^[a-f0-9]{64}$/.test(created.Id))
+    if (!created?.Id || !CONTAINER_ID.test(created.Id))
       throw new ExtensionSandboxError("The Docker daemon did not create a valid sandbox");
     id = created.Id;
     if (created.Warnings?.length)

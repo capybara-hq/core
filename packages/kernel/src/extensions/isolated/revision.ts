@@ -19,6 +19,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
 import { z } from "zod";
+import { secretValues } from "../../config/fields.js";
 import type { KernelExtensionContext } from "../../ctx/create-ctx.js";
 import {
   assertExtensionSchemaOwner,
@@ -29,12 +30,15 @@ import {
 import { assertSameMigrationDatabase } from "../../db/migrator.js";
 import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import type { RlsMode } from "../../infra/database/scoped-dialect.js";
+import { createRedactor } from "../../log.js";
+import { logContext } from "../../log-context.js";
 import { packagePath } from "../../packages/tgz.js";
 import {
   assertIsolatedSection,
   assertIsolatedToolSchema,
   isolatedDeploymentSchema,
 } from "./admission.js";
+import type { IsolatedInvocationGrant } from "./authorization.js";
 import { type BrokerOptions, createIsolatedBroker } from "./broker.js";
 import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
 import {
@@ -48,11 +52,27 @@ import { type ExtensionSandboxOptions, SANDBOX_POSTGRES_DIR } from "./sandbox.js
 
 const key = z.string().min(1).max(256);
 const setupPlace = z.enum(["extension-deployment", "extension-org", "channel-connection"]);
+const toolSpec = z
+  .looseObject({
+    name: key,
+    annotations: z
+      .strictObject({
+        readOnlyHint: z.boolean().optional(),
+        destructiveHint: z.boolean().optional(),
+        idempotentHint: z.boolean().optional(),
+        openWorldHint: z.boolean().optional(),
+        requiresUserInteraction: z.boolean().optional(),
+      })
+      .optional(),
+    defaultPolicy: z.literal("ask").optional(),
+  })
+  // Review grants the tool name only. The caller's administrator controls silent invocation.
+  .refine((spec) => spec.defaultPolicy === "ask" || spec.annotations?.readOnlyHint !== true);
 const endpoints = z.union([
   z.strictObject({
     kind: z.literal("tool"),
     id: key,
-    spec: z.object({ name: key }).loose(),
+    spec: toolSpec,
     watchId: key.optional(),
   }),
   z.strictObject({
@@ -88,7 +108,7 @@ const endpoints = z.union([
   z.strictObject({ kind: z.literal("bus"), id: key, topic: key }),
 ]);
 
-function callbackList(value: unknown): ChildCallback[] {
+function callbackList(value: unknown, tools: readonly string[]): ChildCallback[] {
   const checked = z.array(endpoints).max(ISOLATED_MAX_CALLBACKS).safeParse(value);
   if (!checked.success) throw new IsolatedRpcError("refused");
   const queues = checked.data.filter((endpoint) => endpoint.kind === "queue");
@@ -101,6 +121,9 @@ function callbackList(value: unknown): ChildCallback[] {
   }
   const ids = new Set<string>();
   for (const endpoint of checked.data) {
+    if (endpoint.kind === "tool" && !tools.includes(endpoint.spec.name)) {
+      throw new IsolatedRpcError("refused");
+    }
     const additional =
       endpoint.kind === "tool"
         ? [endpoint.watchId]
@@ -138,6 +161,7 @@ function socketUrl(url: string, socket: string, directory: string): string {
 
 interface RevisionOptions {
   manifest: ExtensionManifest;
+  revision: string;
   section: PluginExtensionSection;
   sandbox: Omit<ExtensionSandboxOptions, "signal">;
   identity: ExtensionDbConnection;
@@ -146,9 +170,12 @@ interface RevisionOptions {
   signal: AbortSignal;
   quota: IsolatedExtensionQuota;
   cleanupFault: () => void;
+  onCrash?: ((retryAfterMs: number) => void) | undefined;
+  onLanes?: ((lanes: IsolatedLanes) => void) | undefined;
   rls: RlsMode;
   roles: readonly ServingRole[];
-  broker: Omit<BrokerOptions, "ctx">;
+  broker: Omit<BrokerOptions, "ctx" | "redactLog">;
+  authorize: (orgId?: string) => Promise<IsolatedInvocationGrant | undefined>;
   effective: (orgId: string) => Promise<{ ok: boolean; config?: unknown }>;
 }
 
@@ -187,6 +214,14 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
     throw new Error("Isolated extensions require a dedicated identity and PostgreSQL socket");
   }
   await verifyDatabase(options, socket);
+  const database = new URL(identity.url);
+  const childUrl = socketUrl(identity.url, socket, SANDBOX_POSTGRES_DIR);
+  const databaseSecrets = [
+    identity.url,
+    childUrl,
+    database.password,
+    decodeURIComponent(database.password),
+  ];
   const deployment = section.configSchemas?.deployment;
   const config =
     deployment === undefined
@@ -202,37 +237,53 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       const ctx = base as KernelExtensionContext;
       const instance = new IsolatedLanes({
         sandbox,
+        revision: options.revision,
         socketDir: options.socketDir,
         manifest: section.manifest,
         entry: packagePath(section.entry),
         configSchemas: section.configSchemas,
         credential: {
           login: identity.login,
-          url: socketUrl(identity.url, socket, SANDBOX_POSTGRES_DIR),
-          database: decodeURIComponent(new URL(identity.url).pathname.slice(1)),
+          url: childUrl,
+          database: decodeURIComponent(database.pathname.slice(1)),
         },
         rls: options.rls,
         signal: AbortSignal.any([options.signal, ctx.signal]),
         quota: options.quota,
         cleanupFault: options.cleanupFault,
-        broker: createIsolatedBroker({ ...options.broker, ctx }),
+        ...(options.onCrash && { onCrash: options.onCrash }),
+        broker: createIsolatedBroker({
+          ...options.broker,
+          ctx,
+          redactLog(message, effectiveConfig) {
+            const secrets = [
+              ...databaseSecrets,
+              ...(config ? secretValues(config.deployment, effectiveConfig) : []),
+            ];
+            if (
+              secrets.some(
+                (value) => value.length > 0 && value.length < 4 && message.includes(value),
+              )
+            ) {
+              return "[REDACTED]";
+            }
+            return createRedactor(secrets, 4)(message);
+          },
+        }),
       });
       lanes = instance;
+      options.onLanes?.(instance);
       ctx.ledger.add({
         kind: "isolated.lanes",
         key: manifest.name,
         dispose: () => instance.close(),
       });
-      const descriptors = callbackList(await instance.register());
+      const descriptors = callbackList(
+        await instance.register(),
+        section.manifest.permissions.tools ?? [],
+      );
       for (const descriptor of descriptors) {
-        await bind(
-          ctx,
-          instance,
-          descriptor,
-          options.effective,
-          options.broker.authorize,
-          options.roles,
-        );
+        await bind(ctx, instance, descriptor, options.effective, options.authorize, options.roles);
       }
     },
     async dispose() {
@@ -242,7 +293,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
 }
 
 type Effective = RevisionOptions["effective"];
-type Authorize = RevisionOptions["broker"]["authorize"];
+type Authorize = RevisionOptions["authorize"];
 type Meta = {
   orgId?: string | null | undefined;
   config?: unknown;
@@ -261,6 +312,7 @@ async function bind(
   effective: Effective,
   authorize: Authorize,
   roles: readonly ServingRole[],
+  quota: IsolatedExtensionQuota,
 ) {
   const requested =
     descriptor.kind === "queue"
@@ -268,7 +320,6 @@ async function bind(
       : descriptor.kind.startsWith("ui.") || descriptor.kind === "setup.check"
         ? "api"
         : undefined;
-  const role = requested ?? (roles.includes("worker") ? "worker" : roles[0]);
   const send = async <T>(
     id: string,
     args: readonly unknown[],
@@ -281,29 +332,49 @@ async function bind(
     if (ambient?.kind === "org" && orgId !== ambient.orgId) {
       throw new IsolatedRpcError("refused");
     }
-    let config = meta.config;
-    if (orgId !== undefined && !setupCheck) {
-      const resolved = await withOrgScope(orgId, () => effective(orgId));
-      if (!resolved.ok) throw new IsolatedRpcError("refused");
-      config = resolved.config;
-    }
-    if (
-      !role ||
-      !roles.includes(role) ||
-      meta.signal?.aborted ||
-      !(await (orgId === undefined ? authorize() : withOrgScope(orgId, () => authorize(orgId))))
-    ) {
+    const context = logContext();
+    const role =
+      requested ??
+      (context?.queue
+        ? "worker"
+        : context?.reqId && roles.includes("api")
+          ? "api"
+          : roles.includes("worker")
+            ? "worker"
+            : roles[0]);
+    if (!role || !roles.includes(role) || meta.signal?.aborted) {
       throw new IsolatedRpcError("refused");
     }
-    const scope: Invocation = {
-      orgId,
-      role,
-      mode: setupCheck ? "setupCheck" : orgId === undefined ? "deployment" : "org",
-      config,
-      signal: meta.signal,
-      toolCall,
-    };
-    return (await lanes.invoke(id, args, scope)) as T;
+    // Reserve against the same callback quota before decrypted config or grant queries can queue.
+    const releaseAdmission = quota.call();
+    let config: unknown;
+    let grant: IsolatedInvocationGrant | undefined;
+    try {
+      config = meta.config;
+      if (orgId !== undefined && !setupCheck) {
+        const resolved = await withOrgScope(orgId, () => effective(orgId));
+        if (!resolved.ok || meta.signal?.aborted) throw new IsolatedRpcError("refused");
+        config = resolved.config;
+      }
+      grant = await authorize(orgId);
+    } finally {
+      releaseAdmission();
+    }
+    if (!grant) throw new IsolatedRpcError("refused");
+    try {
+      const signal = meta.signal ? AbortSignal.any([grant.signal, meta.signal]) : grant.signal;
+      const scope: Invocation = {
+        orgId,
+        role,
+        mode: setupCheck ? "setupCheck" : orgId === undefined ? "deployment" : "org",
+        config,
+        signal,
+        toolCall,
+      };
+      return (await lanes.invoke(id, args, scope)) as T;
+    } finally {
+      grant.release();
+    }
   };
   const id = descriptor.id;
   switch (descriptor.kind) {

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   ExtensionSandboxUnconfirmedCleanupError,
   startExtensionSandbox,
+  sweepExtensionSandboxOrphans,
 } from "../../src/extensions/isolated/sandbox.js";
 
 const IMAGE = `sha256:${"a".repeat(64)}`;
@@ -29,6 +30,8 @@ let imageVolumes: Record<string, object> | null;
 let createWarning: string[];
 let unsuccessfulRemovals: number;
 let loseStart: boolean;
+let containers: object[];
+let sweepConflict: boolean;
 
 function dockerFrame(type: number, value: string): Buffer {
   const bytes = Buffer.from(value);
@@ -53,6 +56,8 @@ beforeEach(async () => {
   createWarning = [];
   unsuccessfulRemovals = 0;
   loseStart = false;
+  containers = [];
+  sweepConflict = false;
   postgres = createSocket();
   postgres.listen(postgresSocket);
   daemon = createServer(async (req, res) => {
@@ -74,6 +79,8 @@ beforeEach(async () => {
       );
     } else if (path.startsWith("/images/")) {
       res.end(JSON.stringify({ Id: IMAGE, Os: "linux", Config: { Volumes: imageVolumes } }));
+    } else if (path.startsWith("/containers/json?")) {
+      res.end(JSON.stringify(containers));
     } else if (path.startsWith("/containers/create?")) {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk as Buffer);
@@ -92,6 +99,9 @@ beforeEach(async () => {
       if (unsuccessfulRemovals > 0) {
         unsuccessfulRemovals--;
         res.writeHead(500).end();
+      } else if (!path.includes("force=true") && sweepConflict) {
+        sweepConflict = false;
+        res.writeHead(409).end();
       } else {
         attached?.end();
         res.writeHead(204).end();
@@ -161,6 +171,10 @@ describe("isolated extension OCI runner", () => {
     expect(options).toMatchObject({
       Env: [],
       Image: IMAGE,
+      Labels: {
+        "com.capybara.extension-sandbox": "1",
+        "com.capybara.extension-sandbox.owner": expect.stringMatching(/^[a-f0-9-]{36}$/),
+      },
       OpenStdin: true,
       StdinOnce: true,
       Tty: false,
@@ -238,5 +252,38 @@ describe("isolated extension OCI runner", () => {
     await expect(start()).rejects.toThrow(/resource/);
     expect(requests.some((r) => r.endsWith("/start"))).toBe(false);
     expect(requests.filter((r) => r.startsWith("DELETE"))).toHaveLength(1);
+  });
+
+  it("sweeps only labelled dead or exited sandboxes without force on a shared engine", async () => {
+    const label = "com.capybara.extension-sandbox";
+    const owner = "47d33b40-d10c-4ca5-96dd-add3b97ac8b8";
+    const sandbox = (id: string, State: string) => ({
+      Id: id.repeat(64),
+      State,
+      Labels: { [label]: "1", [`${label}.owner`]: owner },
+    });
+    containers = [
+      sandbox("a", "running"),
+      sandbox("b", "created"),
+      sandbox("c", "paused"),
+      sandbox("d", "exited"),
+      sandbox("e", "dead"),
+      { ...sandbox("f", "exited"), Labels: { [label]: "1" } },
+      { ...sandbox("0", "dead"), Labels: { other: "workload" } },
+      { ...sandbox("1", "exited"), Id: "../unrelated" },
+    ];
+    sweepConflict = true;
+    await sweepExtensionSandboxOrphans(daemonSocket);
+    const list = new URL(requests[0]?.slice(4) ?? "", "http://docker");
+    expect(list.pathname).toBe("/containers/json");
+    expect(list.searchParams.get("all")).toBe("true");
+    expect(JSON.parse(list.searchParams.get("filters") ?? "")).toEqual({
+      label: [`${label}=1`],
+      status: ["exited", "dead"],
+    });
+    expect(requests.slice(1)).toEqual([
+      `DELETE /containers/${"d".repeat(64)}?v=true`,
+      `DELETE /containers/${"e".repeat(64)}?v=true`,
+    ]);
   });
 });

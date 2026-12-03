@@ -190,15 +190,77 @@ describe("isolated extension RPC", () => {
     await rejection;
   });
 
-  it("charges and closes a peer when another lane exhausted the shared request budget", async () => {
-    const budget = createRpcBudget({ framesPerSecond: 1, bytesPerSecond: 1024, now: () => 0 });
-    const handle = vi.fn(() => true);
-    const first = pair(handle, { budget });
-    const second = pair(handle, { budget });
-    await expect(first.caller.call("test.first", null)).resolves.toBe(true);
-    await expect(second.caller.call("test.second", null)).rejects.toMatchObject({
-      code: "overloaded",
+  it("waits for a cancelled handler to settle and keeps sibling calls alive", async () => {
+    const started = gate();
+    const aborted = gate();
+    const release = gate();
+    const { caller } = pair(async (method, _payload, signal) => {
+      if (method === "test.slow") {
+        signal.addEventListener("abort", aborted.open, { once: true });
+        started.open();
+        await release.done;
+      }
+      return method;
     });
-    expect(second.caller.closed).toBe(true);
+    const controller = new AbortController();
+    const slow = caller.call("test.slow", null, {
+      signal: controller.signal,
+      cancelGraceMs: 500,
+    });
+    const cancelled = expect(slow).rejects.toMatchObject({ code: "cancelled" });
+    let settled = false;
+    void slow.catch(() => {
+      settled = true;
+    });
+    await started.done;
+    controller.abort();
+    await aborted.done;
+    await expect(caller.call("test.sibling", null)).resolves.toBe("test.sibling");
+    expect(settled).toBe(false);
+    release.open();
+    await cancelled;
+    expect(caller.closed).toBe(false);
+  });
+
+  it("closes a lane when the cancelled handler fails to settle during grace", async () => {
+    vi.useFakeTimers();
+    const started = gate();
+    const { caller } = pair(() => {
+      started.open();
+      return new Promise<never>(() => {});
+    });
+    const controller = new AbortController();
+    const slow = caller.call("test.slow", null, {
+      signal: controller.signal,
+      cancelGraceMs: 500,
+    });
+    const cancelled = expect(slow).rejects.toMatchObject({ code: "cancelled" });
+    await started.done;
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(499);
+    expect(caller.closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await cancelled;
+    expect(caller.closed).toBe(true);
+  });
+
+  it("refuses an over-budget request while keeping the peer alive", async () => {
+    let now = 0;
+    const requestBudget = createRpcBudget({
+      framesPerSecond: 1,
+      bytesPerSecond: 1024,
+      now: () => now,
+    });
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const caller = new IsolatedRpcPeer(output, input);
+    const receiver = new IsolatedRpcPeer(input, output, { requestBudget, handle: () => true });
+    peers.push(caller, receiver);
+
+    await expect(caller.call("test.first", null)).resolves.toBe(true);
+    await expect(caller.call("test.second", null)).rejects.toMatchObject({ code: "overloaded" });
+    expect(receiver.closed).toBe(false);
+    now = 1_000;
+    await expect(caller.call("test.later", null)).resolves.toBe(true);
   });
 });
