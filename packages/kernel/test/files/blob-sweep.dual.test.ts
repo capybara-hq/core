@@ -19,6 +19,7 @@ import {
   FileLibraryHashJob,
   FileLibraryKickoffJob,
 } from "../../src/files/hash-job.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { scheduledTick } from "../../src/infra/schedule/cron-tick.js";
@@ -292,12 +293,15 @@ describe("blob sweep and hashing on two replicas", () => {
         .where("id", "=", id)
         .executeTakeFirstOrThrow();
     const [r1, r2] = [await rowOf(first.blobId), await rowOf(second.blobId)];
-    const outcomes = await Promise.all([
-      a.app.get(FileLibraryHashJob).hashOne(orgId, r1),
-      b.app.get(FileLibraryHashJob).hashOne(orgId, r1),
-      a.app.get(FileLibraryHashJob).hashOne(orgId, r2),
-      b.app.get(FileLibraryHashJob).hashOne(orgId, r2),
-    ]);
+    // A hashing batch normally supplies the org scope before calling hashOne.
+    const outcomes = await withOrgScope(orgId, () =>
+      Promise.all([
+        a.app.get(FileLibraryHashJob).hashOne(orgId, r1),
+        b.app.get(FileLibraryHashJob).hashOne(orgId, r1),
+        a.app.get(FileLibraryHashJob).hashOne(orgId, r2),
+        b.app.get(FileLibraryHashJob).hashOne(orgId, r2),
+      ]),
+    );
     expect(outcomes.filter((o) => o === "hashed")).toHaveLength(1);
     expect(outcomes.filter((o) => o === "merged")).toHaveLength(1);
     expect(outcomes.filter((o) => o === "skipped")).toHaveLength(2);

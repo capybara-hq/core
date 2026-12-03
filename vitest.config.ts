@@ -17,6 +17,9 @@ export function maxWorkersFromEnv(raw: string | undefined): number | undefined {
 }
 
 const maxWorkers = maxWorkersFromEnv(process.env.CAPYBARA_TEST_WORKERS);
+// The local control run for the performance comparison can select off. CI always enforces.
+const kernelTestRls =
+  !process.env.CI && process.env.CAPYBARA_TEST_RLS === "off" ? "off" : "enforce";
 
 // Kernel test projects. Membership is a checked-in list, not a naming convention: unit tests are
 // pure functions (no database, no container, no HTTP server, no queue and no Nest app); container
@@ -122,8 +125,9 @@ export default defineConfig({
         extends: true,
         test: {
           name: "kernel-integration",
-          env: { CAPYBARA_TEST_RLS: process.env.CAPYBARA_TEST_RLS ?? "enforce" },
-          setupFiles: ["packages/testing/test/integration-setup.ts"],
+          env: { CAPYBARA_TEST_RLS: kernelTestRls },
+          setupFiles:
+            kernelTestRls === "enforce" ? ["packages/testing/test/integration-setup.ts"] : [],
           include: ["packages/kernel/test/**/*.test.ts"],
           exclude: [...unitTests, ...containerTests].map(kernelTest),
           globalSetup: ["packages/testing/src/global-setup.ts"],
@@ -137,7 +141,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "kernel-container",
-          env: { CAPYBARA_TEST_RLS: process.env.CAPYBARA_TEST_RLS ?? "enforce" },
+          env: { CAPYBARA_TEST_RLS: kernelTestRls },
           include: containerTests.map(kernelTest),
           globalSetup: ["packages/testing/src/global-setup.ts"],
           testTimeout: 240_000,

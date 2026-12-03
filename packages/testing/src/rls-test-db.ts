@@ -36,9 +36,9 @@ async function prepare(adminUrl: string, inspect?: InspectDarkPolicies): Promise
   const runtime: RuntimeDb = { url: runtimeUrl, extensionsUrl, rls: "enforce" };
   await lock.connect();
   try {
-    await lock.query("SELECT pg_advisory_lock(hashtext('capybara-test:db-roles'))");
-    await admin.connect();
     try {
+      await lock.query("SELECT pg_advisory_lock(hashtext('capybara-test:db-roles'))");
+      await admin.connect();
       await admin.query("BEGIN");
       await admin.query(
         `SELECT set_config('capybara.bootstrap_owner_password', $1, true),

@@ -13,6 +13,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { BlobObjects, FILE_STAGING_DELETE_JOB } from "../../src/files/blob-objects.js";
 import { FileDraftCleanupJob } from "../../src/files/draft-cleanup.job.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { createLogger } from "../../src/log.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -308,10 +309,12 @@ describe("concurrent finalizes on two replicas", () => {
     );
     expect((await discard(aliceA, id)).statusCode).toBe(204);
     // the deferred release, delivered on both replicas at once, releases the blob once
-    await Promise.all([
-      a.app.get(BlobObjects).releaseFile({ orgId, fileId: id }),
-      b.app.get(BlobObjects).releaseFile({ orgId, fileId: id }),
-    ]);
+    await withOrgScope(orgId, () =>
+      Promise.all([
+        a.app.get(BlobObjects).releaseFile({ orgId, fileId: id }),
+        b.app.get(BlobObjects).releaseFile({ orgId, fileId: id }),
+      ]),
+    );
     const owedDelete = await db
       .selectFrom("outbox")
       .select("job_id")
@@ -319,10 +322,12 @@ describe("concurrent finalizes on two replicas", () => {
       .execute();
     expect(owedDelete).toHaveLength(1);
     const data = { orgId, blobId };
-    await Promise.all([
-      a.app.get(BlobObjects).deleteBlob(data),
-      b.app.get(BlobObjects).deleteBlob(data),
-    ]);
+    await withOrgScope(orgId, () =>
+      Promise.all([
+        a.app.get(BlobObjects).deleteBlob(data),
+        b.app.get(BlobObjects).deleteBlob(data),
+      ]),
+    );
     expect(
       await db.selectFrom("blobs").select("id").where("id", "=", blobId).executeTakeFirst(),
     ).toBeUndefined();
