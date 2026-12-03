@@ -93,9 +93,9 @@ async function transferExtensionSchema(
   const owned = objects.filter((object) => !object.handoff);
   const unexpected = owned.filter(
     (object) =>
-      (!object.kind ||
-        object.extension_member ||
-        (object.owner !== target && object.owner !== namespace.owner)),
+      !object.kind ||
+      object.extension_member ||
+      (object.owner !== target && object.owner !== namespace.owner),
   );
   if (unexpected.length) {
     const names = unexpected.map(

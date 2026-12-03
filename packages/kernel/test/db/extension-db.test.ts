@@ -18,6 +18,10 @@ import { ExtensionHost } from "../../src/extensions/host.js";
 import { ensureMigrated, unrunMigrations } from "../../src/extensions/migrate-lock.js";
 import { readExtensionPackage } from "../../src/extensions/package.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import {
+  EXTENSION_EFFECT_HANDOFF,
+  handoffTable,
+} from "../../src/infra/database/extension-handoff.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { migrateAll, prepareKernelDatabase } from "../../src/kernel.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
@@ -342,14 +346,21 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
   it("retains the journal and reserves the operator-owned handoff", async () => {
     const { rows } = await sql`select c.relname, pg_get_userbyid(c.relowner) as owner
       from pg_class c join pg_namespace n on n.oid = c.relnamespace
-      where n.nspname = 'plugin_db_identity' and c.relname in ('_migrations', 'capybara_extension_outbox')
+      where n.nspname = 'plugin_db_identity' and c.relname in ('_migrations', ${EXTENSION_EFFECT_HANDOFF})
       order by c.relname`.execute(admin);
     expect(rows).toEqual([
+      { relname: EXTENSION_EFFECT_HANDOFF, owner: decodeURIComponent(new URL(pg.url).username) },
       { relname: "_migrations", owner: dedicated().resolve("db-identity").login },
-      { relname: "capybara_extension_outbox", owner: "capybara_owner" },
     ]);
     const { rows: journal } =
       await sql`select name from plugin_db_identity._migrations order by name`.execute(admin);
+    const handoff = sql.table(handoffTable("db-identity"));
+    expect((await sql`select id from ${handoff}`.execute(runtime)).rows).toEqual([]);
+    await expect(
+      sql`insert into ${handoff} (id, envelope) values (pg_catalog.gen_random_uuid(), '{}')`.execute(
+        runtime,
+      ),
+    ).rejects.toHaveProperty("code", "42501");
     expect(journal).toEqual([{ name: "0001_session_info.sql" }, { name: "0002_scope_probe.sql" }]);
     const pool = extensionDbPool(dedicated().resolve("db-identity"), "db-identity", {
       rls: "enforce",
@@ -357,7 +368,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
     });
     try {
       await expect(
-        sql`select * from capybara_extension_outbox`.execute(pool),
+        sql`select * from ${sql.table(EXTENSION_EFFECT_HANDOFF)}`.execute(pool),
       ).rejects.toHaveProperty("code", "42501");
     } finally {
       await pool.destroy();

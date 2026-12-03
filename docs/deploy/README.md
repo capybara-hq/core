@@ -354,7 +354,8 @@ schema owner.
    superuser to manage SCRAM verifiers, set `temp_file_limit`, and transfer schema ownership.
    All connections target the same database. The migrator checks ownership under each schema's
    migration lock, transfers the known schema, objects and journal, and reports any foreign
-   schema grants it revokes. A repeat migrate leaves already-provisioned logins in place during
+   schema grants it revokes. The durable effects relay keeps its schema USAGE and the narrow
+   handoff table grants for `CAPYBARA_DB__EXTENSION_EFFECT_RELAY_LOGIN` (default `capybara_runtime`). A repeat migrate leaves already-provisioned logins in place during
    rolling deploys. Drain the affected login before rotating its password or changing its role
    limits. It creates missing schemas for staged extensions. If a
    role, schema or object has an unexpected owner, review the named object before proceeding.

@@ -91,13 +91,11 @@ database tests. Use the tenancy plan's deployed prerequisites and operator workf
   the operator has provisioned that extension. Require `dedicated: true` and hand the child
   only the resolved `login` and `url`. The host alone reads the credential directory and the
   one-shot administrator URL remains outside serving replicas. Task 3 provides the separate
-  database session watchdog SQL for the operator's scheduler. The provisioner reserves
-  `capybara_extension_outbox` in the plugin schema, owned by `capybara_owner`, with
-  `id uuid`, `envelope jsonb`, and `created_at timestamptz`. Task 4 activates the writer's
-  insert and the relay's read/settle grants after its envelope validation is available. The schema
-  owner can drop the table through the namespace. Task 4 verifies that the table exists with the
-  expected owner, columns and grants at every activation and relay start, and reports a health
-  fault if the contract is broken. See [#1289](https://github.com/capybara-hq/core/pull/1289).
+  database session watchdog SQL for the operator's scheduler. The provisioner uses Task 4's
+  `_capybara_effect_handoff` contract, owned by the PostgreSQL provisioner, and keeps the configured
+  relay's schema USAGE when revoking foreign grants. The schema owner can drop the table through
+  the namespace. Task 4's handoff verification remains the authority when the relay accesses
+  the table. See [#1289](https://github.com/capybara-hq/core/pull/1289).
 - Fence and drain installs, sessions and pools across roles before transfer. Transfer schema,
   owned objects and journal after exact ownership verification. Preserve checksum and digest
   rules. Check pgvector and effective PUBLIC privileges and retire the old shared role
