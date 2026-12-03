@@ -121,7 +121,7 @@ Do not reserve numbers for this plan. Keep applied migrations immutable.
 
 ## PR 4. Org purge and account erasure
 
-- [ ] Record a reviewed table-by-table and external-resource deletion map in this PR.
+- [ ] Record the reviewed [table-by-table and external-resource deletion map](2026-12-03-erasure-deletion-map.md) in this PR.
   Derive the inventory from `pg_catalog`, actual schema and ownership code. Make each
   disposition explicit (delete, transfer, redact, or wait for verified cleanup). Use a
   fixture with live rows for every blocking dependency and representative text/JSON
