@@ -29,7 +29,7 @@ import {
 import { bootstrapManifestSha256 } from "../../src/extensions/bootstrap-manifest.js";
 import { enabledExtensionsByOrg, isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
 import type { KernelOverride } from "../../src/overrides.js";
@@ -406,7 +406,8 @@ describe("a fresh deployment", () => {
     expect(pinned.source).toBe("bootstrap");
     const ops = k.app.get(ExtensionAdminOps);
     try {
-      await ops.install("beta", pinned.sha256, null);
+      // org-filter: deployment-wide extension install source regression.
+      await asPlatform("test install source", () => ops.install("beta", pinned.sha256, null));
       expect(await read()).toEqual({ ...pinned, source: "file" });
       const stored = await db
         .selectFrom("extension_packages")
@@ -415,7 +416,10 @@ describe("a fresh deployment", () => {
         .executeTakeFirstOrThrow();
       expect(stored.source).toBe("bootstrap");
     } finally {
-      await ops.install("beta", pinned.sha256, null, undefined, { bootstrap: true });
+      // org-filter: deployment-wide restoration of the test bootstrap revision.
+      await asPlatform("restore bootstrap source", () =>
+        ops.install("beta", pinned.sha256, null, undefined, { bootstrap: true }),
+      );
     }
     expect(await read()).toEqual(pinned);
   });
