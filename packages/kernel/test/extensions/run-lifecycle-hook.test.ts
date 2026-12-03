@@ -265,22 +265,24 @@ describe("run.lifecycle: runs", () => {
       payload: { enabled: false },
     });
     expect(off.statusCode, off.body).toBe(200);
-    await k.app.get(LifecycleHooks).process(
-      {
-        mount: "run.lifecycle",
-        plugin: RUN_PLUGIN,
-        payload: {
-          orgId,
-          accountId: ownerId,
-          agentId,
-          agentVersion: 1,
-          conversationId: randomUUID(),
-          runId: randomUUID(),
-          phase: "started",
-          subject: { kind: "item", id: "ITEM-1" },
+    await withOrgScope(orgId, () =>
+      k.app.get(LifecycleHooks).process(
+        {
+          mount: "run.lifecycle",
+          plugin: RUN_PLUGIN,
+          payload: {
+            orgId,
+            accountId: ownerId,
+            agentId,
+            agentVersion: 1,
+            conversationId: randomUUID(),
+            runId: randomUUID(),
+            phase: "started",
+            subject: { kind: "item", id: "ITEM-1" },
+          },
         },
-      },
-      new AbortController().signal,
+        new AbortController().signal,
+      ),
     );
     expect(runProbe().calls).toEqual([]);
   });

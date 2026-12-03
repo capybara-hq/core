@@ -15,6 +15,7 @@ import { BootstrapFailedError, BootstrapService } from "../../src/extensions/boo
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
 import { ReplicaStatusStore } from "../../src/extensions/sources.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -220,10 +221,9 @@ describe("single-provider extension points: one enabled provider", () => {
     // The CLI's path (no actor): no super admin row lock serializes the two, only the point's lock
     const ops = k.app.get(ExtensionAdminOps);
     for (let round = 0; round < 5; round++) {
-      const results = await Promise.allSettled([
-        ops.enable("sbx-a", null),
-        ops.enable("sbx-b", null),
-      ]);
+      const results = await asPlatform("race provider enables as the CLI does", () =>
+        Promise.allSettled([ops.enable("sbx-a", null), ops.enable("sbx-b", null)]),
+      );
       expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
       const lost = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
       expect(lost.reason).toBeInstanceOf(ApiError);
