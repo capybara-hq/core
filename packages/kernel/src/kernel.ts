@@ -25,7 +25,10 @@ export function declaredExtensionNames(
   resolveFrom?: string,
   fixtures: KernelFixtureTrust = {},
 ): Promise<Set<string>> {
-  return ExtensionHost.declaredNames(specifiers, { resolveFrom, ...fixtures });
+  return ExtensionHost.declaredNames(specifiers, {
+    ...(resolveFrom !== undefined && { resolveFrom }),
+    ...fixtures,
+  });
 }
 
 const coreMigrations = { schema: KERNEL_SCHEMA, dir: KERNEL_MIGRATIONS_DIR };
