@@ -3,7 +3,6 @@ import { connect, createServer } from "node:net";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  prepareRlsTestDb,
   startTestPostgres,
   startTestRedis,
   type TestContainer,
@@ -25,6 +24,7 @@ import { migrateAll } from "../src/kernel.js";
 import { createLogger, type KernelLogger } from "../src/log.js";
 import {
   buildKernel,
+  prepareRlsTestConfig,
   runConfig,
   startKernel,
   type TestKernel,
@@ -51,9 +51,9 @@ const cfg = (over: Record<string, unknown> = {}, redisUrl?: string): KernelConfi
   KernelConfigSchema.parse(raw(over, redisUrl));
 
 async function migrateFixture(config: KernelConfig, opts?: Parameters<typeof migrateAll>[1]) {
-  const db = await prepareRlsTestDb(config.db);
+  const runtime = await prepareRlsTestConfig(config, opts?.resolveFrom);
   return migrateAll(
-    { ...config, db: { ...db, migrationUrl: await testMigrationUrl(config.db.url) } },
+    { ...runtime, db: { ...runtime.db, migrationUrl: await testMigrationUrl(config.db.url) } },
     opts,
   );
 }
