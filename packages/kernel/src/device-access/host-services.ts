@@ -144,9 +144,12 @@ function resolveAt(at: HostAt): Resolved {
  * A start passes no command review: the on-machine consent to the exact files is the check, and
  * each new process is audited {@link HOST_SERVICE_STARTED_ACTION}. Where a host service runs is
  * state (`device_host_services`): the row is written before the machine is asked to start it and
- * deleted on a confirmed stop; a switch-off of the extension, or a project reach cap narrowed
- * below `machine` (`PermissionCeilingWrites.publishLocked`), marks its rows owed and
- * {@link deliverOwedStops} delivers them (again on the machine's next connect when it is away).
+ * deleted on a confirmed stop; a switch-off of the extension, the host gate closing (a project
+ * reach cap narrowed below `machine` or outside-sandbox work switched off,
+ * `PermissionCeilingWrites.publishLocked`), the device's deletion, its person's removal from the
+ * org or their account's disabling marks its rows owed in the same transaction, and
+ * {@link deliverOwedStops} delivers them (again on the machine's next connect when it is away, and
+ * by `HostServiceStopSweepJob` while it stays connected).
  * The provider gets each service by its id (`<extension>.<name>`). Every call goes through the
  * device's use ({@link SandboxService.withDeviceServices}: the instance is resumed, the lease and
  * fencing apply), silently: a host service's lifetime is not the sandbox's, the machine keeps it
@@ -348,9 +351,14 @@ export class HostServiceAccess {
    * The {@link HOST_SERVICES_STOP_JOB} body: delivers the owed stops `data` narrows to
    * (`device_host_services.stop_owed_at`), each through the machine's provider; a confirmed stop
    * deletes the row. A machine that is away (offline, its provider off or unavailable) keeps its
-   * rows owed: its next connect owes the delivery again. A device that is gone takes its rows
-   * with it (cascade). Any other failure fails the job after the others were tried, so the queue
-   * retries it; the rows stay owed either way.
+   * rows owed: its next connect owes the delivery again. A provider that cannot run device
+   * services (`capability_missing`) keeps them owed without a retry. A deleted device's rows are
+   * settled (deleted): its machine credential no longer authenticates, the kernel closes its
+   * connection (at once on the deletion, at the connection's next credential check after a
+   * member's removal), and `capybara-device` ends with every host service it runs. Any other
+   * failure fails the job after the others were tried, so the queue retries it; the rows stay
+   * owed either way, and the sweep (`HostServiceStopSweepJob`) owes them again while the machine
+   * stays connected.
    */
   async deliverOwedStops(data: HostServicesStopJobData): Promise<void> {
     let q = this.db
@@ -358,9 +366,15 @@ export class HostServiceAccess {
       .innerJoin("devices as d", (j) =>
         j.onRef("d.id", "=", "h.device_id").onRef("d.org_id", "=", "h.org_id"),
       )
-      .select(["h.org_id", "h.device_id", "h.extension", "h.service", "d.owner_account_id"])
-      .where("h.stop_owed_at", "is not", null)
-      .where("d.deleted_at", "is", null);
+      .select([
+        "h.org_id",
+        "h.device_id",
+        "h.extension",
+        "h.service",
+        "d.owner_account_id",
+        "d.deleted_at",
+      ])
+      .where("h.stop_owed_at", "is not", null);
     if (data.extension !== undefined) q = q.where("h.extension", "=", data.extension);
     if (data.orgId !== undefined) q = q.where("h.org_id", "=", data.orgId);
     if (data.deviceId !== undefined) q = q.where("h.device_id", "=", data.deviceId);
@@ -369,6 +383,11 @@ export class HostServiceAccess {
     const rows = await q.execute();
     const failed: unknown[] = [];
     for (const r of rows) {
+      if (r.deleted_at !== null) {
+        // the machine of a deleted device is closed and its program ends with its host services
+        await withOrgScope(r.org_id, () => this.settle(r));
+        continue;
+      }
       if (r.owner_account_id === null) continue;
       const use = useOf(r.org_id, r.owner_account_id, r.device_id, null);
       let err: unknown;
@@ -439,6 +458,16 @@ export class HostServiceAccess {
         });
         return null;
       }
+      // a provider that cannot run device services never will: no retry, the stop stays owed
+      if (err instanceof DeviceAccessError && err.code === "capability_missing") {
+        this.log.warn("host service stop stays owed: the device's provider cannot stop it", {
+          extension: r.extension,
+          orgId: r.org_id,
+          deviceId: r.device_id,
+          service: r.service,
+        });
+        return null;
+      }
       this.log.warn("owed host service stop not delivered", {
         extension: r.extension,
         orgId: r.org_id,
@@ -449,6 +478,18 @@ export class HostServiceAccess {
       return err;
     }
     // confirmed: nothing of it runs (a later switch-off's mark has nothing left to stop)
+    await this.settle(r);
+    return null;
+  }
+
+  /** Deletes an owed placement whose stop was confirmed (or whose device is deleted). */
+  @Transactional()
+  private async settle(r: {
+    org_id: string;
+    device_id: string;
+    extension: string;
+    service: string;
+  }): Promise<void> {
     await this.db
       .deleteFrom("device_host_services")
       .where("org_id", "=", r.org_id)
@@ -457,14 +498,15 @@ export class HostServiceAccess {
       .where("service", "=", r.service)
       .where("stop_owed_at", "is not", null)
       .execute();
-    return null;
   }
 
   /**
    * Records the placement of the service on the admitted device: `null` writes the intent (the row
    * as it is, or a new one with no start yet), a start its digest and time. It never touches an
    * owed stop: only a confirmed stop clears that ({@link clearOwed}, {@link deliverOwedStops}).
+   * Its own transaction, under the placement lock taken outside it.
    */
+  @Transactional()
   private async place(
     a: Admitted,
     extension: string,
@@ -530,6 +572,7 @@ export class HostServiceAccess {
    * After a confirmed stop: deletes the placement only while its owed mark is still `mark` (a
    * switch-off that bumped it since keeps it). Whether it was deleted.
    */
+  @Transactional()
   private async clearOwed(
     a: Admitted,
     extension: string,
@@ -609,6 +652,7 @@ export class HostServiceAccess {
   }
 
   /** Deletes the placement (a confirmed stop, or a start refused before anything ran). */
+  @Transactional()
   private async unplace(a: Admitted, extension: string, service: string): Promise<void> {
     await this.db
       .deleteFrom("device_host_services")
@@ -742,8 +786,9 @@ export class HostServiceAccess {
 
   /**
    * One audit row per new process: whichever call saw the start first writes it (a check, then
-   * the insert, as `device.service_started` does).
+   * the insert, as `device.service_started` does), in one transaction.
    */
+  @Transactional()
   private async auditStart(
     caller: DeviceAccessCaller,
     a: Admitted,

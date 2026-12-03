@@ -17,6 +17,8 @@ import {
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
+import { getQueueToken } from "@nestjs/bullmq";
+import type { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -28,15 +30,27 @@ import {
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
 import { HostServiceGate } from "../../src/device-access/host-gate.js";
-import { HOST_NOT_OWNER_TEXT, HOST_SCOPE_TEXT } from "../../src/device-access/host-services.js";
+import {
+  HOST_SERVICES_STOP_JOB,
+  oweHostServicesStop,
+} from "../../src/device-access/host-service-stop.js";
+import { HostServiceStopSweepJob } from "../../src/device-access/host-service-stop-sweep.js";
+import {
+  HOST_NOT_OWNER_TEXT,
+  HOST_SCOPE_TEXT,
+  HostServiceAccess,
+} from "../../src/device-access/host-services.js";
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
+import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
@@ -1286,5 +1300,254 @@ describe("host device services", () => {
     expect(byId.get(closed)).toMatchObject({ outsideSandbox: false });
     // someone outside the org has none
     expect(await access.personalDevices(CALLER, { orgId, accountId: randomUUID() })).toEqual([]);
+  });
+});
+
+/** Starts the host service on a connected machine of a new member's; the member and machine. */
+async function running(opts: { wrap?: (h: Handler) => Handler } = {}) {
+  const me = await newMember();
+  const m = await machineOf(me, opts);
+  setFakeHostConsent(m.deviceId, KEY, true);
+  await access.ensureHostService(CALLER, person(me, m.deviceId), echoHostServiceSpec());
+  expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
+  return { me, m, machine: open[open.length - 1] as FakeDialInMachine };
+}
+
+/**
+ * Spies on the owed stop delivery: each call first records the device's placements as the job
+ * finds them (whether the change marked them owed), then delivers.
+ */
+function spyOnDelivery(deviceId: string) {
+  const host = k.app.get(HostServiceAccess);
+  const seen: Awaited<ReturnType<typeof placements>>[] = [];
+  const deliver = host.deliverOwedStops.bind(host);
+  vi.spyOn(host, "deliverOwedStops").mockImplementation(async (data) => {
+    if (data.deviceId === deviceId || data.deviceId === undefined)
+      seen.push(await placements(deviceId));
+    return deliver(data);
+  });
+  return seen;
+}
+
+describe("owed host service stops", () => {
+  it("a machine that stays connected gets a stop whose delivery job ran out of retries", async () => {
+    let failing = true;
+    let stopsTried = 0;
+    const { m } = await running({
+      wrap: (h) => async (body) => {
+        if ((body as { op?: string }).op === "service.stop") {
+          stopsTried++;
+          if (failing) throw new Error("the machine could not stop it");
+        }
+        return h(body);
+      },
+    });
+    const queue = k.app.get<Queue>(getQueueToken(MAINTENANCE_QUEUE_NAME));
+    try {
+      await putOrgReach("paths");
+      // the delivery job reaches the machine, fails and waits for its retry
+      await waitFor(async () => stopsTried > 0, 30_000, "stop tried");
+      let removed = 0;
+      await waitFor(
+        async () => {
+          for (const job of await queue.getJobs(["delayed", "waiting"])) {
+            if (job.name !== HOST_SERVICES_STOP_JOB) continue;
+            // its retries ran out: the queue drops it (removeOnFail), the row stays owed
+            await job.remove().then(
+              () => removed++,
+              () => {},
+            );
+          }
+          return removed > 0;
+        },
+        30_000,
+        "delivery job dropped",
+      );
+      expect(await queue.getJobs(["delayed", "waiting", "active"])).not.toContainEqual(
+        expect.objectContaining({ name: HOST_SERVICES_STOP_JOB }),
+      );
+      expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
+      expect(await placements(m.deviceId)).toEqual([
+        expect.objectContaining({ stop_owed_at: expect.any(Date) }),
+      ]);
+      // nothing else owes it while the machine stays connected: only the sweep, once the stop
+      // has been owed long enough
+      failing = false;
+      const sweep = k.app.get(HostServiceStopSweepJob);
+      await db
+        .updateTable("device_host_services")
+        .set({ stop_owed_at: sql<Date>`stop_owed_at - interval '20 minutes'` })
+        .where("device_id", "=", m.deviceId)
+        .execute();
+      expect(await sweep.runOnce()).toBeGreaterThanOrEqual(1);
+      await waitFor(
+        async () => !fakeHostServiceRunning(m.deviceId, KEY),
+        30_000,
+        "host service stopped",
+      );
+      await waitFor(
+        async () => (await placements(m.deviceId)).length === 0,
+        10_000,
+        "placement removed",
+      );
+    } finally {
+      failing = false;
+      await putOrgReach(null);
+    }
+  });
+
+  it("the sweep leaves an away machine's owed stop to its next connect", async () => {
+    const { m, machine } = await running();
+    await machine.close();
+    open.pop();
+    await waitFor(
+      async () => (await redis.get(deviceLeaseKey(m.deviceId))) === null,
+      15_000,
+      "machine released",
+    );
+    await db
+      .updateTable("device_machines")
+      .set({ last_seen_at: sql<Date>`now() - interval '1 hour'` })
+      .where("device_id", "=", m.deviceId)
+      .execute();
+    await db
+      .updateTable("device_host_services")
+      .set({ stop_owed_at: sql<Date>`now() - interval '20 minutes'` })
+      .where("device_id", "=", m.deviceId)
+      .execute();
+    const seen = spyOnDelivery(m.deviceId);
+    await k.app.get(HostServiceStopSweepJob).runOnce();
+    // no delivery of this device was owed: it is owed on the machine's next connect
+    expect(seen).toEqual([]);
+    await connect(m);
+    await waitFor(
+      async () => !fakeHostServiceRunning(m.deviceId, KEY),
+      30_000,
+      "owed stop delivered on reconnect",
+    );
+  });
+
+  it("an extension disabled on the deployment stops its host services in every org", async () => {
+    const { m } = await running();
+    const seen = spyOnDelivery(m.deviceId);
+    // the deployment-wide owe ExtensionAdminOps.setState("disabled") makes in its transaction
+    // (the fixture is config-loaded, so it has no install row to disable)
+    await k.app
+      .get(TransactionHost)
+      .run(() =>
+        oweHostServicesStop(k.app.get(KernelDb).db, k.app.get(OutboxService), { extension: EXT }),
+      );
+    await waitFor(
+      async () => !fakeHostServiceRunning(m.deviceId, KEY),
+      30_000,
+      "host service stopped",
+    );
+    await waitFor(
+      async () => (await placements(m.deviceId)).length === 0,
+      10_000,
+      "placement removed",
+    );
+    // the platform-scoped job (no org) found the row owed and stopped it in the device's org
+    expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
+    expect(vi.mocked(k.app.get(HostServiceAccess).deliverOwedStops)).toHaveBeenCalledWith({
+      extension: EXT,
+    });
+  });
+
+  it("deleting the device owes its host services' stop and closes its machine", async () => {
+    const { me, m, machine } = await running();
+    const seen = spyOnDelivery(m.deviceId);
+    const res = await me.req({
+      method: "DELETE",
+      url: `/api/v1/orgs/${orgId}/devices/${m.deviceId}`,
+    });
+    expect(res.statusCode, res.body).toBe(202);
+    // the deletion's transaction marked the placement owed and owed its delivery
+    await waitFor(async () => seen.length > 0, 30_000, "delivery owed");
+    expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
+    // the machine is closed as deleted (capybara-device ends with its host services), and the
+    // delivery settles the placement of the deleted device
+    expect((await machine.closed).reason).toMatch(/deleted/);
+    await waitFor(
+      async () => (await placements(m.deviceId)).length === 0,
+      10_000,
+      "placement settled",
+    );
+  });
+
+  it("removing the person from the org owes their host services' stop", async () => {
+    const { me, m } = await running();
+    const seen = spyOnDelivery(m.deviceId);
+    const res = await (await session(k, "owner"))({
+      method: "DELETE",
+      url: `/api/v1/orgs/${orgId}/members/${me.accountId}`,
+    });
+    expect(res.statusCode, res.body).toBe(204);
+    await waitFor(async () => seen.length > 0, 30_000, "delivery owed");
+    expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
+    await waitFor(
+      async () => (await placements(m.deviceId)).length === 0,
+      10_000,
+      "placement settled",
+    );
+  });
+
+  it("disabling the account stops their host services while the machine is connected", async () => {
+    const { me, m } = await running();
+    const seen = spyOnDelivery(m.deviceId);
+    const res = await (await superAdmin())({
+      method: "PATCH",
+      url: `/api/v1/admin/accounts/${me.accountId}`,
+      payload: { status: "disabled" },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    await waitFor(async () => seen.length > 0, 30_000, "delivery owed");
+    expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
+    await waitFor(
+      async () => !fakeHostServiceRunning(m.deviceId, KEY),
+      30_000,
+      "host service stopped",
+    );
+    await waitFor(
+      async () => (await placements(m.deviceId)).length === 0,
+      10_000,
+      "placement removed",
+    );
+  });
+
+  it("refuses an extension from an org-owned catalog item", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const itemId = randomUUID();
+    await db
+      .insertInto("catalog_items")
+      .values({
+        id: itemId,
+        name: EXT,
+        package_name: `@acme/plugin-${EXT}`,
+        publisher: "Acme",
+        description: "d",
+        latest_version: "1.0.0",
+        policy: "allow",
+        owner_org_id: orgId,
+      })
+      .execute();
+    await db
+      .insertInto("extension_catalog_sources")
+      .values({ plugin: EXT, item_id: itemId })
+      .execute();
+    try {
+      const r = await refusal(
+        access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec()),
+      );
+      expect(r.code).toBe("host_not_declared");
+      expect(r.message).toMatch(/organization's own plugin/);
+      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+      expect(await placements(deviceId)).toEqual([]);
+    } finally {
+      await db.deleteFrom("extension_catalog_sources").where("item_id", "=", itemId).execute();
+      await db.deleteFrom("catalog_items").where("id", "=", itemId).execute();
+    }
   });
 });

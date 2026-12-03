@@ -22,6 +22,7 @@ import {
   ConversationNoticeSweepJob,
   ConversationNoticesModule,
 } from "../device-access/conversation-notice-delivery.js";
+import { HostServiceStopSweepJob } from "../device-access/host-service-stop-sweep.js";
 import { DeviceServiceEventWorkersModule } from "../device-access/service-events.js";
 import { DeviceSiteGrantsModule } from "../device-access/site-grants.module.js";
 import { EvalWorkersModule } from "../evals/evals.module.js";
@@ -97,7 +98,7 @@ export class WorkerModule {
         // template connectors an org never had, owed by installs and extension switch-ons
         // (`cap-template-connectors`)
         TemplateConnectorsWorkersModule,
-        // device service event deliveries (`cap-device-service-events`) and their daily sweep
+        // device service event deliveries (`cap-device-service-events`) and their 5-minute sweep
         DeviceServiceEventWorkersModule,
         // the domains the fixed-period jobs call
         RuntimeModule,
@@ -144,6 +145,9 @@ export class WorkerModule {
         BackgroundTaskPollJob,
         // owed conversation notices to devices' services (close tabs on delete design §4.3)
         ConversationNoticeSweepJob,
+        // owed host service stops of connected machines and deleted devices (local agents spec,
+        // call 5)
+        HostServiceStopSweepJob,
         // loopback port grants past their 24 hours (browser loopback port grants design §4)
         LoopbackExpiryJob,
         ToolJobs,

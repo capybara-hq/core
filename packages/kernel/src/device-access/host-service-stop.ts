@@ -6,16 +6,21 @@ import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 
 /**
  * The stops of host services the kernel owes (local agents spec, calls 1 and 5: a host service
- * ends when its extension is switched off in the org, disabled on the deployment or uninstalled,
- * and when the host gate closes: a platform or org project reach cap narrows below `machine`, or
- * running outside the sandbox is switched off there). The owed stop is state,
- * `device_host_services.stop_owed_at`, set in the transaction that switches the extension off (or
- * closes the gate) and cleared only when the machine confirms the stop; the delivery is an outbox job
- * on the maintenance queue (`HostServiceAccess.deliverOwedStops`), owed by the same transaction and
- * again by every connect of a machine that still has owed stops (`DialInMachines.recordConnect`),
- * so a machine offline at the switch-off gets the stop when it comes back. A file of its own (no
- * Nest, no device graph), so the extension and dial-in modules can owe it without importing the
- * device access module.
+ * ends when its extension is switched off in the org, disabled on the deployment or uninstalled;
+ * when the host gate closes: a platform or org project reach cap narrows below `machine`, or
+ * running outside the sandbox is switched off there; and when its person or device goes: the
+ * device is deleted, the person is removed from the org, or their account is disabled). The owed
+ * stop is state, `device_host_services.stop_owed_at`, set in the transaction that makes the change
+ * and cleared only when the machine confirms the stop (or, for a deleted device, when the delivery
+ * finds the device gone: its machine credential no longer authenticates, the kernel closes its
+ * connection, and `capybara-device` ends with every host service it runs). The delivery is an
+ * outbox job on the maintenance queue (`HostServiceAccess.deliverOwedStops`), owed by the same
+ * transaction, again by every connect of a machine that still has owed stops
+ * (`DialInMachines.recordConnect`), so a machine offline at the change gets the stop when it comes
+ * back, and again by the periodic sweep (`HostServiceStopSweepJob`) for a machine that stayed
+ * connected while a delivery job ran out of retries. A file of its own (no Nest, no device graph),
+ * so the extension, identity, org and dial-in modules can owe it without importing the device
+ * access module.
  */
 export const HOST_SERVICES_STOP_JOB = "device-host-services-stop";
 
@@ -112,4 +117,74 @@ export async function oweHostServicesStop(
         });
   const mark = latestMark(rows);
   if (mark !== null) await oweHostServicesDelivery(outbox, data, mark);
+}
+
+/**
+ * Owes the stop of every host service on `deviceIds` of `orgId`, in the caller's transaction
+ * (`db`): the devices are deleted, or their person leaves the org. Marks their placements owed and
+ * owes one delivery per device that had one.
+ */
+export async function oweHostServicesStopOnDevices(
+  db: KernelSchemaDb,
+  outbox: Pick<OutboxService, "add">,
+  data: { orgId: string; deviceIds: readonly string[] },
+): Promise<void> {
+  if (data.deviceIds.length === 0) return;
+  const rows = await withOrgScope(data.orgId, () =>
+    db
+      .updateTable("device_host_services")
+      .set({ stop_owed_at: sql<Date>`now()` as unknown as Date })
+      .where("org_id", "=", data.orgId)
+      .where("device_id", "in", [...data.deviceIds])
+      .returning(["device_id", owedMarkMicros.as("mark")])
+      .execute(),
+  );
+  await owePerDevice(
+    outbox,
+    rows.map((r) => ({ org_id: data.orgId, ...r })),
+  );
+}
+
+/**
+ * Owes the stop of every host service on the personal devices of `accountId`, in every org, in the
+ * caller's transaction (`db`): the account is disabled. One delivery per device that had one.
+ */
+export async function oweHostServicesStopOfAccount(
+  db: KernelSchemaDb,
+  outbox: Pick<OutboxService, "add">,
+  accountId: string,
+): Promise<void> {
+  const rows = await asPlatform("owe host service stops of a disabled account", async () => {
+    // org-filter: deployment-wide: a disabled account's host services stop in every organization
+    return await db
+      .updateTable("device_host_services")
+      .set({ stop_owed_at: sql<Date>`now()` as unknown as Date })
+      .where("device_id", "in", (eb) =>
+        eb
+          .selectFrom("devices")
+          .select("id")
+          .where("owner_kind", "=", "personal")
+          .where("owner_account_id", "=", accountId),
+      )
+      .returning(["org_id", "device_id", owedMarkMicros.as("mark")])
+      .execute();
+  });
+  await owePerDevice(outbox, rows);
+}
+
+/** One delivery per (org, device) among `rows`, under the latest mark of each. */
+async function owePerDevice(
+  outbox: Pick<OutboxService, "add">,
+  rows: readonly { org_id: string; device_id: string; mark: string }[],
+): Promise<void> {
+  const byDevice = new Map<string, { orgId: string; marks: { mark: string }[] }>();
+  for (const r of rows) {
+    const d = byDevice.get(r.device_id) ?? { orgId: r.org_id, marks: [] };
+    d.marks.push({ mark: r.mark });
+    byDevice.set(r.device_id, d);
+  }
+  for (const [deviceId, d] of byDevice) {
+    const mark = latestMark(d.marks);
+    if (mark !== null) await oweHostServicesDelivery(outbox, { orgId: d.orgId, deviceId }, mark);
+  }
 }

@@ -3,11 +3,13 @@ import { Inject, Injectable, Module } from "@nestjs/common";
 import { type Selectable, sql, type Updateable } from "kysely";
 import { SetupLock, SetupLockModule } from "../admin/setup-lock.js";
 import type { AccountsTable } from "../db/kernel-schema.js";
+import { oweHostServicesStopOfAccount } from "../device-access/host-service-stop.js";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost, withOrderedLocks } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { deletePushRegistrationsForSessions } from "../push/registration-cleanup.js";
 import { PermissionCeilingWritesModule } from "../sandbox/permission-authority.module.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
@@ -156,6 +158,8 @@ export class AccountsService {
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
     @Inject(SetupLock) private readonly setupLock: SetupLock,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
+    /** The owed stops of a disabled account's host services. */
+    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
   ) {}
 
   /** Checks the password length and hashes it (scrypt, slow): for callers that hash before their transaction opens. */
@@ -808,6 +812,8 @@ export class AccountsService {
       revokedSessionIds = sessions.map((r) => r.id);
       // a registration follows its session (push plan decision 3): a disabled account loses all
       await deletePushRegistrationsForSessions(this.db.db, revokedSessionIds);
+      // its host services stop on every machine of theirs (local agents spec, call 5)
+      await oweHostServicesStopOfAccount(this.db.db, this.outbox, id);
     }
     return { account: toAccount(row), revokedSessionIds };
   }
