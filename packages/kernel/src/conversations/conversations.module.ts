@@ -4,6 +4,7 @@ import { BackgroundModule } from "../background/background.module.js";
 import { DevicesModule } from "../devices/devices.module.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { LibraryReadModule } from "../files/library-read.module.js";
+import { InboxItemsModule } from "../inbox/inbox-items.service.js";
 import { ProvidersModule } from "../runtime/providers.js";
 import { RuntimeModule } from "../runtime/runtime.module.js";
 import { OperationAuthorityModule } from "../sandbox/operation-authority.module.js";
@@ -58,6 +59,8 @@ import { ConversationQueue } from "./queue.service.js";
     ConversationLeakCheckModule,
     // external conversations (their deletion is the conversation's; their routes share ours)
     ExternalConversationsModule,
+    // a deleted external conversation's open request items leave the owner's inbox
+    InboxItemsModule,
     // whether an external conversation's target serves the org
     ExtensionsModule,
   ],

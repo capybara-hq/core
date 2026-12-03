@@ -466,6 +466,10 @@ export class ConversationsOperations implements OnModuleInit {
             next: "Check the id with conversations.list: only your own conversations can be read or changed.",
           },
           {
+            code: "conversation.target_unavailable",
+            next: "The local agent of that conversation is not available in this organization now; ask the person to check its plugin.",
+          },
+          {
             code: "run.not_active",
             next: "No run is active in that conversation: nothing to stop; check conversations.list for its state.",
           },
@@ -533,7 +537,11 @@ export class ConversationsOperations implements OnModuleInit {
           },
           {
             code: "conversation.read_only",
-            next: "That is a sub-agent's conversation, compacted by its own runs (compact the conversation it belongs to), or a local agent's conversation, which Capybara does not compact.",
+            next: "That is a sub-agent's conversation and is compacted by its own runs; compact the conversation it belongs to.",
+          },
+          {
+            code: "conversation.external_read_only",
+            next: "That conversation is with a local agent and does not run here: Capybara does not compact it.",
           },
         ],
         confirm: "personal",

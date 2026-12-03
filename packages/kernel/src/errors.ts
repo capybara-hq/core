@@ -401,6 +401,12 @@ export const ERROR_CODES = {
   /** A sub-agent's conversation takes no messages from people (sub-agents spec §6.1). */
   "conversation.read_only": 409,
   /**
+   * The conversation is with a local agent (an external conversation, local agents spec Part 2): it
+   * does not run here, so Capybara's run controls (queue, compaction, model switch, extension UI
+   * actions) do not apply to it.
+   */
+  "conversation.external_read_only": 409,
+  /**
    * A referenced project file is not there to reference (composer menus §5): the conversation has
    * no device project, the path leaves it, or the device reports no file there;
    * `details: [{ path?, reason? }]`.

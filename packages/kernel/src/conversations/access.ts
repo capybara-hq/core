@@ -1,9 +1,8 @@
 import { Inject, Injectable, Module } from "@nestjs/common";
-import { ModuleRef } from "@nestjs/core";
 import { type Expression, type ExpressionBuilder, type SqlBool, sql } from "kysely";
 import { visibleTo } from "../agents/agent-lookup.js";
 import type { KernelDatabase } from "../db/kernel-schema.js";
-import type { ExtensionPointDefaults } from "../extensions/point-defaults.js";
+import { ExtensionPointServing, ExtensionPointServingModule } from "../extensions/point-serving.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TARGET_POINT } from "./external/external-calls.js";
 
@@ -57,12 +56,16 @@ export const parentReachable =
     ]);
 
 /**
- * A chat or sub-agent conversation of the viewer that is not deleted, whose tree root is reachable
- * ({@link parentReachable}), the viewer's account active, and its agent not deleted and still
- * visible to the viewer (`visibleTo` includes "the org is not deleted, the viewer is still a
- * member").
+ * The chat predicate of {@link ConversationAccess.isAccessible} over the `conversations` table (the
+ * org is the caller's condition): the conversation belongs to the viewer and is not deleted, it is
+ * a chat or sub-agent conversation whose tree root is reachable ({@link parentReachable}), the
+ * viewer's account is active, and its agent is not deleted and still visible to the viewer
+ * (`visibleTo` includes "the org is not deleted, the viewer is still a member"). An external
+ * conversation is not admitted here (it needs its target's serving check). The viewer may be a
+ * column of the outer query: the share liveness check (`shares/liveness.ts`) asks it of each
+ * share's creator (`sql.ref("file_shares.created_by")`) in the same query.
  */
-const agentConversationOf =
+export const accessibleTo =
   (viewer: string | Expression<string>) =>
   (eb: ExpressionBuilder<KernelDatabase, "conversations">): Expression<SqlBool> =>
     eb.and([
@@ -91,18 +94,15 @@ const agentConversationOf =
 /**
  * An external conversation (local agents spec Part 2) of the viewer that is not deleted, the
  * viewer's account active and still a member of the conversation's live org (it has no agent to
- * check that through), of one of `extensions` (null: of any; the caller checks serving).
+ * check that through), of any extension: the caller checks that it serves the org.
  */
 const externalConversationOf =
-  (viewer: string | Expression<string>, extensions: readonly string[] | null) =>
+  (viewer: string | Expression<string>) =>
   (eb: ExpressionBuilder<KernelDatabase, "conversations">): Expression<SqlBool> =>
     eb.and([
       eb("conversations.account_id", "=", viewer),
       eb("conversations.deleted_at", "is", null),
       eb("conversations.kind", "=", "external"),
-      ...(extensions === null
-        ? []
-        : [sql<SqlBool>`conversations.external->>'extension' = ANY(${[...extensions]}::text[])`]),
       eb.exists(
         eb
           .selectFrom("accounts")
@@ -127,51 +127,18 @@ const externalConversationOf =
     ]);
 
 /**
- * The predicate of {@link ConversationAccess.isAccessible} over the `conversations` table (the
- * org is the caller's condition): the conversation belongs to the viewer, is not deleted and the
- * viewer's account is active; and either it is a chat or sub-agent conversation whose tree root is
- * reachable ({@link parentReachable}) and whose agent is not deleted and still visible to the
- * viewer (`visibleTo` includes "the org is not deleted, the viewer is still a member"), or it is an
- * external conversation (local agents spec Part 2) of one of `servingTargets`, in a live org the
- * viewer is still a member of. `servingTargets` are the extensions that serve
- * `conversation-target@1` in the conversation's org now, which only the caller can know
- * (`ExtensionPointDefaults`); none given, no external conversation is admitted. The viewer may be
- * a column of the outer query: the share liveness check (`shares/liveness.ts`) asks it of each
- * share's creator (`sql.ref("file_shares.created_by")`) in the same query.
- */
-export const accessibleTo =
-  (viewer: string | Expression<string>, servingTargets: readonly string[] = []) =>
-  (eb: ExpressionBuilder<KernelDatabase, "conversations">): Expression<SqlBool> =>
-    servingTargets.length === 0
-      ? agentConversationOf(viewer)(eb)
-      : eb.or([
-          agentConversationOf(viewer)(eb),
-          externalConversationOf(viewer, servingTargets)(eb),
-        ]);
-
-/**
  * Whether a person may still see a conversation (one query, no agent view): what the event stream,
  * attachment downloads, file and output reads and the extension UI check. `ConversationsService`
- * delegates to it; it depends on the database only (and, for an external conversation, on whether
- * its extension serves the org), so the attachments (which the skills and tools use) can check
+ * delegates to it; it depends on the database and, for an external conversation, on whether its
+ * extension serves the org ({@link ExtensionPointServing}, below the extensions module), so the attachments (which the skills and tools use) can check
  * access without the conversations module.
  */
 @Injectable()
 export class ConversationAccess {
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
-    /**
-     * Finds `ExtensionPointDefaults` (whether an external conversation's extension serves the org)
-     * at the time of use: the extensions module imports this file (through the share liveness
-     * check), so it cannot be imported here.
-     */
-    @Inject(ModuleRef)
-    private readonly modules: {
-      get(
-        token: typeof ExtensionPointDefaults,
-        opts: { strict: false },
-      ): Pick<ExtensionPointDefaults, "serves">;
-    },
+    /** Whether an external conversation's extension serves the org. */
+    @Inject(ExtensionPointServing) private readonly serving: Pick<ExtensionPointServing, "serves">,
   ) {}
 
   /**
@@ -198,20 +165,16 @@ export class ConversationAccess {
       .select(sql<string>`conversations.external->>'extension'`.as("extension"))
       .where("conversations.id", "=", conversationId)
       .where("conversations.org_id", "=", orgId)
-      .where(externalConversationOf(viewerAccountId, null))
+      .where(externalConversationOf(viewerAccountId))
       .executeTakeFirst();
-    return ext !== undefined && (await this.servesTarget(orgId, ext.extension));
-  }
-
-  private async servesTarget(orgId: string, extension: string): Promise<boolean> {
-    // loaded here, not at the top: the extensions module imports this file
-    const { ExtensionPointDefaults } = await import("../extensions/point-defaults.js");
-    return this.modules
-      .get(ExtensionPointDefaults, { strict: false })
-      .serves(orgId, TARGET_POINT, extension);
+    return ext !== undefined && (await this.serving.serves(orgId, TARGET_POINT, ext.extension));
   }
 }
 
 /** The one {@link ConversationAccess} (database only). */
-@Module({ providers: [ConversationAccess], exports: [ConversationAccess] })
+@Module({
+  imports: [ExtensionPointServingModule],
+  providers: [ConversationAccess],
+  exports: [ConversationAccess],
+})
 export class ConversationAccessModule {}

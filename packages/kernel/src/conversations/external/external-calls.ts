@@ -70,6 +70,13 @@ export function externalCallJob(
   };
 }
 
+/**
+ * The dedupe key of the owner's inbox item for a target's request (at most 182 characters: ids
+ * are bounded); with an empty `requestId`, the prefix of every request item of the conversation.
+ */
+export const requestItemKey = (conversationId: string, requestId: string): string =>
+  `external-request-${conversationId}-${requestId}`;
+
 /** An external conversation as its owner reaches it ({@link ownedExternal}). */
 export interface OwnedExternal {
   id: string;

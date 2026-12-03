@@ -33,6 +33,7 @@ import { ApiError } from "../errors.js";
 import { ExtensionPointDefaults } from "../extensions/point-defaults.js";
 import { LibraryFilesService } from "../files/library-files.service.js";
 import { loadPeople, type PersonRef } from "../identity/account-avatar.js";
+import { InboxItemsService } from "../inbox/inbox-items.service.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import {
@@ -72,7 +73,7 @@ import { conversationRefText, REF_TURN_MESSAGES, refMessageText } from "./conver
 import { type AppendEvent, EventLog } from "./event-log.js";
 import { peopleOfEvents } from "./event-people.js";
 import { type ConversationEvent, type LogContentBlock, refFileId } from "./events.js";
-import { externalCallJob, TARGET_POINT } from "./external/external-calls.js";
+import { externalCallJob, requestItemKey, TARGET_POINT } from "./external/external-calls.js";
 import { userMessageIdemKey } from "./idem-keys.js";
 import {
   connectorMentionText,
@@ -847,6 +848,9 @@ export class ConversationsService {
     /** Which extensions serve `conversation-target@1` in the org (external conversations). */
     @Inject(ExtensionPointDefaults)
     private readonly points: Pick<ExtensionPointDefaults, "serves" | "providersFor">,
+    /** A deleted external conversation's open request items are resolved with it. */
+    @Inject(InboxItemsService)
+    private readonly inbox: Pick<InboxItemsService, "resolveKernelItems">,
   ) {}
 
   /**
@@ -1445,11 +1449,14 @@ export class ConversationsService {
         deviceId: subject.deviceId,
         conversationId,
       });
-    // an external conversation's target releases what it holds for it (local agents spec Part 2)
-    if (row.kind === "external")
+    // an external conversation's target releases what it holds for it, and its open request
+    // items leave the owner's inbox (local agents spec Part 2, call 8)
+    if (row.kind === "external") {
       await this.outbox.add(
         externalCallJob({ orgId, conversationId, call: "deleted", seq: Number(row.last_seq) }),
       );
+      await this.inbox.resolveKernelItems(orgId, accountId, requestItemKey(conversationId, ""));
+    }
     // a root's loopback port grants end with it and its services are refreshed without them (a
     // sub-agent's conversation holds none)
     await revokeLoopbackGrantsOfConversation(this.db.db, this.outbox, {
@@ -1523,7 +1530,7 @@ export class ConversationsService {
    * {@link owned} for a change that works through Capybara's runs (a message, the queue, a model
    * switch, compaction, an extension UI action): an external conversation is run by its local
    * agent, not by Capybara (its messages and stop go through `ExternalConversationsService`) →
-   * `conversation.read_only` too.
+   * `conversation.external_read_only`.
    */
   async writable(
     orgId: string,
@@ -1533,8 +1540,8 @@ export class ConversationsService {
     const view = await this.owned(orgId, conversationId, accountId);
     if (view.kind === "external") {
       throw new ApiError(
-        "conversation.read_only",
-        "A local agent's conversation is run by the local agent; this change does not apply to it",
+        "conversation.external_read_only",
+        "This conversation is with a local agent; it does not run here",
       );
     }
     return view;

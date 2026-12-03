@@ -504,8 +504,24 @@ describe("references, archive and the Platform tool", () => {
     expect(await owedNames(ext)).toContain("external-stop");
     // Capybara's run controls do not apply to it
     await expect(runOp("conversations.compact", { conversationId: ext })).rejects.toThrow(
-      /^conversation\.read_only: /,
+      /^conversation\.external_read_only: /,
     );
+    const queued = await owner({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/conversations/${ext}/compact`,
+      payload: {},
+    });
+    expect(queued.statusCode).toBe(409);
+    expect(errCode(queued)).toBe("conversation.external_read_only");
+    // and the tool deletes it, owing the target's deleted call
+    expect(await precheckOp("conversations.delete", { conversationId: ext })).toMatchObject({
+      ok: true,
+    });
+    expect(await runOp("conversations.delete", { conversationId: ext })).toEqual({
+      deleted: true,
+      conversationId: ext,
+    });
+    expect(await owedNames(ext)).toContain("external-deleted");
   });
 });
 
@@ -582,5 +598,51 @@ describe("the inbox", () => {
       k.app.get(InboxItemsService).listOpen(orgId, otherId),
     );
     expect(otherItems).toEqual([]);
+  });
+
+  it("a long emoji-heavy request is cut to the inbox limits and still posted", async () => {
+    const ext = await external("Emoji request");
+    // 3000 astral characters: 6000 UTF-16 units, cut to the inbox's 2000 without a broken pair
+    const detail = "🚀".repeat(3000);
+    const title = `${"x".repeat(198)}😀`;
+    await mirror(ext, [
+      {
+        type: "external_request",
+        payload: {
+          requestId: "emoji-1",
+          title,
+          detail,
+          options: [{ id: "ok", label: { zh: "好", en: "OK" } }],
+        },
+      },
+    ]);
+    const [item] = (await openItems()).filter(
+      (i) => i.kind === "external_request" && i.link === `/chat/${ext}`,
+    );
+    expect(item).toBeDefined();
+    const body = item?.body as string;
+    expect(body.length).toBeLessThanOrEqual(2000);
+    expect(body).toBe("🚀".repeat(1000));
+    expect(item?.title).toBe(title);
+  });
+
+  it("deleting the conversation resolves its open request items", async () => {
+    const ext = await external("Delete with a pending request");
+    await mirror(ext, [
+      {
+        type: "external_request",
+        payload: {
+          requestId: "pending-1",
+          title: "Run the migration?",
+          options: [{ id: "yes", label: { zh: "是", en: "Yes" } }],
+        },
+      },
+    ]);
+    const mine = async () =>
+      (await openItems()).filter((i) => i.kind === "external_request" && i.link === `/chat/${ext}`);
+    expect(await mine()).toHaveLength(1);
+    const r = await owner({ method: "DELETE", url: `/api/v1/orgs/${orgId}/conversations/${ext}` });
+    expect(r.statusCode, r.body).toBe(204);
+    expect(await mine()).toEqual([]);
   });
 });

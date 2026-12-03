@@ -53,6 +53,7 @@ import {
   externalCallJob,
   type OwnedExternal,
   ownedExternal,
+  requestItemKey,
   TARGET_POINT,
 } from "./external-calls.js";
 import { EXTERNAL_CONVERSATIONS_BACKEND } from "./token.js";
@@ -128,9 +129,21 @@ const externalEnded = () =>
   );
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** The dedupe key of a request's inbox item (at most 182 characters: ids are bounded). */
-const requestItemKey = (conversationId: string, requestId: string) =>
-  `external-request-${conversationId}-${requestId}`;
+/** The fixed title of a request's inbox item (an empty title, or the item's shortest form). */
+const REQUEST_ITEM_TITLE = {
+  zh: "本地智能体在等你做决定",
+  en: "A local agent is waiting for your decision",
+};
+
+/**
+ * `s` cut to at most `max` UTF-16 code units (what the inbox counts), never splitting a surrogate
+ * pair.
+ */
+const cutUtf16 = (s: string, max: number): string => {
+  if (s.length <= max) return s;
+  const out = s.slice(0, max);
+  return /[\uD800-\uDBFF]$/.test(out) ? out.slice(0, -1) : out;
+};
 
 /** The idempotency key of an event a target appends: its own id (an activity's per status). */
 function externalIdemKey(e: ExternalEvent): string | undefined {
@@ -1051,10 +1064,12 @@ export class ExternalConversationsService {
 
   /**
    * The owner's personal inbox item for a target's request (local agents spec call 8): a kernel
-   * item of kind `external_request` (title = the request's title, body = its detail) linking to
-   * the conversation, where the request is answered; its push is owed with it. One per request
-   * (dedupe key), resolved when the request is answered ({@link answerIn}). An owner who cannot
-   * take items (no longer an active member) gets none: the card in the conversation stays.
+   * item of kind `external_request` (title = the request's title, body = its detail, each cut to
+   * the inbox limits) linking to the conversation, where the request is answered; its push is owed
+   * with it. One per request (dedupe key), resolved when the request is answered ({@link answerIn})
+   * or the conversation is deleted (`ConversationsService.markDeleted`). An item the inbox refuses is
+   * posted again in its shortest form (the fixed title, no body); only an owner who cannot take
+   * items at all (no longer an active member) gets none, logged: the card in the conversation stays.
    */
   private async postRequestItem(
     orgId: string,
@@ -1062,23 +1077,36 @@ export class ExternalConversationsService {
     conversationId: string,
     req: { requestId: string; title: string; detail?: string | undefined },
   ): Promise<void> {
-    const title = Array.from(req.title.trim()).slice(0, INBOX_LIMITS.titleChars).join("");
-    const body = Array.from(req.detail ?? "")
-      .slice(0, INBOX_LIMITS.bodyChars)
-      .join("");
+    const title = cutUtf16(req.title.trim(), INBOX_LIMITS.titleChars);
+    const body = cutUtf16(req.detail ?? "", INBOX_LIMITS.bodyChars);
+    const base = {
+      orgId,
+      accountId,
+      kind: "external_request",
+      link: `/chat/${conversationId}`,
+      dedupeKey: requestItemKey(conversationId, req.requestId),
+    };
     try {
       await this.inbox.post(
         { kind: "kernel" },
         {
-          orgId,
-          accountId,
-          kind: "external_request",
-          title: title === "" ? "A local agent asks for your decision" : title,
+          ...base,
+          title: title === "" ? REQUEST_ITEM_TITLE : title,
           ...(body.trim() !== "" && { body }),
-          link: `/chat/${conversationId}`,
-          dedupeKey: requestItemKey(conversationId, req.requestId),
         },
       );
+      return;
+    } catch (err) {
+      if (!(err instanceof InboxError)) throw err;
+      this.log.error("external request inbox item refused; posting its shortest form", {
+        orgId,
+        conversationId,
+        requestId: req.requestId,
+        err: errMsg(err),
+      });
+    }
+    try {
+      await this.inbox.post({ kind: "kernel" }, { ...base, title: REQUEST_ITEM_TITLE });
     } catch (err) {
       if (!(err instanceof InboxError)) throw err;
       this.log.warn("external request inbox item not posted", {

@@ -165,6 +165,8 @@ export function conversationsFor(
     { resolveForMessage: refuse("resolveForMessage") },
     // no conversation targets here: no external conversation is served
     { serves: async () => false, providersFor: async () => ({ providers: [], failed: new Set() }) },
+    // no external conversations here: no request items to resolve
+    { resolveKernelItems: async () => {} },
   );
 }
 

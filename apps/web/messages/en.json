@@ -209,6 +209,7 @@
       "queue_full": "The queue is full. Wait for queued messages to go out, or remove some.",
       "queue_item_not_found": "The queued message has already been sent or removed.",
       "read_only": "This is a sub-agent's conversation; it doesn't take messages.",
+      "external_read_only": "This conversation is with a local agent; it does not run here.",
       "project_file_unavailable": {
         "default": "A referenced project file is no longer available. Check that it still exists in the project, then remove it and try again.",
         "no_project": "This conversation has no device project, so it can't reference project files. Remove them, or start the conversation in a project."

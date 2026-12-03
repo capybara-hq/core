@@ -7,9 +7,9 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import { EffectiveConfigs } from "./effective-config.js";
 import { enabledExtensionsQuery, isExtensionEnabled } from "./enabled.js";
 import { OrgExtensionConfigs } from "./org-config.js";
+import { type Candidate, ExtensionPointServing, type PointProvider } from "./point-serving.js";
 import { ExtensionRegistry } from "./registry.js";
 
 /**
@@ -20,15 +20,7 @@ export type PointResolution<T> =
   | { ok: true; extension: string; impl: T; config: unknown }
   | { ok: false; reason: "none" | "ambiguous" };
 
-/**
- * One provider of a multi-provider extension point for an org ({@link ExtensionPointDefaults.providersFor}),
- * with its effective deployment config for the org, to pass back to it.
- */
-export interface PointProvider<T> {
-  extension: string;
-  impl: T;
-  config: unknown;
-}
+export type { PointProvider } from "./point-serving.js";
 
 /** One `org-default` extension point of an org (the admin view). */
 export interface OrgPointDefaultView {
@@ -39,12 +31,6 @@ export interface OrgPointDefaultView {
   default: string | null;
   /** The extension a call would use now; null when there is none or the choice is ambiguous. */
   effective: string | null;
-}
-
-interface Candidate {
-  extension: string;
-  impl: unknown;
-  config: unknown;
 }
 
 /** The extension points whose provider each org chooses (`selection: "org-default"`). */
@@ -73,7 +59,9 @@ export class ExtensionPointDefaults {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(ExtensionRegistry) private readonly registry: Pick<ExtensionRegistry, "list">,
     @Inject(OrgExtensionConfigs) private readonly orgConfigs: Pick<OrgExtensionConfigs, "get">,
-    @Inject(EffectiveConfigs) private readonly effective: Pick<EffectiveConfigs, "get">,
+    /** One provider's candidacy (shared with the access checks, below the extensions module). */
+    @Inject(ExtensionPointServing)
+    private readonly serving: Pick<ExtensionPointServing, "evaluate" | "serves" | "providerOf">,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
   ) {}
 
@@ -221,7 +209,21 @@ export class ExtensionPointDefaults {
     const out: Candidate[] = [];
     const failed = new Set<string>();
     for (const [extension, impl] of providers) {
-      const c = await this.evaluate(orgId, point, extension, impl, failed);
+      let cfg: { enabled: boolean } | undefined;
+      try {
+        cfg = await this.orgConfigs.get(orgId, extension);
+      } catch (err) {
+        this.log.warn("extension point provider excluded, cannot read whether it is enabled", {
+          orgId,
+          point,
+          extension,
+          err,
+        });
+        failed.add(extension);
+        continue;
+      }
+      if (!cfg?.enabled) continue;
+      const c = await this.serving.evaluate(orgId, point, extension, impl, failed);
       if (c) out.push(c);
     }
     out.sort((a, b) => (a.extension < b.extension ? -1 : a.extension > b.extension ? 1 : 0));
@@ -229,90 +231,20 @@ export class ExtensionPointDefaults {
   }
 
   /**
-   * Whether the one provider `extension` of `point` evaluates as a candidate in `orgId`. The
-   * provider must be loaded on this replica and provide `point`; the org must have it enabled; its
-   * effective config must be valid; and its `configured()` must not return false.
-   * These are exactly the criteria of {@link providersFor} / {@link resolve}, with only that one
-   * provider evaluated. A provider whose status cannot be read counts as not serving (logged).
+   * Whether the one provider `extension` of `point` evaluates as a candidate in `orgId`: the
+   * criteria of {@link providersFor} / {@link resolve}, with only that provider evaluated
+   * ({@link ExtensionPointServing.serves}).
    */
   async serves(orgId: string, point: string, extension: string): Promise<boolean> {
-    return (await this.providerOf(orgId, point, extension)) !== null;
+    return this.serving.serves(orgId, point, extension);
   }
 
   /**
    * The one provider `extension` of `point` when it {@link serves} `orgId` now (same criteria),
    * with its implementation and effective config for the org; null otherwise.
    */
-  async providerOf<T>(
-    orgId: string,
-    point: string,
-    extension: string,
-  ): Promise<PointProvider<T> | null> {
-    const entry = this.registry.list(point).find((e) => e.plugin === extension);
-    if (!entry || !(await isExtensionEnabled(this.kdb.db, orgId, extension))) return null;
-    const c = await this.evaluate(orgId, point, extension, entry.impl, new Set());
-    return c === undefined ? null : { extension: c.extension, impl: c.impl as T, config: c.config };
-  }
-
-  /**
-   * One enabled provider's candidacy: enabled, a valid effective config and `configured(config)`
-   * not false. Undefined when it is off; a provider whose status could not be read is also added
-   * to `failed`.
-   */
-  private async evaluate(
-    orgId: string,
-    point: string,
-    extension: string,
-    impl: unknown,
-    failed: Set<string>,
-  ): Promise<Candidate | undefined> {
-    let cfg: { enabled: boolean } | undefined;
-    try {
-      cfg = await this.orgConfigs.get(orgId, extension);
-    } catch (err) {
-      this.log.warn("extension point provider excluded, cannot read whether it is enabled", {
-        orgId,
-        point,
-        extension,
-        err,
-      });
-      failed.add(extension);
-      return undefined;
-    }
-    if (!cfg?.enabled) return undefined;
-    // spec A §6: an org whose effective config is not valid gets no call from this extension
-    let effective: Awaited<ReturnType<EffectiveConfigs["get"]>>;
-    try {
-      effective = await this.effective.get(orgId, extension);
-    } catch (err) {
-      this.log.warn("extension point provider excluded, cannot read its effective config", {
-        orgId,
-        point,
-        extension,
-        err,
-      });
-      failed.add(extension);
-      return undefined;
-    }
-    if (!effective.ok) return undefined;
-    const configured = (impl as { configured?: (config: unknown) => boolean }).configured;
-    if (typeof configured === "function") {
-      let ok: boolean;
-      try {
-        ok = configured.call(impl, effective.config) !== false;
-      } catch (err) {
-        this.log.warn("extension point provider excluded, configured() threw", {
-          orgId,
-          point,
-          extension,
-          err,
-        });
-        failed.add(extension);
-        return undefined;
-      }
-      if (!ok) return undefined;
-    }
-    return { extension, impl, config: effective.config };
+  providerOf<T>(orgId: string, point: string, extension: string): Promise<PointProvider<T> | null> {
+    return this.serving.providerOf<T>(orgId, point, extension);
   }
 
   private async choose(
