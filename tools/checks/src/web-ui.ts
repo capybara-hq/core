@@ -27,6 +27,9 @@ import {
   SIZE_BRANCH_ALLOWED,
   type SizeBranchAllowed,
   sizeBranchTreeFindings,
+  TABLE_LOAD_MORE_PENDING,
+  type TableLoadMorePending,
+  tableLoadMoreTreeFindings,
   templateOnlyPropsTreeFindings,
 } from "./web-ui-responsive.js";
 
@@ -34,12 +37,15 @@ export { DUAL_RENDER_PENDING, type DualRenderPending } from "./design-dual-rende
 export {
   SIZE_BRANCH_ALLOWED,
   type SizeBranchAllowed,
+  TABLE_LOAD_MORE_PENDING,
+  type TableLoadMorePending,
 } from "./web-ui-responsive.js";
 
 /** The allowlists and ratchets of the responsive rules (`web-ui-size-branch` & co.). */
 export interface ResponsiveLists {
   sizeAllowed: readonly SizeBranchAllowed[];
   dualPending: readonly DualRenderPending[];
+  tableLoadMorePending: readonly TableLoadMorePending[];
 }
 export type { Finding };
 
@@ -1382,6 +1388,7 @@ export function checkWebUi(
   responsive: ResponsiveLists = {
     sizeAllowed: SIZE_BRANCH_ALLOWED,
     dualPending: DUAL_RENDER_PENDING,
+    tableLoadMorePending: TABLE_LOAD_MORE_PENDING,
   },
 ): Finding[] {
   const findings: Finding[] = [];
@@ -1408,6 +1415,7 @@ export function checkWebUi(
   findings.push(...templateOnlyPropsTreeFindings(webSrcDir));
   findings.push(...dialogFooterTreeFindings(webSrcDir));
   findings.push(...loadMoreTreeFindings(webSrcDir));
+  findings.push(...tableLoadMoreTreeFindings(webSrcDir, responsive.tableLoadMorePending));
   findings.push(...boxFindings(webSrcDir));
   return findings;
 }

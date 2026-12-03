@@ -207,7 +207,12 @@ const PAGES: [string, ComponentType | RoutePage, "member" | "admin", string][] =
   ],
   ["/extensions", route("/extensions", () => ExtensionsPage({})), "member", zh.roles.need.member],
   ["/settings/tokens", route("/settings/tokens", () => TokensPage()), "admin", zh.roles.need.admin],
-  ["/settings/audit", route("/settings/audit", () => OrgAuditPage()), "admin", zh.roles.need.admin],
+  [
+    "/settings/audit",
+    route("/settings/audit", () => OrgAuditPage({ searchParams: Promise.resolve({}) })),
+    "admin",
+    zh.roles.need.admin,
+  ],
   [
     "/settings/organization",
     route("/settings/organization", () => OrganizationPage()),

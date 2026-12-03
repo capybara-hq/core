@@ -1,0 +1,82 @@
+// ListPage `filters` with several controls (design spec §5.1 "Filters"): one wrapping row from
+// 600, one control per line in the compact Filter sheet.
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { Button, ListPage, Select } from "../src/index";
+import { css, parseCss } from "./css-rules";
+import { renderAtClass } from "./width";
+
+const realMatchMedia = window.matchMedia;
+afterEach(() => {
+  cleanup();
+  window.matchMedia = realMatchMedia;
+});
+
+const filters = (
+  <>
+    <Select
+      aria-label="时间"
+      defaultValue="7d"
+      options={[
+        { value: "7d", label: "最近 7 天" },
+        { value: "all", label: "全部时间" },
+      ]}
+    />
+    <Select aria-label="操作者" options={[{ value: "", label: "全部操作者" }]} />
+    <Button variant="ghost">清除筛选</Button>
+  </>
+);
+
+const page = () => (
+  <ListPage
+    header={{ path: [{ label: "审计日志" }], title: "审计日志" }}
+    filters={filters}
+    filterCount={1}
+  >
+    <div />
+  </ListPage>
+);
+
+describe("ListPage filter row", () => {
+  it("from 600 the controls are direct items of the one filter row", () => {
+    const { container } = renderAtClass(768, page());
+    const row = container.querySelector<HTMLElement>(".cb-list-filters") as HTMLElement;
+    expect(row).not.toBeNull();
+    expect(within(row).getByRole("combobox", { name: "时间" })).toBeTruthy();
+    expect(within(row).getByRole("combobox", { name: "操作者" })).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "清除筛选" })).toBeTruthy();
+  });
+
+  it("below 600 they are in the Filter sheet's fields", () => {
+    renderAtClass(390, page());
+    fireEvent.click(screen.getByRole("button", { name: /^筛选/ }));
+    const fields = document.querySelector<HTMLElement>(".cb-body-filter-fields") as HTMLElement;
+    expect(within(fields).getByRole("combobox", { name: "时间" })).toBeTruthy();
+    expect(within(fields).getByRole("button", { name: "清除筛选" })).toBeTruthy();
+  });
+
+  it("the row wraps, space.2 apart, aligned to the end; the sheet stacks them at full width", () => {
+    const rules = parseCss(css("templates.css")).filter((r) => r.at === null);
+    const row = rules.find((r) => r.selector === ".cb-list-filters:not(.cb-list-scope)");
+    expect(row?.decls).toMatchObject({
+      display: "flex",
+      "flex-wrap": "wrap",
+      "align-items": "flex-end",
+      gap: "var(--cb-space-2)",
+    });
+    // a select in the row stops at 240 (its value cut in the trigger); the sheet's stay full width
+    const select = rules.find((r) => r.selector === ".cb-list-filters .cb-select-root");
+    expect(select?.decls).toMatchObject({ "max-width": "240px" });
+    expect(
+      rules.some(
+        (r) => r.selector.includes("cb-body-filter-fields") && r.selector.includes("cb-select"),
+      ),
+    ).toBe(false);
+    const sheet = rules.find((r) => r.selector.includes(".cb-body-filter-fields > .cb-stack"));
+    expect(sheet?.decls).toMatchObject({
+      display: "flex",
+      "flex-direction": "column",
+      "align-items": "stretch",
+    });
+  });
+});

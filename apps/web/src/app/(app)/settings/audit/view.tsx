@@ -1,66 +1,84 @@
 "use client";
 
-import { type Column, DataTable, SettingsPage } from "@capybara-hq/design";
+import { DataTable, SettingsPage } from "@capybara-hq/design";
+import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { auditSlice, useAuditColumns } from "../../../../components/audit-log";
-import { useCursorPages } from "../../../../components/cursor-pages";
+import {
+  AuditTable,
+  useAuditColumns,
+  useAuditCount,
+  useAuditFilterBar,
+} from "../../../../components/audit-log";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { NoAccess } from "../../../../components/NoAccess";
 import { useOrgSettingsNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
-import type { AuditEvent, AuditPage } from "../../../../lib/admin";
-import { usePageQuery } from "../../../../lib/query/page-query";
-import { orgAuditQuery } from "../../../../lib/query/settings";
+import type { AuditEvent } from "../../../../lib/admin";
+import { AUDIT_BLANK, type AuditFilters } from "../../../../lib/audit-filters";
+import type { PagedArgs, PagedUrl } from "../../../../lib/paged-url";
+import { retryOnMountOf } from "../../../../lib/query/client";
+import { usePagedQuery } from "../../../../lib/query/paged";
+import { orgAuditActorsQuery, orgAuditQuery } from "../../../../lib/query/settings";
 import { useWorkspace } from "../../../../lib/query/workspace";
 import NotFound from "../../not-found";
 
 /**
  * `/settings/audit`: the org's audit log (SettingsPage, group Organization; `org.update`, org
- * admins): the org's own events, newest first, in the admin console's audit table, Load more by
- * cursor (the table reads the next page as its end comes into view on a compact window, a button
- * on a wide one). The first page comes from the query cache (the layout prefetched it on a first
- * load); later pages are read through the cache and appended.
+ * admins): the org's own events, newest first, read page by page on a snapshot with the audit
+ * filter bar (table pagination spec §2, §3): Pagination from 600, the rows' end below. The page,
+ * size, snapshot and filters live in the address (`initial` is what the server props read); the
+ * layout prefetched that page and the log's actors on a first load. The filters are the
+ * template's `filters` (a row above the table from 600, the Filter sheet below); the Target search is
+ * the head's.
  */
-export default function OrgAuditView() {
+export default function OrgAuditView({ initial }: { initial: PagedUrl<AuditFilters> }) {
   const ws = useWorkspace({ min: "admin", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <OrgAudit orgId={ws.orgId} />;
+  return <OrgAudit orgId={ws.orgId} initial={initial} />;
 }
 
-/**
- * The audit columns with their compact roles: the action leads, the time and the actor under it
- * (the compact subtitle follows the shared column order; the wide table is unchanged).
- */
-function useOrgAuditColumns(): Column<AuditEvent>[] {
-  const compact = { action: "title", actor: "subtitle", at: "subtitle", target: "hidden" } as const;
-  return useAuditColumns().map((c) => ({
-    ...c,
-    compact: compact[c.key as keyof typeof compact] ?? "hidden",
-  }));
-}
-
-function OrgAudit({ orgId }: { orgId: string }) {
+function OrgAudit({ orgId, initial }: { orgId: string; initial: PagedUrl<AuditFilters> }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("orgAudit");
   const nav = useOrgSettingsNav();
-  const columns = useOrgAuditColumns();
-  const read = usePageQuery(orgAuditQuery(orgId));
-  if (read.kind === "notFound") return <NotFound />;
-  if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
+  const columns = useAuditColumns();
+  const countOf = useAuditCount();
+  const p = usePagedQuery((args: PagedArgs<AuditFilters>) => orgAuditQuery(orgId, args), initial);
+  const aq = orgAuditActorsQuery(orgId);
+  const actors = useQuery({ ...aq, retryOnMount: retryOnMountOf(aq.queryKey) }).data;
+  const bar = useAuditFilterBar({
+    filters: p.filters,
+    setFilters: p.setFilters,
+    blank: AUDIT_BLANK,
+    actors,
+  });
+  if (p.state === "notFound") return <NotFound />;
+  if (p.state === "error") return <ErrorFrame reset={p.retry} />;
+  const count = countOf(p.answer);
   return (
     <SettingsPage
       header={{
         path: [...scope, pw("settings", "/settings/organization"), pw("audit")],
         title: t("title"),
         description: t("description"),
+        search: bar.search,
+        ...(count !== undefined ? { count } : {}),
       }}
       nav={nav}
       activeNav="audit"
+      filters={bar.controls}
+      filterCount={bar.count}
     >
-      {read.kind === "ready" ? (
-        <AuditTable orgId={orgId} first={read.data} />
+      {p.state === "ready" ? (
+        <AuditTable
+          label={t("title")}
+          query={p}
+          columns={columns}
+          bar={bar}
+          empty={{ title: t("empty"), hint: t("emptyHint") }}
+        />
       ) : (
         <DataTable<AuditEvent>
           label={t("title")}
@@ -71,25 +89,5 @@ function OrgAudit({ orgId }: { orgId: string }) {
         />
       )}
     </SettingsPage>
-  );
-}
-
-function AuditTable({ orgId, first }: { orgId: string; first: AuditPage }) {
-  const t = useTranslations("orgAudit");
-  const columns = useOrgAuditColumns();
-  const pages = useCursorPages(first, (after) => orgAuditQuery(orgId, after), auditSlice);
-  return (
-    <DataTable<AuditEvent>
-      label={t("title")}
-      columns={columns}
-      rows={pages.rows}
-      rowKey={(e) => e.id}
-      state="ready"
-      empty={{ title: t("empty"), hint: t("emptyHint") }}
-      onLoadMore={pages.loadMore}
-      hasMore={pages.next !== null}
-      loadingMore={pages.loadingMore}
-      loadMoreError={pages.error}
-    />
   );
 }

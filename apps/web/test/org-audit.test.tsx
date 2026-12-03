@@ -1,6 +1,7 @@
-// `/settings/audit`: the org's audit log (org admins, SettingsPage), newest first, Load more by
-// cursor; members get no access and read nothing; the org settings nav lists it for admins.
-import { cleanup, screen, within } from "@testing-library/react";
+// `/settings/audit`: the org's audit log (org admins, SettingsPage), newest first, read page by
+// page on a snapshot with the filter bar (table pagination spec §2, §3); members get no access and
+// read nothing; the org settings nav lists it for admins.
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -26,30 +27,50 @@ const template = (name: string) => document.querySelector(`[data-template="${nam
 const event = (id: string, action: string, actor: string | null, viaAgent = false) => ({
   id,
   at: T,
-  actor: actor === null ? null : { id: `a-${actor}`, name: actor, email: null },
+  actor: actor === null ? null : { id: `a-${actor}`, name: actor, email: null, avatarUrl: null },
   viaToken: false,
   viaAgent,
   action,
   target: `target-${id}`,
+  targetLabel: null,
+  targetDeleted: false,
 });
-const FIRST = {
-  events: [event("9", "org.settings_updated", "Grant", true), event("8", "org.created", null)],
-  next: "8",
+/** A page of the log as the kernel answers it. */
+const answer = (items: ReturnType<typeof event>[], over: Record<string, unknown> = {}) => ({
+  items,
+  page: 1,
+  size: 20,
+  total: items.length,
+  totalCapped: false,
+  asOf: "9",
+  newer: 0,
+  ...over,
+});
+const FIRST = answer(
+  [event("9", "org.settings_updated", "Grant", true), event("8", "org.created", null)],
+  { total: 21 },
+);
+const ACTORS = {
+  accounts: [{ id: "a-Grant", name: "Grant", email: null, avatarUrl: null }],
+  tokens: [],
+  truncated: false,
 };
-const SECOND = { events: [event("7", "extension.enabled", "Alice")], next: null };
 
-beforeEach(() => resetNavigation("/settings/audit"));
+beforeEach(() => {
+  resetNavigation("/settings/audit");
+  window.history.replaceState(null, "", "/settings/audit");
+});
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
 
 describe("/settings/audit (org admins)", () => {
-  it("lists the org's events from the hydrated cache, and 加载更多 appends the next page", async () => {
+  it("lists the org's events from the hydrated cache with no browser read; 下一页 reads page 2", async () => {
     const A = zh.admin.audit;
     const routes = {
-      [`GET ${O}/audit?limit=20`]: () => json(200, FIRST),
-      [`GET ${O}/audit?limit=20&after=8`]: () => json(200, SECOND),
+      [`GET ${O}/audit`]: () => json(200, FIRST),
+      [`GET ${O}/audit/actors`]: () => json(200, ACTORS),
     };
     const browser = expectNoFirstPaintFetch();
     await renderRouteWithCache("/settings/audit", routes, { locale: "zh", me: as("admin") });
@@ -61,22 +82,67 @@ describe("/settings/audit (org admins)", () => {
     expect(within(table).getByText(A.viaAgent)).toBeTruthy();
     expect(within(table).getByText(A.system)).toBeTruthy();
     expect(browser).toEqual([]);
-    // the nav marks Audit log
+    // the nav marks Audit log; the head counts the events; no Org filter on the org's page
     expect(screen.getByRole("link", { name: zh.connections.nav.audit })).toBeTruthy();
-    const calls = stubApi(routes);
-    await userEvent.setup().click(screen.getByRole("button", { name: "加载更多" }));
+    expect(screen.getByText("21")).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: A.filters.org })).toBeNull();
+    // Next reads page 2 under the snapshot
+    const calls = stubApi({
+      ...routes,
+      [`GET ${O}/audit?page=2&size=20&asOf=9`]: () =>
+        json(200, answer([event("7", "extension.enabled", "Alice")], { page: 2, total: 21 })),
+    });
+    await userEvent.setup().click(screen.getByRole("button", { name: /下一页/ }));
     expect(await within(table).findByText("Alice")).toBeTruthy();
     expect(within(table).getByText(A.actions.extensionEnabled)).toBeTruthy();
-    expect(within(table).getByText("Grant")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull();
-    expect(calls.map((c) => c.url)).toContain(`${O}/audit?limit=20&after=8`);
+    expect(window.location.search).toBe("?page=2&asOf=9");
+    expect(calls.every((c) => !c.url.includes("page=2") || c.url.includes("asOf=9"))).toBe(true);
+  });
+
+  it("自定义: two date fields; the days become the local midnights in the address", async () => {
+    const routes = {
+      [`GET ${O}/audit`]: () => json(200, FIRST),
+      [`GET ${O}/audit/actors`]: () => json(200, ACTORS),
+    };
+    await renderRouteWithCache("/settings/audit", routes, { locale: "en", me: as("admin") });
+    const calls = stubApi(routes);
+    const F = en.admin.audit.filters;
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("combobox", { name: F.time }));
+    await user.click(await screen.findByRole("option", { name: F.ranges.custom }));
+    expect(new URLSearchParams(window.location.search).get("range")).toBe("custom");
+    fireEvent.change(screen.getByLabelText(F.from), { target: { value: "2026-11-01" } });
+    fireEvent.change(screen.getByLabelText(F.to), { target: { value: "2026-11-30" } });
+    const address = new URLSearchParams(window.location.search);
+    const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    // the instant's local date and hour in the reader's zone
+    const local = (name: "from" | "to") => {
+      const ms = Date.parse(address.get(name) ?? "");
+      return new Intl.DateTimeFormat("en-CA", {
+        timeZone: zone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        hourCycle: "h23",
+      }).format(ms);
+    };
+    // `from` is the first day's midnight, `to` (exclusive) the midnight after the last day
+    expect(local("from")).toBe("2026-11-01, 00");
+    expect(local("to")).toBe("2026-12-01, 00");
+    expect((screen.getByLabelText(F.to) as HTMLInputElement).value).toBe("2026-11-30");
+    await vi.waitFor(() =>
+      expect(calls.some((c) => c.url.includes("to=") && c.url.includes("from="))).toBe(true),
+    );
   });
 
   it("an empty log is the table's empty state", async () => {
-    stubApi({ [`GET ${O}/audit`]: () => json(200, { events: [], next: null }) });
+    stubApi({
+      [`GET ${O}/audit`]: () => json(200, answer([], { asOf: "0" })),
+      [`GET ${O}/audit/actors`]: () => json(200, ACTORS),
+    });
     await renderRouteWithCache("/settings/audit", lastStubRoutes(), { locale: "en" });
     expect(await screen.findByText(en.orgAudit.empty)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 
   it("a member gets no access and reads no audit page", async () => {
@@ -91,8 +157,8 @@ describe("/settings/audit (org admins)", () => {
 
   it("an unknown action is shown as written", async () => {
     stubApi({
-      [`GET ${O}/audit`]: () =>
-        json(200, { events: [event("1", "org.future_thing", "Grant")], next: null }),
+      [`GET ${O}/audit`]: () => json(200, answer([event("1", "org.future_thing", "Grant")])),
+      [`GET ${O}/audit/actors`]: () => json(200, ACTORS),
     });
     await renderRouteWithCache("/settings/audit", lastStubRoutes(), { locale: "zh" });
     expect(await screen.findByText("org.future_thing")).toBeTruthy();

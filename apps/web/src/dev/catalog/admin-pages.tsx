@@ -15,10 +15,12 @@ import TrajectoriesView from "../../app/(app)/trajectories/view";
 import { pathLevel } from "../../components/shell/levels";
 import { type Session, SessionContext } from "../../components/shell/session";
 import type { AuditEvent, AuditPage } from "../../lib/admin";
+import { AUDIT_BLANK } from "../../lib/audit-filters";
 import type { EvalResultRow, EvalRun, EvalSet, EvalSetDetail } from "../../lib/evals";
 import type { OrgExtension } from "../../lib/extensions";
 import type { Invitation, Member } from "../../lib/members";
 import type { ServiceToken } from "../../lib/orgs";
+import { pagedArgsOf, pagedUrlOf } from "../../lib/paged-url";
 import { agentQuery } from "../../lib/query/agents";
 import { automationsQuery } from "../../lib/query/automations";
 import { orgExtensionsQuery } from "../../lib/query/channels";
@@ -30,7 +32,12 @@ import {
   evalSetsQuery,
 } from "../../lib/query/evals";
 import { membersQuery } from "../../lib/query/members";
-import { invitationsQuery, orgAuditQuery, serviceTokensQuery } from "../../lib/query/settings";
+import {
+  invitationsQuery,
+  orgAuditActorsQuery,
+  orgAuditQuery,
+  serviceTokensQuery,
+} from "../../lib/query/settings";
 import { meQuery } from "../../lib/query/shell";
 import { trajectoriesQuery, trajectoryFilters } from "../../lib/query/trajectories";
 import type { Me } from "../../lib/session";
@@ -96,28 +103,42 @@ const TOKENS: ServiceToken[] = [
   expiresAt: expiresAt as string | null,
 }));
 
-const ACTIONS = [
-  "member.role_changed",
-  "service_token.created",
-  "agent.updated",
-  "invitation.created",
-  "trajectory.viewed",
-  "extension.enabled",
+/**
+ * The org log's events: real kernel action names (so each shows its label), the target's id and
+ * the name the kernel resolves for it (null: a target the log cannot name), one deleted.
+ */
+const AUDIT_EVENTS: [action: string, target: string | null, label: string | null][] = [
+  ["org.member.role_changed", "acc_7f3a9c", "Mia Chen"],
+  ["org.service_token.created", "tok_51be02", "ci-deploy"],
+  ["agent.updated", "agt_2c91d4", "Support triage"],
+  ["org.invitation.created", "inv_0d77e1", null],
+  ["trajectory.viewed", "conv_93a0c5", null],
+  ["connector.deleted", "con_4e18b6", "Jira Cloud"],
+  ["plugin.org_installed", "pin_6a2f30", "GitHub"],
+  ["org.settings_updated", "org_acme", "Acme"],
 ];
 
 const AUDIT: AuditPage = {
-  events: ACTIONS.map(
-    (action, i): AuditEvent => ({
-      id: `e${i}`,
+  items: AUDIT_EVENTS.map(
+    ([action, target, targetLabel], i): AuditEvent => ({
+      id: String(100 - i),
       at: new Date(Date.parse(RECENT) - i * 3_600_000).toISOString(),
-      actor: { id: "a1", name: "Grant", email: "grant@example.com", avatarUrl: null },
+      actor:
+        i === 6 ? null : { id: "a1", name: "Grant", email: "grant@example.com", avatarUrl: null },
       viaToken: i === 1,
       viaAgent: i === 2,
       action,
-      target: i % 2 === 0 ? `target-${i}` : null,
+      target,
+      targetLabel,
+      targetDeleted: action === "connector.deleted",
     }),
   ),
-  next: null,
+  page: 1,
+  size: 20,
+  total: AUDIT_EVENTS.length,
+  totalCapped: false,
+  asOf: "100",
+  newer: 0,
 };
 
 const EXTENSIONS: OrgExtension[] = [
@@ -261,7 +282,12 @@ function seededAdmin(): QueryClient {
   qc.setQueryData(membersQuery(ORG).queryKey, { members: MEMBERS });
   qc.setQueryData(invitationsQuery(ORG).queryKey, { invitations: INVITATIONS });
   qc.setQueryData(serviceTokensQuery(ORG).queryKey, { tokens: TOKENS });
-  qc.setQueryData(orgAuditQuery(ORG).queryKey, AUDIT);
+  qc.setQueryData(orgAuditQuery(ORG, pagedArgsOf(pagedUrlOf({}, AUDIT_BLANK))).queryKey, AUDIT);
+  qc.setQueryData(orgAuditActorsQuery(ORG).queryKey, {
+    accounts: [{ id: "a1", name: "Grant", email: "grant@example.com", avatarUrl: null }],
+    tokens: [],
+    truncated: false,
+  });
   qc.setQueryData(automationsQuery(ORG, "all").queryKey, { items: AUTOMATIONS });
   qc.setQueryData(orgExtensionsQuery(ORG).queryKey, { extensions: EXTENSIONS });
   qc.setQueryData(trajectoriesQuery(ORG, trajectoryFilters("", "")).queryKey, {
@@ -306,7 +332,7 @@ function Page({ page }: { page: AdminPage }) {
     case "automations":
       return <AutomationSettingsView />;
     case "audit":
-      return <AuditView />;
+      return <AuditView initial={pagedUrlOf({}, AUDIT_BLANK)} />;
     case "extensions":
       return <ExtensionsView tab="all" />;
     case "trajectories":

@@ -1,4 +1,4 @@
-import { Button, DataTable, LinkButton, ObjectList } from "@capybara-hq/design";
+import { Button, LinkButton, ObjectList } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { LoadMore } from "../../components/cursor-pages";
 
@@ -38,7 +38,7 @@ export function Wrapper({ pages }: { pages: never }) {
 export function Fine({ more, t }: { more(): void; t(k: string): string }) {
   return (
     <>
-      <DataTable label="x" columns={[]} rows={[]} rowKey={() => ""} onLoadMore={more} hasMore />
+      <ObjectList label="x" onLoadMore={more} hasMore />
       <Button onClick={more}>{t("refresh")}</Button>
       <Button>{t("loadMoreHint.title")}</Button>
       <span>{t("loadMore")}</span>

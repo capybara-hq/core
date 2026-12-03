@@ -220,6 +220,15 @@
 .cb-settings-content > .cb-form-section + .cb-form-section {
   margin-top: 0;
 }
+/* A filtered section's field filters (SettingsPage `filters`): the row from 600, the Filter button
+   below, space.3 above the table they filter; the button sits on the column's edge. */
+.cb-settings-content .cb-list-filters,
+.cb-settings-content .cb-body-tools {
+  margin-bottom: calc(var(--cb-space-3) - var(--cb-space-6));
+}
+.cb-settings-content .cb-body-tools {
+  padding: 0;
+}
 @media (max-width: 840px) {
   .cb-settings-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -854,6 +863,31 @@ a.cb-item-list-title:hover {
 }
 
 /* ObjectList / ObjectRow (spec §6.17) */
+/* The field filters (ListPage `filters`, spec §5.1): from 600 one row that wraps when it is too
+   narrow, the controls space.2 apart and aligned to their bottoms, so a labelled Field, an
+   unlabelled Select and a ghost 清除筛选 button sit on one line. A Stack the page passes is one
+   item of the row. */
+.cb-list-filters:not(.cb-list-scope) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--cb-space-2);
+  min-width: 0;
+}
+/* A select in the row hugs its widest option up to 240 (the toolbar search's width, §6.6); a
+   longer value is cut with an ellipsis in the trigger, the open list still shows it whole. */
+.cb-list-filters .cb-select-root {
+  max-width: 240px;
+}
+/* Below 600 they are in the Filter bottom sheet: one control per line, at the sheet's width (a
+   Stack row the page passes stacks too). */
+.cb-body-filter-fields,
+.cb-body-filter-fields > .cb-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--cb-space-3);
+}
 /* A second row of view tabs above an object list (ListPage `filters`). */
 .cb-list-filters .cb-tabs {
   border-bottom: 0;

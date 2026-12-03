@@ -12,6 +12,7 @@ import {
   listAdminOrgs,
   listOutboxDead,
   listPlatformAudit,
+  listPlatformAuditActors,
 } from "../admin";
 import {
   getAdminExtension,
@@ -20,6 +21,7 @@ import {
   listExtensionOrgOverrides,
 } from "../admin-extensions";
 import { getPlatformInbox, getPlatformInboxCount } from "../admin-inbox";
+import { PLATFORM_AUDIT_BLANK, type PlatformAuditFilters } from "../audit-filters";
 import {
   getCatalogItem,
   getStagedImport,
@@ -33,6 +35,7 @@ import {
 import { listLoginSources } from "../login-sources";
 import { getAdminModels, listAdminPurposes } from "../models";
 import { listAdminOrgNetworkAllowances } from "../org-network";
+import { type PagedArgs, pagedArgsOf, pagedUrlOf } from "../paged-url";
 import { listPlatformIcons } from "../platform-icons";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
@@ -86,15 +89,28 @@ export const adminUsageQuery = (tz: string) =>
   defineQuery({ key: d().adminUsage(tz), fn: () => getAdminUsage(tz), freshness: "deployment" });
 
 /**
- * A page of the platform audit log: the newest (`after` omitted) or the one after a cursor. Its
- * class is `deployment`; the platform writes the console makes (settings, accounts, marketplaces,
- * plugins and components, extensions, models) list `keys.deployment().platformAuditAll()` in
- * their invalidations, so the log shows the action at once; writes made elsewhere show within 30 s.
+ * A page of the platform audit log under its filters (table pagination spec §2.3; `usePagedQuery`
+ * reads it). Its class is `deployment`; the platform writes the console makes (settings, accounts,
+ * marketplaces, plugins and components, extensions, models) list
+ * `keys.deployment().platformAuditAll()` in their invalidations, so the log shows the action at
+ * once; writes made elsewhere show within 30 s (or as the new-rows line).
  */
-export const platformAuditQuery = (after?: string) =>
+export const platformAuditQuery = (args: PagedArgs<PlatformAuditFilters>) =>
   defineQuery({
-    key: d().platformAudit(after),
-    fn: () => listPlatformAudit(after),
+    key: d().platformAudit(args),
+    fn: () => listPlatformAudit(args),
+    freshness: "deployment",
+  });
+
+/** The first page of the platform's own log, unfiltered (the admin overview's Recent platform operations). */
+export const platformAuditFirstPage = (): PagedArgs<PlatformAuditFilters> =>
+  pagedArgsOf(pagedUrlOf({}, PLATFORM_AUDIT_BLANK));
+
+/** Who acted in the platform's log (`orgId` "") or an org's: the Actor filter's options. */
+export const platformAuditActorsQuery = (orgId: string) =>
+  defineQuery({
+    key: d().platformAuditActors(orgId),
+    fn: () => listPlatformAuditActors(orgId),
     freshness: "deployment",
   });
 

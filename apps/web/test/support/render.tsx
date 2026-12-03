@@ -16,6 +16,7 @@ import { withProductName } from "../../src/i18n/product";
 import { ExternalAuthProvider } from "../../src/lib/external-auth";
 import { makeQueryClient } from "../../src/lib/query/client";
 import type { Me } from "../../src/lib/session";
+import { trackTestQueryClient } from "./clients";
 import { Link } from "./navigation";
 
 export const ME: Me = {
@@ -48,7 +49,7 @@ type PageOpts = {
  * retry of a 5xx still happens, at once).
  */
 export function testQueryClient(): QueryClient {
-  const client = makeQueryClient();
+  const client = trackTestQueryClient(makeQueryClient());
   client.setDefaultOptions({
     ...client.getDefaultOptions(),
     queries: { ...client.getDefaultOptions().queries, retryDelay: 0 },

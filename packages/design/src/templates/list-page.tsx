@@ -17,6 +17,7 @@ import {
   Tabs,
 } from "../display/index";
 import { useDesignT } from "../provider";
+import { WideFilters } from "../shell/field-filters";
 import {
   ActionRow,
   type ActionRowProps,
@@ -397,7 +398,7 @@ export function ListPage({
               }
             />
           ) : hasFilters ? (
-            <ClassForms compact={null} wide={<div className="cb-list-filters">{filters}</div>} />
+            <WideFilters filters={filters} />
           ) : null}
           {content}
         </WithStats>

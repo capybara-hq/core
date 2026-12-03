@@ -401,8 +401,21 @@ describe("a kernel with db.rls enforce", () => {
     expect(res.statusCode).toBe(404);
   });
 
+  it("serves an org's audit log, its labels and actors in the org's scope", async () => {
+    const res = await aliceReq({
+      method: "GET",
+      url: `/api/v1/orgs/${ORG_A}/audit?size=100&q=rls`,
+    });
+    expect(res.statusCode).toBe(200);
+    const body = JSON.stringify(res.json());
+    expect(body).not.toContain("rls.b");
+    expect(body).not.toContain("rls.platform");
+    const actors = await aliceReq({ method: "GET", url: `/api/v1/orgs/${ORG_A}/audit/actors` });
+    expect(actors.statusCode).toBe(200);
+  });
+
   it("serves a super admin route across orgs through the platform scope", async () => {
-    const platform = await root({ method: "GET", url: "/api/v1/admin/audit?limit=100" });
+    const platform = await root({ method: "GET", url: "/api/v1/admin/audit?size=100" });
     expect(platform.statusCode).toBe(200);
     expect(JSON.stringify(platform.json())).toContain("rls.platform");
     // a super admin reads any org's events through the platform route
@@ -410,7 +423,7 @@ describe("a kernel with db.rls enforce", () => {
       [ORG_A, "rls.a"],
       [ORG_B, "rls.b"],
     ] as const) {
-      const res = await root({ method: "GET", url: `/api/v1/admin/audit?orgId=${org}&limit=100` });
+      const res = await root({ method: "GET", url: `/api/v1/admin/audit?orgId=${org}&size=100` });
       expect(res.statusCode).toBe(200);
       expect(JSON.stringify(res.json())).toContain(action);
     }

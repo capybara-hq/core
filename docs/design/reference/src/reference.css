@@ -1437,6 +1437,32 @@ textarea {
 .r-pagination > span {
   flex: 1;
 }
+/* A table read page by page (design spec §6.6 "Pages"): the table, then Pagination space.3 under
+   it; a page in flight dims the rows under a 2px accent bar along the panel's top. */
+.r-table-paged {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cb-space-3);
+}
+.r-table-paged-panel {
+  position: relative;
+}
+.r-table-paged[data-loading="true"] tbody {
+  opacity: 0.5;
+}
+.r-table-loading-bar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  height: 2px;
+  background: var(--cb-accent);
+}
+.r-pagination-size {
+  width: auto;
+  flex: none;
+}
 
 /* ── Form sections ───────────────────────────────────────────────────────── */
 

@@ -1,5 +1,10 @@
 import { type JSX, type KeyboardEvent, useId, useLayoutEffect, useRef, useState } from "react";
-import { ConvMenu, type ConvMenuEntry, MENU_FILTER_THRESHOLD } from "../conversation/menu";
+import {
+  ConvMenu,
+  type ConvMenuEntry,
+  type ConvMenuItem,
+  MENU_FILTER_THRESHOLD,
+} from "../conversation/menu";
 import { Avatar } from "../display/avatar";
 import { Icon } from "../icons/icon";
 import { useHaptics } from "../native";
@@ -19,6 +24,24 @@ export type SelectOption = {
    */
   person?: { avatarUrl: string | null };
 };
+
+/**
+ * A titled group of options (spec §6.2 "Option groups"): the list draws the title, small and
+ * muted, over its options; the title is not an option (never picked, skipped by the arrows and
+ * the typeahead), the filter matches it as well as the labels (a matching title keeps the whole
+ * group), and the compact sheet draws one group per title. A whole-group choice ("All plugin actions")
+ * is an ordinary first option of the group, given by the caller.
+ */
+export type SelectOptionGroup = { group: string; options: SelectOption[] };
+
+/** One entry of `SelectProps.options`: an option, or a titled group of options. */
+export type SelectEntry = SelectOption | SelectOptionGroup;
+
+const isGroup = (e: SelectEntry): e is SelectOptionGroup => "group" in e;
+
+/** Every option of the entries, in order (the groups' options in place). */
+const flatOptions = (entries: SelectEntry[]): SelectOption[] =>
+  entries.flatMap((e) => (isGroup(e) ? e.options : [e]));
 
 /** The 16 circle avatar of an option's person. */
 function optionAvatar(o: SelectOption) {
@@ -41,7 +64,8 @@ export type SelectChangeEvent = {
 };
 
 export type SelectProps = {
-  options: SelectOption[];
+  /** The options, plain or in titled groups ({@link SelectOptionGroup}); values are unique across groups. */
+  options: SelectEntry[];
   /** The chosen value (controlled); `defaultValue` for an uncontrolled one (default: the first option). */
   value?: string | undefined;
   defaultValue?: string | undefined;
@@ -76,7 +100,7 @@ export type SelectProps = {
  * A `Field` names it through its label (`label[for]` reaches the button).
  */
 export function Select({
-  options,
+  options: entries,
   value,
   defaultValue,
   onChange,
@@ -96,6 +120,7 @@ export function Select({
   "aria-required": ariaRequired,
 }: SelectProps): JSX.Element {
   const step = useDensity(density);
+  const options = flatOptions(entries);
   const autoId = useId();
   const triggerId = id ?? `${autoId}-select`;
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -236,7 +261,7 @@ export function Select({
     </button>
   );
 
-  const entries: ConvMenuEntry[] = options.map((o) => ({
+  const item = (o: SelectOption): ConvMenuItem => ({
     kind: "item",
     id: o.value,
     label: o.label,
@@ -244,17 +269,33 @@ export function Select({
     checked: o === chosen,
     ...(o.disabled ? { disabled: true } : {}),
     onSelect: () => pick(o.value),
-  }));
+  });
+  const menuEntries: ConvMenuEntry[] = entries.map((e) =>
+    isGroup(e) ? { kind: "group", label: e.group, items: e.options.map(item) } : item(e),
+  );
 
+  // The sheet's groups: a run of plain options is one untitled group, each titled group its own;
+  // the search keeps a group whole when its title matches, else its matching options.
   const needle = query.trim().toLowerCase();
-  const sheetOptions = options
-    .filter((o) => !needle || o.label.toLowerCase().includes(needle))
-    .map((o) => ({
-      id: o.value,
-      label: o.label,
-      checked: o === chosen,
-      ...(o.disabled ? { disabled: true } : {}),
-    }));
+  const hit = (o: SelectOption) => !needle || o.label.toLowerCase().includes(needle);
+  const sheetGroups: { title?: string; options: SelectOption[] }[] = [];
+  for (const e of entries) {
+    if (isGroup(e)) {
+      const kept =
+        needle && e.group.toLowerCase().includes(needle) ? e.options : e.options.filter(hit);
+      if (kept.length > 0) sheetGroups.push({ title: e.group, options: kept });
+    } else if (hit(e)) {
+      const prev = sheetGroups[sheetGroups.length - 1];
+      if (prev && prev.title === undefined) prev.options.push(e);
+      else sheetGroups.push({ options: [e] });
+    }
+  }
+  const sheetOption = (o: SelectOption) => ({
+    id: o.value,
+    label: o.label,
+    checked: o === chosen,
+    ...(o.disabled ? { disabled: true } : {}),
+  });
 
   return (
     <div className="cb-select-root">
@@ -262,7 +303,7 @@ export function Select({
           on compact the menu stays closed and its open request opens the sheet */}
       <ConvMenu
         trigger={trigger}
-        entries={entries}
+        entries={menuEntries}
         anchored
         listbox
         {...(listName.labelledBy ? { labelledBy: listName.labelledBy } : {})}
@@ -297,21 +338,23 @@ export function Select({
               onChange={(e) => setQuery(e.target.value)}
             />
           ) : null}
-          {sheetOptions.length === 0 ? (
+          {sheetGroups.length === 0 ? (
             <div className="cb-cmenu-empty" data-part="select-sheet-empty">
               {t("menu.noMatch")}
             </div>
           ) : (
-            <SheetGroup>
-              <SheetOptionList
-                label={title}
-                options={sheetOptions}
-                onPick={(v) => {
-                  pick(v);
-                  closeSheet();
-                }}
-              />
-            </SheetGroup>
+            sheetGroups.map((g, i) => (
+              <SheetGroup key={g.title ?? `plain-${i}`} {...(g.title ? { heading: g.title } : {})}>
+                <SheetOptionList
+                  label={g.title ?? title}
+                  options={g.options.map(sheetOption)}
+                  onPick={(v) => {
+                    pick(v);
+                    closeSheet();
+                  }}
+                />
+              </SheetGroup>
+            ))
           )}
         </BottomSheet>
       ) : null}

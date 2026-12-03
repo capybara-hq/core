@@ -640,11 +640,24 @@ describe("组织 HTTP", () => {
 
 // The org audit log over HTTP (`GET /api/v1/orgs/:orgId/audit`) and the super admin's `orgId`
 // filter on `GET /api/v1/admin/audit`: scoping (an org admin reads only their org; members are
-// refused, non-members get 404), keyset paging, the action prefix, never `detail`.
+// refused, non-members get 404), page numbers on a snapshot (table pagination spec §2.3), the
+// filters, never `detail`; and the actor options (`…/audit/actors`).
 
 type Page = {
-  events: { id: string; action: string; target: string | null; actor: unknown }[];
-  next: string | null;
+  items: {
+    id: string;
+    action: string;
+    target: string | null;
+    targetLabel: string | null;
+    targetDeleted: boolean;
+    actor: unknown;
+  }[];
+  page: number;
+  size: number;
+  total: number;
+  totalCapped: boolean;
+  asOf: string;
+  newer: number;
 };
 
 /** Two orgs, A (owned by `owner`) and B (owned by `bob`), each with its own audited rows. */
@@ -668,36 +681,60 @@ async function twoOrgs() {
 }
 
 describe("GET /api/v1/orgs/:orgId/audit", () => {
-  it("an org admin reads only their org, newest first, keyset paged, never detail", async () => {
+  it("an org admin reads only their org, newest first, paged on a snapshot, never detail", async () => {
     const { orgA } = await twoOrgs();
     const { req: admin } = await memberAs(orgA, "admin", "ada");
     const all = (
-      await admin({ method: "GET", url: `/api/v1/orgs/${orgA}/audit?limit=100` })
+      await admin({ method: "GET", url: `/api/v1/orgs/${orgA}/audit?size=100` })
     ).json() as Page;
-    const targets = all.events.map((e) => e.target);
+    const targets = all.items.map((e) => e.target);
     expect(targets).not.toContain("b-only");
     // the seeded rows, newest first, among the org's own (org.created, the admin's membership)
     expect(targets.filter((x) => x?.startsWith("a-"))).toEqual(["a-4", "a-3", "a-2", "a-1", "a-0"]);
-    expect(all.next).toBeNull();
+    expect(all).toMatchObject({ page: 1, size: 100, total: all.items.length, newer: 0 });
     expect(JSON.stringify(all)).not.toMatch(/secretField|"detail"/);
-    // keyset paging gives the same rows
+    // the org's own name labels org.created; its creator's name labels the membership
+    expect(all.items.find((e) => e.action === "org.created")).toMatchObject({
+      targetLabel: "org-a",
+      targetDeleted: false,
+    });
+    // page numbers on the snapshot give the same rows, while a new row arrives
+    await audit(db, { orgId: orgA, action: "org.settings_updated", target: "a-new" });
     const seen: string[] = [];
-    let after: string | null | undefined;
-    do {
-      const q = after === undefined ? "" : `&after=${after}`;
-      const res = await admin({ method: "GET", url: `/api/v1/orgs/${orgA}/audit?limit=2${q}` });
+    for (let page = 1; seen.length < all.total; page++) {
+      const res = await admin({
+        method: "GET",
+        url: `/api/v1/orgs/${orgA}/audit?size=20&page=${page}&asOf=${all.asOf}`,
+      });
       expect(res.statusCode).toBe(200);
-      const page = res.json() as Page;
-      expect(page.events.length).toBeLessThanOrEqual(2);
-      seen.push(...page.events.map((e) => e.id));
-      after = page.next;
-    } while (after !== null);
-    expect(seen).toEqual(all.events.map((e) => e.id));
-    // the action prefix
+      const p = res.json() as Page;
+      expect(p).toMatchObject({ total: all.total, asOf: all.asOf, newer: 1 });
+      seen.push(...p.items.map((e) => e.id));
+      if (p.items.length < 20) break;
+    }
+    expect(seen).toEqual(all.items.map((e) => e.id));
+    // the action prefix and the target filter
     const filtered = (
       await admin({ method: "GET", url: `/api/v1/orgs/${orgA}/audit?action=org.settings_` })
     ).json() as Page;
-    expect(filtered.events.map((e) => e.target)).toEqual(["a-4", "a-3", "a-2", "a-1", "a-0"]);
+    expect(filtered.items.map((e) => e.target)).toEqual([
+      "a-new",
+      "a-4",
+      "a-3",
+      "a-2",
+      "a-1",
+      "a-0",
+    ]);
+    const byTarget = (
+      await admin({ method: "GET", url: `/api/v1/orgs/${orgA}/audit?q=a-3` })
+    ).json() as Page;
+    expect(byTarget.items.map((e) => e.target)).toEqual(["a-3"]);
+    // the actor options: the owner and the admin's own membership by the owner
+    const actors = (
+      await admin({ method: "GET", url: `/api/v1/orgs/${orgA}/audit/actors` })
+    ).json() as { accounts: { id: string; name: string | null }[]; tokens: unknown[] };
+    expect(actors.accounts.map((x) => x.id)).toContain(owner.id);
+    expect(actors.tokens).toEqual([]);
   });
 
   it("org A's admin cannot read org B (404); a member or guest is refused (403)", async () => {
@@ -730,12 +767,37 @@ describe("GET /api/v1/orgs/:orgId/audit", () => {
     expect((res.json() as { error: { message: string } }).error.message).toMatch(/Service tokens/);
   });
 
-  it("a bad cursor or action is 400", async () => {
+  it("a bad snapshot, action, size or page is 400", async () => {
     const { a, orgA } = await twoOrgs();
-    for (const q of ["after=abc", "action=Org%25", "limit=0"]) {
+    for (const q of [
+      "asOf=abc",
+      "action=Org%25",
+      "size=0",
+      "size=30",
+      "page=0",
+      "page=101&size=100",
+      "from=yesterday",
+      "actor=a%20b",
+    ]) {
       const res = await a({ method: "GET", url: `/api/v1/orgs/${orgA}/audit?${q}` });
       expect(res.statusCode, q).toBe(400);
+      expect(errCode(res), q).toBe("validation_failed");
     }
+    const past = await a({ method: "GET", url: `/api/v1/orgs/${orgA}/audit?page=101&size=100` });
+    expect((past.json() as { error: { message: string } }).error.message).toMatch(
+      /narrow the filters/,
+    );
+  });
+
+  it("the actor options are for org admins only", async () => {
+    const { a, orgA, orgB } = await twoOrgs();
+    expect((await a({ method: "GET", url: `/api/v1/orgs/${orgB}/audit/actors` })).statusCode).toBe(
+      404,
+    );
+    const { req } = await memberAs(orgA, "member", "m-actors");
+    expect(
+      (await req({ method: "GET", url: `/api/v1/orgs/${orgA}/audit/actors` })).statusCode,
+    ).toBe(403);
   });
 });
 
@@ -753,18 +815,28 @@ describe("GET /api/v1/admin/audit?orgId=", () => {
     const ofB = (
       await root({ method: "GET", url: `/api/v1/admin/audit?orgId=${orgB}` })
     ).json() as Page;
-    expect(ofB.events.map((e) => e.target)).toEqual(["b-only", orgB]);
+    expect(ofB.items.map((e) => e.target)).toEqual(["b-only", orgB]);
     const ofA = (
-      await root({ method: "GET", url: `/api/v1/admin/audit?orgId=${orgA}&limit=2` })
+      await root({ method: "GET", url: `/api/v1/admin/audit?orgId=${orgA}&action=org.settings_` })
     ).json() as Page;
-    expect(ofA.events.map((e) => e.target)).toEqual(["a-4", "a-3"]);
-    expect(ofA.next).not.toBeNull();
+    expect(ofA.items.map((e) => e.target)).toEqual(["a-4", "a-3", "a-2", "a-1", "a-0"]);
     const platform = (await root({ method: "GET", url: "/api/v1/admin/audit" })).json() as Page;
-    expect(platform.events.map((e) => e.target)).not.toContain("b-only");
-    expect(platform.events.map((e) => e.action)).toContain("account.created");
+    expect(platform.items.map((e) => e.target)).not.toContain("b-only");
+    expect(platform.items.map((e) => e.action)).toContain("account.created");
+    // the actor options of one org, and of the platform
+    const actorsA = (
+      await root({ method: "GET", url: `/api/v1/admin/audit/actors?orgId=${orgA}` })
+    ).json() as { accounts: { id: string }[] };
+    expect(actorsA.accounts.map((x) => x.id)).toContain(owner.id);
+    const actorsB = (
+      await root({ method: "GET", url: `/api/v1/admin/audit/actors?orgId=${orgB}` })
+    ).json() as { accounts: { id: string }[] };
+    expect(actorsB.accounts.map((x) => x.id)).not.toContain(owner.id);
+    expect((await root({ method: "GET", url: "/api/v1/admin/audit/actors" })).statusCode).toBe(200);
     // not for an org admin
     const a = await session("owner");
     const res = await a({ method: "GET", url: `/api/v1/admin/audit?orgId=${orgA}` });
     expect(res.statusCode).toBe(403);
+    expect((await a({ method: "GET", url: "/api/v1/admin/audit/actors" })).statusCode).toBe(403);
   });
 });

@@ -61,8 +61,10 @@ import {
   LIST_PAGE_FIXTURE,
   LONG_MODELS_FIXTURE,
   PAGE_HEADER_FIXTURE,
+  PAGED_TABLE_FIXTURE,
   PERSON_AVATAR_FIXTURE,
   SELECT_FIXTURE,
+  SELECT_GROUPS_FIXTURE,
   SELECT_PERSON_FIXTURE,
   TABLE_HOVER_ROW,
   TABLE_SELECTED_ROW,
@@ -303,6 +305,17 @@ function selectBlocks(): ReactNode {
       <RefBlock id="select-long" width={720} height={440} pad itemWidth={320}>
         <SelectField state="long" />
       </RefBlock>
+      {/* option groups (spec §6.2): each title in the menu-label look over its options */}
+      <RefBlock id="select-groups" width={720} height={300} pad itemWidth={320}>
+        <Field label={SELECT_GROUPS_FIXTURE.label}>
+          <Select
+            options={SELECT_GROUPS_FIXTURE.options}
+            value={SELECT_GROUPS_FIXTURE.value}
+            onChange={noop}
+            referenceOpen
+          />
+        </Field>
+      </RefBlock>
     </>
   );
 }
@@ -486,6 +499,30 @@ function ConnectorTable({
   );
 }
 
+/** The connector table read page by page (spec §6.6 "Pages"), five rows of page 2. */
+function PagedConnectorTable({ variant }: { variant?: "capped" | "loading" }) {
+  const P = PAGED_TABLE_FIXTURE;
+  return (
+    <DataTable<FixtureConnectorRow>
+      label={LIST_PAGE_FIXTURE.title}
+      columns={COLUMNS}
+      rows={LIST_PAGE_FIXTURE.rows.slice(0, 5)}
+      rowKey={(r) => r.id}
+      rowHeight="roomy"
+      rowMenu={() => [{ label: "编辑", onSelect: noop }]}
+      paging={{
+        page: variant === "capped" ? P.capped.page : P.page,
+        size: P.size,
+        total: variant === "capped" ? P.capped.total : P.total,
+        ...(variant === "capped" ? { totalCapped: true, hasNext: true } : {}),
+        ...(variant === "loading" ? { loading: true } : {}),
+        onPage: noop,
+        onSize: noop,
+      }}
+    />
+  );
+}
+
 function tableBlocks(): ReactNode {
   return (
     <>
@@ -511,6 +548,16 @@ function tableBlocks(): ReactNode {
       {/* Phones: measured in a 390 window, where the rows stack (spec §6.6, §9.3). */}
       <RefBlock id="table-narrow" width={390}>
         <ConnectorTable rows={3} />
+      </RefBlock>
+      {/* Pages (spec §6.6 "Pages"): Pagination under the rows, the capped count, a page in flight */}
+      <RefBlock id="table-paged" width={LIST}>
+        <PagedConnectorTable />
+      </RefBlock>
+      <RefBlock id="table-paged-capped" width={LIST}>
+        <PagedConnectorTable variant="capped" />
+      </RefBlock>
+      <RefBlock id="table-paged-loading" width={LIST}>
+        <PagedConnectorTable variant="loading" />
       </RefBlock>
     </>
   );

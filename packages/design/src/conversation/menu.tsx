@@ -23,36 +23,39 @@ import { SIZES } from "../tokens";
 // More, the composer pickers and the right panel's switcher. Unlike the generic Menu they carry
 // icons, group labels, tags and a closing note, and can be drawn open in place (the reference set).
 
+/** A choosable row of a conversation menu (or a Select's option). */
+export type ConvMenuItem = {
+  kind: "item";
+  id: string;
+  label: string;
+  /** An icon before the label, or a node (a type badge). */
+  icon?: IconName | ReactNode;
+  /** A tag after the label ("agent default"). */
+  tag?: string;
+  /** More text the filter matches besides the label (a model's provider name). */
+  keywords?: string;
+  /**
+   * A sentence under the label and tag (a permission profile's explanation): the item grows
+   * to two lines and takes it as its accessible description.
+   */
+  description?: string;
+  /** An attention mark after the tag, as a `warn` Badge ("Open"). */
+  badge?: string;
+  /** The badge's tone: `fail` for a danger mark; default `warn`. */
+  badgeTone?: "default" | "warn" | "fail";
+  /** A choice of a set: a `menuitemradio` with `aria-checked` and a `check` at its end. */
+  checked?: boolean;
+  /** Draw the `check` at the end of the checked item (default true; the panel switcher omits it). */
+  checkMark?: boolean;
+  /** Draw a trailing chevron for an action that opens another screen. */
+  chevron?: boolean;
+  tone?: "fail";
+  disabled?: boolean;
+  onSelect(): void;
+};
+
 export type ConvMenuEntry =
-  | {
-      kind: "item";
-      id: string;
-      label: string;
-      /** An icon before the label, or a node (a type badge). */
-      icon?: IconName | ReactNode;
-      /** A tag after the label ("agent 默认"). */
-      tag?: string;
-      /** More text the filter matches besides the label (a model's provider name). */
-      keywords?: string;
-      /**
-       * A sentence under the label and tag (a permission profile's explanation): the item grows
-       * to two lines and takes it as its accessible description.
-       */
-      description?: string;
-      /** An attention mark after the tag, as a `warn` Badge ("开放"). */
-      badge?: string;
-      /** The badge's tone: `fail` for a danger mark; default `warn`. */
-      badgeTone?: "default" | "warn" | "fail";
-      /** A choice of a set: a `menuitemradio` with `aria-checked` and a `check` at its end. */
-      checked?: boolean;
-      /** Draw the `check` at the end of the checked item (default true; the panel switcher omits it). */
-      checkMark?: boolean;
-      /** Draw a trailing chevron for an action that opens another screen. */
-      chevron?: boolean;
-      tone?: "fail";
-      disabled?: boolean;
-      onSelect(): void;
-    }
+  | ConvMenuItem
   | {
       kind: "label";
       label: string;
@@ -69,6 +72,16 @@ export type ConvMenuEntry =
       icon?: IconName;
       items: { id: string; label: string; checked?: boolean; disabled?: boolean }[];
       onSelect(id: string): void;
+    }
+  | {
+      /**
+       * A titled group of items (a Select's option group, spec §6.2): a `group` named by its
+       * title, drawn as a group label over its items. The title is no item: the arrows and the
+       * typeahead skip it; the filter keeps the whole group when its title matches.
+       */
+      kind: "group";
+      label: string;
+      items: ConvMenuItem[];
     }
   | { kind: "separator" }
   | { kind: "note"; text: string };
@@ -181,23 +194,26 @@ export function menuPlacement(i: MenuPlacementInput): {
 
 /**
  * The entries a filter query keeps (case-insensitive substring of the label or of the item's
- * `keywords`): the matching items,
- * each group label that still heads a match, and the notes; separators drop while filtering. An
- * empty query keeps everything.
+ * `keywords`): the matching items, each group label that still heads a match, each `group` with
+ * its matching items (all of them when its title matches), and the notes; separators drop while
+ * filtering. An empty query keeps everything.
  */
 export function filterMenuEntries(entries: ConvMenuEntry[], query: string): ConvMenuEntry[] {
   const q = query.trim().toLocaleLowerCase();
   if (q === "") return entries;
+  const hit = (e: ConvMenuItem) =>
+    e.label.toLocaleLowerCase().includes(q) ||
+    (e.keywords?.toLocaleLowerCase().includes(q) ?? false);
   const out: ConvMenuEntry[] = [];
   let label: ConvMenuEntry | null = null;
   for (const e of entries) {
     if (e.kind === "label") label = e;
     else if (e.kind === "note") out.push(e);
-    else if (
-      e.kind === "item" &&
-      (e.label.toLocaleLowerCase().includes(q) ||
-        (e.keywords?.toLocaleLowerCase().includes(q) ?? false))
-    ) {
+    else if (e.kind === "group") {
+      // a group whose title matches keeps all its items; otherwise its matching ones
+      const items = e.label.toLocaleLowerCase().includes(q) ? e.items : e.items.filter(hit);
+      if (items.length > 0) out.push({ ...e, items });
+    } else if (e.kind === "item" && hit(e)) {
       if (label !== null) {
         out.push(label);
         label = null;
@@ -209,7 +225,10 @@ export function filterMenuEntries(entries: ConvMenuEntry[], query: string): Conv
 }
 
 const isIconName = (x: unknown): x is IconName => typeof x === "string";
-const itemCount = (entries: ConvMenuEntry[]) => entries.filter((e) => e.kind === "item").length;
+/** The items of the entries, those inside groups included. */
+const itemsOf = (entries: ConvMenuEntry[]): ConvMenuItem[] =>
+  entries.flatMap((e) => (e.kind === "item" ? [e] : e.kind === "group" ? e.items : []));
+const itemCount = (entries: ConvMenuEntry[]) => itemsOf(entries).length;
 
 function Entry({
   e,
@@ -254,6 +273,8 @@ function Entry({
       );
     case "segments":
       return <Segments e={e} />;
+    case "group":
+      return <Group e={e} noteId={noteId} title={title} listbox={listbox} />;
     case "separator":
       return <RM.Separator className="cb-cmenu-sep" />;
     case "note":
@@ -305,6 +326,41 @@ function Entry({
         </RM.Item>
       );
   }
+}
+
+/**
+ * A titled group of items: a `group` (Radix's) named by its title, the title a menu label (not an
+ * item: the roving focus and the typeahead skip it), then its items.
+ */
+function Group({
+  e,
+  noteId,
+  title,
+  listbox,
+}: {
+  e: Extract<ConvMenuEntry, { kind: "group" }>;
+  noteId: string;
+  title?: boolean | undefined;
+  listbox?: boolean | undefined;
+}): JSX.Element {
+  const id = useId();
+  return (
+    <RM.Group className="cb-cmenu-group" data-part="menu-group" aria-labelledby={id}>
+      <RM.Label id={id} className="cb-cmenu-label" data-part="menu-label">
+        {e.label}
+      </RM.Label>
+      {e.items.map((it, i) => (
+        <Entry
+          key={it.id}
+          e={it}
+          i={i}
+          noteId={noteId}
+          {...(title ? { title } : {})}
+          {...(listbox ? { listbox } : {})}
+        />
+      ))}
+    </RM.Group>
+  );
 }
 
 /**
@@ -422,7 +478,7 @@ export function isPlainConvMenu(entries: readonly ConvMenuEntry[]): boolean {
 const entryKey = (e: ConvMenuEntry, i: number) =>
   e.kind === "item"
     ? e.id
-    : e.kind === "label" || e.kind === "segments"
+    : e.kind === "label" || e.kind === "segments" || e.kind === "group"
       ? `${e.kind[0]}${i}:${e.label}`
       : `${e.kind[0]}${i}`;
 
@@ -637,16 +693,14 @@ function AnchoredContent({
   const shown = filterable ? filterMenuEntries(entries, query) : entries;
   // notes and segments (the mode menu's effort) stay in view under the scrolling list; a note
   // before the first item (the mode menu's notice) leads the list instead
-  const firstEntryItem = entries.findIndex((e) => e.kind === "item");
+  const firstEntryItem = entries.findIndex((e) => e.kind === "item" || e.kind === "group");
   const leading = (e: ConvMenuEntry) =>
     e.kind === "note" && firstEntryItem >= 0 && entries.indexOf(e) < firstEntryItem;
   const body = shown.filter((e) => leading(e) || (e.kind !== "note" && e.kind !== "segments"));
   const footer = entries
     .map((e, i) => [e, i] as const)
     .filter(([e]) => (e.kind === "note" && !leading(e)) || e.kind === "segments");
-  const matches = body.filter(
-    (e): e is Extract<ConvMenuEntry, { kind: "item" }> => e.kind === "item",
-  );
+  const matches = itemsOf(body);
 
   // Before the first paint: measure the natural height, pick the side, and scroll the list to
   // the checked item.

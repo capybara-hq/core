@@ -1,5 +1,5 @@
 import { Field, Grid, Input, Kbd, Select, Slider, Stepper, Textarea } from "@capybara-hq/design";
-import { LONG_MODELS_FIXTURE } from "@capybara-hq/design/fixtures";
+import { LONG_MODELS_FIXTURE, SELECT_GROUPS_FIXTURE } from "@capybara-hq/design/fixtures";
 import { useState } from "react";
 import { FORM_MODELS, FORM_PROMPT } from "../fixtures";
 import { Section } from "../frame";
@@ -38,6 +38,12 @@ export function InputsSection() {
         </Field>
         <Field label="模型" help="Select · 100 项：筛选、限高">
           <Select options={LONG_OPTIONS} defaultValue={LONG_MODELS_FIXTURE.selected} />
+        </Field>
+        <Field label="操作" help="Select · 分组（打开态见 /dev/ui/reference/select）">
+          <Select
+            options={SELECT_GROUPS_FIXTURE.options}
+            defaultValue={SELECT_GROUPS_FIXTURE.value}
+          />
         </Field>
         <Field label="备用模型" help="Select · 占位">
           <Select options={FORM_MODELS} value="" placeholder="选择一个模型" onChange={() => {}} />

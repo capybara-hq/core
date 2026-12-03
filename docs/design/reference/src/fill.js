@@ -489,6 +489,19 @@
     return `<div class="r-toolbar"><label class="r-search">${icon("search", 14)}<span class="r-sr">${esc(L.searchPlaceholder)}</span><input placeholder="${esc(L.searchPlaceholder)}"></label>${chips}<span class="r-toolbar-sort">${esc(L.sort)}</span></div>`;
   }
 
+  // A table read page by page (§6.6 "Pages"): the rows, then Pagination with the per-page select;
+  // `capped` the count past its cap, `loading` the rows dimmed under the 2px loading bar.
+  function tablePaged(o) {
+    const P = F.PAGED_TABLE_FIXTURE;
+    const capped = o.variant === "capped";
+    const loading = o.variant === "loading";
+    const summary = capped ? P.capped.summary : P.summary;
+    const bar = loading ? '<span class="r-table-loading-bar" data-part="table-loading-bar"></span>' : "";
+    const select = `<button class="r-input r-select-field r-pagination-size" data-part="select" role="combobox" aria-haspopup="listbox" aria-expanded="false"><span class="r-select-value" data-part="input-control"><span class="r-ellipsis" data-part="select-label">${esc(P.perPage)}</span></span>${icon("chevron-down", 14)}</button>`;
+    const nav = `<nav class="r-pagination" data-part="pagination" aria-label="分页"><span data-part="pagination-info">${esc(summary)}</span>${select}<button class="r-icon-btn" data-part="icon-button" data-variant="default" data-step="dense" aria-label="上一页">${icon("chevron-left", 14)}</button><button class="r-icon-btn" data-part="icon-button" data-variant="default" data-step="dense" aria-label="下一页">${icon("chevron-right", 14)}</button></nav>`;
+    return `<div class="r-table-paged"${loading ? ' data-loading="true"' : ""}><div class="r-table-paged-panel">${bar}${table({ rows: 5 })}</div>${nav}</div>`;
+  }
+
   function pagination() {
     return `<div class="r-pagination"><span>${esc(F.LIST_PAGE_FIXTURE.pagination)}</span><button class="r-icon-btn" data-variant="default" data-step="dense" aria-label="上一页" disabled>${icon("chevron-left", 14)}</button><button class="r-icon-btn" data-variant="default" data-step="dense" aria-label="下一页">${icon("chevron-right", 14)}</button></div>`;
   }
@@ -602,7 +615,29 @@
 
   // ── Select (§6.2): a field-like button opening the anchored listbox (§6.16.3) ──
 
+  // Option groups (§6.2): each group's title in the menu-label look over its options, open
+  function selectGroups() {
+    const G = F.SELECT_GROUPS_FIXTURE;
+    const all = G.options.flatMap((x) => (x.group ? x.options : [x]));
+    const chosen = all.find((x) => x.value === G.value);
+    const opt = (x) => {
+      const sel = x.value === G.value;
+      return `<div class="r-menu-item" data-part="menu-item" role="option" aria-selected="${sel}"><span class="r-ellipsis">${esc(x.label)}</span><span class="r-grow"></span>${sel ? icon("check", 14) : ""}</div>`;
+    };
+    const rows = G.options
+      .map((x) =>
+        x.group
+          ? `<div role="group" aria-label="${esc(x.group)}"><div class="r-menu-label" data-part="menu-label">${esc(x.group)}</div>${x.options.map(opt).join("")}</div>`
+          : opt(x),
+      )
+      .join("");
+    const field = `<button class="r-input r-select-field" data-part="select" role="combobox" aria-haspopup="listbox" aria-expanded="true" data-state="focus"><span class="r-select-value" data-part="input-control"><span class="r-ellipsis" data-part="select-label">${esc(chosen.label)}</span></span>${icon("chevron-down", 14)}</button>`;
+    const list = `<div class="r-menu r-select-list" data-part="menu" role="listbox"><div class="r-menu-list">${rows}</div></div>`;
+    return `<div class="r-field"><label class="r-label">${esc(G.label)}</label><div class="r-select-stage">${field}${list}</div></div>`;
+  }
+
   function selectField(o) {
+    if (o.state === "groups") return selectGroups();
     const S = F.SELECT_FIXTURE;
     const person = o.state === "person";
     // an option with a person (spec §6.2): the 16 circle before the label, in the field and the list
@@ -658,6 +693,7 @@
     table,
     toolbar,
     pagination,
+    "table-paged": tablePaged,
     "form-sections": formSections,
     "list-page": listPage,
     "list-loading-objects": listLoadingObjects,

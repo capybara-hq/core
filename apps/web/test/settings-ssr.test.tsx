@@ -117,7 +117,9 @@ const ROUTES: Routes = {
   [`GET ${O}/ui/arrangement`]: () => json(200, { slots: [] }),
   [`GET ${O}/extension-points`]: () => json(200, { points: [] }),
   [`GET ${O}/service-tokens`]: () => json(200, { tokens: [] }),
-  [`GET ${O}/audit?limit=20`]: () => json(200, { events: [], next: null }),
+  [`GET ${O}/audit`]: () =>
+    json(200, { items: [], page: 1, size: 20, total: 0, totalCapped: false, asOf: "0", newer: 0 }),
+  [`GET ${O}/audit/actors`]: () => json(200, { accounts: [], tokens: [], truncated: false }),
   [`GET ${O}/connectors`]: () =>
     json(200, {
       connectors: [

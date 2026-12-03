@@ -4,6 +4,7 @@ import { Icon } from "../icons/icon";
 import { BottomSheet, Sheet } from "../overlays/index";
 import { useDesignT } from "../provider";
 import { ClassForms, useClassForm } from "./class-forms";
+import { CompactFilters, FilterButton } from "./field-filters";
 import { INLINE_RIGHT_AREA_BELOW } from "./size-class";
 import { useHydrated, useMediaQuery } from "./use-media-query";
 
@@ -83,18 +84,13 @@ export function Body({
   const form = useClassForm();
   const hasFilters = filters != null && filters !== false;
   const filterOnly = hasFilters && !railButton;
+  // Filters with no rail and no inspector tool: the shared compact Filter button and sheet.
+  const pureFilters = filterOnly && !hasInspector;
   const filterButton = (
-    <Button onClick={() => setRailOpen(true)}>
-      {t("shell.filter")}
-      {hasFilters && (filterCount ?? 0) > 0 ? (
-        <span className="cb-body-tool-count" data-part="filter-count">
-          <span aria-hidden="true">{filterCount}</span>
-          <span className="cb-sr-only">
-            {` ${t("shell.filterActive").replace("{n}", String(filterCount))}`}
-          </span>
-        </span>
-      ) : null}
-    </Button>
+    <FilterButton
+      {...(hasFilters && filterCount !== undefined ? { count: filterCount } : {})}
+      onClick={() => setRailOpen(true)}
+    />
   );
 
   if (layout === "centered") {
@@ -156,15 +152,11 @@ export function Body({
             </span>
           ) : null}
         </div>
-      ) : filterOnly ? (
-        // Field filters alone: the Filter button exists on compact only.
-        <ClassForms
-          compact={
-            <div className="cb-body-tools" data-part="body-filter-tools">
-              <span className="cb-body-tool">{filterButton}</span>
-            </div>
-          }
-          wide={null}
+      ) : pureFilters ? (
+        // Field filters alone: the Filter button and its sheet exist on compact only.
+        <CompactFilters
+          filters={filters}
+          {...(filterCount !== undefined ? { count: filterCount } : {})}
         />
       ) : null}
       <div className="cb-body-row">
@@ -218,7 +210,7 @@ export function Body({
           </aside>
         ) : null}
       </div>
-      {form === "compact" && (hasRail || hasFilters) ? (
+      {form === "compact" && (hasRail || (hasFilters && !pureFilters)) ? (
         // Compact: one Filter bottom sheet holds the field filters and the rail (spec §2.2).
         <BottomSheet
           open={railOpen}

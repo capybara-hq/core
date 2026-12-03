@@ -544,8 +544,13 @@ describe("Platform operations", () => {
 });
 
 interface Page {
-  events: { id: string; target: string; action: string; [k: string]: unknown }[];
-  next: string | null;
+  items: { id: string; target: string; action: string; [k: string]: unknown }[];
+  page: number;
+  size: number;
+  total: number;
+  totalCapped: boolean;
+  asOf: string;
+  newer: number;
 }
 
 describe("GET /api/v1/admin/audit", () => {
@@ -562,42 +567,44 @@ describe("GET /api/v1/admin/audit", () => {
     await audit(db, { actorAccountId: rootId, orgId: orgA, action: "org.renamed" });
   });
 
-  it("pages platform events newest first: 20 by default, then after=next", async () => {
+  it("pages platform events newest first: 20 by default, then page 2 of the snapshot", async () => {
     const r = await root({ method: "GET", url: "/api/v1/admin/audit" });
     expect(r.statusCode, r.body).toBe(200);
     const first = r.json() as Page;
-    expect(first.events).toHaveLength(20);
-    expect(first.events[0]?.target).toBe("t-24");
-    expect(first.next).toBe(first.events[19]?.id);
-    const r2 = await root({
-      method: "GET",
-      url: `/api/v1/admin/audit?after=${first.next}&limit=100`,
-    });
+    expect(first.items).toHaveLength(20);
+    expect(first.items[0]?.target).toBe("t-24");
+    expect(first).toMatchObject({ page: 1, size: 20, total: 25, totalCapped: false, newer: 0 });
+    expect(first.asOf).toBe(first.items[0]?.id);
+    const r2 = await root({ method: "GET", url: `/api/v1/admin/audit?page=2&asOf=${first.asOf}` });
     const second = r2.json() as Page;
-    expect(second.events.map((e) => e.target)).toEqual(["t-4", "t-3", "t-2", "t-1", "t-0"]);
-    expect(second.next).toBeNull();
+    expect(second.items.map((e) => e.target)).toEqual(["t-4", "t-3", "t-2", "t-1", "t-0"]);
     // no org event, no detail
-    expect([...first.events, ...second.events].some((e) => e.action === "org.renamed")).toBe(false);
+    expect([...first.items, ...second.items].some((e) => e.action === "org.renamed")).toBe(false);
     expect(r.body + r2.body).not.toContain("never-shown");
-    expect(Object.keys(first.events[0] ?? {}).sort()).toEqual([
+    expect(Object.keys(first.items[0] ?? {}).sort()).toEqual([
       "action",
       "actor",
       "at",
       "id",
       "target",
+      "targetDeleted",
+      "targetLabel",
       "viaAgent",
       "viaToken",
     ]);
   });
 
-  it("refuses bad limit and after values", async () => {
+  it("refuses a bad page, size or snapshot", async () => {
     for (const q of [
-      "limit=0",
-      "limit=101",
-      "after=abc",
-      "after=-1",
-      "after=99999999999999999999",
-      "after=9999999999999999999",
+      "page=0",
+      "size=10",
+      "size=101",
+      "page=201&size=50",
+      "asOf=abc",
+      "asOf=-1",
+      "asOf=99999999999999999999",
+      "asOf=9999999999999999999",
+      "to=2026-13-01",
     ]) {
       const r = await root({ method: "GET", url: `/api/v1/admin/audit?${q}` });
       expect(r.statusCode, q).toBe(400);

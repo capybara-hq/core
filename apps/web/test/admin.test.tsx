@@ -100,7 +100,7 @@ const EMPTY_ATTENTION = {
   unavailable: [],
 };
 const AUDIT = {
-  events: [
+  items: [
     {
       id: "3",
       at: OV_T,
@@ -109,6 +109,8 @@ const AUDIT = {
       viaAgent: false,
       action: "bootstrap.completed",
       target: null,
+      targetLabel: null,
+      targetDeleted: false,
     },
     {
       id: "2",
@@ -118,6 +120,8 @@ const AUDIT = {
       viaAgent: true,
       action: "marketplace.added",
       target: "official",
+      targetLabel: null,
+      targetDeleted: false,
     },
     {
       id: "1",
@@ -127,9 +131,16 @@ const AUDIT = {
       viaAgent: false,
       action: "weird.unlabelled_action",
       target: "x-1",
+      targetLabel: null,
+      targetDeleted: false,
     },
   ],
-  next: null,
+  page: 1,
+  size: 20,
+  total: 3,
+  totalCapped: false,
+  asOf: "3",
+  newer: 0,
 };
 const QUEUE_NAMES = [
   "cap-kernel-runs",
@@ -783,7 +794,9 @@ describe("/admin 概览（OverviewPage）", () => {
 
   it("最近的平台操作：没有记录时是区块里的空状态", async () => {
     stubApi(
-      overviewRoutes({ "GET /api/v1/admin/audit": () => json(200, { events: [], next: null }) }),
+      overviewRoutes({
+        "GET /api/v1/admin/audit": () => json(200, { ...AUDIT, items: [], total: 0 }),
+      }),
     );
     await renderRouteWithCache("/admin", lastStubRoutes(), { locale: "zh" });
     const empty = await screen.findByText(zh.admin.audit.empty);

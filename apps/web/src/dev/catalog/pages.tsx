@@ -20,6 +20,7 @@ import {
   adminInboxQuery,
   adminOverviewQuery,
   adminUsageQuery,
+  platformAuditFirstPage,
   platformAuditQuery,
 } from "../../lib/query/admin";
 import { meQuery } from "../../lib/query/shell";
@@ -108,7 +109,7 @@ const ATTENTION: AdminAttention = {
 };
 
 const AUDIT: AuditPage = {
-  events: [
+  items: [
     {
       id: "12",
       at: T,
@@ -117,6 +118,8 @@ const AUDIT: AuditPage = {
       viaAgent: false,
       action: "deployment.settings.updated",
       target: null,
+      targetLabel: null,
+      targetDeleted: false,
     },
     {
       id: "11",
@@ -126,6 +129,8 @@ const AUDIT: AuditPage = {
       viaAgent: true,
       action: "catalog.scope_changed",
       target: "11111111-1111-4111-8111-111111111111",
+      targetLabel: "GitHub",
+      targetDeleted: false,
     },
     {
       id: "10",
@@ -135,6 +140,8 @@ const AUDIT: AuditPage = {
       viaAgent: false,
       action: "bootstrap.completed",
       target: null,
+      targetLabel: null,
+      targetDeleted: false,
     },
     {
       id: "9",
@@ -144,9 +151,16 @@ const AUDIT: AuditPage = {
       viaAgent: false,
       action: "marketplace.added",
       target: "official",
+      targetLabel: "Capybara official",
+      targetDeleted: false,
     },
   ],
-  next: null,
+  page: 1,
+  size: 20,
+  total: 4,
+  totalCapped: false,
+  asOf: "12",
+  newer: 0,
 };
 
 const QUEUE = (name: string, over: Partial<AdminHealthQueue> = {}): AdminHealthQueue => ({
@@ -292,7 +306,7 @@ function seeded(): QueryClient {
     adminUsageQuery(new Intl.DateTimeFormat().resolvedOptions().timeZone).queryKey,
     USAGE,
   );
-  qc.setQueryData(platformAuditQuery().queryKey, AUDIT);
+  qc.setQueryData(platformAuditQuery(platformAuditFirstPage()).queryKey, AUDIT);
   return qc;
 }
 

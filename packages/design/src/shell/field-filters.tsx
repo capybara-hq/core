@@ -1,0 +1,71 @@
+import { type ReactNode, useState } from "react";
+import { Button } from "../controls/index";
+import { BottomSheet } from "../overlays/index";
+import { useDesignT } from "../provider";
+import { ClassForms, useClassForm } from "./class-forms";
+
+/**
+ * The Filter button of a template's field filters (responsive system spec §2.2 level 3): Filter
+ * with the count of active filters (0 or absent: none). Shared by `Body` (filters beside a rail)
+ * and {@link FieldFilters}.
+ */
+export function FilterButton({ count, onClick }: { count?: number; onClick(): void }) {
+  const t = useDesignT();
+  return (
+    <Button onClick={onClick}>
+      {t("shell.filter")}
+      {(count ?? 0) > 0 ? (
+        <span className="cb-body-tool-count" data-part="filter-count">
+          <span aria-hidden="true">{count}</span>
+          <span className="cb-sr-only">
+            {` ${t("shell.filterActive").replace("{n}", String(count))}`}
+          </span>
+        </span>
+      ) : null}
+    </Button>
+  );
+}
+
+/** The field filters' inline row from 600 (ListPage, SettingsPage); nothing below 600. */
+export function WideFilters({ filters }: { filters: ReactNode }) {
+  return <ClassForms compact={null} wide={<div className="cb-list-filters">{filters}</div>} />;
+}
+
+/**
+ * Field filters without a rail, below 600 (design spec §5.1 "Filters"): the Filter button (with
+ * the active count) opening one bottom sheet that holds the filters, one per line. Nothing from
+ * 600 (the template draws {@link WideFilters} there). `Body` draws it for a ListPage's filters;
+ * a SettingsPage draws it in its content column, under the section's head.
+ */
+export function CompactFilters({ filters, count }: { filters: ReactNode; count?: number }) {
+  const t = useDesignT();
+  const form = useClassForm();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <ClassForms
+        compact={
+          <div className="cb-body-tools" data-part="body-filter-tools">
+            <span className="cb-body-tool">
+              <FilterButton
+                {...(count !== undefined ? { count } : {})}
+                onClick={() => setOpen(true)}
+              />
+            </span>
+          </div>
+        }
+        wide={null}
+      />
+      {form === "compact" ? (
+        <BottomSheet
+          open={open}
+          onOpenChange={setOpen}
+          title={t("shell.filter")}
+          part="filter-sheet"
+        >
+          <div className="cb-body-filter-fields">{filters}</div>
+        </BottomSheet>
+      ) : null}
+    </>
+  );
+}

@@ -3,6 +3,7 @@ import type { AdminExtension } from "../admin-extensions";
 import { connectorStatusOf } from "../admin-items";
 import { type Agent, type AgentTemplateView, setupReady } from "../agents";
 import type { ApiClientError } from "../api";
+import { AUDIT_BLANK, PLATFORM_AUDIT_BLANK } from "../audit-filters";
 import {
   AUTOMATIONS_VIEW_COOKIE,
   automationsUrlOf,
@@ -33,6 +34,7 @@ import { filesUrlOf, libraryFilterOf } from "../files-url";
 import type { InboxItem } from "../inbox";
 import { myRole, type OrgRole, roleAtLeast } from "../members";
 import { canEditAgent } from "../org-settings";
+import { pagedArgsOf, pagedUrlOf } from "../paged-url";
 import { libraryDraftFileIds } from "../routes";
 import type { Me } from "../session";
 import {
@@ -63,6 +65,8 @@ import {
   marketplaceEntriesQuery,
   marketplacesQuery,
   pendingPluginsQuery,
+  platformAuditActorsQuery,
+  platformAuditFirstPage,
   platformAuditQuery,
   platformIconsQuery,
   stagedImportQuery,
@@ -139,6 +143,7 @@ import {
   extensionPointDefaultsQuery,
   invitationsQuery,
   modelsCatalogQuery,
+  orgAuditActorsQuery,
   orgAuditQuery,
   orgFilePreviewersQuery,
   orgNetworkAllowancesQuery,
@@ -344,13 +349,27 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     // section draws its own skeleton.
     queries: ({ me }) =>
       superAdmin(me)
-        ? [q(adminOverviewQuery()), q(adminInboxQuery()), q(platformAuditQuery())]
+        ? [
+            q(adminOverviewQuery()),
+            q(adminInboxQuery()),
+            q(platformAuditQuery(platformAuditFirstPage())),
+          ]
         : [],
   },
   {
     pattern: "/admin/audit",
-    // Super admins: the newest page of the platform audit log.
-    queries: ({ me }) => (superAdmin(me) ? [q(platformAuditQuery())] : []),
+    // Super admins: the address's page of the platform log (or an org's) under its filters, the
+    // actors of that log and the orgs (the Actor and Org filters' options), so the filter bar
+    // names its values on the first paint.
+    queries: ({ me, search }) => {
+      if (!superAdmin(me)) return [];
+      const u = pagedUrlOf(search, PLATFORM_AUDIT_BLANK);
+      return [
+        q(platformAuditQuery(pagedArgsOf(u))),
+        q(platformAuditActorsQuery(u.filters.orgId)),
+        q(adminOrgsQuery()),
+      ];
+    },
   },
   {
     pattern: "/admin/accounts",
@@ -1460,9 +1479,15 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/settings/audit",
-    // Org admins (org.update): the newest page of the org's audit log.
-    queries: ({ orgId, me }) =>
-      orgId === null || !atLeast(me, "admin") ? [] : [q(orgAuditQuery(orgId))],
+    // Org admins (org.update): the address's page of the org's audit log under its filters, and
+    // the log's actors (the Actor filter's options).
+    queries: ({ orgId, me, search }) =>
+      orgId === null || !atLeast(me, "admin")
+        ? []
+        : [
+            q(orgAuditQuery(orgId, pagedArgsOf(pagedUrlOf(search, AUDIT_BLANK)))),
+            q(orgAuditActorsQuery(orgId)),
+          ],
   },
   {
     pattern: "/settings/shares",

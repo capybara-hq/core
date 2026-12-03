@@ -1,5 +1,7 @@
-import type { AuditPage } from "./admin";
+import type { AuditActors, AuditPage } from "./admin";
 import { apiFetch } from "./api";
+import { type AuditFilters, auditSearchOf } from "./audit-filters";
+import type { PagedArgs } from "./paged-url";
 
 const org = (orgId: string) => `/api/v1/orgs/${encodeURIComponent(orgId)}`;
 
@@ -45,10 +47,12 @@ export const revokeServiceToken = (orgId: string, tokenId: string) =>
   });
 
 /**
- * A page of the org's audit log (`org.update`, admins): the newest (`after` omitted) or the one
- * after a cursor, 20 events each.
+ * A page of the org's audit log (`org.update`, admins) under the filters; a time preset becomes
+ * `from` as the read runs (`auditSearchOf`).
  */
-export const listOrgAudit = (orgId: string, after?: string) =>
-  apiFetch<AuditPage>(
-    `${org(orgId)}/audit?limit=20${after === undefined ? "" : `&after=${encodeURIComponent(after)}`}`,
-  );
+export const listOrgAudit = (orgId: string, args: PagedArgs<AuditFilters>) =>
+  apiFetch<AuditPage>(`${org(orgId)}/audit?${auditSearchOf(args, Date.now())}`);
+
+/** Who acted in the org's audit log (the Actor filter). */
+export const listOrgAuditActors = (orgId: string) =>
+  apiFetch<AuditActors>(`${org(orgId)}/audit/actors`);

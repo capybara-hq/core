@@ -1,10 +1,15 @@
 import { webcrypto } from "node:crypto";
 import { notifyManager } from "@tanstack/react-query";
-import { vi } from "vitest";
+import { afterEach, vi } from "vitest";
+import { disposeTestQueryClients } from "./support/clients";
 
 // The query cache tells its observers at once (the browser defers it to the next task): a
 // stream event a test emits inside `act` renders before its assertions, as a reducer did.
 notifyManager.setScheduler((cb) => cb());
+
+// A test's query clients stop with it: a read in flight or waiting for its retry never reaches
+// the next test's fetch stub (registered first, this hook runs after the test file's own).
+afterEach(() => disposeTestQueryClients());
 
 // `server-only` throws outside a server build; server modules (lib/server/*) are tested here too.
 vi.mock("server-only", () => ({}));

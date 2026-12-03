@@ -58,9 +58,35 @@
 }
 
 .cb-table-panel {
+  position: relative;
   min-width: 0;
   border-radius: 0;
   background: var(--cb-table-ground);
+}
+/* A page in flight (spec §6.6 "Pages", from 600): the rows shown stay, dimmed, under a 2px accent
+   bar along the panel's top that sweeps as the link-pending mark (§6.13) and stays still under
+   reduced motion; no skeleton between pages. */
+.cb-table-panel tbody {
+  transition: opacity var(--cb-motion-hover);
+}
+.cb-table-panel[data-page-loading="true"] tbody {
+  opacity: 0.5;
+}
+.cb-table-loading-bar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 3;
+  height: 2px;
+  background: var(--cb-accent);
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cb-table-loading-bar {
+    transform-origin: left;
+    animation: cb-link-pending var(--cb-motion-cursor) ease-in-out infinite;
+  }
 }
 .cb-table[data-framed="false"] .cb-table-panel {
   background: transparent;

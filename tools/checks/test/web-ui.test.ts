@@ -17,6 +17,9 @@ import {
   type SizeBranchAllowed,
   sizeBranchFindings,
   sizeBranchTreeFindings,
+  TABLE_LOAD_MORE_PENDING,
+  tableLoadMoreFindings,
+  tableLoadMoreTreeFindings,
   templateOnlyPropsFindings,
 } from "../src/web-ui-responsive.js";
 
@@ -25,6 +28,7 @@ const run = (name: string) => {
   return checkWebUi(join(dir, "apps/web/src"), join(dir, "packages/design/src"), {
     sizeAllowed: [],
     dualPending: [],
+    tableLoadMorePending: [],
   });
 };
 
@@ -516,6 +520,71 @@ describe("responsive guards (spec §5.3, §7)", () => {
     it("no page of apps/web draws a Load more row", () => {
       const web = fileURLToPath(new URL("../../../apps/web/src", import.meta.url));
       expect(loadMoreTreeFindings(web)).toEqual([]);
+    });
+  });
+
+  describe("web-ui-table-load-more", () => {
+    const tlm = fx("table-load-more-tree");
+    const rel = (f: { file: string }) => f.file.slice(tlm.length + 1);
+
+    it("a DataTable given any load-more prop fails", () => {
+      const f = tableLoadMoreFindings(parse("table-load-more.tsx"));
+      expect(f.map((x) => [x.rule, x.line])).toEqual([
+        ["web-ui-table-load-more", 8],
+        ["web-ui-table-load-more", 9],
+        ["web-ui-table-load-more", 10],
+        ["web-ui-table-load-more", 11],
+      ]);
+      expect(f[0]?.message).toContain("paging");
+    });
+
+    it("a DataTable with paging or none, and an ObjectList with load-more pass", () => {
+      const f = tableLoadMoreFindings(parse("table-load-more.tsx"));
+      expect(f.some((x) => x.line >= 15)).toBe(false);
+    });
+
+    it("the tree: a pending file is held, the others fail", () => {
+      const pending = [{ path: "pages/pending.tsx", max: 1 }];
+      expect(tableLoadMoreTreeFindings(tlm, pending).map((x) => [x.rule, rel(x)])).toEqual([
+        ["web-ui-table-load-more", "pages/bad.tsx"],
+      ]);
+      expect(tableLoadMoreTreeFindings(tlm, []).map(rel)).toEqual([
+        "pages/bad.tsx",
+        "pages/pending.tsx",
+      ]);
+    });
+
+    it("a stale pending entry fails: fewer findings, a clean file or a missing file", () => {
+      const stale = (path: string, max: number) =>
+        tableLoadMoreTreeFindings(tlm, [
+          { path: "pages/bad.tsx", max: 1 },
+          ...(path === "pages/pending.tsx" ? [] : [{ path: "pages/pending.tsx", max: 1 }]),
+          { path, max },
+        ]).map((x) => [x.rule, rel(x)]);
+      expect(stale("pages/pending.tsx", 2)).toEqual([
+        ["web-ui-table-load-more-stale", "pages/pending.tsx"],
+      ]);
+      expect(stale("pages/paged.tsx", 1)).toEqual([
+        ["web-ui-table-load-more-stale", "pages/paged.tsx"],
+      ]);
+      expect(stale("pages/gone.tsx", 1)).toEqual([
+        ["web-ui-table-load-more-stale", "pages/gone.tsx"],
+      ]);
+    });
+
+    it("more findings than a pending entry allows are all reported", () => {
+      const f = tableLoadMoreTreeFindings(tlm, [
+        { path: "pages/bad.tsx", max: 0 },
+        { path: "pages/pending.tsx", max: 1 },
+      ]);
+      expect(f.map((x) => [x.rule, rel(x)])).toEqual([["web-ui-table-load-more", "pages/bad.tsx"]]);
+      expect(f[0]?.message).toContain("allows 0");
+    });
+
+    it("apps/web: only the pending tables take load-more", () => {
+      const web = fileURLToPath(new URL("../../../apps/web/src", import.meta.url));
+      const left = tableLoadMoreTreeFindings(web, TABLE_LOAD_MORE_PENDING);
+      expect(left).toEqual([]);
     });
   });
 

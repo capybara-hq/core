@@ -1,7 +1,7 @@
 import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
 import { z } from "zod";
 import { DeploymentSettingsBody, PurposeParams } from "../../admin/admin.schemas.js";
-import { AuditListQuery } from "../../admin/audit.schemas.js";
+import { AuditActorsQuery, AuditListQuery } from "../../admin/audit.schemas.js";
 import { AuditLogService } from "../../admin/audit-log.service.js";
 import { AdminHealthService } from "../../admin/health.service.js";
 import {
@@ -237,16 +237,28 @@ export class AdminOperations implements OnModuleInit {
       defineOperation({
         id: "admin.audit",
         description:
-          "The platform-level audit log (super admin), newest first: deployment settings, accounts, marketplaces, catalog imports and scope, extensions, model prices and purposes, setup. Each event has its id, time, actor (id, name, email; null for the kernel itself), viaToken (done with a personal access token), viaAgent (done through the Platform tool), action and target; never the event's details, and never an org's own events (an org's log is orgs.audit, in that org). action filters by an action name or its prefix (e.g. marketplace.). limit is 1 to 100 (default 20); pages by keyset: pass the returned next as params.after (null: no more).",
+          "The platform-level audit log (super admin), newest first: deployment settings, accounts, marketplaces, catalog imports and scope, extensions, model prices and purposes, setup. Each event has its id, time, actor (id, name, email; null for the kernel itself or an org's service token), viaToken (done with an access token), viaAgent (done through the Platform tool), action, target (an id or name), targetLabel (the target's name when known) and targetDeleted (the target no longer exists); never the event's details, and never an org's own events (an org's log is orgs.audit, in that org). Filters, combined: from / to (ISO times, from <= at < to), actor (an account id, system for the kernel itself, or token:<token id>; admin.audit-actors lists them), action (an action name or its prefix, e.g. marketplace.), q (the target's id, or a part of its name). Paged by page number: page (1-based) and size (20, 50 or 100); the answer has items, total (capped at 10000, totalCapped true above), asOf and newer. Pass the returned asOf with the next pages so they stay the same while new events arrive; newer counts events after asOf. Pages beyond the first 10000 events are refused: narrow the filters instead.",
         // Another org's events are never read through an agent (the conversation's org: orgs.audit).
         // The route's `orgId` query field is left out; parity treats `orgId` as implicit (never an
         // operation field), so it needs no `omits` entry.
         input: AuditListQuery.omit({ orgId: true }).strict(),
-        example: { limit: 20 },
+        example: { page: 1, size: 20, action: "marketplace." },
         authz: { superAdmin: true },
         mirrors: ["GET /api/v1/admin/audit"],
         confirm: "read",
         run: (input) => this.audit.list({ platform: true }, input),
+      }),
+      defineOperation({
+        id: "admin.audit-actors",
+        description:
+          "Who acted in the platform-level audit log (super admin): accounts (id, name, email; name null when the account is gone) and access tokens (id, name, accountId of a personal token), each sorted by name, at most 200 of each (truncated true when more acted). Use an account id or token:<token id> as admin.audit's actor filter. Never an org's own log (orgs.audit-actors, in that org).",
+        // As admin.audit: the route's `orgId` (another org's log) is never an operation field.
+        input: AuditActorsQuery.omit({ orgId: true }).strict(),
+        example: {},
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/audit/actors"],
+        confirm: "read",
+        run: () => this.audit.actors({ platform: true }),
       }),
       defineOperation({
         id: "admin.settings",

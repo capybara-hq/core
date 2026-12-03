@@ -83,6 +83,8 @@ export function TableCatalog() {
   });
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
+  const [paged, setPaged] = useState(2);
+  const [pagedSize, setPagedSize] = useState(20);
   return (
     <CatalogPage
       title="表格 DataTable"
@@ -179,6 +181,83 @@ export function TableCatalog() {
               </Button>
             </Stack>
           }
+        />
+      </Section>
+      <Section
+        title="分页 paging"
+        note="600 以上：表格下方 Pagination（每页 20 / 50 / 100）；600 以下：同一块变为无限滚动的列表末尾"
+      >
+        <DataTable<TableRun>
+          label="运行记录（分页）"
+          columns={PLAIN_COLUMNS}
+          rows={TABLE_RUNS}
+          rowKey={(r) => r.id}
+          rowMenu={() => RUN_MENU}
+          paging={{
+            page: paged,
+            size: pagedSize,
+            total: RUNS_TOTAL,
+            onPage: setPaged,
+            onSize: (s) => {
+              setPagedSize(s);
+              setPaged(1);
+            },
+          }}
+        />
+      </Section>
+      <Section
+        title="分页 · 超过上限"
+        note="总数止于 10,000：「超过 10,000 个 · 第 x 页」，下一页看 hasNext"
+      >
+        <DataTable<TableRun>
+          label="运行记录（超过上限）"
+          columns={PLAIN_COLUMNS}
+          rows={TABLE_RUNS}
+          rowKey={(r) => r.id}
+          paging={{
+            page: 3,
+            size: 20,
+            total: 10_000,
+            totalCapped: true,
+            hasNext: true,
+            onPage: noop,
+            onSize: noop,
+          }}
+        />
+      </Section>
+      <Section title="分页 · 翻页中" note="保留当前行并变淡，面板顶部 2px 加载条；不闪骨架">
+        <DataTable<TableRun>
+          label="运行记录（翻页中）"
+          columns={PLAIN_COLUMNS}
+          rows={TABLE_RUNS}
+          rowKey={(r) => r.id}
+          paging={{
+            page: 2,
+            size: 20,
+            total: RUNS_TOTAL,
+            loading: true,
+            onPage: noop,
+            onSize: noop,
+          }}
+        />
+      </Section>
+      <Section
+        title="分页 · 翻页失败"
+        note="600 以上为表格的错误状态与重试；600 以下为列表末尾的重试行"
+      >
+        <DataTable<TableRun>
+          label="运行记录（翻页失败）"
+          columns={PLAIN_COLUMNS}
+          rows={TABLE_RUNS}
+          rowKey={(r) => r.id}
+          paging={{
+            page: 3,
+            size: 20,
+            total: RUNS_TOTAL,
+            error: { code: "E_UPSTREAM_TIMEOUT", requestId: "req_7f3a91", retry: noop },
+            onPage: noop,
+            onSize: noop,
+          }}
         />
       </Section>
       <Section title="加载中" note="骨架行，不用转圈">
