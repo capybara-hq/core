@@ -247,4 +247,59 @@ describe("enable requests under db.rls=enforce", () => {
     expect(await statusOf(requestId)).toBe("cancelled");
     expect(await statusOf(kept.requestId)).toBe("pending");
   });
+  it("a second asker follows the pending request and gets it redacted", async () => {
+    const { itemId, requestId } = await seedRequest(ORG_A, { scope: "optional" });
+    // org A's owner asks for the same plugin: the member's request comes back, without their name
+    const dup = await alice({
+      method: "POST",
+      url: `/api/v1/orgs/${ORG_A}/catalog-requests/enable`,
+      payload: { subject: { kind: "plugin", id: itemId } },
+    });
+    expect(dup.statusCode, dup.body).toBe(200);
+    expect(dup.json().request).toMatchObject({
+      id: requestId,
+      requestedBy: null,
+      requestedByName: null,
+    });
+    const detail = (
+      await sql<{
+        detail: { followers?: { accountId: string }[] };
+      }>`select detail from capybara.catalog_requests where id = ${requestId}`.execute(raw)
+    ).rows[0]?.detail;
+    expect(detail?.followers?.map((f) => f.accountId)).toHaveLength(1);
+  });
+
+  it("a rejection reaches the member, who dismisses it in their own org", async () => {
+    const off = await alice({
+      method: "PATCH",
+      url: `/api/v1/orgs/${ORG_A}/models/model-fake/disabled`,
+      payload: { disable: ["fake-1"] },
+    });
+    expect(off.statusCode, off.body).toBe(200);
+    const asked = await carol({
+      method: "POST",
+      url: `/api/v1/orgs/${ORG_A}/catalog-requests/enable`,
+      payload: { subject: { kind: "model", id: MODEL } },
+    });
+    expect(asked.statusCode, asked.body).toBe(201);
+    const id = asked.json().request.id as string;
+    const no = await alice({
+      method: "POST",
+      url: `/api/v1/orgs/${ORG_A}/catalog-requests/${id}/decide`,
+      payload: { approve: false, reason: "not now" },
+    });
+    expect(no.statusCode, no.body).toBe(200);
+    expect(no.json().request).toMatchObject({ status: "rejected", reason: "not now" });
+    const dismissed = await carol({
+      method: "POST",
+      url: `/api/v1/orgs/${ORG_A}/catalog-requests/${id}/dismiss`,
+    });
+    expect(dismissed.statusCode, dismissed.body).toBe(204);
+    // org B's member cannot dismiss it through org B either
+    const cross = await dave({
+      method: "POST",
+      url: `/api/v1/orgs/${ORG_B}/catalog-requests/${id}/dismiss`,
+    });
+    expect(cross.statusCode, cross.body).toBe(404);
+  });
 });
