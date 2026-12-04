@@ -8,7 +8,7 @@ listens on TCP 18080 on the VM's interfaces.
 CI checks Bash syntax, ShellCheck, and the Compose configuration, and runs the dry-run plan
 inside Ubuntu 24.04 and 26.04 containers on amd64 and arm64. Those checks do not boot either
 distribution or start a second Docker daemon. The end-to-end host run is for the maintainer's
-Ubuntu 26.04.1 arm64 Parallels VM with Linux 7.0. Record its outcome here after that run.
+Ubuntu 26.04.1 arm64 Parallels VM with Linux 7.0.
 
 ## Set up the host
 

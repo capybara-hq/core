@@ -107,7 +107,7 @@ install_docker() {
   # Keep the installed Engine family. Mixing the Ubuntu and Docker CE packages can remove an Engine.
   if [[ $(dpkg-query -W -f='${db:Status-Status}' docker.io 2>/dev/null) == installed ]]; then
     sudo apt-get install -y docker-buildx docker-compose-v2
-  elif ! command -v dockerd >/dev/null || ! docker compose version >/dev/null 2>&1 ||
+  elif [[ ! -x /usr/bin/dockerd ]] || ! docker compose version >/dev/null 2>&1 ||
     ! docker buildx version >/dev/null 2>&1; then
     local apt_url=https://download.docker.com/linux/ubuntu status
     status=$(curl -sS -L --max-time 30 -o /dev/null -w '%{http_code}' "$apt_url/dists/$suite/InRelease")
@@ -134,6 +134,7 @@ install_docker() {
       *) die "Could not verify the Docker apt suite (HTTP $status)." ;;
     esac
   fi
+  [[ -x /usr/bin/dockerd ]] || die 'Docker must provide /usr/bin/dockerd.'
   sudo systemctl enable --now docker.service
 }
 
@@ -172,6 +173,9 @@ install_root_file() {
   local path=$1 temporary
   temporary=$(mktemp "$work_dir/root-config.XXXXXX")
   cat >"$temporary"
+  if sudo test -L "$path"; then
+    die "Refusing a symlink at $path."
+  fi
   if sudo test -e "$path"; then
     sudo cmp -s "$temporary" "$path" || die "$path already exists with different contents."
   else
@@ -217,7 +221,7 @@ Wants=network-online.target
 
 [Service]
 Type=notify
-ExecStart=$(command -v dockerd) --config-file=/etc/capybara-isolation-vm/daemon.json
+ExecStart=/usr/bin/dockerd --config-file=/etc/capybara-isolation-vm/daemon.json
 RuntimeDirectory=capybara-isolation-engine
 Delegate=yes
 KillMode=process
@@ -233,6 +237,7 @@ say 'Verify the dedicated Engine against the host preflight'
 socket_gid=$(stat -Lc '%g' "$engine_socket")
 [[ -S $engine_socket && $socket_gid -gt 0 && $socket_gid == "$(getent group "$engine_group" | cut -d: -f3)" ]] ||
   die 'The dedicated Unix socket must use its own non-zero group ID.'
+printf 'Dedicated Engine socket GID: %s\n' "$socket_gid"
 default_engine_id=$(docker_default info --format '{{.ID}}')
 [[ -n $default_engine_id ]] || die 'The default Engine did not report its identity.'
 curl --noproxy '*' -fsS --max-time 5 --unix-socket "$engine_socket" http://localhost/v1.44/info |
