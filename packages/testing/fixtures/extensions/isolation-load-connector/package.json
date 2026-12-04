@@ -1,0 +1,12 @@
+{
+  "name": "@capybara-hq/test-plugin-isolation-load-connector",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Test fake for the isolation-load harness: a tool that uses ctx.kv, ctx.db and an MCP call through ctx.net (the I/O shape of a connector)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "dependencies": {
+    "@capybara-hq/plugin-sdk": "^0.1.0-rc.0",
+    "zod": "^4.6.7"
+  }
+}

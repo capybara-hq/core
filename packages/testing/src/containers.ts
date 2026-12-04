@@ -122,12 +122,17 @@ export function isDisposableTestDatabase(url: string): boolean {
  * Start a throwaway PostgreSQL 17 container (`TEST_PG_IMAGE` unless `image` names another, e.g.
  * plain `postgres:17` to test a server without pgvector). `tuned` is for the run-wide shared
  * instance: many files connect at once (raise `max_connections`), and durability is irrelevant for
- * tests (no fsync).
+ * tests (no fsync). `socketDir` binds a host directory (writable by the container's postgres
+ * user) over the server's Unix socket directory, so host processes can also reach it through
+ * `<socketDir>/.s.PGSQL.5432` (Linux hosts).
  */
 export async function startPostgresContainer(
-  opts: { tuned?: boolean; image?: string } = {},
+  opts: { tuned?: boolean; image?: string; socketDir?: string } = {},
 ): Promise<TestContainer> {
   const image = new PostgreSqlContainer(opts.image ?? TEST_PG_IMAGE);
+  if (opts.socketDir !== undefined) {
+    image.withBindMounts([{ source: opts.socketDir, target: "/var/run/postgresql" }]);
+  }
   if (opts.tuned) {
     image.withCommand([
       "postgres",

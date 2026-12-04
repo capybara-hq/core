@@ -1,0 +1,123 @@
+# isolation-load
+
+The acceptance harness of the [isolation capacity design](../../../../docs/superpowers/specs/2026-12-04-isolation-capacity-design.md)
+(§8). It drives real kernel replicas through the real isolated host (supervisor, Engine guard and
+today's per-lane PostgreSQL gate) and compares each value with the D3 budgets. Plan task 1.1d
+built the `ci` profile and the hook for the `full` profile.
+
+Today's isolated host limits are the baseline: no capacity change (C2, C3) has landed yet, so the
+harness measures what exists.
+
+## Running it
+
+```sh
+pnpm --filter @capybara-hq/testing isolation-load --profile ci --duration 60s --out /tmp/il
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--profile` | `ci` | `ci` or `full` (the `full` runner is not implemented yet) |
+| `--duration` | profile (`ci`: 5m) | Steady window per arm, e.g. `60s` for a local smoke run |
+| `--warmup` | profile (`ci`: 15s) | Warm-up per arm, not measured |
+| `--cold-bursts` | profile (`ci`: 40) | Cold-grant probe bursts per arm |
+| `--out` | a new temp directory | Where `report.json`, `report.md`, `samples-<arm>.jsonl` and `logs/` go |
+| `--seed` | 1 | Seed of the schedule and the Zipf draws |
+| `--control-only` | off | Run only the in-process arm, for harness work on hosts without the isolation profile |
+
+A run takes about twice the steady duration plus start-up: the in-process control arm runs first,
+then the isolated arm runs on fresh replicas with the same schedule.
+
+Exit status: `0` when the run completed (whatever the budgets say) or was skipped, `1` when the
+harness failed to produce data (setup failure, crash, or an arm with no successful call), `2` on a
+usage error. Budget misses are advisory (ruled 2026-12-04). The self-test is
+`packages/testing/test/isolation-load.container.test.ts` (testing-container project).
+
+## Requirements
+
+Docker for the PostgreSQL, Valkey and HAProxy containers, and for the isolated arm the isolation
+profile. Without the profile the harness and the self-test skip and give the reason. That covers
+macOS, a missing variable, the wrong Engine or a missing image.
+
+| Variable | Value |
+| --- | --- |
+| `CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET` | Unix socket of a dedicated Docker Engine with user namespace remapping (or rootless with the systemd cgroup driver), cgroup v2 and the built-in seccomp profile. It must not be the daemon testcontainers uses. The user running the harness must be in the socket's non-zero group and must not be root (the guard runs as that user). |
+| `CAPYBARA_ISOLATION_LOAD_IMAGE` | Local image ID (`sha256:…`) of the runtime built from this checkout and loaded on that Engine: `docker build --target extension-runtime -f docker/kernel.Dockerfile .` |
+| `CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY` | Canonical guard state directory with `stage` and `binds` on one filesystem, prepared as in the deploy guide's "Supervised third-party extensions". The harness user must be able to write `stage`, and the Engine's remapped sandbox user must be able to traverse `binds`. |
+
+The harness runs the guard from `packages/kernel/src/extensions/isolated/engine-proxy-main.ts` as its
+own process on port 2376 and puts HAProxy with `docker/extension-engine-proxy/haproxy.cfg` in front
+of it, as production does. It runs from a core checkout only.
+
+## What runs
+
+- **Infrastructure:** a PostgreSQL container whose Unix socket is bound to the host (the
+  per-lane gates' upstream), Valkey, `startFakeModelServer`, `startFakeChannelServer` and
+  `startFakeMcpServer`.
+- **Fixtures** (`fixtures/extensions/isolation-load-*`): one tool each, with the I/O shape of a
+  model provider (`stream`: paced server-sent deltas through `ctx.net`), a channel (`relay`: a card
+  and its updates through `ctx.net`) and a connector (`lookup`: `ctx.kv`, a counter table through
+  `ctx.db` and one MCP `tools/call` through `ctx.net`). Model providers and channels cannot run
+  isolated on this base, because their contracts have no codec yet. The tools carry their traffic
+  until the codec tasks land.
+- **Arms:** `replicas` kernel applications in the harness process per arm, one org with the
+  fixtures switched on through the org admin route, and the fake servers' loopback origins seeded
+  as org network allowances. The control arm loads the fixture sources in process. The isolated
+  arm declares the packed archives in `extensions`, without fixture trust and with
+  `extensionHost.isolation`. **Isolation is forced through test config only:** the capability
+  catalog is untouched.
+- **Load** (§1 rules, `load-model.ts`): one closed-loop model stream per steady run (2% of
+  members), Poisson connector calls at 0.2 per run per second, Poisson inbound channel events at
+  0.002 per member per second. Members are drawn from a Zipf distribution (exponent 1.1). The
+  second half of the steady window adds the heavy principals: automations making back-to-back
+  connector calls at a fixed concurrency. Cold-grant probes are spread over the window. Each fences
+  one replica's cached grants for the org (the catalog-hint path) and fires a burst of concurrent
+  connector calls.
+- **Calls** go to the registered tool handler on a replica, under the org scope, with the call
+  context and effective config the tool pipeline passes. Both arms run the same code with the
+  same config work.
+
+## The report
+
+`report.json` (machine-readable, `IsolationLoadReport` in `report.ts`) and `report.md` (the
+summary). Added overhead is the isolated percentile minus the in-process percentile.
+
+| Field | How it is measured |
+| --- | --- |
+| Added warm p50/p95/p99 | Successful warm member connector calls, by arm (`overhead.warm`). Model and channel too, under `overhead.byWorkload` |
+| Added cold-grant p50/p95/p99 | The cold probe bursts (`overhead.cold`) |
+| Queue time | Issue to the fixture handler's first line. The sandbox shares the host's wall clock, so this covers grant check, admission wait, lane start and transport |
+| Saturation | The harness's in-flight counts per replica and workload, set against today's lane key (one serving lane per role, mode and org) and 8 calls per lane: utilization, in-flight per lane, waiters |
+| Cold-wait ratio | Calls during whose dispatch the dedicated Engine started a sandbox (an upper bound) |
+| Lane starts | The Engine's container create to start (a lower bound: staging, attach and `initialize` excluded) |
+| Rejections | Failed calls by reason: the isolated RPC error code (`overloaded`, `refused`, …) or the error name |
+| Resources | Harness process CPU and RSS (both replicas, driver and fake servers), PostgreSQL backends of the arm's database by login, and sandbox count, memory and CPU from the Engine |
+| Revocation | See below |
+
+The isolated host's §7 metrics land with task 1.2c. Until then every value is measured by the
+harness, and the report says so under "How this was measured".
+
+Budgets (D3): warm p95 ≤ 5 ms and p99 ≤ 10 ms, cold p95 ≤ 20 ms and p99 ≤ 40 ms, zero rejections,
+the heavy principal raising other members' p95 by at most 20%, revocation on the sibling replica
+within 5 s. Also reported: cold-wait ≤ 0.1%, lane start p95 ≤ 1.5 s and p99 ≤ 3 s, model time to
+first delta ≤ 10 ms added and throughput loss ≤ 5%. Each gets PASS, MISS or SKIPPED with a note.
+
+### Sibling-replica revocation
+
+After the isolated arm's load, the harness drops the catalog hints on replica 1, warms its grant,
+switches the connector off on replica 0 and calls on replica 1 until it is refused. The 5 s bound
+depends on the grant epoch (plan task 1.1a). The check probes for its table
+(`capybara.extension_grant_epoch`) and reports SKIPPED with "needs 1.1a (grant epoch)" until it
+exists. Once 1.1a merges, the check turns on without changes.
+
+## Profiles
+
+Profiles are data (`profile.ts` validates them with zod), in `profiles/`:
+
+- **`ci`**: 2 replicas, one 1k-member org plus one heavy principal (concurrency 8), 5 minutes
+  steady per arm, 40 cold bursts of 8 (today's limit is 8 preflights per org and extension).
+  It runs on Linux runners with the isolation profile. The CI wiring is task 1.4g.
+- **`full`**: the 10k and 100k orgs and the reference large deployment (one 100k org plus four
+  5k orgs) on 2, 4, 8 and 16 replicas, 30 minutes steady plus a 5 minute burst, with a rolling
+  upgrade and a revision cutover. Its shape is validated, but running it throws "not implemented
+  (task 4.1e/4.3a)". Its runner (multiple orgs, replica sweeps, burst, scenarios) and the manual
+  workflow (4.1f) come with those tasks.

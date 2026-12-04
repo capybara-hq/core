@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "name": "isolation-load-channel",
+  "version": "0.1.0",
+  "publisher": "Capybara",
+  "description": "Test fake for the isolation-load harness: a tool that sends and updates a card through ctx.net (the I/O shape of a channel)"
+}
