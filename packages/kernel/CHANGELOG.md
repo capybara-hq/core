@@ -1,5 +1,31 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.141
+
+### Patch Changes
+
+- dcd9cbe: Org and admin extension views report `canonicalItemId` (the one live source plugin that owns the
+  extension's tab) and `sourceItemIds`, so the Plugins surface no longer guesses an extension's plugin.
+- 2485066: Give super admins the Extension tab on the platform Plugins surface: a plugin's detail holds the
+  extension's deployment status, permission review and deployment configuration, and extensions
+  without one plugin get their own page under Plugins. The Plugins list is a table with locked
+  builtin rows and a Deployment extensions section. The platform nav has four groups (Operations,
+  Access, Capabilities, Settings), `/admin/extensions` redirects permanently to `/admin/plugins`, and
+  Platform operation handoffs link to the new pages.
+- 827f84b: Members can ask their org admins to turn on what a picker entry needs
+  (`POST /api/v1/orgs/:orgId/catalog-requests/enable`, Platform `plugins.request-enable`): the
+  kernel resolves the owning switch (a plugin, an extension, a skill, agent template or connector
+  template, a model or a connector), returns the pending request on a duplicate, checks the target
+  again at approval and calls that switch's ordinary writer. A switch change cancels a stale
+  request and tells the requester. The model, connector and component lists carry
+  `requestable` and `pendingRequestId` on entries a member may ask for.
+  
+  Migration 0233 needs no maintenance window: it backfills the target of existing enable requests
+  (idempotent) and rebuilds two small indexes on `catalog_requests` with a bounded lock wait.
+  Split-role deployments run it as `capybara_owner` as usual. Its new check requires every enable request to name
+  its target, so during a rolling deploy an older replica's item enable request is refused until
+  that replica is replaced; upgrading with the writers stopped avoids it (acceptable before 0.1.0).
+
 ## 0.1.0-rc.140
 
 ### Patch Changes

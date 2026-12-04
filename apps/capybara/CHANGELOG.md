@@ -1,5 +1,45 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.169
+
+### Patch Changes
+
+- dcd9cbe: Org and admin extension views report `canonicalItemId` (the one live source plugin that owns the
+  extension's tab) and `sourceItemIds`, so the Plugins surface no longer guesses an extension's plugin.
+- 702f7e1: Give org admins one Plugins surface: a plugin table with locked builtin and failed setup rows,
+  deployment extensions, and plugin detail tabs where the Extension tab holds the extension switch and
+  organization configuration. Members no longer get plugin management routes, and `/extensions`
+  redirects permanently to `/plugins`.
+- 3fb0697: Members can ask to turn on a model, connector or agent template that is off in their organization,
+  right where they pick it: the composer's model picker, the agent's model and tools settings and
+  the template cards show it as unavailable with "Ask to turn on", then "Request sent to organization
+  admins". Org admins see the status without an ask, and guests see no such entries. The picker
+  lists refresh as a picker opens, and a decision notice links back to where the item is used.
+- 2485066: Give super admins the Extension tab on the platform Plugins surface: a plugin's detail holds the
+  extension's deployment status, permission review and deployment configuration, and extensions
+  without one plugin get their own page under Plugins. The Plugins list is a table with locked
+  builtin rows and a Deployment extensions section. The platform nav has four groups (Operations,
+  Access, Capabilities, Settings), `/admin/extensions` redirects permanently to `/admin/plugins`, and
+  Platform operation handoffs link to the new pages.
+- 827f84b: Members can ask their org admins to turn on what a picker entry needs
+  (`POST /api/v1/orgs/:orgId/catalog-requests/enable`, Platform `plugins.request-enable`): the
+  kernel resolves the owning switch (a plugin, an extension, a skill, agent template or connector
+  template, a model or a connector), returns the pending request on a duplicate, checks the target
+  again at approval and calls that switch's ordinary writer. A switch change cancels a stale
+  request and tells the requester. The model, connector and component lists carry
+  `requestable` and `pendingRequestId` on entries a member may ask for.
+  
+  Migration 0233 needs no maintenance window: it backfills the target of existing enable requests
+  (idempotent) and rebuilds two small indexes on `catalog_requests` with a bounded lock wait.
+  Split-role deployments run it as `capybara_owner` as usual. Its new check requires every enable request to name
+  its target, so during a rolling deploy an older replica's item enable request is refused until
+  that replica is replaced; upgrading with the writers stopped avoids it (acceptable before 0.1.0).
+- 4e95d2f: Translate the Data erasure audit filter in English and Chinese.
+- Updated dependencies [dcd9cbe]
+- Updated dependencies [2485066]
+- Updated dependencies [827f84b]
+  - @capybara-hq/kernel@0.1.0-rc.141
+
 ## 0.1.0-rc.168
 
 ### Patch Changes
