@@ -6,6 +6,7 @@ import {
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
@@ -13,6 +14,7 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { usageTokens } from "../../src/evals/budget.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { audit } from "../../src/identity/audit.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ModelPurposesService } from "../../src/models/purposes.js";
@@ -352,14 +354,28 @@ describe("vision read", () => {
       cause: "deny",
       callId: "vision-call",
     });
+    // A background model call can independently record a denial for this conversation.
+    await audit(db, {
+      orgId: ctx.orgId,
+      action: "hook.denied",
+      target: ctx.conversationId,
+      detail: { purpose: "title", mount: "model.request" },
+    });
     const rows = await db
       .selectFrom("audit_events")
       .select(["target", "detail"])
       .where("action", "=", "hook.denied")
+      .where("org_id", "=", ctx.orgId)
+      .where("target", "=", ctx.conversationId)
+      .where(sql<string>`detail ->> 'purpose'`, "=", "vision")
       .execute();
     expect(rows).toHaveLength(1);
     expect(rows[0]?.target).toBe(ctx.conversationId);
-    expect(rows[0]?.detail).toMatchObject({ purpose: "vision", mount: "model.request" });
+    expect(rows[0]?.detail).toMatchObject({
+      purpose: "vision",
+      mount: "model.request",
+      callId: ctx.callId,
+    });
   });
 
   it("a failure after send: the failure error; the estimated usage is logged", async () => {

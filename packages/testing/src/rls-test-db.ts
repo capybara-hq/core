@@ -11,6 +11,7 @@ import {
   KernelConfigSchema,
   migrate,
   pluginSchemaName,
+  provisionExtensionHandoff,
   provisionExtensionRole,
 } from "@capybara-hq/kernel";
 import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
@@ -32,9 +33,8 @@ process.once("exit", () => {
 });
 const fixtureDatabases = new Map<string, (names: Iterable<string>) => Promise<void>>();
 
-/** Before installing a fixture package, reserve its login on the disposable test databases. */
+/** Register a fixture login and handoff for disposable databases prepared with RLS. */
 export async function registerTestExtensionNames(names: Iterable<string>): Promise<void> {
-  if (!enforceTestRls()) return;
   const registered = [...names].filter((name) => EXTENSION_NAME_RE.test(name));
   for (const name of registered) fixtureNames.add(name);
   const active: Promise<void>[] = [];
@@ -123,11 +123,9 @@ async function prepare(adminUrl: string, inspect?: AfterMigrate): Promise<Runtim
               await connection.query("BEGIN");
               const owner = identity.resolve(name);
               await provisionExtensionRole(connection, name, owner, config);
-              await createProvisionedExtensionSchema(
-                connection,
-                pluginSchemaName(name),
-                owner.login,
-              );
+              const schema = pluginSchemaName(name);
+              await createProvisionedExtensionSchema(connection, schema, owner.login);
+              await provisionExtensionHandoff(connection, schema, owner.login, "capybara_runtime");
               await connection.query("COMMIT");
             } finally {
               await connection.end();
@@ -165,6 +163,20 @@ export async function prepareRlsTestDb(
   }
   const { migrationUrl: _, ...options } = db;
   return { ...options, ...(await ready) };
+}
+
+/** The dedicated extension login for direct probes against a prepared disposable database. */
+export async function testExtensionDbUrl(adminUrl: string, name: string): Promise<string> {
+  if (!isDisposableTestDatabase(adminUrl)) {
+    throw new Error(
+      "Extension identity fixtures require a disposable database allocated by the test harness",
+    );
+  }
+  const prepared = setupByUrl.get(adminUrl);
+  if (!prepared)
+    throw new Error("Prepare the RLS test database before resolving an extension login");
+  const config = KernelConfigSchema.shape.db.parse(await prepared);
+  return extensionDbIdentity(config).resolve(name).url;
 }
 
 /** The schema owner login for an explicitly rerun migration on a disposable test database. */

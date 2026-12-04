@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import {
   fakeExtensionEntry,
+  registerTestExtensionNames,
   startTestPostgres,
   startTestRedis,
   type TestContainer,
+  testExtensionDbUrl,
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import pg from "pg";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { fakeTriggerSourceProbe } from "../../../testing/fixtures/extensions/fake-trigger-source/src/index.js";
 import {
@@ -18,8 +19,7 @@ import {
   EXTENSION_QUEUE_EFFECT_JOB,
 } from "../../src/ctx/durable-job.js";
 import { ExtensionEffectKeys } from "../../src/ctx/durable-keys.js";
-import { extensionDbIdentity, pluginSchemaName } from "../../src/db/extension-db.js";
-import { provisionExtensionHandoff } from "../../src/db/extension-handoff-schema.js";
+import { pluginSchemaName } from "../../src/db/extension-db.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
@@ -64,6 +64,7 @@ let otherOrgId: string;
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  await registerTestExtensionNames([PLUGIN, FOREIGN]);
   const config = await prepareRlsTestConfig(
     runConfig(
       { pg: pgc.url, redis: rd.url },
@@ -74,23 +75,6 @@ beforeAll(async () => {
       },
     ),
   );
-  const admin = new pg.Client({ connectionString: pgc.url });
-  try {
-    await admin.connect();
-    await admin.query("begin");
-    for (const plugin of [PLUGIN, FOREIGN]) {
-      await provisionExtensionHandoff(
-        admin,
-        pluginSchemaName(plugin),
-        extensionDbIdentity(config.db).resolve(plugin).login,
-        "capybara_runtime",
-      );
-    }
-    await admin.query("commit");
-  } finally {
-    await admin.end();
-  }
-
   const opts: TestKernelOptions = {
     overrides: [
       { provide: OUTBOX_DISPATCH_FAILS, useValue: (queue: string) => queue === PUSH_QUEUE },
@@ -121,6 +105,22 @@ beforeEach(async () => {
   orgId = await createOrg(root, `Source ${randomUUID()}`);
   otherOrgId = await createOrg(root, `Other ${randomUUID()}`);
   await setEnabled(true);
+});
+
+it("gives the disposable extension login append-only access to the canonical handoff", async () => {
+  const writer = createDb(await testExtensionDbUrl(pgc.url, PLUGIN), 1);
+  try {
+    const id = randomUUID();
+    await sql`insert into ${source()} (id, envelope) values (${id}, '{}'::jsonb)`.execute(writer);
+    await expect(sql`select id from ${source()}`.execute(writer)).rejects.toMatchObject({
+      code: "42501",
+    });
+    expect((await sql`select id from ${source()} where id = ${id}`.execute(raw)).rows).toEqual([
+      { id },
+    ]);
+  } finally {
+    await writer.destroy();
+  }
 });
 
 afterAll(async () => {
