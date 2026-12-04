@@ -100,9 +100,9 @@ export interface BucketSummary {
 }
 
 export interface HostMetricsReport {
-  /** Admission wait (`capybara.isolation.queue`), all lane groups. */
+  /** Admission wait (`capybara.isolation.queue_seconds`), all lane groups. */
   queue: BucketSummary;
-  /** Kernel-side time before the frame reaches the lane (`call_overhead`). */
+  /** Kernel-side time before the frame reaches the lane (`call_overhead_seconds`). */
   overhead: { warm: BucketSummary; cold: BucketSummary };
   /**
    * Lane starts (`lane_starts`) by reason and their admission-to-initialize time, from the arm's

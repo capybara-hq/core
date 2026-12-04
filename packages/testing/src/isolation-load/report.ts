@@ -523,10 +523,10 @@ export function renderMarkdown(report: IsolationLoadReport): string {
       lines.push(
         "| Histogram | Count | Mean | p50 | p95 | p99 |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
-        `| Queue time (\`capybara.isolation.queue\`) | ${bucket(host.queue)} |`,
-        `| Call overhead, warm (\`call_overhead\`) | ${bucket(host.overhead.warm)} |`,
+        `| Queue time (\`capybara.isolation.queue_seconds\`) | ${bucket(host.queue)} |`,
+        `| Call overhead, warm (\`call_overhead_seconds\`) | ${bucket(host.overhead.warm)} |`,
         `| Call overhead, cold | ${bucket(host.overhead.cold)} |`,
-        `| Lane start (\`lane_start\`) | ${bucket(host.laneStarts.seconds)} |`,
+        `| Lane start (\`lane_start_seconds\`) | ${bucket(host.laneStarts.seconds)} |`,
         "",
         "Percentiles are bucket upper bounds.",
         "",
