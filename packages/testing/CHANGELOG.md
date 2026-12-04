@@ -1,5 +1,17 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.59
+
+### Patch Changes
+
+- b006b70: Add `enableOrgExtension(req, orgId, name)` for enabling a loaded extension in a test org through the normal org admin switch.
+- Updated dependencies [ccc541e]
+- Updated dependencies [a76c916]
+- Updated dependencies [d725c0c]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.101
+  - @capybara-hq/kernel@0.1.0-rc.140
+  - @capybara-hq/plugin-tools@0.1.0-rc.30
+
 ## 0.1.0-rc.58
 
 ### Patch Changes
