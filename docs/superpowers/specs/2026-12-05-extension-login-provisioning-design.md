@@ -46,9 +46,19 @@ login, and keeps the passwords sealed in PostgreSQL under the existing master-ke
 - Single-login mode is unchanged. Nothing below applies to it: no intent rows, no jobs, no start
   gate.
 
-**Split mode** means `db.provisionerUrl` is set. The extension endpoint (host, port, database) is
-derived from `db.url`, so `db.extensionsUrl` and the shared `capybara_extensions` login and its
-password are removed. That is one secret fewer.
+**Split mode** is declared by a non-secret config field that every role reads, `db.mode: "single" |
+"split"` (default `single`, not hot). It is confirmed by a persisted marker,
+`capybara.database_mode`, which only the one-shot conversion writes.
+- Every process (`api`, `worker`, `gateway`, `init`, the CLI) compares the two at startup and
+  refuses a mismatch: `split` against a `single` database, or the reverse.
+- A move from split back to single is refused; there is no downgrade.
+- `db.provisionerUrl` is required in `init` and `worker` when the mode is `split`, and refused in
+  any process when the mode is `single`.
+- `api` and `gateway` never get the provisioner URL, but they know the mode and apply the start
+  gate.
+
+The extension endpoint (host, port, database) is derived from `db.url`, so `db.extensionsUrl` and
+the shared `capybara_extensions` login and its password are removed. That is one secret fewer.
 
 ## Provisioner privilege
 
@@ -58,7 +68,15 @@ password are removed. That is one secret fewer.
   the `capybara` schema or any kernel table, and no membership in another role.
 - `docker/db-roles.sql` creates it once, run as the bootstrap administrator, with its own
   validator. The existing validator, which rejects `CREATEROLE` and any membership, stays for the
-  other roles.
+  other roles. The provisioner validator requires and refuses as follows:
+  - requires `rolcanlogin`, `rolcreaterole` and `rolconnlimit` within the configured bound;
+  - refuses `rolsuper`, `rolcreatedb`, `rolreplication`, `rolbypassrls` and `rolinherit`;
+  - refuses any membership of the provisioner in another role (it may be the grantor of
+    memberships of `cap_ext_*` logins, and only those);
+  - refuses ownership of any object outside the `plugin_*` handoff tables;
+  - refuses privileges on `capybara.*`;
+  - checks `CONNECT` and `CREATE` on the Capybara database, and that PUBLIC has no `CONNECT` on
+    it.
 
 **PostgreSQL 16 or newer.** Under PG16 `CREATEROLE` semantics, a role can alter, grant, drop or
 `SET ROLE` to only the roles it holds `ADMIN OPTION` on, which means the roles it created or was
@@ -84,6 +102,10 @@ granted with ADMIN. PG15's `CREATEROLE` reaches every non-superuser role.
   each login. It never inherits an extension's privileges, but can act as it for the statements
   that need it: schema creation, grants on the schema, terminating its sessions, and `DROP OWNED`.
 
+**Session hygiene.** Provisioner sessions run with `search_path = pg_catalog, pg_temp`, also while
+acting as a login (`SET LOCAL search_path` after each `SET ROLE`). Every statement uses fully
+qualified, quoted names, so nothing an extension creates in its schema can capture a call.
+
 **Schema and handoff ownership at run time** (no superuser):
 1. `CREATE SCHEMA plugin_<name> AUTHORIZATION <login>`. The provisioner holds `CREATE` on the
    database and `SET` on the login.
@@ -97,9 +119,15 @@ granted with ADMIN. PG15's `CREATEROLE` reaches every non-superuser role.
    `provisionExtensionHandoff`.
 4. The extension cannot `UPDATE` or `DELETE` owed rows, so the append-only contract of
    `ctx.outbox`, `ctx.triggers` and `ctx.inbox` holds.
-   - As schema owner, the extension can still `DROP` the table, as it can today with a
-     superuser-owned table. That loses owed effects but cannot forge or rewrite them.
-   - Reconcile detects a missing or foreign-owned handoff and reports `failed: handoff`.
+   - As schema owner, the extension can still `DROP` the table, recreate one under the same
+     name and grant the relay on it, as it can today with a superuser-owned table.
+   - So `extension_handoff_tables` records the table's OID and owner, and **the relay checks them
+     on every claim**: the relation's OID and its owner `capybara_provisioner`. On a mismatch it
+     claims nothing from that schema, raises the handoff health alert and owes a reconcile.
+   - A dropped table loses owed effects but cannot forge or rewrite them. Reconcile recreates it
+     and reports `failed: handoff` when it finds a foreign table in the way.
+   - As grantor on its schema, the extension can also revoke the provisioner's or the relay's
+     schema grants. Reconcile checks every grant on each run and re-asserts it.
 5. The provisioner has no access to `capybara`, so the job records the handoff in
    `capybara.extension_handoff_tables` in its own runtime transaction, after the provisioner
    transaction commits and before the row turns `ready`.
@@ -155,16 +183,23 @@ cannot redirect provisioning to another role.
   terminates as the login, then `RESET ROLE`. It keeps the schema and sets `disabled`.
 - `purged`: only when the confirmation below exists.
   1. Settle owed handoff rows: the relay drains them, or after the retention window they are
-     parked and exported to the audit trail.
-  2. `SET ROLE <login>`, `DROP OWNED BY <login>`, `DROP SCHEMA plugin_<name> CASCADE`.
+     parked and exported to the audit trail. While rows remain, the job sets `error_code =
+     purge_settling` and owes a new reconcile with a delay, bumping `generation` so the job id is
+     new (the confirmation row moves to the new generation in the same transaction).
+  2. `SET ROLE <login>`, `DROP SCHEMA plugin_<name> CASCADE`, then `DROP OWNED BY <login>` for
+     anything left outside the schema.
   3. `RESET ROLE`, `DROP ROLE`, and delete the row.
   4. The job refuses when the role owns objects outside its schema, and lists them.
 
 **Purge needs a separate durable confirmation.** `desired = purged` alone never purges. The job
 also requires both of these, and treats either missing as `failed: purge_unconfirmed`:
 - the extension is absent from `extension_installs` and from the catalog;
-- a row in a new deployment-wide table `extension_data_purges` (name, requested_by,
-  confirmed_at, audit id). Only the super admin's confirmed "uninstall and delete data" action
+- a row in a new deployment-wide table `extension_data_purges` (name, generation, requested_by,
+  confirmed_at, audit id), bound to the row's current `generation`.
+  - The row is deleted when `desired` leaves `purged`, so a stale confirmation never applies to a
+    later purge.
+  - The job verifies that the referenced audit event exists, was written by a super admin's
+    action and names this extension. Only the super admin's confirmed "uninstall and delete data" action
   writes it, in its own transaction and with its own audit event. Nothing drops an extension
   schema today, and org erasure (`data_erasure_requests`) deletes one org's rows only and never
   purges a schema.
@@ -210,7 +245,9 @@ operator CLI in the worker or init context) or by reconcile re-enabling a disabl
    `generation`, owe the reconcile, commit.
 2. Reconcile (provisioner): `ALTER ROLE … PASSWORD <verifier of the pending password>`.
 3. Runtime transaction: promote the pending fields to current, clear pending, and stay `ready`.
-4. A crash between 2 and 3 leaves pending set. The next reconcile connects with the pending
+4. While a pending password exists, it wins: the `active` step applies the pending verifier and
+   never re-applies the old one, and `rotate` refuses until the pending password is promoted.
+5. A crash between 2 and 3 leaves pending set. The next reconcile connects with the pending
    password: if that works it promotes, otherwise it repeats step 2. A crash before 2 leaves the
    old password valid, and the pending one is re-applied.
 
@@ -221,11 +258,36 @@ operator CLI in the worker or init context) or by reconcile re-enabling a disabl
 - If the hint is lost, a connection that fails authentication (SQLSTATE `28P01`) makes the
   replica re-read the row, try the current password, then the pending one, rebuild, and retry
   once.
+- The retry is bounded: at most one per extension per replica per 30 s, with jitter. A replica
+  past the bound reports the extension degraded instead of retrying in a loop.
+- **An extension can change its own password** (`ALTER ROLE CURRENT_USER PASSWORD` is always
+  allowed to a role). When both the current and the pending password fail, the replica owes one
+  reconcile, which bumps `generation` and is deduplicated by it. The reconcile re-asserts the
+  verifier from the sealed password, and the action is audited as
+  `extension.db_login.verifier_reasserted`. The kernel never gives up and never falls back to
+  another login.
 
-**Isolated tier.** The host owns the credential. The per-lane database gateway receives it over
-the existing private RPC at lane start, and receives a credential update on the same channel when
-the host rebuilds the pool. New connections use it, and old ones drain. The extension process
-never receives the password.
+**Isolated tier.** Today the child does hold the password:
+- `revision.ts` builds a `childUrl` with it;
+- `lanes.ts` sends it in `initialize`;
+- `child-session.ts` opens its own pool;
+- `postgres-gate.ts` only filters the startup packet, so SCRAM runs from the child.
+
+This design moves authentication into the gate, so **the child never holds the password**:
+- The child connects to its lane's gate socket and authenticates to the gate with a per-lane
+  token issued by the host over the private RPC. The token is single-use per connection and is
+  not a database credential.
+- The gate opens the upstream connection and performs the SCRAM exchange itself, with the
+  password the host hands it over the private RPC (the gate runs in the host's trust domain, not
+  in the child). It forwards the server's `AuthenticationOk` and the rest of the startup, and
+  then relays the protocol unchanged.
+- On rotation the host pushes the new revision's password to the gate. New upstream connections
+  use it and existing ones finish.
+- `initialize` and `childUrl` no longer carry a password.
+
+This is a trust-boundary change of the isolated tier and gets its own task and review. Until it
+lands, split mode with the isolated tier is not enabled: the start gate refuses isolated
+extensions in split mode with `failed: isolated_auth`.
 
 ## Conversion: single login to split mode, including prod
 
@@ -242,7 +304,9 @@ with the bootstrap administrator URL. It changes in three ways:
 The credentials directory is not read. Existing roles get new passwords through rotation.
 
 **Prod** (split already, with 27 file-based logins): one `init` run with the bootstrap
-administrator URL and the new release performs exactly this conversion. Then the operator deletes
+administrator URL and the new release performs exactly this conversion. `init` then reconciles
+every converted extension synchronously, since it holds the provisioner URL, so no extension sits
+off waiting for the worker after `up`. Then the operator deletes
 the credentials directory and the superuser URL. Writers stop for the usual stop, init, up flow,
 because old-release replicas still read the files.
 
@@ -250,6 +314,16 @@ because old-release replicas still read the files.
 follow-up enables split mode: `db-roles` (superuser) and the conversion in `init` on the next
 `up`. That means the superuser URL stays available to Compose `init`; the Compose image already
 has it, as `POSTGRES_USER`.
+
+## Session limits and the watchdog
+
+`docker/extension-db-watchdog.sql` stays an independent safeguard. A database operator runs it
+outside the kernel. It selects sessions by the `cap_ext_<40 hex>` name and the marker comment,
+both of which auto-provisioned logins keep, and terminates sessions over the statement and
+idle-in-transaction budgets. The reconcile terminates a login's sessions only on `disabled` and
+`purged`. Role defaults (`statement_timeout`, `idle_in_transaction_session_timeout`,
+`temp_file_limit`, connection limit) are re-asserted on every reconcile, because an extension can
+change its own session settings.
 
 ## Tests
 
@@ -275,7 +349,18 @@ has it, as `POSTGRES_USER`.
 - A replica refreshes its pool after rotation, through both the hint and the `28P01` fallback.
 - The isolated tier connects with a provisioned login and survives a rotation.
 
-**Modes.** Single-login mode is unchanged: no rows, no jobs, no start gate.
+**Modes.**
+- Single-login mode is unchanged: no rows, no jobs, no start gate.
+- `api` and `gateway` in split mode apply the start gate without the provisioner URL.
+- A mismatch between `db.mode` and the persisted marker is refused, and so is a split-to-single
+  downgrade.
+
+**Extension tampering.**
+- An extension that changes its own password gets its verifier re-asserted by the owed reconcile.
+- An extension that drops and recreates the handoff table, or revokes the relay's grant, makes
+  the relay claim nothing and the reconcile restore it.
+- The isolated gate authenticates for the child, and the child's environment and `initialize`
+  carry no password.
 
 **The existing tenancy suites run on provisioned logins:** the plugin two-org enforce tests and
 the kernel enforce tests. A log-capture test proves no password is ever logged.
@@ -311,7 +396,9 @@ The quickstart's existing single `.env` block gains three generated lines
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
   (This is the spec-template rule. Here it means the credentials directory is removed outright, while the
   single-login to split-mode conversion stays as a supported transition.)
-- **Migrations**, rewritten in three sentences:
+- **Migrations**, rewritten in three sentences. If #1450 lands first, these sentences live in
+  `writing-migrations` under its "Rules from AGENTS.md", with the one-line pointer in AGENTS.md;
+  whichever PR lands second retargets this edit.
   - Today: "With `db.extensionsUrl` set, each plugin schema and its journal belong to its
     dedicated extension login. Only the one-shot operator provisions roles and transfers schema
     ownership. The one-shot migrator validates and transfers existing schema ownership under the
@@ -323,6 +410,8 @@ The quickstart's existing single `.env` block gains three generated lines
   - New: only the one-shot conversion (bootstrap administrator) transfers existing schema
     ownership, under the schema migration lock.
 - **Config:**
+  - Add `db.mode` (`single` or `split`, not secret, read by every role, confirmed by the
+    conversion's persisted marker).
   - Add `db.provisionerUrl` (secret, not hot). This is the first elevated database URL held by a
     long-running role (`worker`), besides `init`.
   - Remove `db.extensionsUrl`, `db.extensionCredentialsDir` and the shared `capybara_extensions`

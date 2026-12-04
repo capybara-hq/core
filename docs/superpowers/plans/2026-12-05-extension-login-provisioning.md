@@ -28,7 +28,8 @@ Testcontainers.
 ## Waves
 
 - **Wave 1:** task 1.
-- **Wave 2:** task 2 and task 3 in parallel; their files are disjoint.
+- **Wave 2:** tasks 2, 3 and 3b in parallel; their files are disjoint. Task 3b gets its own
+  review.
 - **Wave 3:** task 4.
 - **Wave 4:** task 5, then task 6. Both touch `init` and migrate, so they run in sequence.
 - **Wave 5:** task 7, the Compose default PR that closes #1175.
@@ -46,7 +47,10 @@ Testcontainers.
 - [ ] Kernel migration: `extension_db_logins` and `extension_data_purges` with the design's columns. Deployment-wide, no
   `org_id`, so no RLS policy. Add it to `db/kernel-schema.ts` (the schema drift test checks it)
   and to the rewrap targets.
-- [ ] Kernel preflight: in split mode (`db.provisionerUrl` set), `capybara migrate`, `init` and
+- [ ] `db.mode` config (`single` or `split`) plus the persisted `capybara.database_mode` marker. Every
+  process refuses a mismatch and a split-to-single downgrade. The provisioner URL is required in
+  `init` and `worker` in split mode and refused in single mode.
+- [ ] Kernel preflight: in split mode, `capybara migrate`, `init` and
   serving startup read `server_version_num` and refuse below 160000 with the design's message.
   Document PG16 for split roles in the deploy guide's requirements table.
 - [ ] Tests:
@@ -102,6 +106,17 @@ Testcontainers.
   - single-login mode is unchanged;
   - a log-capture test proves no password is logged.
 
+### 3b. Isolated tier: the gate authenticates for the child (trust boundary, own review)
+
+- [ ] `postgres-gate.ts`: the child authenticates to the gate with a per-lane, per-connection
+  token from the host. The gate performs SCRAM upstream with the password the host hands it, then
+  relays. Remove the password from `revision.ts` `childUrl`, `lanes.ts` `initialize` and
+  `child-session.ts`. Rotation pushes the new password to the gate.
+- [ ] Until this lands, the start gate refuses isolated extensions in split mode
+  (`failed: isolated_auth`).
+- [ ] Tests: the child's environment and messages carry no password; a rotation keeps the lane
+  working; a forged or replayed token is refused.
+
 ### 4. Desired state, reconcile and the start gate (multi-replica)
 
 - [ ] Writers that set `desired` and bump `generation`, owing `cap-extension-db-reconcile` with
@@ -114,13 +129,26 @@ Testcontainers.
     (new, deployment-wide, audited) and sets `purged`;
   - the manual retry bumps `generation` only.
 - [ ] A processor under `WorkerModule` runs outside transactions under `@WithLock` and reconciles
-  to the current `desired`, recording the handoff table in its own runtime transaction. Purge
+  to the current `desired`, recording the handoff table's OID and owner in its own runtime
+  transaction. The pending password wins over the current one, and `rotate` refuses while one is
+  pending. Provisioner sessions use `search_path = pg_catalog, pg_temp` and qualified names.
+  Grants and role defaults are re-asserted on every run. Purge
   requires the separate durable confirmation. Rotation (`capybara extensions db-login rotate`)
   follows the design's four steps. Audit events carry no secret.
+- [ ] The relay checks the handoff table's OID and owner against `extension_handoff_tables` on
+  every claim. On a mismatch it claims nothing, raises the health alert and owes a reconcile.
+- [ ] `28P01` handling is bounded (one retry per extension per replica per 30 s, with jitter). Once
+  current and pending both fail, it owes one reconcile, deduplicated by generation, that
+  re-asserts the verifier (audited).
+- [ ] The purge confirmation is bound to `generation`, deleted when `desired` leaves `purged`, and
+  its audit event is verified. The order is: settle (a new generation per delayed retry), `DROP
+  SCHEMA … CASCADE`, then `DROP OWNED BY`, then `DROP ROLE`.
 - [ ] The start gate (split mode only) keeps an extension without a `ready` row off. The admin
   extension page shows the state with a retry action (i18n zh and en). Add a Platform operation
   or exclusion for the retry route per `check:platform-ops`.
 - [ ] Tests:
+  - an extension changing its own password, and one dropping or recreating its handoff table or
+    revoking grants, are restored;
   - intent-first rollback (no job without the row);
   - out-of-order revoke and re-approve, and approve then uninstall, converge;
   - a stale job is harmless;
@@ -131,8 +159,8 @@ Testcontainers.
 
 ### 5. Init and the conversion (own review)
 
-- [ ] `init` reconciles the bootstrap extensions synchronously after migrate and bootstrap
-  approve.
+- [ ] `init` reconciles the bootstrap extensions, and every extension it converts, synchronously
+  after migrate and bootstrap approve.
 - [ ] `transferKnownExtensionSchemas` becomes the single-login to split-mode conversion. It
   creates or adopts the logins, grants them to the provisioner with `ADMIN, SET, NOINHERIT`,
   transfers schemas, hands handoff tables to the provisioner, and writes `active` rows plus owed
