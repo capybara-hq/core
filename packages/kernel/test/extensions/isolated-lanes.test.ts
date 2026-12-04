@@ -1,6 +1,9 @@
 import { PassThrough } from "node:stream";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { metrics } from "@opentelemetry/api";
+import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
 import {
   type BrokerCall,
   type Invocation,
@@ -8,6 +11,7 @@ import {
   IsolatedLanes,
   type ServingRole,
 } from "../../src/extensions/isolated/lanes.js";
+import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
 import {
   IsolatedRpcError,
   IsolatedRpcPeer,
@@ -18,6 +22,7 @@ import {
   ExtensionSandboxUnconfirmedCleanupError,
   startExtensionSandbox,
 } from "../../src/extensions/isolated/sandbox.js";
+import { ExtensionUsageCounters } from "../../src/extensions/isolated/usage.js";
 
 vi.mock("../../src/extensions/isolated/postgres-gate.js", () => ({
   startPostgresGate: async ({ signal }: { signal: AbortSignal }) => {
@@ -42,6 +47,7 @@ function supervisor(
     org: invocation.orgId,
     role: invocation.role,
   }),
+  observer?: IsolationObserver,
 ) {
   const lanes = new IsolatedLanes({
     entry: "index.js",
@@ -61,6 +67,7 @@ function supervisor(
     onCrash,
     cleanupFault: () => {},
     broker,
+    observer,
   });
   supervisors.push(lanes);
   return lanes;
@@ -764,4 +771,153 @@ it("shares a bounded preflight budget across organizations and releases reservat
     for (const release of held) release();
   }
   await expect(lanes.invoke("run", ["available"], org("e"))).resolves.toBe("available");
+});
+
+describe("capacity limits and metrics (task 1.2c)", () => {
+  class InMemoryReader extends MetricReader {
+    protected async onShutdown(): Promise<void> {}
+    protected async onForceFlush(): Promise<void> {}
+  }
+  const reader = new InMemoryReader();
+  const provider = new MeterProvider({ readers: [reader] });
+
+  beforeAll(() => {
+    expect(metrics.setGlobalMeterProvider(provider)).toBe(true);
+  });
+  afterAll(async () => {
+    metrics.disable();
+    await provider.shutdown();
+  });
+
+  type Point = { attributes: Record<string, unknown>; value: unknown };
+  async function points(name: string): Promise<Point[]> {
+    const { resourceMetrics } = await reader.collect();
+    return resourceMetrics.scopeMetrics
+      .flatMap((scope) => scope.metrics)
+      .filter((metric) => metric.descriptor.name === name)
+      .flatMap((metric) => metric.dataPoints as Point[]);
+  }
+  /** Sum of a counter or gauge, or the count of a histogram, over the matching points. */
+  async function total(name: string, match: Record<string, unknown> = {}): Promise<number> {
+    let sum = 0;
+    for (const point of await points(name)) {
+      if (!Object.entries(match).every(([key, value]) => point.attributes[key] === value)) continue;
+      const value = point.value as number | { count: number };
+      sum += typeof value === "number" ? value : value.count;
+    }
+    return sum;
+  }
+
+  function observed(plugin: string) {
+    const usage = new ExtensionUsageCounters();
+    const observer = new IsolationObserver(
+      plugin,
+      "a".repeat(64),
+      (orgId) => (orgId === undefined ? "none" : orgId === "big" ? "big" : "other"),
+      usage,
+    );
+    return { usage, observer };
+  }
+
+  it("reports queue time, lane starts, cold waits, call overhead, lane states and usage", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const { usage, observer } = observed("metrics-a");
+    const lanes = supervisor(undefined, "revision-a", vi.fn(), undefined, observer);
+    await lanes.register();
+    const held = gate();
+    const started = gate();
+    handleInvocation = async (_method, payload) => {
+      const [arg] = (payload as Request).args;
+      if (arg === "hold") {
+        started.resolve();
+        await held.promise;
+      }
+      return arg;
+    };
+    const plugin = { plugin: "metrics-a" };
+    await expect(
+      lanes.invoke("run", ["first"], { ...org("big"), receivedAt: performance.now() }),
+    ).resolves.toBe("first");
+    await expect(lanes.invoke("run", ["second"], org("small"))).resolves.toBe("second");
+    const holding = lanes.invoke("run", ["hold"], org("big"));
+    await started.promise;
+    vi.advanceTimersByTime(1_500);
+    expect(await total("capybara.isolation.lanes", { ...plugin, state: "busy", org: "big" })).toBe(
+      1,
+    );
+    expect(
+      await total("capybara.isolation.lanes", { ...plugin, state: "warm", org: "other" }),
+    ).toBe(1);
+    expect(
+      await total("capybara.isolation.lane_utilization", { ...plugin, org: "big" }),
+    ).toBeCloseTo(1 / 8);
+    // The busy lane books its running time at the flush checkpoint.
+    const flushed = usage.take().increments;
+    held.resolve();
+    await holding;
+    expect(
+      await total("capybara.isolation.lane_starts", { ...plugin, reason: "demand", org: "big" }),
+    ).toBe(1);
+    expect(
+      await total("capybara.isolation.lane_starts", { ...plugin, reason: "registration" }),
+    ).toBe(1);
+    expect(await total("capybara.isolation.lane_start", { ...plugin, reason: "demand" })).toBe(2);
+    expect(await total("capybara.isolation.cold_wait", plugin)).toBe(2);
+    expect(await total("capybara.isolation.queue", { ...plugin, fairness_level: "org" })).toBe(3);
+    expect(
+      await total("capybara.isolation.call_overhead", { ...plugin, temperature: "cold" }),
+    ).toBe(1);
+    const series = (await points("capybara.isolation.queue")).filter(
+      (point) => point.attributes.plugin === "metrics-a",
+    );
+    expect(series[0]?.attributes).toMatchObject({
+      revision: "aaaaaaaaaaaa",
+      lane_class: "standard",
+      mode: "org",
+      role: "api",
+    });
+    const counted = (orgId: string, counter: string) =>
+      [...flushed, ...usage.take().increments]
+        .filter((row) => row.orgId === orgId && row.counter === counter)
+        .reduce((sum, row) => sum + row.amount, 0);
+    expect(flushed.find((row) => row.counter === "busy_lane_ms")?.amount).toBe(1_500);
+    expect(counted("big", "invocations")).toBe(2);
+    expect(counted("small", "invocations")).toBe(1);
+  });
+
+  it("rejects with a reason when the queue is full and applies a raised call limit to new admissions", async () => {
+    // Three lanes' worth of calls per replica, one lane for the org, one call per lane.
+    let limits = { ...STANDARD_CAPACITY, servingLanes: 3, callsPerLane: 1, maxQueued: 1 };
+    const quota = new IsolatedExtensionQuota(() => limits);
+    const { observer } = observed("metrics-b");
+    const lanes = supervisor(quota, "revision-b", vi.fn(), undefined, observer);
+    await lanes.register();
+    const held = gate();
+    const started = gate();
+    handleInvocation = async (_method, payload) => {
+      const [arg] = (payload as Request).args;
+      if (arg === "hold") {
+        started.resolve();
+        await held.promise;
+      }
+      return arg;
+    };
+    const holding = lanes.invoke("run", ["hold"], org("a"));
+    await started.promise;
+    // The serving lane is full, so this call waits; the next one finds the queue full.
+    const waiting = lanes.invoke("run", ["queued"], org("a"));
+    await expect(lanes.invoke("run", ["third"], org("a"))).rejects.toMatchObject({
+      code: "overloaded",
+    });
+    expect(
+      await total("capybara.isolation.rejections", { plugin: "metrics-b", reason: "queue_full" }),
+    ).toBe(1);
+    // Hot: a raised call limit admits the waiting call and the next one on the same lane.
+    limits = { ...limits, callsPerLane: 4, maxQueued: 4 };
+    await expect(lanes.invoke("run", ["raised"], org("a"))).resolves.toBe("raised");
+    held.resolve();
+    await expect(holding).resolves.toBe("hold");
+    await expect(waiting).resolves.toBe("queued");
+    expect(created.filter((lane) => lane.scope === "org")).toHaveLength(1);
+  });
 });

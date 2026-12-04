@@ -49,6 +49,8 @@ export async function readIsolatedGrant(
 export interface IsolatedInvocationGrant {
   signal: AbortSignal;
   release(): void;
+  /** Whether this admission checked the grant against PostgreSQL (a cold grant, for metrics). */
+  checked: boolean;
 }
 
 export interface IsolatedRevocation {
@@ -91,7 +93,10 @@ export interface GrantEpochView {
   ensureFresh(): Promise<string | undefined>;
 }
 
-/** A grant checked at the current epoch is still rechecked after this long (backstop only). */
+/**
+ * A grant checked at the current epoch is still rechecked after this long (backstop only): the
+ * default of `extensionHost.capacity.grantFullRevalidationMs`.
+ */
 export const GRANT_FULL_REVALIDATION_MS = 5 * 60_000;
 const REVALIDATION_BATCH = 8;
 const IN_FLIGHT_RECHECK_BATCH = 64;
@@ -115,6 +120,7 @@ export class IsolatedInvocationGrants {
     private readonly epochs: GrantEpochView,
     private readonly capacity: number,
     private readonly now: () => number = () => performance.now(),
+    private readonly fullRevalidationMs: number = GRANT_FULL_REVALIDATION_MS,
   ) {}
 
   async issue(
@@ -168,11 +174,13 @@ export class IsolatedInvocationGrants {
     }
     this.lru.set(entry, { orgs, orgId, entry });
     entry.admitting += 1;
+    let checked = false;
     try {
       for (;;) {
         const epoch = this.epochs.fresh() ?? (await this.epochs.ensureFresh());
         if (epoch === undefined || entry.abort.signal.aborted) return undefined;
         if (this.valid(entry, epoch)) break;
+        checked = true;
         if (!(await this.validate(orgs, orgId, entry))) return undefined;
       }
     } finally {
@@ -181,6 +189,7 @@ export class IsolatedInvocationGrants {
     const call = new AbortController();
     entry.calls += 1;
     return {
+      checked,
       signal: AbortSignal.any([entry.abort.signal, call.signal]),
       release: () => {
         if (call.signal.aborted) return;
@@ -270,7 +279,7 @@ export class IsolatedInvocationGrants {
     return (
       entry.pending === undefined &&
       entry.epoch === epoch &&
-      this.now() - entry.checkedAt < GRANT_FULL_REVALIDATION_MS
+      this.now() - entry.checkedAt < this.fullRevalidationMs
     );
   }
 

@@ -1,6 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
+import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-presets.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
+import type {
+  CallLabels,
+  IsolationObserver,
+  LaneSnapshot,
+  LaneStartReason,
+  RejectionReason,
+} from "./metrics.js";
 import { type PostgresGate, startPostgresGate } from "./postgres-gate.js";
 import {
   createRpcBudget,
@@ -15,11 +23,11 @@ import {
   startExtensionSandbox,
 } from "./sandbox.js";
 
-export const MAX_ISOLATED_LANES = 4;
-const IDLE_MS = 60_000;
-const ADMISSION_TIMEOUT_MS = 15_000;
-const CONTROL_WAIT_MS = 2_000;
-const MAX_WAITING_CONTROL = 4;
+/**
+ * The limits below the `extensionHost.capacity` config (task 1.2c) are read from
+ * {@link IsolatedExtensionQuota.limits} at each admission and lane start; the `standard` preset is
+ * the set of constants this file had before.
+ */
 
 export type ServingRole = "api" | "worker" | "gateway";
 
@@ -33,6 +41,10 @@ export interface Invocation {
   signal?: AbortSignal | undefined;
   toolCall?: unknown;
   cleanup?: Set<() => Promise<unknown> | undefined>;
+  /** `performance.now()` when the kernel took the call, for the call overhead metric. */
+  receivedAt?: number;
+  /** Whether the grant was checked against PostgreSQL for this call (a cold grant). */
+  grantChecked?: boolean;
 }
 export type BrokerCall = (
   method: string,
@@ -55,22 +67,14 @@ export interface IsolatedLaneOptions {
   revision: string;
   onCrash?: ((retryAfterMs: number) => void) | undefined;
   cleanupFault: () => void;
+  /** Metrics and usage counters of this revision; absent in tests that do not measure. */
+  observer?: IsolationObserver | undefined;
 }
 
 type ProcessKind = "serving" | "control";
 
-const PROCESS_LIMITS = { serving: MAX_ISOLATED_LANES, control: 1 };
-const STARTS_PER_SECOND = { serving: 4, control: 2 };
-const INGRESS_LANES = PROCESS_LIMITS.serving + PROCESS_LIMITS.control;
-const LANE_FRAMES_PER_SECOND = Math.floor(512 / INGRESS_LANES);
-const LANE_BYTES_PER_SECOND = Math.floor((4 * 1024 * 1024) / INGRESS_LANES);
-const MAX_WAITING = 32;
-const MAX_WAITING_PER_LANE = 4;
-const MAX_CALLS_PER_LANE = 8;
-const MAX_CALLS = MAX_ISOLATED_LANES * MAX_CALLS_PER_LANE;
-const MAX_PREFLIGHTS_PER_ORG = 8;
-// Each serving callback can hold one concurrent broker request at full admission.
-const MAX_SERVICES_PER_LANE = { serving: MAX_CALLS_PER_LANE, control: 6 };
+/** Control lanes: each concurrent broker request of a registration or setup check. */
+const CONTROL_SERVICES_PER_LANE = 6;
 const CANCELLATION_GRACE_MS = 250;
 const CRASH_HISTORY_MS = 120_000;
 const CLEANUP_RETRY_MS = 250;
@@ -97,17 +101,35 @@ function admissionGroup(orgId: string | undefined, role: ServingRole | undefined
   return orgId === undefined ? `deployment:${role ?? "api"}` : `org:${orgId}`;
 }
 
-function processIngress(): ProcessIngress {
+/** The ingress budget of one new lane: the extension's per-replica total split across its lanes. */
+function processIngress(limits: IsolatedCapacity): ProcessIngress {
+  const lanes = limits.servingLanes + limits.controlLanes;
+  const frames = Math.max(2, Math.floor(limits.ingressFramesPerSecond / lanes));
+  const bytes = Math.max(2, Math.floor(limits.ingressBytesPerSecond / lanes));
   return {
-    budget: createRpcBudget({
-      framesPerSecond: LANE_FRAMES_PER_SECOND,
-      bytesPerSecond: LANE_BYTES_PER_SECOND,
-    }),
+    budget: createRpcBudget({ framesPerSecond: frames, bytesPerSecond: bytes }),
     requestBudget: createRpcBudget({
-      framesPerSecond: Math.floor(LANE_FRAMES_PER_SECOND / 2),
-      bytesPerSecond: Math.floor(LANE_BYTES_PER_SECOND / 2),
+      framesPerSecond: Math.floor(frames / 2),
+      bytesPerSecond: Math.floor(bytes / 2),
     }),
   };
+}
+
+/** An `overloaded` refusal before the call reached a lane, with its reason for the metrics. */
+export class IsolatedRejection extends IsolatedRpcError {
+  declare readonly reason: RejectionReason;
+
+  constructor(reason: RejectionReason) {
+    super("overloaded");
+    // Not enumerable: the error still compares equal to a plain `overloaded` error.
+    Object.defineProperty(this, "reason", { value: reason });
+  }
+}
+
+type StartBudget = { rate: number; budget: ReturnType<typeof createRpcBudget> };
+
+function startBudget(rate: number): StartBudget {
+  return { rate, budget: createRpcBudget({ framesPerSecond: rate, bytesPerSecond: rate }) };
 }
 
 export class IsolatedExtensionQuota {
@@ -115,16 +137,27 @@ export class IsolatedExtensionQuota {
   private calls = 0;
   private readonly services = { serving: 0, control: 0 };
   private readonly preflights = new Map<string, number>();
-  private readonly starts = {
-    serving: createRpcBudget({
-      framesPerSecond: STARTS_PER_SECOND.serving,
-      bytesPerSecond: STARTS_PER_SECOND.serving,
-    }),
-    control: createRpcBudget({
-      framesPerSecond: STARTS_PER_SECOND.control,
-      bytesPerSecond: STARTS_PER_SECOND.control,
-    }),
-  };
+  private readonly starts: Record<ProcessKind, StartBudget>;
+
+  /**
+   * `limits` is read at every admission and lane start (the hot capacity fields apply at once).
+   * Without it the quota uses the `standard` preset.
+   */
+  constructor(readonly limits: () => IsolatedCapacity = () => STANDARD_CAPACITY) {
+    const current = limits();
+    this.starts = {
+      serving: startBudget(current.startsPerSecond),
+      control: startBudget(current.controlStartsPerSecond),
+    };
+  }
+
+  private processLimit(kind: ProcessKind, limits = this.limits()): number {
+    return kind === "serving" ? limits.servingLanes : limits.controlLanes;
+  }
+
+  private startRate(kind: ProcessKind, limits: IsolatedCapacity): number {
+    return kind === "serving" ? limits.startsPerSecond : limits.controlStartsPerSecond;
+  }
   private readonly retryTimers: Partial<Record<ProcessKind, ReturnType<typeof setTimeout>>> = {};
   private readonly available = new Set<() => void>();
   private readonly removals = new Set<PendingRemoval>();
@@ -173,17 +206,20 @@ export class IsolatedExtensionQuota {
   }
 
   atCapacity(kind: ProcessKind): boolean {
-    return this.processes[kind] >= PROCESS_LIMITS[kind];
+    return this.processes[kind] >= this.processLimit(kind);
   }
 
   process(kind: ProcessKind): ProcessLease | undefined {
-    if (this.atCapacity(kind)) return;
-    if (!this.starts[kind].take(1)) {
+    const limits = this.limits();
+    if (this.processes[kind] >= this.processLimit(kind, limits)) return;
+    const rate = this.startRate(kind, limits);
+    if (this.starts[kind].rate !== rate) this.starts[kind] = startBudget(rate);
+    if (!this.starts[kind].budget.take(1)) {
       if (!this.retryTimers[kind]) {
         this.retryTimers[kind] = setTimeout(() => {
           delete this.retryTimers[kind];
           for (const listener of this.available) listener();
-        }, 1_000 / STARTS_PER_SECOND[kind]);
+        }, 1_000 / rate);
         this.retryTimers[kind].unref();
       }
       return;
@@ -191,7 +227,7 @@ export class IsolatedExtensionQuota {
     this.processes[kind]++;
     let released = false;
     return {
-      ...processIngress(),
+      ...processIngress(limits),
       release: () => {
         if (released) return;
         released = true;
@@ -202,7 +238,10 @@ export class IsolatedExtensionQuota {
   }
 
   call(): () => void {
-    if (this.calls >= MAX_CALLS) throw new IsolatedRpcError("overloaded");
+    const limits = this.limits();
+    if (this.calls >= limits.servingLanes * limits.callsPerLane) {
+      throw new IsolatedRejection("call_limit");
+    }
     this.calls++;
     let held = true;
     return () => {
@@ -215,8 +254,9 @@ export class IsolatedExtensionQuota {
   admitPreflight(orgId?: string, role?: ServingRole, setupCheck = false): () => void {
     const key = setupCheck ? "control" : admissionGroup(orgId, role);
     const count = this.preflights.get(key) ?? 0;
-    const limit = setupCheck ? MAX_WAITING_CONTROL + 1 : MAX_PREFLIGHTS_PER_ORG;
-    if (count >= limit) throw new IsolatedRpcError("overloaded");
+    const limits = this.limits();
+    const limit = setupCheck ? limits.controlWaiters + 1 : limits.preflightsPerOrg;
+    if (count >= limit) throw new IsolatedRejection("preflight_limit");
     const release = setupCheck ? undefined : this.call();
     this.preflights.set(key, count + 1);
     let held = true;
@@ -230,13 +270,25 @@ export class IsolatedExtensionQuota {
     };
   }
 
+  /** Concurrent broker requests one lane may hold: each serving call can hold one. */
+  servicesPerLane(kind: ProcessKind, limits = this.limits()): number {
+    return kind === "serving" ? limits.callsPerLane : CONTROL_SERVICES_PER_LANE;
+  }
+
   service(kind: ProcessKind): () => void {
-    if (this.services[kind] >= PROCESS_LIMITS[kind] * MAX_SERVICES_PER_LANE[kind])
+    const limits = this.limits();
+    if (this.services[kind] >= this.processLimit(kind, limits) * this.servicesPerLane(kind, limits))
       throw new IsolatedRpcError("overloaded");
     this.services[kind]++;
     return () => {
       this.services[kind]--;
     };
+  }
+
+  /** Whether the revision crashed within the crash history window: its next start is a restart. */
+  recentlyCrashed(revision: string): boolean {
+    const crash = this.crashes.get(revision);
+    return crash !== undefined && performance.now() - crash.at < CRASH_HISTORY_MS;
   }
 
   inBackoff(revision: string): boolean {
@@ -268,18 +320,28 @@ interface LaneProcess {
   opening: Promise<Lane>;
 }
 
+interface ControlProcess extends LaneProcess {
+  mode: "registration" | "setupCheck";
+  started: boolean;
+}
+
 interface ServingLane extends LaneProcess {
   lane?: Lane;
+  mode: "org" | "deployment";
+  role: ServingRole;
   calls: number;
   lastUsed: number;
   closing: boolean;
   timer?: ReturnType<typeof setTimeout> | undefined;
+  /** `performance.now()` since when the lane has had calls (usage: busy lane time). */
+  busySince?: number | undefined;
 }
 
 interface Admission {
   group: string;
   key: string;
   mode: "org" | "deployment";
+  role: ServingRole;
   orgId: string | undefined;
   resolve(lane: ServingLane): void;
   reject(error: IsolatedRpcError): void;
@@ -327,14 +389,85 @@ export class IsolatedLanes {
   private scheduled = false;
   private sequence = 0;
   private draining?: { forAdmission: Admission; slot: ServingLane } | undefined;
-  private control?: LaneProcess | undefined;
+  private control?: ControlProcess | undefined;
   private expected: string | undefined;
 
   constructor(private readonly options: IsolatedLaneOptions) {
     this.lifetime = AbortSignal.any([options.signal, this.shutdown.signal]);
     if (!this.lifetime.aborted) {
       const unwatch = options.quota.watch(() => this.schedule());
-      this.lifetime.addEventListener("abort", unwatch, { once: true });
+      const observer = options.observer;
+      const unobserve = observer?.observeLanes(() => this.snapshot());
+      const uncheckpoint = observer?.onCheckpoint(() => this.checkpointBusy());
+      this.lifetime.addEventListener(
+        "abort",
+        () => {
+          unwatch();
+          unobserve?.();
+          uncheckpoint?.();
+        },
+        { once: true },
+      );
+    }
+  }
+
+  private get limits(): IsolatedCapacity {
+    return this.options.quota.limits();
+  }
+
+  /** The serving and control lanes as the gauges see them. */
+  private *snapshot(): Iterable<LaneSnapshot> {
+    const callsPerLane = this.limits.callsPerLane;
+    for (const slot of this.lanes.values()) {
+      yield {
+        laneClass: "standard",
+        mode: slot.mode,
+        role: slot.role,
+        orgId: slot.orgId,
+        state: slot.closing
+          ? "draining"
+          : !slot.lane
+            ? "starting"
+            : slot.calls > 0
+              ? "busy"
+              : "warm",
+        calls: slot.calls,
+        capacity: callsPerLane,
+      };
+    }
+    if (this.control) {
+      yield {
+        laneClass: "control",
+        mode: this.control.mode,
+        role: "none",
+        orgId: this.control.orgId,
+        state: this.control.started ? "busy" : "starting",
+        calls: this.control.started ? 1 : 0,
+        capacity: 1,
+      };
+    }
+  }
+
+  private servingLabels(mode: "org" | "deployment", role: string, orgId?: string): CallLabels {
+    return { laneClass: "standard", mode, role, orgId };
+  }
+
+  private reject(labels: CallLabels, reason: RejectionReason): IsolatedRejection {
+    this.options.observer?.rejected(labels, reason);
+    return new IsolatedRejection(reason);
+  }
+
+  /** Books the busy time of a lane whose calls just ended, or of every busy lane at a flush. */
+  private bookBusy(slot: ServingLane, until = performance.now(), stillBusy = false): void {
+    if (slot.busySince === undefined) return;
+    this.options.observer?.busy(slot.orgId, until - slot.busySince);
+    slot.busySince = stillBusy ? until : undefined;
+  }
+
+  private checkpointBusy(): void {
+    const now = performance.now();
+    for (const slot of this.lanes.values()) {
+      if (slot.calls > 0) this.bookBusy(slot, now, true);
     }
   }
 
@@ -351,7 +484,18 @@ export class IsolatedLanes {
   async invoke(callback: string, args: readonly unknown[], scope: Invocation): Promise<unknown> {
     if (this.lifetime.aborted || this.expected === undefined) throw new IsolatedRpcError("closed");
     if (scope.signal?.aborted) throw new IsolatedRpcError("cancelled");
-    const release = scope.mode === "setupCheck" ? undefined : this.options.quota.call();
+    const observer = this.options.observer;
+    const labels: CallLabels =
+      scope.mode === "setupCheck"
+        ? { laneClass: "control", mode: "setupCheck", role: "none", orgId: scope.orgId }
+        : this.servingLabels(scope.mode, scope.role ?? "none", scope.orgId);
+    let release: (() => void) | undefined;
+    try {
+      release = scope.mode === "setupCheck" ? undefined : this.options.quota.call();
+    } catch (error) {
+      if (error instanceof IsolatedRejection) observer?.rejected(labels, error.reason);
+      throw error;
+    }
 
     let serving: ServingLane | undefined;
     let lane: Lane | undefined;
@@ -365,8 +509,12 @@ export class IsolatedLanes {
       ...(scope.signal ? [scope.signal] : []),
     ]);
     try {
+      let cold = scope.grantChecked === true;
       if (scope.mode === "setupCheck") {
         lane = await this.openControl(scope.mode, scope.orgId, callSignal);
+        // A setup check always runs in a process of its own.
+        observer?.coldWait(labels);
+        cold = true;
       } else {
         const { mode, orgId, role } = scope;
         if (
@@ -375,10 +523,20 @@ export class IsolatedLanes {
         ) {
           throw new IsolatedRpcError("refused");
         }
+        const queuedAt = performance.now();
         serving = await this.admit(mode, orgId, role, callSignal);
+        observer?.queued(labels, (performance.now() - queuedAt) / 1000);
+        if (!serving.lane) {
+          observer?.coldWait(labels);
+          cold = true;
+        }
         lane = await waitForLane(serving.opening, callSignal);
       }
       lane.invocations.set(invocation, { ...scope, signal: callSignal, cleanup });
+      if (scope.receivedAt !== undefined) {
+        observer?.overhead(labels, (performance.now() - scope.receivedAt) / 1000, cold);
+      }
+      observer?.invoked(scope.orgId);
       return await lane.rpc.call(
         "invoke",
         { callback, invocation, args, ...(scope.config !== undefined && { config: scope.config }) },
@@ -395,6 +553,7 @@ export class IsolatedLanes {
       if (serving) {
         serving.calls--;
         serving.lastUsed = ++this.sequence;
+        if (serving.calls === 0) this.bookBusy(serving);
         if (serving.calls === 0 && serving.lane && !serving.closing) this.idle(serving);
         this.schedule();
       } else if (lane) {
@@ -415,24 +574,30 @@ export class IsolatedLanes {
     if (this.waitingCount === 0 && warm?.lane && this.claim(warm)) return Promise.resolve(warm);
     const group = admissionGroup(orgId, role);
     const queue = this.waiting.get(group) ?? [];
+    const limits = this.limits;
+    const labels = this.servingLabels(mode, role, orgId);
     if (
-      this.waitingCount >= MAX_WAITING ||
-      queue.filter((entry) => entry.key === key).length >= MAX_WAITING_PER_LANE
+      this.waitingCount >= limits.maxQueued ||
+      queue.filter((entry) => entry.key === key).length >= limits.maxQueuedPerLane
     ) {
-      return Promise.reject(new IsolatedRpcError("overloaded"));
+      return Promise.reject(this.reject(labels, "queue_full"));
     }
     return new Promise<ServingLane>((resolve, reject) => {
-      const remove = (code: "cancelled" | "overloaded") => {
+      const remove = (error: IsolatedRpcError) => {
         this.remove(admission);
-        reject(new IsolatedRpcError(code));
+        reject(error);
         this.schedule();
       };
-      const abort = () => remove("cancelled");
-      const timer = setTimeout(() => remove("overloaded"), ADMISSION_TIMEOUT_MS);
+      const abort = () => remove(new IsolatedRpcError("cancelled"));
+      const timer = setTimeout(
+        () => remove(this.reject(labels, "deadline")),
+        limits.maxQueueWaitMs,
+      );
       timer.unref();
       const admission: Admission = {
         group,
         mode,
+        role,
         orgId,
         key,
         resolve,
@@ -496,11 +661,18 @@ export class IsolatedLanes {
     if (!slot) {
       if (this.options.quota.inBackoff(this.options.revision)) {
         this.remove(admission, true);
-        admission.reject(new IsolatedRpcError("overloaded"));
+        admission.reject(
+          this.reject(
+            this.servingLabels(admission.mode, admission.role, admission.orgId),
+            "crash_backoff",
+          ),
+        );
         return true;
       }
       const lease =
-        this.lanes.size < MAX_ISOLATED_LANES ? this.options.quota.process("serving") : undefined;
+        this.lanes.size < this.limits.servingLanes
+          ? this.options.quota.process("serving")
+          : undefined;
       if (lease) {
         slot = this.openServing(admission, lease);
       } else if (this.options.quota.atCapacity("serving")) {
@@ -514,9 +686,10 @@ export class IsolatedLanes {
   }
 
   private claim(slot: ServingLane): boolean {
-    if (slot.closing || slot === this.draining?.slot || slot.calls >= MAX_CALLS_PER_LANE)
+    if (slot.closing || slot === this.draining?.slot || slot.calls >= this.limits.callsPerLane)
       return false;
     clearTimeout(slot.timer);
+    if (slot.calls === 0) slot.busySince = performance.now();
     slot.calls++;
     slot.lastUsed = ++this.sequence;
     return true;
@@ -538,9 +711,13 @@ export class IsolatedLanes {
   private openServing(admission: Admission, lease: ProcessLease): ServingLane {
     const stop = new AbortController();
     const end = AbortSignal.any([this.lifetime, stop.signal]);
+    const reason: LaneStartReason = this.options.quota.recentlyCrashed(this.options.revision)
+      ? "crash"
+      : "demand";
     const opening = this.start(
       admission.mode,
       admission.orgId,
+      { reason, role: admission.role },
       end,
       end,
       () => this.retire(slot),
@@ -553,6 +730,8 @@ export class IsolatedLanes {
     );
     const slot: ServingLane = {
       orgId: admission.orgId,
+      mode: admission.mode,
+      role: admission.role,
       stop,
       opening,
       calls: 0,
@@ -575,7 +754,7 @@ export class IsolatedLanes {
 
   private idle(slot: ServingLane): void {
     clearTimeout(slot.timer);
-    slot.timer = setTimeout(() => this.evict(slot), IDLE_MS);
+    slot.timer = setTimeout(() => this.evict(slot), this.limits.idleReapMs);
     slot.timer.unref();
   }
 
@@ -596,15 +775,21 @@ export class IsolatedLanes {
   ): Promise<Lane> {
     if (this.lifetime.aborted) throw new IsolatedRpcError("closed");
     if (signal.aborted) throw new IsolatedRpcError("cancelled");
-    if (this.waitingControl.length >= MAX_WAITING_CONTROL) throw new IsolatedRpcError("overloaded");
+    const limits = this.limits;
+    const labels: CallLabels = { laneClass: "control", mode, role: "none", orgId };
+    if (this.waitingControl.length >= limits.controlWaiters)
+      throw this.reject(labels, "queue_full");
     return new Promise<Lane>((resolve, reject) => {
-      const stopWaiting = (code: "cancelled" | "overloaded") => {
+      const stopWaiting = (error: IsolatedRpcError) => {
         this.removeControl(admission);
-        reject(new IsolatedRpcError(code));
+        reject(error);
         this.schedule();
       };
-      const abort = () => stopWaiting("cancelled");
-      const timer = setTimeout(() => stopWaiting("overloaded"), CONTROL_WAIT_MS);
+      const abort = () => stopWaiting(new IsolatedRpcError("cancelled"));
+      const timer = setTimeout(
+        () => stopWaiting(this.reject(labels, "deadline")),
+        limits.controlWaitMs,
+      );
       timer.unref();
       const admission: ControlAdmission = {
         mode,
@@ -636,7 +821,12 @@ export class IsolatedLanes {
     if (this.options.quota.inBackoff(this.options.revision)) {
       for (const waiting of this.waitingControl.splice(0)) {
         waiting.cleanup();
-        waiting.reject(new IsolatedRpcError("overloaded"));
+        waiting.reject(
+          this.reject(
+            { laneClass: "control", mode: waiting.mode, role: "none", orgId: waiting.orgId },
+            "crash_backoff",
+          ),
+        );
       }
       return;
     }
@@ -650,6 +840,7 @@ export class IsolatedLanes {
     const opening = this.start(
       mode,
       orgId,
+      { reason: mode === "registration" ? "registration" : "setup_check", role: "none" },
       end,
       AbortSignal.any([end, signal]),
       () => {},
@@ -659,13 +850,21 @@ export class IsolatedLanes {
       },
       lease,
     );
-    this.control = { orgId, stop, opening };
+    const control: ControlProcess = { orgId, mode, stop, opening, started: false };
+    this.control = control;
+    void opening.then(
+      () => {
+        control.started = true;
+      },
+      () => {},
+    );
     admission.resolve(opening);
   }
 
   private async start(
     mode: InvocationMode | "registration",
     orgId: string | undefined,
+    measure: { reason: LaneStartReason; role: string },
     end: AbortSignal,
     admission: AbortSignal,
     retiring: () => void,
@@ -673,6 +872,13 @@ export class IsolatedLanes {
     lease: ProcessLease,
   ): Promise<Lane> {
     const kind = mode === "registration" || mode === "setupCheck" ? "control" : "serving";
+    const startedAt = performance.now();
+    const labels: CallLabels = {
+      laneClass: kind === "control" ? "control" : "standard",
+      mode,
+      role: measure.role,
+      orgId,
+    };
     const nonce = randomUUID();
     const invocations = new Map<string, Invocation>();
     let close: (() => Promise<void>) | undefined;
@@ -741,7 +947,9 @@ export class IsolatedLanes {
           ) {
             throw new IsolatedRpcError("refused");
           }
-          if (services >= MAX_SERVICES_PER_LANE[kind]) throw new IsolatedRpcError("overloaded");
+          if (services >= this.options.quota.servicesPerLane(kind))
+            throw new IsolatedRpcError("overloaded");
+          this.options.observer?.callback(scope.orgId, method);
           const releaseService = this.options.quota.service(kind);
           services++;
           try {
@@ -794,7 +1002,7 @@ export class IsolatedLanes {
               rls: this.options.rls,
             }),
           },
-          { signal: admission, timeoutMs: ADMISSION_TIMEOUT_MS },
+          { signal: admission, timeoutMs: this.limits.maxQueueWaitMs },
         ),
       );
       if (
@@ -810,6 +1018,11 @@ export class IsolatedLanes {
         throw new IsolatedRpcError("refused");
       }
       initialized = true;
+      this.options.observer?.laneStarted(
+        labels,
+        measure.reason,
+        (performance.now() - startedAt) / 1000,
+      );
       return { rpc, close, ready, invocations };
     } catch (error) {
       crash();

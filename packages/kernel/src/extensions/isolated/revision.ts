@@ -45,8 +45,10 @@ import {
   type Invocation,
   type IsolatedExtensionQuota,
   IsolatedLanes,
+  IsolatedRejection,
   type ServingRole,
 } from "./lanes.js";
+import type { IsolationObserver } from "./metrics.js";
 import { IsolatedRpcError } from "./rpc.js";
 import { type ExtensionSandboxOptions, SANDBOX_POSTGRES_DIR } from "./sandbox.js";
 
@@ -172,6 +174,8 @@ interface RevisionOptions {
   cleanupFault: () => void;
   onCrash?: ((retryAfterMs: number) => void) | undefined;
   onLanes?: ((lanes: IsolatedLanes) => void) | undefined;
+  /** Metrics and usage counters of this revision. */
+  observer?: IsolationObserver | undefined;
   rls: RlsMode;
   roles: readonly ServingRole[];
   broker: Omit<BrokerOptions, "ctx" | "redactLog">;
@@ -252,9 +256,11 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         quota: options.quota,
         cleanupFault: options.cleanupFault,
         ...(options.onCrash && { onCrash: options.onCrash }),
+        observer: options.observer,
         broker: createIsolatedBroker({
           ...options.broker,
           ctx,
+          observer: options.observer,
           redactLog(message, effectiveConfig) {
             const secrets = [
               ...databaseSecrets,
@@ -291,6 +297,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
           options.authorize,
           options.roles,
           options.quota,
+          options.observer,
         );
       }
     },
@@ -321,6 +328,7 @@ async function bind(
   authorize: Authorize,
   roles: readonly ServingRole[],
   quota: IsolatedExtensionQuota,
+  observer: IsolationObserver | undefined,
 ) {
   const requested =
     descriptor.kind === "queue"
@@ -353,8 +361,27 @@ async function bind(
     if (!role || !roles.includes(role) || meta.signal?.aborted) {
       throw new IsolatedRpcError("refused");
     }
+    const receivedAt = performance.now();
     // Reserve against the same callback quota before decrypted config or grant queries can queue.
-    const releaseAdmission = quota.admitPreflight(orgId, role, setupCheck);
+    let releaseAdmission: () => void;
+    try {
+      releaseAdmission = quota.admitPreflight(orgId, role, setupCheck);
+    } catch (error) {
+      if (error instanceof IsolatedRejection) {
+        observer?.rejected(
+          setupCheck
+            ? { laneClass: "control", mode: "setupCheck", role: "none", orgId }
+            : {
+                laneClass: "standard",
+                mode: orgId === undefined ? "deployment" : "org",
+                role,
+                orgId,
+              },
+          error.reason,
+        );
+      }
+      throw error;
+    }
     let config: unknown;
     let grant: IsolatedInvocationGrant | undefined;
     try {
@@ -379,6 +406,8 @@ async function bind(
         config,
         signal,
         toolCall,
+        receivedAt,
+        grantChecked: grant.checked,
       };
       return (await lanes.invoke(id, args, scope)) as T;
     } finally {

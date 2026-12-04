@@ -1490,13 +1490,30 @@ written in an active span include `traceId` and `spanId`. Resources include `ser
 | `capybara.outbox.oldest_due.age` | Seconds since the oldest live row became eligible by both schedule and next attempt |
 | `capybara.outbox.dead` | Dead rows |
 | `capybara.operations.sample.fresh` | Validity by source (`queue` or `outbox`), 1 for fresh and 0 otherwise |
+| `capybara.isolation.queue` | Seconds an isolated call waited for a serving lane, by `fairness_level` (`org` today) |
+| `capybara.isolation.call_overhead` | Kernel-side seconds of an isolated call before its frame reaches the lane (config, grant check, admission, lane start), by `temperature` (`warm`, or `cold` after a grant read or a lane start) |
+| `capybara.isolation.lanes` | Isolated lanes by `state` (`starting`, `warm`, `busy`, `draining`) |
+| `capybara.isolation.lane_utilization` | Calls in flight over the call capacity of the running lanes, per lane group |
+| `capybara.isolation.lane_starts`, `capybara.isolation.lane_start` | Lane starts and their seconds to `initialize`, by `reason` (`demand`, `crash`, `registration`, `setup_check`) |
+| `capybara.isolation.cold_wait` | Isolated calls that waited on a lane start |
+| `capybara.isolation.rejections` | Isolated calls refused as `overloaded` before a lane, by `reason` (`queue_full`, `deadline`, `call_limit`, `preflight_limit`, `crash_backoff`) |
+| `capybara.isolation.streams`, `capybara.isolation.stream_frames` | Open broker byte streams and their frames, by `kind` (`net`, `storage`, `models`, `upload`) |
+| `capybara.isolation.grant_epoch_lag` | Seconds since the replica's last successful grant epoch read |
 
 Sum process counters across replicas. A worker samples the shared gauges under the replica lock
 every 30 seconds. For each source, keep replica series whose freshness gauge is 1 and whose most
 recent export is within 90 seconds, then take the maximum. A cumulative reader can repeat its
 last gauge when it has no fresh measurement, so apply the freshness filter before aggregating.
 An empty successful sample exports zero with freshness 1. A failed or expired sample exports
-freshness 0. Metric attributes contain no tenant, account, request, run, or model identifiers.
+freshness 0. Metric attributes contain no account, request, run, or model identifiers. Only the
+isolation metrics carry tenant identifiers: their `org` attribute names at most
+`metrics.orgLabelMaxOrgs` (default 20) orgs with at least `metrics.orgLabelMinMembers` members
+(default 1,000), the largest first; every other org is `other` and work for no org is `none`.
+The isolation metrics also carry `plugin`, `revision` (12 hex digits of the archive digest),
+`lane_class`, `mode` and `role`. A Prometheus exporter names them as the isolation capacity spec
+does (`capybara_isolation_queue_seconds`, `capybara_isolation_lane_starts_total`, ...). Isolated
+usage counts per org, plugin and hour (invocations, busy lane time, stream frames, broker callbacks
+by family, egress bytes) go to `capybara.extension_usage`, flushed by each replica every 10 s.
 
 The default HTTP quota is 600 Nest API requests per minute per authenticated principal and 600 per
 client IP for anonymous public API requests. The deployment can change the limits through

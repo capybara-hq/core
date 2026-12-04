@@ -30,13 +30,18 @@ import type { KernelAppOptions } from "../app.js";
 import { TRIGGER_EVENTS_BACKEND } from "../automations/events/token.js";
 import { officialPublisherProofMode } from "../catalog/publisher-policy.js";
 import {
+  type IsolatedCapacity,
+  resolveCapacity,
+  takeCapacityFallbacks,
+} from "../config/capacity-presets.js";
+import {
   changedPaths,
   configFields,
   getPath,
   secretValues,
   unreachableSecrets,
 } from "../config/fields.js";
-import { EXTENSION_CAPACITY_DEFAULTS, type KernelConfig } from "../config/schema.js";
+import type { KernelConfig } from "../config/schema.js";
 import type { ExternalConversationsBackend } from "../conversations/external/external-conversations.service.js";
 import { EXTERNAL_CONVERSATIONS_BACKEND } from "../conversations/external/token.js";
 import type { BusSubscriber } from "../ctx/bus.js";
@@ -75,7 +80,7 @@ import { INBOX_ITEMS_BACKEND } from "../inbox/token.js";
 import { waitWithin } from "../infra/close-within.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
-import { withOrgScope } from "../infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_LOGGER, KEYRING, REDIS, REDIS_SUBSCRIBER } from "../infra/tokens.js";
 import {
@@ -133,6 +138,7 @@ import {
   stageConfiguredExtensionPackage,
 } from "./isolated/configured-package.js";
 import { IsolatedExtensionQuota, type IsolatedLanes } from "./isolated/lanes.js";
+import { IsolationObserver, OrgLabels, observeGrantEpochLag } from "./isolated/metrics.js";
 import { isolatedRevision } from "./isolated/revision.js";
 import { sweepExtensionSandboxOrphans } from "./isolated/sandbox.js";
 import {
@@ -140,6 +146,7 @@ import {
   publisherProofMissing,
   publisherProofRefusal,
 } from "./isolated/tier.js";
+import { ExtensionUsageCounters, ExtensionUsageFlusher } from "./isolated/usage.js";
 import { parseLoadGate } from "./org-levels.js";
 import { declaredDisplayName, permissionSetOfSection, readMigrationSql } from "./package.js";
 import {
@@ -779,6 +786,13 @@ export class ExtensionHost {
    */
   private readonly grantEpoch: GrantEpoch;
   private readonly epochReader: ReturnType<typeof grantEpochReader>;
+  /** Which orgs get their own label on the isolation metrics (the largest few). */
+  private readonly orgLabels: OrgLabels;
+  /** This replica's isolated usage increments, flushed every 10 s once isolated work started. */
+  private readonly usageCounters = new ExtensionUsageCounters();
+  private readonly usageFlusher: ExtensionUsageFlusher;
+  private readonly unobserveEpochLag: () => void;
+  private capacityCache: { from: unknown; limits: IsolatedCapacity } | undefined;
   private readonly executionTier = new Map<string, ExtensionTier>();
   private policyExpected = new Map<string, readonly string[]>();
   /**
@@ -964,8 +978,7 @@ export class ExtensionHost {
       config: () => ({ hooks: { timeoutMs: this.config.get().hooks.timeoutMs } }),
       log,
     });
-    // Hand-built configs (tests, embedders) may leave the capacity object out.
-    const capacity = { ...EXTENSION_CAPACITY_DEFAULTS, ...c.extensionHost.capacity };
+    const capacity = this.capacity();
     this.epochReader = grantEpochReader({
       url: c.db.url,
       readTimeoutMs: grantEpochReadTimeoutMs(capacity.grantEpochMaxAgeMs),
@@ -998,7 +1011,12 @@ export class ExtensionHost {
       },
       onFault: (err) => this.log.warn("reading the extension grant epoch failed", { err }),
     });
-    this.isolatedGrants = new IsolatedInvocationGrants(this.grantEpoch, capacity.grantCacheEntries);
+    this.isolatedGrants = new IsolatedInvocationGrants(
+      this.grantEpoch,
+      capacity.grantCacheEntries,
+      () => performance.now(),
+      capacity.grantFullRevalidationMs,
+    );
     const grantReads = kernelDb(kdb.pool);
     this.revisionLeases = new RevisionLeases({
       epochs: this.grantEpoch,
@@ -1036,6 +1054,37 @@ export class ExtensionHost {
                 status: decision.state.status,
               }),
         }),
+    });
+    this.unobserveEpochLag = observeGrantEpochLag(() => this.grantEpoch.lagSeconds());
+    this.orgLabels = new OrgLabels({
+      limits: () => ({
+        minMembers: this.config.get().metrics?.orgLabelMinMembers ?? 1_000,
+        maxOrgs: this.config.get().metrics?.orgLabelMaxOrgs ?? 20,
+      }),
+      read: (minMembers, maxOrgs) =>
+        // org-filter: deployment-wide member counts pick the few orgs large enough for a metric label
+        asPlatform("pick the org labels of the isolation metrics", async () => {
+          const rows = await kernelDb(this.deps.db)
+            .selectFrom("memberships")
+            .innerJoin("orgs", "orgs.id", "memberships.org_id")
+            .where("orgs.deleted_at", "is", null)
+            .select(["memberships.org_id as orgId", (eb) => eb.fn.countAll<string>().as("members")])
+            .groupBy("memberships.org_id")
+            .having((eb) => eb.fn.countAll(), ">=", minMembers)
+            .orderBy("members", "desc")
+            .orderBy("memberships.org_id")
+            .limit(maxOrgs)
+            .execute();
+          return rows.map((row) => ({ orgId: row.orgId, members: Number(row.members) }));
+        }),
+      onError: (err) => this.log.warn("reading the isolation metrics org labels failed", { err }),
+    });
+    this.usageFlusher = new ExtensionUsageFlusher({
+      db: kdb.pool,
+      counters: this.usageCounters,
+      onError: (err) => this.log.warn("flushing isolated extension usage failed", { err }),
+      onDropped: (detail) =>
+        this.log.warn("isolated extension usage increments were dropped", detail),
     });
     this.deps = {
       db: kdb.pool,
@@ -2786,9 +2835,17 @@ export class ExtensionHost {
         if (!isolation) throw new Error("The isolated extension supervisor is not configured");
         let quota = this.quota.get(name);
         if (!quota) {
-          quota = new IsolatedExtensionQuota();
+          quota = new IsolatedExtensionQuota(() => this.capacity());
           this.quota.set(name, quota);
         }
+        this.usageFlusher.start();
+        const revision = spec.sha256 ?? spec.entryUrl;
+        const observer = new IsolationObserver(
+          name,
+          revision,
+          this.orgLabels.label,
+          this.usageCounters,
+        );
         const modules = this.modules;
         const db = kernelDb(this.deps.db);
         const current = () =>
@@ -2818,7 +2875,8 @@ export class ExtensionHost {
         const declared = spec.manifest.permissions?.network ?? [];
         manifest = await isolatedRevision({
           manifest,
-          revision: spec.sha256 ?? spec.entryUrl,
+          revision,
+          observer,
           section: spec.isolated.section,
           identity,
           sandbox: {
@@ -3606,6 +3664,7 @@ export class ExtensionHost {
   async close(opts: { lifecycleWaitMs?: number } = {}): Promise<void> {
     this.closed = true;
     this.grantEpoch.stop();
+    this.unobserveEpochLag();
     await this.epochReader
       .close()
       .catch((err: unknown) => this.log.warn("closing the grant epoch connection failed", { err }));
@@ -3647,5 +3706,26 @@ export class ExtensionHost {
         this.log.error("plugin close failed", { plugin: inst.name, err: e });
       }
     }
+    // Every isolated call has ended: book and flush this replica's last usage increments.
+    await this.usageFlusher.stop();
+  }
+
+  /**
+   * The resolved `extensionHost.capacity` (preset plus explicit fields), read at every isolated
+   * admission and lane start so hot fields apply at once. Invalid fields fell back to the preset
+   * when the config was parsed; they are logged here.
+   */
+  private capacity(): IsolatedCapacity {
+    const from = this.config.get().extensionHost?.capacity;
+    if (this.capacityCache?.from !== from || this.capacityCache === undefined) {
+      this.capacityCache = { from, limits: resolveCapacity(from) };
+    }
+    const fallbacks = takeCapacityFallbacks();
+    if (fallbacks.length > 0) {
+      this.log.warn("invalid isolated capacity config: the preset values apply", {
+        keys: fallbacks,
+      });
+    }
+    return this.capacityCache.limits;
   }
 }

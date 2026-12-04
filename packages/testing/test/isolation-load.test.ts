@@ -4,6 +4,12 @@ import { parseCli } from "../src/isolation-load/cli.js";
 import { classify, type DriverResult, type Sample } from "../src/isolation-load/driver.js";
 import { probeIsolationProfile } from "../src/isolation-load/environment.js";
 import {
+  bucketSummary,
+  type HostSnapshot,
+  hostMetricsReport,
+  type MetricPoint,
+} from "../src/isolation-load/host-metrics.js";
+import {
   orgLoad,
   poissonGapMs,
   seededRandom,
@@ -15,7 +21,6 @@ import { D3_BUDGETS, defineProfile, parseDuration } from "../src/isolation-load/
 import { ciProfile, fullProfile, profileNamed } from "../src/isolation-load/profiles/index.js";
 import {
   armReport,
-  BASELINE_LIMITS,
   brokenReason,
   evaluateBudgets,
   type IsolationLoadReport,
@@ -135,6 +140,11 @@ describe("profiles", () => {
     expect(
       parseCli(["--", "--profile", "ci", "--duration", "60s", "--out", "x", "--control-only"]),
     ).toEqual({ profile: ciProfile, durationMs: 60_000, out: "x", controlOnly: true });
+    expect(parseCli(["--capacity", '{"preset":"large","callsPerLane":16}'])).toMatchObject({
+      capacity: { preset: "large", callsPerLane: 16 },
+    });
+    expect(() => parseCli(["--capacity", "large"])).toThrow(/JSON object/);
+    expect(() => parseCli(["--capacity", "[1]"])).toThrow(/JSON object/);
     expect(parseCli(["--help"])).toBeUndefined();
     expect(() => parseCli(["--cold-bursts", "0"])).toThrow(/positive integer/);
     expect(() => parseCli(["--profile", "huge"])).toThrow(/Unknown profile/);
@@ -186,9 +196,54 @@ function sample(fields: Partial<Sample>): Sample {
 const MONITOR: MonitorResult = {
   kernel: { cpuCores: 0.5, rssPeakBytes: 1, rssMeanBytes: 1 },
   postgres: { peakBackends: 3, meanBackends: 2, peakByLogin: { capybara_runtime: 3 } },
-  launches: [],
-  inFlight: { "0:connector": [0, 4, 12] },
+  host: [],
 };
+
+const plugin = "isolation-load-connector";
+const labels = (extra: Record<string, string> = {}) => ({
+  plugin,
+  revision: "aaaaaaaaaaaa",
+  lane_class: "standard",
+  mode: "org",
+  role: "api",
+  org: "other",
+  ...extra,
+});
+const histogramPoint = (name: string, counts: number[], sum: number): MetricPoint => ({
+  name,
+  attributes: labels(name.endsWith("call_overhead") ? { temperature: "warm" } : {}),
+  value: {
+    count: counts.reduce((a, b) => a + b, 0),
+    sum,
+    boundaries: [0.001, 0.01, 0.1],
+    counts,
+  },
+});
+/** Cumulative metrics at one moment: `n` scales the counters and histograms. */
+function snapshot(at: number, n: number, busy: number): HostSnapshot {
+  return {
+    at,
+    points: [
+      histogramPoint("capybara.isolation.queue", [n * 8, n * 2, 0, 0], n * 0.02),
+      histogramPoint("capybara.isolation.call_overhead", [n * 10, 0, 0, 0], n * 0.005),
+      histogramPoint("capybara.isolation.lane_start", [0, 0, n, 0], n * 0.05),
+      {
+        name: "capybara.isolation.lane_starts",
+        attributes: labels({ reason: "demand" }),
+        value: n,
+      },
+      { name: "capybara.isolation.cold_wait", attributes: labels(), value: n },
+      {
+        name: "capybara.isolation.rejections",
+        attributes: labels({ reason: "preflight_limit" }),
+        value: n * 3,
+      },
+      { name: "capybara.isolation.lanes", attributes: labels({ state: "busy" }), value: busy },
+      { name: "capybara.isolation.lanes", attributes: labels({ state: "warm" }), value: 1 },
+      { name: "capybara.isolation.lane_utilization", attributes: labels(), value: busy / 4 },
+    ],
+  };
+}
 
 function arm(kind: "control" | "isolated", extra: number, failures = 0) {
   const samples: Sample[] = [];
@@ -227,7 +282,7 @@ function arm(kind: "control" | "isolated", extra: number, failures = 0) {
 }
 
 describe("report", () => {
-  it("aggregates an arm without the warm-up and estimates saturation from the lane key", () => {
+  it("aggregates an arm without the warm-up", () => {
     const control = arm("control", 0, 2);
     expect(control.samples).toMatchObject({ total: 402, failed: 2, cold: 100 });
     expect(control.workloads.connector.warm.count).toBe(100);
@@ -237,12 +292,7 @@ describe("report", () => {
       byReason: { overloaded: 2 },
       byWorkload: { connector: 2 },
     });
-    expect(control.saturation["0:connector"]).toMatchObject({
-      lanes: 1,
-      peakInFlight: 12,
-      peakUtilization: 1,
-      peakWaiters: 12 - BASELINE_LIMITS.callsPerLane,
-    });
+    expect(control.host).toBeUndefined();
     expect(control.model.deltasPerSecond.p50).toBeCloseTo(20);
   });
 
@@ -330,7 +380,6 @@ describe("report", () => {
       finishedAt: "2026-12-04T00:10:00.000Z",
       host: { platform: "linux", arch: "x64", node: "v24", cpus: 4, memoryBytes: 8 * 1024 ** 3 },
       isolation: { available: true, image: `sha256:${"a".repeat(64)}` },
-      baseline: BASELINE_LIMITS,
       arms: { control, isolated },
       overhead,
       revocation,
@@ -443,5 +492,112 @@ describe("sibling-replica revocation check", () => {
         deadlineMs: 5_000,
       }),
     ).resolves.toEqual({ status: "skipped", reason: "needs two replicas" });
+  });
+});
+
+describe("isolated host metrics (task 1.2c)", () => {
+  it("reads the steady window's counters, histograms and gauges from the snapshots", () => {
+    const snapshots = [
+      snapshot(500, 1, 0),
+      snapshot(1_000, 2, 1),
+      snapshot(5_000, 5, 3),
+      snapshot(9_000, 12, 2),
+      snapshot(11_000, 50, 4),
+    ];
+    const host = hostMetricsReport(snapshots, { start: 1_000, end: 10_000 });
+    // Differences between the snapshots at 1 s and 9 s: n goes from 2 to 12.
+    expect(host?.queue).toEqual({ count: 100, mean: 2, p50: 1, p95: 10, p99: 10 });
+    expect(host?.overhead.warm.count).toBe(100);
+    expect(host?.laneStarts).toMatchObject({ total: 10, byReason: { demand: 10 } });
+    expect(host?.laneStarts.seconds.p95).toBe(100);
+    expect(host?.coldWait).toEqual({ calls: 10, total: 100, ratio: 0.1 });
+    expect(host?.rejections).toEqual({ total: 30, byReason: { preflight_limit: 30 } });
+    expect(host?.saturation[plugin]).toEqual({
+      peakLanes: 4,
+      meanLanes: 3,
+      peakBusyLanes: 3,
+      peakUtilization: 0.75,
+      meanUtilization: 0.5,
+    });
+    expect(hostMetricsReport(snapshots, { start: 20_000, end: 30_000 })).toBeUndefined();
+  });
+
+  it("estimates percentiles as bucket upper bounds, the overflow bucket at the maximum", () => {
+    expect(
+      bucketSummary({ count: 10, sum: 1, boundaries: [0.01, 0.1], counts: [5, 4, 1], max: 0.5 }),
+    ).toEqual({ count: 10, mean: 100, p50: 10, p95: 500, p99: 500 });
+    expect(bucketSummary({ count: 0, sum: 0, boundaries: [], counts: [] }).p95).toBeNull();
+  });
+
+  it("takes the rejection budget from the host metrics with their reasons", () => {
+    const control = arm("control", 0);
+    const isolated = {
+      ...arm("isolated", 1),
+      host: hostMetricsReport([snapshot(1_000, 2, 1), snapshot(9_000, 12, 2)], {
+        start: 0,
+        end: 10_000,
+      }),
+    };
+    const budgets = evaluateBudgets({
+      budgets: D3_BUDGETS,
+      isolated,
+      overhead: overheadOf(isolated, control),
+      revocation: { status: "skipped", reason: "one replica" },
+    });
+    const byId = Object.fromEntries(budgets.map((b) => [b.id, b]));
+    expect(byId.rejections).toMatchObject({
+      status: "MISS",
+      value: 30,
+      note: "preflight_limit: 30 (capybara.isolation.rejections)",
+    });
+    expect(byId["cold-wait"]).toMatchObject({ status: "MISS", value: 0.1 });
+    expect(byId["lane-start-p95"]).toMatchObject({ status: "PASS", value: 100 });
+    const markdown = renderMarkdown({
+      harness: "isolation-load",
+      version: 1,
+      profile: "ci",
+      status: "completed",
+      startedAt: "2026-12-05T00:00:00.000Z",
+      finishedAt: "2026-12-05T00:10:00.000Z",
+      host: { platform: "linux", arch: "arm64", node: "v24", cpus: 4, memoryBytes: 8 * 1024 ** 3 },
+      isolation: { available: true, image: `sha256:${"a".repeat(64)}` },
+      capacity: {
+        config: { preset: "large" },
+        resolved: {
+          preset: "large",
+          servingLanes: 8,
+          callsPerLane: 16,
+          maxQueued: 128,
+          maxQueuedPerLane: 8,
+          maxQueueWaitMs: 15_000,
+          preflightsPerOrg: 16,
+          controlLanes: 2,
+          controlWaiters: 8,
+          controlWaitMs: 2_000,
+          startsPerSecond: 8,
+          controlStartsPerSecond: 4,
+          ingressFramesPerSecond: 1_024,
+          ingressBytesPerSecond: 8 * 1024 * 1024,
+          idleReapMs: 60_000,
+          grantEpochMaxAgeMs: 3_000,
+          grantCacheEntries: 50_000,
+          grantFullRevalidationMs: 300_000,
+        },
+      },
+      arms: { control, isolated },
+      revocation: { status: "skipped", reason: "one replica" },
+      budgets,
+      notes: [],
+    });
+    expect(markdown).toContain(
+      '- Capacity: `{"preset":"large"}` -> preset large: 8 serving lanes x 16 calls',
+    );
+    expect(markdown).toContain("## Isolated host metrics (§7, steady window)");
+    expect(markdown).toContain(
+      "Rejections (`capybara.isolation.rejections`): 30 (preflight_limit: 30)",
+    );
+    expect(markdown).toMatch(
+      /\| isolation-load-connector \| 3 \| 2\.5 \| 2 \| 50\.00% \| 37\.50% \|/,
+    );
   });
 });

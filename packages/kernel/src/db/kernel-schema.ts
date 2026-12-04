@@ -1870,6 +1870,25 @@ export interface ExtensionGrantEpochTable {
   changed_at: Generated<Date>;
 }
 
+/**
+ * Isolated extension usage counters (migration 0238): one row per org, plugin, hour and counter,
+ * incremented by each replica's 10 s flush (`extensions/isolated/usage.ts`).
+ */
+export interface ExtensionUsageTable {
+  org_id: string;
+  plugin: string;
+  hour: Ts;
+  counter: string;
+  /** bigint; pg returns it as a string. */
+  amount: Int8;
+}
+
+/** The flush batches already applied (migration 0238): makes a retried batch count once. */
+export interface ExtensionUsageBatchesTable {
+  id: string;
+  flushed_at: Generated<Date>;
+}
+
 export interface ExtensionReplicaStatusTable {
   replica_id: string;
   plugin: string;
@@ -2559,6 +2578,8 @@ export interface KernelDatabase {
   extension_revision_grant_orgs: ExtensionRevisionGrantOrgsTable;
   extension_replica_status: ExtensionReplicaStatusTable;
   extension_grant_epoch: ExtensionGrantEpochTable;
+  extension_usage: ExtensionUsageTable;
+  extension_usage_batches: ExtensionUsageBatchesTable;
   extension_name_owners: ExtensionNameOwnersTable;
   extension_handoff_tables: ExtensionHandoffTablesTable;
   extension_admission_refusals: ExtensionAdmissionRefusalsTable;

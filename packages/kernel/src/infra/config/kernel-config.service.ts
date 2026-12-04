@@ -1,4 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
+import { CAPACITY_HOT_PATHS } from "../../config/capacity-presets.js";
 import { envOverrides } from "../../config/env.js";
 import { changedPaths, configFields, getPath, secretValues, setPath } from "../../config/fields.js";
 import { resolveConfig } from "../../config/load.js";
@@ -97,6 +98,11 @@ const HOT_APPLIERS: Record<string, (k: { log: KernelLogger }, value: unknown) =>
   // The sharing switches are read live at every share create, open and settings read.
   "sharing.external": () => {},
   "sharing.maxExpiryDays": () => {},
+  // The isolated extension host resolves its capacity on every admission and lane start.
+  ...Object.fromEntries(CAPACITY_HOT_PATHS.map((path) => [path, () => {}])),
+  // The isolation metrics read the org label bounds at every label refresh.
+  "metrics.orgLabelMinMembers": () => {},
+  "metrics.orgLabelMaxOrgs": () => {},
 };
 
 /**
