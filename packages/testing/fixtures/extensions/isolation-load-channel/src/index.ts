@@ -45,7 +45,17 @@ export default defineExtension({
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
   provides: [],
-  permissions: { tools: ["relay"] },
+  permissions: {
+    tools: [
+      {
+        value: "relay",
+        purpose: {
+          en: "Send and update a card on the fake chat platform to measure channel load.",
+          zh: "在模拟聊天平台发送和更新卡片，以测量渠道负载。",
+        },
+      },
+    ],
+  },
   setup(ctx) {
     ctx.tools.register(RELAY, async (input, call) => {
       const startedAt = now();

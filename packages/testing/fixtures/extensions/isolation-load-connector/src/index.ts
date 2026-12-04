@@ -40,8 +40,29 @@ export default defineExtension({
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
   provides: [],
-  migrations: "../migrations",
-  permissions: { tools: ["lookup"] },
+  migrations: {
+    path: "../migrations",
+    tables: [
+      {
+        value: "lookups",
+        purpose: {
+          en: "Count lookups by key and org to measure database work under load.",
+          zh: "按键和组织统计查找次数，以测量负载下的数据库开销。",
+        },
+      },
+    ],
+  },
+  permissions: {
+    tools: [
+      {
+        value: "lookup",
+        purpose: {
+          en: "Look up a key on the fake MCP server and measure cached connector calls.",
+          zh: "在模拟 MCP 服务器上查找键，并测量带缓存的连接器调用。",
+        },
+      },
+    ],
+  },
   setup(ctx) {
     ctx.tools.register(LOOKUP, async (input, call) => {
       const startedAt = now();
