@@ -5,7 +5,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
-import { closeKernelApp, kernelAppPort, startKernelApp } from "../../../packages/kernel/src/app.ts";
+import {
+  closeKernelApp,
+  KERNEL_FIXTURE_TRUST,
+  kernelAppPort,
+  startKernelApp,
+} from "../../../packages/kernel/src/app.ts";
 import { KernelConfigSchema } from "../../../packages/kernel/src/config/schema.ts";
 import { extensionDbIdentity } from "../../../packages/kernel/src/db/extension-db.ts";
 import { AccountsService } from "../../../packages/kernel/src/identity/accounts.ts";
@@ -77,14 +82,19 @@ const config = KernelConfigSchema.parse({
   extensionPermissions: { autoApprove: true },
   marketplaces: { official: { enabled: false } },
 });
-await migrateAll({
-  ...config,
-  db: {
-    ...config.db,
-    migrationUrl: conn("capybara_owner"),
-    extensionProvisioningUrl: conn("postgres"),
+// Use the test harness trust path for the two repository source fixtures.
+const fixtureTrust = { [KERNEL_FIXTURE_TRUST]: true } as const;
+await migrateAll(
+  {
+    ...config,
+    db: {
+      ...config.db,
+      migrationUrl: conn("capybara_owner"),
+      extensionProvisioningUrl: conn("postgres"),
+    },
   },
-});
+  fixtureTrust,
+);
 if (mode === "off") {
   // The #1279 control had dark policies. Reproduce that state in this disposable database.
   await probe.query(`
@@ -135,7 +145,7 @@ for (const client of [runtimeProbe, extensionProbe]) {
 
 const app = await startKernelApp(
   config,
-  { env: {}, logger: createLogger("error") },
+  { ...fixtureTrust, env: {}, logger: createLogger("error") },
   { signals: new EventEmitter() },
 );
 
