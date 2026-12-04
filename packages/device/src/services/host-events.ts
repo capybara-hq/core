@@ -35,6 +35,20 @@ const EVENT_FILE_RE = /^\d{16}$/;
 /** The record of the last seq the device gave the service (beside its kept events). */
 const SEQ_FILE = ".seq";
 
+/** Where `seq` is in the ascending `seqs`, or -1. */
+function keptAt(seqs: number[], seq: number): number {
+  let lo = 0;
+  let hi = seqs.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const v = seqs[mid] as number;
+    if (v === seq) return mid;
+    if (v < seq) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return -1;
+}
+
 /** The first wait of the resend timer; it doubles while events stay unacknowledged. */
 export const SERVICE_EVENT_RESEND_MS = 5_000;
 /** The longest wait of the resend timer. */
@@ -43,9 +57,10 @@ const RESEND_MAX_MS = 120_000;
  * Most host service events in flight on one connection (sent and not yet acknowledged), across
  * all services together. The kernel's dial-in gateway closes a connection that has more than
  * `MAX_EVENTS_IN_FLIGHT` (32, `packages/kernel/src/dial-in/gateway.ts`) event frames waiting for
- * its provider, so this stays well below it: the provider acknowledges an event while the kernel
- * still counts it (one more), and the timer's resends and the device's other events (policy
- * changes) need room too.
+ * its provider. Each event in flight has at most one frame the gateway may still hold (a resend
+ * goes only once the earlier copy is known handled), so host service events put at most this many
+ * frames there, plus one: the provider acknowledges an event while the gateway still counts it.
+ * The rest of the cap is room for the device's other events (policy changes).
  */
 export const SERVICE_EVENT_WINDOW = 16;
 
@@ -67,10 +82,18 @@ export const SERVICE_EVENT_WINDOW = 16;
  * services; the next one goes out only as an acknowledgement frees a place. Each service's events
  * go in seq order, oldest first, the services taking turns; a live event waits behind the kept
  * ones of its service. A new connection ({@link setSink}) starts again from the oldest kept
- * event. While connected, a timer resends the in-flight events that stay unacknowledged (a store
- * that failed on a live connection), from {@link SERVICE_EVENT_RESEND_MS} doubling to two minutes
- * while events stay unacknowledged, back to the start once none is left. The kernel stores each
- * seq once.
+ * event.
+ *
+ * Resends on a live connection: none in bulk. The gateway hands frames to the provider one at a
+ * time, in order, and the provider acknowledges an event before it takes the next frame; so an ack
+ * of an event sent later proves the earlier copy of every event sent before it was handled. An
+ * event still unacknowledged then had its store fail (the provider logs it and drops it) or its
+ * ack lost, and only that is resent: a timer (every {@link SERVICE_EVENT_RESEND_MS}, the wait doubling up to two
+ * minutes while consecutive passes resend) resends at most the single oldest event in flight,
+ * and only when an event sent after its last copy was acknowledged. It keeps its place in the
+ * window, so the gateway never holds more than one copy of it. Anything else (a stalled provider,
+ * the last event sent with nothing acknowledged after it) is resent by the next connection, which
+ * starts from the oldest kept event. The kernel stores each seq once.
  */
 export class HostServiceEvents {
   private sink: ServiceEventSink | undefined;
@@ -78,10 +101,17 @@ export class HostServiceEvents {
   private kept: Map<string, number[]> | undefined;
   private loading: Promise<Map<string, number[]>> | undefined;
   /**
-   * The events in flight on this connection (`<name>/<seq>`, sent and not acknowledged), with the
-   * timer epoch in which each was last sent; at most {@link SERVICE_EVENT_WINDOW}.
+   * The events in flight on this connection (`<name>/<seq>`, sent and not acknowledged), in the
+   * order they were first sent, with the timer epoch and the send number of their last copy; at
+   * most {@link SERVICE_EVENT_WINDOW}.
    */
-  private readonly inFlight = new Map<string, number>();
+  private readonly inFlight = new Map<string, { epoch: number; sendNo: number }>();
+  /** The send number of this connection's last send. */
+  private sendNo = 0;
+  /** The highest send number acknowledged on this connection: every earlier copy was handled. */
+  private ackedSendNo = 0;
+  /** Events whose frame the connection refused, warned about once per connection. */
+  private readonly refusedWarned = new Set<string>();
   /** The service the last send was taken from: the next send starts after it (turns). */
   private lastService = "";
   /** A fill is running; another request for one runs it again after it. */
@@ -119,6 +149,9 @@ export class HostServiceEvents {
     this.ticking = false;
     this.needsSchedule = false;
     this.inFlight.clear();
+    this.sendNo = 0;
+    this.ackedSendNo = 0;
+    this.refusedWarned.clear();
     clearTimeout(this.timer);
     this.timer = undefined;
     this.delayMs = this.baseMs;
@@ -153,6 +186,8 @@ export class HostServiceEvents {
       throw new RangeError("service.event.ack seq must be a non-negative safe integer");
     const kept = await this.index();
     await rm(join(this.root, name, fileOf(seq)), { force: true });
+    const copy = this.inFlight.get(`${name}/${seq}`);
+    if (copy) this.ackedSendNo = Math.max(this.ackedSendNo, copy.sendNo);
     this.forget(kept, name, seq);
     if (
       this.sink &&
@@ -168,26 +203,33 @@ export class HostServiceEvents {
     this.fill();
   }
 
-  /** The kept seqs per service, read from disk the first time. */
+  /** The kept seqs per service, read from disk the first time (again after a failed read). */
   private index(): Promise<Map<string, number[]>> {
     if (this.kept) return Promise.resolve(this.kept);
-    this.loading ??= this.load().then((kept) => {
-      this.kept = kept;
-      return kept;
-    });
+    this.loading ??= this.load().then(
+      (kept) => {
+        this.kept = kept;
+        return kept;
+      },
+      (error: unknown) => {
+        this.loading = undefined;
+        throw error;
+      },
+    );
     return this.loading;
   }
 
   private async load(): Promise<Map<string, number[]>> {
     const kept = new Map<string, number[]>();
-    let names: string[];
-    try {
-      names = (await readdir(this.root)).filter((n) => DEVICE_SERVICE_ID_RE.test(n));
-    } catch {
-      return kept;
-    }
+    const missingAsEmpty = (error: unknown): string[] => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    };
+    const names = (await readdir(this.root).catch(missingAsEmpty)).filter((n) =>
+      DEVICE_SERVICE_ID_RE.test(n),
+    );
     for (const name of names) {
-      const files = await readdir(join(this.root, name)).catch(() => [] as string[]);
+      const files = await readdir(join(this.root, name)).catch(missingAsEmpty);
       kept.set(
         name,
         files
@@ -203,8 +245,13 @@ export class HostServiceEvents {
   private forget(kept: Map<string, number[]>, name: string, seq: number): void {
     this.inFlight.delete(`${name}/${seq}`);
     const seqs = kept.get(name);
-    const at = seqs?.indexOf(seq) ?? -1;
-    if (seqs && at >= 0) seqs.splice(at, 1);
+    if (!seqs) return;
+    // mostly the oldest
+    if (seqs[0] === seq) seqs.shift();
+    else {
+      const at = keptAt(seqs, seq);
+      if (at >= 0) seqs.splice(at, 1);
+    }
   }
 
   /** Fills the window from the kept events (one fill at a time; a request meanwhile reruns it). */
@@ -230,8 +277,10 @@ export class HostServiceEvents {
   private async fillFor(gen: number): Promise<void> {
     const kept = await this.index();
     let refused = false;
+    /** Services whose next frame the connection refused: skipped for the rest of this pass. */
+    const skip = new Set<string>();
     while (this.connectionGen === gen && this.sink && this.inFlight.size < SERVICE_EVENT_WINDOW) {
-      const next = this.nextToSend(kept);
+      const next = this.nextToSend(kept, skip);
       if (!next) break;
       const { name, seq } = next;
       let body: Buffer;
@@ -243,10 +292,16 @@ export class HostServiceEvents {
       }
       if (this.connectionGen !== gen) return;
       // acknowledged, or sent by a timer pass, while it was read
-      if (this.inFlight.has(`${name}/${seq}`) || !kept.get(name)?.includes(seq)) continue;
+      if (this.inFlight.has(`${name}/${seq}`) || keptAt(kept.get(name) ?? [], seq) < 0) continue;
       if (!this.send(name, seq, body)) {
         refused = true;
-        break;
+        skip.add(name);
+        if (!this.refusedWarned.has(`${name}/${seq}`)) {
+          this.refusedWarned.add(`${name}/${seq}`);
+          this.warn?.(
+            `The connection did not take event ${seq} of the host service ${name}; it is tried again`,
+          );
+        }
       }
     }
     if (this.connectionGen === gen && (this.inFlight.size > 0 || refused)) this.ensureScheduled();
@@ -256,8 +311,11 @@ export class HostServiceEvents {
    * The oldest kept event of the next service in turn that is not in flight. The events in flight
    * are the oldest of their service (each goes in seq order), so the scan skips at most the window.
    */
-  private nextToSend(kept: Map<string, number[]>): { name: string; seq: number } | undefined {
-    const names = [...kept.keys()].sort();
+  private nextToSend(
+    kept: Map<string, number[]>,
+    skip: Set<string>,
+  ): { name: string; seq: number } | undefined {
+    const names = [...kept.keys()].filter((n) => !skip.has(n)).sort();
     if (names.length === 0) return undefined;
     const first = Math.max(
       0,
@@ -292,7 +350,7 @@ export class HostServiceEvents {
     this.timer.unref?.();
   }
 
-  /** The timer: resends the in-flight events sent before this wait, then fills the window. */
+  /** The timer: resends the oldest event in flight if its store failed, then fills the window. */
   private async tick(gen: number): Promise<void> {
     if (this.connectionGen !== gen || !this.sink) return;
     this.timer = undefined;
@@ -300,7 +358,7 @@ export class HostServiceEvents {
     this.needsSchedule = false;
     let pending = false;
     try {
-      const result = await this.resendDue(gen, this.epoch);
+      const result = await this.resendOldest(gen, this.epoch);
       if (this.connectionGen !== gen || !this.sink) return;
       this.delayMs = result.sent > 0 ? Math.min(this.delayMs * 2, RESEND_MAX_MS) : this.baseMs;
       pending = result.refused || this.inFlight.size > 0;
@@ -317,29 +375,34 @@ export class HostServiceEvents {
     this.fill();
   }
 
-  /** Resends, in the order they were first sent, the in-flight events last sent before `epoch`. */
-  private async resendDue(gen: number, epoch: number): Promise<{ sent: number; refused: boolean }> {
+  /**
+   * Resends the oldest event in flight when its last copy was sent before `epoch` and is known
+   * handled (an event sent after it was acknowledged): its store failed. Never more than one.
+   */
+  private async resendOldest(
+    gen: number,
+    epoch: number,
+  ): Promise<{ sent: number; refused: boolean }> {
+    const oldest = this.inFlight.entries().next();
+    if (oldest.done) return { sent: 0, refused: false };
+    const [key, copy] = oldest.value;
+    if (copy.epoch >= epoch || copy.sendNo >= this.ackedSendNo) return { sent: 0, refused: false };
     const kept = await this.index();
-    let sent = 0;
-    for (const [key, at] of [...this.inFlight]) {
-      if (this.connectionGen !== gen) return { sent, refused: false };
-      if (at >= epoch || this.inFlight.get(key) !== at) continue;
-      const slash = key.lastIndexOf("/");
-      const name = key.slice(0, slash);
-      const seq = Number(key.slice(slash + 1));
-      let body: Buffer;
-      try {
-        body = await readFile(join(this.root, name, fileOf(seq)));
-      } catch {
-        this.forget(kept, name, seq); // acknowledged meanwhile, or gone
-        continue;
-      }
-      if (this.connectionGen !== gen) return { sent, refused: false };
-      if (!this.inFlight.has(key)) continue; // acknowledged while it was read
-      if (!this.send(name, seq, body)) return { sent, refused: true };
-      sent++;
+    const slash = key.lastIndexOf("/");
+    const name = key.slice(0, slash);
+    const seq = Number(key.slice(slash + 1));
+    let body: Buffer;
+    try {
+      body = await readFile(join(this.root, name, fileOf(seq)));
+    } catch {
+      this.forget(kept, name, seq); // acknowledged meanwhile, or gone
+      return { sent: 0, refused: false };
     }
-    return { sent, refused: false };
+    if (this.connectionGen !== gen) return { sent: 0, refused: false };
+    // acknowledged, or already resent, while it was read
+    if (this.inFlight.get(key) !== copy) return { sent: 0, refused: false };
+    if (!this.send(name, seq, body)) return { sent: 0, refused: true };
+    return { sent: 1, refused: false };
   }
 
   private checkName(name: string): void {
@@ -431,7 +494,8 @@ export class HostServiceEvents {
         seq,
         body: Buffer.from(body).toString("base64"),
       }) ?? false;
-    if (ok && this.connectionGen === gen) this.inFlight.set(`${name}/${seq}`, this.epoch);
+    if (ok && this.connectionGen === gen)
+      this.inFlight.set(`${name}/${seq}`, { epoch: this.epoch, sendNo: ++this.sendNo });
     return ok;
   }
 }

@@ -65,11 +65,6 @@ const seqsOf = (sent: ServiceEventMessage[], name: string) =>
 const range = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
-it("the window stays below the kernel's cap of 32 events in flight", () => {
-  expect(SERVICE_EVENT_WINDOW).toBeLessThan(32);
-  expect(SERVICE_EVENT_WINDOW).toBeGreaterThan(0);
-});
-
 it("delivers a backlog of 500 events completely without exceeding the window", async () => {
   const dir = await root();
   await seedBacklog(dir, A, 500);
@@ -168,4 +163,133 @@ it("a reconnect, and a restart of the program, resume from the unacknowledged ev
   await vi.waitFor(async () => expect(await readdir(join(dir, A))).toEqual([".seq"]));
   expect(seqsOf(third.sent, A)).toEqual(range(16, 50));
   expect(third.max()).toBeLessThanOrEqual(SERVICE_EVENT_WINDOW);
+});
+
+/** The kernel's dial-in gateway cap (`MAX_EVENTS_IN_FLIGHT`, packages/kernel/src/dial-in/gateway.ts). */
+const GATEWAY_MAX_EVENTS_IN_FLIGHT = 32;
+
+/**
+ * A fake dial-in gateway with its provider, as the kernel runs them: frames wait in order and are
+ * handled one at a time; handling stores the event (`failStore` once per seq listed) and awaits the
+ * device's ack (`loseAck`: stored, the ack never arrives). Counts the frames waiting, duplicates
+ * included, with the one being handled, at every send.
+ */
+function gateway(e: HostServiceEvents, o: { failStore?: number[]; loseAck?: number[] } = {}) {
+  const queue: ServiceEventMessage[] = [];
+  const sent: ServiceEventMessage[] = [];
+  const stored = new Set<number>();
+  const failStore = new Set(o.failStore ?? []);
+  const loseAck = new Set(o.loseAck ?? []);
+  let handling = 0;
+  let maxFrames = 0;
+  const sink = (m: ServiceEventMessage) => {
+    sent.push(m);
+    queue.push(m);
+    maxFrames = Math.max(maxFrames, queue.length + handling);
+    return true;
+  };
+  const handleOne = async () => {
+    const m = queue.shift();
+    if (!m) return;
+    handling = 1;
+    try {
+      if (failStore.delete(m.seq)) return;
+      stored.add(m.seq);
+      if (loseAck.delete(m.seq)) return;
+      await e.ack(m.name, m.seq);
+    } finally {
+      handling = 0;
+    }
+  };
+  return { queue, sent, stored, sink, handleOne, maxFrames: () => maxFrames };
+}
+
+/** Real I/O (the device reads kept events from disk) gets a turn while timers are fake. */
+const io = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** With fake timers: handles frames until `done`, advancing the clock whenever none waits. */
+async function run(g: ReturnType<typeof gateway>, done: () => Promise<boolean>): Promise<void> {
+  for (let i = 0; i < 100_000; i++) {
+    if (await done()) return;
+    if (g.queue.length > 0) await g.handleOne();
+    else {
+      await io();
+      await vi.advanceTimersByTimeAsync(10);
+    }
+  }
+  throw new Error("the events were not delivered");
+}
+
+function fakeTimers(): void {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  cleanups.push(async () => {
+    vi.useRealTimers();
+  });
+}
+
+const allAcked = (dir: string, name: string) => async () =>
+  (await readdir(join(dir, name))).length === 1;
+
+it("a stalled provider never gets more frames than the window, resends included", async () => {
+  const dir = await root();
+  await seedBacklog(dir, A, 100);
+  await seedBacklog(dir, B, 20);
+  fakeTimers();
+  const e = new HostServiceEvents(dir, undefined, { resendMs: 50 });
+  cleanups.push(async () => e.setSink(undefined));
+  // seq 5 of each service fails its store the first time
+  const g = gateway(e, { failStore: [5] });
+  e.setSink(g.sink);
+  await vi.waitFor(() => expect(g.queue).toHaveLength(SERVICE_EVENT_WINDOW));
+
+  // the provider stalls far longer than many resend waits: nothing more is sent
+  for (let i = 0; i < 40; i++) {
+    await io();
+    await vi.advanceTimersByTimeAsync(50);
+  }
+  expect(g.sent).toHaveLength(SERVICE_EVENT_WINDOW);
+
+  // it handles some, then stalls again with the failed store's resend due
+  for (let i = 0; i < 12; i++) await g.handleOne();
+  for (let i = 0; i < 40; i++) {
+    await io();
+    await vi.advanceTimersByTimeAsync(50);
+  }
+  expect(g.queue.length).toBeLessThanOrEqual(SERVICE_EVENT_WINDOW);
+
+  // then everything is delivered
+  await run(g, async () => (await allAcked(dir, A)()) && (await allAcked(dir, B)()));
+  expect([...g.stored].length).toBeGreaterThan(0);
+  expect(seqsOf(g.sent, A).filter((s) => s === 5).length).toBeGreaterThanOrEqual(2);
+  // each service's first sends are in seq order
+  for (const name of [A, B]) {
+    const firsts = [...new Set(seqsOf(g.sent, name))];
+    expect(firsts).toEqual([...firsts].sort((a, b) => a - b));
+  }
+  // the frames the gateway held: the window, plus the event acknowledged while it is handled
+  expect(g.maxFrames()).toBeLessThanOrEqual(SERVICE_EVENT_WINDOW + 1);
+  expect(g.maxFrames()).toBeLessThan(GATEWAY_MAX_EVENTS_IN_FLIGHT);
+});
+
+it("a lost ack is recovered: by one resend after a later ack, and by the next connection", async () => {
+  const dir = await root();
+  await seedBacklog(dir, A, 30);
+  fakeTimers();
+  const e = new HostServiceEvents(dir, undefined, { resendMs: 50 });
+  cleanups.push(async () => e.setSink(undefined));
+  // seq 3 is stored but its ack is lost; so is the ack of seq 30, the last one
+  const g = gateway(e, { loseAck: [3, 30] });
+  e.setSink(g.sink);
+  await run(g, async () => (await readdir(join(dir, A))).filter((f) => f !== ".seq").length === 1);
+  // seq 3 went twice (a later ack proved its first copy handled); seq 30 has nothing after it
+  expect(seqsOf(g.sent, A).filter((s) => s === 3)).toHaveLength(2);
+  expect(seqsOf(g.sent, A).filter((s) => s === 30)).toHaveLength(1);
+  expect(await readdir(join(dir, A))).toEqual([".seq", String(30).padStart(16, "0")]);
+  expect(g.maxFrames()).toBeLessThanOrEqual(SERVICE_EVENT_WINDOW + 1);
+
+  // a new connection resends it
+  const next = gateway(e);
+  e.setSink(next.sink);
+  await run(next, allAcked(dir, A));
+  expect(seqsOf(next.sent, A)).toEqual([30]);
 });
