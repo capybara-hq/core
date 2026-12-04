@@ -62,6 +62,8 @@ function provider(e: HostServiceEvents, auto: boolean) {
 
 const seqsOf = (sent: ServiceEventMessage[], name: string) =>
   sent.filter((m) => m.name === name).map((m) => m.seq);
+/** Events in flight at most: the window's last place is the probe's. */
+const IN_FLIGHT = SERVICE_EVENT_WINDOW - 1;
 const range = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
@@ -76,7 +78,7 @@ it("delivers a backlog of 500 events completely without exceeding the window", a
   });
   expect(seqsOf(p.sent, A)).toEqual(range(1, 500));
   expect(p.sent[0]?.body).toBe(Buffer.from(`${A}-1`).toString("base64"));
-  expect(p.max()).toBeLessThanOrEqual(SERVICE_EVENT_WINDOW);
+  expect(p.max()).toBeLessThanOrEqual(IN_FLIGHT);
 });
 
 it("the window is one per connection across services, each service in order", async () => {
@@ -89,9 +91,9 @@ it("the window is one per connection across services, each service in order", as
   await vi.waitFor(() => expect(p.sent).toHaveLength(400), { timeout: 20_000 });
   expect(seqsOf(p.sent, A)).toEqual(range(1, 200));
   expect(seqsOf(p.sent, B)).toEqual(range(1, 200));
-  expect(p.max()).toBeLessThanOrEqual(SERVICE_EVENT_WINDOW);
+  expect(p.max()).toBeLessThanOrEqual(IN_FLIGHT);
   // the services take turns: B does not wait for all of A
-  expect(p.sent.slice(0, SERVICE_EVENT_WINDOW).some((m) => m.name === B)).toBe(true);
+  expect(p.sent.slice(0, IN_FLIGHT).some((m) => m.name === B)).toBe(true);
 });
 
 it("live events wait behind the backlog, in order, and the window holds", async () => {
@@ -103,7 +105,7 @@ it("live events wait behind the backlog, in order, and the window holds", async 
   cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
   const p = provider(e, false);
   e.setSink(p.sink);
-  await vi.waitFor(() => expect(p.sent).toHaveLength(SERVICE_EVENT_WINDOW));
+  await vi.waitFor(() => expect(p.sent).toHaveLength(IN_FLIGHT));
 
   const conn = createConnection(socketPath);
   cleanups.push(async () => {
@@ -116,14 +118,14 @@ it("live events wait behind the backlog, in order, and the window holds", async 
   await vi.waitFor(async () =>
     expect((await readdir(join(dir, A))).filter((f) => f !== ".seq")).toHaveLength(43),
   );
-  expect(p.sent).toHaveLength(SERVICE_EVENT_WINDOW);
+  expect(p.sent).toHaveLength(IN_FLIGHT);
 
   // the provider acknowledges what is in flight, oldest first, until all is delivered
   while (p.sent.length < 43 || p.inFlight.size > 0) {
     const oldest = p.sent.find((m) => p.inFlight.has(`${m.name}/${m.seq}`));
     if (oldest) await p.ack(oldest);
     else await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(p.inFlight.size).toBeLessThanOrEqual(SERVICE_EVENT_WINDOW);
+    expect(p.inFlight.size).toBeLessThanOrEqual(IN_FLIGHT);
   }
   expect(p.sent.map((m) => m.seq)).toEqual(range(1, 43));
   expect(p.sent.slice(40).map((m) => Buffer.from(m.body, "base64").toString())).toEqual([
@@ -131,7 +133,7 @@ it("live events wait behind the backlog, in order, and the window holds", async 
     "l2",
     "l3",
   ]);
-  expect(p.max()).toBe(SERVICE_EVENT_WINDOW);
+  expect(p.max()).toBe(IN_FLIGHT);
 });
 
 it("a reconnect, and a restart of the program, resume from the unacknowledged events", async () => {
@@ -140,20 +142,20 @@ it("a reconnect, and a restart of the program, resume from the unacknowledged ev
   const e = events(dir);
   const first = provider(e, false);
   e.setSink(first.sink);
-  await vi.waitFor(() => expect(first.sent).toHaveLength(SERVICE_EVENT_WINDOW));
+  await vi.waitFor(() => expect(first.sent).toHaveLength(IN_FLIGHT));
   // 10 stored and acknowledged; the window refills behind them; then the connection drops
   for (const m of first.sent.slice(0, 10)) await first.ack(m);
-  await vi.waitFor(() => expect(first.sent).toHaveLength(26));
-  expect(seqsOf(first.sent, A)).toEqual(range(1, 26));
+  await vi.waitFor(() => expect(first.sent).toHaveLength(IN_FLIGHT + 10));
+  expect(seqsOf(first.sent, A)).toEqual(range(1, IN_FLIGHT + 10));
   e.clearSink(first.sink);
 
   // the new connection starts again from the oldest unacknowledged event, in order
   const second = provider(e, false);
   e.setSink(second.sink);
-  await vi.waitFor(() => expect(second.sent).toHaveLength(SERVICE_EVENT_WINDOW));
-  expect(seqsOf(second.sent, A)).toEqual(range(11, 26));
+  await vi.waitFor(() => expect(second.sent).toHaveLength(IN_FLIGHT));
+  expect(seqsOf(second.sent, A)).toEqual(range(11, IN_FLIGHT + 10));
   for (const m of second.sent.slice(0, 5)) await second.ack(m);
-  await vi.waitFor(() => expect(second.sent).toHaveLength(SERVICE_EVENT_WINDOW + 5));
+  await vi.waitFor(() => expect(second.sent).toHaveLength(IN_FLIGHT + 5));
   e.setSink(undefined);
 
   // a restarted program reads what is kept and resumes the same way
@@ -162,23 +164,30 @@ it("a reconnect, and a restart of the program, resume from the unacknowledged ev
   again.setSink(third.sink);
   await vi.waitFor(async () => expect(await readdir(join(dir, A))).toEqual([".seq"]));
   expect(seqsOf(third.sent, A)).toEqual(range(16, 50));
-  expect(third.max()).toBeLessThanOrEqual(SERVICE_EVENT_WINDOW);
+  expect(third.max()).toBeLessThanOrEqual(IN_FLIGHT);
 });
 
 /** The kernel's dial-in gateway cap (`MAX_EVENTS_IN_FLIGHT`, packages/kernel/src/dial-in/gateway.ts). */
 const GATEWAY_MAX_EVENTS_IN_FLIGHT = 32;
+/** The frames host service events may put in the gateway: the window plus the one being acked. */
+const FRAME_BOUND = SERVICE_EVENT_WINDOW + 1;
 
 /**
  * A fake dial-in gateway with its provider, as the kernel runs them: frames wait in order and are
- * handled one at a time; handling stores the event (`failStore` once per seq listed) and awaits the
- * device's ack (`loseAck`: stored, the ack never arrives). Counts the frames waiting, duplicates
- * included, with the one being handled, at every send.
+ * handled one at a time; handling stores the event and awaits the device's ack. `failStore`: the
+ * store of each listed seq fails once; `alwaysFail`: every time; `loseAck`: stored once, that ack
+ * never arrives. Counts the frames waiting, duplicates included, with the one being handled, at
+ * every send.
  */
-function gateway(e: HostServiceEvents, o: { failStore?: number[]; loseAck?: number[] } = {}) {
+function gateway(
+  e: HostServiceEvents,
+  o: { failStore?: number[]; alwaysFail?: string[]; loseAck?: number[] } = {},
+) {
   const queue: ServiceEventMessage[] = [];
   const sent: ServiceEventMessage[] = [];
-  const stored = new Set<number>();
+  const stored = new Set<string>();
   const failStore = new Set(o.failStore ?? []);
+  const alwaysFail = new Set(o.alwaysFail ?? []);
   const loseAck = new Set(o.loseAck ?? []);
   let handling = 0;
   let maxFrames = 0;
@@ -193,8 +202,8 @@ function gateway(e: HostServiceEvents, o: { failStore?: number[]; loseAck?: numb
     if (!m) return;
     handling = 1;
     try {
-      if (failStore.delete(m.seq)) return;
-      stored.add(m.seq);
+      if (alwaysFail.has(`${m.name}/${m.seq}`) || failStore.delete(m.seq)) return;
+      stored.add(`${m.name}/${m.seq}`);
       if (loseAck.delete(m.seq)) return;
       await e.ack(m.name, m.seq);
     } finally {
@@ -208,13 +217,17 @@ function gateway(e: HostServiceEvents, o: { failStore?: number[]; loseAck?: numb
 const io = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /** With fake timers: handles frames until `done`, advancing the clock whenever none waits. */
-async function run(g: ReturnType<typeof gateway>, done: () => Promise<boolean>): Promise<void> {
+async function run(
+  g: ReturnType<typeof gateway>,
+  done: () => Promise<boolean>,
+  stepMs = 10,
+): Promise<void> {
   for (let i = 0; i < 100_000; i++) {
     if (await done()) return;
     if (g.queue.length > 0) await g.handleOne();
     else {
       await io();
-      await vi.advanceTimersByTimeAsync(10);
+      await vi.advanceTimersByTimeAsync(stepMs);
     }
   }
   throw new Error("the events were not delivered");
@@ -227,23 +240,35 @@ function fakeTimers(): void {
   });
 }
 
-const allAcked = (dir: string, name: string) => async () =>
-  (await readdir(join(dir, name))).length === 1;
+/** Kept events left per service (the `.seq` record aside). */
+const left = async (dir: string, name: string) =>
+  (await readdir(join(dir, name)).catch(() => [] as string[])).filter((f) => f !== ".seq");
+const allAcked =
+  (dir: string, ...names: string[]) =>
+  async () => {
+    for (const name of names) if ((await left(dir, name)).length > 0) return false;
+    return true;
+  };
 
-it("a stalled provider never gets more frames than the window, resends included", async () => {
+function events50(dir: string, resendMs = 50): HostServiceEvents {
+  const e = new HostServiceEvents(dir, undefined, { resendMs });
+  cleanups.push(async () => e.setSink(undefined));
+  return e;
+}
+
+it("a stalled provider gets at most the window, resends and the probe included", async () => {
   const dir = await root();
   await seedBacklog(dir, A, 100);
   await seedBacklog(dir, B, 20);
   fakeTimers();
-  const e = new HostServiceEvents(dir, undefined, { resendMs: 50 });
-  cleanups.push(async () => e.setSink(undefined));
+  const e = events50(dir);
   // seq 5 of each service fails its store the first time
   const g = gateway(e, { failStore: [5] });
   e.setSink(g.sink);
-  await vi.waitFor(() => expect(g.queue).toHaveLength(SERVICE_EVENT_WINDOW));
+  await vi.waitFor(() => expect(g.queue).toHaveLength(IN_FLIGHT));
 
-  // the provider stalls far longer than many resend waits: nothing more is sent
-  for (let i = 0; i < 40; i++) {
+  // the provider stalls far longer than many resend waits: one probe, nothing more
+  for (let i = 0; i < 200; i++) {
     await io();
     await vi.advanceTimersByTimeAsync(50);
   }
@@ -251,45 +276,89 @@ it("a stalled provider never gets more frames than the window, resends included"
 
   // it handles some, then stalls again with the failed store's resend due
   for (let i = 0; i < 12; i++) await g.handleOne();
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 200; i++) {
     await io();
     await vi.advanceTimersByTimeAsync(50);
   }
   expect(g.queue.length).toBeLessThanOrEqual(SERVICE_EVENT_WINDOW);
 
   // then everything is delivered
-  await run(g, async () => (await allAcked(dir, A)()) && (await allAcked(dir, B)()));
-  expect([...g.stored].length).toBeGreaterThan(0);
+  await run(g, allAcked(dir, A, B));
   expect(seqsOf(g.sent, A).filter((s) => s === 5).length).toBeGreaterThanOrEqual(2);
   // each service's first sends are in seq order
   for (const name of [A, B]) {
     const firsts = [...new Set(seqsOf(g.sent, name))];
     expect(firsts).toEqual([...firsts].sort((a, b) => a - b));
   }
-  // the frames the gateway held: the window, plus the event acknowledged while it is handled
-  expect(g.maxFrames()).toBeLessThanOrEqual(SERVICE_EVENT_WINDOW + 1);
-  expect(g.maxFrames()).toBeLessThan(GATEWAY_MAX_EVENTS_IN_FLIGHT);
+  expect(g.maxFrames()).toBeLessThanOrEqual(FRAME_BOUND);
+  expect(FRAME_BOUND).toBeLessThan(GATEWAY_MAX_EVENTS_IN_FLIGHT);
 });
 
-it("a lost ack is recovered: by one resend after a later ack, and by the next connection", async () => {
+it("a failed store of the last event sent is recovered on the live connection", async () => {
+  const dir = await root();
+  await seedBacklog(dir, A, 1);
+  fakeTimers();
+  const e = events50(dir);
+  const g = gateway(e, { failStore: [1] });
+  e.setSink(g.sink);
+  await run(g, allAcked(dir, A));
+  expect(seqsOf(g.sent, A)).toEqual([1, 1]);
+  expect(g.stored).toEqual(new Set([`${A}/1`]));
+});
+
+it("a whole window of failed stores is recovered on the live connection", async () => {
+  const dir = await root();
+  await seedBacklog(dir, A, 40);
+  fakeTimers();
+  const e = events50(dir);
+  // every event in flight fails, so no ack comes until something is resent (a short outage)
+  const g = gateway(e, { failStore: range(1, SERVICE_EVENT_WINDOW) });
+  e.setSink(g.sink);
+  await run(g, allAcked(dir, A));
+  expect(g.stored.size).toBe(40);
+  expect(g.maxFrames()).toBeLessThanOrEqual(FRAME_BOUND);
+});
+
+it("ten failed stores are all stored again within two minutes, at the default waits", async () => {
+  const dir = await root();
+  await seedBacklog(dir, A, 32);
+  fakeTimers();
+  const e = events50(dir, 5_000);
+  const g = gateway(e, { failStore: range(1, 10) });
+  const start = Date.now();
+  e.setSink(g.sink);
+  await run(g, allAcked(dir, A), 100);
+  expect(Date.now() - start).toBeLessThan(120_000);
+  expect(g.stored.size).toBe(32);
+  expect(g.maxFrames()).toBeLessThanOrEqual(FRAME_BOUND);
+});
+
+it("an event whose store always fails does not block the others", async () => {
+  const dir = await root();
+  await seedBacklog(dir, A, 30);
+  await seedBacklog(dir, B, 10);
+  fakeTimers();
+  const e = events50(dir);
+  // A's seq 3 always fails; seqs 4 and 7 of both services fail once
+  const g = gateway(e, { alwaysFail: [`${A}/3`], failStore: [4, 7] });
+  e.setSink(g.sink);
+  await run(g, async () => (await left(dir, A)).length === 1 && (await left(dir, B)).length === 0);
+  expect(await left(dir, A)).toEqual([String(3).padStart(16, "0")]);
+  expect(g.stored.size).toBe(39);
+  expect(seqsOf(g.sent, A).filter((s) => s === 3).length).toBeGreaterThanOrEqual(2);
+  expect(g.maxFrames()).toBeLessThanOrEqual(FRAME_BOUND);
+});
+
+it("lost acks are recovered on the live connection, the last one by the probe", async () => {
   const dir = await root();
   await seedBacklog(dir, A, 30);
   fakeTimers();
-  const e = new HostServiceEvents(dir, undefined, { resendMs: 50 });
-  cleanups.push(async () => e.setSink(undefined));
+  const e = events50(dir);
   // seq 3 is stored but its ack is lost; so is the ack of seq 30, the last one
   const g = gateway(e, { loseAck: [3, 30] });
   e.setSink(g.sink);
-  await run(g, async () => (await readdir(join(dir, A))).filter((f) => f !== ".seq").length === 1);
-  // seq 3 went twice (a later ack proved its first copy handled); seq 30 has nothing after it
+  await run(g, allAcked(dir, A));
   expect(seqsOf(g.sent, A).filter((s) => s === 3)).toHaveLength(2);
-  expect(seqsOf(g.sent, A).filter((s) => s === 30)).toHaveLength(1);
-  expect(await readdir(join(dir, A))).toEqual([".seq", String(30).padStart(16, "0")]);
-  expect(g.maxFrames()).toBeLessThanOrEqual(SERVICE_EVENT_WINDOW + 1);
-
-  // a new connection resends it
-  const next = gateway(e);
-  e.setSink(next.sink);
-  await run(next, allAcked(dir, A));
-  expect(seqsOf(next.sent, A)).toEqual([30]);
+  expect(seqsOf(g.sent, A).filter((s) => s === 30)).toHaveLength(2);
+  expect(g.maxFrames()).toBeLessThanOrEqual(FRAME_BOUND);
 });

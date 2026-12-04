@@ -49,18 +49,22 @@ function keptAt(seqs: number[], seq: number): number {
   return -1;
 }
 
-/** The first wait of the resend timer; it doubles while events stay unacknowledged. */
+/** The first wait of the resend timer; it doubles while probes go unanswered. */
 export const SERVICE_EVENT_RESEND_MS = 5_000;
-/** The longest wait of the resend timer. */
-const RESEND_MAX_MS = 120_000;
 /**
- * Most host service events in flight on one connection (sent and not yet acknowledged), across
- * all services together. The kernel's dial-in gateway closes a connection that has more than
- * `MAX_EVENTS_IN_FLIGHT` (32, `packages/kernel/src/dial-in/gateway.ts`) event frames waiting for
- * its provider. Each event in flight has at most one frame the gateway may still hold (a resend
- * goes only once the earlier copy is known handled), so host service events put at most this many
- * frames there, plus one: the provider acknowledges an event while the gateway still counts it.
- * The rest of the cap is room for the device's other events (policy changes).
+ * The longest wait of the resend timer: ten failed stores in a row are still resent well within
+ * the kernel's five minutes before it skips a missing seq (`SERVICE_EVENTS_STALL_MS`).
+ */
+const RESEND_MAX_MS = 20_000;
+/**
+ * Most host service event frames the device has sent on one connection that the dial-in gateway
+ * may still hold (not proven handled, see {@link HostServiceEvents}), across all services. The
+ * gateway closes a connection with more than `MAX_EVENTS_IN_FLIGHT` (32,
+ * `packages/kernel/src/dial-in/gateway.ts`) event frames waiting for its provider; with the frame
+ * being acknowledged (the provider acknowledges an event while the gateway still counts it), host
+ * service events put at most this many plus one there. Ordinary sends and resends stop one short
+ * of it (so at most `SERVICE_EVENT_WINDOW - 1` events are in flight); the last place is the single
+ * probe. The rest of the cap is room for the device's other events (policy changes).
  */
 export const SERVICE_EVENT_WINDOW = 16;
 
@@ -78,22 +82,32 @@ export const SERVICE_EVENT_WINDOW = 16;
  * {@link ack}) once the kernel stored it. This program is the only writer of the directory: the
  * kept seqs are read from it once and then followed in memory.
  *
- * Sending: at most {@link SERVICE_EVENT_WINDOW} events are in flight on a connection, across all
+ * Sending: at most `SERVICE_EVENT_WINDOW - 1` events are in flight on a connection, across all
  * services; the next one goes out only as an acknowledgement frees a place. Each service's events
  * go in seq order, oldest first, the services taking turns; a live event waits behind the kept
  * ones of its service. A new connection ({@link setSink}) starts again from the oldest kept
  * event.
  *
- * Resends on a live connection: none in bulk. The gateway hands frames to the provider one at a
- * time, in order, and the provider acknowledges an event before it takes the next frame; so an ack
- * of an event sent later proves the earlier copy of every event sent before it was handled. An
- * event still unacknowledged then had its store fail (the provider logs it and drops it) or its
- * ack lost, and only that is resent: a timer (every {@link SERVICE_EVENT_RESEND_MS}, the wait doubling up to two
- * minutes while consecutive passes resend) resends at most the single oldest event in flight,
- * and only when an event sent after its last copy was acknowledged. It keeps its place in the
- * window, so the gateway never holds more than one copy of it. Anything else (a stalled provider,
- * the last event sent with nothing acknowledged after it) is resent by the next connection, which
- * starts from the oldest kept event. The kernel stores each seq once.
+ * Proof: the gateway hands frames to the provider one at a time, in order, and the provider
+ * acknowledges an event before it takes the next frame. So an acknowledgement proves every frame
+ * sent before the acknowledged one was handled; it is credited to the earliest copy of the event
+ * not yet proven (the conservative choice when two copies are out). A frame not proven may still
+ * be in the gateway; there are never more than {@link SERVICE_EVENT_WINDOW} of them.
+ *
+ * Resends, by a timer every {@link SERVICE_EVENT_RESEND_MS}: every event in flight whose copies
+ * are all proven handled had its store fail (the provider logs it and drops it) or its ack lost,
+ * and is resent on the next pass, oldest first, without lengthening the wait (proof means the
+ * provider is moving). When nothing was acknowledged during a whole wait and frames are still not
+ * proven (a failed store with nothing after it, a whole window of failed stores, or a stalled
+ * provider), one probe goes: the newest such event again, in the window's last place. Its ack,
+ * whichever copy it answers, proves every other event in flight, and the next pass resends those
+ * whose stores failed. No second probe goes until the first is proven, and the wait doubles per
+ * probe up to {@link RESEND_MAX_MS}, so a stalled provider gets one extra frame however long it
+ * stalls. An ack resets the wait. The kernel stores each seq once.
+ *
+ * One limit: an ack of a frame from the previous connection, still being handled when this one
+ * started, is credited to this connection's copy of the event; that may hide one frame, once per
+ * reconnect (at most one more than the bound above).
  */
 export class HostServiceEvents {
   private sink: ServiceEventSink | undefined;
@@ -102,14 +116,20 @@ export class HostServiceEvents {
   private loading: Promise<Map<string, number[]>> | undefined;
   /**
    * The events in flight on this connection (`<name>/<seq>`, sent and not acknowledged), in the
-   * order they were first sent, with the timer epoch and the send number of their last copy; at
-   * most {@link SERVICE_EVENT_WINDOW}.
+   * order they were first sent, with the timer epoch of their last copy and the send numbers of
+   * their copies; at most `SERVICE_EVENT_WINDOW - 1`.
    */
-  private readonly inFlight = new Map<string, { epoch: number; sendNo: number }>();
+  private readonly inFlight = new Map<string, { epoch: number; copies: number[] }>();
+  /** The frames sent on this connection not proven handled: send number to event key, ascending. */
+  private readonly unproven = new Map<number, string>();
   /** The send number of this connection's last send. */
   private sendNo = 0;
-  /** The highest send number acknowledged on this connection: every earlier copy was handled. */
+  /** The highest send number acknowledged on this connection: every earlier frame was handled. */
   private ackedSendNo = 0;
+  /** The send number of the probe while it is not proven. */
+  private probeSendNo: number | undefined;
+  /** The timer epoch of the last acknowledgement: a wait is quiet when none came during it. */
+  private ackEpoch = -1;
   /** Events whose frame the connection refused, warned about once per connection. */
   private readonly refusedWarned = new Set<string>();
   /** The service the last send was taken from: the next send starts after it (turns). */
@@ -149,8 +169,11 @@ export class HostServiceEvents {
     this.ticking = false;
     this.needsSchedule = false;
     this.inFlight.clear();
+    this.unproven.clear();
     this.sendNo = 0;
     this.ackedSendNo = 0;
+    this.probeSendNo = undefined;
+    this.ackEpoch = -1;
     this.refusedWarned.clear();
     clearTimeout(this.timer);
     this.timer = undefined;
@@ -186,21 +209,47 @@ export class HostServiceEvents {
       throw new RangeError("service.event.ack seq must be a non-negative safe integer");
     const kept = await this.index();
     await rm(join(this.root, name, fileOf(seq)), { force: true });
-    const copy = this.inFlight.get(`${name}/${seq}`);
-    if (copy) this.ackedSendNo = Math.max(this.ackedSendNo, copy.sendNo);
+    this.prove(`${name}/${seq}`);
     this.forget(kept, name, seq);
-    if (
-      this.sink &&
-      this.timer &&
-      this.inFlight.size === 0 &&
-      this.delayMs > this.baseMs &&
-      !this.ticking
-    ) {
-      this.delayMs = this.baseMs;
-      this.schedule();
+    if (this.sink) {
+      this.ackEpoch = this.epoch;
+      if (this.delayMs > this.baseMs) {
+        this.delayMs = this.baseMs;
+        if (this.timer && !this.ticking) this.schedule();
+      }
     }
     // a place in the window is free
     this.fill();
+  }
+
+  /**
+   * Credits an acknowledgement to the earliest unproven copy of `key` sent on this connection:
+   * that frame, and every one before it, was handled. None (the event was not sent on this
+   * connection, or an extra ack): no proof.
+   */
+  private prove(key: string): void {
+    let credited: number | undefined;
+    for (const [no, k] of this.unproven) {
+      if (k === key) {
+        credited = no;
+        break;
+      }
+    }
+    if (credited === undefined) return;
+    this.ackedSendNo = credited;
+    for (const no of [...this.unproven.keys()]) {
+      if (no > credited) break;
+      this.unproven.delete(no);
+    }
+    if (this.probeSendNo !== undefined && !this.unproven.has(this.probeSendNo))
+      this.probeSendNo = undefined;
+  }
+
+  /** Room for one more ordinary send (the window's last place is the probe's). */
+  private room(): boolean {
+    return (
+      this.inFlight.size < SERVICE_EVENT_WINDOW - 1 && this.unproven.size < SERVICE_EVENT_WINDOW - 1
+    );
   }
 
   /** The kept seqs per service, read from disk the first time (again after a failed read). */
@@ -279,7 +328,7 @@ export class HostServiceEvents {
     let refused = false;
     /** Services whose next frame the connection refused: skipped for the rest of this pass. */
     const skip = new Set<string>();
-    while (this.connectionGen === gen && this.sink && this.inFlight.size < SERVICE_EVENT_WINDOW) {
+    while (this.connectionGen === gen && this.sink && this.room()) {
       const next = this.nextToSend(kept, skip);
       if (!next) break;
       const { name, seq } = next;
@@ -350,7 +399,7 @@ export class HostServiceEvents {
     this.timer.unref?.();
   }
 
-  /** The timer: resends the oldest event in flight if its store failed, then fills the window. */
+  /** The timer: resends what is proven failed, or one probe after a quiet wait; then fills. */
   private async tick(gen: number): Promise<void> {
     if (this.connectionGen !== gen || !this.sink) return;
     this.timer = undefined;
@@ -358,9 +407,15 @@ export class HostServiceEvents {
     this.needsSchedule = false;
     let pending = false;
     try {
-      const result = await this.resendOldest(gen, this.epoch);
+      const epoch = this.epoch;
+      const quiet = this.ackEpoch < epoch;
+      const result = await this.resendProven(gen);
       if (this.connectionGen !== gen || !this.sink) return;
-      this.delayMs = result.sent > 0 ? Math.min(this.delayMs * 2, RESEND_MAX_MS) : this.baseMs;
+      if (result.sent === 0 && !result.refused && quiet) {
+        const probed = await this.probe(gen, epoch);
+        if (this.connectionGen !== gen || !this.sink) return;
+        if (probed) this.delayMs = Math.min(this.delayMs * 2, RESEND_MAX_MS);
+      }
       pending = result.refused || this.inFlight.size > 0;
     } catch (error) {
       if (this.connectionGen !== gen || !this.sink) return;
@@ -375,34 +430,62 @@ export class HostServiceEvents {
     this.fill();
   }
 
+  /** Resends, oldest first, every event in flight whose copies are all proven handled. */
+  private async resendProven(gen: number): Promise<{ sent: number; refused: boolean }> {
+    let sent = 0;
+    for (const [key, entry] of [...this.inFlight]) {
+      if (this.connectionGen !== gen) return { sent, refused: false };
+      if ((entry.copies.at(-1) ?? 0) >= this.ackedSendNo) continue;
+      if (this.unproven.size >= SERVICE_EVENT_WINDOW - 1) break;
+      const result = await this.resend(gen, key, entry);
+      if (result === "refused") return { sent, refused: true };
+      if (result === "sent") sent++;
+    }
+    return { sent, refused: false };
+  }
+
   /**
-   * Resends the oldest event in flight when its last copy was sent before `epoch` and is known
-   * handled (an event sent after it was acknowledged): its store failed. Never more than one.
+   * After a quiet wait, resends the newest event in flight whose last copy is not proven and was
+   * sent before the wait, in the window's last place; one probe at a time.
    */
-  private async resendOldest(
+  private async probe(gen: number, epoch: number): Promise<boolean> {
+    if (this.probeSendNo !== undefined || this.unproven.size >= SERVICE_EVENT_WINDOW) return false;
+    let newest: [string, { epoch: number; copies: number[] }] | undefined;
+    for (const [key, entry] of this.inFlight) {
+      const last = entry.copies.at(-1) ?? 0;
+      if (!this.unproven.has(last) || entry.epoch >= epoch) continue;
+      if (!newest || last > (newest[1].copies.at(-1) ?? 0)) newest = [key, entry];
+    }
+    if (!newest) return false;
+    const result = await this.resend(gen, newest[0], newest[1]);
+    if (result !== "sent") return false;
+    this.probeSendNo = this.sendNo;
+    return true;
+  }
+
+  /** Sends `key` again if it is still in flight as `entry` (not acknowledged meanwhile). */
+  private async resend(
     gen: number,
-    epoch: number,
-  ): Promise<{ sent: number; refused: boolean }> {
-    const oldest = this.inFlight.entries().next();
-    if (oldest.done) return { sent: 0, refused: false };
-    const [key, copy] = oldest.value;
-    if (copy.epoch >= epoch || copy.sendNo >= this.ackedSendNo) return { sent: 0, refused: false };
+    key: string,
+    entry: { epoch: number; copies: number[] },
+  ): Promise<"sent" | "skipped" | "refused"> {
     const kept = await this.index();
     const slash = key.lastIndexOf("/");
     const name = key.slice(0, slash);
     const seq = Number(key.slice(slash + 1));
+    const last = entry.copies.at(-1);
     let body: Buffer;
     try {
       body = await readFile(join(this.root, name, fileOf(seq)));
     } catch {
       this.forget(kept, name, seq); // acknowledged meanwhile, or gone
-      return { sent: 0, refused: false };
+      return "skipped";
     }
-    if (this.connectionGen !== gen) return { sent: 0, refused: false };
-    // acknowledged, or already resent, while it was read
-    if (this.inFlight.get(key) !== copy) return { sent: 0, refused: false };
-    if (!this.send(name, seq, body)) return { sent: 0, refused: true };
-    return { sent: 1, refused: false };
+    if (this.connectionGen !== gen) return "skipped";
+    // acknowledged, or sent again, while it was read
+    const now = this.inFlight.get(key);
+    if (now !== entry || entry.copies.at(-1) !== last) return "skipped";
+    return this.send(name, seq, body) ? "sent" : "refused";
   }
 
   private checkName(name: string): void {
@@ -494,8 +577,16 @@ export class HostServiceEvents {
         seq,
         body: Buffer.from(body).toString("base64"),
       }) ?? false;
-    if (ok && this.connectionGen === gen)
-      this.inFlight.set(`${name}/${seq}`, { epoch: this.epoch, sendNo: ++this.sendNo });
+    if (ok && this.connectionGen === gen) {
+      const key = `${name}/${seq}`;
+      const no = ++this.sendNo;
+      this.unproven.set(no, key);
+      const entry = this.inFlight.get(key);
+      if (entry) {
+        entry.epoch = this.epoch;
+        entry.copies.push(no);
+      } else this.inFlight.set(key, { epoch: this.epoch, copies: [no] });
+    }
     return ok;
   }
 }
