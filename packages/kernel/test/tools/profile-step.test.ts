@@ -1013,7 +1013,14 @@ describe("what the profile never decides", () => {
         .select("id")
         .where("parent_conversation_id", "=", root)
         .execute();
-    script("org-agent", "Agent", dispatch);
+    scriptRules([
+      { when: { systemIncludes: CHILD }, reply: { text: "child done" } },
+      {
+        when: { lastUserIncludes: "org-agent", assistantTurns: 0 },
+        reply: { toolCalls: [{ name: "Agent", input: dispatch }] },
+      },
+      { when: { assistantTurns: 1 }, reply: { text: "done" } },
+    ]);
 
     // ask: Full access does not approve it, and nothing is dispatched before a human approves once
     await db
@@ -1025,8 +1032,16 @@ describe("what the profile never decides", () => {
     expect(ask).toMatchObject({ tool_key: "Agent", scopes: ["once"] });
     expect(await decisionsOf(asked)).toEqual([]);
     expect(await children(asked)).toEqual([]);
+    expect((await decide(ask.id, { decision: "approve", scope: "once" })).statusCode).toBe(200);
+    await waitFor(
+      async () => (await children(asked))[0],
+      30_000,
+      "the sub-agent's conversation after the approval",
+    );
+    await settled(asked);
 
-    // deny: the call is refused and no sub-agent conversation exists
+    // deny: an org deny turns the tool off in the organization, so the call is refused as
+    // unavailable and no sub-agent conversation exists
     await db
       .updateTable("org_tool_policies")
       .set({ policy: "deny" })
@@ -1038,7 +1053,10 @@ describe("what the profile never decides", () => {
     expect(await approvalsOf(denied)).toEqual([]);
     expect(await children(denied)).toEqual([]);
     const [result] = await resultsOf(denied);
-    expect(result?.payload.isError).toBe(true);
+    expect(result?.payload).toMatchObject({
+      isError: true,
+      content: 'Tool "Agent" is unavailable: Tool Agent is turned off in this organization.',
+    });
   });
 
   it("a sub-agent of a root on Approve for me: its review's usage lands in its own conversation", async () => {
