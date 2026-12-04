@@ -280,12 +280,24 @@ bind sources and launches each sandbox before returning its ID.
 
 Run the [host preflight](README.md#host-preflight) before scheduling the isolation window.
 
-- On releases with the first admission model, pins shipped in the kernel's bootstrap manifest run
-  trusted when their reviewed bytes match. Other official packages run trusted when their installed official marketplace revision carries
-  matching kernel-verified publisher evidence and integrity. Missing or mismatched evidence
-  for an official marketplace revision refuses activation. Direct npm, local archives and
-  extra bootstrap entries use isolated admission, even if their package names are official.
-  Policy hooks and model, device, channel and object-store providers require trusted execution.
+- On releases with the first admission model, pins shipped in the kernel's bootstrap manifest
+  (`packages/kernel/bootstrap.json`) run trusted when their reviewed bytes match. Other official
+  packages run trusted when their installed official marketplace revision carries matching
+  kernel-verified publisher evidence and integrity. Missing or mismatched evidence for an official
+  marketplace revision refuses activation. `bootstrap.extraManifest` entries, local archives
+  (including config-declared extensions), direct npm installs, and third-party marketplace entries
+  use isolated admission, even if their package names are official; on hosts without the Linux
+  supervisor and cgroup v2 they do not load. The isolated tier admits only extensions that provide,
+  require or optionally use at most `trigger-source@1`, with no client code or
+  `permissions.client`, no `permissions.secrets`, `http`, `dialIn`, `deviceAccess` or
+  `policyHooks`, view-only UI (`kind: "view"`), and a deployment config schema within the
+  declarative subset; in practice almost all official plugins need the trusted path. Until the
+  purpose-backed permission-model rework ([#1367](https://github.com/capybara-hq/core/issues/1367) /
+  [#1373](https://github.com/capybara-hq/core/pull/1373)) replaces this source-based split,
+  operators hitting this on an official plugin should remove any `bootstrap.extraManifest` pin
+  first and install the same revision from the official marketplace; there is no interim
+  workaround for non-official code without the supervisor (see
+  [Extension admission](upgrade.md#extension-admission)).
 - Rehearse with separate extension logins and kernel RLS enforced. Verify that both orgs see
   their own data and cannot access the sibling's rows. Exercise durable queue work, activation,
   revocation and pool shutdown across replicas. Restore a backup in a disposable deployment

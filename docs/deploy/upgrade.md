@@ -128,6 +128,46 @@ old outbox rows (including dead ones), or retired extension ownership rows. If a
 preserve the records, stop the old writer and reconcile the affected intent or effects before
 retrying.
 
+### Extension admission
+
+The `0.1.0-rc.166` changelog summarizes extension isolation as *"Trusted bootstrap and verified
+official marketplace extensions continue to run in the kernel process"*. **"Trusted bootstrap"
+means only the kernel's shipped `bootstrap.json` pins**, not `bootstrap.extraManifest`.
+
+Starting with `0.1.0-rc.165` (announced in the `rc.166` changelog), the following extension
+sources require **isolated admission** — even when their package name is official:
+
+- `bootstrap.extraManifest` pins
+- local archives and config-declared extensions (`extensions` / `CAPYBARA_EXTENSIONS`)
+- direct npm installs (`npm:...`)
+- third-party marketplace entries
+
+Isolated admission requires the Linux isolation supervisor (a dedicated Linux Docker Engine with
+cgroup v2, the built-in seccomp profile, and user namespace remapping or rootless Docker with
+systemd; see [Supervised third-party extensions](README.md#supervised-third-party-extensions) and
+[host preflight](README.md#host-preflight)). On hosts without that supervisor (for example macOS,
+or Linux hosts without cgroup v2 and the dedicated Engine), extensions from those sources **do not
+load**. Even with a supervisor, the isolated tier uses a strict allow-list: it admits only
+extensions that provide, require or optionally use at most `trigger-source@1`, with no client
+code or `permissions.client`, no `permissions.secrets`, `http`, `dialIn`, `deviceAccess` or
+`policyHooks`, view-only UI (`kind: "view"`), and a deployment config schema within the
+declarative subset. In practice almost all official plugins need the trusted path.
+
+- **Interim workaround (official plugins only):** remove the entry from `bootstrap.extraManifest`
+  first (keeping `bootstrap.extraManifest` pointed at a file with empty `marketplaces` and
+  `plugins` lists if no entries remain, then running `capybara bootstrap`) so the config-owned
+  bootstrap entry does not keep the name, and then install or upgrade the same revision from the
+  **official marketplace** (where kernel-verified publisher proof admits it to the trusted
+  in-process tier). Check installed extension sources and status in the admin console
+  (`Admin → Plugins`) or via `capybara extensions list`, and follow the
+  [extension isolation promotion runbook](release.md#extension-isolation-promotion) if you need to
+  enable supervised isolation.
+- **Non-official code:** there is no interim workaround for non-official code on hosts without the
+  Linux supervisor. The purpose-backed permission-model rework
+  ([#1367](https://github.com/capybara-hq/core/issues/1367), design in
+  [#1373](https://github.com/capybara-hq/core/pull/1373)) replaces this source-based admission
+  split with a uniform revision-bound permission review across sources.
+
 ### PostgreSQL runtime connections
 
 The kernel overrides PostgreSQL's server setting with `jit=off` for its runtime pool connections.
