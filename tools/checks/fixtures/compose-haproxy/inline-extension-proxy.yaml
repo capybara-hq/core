@@ -1,0 +1,5 @@
+configs:
+  extension-engine-proxy-haproxy:
+    content: |
+      global
+        maxconn 512

@@ -24,6 +24,7 @@
 # pnpm with dependencies installed unless MODEL_FAKE_TGZ is given; init needs the npm registry.
 #
 # Usage: docker/test/compose-smoke.sh
+#   ISOLATION_CONFIG_ONLY=1   validate the Compose model and the read-only HAProxy container
 #   SKIP_BUILD=1              reuse existing capybara-{api,worker,gateway,web}:test images
 #   MODEL_FAKE_TGZ=<path>     use this model-fake package (e.g. from the pack-plugins CI job)
 #                             instead of packing it with pnpm
@@ -151,6 +152,12 @@ console.log(`${on("frontend")} | ${on("objectstore")} | ${on("devices")} | ${net
     fail "extension-isolation did not report the missing guard image digest"
   CAPYBARA_EXTENSION_GUARD_DIGEST="$(printf '%064d' 1)" \
     dc -f "$overlay" --profile extension-isolation config --format json >"$TMP/isolation-config.json"
+  echo "==> validate the read-only extension Engine proxy with $(docker compose version --short)"
+  # A config-only render never creates the container or checks whether Compose can mount its config.
+  CAPYBARA_EXTENSION_GUARD_DIGEST="$(printf '%064d' 1)" \
+    dc -f "$overlay" --profile extension-isolation run --rm -T --no-deps \
+      -e EXTENSION_ENGINE_GUARD=127.0.0.1:2376 --entrypoint haproxy extension-engine-proxy \
+      -c -f /usr/local/etc/haproxy/haproxy.cfg
 )
 # The guard is on an isolated backend network. Only it receives the extension Engine socket.
 node -e '
@@ -185,6 +192,12 @@ for (const [name, service] of Object.entries(services)) {
 }
 ' "$TMP/isolation-config.json"
 
+
+if [ "${ISOLATION_CONFIG_ONLY:-}" = "1" ]; then
+  echo "==> validate the base sandbox proxy's inline configuration"
+  dc run --rm -T --no-deps --entrypoint haproxy sandbox-proxy -c -f /usr/local/etc/haproxy/haproxy.cfg
+  exit 0
+fi
 
 if [ "${SKIP_BUILD:-}" != "1" ]; then
   echo "==> building the images (compose.build.yaml)"

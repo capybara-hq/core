@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { parse } from "yaml";
 import type { Finding } from "./source.js";
 
 /** Name of the compose config that inlines the sandbox-proxy haproxy config. */
@@ -146,17 +147,37 @@ export function checkExtensionGuardImagePin(file: string): Finding[] {
   );
 }
 
+export function checkExtensionProxyConfig(file: string): Finding[] {
+  const name = "extension-engine-proxy-haproxy";
+  const path = "./extension-engine-proxy/haproxy.cfg";
+  const compose = parse(readFileSync(file, "utf8")) as {
+    configs?: Record<string, Record<string, unknown>>;
+  };
+  const config = compose.configs?.[name];
+  if (
+    config?.file === path &&
+    Object.keys(config).length === 1 &&
+    existsSync(join(dirname(file), path))
+  ) {
+    return [];
+  }
+  return [
+    {
+      file,
+      line: 1,
+      rule: "compose-haproxy-file",
+      message: `configs.${name} must use the shipped file ${path} for the read-only service`,
+    },
+  ];
+}
+
 export function checkComposeHaproxyRepo(root: string): Finding[] {
   const compose = join(root, "docker/compose.yaml");
   const isolation = join(root, "docker/compose.extension-isolation.yaml");
   return [
     ...checkComposeHaproxy(compose, join(root, "docker/sandbox-proxy/haproxy.cfg")),
     ...checkHaproxyImagePin(compose, "sandbox-proxy"),
-    ...checkComposeHaproxy(
-      isolation,
-      join(root, "docker/extension-engine-proxy/haproxy.cfg"),
-      "extension-engine-proxy-haproxy",
-    ),
+    ...checkExtensionProxyConfig(isolation),
     ...checkHaproxyImagePin(isolation, "extension-engine-proxy"),
     ...checkExtensionGuardImagePin(isolation),
   ];

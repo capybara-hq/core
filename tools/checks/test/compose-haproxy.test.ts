@@ -5,6 +5,7 @@ import {
   checkComposeHaproxy,
   checkComposeHaproxyRepo,
   checkExtensionGuardImagePin,
+  checkExtensionProxyConfig,
   checkHaproxyImagePin,
 } from "../src/compose-haproxy.js";
 
@@ -41,12 +42,13 @@ describe("checkComposeHaproxy", () => {
     ).toEqual([["compose-extension-guard-image-pin", 3]]);
   });
 
-  it("requires both copies and pinned HAProxy images in the repository", () => {
+  it("rejects inline content for the read-only extension Engine proxy", () => {
     expect(
-      checkComposeHaproxy(join(dir, "clean.yaml"), cfg, "extension-engine-proxy-haproxy").map(
-        (finding) => finding.rule,
-      ),
-    ).toEqual(["compose-haproxy-missing"]);
+      checkExtensionProxyConfig(join(dir, "inline-extension-proxy.yaml")).map(({ rule }) => rule),
+    ).toEqual(["compose-haproxy-file"]);
+  });
+
+  it("requires the shipped configs and pinned HAProxy images in the repository", () => {
     expect(
       checkHaproxyImagePin(join(dir, "unpinned.yaml"), "extension-engine-proxy").map(
         ({ rule }) => rule,

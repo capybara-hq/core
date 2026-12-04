@@ -7,8 +7,9 @@ listens on TCP 18080 on the VM's interfaces.
 
 CI checks Bash syntax, ShellCheck, the Compose configuration, and a digest pull through a
 loopback registry. It runs the dry-run plan inside Ubuntu 24.04 and 26.04 containers on amd64
-and arm64. Those checks do not boot either distribution or start a second Docker daemon. The end-to-end host run is for the maintainer's
-Ubuntu 26.04.1 arm64 Parallels VM with Linux 7.0.
+and arm64. CI also starts and restarts the dedicated Engine on Linux and validates the read-only
+HAProxy container with Compose 5.8.1. The dry runs alone do not start daemons or create containers.
+The end-to-end VM target is Ubuntu 26.04.1 arm64 in Parallels with Linux 7.0.
 
 ## Set up the host
 
@@ -35,8 +36,11 @@ host privileges. Use this setup for one operator on a dedicated dev host.
 - `capybara-isolation-engine.service` runs the second, rootful Engine with `userns-remap`,
   dedicated storage and controller state, and a Unix socket at
   `/run/capybara-isolation-engine/engine.sock`. Its non-zero socket group lets the guard and test
-  user reach it. It has no bridge or TCP listener. The default Engine runs the development
-  services and Testcontainers.
+  user reach it. The service pre-creates `capyiso0` on `10.213.1.0/30`, separate from `docker0`
+  and the CI isolation Engine's `cil0`. The dedicated Engine keeps iptables, IP forwarding and
+  masquerading disabled, and the guard launches sandboxes with `--network none`. The default
+  Engine runs the development services and Testcontainers. Setup verifies its bridge survives
+  and that it can run an Alpine container before starting the build.
 - The [host preflight](../../../docs/deploy/README.md#host-preflight) checks the daemons have
   different IDs and verifies systemd cgroups, v2 CPU quota and period, memory, swap and PIDs,
   built-in seccomp and the user namespace. A real native container checks the subordinate UID
@@ -62,6 +66,20 @@ host privileges. Use this setup for one operator on a dedicated dev host.
   auto-approves the development manifest and runs migrations before starting the kernel.
   Credentials stay in private files under `~/.local/state/capybara-isolation-vm`. Preserve that
   directory alongside the project's database volume.
+
+### Updating a VM set up by the first version
+
+Update the checkout before running setup. The updated script replaces the original managed
+daemon config and unit, and restarts only the dedicated Engine. If the previous daemon has
+already removed `docker0`, stop the dedicated Engine and restart the default Docker service once
+before rerunning setup. Restarting the default service can interrupt its containers.
+
+```bash
+sudo systemctl stop capybara-isolation-engine.service
+sudo systemctl restart docker.service
+ip link show docker0
+tools/dev/isolation-vm/setup.sh
+```
 
 Check the kernel from another terminal on the VM after it starts.
 

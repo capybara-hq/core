@@ -7,6 +7,9 @@ on:
       - ".github/workflows/isolation-vm.yml"
       - "tools/dev/isolation-vm/**"
       - "docker/compose.dev.yaml"
+      - "docker/compose.yaml"
+      - "docker/extension-engine-proxy/haproxy.cfg"
+      - "docker/test/compose-smoke.sh"
       - "docker/compose.extension-isolation.yaml"
   push:
     branches: [main]
@@ -14,6 +17,9 @@ on:
       - ".github/workflows/isolation-vm.yml"
       - "tools/dev/isolation-vm/**"
       - "docker/compose.dev.yaml"
+      - "docker/compose.yaml"
+      - "docker/extension-engine-proxy/haproxy.cfg"
+      - "docker/test/compose-smoke.sh"
       - "docker/compose.extension-isolation.yaml"
 
 permissions:
@@ -33,16 +39,10 @@ jobs:
     timeout-minutes: 10
     env:
       ARCH: ${{ matrix.arch }}
-      CAPYBARA_VM_PG_PASSWORD: ci-placeholder
-      CAPYBARA_VERSION: vm
-      CAPYBARA_IMAGE_PREFIX: 127.0.0.1:15000/
-      CAPYBARA_EXTENSION_ENGINE_SOCKET: /run/capybara-isolation-engine/engine.sock
-      CAPYBARA_EXTENSION_ENGINE_SOCKET_GID: "10003"
-      CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY: /srv/cap-isolate/live
-      CAPYBARA_EXTENSION_GUARD_DIGEST: "0000000000000000000000000000000000000000000000000000000000000001"
-      CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID: "sha256:0000000000000000000000000000000000000000000000000000000000000002"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Check shell syntax and lint
         run: |
           bash -n tools/dev/isolation-vm/setup.sh
@@ -72,6 +72,15 @@ jobs:
             exit 1
           fi
       - name: Validate the dev and isolation Compose overlays
+        env:
+          CAPYBARA_VM_PG_PASSWORD: ci-placeholder
+          CAPYBARA_VERSION: vm
+          CAPYBARA_IMAGE_PREFIX: 127.0.0.1:15000/
+          CAPYBARA_EXTENSION_ENGINE_SOCKET: /run/capybara-isolation-engine/engine.sock
+          CAPYBARA_EXTENSION_ENGINE_SOCKET_GID: "10003"
+          CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY: /srv/cap-isolate/live
+          CAPYBARA_EXTENSION_GUARD_DIGEST: "0000000000000000000000000000000000000000000000000000000000000001"
+          CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID: "sha256:0000000000000000000000000000000000000000000000000000000000000002"
         run: |
           base=(docker compose -p capybara-isolation-vm
             -f docker/compose.dev.yaml -f tools/dev/isolation-vm/compose.vm.yaml)
@@ -107,3 +116,43 @@ jobs:
           [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
           docker pull --platform "linux/$ARCH" "$repo@$digest"
           test "$(docker image inspect "$repo@$digest" --format '{{.Architecture}}')" = "$ARCH"
+      - name: Keep the default bridge while starting and restarting the dedicated Engine
+        run: |
+          docker version --format '{{.Server.Version}}'
+          docker run --rm --network bridge alpine:3.23 true
+          bridge_before=$(ip -j link show dev docker0 | jq -er '.[0].ifindex')
+          sudo groupadd --system capybara-isolate-engine
+          sudo useradd -U -M -d /nonexistent -s /usr/sbin/nologin capybara-isolate-remap
+          sudo install -d -m 0755 /etc/capybara-isolation-vm /var/lib/capybara-isolation-vm
+          sudo install -m 0644 tools/dev/isolation-vm/daemon.json /etc/capybara-isolation-vm/daemon.json
+          service=capybara-isolation-engine.service
+          sudo install -m 0644 "tools/dev/isolation-vm/$service" "/etc/systemd/system/$service"
+          stop_engine() {
+            local result=$?
+            if ((result != 0)); then sudo journalctl -u "$service" --no-pager; fi
+            sudo systemctl stop "$service"
+          }
+          trap stop_engine EXIT
+          sudo systemctl daemon-reload
+          for action in start restart; do
+            sudo systemctl "$action" "$service"
+            test -d /sys/class/net/capyiso0/bridge
+            test "$(ip -j link show dev docker0 | jq -er '.[0].ifindex')" = "$bridge_before"
+            docker run --rm --network bridge alpine:3.23 true
+            sudo docker --host unix:///run/capybara-isolation-engine/engine.sock info \
+              --format '{{json .SecurityOptions}}' | jq -e 'index("name=userns") != null'
+          done
+      - name: Smoke-test the read-only HAProxy service with Compose 5.8.1
+        run: |
+          case "$ARCH" in
+            amd64) asset=x86_64; sha=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359 ;;
+            arm64) asset=aarch64; sha=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce ;;
+          esac
+          export DOCKER_CONFIG="$RUNNER_TEMP/capybara-compose-5.8.1"
+          plugin="$DOCKER_CONFIG/cli-plugins/docker-compose"
+          mkdir -p "$DOCKER_CONFIG/cli-plugins"
+          curl -fsSL "https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-$asset" -o "$plugin"
+          printf '%s  %s\n' "$sha" "$plugin" | sha256sum -c -
+          chmod +x "$plugin"
+          test "$(docker compose version --short)" = 5.8.1
+          ISOLATION_CONFIG_ONLY=1 docker/test/compose-smoke.sh

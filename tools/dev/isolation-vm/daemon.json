@@ -1,0 +1,14 @@
+{
+  "hosts": ["unix:///run/capybara-isolation-engine/engine.sock"],
+  "group": "capybara-isolate-engine",
+  "data-root": "/var/lib/capybara-isolation-vm/docker",
+  "exec-root": "/run/capybara-isolation-engine/exec",
+  "pidfile": "/run/capybara-isolation-engine/dockerd.pid",
+  "userns-remap": "capybara-isolate-remap",
+  "exec-opts": ["native.cgroupdriver=systemd"],
+  "bridge": "capyiso0",
+  "iptables": false,
+  "ip6tables": false,
+  "ip-forward": false,
+  "ip-masq": false
+}
