@@ -5,7 +5,7 @@ description: 'Use when changing the kernel side of object-store@1 or using ctx.s
 
 # Object storage: the kernel side of `object-store@1`
 
-Object storage holds attachments, artifacts delivered by sandboxes, skill files, plugin packages and extension data. `object-store@1` is a **single-select, brokered** extension point: a deployment installs only one provider, an extension cannot `requires` it and can only use it through `ctx.storage` (the manifest declares `permissions.storage`). For the extension host see `.agents/skills/writing-extensions`.
+Object storage holds attachments, artifacts delivered by sandboxes, skill files, plugin packages and extension data. `object-store@1` is a **single-select, brokered** extension point: a deployment installs only one provider, and an extension uses it only through `ctx.storage` (`requires` orders loading and grants no access) (the manifest declares `permissions.storage`). For the extension host see `.agents/skills/writing-extensions`.
 
 This skill covers what core owns: the contract as the kernel relies on it, `StorageService` (prefixes, validation, cleanup), the CLI object store and the kernel tests. **Writing an object store extension** (client setup, POST-policy details, `publicEndpoint`, its tests) is in [writing-object-store-providers in capybara-hq/plugins](https://github.com/capybara-hq/plugins/tree/main/.agents/skills/writing-object-store-providers); the official implementation is [`object-store-s3`](https://github.com/capybara-hq/plugins/tree/main/plugins/object-store-s3), a bootstrap plugin (`packages/kernel/bootstrap.json` pins its npm version and sha512, so every deployment installs it).
 

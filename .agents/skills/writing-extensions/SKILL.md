@@ -207,7 +207,7 @@ The `sdk` range is validated by the kernel against `SDK_VERSION` (equal to the p
 `provides: [PUSH_PROVIDER_EXTENSION_POINT]` and `ctx.provide(PUSH_PROVIDER_EXTENSION_POINT,
 provider)` makes the plugin one push channel (the provider key is the plugin's name: `push-apns`,
 `push-fcm`, `push-jpush`). It is a brokered, multi-select and sensitive point (review and `capybara
-extensions review` mark it): other extensions cannot `requires` it, the kernel's push domain
+extensions review` mark it): the kernel's push domain
 (`packages/kernel/src/push`) is the only consumer and calls exactly the extension a registration
 names, if it is enabled and its `apps()` covers the registration's app id. Key points: config is `{
 deployment }` only (credentials are platform deployment config, `secret()` fields, all platform-only);
