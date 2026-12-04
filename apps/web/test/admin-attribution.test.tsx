@@ -1,7 +1,7 @@
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { keys } from "../src/lib/query/keys";
@@ -68,6 +68,18 @@ const routes = (attribution: Record<string, unknown> = ATTRIBUTION) =>
 const sectionOf = async (title: string) =>
   (await screen.findByRole("heading", { name: title })).closest("section") as HTMLElement;
 
+/**
+ * Typing 38 characters key-by-key re-renders the whole `/admin/settings` page 38 times (and
+ * user-event's default `delay: 0` schedules a real timer per action), pushing the first test past
+ * 5 s under parallel CPU load. Preload the page module outside test budgets, disable per-action
+ * timers, and paste long values in one input event (same pattern as automations-event-form).
+ */
+const setupUser = () => userEvent.setup({ delay: null });
+
+beforeAll(async () => {
+  await import("../src/app/(app)/admin/settings/page");
+});
+
 beforeEach(() => resetNavigation("/admin/settings"));
 afterEach(() => {
   cleanup();
@@ -80,7 +92,7 @@ describe("提交与 PR 署名 on /admin/settings", () => {
     const { client } = await renderRouteWithCache("/admin/settings", lastStubRoutes());
     client.setQueryData(keys.org("o1").orgSettings(), { settings: {} });
     const section = await sectionOf(T.title);
-    const user = userEvent.setup();
+    const user = setupUser();
     const commit = within(section).getByRole("textbox", { name: T.commitLabel });
     const pr = within(section).getByRole("textbox", { name: T.prLabel });
     expect((commit as HTMLInputElement).value).toBe(DEFAULT_COMMIT);
@@ -89,7 +101,7 @@ describe("提交与 PR 署名 on /admin/settings", () => {
     expect(within(section).getByText(T.previewCommit)).toBeTruthy();
     expect(within(section).getAllByText(DEFAULT_COMMIT).length).toBeGreaterThan(0);
     await user.clear(commit);
-    await user.type(commit, "Signed-off-by: Acme <dev@acme.example>");
+    await user.paste("Signed-off-by: Acme <dev@acme.example>");
     await user.click(within(section).getByRole("switch", { name: T.sessionUrlLabel }));
     await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
     await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
@@ -121,7 +133,7 @@ describe("提交与 PR 署名 on /admin/settings", () => {
     routes({ ...ATTRIBUTION, commit: "Custom" });
     await renderRouteWithCache("/admin/settings", lastStubRoutes());
     const section = await sectionOf(T.title);
-    const user = userEvent.setup();
+    const user = setupUser();
     await user.click(within(section).getByRole("button", { name: T.restore }));
     expect(
       (within(section).getByRole("textbox", { name: T.commitLabel }) as HTMLInputElement).value,
@@ -139,7 +151,7 @@ describe("提交与 PR 署名 on /admin/settings", () => {
     });
     await renderRouteWithCache("/admin/settings", lastStubRoutes());
     const section = await sectionOf(T.title);
-    const user = userEvent.setup();
+    const user = setupUser();
     const commit = within(section).getByRole("textbox", {
       name: T.commitLabel,
     }) as HTMLInputElement;
