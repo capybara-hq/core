@@ -3,8 +3,10 @@ import {
   KernelConfigSchema,
   type KernelLogger,
   loadConfig,
+  MIN_SPLIT_PG_VERSION_NUM,
   migrateAll,
   secretValues,
+  splitRolesVersionMessage,
 } from "@capybara-hq/kernel";
 
 /** Oldest supported PostgreSQL (`server_version_num`): migrations use `UNIQUE NULLS NOT DISTINCT`. */
@@ -53,6 +55,10 @@ export async function runMigrate(
     );
     if (!(version.num >= MIN_PG_VERSION_NUM)) {
       log.error(`PostgreSQL 15 or newer is required (found ${version.text})`);
+      return 1;
+    }
+    if (config.db.mode === "split" && !(version.num >= MIN_SPLIT_PG_VERSION_NUM)) {
+      log.error(splitRolesVersionMessage(version.text));
       return 1;
     }
     const results = await migrateAll(config, {

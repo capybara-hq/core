@@ -1847,6 +1847,44 @@ export interface ExtensionAdmissionRefusalsTable {
   sha256: string;
 }
 
+/** 0238: the persisted database mode (one row); only the one-shot conversion writes `split`. */
+export interface DatabaseModeTable {
+  singleton: Generated<boolean>;
+  mode: "single" | "split";
+  changed_at: Ts;
+}
+
+/**
+ * 0238: the desired state of an extension's dedicated login in split mode. The login name is
+ * derived from the database and `name`, never stored. Sealed with the master keyring, AAD
+ * `extensionDbLoginAad(name, login, revision)`.
+ */
+export interface ExtensionDbLoginsTable {
+  name: string;
+  desired: "active" | "disabled" | "purged";
+  generation: Generated<number>;
+  password_revision: Generated<number>;
+  password_master_key_id: string | null;
+  password_sealed: Buffer | null;
+  pending_revision: number | null;
+  pending_master_key_id: string | null;
+  pending_password_sealed: Buffer | null;
+  state: Generated<"pending" | "ready" | "disabled" | "failed">;
+  error_code: string | null;
+  provisioned_at: TsNullable;
+  updated_at: Ts;
+}
+
+/** 0238: the super admin's confirmed purge of an extension's data, bound to the login row's generation. */
+export interface ExtensionDataPurgesTable {
+  name: string;
+  generation: number;
+  /** The confirming super admin; cleared by account erasure (the audit event remains). */
+  requested_by: string | null;
+  confirmed_at: Ts;
+  audit_id: string;
+}
+
 /** Which npm package owns an extension name (Ruling P3): written on first install, kept on uninstall. */
 export interface ExtensionNameOwnersTable {
   name: string;
@@ -2562,6 +2600,9 @@ export interface KernelDatabase {
   extension_name_owners: ExtensionNameOwnersTable;
   extension_handoff_tables: ExtensionHandoffTablesTable;
   extension_admission_refusals: ExtensionAdmissionRefusalsTable;
+  database_mode: DatabaseModeTable;
+  extension_db_logins: ExtensionDbLoginsTable;
+  extension_data_purges: ExtensionDataPurgesTable;
   extension_deployment_configs: ExtensionDeploymentConfigsTable;
   catalog_items: CatalogItemsTable;
   catalog_item_versions: CatalogItemVersionsTable;

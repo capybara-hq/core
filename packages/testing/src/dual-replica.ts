@@ -17,7 +17,12 @@ import {
   startTestRedis,
   type TestContainer,
 } from "./containers.js";
-import { enforceTestRls, prepareRlsTestDb, registerTestExtensionNames } from "./rls-test-db.js";
+import {
+  enforceTestRls,
+  prepareRlsTestDb,
+  registerTestExtensionNames,
+  testDbModeEnv,
+} from "./rls-test-db.js";
 
 /** 双副本测试工具的选项。 */
 export interface DualReplicaOptions {
@@ -132,6 +137,11 @@ export interface Harness {
   startExtraReplica(roles: string[]): Promise<ExtraReplicaHandle>;
   /** 本 harness 独占数据库的连接串，测试可直接连上去查表。 */
   dbUrl: string;
+  /**
+   * The `CAPYBARA_DB__*` variables a spawned `capybara` command needs besides `CAPYBARA_DB__URL`
+   * = `dbUrl`: the split-mode fields when the database was prepared for split roles, else none.
+   */
+  dbEnv: Record<string, string>;
   /** The Redis the replicas share (tests may read kernel keys from it). */
   redisUrl: string;
   /**
@@ -481,6 +491,7 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
     return {
       replicas,
       dbUrl: db.url,
+      dbEnv: testDbModeEnv(db.url),
       redisUrl,
       stop,
       kill,

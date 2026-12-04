@@ -431,13 +431,14 @@ say 'Provision dedicated PostgreSQL credentials and migrate'
 owner_password=$(secret db-owner -hex)
 runtime_password=$(secret db-runtime -hex)
 extensions_password=$(secret db-extensions -hex)
+provisioner_password=$(secret db-provisioner -hex)
 master_key=$(secret master-key -base64)
 [[ $master_key =~ ^[A-Za-z0-9+/]{43}=$ ]] || die 'Invalid persisted master key.'
-for value in "$owner_password" "$runtime_password" "$extensions_password"; do
+for value in "$owner_password" "$runtime_password" "$extensions_password" "$provisioner_password"; do
   [[ $value =~ ^[0-9a-f]{64}$ ]] || die 'Invalid persisted PostgreSQL role credential.'
 done
 {
-  for role in owner runtime extensions; do
+  for role in owner runtime extensions provisioner; do
     key="${role}_password"
     printf "SELECT set_config('capybara.bootstrap_%s_password', '%s', true) IS NOT NULL AS configured \\\\gset\n" \
       "$role" "${!key}"
@@ -466,6 +467,7 @@ archives=$(jq -cn --arg archive "$work_dir/archives/$archive_name" '[$archive]')
 kernel_env="$work_dir/kernel.env"
 cat >"$kernel_env" <<ENV
 CAPYBARA_DB__URL=postgres://capybara_runtime:$runtime_password@127.0.0.1:$pg_port/capybara
+CAPYBARA_DB__MODE=split
 CAPYBARA_DB__EXTENSIONS_URL=postgres://capybara_extensions@127.0.0.1:$pg_port/capybara
 CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR="$credentials"
 CAPYBARA_DB__RLS=enforce

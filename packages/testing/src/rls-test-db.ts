@@ -21,10 +21,44 @@ import { isDisposableTestDatabase, sharedPgAdminUrl } from "./containers.js";
 const PASSWORD = "disposable-db-role-test";
 type RuntimeDb = Pick<
   KernelConfig["db"],
-  "url" | "extensionsUrl" | "extensionCredentialsDir" | "rls"
+  "url" | "mode" | "extensionsUrl" | "extensionCredentialsDir" | "rls"
 >;
 
 const setupByUrl = new Map<string, Promise<RuntimeDb>>();
+/** Prepared databases by admin URL and by runtime URL: these run split roles. */
+const preparedByUrl = new Map<string, RuntimeDb>();
+
+/**
+ * The split-mode db fields (`mode`, `extensionsUrl`, `extensionCredentialsDir`) of a database
+ * {@link prepareRlsTestDb} prepared, addressed by its admin or runtime URL; `{}` for any other
+ * database, which stays in single mode. A process configured for a prepared database without
+ * them is refused (there is no downgrade from split to single roles).
+ */
+export function testDbModeConfig(
+  url: string,
+): Partial<Pick<KernelConfig["db"], "mode" | "extensionsUrl" | "extensionCredentialsDir">> {
+  const prepared = preparedByUrl.get(url);
+  if (!prepared) return {};
+  return {
+    mode: prepared.mode,
+    ...(prepared.extensionsUrl !== undefined && { extensionsUrl: prepared.extensionsUrl }),
+    ...(prepared.extensionCredentialsDir !== undefined && {
+      extensionCredentialsDir: prepared.extensionCredentialsDir,
+    }),
+  };
+}
+
+/** {@link testDbModeConfig} as `CAPYBARA_DB__*` variables, for a spawned `capybara` command. */
+export function testDbModeEnv(url: string): Record<string, string> {
+  const db = testDbModeConfig(url);
+  return {
+    ...(db.mode !== undefined && { CAPYBARA_DB__MODE: db.mode }),
+    ...(db.extensionsUrl !== undefined && { CAPYBARA_DB__EXTENSIONS_URL: db.extensionsUrl }),
+    ...(db.extensionCredentialsDir !== undefined && {
+      CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR: db.extensionCredentialsDir,
+    }),
+  };
+}
 
 const fixtureNames = new Set<string>();
 const credentialDirectories = new Set<string>();
@@ -77,6 +111,7 @@ async function prepare(adminUrl: string, inspect?: AfterMigrate): Promise<Runtim
   credentialDirectories.add(extensionCredentialsDir);
   const runtime: RuntimeDb = {
     url: runtimeUrl,
+    mode: "split",
     extensionsUrl,
     extensionCredentialsDir,
     rls: "enforce",
@@ -91,6 +126,7 @@ async function prepare(adminUrl: string, inspect?: AfterMigrate): Promise<Runtim
         `SELECT set_config('capybara.bootstrap_owner_password', $1, true),
           set_config('capybara.bootstrap_runtime_password', $1, true),
           set_config('capybara.bootstrap_extensions_password', $1, true),
+          set_config('capybara.bootstrap_provisioner_password', $1, true),
           set_config('capybara.bootstrap_legacy_role', current_user, true)`,
         [PASSWORD],
       );
@@ -101,6 +137,9 @@ async function prepare(adminUrl: string, inspect?: AfterMigrate): Promise<Runtim
     }
 
     await migrate(ownerUrl, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+    // The fixture provisions extension logins directly instead of through the one-shot
+    // conversion, so it persists the split mode the conversion would have written.
+    await admin.query("UPDATE capybara.database_mode SET mode = 'split', changed_at = now()");
     await inspect?.(runtime);
     const config = KernelConfigSchema.shape.db.parse(runtime);
     const identity = extensionDbIdentity(config);
@@ -155,8 +194,11 @@ export async function prepareRlsTestDb(
     if (!isDisposableTestDatabase(db.url)) {
       throw new Error("RLS fixtures require a disposable database allocated by the test harness");
     }
-    ready = prepare(db.url, inspect).then((runtime) => {
+    const adminUrl = db.url;
+    ready = prepare(adminUrl, inspect).then((runtime) => {
       setupByUrl.set(runtime.url, Promise.resolve(runtime));
+      preparedByUrl.set(adminUrl, runtime);
+      preparedByUrl.set(runtime.url, runtime);
       return runtime;
     });
     setupByUrl.set(db.url, ready);

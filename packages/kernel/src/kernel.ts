@@ -2,6 +2,11 @@ import { fileURLToPath } from "node:url";
 import type { QueryExecutorProvider } from "kysely";
 import { initializeCatalogDependencyEdges } from "./catalog/dependency-edges.js";
 import type { KernelConfig } from "./config/schema.js";
+import {
+  assertDatabaseMode,
+  assertPersistedMode,
+  assertSplitRolesServer,
+} from "./db/database-mode.js";
 import { extensionDbIdentity, validateExtensionCredentials } from "./db/extension-db.js";
 import { canMigrateKernel, migrate, verifyMigrations } from "./db/migrator.js";
 import { createDb } from "./db/pool.js";
@@ -46,13 +51,19 @@ export async function prepareKernelDatabase(
     throw new Error("db.extensionProvisioningUrl may only be set for capybara migrate");
   validateExtensionCredentials(db);
   const prepare = async (pool: QueryExecutorProvider) => {
+    // Split mode needs PostgreSQL 16 before anything else; then the persisted mode, checked
+    // before migrating like migrateAll (a database without the marker counts as single).
+    await assertSplitRolesServer(pool, db);
     if (await canMigrateKernel(pool)) {
+      await assertPersistedMode(pool, db);
       await migrate(db.url, coreMigrations, {
         connectTimeoutMs: db.connectTimeoutMs,
         signal: opts.signal,
       });
     } else {
+      // A stale schema reports the migration step first.
       await verifyMigrations(pool, coreMigrations);
+      await assertPersistedMode(pool, db);
     }
   };
   if (opts.pool !== undefined) return prepare(opts.pool);
@@ -80,13 +91,17 @@ export async function migrateAll(
   if (config.db.extensionProvisioningUrl !== undefined && config.db.extensionsUrl === undefined)
     throw new Error("db.extensionProvisioningUrl requires db.extensionsUrl");
   validateExtensionCredentials(config.db);
-  const kernel = await migrate(config.db.migrationUrl ?? config.db.url, coreMigrations, {
-    connectTimeoutMs,
-  });
-  const pool = createDb(config.db.migrationUrl ?? config.db.url, 1, undefined, {
-    connectTimeoutMs,
-  });
+  const migrationUrl = config.db.migrationUrl ?? config.db.url;
+  const pool = createDb(migrationUrl, 1, undefined, { connectTimeoutMs });
+  let kernel: { applied: string[] };
   try {
+    // Before any migration: split mode needs PostgreSQL 16, and a database persisted in split
+    // mode never runs single again. A single database may only meet split mode here when this
+    // run converts it (the one-shot transfer with the provisioning URL writes the marker).
+    await assertDatabaseMode(pool, config.db, {
+      converting: config.db.extensionProvisioningUrl !== undefined,
+    });
+    kernel = await migrate(migrationUrl, coreMigrations, { connectTimeoutMs });
     await runMigrationBackfill(pool, initializeCatalogDependencyEdges);
   } finally {
     await pool.destroy();
@@ -106,5 +121,11 @@ export async function migrateAll(
     ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
     ...(opts.onPending !== undefined && { onPending: opts.onPending }),
   });
+  const check = createDb(migrationUrl, 1, undefined, { connectTimeoutMs });
+  try {
+    await assertDatabaseMode(check, config.db);
+  } finally {
+    await check.destroy();
+  }
   return [{ schema: KERNEL_SCHEMA, applied: kernel.applied }, ...plugins];
 }

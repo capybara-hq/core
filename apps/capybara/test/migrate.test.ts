@@ -56,6 +56,27 @@ describe("capybara migrate: PostgreSQL version check", () => {
     expect(await kernelSchemaExists(pg.url)).toBe(false);
   }, 120_000);
 
+  it("refuses split database roles on PostgreSQL older than 16 before running any migration", async () => {
+    const pg = await freshPg();
+    const { log, lines } = captureLog();
+    const serverVersion = vi.fn(async () => ({ num: 150_008, text: "15.8" }));
+    const code = await runMigrate(
+      log,
+      {
+        ...testEnv(pg.url),
+        CAPYBARA_DB__MODE: "split",
+        CAPYBARA_DB__EXTENSIONS_URL: "postgres://capybara_extensions@127.0.0.1:1/unused",
+        CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR: "/nonexistent",
+      },
+      { serverVersion },
+    );
+    expect(code).toBe(1);
+    expect(lines.join("\n")).toContain(
+      "Split database roles need PostgreSQL 16 or newer (server is 15.8); upgrade PostgreSQL or set db.mode to single to run with one login",
+    );
+    expect(await kernelSchemaExists(pg.url)).toBe(false);
+  }, 120_000);
+
   it("migrates on PostgreSQL 15 or newer", async () => {
     const pg = await freshPg();
     const { log } = captureLog();

@@ -324,6 +324,15 @@ export async function transferKnownExtensionSchemas(
           );
         }
       }
+      if (provisioning) {
+        // The one-shot transfer with the provisioning URL is the conversion to split roles, so it
+        // persists the mode every process compares db.mode with.
+        await owner.query(
+          `insert into capybara.database_mode (singleton, mode) values (true, 'split')
+           on conflict (singleton) do update set mode = excluded.mode, changed_at = pg_catalog.now()
+           where capybara.database_mode.mode <> excluded.mode`,
+        );
+      }
       await owner.query("commit");
       for (const message of revoked) process.stderr.write(`${JSON.stringify(message)}\n`);
     } catch (error) {

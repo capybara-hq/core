@@ -6,6 +6,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import pg from "pg";
 import type { KernelConfig } from "../config/schema.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { extensionLoginName } from "./extension-login-name.js";
 import { createDb } from "./pool.js";
 
 export type ExtensionDbConnection = {
@@ -132,8 +133,7 @@ export function extensionDbIdentity(
     provisionedNames: () => credentialNames(directory),
     resolve(name) {
       const password = readExtensionPassword(directory, name);
-      const hash = createHash("sha256").update(database).update("\0").update(name).digest("hex");
-      const username = `cap_ext_${hash.slice(0, 40)}`;
+      const username = extensionLoginName(database, name);
       const target = new URL(url);
       target.searchParams.delete("user");
       target.searchParams.delete("password");

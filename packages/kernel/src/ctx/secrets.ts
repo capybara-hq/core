@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
 import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
 import { type Kysely, sql } from "kysely";
+import { extensionLoginName } from "../db/extension-login-name.js";
 import type { KernelDb } from "../infra/database/kernel-db.js";
 import type { TransactionHost } from "../infra/database/transaction-host.js";
 import { assertNamespace } from "./namespace.js";
@@ -198,6 +199,8 @@ export interface RewrapResult {
   sealedInputs: number;
   /** Mobile app push tokens (`push_registrations`) now sealed with it. */
   pushTokens: number;
+  /** Extension database passwords (`extension_db_logins`, current and pending) now sealed with it. */
+  extensionDbPasswords: number;
 }
 
 /** Rows rewrapped per transaction by default. */
@@ -220,23 +223,43 @@ export const platformSealedInputAad = (approvalId: string, paths: readonly strin
 export const platformSealedRevealAad = (id: string) => `capybara:platform-sealed-reveal:${id}`;
 /** The AAD binding a sealed push token to its registration (a row moved to another one fails). */
 export const pushTokenAad = (registrationId: string) => `capybara:push-token:${registrationId}`;
+/**
+ * The AAD binding a sealed extension database password to its extension, its derived login and
+ * its revision: a row moved to another extension, database or revision fails to unwrap.
+ */
+export const extensionDbLoginAad = (name: string, login: string, revision: number) =>
+  `capybara:extension-db-login:${name}:${login}:${revision}`;
 
 type RewrapHandles = { db: Pick<KernelDb, "db">; txHost: Pick<TransactionHost, "run"> };
 
-/** One table whose rows are sealed directly with a master key. */
+/** What the AAD of a rewrapped row may depend on besides the row itself. */
+interface RewrapContext {
+  /** `current_database()`, from which extension logins are derived. */
+  database: string;
+}
+
+/** One sealed column of a table whose rows are sealed directly with a master key. */
 interface MasterKeyedTable {
   table:
     | "org_data_keys"
     | "account_initial_passwords"
     | "platform_sealed_reveals"
     | "platform_sealed_inputs"
-    | "push_registrations";
+    | "push_registrations"
+    | "extension_db_logins";
   /** The row key column; also names the row in errors (an id, never key material). */
-  idColumn: "org_id" | "account_id" | "approval_id" | "id";
-  dataColumn: "wrapped_key" | "ciphertext" | "token_ciphertext";
+  idColumn: "org_id" | "account_id" | "approval_id" | "id" | "name";
+  dataColumn:
+    | "wrapped_key"
+    | "ciphertext"
+    | "token_ciphertext"
+    | "password_sealed"
+    | "pending_password_sealed";
+  /** The column holding the id of the master key `dataColumn` is sealed with. */
+  keyColumn: "master_key_id" | "password_master_key_id" | "pending_master_key_id";
   /** Columns besides the id that the AAD binds, read with each row and passed to `aad`. */
-  aadColumns?: readonly "paths"[];
-  aad(id: string, row: Readonly<Record<string, unknown>>): string;
+  aadColumns?: readonly ("paths" | "password_revision" | "pending_revision")[];
+  aad(id: string, row: Readonly<Record<string, unknown>>, context: RewrapContext): string;
   /**
    * The table has `expires_at`: expired rows are never read again, so they are left to their
    * cleanup job instead of being rewrapped.
@@ -249,6 +272,7 @@ const MASTER_KEYED: MasterKeyedTable[] = [
     table: "org_data_keys",
     idColumn: "org_id",
     dataColumn: "wrapped_key",
+    keyColumn: "master_key_id",
     aad: dekAad,
     hasExpiresAt: false,
   },
@@ -256,6 +280,7 @@ const MASTER_KEYED: MasterKeyedTable[] = [
     table: "account_initial_passwords",
     idColumn: "account_id",
     dataColumn: "ciphertext",
+    keyColumn: "master_key_id",
     aad: initialPasswordAad,
     hasExpiresAt: true,
   },
@@ -263,6 +288,7 @@ const MASTER_KEYED: MasterKeyedTable[] = [
     table: "platform_sealed_reveals",
     idColumn: "id",
     dataColumn: "ciphertext",
+    keyColumn: "master_key_id",
     aad: platformSealedRevealAad,
     hasExpiresAt: true,
   },
@@ -270,6 +296,7 @@ const MASTER_KEYED: MasterKeyedTable[] = [
     table: "platform_sealed_inputs",
     idColumn: "approval_id",
     dataColumn: "ciphertext",
+    keyColumn: "master_key_id",
     aadColumns: ["paths"],
     aad: (id, row) => platformSealedInputAad(id, row.paths as string[]),
     hasExpiresAt: true,
@@ -278,16 +305,39 @@ const MASTER_KEYED: MasterKeyedTable[] = [
     table: "push_registrations",
     idColumn: "id",
     dataColumn: "token_ciphertext",
+    keyColumn: "master_key_id",
     aad: pushTokenAad,
+    hasExpiresAt: false,
+  },
+  {
+    table: "extension_db_logins",
+    idColumn: "name",
+    dataColumn: "password_sealed",
+    keyColumn: "password_master_key_id",
+    aadColumns: ["password_revision"],
+    aad: (name, row, { database }) =>
+      extensionDbLoginAad(
+        name,
+        extensionLoginName(database, name),
+        row.password_revision as number,
+      ),
+    hasExpiresAt: false,
+  },
+  {
+    table: "extension_db_logins",
+    idColumn: "name",
+    dataColumn: "pending_password_sealed",
+    keyColumn: "pending_master_key_id",
+    aadColumns: ["pending_revision"],
+    aad: (name, row, { database }) =>
+      extensionDbLoginAad(name, extensionLoginName(database, name), row.pending_revision as number),
     hasExpiresAt: false,
   },
 ];
 
 function staleRows(db: AnyDb, t: MasterKeyedTable, keyring: Keyring) {
-  let q = db
-    .withSchema("capybara")
-    .selectFrom(t.table)
-    .where("master_key_id", "!=", keyring.currentId);
+  // A NULL key column (an unsealed pending password) never compares unequal, so it is skipped.
+  let q = db.withSchema("capybara").selectFrom(t.table).where(t.keyColumn, "!=", keyring.currentId);
   if (t.hasExpiresAt) q = q.where("expires_at", ">", sql<Date>`now()`);
   return q;
 }
@@ -295,7 +345,7 @@ function staleRows(db: AnyDb, t: MasterKeyedTable, keyring: Keyring) {
 function assertKnown(t: MasterKeyedTable, keyring: Keyring, rows: { id: string; mk: string }[]) {
   const unknown = rows.filter((r) => !keyring.has(r.mk));
   if (unknown.length === 0) return;
-  const shown = unknown.slice(0, 20).map((r) => `${r.id}(master_key_id=${r.mk})`);
+  const shown = unknown.slice(0, 20).map((r) => `${r.id}(${t.keyColumn}=${r.mk})`);
   throw new Error(
     `secrets: master key not in keyring for ${t.table}.${t.idColumn}: ${shown.join(", ")}`,
   );
@@ -303,9 +353,10 @@ function assertKnown(t: MasterKeyedTable, keyring: Keyring, rows: { id: string; 
 
 /**
  * Rewraps everything sealed with a master key other than the keyring's current one (org data keys,
- * unexpired initial passwords, sealed reveals and sealed inputs, push tokens) with the current
- * key, `batchSize` rows per transaction, until none is left. Checks first that the keyring holds every master key in use and
- * throws (naming row ids and key ids, never key material) before writing anything when it does not.
+ * unexpired initial passwords, sealed reveals and sealed inputs, push tokens, extension database
+ * passwords) with the current key, `batchSize` rows per transaction, until none is left. Checks
+ * first that the keyring holds every master key in use and throws (naming row ids and key ids,
+ * never key material) before writing anything when it does not.
  * Idempotent: a second run finds nothing; concurrent runs lock the same rows and skip the ones
  * already done.
  */
@@ -321,11 +372,15 @@ export async function rewrapToCurrentMasterKey(
   const db = (): AnyDb => handles.db.db;
   for (const t of MASTER_KEYED) {
     const rows = await staleRows(db(), t, keyring)
-      .select([`${t.idColumn} as id`, "master_key_id as mk"])
+      .select([`${t.idColumn} as id`, `${t.keyColumn} as mk`])
       .orderBy(t.idColumn)
       .execute();
     assertKnown(t, keyring, rows);
   }
+  const database = (await sql<{ name: string }>`select current_database() as name`.execute(db()))
+    .rows[0]?.name;
+  if (database === undefined) throw new Error("secrets: cannot read the current database");
+  const context: RewrapContext = { database };
   const counts = new Map<MasterKeyedTable["table"], number>();
   for (const t of MASTER_KEYED) {
     let total = 0;
@@ -336,7 +391,7 @@ export async function rewrapToCurrentMasterKey(
           await staleRows(trx, t, keyring)
             .select([
               `${t.idColumn} as id`,
-              "master_key_id as mk",
+              `${t.keyColumn} as mk`,
               `${t.dataColumn} as data`,
               ...(t.aadColumns ?? []),
             ])
@@ -349,17 +404,19 @@ export async function rewrapToCurrentMasterKey(
         for (const r of rows) {
           let plain: Buffer;
           try {
-            plain = keyring.unwrap(r.mk, Buffer.from(r.data), t.aad(r.id, r));
+            plain = keyring.unwrap(r.mk, Buffer.from(r.data), t.aad(r.id, r, context));
           } catch (e) {
             const why = e instanceof Error ? e.message : String(e);
-            throw new Error(`secrets: cannot unwrap ${t.table}.${t.idColumn}=${r.id}: ${why}`);
+            throw new Error(
+              `secrets: cannot unwrap ${t.table}.${t.dataColumn} at ${t.idColumn}=${r.id}: ${why}`,
+            );
           }
-          const w = keyring.wrap(plain, t.aad(r.id, r));
+          const w = keyring.wrap(plain, t.aad(r.id, r, context));
           plain.fill(0);
           await trx
             .withSchema("capybara")
             .updateTable(t.table)
-            .set({ [t.dataColumn]: w.data, master_key_id: w.masterKeyId })
+            .set({ [t.dataColumn]: w.data, [t.keyColumn]: w.masterKeyId })
             .where(t.idColumn, "=", r.id)
             .execute();
         }
@@ -368,7 +425,7 @@ export async function rewrapToCurrentMasterKey(
       total += done;
       if (done === 0) break;
     }
-    counts.set(t.table, total);
+    counts.set(t.table, (counts.get(t.table) ?? 0) + total);
   }
   return {
     dataKeys: counts.get("org_data_keys") ?? 0,
@@ -376,5 +433,6 @@ export async function rewrapToCurrentMasterKey(
     sealedReveals: counts.get("platform_sealed_reveals") ?? 0,
     sealedInputs: counts.get("platform_sealed_inputs") ?? 0,
     pushTokens: counts.get("push_registrations") ?? 0,
+    extensionDbPasswords: counts.get("extension_db_logins") ?? 0,
   };
 }
