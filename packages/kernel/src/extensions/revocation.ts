@@ -14,7 +14,7 @@ import {
   RevisionGrantError,
   type RevisionIdentity,
 } from "./revision-grants.js";
-import { type RevocationView, revocationView } from "./revocation-leases.js";
+import { type RevocationView, revocationView, unrevocableKeys } from "./revocation-leases.js";
 
 export {
   classifyKey,
@@ -32,10 +32,15 @@ export {
  * people"; plan task 1.3e).
  *
  * The grant state and its audit change in one transaction; the store's write advances the grant
- * epoch in the same transaction (migration 0234 triggers). After the commit this replica fences
+ * epoch in the same transaction (the grant tables' triggers of migration 0235). After the commit
+ * this replica fences
  * its leases of the plugin at once (the local fence) and publishes {@link GRANT_REVOKED_TOPIC} to
  * the others. The hint is only the fast path: a replica that misses it sees the epoch change and
- * revalidates its leases within the 5 s bound (`grant-epoch.ts`). On each replica the leases then:
+ * revalidates its leases within the 5 s bound (`grant-epoch.ts`).
+ *
+ * Shadow mode until plan task 1.5a (`REVOCATION_ENFORCED`): the write, audit, epoch bump, fence and
+ * hint are real, and the leases compute and report the decision (logs, the Partially revoked view),
+ * but nothing below is enforced yet. Once enforcing, on each replica the leases:
  * - withdraw the registrations of revoked registration keys (routes, tools, providers, hooks,
  *   views, setup checks); a revoked policy hook stays registered and denies, so a required
  *   policy mount fails closed until the admin disables the extension;
@@ -103,19 +108,31 @@ export class ExtensionRevocations {
     await unsubscribe?.().catch(() => {});
   }
 
-  /** Revokes keys of a revision's live grant (**Partially revoked** while others still serve). */
+  /**
+   * Revokes keys of a revision's live grant (**Partially revoked** while others still serve). A
+   * key no running surface can withdraw on its own (network, config, tables, embeds, dependencies,
+   * client code, raw egress, migration warnings) is refused (`unknown_keys`): the Partially revoked
+   * view never shows a still-serving key as withdrawn. Revoke the whole grant to take those away.
+   */
   @Transactional()
   async revokeKeys(
     revision: RevisionIdentity,
     keys: readonly string[],
     by: RevocationActor,
   ): Promise<RevocationOutcome> {
+    const unhonoured = unrevocableKeys(keys);
+    if (unhonoured.length > 0) {
+      throw new RevisionGrantError(
+        "unknown_keys",
+        `These keys cannot be revoked on their own; revoke the whole grant instead: ${unhonoured.join(", ")}`,
+      );
+    }
     const before = await this.lockLive(revision);
     const after = await this.grants.revokeKeys(revision, keys, by.accountId);
     return this.record(before, after, by);
   }
 
-  /** Revokes a revision's live grant entirely. */
+  /** Revokes a revision's live grant entirely: the revision is unloaded and waits for a new review. */
   @Transactional()
   async revoke(revision: RevisionIdentity, by: RevocationActor): Promise<RevocationOutcome> {
     const before = await this.lockLive(revision);

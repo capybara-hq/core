@@ -26,8 +26,10 @@ import { KERNEL_APPLICATION_NAME } from "../db/pool.js";
  * across all replicas, on a worker, but the epoch guards each replica's own in-memory cache, so
  * every replica (api, worker and gateway alike) must read it itself. The read is a one-row
  * primary-key lookup and writes nothing, so a timer per replica carries no cross-replica state;
- * the source of truth stays in PostgreSQL. It runs only after an isolated grant was requested on
- * this replica and stops when the extension host closes.
+ * the source of truth stays in PostgreSQL. It runs once an isolated grant was requested on this
+ * replica or an instance with a package opened its permission lease (revocation, plan task 1.3e),
+ * and stops when the extension host closes. Each change revalidates the cached isolated grants
+ * with calls in flight and every permission lease (one grant read for all leases).
  */
 
 /** #1373: stale kernel admission or broker access ends at most 5 s after a revocation commits. */

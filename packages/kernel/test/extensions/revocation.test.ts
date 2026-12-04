@@ -208,3 +208,16 @@ it("fences on a sibling's hint", async () => {
   expect(fenceRevocation).toHaveBeenCalledTimes(1);
   expect(fenceRevocation).toHaveBeenCalledWith("elsewhere");
 });
+
+it("refuses a partial revocation of a key no running surface can withdraw", async () => {
+  const rev = revision("unenforced");
+  await record(rev);
+  const before = await epoch();
+  await expect(
+    revocations.revokeKeys(rev, ["permissions.kv", "permissions.network:api.example.com"], {
+      accountId: "admin",
+    }),
+  ).rejects.toMatchObject({ code: "unknown_keys" });
+  expect(await epoch()).toBe(before);
+  expect((await grants.live(rev))?.state).toBe("approved");
+});

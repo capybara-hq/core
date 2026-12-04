@@ -159,9 +159,13 @@ import {
 } from "./resolve.js";
 import { ExtensionRevisionApprovals } from "./revision-approvals.js";
 import {
+  type LeaseState,
   leaseStateOf,
+  REVOCATION_ENFORCEMENT,
   RevisionLeases,
+  RevocationPendingError,
   readGrantSurfaceBySha256,
+  readGrantSurfacesBySha256,
   realmAfterRevocation,
 } from "./revocation-leases.js";
 import {
@@ -769,7 +773,10 @@ export class ExtensionHost {
   private readonly isolatedGrants: IsolatedInvocationGrants;
   /** The permission leases of this replica's instances (revocation, plan task 1.3e). */
   private readonly revisionLeases: RevisionLeases;
-  /** This replica's view of the deployment grant epoch; polls only once an isolated grant was issued. */
+  /**
+   * This replica's view of the deployment grant epoch; polls once an isolated grant was issued or
+   * an instance with a package opened its permission lease.
+   */
   private readonly grantEpoch: GrantEpoch;
   private readonly epochReader: ReturnType<typeof grantEpochReader>;
   private readonly executionTier = new Map<string, ExtensionTier>();
@@ -943,6 +950,8 @@ export class ExtensionHost {
     @Optional()
     @Inject(ExtensionRevisionApprovals)
     private readonly revisionApprovals?: Pick<ExtensionRevisionApprovals, "startGate">,
+    /** Kernel tests only: enforce revocation before plan task 1.5a (`REVOCATION_ENFORCEMENT`). */
+    @Optional() @Inject(REVOCATION_ENFORCEMENT) revocationEnforcement?: boolean,
   ) {
     const c = config.get();
     this.hooks = new HookRegistry({
@@ -993,17 +1002,40 @@ export class ExtensionHost {
     const grantReads = kernelDb(kdb.pool);
     this.revisionLeases = new RevisionLeases({
       epochs: this.grantEpoch,
-      read: async (sha256) => leaseStateOf(await readGrantSurfaceBySha256(grantReads, sha256)),
-      onFullAccessRevoked: (plugin) => {
-        this.log.warn("extension full access revoked: unloading its in-process generation", {
-          plugin,
-        });
+      // one query for every lease of a fence or epoch change
+      read: async (sha256s) => {
+        const grants = await readGrantSurfacesBySha256(grantReads, sha256s);
+        return new Map(sha256s.map((sha256) => [sha256, leaseStateOf(grants.get(sha256))]));
+      },
+      ...(revocationEnforcement === true && { enforce: true }),
+      onUnload: (plugin) => {
+        this.log.warn("extension grant revoked: unloading its generation", { plugin });
         void this.converge().catch((err: unknown) =>
-          this.log.error("converging after a full-access revocation failed", { plugin, err }),
+          this.log.error("converging after a grant revocation failed", { plugin, err }),
+        );
+      },
+      onRestored: (plugin) => {
+        // withdrawn registrations come back only with a new setup
+        this.log.info("extension grant restored withdrawn keys: reloading it", { plugin });
+        void this.reload(plugin).catch((err: unknown) =>
+          this.log.error("reloading after a restored grant failed", { plugin, err }),
         );
       },
       onFault: (plugin, err) =>
         this.log.warn("reading an extension's revision grant failed", { plugin, err }),
+      // shadow mode until plan task 1.5a: what enforcement would do, logged and never enforced
+      onShadow: (plugin, decision) =>
+        this.log.warn("extension revocation computed (shadow mode, not enforced)", {
+          plugin,
+          ...("refusedCall" in decision
+            ? { wouldRefuseCall: decision.refusedCall }
+            : {
+                wouldWithdrawOrRefuse: decision.refused,
+                wouldUnloadInProcess: decision.lostServerFullAccess,
+                wouldUnload: decision.revoked,
+                status: decision.state.status,
+              }),
+        }),
     });
     this.deps = {
       db: kdb.pool,
@@ -1072,7 +1104,7 @@ export class ExtensionHost {
       },
       locks,
       leases: this.revisionLeases,
-      registrationsChanged: () => this.registry.registrationsChanged(),
+      registrationsChanged: (plugin) => this.registry.registrationsChanged(plugin),
       runWorkers: c.roles.includes("worker"),
       log,
     };
@@ -1447,20 +1479,41 @@ export class ExtensionHost {
       fixtures === true || fixtures?.installDigests.includes(revision.sha256)
         ? Promise.resolve<ExtensionTier>("trusted")
         : (loader.tier?.(revision, verifyBytes) ?? Promise.resolve<ExtensionTier>("isolated"));
-    return tier.then((t) => (t === "trusted" ? this.afterFullAccessRevocation(revision) : t));
+    return tier.then((t) => (t === "refused" ? t : this.afterRevocation(revision, t)));
   }
 
   /**
-   * A trusted (in-process) revision whose grant no longer serves server full access (plan task
-   * 1.3e): it runs isolated when the remaining grant fits the sandbox, and otherwise waits for a
-   * new review (the throw becomes the revision's admission refusal).
+   * The tier after a revocation (plan task 1.3e; enforced from task 1.5a, until then the leases
+   * only report it). A revision whose whole grant is revoked waits for a new review. A trusted
+   * (in-process) revision whose grant no longer serves server full access runs isolated when the
+   * remaining grant fits the sandbox and the package has an isolated form, and otherwise waits for
+   * a new review ({@link RevocationPendingError}: reported pending, not failed).
    */
-  private async afterFullAccessRevocation(revision: DesiredExtension): Promise<ExtensionTier> {
+  private async afterRevocation(
+    revision: DesiredExtension,
+    tier: ExtensionTier,
+  ): Promise<ExtensionTier> {
+    if (!this.revisionLeases.enforced) return tier;
     const grant = await readGrantSurfaceBySha256(kernelDb(this.deps.db), revision.sha256);
-    if (!grant || !leaseStateOf(grant).realmsRevoked.includes("server")) return "trusted";
-    if (realmAfterRevocation(grant, "server") === "isolated") return "isolated";
-    throw new Error(
-      "Full access for the server realm was revoked and the remaining grant still needs it; the revision waits for a new review",
+    if (!grant) return tier;
+    if (grant.state === "revoked") {
+      throw new RevocationPendingError(
+        "The revision's grant was revoked; it waits for a new review",
+      );
+    }
+    if (tier !== "trusted" || !leaseStateOf(grant).realmsRevoked.includes("server")) return tier;
+    if (realmAfterRevocation(grant, "server") === "isolated") {
+      try {
+        assertIsolatedSection(revision.section);
+        return "isolated";
+      } catch {
+        throw new RevocationPendingError(
+          "Full access for the server realm was revoked and the package has no isolated form; it waits for a new review",
+        );
+      }
+    }
+    throw new RevocationPendingError(
+      "Full access for the server realm was revoked and the remaining grant still needs it; it waits for a new review",
     );
   }
 
@@ -1489,6 +1542,8 @@ export class ExtensionHost {
     const rejected = new Map<string, string>();
     const rejectedActions = new Map<string, string>();
     let proofMode: "require" | "pin-only" | undefined;
+    /** Revisions a revocation sends back to review: pending, not failed (plan task 1.3e). */
+    const awaitingReview = new Map<string, string>();
     for (const d of electAmong) {
       if (declared.has(d.name)) continue;
       try {
@@ -1507,7 +1562,8 @@ export class ExtensionHost {
         if (tier === "isolated") assertIsolatedSection(d.section);
         tiers.set(d.name, tier);
       } catch (error) {
-        rejected.set(d.name, errMsg(error));
+        if (error instanceof RevocationPendingError) awaitingReview.set(d.name, error.message);
+        else rejected.set(d.name, errMsg(error));
       }
     }
     // Single-provider election: of the enabled install records providing one single-provider
@@ -1573,6 +1629,19 @@ export class ExtensionHost {
       });
     }
 
+    for (const d of desired) {
+      const waiting = awaitingReview.get(d.name);
+      if (waiting === undefined) continue;
+      await this.writeStatus({
+        plugin: d.name,
+        version: d.version,
+        sha256: d.sha256,
+        source: "install",
+        state: "pending",
+        reason: "approval",
+        detail: waiting,
+      });
+    }
     for (const d of desired) {
       const detail = rejected.get(d.name);
       if (!detail) continue;
@@ -2459,6 +2528,12 @@ export class ExtensionHost {
    */
   fenceRevocation(plugin: string): Promise<void> {
     return this.revisionLeases.fence(plugin);
+  }
+
+  /** The revocation decisions this replica's leases computed for a plugin's instances. */
+  revocationDecisions(plugin: string): LeaseState[] {
+    // the computed decisions of every instance of the plugin on this replica
+    return this.revisionLeases.statesOf(plugin);
   }
 
   refreshIsolatedOrgIntent(orgId?: string): Promise<void> {

@@ -62,6 +62,25 @@ export class RegistrationLedger {
     this.closed = true;
   }
 
+  /**
+   * Takes every entry of one kind off the ledger and disposes it (newest first): the handles held
+   * under a revoked permission (plan task 1.3e). A failure goes to `onError`; the rest continue.
+   */
+  async disposeKind(
+    kind: RegistrationKind,
+    onError: (r: Registration, e: unknown) => void,
+  ): Promise<void> {
+    const taken = this.items.filter((r) => r.kind === kind).reverse();
+    this.items = this.items.filter((r) => r.kind !== kind);
+    for (const r of taken) {
+      try {
+        await r.dispose();
+      } catch (e) {
+        onError(r, e);
+      }
+    }
+  }
+
   /** 封账并按登记的倒序逐项撤销；单项失败交给 `onError`，继续其余各项。 */
   async disposeAll(onError: (r: Registration, e: unknown) => void): Promise<void> {
     this.seal();

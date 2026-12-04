@@ -142,10 +142,11 @@ export class ExtensionRegistry {
 
   /**
    * An active instance withdrew registrations (a revoked permission, plan task 1.3e): derived views
-   * cached by {@link revision} rebuild. No change listener fires: the instance stays in effect.
+   * cached by {@link revision} rebuild and the change listeners refresh (the HTTP dispatcher, the
+   * gateway's channel supervisor and webhook cache), as for a replaced instance.
    */
-  registrationsChanged(): void {
-    this.rev += 1;
+  registrationsChanged(name: string): void {
+    this.changed(name);
   }
 
   /**

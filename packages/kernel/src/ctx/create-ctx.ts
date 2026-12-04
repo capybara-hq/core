@@ -219,8 +219,11 @@ export interface KernelDeps {
    * ctx built alone in a test, the CLI): nothing is refused for a revocation.
    */
   leases?: { open(opts: LeaseOptions): PermissionLease | undefined };
-  /** Called after revoked registrations were withdrawn, so derived tables (routes) rebuild. */
-  registrationsChanged?: () => void;
+  /**
+   * Called after revoked registrations were withdrawn: derived tables (routes) rebuild and the
+   * registry's change listeners refresh.
+   */
+  registrationsChanged?: (plugin: string) => void;
   runWorkers: boolean;
   /** 内核 logger（`debug` 可选：插件 Logger 没有它，测试可不给）。 */
   log: Logger & { debug?(msg: string, fields?: Record<string, unknown>): void };
@@ -585,9 +588,10 @@ export function createExtensionContext(
     audits.add(p);
     throw new ExtensionPermissionError(name, item);
   };
-  // Revocation (plan task 1.3e): the lease of this instance's revision grant. A capability key
-  // the grant no longer serves is refused (ExtensionPermissionError, audited like any denial) and
-  // the handles opened under it are aborted; unaffected keys keep serving.
+  // Revocation (plan task 1.3e): the lease of this instance's revision grant. Once enforcing (plan
+  // task 1.5a), a capability key the grant no longer serves is refused (ExtensionPermissionError,
+  // audited like any denial) and the handles opened under it are aborted; unaffected keys keep
+  // serving. In shadow mode the lease only reports what it would refuse and never waits.
   const lease = deps.leases?.open({
     plugin: name,
     sha256: identity.sha256,
@@ -1252,9 +1256,13 @@ export function createExtensionContext(
   );
 
   /**
-   * Withdraws the registrations of revoked registration keys (plan task 1.3e): new dispatch finds
-   * them gone. Their ledger entries stay (their dispose is then a no-op). A revoked policy hook
-   * stays registered and denies every call, so a required policy mount fails closed.
+   * Withdraws what revoked keys back (plan task 1.3e; called only once revocation is enforced,
+   * plan task 1.5a). Registrations: new dispatch finds them gone, and the registry's change
+   * listeners (the HTTP dispatcher, the gateway's channel supervisor and webhook cache) refresh.
+   * Their ledger entries stay (their dispose is then a no-op). A policy hook on a mount whose
+   * policy or observe key is revoked stays registered and denies every call, so a required policy
+   * mount fails closed and the hook sees no payload. Handles held under a revoked capability (bus
+   * subscriptions, queue workers, `ctx.lock` leases) are disposed from the ledger.
    */
   const withdraw = (keys: readonly string[]): void => {
     let changed = false;
@@ -1269,6 +1277,18 @@ export function createExtensionContext(
     const remove = <K, V>(map: Map<K, V>, key: K) => {
       if (map.delete(key)) changed = true;
     };
+    // The mount stays expected until the admin disables the extension: the hook stays registered
+    // and denies every call (a loaded plugin without the hook would be skipped, failing open).
+    const denyPolicy = (mount: string) => {
+      for (const hook of registeredHooks) {
+        if (hook.mount !== mount || hook.mode !== "policy") continue;
+        hook.handler = (async () => ({
+          deny: `The ${name} hook permission on ${mount} was revoked`,
+        })) as unknown as HookHandler<AvailableHook>;
+        changed = true;
+      }
+    };
+    const disposals: Promise<void>[] = [];
     for (const key of keys) {
       const http = /^permissions\.http(?:\.[a-z]+)?:(\S+) (.+)$/.exec(key);
       if (http) {
@@ -1283,19 +1303,30 @@ export function createExtensionContext(
         const tool = key.slice("permissions.tools:".length);
         drop(registeredTools, (t) => t.spec.name === tool);
       } else if (key.startsWith(POLICY_HOOK_KEY_PREFIX)) {
-        // The mount stays expected until the admin disables the extension: the hook stays
-        // registered and denies every call (a loaded plugin without the hook would be skipped).
-        const mount = key.slice(POLICY_HOOK_KEY_PREFIX.length);
-        for (const hook of registeredHooks) {
-          if (hook.mount !== mount || hook.mode !== "policy") continue;
-          hook.handler = (async () => ({
-            deny: `The ${name} policy permission on ${mount} was revoked`,
-          })) as unknown as HookHandler<AvailableHook>;
-          changed = true;
-        }
+        denyPolicy(key.slice(POLICY_HOOK_KEY_PREFIX.length));
       } else if (key.startsWith("permissions.hooks:")) {
+        // a hook on the mount, of either mode, needs this key: observe hooks go, a policy hook
+        // denies (the mount stays expected)
         const mount = key.slice("permissions.hooks:".length);
         drop(registeredHooks, (h) => h.mount === mount && h.mode !== "policy");
+        denyPolicy(mount);
+      } else if (
+        key === "permissions.bus" ||
+        key === "permissions.queue" ||
+        key === "permissions.lock"
+      ) {
+        const kind =
+          key === "permissions.bus" ? "bus" : key === "permissions.queue" ? "queue" : "lease";
+        disposals.push(
+          ledger.disposeKind(kind, (r, err) =>
+            deps.log.warn("disposing a revoked extension handle failed", {
+              plugin: name,
+              kind: r.kind,
+              key: r.key,
+              err,
+            }),
+          ),
+        );
       } else if (key.startsWith(UI_VIEW_KEY_PREFIX) || key.startsWith(UI_COMPONENT_KEY_PREFIX)) {
         const id = key.slice(key.indexOf(":") + 1);
         remove(uiReg.views, id);
@@ -1318,8 +1349,9 @@ export function createExtensionContext(
         plugin: name,
         keys: [...keys],
       });
-      deps.registrationsChanged?.();
+      deps.registrationsChanged?.(name);
     }
+    void Promise.all(disposals);
   };
   // Registrations made during setup are withdrawn at seal time if already revoked; later
   // revocations withdraw as the lease sees them.
@@ -1677,7 +1709,7 @@ export function createExtensionContext(
     sealTools() {
       toolsSealed = true;
       uiReg.seal();
-      if (lease) withdraw(lease.refusedKeys());
+      if (lease?.enforced) withdraw(lease.refusedKeys());
     },
     /** 幂等：重复 / 并发调用共享同一次关闭。 */
     close() {
