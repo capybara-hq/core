@@ -45,6 +45,10 @@ for each revision. Local third-party development requires the
 `CAPYBARA_EXTENSIONS` accepts packed `.tgz` paths or file URLs for that tier.
 `model-fake` is provided through the automated test harness.
 
+For a local Linux host with a dedicated sandbox Engine, see the
+[isolated extension development host setup](../tools/dev/isolation-vm/README.md). It covers Ubuntu
+24.04 and 26.04, including arm64 Parallels guests, and the isolation-load harness.
+
 Extension permissions: an extension is **not loaded** (the startup log has a warn) when it appears for the first time, or when an upgrade makes its manifest request any permission beyond what was approved; extensions that depend on it are not loaded either.
 If permissions shrink or stay the same, it loads directly. In production, don't enable `autoApprove`; instead the super admin reviews and approves in the web app on the plugin's Extension tab ("Admin → Plugins"), or uses the CLI (it connects to PG directly and runs the kernel migrations first). After approval, running replicas load the extension **without a restart** (the CLI writes to PG and notifies the replicas through Redis; if the notification fails, the next reconcile cycle picks it up):
 

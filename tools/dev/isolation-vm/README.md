@@ -1,0 +1,103 @@
+# Isolated extension development host
+
+Use a dedicated Ubuntu Server VM or development host. Supported targets are Ubuntu 24.04 LTS
+(`noble`) and 26.04 LTS (`resolute`, including 26.04.1), on arm64 and amd64. On Apple Silicon,
+choose the arm64 installer in Parallels. Use a private network for the VM. The source kernel
+listens on TCP 18080 on the VM's interfaces.
+
+CI checks Bash syntax, ShellCheck, and the Compose configuration, and runs the dry-run plan
+inside Ubuntu 24.04 and 26.04 containers on amd64 and arm64. Those checks do not boot either
+distribution or start a second Docker daemon. The end-to-end host run is for the maintainer's
+Ubuntu 26.04.1 arm64 Parallels VM with Linux 7.0. Record its outcome here after that run.
+
+## Set up the host
+
+Run these commands from an existing core checkout as an ordinary user with sudo.
+
+```bash
+tools/dev/isolation-vm/setup.sh --dry-run
+tools/dev/isolation-vm/setup.sh
+```
+
+On a fresh host, install `curl`, download the script from the revision you intend to run, then
+pass a destination to `bash setup.sh --repo "$HOME/src/capybara-core"`. The script clones core
+there if it does not exist. An existing checkout stays at its current revision unless you
+pass `--update`, which runs `git pull --ff-only`. Stop the foreground kernel with Ctrl+C before
+running setup again. Use `--prepare-only` to configure and migrate without starting the kernel.
+
+The first invocation may add the current user to the Docker, dedicated Engine socket and staging
+groups. Sign out and back in, then rerun the same command. Both Docker sockets confer substantial
+host privileges. Use this setup for one operator on a dedicated dev host.
+
+- The script reads Ubuntu's release and installs Docker from its matching apt suite. If the suite
+  returns 404, it uses Ubuntu's `docker.io`, `docker-buildx` and `docker-compose-v2`. It
+  preserves an existing Engine's package family and uses the checkout's pnpm version.
+- `capybara-isolation-engine.service` runs the second, rootful Engine with `userns-remap`,
+  dedicated storage and controller state, and a Unix socket at
+  `/run/capybara-isolation-engine/engine.sock`. Its non-zero socket group lets the guard and test
+  user reach it. It has no bridge or TCP listener. The default Engine runs the development
+  services and Testcontainers.
+- The [host preflight](../../../docs/deploy/README.md#host-preflight) checks the daemons have
+  different IDs and verifies systemd cgroups, v2 CPU quota and period, memory, swap and PIDs,
+  built-in seccomp and the user namespace. A real native container checks the subordinate UID
+  mapping and seccomp. On systems with `kernel.apparmor_restrict_unprivileged_userns` (including
+  26.04), the setting stays at its existing value. Docker's rootless restrictions do not
+  require relaxing it for this rootful remap. If the probe fails, check
+  `sudo journalctl -u capybara-isolation-engine.service` and AppArmor denials in
+  `sudo journalctl -k`. See [Docker's user namespace documentation](https://docs.docker.com/engine/security/userns-remap/).
+- The script creates a 4 GiB ext4 loop image at `/var/lib/capybara-isolation-vm/state.ext4` and
+  mounts it at `/srv/cap-isolate`. Live and test state each have their own `stage` and `binds`
+  on that filesystem. The live staging directory inherits GID 10001 so the Compose guard can
+  read the host kernel's staged archives. The mount is manual on boot. Rerun setup after a reboot to restore it
+  and refresh the kernel's private HAProxy address.
+- The runtime is built for the host architecture from the checkout. A temporary loopback registry
+  supplies the manifest digest for the guard image and an immutable image ID on the sandbox
+  daemon. The registry stops after preloading the images. HAProxy and the guard use
+  `docker/compose.extension-isolation.yaml` with private networks and no published ports.
+  The host kernel reaches HAProxy directly over the internal Linux bridge.
+- The `capybara-isolation-vm` development Compose project puts PostgreSQL, Valkey and SeaweedFS
+  on loopback ports 15432, 16379 and 18333. PostgreSQL also exposes a Unix socket to the kernel
+  for per-lane PostgreSQL gateways. Setup provisions split roles, enables RLS enforcement,
+  and packs and declares the `isolation-load-connector` fixture as an isolated extension. It
+  auto-approves the development manifest and runs migrations before starting the kernel.
+  Credentials stay in private files under `~/.local/state/capybara-isolation-vm`. Preserve that
+  directory alongside the project's database volume.
+
+Check the kernel from another terminal on the VM after it starts.
+
+```bash
+curl --fail http://127.0.0.1:18080/healthz
+```
+
+## Exercise the isolated tier
+
+Open a fresh login shell in the same checkout as the runtime build. Load the harness settings,
+which select the default Engine for supporting containers and the second Engine for sandboxes.
+Run as the same regular user that prepared the VM.
+
+```bash
+source "$HOME/.local/state/capybara-isolation-vm/test.env"
+umask 022
+pnpm exec vitest run packages/testing/test/isolation-load.container.test.ts
+pnpm --filter @capybara-hq/testing isolation-load --profile ci --duration 60s --out /tmp/capybara-isolation-smoke
+pnpm --filter @capybara-hq/testing isolation-load --profile ci --out /tmp/capybara-isolation-ci
+```
+
+Run these commands sequentially. The harness starts its own disposable PostgreSQL, Valkey,
+host guard and HAProxy. Keep TCP 2376 free and private while running the harness. Its staging area is separate
+from the source kernel's. Confirm the self-test's isolated arm ran and that `report.json` from
+the load run shows a completed isolated arm with successful samples. A skipped profile can exit
+zero. See the [isolation-load report guide](../../../packages/testing/src/isolation-load/README.md).
+
+After stopping the source kernel, stop the development services from the checkout with the same
+Compose project and overlays. This keeps the PostgreSQL volume, the runtime image and the loop
+filesystem for the next run.
+
+```bash
+source "$HOME/.local/state/capybara-isolation-vm/test.env"
+docker compose -p capybara-isolation-vm \
+  --env-file "$HOME/.local/state/capybara-isolation-vm/compose.env" \
+  -f docker/compose.dev.yaml -f tools/dev/isolation-vm/compose.vm.yaml \
+  -f docker/compose.extension-isolation.yaml -f tools/dev/isolation-vm/compose.guard.yaml \
+  --profile extension-isolation stop
+```

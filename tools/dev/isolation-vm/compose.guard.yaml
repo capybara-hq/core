@@ -1,0 +1,6 @@
+services:
+  extension-engine-guard:
+    pull_policy: never
+    restart: "no"
+  extension-engine-proxy:
+    restart: "no"
