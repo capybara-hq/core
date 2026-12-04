@@ -40,6 +40,7 @@ import {
   switchOf,
 } from "./component-state.js";
 import { EFFECT_CANDIDATES_LOCK } from "./effect-work.js";
+import { reconcileEnableRequestsOf } from "./enable-requests.js";
 import { type OwnedRef, orgsUsing } from "./ownership.js";
 import { PluginInstaller } from "./plugin-install.js";
 import { ScopeStillWanted } from "./scope-state.js";
@@ -221,7 +222,10 @@ export class OwnedItems {
           .set({ shareable, updated_at: sql<Date>`now()` as unknown as Date })
           .where("id", "=", c.id)
           .execute();
-        if (!shareable) await narrowComponentOnUnshare(this.db, actor, c);
+        if (!shareable) {
+          await narrowComponentOnUnshare(this.db, actor, c);
+          await reconcileEnableRequestsOf(this.db, { kind, id: c.id }, actor);
+        }
       }
     }
     await audit(this.db, {
@@ -566,6 +570,8 @@ export class OwnedItems {
         .where("item_id", "=", item.id)
         .where("org_id", "=", owner)
         .execute();
+      // the former owner's named entry went: its pending enable requests are checked again
+      await reconcileEnableRequestsOf(t, { kind: "plugin", id: item.id }, actor);
     }
     await t
       .deleteFrom("catalog_item_org_switches")

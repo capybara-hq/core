@@ -354,6 +354,7 @@
       "dependency_cycle": "该插件的依赖形成循环，无法安装。",
       "request_pending": "已经有一个待处理的同类申请。",
       "request_invalid": "这个申请已无法处理（例如它的市场已删除），请拒绝它。",
+      "request_stale": "这条申请要启用的内容已经变化，申请已撤回，成员可以重新申请。",
       "marketplace_browse_disabled": "部署设置关闭了组织浏览市场。",
       "not_shareable": "所属组织没有把它设为可共享，不能展示或关联给其他组织。",
       "owner_required": "不能把所属组织从它自己的列表中移除。",
@@ -555,6 +556,7 @@
       "purpose_unknown": "没有这个模型用途。",
       "hook_denied": "组织策略拒绝了这次模型调用",
       "provider_not_found": "没有这个模型供应商",
+      "not_found": "本组织没有这个模型",
       "rate_limited": "模型供应商限流。",
       "overloaded": "模型供应商繁忙。",
       "server": "模型供应商出错。",
@@ -2599,6 +2601,9 @@
       "titleRejected": "申请被拒绝 · {name}",
       "hintApproved": "你的申请已批准，已经可以使用。",
       "hintRejected": "你的申请没有被批准。",
+      "cancelled": "已撤回",
+      "titleCancelled": "申请已撤回 · {name}",
+      "hintCancelled": "在管理员处理之前，启用它所需的开关发生了变化。请在使用的地方重新申请。",
       "reason": "原因",
       "openItem": "查看插件"
     },
@@ -6319,6 +6324,7 @@
       "approve": "批准",
       "reject": "拒绝",
       "approved": "已批准平台目录申请",
+      "needsAnotherSwitch": "已启用。成员要用的内容还需要另一个开关，成员可以再申请。",
       "rejected": "已拒绝平台目录申请",
       "openItem": "查看条目"
     },

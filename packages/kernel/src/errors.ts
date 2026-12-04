@@ -298,6 +298,11 @@ export const ERROR_CODES = {
   "catalog.request_pending": 409,
   /** The item is not in the state the request kind asks to change (already offered, on, ...). */
   "catalog.request_invalid": 409,
+  /**
+   * An enable request's switch is no longer what its subject needs (on by another path, hidden,
+   * or another switch comes first): approving it cancelled it; the member asks again.
+   */
+  "catalog.request_stale": 409,
   /** The deployment setting `orgMarketplaceBrowse` is off: no marketplace requests. */
   "catalog.marketplace_browse_disabled": 409,
   "catalog.custom_disabled": 403,
@@ -777,6 +782,8 @@ export const ERROR_CODES = {
   "model.unconfigured": 409,
   "model.purpose_unknown": 404,
   "model.provider_not_found": 404,
+  /** No such model the org sees (unknown, not listed by its provider, or disabled by the platform). */
+  "model.not_found": 404,
   /** An extension's `ctx.models.embed` call was denied by a `model.request` policy hook. */
   "model.hook_denied": 403,
   "model.budget_exceeded": 429,

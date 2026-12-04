@@ -1,4 +1,12 @@
 import { Inject, Injectable, Module } from "@nestjs/common";
+import {
+  cancelEnableRequestsOfPlatformModels,
+  type ModelListing,
+  type RequestableFields,
+  requestableSubjects,
+  settleEnableRequests,
+} from "../catalog/enable-requests.js";
+import { encodeModelId, targetKey } from "../catalog/enable-targets.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
@@ -11,6 +19,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OrgLock, OrgLockModule } from "../orgs/org-lock.js";
+import type { OrgRole } from "../orgs/roles.js";
 
 /** The key of a model in a disabled set: `provider\u0000model`. */
 export const modelKey = (provider: string, model: string) => `${provider}\u0000${model}`;
@@ -114,6 +123,31 @@ export class ModelEnablement {
     return new Set(rows.map((r) => r.plugin));
   }
 
+  /**
+   * The picker projection of models the org disabled (org-usable spec "Members and guests"): for
+   * each `{ provider, model }` whose owning switch a reader of `role` may ask an org admin to turn
+   * on, `requestable: true` and the org's pending request for it, by {@link modelKey}. `listing`
+   * is what the providers list for the org (read once by the caller). Set-based.
+   */
+  async requestable(
+    orgId: string,
+    role: OrgRole,
+    models: readonly { provider: string; model: string }[],
+    listing: ModelListing,
+  ): Promise<Map<string, RequestableFields>> {
+    const subjects = models.map((m) => ({
+      kind: "model" as const,
+      id: encodeModelId(m.provider, m.model),
+    }));
+    const fields = await requestableSubjects(this.db, orgId, role, subjects, { models: listing });
+    const out = new Map<string, RequestableFields>();
+    for (const m of models) {
+      const f = fields.get(targetKey({ kind: "model", id: encodeModelId(m.provider, m.model) }));
+      if (f !== undefined) out.set(modelKey(m.provider, m.model), f);
+    }
+    return out;
+  }
+
   /** Whether neither the platform nor `orgId` disabled the model (the lists only; see the class). */
   async isEnabled(orgId: string, provider: string, model: string): Promise<boolean> {
     const key = modelKey(provider, model);
@@ -195,6 +229,22 @@ export class ModelEnablement {
           })),
         )
         .execute();
+    }
+    // models the platform disabled: every org's pending requests for them are cancelled
+    if (orgId === null) {
+      await cancelEnableRequestsOfPlatformModels(this.db, provider, added, actor.accountId);
+    }
+    // models an org admin switched back on settle the org's pending enable requests for them
+    if (orgId !== null) {
+      for (const model of removed) {
+        await settleEnableRequests(
+          this.db,
+          orgId,
+          { kind: "model", id: encodeModelId(provider, model) },
+          actor.accountId,
+          { ...(actor.tokenId !== undefined && { actorTokenId: actor.tokenId }) },
+        );
+      }
     }
     if (added.length > 0 || removed.length > 0) {
       await audit(this.db, {

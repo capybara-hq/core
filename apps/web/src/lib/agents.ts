@@ -445,7 +445,14 @@ export interface ProviderModels {
    * the plugin has none or the viewer may not see it: draw the initial.
    */
   icon?: string | null;
+  /** The enabled models: the selectable set. */
   models: ModelInfo[];
+  /**
+   * Models the org disabled that the reader may ask an org admin to turn on ("Ask to turn on"),
+   * each with `requestable: true` and the org's pending request; never selectable. Absent from
+   * reads other than the org model list.
+   */
+  requestableModels?: (ModelInfo & { requestable: true; pendingRequestId: string | null })[];
 }
 
 /** 值是否满足声明的 schema（与内核 `validateParams` 同一套规则；子集之外的类型一律放行，交内核判断）。 */

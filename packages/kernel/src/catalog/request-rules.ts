@@ -3,6 +3,8 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { extensionSourcesQuery } from "../extensions/plugin-items.js";
 import { audit } from "../identity/audit.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
+import { settleEnableRequests } from "./enable-requests.js";
 import { isUsable } from "./ownership.js";
 import { visibleTo } from "./scope.js";
 
@@ -170,8 +172,10 @@ export interface RequestActorOpts {
 
 /**
  * Cancels catalog requests still pending in the caller's transaction (`db` is its handle; when the
- * item or the org is deleted), status `cancelled` (the decider is the actor). Each one audits
- * `catalog.request_cancelled` (with the reason). Returns how many were cancelled.
+ * item or the org is deleted), status `cancelled` (the decider is the actor). For an item, that is
+ * its own requests and the enable requests that target it or need it on (`detail.bundle`: an
+ * extension, component, connector or model of it). Each one audits `catalog.request_cancelled`
+ * (with the reason). Returns how many were cancelled.
  */
 export async function cancelPendingRequests(
   db: KernelSchemaDb,
@@ -180,31 +184,72 @@ export async function cancelPendingRequests(
   reason: "item_removed" | "org_deleted",
   opts: RequestActorOpts = {},
 ): Promise<number> {
-  let q = db
-    .updateTable("catalog_requests")
-    .set({ status: "cancelled", decided_by: actor, decided_at: sql<Date>`now()` })
-    .where("status", "=", "pending");
-  q =
-    "itemId" in where ? q.where("item_id", "=", where.itemId) : q.where("org_id", "=", where.orgId);
-  const rows = await q.returning(["id", "org_id", "item_id", "kind"]).execute();
+  // Rows are locked in id order first, as settlement and reconciliation lock them (no deadlock),
+  // then cancelled by id
+  const cancel = async (ids: readonly string[]) => {
+    if (ids.length === 0) return [];
+    // org-filter: by the ids locked just before (of every org for a removed item)
+    const done = await db
+      .updateTable("catalog_requests")
+      .set({ status: "cancelled", decided_by: actor, decided_at: sql<Date>`now()` })
+      .where("id", "in", [...ids])
+      .returning(["id", "org_id", "item_id", "kind"])
+      .execute();
+    return done;
+  };
+  const rows =
+    "itemId" in where
+      ? // An item's requests come from every org (another org's request for a shared item, an
+        // owner's delete running under the owner's scope): deployment-wide
+        await asPlatform("cancel every org's pending requests for a removed item", async () => {
+          // org-filter: deployment-wide: requests of every org for the removed item
+          const locked = await db
+            .selectFrom("catalog_requests")
+            .select("id")
+            .where("status", "=", "pending")
+            .where((eb) =>
+              eb.or([
+                eb("item_id", "=", where.itemId),
+                sql<boolean>`(kind = 'enable' AND (detail ->> 'bundle' = ${where.itemId} OR detail -> 'target' ->> 'id' = ${where.itemId}))`,
+              ]),
+            )
+            .orderBy("id")
+            .forUpdate()
+            .execute();
+          return cancel(locked.map((r) => r.id));
+        })
+      : await cancel(
+          (
+            await db
+              .selectFrom("catalog_requests")
+              .select("id")
+              .where("status", "=", "pending")
+              .where("org_id", "=", where.orgId)
+              .orderBy("id")
+              .forUpdate()
+              .execute()
+          ).map((r) => r.id),
+        );
   for (const r of rows) {
-    await audit(db, {
-      actorAccountId: actor,
-      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
-      orgId: r.org_id,
-      action: "catalog.request_cancelled",
-      target: r.id,
-      detail: { itemId: r.item_id, kind: r.kind, reason },
-    });
+    await withOrgScope(r.org_id, () =>
+      audit(db, {
+        actorAccountId: actor,
+        ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
+        orgId: r.org_id,
+        action: "catalog.request_cancelled",
+        target: r.id,
+        detail: { itemId: r.item_id, kind: r.kind, reason },
+      }),
+    );
   }
   return rows.length;
 }
 
 /**
  * After an install (or an upgrade) of the item in the org, in the caller's transaction: the org's
- * pending requests for the item (a member's `enable`, an `access` the scope has since granted) are
- * approved with the installer as the decider (null for the scope sync). Audits
- * `catalog.request_decided` with `installed: true`.
+ * pending `access` request the scope has since granted is approved with the installer as the
+ * decider (null for the scope sync), audited `catalog.request_decided` with `installed: true`;
+ * the pending enable requests that target the plugin are settled ({@link settleEnableRequests}).
  */
 export async function resolveRequestsByInstall(
   db: KernelSchemaDb,
@@ -218,6 +263,7 @@ export async function resolveRequestsByInstall(
     .set({ status: "approved", decided_by: actor, decided_at: sql<Date>`now()` })
     .where("org_id", "=", orgId)
     .where("item_id", "=", itemId)
+    .where("kind", "<>", "enable")
     .where("status", "=", "pending")
     .returning(["id", "kind"])
     .execute();
@@ -231,6 +277,7 @@ export async function resolveRequestsByInstall(
       detail: { itemId, kind: r.kind, decision: "approve", installed: true },
     });
   }
+  await settleEnableRequests(db, orgId, { kind: "plugin", id: itemId }, actor, opts);
 }
 
 /** The pending `import` request linked to a staged import (its approval prepared it), if any. */

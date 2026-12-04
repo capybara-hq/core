@@ -14,6 +14,12 @@ import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import type { ComponentKind } from "./component-state.js";
 import { EFFECT_CANDIDATES_LOCK, oweEffectWork } from "./effect-work.js";
+import {
+  cancelEnableRequestsOfBundle,
+  reconcileEnableRequestsOf,
+  settleEnableRequests,
+} from "./enable-requests.js";
+import type { RequestActorOpts } from "./request-rules.js";
 import type { PluginScope } from "./scope.js";
 
 export const COMPONENT_SCOPE_TABLE = {
@@ -62,8 +68,17 @@ type ScopeListChange =
       | { scopeMode: "follow"; scope?: never }
     ));
 
-/** Apply a typed scope change in the caller's transaction and under its target lock. */
+/**
+ * Apply a typed scope change in the caller's transaction and under its target lock. Every scope
+ * write re-checks the pending enable requests of the subject in every org
+ * ({@link reconcileEnableRequestsOf}), so no caller can narrow a scope and leave a stale request.
+ */
 export async function writeScope(db: KernelSchemaDb, change: ScopeListChange): Promise<void> {
+  await writeScopeRows(db, change);
+  await reconcileEnableRequestsOf(db, { kind: change.kind, id: change.id }, null);
+}
+
+async function writeScopeRows(db: KernelSchemaDb, change: ScopeListChange): Promise<void> {
   const { kind, id, scope, orgs } = change;
   const updated_at = sql<Date>`now()`;
   if (kind === "plugin") {
@@ -185,6 +200,7 @@ export class ScopeWriter {
               .execute()
           ).map((row) => row.org_id)
         : [];
+    // (writeScope re-checks the pending enable requests of the subject)
     await writeScope(db, change);
     if (change.kind === "connector_template") {
       await this.oweConnectorTemplate(change.id, { previousOrgs });
@@ -204,18 +220,29 @@ export class ScopeWriter {
       .where("id", "=", subject.id)
       .execute();
     if (subject.kind === "connector_template") await this.oweConnectorTemplate(subject.id, {});
+    await reconcileEnableRequestsOf(this.kdb.db, subject, null);
     if ((subject.kind === "plugin" && disabled) || subject.kind === "connector_template") {
       this.refreshIsolatedOrgIntent();
     }
   }
 
-  /** Store local intent under the caller's transaction and org lock. */
+  /**
+   * Store local intent under the caller's transaction and org lock. The org's pending enable
+   * requests follow in the same transaction: switching a plugin or component on settles the
+   * requests that target it ({@link settleEnableRequests}); switching a plugin off cancels the
+   * requests for an extension or component that needed it on ({@link cancelEnableRequestsOfBundle}).
+   */
   @Transactional({ propagation: "mandatory" })
   async setOrgSwitch(
     subject: ScopeSubject,
     orgId: string,
     enabled: boolean,
     actor: string | null,
+    /**
+     * The token and audit detail of the write, for the settled requests' audit; `settle: false`
+     * (an install failure recording the switch) leaves pending requests pending.
+     */
+    opts: RequestActorOpts & { settle?: boolean } = {},
   ): Promise<void> {
     const db = this.kdb.db;
     const values = { org_id: orgId, enabled, updated_by: actor };
@@ -248,10 +275,16 @@ export class ScopeWriter {
           .execute();
       }
       await oweEffectWork(this.outbox, db, { itemIds: [subject.id], orgId, previousOrgs: [orgId] });
+      if (enabled) {
+        await settleEnableRequests(db, orgId, { kind: "plugin", id: subject.id }, actor, opts);
+      } else await cancelEnableRequestsOfBundle(db, orgId, subject.id, actor);
     } else {
       await writeComponentSwitch(db, { kind: subject.kind, id: subject.id }, orgId, enabled, actor);
       if (subject.kind === "connector_template") {
         await this.oweConnectorTemplate(subject.id, { orgId, previousOrgs: [orgId] });
+      }
+      if (enabled && subject.kind !== "theme") {
+        await settleEnableRequests(db, orgId, { kind: subject.kind, id: subject.id }, actor, opts);
       }
     }
     if ((subject.kind === "plugin" && !enabled) || subject.kind === "connector_template") {

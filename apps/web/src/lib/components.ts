@@ -294,6 +294,12 @@ export interface OrgComponent {
    * without one (setup guides v2 spec §9.3; other kinds: absent).
    */
   guide?: { itemId: string; guideId: string } | null;
+  /**
+   * Off, and the reader may ask an org admin to turn it on ("Ask to turn on"): set only then
+   * (never selectable), with the org's pending request for its owning switch, else null.
+   */
+  requestable?: true;
+  pendingRequestId?: string | null;
 }
 
 /**

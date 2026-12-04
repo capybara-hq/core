@@ -13,7 +13,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OrgLock } from "../orgs/org-lock.js";
-import type { OrgAction } from "../orgs/roles.js";
+import type { OrgAction, OrgRole } from "../orgs/roles.js";
 import { type ThemeSwatch, themeDefinitions, themeSwatches } from "../themes/theme-state.js";
 import {
   assertNotPlatformDefault,
@@ -54,6 +54,8 @@ import {
   switchOf,
   themeIdClashes,
 } from "./component-state.js";
+import { requestableSubjects } from "./enable-requests.js";
+import { targetKey } from "./enable-targets.js";
 import {
   assertOwnerListed,
   assertShareable,
@@ -226,6 +228,13 @@ export interface OrgOfferedComponentView extends OrgComponentView {
    * …/catalog/:itemId/guides/:guideId`), null without one (spec 2026-11-09-setup-guides-v2 §9.3).
    */
   guide?: { itemId: string; guideId: string } | null;
+  /**
+   * Off in the org, and the reader may ask an org admin to turn it on ("Ask to turn on", org-usable
+   * spec): set only then, with the org's pending request for its owning switch (the component's
+   * switch or its plugin) or null. Absent for an entry that is on, locked, or not requestable.
+   */
+  requestable?: true;
+  pendingRequestId?: string | null;
 }
 
 /** The result of an org switch: the component, or (switching off without `confirm`) the preview. */
@@ -594,6 +603,28 @@ export class ComponentScopeService {
   }
 
   /**
+   * The picker projection of {@link orgList}'s rows for a reader of `role` (org-usable spec
+   * "Members and guests"): each skill, agent template or connector template that is off, not
+   * locked, and whose owning switch the reader may ask an org admin to turn on gets
+   * `requestable: true` and the org's pending request for that switch. The selectable set (`on`)
+   * is unchanged.
+   */
+  async withRequestable<T extends OrgOfferedComponentView>(
+    orgId: string,
+    role: OrgRole,
+    rows: T[],
+  ): Promise<T[]> {
+    const subjects = rows.flatMap((r) =>
+      !r.on && !r.locked && r.kind !== "theme" ? [{ kind: r.kind, id: r.id }] : [],
+    );
+    const fields = await requestableSubjects(this.db, orgId, role, subjects);
+    return rows.map((r) => {
+      const f = r.kind === "theme" ? undefined : fields.get(targetKey({ kind: r.kind, id: r.id }));
+      return f === undefined ? r : { ...r, ...f };
+    });
+  }
+
+  /**
    * The org's copies of platform skills or agent templates linked without a pin (ruling B2), by
    * platform id: they resolve to it, so agents that select them use it (none for connector
    * templates and themes).
@@ -923,7 +954,10 @@ export class ComponentScopeService {
       }
     }
     if (sw !== body.enabled) {
-      await this.scopeWriter.setOrgSwitch({ kind, id: c.id }, orgId, body.enabled, actor);
+      await this.scopeWriter.setOrgSwitch({ kind, id: c.id }, orgId, body.enabled, actor, {
+        ...(actorTokenId !== undefined && { actorTokenId }),
+        ...(auditDetail !== undefined && { auditDetail }),
+      });
       await audit(this.db, {
         actorAccountId: actor,
         ...(actorTokenId !== undefined && { actorTokenId }),

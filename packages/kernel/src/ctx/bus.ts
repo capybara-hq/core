@@ -1,5 +1,6 @@
 import type { ExtensionContext, Logger } from "@capybara-hq/plugin-sdk";
 import type { Redis } from "ioredis";
+import { withoutEnableDecision } from "../catalog/enable-decision.js";
 import { withoutOrgScope } from "../infra/database/org-scope.js";
 import { runOutsideTransaction } from "../infra/database/transaction-host.js";
 import { withoutLogContext } from "../log-context.js";
@@ -52,11 +53,13 @@ export function createBusSubscriber(
       // empty one
       runOutsideTransaction(() =>
         withoutOrgScope(() =>
-          withoutLogContext(() => {
-            for (const h of [...(channels.get(channel)?.handlers ?? [])]) {
-              invokeIsolated(log, channel, () => h(message));
-            }
-          }),
+          withoutEnableDecision(() =>
+            withoutLogContext(() => {
+              for (const h of [...(channels.get(channel)?.handlers ?? [])]) {
+                invokeIsolated(log, channel, () => h(message));
+              }
+            }),
+          ),
         ),
       );
     });

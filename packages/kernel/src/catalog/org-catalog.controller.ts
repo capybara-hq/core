@@ -28,6 +28,7 @@ import {
   CatalogMarketplaceRequestBody,
   CatalogRequestBody,
   CatalogRequestsListQuery,
+  EnableRequestBody,
   NetworkRequestBody,
   OrgPluginInstallBody,
   OrgPluginSwitchBody,
@@ -40,7 +41,11 @@ import {
   type UninstallPreview,
   type UninstallReport,
 } from "./plugin-install.js";
-import { CatalogRequestsService, type CatalogRequestView } from "./requests.service.js";
+import {
+  CatalogRequestsService,
+  type CatalogRequestView,
+  type OrgDecisionResult,
+} from "./requests.service.js";
 
 const TemplateConnectorBody = OrgTemplateConnectorSchema;
 
@@ -72,6 +77,7 @@ class OrgTemplateConnectorBody extends createZodDto(
 ) {}
 class CatalogRequestBodyDto extends createZodDto(CatalogRequestBody, "CatalogRequestBody") {}
 class NetworkRequestBodyDto extends createZodDto(NetworkRequestBody, "NetworkRequestBody") {}
+class EnableRequestBodyDto extends createZodDto(EnableRequestBody, "EnableRequestBody") {}
 class CatalogMarketplaceRequestBodyDto extends createZodDto(
   CatalogMarketplaceRequestBody,
   "CatalogMarketplaceRequestBody",
@@ -83,6 +89,8 @@ class CatalogMarketplaceRequestBodyDto extends createZodDto(
  * - `POST catalog/:itemId/requests` (`catalog.request`; `access` needs an org admin): requests
  *   under plugin scope (spec §5.1), `enable` into the org admins' inbox, `access` to the super
  *   admin; `POST marketplace-requests` (org admins): an `import` request for a marketplace entry;
+ * - `POST catalog-requests/enable` (`catalog.request`): a member asks the org admins to turn on
+ *   what a picker subject needs (the kernel resolves the owning switch; org-usable spec);
  * - `POST catalog-requests/network` (`catalog.request`, web sessions only): a member asks the org
  *   admins to allow hosts in the org's sandbox network (network ask-to-allow spec §5.3);
  * - `PUT catalog/:itemId/switch` (scope phase 1): `{ enabled: true, inputs? }` installs -> 200 `{ item }`;
@@ -356,6 +364,31 @@ export class OrgCatalogController {
     return { request: await this.requests.requestNetwork(org.orgId, p.account.id, body) };
   }
 
+  /**
+   * A member asks the org admins to turn on what a picker subject needs ("Ask to turn on") ->
+   * 201 `{ request }`; the org's pending request for the same switch comes back as 200.
+   * Registered before `catalog-requests/:id/...`: `enable` is a literal segment.
+   */
+  @Post("catalog-requests/enable")
+  @OrgAction("catalog.request")
+  async enableRequest(
+    @CurrentPrincipal() principal: Principal,
+    @CurrentOrg() org: OrgContext,
+    @ZBody(EnableRequestBodyDto) body: z.infer<typeof EnableRequestBody>,
+    @Res({ passthrough: true }) reply: FastifyReply,
+  ): Promise<{ request: CatalogRequestView }> {
+    const p = requireUser(principal);
+    const tokenId = patTokenId(p);
+    const { request, created } = await this.requests.requestEnable(
+      org.orgId,
+      p.account.id,
+      { subject: body.subject, ...(body.note !== undefined && { note: body.note }) },
+      tokenId !== undefined ? { actorTokenId: tokenId } : {},
+    );
+    reply.status(created ? 201 : 200);
+    return { request };
+  }
+
   @Post("catalog-requests/:id/decide")
   @HttpCode(200)
   @OrgAction("catalog.decide")
@@ -364,18 +397,17 @@ export class OrgCatalogController {
     @CurrentOrg() org: OrgContext,
     @Param("id") id: string,
     @ZBody(CatalogDecideBody) body: z.infer<typeof DecideBody>,
-  ): Promise<{ request: CatalogRequestView }> {
+  ): Promise<OrgDecisionResult> {
     const p = requireUser(principal);
     const tokenId = patTokenId(p);
-    return {
-      request: await this.requests.decideOrg(
-        org.orgId,
-        p.account.id,
-        id,
-        body,
-        tokenId !== undefined ? { actorTokenId: tokenId } : {},
-      ),
-    };
+    // `notice: "needs_another_switch"`: the switch is on, the member's item needs another one
+    return this.requests.decideOrg(
+      org.orgId,
+      p.account.id,
+      id,
+      body,
+      tokenId !== undefined ? { actorTokenId: tokenId } : {},
+    );
   }
 
   /** The requester dismisses a decided request from the inbox -> 204. */

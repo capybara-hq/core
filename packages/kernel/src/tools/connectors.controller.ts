@@ -27,6 +27,7 @@ export interface ConnectorTemplateDescription {
   templateDescriptionZh: string | null;
 }
 
+import type { RequestableFields } from "../catalog/enable-requests.js";
 import type { ConnectionGuideState } from "../extensions/plugin-guides.js";
 import { orgIconScope, PluginIcons } from "../extensions/plugin-icons.js";
 import {
@@ -193,13 +194,30 @@ export class ConnectorsController {
     await sendCatalogIcon(reply, await this.icons.readConnectorIcon(ref, orgIconScope(org)));
   }
 
+  /**
+   * The org's connectors. A disabled one whose owning switch the reader may ask an org admin to
+   * turn on (the connector itself, or its plugin while a plugin switch-off disabled it) carries
+   * `requestable: true` and the org's pending request (`pendingRequestId`): the connector
+   * picker's "Ask to turn on" (org-usable spec). Only active connectors are selectable.
+   */
   @Get()
   @OrgAction("connectors.use")
   async list(
     @CurrentOrg() org: OrgContext,
-  ): Promise<{ connectors: ConnectorPage<ConnectorSummary>[] }> {
+  ): Promise<{ connectors: (ConnectorPage<ConnectorSummary> & Partial<RequestableFields>)[] }> {
     const list = (await this.connectors.list(org.orgId)).map((a) => forViewer(org, a));
-    return { connectors: await this.withGuides(org, list) };
+    const fields = await this.connectors.requestable(
+      org.orgId,
+      org.role,
+      list.flatMap((c) => (c.status === "disabled" ? [c.id] : [])),
+    );
+    const pages = await this.withGuides(org, list);
+    return {
+      connectors: pages.map((c) => {
+        const f = fields.get(c.id);
+        return f === undefined ? c : { ...c, ...f };
+      }),
+    };
   }
 
   /** Adds the icon and the setup guide fields to connector views (one lookup each for all). */

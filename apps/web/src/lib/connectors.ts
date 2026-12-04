@@ -138,6 +138,13 @@ export interface ConnectorSummary {
   gitPushPolicy: ToolPolicy;
   createdAt: string;
   updatedAt: string;
+  /**
+   * The list only (`GET connectors`): disabled, and the reader may ask an org admin to turn it on
+   * ("Ask to turn on"): set only then (never selectable), with the org's pending request for its
+   * owning switch, else null.
+   */
+  requestable?: true;
+  pendingRequestId?: string | null;
 }
 
 export interface ConnectorDetail extends ConnectorSummary {

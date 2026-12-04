@@ -5,16 +5,20 @@ import { sql } from "kysely";
 import type { AgentDefinition } from "../agents/definition.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
+import { OrgExtensionConfigs } from "../extensions/org-config.js";
+import { ExtensionRegistry } from "../extensions/registry.js";
 import { type AccountAvatar, avatarColumns, personAvatarUrl } from "../identity/account-avatar.js";
 import { audit } from "../identity/audit.js";
 import { readOrgMarketplaceBrowse } from "../identity/settings.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { WithLock } from "../infra/lock/with-lock.decorator.js";
+import { ModelEnablement } from "../models/enablement.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { roleAtLeast } from "../orgs/roles.js";
 import {
@@ -23,10 +27,30 @@ import {
   OrgSettingsService,
   readOrgSettings,
 } from "../orgs/settings.service.js";
+import { ProviderRegistry } from "../runtime/providers.js";
 import { type NetworkLimits, orgEffectiveHosts, orgHostOutsideCeiling } from "../sandbox/modes.js";
 import { orgAllows } from "../sandbox/network-grants.js";
+import { ConnectorsService } from "../tools/connectors.service.js";
 import { CatalogService, type MarketplaceImportResult } from "./catalog.service.js";
 import { CatalogScopeService } from "./catalog-scope.service.js";
+import { ComponentScopeService } from "./component-scope.service.js";
+import { loadComponents } from "./component-state.js";
+import { type EnableDecision, withEnableDecision } from "./enable-decision.js";
+import {
+  type EnableLive,
+  modelListingOf,
+  resolveSubject,
+  resolveSubjects,
+  settleRequestRows,
+} from "./enable-requests.js";
+import {
+  decodeModelId,
+  type EnableRequestDetail,
+  type EnableTarget,
+  readEnableDetail,
+  sameTarget,
+  targetKey,
+} from "./enable-targets.js";
 import { assertEntryNotDeprecated, loadMarketplaceEntry } from "./marketplaces.service.js";
 import { OrgCatalogService } from "./org-catalog.service.js";
 import { PluginImport } from "./plugin-import.js";
@@ -111,6 +135,13 @@ export interface CatalogRequestView {
   connectors: SetupRequestConnector[] | null;
   /** The hosts, conversation and agent of a `network_allowlist` request; null for other kinds. */
   network: NetworkRequestDetail | null;
+  /**
+   * An `enable` request's switch (`target`), what the member pointed at (`subject`, the target
+   * itself for a legacy request), the target's name and display name (a component's, a
+   * connector's, an extension's or model's own name; null once gone) and why a switch change
+   * cancelled it (`target_changed`, else null). Null for other kinds.
+   */
+  enable: EnableRequestView | null;
   status: CatalogRequestStatus;
   note: string;
   /** The optional reason of a rejection. */
@@ -127,6 +158,31 @@ export interface CatalogRequestView {
   createdAt: string;
 }
 
+/** The `enable` fields of a {@link CatalogRequestView}. */
+export interface EnableRequestView {
+  target: EnableTarget;
+  subject: EnableTarget;
+  name: string | null;
+  displayName: LocalizedName | null;
+  cancelReason: "target_changed" | null;
+}
+
+/** A member's point-of-use enable request (`POST /orgs/:orgId/catalog-requests/enable`). */
+export interface EnableRequestInput {
+  subject: EnableTarget;
+  note?: string | undefined;
+}
+
+/**
+ * An org admin's decision: the request, and `needs_another_switch` when approving turned the
+ * requested switch on but the member's item still needs another switch (the request is then
+ * cancelled so the member asks for it).
+ */
+export interface OrgDecisionResult {
+  request: CatalogRequestView;
+  notice: "needs_another_switch" | null;
+}
+
 /** A decision: approve, or reject with an optional reason the requester sees. */
 export interface CatalogDecision {
   approve: boolean;
@@ -140,6 +196,8 @@ export const NETWORK_REQUESTS_PENDING_MAX = 10;
 export const CATALOG_REQUESTS_LIST_MAX = 200;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Keeps an `in` list non-empty. */
+const NIL_UUID = "00000000-0000-0000-0000-000000000000";
 
 const requestNotFound = () =>
   new ApiError("catalog.request_not_found", "Catalog request not found");
@@ -155,6 +213,12 @@ const pendingExists = () =>
   new ApiError(
     "catalog.request_pending",
     "This organization already has a pending request of this kind for it",
+  );
+
+const enableStale = (why: string) =>
+  new ApiError(
+    "catalog.request_stale",
+    `What this request asks for has changed (${why}); it was cancelled and the member can ask again for what is needed now`,
   );
 
 const deploymentEgressNone = () =>
@@ -230,6 +294,17 @@ export class CatalogRequestsService {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** Serializes the approvals of one `import` request (`@WithLock`). */
     @Inject(LockService) readonly lockService: LockService,
+    /**
+     * The ordinary switch writers an approved point-of-use enable request calls for its target
+     * (extension, component, model, connector; a plugin goes through `orgCatalog.setSwitch`), and
+     * the deployment's live state a request is checked against (loaded extensions, listed models).
+     */
+    @Inject(OrgExtensionConfigs) private readonly orgExtensions: OrgExtensionConfigs,
+    @Inject(ComponentScopeService) private readonly components: ComponentScopeService,
+    @Inject(ModelEnablement) private readonly models: ModelEnablement,
+    @Inject(ConnectorsService) private readonly connectors: ConnectorsService,
+    @Inject(ExtensionRegistry) private readonly extensions: ExtensionRegistry,
+    @Inject(ProviderRegistry) private readonly providers: ProviderRegistry,
   ) {}
 
   /** The kernel-schema handle of the current context (the transaction, else the pool). */
@@ -323,6 +398,14 @@ export class CatalogRequestsService {
           kind: input.kind,
           // still written for the old NOT NULL / CHECK, never read
           stage: input.kind === "enable" ? "org" : "deployment",
+          // an enable request names its switch, the plugin itself (0233)
+          ...(input.kind === "enable" && {
+            detail: JSON.stringify({
+              target: { kind: "plugin", id: itemId },
+              subject: { kind: "plugin", id: itemId },
+              bundle: null,
+            } satisfies EnableRequestDetail),
+          }),
           requested_by: actor,
           note: input.note ?? "",
         })
@@ -468,6 +551,196 @@ export class CatalogRequestsService {
   }
 
   /**
+   * A member asks the org admins to turn on what a picker subject needs (`POST /orgs/:orgId/
+   * catalog-requests/enable`, Platform `plugins.request-enable`; `catalog.request`, checked
+   * first). The kernel resolves the subject's owning switch in the org ({@link resolveSubject}): an
+   * off plugin, a stopped extension, a switched-off skill, agent template or connector template, a
+   * model the org disabled, or a disabled connector. Hidden (scope, an unshared plugin of another
+   * org, a model its provider does not list or the platform disabled) -> the kind's not-found code;
+   * disabled by the super admin -> `catalog.item_disabled` (org admins; a member gets not-found);
+   * not offered, built in, already on, a provider unavailable or needing configuration ->
+   * `catalog.request_invalid`; a plugin or extension that cannot run on the platform now ->
+   * `catalog.request_invalid`. A pending request for the same switch is returned (`created`
+   * false): to another member redacted ({@link redactFor}), and that member becomes a follower
+   * who gets the decision notice too. Audits `catalog.requested`.
+   */
+  async requestEnable(
+    orgId: string,
+    actor: string,
+    input: EnableRequestInput,
+    opts: RequestActorOpts = {},
+  ): Promise<{ request: CatalogRequestView; created: boolean }> {
+    await this.authorize(orgId, actor, "catalog.request");
+    const isAdmin = await this.isOrgAdmin(orgId, actor);
+    const live = await this.liveFor(orgId, [input.subject]);
+    const resolved = await resolveSubject(this.db, orgId, input.subject, isAdmin, live);
+    if (!resolved.ok) throw resolved.error;
+    await this.assertTargetLive(orgId, actor, resolved.target);
+    const { id, created } = await this.writeEnableRequest(orgId, actor, isAdmin, input, live, opts);
+    return { request: await this.viewFor(id, actor), created };
+  }
+
+  /**
+   * What the providers list, read once when a subject is a model: for the org (its enabled
+   * providers), and the platform's view (a provider off in the org: its model names).
+   */
+  private async liveFor(orgId: string, subjects: readonly EnableTarget[]): Promise<EnableLive> {
+    const loaded = this.loadedExtensions();
+    if (!subjects.some((s) => s.kind === "model")) return { loaded };
+    const [org, platform] = await Promise.all([
+      this.providers.catalog(orgId),
+      this.providers.listWithStatus(),
+    ]);
+    return { models: modelListingOf(org), platformModels: modelListingOf(platform), loaded };
+  }
+
+  /** The extensions loaded on this replica (a config-declared one has no install row). */
+  private loadedExtensions(): ReadonlySet<string> {
+    return new Set(this.extensions.manifests().map((m) => m.name));
+  }
+
+  /** One request as `viewer` reads it ({@link personalize}). */
+  private async viewFor(id: string, viewer: string): Promise<CatalogRequestView> {
+    const row = await this.baseQuery().where("r.id", "=", id).executeTakeFirst();
+    if (!row) throw requestNotFound();
+    const [view] = await this.toViews([row]);
+    return personalize(view as CatalogRequestView, viewer, row.detail);
+  }
+
+  /**
+   * The checks of a target that need the deployment's live state: a plugin whose extension
+   * cannot run on the platform now, an extension that is not loaded.
+   */
+  private async assertTargetLive(orgId: string, actor: string, target: EnableTarget) {
+    if (target.kind === "plugin") {
+      const [item] = await this.orgCatalog.list(orgId, actor, target.id);
+      if (!item) throw itemNotFound();
+      if (item.state === "unavailable") {
+        throw new ApiError(
+          "catalog.request_invalid",
+          `This plugin's extension cannot run on the platform now (${item.reason ?? "unavailable"}); only the super admin can fix that`,
+        );
+      }
+      return;
+    }
+    if (target.kind === "extension" && this.extensions.current(target.id) === undefined) {
+      throw new ApiError(
+        "catalog.request_invalid",
+        `Extension ${target.id} cannot run on the platform now; only the super admin can fix that`,
+      );
+    }
+  }
+
+  @Transactional()
+  private async writeEnableRequest(
+    orgId: string,
+    actor: string,
+    isAdmin: boolean,
+    input: EnableRequestInput,
+    live: EnableLive,
+    opts: RequestActorOpts,
+  ): Promise<{ id: string; created: boolean }> {
+    const t = this.db;
+    await this.orgLock.lockAndAuthorize(orgId, actor, "catalog.request");
+    // resolved again under the org row lock (the switch writers take it too)
+    const resolved = await resolveSubject(t, orgId, input.subject, isAdmin, live);
+    if (!resolved.ok) throw resolved.error;
+    const { target, bundle } = resolved;
+    // a model whose provider list cannot be read is recorded as the provider extension
+    const subject = resolved.subject ?? input.subject;
+    const existing = await t
+      .selectFrom("catalog_requests")
+      .select(["id", "requested_by", "detail"])
+      .where("org_id", "=", orgId)
+      .where("kind", "=", "enable")
+      .where("status", "=", "pending")
+      .where(sql<boolean>`detail -> 'target' ->> 'kind' = ${target.kind}`)
+      .where(sql<boolean>`detail -> 'target' ->> 'id' = ${target.id}`)
+      .forUpdate()
+      .executeTakeFirst();
+    // a pending request whose own subject went stale (removed, hidden, another switch first) is
+    // settled first (row locked above), so it never absorbs new askers; a fresh request follows
+    const stale =
+      existing !== undefined &&
+      (
+        await settleRequestRows(t, orgId, [existing], { kind: "reconcile" }, () => ({
+          actor: null,
+        }))
+      ).has(existing.id);
+    if (existing && !stale) {
+      // another member asking for the same switch follows the request: the decision or a
+      // cancellation reaches them in the inbox too; each follower keeps their own latest subject,
+      // judged on its own at settlement (the row may have dropped stale followers just above)
+      const current = await t
+        .selectFrom("catalog_requests")
+        .select("detail")
+        .where("id", "=", existing.id)
+        .where("org_id", "=", orgId)
+        .executeTakeFirstOrThrow();
+      const followers = readEnableDetail(current.detail)?.followers ?? [];
+      const mine = followers.find((f) => f.accountId === actor);
+      if (existing.requested_by !== actor && !(mine && sameTarget(mine.subject, subject))) {
+        const raw = (current.detail ?? {}) as Record<string, unknown>;
+        const next = {
+          ...raw,
+          followers: [
+            ...followers.filter((f) => f.accountId !== actor),
+            { accountId: actor, subject },
+          ],
+        };
+        await t
+          .updateTable("catalog_requests")
+          .set({ detail: JSON.stringify(next) })
+          .where("id", "=", existing.id)
+          .where("org_id", "=", orgId)
+          .execute();
+      }
+      return { id: existing.id, created: false };
+    }
+    const detail: EnableRequestDetail = { target, subject, bundle };
+    const id = randomUUID();
+    try {
+      await t
+        .insertInto("catalog_requests")
+        .values({
+          id,
+          org_id: orgId,
+          item_id: target.kind === "plugin" ? target.id : null,
+          kind: "enable",
+          // still written for the old NOT NULL / CHECK, never read
+          stage: "org",
+          detail: JSON.stringify(detail),
+          requested_by: actor,
+          note: input.note ?? "",
+        })
+        .execute();
+    } catch (e) {
+      if (isUniqueViolation(e)) throw pendingExists();
+      throw e;
+    }
+    await audit(t, {
+      actorAccountId: actor,
+      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
+      orgId,
+      action: "catalog.requested",
+      target: id,
+      detail: { kind: "enable", target, subject, ...opts.auditDetail },
+    });
+    return { id, created: true };
+  }
+
+  /** The account is an admin (or owner) of the org (the role read live). */
+  private async isOrgAdmin(orgId: string, accountId: string): Promise<boolean> {
+    const m = await this.db
+      .selectFrom("memberships")
+      .select("role")
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .executeTakeFirst();
+    return m !== undefined && roleAtLeast(m.role, "admin");
+  }
+
+  /**
    * An org admin asks for a marketplace entry to be imported (`POST /orgs/:orgId/
    * marketplace-requests`, `catalog.decide`). The deployment setting `orgMarketplaceBrowse` off ->
    * `catalog.marketplace_browse_disabled`; the marketplace or the entry / version missing ->
@@ -589,33 +862,200 @@ export class CatalogRequestsService {
     requestId: string,
     decision: CatalogDecision,
     opts: RequestActorOpts = {},
-  ): Promise<CatalogRequestView> {
+  ): Promise<OrgDecisionResult> {
     if (!UUID_RE.test(requestId)) throw requestNotFound();
     if (decision.approve) {
-      const itemId = await this.pendingOrgRequest(orgId, actor, requestId);
+      const detail = await this.pendingOrgRequest(orgId, actor, requestId);
       // a network request is approved inside the decision (writeDecision), under the row lock
-      if (itemId !== null) {
-        await this.orgCatalog.setSwitch(orgId, actor, itemId, { enabled: true }, opts.actorTokenId);
-      }
+      if (detail !== null) return this.approveEnable(orgId, actor, requestId, detail, opts);
     }
     await this.writeDecision(requestId, actor, decision, opts, { orgId });
-    return this.view(requestId);
+    return { request: await this.view(requestId), notice: null };
   }
 
   /**
-   * The item of a pending `enable` request of the org, null for a `network_allowlist` one (the
-   * decider re-checked).
+   * Approves an enable request (spec: checked again at decision). While the stored target is
+   * still the subject's owning switch, its ordinary writer is called with the approval in scope
+   * ({@link withEnableDecision}): the writer's own transaction re-checks the request is pending
+   * (FOR UPDATE) and records the approval with the switch write, so a concurrent reject or second
+   * approval either commits first (this one fails with `catalog.request_decided` and its write
+   * rolls back) or after (it finds the request decided). When the writer has nothing to write, or
+   * the target is no longer the owning switch, {@link finishEnable} decides under the row lock: a
+   * subject usable now is approved; one that needs another switch is cancelled and the admin gets
+   * `catalog.request_stale`.
+   */
+  private async approveEnable(
+    orgId: string,
+    actor: string,
+    requestId: string,
+    detail: EnableRequestDetail,
+    opts: RequestActorOpts,
+  ): Promise<OrgDecisionResult> {
+    const subject = detail.subject ?? detail.target;
+    const live = await this.liveFor(orgId, [subject]);
+    const resolved = await resolveSubject(this.db, orgId, subject, true, live);
+    if (resolved.ok && sameTarget(resolved.target, detail.target)) {
+      const d: EnableDecision = {
+        orgId,
+        requestId,
+        target: detail.target,
+        actor,
+        actorTokenId: opts.actorTokenId,
+        auditDetail: { requestId, ...opts.auditDetail },
+      };
+      await withEnableDecision(d, () =>
+        this.applyEnable(orgId, actor, requestId, detail.target, opts),
+      );
+      // the committed row says what the writer's transaction decided (a rolled-back write, e.g.
+      // a failed install, left it pending and threw)
+      const after = await this.db
+        .selectFrom("catalog_requests")
+        .select(["status", "detail"])
+        .where("id", "=", requestId)
+        .where("org_id", "=", orgId)
+        .executeTakeFirstOrThrow();
+      // decided by someone else meanwhile (this writer had nothing to write)
+      if (after.status !== "pending" && d.settled !== true) throw alreadyDecided();
+      if (after.status === "approved") {
+        return { request: await this.view(requestId), notice: null };
+      }
+      if (after.status === "cancelled") {
+        // the switch is on, but the member's item needs another switch now
+        return { request: await this.view(requestId), notice: "needs_another_switch" };
+      }
+      if (after.status !== "pending") throw alreadyDecided();
+    }
+    const why = await this.finishEnable(orgId, actor, requestId, live, opts);
+    if (why !== null) throw enableStale(why);
+    return { request: await this.view(requestId), notice: null };
+  }
+
+  /**
+   * Turns an approved enable request's target on through the ordinary switch writer of its kind,
+   * as the deciding admin (each re-checks its own rules and role under the org row lock): the
+   * plugin switch (an install), the extension switch, the component switch, the org's model
+   * list, or the connector's status. The writer settles the org's pending requests for the target
+   * in its transaction ({@link settleEnableRequests}).
+   */
+  private async applyEnable(
+    orgId: string,
+    actor: string,
+    requestId: string,
+    target: EnableTarget,
+    opts: RequestActorOpts,
+  ): Promise<void> {
+    const auditDetail = { requestId, ...opts.auditDetail };
+    switch (target.kind) {
+      case "plugin":
+        await this.orgCatalog.setSwitch(
+          orgId,
+          actor,
+          target.id,
+          { enabled: true },
+          opts.actorTokenId,
+          auditDetail,
+        );
+        return;
+      case "extension":
+        await this.orgExtensions.put(
+          orgId,
+          target.id,
+          { enabled: true },
+          actor,
+          opts.actorTokenId,
+          {
+            auditDetail,
+          },
+        );
+        return;
+      case "skill":
+      case "agent_template":
+      case "connector_template":
+        await this.components.setSwitch(
+          orgId,
+          actor,
+          target.kind,
+          target.id,
+          { enabled: true },
+          opts.actorTokenId,
+          auditDetail,
+        );
+        return;
+      case "model": {
+        const ref = decodeModelId(target.id);
+        if (ref === null) throw new ApiError("model.not_found", "Model not found");
+        await this.models.setOrg(
+          orgId,
+          ref.provider,
+          { disable: [], enable: [ref.model] },
+          { accountId: actor, tokenId: opts.actorTokenId, auditDetail },
+        );
+        return;
+      }
+      case "connector":
+        await this.connectors.update(
+          orgId,
+          target.id,
+          actor,
+          { status: "active" },
+          opts.actorTokenId,
+          auditDetail,
+        );
+        return;
+    }
+  }
+
+  /**
+   * Decides an enable request whose writer recorded nothing, under the org row lock and the
+   * request row FOR UPDATE: decided meanwhile -> `catalog.request_decided`; the subject usable
+   * now -> approved; otherwise cancelled (`target_changed`, the member asks again). Returns why it
+   * was cancelled, else null.
+   */
+  @Transactional()
+  private async finishEnable(
+    orgId: string,
+    actor: string,
+    requestId: string,
+    live: EnableLive,
+    opts: RequestActorOpts,
+  ): Promise<string | null> {
+    await this.orgLock.lockAndAuthorize(orgId, actor, "catalog.decide");
+    const row = await this.db
+      .selectFrom("catalog_requests")
+      .select(["id", "status", "detail", "item_id"])
+      .where("id", "=", requestId)
+      .where("org_id", "=", orgId)
+      .where("kind", "=", "enable")
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row) throw requestNotFound();
+    if (row.status !== "pending") throw alreadyDecided();
+    const detail = readEnableDetail(row.detail);
+    if (detail === null) throw requestNotFound();
+    const outcomes = await settleRequestRows(this.db, orgId, [row], { kind: "final" }, () => ({
+      actor,
+      actorTokenId: opts.actorTokenId,
+      auditDetail: { requestId, ...opts.auditDetail },
+    }));
+    if (outcomes.get(requestId) === "approved") return null;
+    const now = await resolveSubject(this.db, orgId, detail.subject ?? detail.target, true, live);
+    return now.ok ? "another switch has to be turned on first" : now.error.message;
+  }
+
+  /**
+   * The detail (target, subject) of a pending `enable` request of the org, null for a
+   * `network_allowlist` one (the decider re-checked).
    */
   @Transactional()
   private async pendingOrgRequest(
     orgId: string,
     actor: string,
     requestId: string,
-  ): Promise<string | null> {
+  ): Promise<EnableRequestDetail | null> {
     await this.orgLock.lockAndAuthorize(orgId, actor, "catalog.decide");
     const row = await this.db
       .selectFrom("catalog_requests")
-      .select(["item_id", "status", "kind"])
+      .select(["item_id", "status", "kind", "detail"])
       .where("id", "=", requestId)
       .where("org_id", "=", orgId)
       .where("kind", "in", [...ORG_KINDS])
@@ -629,8 +1069,9 @@ export class CatalogRequestsService {
       );
     }
     if (row.kind === "network_allowlist") return null;
-    if (row.item_id === null) throw requestNotFound();
-    return row.item_id;
+    const detail = readEnableDetail(row.detail);
+    if (detail === null) throw requestNotFound();
+    return detail;
   }
 
   /**
@@ -932,10 +1373,28 @@ export class CatalogRequestsService {
       .where("id", "=", requestId)
       .where("org_id", "=", orgId)
       .where("requested_by", "=", accountId)
-      .where("status", "in", ["approved", "rejected"])
+      .where("status", "in", DECIDED_STATUSES)
+      .where(decidedForRequester("status", "detail"))
       .where("dismissed_at", "is", null)
       .executeTakeFirst();
-    if (r.numUpdatedRows === 0n) throw requestNotFound();
+    if (r.numUpdatedRows > 0n) return;
+    // a follower of an enable request dismisses their own copy of the notice
+    const f = await this.db
+      .updateTable("catalog_requests")
+      .set({
+        detail: sql`jsonb_set(detail, '{dismissedBy}', coalesce(detail -> 'dismissedBy', '[]'::jsonb) || to_jsonb(${accountId}::text))`,
+      })
+      .where("id", "=", requestId)
+      .where("org_id", "=", orgId)
+      .where("kind", "=", "enable")
+      .where("status", "in", DECIDED_STATUSES)
+      .where(decidedForRequester("status", "detail"))
+      .where(
+        sql<boolean>`detail -> 'followers' @> jsonb_build_array(jsonb_build_object('accountId', ${accountId}::text))`,
+      )
+      .where(sql<boolean>`NOT coalesce(detail -> 'dismissedBy', '[]'::jsonb) ? ${accountId}`)
+      .executeTakeFirst();
+    if (f.numUpdatedRows === 0n) throw requestNotFound();
   }
 
   /** 超级管理员的申请列表（`access` / `import`；`status` 缺省 pending），新的在前。 */
@@ -989,27 +1448,65 @@ export class CatalogRequestsService {
     // nothing reveals the item's name to the org; a setup request of a deleted agent too
     const ids = [...new Set(rows.flatMap((r) => (r.item_id !== null ? [r.item_id] : [])))];
     const seen = await itemsSeenBy(this.db, orgId, ids);
+    // an enable request whose subject or target the org can no longer see is left out too
+    const hidden = await this.hiddenEnable(rows);
     return this.toViews(
       rows.filter((r) =>
         r.kind === "connector_setup"
           ? r.agent_id !== null && r.agent_deleted_at === null
-          : r.kind === "network_allowlist" || (r.item_id !== null && seen.has(r.item_id)),
+          : r.kind === "network_allowlist" ||
+            (r.kind === "enable"
+              ? !hidden.has(r.id) && (r.item_id === null || seen.has(r.item_id))
+              : r.item_id !== null && seen.has(r.item_id)),
       ),
+      hidden,
     );
   }
 
   /** The inbox: the account's decided requests in the org it has not dismissed, newest first. */
   async listDecidedForRequester(orgId: string, accountId: string): Promise<CatalogRequestView[]> {
-    const rows = await this.baseQuery()
-      .where("r.org_id", "=", orgId)
-      .where("r.requested_by", "=", accountId)
-      .where("r.status", "in", ["approved", "rejected"])
-      .where("r.dismissed_at", "is", null)
-      .orderBy("r.decided_at", "desc")
-      .orderBy("r.id")
-      .limit(CATALOG_REQUESTS_LIST_MAX)
-      .execute();
-    return this.toViews(rows);
+    // the requester's own (the partial requester index: status among the decided ones), then the
+    // enable requests the account follows, as that follower reads them ({@link personalize})
+    const [own, followed] = await Promise.all([
+      this.baseQuery()
+        .where("r.org_id", "=", orgId)
+        .where("r.requested_by", "=", accountId)
+        .where("r.status", "in", DECIDED_STATUSES)
+        .where(decidedForRequester("r.status", "r.detail"))
+        .where("r.dismissed_at", "is", null)
+        .orderBy("r.decided_at", "desc")
+        .orderBy("r.id")
+        .limit(CATALOG_REQUESTS_LIST_MAX)
+        .execute(),
+      this.baseQuery()
+        .where("r.org_id", "=", orgId)
+        .where("r.kind", "=", "enable")
+        .where("r.status", "in", DECIDED_STATUSES)
+        .where(decidedForRequester("r.status", "r.detail"))
+        .where(
+          sql<boolean>`r.detail -> 'followers' @> jsonb_build_array(jsonb_build_object('accountId', ${accountId}::text))`,
+        )
+        .where(sql<boolean>`NOT coalesce(r.detail -> 'dismissedBy', '[]'::jsonb) ? ${accountId}`)
+        .orderBy("r.decided_at", "desc")
+        .orderBy("r.id")
+        .limit(CATALOG_REQUESTS_LIST_MAX)
+        .execute(),
+    ]);
+    const rows = [...own, ...followed];
+    const views = (await this.toViews(rows)).map((v, i) =>
+      personalize(v, accountId, rows[i]?.detail),
+    );
+    return views
+      .sort((a, b) =>
+        (b.decidedAt ?? "") < (a.decidedAt ?? "")
+          ? -1
+          : (b.decidedAt ?? "") > (a.decidedAt ?? "")
+            ? 1
+            : a.id < b.id
+              ? -1
+              : 1,
+      )
+      .slice(0, CATALOG_REQUESTS_LIST_MAX);
   }
 
   /**
@@ -1035,7 +1532,11 @@ export class CatalogRequestsService {
   }
 
   /** The views of `rows`, with the display names of the connector templates setup requests name. */
-  private async toViews(rows: RequestRow[]): Promise<CatalogRequestView[]> {
+  private async toViews(
+    rows: RequestRow[],
+    /** The enable requests already known hidden (the admin inbox computed them): not read again. */
+    hidden?: ReadonlySet<string>,
+  ): Promise<CatalogRequestView[]> {
     const ids = new Set<string>();
     for (const r of rows) {
       if (r.kind !== "connector_setup") continue;
@@ -1056,7 +1557,100 @@ export class CatalogRequestsService {
         names.set(t.id, dn ?? null);
       }
     }
-    return rows.map((r) => toView(r, names));
+    const enableNames = await this.enableNames(rows, hidden);
+    return rows.map((r) => toView(r, names, enableNames));
+  }
+
+  /**
+   * The ids of `rows`' enable requests whose subject or target their org can no longer see (hidden
+   * by scope, unshared, removed, or a model the platform disabled), resolved set-based per org.
+   */
+  private async hiddenEnable(
+    rows: readonly { id: string; org_id: string; kind: CatalogRequestKind; detail: unknown }[],
+  ): Promise<Set<string>> {
+    const out = new Set<string>();
+    const byOrg = new Map<string, { id: string; things: EnableTarget[] }[]>();
+    for (const r of rows) {
+      if (r.kind !== "enable") continue;
+      const d = readEnableDetail(r.detail);
+      if (d === null) continue;
+      const list = byOrg.get(r.org_id) ?? [];
+      list.push({ id: r.id, things: [d.target, d.subject ?? d.target] });
+      byOrg.set(r.org_id, list);
+    }
+    for (const [orgId, list] of byOrg) {
+      const resolved = await withOrgScope(orgId, () =>
+        resolveSubjects(
+          this.db,
+          orgId,
+          list.flatMap((l) => l.things),
+          true,
+          { loaded: this.loadedExtensions() },
+        ),
+      );
+      for (const l of list) {
+        if (
+          l.things.some((t) => {
+            const r = resolved.get(targetKey(t));
+            return r !== undefined && !r.ok && NOT_FOUND_CODES.has(r.error.code);
+          })
+        ) {
+          out.add(l.id);
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The names of the targets of `rows`' enable requests, by {@link targetKey}: a plugin's item
+   * name and display name, a component's name (a connector template's display name), a
+   * connector's name, an extension's name, a model's own name.
+   */
+  private async enableNames(
+    rows: RequestRow[],
+    known?: ReadonlySet<string>,
+  ): Promise<Map<string, EnableName>> {
+    const out = new Map<string, EnableName>();
+    // never the name of a subject or target the request's org can no longer see
+    const hidden = known ?? (await this.hiddenEnable(rows));
+    rows = rows.filter((r) => !hidden.has(r.id));
+    const byKind = new Map<EnableTarget["kind"], Set<string>>();
+    for (const r of rows) {
+      if (r.kind !== "enable") continue;
+      const d = readEnableDetail(r.detail);
+      if (d === null) continue;
+      const t = d.target;
+      if (t.kind === "plugin") {
+        if (r.name !== null) out.set(targetKey(t), { name: r.name, displayName: r.display_name });
+      } else if (t.kind === "extension") out.set(targetKey(t), { name: t.id, displayName: null });
+      else if (t.kind === "model") {
+        out.set(targetKey(t), { name: decodeModelId(t.id)?.model ?? null, displayName: null });
+      } else {
+        const ids = byKind.get(t.kind) ?? new Set<string>();
+        ids.add(t.id);
+        byKind.set(t.kind, ids);
+      }
+    }
+    for (const [kind, ids] of byKind) {
+      if (kind === "connector") {
+        const orgIds = [...new Set(rows.map((r) => r.org_id))];
+        const found = await this.db
+          .selectFrom("connectors")
+          .select(["id", "name"])
+          .where("org_id", "in", orgIds)
+          .where("id", "in", [...ids].filter((id) => UUID_RE.test(id)).concat([NIL_UUID]))
+          .where("deleted_at", "is", null)
+          .execute();
+        for (const c of found)
+          out.set(targetKey({ kind, id: c.id }), { name: c.name, displayName: null });
+      } else if (kind === "skill" || kind === "agent_template" || kind === "connector_template") {
+        for (const c of await loadComponents(this.db, kind, { ids: [...ids] })) {
+          out.set(targetKey({ kind, id: c.id }), { name: c.name, displayName: c.displayName });
+        }
+      }
+    }
+    return out;
   }
 
   private baseQuery() {
@@ -1192,9 +1786,96 @@ type RequestRow = {
   created_at: Date;
 };
 
+/** The name of an enable request's target ({@link CatalogRequestsService.enableNames}). */
+interface EnableName {
+  name: string | null;
+  displayName: LocalizedName | null;
+}
+
+/** The `enable` field of an `enable` request; null for other kinds. */
+function enableFields(
+  r: { kind: CatalogRequestKind; detail: unknown },
+  names: ReadonlyMap<string, EnableName>,
+): EnableRequestView | null {
+  if (r.kind !== "enable") return null;
+  const d = readEnableDetail(r.detail);
+  if (d === null) return null;
+  const n = names.get(targetKey(d.target));
+  return {
+    target: d.target,
+    subject: d.subject ?? d.target,
+    name: n?.name ?? null,
+    displayName: n?.displayName ?? null,
+    cancelReason: d.cancelReason ?? null,
+  };
+}
+
+/**
+ * The requests a requester sees decided in the inbox: approved, rejected, and enable requests a
+ * switch change cancelled (`cancelReason: "target_changed"`: they ask again for what is needed).
+ */
+/** The statuses a requester's inbox notice can have (the requester index's predicate). */
+const DECIDED_STATUSES: CatalogRequestStatus[] = ["approved", "rejected", "cancelled"];
+
+/** The codes a resolution answers when the org cannot see the subject (it is hidden). */
+const NOT_FOUND_CODES: ReadonlySet<string> = new Set([
+  "catalog.item_not_found",
+  "extension.not_found",
+  "component.not_found",
+  "connector.not_found",
+  "model.not_found",
+]);
+
+/**
+ * A request as `viewer` reads it. The requester sees it whole. Another member (a follower of an
+ * enable request, or the member a duplicate ask returns it to) never sees the requester, their
+ * note, the reason or the decider; a follower sees their own subject and, once settled, their
+ * own outcome (approved, or cancelled with `target_changed`), never the requester's.
+ */
+export function personalize(
+  view: CatalogRequestView,
+  viewer: string,
+  detail: unknown,
+): CatalogRequestView {
+  if (view.requestedBy === viewer) return view;
+  const redacted: CatalogRequestView = {
+    ...view,
+    requestedBy: null,
+    requestedByName: null,
+    requestedByAvatarUrl: null,
+    note: "",
+    reason: null,
+    decidedBy: null,
+  };
+  const follower =
+    view.kind === "enable"
+      ? readEnableDetail(detail)?.followers?.find((f) => f.accountId === viewer)
+      : undefined;
+  if (follower === undefined || redacted.enable === null) return redacted;
+  const settled = follower.outcome !== undefined && view.status !== "rejected";
+  return {
+    ...redacted,
+    ...(settled && { status: follower.outcome === "approved" ? "approved" : "cancelled" }),
+    enable: {
+      ...redacted.enable,
+      subject: follower.subject,
+      cancelReason: settled
+        ? follower.outcome === "target_changed"
+          ? "target_changed"
+          : null
+        : redacted.enable.cancelReason,
+    },
+  };
+}
+
+function decidedForRequester(status: "status" | "r.status", detail: "detail" | "r.detail") {
+  return sql<boolean>`(${sql.ref(status)} IN ('approved', 'rejected') OR (${sql.ref(status)} = 'cancelled' AND ${sql.ref(detail)} ->> 'cancelReason' = 'target_changed'))`;
+}
+
 function toView(
   r: RequestRow,
   templateNames: ReadonlyMap<string, LocalizedName | null>,
+  enableNames: ReadonlyMap<string, EnableName> = new Map(),
 ): CatalogRequestView {
   return {
     id: r.id,
@@ -1211,6 +1892,7 @@ function toView(
         : null,
     ...setupFields(r, templateNames),
     network: networkFields(r),
+    enable: enableFields(r, enableNames),
     status: r.status,
     note: r.note,
     reason: r.reason,

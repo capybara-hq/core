@@ -13,6 +13,13 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { z } from "zod";
 import { connectorTemplateState } from "../catalog/component-state.js";
+import {
+  cancelEnableRequestsOfConnector,
+  type RequestableFields,
+  requestableSubjects,
+  settleEnableRequests,
+} from "../catalog/enable-requests.js";
+import { targetKey } from "../catalog/enable-targets.js";
 import { pluginSwitchOff } from "../catalog/plugin-connectors.js";
 import { assertItemInstallable } from "../catalog/request-rules.js";
 import { productName } from "../config/product-name.js";
@@ -1612,6 +1619,30 @@ export class ConnectorsService {
   }
 
   /**
+   * The picker projection of disabled connectors `ids` for a reader of `role` (org-usable spec
+   * "Members and guests"): the ones whose owning switch the reader may ask an org admin to turn on,
+   * with `requestable: true` and the org's pending request, by connector id.
+   */
+  async requestable(
+    orgId: string,
+    role: OrgRole,
+    ids: readonly string[],
+  ): Promise<Map<string, RequestableFields>> {
+    const fields = await requestableSubjects(
+      this.db,
+      orgId,
+      role,
+      ids.map((id) => ({ kind: "connector" as const, id })),
+    );
+    const out = new Map<string, RequestableFields>();
+    for (const id of ids) {
+      const f = fields.get(targetKey({ kind: "connector", id }));
+      if (f !== undefined) out.set(id, f);
+    }
+    return out;
+  }
+
+  /**
    * Where a live connector of the org takes its icon from: its platform template and its plugin
    * (catalog item). Unknown -> `connector.not_found`.
    */
@@ -1747,6 +1778,12 @@ export class ConnectorsService {
         .where("id", "=", connectorId)
         .where("org_id", "=", orgId)
         .execute();
+    }
+    // switched back on: the org's pending enable requests for the connector are settled
+    if (patch.status === "active" && app.status === "disabled") {
+      await settleEnableRequests(t, orgId, { kind: "connector", id: connectorId }, actorAccountId, {
+        ...(actorTokenId !== undefined && { actorTokenId }),
+      });
     }
     for (const [name, change] of toolChanges) {
       if (change.status === undefined) continue;
@@ -1948,6 +1985,8 @@ export class ConnectorsService {
       .where("org_id", "=", orgId)
       .where("deleted_at", "is", null)
       .execute();
+    // its plugin is its owning switch now: a pending request for the connector is stale
+    await cancelEnableRequestsOfConnector(this.db, orgId, connectorId, null, "target_changed");
   }
 
   /** Owe a listing before changing the row's status and legacy last-update timestamp. */
@@ -2010,6 +2049,7 @@ export class ConnectorsService {
       .where("id", "=", connectorId)
       .where("org_id", "=", orgId)
       .execute();
+    await settleEnableRequests(this.db, orgId, { kind: "connector", id: connectorId }, null);
     return true;
   }
 
@@ -2041,6 +2081,15 @@ export class ConnectorsService {
       .where("id", "=", connectorId)
       .where("org_id", "=", orgId)
       .execute();
+    if (status === "active" && app.status === "disabled") {
+      await settleEnableRequests(
+        t,
+        orgId,
+        { kind: "connector", id: connectorId },
+        actor.accountId,
+        { ...(actor.tokenId !== undefined && { actorTokenId: actor.tokenId }) },
+      );
+    }
     await audit(t, {
       actorAccountId: actor.accountId,
       ...(actor.tokenId !== undefined && { actorTokenId: actor.tokenId }),
@@ -2106,6 +2155,13 @@ export class ConnectorsService {
       .where("id", "=", connectorId)
       .where("org_id", "=", orgId)
       .execute();
+    await cancelEnableRequestsOfConnector(
+      t,
+      orgId,
+      connectorId,
+      actorAccountId,
+      "connector_removed",
+    );
     await this.credentials.clearConnector(orgId, connectorId);
     // 授权绑定连接器 id（软删除不触发外键级联）：一并删掉，不留给任何后来的连接器
     await t

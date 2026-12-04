@@ -834,7 +834,36 @@ export interface CatalogRequest {
   connectors?: SetupRequestConnector[] | null;
   /** A `network_allowlist` request's hosts, conversation and agent (null otherwise). */
   network?: NetworkRequestDetail | null;
+  /**
+   * An `enable` request's switch (`target`), what the member pointed at (`subject`), the target's
+   * name and display name, and `cancelReason: "target_changed"` once a switch change cancelled it
+   * (the member asks again). Null for other kinds.
+   */
+  enable?: EnableRequestInfo | null;
   createdAt: string;
+}
+
+/** What an enable request points at and targets: a picker subject or a switch. */
+export interface EnableTarget {
+  kind:
+    | "plugin"
+    | "extension"
+    | "skill"
+    | "agent_template"
+    | "connector_template"
+    | "connector"
+    | "model";
+  /** A model's id is the JSON tuple `["<provider>","<model>"]`. */
+  id: string;
+}
+
+/** The `enable` fields of a {@link CatalogRequest}. */
+export interface EnableRequestInfo {
+  target: EnableTarget;
+  subject: EnableTarget;
+  name: string | null;
+  displayName: LocalizedName | null;
+  cancelReason: "target_changed" | null;
 }
 
 /** A `network_allowlist` request (network ask spec §5.3): `item` is null, `network` is set. */
@@ -1544,8 +1573,13 @@ export const uninstallPlugin = (orgId: string, installId: string) =>
     method: "DELETE",
   });
 
+/**
+ * An org admin decides a member's request. `notice: "needs_another_switch"`: approving turned the
+ * requested switch on, but the member's item still needs another switch (the request was
+ * cancelled so the member asks for it).
+ */
 export const decideOrgRequest = (orgId: string, id: string, decision: RequestDecision) =>
-  apiFetch<{ request: CatalogRequest }>(
+  apiFetch<{ request: CatalogRequest; notice: "needs_another_switch" | null }>(
     `${org(orgId)}/catalog-requests/${enc(id)}/decide`,
     post(decision),
   );
@@ -1585,12 +1619,17 @@ export const displayNameOf = (
 
 /**
  * What a request is about: its catalog item, or (an `import` request before its confirm) the
- * marketplace entry's name; `id` is null while there is no item to link to.
+ * marketplace entry's name, or (an enable request for a switch other than a plugin) the target's
+ * name; `id` is null while there is no item to link to.
  */
 export const requestSubject = (
-  r: Pick<CatalogRequest, "item" | "entry">,
+  r: Pick<CatalogRequest, "item" | "entry" | "enable">,
 ): { id: string | null; name: string; displayName: LocalizedName | null } =>
-  r.item ?? { id: null, name: r.entry?.name ?? "—", displayName: null };
+  r.item ?? {
+    id: null,
+    name: r.entry?.name ?? r.enable?.name ?? "—",
+    displayName: r.enable?.displayName ?? null,
+  };
 
 /** The version a request names (an `import` request's entry), null when it names none. */
 export const requestVersion = (r: Pick<CatalogRequest, "entry">): string | null =>

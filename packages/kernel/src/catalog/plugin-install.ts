@@ -712,7 +712,12 @@ export class PluginInstaller {
       .executeTakeFirst();
     if (existing?.version != null) return;
     if (switchOn) {
-      await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: plan.itemId }, orgId, true, actor);
+      // the setup failed: pending enable requests stay pending (never "approved" for a failed
+      // setup); the failure shows in the org's setup diagnostics
+      await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: plan.itemId }, orgId, true, actor, {
+        ...opts,
+        settle: false,
+      });
     }
     const work = await this.db
       .updateTable("plugin_effect_work")
@@ -1337,7 +1342,7 @@ export class PluginInstaller {
     }
     await assertItemInstallable(t, orgId, itemId, ctx.approvedBy ?? itemId);
     if (ctx.switchOn === true && ctx.parent === undefined) {
-      await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: itemId }, orgId, true, actor);
+      await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: itemId }, orgId, true, actor, opts);
     }
     if (!appliesOrgEffects(plan)) {
       if (ctx.parent === undefined) {
