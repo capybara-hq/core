@@ -893,7 +893,7 @@ describe("/plugins/[itemId]: the Overview's plugin switch", () => {
     const user = userEvent.setup();
     await user.click(await bundleSwitch("en", "crm"));
     const dialog = await screen.findByRole("dialog");
-    // the impact as titled groups of rows: 受影响的智能体, 将移除 (no character markers)
+    // the impact as titled groups of rows: "Agents affected", "Removed" (no character markers)
     expect(
       within(dialog)
         .getAllByRole("heading", { level: 3 })
