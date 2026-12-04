@@ -10,8 +10,10 @@ import { HOST_NO_ISOLATION_KEY } from "../../src/extensions/execution-realm.js";
 import type { DesiredExtension } from "../../src/extensions/installs.js";
 import { assertIsolatedSection } from "../../src/extensions/isolated/admission.js";
 import {
+  GrantReadError,
   installedExtensionTier,
   isolatedSectionGrant,
+  keepsServingAdmission,
   type PinOnlyAdmission,
   sha512HexOfIntegrity,
   shadowExecutionOf,
@@ -280,6 +282,7 @@ describe("pin-only admission (#1368)", () => {
       retiredForcing: {},
       state: "approved",
       generation: 1,
+      source: "review",
       publisherEvidence: "pin_only",
       ...over,
     }) as RevisionGrant;
@@ -336,9 +339,65 @@ describe("pin-only admission (#1368)", () => {
     ).resolves.toBe("refused");
   });
 
+  it("checks the lookup's grant instead of taking it on trust", async () => {
+    for (const over of [
+      { source: "continuity" as const },
+      { source: "auto" as const },
+      { state: "revoked" as const },
+      { state: "retired" as const },
+      { revision: { plugin: "pinned", version: "1.0.0", sha512: "0".repeat(128) } },
+      { revision: { plugin: "other", version: "1.0.0", sha512 } },
+      { revision: { plugin: "pinned", version: "2.0.0", sha512 } },
+    ]) {
+      await expect(tier(admission("pin-only", reviewed(over)))).resolves.toBe("refused");
+    }
+    for (const source of ["operator_cli", "operator_config"] as const) {
+      await expect(tier(admission("pin-only", reviewed({ source })))).resolves.toBe("trusted");
+    }
+  });
+
+  it("a failed read is a GrantReadError, never a refusal", async () => {
+    const failing = (step: "mode" | "grant"): PinOnlyAdmission => ({
+      mode: async () => {
+        if (step === "mode") throw new Error("pg down");
+        return "pin-only";
+      },
+      reviewedGrant: async () => {
+        throw new Error("pg down");
+      },
+    });
+    await expect(tier(failing("mode"))).rejects.toBeInstanceOf(GrantReadError);
+    await expect(tier(failing("grant"))).rejects.toBeInstanceOf(GrantReadError);
+  });
+
   it("an integrity mismatch always refuses", async () => {
     await expect(tier(admission("pin-only", reviewed()), Buffer.from("other bytes"))).resolves.toBe(
       "refused",
     );
+  });
+});
+
+describe("serving revisions in shadow mode", () => {
+  it("a grant change moves or refuses nothing until enforcing; a read error never does", () => {
+    const keep = (
+      cause: "pin_only_grant" | "browser_grant" | "grant_read_failed",
+      serving: "trusted" | "isolated" | undefined,
+      enforced: boolean,
+      tier?: "trusted" | "isolated",
+    ) => keepsServingAdmission({ serving, enforced, cause, ...(tier && { tier }) });
+    // a pin-only revision placed by its grant at admission keeps its tier after a retirement or
+    // a revoked realm (1.3e's afterRevocation moves it from 1.5a)
+    expect(keep("pin_only_grant", "trusted", false)).toBe(true);
+    expect(keep("pin_only_grant", "trusted", true)).toBe(false);
+    // the browser realm beside an isolated server: kept in the same tier until enforcing
+    expect(keep("browser_grant", "isolated", false, "isolated")).toBe(true);
+    expect(keep("browser_grant", "isolated", true, "isolated")).toBe(false);
+    expect(keep("browser_grant", "trusted", false, "isolated")).toBe(false);
+    // a failed read keeps a serving revision even when enforcing
+    expect(keep("grant_read_failed", "isolated", true)).toBe(true);
+    // nothing to keep when this replica does not serve the revision
+    for (const cause of ["pin_only_grant", "browser_grant", "grant_read_failed"] as const) {
+      expect(keep(cause, undefined, false, "isolated")).toBe(false);
+    }
   });
 });

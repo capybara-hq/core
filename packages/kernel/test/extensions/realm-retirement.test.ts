@@ -209,9 +209,9 @@ describe("HostReasonRetirement", () => {
 });
 
 describe("ExtensionLifecycle host-reason retirement", () => {
-  const lifecycle = (probe: HostIsolation) => {
+  const lifecycle = (probe: () => HostIsolation) => {
     const retireAll = vi.fn(async () => []);
-    const probeIsolation = vi.fn(async () => probe);
+    const probeIsolation = vi.fn(async () => probe());
     const subject = new ExtensionLifecycle(
       {
         converge: async () => {},
@@ -231,24 +231,44 @@ describe("ExtensionLifecycle host-reason retirement", () => {
     return { subject, retireAll, probeIsolation };
   };
 
-  it("retires only on a positive readiness signal, never on configuration alone", async () => {
+  it("retires only on a stable positive readiness signal, never on configuration alone", async () => {
     for (const probe of ["not_configured", "failing"] as const) {
-      const { subject, retireAll, probeIsolation } = lifecycle(probe);
+      const { subject, retireAll, probeIsolation } = lifecycle(() => probe);
       await subject.start();
       await subject.reconcile("start");
-      expect(probeIsolation).toHaveBeenCalledTimes(1);
+      await subject.reconcile("periodic");
+      await subject.reconcile("periodic");
+      expect(probeIsolation).toHaveBeenCalledTimes(3);
       expect(retireAll).not.toHaveBeenCalled();
       await subject.stop();
     }
-    const { subject, retireAll } = lifecycle("available");
+    // a failing probe inside the window starts it again
+    const results: HostIsolation[] = [
+      "available",
+      "available",
+      "failing",
+      "available",
+      "available",
+    ];
+    const flaky = lifecycle(() => results.shift() ?? "available");
+    await flaky.subject.start();
+    await flaky.subject.reconcile("start");
+    for (let i = 0; i < 4; i++) await flaky.subject.reconcile("periodic");
+    expect(flaky.retireAll).not.toHaveBeenCalled();
+    await flaky.subject.reconcile("periodic");
+    expect(flaky.retireAll).toHaveBeenCalledTimes(1);
+    await flaky.subject.stop();
+
+    const { subject, retireAll, probeIsolation } = lifecycle(() => "available");
     await subject.start();
     await subject.reconcile("start");
-    expect(retireAll).toHaveBeenCalledTimes(1);
-    // an ordinary change after the first check does not probe again; the periodic one does
+    // an ordinary change does not probe; periodic ones fill the window
     await subject.reconcile("changed:x");
-    expect(retireAll).toHaveBeenCalledTimes(1);
+    expect(probeIsolation).toHaveBeenCalledTimes(1);
     await subject.reconcile("periodic");
-    expect(retireAll).toHaveBeenCalledTimes(2);
+    expect(retireAll).not.toHaveBeenCalled();
+    await subject.reconcile("periodic");
+    expect(retireAll).toHaveBeenCalledTimes(1);
     await subject.stop();
   });
 });

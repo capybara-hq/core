@@ -4921,6 +4921,7 @@
         "extensionPackageUploaded": "Uploaded an extension package",
         "extensionPermissionsApproved": "Confirmed an extension's permissions",
         "extensionGrantRevoked": "Revoked an extension revision's grant",
+        "extensionFullAccessRetired": "Retired an extension revision's host-isolation full access",
         "extensionPermissionsRestored": "Restored an extension's permissions",
         "extensionPermissionDenied": "An extension call was denied a permission",
         "extensionDeploymentConfigUpdated": "Changed an extension's deployment config",
@@ -5413,7 +5414,8 @@
           "import_failed": "Could not import the extension module",
           "manifest_mismatch": "The extension module does not match its reviewed declaration",
           "setup_failed": "Extension setup failed",
-          "migration_failed": "Extension migration failed"
+          "migration_failed": "Extension migration failed",
+          "grant_unavailable": "The revision's grant could not be read; retried at the next convergence"
         },
         "converging": "The replicas are switching to the new state; the page refreshes by itself",
         "refresh": "Refresh",

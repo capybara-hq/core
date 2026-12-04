@@ -69,14 +69,45 @@ export function publisherProofMissing(extension: DesiredExtension): boolean {
 }
 
 /**
+ * The human-reviewed grant of one exact revision: the interface plan task 1.3a's
+ * `ExtensionRevisionApprovals` implements (`implements ReviewedGrants`, provided under
+ * {@link REVIEWED_GRANTS}). It returns the live grant (approved or partially revoked) of exactly
+ * this revision when a human made it (source `review`, `operator_cli` or `operator_config`), any
+ * publisher evidence, and undefined otherwise (no grant, revoked, retired, continuity, automatic).
+ * A plain read, safe on every replica.
+ */
+export interface ReviewedGrants {
+  reviewedGrant(revision: RevisionIdentity): Promise<RevisionGrant | undefined>;
+}
+
+/** The Nest token under which the {@link ReviewedGrants} implementation is provided. */
+export const REVIEWED_GRANTS = Symbol("REVIEWED_GRANTS");
+
+/** The grant sources made by a human; only they admit a proofless revision. */
+const HUMAN_SOURCES = new Set<RevisionGrant["source"]>([
+  "review",
+  "operator_cli",
+  "operator_config",
+]);
+
+/**
  * What admits an official revision without a publisher proof (#1368, plan task 1.3a's pin-only
  * review): the deployment's official proof mode and the human-reviewed grant of the exact revision
- * (`ExtensionRevisionApprovals.reviewedGrant`, the single definition; a continuity or automatic
- * grant never admits a proofless revision).
+ * (a continuity or automatic grant never admits a proofless revision).
  */
-export interface PinOnlyAdmission {
+export interface PinOnlyAdmission extends ReviewedGrants {
   mode(): Promise<"require" | "pin-only">;
-  reviewedGrant(revision: RevisionIdentity): Promise<RevisionGrant | undefined>;
+}
+
+/**
+ * Reading the proof mode or the revision's grant failed: not a refusal. A serving revision keeps
+ * its tier; any other waits for the next convergence with its own status reason.
+ */
+export class GrantReadError extends Error {
+  constructor(cause: unknown) {
+    super("The revision's grant could not be read", { cause });
+    this.name = "GrantReadError";
+  }
 }
 
 /** The lowercase hex sha512 of an SRI `sha512-<base64>` integrity, or undefined when malformed. */
@@ -106,16 +137,34 @@ async function pinOnlyTier(
     return "refused";
   }
   const sha512 = sha512HexOfIntegrity(evidence.integrity);
-  if (sha512 === undefined || (await pinOnly.mode()) !== "pin-only") return "refused";
-  const grant = await pinOnly.reviewedGrant({
-    plugin: extension.name,
-    version: extension.version,
-    sha512,
-  });
-  if (!grant || grant.publisherEvidence !== "pin_only") return "refused";
+  if (sha512 === undefined) return "refused";
+  const revision = { plugin: extension.name, version: extension.version, sha512 };
+  let mode: "require" | "pin-only";
+  let grant: RevisionGrant | undefined;
+  try {
+    mode = await pinOnly.mode();
+    grant = mode === "pin-only" ? await pinOnly.reviewedGrant(revision) : undefined;
+  } catch (err) {
+    throw new GrantReadError(err);
+  }
+  // the lookup is checked, never taken on trust: this exact revision, live, made by a human
+  if (
+    mode !== "pin-only" ||
+    !grant ||
+    !isLive(grant.state) ||
+    grant.revision.plugin !== revision.plugin ||
+    grant.revision.version !== revision.version ||
+    grant.revision.sha512 !== revision.sha512 ||
+    !HUMAN_SOURCES.has(grant.source) ||
+    grant.publisherEvidence !== "pin_only"
+  ) {
+    return "refused";
+  }
   if (verifyBytes && integrityOf(await blobs.get(extension.sha256)) !== evidence.integrity) {
     return "refused";
   }
+  // placed by the grant at admission only: once serving, the host keeps its tier until task 1.5a
+  // enforces moves (1.3e's afterRevocation)
   return effectiveRealms(grant).server ? "trusted" : "isolated";
 }
 
@@ -316,7 +365,7 @@ export function shadowExecution(input: {
 
 /** {@link shadowExecution} for an installed revision, its keys read from its reviewed section. */
 export function shadowExecutionOf(
-  extension: DesiredExtension,
+  extension: Pick<DesiredExtension, "name" | "version" | "section">,
   legacy: Exclude<ExtensionTier, "refused">,
   host: HostIsolation,
   grant: GrantSurface | undefined,
@@ -339,7 +388,7 @@ export function shadowExecutionOf(
  * every browser forcing key of the revision (its client entry beside an isolated server).
  */
 export function isolatedSectionGrant(
-  extension: DesiredExtension,
+  extension: Pick<DesiredExtension, "name" | "version" | "section">,
   grant: GrantSurface | undefined,
 ): IsolatedSectionGrant {
   if (extension.section.client === undefined || !grant || !isLive(grant.state)) return {};
@@ -348,4 +397,32 @@ export function isolatedSectionGrant(
     browserFullAccess:
       shadow.decision.browser.mode === "full-access" && shadow.uncovered.browser === undefined,
   };
+}
+
+/**
+ * Whether a convergence keeps the admission of a revision this replica already serves (`serving`,
+ * its current tier; undefined when it does not serve this exact revision). Shadow mode until task
+ * 1.5a: a grant change is reported, never acted on.
+ * - `pin_only_grant`: a pin-only revision's grant changed (a retired host reason, a revoked realm or
+ *   grant); kept until enforcing, when 1.3e's afterRevocation moves or refuses it.
+ * - `browser_grant`: the browser realm beside an isolated server is no longer covered; kept in the
+ *   same tier until enforcing.
+ * - `grant_read_failed`: the grant could not be read; always kept (a read error is no refusal).
+ */
+export function keepsServingAdmission(input: {
+  serving: ExtensionTier | undefined;
+  tier?: ExtensionTier;
+  enforced: boolean;
+  cause: "pin_only_grant" | "browser_grant" | "grant_read_failed";
+}): boolean {
+  const { serving, enforced } = input;
+  if (serving === undefined || serving === "refused") return false;
+  switch (input.cause) {
+    case "grant_read_failed":
+      return true;
+    case "pin_only_grant":
+      return !enforced;
+    case "browser_grant":
+      return !enforced && serving === input.tier;
+  }
 }

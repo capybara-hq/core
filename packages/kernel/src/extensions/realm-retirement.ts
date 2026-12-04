@@ -22,10 +22,11 @@ import { GRANT_REVOKED_TOPIC } from "./revocation.js";
  * Retiring the host reason (extension permission model spec, "Purpose and boundary"; plan task
  * 1.3b). A revision approved to run in process because its host had no isolation carries the
  * kernel-generated forcing key `host.no-isolation` in its server realm. Once this replica's
- * isolation supervisor is positively ready (configured and its Engine answered), that reason no
- * longer applies: it is retired from every live grant. When it was the realm's last forcing key,
- * `execution.full-access:server` retires with it and the revision belongs in the isolated tier;
- * when another forcing key still applies, only the reviewed exception stays.
+ * isolation supervisor is stably ready (configured, and its own Engine and image checks passed over
+ * the lifecycle's stability window), that reason no longer applies: it is retired from every live
+ * grant. When it was the realm's last forcing key, `execution.full-access:server` retires with it
+ * and the revision belongs in the isolated tier; when another forcing key still applies, only the
+ * reviewed exception stays.
  *
  * The retirement and its audit commit in one transaction. The grant tables' triggers (migration
  * 0235) advance the grant epoch, which fences every replica's leases within the 5 s bound. After

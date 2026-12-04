@@ -142,7 +142,9 @@ import { isolatedRevision } from "./isolated/revision.js";
 import { probeExtensionSandbox, sweepExtensionSandboxOrphans } from "./isolated/sandbox.js";
 import {
   type ExtensionTier,
+  GrantReadError,
   isolatedSectionGrant,
+  keepsServingAdmission,
   publisherProofMissing,
   publisherProofRefusal,
   type ShadowExecution,
@@ -520,6 +522,12 @@ export type InstallFailureReason =
   | "manifest_mismatch"
   | "setup_failed"
   | "migration_failed";
+
+/**
+ * A pending status reason: the revision's grant could not be read (plan task 1.3b). It is retried
+ * at the next convergence; a serving revision keeps its tier instead.
+ */
+export const GRANT_UNAVAILABLE = "grant_unavailable";
 
 /** One item of {@link ExtensionHost.declaredPlugins}. */
 export interface DeclaredExtensionInfo {
@@ -1220,7 +1228,8 @@ export class ExtensionHost {
       await sweepExtensionSandboxOrphans(isolation.engineUrl).catch(() => {
         this.log.error("Could not sweep exited isolated extension sandboxes");
       });
-      await this.probeIsolation();
+      // off the startup path: the probe can take up to the Engine deadline
+      void this.probeIsolation();
     }
     const entries = await importEntries(
       p.config ?? [],
@@ -1601,11 +1610,52 @@ export class ExtensionHost {
     verifyBytes: boolean,
   ): Promise<ExtensionTier> {
     const fixtures = this.options[KERNEL_FIXTURE_TRUST];
+    // Shadow mode (plan task 1.3b, until 1.5a): a pin-only revision is placed by its grant at
+    // admission only. While its generation serves, a grant change (a retired host reason, a
+    // revoked realm or grant) moves or refuses nothing; 1.3e's afterRevocation does that once
+    // enforcing. Its bytes were verified at admission and a package sha256 never changes.
+    const serving = this.servingTier(revision);
+    if (
+      publisherProofMissing(revision) &&
+      keepsServingAdmission({
+        serving,
+        enforced: this.revisionLeases.enforced,
+        cause: "pin_only_grant",
+      })
+    ) {
+      return Promise.resolve(serving as ExtensionTier);
+    }
     const tier =
       fixtures === true || fixtures?.installDigests.includes(revision.sha256)
         ? Promise.resolve<ExtensionTier>("trusted")
         : (loader.tier?.(revision, verifyBytes) ?? Promise.resolve<ExtensionTier>("isolated"));
     return tier.then((t) => (t === "refused" ? t : this.afterRevocation(revision, t)));
+  }
+
+  /**
+   * What the isolated admission of an instance start takes from its grant. In shadow mode the
+   * activation's decision (a reload reuses it; a grant change is reported, not enforced); once
+   * enforcing (task 1.5a) the grant is read again, so a reload follows a revoked browser realm.
+   */
+  private async isolatedGrantFor(spec: {
+    manifest: { name: string; version: string };
+    sha256?: string | null | undefined;
+    isolated?: IsolatedSource | undefined;
+  }): Promise<IsolatedSectionGrant | undefined> {
+    const isolated = spec.isolated;
+    if (!isolated || !this.revisionLeases.enforced || !spec.sha256) return isolated?.grant;
+    const grant = await readGrantSurfaceBySha256(kernelDb(this.deps.db), spec.sha256);
+    return isolatedSectionGrant(
+      { name: spec.manifest.name, version: spec.manifest.version, section: isolated.section },
+      grant,
+    );
+  }
+
+  /** The tier this replica serves the exact revision in, or undefined when it does not serve it. */
+  private servingTier(revision: DesiredExtension): ExtensionTier | undefined {
+    return this.registry.current(revision.name)?.sha256 === revision.sha256
+      ? this.executionTier.get(revision.name)
+      : undefined;
   }
 
   /**
@@ -1670,6 +1720,8 @@ export class ExtensionHost {
     let proofMode: "require" | "pin-only" | undefined;
     /** Revisions a revocation sends back to review: pending, not failed (plan task 1.3e). */
     const awaitingReview = new Map<string, string>();
+    /** Revisions whose grant could not be read: they wait for the next convergence. */
+    const grantUnavailable = new Set<string>();
     const grantsBySha = await this.grantSurfaces(electAmong);
     for (const d of electAmong) {
       if (declared.has(d.name)) continue;
@@ -1686,15 +1738,34 @@ export class ExtensionHost {
           }
           continue;
         }
-        const serving =
-          this.registry.current(d.name)?.sha256 === d.sha256 &&
-          this.executionTier.get(d.name) === tier;
-        if (tier === "isolated" && !(grantsBySha === undefined && serving)) {
+        // A serving revision keeps its isolated admission when the grant read failed (a read
+        // error is no refusal) and, in shadow mode, when its grant changed (the browser realm
+        // revoked): reported now, enforced from task 1.5a.
+        const serving = this.servingTier(d);
+        const keep =
+          serving === tier &&
+          keepsServingAdmission({
+            serving,
+            tier,
+            enforced: this.revisionLeases.enforced,
+            cause: grantsBySha === undefined ? "grant_read_failed" : "browser_grant",
+          });
+        if (tier === "isolated" && !keep) {
           assertIsolatedSection(d.section, isolatedSectionGrant(d, grantsBySha?.get(d.sha256)));
         }
         tiers.set(d.name, tier);
       } catch (error) {
-        if (error instanceof RevocationPendingError) awaitingReview.set(d.name, error.message);
+        const serving = this.servingTier(d);
+        const keep =
+          error instanceof GrantReadError &&
+          keepsServingAdmission({
+            serving,
+            enforced: this.revisionLeases.enforced,
+            cause: "grant_read_failed",
+          });
+        if (keep) tiers.set(d.name, serving as ExtensionTier);
+        else if (error instanceof GrantReadError) grantUnavailable.add(d.name);
+        else if (error instanceof RevocationPendingError) awaitingReview.set(d.name, error.message);
         else rejected.set(d.name, errMsg(error));
       }
     }
@@ -1763,6 +1834,18 @@ export class ExtensionHost {
     }
 
     for (const d of desired) {
+      if (!grantUnavailable.has(d.name)) continue;
+      await this.writeStatus({
+        plugin: d.name,
+        version: d.version,
+        sha256: d.sha256,
+        source: "install",
+        state: "pending",
+        reason: GRANT_UNAVAILABLE,
+        detail: "The revision's grant could not be read; retried at the next convergence",
+      });
+    }
+    for (const d of desired) {
       const waiting = awaitingReview.get(d.name);
       if (waiting === undefined) continue;
       await this.writeStatus({
@@ -1812,7 +1895,19 @@ export class ExtensionHost {
         let verified: ExtensionTier = "refused";
         try {
           verified = await this.tierOf(loader, d, true);
-        } catch {
+        } catch (error) {
+          if (error instanceof GrantReadError) {
+            await this.writeStatus({
+              plugin: d.name,
+              version: d.version,
+              sha256: d.sha256,
+              source: "install",
+              state: "pending",
+              reason: GRANT_UNAVAILABLE,
+              detail: "The revision's grant could not be read; retried at the next convergence",
+            });
+            continue;
+          }
           // The refusal below reports the failed integrity check without logging verifier internals.
         }
         if (verified !== tier) {
@@ -1839,7 +1934,9 @@ export class ExtensionHost {
       if (c) candidates.push(c);
     }
 
-    // 与生效的插件一起解析依赖：被替换的旧实例在新的被接受之前仍算提供方；解析不过的反复重试直到没有新的能加进来
+    // Resolve dependencies together with the serving extensions: a replaced old instance still
+    // counts as a provider until its replacement is accepted; candidates that fail to resolve are
+    // retried until no new one can be added
     const accepted: InstallCandidate[] = [];
     const base = () => {
       const replaced = new Set(accepted.map((a) => a.d.name));
@@ -2960,7 +3057,7 @@ export class ExtensionHost {
           manifest,
           revision: spec.sha256 ?? spec.entryUrl,
           section: spec.isolated.section,
-          grant: spec.isolated.grant,
+          grant: await this.isolatedGrantFor(spec),
           identity,
           sandbox: {
             engineUrl: isolation.engineUrl,

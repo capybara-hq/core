@@ -134,6 +134,17 @@ const EXTRA_INPUTS: { match: (f: string) => boolean; dirs: string[] }[] = [
 ];
 
 /**
+ * Source files of one package that another package's tests read directly (not through an import),
+ * so a change to them runs that package's tests as well; they add no build, visual, e2e or docker
+ * input. apps/web's audit-action test (`apps/web/test/audit-actions.test.ts`) scans the kernel's
+ * sources for the audit actions it writes and requires a web label for each, so a kernel change
+ * that writes a new action fails there on the PR instead of on main.
+ */
+const CROSS_TEST_INPUTS: { match: (f: string) => boolean; dirs: string[] }[] = [
+  { match: (f) => f.startsWith("packages/kernel/src/"), dirs: ["apps/web"] },
+];
+
+/**
  * tools/checks' tests read across the repo (every plugin, kernel migrations, web messages) in ways a
  * static scan can't follow, and they take seconds, so they join every PR that runs tests.
  */
@@ -354,6 +365,10 @@ export function planFromFiles(files: string[], ws: Workspace): Plan {
   for (const [root, plugins] of Object.entries(ws.testPlugins)) {
     if (!root.endsWith("/test")) continue;
     if (plugins.some((name) => affected.has(`plugins/${name}`))) tested.add(root.slice(0, -5));
+  }
+  for (const f of files) {
+    for (const cross of CROSS_TEST_INPUTS)
+      if (cross.match(f.trim())) for (const d of cross.dirs) tested.add(d);
   }
   const manifestChanged = files.some((f) => f.trim() === BOOTSTRAP_MANIFEST);
   if (manifestChanged || affected.has(PACK_PLUGIN_DIR)) tested.add(CLI_DIR);

@@ -38,11 +38,15 @@ import {
 } from "../extensions/bootstrap-extra.js";
 import { ExtensionHost } from "../extensions/host.js";
 import { ExtensionInstalls } from "../extensions/installs.js";
-import { installedExtensionTier, type PinOnlyAdmission } from "../extensions/isolated/tier.js";
+import {
+  installedExtensionTier,
+  type PinOnlyAdmission,
+  REVIEWED_GRANTS,
+  type ReviewedGrants,
+} from "../extensions/isolated/tier.js";
 import { ExtensionLifecycle } from "../extensions/lifecycle.js";
 import { ensureMigrated } from "../extensions/migrate-lock.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
-import { ExtensionRevisionApprovals } from "../extensions/revision-approvals.js";
 import { ExtensionRevocations } from "../extensions/revocation.js";
 import { ReplicaStatusStore } from "../extensions/sources.js";
 import { syncPackage } from "../extensions/sync.js";
@@ -176,25 +180,22 @@ export class KernelLifecycle
     @Optional() @Inject(WorkerRole) private readonly worker?: WorkerRole,
     @Optional() @Inject(GatewayRole) private readonly gateway?: GatewayRole,
     /**
-     * The human-reviewed grant of an exact revision (`reviewedGrant`, plan task 1.3a): admits a
-     * proofless official revision under pin-only (#1368). Absent until 1.3a provides it, which
-     * keeps today's refusal.
+     * The human-reviewed grant of an exact revision (plan task 1.3a provides it): admits a
+     * proofless official revision under pin-only (#1368). Absent until then, which keeps today's
+     * refusal.
      */
-    @Optional()
-    @Inject(ExtensionRevisionApprovals)
-    private readonly revisionApprovals?: Partial<Pick<PinOnlyAdmission, "reviewedGrant">>,
+    @Optional() @Inject(REVIEWED_GRANTS) private readonly reviewedGrants?: ReviewedGrants,
   ) {
     this.config = configService.get();
   }
 
   /** Pin-only admission of proofless official revisions, once the reviewed-grant lookup exists. */
   private pinOnlyAdmission(): PinOnlyAdmission | undefined {
-    const approvals = this.revisionApprovals;
-    const reviewedGrant = approvals?.reviewedGrant;
-    if (!approvals || !reviewedGrant) return undefined;
+    const grants = this.reviewedGrants;
+    if (!grants) return undefined;
     return {
       mode: () => officialPublisherProofMode(this.kdb.db),
-      reviewedGrant: (revision) => reviewedGrant.call(approvals, revision),
+      reviewedGrant: (revision) => grants.reviewedGrant(revision),
     };
   }
 

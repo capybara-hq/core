@@ -4909,6 +4909,7 @@
         "extensionPackageUploaded": "上传了扩展包",
         "extensionPermissionsApproved": "确认了扩展权限",
         "extensionGrantRevoked": "撤回了扩展版本的授权",
+        "extensionFullAccessRetired": "撤除了扩展版本因主机无隔离而需的完全访问",
         "extensionPermissionsRestored": "恢复了扩展权限",
         "extensionPermissionDenied": "扩展的调用因缺少权限被拒绝",
         "extensionDeploymentConfigUpdated": "修改了扩展的部署配置",
@@ -5401,7 +5402,8 @@
           "import_failed": "导入扩展模块失败",
           "manifest_mismatch": "扩展模块与审阅过的声明不一致",
           "setup_failed": "扩展初始化失败",
-          "migration_failed": "扩展迁移失败"
+          "migration_failed": "扩展迁移失败",
+          "grant_unavailable": "暂时读不到该版本的授权，下次收敛时重试"
         },
         "converging": "各副本正在切换到新的状态，页面会自动刷新",
         "refresh": "刷新",

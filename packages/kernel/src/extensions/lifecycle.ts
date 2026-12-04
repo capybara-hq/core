@@ -30,6 +30,13 @@ export {
   STALE_RECONCILE_PERIODS,
 };
 
+/**
+ * Consecutive `available` readiness probes (the first convergence, then one per periodic
+ * reconcile) before this replica retires `host.no-isolation`: a stability window of at least two
+ * reconcile intervals with no failing probe.
+ */
+export const RETIREMENT_STABLE_PROBES = 3;
+
 /** 心跳超过这么多个周期的行直接删除（副本早已退出；读的一方本来就不计入）。 */
 const PRUNE_RECONCILE_PERIODS = 10;
 
@@ -186,18 +193,24 @@ export class ExtensionLifecycle {
     return this.queued;
   }
 
-  /** 用同一个包重新 setup（配置的非 hot 改动、依赖方联动；与 reconcile 一样在宿主的串行队列里）。 */
+  /**
+   * Runs setup again with the same package (a non-hot config change, a dependent following its
+   * provider), in the host's serial queue like reconcile.
+   */
   async reload(name: string): Promise<void> {
     await this.host.reload(name);
   }
 
   /** The first convergence on this replica checked host-reason retirement. */
   private retirementChecked = false;
+  /** Consecutive readiness probes this replica saw `available` (reset by any other result). */
+  private readyStreak = 0;
 
   /**
    * The generation swap when the isolation supervisor becomes available (plan task 1.3b; spec
-   * "Purpose and boundary"). Only on a positive readiness signal: `extensionHost.isolation` is
-   * configured and its Engine answered a probe now, never on configuration alone. Then
+   * "Purpose and boundary"). Only on a stable positive readiness signal: `extensionHost.isolation`
+   * is configured and the supervisor's own Engine and image checks passed on
+   * {@link RETIREMENT_STABLE_PROBES} consecutive probes, never on configuration alone. Then
    * `host.no-isolation` is retired from every live grant still carrying it (audited, epoch bump,
    * fence and hint). The leases see the lost server full access, and the next convergence places
    * the revision isolated: the in-process generation drains and an isolated one starts (1.3e's
@@ -208,7 +221,14 @@ export class ExtensionLifecycle {
     // the first convergence and then every periodic one: a probe is a request to the Engine
     this.retirementChecked = true;
     try {
-      if ((await this.host.probeIsolation()) !== "available") return;
+      if ((await this.host.probeIsolation()) !== "available") {
+        this.readyStreak = 0;
+        return;
+      }
+      // Retirement is final and deployment-wide, so one good probe is not enough: the supervisor
+      // must stay ready across a stability window of consecutive periodic probes.
+      this.readyStreak += 1;
+      if (this.readyStreak < RETIREMENT_STABLE_PROBES) return;
       const retired = await this.retirement.retireAll();
       if (retired.length === 0) return;
       this.log.info(
