@@ -4895,7 +4895,6 @@
         "extensionInstallSourceChanged": "更改了扩展的安装来源",
         "extensionPackageUploaded": "上传了扩展包",
         "extensionPermissionsApproved": "确认了扩展权限",
-        "extensionGrantRevoked": "撤回了扩展版本的授权",
         "extensionPermissionsRestored": "恢复了扩展权限",
         "extensionGrantRevoked": "撤销了扩展版本的权限",
         "extensionPermissionDenied": "扩展的调用因缺少权限被拒绝",
