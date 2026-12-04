@@ -356,22 +356,8 @@ describe("owner updates without an extension", () => {
       .where("id", "=", itemId)
       .execute();
     await setScope(env, itemId, "named", [orgA, orgB]);
-    await env.k.app
-      .get(TransactionHost)
-      .run(() => env.k.app.get(CatalogScopeService).enqueueSync(itemId));
-    await waitFor(
-      async () =>
-        (
-          await env.db
-            .selectFrom("plugin_effect_work")
-            .select("org_id")
-            .where("item_id", "=", itemId)
-            .where("state", "=", "settled")
-            .execute()
-        ).length === 2,
-      30_000,
-      "both orgs settled the content plugin",
-    );
+    // The preview names orgs from their saved scope before any install effects have run.
+    expect(await liveIn(itemId)).toEqual([]);
     const v2 = await pluginTgz({
       manifest: { name: "own-names", version: "2.0.0", skills: [{ path: "./skills/names-notes" }] },
       files: { "skills/names-notes/SKILL.md": SKILL_MD("names-notes") },
