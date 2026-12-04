@@ -13,7 +13,9 @@ import {
   applyUsageBatch,
   ExtensionUsageCounters,
   ExtensionUsageFlusher,
+  MAX_UNCONFIRMED_BATCHES,
   readExtensionUsage,
+  type UsageCounter,
 } from "../../src/extensions/isolated/usage.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
@@ -70,22 +72,113 @@ describe("extension_usage", () => {
     expect(await amount("org-a", "invocations")).toBe(expected);
   });
 
+  it("adds shared keys counted in opposite orders by concurrent replicas without a deadlock", async () => {
+    const keys: [string, UsageCounter][] = [
+      ["org-a", "broker.kv"],
+      ["org-a", "broker.net"],
+      ["org-a", "stream_frames"],
+      ["org-b", "broker.kv"],
+      ["org-b", "broker.net"],
+      ["org-b", "stream_frames"],
+    ];
+    const replicas = Array.from({ length: 4 }, (_, i) => {
+      const counters = new ExtensionUsageCounters(at);
+      return {
+        counters,
+        flusher: new ExtensionUsageFlusher({ db: raw, counters }),
+        reverse: i % 2,
+      };
+    });
+    for (let round = 0; round < 8; round++) {
+      for (const { counters, reverse } of replicas) {
+        // Each replica counts the same keys, half of them in the opposite order.
+        for (const [orgId, counter] of reverse ? [...keys].reverse() : keys) {
+          counters.add(orgId, "shared", counter, 1);
+        }
+      }
+      await Promise.all(replicas.map(({ flusher }) => flusher.flush()));
+    }
+    const rows = await sql<{ org_id: string; counter: string; amount: string }>`
+      SELECT org_id, counter, amount::text AS amount FROM capybara.extension_usage
+      WHERE plugin = 'shared' ORDER BY org_id, counter`.execute(raw);
+    expect(rows.rows).toHaveLength(keys.length);
+    expect(rows.rows.every((row) => row.amount === String(8 * replicas.length))).toBe(true);
+  });
+
+  it("issues no statement when there is nothing to flush", async () => {
+    let statements = 0;
+    const db = new Proxy(raw, {
+      get(target, key, receiver) {
+        if (key === "getExecutor") {
+          statements++;
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const flusher = new ExtensionUsageFlusher({ db, counters: new ExtensionUsageCounters(at) });
+    await flusher.flush();
+    await flusher.stop();
+    expect(statements).toBe(0);
+  });
+
+  it("flushes the pending increments and stops its timer on a graceful stop", async () => {
+    const counters = new ExtensionUsageCounters(at);
+    const flusher = new ExtensionUsageFlusher({ db: raw, counters, intervalMs: 3_600_000 });
+    flusher.start();
+    counters.add("org-b", "stopping", "invocations", 4);
+    await flusher.stop();
+    const rows = await sql<{ amount: string }>`SELECT amount::text AS amount
+      FROM capybara.extension_usage WHERE plugin = 'stopping'`.execute(raw);
+    expect(rows.rows).toEqual([{ amount: "4" }]);
+    // Stopped: later increments wait for an explicit flush, no timer fires.
+    counters.add("org-b", "stopping", "invocations", 1);
+    expect(flusher.pendingBatches).toBe(0);
+  });
+
+  it("caps the batches kept through a PostgreSQL outage, dropping the oldest with a warning", async () => {
+    const down = createDb("postgres://u:p@127.0.0.1:1/none", 1);
+    const counters = new ExtensionUsageCounters(at);
+    const dropped: number[] = [];
+    const flusher = new ExtensionUsageFlusher({
+      db: down,
+      counters,
+      onError: () => {},
+      onDropped: ({ rows }) => dropped.push(rows),
+    });
+    try {
+      for (let i = 0; i < MAX_UNCONFIRMED_BATCHES + 5; i++) {
+        counters.add("org-a", "outage", "invocations", 1);
+        await flusher.flush();
+      }
+      expect(flusher.pendingBatches).toBe(MAX_UNCONFIRMED_BATCHES);
+      expect(dropped).toEqual([1, 1, 1, 1, 1]);
+    } finally {
+      await down.destroy();
+    }
+  });
+
   it("counts a retried batch once and skips rows of a deleted org", async () => {
     const rows = [
       {
         orgId: "org-b",
         plugin: "fixture",
         hour: HOUR,
-        counter: "egress_bytes" as const,
+        counter: "net_bytes_out" as const,
         amount: 7,
       },
-      { orgId: "gone", plugin: "fixture", hour: HOUR, counter: "egress_bytes" as const, amount: 9 },
+      {
+        orgId: "gone",
+        plugin: "fixture",
+        hour: HOUR,
+        counter: "net_bytes_out" as const,
+        amount: 9,
+      },
     ];
     expect(await applyUsageBatch(raw, "batch-1", rows)).toBe(true);
     // The first attempt committed but its caller saw an error: the retry adds nothing.
     expect(await applyUsageBatch(raw, "batch-1", rows)).toBe(false);
-    expect(await amount("org-b", "egress_bytes")).toBe(7);
-    expect(await amount("gone", "egress_bytes")).toBe(0);
+    expect(await amount("org-b", "net_bytes_out")).toBe(7);
+    expect(await amount("gone", "net_bytes_out")).toBe(0);
   });
 
   it("keeps an unconfirmed batch with its id and applies it on the next flush", async () => {
@@ -125,6 +218,7 @@ describe("extension_usage", () => {
         from: new Date(HOUR),
         to: new Date(Date.parse(HOUR) + 3_600_000),
         orgId: "org-a",
+        plugin: "fixture",
       }),
     );
     expect(rows).toEqual([
@@ -143,7 +237,7 @@ describe("extension_usage", () => {
         to: new Date(Date.parse(HOUR) + 3_600_000),
       }),
     );
-    expect(deployment.map((row) => row.orgId).sort()).toEqual(["org-a", "org-b"]);
+    expect([...new Set(deployment.map((row) => row.orgId))].sort()).toEqual(["org-a", "org-b"]);
   });
 
   it("enforce: an org sees only its own usage rows", async () => {

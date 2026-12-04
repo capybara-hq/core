@@ -211,7 +211,7 @@ const labels = (extra: Record<string, string> = {}) => ({
 });
 const histogramPoint = (name: string, counts: number[], sum: number): MetricPoint => ({
   name,
-  attributes: labels(name.endsWith("call_overhead") ? { temperature: "warm" } : {}),
+  attributes: labels(name.endsWith("call_overhead_seconds") ? { temperature: "warm" } : {}),
   value: {
     count: counts.reduce((a, b) => a + b, 0),
     sum,
@@ -224,9 +224,9 @@ function snapshot(at: number, n: number, busy: number): HostSnapshot {
   return {
     at,
     points: [
-      histogramPoint("capybara.isolation.queue", [n * 8, n * 2, 0, 0], n * 0.02),
-      histogramPoint("capybara.isolation.call_overhead", [n * 10, 0, 0, 0], n * 0.005),
-      histogramPoint("capybara.isolation.lane_start", [0, 0, n, 0], n * 0.05),
+      histogramPoint("capybara.isolation.queue_seconds", [n * 8, n * 2, 0, 0], n * 0.02),
+      histogramPoint("capybara.isolation.call_overhead_seconds", [n * 10, 0, 0, 0], n * 0.005),
+      histogramPoint("capybara.isolation.lane_start_seconds", [0, 0, n, 0], n * 0.05),
       {
         name: "capybara.isolation.lane_starts",
         attributes: labels({ reason: "demand" }),
@@ -577,8 +577,8 @@ describe("isolated host metrics (task 1.2c)", () => {
           controlWaitMs: 2_000,
           startsPerSecond: 8,
           controlStartsPerSecond: 4,
-          ingressFramesPerSecond: 10_240,
-          ingressBytesPerSecond: 64 * 1024 * 1024,
+          ingressFramesPerSecond: 5_000,
+          ingressBytesPerSecond: 16 * 1024 * 1024,
           idleReapMs: 60_000,
           grantEpochMaxAgeMs: 3_000,
           grantCacheEntries: 50_000,

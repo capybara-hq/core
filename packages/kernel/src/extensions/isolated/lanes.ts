@@ -5,7 +5,9 @@ import { canonicalJson } from "../../tools/canonical-json.js";
 import type {
   CallLabels,
   IsolationObserver,
+  LaneExitReason,
   LaneSnapshot,
+  LaneStartFailure,
   LaneStartReason,
   RejectionReason,
 } from "./metrics.js";
@@ -18,6 +20,7 @@ import {
   RpcByteChunk,
 } from "./rpc.js";
 import {
+  ExtensionSandboxCapacityError,
   type ExtensionSandboxOptions,
   ExtensionSandboxUnconfirmedCleanupError,
   startExtensionSandbox,
@@ -65,7 +68,11 @@ export interface IsolatedLaneOptions {
   broker: BrokerCall;
   quota: IsolatedExtensionQuota;
   revision: string;
-  onCrash?: ((retryAfterMs: number) => void) | undefined;
+  /**
+   * A lane failed: its sandbox exited unexpectedly (`exited`) or its start failed (`start_failed`).
+   * The revision backs off for `retryAfterMs`. A guard capacity refusal is not a failure.
+   */
+  onCrash?: ((retryAfterMs: number, cause: "exited" | "start_failed") => void) | undefined;
   cleanupFault: () => void;
   /** Metrics and usage counters of this revision; absent in tests that do not measure. */
   observer?: IsolationObserver | undefined;
@@ -285,12 +292,6 @@ export class IsolatedExtensionQuota {
     };
   }
 
-  /** Whether the revision crashed within the crash history window: its next start is a restart. */
-  recentlyCrashed(revision: string): boolean {
-    const crash = this.crashes.get(revision);
-    return crash !== undefined && performance.now() - crash.at < CRASH_HISTORY_MS;
-  }
-
   inBackoff(revision: string): boolean {
     return (this.crashes.get(revision)?.until ?? 0) > performance.now();
   }
@@ -309,7 +310,8 @@ export class IsolatedExtensionQuota {
 
 interface Lane {
   rpc: IsolatedRpcPeer;
-  close(): Promise<void>;
+  /** `reason`: why a planned close happens (for the lane exit metric); default `normal`. */
+  close(reason?: LaneExitReason): Promise<void>;
   ready: unknown;
   invocations: Map<string, Invocation>;
 }
@@ -357,6 +359,18 @@ interface ControlAdmission {
   cleanup(): void;
 }
 
+/** Why a lane start failed, for the start failure metric. */
+function startFailure(error: unknown, admission: AbortSignal): LaneStartFailure {
+  if (error instanceof ExtensionSandboxCapacityError) return "engine_capacity";
+  if (admission.aborted) return "cancelled";
+  if (error instanceof IsolatedRpcError) {
+    if (error.code === "deadline") return "timeout";
+    if (error.code === "refused" || error.code === "invalid") return "refused";
+    if (error.code === "closed") return "exited";
+  }
+  return "error";
+}
+
 function envelope(value: unknown) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new IsolatedRpcError("invalid");
@@ -391,6 +405,8 @@ export class IsolatedLanes {
   private draining?: { forAdmission: Admission; slot: ServingLane } | undefined;
   private control?: ControlProcess | undefined;
   private expected: string | undefined;
+  /** Lane keys whose serving lane exited unexpectedly: the next start there replaces a crash. */
+  private readonly crashedKeys = new Set<string>();
 
   constructor(private readonly options: IsolatedLaneOptions) {
     this.lifetime = AbortSignal.any([options.signal, this.shutdown.signal]);
@@ -711,13 +727,16 @@ export class IsolatedLanes {
   private openServing(admission: Admission, lease: ProcessLease): ServingLane {
     const stop = new AbortController();
     const end = AbortSignal.any([this.lifetime, stop.signal]);
-    const reason: LaneStartReason = this.options.quota.recentlyCrashed(this.options.revision)
-      ? "crash"
-      : "demand";
+    // Only the start that replaces the lane that crashed is a `crash` start.
+    const reason: LaneStartReason = this.crashedKeys.delete(admission.key) ? "crash" : "demand";
     const opening = this.start(
       admission.mode,
       admission.orgId,
-      { reason, role: admission.role },
+      {
+        reason,
+        role: admission.role,
+        onUnexpectedExit: () => this.crashedKeys.add(admission.key),
+      },
       end,
       end,
       () => this.retire(slot),
@@ -754,7 +773,7 @@ export class IsolatedLanes {
 
   private idle(slot: ServingLane): void {
     clearTimeout(slot.timer);
-    slot.timer = setTimeout(() => this.evict(slot), this.limits.idleReapMs);
+    slot.timer = setTimeout(() => this.evict(slot, "idle_reap"), this.limits.idleReapMs);
     slot.timer.unref();
   }
 
@@ -763,9 +782,9 @@ export class IsolatedLanes {
     clearTimeout(slot.timer);
   }
 
-  private evict(slot: ServingLane): void {
+  private evict(slot: ServingLane, reason: LaneExitReason = "normal"): void {
     this.retire(slot);
-    void slot.lane?.close().catch(() => this.options.cleanupFault());
+    void slot.lane?.close(reason).catch(() => this.options.cleanupFault());
   }
 
   private async openControl(
@@ -864,7 +883,7 @@ export class IsolatedLanes {
   private async start(
     mode: InvocationMode | "registration",
     orgId: string | undefined,
-    measure: { reason: LaneStartReason; role: string },
+    measure: { reason: LaneStartReason; role: string; onUnexpectedExit?: () => void },
     end: AbortSignal,
     admission: AbortSignal,
     retiring: () => void,
@@ -881,18 +900,20 @@ export class IsolatedLanes {
     };
     const nonce = randomUUID();
     const invocations = new Map<string, Invocation>();
-    let close: (() => Promise<void>) | undefined;
+    let close: ((reason?: LaneExitReason) => Promise<void>) | undefined;
     let gate: PostgresGate | undefined;
     let closing: Promise<void> | undefined;
+    let exitReason: LaneExitReason | undefined;
     let crashed = false;
     let initialized = false;
     let services = 0;
-    const crash = () => {
+    const crash = (cause: "exited" | "start_failed") => {
       if (crashed || closing || end.aborted || (!initialized && admission.aborted)) return;
       crashed = true;
+      if (initialized) measure.onUnexpectedExit?.();
       const delay = this.options.quota.crashed(this.options.revision);
       try {
-        this.options.onCrash?.(delay);
+        this.options.onCrash?.(delay, cause);
       } catch {
         // Diagnostics must leave lane teardown and backoff intact.
       }
@@ -901,9 +922,14 @@ export class IsolatedLanes {
       void close?.().catch(() => this.options.cleanupFault());
     };
     const unexpectedExit = () => {
-      crash();
+      crash(initialized ? "exited" : "start_failed");
       tearDown();
     };
+    /** Why an initialized lane ended, once its sandbox is gone. */
+    const exited = (): LaneExitReason =>
+      crashed
+        ? "crash"
+        : (exitReason ?? (end.aborted && !this.lifetime.aborted ? "killed" : "normal"));
     try {
       const { postgresSocket, ...sandboxOptions } = this.options.sandbox;
       if (mode === "org") {
@@ -952,7 +978,6 @@ export class IsolatedLanes {
           ) {
             throw new IsolatedRpcError("refused");
           }
-          this.options.observer?.callback(scope.orgId, method);
           let releaseService: () => void;
           try {
             if (services >= this.options.quota.servicesPerLane(kind)) {
@@ -963,6 +988,8 @@ export class IsolatedLanes {
             this.options.observer?.rejected(labels, "callback_limit");
             throw error;
           }
+          // Counted only once admitted, like the RPC layer's refusals.
+          this.options.observer?.callback(scope.orgId, method);
           services++;
           try {
             return await this.options.broker(
@@ -977,8 +1004,9 @@ export class IsolatedLanes {
           }
         },
       });
-      close = () => {
+      close = (reason?: LaneExitReason) => {
         if (closing) return closing;
+        exitReason = reason;
         retiring();
         end.removeEventListener("abort", tearDown);
         closing = Promise.resolve().then(async () => {
@@ -992,6 +1020,7 @@ export class IsolatedLanes {
             await closeGate;
             this.options.quota.retryRemoval(() => sandbox.close(), lease.release);
           }
+          if (initialized) this.options.observer?.laneExited(labels, exited());
           removed();
         });
         invocations.clear();
@@ -1037,7 +1066,10 @@ export class IsolatedLanes {
       );
       return { rpc, close, ready, invocations };
     } catch (error) {
-      crash();
+      const failure = startFailure(error, admission);
+      this.options.observer?.laneStartFailed(labels, failure);
+      // The guard refusing a launch for lack of capacity is not a crash: no backoff.
+      if (failure !== "engine_capacity") crash("start_failed");
       if (close) await close().catch(() => this.options.cleanupFault());
       else {
         retiring();

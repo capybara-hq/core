@@ -29,11 +29,7 @@ import type { core, z } from "zod";
 import type { KernelAppOptions } from "../app.js";
 import { TRIGGER_EVENTS_BACKEND } from "../automations/events/token.js";
 import { officialPublisherProofMode } from "../catalog/publisher-policy.js";
-import {
-  type IsolatedCapacity,
-  resolveCapacity,
-  takeCapacityFallbacks,
-} from "../config/capacity-presets.js";
+import { type IsolatedCapacity, resolveCapacity } from "../config/capacity-presets.js";
 import {
   changedPaths,
   configFields,
@@ -1067,6 +1063,8 @@ export class ExtensionHost {
             .selectFrom("memberships")
             .innerJoin("orgs", "orgs.id", "memberships.org_id")
             .where("orgs.deleted_at", "is", null)
+            // Guests are not members for sizing: they do not make an org large.
+            .where("memberships.role", "!=", "guest")
             .select(["memberships.org_id as orgId", (eb) => eb.fn.countAll<string>().as("members")])
             .groupBy("memberships.org_id")
             .having((eb) => eb.fn.countAll(), ">=", minMembers)
@@ -2891,13 +2889,21 @@ export class ExtensionHost {
           onLanes: (value) => {
             lanes = value;
           },
-          onCrash: (retryAfterMs) => {
-            this.log.warn("Isolated extension sandbox exited unexpectedly", {
-              plugin: name,
-              retryAfterMs,
-            });
+          onCrash: (retryAfterMs, cause) => {
+            const exited = cause === "exited";
+            this.log.warn(
+              exited
+                ? "Isolated extension sandbox exited unexpectedly"
+                : "Isolated extension sandbox failed to start",
+              { plugin: name, retryAfterMs },
+            );
             void this.status
-              .note(name, `Isolated sandbox crashed. Retry is delayed by ${retryAfterMs} ms.`)
+              .note(
+                name,
+                exited
+                  ? `Isolated sandbox crashed. Retry is delayed by ${retryAfterMs} ms.`
+                  : `Isolated sandbox failed to start. Retry is delayed by ${retryAfterMs} ms.`,
+              )
               .catch(() => {});
           },
           cleanupFault: () => {
@@ -3712,18 +3718,12 @@ export class ExtensionHost {
   /**
    * The resolved `extensionHost.capacity` (preset plus explicit fields), read at every isolated
    * admission and lane start so hot fields apply at once. Invalid fields fell back to the preset
-   * when the config was parsed; they are logged here.
+   * when the config was parsed; the config service logs them.
    */
   private capacity(): IsolatedCapacity {
     const from = this.config.get().extensionHost?.capacity;
     if (this.capacityCache?.from !== from || this.capacityCache === undefined) {
       this.capacityCache = { from, limits: resolveCapacity(from) };
-    }
-    const fallbacks = takeCapacityFallbacks();
-    if (fallbacks.length > 0) {
-      this.log.warn("invalid isolated capacity config: the preset values apply", {
-        keys: fallbacks,
-      });
     }
     return this.capacityCache.limits;
   }

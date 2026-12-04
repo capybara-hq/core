@@ -30,7 +30,7 @@ import {
   type CapacityField,
   capacityDescription,
   DEFAULT_CAPACITY_PRESET,
-  noteCapacityFallback,
+  noteConfigFallback,
 } from "./capacity-presets.js";
 
 /** 配置字段的元信息：是否可热更新、是否敏感、说明。 */
@@ -52,44 +52,55 @@ export function meta(opts: FieldMeta): FieldMeta {
 /**
  * `extensionHost.capacity` (platform-only: kernel config is never org-overridable). Every field is
  * optional: unset means the preset's value (`resolveCapacity`). An invalid value never fails
- * startup or a hot reload: it is caught, noted for the host's warning and resolved from the preset.
+ * startup or a hot reload: it is caught per field, noted for the config service's warning and
+ * resolved from the preset. An unknown key is dropped with a warning and the valid explicit fields
+ * stay; only a section that is not an object at all falls back whole.
  */
+const capacityShape = {
+  preset: z
+    .enum(CAPACITY_PRESETS)
+    .optional()
+    .catch(() => {
+      noteConfigFallback("extensionHost.capacity.preset");
+      return undefined;
+    })
+    .meta(
+      meta({
+        description: `Capacity preset that sets every default under extensionHost.capacity: dev (laptops and CI), standard (up to 10k members; exactly the isolated host's limits before presets existed) or large (10k to 100k members). Unset or invalid means ${DEFAULT_CAPACITY_PRESET}; a field set explicitly wins over its preset value. Changing it needs a restart`,
+      }),
+    ),
+  ...(Object.fromEntries(
+    CAPACITY_FIELD_NAMES.map((field) => [
+      field,
+      z
+        .number()
+        .int()
+        .min(CAPACITY_FIELDS[field].min)
+        .max(CAPACITY_FIELDS[field].max)
+        .optional()
+        .catch(() => {
+          noteConfigFallback(`extensionHost.capacity.${field}`);
+          return undefined;
+        })
+        .meta(meta({ hot: CAPACITY_FIELDS[field].hot, description: capacityDescription(field) })),
+    ]),
+  ) as {
+    [K in CapacityField]: z.ZodCatch<z.ZodOptional<z.ZodNumber>>;
+  }),
+};
+const capacityLenient = z.object(capacityShape);
 const capacitySchema = z
-  .strictObject({
-    preset: z
-      .enum(CAPACITY_PRESETS)
-      .optional()
-      .catch(() => {
-        noteCapacityFallback("extensionHost.capacity.preset");
-        return undefined;
-      })
-      .meta(
-        meta({
-          description: `Capacity preset that sets every default under extensionHost.capacity: dev (laptops and CI), standard (up to 10k members; exactly the isolated host's limits before presets existed) or large (10k to 100k members). Unset or invalid means ${DEFAULT_CAPACITY_PRESET}; a field set explicitly wins over its preset value. Changing it needs a restart`,
-        }),
-      ),
-    ...(Object.fromEntries(
-      CAPACITY_FIELD_NAMES.map((field) => [
-        field,
-        z
-          .number()
-          .int()
-          .min(CAPACITY_FIELDS[field].min)
-          .max(CAPACITY_FIELDS[field].max)
-          .optional()
-          .catch(() => {
-            noteCapacityFallback(`extensionHost.capacity.${field}`);
-            return undefined;
-          })
-          .meta(meta({ hot: CAPACITY_FIELDS[field].hot, description: capacityDescription(field) })),
-      ]),
-    ) as {
-      [K in CapacityField]: z.ZodCatch<z.ZodOptional<z.ZodNumber>>;
-    }),
-  })
-  .catch(() => {
-    noteCapacityFallback("extensionHost.capacity");
-    return {} as never;
+  .strictObject(capacityShape)
+  .catch((ctx) => {
+    const input = ctx.value;
+    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+      noteConfigFallback("extensionHost.capacity");
+      return {} as never;
+    }
+    for (const key of Object.keys(input)) {
+      if (!Object.hasOwn(capacityShape, key)) noteConfigFallback(`extensionHost.capacity.${key}`);
+    }
+    return capacityLenient.parse(input) as never;
   })
   .prefault({} as never);
 
@@ -723,6 +734,10 @@ export const KernelConfigSchema = z.strictObject({
         .int()
         .positive()
         .default(1000)
+        .catch(() => {
+          noteConfigFallback("metrics.orgLabelMinMembers");
+          return 1000;
+        })
         .meta(
           meta({
             hot: true,
@@ -736,6 +751,10 @@ export const KernelConfigSchema = z.strictObject({
         .min(0)
         .max(200)
         .default(20)
+        .catch(() => {
+          noteConfigFallback("metrics.orgLabelMaxOrgs");
+          return 20;
+        })
         .meta(
           meta({
             hot: true,

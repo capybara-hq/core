@@ -1,16 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CAPACITY_FIELD_NAMES,
   CAPACITY_FIELDS,
   CAPACITY_HOT_PATHS,
   resolveCapacity,
   STANDARD_CAPACITY,
-  takeCapacityFallbacks,
+  takeConfigFallbacks,
 } from "../../src/config/capacity-presets.js";
 import { envName } from "../../src/config/docs.js";
 import { configFields } from "../../src/config/fields.js";
 import { resolveConfig } from "../../src/config/load.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 
 const base = {
   db: { url: "postgres://x/y" },
@@ -62,7 +63,7 @@ describe("extensionHost.capacity presets", () => {
   });
 
   it("an invalid value falls back to the preset, is noted, and never fails the config", () => {
-    takeCapacityFallbacks();
+    takeConfigFallbacks();
     const parsed = parse({
       capacity: {
         preset: "huge",
@@ -74,17 +75,27 @@ describe("extensionHost.capacity presets", () => {
       },
     });
     expect(resolveCapacity(parsed)).toEqual({ ...STANDARD_CAPACITY, idleReapMs: 90_000 });
-    expect(takeCapacityFallbacks().sort()).toEqual([
+    expect(takeConfigFallbacks().sort()).toEqual([
       "extensionHost.capacity.callsPerLane",
       "extensionHost.capacity.grantEpochMaxAgeMs",
       "extensionHost.capacity.maxQueued",
       "extensionHost.capacity.preset",
       "extensionHost.capacity.servingLanes",
     ]);
-    // A capacity section that is not an object at all, or has an unknown key, falls back whole.
+    // A section that is not an object at all falls back whole.
     expect(resolveCapacity(parse({ capacity: "big" }))).toEqual(STANDARD_CAPACITY);
-    expect(resolveCapacity(parse({ capacity: { lanes: 9 } }))).toEqual(STANDARD_CAPACITY);
-    expect(takeCapacityFallbacks()).toEqual(["extensionHost.capacity"]);
+    expect(takeConfigFallbacks()).toEqual(["extensionHost.capacity"]);
+  });
+
+  it("drops an unknown key with a warning and keeps the valid explicit fields", () => {
+    takeConfigFallbacks();
+    const parsed = parse({ capacity: { lanes: 9, callsPerLane: 12, servingLanes: 0 } });
+    expect(parsed).toEqual({ callsPerLane: 12 });
+    expect(resolveCapacity(parsed)).toEqual({ ...STANDARD_CAPACITY, callsPerLane: 12 });
+    expect(takeConfigFallbacks().sort()).toEqual([
+      "extensionHost.capacity.lanes",
+      "extensionHost.capacity.servingLanes",
+    ]);
   });
 
   it("environment variables set capacity fields, and a bad one does not stop startup", () => {
@@ -98,7 +109,7 @@ describe("extensionHost.capacity presets", () => {
       servingLanes: 6,
       callsPerLane: CAPACITY_FIELDS.callsPerLane.presets.large,
     });
-    takeCapacityFallbacks();
+    takeConfigFallbacks();
   });
 
   it("documents every field with its env var, preset values and hot flag", () => {
@@ -126,8 +137,45 @@ describe("metrics org labels config", () => {
       orgLabelMinMembers: 1000,
       orgLabelMaxOrgs: 20,
     });
-    expect(
-      KernelConfigSchema.safeParse({ ...base, metrics: { orgLabelMaxOrgs: 500 } }).success,
-    ).toBe(false);
+  });
+
+  it("falls back per field to the default with a warning, never failing the config", () => {
+    takeConfigFallbacks();
+    const parsed = KernelConfigSchema.safeParse({
+      ...base,
+      metrics: { orgLabelMaxOrgs: 500, orgLabelMinMembers: 250 },
+    });
+    expect(parsed.success && parsed.data.metrics).toEqual({
+      orgLabelMinMembers: 250,
+      orgLabelMaxOrgs: 20,
+    });
+    expect(takeConfigFallbacks()).toEqual(["metrics.orgLabelMaxOrgs"]);
+  });
+});
+
+describe("config fallback warnings", () => {
+  it("are logged by the config service at startup and after a reload", async () => {
+    const warn = vi.fn();
+    const log = { warn, info: vi.fn(), error: vi.fn(), setLevel: vi.fn(), addSecrets: vi.fn() };
+    takeConfigFallbacks();
+    const config = KernelConfigSchema.parse({
+      ...base,
+      extensionHost: { capacity: { callsPerLane: -1 } },
+    });
+    const service = new KernelConfigService({ config, env: {} }, log as never);
+    expect(warn).toHaveBeenCalledWith(
+      "invalid config values fell back to their preset or default",
+      {
+        keys: ["extensionHost.capacity.callsPerLane"],
+      },
+    );
+    warn.mockClear();
+    await service.apply({ ...base, metrics: { orgLabelMinMembers: 0 } });
+    expect(warn).toHaveBeenCalledWith(
+      "invalid config values fell back to their preset or default",
+      {
+        keys: ["metrics.orgLabelMinMembers"],
+      },
+    );
   });
 });

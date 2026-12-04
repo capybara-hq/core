@@ -7,38 +7,54 @@ import { asPlatform } from "../../infra/database/org-scope.js";
 /**
  * Isolated extension usage counters (isolation capacity spec 2026-12-04, §7 "Usage counters";
  * plan task 1.2c): invocations, busy lane time, stream frames, broker callbacks by family and
- * egress bytes per (org, plugin), in hourly buckets of `capybara.extension_usage`.
+ * `ctx.net` bytes out and in per (org, plugin), in hourly buckets of `capybara.extension_usage`.
+ * Work with no org (deployment mode) is not metered here; the metrics cover it.
  *
- * Each replica adds up its own increments in memory and flushes them every
- * {@link USAGE_FLUSH_INTERVAL_MS} as additive upserts (`amount = amount + EXCLUDED.amount`), so
- * replicas writing the same bucket at once never overwrite each other. A batch carries an id
- * recorded in `extension_usage_batches` in the same statement: a batch whose outcome is unknown is
- * retried with that id and counts once. A crash loses at most the replica's unflushed increments
- * (one interval, plus a batch still being retried): capacity and usage-trend counters, not a
- * ledger. Work with no org (deployment mode) is not metered here; the metrics cover it.
+ * A replica-local timer flushes this replica's own in-process increments, as AGENTS.md
+ * "Multi-replica discipline" allows when the flush is:
+ * - **idempotent:** each batch is one statement that records its id in `extension_usage_batches`
+ *   and adds its rows (`amount = amount + EXCLUDED.amount`, rows sorted by key so two replicas
+ *   lock shared rows in the same order). Replicas writing the same bucket never overwrite each
+ *   other, and a batch whose outcome is unknown is retried with its id and counts once;
+ * - **bounded:** at most {@link MAX_KEYS} keys are held between flushes, and at most
+ *   {@link MAX_UNCONFIRMED_BATCHES} batches ({@link MAX_UNCONFIRMED_ROWS} rows) wait for a retry;
+ *   past either cap the oldest increments are dropped with a warning;
+ * - **stopped on shutdown:** the extension host's close stops the timer and makes one last
+ *   flush, cut off after {@link USAGE_FINAL_FLUSH_TIMEOUT_MS};
+ * - **lossy within a stated window:** a crash loses the increments since the last flush, at most
+ *   one interval ({@link USAGE_FLUSH_INTERVAL_MS}, 10 s). While PostgreSQL is unreachable the
+ *   unflushed backlog grows up to the caps above (about {@link MAX_UNCONFIRMED_BATCHES} intervals
+ *   for a busy replica) and a crash then loses that backlog; a batch still failing after an hour
+ *   is dropped. These are capacity and usage-trend counters, not a ledger.
  *
- * Why a timer per replica and not `@LockedInterval`: a locked interval runs once per tick across
- * all replicas, so only one replica would flush and every other replica's counters would never
- * reach PostgreSQL. Each replica (api, worker and gateway alike) runs isolated calls and must
- * flush its own increments; the timer carries no cross-replica state, and the source of truth is
- * the table. It starts with the extension host and stops when the host closes, after a last flush.
+ * Why not `@LockedInterval`: a locked interval runs once per tick across all replicas, so only one
+ * replica would flush and every other replica's counters would never reach PostgreSQL. Each
+ * replica (api, worker and gateway alike) runs isolated calls and must flush its own increments;
+ * the timer carries no cross-replica state, and the source of truth is the table.
  */
 
 export const USAGE_FLUSH_INTERVAL_MS = 10_000;
+/** The last flush on shutdown gives up after this long (the batch is then lost). */
+export const USAGE_FINAL_FLUSH_TIMEOUT_MS = 5_000;
 /** A batch that keeps failing is retried this long, then dropped (with a warning). */
 const RETRY_FOR_MS = 60 * 60_000;
 /** Applied batch ids are kept this long, far beyond the retry window. */
 const BATCH_RETENTION = "1 day";
 const BATCH_SWEEP_EVERY_MS = 60 * 60_000;
 /** Distinct (org, plugin, hour, counter) keys held between flushes, against a runaway. */
-const MAX_KEYS = 100_000;
+export const MAX_KEYS = 100_000;
+/** Batches kept for a retry while PostgreSQL fails; the oldest go first past the cap. */
+export const MAX_UNCONFIRMED_BATCHES = 360;
+/** Rows across those batches; the oldest batches go first past the cap. */
+export const MAX_UNCONFIRMED_ROWS = 200_000;
 const ROWS_PER_STATEMENT = 1_000;
 
 export type UsageCounter =
   | "invocations"
   | "busy_lane_ms"
   | "stream_frames"
-  | "egress_bytes"
+  | "net_bytes_out"
+  | "net_bytes_in"
   | `broker.${string}`;
 
 export interface UsageIncrement {
@@ -121,8 +137,10 @@ export async function applyUsageBatch(
   increments: readonly UsageIncrement[],
 ): Promise<boolean> {
   if (increments.length === 0) return true;
+  // One key order for every replica: concurrent upserts of shared rows cannot deadlock.
+  const sorted = [...increments].sort(compareKeys);
   const values = sql.join(
-    increments.map(
+    sorted.map(
       (row) =>
         sql`(${row.orgId}, ${row.plugin}, ${row.hour}::timestamptz, ${row.counter}, ${row.amount}::bigint)`,
     ),
@@ -150,11 +168,24 @@ export async function applyUsageBatch(
   return result.rows[0]?.applied === true;
 }
 
-/** Splits a large flush into batches of at most {@link ROWS_PER_STATEMENT} rows. */
+function compareKeys(a: UsageIncrement, b: UsageIncrement): number {
+  for (const [x, y] of [
+    [a.orgId, b.orgId],
+    [a.plugin, b.plugin],
+    [a.hour, b.hour],
+    [a.counter, b.counter],
+  ] as const) {
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+/** Splits a large flush into batches of at most {@link ROWS_PER_STATEMENT} rows, in key order. */
 function chunks(increments: UsageIncrement[]): UsageIncrement[][] {
+  const sorted = [...increments].sort(compareKeys);
   const out: UsageIncrement[][] = [];
-  for (let start = 0; start < increments.length; start += ROWS_PER_STATEMENT) {
-    out.push(increments.slice(start, start + ROWS_PER_STATEMENT));
+  for (let start = 0; start < sorted.length; start += ROWS_PER_STATEMENT) {
+    out.push(sorted.slice(start, start + ROWS_PER_STATEMENT));
   }
   return out;
 }
@@ -186,12 +217,26 @@ export class ExtensionUsageFlusher {
     this.schedule();
   }
 
-  /** Stops the timer and makes a last attempt at everything counted. */
-  async stop(): Promise<void> {
+  /**
+   * Graceful shutdown: stops the timer, then one last flush of everything counted, cut off after
+   * `timeoutMs` (what is still unflushed then is lost and reported).
+   */
+  async stop(timeoutMs = USAGE_FINAL_FLUSH_TIMEOUT_MS): Promise<void> {
     this.running = false;
     clearTimeout(this.timer);
     this.timer = undefined;
-    await this.flush();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = await Promise.race([
+      this.flush().then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+    clearTimeout(timer);
+    if (!done) this.options.onError?.(new Error("The final usage flush timed out"));
+    const left = this.unconfirmed.reduce((rows, batch) => rows + batch.increments.length, 0);
+    if (left > 0) this.options.onDropped?.({ rows: left });
   }
 
   /** One flush; concurrent callers share it. Never rejects. */
@@ -209,9 +254,12 @@ export class ExtensionUsageFlusher {
   private async flushOnce(): Promise<void> {
     const { increments, dropped } = this.options.counters.take();
     if (dropped > 0) this.options.onDropped?.({ rows: 0, amount: dropped });
+    // Nothing counted and nothing owed: no statement at all (no sweep either).
+    if (increments.length === 0 && this.unconfirmed.length === 0) return;
     for (const part of chunks(increments)) {
       this.unconfirmed.push({ id: randomUUID(), increments: part, firstTriedAt: this.now() });
     }
+    this.capUnconfirmed();
     while (this.unconfirmed.length > 0) {
       const batch = this.unconfirmed[0] as Batch;
       try {
@@ -235,6 +283,24 @@ export class ExtensionUsageFlusher {
       this.lastSweep = this.now();
       await sweepUsageBatches(this.options.db).catch((err: unknown) => this.options.onError?.(err));
     }
+  }
+
+  /** Drops the oldest unconfirmed batches beyond the batch and row caps, with a warning. */
+  private capUnconfirmed(): void {
+    let rows = this.unconfirmed.reduce((total, batch) => total + batch.increments.length, 0);
+    while (
+      this.unconfirmed.length > MAX_UNCONFIRMED_BATCHES ||
+      (rows > MAX_UNCONFIRMED_ROWS && this.unconfirmed.length > 1)
+    ) {
+      const oldest = this.unconfirmed.shift() as Batch;
+      rows -= oldest.increments.length;
+      this.options.onDropped?.({ rows: oldest.increments.length });
+    }
+  }
+
+  /** Batches waiting for a retry (tests and diagnostics). */
+  get pendingBatches(): number {
+    return this.unconfirmed.length;
   }
 
   private schedule(): void {
@@ -267,7 +333,8 @@ export interface ExtensionUsageRow {
   invocations: number;
   busyLaneSeconds: number;
   streamFrames: number;
-  egressBytes: number;
+  netBytesOut: number;
+  netBytesIn: number;
   /** Broker callbacks by family (`kv`, `net`, `storage`, ...). */
   brokerCallbacks: Record<string, number>;
 }
@@ -302,7 +369,8 @@ export async function readExtensionUsage(
         invocations: 0,
         busyLaneSeconds: 0,
         streamFrames: 0,
-        egressBytes: 0,
+        netBytesOut: 0,
+        netBytesIn: 0,
         brokerCallbacks: {},
       };
       out.set(key, entry);
@@ -311,7 +379,8 @@ export async function readExtensionUsage(
     if (row.counter === "invocations") entry.invocations += amount;
     else if (row.counter === "busy_lane_ms") entry.busyLaneSeconds += amount / 1000;
     else if (row.counter === "stream_frames") entry.streamFrames += amount;
-    else if (row.counter === "egress_bytes") entry.egressBytes += amount;
+    else if (row.counter === "net_bytes_out") entry.netBytesOut += amount;
+    else if (row.counter === "net_bytes_in") entry.netBytesIn += amount;
     else if (row.counter.startsWith("broker.")) {
       const family = row.counter.slice("broker.".length);
       entry.brokerCallbacks[family] = (entry.brokerCallbacks[family] ?? 0) + amount;

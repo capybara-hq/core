@@ -1,5 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
-import { CAPACITY_HOT_PATHS } from "../../config/capacity-presets.js";
+import { CAPACITY_HOT_PATHS, takeConfigFallbacks } from "../../config/capacity-presets.js";
 import { envOverrides } from "../../config/env.js";
 import { changedPaths, configFields, getPath, secretValues, setPath } from "../../config/fields.js";
 import { resolveConfig } from "../../config/load.js";
@@ -150,6 +150,19 @@ export class KernelConfigService {
     this.env = input.env ?? process.env;
     log.setLevel(input.config.log.level);
     log.addSecrets(secretValues(KernelConfigSchema, input.config));
+    this.warnFallbacks();
+  }
+
+  /**
+   * Fields whose invalid value fell back (capacity to its preset, `metrics.*` to its default) and
+   * unknown capacity keys that were dropped while the config was parsed: never fatal, never
+   * silent. Logged at startup and after each reload that produced any.
+   */
+  private warnFallbacks(): void {
+    const keys = takeConfigFallbacks();
+    if (keys.length > 0) {
+      this.log.warn("invalid config values fell back to their preset or default", { keys });
+    }
   }
 
   get(): KernelConfig {
@@ -191,6 +204,8 @@ export class KernelConfigService {
     } catch (e) {
       log.error("config reload rejected; keeping current config", { error: errMsg(e) });
       return;
+    } finally {
+      this.warnFallbacks();
     }
     log.addSecrets(secretValues(KernelConfigSchema, next));
     const changed = changedPaths(KernelConfigSchema, this.current, next);

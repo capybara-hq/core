@@ -193,7 +193,7 @@ export interface BrokerOptions {
   current: () => boolean;
   network: (url: URL, orgId?: string) => Promise<boolean>;
   redactLog?: (message: string, config: unknown) => string;
-  /** Metrics (streams, frames) and usage counters (egress bytes) of the revision. */
+  /** Metrics (streams, frames) and usage counters (ctx.net bytes) of the revision. */
   observer?: IsolationObserver | undefined;
 }
 
@@ -287,7 +287,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     const url = new URL(string(urlValue));
     if (!(await options.network(url, org)) || !isCurrent(signal)) return refuse();
     const init = requestInit.parse(initValue);
-    if (init.body !== undefined) observer?.egress(org, Buffer.byteLength(init.body, "base64"));
+    if (init.body !== undefined) observer?.netBytesOut(org, Buffer.byteLength(init.body, "base64"));
     return ctx.net.fetch(
       url.href,
       {
@@ -503,7 +503,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
             ? stream.remainder.subarray(CHUNK_BYTES)
             : undefined;
         observer?.streamFrame(callLabels(scope), kind);
-        if (kind === "net") observer?.egress(org, chunk.length);
+        if (kind === "net") observer?.netBytesIn(org, chunk.length);
         return new RpcByteChunk({ done: false }, chunk);
       } finally {
         stream.reading = false;

@@ -172,7 +172,7 @@ interface RevisionOptions {
   signal: AbortSignal;
   quota: IsolatedExtensionQuota;
   cleanupFault: () => void;
-  onCrash?: ((retryAfterMs: number) => void) | undefined;
+  onCrash?: ((retryAfterMs: number, cause: "exited" | "start_failed") => void) | undefined;
   onLanes?: ((lanes: IsolatedLanes) => void) | undefined;
   /** Metrics and usage counters of this revision. */
   observer?: IsolationObserver | undefined;

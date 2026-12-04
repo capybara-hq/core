@@ -90,8 +90,8 @@ describe("usage counter aggregation", () => {
     counters.add("org-a", "fixture", "invocations", 2);
     counters.add("org-b", "fixture", "invocations", 1);
     counters.add("org-a", "fixture", "broker.kv", 4);
-    counters.add("org-a", "fixture", "egress_bytes", 0);
-    counters.add("org-a", "fixture", "egress_bytes", Number.NaN);
+    counters.add("org-a", "fixture", "net_bytes_out", 0);
+    counters.add("org-a", "fixture", "net_bytes_in", Number.NaN);
     now += 1_000;
     counters.add("org-a", "fixture", "invocations", 5);
     const { increments, dropped } = counters.take();

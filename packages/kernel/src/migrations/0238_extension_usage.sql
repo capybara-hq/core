@@ -1,12 +1,12 @@
 -- Isolated extension usage counters (isolation capacity spec 2026-12-04, §7 "Usage counters";
 -- plan task 1.2c). Each replica counts invocations, busy lane time, stream frames, broker
--- callbacks by family and egress bytes per (org, plugin) in memory and flushes them every 10 s
+-- callbacks by family and ctx.net bytes out and in per (org, plugin) in memory and flushes them every 10 s
 -- as additive upserts into hourly buckets, so concurrent replicas never overwrite each other.
 -- These are capacity and usage-trend counters, not a ledger: a crashed replica loses at most its
 -- unflushed window. Model and storage usage keep their own records and are not repeated here.
 --
 -- One row per (org, plugin, hour, counter). Counter names: invocations, busy_lane_ms,
--- stream_frames, egress_bytes and broker.<family> (broker.kv, broker.net, ...).
+-- stream_frames, net_bytes_out, net_bytes_in and broker.<family> (broker.kv, broker.net, ...).
 CREATE TABLE IF NOT EXISTS extension_usage (
   org_id text NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   plugin text NOT NULL,

@@ -66,6 +66,7 @@
   "extensions/isolated-child.test.ts",
   "extensions/isolated-postgres-gate.test.ts",
   "extensions/isolated-metrics.test.ts",
+  "extensions/isolated-metrics-prometheus.test.ts",
   "extensions/isolated-lanes.test.ts",
   "extensions/isolated-revision.test.ts",
   "extensions/isolated-rpc.test.ts",

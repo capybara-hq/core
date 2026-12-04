@@ -363,7 +363,7 @@ export function evaluateBudgets(input: {
       budgets.laneStartP95Ms,
       "ms",
       isolated?.host?.laneStarts.seconds.p95,
-      "capybara.isolation.lane_start, bucket upper bound",
+      "capybara.isolation.lane_start_seconds, bucket upper bound",
     ),
     atMost(
       "lane-start-p99",
@@ -371,7 +371,7 @@ export function evaluateBudgets(input: {
       budgets.laneStartP99Ms,
       "ms",
       isolated?.host?.laneStarts.seconds.p99,
-      "capybara.isolation.lane_start, bucket upper bound",
+      "capybara.isolation.lane_start_seconds, bucket upper bound",
     ),
     atMost(
       "model-first-delta",
@@ -541,6 +541,7 @@ export function renderMarkdown(report: IsolationLoadReport): string {
       lines.push(
         "",
         `Rejections (\`capybara.isolation.rejections\`): ${host.rejections.total}${host.rejections.total ? ` (${reasons(host.rejections.byReason)})` : ""}. Lane starts: ${host.laneStarts.total}${host.laneStarts.total ? ` (${reasons(host.laneStarts.byReason)})` : ""}. Cold-wait: ${host.coldWait.calls} of ${host.coldWait.total} admitted calls. Stream frames: ${host.streamFrames}.`,
+        `Lane exits: ${reasons(host.laneExits) || "none"}. Failed lane starts: ${reasons(host.laneStartFailures) || "none"}.`,
       );
     }
     const failed = Object.entries(isolated.rejections.byReason);

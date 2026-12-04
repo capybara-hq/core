@@ -19,6 +19,7 @@ import {
   type RpcHandler,
 } from "../../src/extensions/isolated/rpc.js";
 import {
+  ExtensionSandboxCapacityError,
   ExtensionSandboxUnconfirmedCleanupError,
   startExtensionSandbox,
 } from "../../src/extensions/isolated/sandbox.js";
@@ -314,7 +315,7 @@ it("backs off a crashed revision without blocking a different revision", async (
   await lanes.invoke("run", ["a"], org("a"));
   created.at(-1)?.peer.close(new IsolatedRpcError("failed"));
   await vi.advanceTimersByTimeAsync(0);
-  expect(onCrash).toHaveBeenCalledWith(1_000);
+  expect(onCrash).toHaveBeenCalledWith(1_000, "exited");
   await expect(lanes.invoke("run", ["a"], org("a"))).rejects.toMatchObject({ code: "overloaded" });
   const retry = supervisor(quota, "revision-a");
   await expect(retry.register()).rejects.toMatchObject({ code: "overloaded" });
@@ -559,7 +560,7 @@ it("backs off registration failures across attempts of the same revision", async
   const first = supervisor(quota, "revision-a", onCrash);
   vi.mocked(startExtensionSandbox).mockRejectedValueOnce(new Error("sandbox unavailable"));
   await expect(first.register()).rejects.toThrow("sandbox unavailable");
-  expect(onCrash).toHaveBeenLastCalledWith(1_000);
+  expect(onCrash).toHaveBeenLastCalledWith(1_000, "start_failed");
   await expect(supervisor(quota, "revision-a").register()).rejects.toMatchObject({
     code: "overloaded",
   });
@@ -567,7 +568,7 @@ it("backs off registration failures across attempts of the same revision", async
   const retry = supervisor(quota, "revision-a", onCrash);
   vi.mocked(startExtensionSandbox).mockRejectedValueOnce(new Error("sandbox unavailable"));
   await expect(retry.register()).rejects.toThrow("sandbox unavailable");
-  expect(onCrash).toHaveBeenLastCalledWith(2_000);
+  expect(onCrash).toHaveBeenLastCalledWith(2_000, "start_failed");
 });
 
 it("keeps the selected lane draining as warm organizations renew their calls", async () => {
@@ -861,13 +862,17 @@ describe("capacity limits and metrics (task 1.2c)", () => {
     expect(
       await total("capybara.isolation.lane_starts", { ...plugin, reason: "registration" }),
     ).toBe(1);
-    expect(await total("capybara.isolation.lane_start", { ...plugin, reason: "demand" })).toBe(2);
-    expect(await total("capybara.isolation.cold_wait", plugin)).toBe(2);
-    expect(await total("capybara.isolation.queue", { ...plugin, fairness_level: "org" })).toBe(3);
     expect(
-      await total("capybara.isolation.call_overhead", { ...plugin, temperature: "cold" }),
+      await total("capybara.isolation.lane_start_seconds", { ...plugin, reason: "demand" }),
+    ).toBe(2);
+    expect(await total("capybara.isolation.cold_wait", plugin)).toBe(2);
+    expect(
+      await total("capybara.isolation.queue_seconds", { ...plugin, fairness_level: "org" }),
+    ).toBe(3);
+    expect(
+      await total("capybara.isolation.call_overhead_seconds", { ...plugin, temperature: "cold" }),
     ).toBe(1);
-    const series = (await points("capybara.isolation.queue")).filter(
+    const series = (await points("capybara.isolation.queue_seconds")).filter(
       (point) => point.attributes.plugin === "metrics-a",
     );
     expect(series[0]?.attributes).toMatchObject({
@@ -919,5 +924,78 @@ describe("capacity limits and metrics (task 1.2c)", () => {
     await expect(holding).resolves.toBe("hold");
     await expect(waiting).resolves.toBe("queued");
     expect(created.filter((lane) => lane.scope === "org")).toHaveLength(1);
+  });
+  it("labels only the start that replaces a crashed lane as a crash and counts lane exits", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const { observer } = observed("metrics-c");
+    const onCrash = vi.fn();
+    const lanes = supervisor(undefined, "revision-c", onCrash, undefined, observer);
+    await lanes.register();
+    const plugin = { plugin: "metrics-c" };
+    await lanes.invoke("run", ["a"], org("big"));
+    // The org's serving lane dies under it: an unexpected exit.
+    created.at(-1)?.peer.close(new IsolatedRpcError("failed"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onCrash).toHaveBeenCalledWith(1_000, "exited");
+    await vi.advanceTimersByTimeAsync(1_000);
+    // Another org's first lane within the crash window is ordinary demand.
+    await lanes.invoke("run", ["b"], org("small"));
+    // The replacement for the crashed org's lane is the crash start.
+    await lanes.invoke("run", ["a"], org("big"));
+    expect(
+      await total("capybara.isolation.lane_starts", { ...plugin, reason: "crash", org: "big" }),
+    ).toBe(1);
+    expect(await total("capybara.isolation.lane_starts", { ...plugin, reason: "crash" })).toBe(1);
+    expect(await total("capybara.isolation.lane_starts", { ...plugin, reason: "demand" })).toBe(2);
+    expect(await total("capybara.isolation.lane_exits", { ...plugin, reason: "crash" })).toBe(1);
+    // The idle lanes are reaped, and registration's control lane closed normally.
+    await vi.advanceTimersByTimeAsync(STANDARD_CAPACITY.idleReapMs);
+    await vi.waitFor(async () =>
+      expect(await total("capybara.isolation.lane_exits", { ...plugin, reason: "idle_reap" })).toBe(
+        2,
+      ),
+    );
+    expect(
+      await total("capybara.isolation.lane_exits", {
+        ...plugin,
+        reason: "normal",
+        mode: "registration",
+      }),
+    ).toBe(1);
+  });
+
+  it("counts a guard capacity refusal as a failed start, not a crash, with no backoff", async () => {
+    const { observer } = observed("metrics-d");
+    const onCrash = vi.fn();
+    const lanes = supervisor(undefined, "revision-d", onCrash, undefined, observer);
+    await lanes.register();
+    vi.mocked(startExtensionSandbox).mockRejectedValueOnce(
+      new ExtensionSandboxCapacityError("The extension Engine guard is at its launch limit"),
+    );
+    await expect(lanes.invoke("run", ["a"], org("big"))).rejects.toBeInstanceOf(
+      ExtensionSandboxCapacityError,
+    );
+    expect(onCrash).not.toHaveBeenCalled();
+    expect(
+      await total("capybara.isolation.lane_start_failures", {
+        plugin: "metrics-d",
+        reason: "engine_capacity",
+      }),
+    ).toBe(1);
+    // No crash backoff: the next call starts a lane at once, as ordinary demand.
+    await expect(lanes.invoke("run", ["a"], org("big"))).resolves.toBe("a");
+    expect(
+      await total("capybara.isolation.lane_starts", { plugin: "metrics-d", reason: "demand" }),
+    ).toBe(1);
+    // An ordinary start failure still backs off and says so.
+    vi.mocked(startExtensionSandbox).mockRejectedValueOnce(new Error("sandbox unavailable"));
+    await expect(lanes.invoke("run", ["b"], org("small"))).rejects.toThrow("sandbox unavailable");
+    expect(onCrash).toHaveBeenCalledWith(1_000, "start_failed");
+    expect(
+      await total("capybara.isolation.lane_start_failures", {
+        plugin: "metrics-d",
+        reason: "error",
+      }),
+    ).toBe(1);
   });
 });

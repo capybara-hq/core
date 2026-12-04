@@ -109,6 +109,9 @@ export interface HostMetricsReport {
    * first snapshot (warm-up included: lanes start on the first calls) to the window's end.
    */
   laneStarts: { total: number; byReason: Record<string, number>; seconds: BucketSummary };
+  /** Lane exits (`lane_exits`) and failed starts (`lane_start_failures`) by reason, whole arm. */
+  laneExits: Record<string, number>;
+  laneStartFailures: Record<string, number>;
   /** Calls that waited on a lane start over calls admitted to a serving lane. */
   coldWait: { calls: number; total: number; ratio: number | null };
   /** `overloaded` refusals before a lane, by reason. */
@@ -237,7 +240,17 @@ export function hostMetricsReport(
     bucketSummary(
       minusHistogram(histogram(last.points, name, match), histogram(first.points, name, match)),
     );
-  const queue = hist("capybara.isolation.queue");
+  /** A counter by `reason` from the arm's first snapshot to the window's end. */
+  const sinceArmStart = (name: string) => {
+    const after = groupSum(last.points, name, "reason");
+    const before = groupSum(armStart.points, name, "reason");
+    return Object.fromEntries(
+      Object.entries(after)
+        .map(([reason, value]) => [reason, value - (before[reason] ?? 0)] as const)
+        .filter(([, value]) => value > 0),
+    );
+  };
+  const queue = hist("capybara.isolation.queue_seconds");
   const coldCalls = delta("capybara.isolation.cold_wait", { lane_class: "standard" });
   const saturation: HostMetricsReport["saturation"] = {};
   const plugins = new Set(
@@ -279,8 +292,8 @@ export function hostMetricsReport(
   return {
     queue,
     overhead: {
-      warm: hist("capybara.isolation.call_overhead", { temperature: "warm" }),
-      cold: hist("capybara.isolation.call_overhead", { temperature: "cold" }),
+      warm: hist("capybara.isolation.call_overhead_seconds", { temperature: "warm" }),
+      cold: hist("capybara.isolation.call_overhead_seconds", { temperature: "cold" }),
     },
     laneStarts: {
       total:
@@ -297,11 +310,13 @@ export function hostMetricsReport(
       })(),
       seconds: bucketSummary(
         minusHistogram(
-          histogram(last.points, "capybara.isolation.lane_start"),
-          histogram(armStart.points, "capybara.isolation.lane_start"),
+          histogram(last.points, "capybara.isolation.lane_start_seconds"),
+          histogram(armStart.points, "capybara.isolation.lane_start_seconds"),
         ),
       ),
     },
+    laneExits: sinceArmStart("capybara.isolation.lane_exits"),
+    laneStartFailures: sinceArmStart("capybara.isolation.lane_start_failures"),
     coldWait: {
       calls: coldCalls,
       total: queue.count,

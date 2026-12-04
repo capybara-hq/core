@@ -91,10 +91,10 @@ summary). Added overhead is the isolated percentile minus the in-process percent
 | Added warm p50/p95/p99 | Successful warm member connector calls, by arm (`overhead.warm`). Model and channel too, under `overhead.byWorkload` |
 | Added cold-grant p50/p95/p99 | The cold probe bursts (`overhead.cold`) |
 | Dispatch | Issue to the fixture handler's first line, in both arms. The sandbox shares the host's wall clock, so this covers grant check, admission wait, lane start and transport; the report subtracts the arms |
-| Queue time | `capybara.isolation.queue`: admission wait for a serving lane, plus `call_overhead` (kernel-side time before the frame reaches the lane, warm and cold) |
+| Queue time | `capybara.isolation.queue_seconds`: admission wait for a serving lane, plus `call_overhead_seconds` (kernel-side time before the frame reaches the lane, warm and cold) |
 | Saturation | `capybara.isolation.lanes` (by state) and `lane_utilization` per plugin, sampled every second |
 | Cold-wait ratio | `capybara.isolation.cold_wait` over calls admitted to a serving lane |
-| Lane starts | `capybara.isolation.lane_starts` by reason and `lane_start` (admission to `initialize` returning), from the arm's start (warm-up included, where lanes start) to the end of the steady window |
+| Lane starts | `capybara.isolation.lane_starts` by reason and `lane_start_seconds` (admission to `initialize` returning), with lane exits (`lane_exits`) and failed starts (`lane_start_failures`) by reason, from the arm's start (warm-up included, where lanes start) to the end of the steady window |
 | Rejections | `capybara.isolation.rejections` by reason (`queue_full`, `deadline`, `call_limit`, `preflight_limit`, `crash_backoff`; a lane's refused broker callbacks: `callback_budget`, `callback_limit`); the failed calls by error code as the harness saw them are listed too |
 | Resources | Harness process CPU and RSS (both replicas, driver and fake servers), PostgreSQL backends of the arm's database by login, and sandbox count, memory and CPU from the Engine |
 | Revocation | See below |

@@ -14,9 +14,11 @@ import type { ExtensionUsageCounters, UsageCounter } from "./usage.js";
 /**
  * The isolated host's metrics (isolation capacity spec 2026-12-04, §7; plan task 1.2c), on the
  * kernel meter (`capybara.kernel`, exported by the OpenTelemetry SDK `capybara start` configures:
- * OTLP or the SDK's Prometheus listener, never a kernel route). A Prometheus exporter names them
- * as the spec does: `capybara.isolation.queue` in seconds is `capybara_isolation_queue_seconds`, a
- * counter `capybara.isolation.lane_starts` is `capybara_isolation_lane_starts_total`.
+ * OTLP or the SDK's Prometheus listener, never a kernel route). The SDK's Prometheus exporter
+ * replaces `.` with `_` and appends `_total` to counters, but never adds a unit suffix, so the
+ * histogram and gauge names carry their unit themselves: `capybara.isolation.queue_seconds` is
+ * scraped as `capybara_isolation_queue_seconds`, the counter `capybara.isolation.lane_starts` as
+ * `capybara_isolation_lane_starts_total`, exactly the §7 names (a test serializes them).
  *
  * Every series carries `plugin`, `revision`, `lane_class`, `mode`, `role` and `org`. `org` is the
  * org id only for the few largest orgs ({@link OrgLabels}); every other org is `other`, and work
@@ -32,7 +34,26 @@ import type { ExtensionUsageCounters, UsageCounter } from "./usage.js";
 export type LaneClass = "standard" | "control";
 export type LaneMode = "org" | "deployment" | "setupCheck" | "registration";
 export type LaneState = "starting" | "warm" | "busy" | "draining";
+/** `crash`: the start that replaces a serving lane whose sandbox exited unexpectedly. */
 export type LaneStartReason = "demand" | "crash" | "registration" | "setup_check";
+/**
+ * Why an initialized lane ended: `normal` (a planned close: registration or setup check done,
+ * room made for another lane, shutdown), `idle_reap`, `crash` (the sandbox exited unexpectedly)
+ * or `killed` (stopped by a revocation).
+ */
+export type LaneExitReason = "normal" | "idle_reap" | "crash" | "killed";
+/**
+ * Why a lane start failed before `initialize` returned: the guard refused the launch for lack of
+ * capacity (`engine_capacity`, not a crash and no backoff), the caller gave up (`cancelled`),
+ * `initialize` timed out or was refused, the sandbox exited during start, or anything else.
+ */
+export type LaneStartFailure =
+  | "engine_capacity"
+  | "cancelled"
+  | "timeout"
+  | "refused"
+  | "exited"
+  | "error";
 /**
  * Why isolated work was refused as `overloaded`: a call before it reached a lane (`queue_full`,
  * `deadline`, `call_limit`, `preflight_limit`, `crash_backoff`), or a lane's broker callback
@@ -74,6 +95,8 @@ interface Instruments {
   overhead: Histogram;
   laneStarts: Counter;
   startSeconds: Histogram;
+  laneExits: Counter;
+  startFailures: Counter;
   coldWait: Counter;
   rejections: Counter;
   streams: UpDownCounter;
@@ -86,11 +109,11 @@ interface Instruments {
 function create(meter: Meter): Instruments {
   const seconds = { unit: "s", advice: { explicitBucketBoundaries: SECONDS_BUCKETS } };
   return {
-    queue: meter.createHistogram("capybara.isolation.queue", {
+    queue: meter.createHistogram("capybara.isolation.queue_seconds", {
       ...seconds,
       description: "Time an isolated call waited for a serving lane, by fairness level",
     }),
-    overhead: meter.createHistogram("capybara.isolation.call_overhead", {
+    overhead: meter.createHistogram("capybara.isolation.call_overhead_seconds", {
       ...seconds,
       description:
         "Kernel-side time of an isolated call before its frame is sent to the lane (config, grant check, admission and lane start), warm or cold",
@@ -99,10 +122,19 @@ function create(meter: Meter): Instruments {
       unit: "{lane}",
       description: "Isolated lanes started (until initialize returned), by reason",
     }),
-    startSeconds: meter.createHistogram("capybara.isolation.lane_start", {
+    startSeconds: meter.createHistogram("capybara.isolation.lane_start_seconds", {
       unit: "s",
       advice: { explicitBucketBoundaries: [0.1, 0.25, 0.5, 1, 1.5, 2, 3, 5, 10, 15, 30] },
       description: "Time from a lane start's admission to its initialize returning, by reason",
+    }),
+    laneExits: meter.createCounter("capybara.isolation.lane_exits", {
+      unit: "{lane}",
+      description:
+        "Initialized isolated lanes that ended, by reason (normal, idle_reap, crash, killed)",
+    }),
+    startFailures: meter.createCounter("capybara.isolation.lane_start_failures", {
+      unit: "{lane}",
+      description: "Isolated lane starts that failed before initialize returned, by reason",
     }),
     coldWait: meter.createCounter("capybara.isolation.cold_wait", {
       unit: "{call}",
@@ -129,7 +161,7 @@ function create(meter: Meter): Instruments {
       unit: "1",
       description: "Calls in flight over the call capacity of the running lanes, per lane group",
     }),
-    epochLag: meter.createObservableGauge("capybara.isolation.grant_epoch_lag", {
+    epochLag: meter.createObservableGauge("capybara.isolation.grant_epoch_lag_seconds", {
       unit: "s",
       description:
         "Age of the replica's last successful grant epoch read (absent until isolated work starts)",
@@ -354,6 +386,14 @@ export class IsolationObserver {
     instruments().startSeconds.record(seconds, labels);
   }
 
+  laneExited(call: CallLabels, reason: LaneExitReason): void {
+    instruments().laneExits.add(1, { ...this.labels(call), reason });
+  }
+
+  laneStartFailed(call: CallLabels, reason: LaneStartFailure): void {
+    instruments().startFailures.add(1, { ...this.labels(call), reason });
+  }
+
   coldWait(call: CallLabels): void {
     instruments().coldWait.add(1, this.labels(call));
   }
@@ -384,8 +424,14 @@ export class IsolationObserver {
     this.count(orgId, `broker.${callbackFamily(method)}`, 1);
   }
 
-  egress(orgId: string | undefined, bytes: number): void {
-    if (bytes > 0) this.count(orgId, "egress_bytes", bytes);
+  /** Request body bytes sent through `ctx.net`. */
+  netBytesOut(orgId: string | undefined, bytes: number): void {
+    if (bytes > 0) this.count(orgId, "net_bytes_out", bytes);
+  }
+
+  /** Response body bytes read back through `ctx.net`. */
+  netBytesIn(orgId: string | undefined, bytes: number): void {
+    if (bytes > 0) this.count(orgId, "net_bytes_in", bytes);
   }
 
   busy(orgId: string | undefined, ms: number): void {
