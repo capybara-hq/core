@@ -8,6 +8,7 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 
 it("consolidates an applied install and newer failed attempt under the migration owner", async () => {
@@ -138,6 +139,7 @@ it("consolidates an applied install and newer failed attempt under the migration
       KernelConfigSchema.shape.db.parse({ url: pg.url, rls: "enforce" }),
     );
     const db = kernelDb(raw);
+    expect(await orgCatalogDrift(db)).toBeUndefined();
     const ledger = await db
       .selectFrom("plugin_installs")
       .select(["id", "version", "status", "error"])
