@@ -3,7 +3,12 @@ import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { prepareRlsTestDb, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import {
+  prepareRlsTestDb,
+  registerTestExtensionNames,
+  startTestPostgres,
+  startTestRedis,
+} from "@capybara-hq/testing";
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
 import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
@@ -118,13 +123,17 @@ throw new Error("The fixture must be supervised before execution");`,
   }
 });
 
-it("refuses an isolated declaration in split database mode with isolated_auth before evaluating code", async () => {
+it("activates an isolated declaration in split database mode on its provisioned login", async () => {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-isolated-split-"));
   const archive = join(root, "fixture.tgz");
   const evaluated = join(root, "evaluated");
   const name = "isolated-split";
-  vi.mocked(isolatedRevision).mockClear();
+  const revision = vi
+    .mocked(isolatedRevision)
+    .mockImplementation(async ({ manifest }) => ({ ...manifest, setup() {} }));
+  revision.mockClear();
+  let app: Awaited<ReturnType<typeof startKernelApp>> | undefined;
   try {
     await writeFile(
       archive,
@@ -136,6 +145,7 @@ writeFileSync(${JSON.stringify(evaluated)}, "loaded");`,
         },
       }),
     );
+    await registerTestExtensionNames([name]);
     const base = runConfig(
       { pg: postgres.url, redis: redis.url },
       {
@@ -154,22 +164,18 @@ writeFileSync(${JSON.stringify(evaluated)}, "loaded");`,
     );
     const config = { ...base, db: await prepareRlsTestDb({ ...base.db, rls: "enforce" }) };
     expect(config.db.mode).toBe("split");
-    const seen: string[] = [];
-    await expect(
-      startKernelApp(
-        config,
-        { env: {}, logger: createLogger("warn", { write: (line) => seen.push(line) }) },
-        { signals: new EventEmitter() },
-      ),
-    ).rejects.toThrow(`Configured extension ${name} was refused: isolated_auth: `);
-    const [refused] = seen.filter((line) => line.includes("Extension revision refused"));
-    expect(JSON.parse(refused as string)).toMatchObject({
-      plugin: name,
-      detail: expect.stringMatching(/^isolated_auth: /),
-    });
-    expect(vi.mocked(isolatedRevision)).not.toHaveBeenCalled();
+    app = await startKernelApp(config, { env: {} }, { signals: new EventEmitter() });
+    // the gate authenticates for the child now: no isolated_auth refusal
+    expect(app.get(ExtensionRegistry).current(name)?.manifest).toMatchObject({ name });
+    expect(revision).toHaveBeenCalledTimes(1);
+    const options = revision.mock.calls[0]?.[0];
+    expect(options?.identity).toMatchObject({ dedicated: true, separate: true, revision: 1 });
+    // the revision's gate credential follows the login's rotations through the host
+    await expect(options?.credentials?.candidates()).resolves.toEqual([options?.identity]);
     await expect(readFile(evaluated)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
+    if (app) await closeKernelApp(app);
+    revision.mockReset();
     await Promise.all([postgres.stop(), redis.stop(), rm(root, { recursive: true, force: true })]);
   }
 });

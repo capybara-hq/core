@@ -13,6 +13,5 @@ with the password of its `ready` row in `extension_db_logins`, sealed under the 
 bound to the extension, login and revision (`capybara secrets rewrap` covers it). An extension
 without a ready row is refused with `extension.db_login_not_ready`, never another login. Pools
 follow a rotation through the `extension-db-login-changed` hint, or on `28P01` retry once with the
-current then the pending password. In split mode isolated extensions are refused
-(`isolated_auth`) until the isolated gate authenticates for them. `@capybara-hq/testing` provisions
+current then the pending password. `@capybara-hq/testing` provisions
 test logins as sealed rows (`prepareRlsTestDb(db, inspect, { masterKey })`, `TEST_MASTER_KEY`).

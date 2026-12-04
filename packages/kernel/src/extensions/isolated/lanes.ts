@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-presets.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
+import { ISOLATED_GATE_TOKEN } from "./child-protocol.js";
 import type {
   CallLabels,
   IsolationObserver,
@@ -11,7 +12,12 @@ import type {
   LaneStartReason,
   RejectionReason,
 } from "./metrics.js";
-import { type PostgresGate, startPostgresGate } from "./postgres-gate.js";
+import {
+  type GateCredentialSource,
+  GateTokenLimitError,
+  type PostgresGate,
+  startPostgresGate,
+} from "./postgres-gate.js";
 import {
   createRpcBudget,
   IsolatedRpcError,
@@ -61,7 +67,12 @@ export interface IsolatedLaneOptions {
   entry: string;
   manifest: StaticExtensionManifest;
   configSchemas?: unknown;
-  credential: { login: string; url: string; database: string };
+  /**
+   * The child's database endpoint: its login, database and a URL without a password. The child
+   * authenticates to its lane's gate with {@link ISOLATED_GATE_TOKEN} tokens; the gate logs in
+   * upstream with the password `source` holds in the host.
+   */
+  credential: { login: string; url: string; database: string; source: GateCredentialSource };
   socketDir: string;
   rls: "off" | "scoped" | "enforce";
   signal: AbortSignal;
@@ -940,6 +951,7 @@ export class IsolatedLanes {
           upstreamSocket: postgresSocket,
           login: this.options.credential.login,
           database: this.options.credential.database,
+          credential: this.options.credential.source,
           signal: end,
         });
       }
@@ -977,6 +989,17 @@ export class IsolatedLanes {
             (binary && method !== "broker.storage.write")
           ) {
             throw new IsolatedRpcError("refused");
+          }
+          if (method === ISOLATED_GATE_TOKEN) {
+            // Only an org lane has a gate; the token is good for one connection to it.
+            if (!gate || frame.args.length !== 0) throw new IsolatedRpcError("refused");
+            try {
+              return gate.issueToken();
+            } catch (error) {
+              throw new IsolatedRpcError(
+                error instanceof GateTokenLimitError ? "overloaded" : "closed",
+              );
+            }
           }
           let releaseService: () => void;
           try {

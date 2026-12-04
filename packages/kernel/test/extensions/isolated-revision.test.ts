@@ -25,6 +25,7 @@ const transport = vi.hoisted(() => ({
   })),
   register: vi.fn<() => Promise<unknown>>(),
   broker: undefined as BrokerCall | undefined,
+  options: undefined as IsolatedLaneOptions | undefined,
 }));
 
 vi.mock("pg", () => ({
@@ -53,6 +54,7 @@ vi.mock(import("../../src/extensions/isolated/lanes.js"), async (original) => {
       constructor(options: IsolatedLaneOptions) {
         super(options);
         transport.broker = options.broker;
+        transport.options = options;
       }
 
       override register = transport.register;
@@ -311,6 +313,17 @@ it("binds setup checks to the API role on a replica serving both roles", async (
   const workerOnly = await fixture(["worker"]);
   await workerOnly.setup();
   await expect(workerOnly.setupCheck()).rejects.toMatchObject({ code: "refused" });
+});
+
+it("hands the lanes a password-free child endpoint and keeps the password for the gate", async () => {
+  const { setup } = await fixture();
+  await setup();
+  const credential = transport.options?.credential;
+  expect(credential?.url).toBe(
+    "postgresql://extension_login@localhost:5432/db?host=%2Frun%2Fextension-postgres",
+  );
+  expect(JSON.stringify({ ...credential, source: undefined })).not.toContain("dedicated-password");
+  expect(credential?.source.current().password).toBe("dedicated-password");
 });
 
 it("redacts isolated config and dedicated login credentials before logging", async () => {

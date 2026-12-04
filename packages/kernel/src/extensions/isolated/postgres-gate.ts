@@ -1,19 +1,68 @@
-import { randomUUID } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  pbkdf2 as pbkdf2Callback,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from "node:crypto";
 import { once } from "node:events";
 import { chmod, lstat, realpath, rm } from "node:fs/promises";
 import { createConnection, createServer, type Socket } from "node:net";
 import { basename, isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
+
+const pbkdf2 = promisify(pbkdf2Callback);
 
 const STARTUP_BYTES = 1024;
 const MAX_CONNECTIONS = 2;
-const STARTUP_MS = 2_000;
+/** From accepting the child's connection to relaying: its startup, its token and the upstream login. */
+const AUTH_MS = 5_000;
 const IDLE_MS = 15_000;
 const MAX_AGE_MS = 60_000;
 const CANCEL_MS = 1_000;
 const POSTGRES_VERSION = 196608;
-const CANCEL_REQUEST = 80877102;
+/** Gate tokens: unused ones expire, and a lane holds only a few at a time. */
+const TOKEN_TTL_MS = 10_000;
+const MAX_TOKENS = MAX_CONNECTIONS * 2;
+const TOKEN_BYTES = 32;
+const MAX_PASSWORD_MESSAGE = 4 + 128;
+/** A backend message during the upstream login (ParameterStatus, notices, errors). */
+const MAX_UPSTREAM_MESSAGE = 64 * 1024;
+/** Upper bound of the SCRAM iteration count the gate computes (PostgreSQL's default is 4096). */
+const MAX_SCRAM_ITERATIONS = 1_000_000;
 const SOCKET_NAME = /^\.s\.PGSQL\.([1-9][0-9]{0,4})$/;
 const decoder = new TextDecoder("utf-8", { fatal: true });
+
+const AUTH_OK = 0;
+const AUTH_CLEARTEXT = 3;
+const AUTH_SASL = 10;
+const AUTH_SASL_CONTINUE = 11;
+const AUTH_SASL_FINAL = 12;
+const INVALID_PASSWORD = "28P01";
+const SCRAM = "SCRAM-SHA-256";
+
+/** The password of the extension's login as the host hands it to the gate: never to the child. */
+export interface GateSecret {
+  revision: number | undefined;
+  password: string;
+}
+
+/**
+ * Where a gate reads the login's password. The host owns it (the isolated revision's credential)
+ * and pushes rotations into it; the gate only reads it for each new upstream connection.
+ */
+export interface GateCredentialSource {
+  current(): GateSecret;
+  /**
+   * PostgreSQL refused `failed` (`28P01`): re-read the candidates once, the current password and
+   * then the pending one, and return the first that `authenticates`; `undefined` when none does.
+   */
+  recover(
+    failed: GateSecret,
+    authenticates: (secret: GateSecret) => Promise<boolean>,
+  ): Promise<GateSecret | undefined>;
+}
 
 export interface PostgresGateOptions {
   /** A kernel-owned local directory at the same absolute path on the daemon host. */
@@ -22,15 +71,29 @@ export interface PostgresGateOptions {
   sandboxId?: string;
   login: string;
   database: string;
+  credential: GateCredentialSource;
   signal?: AbortSignal;
 }
 
 export interface PostgresGate {
   socket: string;
+  /**
+   * A single-use token for one connection of this gate's lane, sent by the child as its password.
+   * Not a database credential: only this gate accepts it, once, within {@link TOKEN_TTL_MS}.
+   */
+  issueToken(): string;
   close(): Promise<void>;
 }
 
+/** Refused at the gate: the lane holds the most unused tokens it may. */
+export class GateTokenLimitError extends Error {
+  constructor() {
+    super("The isolated PostgreSQL gate has too many unused tokens");
+  }
+}
+
 function isStartup(packet: Buffer, login: string, database: string): boolean {
+  // SSLRequest, GSSENCRequest and CancelRequest carry other codes: the gate refuses them.
   if (packet.readUInt32BE(4) !== POSTGRES_VERSION) return false;
   let fields: string[];
   try {
@@ -81,52 +144,271 @@ function startupPacket(login: string, database: string): Buffer {
   return packet;
 }
 
-/** Reads even fragmented backend messages. It retains only the key for this exact connection. */
-class BackendKey {
-  private readonly header = Buffer.alloc(5);
-  private complete = false;
-  private used = 0;
-  private remaining = 0;
-  private keyBytes = 0;
-  private readonly key = Buffer.alloc(8);
-  captured?: Buffer;
+/** A typed frontend or backend message: type byte, length, body. */
+function message(type: string, body: Buffer): Buffer {
+  const out = Buffer.allocUnsafe(5 + body.length);
+  out.write(type, 0, "latin1");
+  out.writeUInt32BE(4 + body.length, 1);
+  body.copy(out, 5);
+  return out;
+}
 
-  read(bytes: Buffer): boolean {
-    let offset = 0;
-    while (!this.complete && offset < bytes.length) {
-      if (this.remaining === 0) {
-        const n = Math.min(this.header.length - this.used, bytes.length - offset);
-        bytes.copy(this.header, this.used, offset, offset + n);
-        this.used += n;
-        offset += n;
-        if (this.used !== this.header.length) continue;
-        this.remaining = this.header.readUInt32BE(1) - 4;
-        this.used = 0;
-        // ReadyForQuery or ErrorResponse ends the startup exchange without a cancellable key.
-        if (this.remaining < 0 || this.header[0] === 90 || this.header[0] === 69)
-          this.complete = true;
+function authentication(code: number): Buffer {
+  const body = Buffer.alloc(4);
+  body.writeUInt32BE(code);
+  return message("R", body);
+}
+
+/** The gate's own refusal to the child. It never names a password or token. */
+function errorResponse(code: string, text: string): Buffer {
+  return message("E", Buffer.from(`SFATAL\0VFATAL\0C${code}\0M${text}\0\0`));
+}
+
+function sqlState(body: Buffer): string | undefined {
+  let offset = 0;
+  while (offset < body.length && body[offset] !== 0) {
+    const type = body[offset];
+    const end = body.indexOf(0, offset + 1);
+    if (end < 0) return undefined;
+    if (type === 67) return body.toString("utf8", offset + 1, end);
+    offset = end + 1;
+  }
+  return undefined;
+}
+
+/** Splits a byte stream into complete messages without trusting their lengths beyond a bound. */
+class MessageReader {
+  private buffer: Buffer = Buffer.alloc(0);
+
+  constructor(private readonly limit: number) {}
+
+  push(bytes: Buffer): void {
+    this.buffer = this.buffer.length === 0 ? bytes : Buffer.concat([this.buffer, bytes]);
+  }
+
+  next(): { type: number; body: Buffer; raw: Buffer } | undefined {
+    if (this.buffer.length < 5) return undefined;
+    const length = this.buffer.readUInt32BE(1);
+    if (length < 4 || length > this.limit) throw new Error("PostgreSQL message out of bounds");
+    if (this.buffer.length < length + 1) return undefined;
+    const raw = this.buffer.subarray(0, length + 1);
+    this.buffer = this.buffer.subarray(length + 1);
+    return { type: raw[0] as number, body: raw.subarray(5), raw };
+  }
+
+  rest(): Buffer {
+    const rest = this.buffer;
+    this.buffer = Buffer.alloc(0);
+    return rest;
+  }
+}
+
+function hmac(key: Buffer, text: string): Buffer {
+  return createHmac("sha256", key).update(text).digest();
+}
+
+/** The client side of SCRAM-SHA-256 without channel binding (RFC 5802, RFC 7677). */
+class ScramClient {
+  private readonly nonce = randomBytes(18).toString("base64");
+  private readonly firstBare = `n=*,r=${this.nonce}`;
+  private serverSignature: Buffer | undefined;
+
+  constructor(private readonly password: string) {}
+
+  initial(): Buffer {
+    const first = Buffer.from(`n,,${this.firstBare}`);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(first.length);
+    return message("p", Buffer.concat([Buffer.from(`${SCRAM}\0`), length, first]));
+  }
+
+  async continue(serverFirst: string): Promise<Buffer> {
+    const attributes = new Map<string, string>();
+    for (const part of serverFirst.split(",")) {
+      const at = part.indexOf("=");
+      if (at === 1) attributes.set(part.slice(0, 1), part.slice(2));
+    }
+    const nonce = attributes.get("r") ?? "";
+    const salt = Buffer.from(attributes.get("s") ?? "", "base64");
+    const iterations = Number(attributes.get("i"));
+    if (
+      !nonce.startsWith(this.nonce) ||
+      nonce.length === this.nonce.length ||
+      /[^\x21-\x2b\x2d-\x7e]/.test(nonce) ||
+      salt.length === 0 ||
+      !Number.isInteger(iterations) ||
+      iterations < 1 ||
+      iterations > MAX_SCRAM_ITERATIONS
+    ) {
+      throw new Error("Invalid SCRAM server challenge");
+    }
+    // The password is kernel-generated base64url: SASLprep leaves it unchanged.
+    const salted = await pbkdf2(this.password, salt, iterations, 32, "sha256");
+    const clientKey = hmac(salted, "Client Key");
+    const storedKey = createHash("sha256").update(clientKey).digest();
+    const withoutProof = `c=biws,r=${nonce}`;
+    const authMessage = `${this.firstBare},${serverFirst},${withoutProof}`;
+    const signature = hmac(storedKey, authMessage);
+    const proof = Buffer.alloc(clientKey.length);
+    for (let i = 0; i < proof.length; i++) {
+      proof[i] = (clientKey[i] as number) ^ (signature[i] as number);
+    }
+    this.serverSignature = hmac(hmac(salted, "Server Key"), authMessage);
+    return message("p", Buffer.from(`${withoutProof},p=${proof.toString("base64")}`));
+  }
+
+  /** The server proves it knows the verifier: otherwise the gate stops before any query. */
+  verify(serverFinal: string): void {
+    const expected = this.serverSignature;
+    const match = /^v=([A-Za-z0-9+/]+={0,2})$/.exec(serverFinal);
+    const received = match ? Buffer.from(match[1] as string, "base64") : Buffer.alloc(0);
+    if (!expected || received.length !== expected.length || !timingSafeEqual(received, expected)) {
+      throw new Error("The PostgreSQL server signature did not verify");
+    }
+  }
+}
+
+type UpstreamLogin =
+  | {
+      kind: "ready";
+      socket: Socket;
+      /** Everything after AuthenticationOk through ReadyForQuery, the child's backend key replaced. */
+      startup: Buffer;
+      /** The real backend key (process id and secret), kept in the gate for its own cancel. */
+      backendKey?: Buffer;
+    }
+  /** PostgreSQL refused the login with this ErrorResponse; `28P01` is a refused password. */
+  | { kind: "refused"; error: Buffer; code: string | undefined }
+  /** The server asked for something other than SCRAM-SHA-256. */
+  | { kind: "unsupported" };
+
+/**
+ * Opens an upstream connection and logs in as `login` with `secret` by SCRAM-SHA-256. The upstream
+ * is a Unix socket, where PostgreSQL negotiates no TLS (libpq ignores `sslmode` there too).
+ */
+function loginUpstream(
+  upstreamSocket: string,
+  login: string,
+  database: string,
+  secret: GateSecret,
+  signal: AbortSignal,
+): Promise<UpstreamLogin> {
+  return new Promise<UpstreamLogin>((resolve, reject) => {
+    const socket = createConnection(upstreamSocket);
+    const reader = new MessageReader(MAX_UPSTREAM_MESSAGE);
+    const scram = new ScramClient(secret.password);
+    const startup: Buffer[] = [];
+    let backendKey: Buffer | undefined;
+    let state: "start" | "sasl" | "final" | "verified" | "ok" = "start";
+    let settled = false;
+    let working = Promise.resolve();
+    const finish = (result?: UpstreamLogin, error?: unknown) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", abort);
+      socket.off("data", receive);
+      socket.off("close", closed);
+      if (result?.kind === "ready") {
+        // Hold the relay's bytes until the session pipes them; it adds its own error listener.
+        socket.pause();
+        socket.off("error", fail);
+        socket.on("error", () => {});
+        resolve(result);
+        return;
       }
-      if (this.complete) break;
-      const n = Math.min(this.remaining, bytes.length - offset);
-      if (this.header[0] === 75 && this.keyBytes + this.remaining === this.key.length) {
-        bytes.copy(this.key, this.keyBytes, offset, offset + n);
-        this.keyBytes += n;
-        if (this.keyBytes === this.key.length) {
-          this.captured = this.key;
-          this.complete = true;
+      socket.off("error", fail);
+      socket.on("error", () => {});
+      socket.destroy();
+      if (result) resolve(result);
+      else reject(error instanceof Error ? error : new Error("PostgreSQL upstream login failed"));
+    };
+    const fail = (error: unknown) => finish(undefined, error);
+    const closed = () => fail(new Error("PostgreSQL closed the upstream connection"));
+    const abort = () => fail(new Error("PostgreSQL upstream login cancelled"));
+    const step = async () => {
+      for (let next = reader.next(); next && !settled; next = reader.next()) {
+        const { type, body, raw } = next;
+        if (type === 69) {
+          finish({ kind: "refused", error: raw, code: sqlState(body) });
+          return;
+        }
+        if (state !== "ok") {
+          if (type === 78) continue; // NoticeResponse during the login
+          if (type !== 82 || body.length < 4)
+            throw new Error("Unexpected PostgreSQL login message");
+          const code = body.readUInt32BE(0);
+          if (code === AUTH_SASL && state === "start") {
+            const mechanisms = body.toString("utf8", 4).split("\0");
+            if (!mechanisms.includes(SCRAM)) {
+              finish({ kind: "unsupported" });
+              return;
+            }
+            state = "sasl";
+            socket.write(scram.initial());
+          } else if (code === AUTH_SASL_CONTINUE && state === "sasl") {
+            state = "final";
+            socket.write(await scram.continue(body.toString("utf8", 4)));
+          } else if (code === AUTH_SASL_FINAL && state === "final") {
+            scram.verify(body.toString("utf8", 4));
+            state = "verified";
+          } else if (code === AUTH_OK && state === "verified") {
+            state = "ok";
+          } else if (
+            code === AUTH_SASL ||
+            code === AUTH_SASL_CONTINUE ||
+            code === AUTH_SASL_FINAL
+          ) {
+            throw new Error("Unexpected PostgreSQL authentication step");
+          } else {
+            // Trust (AuthenticationOk without a verified SCRAM exchange), cleartext, MD5, GSS or
+            // SSPI: refused, never answered.
+            finish({ kind: "unsupported" });
+            return;
+          }
+          continue;
+        }
+        if (type === 75 && body.length === 8) {
+          backendKey = Buffer.from(body);
+          // The child gets the process id and a random secret: cancel goes through no one but the gate.
+          startup.push(message("K", Buffer.concat([body.subarray(0, 4), randomBytes(4)])));
+          continue;
+        }
+        if (type !== 83 && type !== 78 && type !== 90) {
+          throw new Error("Unexpected PostgreSQL startup message");
+        }
+        startup.push(raw);
+        if (type === 90) {
+          const rest = reader.rest();
+          finish({
+            kind: "ready",
+            socket,
+            startup: Buffer.concat([...startup, rest]),
+            ...(backendKey && { backendKey }),
+          });
+          return;
         }
       }
-      this.remaining -= n;
-      offset += n;
+    };
+    const receive = (bytes: Buffer) => {
+      reader.push(bytes);
+      working = working.then(step).catch(fail);
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) {
+      abort();
+      return;
     }
-    return this.complete;
-  }
+    socket.on("data", receive);
+    socket.on("error", fail);
+    socket.once("close", closed);
+    socket.once("connect", () => socket.write(startupPacket(login, database)));
+  });
 }
 
 async function cancelBackend(upstreamSocket: string, key: Buffer): Promise<void> {
   const request = Buffer.allocUnsafe(16);
   request.writeUInt32BE(request.length);
-  request.writeUInt32BE(CANCEL_REQUEST, 4);
+  request.writeUInt32BE(80877102, 4);
   key.copy(request, 8);
   await new Promise<void>((resolve) => {
     const cancel = createConnection(upstreamSocket);
@@ -141,42 +423,160 @@ async function cancelBackend(upstreamSocket: string, key: Buffer): Promise<void>
   });
 }
 
+/** Unused tokens of one gate, by SHA-256 digest; each is accepted once. */
+class GateTokens {
+  private readonly issued = new Map<Buffer, number>();
+
+  issue(): string {
+    this.prune();
+    if (this.issued.size >= MAX_TOKENS) throw new GateTokenLimitError();
+    const token = randomBytes(TOKEN_BYTES).toString("base64url");
+    this.issued.set(createHash("sha256").update(token).digest(), Date.now() + TOKEN_TTL_MS);
+    return token;
+  }
+
+  /** Compares the presented token with every unused one in constant time and spends the match. */
+  consume(presented: Buffer): boolean {
+    this.prune();
+    const digest = createHash("sha256").update(presented).digest();
+    let found: Buffer | undefined;
+    for (const candidate of this.issued.keys()) {
+      if (timingSafeEqual(candidate, digest)) found = candidate;
+    }
+    if (!found) return false;
+    this.issued.delete(found);
+    return true;
+  }
+
+  clear(): void {
+    this.issued.clear();
+  }
+
+  private prune(): void {
+    const now = Date.now();
+    for (const [digest, expires] of this.issued) if (expires <= now) this.issued.delete(digest);
+  }
+}
+
 type CloseSession = () => Promise<void>;
 
+/**
+ * One child connection: its startup packet (one login and database, no options), its gate token
+ * as a cleartext password, then the gate's own SCRAM login upstream, then a byte relay.
+ */
 function forwardSession(
   client: Socket,
   options: PostgresGateOptions,
+  tokens: GateTokens,
   closed: () => void,
 ): CloseSession {
   let upstream: Socket | undefined;
+  let backendKey: Buffer | undefined;
   let closing: Promise<void> | undefined;
-  const backendKey = new BackendKey();
+  const abandon = new AbortController();
   const stop = () => {
     void close().catch(() => undefined);
   };
   const age = setTimeout(stop, MAX_AGE_MS);
-  const startup = setTimeout(stop, STARTUP_MS);
+  const auth = setTimeout(stop, AUTH_MS);
   age.unref();
-  startup.unref();
+  auth.unref();
   const close = () => {
     closing ??= Promise.resolve().then(async () => {
       clearTimeout(age);
-      clearTimeout(startup);
+      clearTimeout(auth);
+      abandon.abort();
       client.destroy();
       upstream?.destroy();
       try {
-        if (backendKey.captured) await cancelBackend(options.upstreamSocket, backendKey.captured);
+        if (backendKey) await cancelBackend(options.upstreamSocket, backendKey);
       } finally {
         closed();
       }
     });
     return closing;
   };
+  /** Sends the refusal, then reads to the child's end so the session closes when the child does. */
+  const refuse = (response: Buffer) => {
+    if (closing) return;
+    client.removeAllListeners("data");
+    client.end(response);
+    client.resume();
+  };
   client.once("close", stop);
   client.on("error", stop);
+  const login = (secret: GateSecret) =>
+    loginUpstream(options.upstreamSocket, options.login, options.database, secret, abandon.signal);
+  const authenticated = async () => {
+    const first = options.credential.current();
+    let result = await login(first);
+    if (result.kind === "refused" && result.code === INVALID_PASSWORD) {
+      // A rotation this replica has not seen yet: re-read the row once, current then pending.
+      const fresh = await options.credential.recover(first, async (candidate) => {
+        const probe = await login(candidate);
+        if (probe.kind === "ready") {
+          probe.socket.end(message("X", Buffer.alloc(0)));
+          return true;
+        }
+        if (probe.kind === "refused" && probe.code === INVALID_PASSWORD) return false;
+        throw new Error("PostgreSQL refused the upstream login");
+      });
+      if (fresh) result = await login(fresh);
+    }
+    if (closing) {
+      if (result.kind === "ready") result.socket.destroy();
+      return;
+    }
+    if (result.kind === "unsupported") {
+      refuse(
+        errorResponse(
+          "28000",
+          "The isolated PostgreSQL gate supports only SCRAM-SHA-256 authentication upstream",
+        ),
+      );
+      return;
+    }
+    if (result.kind === "refused") {
+      refuse(result.error);
+      return;
+    }
+    const server = result.socket;
+    upstream = server;
+    backendKey = result.backendKey;
+    clearTimeout(auth);
+    server.once("close", stop);
+    server.on("error", stop);
+    client.setTimeout(IDLE_MS, stop);
+    server.setTimeout(IDLE_MS, stop);
+    client.write(Buffer.concat([authentication(AUTH_OK), result.startup]));
+    server.pipe(client);
+    client.pipe(server);
+    client.resume();
+  };
+
   const packet = Buffer.alloc(STARTUP_BYTES);
   let used = 0;
   let expected: number | undefined;
+  const password = new MessageReader(MAX_PASSWORD_MESSAGE);
+  const receivePassword = (bytes: Buffer) => {
+    let next: ReturnType<MessageReader["next"]>;
+    try {
+      password.push(bytes);
+      next = password.next();
+    } catch {
+      return stop();
+    }
+    if (!next) return;
+    client.pause();
+    client.off("data", receivePassword);
+    // The child sends nothing else before AuthenticationOk.
+    if (next.type !== 112 || password.rest().length !== 0) return stop();
+    const end = next.body.indexOf(0);
+    if (end !== next.body.length - 1 || !tokens.consume(next.body.subarray(0, end))) {
+      return refuse(errorResponse("28000", "The isolated PostgreSQL gate refused the token"));
+    }
+    void authenticated().catch(stop);
+  };
   const receive = (bytes: Buffer) => {
     if (used + bytes.length > packet.length) return stop();
     bytes.copy(packet, used);
@@ -189,40 +589,29 @@ function forwardSession(
     if (used < expected) return;
     if (used !== expected || !isStartup(packet.subarray(0, used), options.login, options.database))
       return stop();
-    client.pause();
     client.off("data", receive);
-    const server = createConnection(options.upstreamSocket);
-    upstream = server;
-    server.once("close", stop);
-    server.on("error", stop);
-    server.once("connect", () => {
-      if (closing) return;
-      clearTimeout(startup);
-      client.setTimeout(IDLE_MS, stop);
-      server.setTimeout(IDLE_MS, stop);
-      const inspect = (chunk: Buffer) => {
-        if (backendKey.read(chunk)) server.off("data", inspect);
-      };
-      server.on("data", inspect);
-      server.write(startupPacket(options.login, options.database));
-      server.pipe(client);
-      client.pipe(server);
-    });
+    client.on("data", receivePassword);
+    client.write(authentication(AUTH_CLEARTEXT));
   };
   client.on("data", receive);
   return close;
 }
 
-/** The child gets a socket that permits only a single startup principal and database. */
+/**
+ * The child gets a socket that permits only a single startup principal and database. It proves
+ * itself with a single-use token of its own lane; the gate logs in upstream with the password the
+ * host holds, so the child never holds a database credential.
+ */
 export async function startPostgresGate(options: PostgresGateOptions): Promise<PostgresGate> {
   let socket: string | undefined;
   const sessions = new Set<CloseSession>();
+  const tokens = new GateTokens();
   const server = createServer((client) => {
     if (options.signal?.aborted || sessions.size >= MAX_CONNECTIONS) {
       client.destroy();
       return;
     }
-    const close = forwardSession(client, options, () => sessions.delete(close));
+    const close = forwardSession(client, options, tokens, () => sessions.delete(close));
     sessions.add(close);
   });
   server.maxConnections = MAX_CONNECTIONS;
@@ -233,6 +622,7 @@ export async function startPostgresGate(options: PostgresGateOptions): Promise<P
   const close = () => {
     stopping ??= (async () => {
       options.signal?.removeEventListener("abort", abort);
+      tokens.clear();
       const stopServer = new Promise<void>((resolve) => {
         if (server.listening) server.close(() => resolve());
         else resolve();
@@ -241,6 +631,11 @@ export async function startPostgresGate(options: PostgresGateOptions): Promise<P
       if (socket) await rm(socket, { force: true });
     })();
     return stopping;
+  };
+  const issueToken = () => {
+    if (stopping || options.signal?.aborted)
+      throw new Error("The isolated PostgreSQL gate is closed");
+    return tokens.issue();
   };
   const name = basename(options.upstreamSocket);
   const port = Number(SOCKET_NAME.exec(name)?.[1]);
@@ -269,7 +664,7 @@ export async function startPostgresGate(options: PostgresGateOptions): Promise<P
     await chmod(socket, 0o666);
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) throw new Error("PostgreSQL gate admission cancelled");
-    return { socket, close };
+    return { socket, issueToken, close };
   } catch {
     await close().catch(() => undefined);
     throw new Error("The isolated PostgreSQL gate could not be prepared");

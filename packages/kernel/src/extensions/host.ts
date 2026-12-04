@@ -142,7 +142,6 @@ import { IsolatedExtensionQuota, type IsolatedLanes } from "./isolated/lanes.js"
 import { IsolationObserver, OrgLabels, observeGrantEpochLag } from "./isolated/metrics.js";
 import { isolatedRevision } from "./isolated/revision.js";
 import { sweepExtensionSandboxOrphans } from "./isolated/sandbox.js";
-import { assertIsolatedDatabaseAuth } from "./isolated/split-auth.js";
 import {
   type ExtensionTier,
   publisherProofMissing,
@@ -2440,15 +2439,6 @@ export class ExtensionHost {
     }
     if (a.isolated) {
       try {
-        assertIsolatedDatabaseAuth(this.dbIdentity.mode);
-      } catch (error) {
-        return failSoft("setup_failed", error, {
-          action:
-            "Isolated extensions cannot run in split database mode yet; remove the extension or run with db.mode single.",
-          refuseDeclaration: true,
-        });
-      }
-      try {
         const identity = await this.dbIdentity.resolve(name);
         if (!identity.dedicated) {
           throw new Error("Isolated extension migrations require the dedicated login");
@@ -2965,6 +2955,8 @@ export class ExtensionHost {
           observer,
           section: spec.isolated.section,
           identity,
+          // the revision's gate follows rotations: the hint and the 28P01 path re-read the row
+          credentials: this.dbIdentity.mode === "split" ? this.dbCredentials(name) : undefined,
           sandbox: {
             engineUrl: isolation.engineUrl,
             image: isolation.image,

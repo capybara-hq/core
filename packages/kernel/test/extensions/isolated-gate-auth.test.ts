@@ -1,0 +1,268 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { createConnection, createServer, type Server, type Socket } from "node:net";
+import { join } from "node:path";
+import {
+  prepareRlsTestDb,
+  registerTestExtensionNames,
+  startTestPostgres,
+  TEST_MASTER_KEY,
+  type TestContainer,
+} from "@capybara-hq/testing";
+import { sql } from "kysely";
+import pg from "pg";
+import { afterAll, beforeAll, expect, it } from "vitest";
+import {
+  createKeyring,
+  generateExtensionDbPassword,
+  sealExtensionDbPassword,
+} from "../../src/ctx/secrets.js";
+import {
+  databaseOf,
+  type ExtensionDbIdentity,
+  extensionDbIdentity,
+  extensionDbLoginReader,
+} from "../../src/db/extension-db.js";
+import { createDb } from "../../src/db/pool.js";
+import { createChildSession } from "../../src/extensions/isolated/child-session.js";
+import { IsolatedDbCredential } from "../../src/extensions/isolated/gate-credential.js";
+import {
+  type PostgresGate,
+  startPostgresGate,
+} from "../../src/extensions/isolated/postgres-gate.js";
+import { runConfig } from "../helpers/runs.js";
+
+// The protocol half of "the isolated tier connects with a provisioned login and survives a
+// rotation": a real PostgreSQL 17, a login provisioned as a sealed `extension_db_logins` row,
+// the gate and the child session in this process. The sandbox around the child needs the Linux
+// isolation host (the isolation-load harness).
+const NAME = "isolated-gate-auth";
+const keyring = createKeyring(Buffer.from(TEST_MASTER_KEY, "base64"), []);
+const signal = new AbortController().signal;
+
+let postgres: TestContainer;
+let admin: ReturnType<typeof createDb>;
+let identity: ExtensionDbIdentity;
+let database: string;
+let root: string;
+let relay: Server;
+let gate: PostgresGate;
+let credential: IsolatedDbCredential;
+let childDir: string;
+const relayed = new Set<Socket>();
+const passwords: string[] = [];
+
+/** The upstream socket the deployment mounts: here a Unix socket relayed to the container's port. */
+async function startRelay(upstreamSocket: string, url: string): Promise<Server> {
+  const { hostname, port } = new URL(url);
+  const server = createServer((socket) => {
+    const tcp = createConnection({ host: hostname, port: Number(port) });
+    for (const end of [socket, tcp]) {
+      relayed.add(end);
+      end.once("close", () => relayed.delete(end));
+      end.on("error", () => {
+        socket.destroy();
+        tcp.destroy();
+      });
+    }
+    socket.pipe(tcp).pipe(socket);
+  });
+  server.listen(upstreamSocket);
+  await new Promise((resolve) => server.once("listening", resolve));
+  return server;
+}
+
+/** A connection as the child opens one: to its gate socket, a fresh lane token as the password. */
+function childClient(): pg.Client {
+  const client = new pg.Client({
+    host: childDir,
+    port: 5432,
+    user: credential.login,
+    database,
+    password: async () => gate.issueToken(),
+  });
+  client.on("error", () => {});
+  return client;
+}
+
+async function stageRevision(revision: number, password: string, pending = false) {
+  passwords.push(password);
+  const { sealed, masterKeyId } = sealExtensionDbPassword(
+    keyring,
+    { database, name: NAME, revision },
+    password,
+  );
+  await (pending
+    ? sql`update capybara.extension_db_logins set pending_revision = ${revision},
+        pending_master_key_id = ${masterKeyId}, pending_password_sealed = ${sealed}
+      where name = ${NAME}`
+    : sql`update capybara.extension_db_logins set password_revision = ${revision},
+        password_master_key_id = ${masterKeyId}, password_sealed = ${sealed},
+        pending_revision = null, pending_master_key_id = null, pending_password_sealed = null
+      where name = ${NAME}`
+  ).execute(admin);
+}
+
+/** `ALTER ROLE … PASSWORD`, as the reconcile does: open sessions stay, new logins need it. */
+async function setRolePassword(password: string) {
+  await sql`alter role ${sql.id(credential.login)} password ${sql.lit(password)}`.execute(admin);
+}
+
+beforeAll(async () => {
+  postgres = await startTestPostgres();
+  await registerTestExtensionNames([NAME]);
+  const db = await prepareRlsTestDb({
+    ...runConfig({ pg: postgres.url, redis: "redis://127.0.0.1:1" }).db,
+    rls: "enforce",
+  });
+  expect(db.mode).toBe("split");
+  database = databaseOf(db.url);
+  admin = createDb(postgres.url, 2);
+  identity = extensionDbIdentity(
+    { url: db.url, mode: "split" },
+    { rows: extensionDbLoginReader(admin), keyring },
+  );
+  const connection = await identity.resolve(NAME);
+  expect(connection.revision).toBe(1);
+  passwords.push(decodeURIComponent(new URL(connection.url).password));
+  credential = new IsolatedDbCredential(connection.login, connection, {
+    candidates: () => identity.candidates(NAME),
+  });
+  root = await mkdtemp("/tmp/cap-gate-auth-");
+  const upstreamSocket = join(root, ".s.PGSQL.5432");
+  relay = await startRelay(upstreamSocket, postgres.url);
+  gate = await startPostgresGate({
+    directory: root,
+    upstreamSocket,
+    login: connection.login,
+    database,
+    credential,
+  });
+  // the sandbox sees the gate socket as `<dir>/.s.PGSQL.5432`
+  childDir = join(root, "child");
+  await mkdir(childDir);
+  await symlink(gate.socket, join(childDir, ".s.PGSQL.5432"));
+});
+
+afterAll(async () => {
+  await gate?.close();
+  for (const socket of relayed) socket.destroy();
+  await new Promise<void>((resolve) => (relay ? relay.close(() => resolve()) : resolve()));
+  await admin?.destroy();
+  await postgres?.stop();
+  if (root) await rm(root, { recursive: true, force: true });
+});
+
+it("logs in upstream as the provisioned login for a child session that holds no password", async () => {
+  const pkg = join(root, "package");
+  await mkdir(pkg);
+  await writeFile(
+    join(pkg, "index.mjs"),
+    `export default {
+      name: ${JSON.stringify(NAME)}, version: "1.0.0", sdk: "*", provides: [],
+      permissions: { tools: ["backend"] },
+      setup(ctx) {
+        ctx.tools.register({ name: "backend", description: "Backend", inputSchema: {} }, async () => {
+          const row = await ctx.db
+            .selectNoFrom((eb) => [eb.fn("pg_backend_pid").as("pid")])
+            .executeTakeFirstOrThrow();
+          return row.pid;
+        });
+      },
+    };`,
+  );
+  const sent: { method: string; payload: unknown }[] = [];
+  const session = createChildSession(
+    pkg,
+    async (method, payload) => {
+      sent.push({ method, payload });
+      if (method === "gate.token") return gate.issueToken();
+      throw new Error(`Unexpected broker call ${method}`);
+    },
+    { postgresDir: childDir },
+  );
+  const init = {
+    entry: "index.mjs",
+    nonce: "lane-nonce",
+    mode: "org",
+    orgId: randomUUID(),
+    db: {
+      login: credential.login,
+      url: `postgresql://${credential.login}@localhost:5432/${database}?host=${encodeURIComponent(childDir)}`,
+    },
+    rls: "enforce",
+  };
+  try {
+    await session.handle("initialize", init, signal);
+    const invoke = (invocation: string) =>
+      session.handle("invoke", { callback: "tool:backend", invocation, args: [{}, {}] }, signal);
+    expect(await invoke("call-1")).toEqual(expect.any(Number));
+    expect(sent.map(({ method }) => method)).toEqual(["gate.token"]);
+    expect(sent[0]?.payload).toEqual({ invocation: "call-1", args: [] });
+    // nothing the child received or sent names a database password
+    const seen = JSON.stringify({ init, sent });
+    for (const password of passwords) expect(seen).not.toContain(password);
+  } finally {
+    await session.close();
+  }
+  const client = childClient();
+  try {
+    await client.connect();
+    const { rows } = await client.query("select current_user as login");
+    expect(rows).toEqual([{ login: credential.login }]);
+  } finally {
+    await client.end();
+  }
+});
+
+it("keeps the lane working across a rotation: new logins use it, an open one finishes", async () => {
+  const open = childClient();
+  await open.connect();
+  const before = (await open.query("select pg_backend_pid() as pid")).rows[0]?.pid;
+  try {
+    // the hint path: the promoted revision reaches the gate's credential
+    const second = generateExtensionDbPassword();
+    await setRolePassword(second);
+    await stageRevision(2, second);
+    await credential.refresh(2);
+    expect(credential.revision).toBe(2);
+    const rotated = childClient();
+    try {
+      await rotated.connect();
+      expect((await rotated.query("select current_user as login")).rows).toEqual([
+        { login: credential.login },
+      ]);
+    } finally {
+      await rotated.end();
+    }
+
+    // the 28P01 path: a rotation in progress that this replica missed (current 2, pending 3)
+    const third = generateExtensionDbPassword();
+    await setRolePassword(third);
+    await stageRevision(3, third, true);
+    const recovered = childClient();
+    try {
+      await recovered.connect();
+      expect(credential.revision).toBe(3);
+    } finally {
+      await recovered.end();
+    }
+
+    // neither password authenticates: PostgreSQL's refusal reaches the child, no password with it
+    await setRolePassword(generateExtensionDbPassword());
+    const refused = childClient();
+    const error = await refused.connect().then(
+      () => undefined,
+      (failure: unknown) => failure,
+    );
+    await refused.end().catch(() => {});
+    expect(error).toMatchObject({ code: "28P01" });
+    for (const password of passwords)
+      expect(String((error as Error).message)).not.toContain(password);
+
+    // the session opened before the rotations is still the same backend and still works
+    expect((await open.query("select pg_backend_pid() as pid")).rows[0]?.pid).toBe(before);
+  } finally {
+    await open.end();
+  }
+});

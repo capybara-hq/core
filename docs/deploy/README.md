@@ -981,9 +981,11 @@ Set these fields on the serving roles through the deployment override.
 For a local declaration, set `extensions` to the intentionally packaged `.tgz` paths or file URLs.
 The kernel captures the archive bytes and stages reviewed files in its digest-addressed package cache.
 
-Isolated extensions need a dedicated database login, which only split mode gives. Until the
-isolated gate authenticates to PostgreSQL for the child, split mode refuses them (`isolated_auth`),
-so third-party code remains unavailable. Without a healthy supervisor or a verified dedicated
+Isolated extensions need a dedicated database login, which only split mode gives. The sandbox
+never holds that login's password: the child authenticates to its lane's gate with a single-use
+token from the kernel, and the gate logs in to PostgreSQL by SCRAM-SHA-256 with the sealed
+password, following rotations. The upstream socket must ask for SCRAM-SHA-256; the gate refuses
+trust, password, MD5 and other methods. Without a healthy supervisor or a verified dedicated
 database identity it remains unavailable too. The bundled bootstrap pins and verified official marketplace packages run through
 the existing trusted path. An approved policy remains required even when its extension cannot
 activate. A newly enabled policy denies protected calls during the extension's cold isolated
