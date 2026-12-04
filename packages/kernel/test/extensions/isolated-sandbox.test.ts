@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  ExtensionSandboxCapacityError,
   ExtensionSandboxUnconfirmedCleanupError,
   startExtensionSandbox,
   sweepExtensionSandboxOrphans,
@@ -29,6 +30,7 @@ let options: Record<string, unknown>;
 let securityOptions: string[];
 let imageVolumes: Record<string, object> | null;
 let createWarning: string[];
+let atCapacity: boolean;
 let unsuccessfulRemovals: number;
 let loseStart: boolean;
 let containers: object[];
@@ -54,6 +56,7 @@ beforeEach(async () => {
   securityOptions = ["name=userns", "name=seccomp,profile=builtin", "name=cgroupns"];
   imageVolumes = null;
   createWarning = [];
+  atCapacity = false;
   unsuccessfulRemovals = 0;
   loseStart = false;
   containers = [];
@@ -86,7 +89,15 @@ beforeEach(async () => {
       for await (const chunk of req) chunks.push(chunk as Buffer);
       options = JSON.parse(Buffer.concat(chunks).toString());
       if (loseStart) res.destroy();
-      else if (createWarning.length) res.writeHead(502).end();
+      else if (atCapacity) {
+        res.writeHead(503, { "Content-Type": "application/json" }).end(
+          JSON.stringify({
+            code: "extension_sandbox_capacity",
+            limit: 256,
+            kind: "vaults",
+          }),
+        );
+      } else if (createWarning.length) res.writeHead(502).end();
       else res.writeHead(201).end(JSON.stringify({ Id: ID }));
     } else if (req.method === "DELETE") {
       if (unsuccessfulRemovals > 0) {
@@ -140,6 +151,15 @@ const start = (db = true) =>
   });
 
 describe("isolated extension OCI runner", () => {
+  it("reports when the extension sandbox vault capacity is reached", async () => {
+    atCapacity = true;
+    await expect(start()).rejects.toMatchObject({
+      name: ExtensionSandboxCapacityError.name,
+      message: "Extension sandbox capacity reached (256)",
+    });
+    expect(requests.some((entry) => entry.startsWith("ATTACH"))).toBe(false);
+  });
+
   it("refuses a daemon without a user namespace before creating any container", async () => {
     securityOptions = ["name=seccomp,profile=builtin", "name=cgroupns"];
     await expect(start()).rejects.toThrow(/isolation/);

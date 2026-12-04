@@ -12,7 +12,9 @@ import {
   ATTACH_QUERY,
   CONTAINER_ID,
   EXTENSION_ENGINE_API,
+  EXTENSION_ENGINE_CAPACITY_CODE,
   EXTENSION_ENGINE_OWNER_HEADER,
+  extensionEngineCapacityMessage,
   OWNER_ID,
   OWNER_LABEL,
   SANDBOX_LABEL,
@@ -53,7 +55,11 @@ export interface ExtensionSandbox {
 }
 
 export class ExtensionSandboxError extends Error {
-  override readonly name = "ExtensionSandboxError";
+  override readonly name: string = "ExtensionSandboxError";
+}
+
+export class ExtensionSandboxCapacityError extends ExtensionSandboxError {
+  override readonly name = "ExtensionSandboxCapacityError";
 }
 
 /** The daemon may have accepted create or start before its response arrived. */
@@ -112,7 +118,12 @@ class Engine {
           },
         },
         (res) => {
-          if (!status.includes(res.statusCode ?? 0)) {
+          const capacity =
+            res.statusCode === 503 &&
+            method === "POST" &&
+            path.startsWith("/containers/create?name=") &&
+            res.headers["content-type"] === "application/json";
+          if (!capacity && !status.includes(res.statusCode ?? 0)) {
             res.destroy();
             fail();
             return;
@@ -129,9 +140,21 @@ class Engine {
           });
           res.on("end", () => {
             try {
-              resolve(
-                (length === 0 ? undefined : JSON.parse(Buffer.concat(chunks).toString())) as T,
-              );
+              const reply = length === 0 ? undefined : JSON.parse(Buffer.concat(chunks).toString());
+              if (capacity) {
+                if (
+                  reply?.code === EXTENSION_ENGINE_CAPACITY_CODE &&
+                  (reply.kind === "vaults" || reply.kind === "launches") &&
+                  Number.isSafeInteger(reply.limit) &&
+                  reply.limit > 0
+                ) {
+                  reject(
+                    new ExtensionSandboxCapacityError(
+                      extensionEngineCapacityMessage(reply.kind, reply.limit),
+                    ),
+                  );
+                } else fail();
+              } else resolve(reply as T);
             } catch {
               fail();
             }
@@ -439,7 +462,7 @@ export async function startExtensionSandbox(
     };
   } catch (error) {
     channel?.destroy();
-    if (!launching) throw error;
+    if (!launching || error instanceof ExtensionSandboxCapacityError) throw error;
     try {
       await engine.remove(name);
     } catch {

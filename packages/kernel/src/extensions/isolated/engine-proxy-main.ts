@@ -33,4 +33,4 @@ if (
     "The extension Engine guard requires a socket, immutable image ID and a real staging and bind directory",
   );
 }
-createEngineProxy({ socket, image, stateDirectory }).listen(2376);
+(await createEngineProxy({ socket, image, stateDirectory })).listen(2376);
