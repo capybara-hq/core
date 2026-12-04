@@ -29,8 +29,8 @@ export function setupRouteOf(pathname: string): "outside" | "home" | "step" | "r
     under(pathname, "/connectors") ||
     under(pathname, "/skills") ||
     under(pathname, "/devices") ||
-    // connecting a channel needs its extension switched on (扩展), and creating one opens its page
-    pathname === "/extensions" ||
+    // connecting a channel needs its extension switched on (插件 → 扩展), and creating one opens
+    // its page
     under(pathname, "/channels") ||
     under(pathname, "/agents") ||
     under(pathname, "/plugins") ||

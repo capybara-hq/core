@@ -75,6 +75,11 @@ const nextConfig = {
     // `/chat` (exactly; `/chat/<id>` stays) moves there for good. The query passes through.
     { source: "/chat", destination: "/", permanent: true },
     { source: "/:locale(zh|en)/apps/new", destination: "/:locale/apps/install", permanent: false },
+    // The org's Extensions page became the Extension tab of the one Plugins surface (org usability
+    // spec): the old page moves there for good, with its query; an old `#plugin=<name>` link
+    // keeps its hash and the Plugins page goes on to that extension's tab.
+    { source: "/extensions", destination: "/plugins", permanent: true },
+    { source: "/:locale(zh|en)/extensions", destination: "/:locale/plugins", permanent: true },
     // Personal settings moved from /settings/* to /account/* (old links, bookmarks, return URLs)
     ...["connections", "grants", "identities"].flatMap((page) => [
       { source: `/settings/${page}`, destination: `/account/${page}`, permanent: true },

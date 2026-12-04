@@ -146,7 +146,6 @@ export function isOnboardingDestination(pathname: string): boolean {
   return (
     Object.values(OPTIONAL_STEPS).some((step) => under(pathname, step.href)) ||
     under(pathname, "/channels") ||
-    under(pathname, "/extensions") ||
     under(pathname, "/plugins")
   );
 }
