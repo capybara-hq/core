@@ -816,7 +816,7 @@ export function inboundModeFields(schema: JsonSchema): Record<string, ChannelInb
  * (or with a malformed one). Pure: the web groups an extension page's fields into capability
  * sections with it (multi-capability extension pages spec §6).
  */
-export function fieldCapabilities(schema: JsonSchema): Record<string, string[]> {
+export function fieldExtensionPoints(schema: JsonSchema): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const [key, node] of Object.entries(properties(schema))) {
     const hints = isObj(node) ? node["x-ui"] : undefined;

@@ -5,7 +5,7 @@ import {
   CONFIG_UI_LIMITS,
   type ConfigUiHints,
   configJsonSchema,
-  fieldCapabilities,
+  fieldExtensionPoints,
   inboundModeFields,
   isSecret,
   type JsonSchema,
@@ -773,14 +773,14 @@ describe("capability (multi-capability extension pages spec §6)", () => {
     ]);
   });
 
-  it("fieldCapabilities groups keys", () => {
-    expect(fieldCapabilities(configJsonSchema(slack))).toEqual({
+  it("fieldExtensionPoints groups keys", () => {
+    expect(fieldExtensionPoints(configJsonSchema(slack))).toEqual({
       apiUrl: ["channel@1", "directory@1"],
       clientId: ["identity-source@1"],
       clientSecret: ["identity-source@1"],
       directory: ["directory@1"],
       plain: [],
     });
-    expect(fieldCapabilities(configJsonSchema(z.object({})))).toEqual({});
+    expect(fieldExtensionPoints(configJsonSchema(z.object({})))).toEqual({});
   });
 });

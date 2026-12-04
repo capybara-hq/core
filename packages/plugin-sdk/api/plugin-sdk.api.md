@@ -2422,7 +2422,7 @@ export interface ExternalIdentity {
 export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded";
 
 // @public
-export function fieldCapabilities(schema: JsonSchema): Record<string, string[]>;
+export function fieldExtensionPoints(schema: JsonSchema): Record<string, string[]>;
 
 // @public
 export const FILE_PREVIEW_EXTENSION_POINT = "file-preview@1";
