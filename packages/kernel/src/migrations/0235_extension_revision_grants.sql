@@ -75,6 +75,10 @@ CREATE TABLE IF NOT EXISTS extension_revision_grants (
   retired_forcing jsonb NOT NULL DEFAULT '{}'
     CHECK (jsonb_typeof(retired_forcing) = 'object'
       AND retired_forcing - 'server' - 'browser' - 'device' = '{}'::jsonb),
+  -- A retired forcing key is one of its realm's own.
+  CHECK (coalesce(realms -> 'server', '[]') @> coalesce(retired_forcing -> 'server', '[]')
+    AND coalesce(realms -> 'browser', '[]') @> coalesce(retired_forcing -> 'browser', '[]')
+    AND coalesce(realms -> 'device', '[]') @> coalesce(retired_forcing -> 'device', '[]')),
   CHECK (state <> 'approved' OR disabled_keys = '[]'::jsonb),
   CHECK (state <> 'partially_revoked' OR disabled_keys <> '[]'::jsonb),
   approved_by text REFERENCES accounts(id) ON DELETE SET NULL,

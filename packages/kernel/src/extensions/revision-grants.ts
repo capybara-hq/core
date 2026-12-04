@@ -469,7 +469,11 @@ export class ExtensionRevisionGrants {
     return this.update(row, actor, { state: "retired" });
   }
 
-  /** Retires keys of a live grant that are no longer needed; the grant stays live. */
+  /**
+   * Retires keys of a live grant that are no longer needed; the grant stays live. Retiring every
+   * key leaves an approved revision with an empty surface, which is valid: a package may declare
+   * no permissions at all. Retire the whole grant with {@link retire} when the revision goes.
+   */
   @Transactional()
   async retireKeys(
     revision: RevisionIdentity,

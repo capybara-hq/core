@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prepareRlsTestDb, startTestPostgres, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
@@ -33,6 +33,7 @@ import { databaseHandles } from "../helpers/database.js";
 let pgc: TestContainer;
 let raw: ReturnType<typeof createDb>;
 let grants: ExtensionRevisionGrants;
+let txHost: ReturnType<typeof databaseHandles>["txHost"];
 
 const hex = (seed: string) => createHash("sha512").update(seed).digest("hex");
 const revision = (plugin: string, version: string): RevisionIdentity => ({
@@ -84,6 +85,14 @@ const readEpoch = async (db: Parameters<ReturnType<typeof sql>["execute"]>[0]) =
       }>`SELECT epoch::text AS epoch FROM capybara.extension_grant_epoch`.execute(db)
     ).rows[0]?.epoch ?? "0",
   );
+/** Sessions of this database matching a pg_stat_activity condition. */
+const sessions = async (condition: string) =>
+  Number(
+    (
+      await sql<{ count: string }>`SELECT count(*)::text AS count FROM pg_stat_activity
+        WHERE datname = current_database() AND ${sql.raw(condition)}`.execute(raw)
+    ).rows[0]?.count ?? 0,
+  );
 const moved = async (write: () => Promise<unknown>) => {
   const before = await readEpoch(raw);
   await write();
@@ -96,6 +105,7 @@ beforeAll(async () => {
   raw = createDb(pgc.url, 4);
   const handles = databaseHandles(raw, createLogger("error"));
   grants = new ExtensionRevisionGrants(handles.db, handles.txHost);
+  txHost = handles.txHost;
   await sql`INSERT INTO capybara.accounts (id, display_name)
     VALUES ('admin', 'Admin'), ('leaver', 'Leaver')`.execute(raw);
   await sql`INSERT INTO capybara.orgs (id, slug, name)
@@ -159,20 +169,36 @@ describe("record and read", () => {
     });
   });
 
-  it("records concurrently from two transactions with one winner and the same outcome", async () => {
-    const rev = revision("racing", "1.0.0");
-    const [a, b] = await Promise.all([grants.record(grant(rev)), grants.record(grant(rev))]);
-    expect(a).toEqual(b);
-    expect(await grants.history(rev)).toHaveLength(1);
-    const other = revision("racing", "2.0.0");
-    const results = await Promise.allSettled([
-      grants.record(grant(other, { reviewHash: "one" })),
-      grants.record(grant(other, { reviewHash: "two" })),
-    ]);
-    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
-    expect(results.find((r) => r.status === "rejected")).toMatchObject({
-      reason: { code: "conflict" },
+  it.each([
+    ["the same review: both get the winner's grant", "review-1.0.0", "fulfilled"],
+    ["another review: the loser gets a typed conflict", "other-review", "rejected"],
+  ])("records concurrently with %s", async (_name, secondReview, outcome) => {
+    const rev = revision(`racing-${outcome}`, "1.0.0");
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      release = resolve;
     });
+    // The first transaction inserts and stays open, so the second really waits on its row.
+    const first = txHost.run(async () => {
+      const recorded = await grants.record(grant(rev));
+      await barrier;
+      return recorded;
+    });
+    await vi.waitFor(async () =>
+      expect(await sessions("state = 'idle in transaction'")).toBeGreaterThan(0),
+    );
+    const second = grants.record(grant(rev, { reviewHash: secondReview }));
+    second.catch(() => {});
+    await vi.waitFor(async () =>
+      expect(await sessions("wait_event_type = 'Lock'")).toBeGreaterThan(0),
+    );
+    release();
+    const winner = await first;
+    const [result] = await Promise.allSettled([second]);
+    expect(result?.status).toBe(outcome);
+    if (result?.status === "fulfilled") expect(result.value).toEqual(winner);
+    else expect(result?.reason).toMatchObject({ code: "conflict" });
+    expect(await grants.history(rev)).toHaveLength(1);
   });
 
   it("digests purposes independently of row order, and a changed string changes the digest", () => {
@@ -336,6 +362,10 @@ describe("state transitions", () => {
     await expect(
       sql`UPDATE capybara.extension_revision_grants SET state = 'partially_revoked',
         disabled_keys = '["not-a-key"]' WHERE plugin = 'constraint'`.execute(raw),
+    ).rejects.toThrow(/check constraint/);
+    await expect(
+      sql`UPDATE capybara.extension_revision_grants SET retired_forcing = '{"server": ["x"]}'
+        WHERE plugin = 'constraint'`.execute(raw),
     ).rejects.toThrow(/check constraint/);
     await expect(
       sql`UPDATE capybara.extension_revision_grants SET realms = '{"kernel": ["x"]}'
