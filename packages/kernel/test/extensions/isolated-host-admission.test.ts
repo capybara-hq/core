@@ -87,23 +87,31 @@ throw new Error("The fixture must be supervised before execution");`,
       }),
     );
     const seen: string[] = [];
-    await expect(
-      startKernelApp(
-        runConfig(
-          { pg: postgres.url, redis: redis.url },
-          {
-            extensions: [archive],
-            extensionHost: { dir: join(root, "cache") },
-            roles: ["api"],
-          },
+    const config = runConfig(
+      { pg: postgres.url, redis: redis.url },
+      {
+        extensions: [archive],
+        extensionHost: { dir: join(root, "cache") },
+        roles: ["api"],
+      },
+    );
+    for (const _ of [1, 2]) {
+      await expect(
+        startKernelApp(
+          config,
+          { env: {}, logger: createLogger("warn", { write: (line) => seen.push(line) }) },
+          { signals: new EventEmitter() },
         ),
-        { env: {}, logger: createLogger("warn", { write: (line) => seen.push(line) }) },
-        { signals: new EventEmitter() },
-      ),
-    ).rejects.toThrow(`Configured extension ${name} was refused`);
-    expect(
-      seen.some((line) => line.includes("isolated extension supervisor is not configured")),
-    ).toBe(true);
+      ).rejects.toThrow(`Configured extension ${name} was refused`);
+    }
+    const messages = seen.filter((line) => line.includes("Extension revision refused"));
+    expect(messages).toHaveLength(1);
+    expect(JSON.parse(messages[0] as string)).toMatchObject({
+      plugin: name,
+      detail: "The isolated extension supervisor is not configured",
+      action: expect.stringContaining("extensionHost.isolation"),
+    });
+    expect(messages[0]).not.toContain(root);
     await expect(readFile(evaluated)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     await Promise.all([postgres.stop(), redis.stop(), rm(root, { recursive: true, force: true })]);

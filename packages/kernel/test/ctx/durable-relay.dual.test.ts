@@ -19,9 +19,11 @@ import {
   EXTENSION_QUEUE_EFFECT_JOB,
 } from "../../src/ctx/durable-job.js";
 import { ExtensionEffectKeys } from "../../src/ctx/durable-keys.js";
+import { ExtensionEffectRelay } from "../../src/ctx/durable-relay.js";
 import { pluginSchemaName } from "../../src/db/extension-db.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import {
   EXTENSION_EFFECT_HANDOFF,
@@ -464,7 +466,56 @@ it("records terminal cancellations for staged and queued effects when their org 
   expect(JSON.stringify(terminal)).not.toContain(BODY);
 });
 
-it("reports a missing handoff table on the relay replica and clears the fault after recovery", async () => {
+it("keeps scanning owed effects on a replica where the extension was unloaded", async () => {
+  const { id } = await stage();
+  // Simulate a table created by an older replica without an inventory record.
+  await db
+    .deleteFrom("extension_handoff_tables")
+    .where("schema_name", "=", pluginSchemaName(PLUGIN))
+    .execute();
+  const host = b.app.get(ExtensionHost);
+  expect(await host.unload(PLUGIN)).toContain(PLUGIN);
+  try {
+    await tick(b);
+    expect(await handoffs()).toContainEqual(
+      expect.objectContaining({
+        id,
+        attempts: 1,
+        last_error: expect.stringContaining("extension_unavailable"),
+      }),
+    );
+  } finally {
+    await host.reload(PLUGIN);
+  }
+  await sql`update ${source()} set next_attempt_at = now() where id = ${id}`.execute(raw);
+  await tick(a);
+  expect(await handoffs()).toEqual([]);
+  expect(await visibleItems()).toHaveLength(1);
+});
+
+it("ignores a claimed name whose handoff has never been provisioned", async () => {
+  const plugin = "unprovisioned-extension";
+  const log = a.app.get(ExtensionEffectRelay).log;
+  const warn = vi.spyOn(log, "warn");
+  const error = vi.spyOn(log, "error");
+  try {
+    await db
+      .insertInto("extension_name_owners")
+      .values({ name: plugin, package_name: plugin })
+      .execute();
+    await tick(a);
+    expect([...warn.mock.calls, ...error.mock.calls]).not.toContainEqual([
+      expect.any(String),
+      expect.objectContaining({ plugin }),
+    ]);
+  } finally {
+    warn.mockRestore();
+    error.mockRestore();
+    await db.deleteFrom("extension_name_owners").where("name", "=", plugin).execute();
+  }
+});
+
+it("reports a missing handoff once across replicas and clears the fault after recovery", async () => {
   const { id } = await stage();
   const renamed = "_temporarily_unavailable_handoff";
   const detail = "handoff_missing: The extension handoff table is missing";
@@ -474,17 +525,25 @@ it("reports a missing handoff table on the relay replica and clears the fault af
       .select("detail")
       .where("plugin", "=", PLUGIN)
       .execute();
+  const first = vi.spyOn(a.app.get(ExtensionEffectRelay).log, "error");
+  const second = vi.spyOn(b.app.get(ExtensionEffectRelay).log, "error");
   await sql`alter table ${source()} rename to ${sql.id(renamed)}`.execute(raw);
   try {
+    await tick(a);
     await tick(b);
+    await tick(a);
     expect(await reports()).toContainEqual({ detail });
-    expect(await visibleItems()).toEqual([]);
+    const faults = [...first.mock.calls, ...second.mock.calls].filter(
+      ([message]) => message === "Extension handoff health fault",
+    );
+    expect(faults).toHaveLength(1);
   } finally {
+    first.mockRestore();
+    second.mockRestore();
     const survivor = sql.table(`${pluginSchemaName(PLUGIN)}.${renamed}`);
     await sql`alter table ${survivor} rename to ${sql.id(EXTENSION_EFFECT_HANDOFF)}`.execute(raw);
   }
-
-  expect(await handoffs()).toMatchObject([{ id }]);
+  expect((await handoffs()).map((row) => row.id)).toEqual([id]);
   await tick(b);
   expect(await reports()).not.toContainEqual({ detail });
   expect(await handoffs()).toEqual([]);

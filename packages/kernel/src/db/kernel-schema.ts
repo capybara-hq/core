@@ -1837,6 +1837,16 @@ export interface ExtensionRevisionGrantOrgsTable {
   org_id: string;
 }
 
+export interface ExtensionHandoffTablesTable {
+  schema_name: string;
+  missing: Generated<boolean>;
+}
+
+export interface ExtensionAdmissionRefusalsTable {
+  plugin: string;
+  sha256: string;
+}
+
 /** Which npm package owns an extension name (Ruling P3): written on first install, kept on uninstall. */
 export interface ExtensionNameOwnersTable {
   name: string;
@@ -2550,6 +2560,8 @@ export interface KernelDatabase {
   extension_replica_status: ExtensionReplicaStatusTable;
   extension_grant_epoch: ExtensionGrantEpochTable;
   extension_name_owners: ExtensionNameOwnersTable;
+  extension_handoff_tables: ExtensionHandoffTablesTable;
+  extension_admission_refusals: ExtensionAdmissionRefusalsTable;
   extension_deployment_configs: ExtensionDeploymentConfigsTable;
   catalog_items: CatalogItemsTable;
   catalog_item_versions: CatalogItemVersionsTable;

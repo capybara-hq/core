@@ -415,6 +415,12 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
         await sql`grant create on database ${sql.id(identity.name)} to ${sql.id(legacyLogin)}`.execute(
           admin,
         );
+        // The fixture database already uses split roles. Give its synthetic old kernel login
+        // just enough access to register the handoff it creates with the current helper.
+        await sql`grant usage on schema capybara to ${sql.id(legacyLogin)}`.execute(admin);
+        await sql`grant insert on capybara.extension_handoff_tables to ${sql.id(legacyLogin)}`.execute(
+          admin,
+        );
         await ensureLocalExtensionHandoff(legacy, connection, schema, undefined);
         await sql`insert into ${table} (id, envelope, attempts)
         values (${id}, ${JSON.stringify(envelope)}::jsonb, 2)`.execute(legacy);
@@ -492,6 +498,13 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
         await sql`revoke create on database ${sql.id(identity.name)} from ${sql.id(legacyLogin)}`.execute(
           admin,
         );
+        await sql`delete from capybara.extension_handoff_tables where schema_name = ${schema}`.execute(
+          admin,
+        );
+        await sql`revoke insert on capybara.extension_handoff_tables from ${sql.id(legacyLogin)}`.execute(
+          admin,
+        );
+        await sql`revoke usage on schema capybara from ${sql.id(legacyLogin)}`.execute(admin);
         await sql`drop role ${sql.id(legacyLogin)}`.execute(admin);
       }
     },

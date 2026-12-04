@@ -1142,6 +1142,12 @@ export class ExtensionHost {
       try {
         assertIsolatedSection(isolated.section);
       } catch (cause) {
+        await this.reportAdmissionRefusal(
+          manifest.name,
+          isolated.digest,
+          errMsg(cause),
+          "Install a revision that declares supported isolated capabilities and configuration.",
+        );
         throw new Error(`Configured extension ${manifest.name} was refused: ${errMsg(cause)}`, {
           cause,
         });
@@ -1458,16 +1464,22 @@ export class ExtensionHost {
 
     for (const d of desired) {
       const detail = rejected.get(d.name);
-      if (detail)
-        await this.writeStatus({
-          plugin: d.name,
-          version: d.version,
-          sha256: d.sha256,
-          source: "install",
-          state: "failed",
-          reason: "import_failed",
-          detail,
-        });
+      if (!detail) continue;
+      await this.reportAdmissionRefusal(
+        d.name,
+        d.sha256,
+        detail,
+        "Review the plugin revision and install a package eligible for this deployment.",
+      );
+      await this.writeStatus({
+        plugin: d.name,
+        version: d.version,
+        sha256: d.sha256,
+        source: "install",
+        state: "failed",
+        reason: "import_failed",
+        detail,
+      });
     }
 
     const candidates: InstallCandidate[] = [];
@@ -1486,9 +1498,16 @@ export class ExtensionHost {
         try {
           verified = await this.tierOf(loader, d, true);
         } catch {
-          this.log.warn("Extension revision integrity could not be verified", { plugin: d.name });
+          // The refusal below reports the failed integrity check without logging verifier internals.
         }
         if (verified !== "trusted") {
+          const detail = "The trusted extension package did not match its verified integrity";
+          await this.reportAdmissionRefusal(
+            d.name,
+            d.sha256,
+            detail,
+            "Check publisher verification and reimport the verified package.",
+          );
           await this.writeStatus({
             plugin: d.name,
             version: d.version,
@@ -1496,7 +1515,7 @@ export class ExtensionHost {
             source: "install",
             state: "failed",
             reason: "sha_mismatch",
-            detail: "The trusted extension package did not match its verified integrity",
+            detail,
           });
           continue;
         }
@@ -1753,6 +1772,28 @@ export class ExtensionHost {
   /**
    * 安装记录加载失败的 error 日志：每个周期都会重试，同一个包、同一个原因只记一次（状态行每次照写）。
    */
+  private async reportAdmissionRefusal(
+    plugin: string,
+    sha256: string,
+    detail: string,
+    action: string,
+  ): Promise<void> {
+    const recorded = await kernelDb(this.deps.db)
+      .insertInto("extension_admission_refusals")
+      .values({ plugin, sha256 })
+      .onConflict((conflict) => conflict.doNothing())
+      .returning("plugin")
+      .executeTakeFirst();
+    if (recorded) {
+      this.log.error("Extension revision refused", {
+        plugin,
+        sha256,
+        detail: this.log.redact(detail).slice(0, 500),
+        action,
+      });
+    }
+  }
+
   private logFailure(
     plugin: string,
     sha256: string | null,
@@ -1995,11 +2036,16 @@ export class ExtensionHost {
     const failSoft = async (
       reason: InstallFailureReason,
       e: unknown,
-      refusedDeclaration = false,
+      admission?: { action: string; refuseDeclaration?: boolean },
     ): Promise<undefined> => {
-      this.logFailure(name, a.sha256, reason, e, { version: manifest.version });
-      await this.writeStatus({ ...base, state: "failed", reason, detail: errMsg(e) });
-      if (a.fatal && a.isolated && refusedDeclaration) {
+      const detail = errMsg(e);
+      if (admission && a.sha256) {
+        await this.reportAdmissionRefusal(name, a.sha256, detail, admission.action);
+      } else {
+        this.logFailure(name, a.sha256, reason, e, { version: manifest.version });
+      }
+      await this.writeStatus({ ...base, state: "failed", reason, detail });
+      if (a.fatal && a.isolated && admission?.refuseDeclaration) {
         throw new Error(`Configured extension ${name} was refused: ${errMsg(e)}`, { cause: e });
       }
       if (a.isolated) retryLater();
@@ -2022,7 +2068,11 @@ export class ExtensionHost {
         assertIsolatedSection(a.isolated.section);
         manifest = isolatedManifestOf(a.isolated.section);
       } catch (error) {
-        return failSoft("import_failed", error, true);
+        return failSoft("import_failed", error, {
+          action:
+            "Install a revision that declares supported isolated capabilities and configuration.",
+          refuseDeclaration: true,
+        });
       }
     }
     const schema = manifest.config?.deployment;
@@ -2132,7 +2182,10 @@ export class ExtensionHost {
       return failSoft(
         "setup_failed",
         new Error("The isolated extension supervisor is not configured"),
-        true,
+        {
+          action: "Configure extensionHost.isolation and restart the replica.",
+          refuseDeclaration: true,
+        },
       );
     }
     if (a.isolated) {
@@ -2145,6 +2198,7 @@ export class ExtensionHost {
         return failSoft(
           "migration_failed",
           new Error("The isolated extension has no dedicated database identity"),
+          { action: "Provision the extension database login with capybara migrate." },
         );
       }
     }
