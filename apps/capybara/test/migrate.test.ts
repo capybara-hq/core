@@ -1,4 +1,7 @@
-import { createDb, createLogger } from "@capybara-hq/kernel";
+import { copyFileSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createDb, createLogger, KERNEL_MIGRATIONS_DIR, migrate } from "@capybara-hq/kernel";
 import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { queryServerVersion, runMigrate } from "../src/commands/migrate.js";
@@ -88,4 +91,77 @@ describe("capybara migrate: PostgreSQL version check", () => {
     expect(v.num).toBeGreaterThanOrEqual(150_000);
     expect(v.text).toMatch(/^\d+/);
   }, 120_000);
+});
+
+it("stops a populated pre-0215 upgrade before applying migrations and accepts backfilled events", async () => {
+  const pg = await freshPg();
+  const db = createDb(pg.url, 1);
+  const earlier = mkdtempSync(join(tmpdir(), "capybara-event-org-upgrade-"));
+  try {
+    const files = readdirSync(KERNEL_MIGRATIONS_DIR).filter((name) => name.endsWith(".sql"));
+    const copyBefore = (until: string) => {
+      for (const name of files.filter((name) => name < until)) {
+        copyFileSync(join(KERNEL_MIGRATIONS_DIR, name), join(earlier, name));
+      }
+    };
+    copyBefore("0215");
+    await migrate(pg.url, { schema: "capybara", dir: earlier });
+    const schema = db.withSchema("capybara");
+    await schema.insertInto("accounts").values({ id: "owner", display_name: "Owner" }).execute();
+    await schema.insertInto("orgs").values({ id: "org", slug: "org", name: "Org" }).execute();
+    await schema
+      .insertInto("agents")
+      .values({
+        id: "agent",
+        org_id: "org",
+        owner_account_id: "owner",
+        visibility: "org",
+        current_version: 1,
+      })
+      .execute();
+    await schema
+      .insertInto("conversations")
+      .values({
+        id: "conv",
+        org_id: "org",
+        agent_id: "agent",
+        account_id: "owner",
+        last_seq: 1,
+      })
+      .execute();
+    await schema
+      .insertInto("conversation_events")
+      .values({
+        conversation_id: "conv",
+        seq: 1,
+        type: "user_message",
+        payload: "{}",
+      })
+      .execute();
+
+    const journal = () => schema.selectFrom("_migrations").select("name").orderBy("name").execute();
+    const before = await journal();
+    const { log, lines } = captureLog();
+    expect(await runMigrate(log, testEnv(pg.url))).toBe(1);
+    expect(lines.join("\n")).toContain("0.1.0-rc.159");
+    expect(lines.join("\n")).toContain("EventOrgBackfillJob");
+    expect(await journal()).toEqual(before);
+
+    copyBefore("0219");
+    await migrate(pg.url, { schema: "capybara", dir: earlier });
+    lines.length = 0;
+    expect(await runMigrate(log, testEnv(pg.url))).toBe(1);
+    expect(lines.join("\n")).toContain("0.1.0-rc.159");
+
+    await schema
+      .updateTable("conversation_events")
+      .set({ org_id: "org" })
+      .where("conversation_id", "=", "conv")
+      .execute();
+    expect(await runMigrate(log, testEnv(pg.url))).toBe(0);
+    expect(await runMigrate(log, testEnv(pg.url))).toBe(0);
+  } finally {
+    await db.destroy();
+    rmSync(earlier, { recursive: true, force: true });
+  }
 });
