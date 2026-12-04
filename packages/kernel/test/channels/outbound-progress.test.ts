@@ -349,28 +349,30 @@ async function deliveryRow(conversationId: string) {
     .executeTakeFirstOrThrow();
 }
 
-/** No run of the conversation is active and its delivery read the whole log. */
-async function settled(conversationId: string): Promise<void> {
+/**
+ * At least `expectedRuns` runs of the conversation exist, none is active, and its delivery has
+ * read the whole log. Checked in one query so `runs`, `conversations.last_seq` and
+ * `channel_deliveries.last_seq` come from one PostgreSQL snapshot; separate queries can observe
+ * no active run before `ensureRun` creates the first run and then read `last_seq = 1` on both
+ * tables right after `jobs.bind`, returning before the run even started.
+ */
+async function settled(conversationId: string, expectedRuns = 1): Promise<void> {
   await waitFor(
     async () => {
-      const active = await db
-        .selectFrom("runs")
-        .select("id")
-        .where("conversation_id", "=", conversationId)
-        .where("status", "in", ["queued", "running", "waiting"])
-        .executeTakeFirst();
-      if (active) return false;
-      const c = await db
-        .selectFrom("conversations")
-        .select("last_seq")
-        .where("id", "=", conversationId)
-        .executeTakeFirstOrThrow();
-      const d = await db
-        .selectFrom("channel_deliveries")
-        .select("last_seq")
-        .where("conversation_id", "=", conversationId)
-        .executeTakeFirst();
-      return d?.last_seq === c.last_seq;
+      const r = await sql<{ settled: boolean }>`
+        SELECT (
+          d.last_seq = c.last_seq
+          AND (SELECT count(*)::int FROM capybara.runs r WHERE r.conversation_id = c.id) >= ${expectedRuns}
+          AND NOT EXISTS (
+            SELECT 1 FROM capybara.runs r
+            WHERE r.conversation_id = c.id AND r.status IN ('queued', 'running', 'waiting')
+          )
+        ) AS settled
+        FROM capybara.conversations c
+        JOIN capybara.channel_deliveries d ON d.conversation_id = c.id
+        WHERE c.id = ${conversationId}
+      `.execute(raw);
+      return r.rows[0]?.settled === true;
     },
     20_000,
     "delivery settled",
@@ -470,8 +472,7 @@ describe("channel progress card (process blocks spec §6.2)", () => {
       .where("conversation_id", "=", conv)
       .execute();
     im.push(detailedId, dm("pn2b", "u-n2", "and again"));
-    await waitFor(async () => (await runIds(conv)).length === 2, 10_000, "second run");
-    await settled(conv);
+    await settled(conv, 2);
     const msgs = sentTo("cli_pd", chat);
     const progress = msgs.filter((m) => progressOf(m) !== undefined);
     expect(progress).toHaveLength(2);
@@ -697,8 +698,7 @@ describe("channel progress card (process blocks spec §6.2)", () => {
     });
     const before = updatesOf((sentTo("cli_pd", chat)[0] as FakeChannelSent).messageId).length;
     im.push(detailedId, dm("pe2", "u-e1", "and again"));
-    await waitFor(async () => (await runIds(conv)).length === 2, 10_000, "second run");
-    await settled(conv);
+    await settled(conv, 2);
     await jobsDone(conv);
     const msgs = sentTo("cli_pd", chat);
     // the old card is neither edited again nor posted anew; the new run has its own card
@@ -971,7 +971,7 @@ describe("channel progress card (process blocks spec §6.2)", () => {
     // the delivery is still at the first card's send
     expect((await deliveryRow(conv)).progress_run_id).toBeNull();
     hold.release();
-    await settled(conv);
+    await settled(conv, 2);
     await jobsDone(conv);
     const cards = sentTo("cli_pd", chat).filter((m) => progressOf(m) !== undefined);
     expect(cards).toHaveLength(2);
