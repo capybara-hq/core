@@ -73,7 +73,7 @@ per route (paging, cap, filters, org isolation).
   now newest first. A blank `q` is no filter. Compact routes for pickers: `GET …/members/directory`,
   `GET /api/v1/admin/orgs/directory`, `GET …/automations/next-runs` (Platform exclusions:
   web picker reads; the model pages the same data). `evals.list-results` keeps `size` 20 | 50
-  (model-visible). Migration `0235_paged_table_idx.sql`.
+  (model-visible). Migration `0236_paged_table_idx.sql`.
 - Web: the pages on `usePagedQuery`; 智能体 / 连接器 / 轨迹 filters in the shared row; the newer-rows
   line on trajectories and eval set runs; the security tools table pages instead of Previous / Next;
   eval results poll by re-reading the shown page from the run's poll. Whole-loaded tables page on
