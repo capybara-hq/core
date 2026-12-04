@@ -598,12 +598,13 @@ export class DirectorySync {
         listed && counts.failed > 0 ? "member_failures" : undefined;
       let removalBlocked = false;
       if (!partial) {
-        // 移除前复核：同步途中插件可能已被停用、组织级配置可能已变得无效，此时列表不再可信，不移除任何人
+        // Re-check before removals: the plugin may have been switched off or the org's config may
+        // have become invalid during the run; the list is no longer trusted, so nobody is removed
         const still = await this.eligible(orgId, plugin);
         if (!still.ok) {
           partial = true;
           partialCode = "no_longer_eligible";
-          // 途中通讯录配置被清空（Ruling A28）：照样不移除，但不记警告
+          // The directory config was cleared during the run (Ruling A28): still no removals, no warning
           if (!silentSkip(still.reason)) {
             this.log.warn("directory sync: plugin no longer eligible before removals", {
               orgId,
@@ -613,8 +614,10 @@ export class DirectorySync {
           }
         }
       }
-      // Ruling A32：本轮持锁期间来过变更（另一任务因锁被占记下了脏标记）——已读过的页可能早于变更，列表不再可信，
-      // 本轮不移除任何人；结束时 rerunIfDirty 取走标记补跑一轮，由那一轮移除。这里只 GET，不能取走标记。
+      // Ruling A32: a change arrived while this run held the lock (another job found the lock taken
+      // and set the dirty flag). Pages already read may predate it, so the list is not trusted and
+      // this run removes nobody; at the end rerunIfDirty takes the flag and runs again, and that run
+      // removes. Only GET here: taking the flag is rerunIfDirty's.
       let partialReason: "changed_during_sync" | undefined;
       if (!partial) {
         let dirty: string | null;
@@ -643,7 +646,8 @@ export class DirectorySync {
           .orderBy("account_id")
           .execute();
         const planned = existing.filter((c) => !seen.has(c.account_id));
-        // Ruling A17：非手动触发的一轮要移除太多人（或通讯录忽然一个在职的人都没有）时，多半是插件或平台出错，先不删
+        // Ruling A17: a run not started by hand that would remove too many people (or a directory
+        // suddenly without any active person) most likely hit a plugin or platform error: remove none
         const threshold = Math.max(
           DIRECTORY_REMOVAL_GUARD_MIN,
           Math.floor(DIRECTORY_REMOVAL_GUARD_RATIO * existing.length),
