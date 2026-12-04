@@ -228,11 +228,14 @@ export function activeNavOf(pathname: string): string {
 
 /**
  * The current user's pending inbox count (`GET /inbox`: tool approvals and skill changes) from the
- * query cache: read again every 30 s, on a path change while stale (AppFrame) and on `refresh()`;
- * 0 while it loads or when the read fails. `more`: the inbox was truncated (more than `count`
- * items).
+ * query cache: read again every 30 s (paused while `live`: the account invalidation stream is open
+ * and refreshes it), on a path change while stale (AppFrame) and on `refresh()`; 0 while it loads
+ * or when the read fails. `more`: the inbox was truncated (more than `count` items).
  */
-export function usePendingApprovals(orgId: string): {
+export function usePendingApprovals(
+  orgId: string,
+  live = false,
+): {
   count: number;
   more: boolean;
   refresh(): void;
@@ -242,7 +245,7 @@ export function usePendingApprovals(orgId: string): {
   const { data } = useQuery({
     ...query,
     retryOnMount: retryOnMountOf(query.queryKey),
-    refetchInterval: PENDING_POLL_MS,
+    refetchInterval: live ? false : PENDING_POLL_MS,
   });
   const refresh = useCallback(
     () => void qc.invalidateQueries({ queryKey: keys.org(orgId).inboxCount() }),
@@ -254,16 +257,17 @@ export function usePendingApprovals(orgId: string): {
 /**
  * The super admin's inbox count for the admin sidebar's 收件箱 item (`GET /admin/inbox/count`, a
  * number rather than the page's items, so it is not capped at the page's 100): read again every
- * 30 s while `enabled` (under `/admin`); undefined while it loads, when the read failed or when not
- * enabled. The sidebar draws a count above 99 as `99+`.
+ * 30 s while `enabled` (under `/admin`) and not `live` (the account invalidation stream is open
+ * and refreshes it); undefined while it loads, when the read failed or when not enabled. The
+ * sidebar draws a count above 99 as `99+`.
  */
-export function useAdminInboxCount(enabled: boolean): number | undefined {
+export function useAdminInboxCount(enabled: boolean, live = false): number | undefined {
   const query = adminInboxCountQuery();
   const { data } = useQuery({
     ...query,
     enabled,
     retryOnMount: retryOnMountOf(query.queryKey),
-    refetchInterval: enabled ? PENDING_POLL_MS : false,
+    refetchInterval: enabled && !live ? PENDING_POLL_MS : false,
   });
   return enabled ? data?.total : undefined;
 }

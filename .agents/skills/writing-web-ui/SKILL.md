@@ -276,6 +276,22 @@ function Agents({ orgId }: { orgId: string }) {
   skills, members, settings), `live` (30 s: inbox, conversation groups, queue, files, sandbox),
   `events` (`Infinity`: a conversation's log, which the stream appends to), `deployment` (30 s:
   the admin console), `unclassified` (0, the default nobody should keep).
+- **The account invalidation stream** (spec `2026-12-04-account-invalidation-stream-design.md`
+  §6): `useInvalidationStream(orgId)` (`components/shell/use-invalidation-stream.ts`), mounted
+  once in `AppFrame`'s org frame, follows `GET /api/v1/orgs/:orgId/me/stream` through
+  `lib/me-stream.ts`. One stream per browser per org: the tab holding the Web Locks lock
+  `cap-me-stream-<orgId>` opens the `EventSource` and relays hints and its open state over a
+  `BroadcastChannel` of the same name (another tab takes over when it goes away; without either
+  API each tab opens its own). A hint is kind only (`inbox`, `requests`, `capabilities`,
+  `platform-inbox`); a frame with any other field is dropped. Each kind invalidates its key set
+  (`hintKeys`: the inbox keys, `enableAskKeys` plus `agentTemplates`, the pickers' reads plus
+  `orgExtensions`, the admin inbox and deployment-stage requests), coalesced in 250 ms. A reopen
+  after a drop invalidates every live key once (the first open refetches only stale ones, so a
+  reload still reads nothing); any `event: error` frame is terminal whatever its code, and
+  `event: closed` (superseded) stays down until the next foreground. While `connected`, the 30 s
+  inbox polls (the nav's count, the admin count, the desktop shell's inbox) pause and resume on
+  a drop; the queries keep their `live` class as the fallback. A new read whose data a hint kind
+  covers joins `hintKeys`, never a poll of its own.
 - `define.ts`: hook-free, because server layouts import it (`next build` rejects a server
   component that reaches a client hook; vitest and tsc do not). `defineQuery({ key, fn, freshness })` is the one way to declare a read, in
   `lib/query/<area>.ts`, wrapping the existing `lib/<area>.ts` loader (`fn` gets `{ signal }`).
