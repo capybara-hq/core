@@ -101,6 +101,7 @@ async function fixture(roles: ServingRole[] = ["api", "worker"]) {
   let setupCheck: SetupCheckDefinition | undefined;
   let queue: ((data: unknown) => unknown) | undefined;
   const logs: string[] = [];
+  const effective = vi.fn(async () => ({ ok: true as const, config: { token: "config-sek" } }));
   const ctx = {
     signal: new AbortController().signal,
     log: createLogger("info", { write: (line) => logs.push(line) }),
@@ -151,7 +152,7 @@ async function fixture(roles: ServingRole[] = ["api", "worker"]) {
     cleanupFault() {},
     rls: "enforce",
     roles,
-    effective: async () => ({ ok: true, config: { token: "config-sek" } }),
+    effective,
     authorize: async () =>
       current ? { signal: new AbortController().signal, release() {} } : undefined,
     broker: {
@@ -171,7 +172,8 @@ async function fixture(roles: ServingRole[] = ["api", "worker"]) {
     replace: () => {
       current = false;
     },
-    tool: () => handler?.({}, call),
+    tool: (meta = call) => handler?.({}, meta),
+    effective,
     queue: () => withOrgScope("org-a", () => queue?.({ job: "id" })),
     setupCheck: () =>
       setupCheck?.run({
@@ -211,6 +213,27 @@ it("keeps reviewed read-only hints when the tool explicitly requires approval", 
   const adapter = await fixture();
   await adapter.setup();
   await expect(adapter.tool()).resolves.toEqual({ content: [] });
+});
+
+it.each([{ token: "resolved-by-kernel" }, undefined])(
+  "passes the caller's resolved config %j without another lookup",
+  async (config) => {
+    const adapter = await fixture();
+    await adapter.setup();
+    await expect(adapter.tool({ ...call, config })).resolves.toEqual({ content: [] });
+    expect(adapter.effective).not.toHaveBeenCalled();
+    const [, args, scope] = transport.invoke.mock.lastCall ?? [];
+    expect(args?.[1]).not.toHaveProperty("config");
+    expect(scope).toMatchObject({ config });
+  },
+);
+
+it("resolves org config when the caller has not supplied one", async () => {
+  const adapter = await fixture();
+  await adapter.setup();
+  await expect(adapter.tool()).resolves.toEqual({ content: [] });
+  expect(adapter.effective).toHaveBeenCalledExactlyOnceWith("org-a");
+  expect(transport.invoke.mock.lastCall?.[2].config).toEqual({ token: "config-sek" });
 });
 
 it("fences an adapter captured before its revision was replaced", async () => {

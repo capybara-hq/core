@@ -5,10 +5,12 @@ import { ApiError } from "../errors.js";
 import { PluginInstallLock } from "../extensions/locks.js";
 import { extensionSourcesQuery } from "../extensions/plugin-items.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
+import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import type { ComponentKind } from "./component-state.js";
 import { EFFECT_CANDIDATES_LOCK, oweEffectWork } from "./effect-work.js";
@@ -165,6 +167,7 @@ export class ScopeWriter {
     @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(KernelEvents) private readonly events: KernelEvents,
   ) {}
 
   @Transactional()
@@ -202,6 +205,9 @@ export class ScopeWriter {
     if (change.kind === "connector_template") {
       await this.oweConnectorTemplate(change.id, { previousOrgs });
     }
+    if (change.kind === "plugin" || change.kind === "connector_template") {
+      this.refreshIsolatedOrgIntent();
+    }
   }
 
   /** Persist deployment enablement after platform confirmation. */
@@ -215,6 +221,9 @@ export class ScopeWriter {
       .execute();
     if (subject.kind === "connector_template") await this.oweConnectorTemplate(subject.id, {});
     await reconcileEnableRequestsOf(this.kdb.db, subject, null);
+    if ((subject.kind === "plugin" && disabled) || subject.kind === "connector_template") {
+      this.refreshIsolatedOrgIntent();
+    }
   }
 
   /**
@@ -278,6 +287,9 @@ export class ScopeWriter {
         await settleEnableRequests(db, orgId, { kind: subject.kind, id: subject.id }, actor, opts);
       }
     }
+    if ((subject.kind === "plugin" && !enabled) || subject.kind === "connector_template") {
+      this.refreshIsolatedOrgIntent(orgId);
+    }
   }
 
   private async oweConnectorTemplate(
@@ -293,5 +305,12 @@ export class ScopeWriter {
     if (template) {
       await oweEffectWork(this.outbox, db, { itemIds: [template.catalog_item_id], ...scope });
     }
+  }
+
+  /** Catalog switches can change the intent of extensions brought in through a dependency. */
+  refreshIsolatedOrgIntent(orgId?: string): void {
+    afterCommit(() =>
+      this.events.emit("catalog.org-intent-changed", orgId === undefined ? {} : { orgId }),
+    );
   }
 }

@@ -227,6 +227,7 @@
       "external_fields": "本地智能体的会话只接受文字。请移除附件、引用、技能和模型切换后再发送。",
       "request_not_found": "这个请求已不存在。请刷新会话。",
       "request_answered": "这个请求已经回答过了。",
+      "request_closed": "本地智能体已不再需要这个请求的回答。",
       "connector_unavailable": {
         "default": "消息中的连接器不能使用，移除后再试。",
         "not_found": "这个连接器已不存在或已停用",

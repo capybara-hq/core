@@ -351,7 +351,6 @@ export interface DeploymentSettingsTable {
 export interface ExtensionOrgConfigsTable {
   plugin: string;
   org_id: string;
-  enabled: Generated<boolean>;
   updated_by: string | null;
   updated_at: Ts;
 }
@@ -2514,7 +2513,6 @@ export interface KernelDatabase {
   bootstrap_run_started: BootstrapRunStartedTable;
   org_notices: OrgNoticesTable;
   platform_notices: PlatformNoticesTable;
-  plugin_scope_sync_failures: PluginScopeSyncFailuresTable;
   plugin_effect_work: PluginEffectWorkTable;
   extension_client_builds: ExtensionClientBuildsTable;
   extension_client_reports: ExtensionClientReportsTable;
@@ -2613,20 +2611,6 @@ export interface PlatformNoticesTable {
  * dependencies a platform update added to a live install.
  */
 export type ScopeSyncOp = "install" | "update" | "uninstall" | "dependencies";
-
-/**
- * 0083: an open failure of the plugin scope sync for one (item, org): its last attempt failed; the
- * next sync of the pair that does not fail deletes the row.
- */
-export interface PluginScopeSyncFailuresTable {
-  item_id: string;
-  org_id: string;
-  op: ScopeSyncOp;
-  /** The `ApiError` code, else `internal`. */
-  code: string;
-  message: string;
-  failed_at: Ts;
-}
 
 /** The latest owed or settled generation of a plugin's effects in one org. */
 export interface PluginEffectWorkTable {

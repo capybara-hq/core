@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { EXTERNAL_EVENT_LIMITS } from "@capybara-hq/plugin-sdk";
+import { EXTERNAL_EVENT_LIMITS, type ExternalEvent } from "@capybara-hq/plugin-sdk";
 import {
   fakeExtensionEntry,
   openSse,
@@ -604,6 +604,65 @@ describe("later calls", () => {
     ]);
     const answered = (await eventsOf(id)).filter((e) => e.type === "external_request_answered");
     expect(answered).toHaveLength(1);
+  });
+
+  it("a request the target closes refuses answers; closing an unknown or answered one is a no-op", async () => {
+    const id = await startConversation("ask and stop");
+    const request = (requestId: string): ExternalEvent => ({
+      type: "external_request",
+      payload: {
+        requestId,
+        title: "Run the tests?",
+        options: [{ id: "yes", label: { zh: "是", en: "Yes" } }],
+      },
+    });
+    const closed = (
+      requestId: string,
+      reason: "cancelled" | "expired" | "superseded" = "cancelled",
+    ): ExternalEvent => ({ type: "external_request_closed", payload: { requestId, reason } });
+    const append = (events: ExternalEvent[]) =>
+      withOrgScope(orgId, () =>
+        fakeTargetConversations().appendExternal({ orgId, conversationId: id, events }),
+      );
+    await append([request("req-a"), request("req-b")]);
+    const url = (requestId: string) =>
+      `/api/v1/orgs/${orgId}/conversations/${id}/external-requests/${requestId}`;
+    const answeredB = await owner({
+      method: "POST",
+      url: url("req-b"),
+      payload: { optionId: "yes" },
+    });
+    expect(answeredB.statusCode, answeredB.body).toBe(202);
+    // req-a closed (twice: idempotent), req-b already answered, req-z never asked
+    await append([closed("req-a"), closed("req-a", "expired"), closed("req-b"), closed("req-z")]);
+    // a request asked and closed in the same batch is closed too
+    await append([request("req-c"), closed("req-c", "superseded")]);
+    const closedEvents = (await eventsOf(id))
+      .filter((e) => e.type === "external_request_closed")
+      .map((e) => e.payload);
+    expect(closedEvents).toEqual([
+      { requestId: "req-a", reason: "cancelled" },
+      { requestId: "req-c", reason: "superseded" },
+    ]);
+    for (const requestId of ["req-a", "req-c"]) {
+      const late = await owner({
+        method: "POST",
+        url: url(requestId),
+        payload: { optionId: "yes" },
+      });
+      expect(late.statusCode).toBe(409);
+      expect(errCode(late)).toBe("conversation.request_closed");
+    }
+    const unknown = await owner({
+      method: "POST",
+      url: url("req-z"),
+      payload: { optionId: "yes" },
+    });
+    expect(errCode(unknown)).toBe("conversation.request_not_found");
+    await waitFor(async () => (await echoes(id)).includes("answered yes"), 30_000, "the answer");
+    expect(callsOf(id, "answer").map((c) => (c.args as { requestId: string }).requestId)).toEqual([
+      "req-b",
+    ]);
   });
 
   it("abort owes stop", async () => {

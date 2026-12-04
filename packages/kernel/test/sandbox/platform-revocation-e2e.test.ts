@@ -15,6 +15,7 @@ import { KernelConfigService } from "../../src/infra/config/kernel-config.servic
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
@@ -64,6 +65,8 @@ let ownerLogin: string;
 let admin: Account;
 /** The maintenance queue as BullMQ holds it: a finished revoke job is gone (removeOnComplete). */
 let maintenance: Queue;
+/** While true, `OUTBOX_DISPATCH_FAILS` holds outbox dispatch to the maintenance queue. */
+let holdMaintenance = false;
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -79,7 +82,16 @@ beforeAll(async () => {
       sandbox: { background: { pollSeconds: 3600 } },
       ...MODEL_PLUGINS_CONFIG,
     }),
-    { env: {}, logger: createLogger("error", { write: () => {} }) },
+    {
+      env: {},
+      logger: createLogger("error", { write: () => {} }),
+      overrides: [
+        {
+          provide: OUTBOX_DISPATCH_FAILS,
+          useValue: (queue: string) => holdMaintenance && queue === MAINTENANCE_QUEUE_NAME,
+        },
+      ],
+    },
   );
   raw = createDb(pgc.url, 4);
   maintenance = new Queue(MAINTENANCE_QUEUE_NAME, {
@@ -93,6 +105,7 @@ afterAll(async () => {
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 beforeEach(async () => {
+  holdMaintenance = false;
   await truncateTables(
     raw,
     "capybara.accounts, capybara.orgs, capybara.audit_events, capybara.deployment_settings, capybara.outbox",
@@ -904,27 +917,29 @@ async function crashedHolderScenario(redis: Redis) {
 it("owed holder and operation revocations carry the device's org", async () => {
   const f = await intentDevice();
   const intents = k.app.get(SandboxOperationIntents);
-  const outbox = k.app.get(OutboxService);
-  const add = outbox.add.bind(outbox);
-  const owed: { jobId: string; orgId: string | undefined }[] = [];
-  // the relay may take a committed row at once: what was written is read at the write
-  const spy = vi.spyOn(outbox, "add").mockImplementation(async (job) => {
-    owed.push({ jobId: job.jobId, orgId: job.orgId });
-    return add(job);
-  });
+  // Hold maintenance outbox dispatch so the live worker does not pick up
+  // `sandbox-operation-revoke-<op>` and defer a second retry while this test drives each writer.
+  holdMaintenance = true;
   try {
     const dead = randomUUID();
     const op = await seedIntent(f, { holder: dead, generation: "1", state: "admitted" });
     await withOrgScope(f.orgId, () => intents.oweHolderRevocations(f.deviceId, [dead]));
     await withOrgScope(f.orgId, () => intents.revokeHolders(f.deviceId, [dead]));
     await withOrgScope(f.orgId, () => intents.deferRevocation(op));
+    const owed = await db()
+      .selectFrom("outbox")
+      .select(["job_id", "org_id"])
+      .where("queue", "=", MAINTENANCE_QUEUE_NAME)
+      .orderBy("job_id")
+      .execute();
     expect(owed).toEqual([
-      { jobId: `${HOLDER_REVOKE}-${f.deviceId}-${dead}`, orgId: f.orgId },
-      { jobId: revokeJobId(op), orgId: f.orgId },
-      { jobId: revokeJobId(op, "-1"), orgId: f.orgId },
+      { job_id: `${HOLDER_REVOKE}-${f.deviceId}-${dead}`, org_id: f.orgId },
+      { job_id: revokeJobId(op), org_id: f.orgId },
+      { job_id: revokeJobId(op, "-1"), org_id: f.orgId },
     ]);
   } finally {
-    spy.mockRestore();
+    await db().deleteFrom("outbox").where("queue", "=", MAINTENANCE_QUEUE_NAME).execute();
+    holdMaintenance = false;
   }
 });
 

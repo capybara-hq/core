@@ -37,6 +37,32 @@ describe("parseExternalEvents", () => {
     ).toHaveLength(1);
   });
 
+  it("accepts a closed request with a known reason and drops unknown keys", () => {
+    const closed: ExternalEvent = {
+      type: "external_request_closed",
+      payload: { requestId: "r1", reason: "cancelled" },
+    };
+    expect(parseExternalEvents([{ ...closed, payload: { ...closed.payload, note: "x" } }])).toEqual(
+      [closed],
+    );
+    for (const reason of ["expired", "superseded"])
+      expect(
+        parseExternalEvents([
+          { type: "external_request_closed", payload: { requestId: "r", reason } },
+        ]),
+      ).toHaveLength(1);
+    expect(() =>
+      parseExternalEvents([
+        { type: "external_request_closed", payload: { requestId: "r", reason: "answered" } },
+      ]),
+    ).toThrow(/reason/);
+    expect(() =>
+      parseExternalEvents([
+        { type: "external_request_closed", payload: { requestId: "a:b", reason: "expired" } },
+      ]),
+    ).toThrow(/requestId/);
+  });
+
   it("names the field it refuses", () => {
     expect(() => parseExternalEvents("x")).toThrow(/events/);
     expect(() => parseExternalEvents([{ type: "nope", payload: {} }])).toThrow(/events\[0\]\.type/);

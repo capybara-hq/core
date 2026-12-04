@@ -200,6 +200,8 @@ function externalIdemKey(e: ExternalEvent): string | undefined {
       return `external-activity:${e.payload.activityId}:${e.payload.status}`;
     case "external_request":
       return `external-request:${e.payload.requestId}`;
+    case "external_request_closed":
+      return requestResolvedKey(e.payload.requestId);
     case "external_turn":
       return undefined;
   }
@@ -234,6 +236,10 @@ function projectExternal(e: ExternalEvent): ExternalEvent {
         payload: { requestId, title, ...(detail !== undefined && { detail }), options },
       };
     }
+    case "external_request_closed": {
+      const { requestId, reason } = e.payload;
+      return { type: e.type, payload: { requestId, reason } };
+    }
     case "external_turn": {
       const { state, error } = e.payload;
       return { type: e.type, payload: { state, ...(error !== undefined && { error }) } };
@@ -241,7 +247,12 @@ function projectExternal(e: ExternalEvent): ExternalEvent {
   }
 }
 
-const answerIdemKey = (requestId: string) => `external-answer:${requestId}`;
+/**
+ * The idempotency key of a request's resolution: shared by `external_request_answered` and
+ * `external_request_closed`, so one of them is written per request and the first one stands (an
+ * answer after a close is refused, a close after an answer is a no-op).
+ */
+const requestResolvedKey = (requestId: string) => `external-answer:${requestId}`;
 
 /** The lock the deliveries of one conversation's messages take turns on (no `:`). */
 const deliveryLockKey = (conversationId: string) => `external-calls-${conversationId}`;
@@ -681,8 +692,9 @@ export class ExternalConversationsService {
 
   /**
    * The person's answer to a target's `external_request`: `external_request_answered` written once
-   * (a second answer → 409 `conversation.request_answered`), `answer` owed. An unknown request →
-   * 404 `conversation.request_not_found`; an option it does not offer → 400.
+   * (a second answer → 409 `conversation.request_answered`; a request the target closed → 409
+   * `conversation.request_closed`), `answer` owed. An unknown request → 404
+   * `conversation.request_not_found`; an option it does not offer → 400.
    */
   async answer(
     orgId: string,
@@ -725,12 +737,18 @@ export class ExternalConversationsService {
     const r = await this.eventLog.appendInReport(conversationId, [
       {
         type: "external_request_answered",
-        idemKey: answerIdemKey(requestId),
+        idemKey: requestResolvedKey(requestId),
         payload: { requestId, optionId, byAccountId: accountId },
       },
     ]);
-    if (r.fresh[0] !== true)
+    if (r.fresh[0] !== true) {
+      if (r.events[0]?.type === "external_request_closed")
+        throw new ApiError(
+          "conversation.request_closed",
+          "The request was closed without an answer; it can no longer be answered",
+        );
       throw new ApiError("conversation.request_answered", "The request was already answered");
+    }
     await this.inbox.resolveKernelItem(orgId, accountId, requestItemKey(conversationId, requestId));
     await this.outbox.add(
       externalCallJob({ orgId, conversationId, call: "answer", requestId, optionId }),
@@ -1110,17 +1128,63 @@ export class ExternalConversationsService {
     events: ExternalEvent[],
   ): Promise<number | null> {
     const { accountId } = await this.ownRow(extension, orgId, conversationId, true);
-    const appends: AppendEvent[] = events.map((e) => {
-      const idemKey = externalIdemKey(e);
-      return { ...projectExternal(e), ...(idemKey !== undefined && { idemKey }) };
-    });
+    const known = await this.knownRequests(orgId, conversationId, events);
+    const appends: AppendEvent[] = events
+      // closing a request the conversation never had is a no-op (one answered already shares the
+      // resolution key with its answer, so it is not written either)
+      .filter((e) => e.type !== "external_request_closed" || known.has(e.payload.requestId))
+      .map((e) => {
+        const idemKey = externalIdemKey(e);
+        return { ...projectExternal(e), ...(idemKey !== undefined && { idemKey }) };
+      });
+    if (appends.length === 0) return null;
     const r = await this.eventLog.appendInReport(conversationId, appends);
     const written = r.events.filter((_, i) => r.fresh[i] === true);
-    // a new request also reaches the owner's inbox (spec call 8), in the same transaction
-    for (const e of written)
+    // a new request also reaches the owner's inbox (spec call 8), and a closed one leaves it (as
+    // an answer does), in the same transaction
+    for (const e of written) {
       if (e.type === "external_request")
         await this.postRequestItem(orgId, accountId, conversationId, e.payload);
+      else if (e.type === "external_request_closed")
+        await this.inbox.resolveKernelItem(
+          orgId,
+          accountId,
+          requestItemKey(conversationId, e.payload.requestId),
+        );
+    }
     return written.length === 0 ? null : Math.max(...written.map((e) => e.seq));
+  }
+
+  /**
+   * The request ids the batch's `external_request_closed` events may close: requests already in
+   * the log, or appended earlier in the same batch.
+   */
+  private async knownRequests(
+    orgId: string,
+    conversationId: string,
+    events: ExternalEvent[],
+  ): Promise<Set<string>> {
+    const known = new Set<string>();
+    const asked = new Set<string>();
+    const lookup = new Set<string>();
+    for (const e of events) {
+      if (e.type === "external_request") asked.add(e.payload.requestId);
+      else if (e.type === "external_request_closed") {
+        if (asked.has(e.payload.requestId)) known.add(e.payload.requestId);
+        else lookup.add(e.payload.requestId);
+      }
+    }
+    if (lookup.size === 0) return known;
+    const rows = await this.db
+      .selectFrom("conversation_events")
+      .select(sql<string>`payload->>'requestId'`.as("requestId"))
+      .where("conversation_id", "=", conversationId)
+      .where("org_id", "=", orgId)
+      .where("type", "=", "external_request")
+      .where(sql<string>`payload->>'requestId'`, "in", [...lookup])
+      .execute();
+    for (const r of rows) known.add(r.requestId);
+    return known;
   }
 
   /**

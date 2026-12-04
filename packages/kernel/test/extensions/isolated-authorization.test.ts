@@ -96,3 +96,108 @@ it("forces a cold read after a cached grant is revoked over the bus", async () =
   await expect(issue()).resolves.toBeUndefined();
   expect(check).toHaveBeenCalledTimes(2);
 });
+
+it("fences an older catalog check and leaves other orgs and deployment grants current", async () => {
+  const grants = new IsolatedInvocationGrants();
+  const generation = instance().signal;
+  const check = vi.fn<() => Promise<boolean>>();
+  let finishOldCheck!: (allowed: boolean) => void;
+  check
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishOldCheck = resolve;
+        }),
+    )
+    .mockResolvedValue(false);
+  const onRevoked = vi.fn();
+  const issue = () =>
+    grants.issue({ plugin: "first", orgId: "org-a" }, check, onRevoked, generation);
+  const oldIssue = issue();
+  const unaffected = vi.fn(async () => true);
+  const otherOrg = await grants.issue(
+    { plugin: "first", orgId: "org-b" },
+    unaffected,
+    undefined,
+    generation,
+  );
+  const deployment = await grants.issue({ plugin: "first" }, unaffected, undefined, generation);
+  expect(check).toHaveBeenCalledTimes(1);
+
+  const refreshed = grants.refreshOrgIntent("org-a");
+  await expect(issue()).resolves.toBeUndefined();
+  await refreshed;
+  finishOldCheck(true);
+  await expect(oldIssue).resolves.toBeUndefined();
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(onRevoked).toHaveBeenCalledOnce();
+  expect(unaffected).toHaveBeenCalledTimes(2);
+  expect(otherOrg?.signal.aborted).toBe(false);
+  expect(deployment?.signal.aborted).toBe(false);
+});
+
+it("keeps an eligible org callback running while its catalog intent is refreshed", async () => {
+  const grants = new IsolatedInvocationGrants();
+  const generation = instance().signal;
+  const check = vi.fn(async () => true);
+  const onRevoked = vi.fn();
+  const issue = () =>
+    grants.issue({ plugin: "first", orgId: "org-a" }, check, onRevoked, generation);
+  const active = await issue();
+
+  await grants.refreshOrgIntent("org-a");
+  const next = await issue();
+
+  expect(active?.signal.aborted).toBe(false);
+  expect(next?.signal.aborted).toBe(false);
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(onRevoked).not.toHaveBeenCalled();
+  active?.release();
+  next?.release();
+});
+
+it.each([true, false])(
+  "uses the fresh catalog decision for a fenced admission when fresh finishes first: %s",
+  async (freshFirst) => {
+    const grants = new IsolatedInvocationGrants();
+    const generation = instance().signal;
+    let finishOld!: (allowed: boolean) => void;
+    let finishFresh!: (allowed: boolean) => void;
+    const check = vi
+      .fn<() => Promise<boolean>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishOld = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishFresh = resolve;
+          }),
+      );
+    const issue = () =>
+      grants.issue({ plugin: "first", orgId: "org-a" }, check, undefined, generation);
+    const original = issue();
+    await Promise.resolve();
+    const refresh = grants.refreshOrgIntent();
+    await Promise.resolve();
+    expect(check).toHaveBeenCalledTimes(2);
+
+    if (freshFirst) {
+      finishFresh(true);
+      await refresh;
+      finishOld(false);
+    } else {
+      finishOld(false);
+      finishFresh(true);
+      await refresh;
+    }
+
+    const grant = await original;
+    expect(grant?.signal.aborted).toBe(false);
+    expect(check).toHaveBeenCalledTimes(2);
+    grant?.release();
+  },
+);

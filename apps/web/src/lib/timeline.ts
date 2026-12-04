@@ -18,6 +18,7 @@ import type {
   CommandAsk,
   ContentBlock,
   ConversationEvent,
+  ExternalRequestCloseReason,
   HandoffTarget,
   InlineEntry,
   InputForm,
@@ -278,7 +279,8 @@ export interface ApprovalItem {
 
 /**
  * A local agent's request to the person (`external_request`), with the answer once it came
- * (`external_request_answered`): one button per option.
+ * (`external_request_answered`) or the reason the agent closed it without one
+ * (`external_request_closed`): one button per option while neither.
  */
 export interface ExternalRequestItem {
   requestId: string;
@@ -287,6 +289,8 @@ export interface ExternalRequestItem {
   options: { id: string; label: { zh: string; en: string } }[];
   /** The option the person chose; null while the request waits. */
   answered: { optionId: string; byAccountId: string } | null;
+  /** Why the local agent closed the request without an answer; null unless it did. */
+  closed: ExternalRequestCloseReason | null;
 }
 
 export interface QuestionItem {

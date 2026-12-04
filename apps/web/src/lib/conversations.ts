@@ -790,7 +790,14 @@ type EventBody =
       type: "external_request_answered";
       payload: { requestId: string; optionId: string; byAccountId: string };
     }
+  | {
+      type: "external_request_closed";
+      payload: { requestId: string; reason: ExternalRequestCloseReason };
+    }
   | { type: "external_turn"; payload: { state: "ended" | "failed"; error?: string } };
+
+/** Why a local agent closed its request without an answer (`external_request_closed`). */
+export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded";
 
 /** The `skill` of a person''s invocation message (kernel `user_message.skill`, phase D). */
 export interface SkillInvocationRecord {

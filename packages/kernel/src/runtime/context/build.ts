@@ -1419,6 +1419,7 @@ export function buildModelRequest(input: BuildModelRequestInput): {
       case "external_activity":
       case "external_request":
       case "external_request_answered":
+      case "external_request_closed":
       case "external_turn":
         break;
       default: {

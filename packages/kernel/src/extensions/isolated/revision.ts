@@ -359,7 +359,8 @@ async function bind(
     let grant: IsolatedInvocationGrant | undefined;
     try {
       config = meta.config;
-      if (orgId !== undefined && !setupCheck) {
+      // Trusted dispatchers can supply the effective config, including an explicit undefined.
+      if (orgId !== undefined && !setupCheck && !Object.hasOwn(meta, "config")) {
         const resolved = await withOrgScope(orgId, () => effective(orgId));
         if (!resolved.ok || meta.signal?.aborted) throw new IsolatedRpcError("refused");
         config = resolved.config;
@@ -433,7 +434,7 @@ async function bind(
     case "hook.observe": {
       const observe: HookHandler<AvailableHook> = async (event, signal, config) => {
         const orgId = "orgId" in event && typeof event.orgId === "string" ? event.orgId : undefined;
-        await send(id, [event], { orgId, signal, config: config?.config });
+        await send(id, [event], { orgId, signal, ...(config && { config: config.config }) });
       };
       ctx.hooks.on(descriptor.mount, observe, { mode: "observe" });
       break;

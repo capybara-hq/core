@@ -820,15 +820,70 @@ other plugins) go through the catalog:
 
 ### Supervised third-party extensions
 
-Third-party executable plugins require the released `capybara-extension-runtime` image, a
-dedicated Linux Engine, and dedicated PostgreSQL roles. The Release workflow publishes the
-runtime for amd64 and arm64 at the same version as the serving images. Use the release's tagged
-Compose file. Configure the Engine with cgroup v2, the built-in seccomp profile, and either user
-namespace remapping or rootless Docker with systemd.
+#### Host preflight
 
-The first publish of the runtime GHCR package requires the existing manual Release workflow on
-main. Make that package public and grant the core repository Actions write access, just as for
-the serving images. Later release runs publish it automatically.
+Before enabling isolation, verify the host prerequisites.
+
+- Linux cgroup v2 with CPU quota and period, memory, swap and PID limits, and the built-in
+  seccomp profile.
+- A dedicated Docker Engine with user namespace remapping or rootless Docker with the systemd
+  cgroup driver. Use a Unix socket with a non-zero group ID accessible to the guard.
+- An enforced quota for the guard state directory, or a separate, size-bounded filesystem
+  dedicated to it. The state directory's `stage` and `binds` must share a mount.
+- Dedicated PostgreSQL roles and the official `capybara-extension-runtime` image from the same
+  core release as the serving images.
+
+Deployments that use only trusted revisions can leave the isolation profile off. When
+considering promotion, use the same Docker context as the serving Compose project and set
+the two host paths below. The read-only checks show the filesystem and reject an Engine
+that fails the runtime requirements or matches the Compose daemon.
+
+```sh
+(
+  set -eu
+  state_dir=/path/to/extension-engine-state
+  engine_socket=/path/to/dedicated-engine.sock
+
+  mount_probe=$state_dir
+  while [ ! -e "$mount_probe" ]; do mount_probe=$(dirname "$mount_probe"); done
+  findmnt -n -T "$mount_probe" -o TARGET,SOURCE,FSTYPE
+  df -hT "$mount_probe"
+
+  sudo test -S "$engine_socket"
+  socket_gid=$(sudo stat -Lc '%g' "$engine_socket")
+  printf 'Dedicated Engine socket GID: %s\n' "$socket_gid"
+  test "$socket_gid" -gt 0
+
+  compose_id=$(docker info --format '{{.ID}}')
+  test -n "$compose_id"
+  sudo curl -fsS --max-time 5 --unix-socket "$engine_socket" http://localhost/v1.44/info |
+    jq -e --arg compose_id "$compose_id" '
+      {ID, OSType, CgroupVersion, CgroupDriver, SecurityOptions,
+       CpuCfsQuota, CpuCfsPeriod, MemoryLimit, SwapLimit, PidsLimit} |
+      . as $engine |
+      ($engine.SecurityOptions // []) as $security |
+      if (($engine.ID | type) == "string" and $engine.ID != "" and
+          $engine.ID != $compose_id and $engine.OSType == "linux" and
+          $engine.CgroupVersion == "2" and
+          $engine.CpuCfsQuota == true and $engine.CpuCfsPeriod == true and
+          $engine.MemoryLimit == true and $engine.SwapLimit == true and
+          $engine.PidsLimit == true and
+          ($security | index("name=seccomp,profile=builtin")) != null and
+          (($security | index("name=userns")) != null or
+           (($security | index("name=rootless")) != null and $engine.CgroupDriver == "systemd")))
+      then $engine else $engine, false end'
+)
+```
+
+Confirm the state directory is on the dedicated mount or record its enforced quota hard
+limit using the filesystem's quota tools. Verify the mount for `stage` and `binds` after
+provisioning them. Use the release's tagged Compose files after the host checks pass.
+
+#### Configure the Engine and runtime
+
+The Release workflow normally publishes missing runtime tags automatically. If GHCR denies
+the initial package lookup, run the Release workflow on `main` with `dry_run: false`. Ensure
+the package is public and grants the core repository Actions write access.
 
 With the operator's separate Engine access, pull the release image onto the dedicated Engine by
 the reviewed manifest digest and inspect the local image ID for that Engine's architecture.
@@ -847,8 +902,7 @@ Set `CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY` to a short, canonical, guard-own
 directory, with `stage` and `binds` on a single filesystem. Provision the parent and `binds`
 as guard-owned mode 0755. The guard runs as UID and GID 10002. Provision `stage` as guard-owned,
 group 10001 and mode 0770. The overlay mounts only `stage` into the kernel roles at its host
-path. Use a dedicated filesystem or disk quota for the state directory. Verify the effective
-IDs and group access under the Docker daemon's namespace mapping. The dedicated daemon must traverse the
+path. Verify the effective IDs and group access under the Docker daemon's namespace mapping. The dedicated daemon must traverse the
 bind directories. Keep all ancestor directories immutable to the kernel identity.
 
 Set these fields on the serving roles through the deployment override.
@@ -1266,8 +1320,9 @@ The integration and container tests apply the same owner migration to disposable
 and use the restricted runtime login. Set `CAPYBARA_TEST_RLS=off` for the control run of
 those test projects.
 
-The collab, memory, todo and device-local plugin policies stay dark until their two-org
-enforce tests pass. Device-local also needs the first-hello organization binding fix.
+The Collab, Memory, Todo and Device Local plugin policies stay dark until their two-org
+enforce tests pass. Keep Device Local trusted and its policies dark until a release ships the
+[authenticated first-hello org binding fix](https://github.com/capybara-hq/plugins/pull/394).
 
 ## Rotating the master key
 

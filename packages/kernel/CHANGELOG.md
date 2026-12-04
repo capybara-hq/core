@@ -1,5 +1,36 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.139
+
+### Patch Changes
+
+- 5d52f5d: Retire the old extension enablement column and plugin scope failure table after the rc.166 data conversion.
+  Migration 0232 allows a rolling upgrade from rc.166 and guards against unconverted legacy writes.
+  See the [plugin schema contract instructions](https://github.com/capybara-hq/core/blob/main/docs/deploy/upgrade.md#plugin-schema-contract).
+- cc8f2c4: Refresh official plugin and Compose pins for the supervised extension promotion.
+
+## 0.1.0-rc.138
+
+### Minor Changes
+
+- b17fcaa: Run third-party extensions through a supervised Linux host with dedicated PostgreSQL sessions and bounded private RPC. Trusted bootstrap and verified official marketplace extensions continue to run in the kernel process.
+
+### Patch Changes
+
+- 9d4532c: Sweep abandoned extension Engine bind vaults after verifying the startup inventory, and cap live vaults and launches.
+- 73a342b: Release the isolated extension runtime image and ship the private restricted Engine API proxy.
+- d74f31e: Refresh isolated extension grants after catalog access changes, reuse the caller's resolved configuration, and bound sandbox cleanup retries to the supervisor lifetime.
+- f02131b: Provision the kernel's durable handoff table and grants for registered extensions in disposable RLS test databases.
+- 41149bb: **Maintenance window required for migration 0231.** Stop the API, worker, gateway, and any
+  other kernel writers. Take and verify a full PostgreSQL dump before running migration and
+  bootstrap with the new image. Split-role deployments migrate as `capybara_owner` and retain
+  `capybara_runtime`, their dedicated extension logins, and enforced RLS for serving. Keep Redis
+  and object storage in place. Start the new roles together after init succeeds. A rollback to
+  the previous images requires restoring the pre-upgrade PostgreSQL dump. Follow the
+  [plugin effect delivery upgrade procedure](https://github.com/capybara-hq/core/blob/main/docs/deploy/upgrade.md#plugin-effect-delivery).
+  
+  Record plugin effect delivery by organization and generation.
+
 ## 0.1.0-rc.137
 
 ### Patch Changes

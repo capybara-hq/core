@@ -85,6 +85,14 @@ interface ProcessLease extends ProcessIngress {
   release(): void;
 }
 
+interface PendingRemoval {
+  remove(): Promise<void>;
+  release(): void;
+  delay: number;
+  timer?: ReturnType<typeof setTimeout> | undefined;
+  running: boolean;
+}
+
 function admissionGroup(orgId: string | undefined, role: ServingRole | undefined): string {
   return orgId === undefined ? `deployment:${role ?? "api"}` : `org:${orgId}`;
 }
@@ -119,13 +127,49 @@ export class IsolatedExtensionQuota {
   };
   private readonly retryTimers: Partial<Record<ProcessKind, ReturnType<typeof setTimeout>>> = {};
   private readonly available = new Set<() => void>();
+  private readonly removals = new Set<PendingRemoval>();
   private readonly crashes = new Map<string, { at: number; count: number; until: number }>();
 
   watch(listener: () => void): () => void {
     this.available.add(listener);
+    for (const removal of this.removals) this.scheduleRemoval(removal);
     return () => {
       this.available.delete(listener);
+      if (this.available.size !== 0) return;
+      for (const removal of this.removals) {
+        clearTimeout(removal.timer);
+        removal.timer = undefined;
+      }
     };
+  }
+
+  retryRemoval(remove: PendingRemoval["remove"], release: ProcessLease["release"]): void {
+    // Retain the process charge across revisions. Retry only while a live supervisor can use it.
+    const removal = { remove, release, delay: CLEANUP_RETRY_MS, running: false };
+    this.removals.add(removal);
+    this.scheduleRemoval(removal);
+  }
+
+  private scheduleRemoval(removal: PendingRemoval): void {
+    if (this.available.size === 0 || removal.running || removal.timer) return;
+    removal.timer = setTimeout(() => {
+      removal.timer = undefined;
+      removal.running = true;
+      void Promise.resolve()
+        .then(removal.remove)
+        .then(
+          () => {
+            this.removals.delete(removal);
+            removal.release();
+          },
+          () => {
+            removal.running = false;
+            removal.delay = Math.min(removal.delay * 2, MAX_CLEANUP_RETRY_MS);
+            this.scheduleRemoval(removal);
+          },
+        );
+    }, removal.delay);
+    removal.timer.unref();
   }
 
   atCapacity(kind: ProcessKind): boolean {
@@ -276,7 +320,6 @@ async function waitForLane(opening: Promise<Lane>, signal: AbortSignal): Promise
 export class IsolatedLanes {
   private readonly shutdown = new AbortController();
   private readonly lifetime: AbortSignal;
-  private readonly unwatch: () => void;
   private readonly lanes = new Map<string, ServingLane>();
   private readonly waiting = new Map<string, Admission[]>();
   private readonly waitingControl: ControlAdmission[] = [];
@@ -289,7 +332,10 @@ export class IsolatedLanes {
 
   constructor(private readonly options: IsolatedLaneOptions) {
     this.lifetime = AbortSignal.any([options.signal, this.shutdown.signal]);
-    this.unwatch = options.quota.watch(() => this.schedule());
+    if (!this.lifetime.aborted) {
+      const unwatch = options.quota.watch(() => this.schedule());
+      this.lifetime.addEventListener("abort", unwatch, { once: true });
+    }
   }
 
   async register(): Promise<unknown> {
@@ -617,22 +663,6 @@ export class IsolatedLanes {
     admission.resolve(opening);
   }
 
-  private retryRemoval(
-    remove: () => Promise<void>,
-    release: () => void,
-    delay = CLEANUP_RETRY_MS,
-  ): void {
-    // Keep the slot charged until the Engine confirms removal, even across a revision replacement.
-    const retry = setTimeout(() => {
-      void Promise.resolve()
-        .then(remove)
-        .then(release, () => {
-          this.retryRemoval(remove, release, Math.min(delay * 2, MAX_CLEANUP_RETRY_MS));
-        });
-    }, delay);
-    retry.unref();
-  }
-
   private async start(
     mode: InvocationMode | "registration",
     orgId: string | undefined,
@@ -740,7 +770,7 @@ export class IsolatedLanes {
           } catch {
             this.options.cleanupFault();
             await closeGate;
-            this.retryRemoval(() => sandbox.close(), lease.release);
+            this.options.quota.retryRemoval(() => sandbox.close(), lease.release);
           }
           removed();
         });
@@ -789,7 +819,7 @@ export class IsolatedLanes {
         await gate?.close().catch(() => this.options.cleanupFault());
         if (error instanceof ExtensionSandboxUnconfirmedCleanupError) {
           this.options.cleanupFault();
-          this.retryRemoval(error.retryRemove, lease.release);
+          this.options.quota.retryRemoval(error.retryRemove, lease.release);
         } else {
           lease.release();
         }
@@ -826,7 +856,6 @@ export class IsolatedLanes {
 
   async close(): Promise<void> {
     this.shutdown.abort();
-    this.unwatch();
     for (const queue of this.waiting.values()) {
       for (const admission of queue) {
         admission.cleanup();
