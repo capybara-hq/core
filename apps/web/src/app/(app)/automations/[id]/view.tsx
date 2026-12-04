@@ -46,6 +46,7 @@ import {
   type Automation,
   addAutomationGrants,
   removeAutomationGrant,
+  reviewHoldOf,
   type TaskRun,
   updateAutomation,
 } from "../../../../lib/automations";
@@ -227,7 +228,12 @@ function AutomationForm({
   const valid = draftValid(draft);
   const granted = grants?.items ?? [];
   // What the latest runs were refused and the task still lacks
-  const refused = [...new Set((runs.data?.items ?? []).flatMap((r) => r.missingGrants))];
+  // (a call the command review held is no grant: it shows in the run history only)
+  const refused = [
+    ...new Set(
+      (runs.data?.items ?? []).flatMap((r) => r.missingGrants).filter((k) => !reviewHoldOf(k)),
+    ),
+  ];
 
   const act = async (p: Promise<unknown>, done: string) => {
     try {
@@ -398,8 +404,16 @@ function RunHistory({ runs }: { runs: TaskRun[] | null }) {
   const paged = useClientPaging(runs ?? []);
   const skipOrMissing = (r: TaskRun) => {
     if (r.skipReason !== null) return t(`skip.${r.skipReason}`);
-    if (r.missingGrants.length > 0) return t("missing", { tools: r.missingGrants.join(", ") });
-    return null;
+    const held = r.missingGrants.flatMap((k) => {
+      const kind = reviewHoldOf(k);
+      return kind === null ? [] : [t(`held.${kind}`)];
+    });
+    const refused = r.missingGrants.filter((k) => reviewHoldOf(k) === null);
+    const parts = [
+      ...(refused.length > 0 ? [t("missing", { tools: refused.join(", ") })] : []),
+      ...held,
+    ];
+    return parts.length > 0 ? parts.join(" ") : null;
   };
   const columns: Column<TaskRun>[] = [
     {

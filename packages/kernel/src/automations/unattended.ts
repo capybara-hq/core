@@ -149,6 +149,20 @@ export const connectionGrantKey = (connectorSlug: string) => `connection:${conne
 /** The `missing_grants` entry of a refused network host (network ask-to-allow spec §8.1, §8.3). */
 export const networkGrantKey = (host: string) => `network:${host}`;
 
+/** The prefix of a {@link reviewHoldKey} entry. */
+export const REVIEW_HOLD_PREFIX = "review:";
+
+/**
+ * The `missing_grants` entry of a call the command review held in an unattended run, by its
+ * review class (`review:command`, `review:write`, `review:read`): no one could approve it. It is
+ * never a grant (a command ask is no task grant class, P-D3): it shows on the task run only, never
+ * as inbox attention, and `addGrants` refuses it.
+ */
+export const reviewHoldKey = (kind: "command" | "write" | "read") => `${REVIEW_HOLD_PREFIX}${kind}`;
+
+/** Whether a `missing_grants` entry is a {@link reviewHoldKey} entry. */
+export const isReviewHoldKey = (key: string): boolean => key.startsWith(REVIEW_HOLD_PREFIX);
+
 /**
  * What the tool policy knows of the automation run a kernel run serves (`PolicyContext`): the
  * task (its grants), the task run (its `missing_grants`), whether it is a trial run (attended), and
@@ -272,7 +286,8 @@ export async function taskGrantsRunOf(
 }
 
 /**
- * Appends a key to a task run's `missing_grants` (a tool key, or `connection:<slug>`), once: one
+ * Appends a key to a task run's `missing_grants` (a tool key, `connection:<slug>`,
+ * `network:<host>`, a git push key or a {@link reviewHoldKey} entry), once: one
  * atomic update, so parallel calls of a run and of its sub-agents never lose or repeat a key.
  */
 // org-filter: callers pass the task run id of the kernel run's own unattended context

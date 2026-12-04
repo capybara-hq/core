@@ -15,6 +15,7 @@ import {
 import { SchedulerRegistry } from "@nestjs/schedule";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { AutomationsService } from "../../src/automations/automations.service.js";
 import { AutomationFirer } from "../../src/automations/fire.js";
 import { AUTOMATION_SCAN_JOB } from "../../src/automations/job-ids.js";
 import { type AutomationInsert, AutomationStore } from "../../src/automations/store.js";
@@ -798,8 +799,20 @@ describe("the command review in the pipeline", () => {
     expect(r?.payload.review).toMatchObject({ decision: "deny", by: "rule" });
     expect(terminal.some((e) => e.type === "tool_call_started")).toBe(false);
     const taskRun = (await store.updateRun(db, run.id, {})) as TaskRun;
-    // no `missing_grants` entry: command asks are not a task grant class (P-D3)
-    expect(taskRun.missingGrants ?? []).toEqual([]);
+    // the held review class is recorded on the task run, never as a grant (P-D3)
+    expect(taskRun.missingGrants).toEqual(["review:command"]);
+    const automations = k.app.get(AutomationsService);
+    // the task run shows it; the creator's inbox attention does not (nothing to approve)
+    const attention = await withOrgScope(orgId, () => automations.attentionFor(orgId, ownerId));
+    expect(attention.filter((a) => a.taskId === task.id)).toEqual([]);
+    // and no one can add it as a grant
+    await expect(
+      withOrgScope(orgId, () =>
+        automations.addGrants(orgId, ownerId, task.id, [{ toolKey: "review:command" }], {
+          fromSession: true,
+        }),
+      ),
+    ).rejects.toThrow(/review:command/);
   });
 
   it("an automation hitting sudo gets no approval and no wait: the ask is a deny, the run continues", async () => {
@@ -817,6 +830,13 @@ describe("the command review in the pipeline", () => {
       },
     ]);
     await expectUnattendedDeny(conversationId, terminal, "ask.outside-write", "write");
+    const taskRun = await db
+      .selectFrom("automation_runs as tr")
+      .innerJoin("runs as r", "r.automation_run_id", "tr.id")
+      .select("tr.missing_grants")
+      .where("r.conversation_id", "=", conversationId)
+      .executeTakeFirstOrThrow();
+    expect(taskRun.missing_grants).toEqual(["review:write"]);
   });
 
   it("an IM run by the device owner is attended: the ask waits for the card", async () => {

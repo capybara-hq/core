@@ -58,6 +58,7 @@ import {
   addAutomationGrants,
   connectionOf,
   declineAutomationOffer,
+  reviewHoldOf,
 } from "../../../lib/automations";
 import {
   type CatalogRequest,
@@ -1023,6 +1024,8 @@ function automationDetail({
   departed: string;
 }): Detail {
   const reason = automationReason(a, tsa, departed);
+  // a call the command review held is no grant: the task run shows it, the inbox never offers it
+  const missing = a.missing.filter((k) => reviewHoldOf(k) === null);
   return {
     facts: [
       { label: tsa("task"), value: a.name },
@@ -1036,10 +1039,10 @@ function automationDetail({
       <Stack gap={12}>
         <Text variant="prose">{reason}</Text>
         {a.error !== null && a.error !== undefined && <Text variant="prose">{a.error}</Text>}
-        {a.missing.length > 0 && (
+        {missing.length > 0 && (
           <ItemList
             label={tsa("missing")}
-            rows={a.missing.map((k) => {
+            rows={missing.map((k) => {
               const host = networkGrantHost(k);
               if (host !== null) {
                 if ((a.needsAdmin ?? []).includes(k)) {
