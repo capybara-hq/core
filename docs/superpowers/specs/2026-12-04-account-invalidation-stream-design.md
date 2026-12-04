@@ -134,9 +134,17 @@ Each publisher is one `afterCommit(() => hints.publish(...))` call at an existin
   receives `superseded` does not reconnect until it next comes to the foreground, so two tabs
   cannot ping-pong. With one stream per browser per org (§6), the cap only bites on leaked or
   zombie connections. The field follows the adding-config conventions: a positive integer, hot,
-  documented in `docs/config.md`, env `CAPYBARA_RUNTIME__ME_STREAM_MAX_PER_ACCOUNT`. Follow-up
-  [#1362](https://github.com/capybara-hq/core/issues/1362) applies the same cap to the
-  existing streams (org UI, platform UI and conversation streams) so the platform is consistent.
+  documented in `docs/config.md`, env `CAPYBARA_RUNTIME__ME_STREAM_MAX_PER_ACCOUNT`.
+- **Existing streams ([#1362](https://github.com/capybara-hq/core/issues/1362)):** independent
+  replica-local per-account caps use the same admission rule and terminal frame. The hot,
+  positive-integer limits are `runtime.orgUiStreamMaxPerAccount` (8),
+  `runtime.platformUiStreamMaxPerAccount` (8), and `runtime.conversationStreamMaxPerAccount`
+  (16, allowing for a viewed conversation and its root). An organization switch or opening a
+  different conversation still uses the same account's cap for that family. A connection starts
+  counting after authorization, subscription and response headers. A lowered limit applies on
+  the next admission for that account. The Web closes its EventSource on `superseded` and
+  resumes on a visible `visibilitychange` or `pageshow`. UI subscribers refetch on reconnect
+  and conversation subscribers resume from their saved event cursor.
 - **Frames:** `event: hint`, data the hint JSON. The ping comes every `runtime.sseHeartbeatMs`. A 64 KiB
   backlog cap is enough because hints are tiny, and a client over the cap is closed and reconnects.
   Shutdown closes the streams through the existing `closeAll`.

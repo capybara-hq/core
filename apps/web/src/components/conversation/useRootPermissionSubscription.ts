@@ -7,7 +7,8 @@ import { retryOnMountOf } from "../../lib/query/client";
 import { conversationQuery } from "../../lib/query/conversation";
 import { keys } from "../../lib/query/keys";
 import { raisePermissionWatermark, refreshPermissionViews } from "../../lib/query/permission-state";
-import { onForeground, openConversationStream, type StreamCloser } from "../../lib/stream";
+import { isVisibleReturn, onForeground } from "../../lib/sse";
+import { openConversationStream, type StreamCloser } from "../../lib/stream";
 
 /** Consecutive reopen attempts after the browser gave up the root stream (reset by any open). */
 const MAX_REOPEN = 3;
@@ -112,8 +113,9 @@ export function useRootPermissionSubscription(o: {
     };
     open();
     // Back in the foreground (mobile layout spec §7.6): a closed stream reopens from the cursor.
-    const offForeground = onForeground(() => {
+    const offForeground = onForeground((event) => {
       if (disposed || stopped || reopening || (close !== undefined && !close.isClosed())) return;
+      if (close?.isSuperseded() && !isVisibleReturn(event)) return;
       close?.();
       failures = 0;
       open();

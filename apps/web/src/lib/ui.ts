@@ -1,6 +1,7 @@
 import type { IconName } from "@capybara-hq/design";
 import { ApiClientError, apiFetch } from "./api";
 import type { FormAnswer, InputForm } from "./conversations";
+import { isSupersededFrame, isVisibleReturn, onForeground } from "./sse";
 import type { UiSlotId } from "./ui-slots.generated";
 
 export type { UiSlotId } from "./ui-slots.generated";
@@ -405,34 +406,37 @@ interface UiStreamSubscriber {
 
 interface SharedUiStream {
   url: string;
-  es: EventSource;
+  es?: EventSource;
   opened: boolean;
-  closed: boolean;
+  stopWaiting?: () => void;
   subscribers: Set<UiStreamSubscriber>;
 }
 
 /** Ref-counted org/platform UI event streams keyed by stream URL (one EventSource per origin scope). */
 const sharedUiStreams = new Map<string, SharedUiStream>();
 
-function createSharedUiStream(url: string): SharedUiStream {
-  const es = new EventSource(url);
-  const entry: SharedUiStream = {
-    url,
-    es,
-    opened: false,
-    closed: false,
-    subscribers: new Set(),
-  };
+function teardownUiStream(entry: SharedUiStream): void {
+  sharedUiStreams.delete(entry.url);
+  entry.stopWaiting?.();
+  delete entry.stopWaiting;
+  entry.es?.close();
+  delete entry.es;
+}
 
-  const teardown = () => {
-    if (entry.closed) return;
-    entry.closed = true;
-    if (sharedUiStreams.get(url) === entry) sharedUiStreams.delete(url);
-    es.close();
+function connectUiStream(entry: SharedUiStream): void {
+  const es = new EventSource(entry.url);
+  entry.es = es;
+  const terminate = (err: { code?: string }) => {
+    const subs = [...entry.subscribers];
+    entry.subscribers.clear();
+    teardownUiStream(entry);
+    for (const sub of subs) {
+      if (!sub.closed) sub.handlers.onError?.(err);
+    }
   };
 
   es.addEventListener("open", () => {
-    if (entry.closed) return;
+    if (entry.es !== es) return;
     const reconnect = entry.opened;
     entry.opened = true;
     for (const sub of [...entry.subscribers]) {
@@ -443,7 +447,7 @@ function createSharedUiStream(url: string): SharedUiStream {
   });
 
   es.addEventListener("ui", (e) => {
-    if (entry.closed || !(e instanceof MessageEvent) || typeof e.data !== "string") return;
+    if (entry.es !== es || !(e instanceof MessageEvent) || typeof e.data !== "string") return;
     let r: UiRefresh | undefined;
     try {
       r = parseUiRefresh(JSON.parse(e.data));
@@ -457,9 +461,21 @@ function createSharedUiStream(url: string): SharedUiStream {
     }
   });
 
+  es.addEventListener("closed", (e) => {
+    if (entry.es !== es || !isSupersededFrame(e)) return;
+    es.close();
+    delete entry.es;
+    entry.stopWaiting = onForeground((event) => {
+      if (!isVisibleReturn(event)) return;
+      entry.stopWaiting?.();
+      delete entry.stopWaiting;
+      connectUiStream(entry);
+    });
+  });
+
   // `error` is both a server error frame (MessageEvent with data) and an EventSource transport error.
   es.addEventListener("error", (e) => {
-    if (entry.closed) return;
+    if (entry.es !== es) return;
     if (e instanceof MessageEvent && typeof e.data === "string") {
       let code: string | undefined;
       try {
@@ -468,34 +484,19 @@ function createSharedUiStream(url: string): SharedUiStream {
       } catch {
         // Non-JSON error frame: report without a code.
       }
-      const subs = [...entry.subscribers];
-      entry.subscribers.clear();
-      teardown();
-      const err = code === undefined ? {} : { code };
-      for (const sub of subs) {
-        if (!sub.closed) sub.handlers.onError?.(err);
-      }
+      terminate(code === undefined ? {} : { code });
       return;
     }
     // Still CONNECTING: the browser will reconnect on its own.
-    if (es.readyState === 2) {
-      const subs = [...entry.subscribers];
-      entry.subscribers.clear();
-      teardown();
-      for (const sub of subs) {
-        if (!sub.closed) sub.handlers.onError?.({});
-      }
-    }
+    if (es.readyState === 2) terminate({});
   });
-
-  sharedUiStreams.set(url, entry);
-  return entry;
 }
 
 /**
  * Subscribes to the shared org (or platform, when `orgId` is null) UI refresh SSE stream.
  * Multiple views and component queries in the same scope share one ref-counted `EventSource`;
  * the underlying connection closes when the last subscriber unsubscribes or the stream ends.
+ * A superseded connection retains its subscribers and reconnects when the page returns to view.
  * - `onUi`: receives parsed `event: ui` frames.
  * - `onOpen`: fires once when the stream first opens (or on a microtask if already open).
  * - `onReconnect`: fires after the browser reconnects (callers refetch in case frames were missed).
@@ -505,13 +506,17 @@ function createSharedUiStream(url: string): SharedUiStream {
 export function openUiStream(orgId: string | null, handlers: UiStreamHandlers): () => void {
   const url = uiStreamUrl(orgId);
   const existing = sharedUiStreams.get(url);
-  const entry = existing && !existing.closed ? existing : createSharedUiStream(url);
+  const entry: SharedUiStream = existing ?? { url, opened: false, subscribers: new Set() };
+  if (existing === undefined) {
+    connectUiStream(entry);
+    sharedUiStreams.set(url, entry);
+  }
   const sub: UiStreamSubscriber = { handlers, closed: false };
   entry.subscribers.add(sub);
 
-  if (entry.opened && handlers.onOpen) {
+  if (entry.opened && entry.es?.readyState === 1 && handlers.onOpen) {
     queueMicrotask(() => {
-      if (!sub.closed && !entry.closed) handlers.onOpen?.();
+      if (!sub.closed && entry.es?.readyState === 1) handlers.onOpen?.();
     });
   }
 
@@ -519,10 +524,8 @@ export function openUiStream(orgId: string | null, handlers: UiStreamHandlers): 
     if (sub.closed) return;
     sub.closed = true;
     entry.subscribers.delete(sub);
-    if (entry.subscribers.size === 0 && !entry.closed) {
-      entry.closed = true;
-      if (sharedUiStreams.get(url) === entry) sharedUiStreams.delete(url);
-      entry.es.close();
+    if (entry.subscribers.size === 0 && sharedUiStreams.get(url) === entry) {
+      teardownUiStream(entry);
     }
   };
 }

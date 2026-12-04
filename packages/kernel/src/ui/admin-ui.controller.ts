@@ -49,7 +49,9 @@ class AdminUiQueryBodyDto extends createZodDto(PlatformQueryBody, "AdminUiQueryB
  *   `ctx.ui.verifyEmbedToken` accepts only for a `platform.page` contribution while the account is
  *   still an active super admin;
  * - `GET  /api/v1/admin/ui/stream`: the platform refresh SSE (`event: ui`, topic `platform-ui`),
- *   super admin re-checked on the `runtime.sseRecheckMs` interval.
+ *   super admin re-checked on the `runtime.sseRecheckMs` interval. Over
+ *   `runtime.platformUiStreamMaxPerAccount`, the oldest of the account's platform UI streams on
+ *   this replica ends with `event: closed` and `data: {"reason":"superseded"}`.
  * A contribution in any other slot is 404 `ui.not_found`, the same as one that does not exist.
  */
 @Controller("api/v1/admin/ui")
