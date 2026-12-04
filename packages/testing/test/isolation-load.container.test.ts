@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { dockerUnavailable, probeIsolationProfile } from "../src/isolation-load/environment.js";
 import { ciProfile } from "../src/isolation-load/profiles/index.js";
 import type { IsolationLoadReport } from "../src/isolation-load/report.js";
-import { runIsolationLoad } from "../src/isolation-load/run.js";
+import { ISOLATED_ARM_GATED, runIsolationLoad } from "../src/isolation-load/run.js";
 
 // Self-test of the isolation-load harness (isolation capacity spec §8): a very short smoke of the
 // ci profile that checks the report's shape and that both arms produced data. The full smoke needs
@@ -16,6 +16,8 @@ import { runIsolationLoad } from "../src/isolation-load/run.js";
 const docker = dockerUnavailable();
 const probe = await probeIsolationProfile();
 const isolationSkip = docker ?? (probe.ok ? null : probe.reason);
+// Re-enable with task 3b: the isolated arm is gated off until the isolated gate authenticates.
+const isolatedArmSkip = isolationSkip ?? ISOLATED_ARM_GATED ?? null;
 // CI evidence mode (.github/workflows/isolation-load.yml): a missing isolation profile fails with
 // the probe's reason instead of skipping.
 const required = process.env.CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD === "1";
@@ -68,8 +70,8 @@ function expectShape(report: IsolationLoadReport) {
   expect(control?.resources.postgres.peakBackends).toBeGreaterThan(0);
 }
 
-describe.skipIf(isolationSkip !== null)(
-  `isolation-load ci profile smoke${isolationSkip ? ` (skipped: ${isolationSkip})` : ""}`,
+describe.skipIf(isolatedArmSkip !== null)(
+  `isolation-load ci profile smoke${isolatedArmSkip ? ` (skipped: ${isolatedArmSkip})` : ""}`,
   () => {
     it("measures both arms and compares every budget", async () => {
       const dir = await outDir();
@@ -94,6 +96,26 @@ describe.skipIf(isolationSkip !== null)(
       expect(["PASS", "MISS"]).toContain(revocation?.status);
       await access(join(dir, "report.json"));
       await access(join(dir, "report.md"));
+    });
+  },
+);
+
+// Re-enable with task 3b: drop this block with the gate.
+describe.skipIf(docker !== null || ISOLATED_ARM_GATED === undefined)(
+  `isolation-load gated isolated arm${docker ? ` (skipped: ${docker})` : ""}`,
+  () => {
+    it("runs the control arm and reports the isolated budgets skipped with the gate", async () => {
+      const dir = await outDir();
+      const { report, broken } = await runIsolationLoad({
+        profile: ciProfile,
+        outDir: dir,
+        ...SMOKE,
+      });
+      expect(broken).toBeUndefined();
+      expectShape(report);
+      expect(report.arms.isolated).toBeUndefined();
+      expect(report.isolation).toEqual({ available: false, reason: ISOLATED_ARM_GATED });
+      for (const budget of report.budgets) expect(budget.status).toBe("SKIPPED");
     });
   },
 );
