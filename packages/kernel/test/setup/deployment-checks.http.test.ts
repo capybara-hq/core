@@ -9,10 +9,11 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { createLogger } from "../../src/log.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
@@ -42,6 +43,7 @@ const BAD_KEY = "bad-key-5f0c2e91d7";
 const GOOD_KEY = "good-key-83ab41c6e0";
 const GUIDES = "/api/v1/admin/extensions/fake-push/guides";
 const CHECKS = `${GUIDES}/fake-push-key/checks`;
+const PUBLIC_URL_CHECK = "capybara:public-url";
 const RUN = `${CHECKS}/fake-push-key/run`;
 
 let pgc: TestContainer;
@@ -91,6 +93,8 @@ async function seedFakePushItem(): Promise<string> {
   for (const path of ["guides/fake-push-key.md", "guides/fake-push-key.zh.md"]) {
     docs[path] = await readFile(join(dir, path), "utf8");
   }
+  docs["guides/fake-push-key.md"] += `\n::check ${PUBLIC_URL_CHECK} The public URL is set\n`;
+  docs["guides/fake-push-key.zh.md"] += `\n::check ${PUBLIC_URL_CHECK} 已设置公开地址\n`;
   const files = await seedGuideFiles(db, docs);
   const id = randomUUID();
   await db
@@ -213,6 +217,7 @@ describe("extension-deployment guides", () => {
     });
     expect(g.checks).toEqual([
       { id: "fake-push-key", label: "The push service accepts the key", source: "plugin" },
+      { id: PUBLIC_URL_CHECK, label: "The public URL is set", source: "kernel" },
     ]);
     expect(JSON.stringify(g.blocks)).toContain("fake-push 0.1.0");
 
@@ -239,10 +244,45 @@ describe("extension-deployment guides", () => {
     expect(errCode(notInGuide)).toBe("catalog.check_not_found");
   });
 
+  it.each([
+    {
+      publicUrl: "https://cap.example",
+      status: "ok",
+      reason: "The public URL (http.publicUrl) is set.",
+    },
+    {
+      publicUrl: undefined,
+      status: "failing",
+      reason: "The public URL (http.publicUrl) is not set.",
+    },
+  ])("reports $status for the platform public URL check", async ({ publicUrl, status, reason }) => {
+    const config = k.app.get(KernelConfigService);
+    const current = config.get();
+    const spy = vi
+      .spyOn(config, "get")
+      .mockReturnValue({ ...current, http: { ...current.http, publicUrl } });
+    try {
+      const r = await root({
+        method: "POST",
+        url: `${CHECKS}/${PUBLIC_URL_CHECK}/run`,
+        payload: {},
+      });
+      expect(r.statusCode, r.body).toBe(200);
+      expect(r.json()).toMatchObject({ result: { status, reason: { en: reason } } });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("without a key the check fails; the states read not_run, then the cached result", async () => {
     const before = await root({ method: "GET", url: CHECKS });
     expect(before.statusCode, before.body).toBe(200);
-    expect(before.json()).toEqual({ results: { "fake-push-key": { status: "not_run" } } });
+    expect(before.json()).toEqual({
+      results: {
+        "fake-push-key": { status: "not_run" },
+        [PUBLIC_URL_CHECK]: { status: "not_run" },
+      },
+    });
     const result = await runOk();
     expect(result).toMatchObject({
       status: "failing",

@@ -279,8 +279,7 @@ export class SetupChecksService {
    * /admin/extensions/:name/guides/:guideId/checks/:checkId/run`, super admins: the route's
    * guard) with the extension's platform deployment config, `orgId: null`. The cache, single
    * flight, cooldown and concurrency cap are the org places', keyed by the deployment; the
-   * per-account limit is shared with every other run. A kernel check (`capybara:*`) does not apply
-   * here.
+   * per-account limit is shared with every other run. Deployment-scoped kernel checks also apply.
    */
   async deploymentRun(
     accountId: string,
@@ -381,8 +380,9 @@ export class SetupChecksService {
     const check = this.registry.resolve(p.plugin, checkId);
     if (!check) return unknownState(REASONS.unregistered);
     if (check.place !== "any" && check.place !== p.place) return unknownState(REASONS.otherPlace);
-    // kernel checks are about an org's targets; the deployment has none
-    if (check.source === "kernel" && p.orgId === null) return unknownState(REASONS.otherPlace);
+    if (check.source === "kernel" && check.scope === "org" && p.orgId === null) {
+      return unknownState(REASONS.otherPlace);
+    }
     const keys = this.keys(p, checkId);
     const revision = await this.revision(p, accountScoped(p, checkId));
     const fingerprint = this.fingerprint(p, revision);
@@ -743,9 +743,10 @@ export class SetupChecksService {
           ),
         () => (check.signal.aborted ? "unloaded" : "timeout"),
       );
+    } else if (check.scope === "deployment") {
+      answer = await raceSignal(timeout, check.run, () => "timeout");
     } else {
-      // refused for the deployment before the lock (`runPrepared`)
-      if (p.orgId === null) throw new Error("a kernel check has no deployment target");
+      if (p.orgId === null) throw new Error("an org kernel check requires an org target");
       const signal = timeout;
       const args: KernelCheckArgs = Object.freeze({
         orgId: p.orgId,
