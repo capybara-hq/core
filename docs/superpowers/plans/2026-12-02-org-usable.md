@@ -75,9 +75,12 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
   before selecting candidates. Reuse the current job payload fields and use
   `<itemId>-<orgId>-<generation>` for the ID. Replace the old job registry and consumers.
   Workers use the existing org lock, compare generation, apply effects and settle atomically.
-- [ ] Add one worker-only stale-pending recovery tick. Use the pending partial index, owe the
-  same job ID and update its timestamp in the same transaction. Surface settled errors in
-  Plugins and the existing admin inbox.
+- [ ] Add one worker-only recovery tick for work pending without an update for two minutes.
+  Use the pending partial index, owe the same job ID and update its recovery timestamp in
+  the same transaction. Settle an install with `catalog.not_deployed` if the extension is
+  missing on the worker and no live replica has loaded the desired revision, or if the pending
+  generation has reached five minutes. Surface settled errors in Plugins and the existing
+  admin inbox.
 - [ ] Extend `scope-sync.test.ts` and `scope-sync.dual.test.ts` for zero work on unrelated orgs,
   named-list removal, all to optional, dependency changes, concurrent org creation and scope
   edit, transaction rollback, duplicate jobs, stale generations and worker loss before
@@ -92,7 +95,10 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
   A3 limits the query to 20 extension names per page. On the 1,000-org fixture, the
   median count query took 511 ms with 500 catalog items and 530 ms with 20 items.
   The list keeps extension metadata for search and capability tabs and fetches counts
-  for the selected page. These timings cover the count query.
+  for the selected page. These timings cover the count query. The authenticated HTTP
+  benchmark includes `orgsNeedingConfig` for all 20 names. Over seven warm requests on
+  the same 1,000-org fixture, the median was 1,129 ms with 500 items and 1,110 ms with
+  20 items.
 
 ### A4. Convert and cut over in SQL
 

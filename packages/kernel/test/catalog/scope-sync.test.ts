@@ -182,6 +182,105 @@ async function switchRow(itemId: string, orgId: string, enabled: boolean): Promi
 }
 
 describe("plugin scope sync", () => {
+  it.each([
+    { name: "a fresh generation with another live replica", liveReplica: true, expired: false },
+    { name: "a fresh generation with only a stale replica", liveReplica: false, expired: false },
+    { name: "an expired generation with another live replica", liveReplica: true, expired: true },
+  ])("bounds extension loading for $name", async ({ liveReplica, expired }) => {
+    const plugin = "scope-unloaded";
+    const itemId = await seedPlugin(env, {
+      name: plugin,
+      extension: true,
+      skills: [],
+      templates: false,
+    });
+    await setScope(env, itemId, "named", [env.orgId]);
+    const sha256 = "a".repeat(64);
+    await env.db
+      .insertInto("extension_packages")
+      .values({
+        sha256,
+        name: plugin,
+        package_name: "@test/plugin-scope-unloaded",
+        version: "1.0.0",
+        size: 1,
+        section: "{}",
+        blob_store: "pg",
+        source: "file",
+        source_ref: "fixture",
+        uploaded_by: null,
+      })
+      .execute();
+    await env.db
+      .insertInto("extension_installs")
+      .values({
+        name: plugin,
+        sha256,
+        version: "1.0.0",
+        source: "file",
+        desired_state: "enabled",
+      })
+      .execute();
+    await env.db
+      .insertInto("extension_replica_status")
+      .values({
+        replica_id: "remote-fixture",
+        plugin,
+        version: "1.0.0",
+        sha256,
+        source: "install",
+        state: "loaded",
+        reason: null,
+        detail: null,
+        http_replica_id: null,
+        heartbeat_at: liveReplica ? new Date() : new Date(0),
+      })
+      .onConflict((oc) =>
+        oc.columns(["replica_id", "plugin"]).doUpdateSet({
+          heartbeat_at: liveReplica ? new Date() : new Date(0),
+        }),
+      )
+      .execute();
+    await env.db
+      .insertInto("plugin_effect_work")
+      .values({
+        item_id: itemId,
+        org_id: env.orgId,
+        generation: "1",
+        state: "pending",
+        generation_started_at: expired ? new Date(0) : new Date(),
+        updated_at: new Date(),
+      })
+      .execute();
+    await sync().process(
+      { kind: "chunk", itemId, orgIds: [env.orgId] },
+      `${itemId}-${env.orgId}-1`,
+    );
+    const work = await env.db
+      .selectFrom("plugin_effect_work")
+      .select(["state", "generation"])
+      .where("item_id", "=", itemId)
+      .where("org_id", "=", env.orgId)
+      .executeTakeFirstOrThrow();
+    const ledger = await env.db
+      .selectFrom("plugin_installs")
+      .select(["status", "version", "error"])
+      .where("item_id", "=", itemId)
+      .where("org_id", "=", env.orgId)
+      .executeTakeFirst();
+    if (liveReplica && !expired) {
+      expect(work).toEqual({ state: "pending", generation: "1" });
+      expect(ledger).toBeUndefined();
+    } else {
+      expect(work).toEqual({ state: "settled", generation: "1" });
+      expect(ledger).toMatchObject({
+        status: "install_failed",
+        version: null,
+        error: { operation: "install", code: "catalog.not_deployed", generation: "1" },
+      });
+    }
+  });
+
   it("all: every org including a new org has intent with no install for pure content", async () => {
     const itemId = await skillsOnly("everywhere");
     const orgB = await createOrg(env.root, "Scope B");

@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { PluginManifest } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import { sql } from "kysely";
 import type { KernelSchemaDb, PluginEffectError, ScopeSyncOp } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
+import { STALE_RECONCILE_PERIODS } from "../extensions/lifecycle-topics.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { audit } from "../identity/audit.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -52,6 +55,7 @@ export class PluginScopeSync {
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
     @Inject(PluginInstaller) private readonly installer: PluginInstaller,
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
+    @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(EffectiveConfigs) private readonly effective: Pick<EffectiveConfigs, "get">,
     @Inject(OrgLock) private readonly orgLock: OrgLock,
     @Inject(LockService) private readonly locks: LockService,
@@ -83,8 +87,13 @@ export class PluginScopeSync {
     await this.syncPair(data.itemId, data.orgIds[0], signal, generation);
   }
 
-  /** A replica with an enabled extension that has not loaded yet leaves the pair pending. */
-  private async extensionReady(itemId: string, version: string): Promise<boolean> {
+  /** Allow another worker to apply the effects while a live replica has the revision. */
+  private async extensionReady(
+    itemId: string,
+    orgId: string,
+    version: string,
+    generation?: string,
+  ): Promise<boolean> {
     const v = await this.db
       .selectFrom("catalog_item_versions")
       .select("manifest")
@@ -93,13 +102,39 @@ export class PluginScopeSync {
       .executeTakeFirst();
     const m = v?.manifest as PluginManifest | undefined;
     if (!m?.extension) return true;
-    if (this.registry.manifests().some((x) => x.name === m.name)) return true;
+    // Trusted and isolated instances both activate in the same registry.
+    if (this.registry.current(m.name)) return true;
     const install = await this.db
       .selectFrom("extension_installs")
-      .select("desired_state")
+      .select(["desired_state", "sha256"])
       .where("name", "=", m.name)
       .executeTakeFirst();
-    return install?.desired_state !== "enabled";
+    if (install?.desired_state !== "enabled") return true;
+    const staleSeconds =
+      STALE_RECONCILE_PERIODS * this.config.get().extensionHost.reconcileIntervalSeconds;
+    const ready = await this.db
+      .selectFrom("extension_replica_status")
+      .select("replica_id")
+      .where("plugin", "=", m.name)
+      .where("sha256", "=", install.sha256)
+      .where("state", "=", "loaded")
+      .where("heartbeat_at", ">", sql<Date>`now() - make_interval(secs => ${staleSeconds})`)
+      .executeTakeFirst();
+    if (ready && generation !== undefined) {
+      const canDefer = await this.db
+        .selectFrom("plugin_effect_work")
+        .select("generation")
+        .where("item_id", "=", itemId)
+        .where("org_id", "=", orgId)
+        .where("generation", "=", generation)
+        .where("generation_started_at", ">", sql<Date>`now() - interval '5 minutes'`)
+        .executeTakeFirst();
+      if (canDefer) return false;
+    }
+    throw new ApiError(
+      "catalog.not_deployed",
+      `Extension ${m.name} is not loaded on this worker. Check the extension's deployment status.`,
+    );
   }
 
   /** Converges one (item, org), under the org's sync lock; `signal` ends the wait for it. */
@@ -151,7 +186,7 @@ export class PluginScopeSync {
       return "unchanged";
     }
     lost.throwIfAborted();
-    const result = org ? await this.syncLocked(itemId, orgId, attempt) : "unchanged";
+    const result = org ? await this.syncLocked(itemId, orgId, attempt, generation) : "unchanged";
     lost.throwIfAborted();
     if (attempt.failure) throw new FailedEffect();
     if (result === "deferred") return result;
@@ -237,6 +272,7 @@ export class PluginScopeSync {
     itemId: string,
     orgId: string,
     attempt: ScopeAttempt,
+    generation?: string,
   ): Promise<ScopeSyncResult> {
     const item = await this.db
       .selectFrom("catalog_items")
@@ -285,7 +321,7 @@ export class PluginScopeSync {
       // The platform's version (one per deployment, Task 7); the latest import before the first sync
       const version = item.platform_synced_version ?? item.latest_version;
       try {
-        if (!(await this.extensionReady(itemId, version))) return "deferred";
+        if (!(await this.extensionReady(itemId, orgId, version, generation))) return "deferred";
         const install = await this.installer.install(
           orgId,
           null,

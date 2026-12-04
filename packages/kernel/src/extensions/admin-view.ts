@@ -383,7 +383,10 @@ export class ExtensionAdmin {
 
   async orgCounts(names: readonly string[]): Promise<ExtensionOrgCounts[]> {
     if (names.length > EXTENSION_ORG_COUNT_PAGE_SIZE) {
-      throw new Error("too many extensions in one count page");
+      throw new ApiError(
+        "validation_failed",
+        `Request at most ${EXTENSION_ORG_COUNT_PAGE_SIZE} extension names per page.`,
+      );
     }
     return this.orgCountsForSubjects(await this.subjects(undefined, new Set(names)));
   }

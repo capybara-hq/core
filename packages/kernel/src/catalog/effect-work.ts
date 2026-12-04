@@ -126,8 +126,9 @@ export async function oweEffectWork(
         SELECT subjects.id, old.org_id
         FROM subjects CROSS JOIN unnest(${previousOrgs}::text[]) AS old(org_id)
       )
-      INSERT INTO capybara.plugin_effect_work (item_id, org_id, generation, state, updated_at)
-      SELECT candidate.item_id, candidate.org_id, 1, 'pending', statement_timestamp()
+      INSERT INTO capybara.plugin_effect_work (item_id, org_id, generation, state, generation_started_at, updated_at)
+      SELECT candidate.item_id, candidate.org_id, 1, 'pending',
+             statement_timestamp(), statement_timestamp()
       FROM candidates AS candidate
       JOIN capybara.orgs AS org ON org.id = candidate.org_id AND org.deleted_at IS NULL
       WHERE ${orgId}::text IS NULL OR candidate.org_id = ${orgId}
@@ -135,6 +136,7 @@ export async function oweEffectWork(
       ON CONFLICT (item_id, org_id) DO UPDATE
         SET generation = plugin_effect_work.generation + 1,
             state = 'pending',
+            generation_started_at = EXCLUDED.generation_started_at,
             updated_at = EXCLUDED.updated_at
         -- Multiple writes in the same transaction owe its final state once.
         WHERE plugin_effect_work.xmin <> pg_current_xact_id()::xid
@@ -151,7 +153,7 @@ export async function recoverEffectWork(outbox: Outbox, db: KernelSchemaDb): Pro
     const { rows } = await sql<Pair>`
       WITH stale AS (
         SELECT item_id, org_id FROM capybara.plugin_effect_work
-        WHERE state = 'pending' AND updated_at < statement_timestamp() - INTERVAL '15 seconds'
+        WHERE state = 'pending' AND updated_at < statement_timestamp() - INTERVAL '2 minutes'
         ORDER BY updated_at, item_id, org_id
         LIMIT 100
         FOR UPDATE SKIP LOCKED

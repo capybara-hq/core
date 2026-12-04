@@ -1,9 +1,12 @@
+SET LOCAL lock_timeout = '5s';
+
 -- One generation per plugin and organization. The outbox uses the generation in each job ID.
 CREATE TABLE IF NOT EXISTS plugin_effect_work (
   item_id uuid NOT NULL REFERENCES catalog_items(id) ON DELETE RESTRICT,
   org_id text NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   generation bigint NOT NULL CHECK (generation > 0),
   state text NOT NULL CHECK (state IN ('pending', 'settled')),
+  generation_started_at timestamptz NOT NULL,
   updated_at timestamptz NOT NULL,
   PRIMARY KEY (item_id, org_id)
 );
@@ -147,8 +150,9 @@ WITH candidates(item_id, org_id) AS (
   UNION
   SELECT item_id, org_id FROM plugin_installs
 ), owed AS (
-  INSERT INTO plugin_effect_work (item_id, org_id, generation, state, updated_at)
-  SELECT candidate.item_id, candidate.org_id, 1, 'pending', statement_timestamp()
+  INSERT INTO plugin_effect_work (item_id, org_id, generation, state, generation_started_at, updated_at)
+  SELECT candidate.item_id, candidate.org_id, 1, 'pending',
+         statement_timestamp(), statement_timestamp()
   FROM candidates AS candidate
   JOIN orgs AS org ON org.id = candidate.org_id AND org.deleted_at IS NULL
   JOIN catalog_items AS item ON item.id = candidate.item_id AND NOT item.builtin

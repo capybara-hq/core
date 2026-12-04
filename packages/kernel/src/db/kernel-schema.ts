@@ -2634,6 +2634,7 @@ export interface PluginEffectWorkTable {
   org_id: string;
   generation: string;
   state: "pending" | "settled";
+  generation_started_at: Ts;
   updated_at: Ts;
 }
 

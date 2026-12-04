@@ -1,6 +1,10 @@
-import { startTestPostgres } from "@capybara-hq/testing";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { CompiledQuery, sql } from "kysely";
-import { it } from "vitest";
+import { expect, it } from "vitest";
 import { EXTENSION_ORG_COUNT_PAGE_SIZE } from "../../src/admin/extensions.schemas.js";
 import { initializeCatalogDependencyEdges } from "../../src/catalog/dependency-edges.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
@@ -12,11 +16,18 @@ import {
   isExtensionEnabled,
 } from "../../src/extensions/enabled.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { accountsFor } from "../helpers/identity.js";
+import { PW, runConfig, session, startKernel } from "../helpers/runs.js";
 
 // This benchmark prints plans and timings for review. The normal suite checks shape and results.
 it.runIf(process.env.CAPYBARA_BENCH_ORG_USABLE === "1")("measures extension intent", async () => {
-  const pg = await startTestPostgres();
+  const [pg, redis, fixtureDir] = await Promise.all([
+    startTestPostgres(),
+    startTestRedis(),
+    mkdtemp(join(tmpdir(), "capybara-org-counts-")),
+  ]);
   const db = createDb(pg.url, 1);
+  let kernel: Awaited<ReturnType<typeof startKernel>> | undefined;
   try {
     await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
     await sql`
@@ -53,6 +64,54 @@ it.runIf(process.env.CAPYBARA_BENCH_ORG_USABLE === "1")("measures extension inte
     `.execute(db);
     await db.transaction().execute((trx) => initializeCatalogDependencyEdges(kernelDb(trx)));
     await sql`ANALYZE`.execute(db);
+    const names = Array.from(
+      { length: EXTENSION_ORG_COUNT_PAGE_SIZE },
+      (_, index) => `bench-plugin-${index + 1}`,
+    );
+    const configFixture = fileURLToPath(
+      new URL("../fixtures/plugins/orgcfg/index.ts", import.meta.url),
+    );
+    const extensions = await Promise.all(
+      names.map(async (name) => {
+        const path = join(fixtureDir, `${name}.ts`);
+        await writeFile(
+          path,
+          `import base from ${JSON.stringify(configFixture)};
+export default { ...base, name: ${JSON.stringify(name)} };
+`,
+        );
+        return path;
+      }),
+    );
+    kernel = await startKernel(
+      runConfig(
+        { pg: pg.url, redis: redis.url },
+        { extensions, roles: ["api"], extensionHost: { dir: join(fixtureDir, "cache") } },
+      ),
+    );
+    await accountsFor(kernelDb(db)).createLocal({
+      login: "bench-admin",
+      displayName: "Benchmark Admin",
+      password: PW,
+      superAdmin: true,
+    });
+    const request = await session(kernel, "bench-admin");
+    const endpoint = `/api/v1/admin/extensions/counts/orgs?names=${names.join(",")}`;
+    const getCounts = async () => {
+      const start = performance.now();
+      const response = await request({ method: "GET", url: endpoint });
+      const body = response.json<{
+        counts: { enabledOrgs: number; orgsNeedingConfig: number }[];
+      }>();
+      const duration = performance.now() - start;
+      expect(response.statusCode, response.body).toBe(200);
+      expect(body.counts).toHaveLength(names.length);
+      expect(body.counts.every((count) => count.orgsNeedingConfig === count.enabledOrgs)).toBe(
+        true,
+      );
+      expect(body.counts.some((count) => count.orgsNeedingConfig > 0)).toBe(true);
+      return duration;
+    };
     await db.connection().execute(async (conn) => {
       const typed = kernelDb(conn);
       await sql`SET jit = off`.execute(conn);
@@ -74,10 +133,6 @@ it.runIf(process.env.CAPYBARA_BENCH_ORG_USABLE === "1")("measures extension inte
       console.log({ pointP95Ms: pointTimings[949], pointP99Ms: pointTimings[989] });
       await explain(enabledExtensionsQuery(typed, "bench-org-4", "bench-plugin-10").compile());
 
-      const names = Array.from(
-        { length: EXTENSION_ORG_COUNT_PAGE_SIZE },
-        (_, index) => `bench-plugin-${index + 1}`,
-      );
       const counts = extensionOrgCountsQuery(typed, names);
       for (const catalog of [500, EXTENSION_ORG_COUNT_PAGE_SIZE]) {
         if (catalog !== 500) {
@@ -95,10 +150,21 @@ it.runIf(process.env.CAPYBARA_BENCH_ORG_USABLE === "1")("measures extension inte
         times.sort((a, b) => a - b);
         console.log({ orgs: 1000, catalog, requestedNames: names.length, medianMs: times[3] });
         await explain(counts.compile());
+        await getCounts();
+        const httpTimes: number[] = [];
+        for (let run = 0; run < 7; run++) httpTimes.push(await getCounts());
+        httpTimes.sort((a, b) => a - b);
+        console.log({
+          orgs: 1000,
+          catalog,
+          requestedNames: names.length,
+          httpMedianMs: httpTimes[3],
+        });
       }
     });
   } finally {
+    await kernel?.close();
     await db.destroy();
-    await pg.stop();
+    await Promise.all([pg.stop(), redis.stop(), rm(fixtureDir, { recursive: true, force: true })]);
   }
 });

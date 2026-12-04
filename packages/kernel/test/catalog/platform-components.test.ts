@@ -787,6 +787,14 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
       sync.process({ kind: "chunk", itemId, orgIds: [env.orgId] }, original.job_id),
     ).rejects.toThrow("worker lost before settlement");
     expect(await settledOrgs(itemId)).toEqual([]);
+    const pair = env.db
+      .selectFrom("plugin_effect_work")
+      .select(["updated_at", "generation_started_at"])
+      .where("item_id", "=", itemId)
+      .where("org_id", "=", env.orgId);
+    const fresh = await pair.executeTakeFirstOrThrow();
+    await sync.recover();
+    expect(await pair.executeTakeFirstOrThrow()).toEqual(fresh);
     await env.db
       .updateTable("plugin_effect_work")
       .set({ updated_at: new Date(0) })
@@ -794,6 +802,9 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
       .where("org_id", "=", env.orgId)
       .execute();
     await sync.recover();
+    const recovered = await pair.executeTakeFirstOrThrow();
+    expect(recovered.generation_started_at).toEqual(fresh.generation_started_at);
+    expect(recovered.updated_at.getTime()).toBeGreaterThan(0);
     expect(await owed()).toEqual([original]);
     await relay();
     await waitFor(

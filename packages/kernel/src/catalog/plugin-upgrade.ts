@@ -190,7 +190,7 @@ export interface PlatformUpdatePreview {
    * The orgs where the scope sync owed with the update will install the plugin (plugin pages spec
    * §5.2.3): its scope wants it on there and the org has no live install (one that waited for
    * connector input before installs took none). `failing`: the scope sync's last attempt there
-   * failed (an open `plugin_scope_sync_failures` row), `lastFailure` its message. Sorted by org
+   * failed (an `install_failed` effects row), `lastFailure` its message. Sorted by org
    * id. Hashed by org id and `failing` only. An owner's preview ({@link
    * PlatformPluginUpdater.previewForOwner}) drops both for orgs other than the owner.
    */
