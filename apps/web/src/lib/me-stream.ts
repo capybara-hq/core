@@ -1,4 +1,4 @@
-import { onForeground } from "./stream";
+import { onForeground } from "./sse";
 
 /**
  * The account invalidation stream (`GET /api/v1/orgs/:orgId/me/stream`, account invalidation

@@ -278,8 +278,8 @@ bind sources and launches each sandbox before returning its ID.
 
 Run the [host preflight](README.md#host-preflight) before scheduling the isolation window.
 
-- Built-in and optional distribution pins run trusted when their reviewed bytes match. Other
-  official packages run trusted when their installed official marketplace revision carries
+- On releases with the first admission model, pins shipped in the kernel's bootstrap manifest run
+  trusted when their reviewed bytes match. Other official packages run trusted when their installed official marketplace revision carries
   matching kernel-verified publisher evidence and integrity. Missing or mismatched evidence
   for an official marketplace revision refuses activation. Direct npm, local archives and
   extra bootstrap entries use isolated admission, even if their package names are official.
@@ -314,6 +314,34 @@ Run the [host preflight](README.md#host-preflight) before scheduling the isolati
   Isolated revisions become unavailable and required policies still fail closed. A binary rollback
   needs a rehearsed schema-compatible image and proof that the older host cannot run isolated
   revisions in-process. Keep ingress fenced until required policy and trusted-path canaries pass.
+
+#### Permission-model rollout after implementation
+
+Use the [2026-12-04 permission model](../superpowers/specs/2026-12-04-extension-permission-model-design.md)
+when the enforcing release ships.
+
+- From the new image against shared PostgreSQL, run one-shot `capybara bootstrap review` and
+  `capybara bootstrap approve --review-hash <hash>` before serving rollout, in the init stage
+  with migrate. Review declared purposes, org scope, provenance and isolated fit. Inventory
+  lists legacy revisions pending **Republish with purposes**. First start uses this same CLI
+  init. If approval is missing, startup prints the exact batch hash and approve command.
+- Publish preseedable hashes for reviewed shipped batches and host profiles in the release notes.
+  Use `capybara bootstrap review --print-review` for the deployment's exact
+  `bootstrap.approvedReviews` entry. An operator who deliberately configures that hash records
+  consent as **operator (config)** in audit. Shipped pins provide content and review inputs.
+- Verify the supervisor before moving traffic to isolated revisions. A deliberately
+  non-isolated host needs a grant covering `host.no-isolation` for each in-process revision.
+  A configured but failing supervisor fails closed. Drain to isolation and retire the host
+  exception once the supervisor can serve the revision.
+- Publish provenance as evidence. Same verified publisher can continue a live full-access
+  decision only for the same realm with a subset of forcing keys and otherwise eligible
+  permissions and bilingual purposes. `pin-only` verifies bytes and requires fresh approval
+  on upgrades without publisher continuity.
+- Fence old binaries before enforcing revision grants and making legacy snapshots unusable.
+  Use a rehearsed grant-aware rollback image with exact revision grants. Check required
+  providers and fail-closed policy on every serving role. Keep performance benchmarks advisory.
+- Refer operators on the first admission model to the separate
+  [rc.166 changelog workstream](https://github.com/capybara-hq/core/issues/1372).
 
 ### The compose image tag
 
