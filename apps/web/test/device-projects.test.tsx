@@ -1,13 +1,13 @@
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
 import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
-import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
+import { preloadRoute, renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { expectNoFirstPaintFetch } from "./support/server";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -116,6 +116,7 @@ const projectsSection = () =>
 const gets = (calls: Call[], url: string) =>
   calls.filter((c) => c.method === "GET" && c.url.split("?")[0] === url).length;
 
+beforeAll(() => preloadRoute("/devices/e1"));
 beforeEach(() => resetNavigation("/devices/e1"));
 afterEach(() => {
   cleanup();
@@ -444,9 +445,8 @@ describe("the 项目 tab", () => {
     const other = k.permissionPreview("e2", "api");
     for (const key of [...previews, other]) client.setQueryData(key, { cached: true });
     const user = await openProjects();
-    await user.click(
-      within(await projectsSection()).getByRole("button", { name: "Remove project api" }),
-    );
+    const section = await projectsSection();
+    await user.click(within(section).getByRole("button", { name: "Remove project api" }));
     const dialog = await screen.findByRole("dialog", { name: "Remove project api?" });
     await user.click(within(dialog).getByRole("button", { name: P.removeSubmit }));
     await vi.waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
@@ -456,7 +456,7 @@ describe("the 项目 tab", () => {
     expect(client.getQueryState(other)?.isInvalidated).toBe(false);
     // the add does the same; the candidates were read once, by the form, never by the add
     for (const key of previews) client.setQueryData(key, { cached: true });
-    await user.click(within(await projectsSection()).getByRole("button", { name: P.add }));
+    await user.click(within(section).getByRole("button", { name: P.add }));
     const form = await screen.findByRole("dialog", { name: P.addTitle });
     await user.type(within(form).getByRole("textbox", { name: P.pathLabel }), "src/app");
     await user.click(within(form).getByRole("button", { name: P.addSubmit }));

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { join } from "node:path";
 import { UI_SLOTS, type UiSlotSpec } from "@capybara-hq/plugin-sdk";
 import {
   type Finding,
@@ -155,6 +155,8 @@ function staleFindings(root: string): Finding[] {
 }
 
 const SLOT_ELEMENT = "ExtensionSlot";
+const SLOT_NEEDLE = Buffer.from(SLOT_ELEMENT);
+const TSX_EXT = /\.tsx$/;
 
 interface Render {
   file: string;
@@ -169,10 +171,10 @@ interface Render {
 function collectRenders(root: string, out: Finding[]): Render[] {
   const webSrc = join(root, "apps/web/src");
   const renders: Render[] = [];
-  for (const { file } of listSourceFiles(webSrc)) {
-    if (!file.endsWith(".tsx")) continue;
-    if (relative(webSrc, file).split(sep)[0] === "dev") continue;
-    const p = parseFile(file);
+  for (const { file } of listSourceFiles(webSrc, { extensions: TSX_EXT, skipTopDirs: ["dev"] })) {
+    const buf = readFileSync(file);
+    if (!buf.includes(SLOT_NEEDLE)) continue;
+    const p = parseFile(file, buf.toString("utf8"));
     if (isParseError(p)) {
       out.push(p);
       continue;

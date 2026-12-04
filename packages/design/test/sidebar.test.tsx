@@ -1646,3 +1646,41 @@ describe("a conversation row's onVisible", () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe("Sidebar org settings gear (item #54)", () => {
+  const withGear = (activeNav = "agents") => {
+    const p = props({ activeNav });
+    const ctx = workOf(p);
+    return {
+      ...p,
+      context: {
+        ...ctx,
+        org: ctx.org ? { ...ctx.org, settingsHref: "/settings/organization" } : null,
+      },
+    };
+  };
+
+  it("draws the gear after the switcher, current on the settings page, desktop-only", () => {
+    zh(<Sidebar {...withGear("settings")} />);
+    const gear = screen.getByRole("link", { name: "组织设置" });
+    expect(gear.getAttribute("href")).toBe("/settings/organization");
+    expect(gear.getAttribute("aria-current")).toBe("page");
+    expect(gear.hasAttribute("data-desktop-only")).toBe(true);
+    expect(gear.previousElementSibling?.getAttribute("data-part")).toBe("org-switcher");
+  });
+
+  it("is not current elsewhere, and absent without settingsHref", () => {
+    zh(<Sidebar {...withGear()} />);
+    expect(screen.getByRole("link", { name: "组织设置" }).getAttribute("aria-current")).toBeNull();
+    cleanup();
+    zh(<Sidebar {...props()} />);
+    expect(document.querySelector('[data-part="org-settings"]')).toBeNull();
+  });
+
+  it("rail: the gear under the initial", () => {
+    zh(<Sidebar {...withGear()} mode="rail" />);
+    expect(document.querySelector('[data-part="org-settings"]')?.getAttribute("href")).toBe(
+      "/settings/organization",
+    );
+  });
+});

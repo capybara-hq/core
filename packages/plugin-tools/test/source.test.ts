@@ -27,4 +27,18 @@ describe("listSourceFiles", () => {
     const root = dir;
     expect(listSourceFiles(root).map((f) => relative(root, f.file))).toEqual(["src/index.ts"]);
   });
+
+  it("honors extensions and skipTopDirs options", () => {
+    dir = mkdtempSync(join(tmpdir(), "checks-source-"));
+    put(dir, "app.tsx");
+    put(dir, "helper.ts");
+    put(dir, "dev/preview.tsx");
+    put(dir, "nested/dev/component.tsx");
+    const root = dir;
+    expect(
+      listSourceFiles(root, { extensions: /\.tsx$/, skipTopDirs: ["dev"] }).map((f) =>
+        relative(root, f.file),
+      ),
+    ).toEqual(["app.tsx", "nested/dev/component.tsx"]);
+  });
 });

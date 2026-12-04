@@ -42,6 +42,7 @@ import {
 import { PERMISSION_SUPPORT_UNVERIFIED_TEXT, ToolPipeline } from "../../src/tools/pipeline.js";
 import {
   FAKE_INSTANCE_PERMISSION_SUPPORT,
+  FAKE_PERMISSION_SUPPORT,
   readFakeSandboxOps,
   setFakeSandboxPermissionSupport,
 } from "../fixtures/plugins/device-fake/index.js";
@@ -1386,6 +1387,49 @@ describe("the first managed call of a device", () => {
     } finally {
       await setFakeSandboxPermissionSupport(root, null);
     }
+  });
+
+  it("a device program that cannot enforce the org project reach refuses device work, nothing runs", async () => {
+    // the connection reports the owner's machine reach and no reach enforcement, under an org
+    // ceiling narrower than that: the program must be updated before device work
+    await setFakeSandboxPermissionSupport(root, {
+      ...FAKE_PERMISSION_SUPPORT,
+      projectReach: { owner: "machine", enforces: false },
+    });
+    onTestFinished(() => setFakeSandboxPermissionSupport(root, null));
+    const settings = await db
+      .selectFrom("orgs")
+      .select("settings")
+      .where("id", "=", orgId)
+      .executeTakeFirstOrThrow();
+    await db
+      .updateTable("orgs")
+      .set({
+        settings: JSON.stringify({
+          ...(settings.settings as Record<string, unknown>),
+          projectReach: "workspace",
+        }),
+      })
+      .where("id", "=", orgId)
+      .execute();
+    onTestFinished(async () => {
+      await db
+        .updateTable("orgs")
+        .set({ settings: JSON.stringify(settings.settings ?? {}) })
+        .where("id", "=", orgId)
+        .execute();
+    });
+    const conv = await createConv(owner, orgId, agentId);
+    await freshDevice(conv);
+    const execs = async () => (await readFakeSandboxOps(root)).filter((o) => o[0] === "exec");
+    const before = (await execs()).length;
+    const r = await call(conv, "Bash", { command: "echo reach", description: "Echo" }, 1);
+    expect(r.payload.isError).toBe(true);
+    expect(r.payload.content).toBe(
+      admissionUnavailableText({ kind: "device-update", projectReach: "workspace" }),
+    );
+    expect(await asksOf(conv)).toEqual([]);
+    expect((await execs()).length).toBe(before);
   });
 
   it("a device that cannot run scoped work refuses an outside Write with its cause, no ask", async () => {

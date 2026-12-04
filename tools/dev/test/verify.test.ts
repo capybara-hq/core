@@ -5,6 +5,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,6 +25,7 @@ import {
   tryChangedFiles,
   verifySteps,
 } from "../src/verify.ts";
+import { runVerifyCli } from "../src/verify-run.ts";
 
 const basePlan: Plan = {
   reason: "test",
@@ -392,20 +394,30 @@ exec "${realGit}" "$@"
 `,
         { mode: 0o755 },
       );
-      const r = spawnSync(
-        join(root, "node_modules", ".bin", "tsx"),
-        ["tools/dev/src/verify-cli.ts", "--fast", "--plan-only", "--json"],
-        {
-          cwd: root,
+      const out: string[] = [];
+      const err: string[] = [];
+      const logSpy = vi.spyOn(console, "log").mockImplementation((...a) => {
+        out.push(a.map(String).join(" "));
+      });
+      const errSpy = vi.spyOn(console, "error").mockImplementation((...a) => {
+        err.push(a.map(String).join(" "));
+      });
+      let status: number;
+      try {
+        status = runVerifyCli(["--fast", "--plan-only", "--json"], {
+          root,
           env: {
             ...process.env,
             PATH: `${dir}:${process.env.PATH ?? ""}`,
             CAP_VERIFY_GIT_LOG: log,
             CAP_VERIFY_HIDE_REMOTES: hideRemotes ? "1" : "0",
           },
-          encoding: "utf8",
-        },
-      );
+        });
+      } finally {
+        logSpy.mockRestore();
+        errSpy.mockRestore();
+      }
+      const r = { status, stdout: out.join("\n"), stderr: err.join("\n") };
       const calls = existsSync(log) ? readFileSync(log, "utf8") : "";
       return { r, calls };
     } finally {
@@ -446,5 +458,23 @@ exec "${realGit}" "$@"
     if (base === undefined) expect(comments?.status).toBe("planned");
     else expect([base.status, comments?.status]).toEqual(["warn", "skip"]);
     expect(calls).not.toMatch(/^fetch/m);
+  });
+
+  it("runs when invoked directly via verify-cli.ts, including through a symlink", () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "cap-verify-entry-")));
+    try {
+      const link = join(dir, "verify-cli.ts");
+      symlinkSync(join(root, "tools/dev/src/verify-cli.ts"), link);
+      const r = spawnSync(process.execPath, [link, "--fast", "--plan-only", "--json"], {
+        cwd: root,
+        encoding: "utf8",
+      });
+      expect(r.status).toBe(0);
+      const report = JSON.parse(r.stdout) as Report;
+      expect(report.ok).toBe(true);
+      expect(report.checks.some((c) => c.id === "unit" && c.status === "planned")).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

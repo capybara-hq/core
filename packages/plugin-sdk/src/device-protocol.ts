@@ -8,7 +8,6 @@
 
 import { INSTANCE_GENERATION_RE } from "./device-generation.js";
 import {
-  narrowerProjectReach,
   type ProjectReachAuthority,
   parseProjectReachAuthority,
   parseSandboxBrowseScope,
@@ -16,7 +15,9 @@ import {
   parseSandboxOperationRef,
   parseSandboxOperationScope,
   parseSandboxPreparationScope,
+  projectReachNeedsUpdate,
   type SandboxPermissionSupport,
+  type SandboxProjectReachSupport,
 } from "./device-operation.js";
 import {
   type ExecResult,
@@ -713,10 +714,12 @@ export function negotiateDeviceProjectReach(
       authority: parseProjectReachAuthority({ ceiling, instanceGeneration }),
     };
   }
-  return narrowerProjectReach(device.ownerCeiling.projectReach, ceiling) ===
-    device.ownerCeiling.projectReach
-    ? { kind: "owner" }
-    : { kind: "unavailable", reason: "Upgrade the device program." };
+  return projectReachNeedsUpdate(
+    { owner: device.ownerCeiling.projectReach, enforces: false },
+    ceiling,
+  )
+    ? { kind: "unavailable", reason: "Upgrade the device program." }
+    : { kind: "owner" };
 }
 
 /** A verified installed runtime/helper/environment identity bound to one instance generation. */
@@ -896,6 +899,7 @@ export function parseSandboxPermissionSupport(value: unknown): SandboxPermission
       "background",
       "unavailableReason",
       "limitedBy",
+      "projectReach",
     ],
     what,
   );
@@ -987,6 +991,18 @@ export function parseSandboxPermissionSupport(value: unknown): SandboxPermission
       limitedBy.loopbackPorts = "device-update";
     }
   }
+  let projectReach: SandboxProjectReachSupport | undefined;
+  if (o.projectReach !== undefined) {
+    const p = strictRecord(o.projectReach, ["owner", "enforces"], `${what} projectReach`);
+    if (p.owner !== "machine" && p.owner !== "paths" && p.owner !== "workspace")
+      throw new DeviceProtocolError(
+        `Invalid ${what}: projectReach.owner must be machine, paths or workspace`,
+      );
+    projectReach = {
+      owner: p.owner,
+      enforces: strictBoolean(p, "enforces", `${what} projectReach`),
+    };
+  }
   return freeze({
     version: 2,
     boundary: o.boundary,
@@ -998,6 +1014,7 @@ export function parseSandboxPermissionSupport(value: unknown): SandboxPermission
       ? { unavailableReason: o.unavailableReason as string }
       : {}),
     ...(limitedBy !== undefined && Object.keys(limitedBy).length > 0 ? { limitedBy } : {}),
+    ...(projectReach !== undefined && { projectReach }),
   });
 }
 

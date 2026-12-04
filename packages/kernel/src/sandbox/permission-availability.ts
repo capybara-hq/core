@@ -1,16 +1,20 @@
 import {
+  type DeviceProjectReach,
   type DeviceProvider,
   instanceSupported,
+  projectReachNeedsUpdate,
   type SandboxPermissionSupport,
   SandboxPermissionUnsupportedError,
 } from "@capybara-hq/plugin-sdk";
 /**
  * Why a device cannot run permission-scoped work, for people and for the kernel-rendered admission
- * text (ruling R9): an outdated sandbox provider plugin, or a runtime that cannot enforce the
+ * text (ruling R9): an outdated sandbox provider plugin, a device program too old to enforce the
+ * platform or org project reach ceiling (`device-update`), or a runtime that cannot enforce the
  * sandbox. The recorded `permission_context` keeps only `{ state, reason }`.
  */
 export type PermissionAvailabilityCause =
   | { kind: "provider-outdated"; plugin: string; version: string }
+  | { kind: "device-update"; projectReach: DeviceProjectReach }
   | { kind: "runtime" };
 
 /**
@@ -97,4 +101,29 @@ export function deviceWorkAvailability(
   return reason === null
     ? availability
     : { state: "unsupported", reason, cause: { kind: "runtime" } };
+}
+
+/** The reason a device program too old for the project reach ceiling reads (issue #1240). */
+export const DEVICE_UPDATE_REASON =
+  "This device's program cannot enforce the project reach limit; update the device program on its computer and reconnect it";
+
+/**
+ * Device work under the platform or org project reach `ceiling` on a device whose connected
+ * program cannot enforce it ({@link projectReachNeedsUpdate}), read from the connection facts the
+ * provider recorded with its support: unsupported with the `device-update` cause, so people see
+ * the upgrade before admission refuses. Null when the support names no facts (an earlier
+ * provider: its own admission still refuses), the ceiling is the default `machine`, or the program
+ * or the owner's own reach already keeps work within it.
+ */
+export function projectReachAvailability(
+  support: SandboxPermissionSupport,
+  ceiling: DeviceProjectReach | undefined,
+): PermissionAvailability | null {
+  if (ceiling === undefined || support.projectReach === undefined) return null;
+  if (!projectReachNeedsUpdate(support.projectReach, ceiling)) return null;
+  return {
+    state: "unsupported",
+    reason: DEVICE_UPDATE_REASON,
+    cause: { kind: "device-update", projectReach: ceiling },
+  };
 }

@@ -16,18 +16,32 @@ function hash(a: number, b: number, c: number): number {
 const CELL = 4;
 const D_COLS = 24;
 const D_ROWS = 120;
+const ditherPaths = new Map<string, string>();
 
-export function Dither({ side, seed = 1 }: { side: "left" | "right"; seed?: number }) {
-  // Greyscale only (the accent is kept for actions and the current location).
-  const rects: { x: number; y: number }[] = [];
+/** One SVG path of 4px squares for `Dither`: collapses ~670 rects into one DOM node per side. */
+function ditherPath(side: "left" | "right", seed: number): string {
+  const key = `${side}:${seed}`;
+  const cached = ditherPaths.get(key);
+  if (cached !== undefined) return cached;
+  const parts: string[] = [];
   for (let r = 0; r < D_ROWS; r++) {
+    const y = r * CELL;
     for (let c = 0; c < D_COLS; c++) {
       // Density falls from the outer edge inwards.
       const dist = side === "left" ? c : D_COLS - 1 - c;
       const density = (1 - dist / D_COLS) ** 2 * 0.7;
-      if (hash(seed, c, r) < density) rects.push({ x: c * CELL, y: r * CELL });
+      if (hash(seed, c, r) < density) {
+        parts.push(`M${c * CELL} ${y}h${CELL}v${CELL}h${-CELL}z`);
+      }
     }
   }
+  const d = parts.join("");
+  if (ditherPaths.size < 32) ditherPaths.set(key, d);
+  return d;
+}
+
+export function Dither({ side, seed = 1 }: { side: "left" | "right"; seed?: number }) {
+  // Greyscale only (the accent is kept for actions and the current location).
   return (
     <svg
       className="cb-dither"
@@ -40,9 +54,7 @@ export function Dither({ side, seed = 1 }: { side: "left" | "right"; seed?: numb
       aria-hidden="true"
       focusable="false"
     >
-      {rects.map((r) => (
-        <rect key={`${r.x}-${r.y}`} x={r.x} y={r.y} width={CELL} height={CELL} />
-      ))}
+      <path d={ditherPath(side, seed)} />
     </svg>
   );
 }

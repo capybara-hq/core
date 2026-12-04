@@ -153,6 +153,9 @@ function literalsOf(value: Node | null | undefined): string[] | undefined {
   return undefined;
 }
 
+const PART_NEEDLE = Buffer.from("data-cap-part");
+const TSX_EXT = /\.tsx$/;
+
 /**
  * Every `data-cap-part` JSX attribute under the scanned trees, and every `"data-cap-part"` key of an
  * object literal there (props spread onto an element); a non-literal value is reported. Props that
@@ -162,10 +165,13 @@ function collectRenders(root: string, out: Finding[]): Render[] {
   const renders: Render[] = [];
   for (const dir of SCAN_DIRS) {
     const base = join(root, dir);
-    for (const { file } of listSourceFiles(base)) {
-      if (!file.endsWith(".tsx")) continue;
-      if (dir.startsWith("apps/web") && relative(base, file).split(sep)[0] === "dev") continue;
-      const p = parseFile(file);
+    const opts = dir.startsWith("apps/web")
+      ? { extensions: TSX_EXT, skipTopDirs: ["dev"] }
+      : { extensions: TSX_EXT };
+    for (const { file } of listSourceFiles(base, opts)) {
+      const buf = readFileSync(file);
+      if (!buf.includes(PART_NEEDLE)) continue;
+      const p = parseFile(file, buf.toString("utf8"));
       if (isParseError(p)) {
         out.push(p);
         continue;

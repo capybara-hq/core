@@ -172,12 +172,19 @@ function neverProbingProvider(contract = true): DeviceProvider {
   } as unknown as DeviceProvider;
 }
 
-/** A device of the in-process `@permission-test` provider with a signed-in machine. */
-async function localDevice(orgId: string, name = "Laptop") {
+/**
+ * A device of an in-process provider with a signed-in machine: `@permission-test`, or
+ * `@permission-dial-in`, which serves dial-in machines (the project reach authority's path).
+ */
+async function localDevice(orgId: string, name = "Laptop", provider = "@permission-test") {
+  const impl = neverProbingProvider();
   k.app.get(DeviceProviders).register({
-    plugin: "@permission-test",
+    plugin: provider,
     version: KERNEL_VERSION,
-    impl: neverProbingProvider(),
+    impl:
+      provider === "@permission-dial-in"
+        ? ({ ...impl, dialIn: { onHello: async () => ({ ok: true }) } } as DeviceProvider)
+        : impl,
   });
   const db = kernelDb(raw);
   const id = randomUUID();
@@ -188,7 +195,7 @@ async function localDevice(orgId: string, name = "Laptop") {
       org_id: orgId,
       owner_kind: "personal",
       owner_account_id: owner.id,
-      provider: "@permission-test",
+      provider,
       name,
     })
     .execute();
@@ -264,6 +271,74 @@ describe("Conversation permission profiles", () => {
       },
       outsideSandboxCeiling: false,
     });
+  });
+
+  it("names the device program update when the connection cannot enforce a narrower ceiling", async () => {
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const provider = "@permission-dial-in";
+    const deviceId = await localDevice(orgId, "Laptop", provider);
+    const db = kernelDb(raw);
+    await db
+      .insertInto("device_instances")
+      .values({
+        device_id: deviceId,
+        org_id: orgId,
+        provider,
+        status: "running",
+        handle: JSON.stringify({ id: deviceId, roots: DEFAULT_SANDBOX_ROOTS, generation: "1" }),
+      })
+      .execute();
+    const preview = async () => {
+      const view = await req({
+        method: "GET",
+        url: `/api/v1/orgs/${orgId}/conversation-permission-preview?deviceId=${deviceId}`,
+      });
+      expect(view.statusCode).toBe(200);
+      return view.json().availability;
+    };
+    // what the provider recorded for the current connection (a reconnect records it again)
+    const connected = (projectReach?: { owner: "machine" | "workspace"; enforces: boolean }) =>
+      seedInstalledEvidence(k, raw, {
+        orgId,
+        deviceId,
+        provider,
+        version: KERNEL_VERSION,
+        report: { ...SUPPORTS_BOTH, ...(projectReach && { projectReach }) },
+      });
+    const ceiling = (projectReach: "workspace" | null) =>
+      db
+        .updateTable("orgs")
+        .set({ settings: JSON.stringify(projectReach ? { projectReach } : {}) })
+        .where("id", "=", orgId)
+        .execute();
+    const deviceUpdate = {
+      state: "unsupported",
+      reason: expect.stringContaining("update the device program"),
+      cause: { kind: "device-update", projectReach: "workspace" },
+    };
+
+    // the default machine ceiling needs no enforcement from an older program
+    await connected({ owner: "machine", enforces: false });
+    expect(await preview()).toMatchObject({ state: "supported" });
+
+    // a narrower ceiling the connected program cannot enforce
+    await ceiling("workspace");
+    expect(await preview()).toEqual(deviceUpdate);
+
+    // the owner's own reach already as narrow keeps the older program available
+    await connected({ owner: "workspace", enforces: false });
+    expect(await preview()).toMatchObject({ state: "supported" });
+
+    // an updated program reconnecting with the capability
+    await connected({ owner: "machine", enforces: false });
+    expect(await preview()).toEqual(deviceUpdate);
+    await connected({ owner: "machine", enforces: true });
+    expect(await preview()).toMatchObject({ state: "supported" });
+
+    // no connection facts (a provider on an earlier SDK): its own admission decides
+    await connected();
+    expect(await preview()).toMatchObject({ state: "supported" });
   });
 
   it("resets a selected profile and consent in the organization settings transaction", async () => {

@@ -1854,6 +1854,7 @@
       },
       "notice": {
         "providerOutdated": "此设备的沙箱插件（{plugin} {version}）需要更新后才能运行设备工具，请超级管理员在「插件」中更新。",
+        "deviceUpdate": "此设备上的设备程序版本过旧，无法遵守本组织适用的设备项目范围上限。请在设备所在的电脑上更新 capybara-device 并重新连接，之后即可使用设备工具。",
         "runtime": "此设备的运行环境无法执行沙箱限制，设备工具暂时无法运行。"
       },
       "configureReview": "设置审查模型",
@@ -4900,6 +4901,7 @@
         "extensionInstallSourceChanged": "更改了扩展的安装来源",
         "extensionPackageUploaded": "上传了扩展包",
         "extensionPermissionsApproved": "确认了扩展权限",
+        "extensionGrantRevoked": "撤回了扩展版本的授权",
         "extensionPermissionsRestored": "恢复了扩展权限",
         "extensionPermissionDenied": "扩展的调用因缺少权限被拒绝",
         "extensionDeploymentConfigUpdated": "修改了扩展的部署配置",

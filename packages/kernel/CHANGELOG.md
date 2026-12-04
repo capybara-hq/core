@@ -1,5 +1,28 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.146
+
+### Minor Changes
+
+- d98136d: Execution-realm and provenance primitives for permission review: the permission catalog says
+  where each family runs (`PERMISSION_REALM_FIT`) and which extension points run isolated
+  (`ISOLATED_EXTENSION_POINTS`); the kernel computes the execution decision (isolated, or full
+  access per server, browser and device realm with its forcing keys and `host.no-isolation`),
+  normalizes and classifies publisher evidence for any GitHub Actions publisher, and hashes the
+  reviewed display. `capybara-plugin check` lints manifests on the shared catalog and prints where a
+  plugin would run. The `config-source` and `secret-store` points leave the catalog's custodian list.
+- 3cd208f: Revoking revision grant keys: the grant state and its audit change in one transaction that advances
+  the grant epoch, then the replica fences locally and hints the others. Each loaded instance holds a
+  permission lease on its revision grant that recomputes its decision within 5 s even when the hint is
+  lost. Until the enforcing cutover the decision is computed and reported only (logs and the
+  Partially revoked view); the legacy approval path keeps governing, and nothing is refused,
+  withdrawn or unloaded.
+
+### Patch Changes
+
+- Updated dependencies [d98136d]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.103
+
 ## 0.1.0-rc.145
 
 ### Patch Changes

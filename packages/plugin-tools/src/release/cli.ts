@@ -2,11 +2,10 @@ import { appendFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { MARKETPLACE_FILE } from "../marketplace/file.js";
+import { RELEASE_USAGE } from "../usage.js";
 import { assertCommittedTree, runPublish } from "./publish.js";
 
-export const RELEASE_USAGE =
-  "capybara-plugin release [--dry-run] [--provenance] [--out <dir>] [--auto] [--root <dir>]\n" +
-  "                        [--plugins <pattern>]... [--marketplace <file>]";
+export { RELEASE_USAGE };
 
 /**
  * `capybara-plugin release`: the npm release of a workspace.

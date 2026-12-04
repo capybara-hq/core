@@ -2,11 +2,10 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { formatFinding } from "../check/report.js";
 import { errorsOf } from "../check/source.js";
+import { MARKETPLACE_USAGE } from "../usage.js";
 import { MARKETPLACE_FILE, syncMarketplace } from "./marketplace.js";
 
-export const MARKETPLACE_USAGE =
-  "capybara-plugin marketplace --write|--check [--base <rev>] [--root <dir>] [--file <path>]\n" +
-  "                            [--plugins <glob>]";
+export { MARKETPLACE_USAGE };
 
 /**
  * `capybara-plugin marketplace`: writes (`--write`) or checks (`--check`) the repository's
