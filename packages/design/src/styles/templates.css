@@ -879,6 +879,13 @@ a.cb-item-list-title:hover {
 .cb-list-filters .cb-select-root {
   max-width: 240px;
 }
+/* A head without tabs gives its search to the row (spec §4.2, §5.1 "Filters"): the row's first
+   item at the toolbar search's width, the filters after it, start-aligned and wrapping. */
+.cb-list-search {
+  flex: none;
+  width: 240px;
+  max-width: 100%;
+}
 /* Below 600 they are in the Filter bottom sheet: one control per line, at the sheet's width (a
    Stack row the page passes stacks too). */
 .cb-body-filter-fields,

@@ -73,6 +73,10 @@ export const PAGE_ROUTES = [
   "pages/platform-plugins",
   "pages/platform-plugin-extension",
   "pages/platform-deployment-extension",
+  // the platform audit log with one filter set: the search leading the filter row (item #47)
+  "pages/platform-audit",
+  // the orgs table: a head without tabs whose search stands alone above the table
+  "pages/platform-orgs",
   // the collab plugin redesign prototype (`collab-prototype.tsx`), no visual spec
   "pages/collab-projects",
   "pages/collab-project",

@@ -3,6 +3,7 @@ import { Button } from "../controls/index";
 import { BottomSheet } from "../overlays/index";
 import { useDesignT } from "../provider";
 import { ClassForms, useClassForm } from "./class-forms";
+import { HeadSearch, type PageHeaderProps } from "./page-header";
 
 /**
  * The Filter button of a template's field filters (responsive system spec §2.2 level 3): Filter
@@ -26,9 +27,34 @@ export function FilterButton({ count, onClick }: { count?: number; onClick(): vo
   );
 }
 
-/** The field filters' inline row from 600 (ListPage, SettingsPage); nothing below 600. */
-export function WideFilters({ filters }: { filters: ReactNode }) {
-  return <ClassForms compact={null} wide={<div className="cb-list-filters">{filters}</div>} />;
+/**
+ * The field filters' inline row from 600 (ListPage, SettingsPage); nothing below 600. With
+ * `search` (a head without tabs, design spec §4.2, §5.1 "Filters"; maintainer decision 2026-12-05)
+ * the head's search is the row's first item, the toolbar search's 240 wide, then the filters; a
+ * row of the search alone when there are no filters.
+ */
+export function WideFilters({
+  filters,
+  search,
+}: {
+  filters?: ReactNode;
+  search?: NonNullable<PageHeaderProps["search"]>;
+}) {
+  return (
+    <ClassForms
+      compact={null}
+      wide={
+        <div className="cb-list-filters" data-part="list-filters">
+          {search ? (
+            <div className="cb-list-search" data-part="list-search">
+              <HeadSearch search={search} />
+            </div>
+          ) : null}
+          {filters}
+        </div>
+      }
+    />
+  );
 }
 
 /**

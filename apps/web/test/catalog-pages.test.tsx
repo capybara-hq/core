@@ -3326,7 +3326,7 @@ describe("marketplaces: the two tabs share one head", () => {
   const head = () => document.querySelector('[data-part="page-header"]') as HTMLElement;
 
   it.each(LOCALES)(
-    "sources has its description and search; the market tab has the 插件 head with its counts (%s)",
+    "sources has its description and the search in its filter row; the market tab has the Plugins head with its counts (%s)",
     async (locale) => {
       const m = msgs[locale].catalog.admin;
       stubApi({
@@ -3336,9 +3336,10 @@ describe("marketplaces: the two tabs share one head", () => {
       await renderRouteWithCache("/admin/plugins/sources", lastStubRoutes(), { locale });
       const sourcesHead = head();
       expect(within(sourcesHead).getByText(m.marketplaces.description)).toBeTruthy();
-      expect(
-        within(sourcesHead).getByRole("searchbox", { name: m.marketplaces.search }),
-      ).toBeTruthy();
+      // a head without tabs: from 600 its search leads the filter row above the list (spec §4.2)
+      expect(within(sourcesHead).queryByRole("searchbox")).toBeNull();
+      const row = document.querySelector('[data-part="list-filters"]') as HTMLElement;
+      expect(within(row).getByRole("searchbox", { name: m.marketplaces.search })).toBeTruthy();
       cleanup();
 
       resetNavigation("/admin/plugins/market");

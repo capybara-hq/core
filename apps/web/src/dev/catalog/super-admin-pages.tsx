@@ -5,6 +5,8 @@ import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import AdminAgentTemplateView from "../../app/(app)/admin/agents/templates/[id]/view";
 import AdminAgentTemplatesView from "../../app/(app)/admin/agents/templates/view";
+import AdminAuditView from "../../app/(app)/admin/audit/view";
+import AdminOrgsView from "../../app/(app)/admin/orgs/view";
 import AdminPluginDetailView from "../../app/(app)/admin/plugins/[itemId]/view";
 import AdminDeploymentExtensionView from "../../app/(app)/admin/plugins/extensions/[name]/view";
 import AdminPluginsView from "../../app/(app)/admin/plugins/view";
@@ -12,14 +14,17 @@ import AdminSettingsView from "../../app/(app)/admin/settings/view";
 import { ADMIN_PAGES as NAV } from "../../components/admin-nav";
 import { pathLevel } from "../../components/shell/levels";
 import { type Session, SessionContext } from "../../components/shell/session";
-import type { AdminOrg, DeploymentSettings } from "../../lib/admin";
+import { ADMIN_ORG_BLANK, type AdminOrg, type DeploymentSettings } from "../../lib/admin";
 import type { AdminExtension, DeploymentConfigView } from "../../lib/admin-extensions";
+import { PLATFORM_AUDIT_BLANK } from "../../lib/audit-filters";
 import type { CatalogItem, CatalogItemDetail } from "../../lib/catalog";
 import type { ComponentVersion, PlatformComponent } from "../../lib/components";
 import type { LoginSource } from "../../lib/login-sources";
+import { pagedArgsOf, pagedUrlOf } from "../../lib/paged-url";
 import {
   adminExtensionOrgCountsQuery,
   adminExtensionsQuery,
+  adminOrgsPageQuery,
   adminOrgsQuery,
   catalogItemQuery,
   catalogItemsQuery,
@@ -29,13 +34,16 @@ import {
   loginSourcesQuery,
   marketplacesQuery,
   pendingPluginsQuery,
+  platformAuditActorsQuery,
+  platformAuditQuery,
 } from "../../lib/query/admin";
 import { adminComponentsQuery, componentVersionsQuery } from "../../lib/query/components";
 import { deploymentGuidesQuery } from "../../lib/query/setup";
 import { meQuery } from "../../lib/query/shell";
 import { OFF_RETENTION } from "../../lib/retention";
 import type { Me } from "../../lib/session";
-import { COMMANDS } from "./fixtures";
+import { AUDIT } from "./admin-pages";
+import { COMMANDS, firstPage } from "./fixtures";
 import { ME, ORG, RECENT, seeded, T } from "./member-pages";
 import type { SuperAdminPage } from "./routes";
 import { sidebarProps } from "./shell-fixture";
@@ -44,7 +52,8 @@ import { sidebarProps } from "./shell-fixture";
  * `/dev/ui/pages/platform-<page>`: super admin pages (a list of agent templates with the owner
  * scope chips, one template's detail, the deployment settings form, and the Plugins surface: the
  * installed list with its Deployment extensions, a plugin's Extension tab and a deployment
- * extension's page, org usability spec layout A) drawn from a seeded
+ * extension's page, org usability spec layout A, the platform audit log with one filter set, its
+ * search leading the filter row, and the orgs table, its search alone above it) drawn from a seeded
  * query cache in the admin console's shell, for the sizing audit of the responsive matrix
  * (`visual/responsive.spec.ts`). The console is desktop-only on touch, so the matrix draws them
  * with a fine pointer at every width.
@@ -360,6 +369,11 @@ const MODEL_DETAIL = {
   hasIcon: false,
 } as unknown as CatalogItemDetail;
 
+/** The platform audit page's address: the actor filter set. */
+const AUDIT_FILTERED = pagedUrlOf({ actor: "a1" }, PLATFORM_AUDIT_BLANK);
+/** The orgs page's address: the first page, no search. */
+const ORGS_PAGE = pagedUrlOf({}, ADMIN_ORG_BLANK);
+
 function seededSuper(): QueryClient {
   const qc = seeded();
   qc.setQueryData(meQuery().queryKey, SUPER_ME);
@@ -370,6 +384,26 @@ function seededSuper(): QueryClient {
   });
   qc.setQueryData(adminOrgsQuery().queryKey, { orgs: ORGS });
   qc.setQueryData(deploymentSettingsQuery().queryKey, SETTINGS);
+  // the platform audit log under one filter (the actor), so the filter row shows its Clear filters button too
+  qc.setQueryData(platformAuditQuery(pagedArgsOf(AUDIT_FILTERED)).queryKey, AUDIT);
+  qc.setQueryData(adminOrgsPageQuery(pagedArgsOf(ORGS_PAGE)).queryKey, {
+    ...firstPage(ORGS),
+    limitDefaults: {
+      runConcurrency: 4,
+      sandbox: { cpu: 2, memoryMb: 4096 },
+      subagents: {
+        maxDepth: 2,
+        maxConcurrentPerConversation: 4,
+        maxDispatchesPerRun: 0,
+        maxTokensPerRun: 0,
+      },
+    },
+  });
+  qc.setQueryData(platformAuditActorsQuery("").queryKey, {
+    accounts: [{ id: "a1", name: "Grant", email: "grant@example.com", avatarUrl: null }],
+    tokens: [],
+    truncated: false,
+  });
   qc.setQueryData(loginSourcesQuery().queryKey, { items: LOGIN_SOURCES });
   // the Plugins surface: the installed plugins, the deployment's extensions, one plugin's detail
   qc.setQueryData(catalogItemsQuery().queryKey, { items: PLUGINS, nextOffset: null });
@@ -399,6 +433,8 @@ const ROUTE: Record<SuperAdminPage, string> = {
   plugins: "/admin/plugins",
   "plugin-extension": `/admin/plugins/${MODEL_ITEM}`,
   "deployment-extension": `/admin/plugins/extensions/${DIRECTORY_EXT}`,
+  audit: "/admin/audit",
+  orgs: "/admin/orgs",
 };
 
 function Page({ page }: { page: SuperAdminPage }) {
@@ -415,6 +451,10 @@ function Page({ page }: { page: SuperAdminPage }) {
       return <AdminPluginDetailView itemId={MODEL_ITEM} tab="extension" />;
     case "deployment-extension":
       return <AdminDeploymentExtensionView name={DIRECTORY_EXT} />;
+    case "audit":
+      return <AdminAuditView initial={AUDIT_FILTERED} />;
+    case "orgs":
+      return <AdminOrgsView initial={ORGS_PAGE} />;
   }
 }
 
@@ -428,7 +468,9 @@ export function SuperAdminPageCatalog({ page }: { page: SuperAdminPage }) {
           ? "settings"
           : page === "agent-templates" || page === "agent-template"
             ? "agents"
-            : "plugins",
+            : page === "audit" || page === "orgs"
+              ? page
+              : "plugins",
       context: "admin",
       level: "superAdmin",
     },

@@ -477,6 +477,13 @@
 .cb-template-head[data-tabs="true"] {
   padding-bottom: var(--cb-layout-head-tabs-content);
 }
+/* A search line the head draws below 600 only (a SettingsPage without section tabs, whose search
+   leads the content's filter row from 600): a tab row on compact, none from 600. */
+@media not all and (min-width: 600px) {
+  .cb-template-head[data-tabs="compact"] {
+    padding-bottom: var(--cb-layout-head-tabs-content);
+  }
+}
 /* The band form (spec §4.2, §5.2): the page's first block is its own name band, which is the head's
    last row — the template places it and the tab row, so the head adds nothing below the path row. */
 .cb-template-head[data-band="true"] {
