@@ -1,6 +1,6 @@
 # Multi-capability extension pages: one section per capability
 
-Status: design, for maintainer review (acceptance item #46). Prototype:
+Status: approved 2026-12-05 (acceptance item #46; decisions below). Prototype:
 `/dev/ui/pages/proto-extension-slack-page`, `…-slack-org`, `…-slack-sheet`
 (`apps/web/src/dev/catalog/extension-capability-prototype.tsx`, dev-only, design components only).
 
@@ -173,7 +173,7 @@ CREATE TABLE IF NOT EXISTS capybara.directory_sync_state (
     own copy since), people, last run, outcome, with an `attention=1` filter for the Extension tab's
     list. The 组织 tab draws it as columns of its paged `DataTable` (Pagination from 600 up, page and
     filters in the URL).
-  - The manual sync stays the org route. The platform rows carry no 立即同步 (open question 2).
+  - The manual sync stays the org route. The platform rows carry no 立即同步 (decision 2).
 - Platform tool: two operations, `extensions.directory-status` and
   `extensions.platform-directory-status`, built from the route schemas (`check:platform-ops`, parity
   test). They carry no secret.
@@ -308,7 +308,7 @@ No new design component is needed.
 ## Alternatives considered
 
 **A. Page structure.**
-1. *Capability sections* (recommended): each section is complete (what, fields, where, state), and
+1. *Capability sections* (chosen): each section is complete (what, fields, where, state), and
    it scales to N points.
 2. *Keep one config form with sub-headings per capability*: the smallest change, but state and
    "where used" still have no home, and the org copy stays global.
@@ -316,14 +316,14 @@ No new design component is needed.
    tabs in tabs (design spec forbids).
 
 **B. Org copy placement.**
-1. *In the capability section, merged with that capability's per-org state* (recommended).
+1. *In the capability section, merged with that capability's per-org state* (chosen).
 2. *A separate 组织副本 section after all capabilities*: honest about "one copy" but repeats the
    problem the maintainer named.
 3. *Split the copy per capability in the data model*: a real model change (unified config decision
    4). It is not needed for the reported problem and costs a migration of org configs.
 
 **C. Directory state storage.**
-1. *State table* (recommended): one indexed row per (org, plugin), RLS, cheap reads, keeps the
+1. *State table* (chosen): one indexed row per (org, plugin), RLS, cheap reads, keeps the
    error reason.
 2. *Read the latest `org.directory.synced` audit row*: no schema, but the audit log is append-only
    history, not state. It lacks the error reason and running state, and paging it per org is a scan.
@@ -331,40 +331,45 @@ No new design component is needed.
    not a record people act on.
 
 **D. Sheet vs page.**
-1. *Capability Sheet from capability lists, page from extension lists* (recommended).
+1. *Capability Sheet from capability lists, page from extension lists* (chosen).
 2. *No Sheets at all, every entry links to the page anchor*: simplest. The order list on 部署设置
    loses context, and the model Sheet would go too.
 3. *Sheet = full page*: two places to draw everything, the drift the maintainer saw.
 
 **E. 扩展详情 placement.**
-1. *Last `FormSection`, replicas moved into 运行状态, table open only on trouble* (recommended).
+1. *Last `FormSection`, replicas moved into 运行状态, table open only on trouble* (chosen).
 2. *Into `DetailPage.facts` at the top*: contradicts layout A ("controls first, facts below", org
    usability spec) and pushes the switch down.
 3. *Merged into 运行状态 entirely*: one long first section that mixes operations with provenance.
 
 **F. Field → capability binding.**
-1. *`capability` hint* (recommended): checkable and explicit.
+1. *`capability` hint* (chosen): checkable and explicit.
 2. *Reserved `section` ids*: no new keyword, but overloads presentation and cannot be checked as
    strictly.
 3. *Manifest map (`extension.capabilities: { "directory@1": ["directory"] }`)*: the same data away
    from the field; it drifts when fields are renamed.
 
-## Open questions for the maintainer
+## Decisions (maintainer, 2026-12-05)
 
-1. **Per-section save vs one save for the tab.** Recommendation: per section. Each section is
-   self-contained, and a login change should not wait on an unrelated directory edit. Cost: two
-   non-hot saves reload twice.
-2. **May the super admin start an org's directory sync from the platform rows?** Recommendation: no.
-   A sync adds and removes members (`org.members.manage`, human only), and the super admin need not
-   be an org member. The row links to the org instead.
-3. **登录 Sheet on 部署设置, or keep linking to the page?** Recommendation: the Sheet (keeps the
-   order list in view; same components as the page). It slightly revises the login extensions
-   spec §3 "everything about one method stays on its page": everything still lives on the page, and
+The maintainer approved the direction (PR #1413) and took all five choices as recommended:
+
+1. **Save per section.** Each capability section saves only its own field paths. Two saves of
+   non-hot fields reload the extension twice; that cost is accepted.
+2. **No directory sync from the platform page.** The super admin cannot start an org's directory
+   sync from the platform rows. A sync adds and removes members (`org.members.manage`, human only),
+   and the super admin need not be an org member. The row links to the org instead.
+3. **登录方式 opens the 登录 Sheet.** Clicking a method on 部署设置 › 登录方式 opens the 登录 Sheet,
+   which links to the page's 登录 section (`#capability-identity-source`). The login extensions
+   spec §3 is revised in the same change: everything about one method still lives on its page, and
    the Sheet is that page's 登录 section drawn in place.
-4. **Org tab 登录 section: one read-only line, or leave it out?** Recommendation: the line. Org admins
-   ask "can my members sign in with Slack", and an absent section reads as "no".
-5. **Replica table default.** Recommendation: closed when all replicas are healthy and on one
-   version, open otherwise.
+4. **The org tab shows one read-only 登录 line.** Org admins ask "can my members sign in with Slack",
+   and a missing section would read as "no".
+5. **Replica list default.** The list is closed when every replica is healthy and on one version,
+   and open otherwise.
+
+The three `/dev/ui` prototype pages (`pages/proto-extension-slack-page`, `-org`, `-sheet`;
+`apps/web/src/dev/catalog/extension-capability-prototype.tsx`) stay as the reference for the
+implementation and are deleted when the implementation completes.
 
 ## Rollout
 
