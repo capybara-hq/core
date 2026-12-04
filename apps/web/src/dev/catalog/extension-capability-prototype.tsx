@@ -40,7 +40,7 @@ import { sidebarProps } from "./shell-fixture";
  *
  * - `slack-page`: the super admin's Extension tab of the Slack plugin.
  * - `slack-org`: the org admin's Extension tab (an org whose directory sync failed).
- * - `slack-sheet`: 部署设置 › 登录方式 with the capability Sheet of one login method open.
+ * - `slack-sheet`: deployment settings › login methods with one method's capability Sheet open.
  *
  * Not a shipped page: no kernel, no plugin, no visual spec.
  */
@@ -54,7 +54,7 @@ const VERSION = "0.1.0-rc.20";
 
 // ---------- shared pieces ----------
 
-/** A secret that is set: the disabled input with the 替换 / 清除 actions of the config form. */
+/** A secret that is set: the disabled input with the config form's replace / clear actions. */
 function SecretSet({ label, help }: { label: string; help?: string }) {
   return (
     <Stack gap={8}>
@@ -152,7 +152,7 @@ const DIRECTORY_ORGS: DirectoryOrg[] = [
   { org: "Gamma", config: "本组织的值 · 未填写", last: "—", people: "—", state: "unset" },
 ];
 
-/** 运行状态: the deployment switch, the running state, then the replicas (open: one failed). */
+/** Running state: the deployment switch, the running state, then the replicas (open: one failed). */
 function PlatformStatusSection() {
   const [on, setOn] = useState(true);
   return (
@@ -194,7 +194,7 @@ function PlatformStatusSection() {
   );
 }
 
-/** 渠道: no deployment fields; the connections live on each org's 渠道 page. */
+/** Channels: no deployment fields; the connections live on each org's channels page. */
 function PlatformChannelSection() {
   return (
     <FormSection
@@ -223,7 +223,7 @@ function PlatformChannelSection() {
   );
 }
 
-/** 登录: the login switch and settings, the platform-only login fields, the callback URL. */
+/** Sign-in: the login switch and settings, the platform-only login fields, the callback URL. */
 function PlatformLoginSection() {
   const [show, setShow] = useState(true);
   const [signUp, setSignUp] = useState("link");
@@ -286,7 +286,7 @@ function PlatformLoginSection() {
   );
 }
 
-/** 通讯录: the platform default (org-overridable), then every org's sync with its own config. */
+/** Directory: the platform default (org-overridable), then the orgs whose sync needs attention. */
 function PlatformDirectorySection() {
   return (
     <FormSection
@@ -334,7 +334,7 @@ function PlatformDirectorySection() {
   );
 }
 
-/** 共用设置: fields several capabilities read (Slack's Web API root). */
+/** Shared settings: fields several capabilities read (Slack's Web API root). */
 function PlatformSharedSection() {
   return (
     <FormSection
@@ -352,7 +352,7 @@ function PlatformSharedSection() {
   );
 }
 
-/** 扩展详情: the facts, a section like the others. */
+/** Extension details: the facts, a section like the others. */
 function DetailsSection() {
   return (
     <FormSection id="extension-details" title="扩展详情">
@@ -587,7 +587,7 @@ function SlackOrgPage() {
   );
 }
 
-// ---------- 部署设置 › 登录方式 with the capability Sheet ----------
+// ---------- deployment settings › login methods with the capability Sheet ----------
 
 function LoginMethodsSection({ onOpen }: { onOpen(plugin: string): void }) {
   const methods = [
