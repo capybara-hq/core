@@ -169,8 +169,8 @@ Each line is the rule you must not miss; the skill has the rest.
   (required ones are `builtin`; `builtin: true` entries are builtin but imported after the
   extensions load and may fail without stopping the start; the required / builtin set is exactly
   object-store-s3, skills-core and file-preview (`check:bootstrap`); the rest optional preinstalls,
-  off in every org until switched on; a deployment may add pinned entries through
-  `bootstrap.extraManifest`, merged, never overriding);
+  off in every org until switched on unless the entry sets `scope: "all"`; a deployment may add
+  pinned entries through `bootstrap.extraManifest`, merged, never overriding);
   `device-provider@1` is a `multi`, brokered, org-scoped point (several providers side by side; the
   resolver refuses unknown point names); the dial-in channel is a kernel service on `ctx`
   (`ctx.dialIn`, `ctx.devices`) for providers that declare `permissions.dialIn` and implement
