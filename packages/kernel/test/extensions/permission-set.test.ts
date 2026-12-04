@@ -28,6 +28,10 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
+  CONFIG_SCHEMA_UNSUPPORTED_KEY,
+  HOST_NO_ISOLATION_KEY,
+} from "../../src/extensions/execution-realm.js";
+import {
   blockingKeys,
   buildPermissionSet,
   computePermissionSet,
@@ -668,7 +672,8 @@ describe("versioned permission catalog", () => {
     for (const key of [
       ...sdkPermissionKeys(set),
       "execution.full-access",
-      "host.no-isolation",
+      HOST_NO_ISOLATION_KEY,
+      CONFIG_SCHEMA_UNSUPPORTED_KEY,
       ...Object.values(PROVIDER_CONTRACTS).map(({ forcingKey }) => forcingKey),
     ]) {
       const matches = permissionCatalogMatches(key);
