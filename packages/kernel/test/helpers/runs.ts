@@ -83,17 +83,34 @@ export async function cardRecorded(
   );
 }
 
-/** 运行测试的内核配置：加载 model-fake 与 model-looper；`runtime` 与其他字段可覆盖。 */
+/**
+ * Default PostgreSQL connect timeout for integration test kernels: gives loaded CI runners more
+ * than the 5 s production default to complete initial handshakes against the shared test container
+ * (kept distinct from 30_000 ms, which `model-call.test.ts` intercepts as its retry-after timer).
+ */
+const TEST_PG_CONNECT_TIMEOUT_MS = 25_000;
+const DEFAULT_DB_CONNECT_TIMEOUT_MS = KernelConfigSchema.shape.db.parse({
+  url: "postgres://placeholder",
+}).connectTimeoutMs;
+
+/** Raise the schema's 5 s production default for test kernels while keeping explicit overrides. */
+function withTestConnectTimeout(config: KernelConfig): KernelConfig {
+  if (config.db.connectTimeoutMs !== DEFAULT_DB_CONNECT_TIMEOUT_MS) return config;
+  return { ...config, db: { ...config.db, connectTimeoutMs: TEST_PG_CONNECT_TIMEOUT_MS } };
+}
+
+/** Test kernel config: loads model-fake and model-looper; `db`, `runtime` and other fields can be overridden. */
 export function runConfig(
   urls: { pg: string; redis: string },
   overrides: Record<string, unknown> & {
+    db?: Partial<KernelConfig["db"]>;
     runtime?: Partial<KernelConfig["runtime"]>;
     marketplaces?: Record<string, unknown> & { official?: Record<string, unknown> };
   } = {},
 ): KernelConfig {
-  const { runtime, marketplaces, ...rest } = overrides;
+  const { db, runtime, marketplaces, ...rest } = overrides;
   return KernelConfigSchema.parse({
-    db: { url: urls.pg, poolMax: 5 },
+    db: { url: urls.pg, poolMax: 5, connectTimeoutMs: TEST_PG_CONNECT_TIMEOUT_MS, ...db },
     redis: { url: urls.redis },
     masterKey: Buffer.alloc(32, 7).toString("base64"),
     http: { port: 0 },
@@ -114,15 +131,16 @@ export async function prepareRlsTestConfig(
   config: KernelConfig,
   resolveFrom?: string,
 ): Promise<KernelConfig> {
-  if (process.env.CAPYBARA_TEST_RLS === "enforce" && config.extensions.length > 0) {
+  const sized = withTestConnectTimeout(config);
+  if (process.env.CAPYBARA_TEST_RLS === "enforce" && sized.extensions.length > 0) {
     await registerTestExtensionNames(
-      await ExtensionHost.declaredNames(config.extensions, {
+      await ExtensionHost.declaredNames(sized.extensions, {
         [KERNEL_FIXTURE_TRUST]: true,
         ...(resolveFrom !== undefined && { resolveFrom }),
       }),
     );
   }
-  return { ...config, db: await prepareRlsTestDb(config.db) };
+  return { ...sized, db: await prepareRlsTestDb(sized.db) };
 }
 
 const silent = () => createLogger("error", { write: () => {} });
