@@ -31,7 +31,9 @@ import {
   BROKERED_ENDPOINT_PINS,
   BROKERED_ENDPOINT_PINS_SEAM,
   type BrokeredEndpointPin,
+  enabledExtensionsForScan,
   PrivateEndpointMissingError,
+  platformUrlGaps,
   privateEndpointGaps,
   storedDeploymentConfig,
 } from "../net/private-endpoint-preflight.js";
@@ -212,6 +214,8 @@ const managedMarketplaceId = (name: string) => `${CONFIG_MARKETPLACE_PREFIX}${na
 
 /** The lock around a whole run (`lock:bootstrap`). */
 export const BOOTSTRAP_LOCK_KEY = "bootstrap";
+/** How long the start's platform URL check may take (DNS lookups) before it is skipped. */
+export const PLATFORM_URL_CHECK_MS = 10_000;
 /** Its lifetime without renewal; a run keeps it by renewal, a crashed holder's expires. */
 export const BOOTSTRAP_LOCK_TTL_MS = 120_000;
 /** Optional provider: the lock's lifetime (ms) instead of {@link BOOTSTRAP_LOCK_TTL_MS} (tests shorten it). */
@@ -364,6 +368,9 @@ export class BootstrapService {
     updater: BootstrapUpdater;
   }): Promise<BootstrapResult> {
     const manifestSha256 = bootstrapManifestSha256(o.manifest);
+    // Every run (init and each kernel start), done or not: warn about platform URLs ctx.net
+    // would refuse without an org (never refuses)
+    await this.warnPlatformUrls();
     // Done: no lock, no directory, no network
     const before = await this.recorded(o.manifest);
     if (before) return before;
@@ -455,6 +462,41 @@ export class BootstrapService {
       this.log.info("bootstrap completed", { manifestSha256, results });
       return { manifestSha256, results };
     });
+  }
+
+  /**
+   * The generic platform URL check (`platformUrlGaps`): one warning per URL field of an enabled
+   * extension that `ctx.net` would refuse without an org, with the alias to add. Bounded by
+   * {@link PLATFORM_URL_CHECK_MS} (DNS may hang); a failure or timeout only warns.
+   */
+  private async warnPlatformUrls(): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const gaps = await Promise.race([
+        (async () =>
+          platformUrlGaps({
+            config: this.config(),
+            extensions: await enabledExtensionsForScan(this.db),
+          }))(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`no answer within ${PLATFORM_URL_CHECK_MS} ms`)),
+            PLATFORM_URL_CHECK_MS,
+          );
+          timer.unref?.();
+        }),
+      ]);
+      for (const g of gaps) {
+        this.log.warn(
+          "a plugin's platform URL would be refused by ctx.net without a net.privateEndpoints alias",
+          { plugin: g.plugin, field: g.field, origin: g.origin, kind: g.kind, hint: g.message },
+        );
+      }
+    } catch (err) {
+      this.log.warn("platform URL check skipped", { err });
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**

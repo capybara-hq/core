@@ -4607,7 +4607,8 @@
             "unresolved": "{plugin}'s endpoint {origin} does not resolve on the kernel, so it cannot tell whether {plugin} needs an alias. If the address is private, add the alias {alias} with the lines below."
           },
           "now": "The installed {plugin} version reaches it through the kernel's guarded client.",
-          "upcoming": "The next {plugin} version reaches it through the kernel's guarded client: fix this before upgrading."
+          "upcoming": "The next {plugin} version reaches it through the kernel's guarded client: fix this before upgrading.",
+          "maybe": "{plugin} sends its platform URLs through the kernel's guarded client (with this kernel release, or once it is updated): fix this before upgrading."
         },
         "retention": {
           "title": "Blocked retention work",

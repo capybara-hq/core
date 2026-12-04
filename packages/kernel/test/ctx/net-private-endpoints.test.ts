@@ -18,8 +18,10 @@ import {
   aliasEnvLines,
   type BrokeredEndpointPin,
   PrivateEndpointMissingError,
+  platformUrlGaps,
   privateEndpointGaps,
   s3Target,
+  urlFields,
 } from "../../src/net/private-endpoint-preflight.js";
 import type { PrivateEndpoint } from "../../src/net/private-endpoints.js";
 import { proxyAgent } from "../../src/net/proxy.js";
@@ -573,6 +575,12 @@ describe("the private endpoint preflight", () => {
     expect(narrow?.env).toBe("CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__PATH_PREFIX=/s3/data");
   });
 
+  it("blocks plain http without an alias, even to a public host", async () => {
+    const [g] = await gaps({ endpoint: "http://public.example:8333", version: "1.2.0" });
+    expect(g).toMatchObject({ kind: "missing", blocking: true });
+    expect(g?.message).toContain("uses plain http");
+  });
+
   it("only warns about a host that does not resolve here, even for the ctx.net build", async () => {
     const [g] = await gaps({ endpoint: "https://unknown.example", version: "1.2.0" });
     expect(g).toMatchObject({ kind: "unresolved", ctxNet: true, blocking: false });
@@ -691,5 +699,106 @@ describe("the private endpoint preflight", () => {
         },
       }),
     ).toHaveLength(1);
+  });
+});
+
+describe("the generic platform URL check (warnings only)", () => {
+  // a deployment schema like openai-compatible's: endpoints[].baseUrl, plus anthropic-like baseUrl
+  const schema = {
+    type: "object",
+    properties: {
+      baseUrl: { type: "string", format: "uri" },
+      endpoints: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { name: { type: "string" }, baseUrl: { $ref: "#/$defs/url" } },
+        },
+      },
+      label: { type: "string" },
+    },
+    $defs: { url: { type: "string", format: "uri" } },
+  };
+  const scan = (
+    config: Record<string, unknown>,
+    o: {
+      stored?: Record<string, unknown>;
+      privateEndpoints?: Record<string, PrivateEndpoint>;
+    } = {},
+  ) =>
+    platformUrlGaps({
+      config: {
+        net: { privateEndpoints: o.privateEndpoints ?? {} } as never,
+        extensionConfig: { gateway: config },
+      },
+      extensions: [{ name: "gateway", version: "1.0.0", schema, stored: o.stored }],
+      lookup,
+    });
+
+  it("finds URL fields by the schema's url format, through arrays and $refs", () => {
+    expect(
+      urlFields(schema, {
+        baseUrl: "https://a.example",
+        label: "https://not-a-url-field.example",
+        endpoints: [{ name: "x", baseUrl: "http://b.example" }],
+      }),
+    ).toEqual([
+      { path: "baseUrl", url: "https://a.example" },
+      { path: "endpoints[0].baseUrl", url: "http://b.example" },
+    ]);
+  });
+
+  it("flags private, plain http, loopback and unresolvable URLs; public https passes", async () => {
+    const gaps = await scan({
+      baseUrl: "https://public.example/v1",
+      endpoints: [
+        { baseUrl: "https://gw.internal/v1" },
+        { baseUrl: "http://public.example:8080/v1" },
+        { baseUrl: "http://loop.internal:4000" },
+        { baseUrl: "https://unknown.example" },
+      ],
+    });
+    expect(gaps.map((g) => [g.field, g.kind, g.blocking, g.ctxNet])).toEqual([
+      ["endpoints[0].baseUrl", "missing", false, null],
+      ["endpoints[1].baseUrl", "missing", false, null],
+      ["endpoints[2].baseUrl", "missing", false, null],
+      ["endpoints[3].baseUrl", "unresolved", false, null],
+    ]);
+    expect(gaps[1]?.message).toContain("uses plain http");
+    expect(gaps[0]?.env).toBe(aliasEnvLines("gateway", "https://gw.internal", "gateway"));
+    expect(gaps[0]?.message).toContain("platform setting endpoints[0].baseUrl");
+  });
+
+  it("passes a URL an alias admits, reads PG under the file value, skips brokered pins", async () => {
+    expect(
+      await scan(
+        { baseUrl: "https://gw.internal/v1" },
+        {
+          privateEndpoints: {
+            gw: {
+              origin: "https://gw.internal",
+              pathPrefix: "/",
+              plugins: ["gateway"],
+              allowLoopback: false,
+            },
+          },
+        },
+      ),
+    ).toEqual([]);
+    expect(await scan({}, { stored: { baseUrl: "https://gw.internal/v1" } })).toHaveLength(1);
+    expect(
+      await platformUrlGaps({
+        config: { net: { privateEndpoints: {} } as never, extensionConfig: {} },
+        extensions: [
+          {
+            name: "object-store-s3",
+            version: "1",
+            schema: { type: "object", properties: { endpoint: { type: "string", format: "uri" } } },
+            stored: { endpoint: "http://10.0.0.1:9000" },
+          },
+        ],
+        lookup,
+      }),
+    ).toEqual([]);
   });
 });

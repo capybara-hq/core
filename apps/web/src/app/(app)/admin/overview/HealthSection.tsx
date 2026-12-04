@@ -168,22 +168,27 @@ export function HealthSection({ poll = true }: { poll?: boolean }) {
   );
 }
 
-/** Bootstrap plugins whose private platform endpoint needs a net.privateEndpoints alias. */
+/** Platform URLs (bootstrap pins and any enabled plugin) that need a net.privateEndpoints alias. */
 function PrivateEndpointGaps({ gaps, t }: { gaps: AdminPrivateEndpointGap[]; t: T }) {
   return (
     <Subsection title={t("privateEndpoints.title")} variant="divided">
       <Stack gap={8}>
         {gaps.map((g) => (
-          <Fragment key={g.plugin}>
+          <Fragment key={`${g.plugin} ${g.field ?? ""} ${g.origin}`}>
             <Text tone={g.blocking ? "fail" : "warn"} icon="circle-alert">
               {t(`privateEndpoints.kind.${g.kind}`, {
-                plugin: g.plugin,
+                plugin: g.field === undefined ? g.plugin : `${g.plugin} (${g.field})`,
                 origin: g.origin,
                 alias: g.alias,
               })}{" "}
-              {t(g.ctxNet ? "privateEndpoints.now" : "privateEndpoints.upcoming", {
-                plugin: g.plugin,
-              })}
+              {t(
+                g.ctxNet === null
+                  ? "privateEndpoints.maybe"
+                  : g.ctxNet
+                    ? "privateEndpoints.now"
+                    : "privateEndpoints.upcoming",
+                { plugin: g.plugin },
+              )}
             </Text>
             {g.env !== "" && <CodeBlock language="sh" text={g.env} copyable />}
           </Fragment>

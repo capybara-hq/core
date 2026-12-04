@@ -9,6 +9,7 @@ import {
   type PrivateEndpointMatch,
 } from "./private-endpoints.js";
 import {
+  isLoopbackHost,
   type LookupFn,
   NetDeniedError,
   type NetPolicy,
@@ -103,8 +104,13 @@ export type PrivateEndpointGap = {
   origin: string;
   /** The alias to add (`missing`, `unresolved`) or to change (`narrow`, `address`). */
   alias: string;
-  /** The version reaches the endpoint through `ctx.net` (the gap applies now, not after an upgrade). */
-  ctxNet: boolean;
+  /**
+   * The version reaches the endpoint through `ctx.net` (the gap applies now, not after an upgrade);
+   * null when the kernel cannot tell (a URL field found by the generic scan).
+   */
+  ctxNet: boolean | null;
+  /** The config field holding the URL (the generic scan), e.g. `endpoints[0].baseUrl`. */
+  field?: string;
   /** `ctxNet` and the gap is certain (not `unresolved`): the endpoint is unreachable. */
   blocking: boolean;
   /** English, actionable: what to change and where it is documented. */
@@ -153,9 +159,12 @@ type PreflightConfig = Pick<KernelConfig, "net"> & {
   extensionHost?: Pick<KernelConfig["extensionHost"], "isolation">;
 };
 
+/** Who makes the requests and with which methods (an alias must admit them all). */
+type Caller = { plugin: string; methods: readonly string[] };
+
 type Verdict =
   | { kind: "ok" }
-  | { kind: "missing" }
+  | { kind: "missing"; http: boolean }
   | { kind: "narrow"; alias: string; reason: string }
   | { kind: "address"; alias: string; reason: string }
   | { kind: "unresolved" };
@@ -166,7 +175,7 @@ type Verdict =
  * addresses are checked under each admitting alias's policy (or the no-alias policy).
  */
 async function verdictFor(
-  pin: BrokeredEndpointPin,
+  pin: Caller,
   target: URL,
   config: PreflightConfig,
   lookup: LookupFn,
@@ -188,6 +197,14 @@ async function verdictFor(
       break;
     }
     matches.set(match.alias, match);
+  }
+  // without an alias, plain http is refused before any address check (safeFetch)
+  if (
+    !anyAlias &&
+    target.protocol === "http:" &&
+    !(config.net.allowInsecureLoopback === true && isLoopbackHost(host))
+  ) {
+    return { kind: "missing", http: true };
   }
   const policies: { alias?: string; policy: NetPolicy }[] = [];
   try {
@@ -215,14 +232,14 @@ async function verdictFor(
       if (!(e instanceof NetDeniedError)) throw e;
       if (e.code === "net.dns_failed") return { kind: "unresolved" };
       return alias === undefined
-        ? { kind: "missing" }
+        ? { kind: "missing", http: false }
         : { kind: "address", alias, reason: e.message };
     }
   }
   return { kind: "ok" };
 }
 
-const aliasesOf = (config: PreflightConfig, pin: BrokeredEndpointPin, origin: string): string =>
+const aliasesOf = (config: PreflightConfig, pin: Caller, origin: string): string =>
   Object.entries(config.net.privateEndpoints)
     .filter(([, e]) => {
       try {
@@ -235,12 +252,7 @@ const aliasesOf = (config: PreflightConfig, pin: BrokeredEndpointPin, origin: st
     .join(", ");
 
 /** The settings that widen `alias` to admit `pin`'s requests to `target`. */
-function widenEnv(
-  config: PreflightConfig,
-  alias: string,
-  pin: BrokeredEndpointPin,
-  target: URL,
-): string {
+function widenEnv(config: PreflightConfig, alias: string, pin: Caller, target: URL): string {
   const existing = config.net.privateEndpoints[alias];
   const env = envPrefix(alias);
   const lines: string[] = [];
@@ -255,6 +267,67 @@ function widenEnv(
     lines.push(`${env}__METHODS='${JSON.stringify(all)}'`);
   }
   return lines.join("\n");
+}
+
+/** A gap's kind, message and fixing settings from a verdict (shared by both checks). */
+function gapFrom(o: {
+  caller: Caller;
+  version: string;
+  /** The alias name to suggest when none exists. */
+  alias: string;
+  target: URL;
+  verdict: Exclude<Verdict, { kind: "ok" }>;
+  ctxNet: boolean | null;
+  /** How the message names the URL ("platform endpoint", "platform setting baseUrl"). */
+  label: string;
+  field?: string;
+  config: PreflightConfig;
+}): PrivateEndpointGap {
+  const { caller, verdict, target } = o;
+  const plugin = caller.plugin;
+  const origin = target.origin;
+  const effect =
+    o.ctxNet === true
+      ? `${plugin} ${o.version} reaches it through ctx.net, which refuses it`
+      : o.ctxNet === false
+        ? `the ${plugin} build that reaches it through ctx.net will refuse it`
+        : `${plugin} reaches it through ctx.net (now, or once it is updated), which refuses it`;
+  let alias = o.alias;
+  let problem: string;
+  let env: string;
+  switch (verdict.kind) {
+    case "missing":
+      problem = `${verdict.http ? "uses plain http" : "is a private address"} and no net.privateEndpoints alias grants it to ${plugin}: ${effect}. ${aliasConfigHint(alias, origin, plugin)}`;
+      env = aliasEnvLines(alias, origin, plugin);
+      break;
+    case "narrow":
+      alias = verdict.alias.split(", ")[0] ?? alias;
+      env = widenEnv(o.config, alias, caller, target);
+      problem = `is not admitted by the net.privateEndpoints alias ${verdict.alias} (${verdict.reason}): ${effect}. The alias must allow ${caller.methods.join(", ")} on ${target.pathname}. See ${PRIVATE_ENDPOINTS_DOC}.`;
+      break;
+    case "address": {
+      alias = verdict.alias.split(", ")[0] ?? alias;
+      const loopback = /loopback/.test(verdict.reason);
+      env = loopback ? `${envPrefix(alias)}__ALLOW_LOOPBACK=true` : "";
+      problem = `resolves to an address the net.privateEndpoints alias ${verdict.alias} may not reach (${verdict.reason}): ${effect}. ${loopback ? "Set allowLoopback on the alias" : "Point the plugin at another address"}. See ${PRIVATE_ENDPOINTS_DOC}.`;
+      break;
+    }
+    default:
+      problem = `does not resolve where this check runs, so it cannot tell whether ${plugin} needs an alias. If the endpoint is private, add one. ${aliasConfigHint(alias, origin, plugin)}`;
+      env = aliasEnvLines(alias, origin, plugin);
+  }
+  return {
+    plugin,
+    version: o.version,
+    kind: verdict.kind,
+    origin,
+    alias,
+    ctxNet: o.ctxNet,
+    ...(o.field !== undefined && { field: o.field }),
+    blocking: o.ctxNet === true && verdict.kind !== "unresolved",
+    message: `${plugin}'s ${o.label} ${origin} ${problem}`,
+    env,
+  };
 }
 
 /**
@@ -287,46 +360,169 @@ export async function privateEndpointGaps(o: {
     const verdict = await verdictFor(pin, target, o.config, o.lookup ?? defaultLookup);
     if (verdict.kind === "ok") continue;
     const ctxNet = routesThroughCtxNet(pin, entry.version);
-    const effect = ctxNet
-      ? `${pin.plugin} ${entry.version} reaches it through ctx.net, which refuses it`
-      : `the ${pin.plugin} build that reaches it through ctx.net will refuse it`;
-    let alias = pin.alias;
-    let problem: string;
-    let env: string;
-    switch (verdict.kind) {
-      case "missing":
-        problem = `is a private address and no net.privateEndpoints alias grants it to ${pin.plugin}: ${effect}. ${aliasConfigHint(pin.alias, origin, pin.plugin)}`;
-        env = aliasEnvLines(pin.alias, origin, pin.plugin);
-        break;
-      case "narrow":
-        alias = verdict.alias.split(", ")[0] ?? pin.alias;
-        env = widenEnv(o.config, alias, pin, target);
-        problem = `is not admitted by the net.privateEndpoints alias ${verdict.alias} (${verdict.reason}): ${effect}. The alias must allow ${pin.methods.join(", ")} on ${target.pathname}. See ${PRIVATE_ENDPOINTS_DOC}.`;
-        break;
-      case "address": {
-        alias = verdict.alias.split(", ")[0] ?? pin.alias;
-        const loopback = /loopback/.test(verdict.reason);
-        env = loopback ? `${envPrefix(alias)}__ALLOW_LOOPBACK=true` : "";
-        problem = `resolves to an address the net.privateEndpoints alias ${verdict.alias} may not reach (${verdict.reason}): ${effect}. ${loopback ? "Set allowLoopback on the alias" : "Point the plugin at another address"}. See ${PRIVATE_ENDPOINTS_DOC}.`;
-        break;
-      }
-      default:
-        problem = `does not resolve where this check runs, so it cannot tell whether ${pin.plugin} needs an alias. If the endpoint is private, add one. ${aliasConfigHint(pin.alias, origin, pin.plugin)}`;
-        env = aliasEnvLines(pin.alias, origin, pin.plugin);
-    }
-    gaps.push({
-      plugin: pin.plugin,
-      version: entry.version,
-      kind: verdict.kind,
-      origin,
-      alias,
-      ctxNet,
-      blocking: ctxNet && verdict.kind !== "unresolved",
-      message: `${pin.plugin}'s platform endpoint ${origin} ${problem}`,
-      env,
-    });
+    gaps.push(
+      gapFrom({
+        caller: pin,
+        version: entry.version,
+        alias: pin.alias,
+        target,
+        verdict,
+        ctxNet,
+        label: "platform endpoint",
+        config: o.config,
+      }),
+    );
   }
   return gaps;
+}
+
+/** Methods the generic scan checks an alias against (a URL field's requests are unknown). */
+const GENERIC_METHODS = ["GET", "POST"] as const;
+
+type JsonNode = Record<string, unknown>;
+const isObj = (v: unknown): v is JsonNode =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * The URL values of `value` that the deployment JSON Schema declares as URLs (`format: "uri"` or
+ * `"url"`, as `z.url()` emits), with their paths: through `properties`, `items`, `prefixItems`,
+ * `additionalProperties`, local `$ref`s and `anyOf` / `oneOf` / `allOf` branches.
+ */
+export function urlFields(
+  schema: unknown,
+  value: unknown,
+  root: unknown = schema,
+  path = "",
+  depth = 0,
+): { path: string; url: string }[] {
+  if (!isObj(schema) || depth > 24) return [];
+  if (typeof schema.$ref === "string" && schema.$ref.startsWith("#/")) {
+    let node: unknown = root;
+    for (const seg of schema.$ref.slice(2).split("/")) node = isObj(node) ? node[seg] : undefined;
+    return urlFields(node, value, root, path, depth + 1);
+  }
+  const out: { path: string; url: string }[] = [];
+  for (const key of ["anyOf", "oneOf", "allOf"]) {
+    const branches = schema[key];
+    if (Array.isArray(branches)) {
+      for (const b of branches) out.push(...urlFields(b, value, root, path, depth + 1));
+    }
+  }
+  if (typeof value === "string" && (schema.format === "uri" || schema.format === "url")) {
+    out.push({ path, url: value });
+  }
+  if (isObj(value)) {
+    const props = isObj(schema.properties) ? schema.properties : {};
+    for (const [k, v] of Object.entries(value)) {
+      const sub =
+        props[k] ?? (isObj(schema.additionalProperties) ? schema.additionalProperties : undefined);
+      out.push(...urlFields(sub, v, root, path === "" ? k : `${path}.${k}`, depth + 1));
+    }
+  }
+  if (Array.isArray(value)) {
+    const prefix = Array.isArray(schema.prefixItems) ? schema.prefixItems : [];
+    value.forEach((v, i) => {
+      out.push(...urlFields(prefix[i] ?? schema.items, v, root, `${path}[${i}]`, depth + 1));
+    });
+  }
+  // a value found through two branches is reported once
+  return out.filter((f, i) => out.findIndex((g) => g.path === f.path) === i);
+}
+
+/** An enabled extension as the generic scan reads it. */
+export type ScannedExtension = {
+  name: string;
+  version: string;
+  /** Its deployment config JSON Schema (`configSchemas.deployment`). */
+  schema: unknown;
+  /** Its deployment config stored in PG (non-secret fields), if any. */
+  stored: Readonly<Record<string, unknown>> | undefined;
+};
+
+/**
+ * The generic platform URL check (warnings only, never a refusal): every URL field of an enabled
+ * extension's effective platform deployment config (file / env / Nacos over PG) that `ctx.net`
+ * would refuse for a request made outside an organization: a private or loopback address or plain
+ * http without an admitting alias, an alias that does not admit it, or a host that does not
+ * resolve here. `configUrlFetch` sends the platform's own value there (SDK), and the kernel's copy
+ * of the SDK serves already installed plugins too, so the gap may apply from this kernel release.
+ * Plugins the brokered check covers ({@link BROKERED_ENDPOINT_PINS}) are skipped. One gap per
+ * plugin and origin.
+ */
+export async function platformUrlGaps(o: {
+  config: Pick<KernelConfig, "net" | "extensionConfig"> & {
+    extensionHost?: Pick<KernelConfig["extensionHost"], "isolation">;
+  };
+  extensions: readonly ScannedExtension[];
+  lookup?: LookupFn;
+  skip?: readonly string[];
+}): Promise<PrivateEndpointGap[]> {
+  const skip = new Set(o.skip ?? BROKERED_ENDPOINT_PINS.map((p) => p.plugin));
+  const gaps: PrivateEndpointGap[] = [];
+  for (const ext of o.extensions) {
+    if (skip.has(ext.name)) continue;
+    const fromFile = (o.config.extensionConfig[ext.name] ?? {}) as Record<string, unknown>;
+    const effective = { ...(ext.stored ?? {}), ...fromFile };
+    const seen = new Set<string>();
+    for (const { path, url } of urlFields(ext.schema, effective)) {
+      let target: URL;
+      try {
+        target = new URL(url);
+      } catch {
+        continue;
+      }
+      if (target.protocol !== "http:" && target.protocol !== "https:") continue;
+      if (seen.has(target.origin)) continue;
+      seen.add(target.origin);
+      const caller: Caller = { plugin: ext.name, methods: GENERIC_METHODS };
+      const verdict = await verdictFor(caller, target, o.config, o.lookup ?? defaultLookup);
+      if (verdict.kind === "ok") continue;
+      gaps.push(
+        gapFrom({
+          caller,
+          version: ext.version,
+          alias: ext.name,
+          target,
+          verdict,
+          ctxNet: null,
+          label: `platform setting ${path}`,
+          field: path,
+          config: o.config,
+        }),
+      );
+    }
+  }
+  return gaps;
+}
+
+/**
+ * The enabled extensions installed from packages (`extension_installs` with `desired_state =
+ * 'enabled'`), with their deployment config schema and the config stored in PG.
+ */
+export async function enabledExtensionsForScan(db: KernelSchemaDb): Promise<ScannedExtension[]> {
+  const rows = await db
+    .selectFrom("extension_installs")
+    .innerJoin("extension_packages", "extension_packages.sha256", "extension_installs.sha256")
+    .leftJoin(
+      "extension_deployment_configs",
+      "extension_deployment_configs.plugin",
+      "extension_installs.name",
+    )
+    .select([
+      "extension_installs.name as name",
+      "extension_installs.version as version",
+      "extension_packages.section as section",
+      "extension_deployment_configs.config as stored",
+    ])
+    .where("extension_installs.desired_state", "=", "enabled")
+    .execute();
+  return rows.map((r) => ({
+    name: r.name,
+    version: r.version,
+    schema: (r.section as { configSchemas?: { deployment?: unknown } } | null)?.configSchemas
+      ?.deployment,
+    stored: (r.stored as Record<string, unknown> | null) ?? undefined,
+  }));
 }
 
 /** The bootstrap step refused: a brokered pin's private endpoint has no alias (see the header). */

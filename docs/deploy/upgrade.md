@@ -246,7 +246,12 @@ own base URL through `ctx.net` instead of the global fetch, and this applies to 
 already installed. So before upgrading the kernel, add an alias for every model provider (for
 example openai-compatible) whose platform base URL is a private address; otherwise its model calls
 are refused ("the request … was refused by the platform's network rules"). URLs set by an
-organization are not affected.
+organization are not affected. To find them, `capybara bootstrap` and every kernel start log a
+warning for each URL field of an enabled plugin's platform deployment config (the schema's URL
+fields, e.g. model providers' `baseUrl` and openai-compatible's `endpoints[].baseUrl`, device-e2b's
+and telegram's custom endpoints) that `ctx.net` would refuse without an organization: a private or
+loopback address, plain http, or a host that does not resolve. The warning names the alias lines
+to add, and the admin health overview lists the same. These warnings never stop a start.
 
 An alias names one origin (scheme, host and port) and the plugins allowed to use it. Optionally, it
 also names a path prefix (`pathPrefix`) and the allowed methods (`methods`):

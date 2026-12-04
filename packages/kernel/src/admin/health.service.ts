@@ -20,6 +20,8 @@ import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import {
   BROKERED_ENDPOINT_PINS,
+  enabledExtensionsForScan,
+  platformUrlGaps,
   privateEndpointGaps,
   storedDeploymentConfig,
 } from "../net/private-endpoint-preflight.js";
@@ -141,7 +143,8 @@ export interface AdminHealth {
         kind: "missing" | "narrow" | "address" | "unresolved";
         origin: string;
         alias: string;
-        ctxNet: boolean;
+        ctxNet: boolean | null;
+        field?: string;
         blocking: boolean;
         message: string;
         env: string;
@@ -370,10 +373,15 @@ export class AdminHealthService {
   }
 
   /** The installed brokered pins' private endpoint gaps (resolves their hosts). */
+  /**
+   * The private endpoint gaps: the installed brokered pins (`privateEndpointGaps`) and every URL
+   * field of an enabled extension (`platformUrlGaps`). Resolves their hosts.
+   */
   private async readPrivateEndpointGaps(): Promise<
     NonNullable<AdminHealth["privateEndpointGaps"]>
   > {
     const db = this.db.db;
+    const config = this.config.get();
     const installed = await db
       .selectFrom("extension_installs")
       .select(["name", "version"])
@@ -383,21 +391,27 @@ export class AdminHealthService {
         BROKERED_ENDPOINT_PINS.map((p) => p.plugin),
       )
       .execute();
-    const gaps = await privateEndpointGaps({
-      config: this.config.get(),
-      pins: installed,
-      storedConfig: (plugin) => storedDeploymentConfig(db, plugin),
-    });
-    return gaps.map(({ plugin, kind, origin, alias, ctxNet, blocking, message, env }) => ({
-      plugin,
-      kind,
-      origin,
-      alias,
-      ctxNet,
-      blocking,
-      message,
-      env,
-    }));
+    const [pinned, generic] = await Promise.all([
+      privateEndpointGaps({
+        config,
+        pins: installed,
+        storedConfig: (plugin) => storedDeploymentConfig(db, plugin),
+      }),
+      enabledExtensionsForScan(db).then((extensions) => platformUrlGaps({ config, extensions })),
+    ]);
+    return [...pinned, ...generic].map(
+      ({ plugin, kind, origin, alias, ctxNet, field, blocking, message, env }) => ({
+        plugin,
+        kind,
+        origin,
+        alias,
+        ctxNet,
+        ...(field !== undefined && { field }),
+        blocking,
+        message,
+        env,
+      }),
+    );
   }
 
   private async readDb(): Promise<DbFacts> {

@@ -1202,6 +1202,17 @@ describe("/admin 概览（OverviewPage）", () => {
                 env,
               },
               {
+                plugin: "openai-compatible",
+                kind: "missing",
+                origin: "http://llm.internal:4000",
+                alias: "openai-compatible",
+                ctxNet: null,
+                field: "endpoints[0].baseUrl",
+                blocking: false,
+                message: "...",
+                env: "CAPYBARA_NET__PRIVATE_ENDPOINTS__OPENAI_COMPATIBLE__ORIGIN=http://llm.internal:4000",
+              },
+              {
                 plugin: "other-store",
                 kind: "address",
                 origin: "http://meta.internal",
@@ -1228,7 +1239,13 @@ describe("/admin 概览（OverviewPage）", () => {
         /other-store's endpoint http:\/\/meta\.internal resolves to an address the alias meta may not reach.*The next other-store version/,
       ),
     ).toBeTruthy();
-    expect(screen.getAllByText(/CAPYBARA_NET__PRIVATE_ENDPOINTS__/)).toHaveLength(1);
+    // a URL field of any enabled plugin: its field named, the phase unknown
+    expect(
+      screen.getByText(
+        /openai-compatible \(endpoints\[0\]\.baseUrl\)'s endpoint http:\/\/llm\.internal:4000 .*with this kernel release, or once it is updated/,
+      ),
+    ).toBeTruthy();
+    expect(screen.getAllByText(/CAPYBARA_NET__PRIVATE_ENDPOINTS__/)).toHaveLength(2);
   });
 
   /** The 用量 section once loaded. */

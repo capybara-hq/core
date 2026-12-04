@@ -160,7 +160,10 @@ export interface AdminPrivateEndpointGap {
   kind: "missing" | "narrow" | "address" | "unresolved";
   origin: string;
   alias: string;
-  ctxNet: boolean;
+  /** null: the kernel cannot tell (a URL field of any enabled plugin). */
+  ctxNet: boolean | null;
+  /** The config field holding the URL, for a URL field of any enabled plugin. */
+  field?: string;
   blocking: boolean;
   message: string;
   env: string;
