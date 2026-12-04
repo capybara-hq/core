@@ -259,6 +259,8 @@ export {
 export {
   prepareRlsTestDb,
   registerTestExtensionNames,
+  testDbModeConfig,
+  testDbModeEnv,
   testExtensionDbUrl,
   testMigrationUrl,
 } from "./rls-test-db.js";
