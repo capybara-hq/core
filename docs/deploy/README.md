@@ -912,8 +912,9 @@ local `sha256:…` image ID. Set `CAPYBARA_EXTENSION_GUARD_DIGEST` to the review
 digest as 64 lower-case hex characters. Compose requires this value and adds the literal
 `@sha256:` prefix.
 
-Add the release's `compose.extension-isolation.yaml` to the production Compose files and use
-the `extension-isolation` profile. Only the guard mounts the dedicated Engine Unix socket.
+Place the release's `compose.extension-isolation.yaml` next to `compose.yaml` and copy the same
+release's `extension-engine-proxy/haproxy.cfg` into the `extension-engine-proxy/` subdirectory.
+Use the `extension-isolation` profile. Compose mounts that file into the read-only proxy. Only the guard mounts the dedicated Engine Unix socket.
 Set `CAPYBARA_EXTENSION_ENGINE_SOCKET` and `CAPYBARA_EXTENSION_ENGINE_SOCKET_GID` to its host
 path and non-zero numeric group. The guard requires the group to match the socket. Start the `extension-engine-proxy` service. The proxy publishes no host
 port. The device sandbox proxy remains a separate service on its own network.

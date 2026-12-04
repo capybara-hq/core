@@ -1,0 +1,18 @@
+[Unit]
+Description=Capybara dedicated extension sandbox Docker Engine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+ExecStartPre=/bin/sh -ec '/usr/sbin/ip link show dev capyiso0 >/dev/null 2>&1 || /usr/sbin/ip link add name capyiso0 type bridge; /usr/bin/test -d /sys/class/net/capyiso0/bridge'
+ExecStartPre=/usr/sbin/ip address replace 10.213.1.1/30 dev capyiso0
+ExecStartPre=/usr/sbin/ip link set dev capyiso0 up
+ExecStart=/usr/bin/dockerd --config-file=/etc/capybara-isolation-vm/daemon.json
+RuntimeDirectory=capybara-isolation-engine
+Delegate=yes
+KillMode=process
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

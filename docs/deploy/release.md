@@ -264,9 +264,11 @@ for the new package, dispatch Release on the merged release version with
 release and attestations. Ensure the package is public and grants Actions write access to
 `capybara-hq/core`.
 
-Use the release's `compose.extension-isolation.yaml` overlay and `extension-isolation`
-profile on a host with a dedicated Linux Engine, cgroup v2, the built-in seccomp profile and user namespace remapping or rootless
-Docker with systemd. Pull the reviewed runtime digest on the dedicated Engine through its
+Ship `compose.extension-isolation.yaml` and the release's `extension-engine-proxy/haproxy.cfg`
+with the serving Compose files. Keep the proxy configuration in the `extension-engine-proxy/`
+subdirectory next to the Compose files. Use the `extension-isolation` profile on a host with a
+dedicated Linux Engine, cgroup v2, built-in seccomp, and user namespace remapping or rootless Docker
+with systemd. Pull the reviewed runtime digest on the dedicated Engine through its
 operator endpoint and set the guard and serving roles to the image ID reported there. The
 guard mounts the dedicated Engine socket. Serve the kernel through the shipped private
 HTTP proxy, and keep image management on the operator endpoint. Pin the guard by the

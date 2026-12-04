@@ -73,10 +73,11 @@ if "$dry_run"; then
   fi
   say 'Check systemd, cgroup v2 and user namespaces.'
   say 'Install Docker Engine and Compose from the matching Docker suite or Ubuntu packages.'
-  say 'Provision the dedicated userns-remapped Engine and verify its Unix socket and cgroup settings.'
-  say 'Mount the bounded ext4 state image and provision separate live and test staging directories.'
-  say 'Clone or reuse the checkout, install the pinned Node and pnpm, and install workspace dependencies.'
+  say 'Clone or reuse the checkout.'
   if "$update"; then say 'Fast-forward the checkout from its upstream.'; fi
+  say 'Provision the dedicated userns-remapped Engine and verify both Engines.'
+  say 'Mount the bounded ext4 state image and provision separate live and test staging directories.'
+  say 'Install the pinned Node and pnpm, then install workspace dependencies.'
   say 'Build the native extension runtime, resolve its digest, and load it on the dedicated Engine.'
   say 'Start PostgreSQL, Valkey, object storage, the Engine guard and HAProxy on the default Engine.'
   say 'Provision PostgreSQL roles, migrate, and write private kernel and harness environment files.'
@@ -168,20 +169,41 @@ done
 [[ -z $(ss -Hltn "sport = :$kernel_port") ]] ||
   die "TCP port $kernel_port is in use. Stop the VM kernel before re-running setup."
 
-# Store root configuration at reserved paths. Refuse to replace an existing different file.
-install_root_file() {
-  local path=$1 temporary
-  temporary=$(mktemp "$work_dir/root-config.XXXXXX")
-  cat >"$temporary"
-  if sudo test -L "$path"; then
-    die "Refusing a symlink at $path."
+say 'Prepare the checkout'
+if [[ -z $repo ]]; then
+  repo=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel 2>/dev/null) ||
+    repo="$HOME/src/capybara-core"
+fi
+if [[ ! -e $repo ]]; then
+  mkdir -p "$(dirname "$repo")"
+  git clone -- "$repo_url" "$repo"
+else
+  [[ -e $repo/.git ]] || die "$repo is not a checkout."
+  if "$update"; then
+    git -C "$repo" pull --ff-only
   fi
-  if sudo test -e "$path"; then
-    sudo cmp -s "$temporary" "$path" || die "$path already exists with different contents."
+fi
+cd "$repo"
+[[ -f docker/compose.extension-isolation.yaml && -f docker/kernel.Dockerfile ]] ||
+  die 'Use a Capybara core checkout that contains the isolation stack.'
+repo=$(pwd -P)
+[[ $work_dir/ != "$repo/"* ]] || die 'Keep setup state and credentials outside the Docker build context.'
+
+# Upgrade the exact files emitted by the first setup. Leave operator edits for manual review.
+engine_upgrade=false
+check_engine_file() {
+  local source=$1 target=$2 legacy_edit=$3
+  if sudo test -L "$target"; then
+    die "Refusing a symlink at $target."
+  fi
+  if ! sudo test -e "$target" || sudo cmp -s "$source" "$target"; then
+    return
+  fi
+  if sed "$legacy_edit" "$source" | sudo cmp -s - "$target"; then
+    engine_upgrade=true
   else
-    sudo install -m 0644 "$temporary" "$path"
+    die "$target already exists with different contents."
   fi
-  rm -f "$temporary"
 }
 
 say 'Start a separate user-namespaced Docker Engine'
@@ -197,41 +219,33 @@ docker_default info --format '{{json .SecurityOptions}}' |
   jq -e 'all(.[]; (startswith("name=userns") or startswith("name=rootless")) | not)' >/dev/null ||
   die 'The default Engine must use host UIDs for PostgreSQL and the Compose guard.'
 sudo install -d -m 0755 /etc/capybara-isolation-vm /var/lib/capybara-isolation-vm
-install_root_file /etc/capybara-isolation-vm/daemon.json <<JSON
-{
-  "hosts": ["unix://$engine_socket"],
-  "group": "$engine_group",
-  "data-root": "/var/lib/capybara-isolation-vm/docker",
-  "exec-root": "/run/capybara-isolation-engine/exec",
-  "pidfile": "/run/capybara-isolation-engine/dockerd.pid",
-  "userns-remap": "$remap",
-  "exec-opts": ["native.cgroupdriver=systemd"],
-  "bridge": "none",
-  "iptables": false,
-  "ip6tables": false,
-  "ip-forward": false,
-  "ip-masq": false
+engine_files="$repo/tools/dev/isolation-vm"
+daemon_config=/etc/capybara-isolation-vm/daemon.json
+unit_file="/etc/systemd/system/$service"
+# Measure the bridge used by the default daemon, usually docker0, before touching the second service.
+default_bridge=$(docker_default network inspect bridge --format '{{json .Options}}' |
+  jq -er '."com.docker.network.bridge.name" // "docker0"')
+bridge_index() {
+  ip -j link show dev "$default_bridge" | jq -er '.[0].ifindex'
 }
-JSON
-install_root_file "/etc/systemd/system/$service" <<UNIT
-[Unit]
-Description=Capybara dedicated extension sandbox Docker Engine
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=notify
-ExecStart=/usr/bin/dockerd --config-file=/etc/capybara-isolation-vm/daemon.json
-RuntimeDirectory=capybara-isolation-engine
-Delegate=yes
-KillMode=process
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-UNIT
+default_bridge_index=$(bridge_index) ||
+  die "The default Engine bridge $default_bridge is missing. See the VM guide for recovery."
+check_engine_file "$engine_files/daemon.json" "$daemon_config" 's/"bridge": "capyiso0"/"bridge": "none"/'
+check_engine_file "$engine_files/$service" "$unit_file" '/^ExecStartPre=/d'
+if "$engine_upgrade"; then
+  say 'Upgrade the dedicated Engine bridge configuration'
+  sudo systemctl stop "$service"
+fi
+sudo install -C -m 0644 "$engine_files/daemon.json" "$daemon_config"
+sudo install -C -m 0644 "$engine_files/$service" "$unit_file"
 sudo systemctl daemon-reload
 sudo systemctl enable --now "$service" || die "Check sudo journalctl -u $service for the startup error."
+
+say 'Verify the default Engine bridge and container startup'
+[[ $(bridge_index) == "$default_bridge_index" ]] ||
+  die "The default Engine bridge $default_bridge disappeared or was replaced."
+docker_default run --rm --network bridge alpine:3.23 true ||
+  die 'The default Engine could not start a container on its bridge.'
 
 say 'Verify the dedicated Engine against the host preflight'
 socket_gid=$(stat -Lc '%g' "$engine_socket")
@@ -295,25 +309,7 @@ for directory in "$live_state/stage" "$live_state/binds" "$test_state/stage" "$t
     die "Unexpected mount beneath $state_mount at $directory."
 done
 
-say 'Prepare the checkout and its Node and pnpm toolchain'
-if [[ -z $repo ]]; then
-  repo=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel 2>/dev/null) ||
-    repo="$HOME/src/capybara-core"
-fi
-if [[ ! -e $repo ]]; then
-  mkdir -p "$(dirname "$repo")"
-  git clone -- "$repo_url" "$repo"
-else
-  [[ -e $repo/.git ]] || die "$repo is not a checkout."
-  if "$update"; then
-    git -C "$repo" pull --ff-only
-  fi
-fi
-cd "$repo"
-[[ -f docker/compose.extension-isolation.yaml && -f docker/kernel.Dockerfile ]] ||
-  die 'Use a Capybara core checkout that contains the isolation stack.'
-repo=$(pwd -P)
-[[ $work_dir/ != "$repo/"* ]] || die 'Keep setup state and credentials outside the Docker build context.'
+say 'Install the Node and pnpm toolchain'
 node_dir="$work_dir/node-v$node_version-linux-$node_arch"
 if [[ ! -x $node_dir/bin/node ]]; then
   archive="${node_dir##*/}.tar.xz"
