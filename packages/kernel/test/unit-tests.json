@@ -229,6 +229,7 @@
   "ui/ui-stream.test.ts",
   "background/stop-failure.test.ts",
   "extensions/execution-realm.test.ts",
+  "extensions/full-access-realms.test.ts",
   "extensions/review-hash.test.ts",
   "catalog/publisher-evidence.test.ts"
 ]

@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { LockService } from "../infra/lock/lock.service.js";
@@ -18,6 +18,7 @@ import {
   STALE_RECONCILE_PERIODS,
 } from "./lifecycle-topics.js";
 import { PLUGINS_MIGRATED_TOPIC } from "./migrate-lock.js";
+import { HostReasonRetirement } from "./realm-retirement.js";
 import { ReplicaStatusStore } from "./sources.js";
 import { UsageSubscribers } from "./usage-subscribers.js";
 
@@ -62,6 +63,10 @@ export class ExtensionLifecycle {
     @Inject(UsageSubscribers)
     private readonly usageSubscribers: Pick<UsageSubscribers, "invalidate">,
     @Inject(KernelEvents) private readonly events: KernelEvents,
+    /** Retires `host.no-isolation` once the supervisor is ready (plan task 1.3b). */
+    @Optional()
+    @Inject(HostReasonRetirement)
+    private readonly retirement?: Pick<HostReasonRetirement, "retireAll">,
   ) {}
 
   /** 订阅三个主题（订阅失败只记 error：周期任务的消息同样收不到时，下次启动再来）。 */
@@ -186,6 +191,44 @@ export class ExtensionLifecycle {
     await this.host.reload(name);
   }
 
+  /** The first convergence on this replica checked host-reason retirement. */
+  private retirementChecked = false;
+
+  /**
+   * The generation swap when the isolation supervisor becomes available (plan task 1.3b; spec
+   * "Purpose and boundary"). Only on a positive readiness signal: `extensionHost.isolation` is
+   * configured and its Engine answered a probe now, never on configuration alone. Then
+   * `host.no-isolation` is retired from every live grant still carrying it (audited, epoch bump,
+   * fence and hint). The leases see the lost server full access, and the next convergence places
+   * the revision isolated: the in-process generation drains and an isolated one starts (1.3e's
+   * path, enforced from task 1.5a; reported until then).
+   */
+  private async retireHostReasons(): Promise<void> {
+    if (!this.retirement) return;
+    // the first convergence and then every periodic one: a probe is a request to the Engine
+    this.retirementChecked = true;
+    try {
+      if ((await this.host.probeIsolation()) !== "available") return;
+      const retired = await this.retirement.retireAll();
+      if (retired.length === 0) return;
+      this.log.info(
+        "isolation supervisor available: retired host.no-isolation from revision grants",
+        {
+          revisions: retired.map((r) => ({
+            plugin: `${r.revision.plugin}@${r.revision.version}`,
+            generation: r.generation,
+            realmRetired: r.realmRetired,
+            remaining: r.remaining,
+          })),
+        },
+      );
+      // converge again on this replica: the shadow report then shows the new placement
+      this.trigger("host-reason-retired");
+    } catch (err) {
+      this.log.warn("retiring host.no-isolation failed; retrying on the next cycle", { err });
+    }
+  }
+
   private trigger(reason: string): void {
     this.reconcile(reason).catch((err: unknown) =>
       this.log.error("plugin reconcile failed", { reason, err }),
@@ -203,6 +246,8 @@ export class ExtensionLifecycle {
       if (this.stopped) return;
       this.log.error("plugin reconcile failed; retrying on the next cycle", { reason, err });
     }
+    if (this.stopped) return;
+    if (reason === "periodic" || !this.retirementChecked) await this.retireHostReasons();
     if (this.stopped) return;
     if (reason === "periodic") {
       // 丢了 plugin-deployment-config 消息时：周期兜底重读生效插件的部署配置（没变时什么都不做）

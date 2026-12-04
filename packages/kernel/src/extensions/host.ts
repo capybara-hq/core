@@ -108,6 +108,7 @@ import { deploymentConfigHash } from "./config-hash.js";
 import { type ConfigIssue, toIssues } from "./config-issues.js";
 import { configFormSchema, describeConfigUiProblems } from "./config-json-schema.js";
 import { EffectiveConfigs } from "./effective-config.js";
+import type { HostIsolation } from "./execution-realm.js";
 import { GrantEpoch, grantEpochReader, grantEpochReadTimeoutMs } from "./grant-epoch.js";
 import { HookRegistry } from "./hooks.js";
 import type { InflightTracker } from "./inflight.js";
@@ -122,7 +123,11 @@ import {
   setupInstance,
   warnUpgrades,
 } from "./instance.js";
-import { assertIsolatedSection, isolatedDeploymentSchema } from "./isolated/admission.js";
+import {
+  assertIsolatedSection,
+  type IsolatedSectionGrant,
+  isolatedDeploymentSchema,
+} from "./isolated/admission.js";
 import {
   IsolatedInvocationGrants,
   type IsolatedRevocation,
@@ -137,8 +142,11 @@ import { isolatedRevision } from "./isolated/revision.js";
 import { sweepExtensionSandboxOrphans } from "./isolated/sandbox.js";
 import {
   type ExtensionTier,
+  isolatedSectionGrant,
   publisherProofMissing,
   publisherProofRefusal,
+  type ShadowExecution,
+  shadowExecutionOf,
 } from "./isolated/tier.js";
 import { parseLoadGate } from "./org-levels.js";
 import { declaredDisplayName, permissionSetOfSection, readMigrationSql } from "./package.js";
@@ -159,6 +167,7 @@ import {
 } from "./resolve.js";
 import { ExtensionRevisionApprovals } from "./revision-approvals.js";
 import {
+  type GrantSurface,
   type LeaseState,
   leaseStateOf,
   REVOCATION_ENFORCEMENT,
@@ -264,6 +273,8 @@ function toFileUrl(spec: string, resolveFrom: string): string {
 type IsolatedSource = {
   root: string;
   section: PluginExtensionSection;
+  /** What the install's grant admits beside the isolated server (plan task 1.3b). */
+  grant?: IsolatedSectionGrant;
   digest?: string;
   migrationSql?: Awaited<ReturnType<typeof readMigrationSql>>;
   displayName?: LocalizedName;
@@ -1204,11 +1215,10 @@ export class ExtensionHost {
     this.didLoad = true;
     const p: ExtensionLoadPlan = Array.isArray(plan) ? { config: plan } : plan;
     this.installLoader = p.installs;
-    const isolation = this.config.get().extensionHost.isolation;
-    if (isolation) {
-      await sweepExtensionSandboxOrphans(isolation.engineUrl).catch(() => {
+    if (this.config.get().extensionHost.isolation) {
+      if ((await this.probeIsolation()) !== "available") {
         this.log.error("Could not sweep exited isolated extension sandboxes");
-      });
+      }
     }
     const entries = await importEntries(
       p.config ?? [],
@@ -1317,6 +1327,111 @@ export class ExtensionHost {
       this.log.warn("extensionConfig has keys for extensions that are not loaded", {
         keys: orphans,
       });
+    }
+  }
+
+  /**
+   * This replica's isolation supervisor as last observed (plan task 1.3b): `not_configured`
+   * without `extensionHost.isolation`; otherwise `available` only after the Engine answered
+   * ({@link probeIsolation}), `failing` when it did not. Configuration alone is never readiness.
+   */
+  private isolationState: HostIsolation | undefined;
+
+  hostIsolation(): HostIsolation {
+    if (!this.config.get().extensionHost.isolation) return "not_configured";
+    return this.isolationState ?? "failing";
+  }
+
+  /**
+   * Probes the isolation supervisor: its Engine must answer (the exited-sandbox sweep, which also
+   * cleans up). The positive readiness signal host-reason retirement waits for.
+   */
+  async probeIsolation(): Promise<HostIsolation> {
+    const isolation = this.config.get().extensionHost.isolation;
+    if (!isolation) {
+      this.isolationState = undefined;
+      return "not_configured";
+    }
+    try {
+      await sweepExtensionSandboxOrphans(isolation.engineUrl);
+      this.isolationState = "available";
+    } catch {
+      this.isolationState = "failing";
+    }
+    return this.isolationState;
+  }
+
+  /** The newest grant of each install's revision; a failed read is no grant (today's admission). */
+  private async grantSurfaces(desired: DesiredExtension[]): Promise<Map<string, GrantSurface>> {
+    try {
+      return await readGrantSurfacesBySha256(
+        kernelDb(this.deps.db),
+        desired.map((d) => d.sha256),
+      );
+    } catch (err) {
+      this.log.warn("reading extension revision grants for admission failed", { err });
+      return new Map();
+    }
+  }
+
+  /** The last shadow execution report logged by this replica (log de-duplication, not state). */
+  private lastExecutionReport: string | undefined;
+  /** The shadow execution decisions of the last convergence on this replica (for the inventory). */
+  private executions: ShadowExecution[] = [];
+
+  /** This replica's shadow execution decisions of the installs it last converged. */
+  shadowExecutions(): ShadowExecution[] {
+    return this.executions;
+  }
+
+  /**
+   * Shadow mode (plan task 1.3b, rollout fence until 1.5a): where each admitted install would run
+   * under the execution-realm decision and whether its grant covers the forcing keys, including
+   * the kernel's `host.no-isolation` on a host without isolation. Logged when it changes; never
+   * refuses or moves a revision: the legacy tier governs.
+   */
+  private reportShadowExecution(
+    desired: DesiredExtension[],
+    tiers: ReadonlyMap<string, ExtensionTier>,
+    grants: ReadonlyMap<string, GrantSurface>,
+  ): void {
+    try {
+      const host = this.hostIsolation();
+      const executions: ShadowExecution[] = [];
+      for (const d of desired) {
+        const tier = tiers.get(d.name);
+        if (tier === undefined || tier === "refused") continue;
+        executions.push(shadowExecutionOf(d, tier, host, grants.get(d.sha256)));
+      }
+      this.executions = executions;
+      const notable = executions.filter(
+        (e) => e.diverges || e.hostReasonRetired || e.retireHostReason,
+      );
+      const report = notable.map((e) => ({
+        plugin: `${e.plugin}@${e.version}`,
+        legacy: e.legacy,
+        would: e.would,
+        uncovered: e.uncovered,
+        ...(e.hostReasonRetired && {
+          hostReasonRetired:
+            "host.no-isolation was retired when isolation was available; it is not restored, the revision needs a new review",
+        }),
+        ...(e.retireHostReason && { retireHostReason: true }),
+      }));
+      const digest = JSON.stringify({ host, report });
+      if (digest === this.lastExecutionReport) return;
+      this.lastExecutionReport = digest;
+      if (report.length > 0) {
+        this.log.info(
+          "shadow execution realms: the enforcing cutover would place these differently",
+          {
+            host,
+            revisions: report,
+          },
+        );
+      }
+    } catch (err) {
+      this.log.warn("shadow execution decisions failed", { err });
     }
   }
 
@@ -1504,7 +1619,7 @@ export class ExtensionHost {
     if (tier !== "trusted" || !leaseStateOf(grant).realmsRevoked.includes("server")) return tier;
     if (realmAfterRevocation(grant, "server") === "isolated") {
       try {
-        assertIsolatedSection(revision.section);
+        assertIsolatedSection(revision.section, isolatedSectionGrant(revision, grant));
         return "isolated";
       } catch {
         throw new RevocationPendingError(
@@ -1544,6 +1659,7 @@ export class ExtensionHost {
     let proofMode: "require" | "pin-only" | undefined;
     /** Revisions a revocation sends back to review: pending, not failed (plan task 1.3e). */
     const awaitingReview = new Map<string, string>();
+    const grantsBySha = await this.grantSurfaces(electAmong);
     for (const d of electAmong) {
       if (declared.has(d.name)) continue;
       try {
@@ -1559,13 +1675,16 @@ export class ExtensionHost {
           }
           continue;
         }
-        if (tier === "isolated") assertIsolatedSection(d.section);
+        if (tier === "isolated") {
+          assertIsolatedSection(d.section, isolatedSectionGrant(d, grantsBySha.get(d.sha256)));
+        }
         tiers.set(d.name, tier);
       } catch (error) {
         if (error instanceof RevocationPendingError) awaitingReview.set(d.name, error.message);
         else rejected.set(d.name, errMsg(error));
       }
     }
+    void this.reportShadowExecution(electAmong, tiers, grantsBySha);
     // Single-provider election: of the enabled install records providing one single-provider
     // extension point, only the earliest enabled is loaded (desired() order: enabled_at, install
     // time, name). Decided from PG alone, never from what loaded here, so every replica and every
@@ -1794,7 +1913,13 @@ export class ExtensionHost {
       const isolated = tiers.get(m.name) === "isolated";
       const a: Activation = {
         manifest: c.manifest,
-        ...(isolated && { isolated: { root: c.root, section: c.d.section } }),
+        ...(isolated && {
+          isolated: {
+            root: c.root,
+            section: c.d.section,
+            grant: isolatedSectionGrant(c.d, grantsBySha.get(c.d.sha256)),
+          },
+        }),
         source: "install",
         optionalBootstrap: c.d.source === "bootstrap" && !c.d.required,
         sha256: c.d.sha256,
@@ -2246,7 +2371,7 @@ export class ExtensionHost {
     }
     if (a.isolated && decision.action !== "pending") {
       try {
-        assertIsolatedSection(a.isolated.section);
+        assertIsolatedSection(a.isolated.section, a.isolated.grant);
         manifest = isolatedManifestOf(a.isolated.section);
       } catch (error) {
         return failSoft("import_failed", error, {
@@ -2820,6 +2945,7 @@ export class ExtensionHost {
           manifest,
           revision: spec.sha256 ?? spec.entryUrl,
           section: spec.isolated.section,
+          grant: spec.isolated.grant,
           identity,
           sandbox: {
             engineUrl: isolation.engineUrl,
