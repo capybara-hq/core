@@ -505,7 +505,9 @@ const schema = z
             "capability is only for extension-deployment guides",
           );
         } else if (
-          !extensionPointRefs(m.extension?.manifest.provides ?? []).includes(g.capability)
+          // A source plugin.json has no extension: pack and import check the packed manifest.
+          m.extension !== undefined &&
+          !extensionPointRefs(m.extension.manifest.provides).includes(g.capability)
         ) {
           issue(
             ["setupGuides", i, "capability"],

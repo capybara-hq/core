@@ -691,9 +691,13 @@ describe("plugin.json setupGuides capability", () => {
     expect(errorsOf(slack([{ ...signIn, capability: "directory@1" }])).join()).toMatch(
       /setupGuides\[0\]\.capability "directory@1" is not a point this extension provides/,
     );
+  });
+
+  it("leaves the capability check to the packed manifest when there is no extension", () => {
+    // A source plugin.json never carries the extension: pack checks the manifest it writes.
     expect(
-      errorsOf(skillsOnly({ setupGuides: [{ ...signIn, capability: "directory@1" }] })).join(),
-    ).toMatch(/is not a point this extension provides/);
+      errorsOf(skillsOnly({ setupGuides: [{ ...signIn, capability: "directory@1" }] })),
+    ).toEqual([]);
   });
 
   it("is a point id, only on extension-deployment guides", () => {
