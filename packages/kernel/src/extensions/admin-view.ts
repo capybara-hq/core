@@ -182,6 +182,16 @@ export class ExtensionAdmin {
   }
 
   /**
+   * Refuses a name this deployment does not know (`extension.not_found`) without reading its
+   * package: for reads keyed by the name that need nothing of the package.
+   */
+  async assertKnown(name: string): Promise<void> {
+    if (this.host.declaredPlugins().some((p) => p.name === name)) return;
+    if ((await this.installs.list()).some((r) => r.name === name)) return;
+    throw new ApiError("extension.not_found", `Extension ${name} is not known to this deployment`);
+  }
+
+  /**
    * The review digest of a stored package (the `reviewHash` its extension would show once
    * installed); null when the package cannot be read.
    */

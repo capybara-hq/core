@@ -175,13 +175,15 @@ export class AdminExtensionsController {
   /**
    * The extension's channel connections across orgs (multi-capability extension pages spec §3):
    * how many, in how many orgs, and the failing ones (org, name, last error; at most 20). Never a
-   * connection's config. Connections are created per org on its channels page.
+   * connection's config. Connections are created per org on its channels page. Unknown -> 404
+   * `extension.not_found`.
    */
   @Get(":name/channel-connections/summary")
-  channelSummary(
+  async channelSummary(
     @ZParam(AdminExtensionChannelSummaryParamsDto)
     { name }: z.infer<typeof AdminExtensionChannelSummaryParams>,
   ): Promise<ChannelConnectionSummary> {
+    await this.admin.assertKnown(name);
     return this.channelSummaries.forPlugin(name);
   }
 
@@ -191,12 +193,14 @@ export class AdminExtensionsController {
    * own copy, its directory members, the last run's outcome and reason. `attention=1` keeps the
    * orgs whose last run failed, was partial or was removal-blocked. Paged by `cursor` (the
    * previous page's `next`). Read only: the super admin cannot start an org's sync (decision 2).
+   * Unknown -> 404 `extension.not_found`.
    */
   @Get(":name/directory/orgs")
   async directoryOrgs(
     @ZParam(AdminDirectoryOrgsParamsDto) { name }: z.infer<typeof AdminDirectoryOrgsParams>,
     @ZQuery(AdminDirectoryOrgsQueryDto) q: z.infer<typeof AdminDirectoryOrgsQuery>,
   ): Promise<{ items: DirectorySyncOrgRow[]; next: string | null }> {
+    await this.admin.assertKnown(name);
     return this.directoryStates.listForPlugin(name, {
       cursor: q.cursor,
       attention: q.attention === "1",

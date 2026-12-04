@@ -11,7 +11,11 @@ export interface ChannelConnectionSummary {
   connections: number;
   /** Orgs holding at least one of them. */
   orgs: number;
-  /** Connections in state `error`, most recently updated first, at most 20. */
+  /**
+   * Connections not switched off whose last connect or delivery failed (`last_error` set, cleared
+   * once the connection holds again), most recently updated first, at most 20. Nothing writes the
+   * legacy status `error`: a failing connection stays `active` while the supervisor retries.
+   */
   failing: {
     orgId: string;
     orgName: string;
@@ -54,7 +58,8 @@ export class ChannelConnectionSummaries {
           "c.name as name",
           "c.last_error as lastError",
         ])
-        .where("c.status", "=", "error")
+        .where("c.last_error", "is not", null)
+        .where("c.status", "<>", "disabled")
         .orderBy("c.updated_at", "desc")
         .orderBy("c.id")
         .limit(CHANNEL_SUMMARY_FAILING_MAX)

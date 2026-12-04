@@ -1073,20 +1073,23 @@ describe("the platform's channel connection summary and provides (multi-capabili
     return id;
   }
 
-  /** A fake-im connection row, never `active` (no replica connects it). */
+  /**
+   * A fake-im connection row in webhook mode: the supervisor connects only long-connection rows, so
+   * no replica holds it or clears its `last_error`.
+   */
   async function seedConnection(
     org: string,
     agent: string,
     name: string,
-    status: "disabled" | "error",
+    status: "active" | "disabled",
     lastError: string | null = null,
     deleted = false,
   ): Promise<string> {
     const id = randomUUID();
     await sql`INSERT INTO capybara.channel_connections
-        (id, org_id, plugin, name, agent_id, config, status, last_error, deleted_at)
-      VALUES (${id}, ${org}, 'fake-im', ${name}, ${agent}, '{}'::jsonb, ${status}, ${lastError},
-        ${deleted ? new Date() : null})`.execute(raw);
+        (id, org_id, plugin, name, agent_id, config, status, inbound_mode, last_error, deleted_at)
+      VALUES (${id}, ${org}, 'fake-im', ${name}, ${agent}, '{}'::jsonb, ${status}, 'webhook',
+        ${lastError}, ${deleted ? new Date() : null})`.execute(raw);
     return id;
   }
 
@@ -1096,11 +1099,13 @@ describe("the platform's channel connection summary and provides (multi-capabili
     const orgB = await createOrgWithProviders(k, owner, "Summary B");
     const agentA = await seedAgent(orgA);
     const agentB = await seedAgent(orgB);
-    await seedConnection(orgA, agentA, "a1", "disabled");
-    const failing = await seedConnection(orgA, agentA, "a2", "error", "invalid_auth");
-    await seedConnection(orgB, agentB, "b1", "disabled");
+    await seedConnection(orgA, agentA, "a1", "active");
+    // failing: switched on and its last connect or delivery failed
+    const failing = await seedConnection(orgA, agentA, "a2", "active", "invalid_auth");
+    // switched off: its last error is history, not a failure
+    await seedConnection(orgB, agentB, "b1", "disabled", "stale");
     // a deleted connection counts nowhere
-    await seedConnection(orgB, agentB, "b-gone", "error", "gone", true);
+    await seedConnection(orgB, agentB, "b-gone", "active", "gone", true);
     const after = await summary("fake-im");
     expect(after.connections).toBe(before.connections + 3);
     expect(after.orgs).toBe(before.orgs + 2);
@@ -1115,8 +1120,14 @@ describe("the platform's channel connection summary and provides (multi-capabili
     ]);
   });
 
-  it("an extension without connections gives zeros; an org admin gets 403", async () => {
+  it("an extension without connections gives zeros; unknown 404; an org admin gets 403", async () => {
     expect(await summary("model-fake")).toEqual({ connections: 0, orgs: 0, failing: [] });
+    const unknown = await root({
+      method: "GET",
+      url: "/api/v1/admin/extensions/no-such-extension/channel-connections/summary",
+    });
+    expect(unknown.statusCode, unknown.body).toBe(404);
+    expect(unknown.json().error.code).toBe("extension.not_found");
     const denied = await owner({
       method: "GET",
       url: "/api/v1/admin/extensions/fake-im/channel-connections/summary",

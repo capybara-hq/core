@@ -1611,7 +1611,7 @@ describe("directory sync state routes (multi-capability extension pages spec §3
     await seedState(orgId, "failed", "directory returned 500");
     const res = await ownerReq({ method: "GET", url });
     expect(res.statusCode, res.body).toBe(200);
-    expect(res.json()).toMatchObject({
+    expect(res.json().state).toMatchObject({
       orgId,
       plugin: "dir-mini",
       running: false,
@@ -1682,6 +1682,29 @@ describe("directory sync state routes (multi-capability extension pages spec §3
     );
   });
 
+  it("orgs sharing a name page by id, each once", async () => {
+    const tied = [
+      await orgWithDirectory("Dir tie 1", true),
+      await orgWithDirectory("Dir tie 2", true),
+      await orgWithDirectory("Dir tie 3", true),
+    ];
+    // org creation refuses a taken name; a rename elsewhere or older data can still tie
+    await sql`update capybara.orgs set name = 'Dir tie' where id in (${sql.join(tied)})`.execute(
+      raw,
+    );
+    const states = k.app.get(DirectorySyncStates);
+    const walked: string[] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await states.listForPlugin("dir-mini", { cursor, limit: 1 });
+      walked.push(...page.items.map((r) => r.orgId));
+      if (page.next === null) break;
+      cursor = page.next;
+    }
+    expect(walked.filter((id) => tied.includes(id))).toEqual([...tied].sort());
+    expect(new Set(walked).size).toBe(walked.length);
+  });
+
   it("pages by cursor (org name, id) and refuses a malformed one", async () => {
     const states = k.app.get(DirectorySyncStates);
     const all = await states.listForPlugin("dir-mini");
@@ -1700,6 +1723,31 @@ describe("directory sync state routes (multi-capability extension pages spec §3
       url: "/api/v1/admin/extensions/dir-mini/directory/orgs?cursor=nope",
     });
     expect(bad.statusCode, bad.body).toBe(400);
+    // a well-formed cursor Postgres cannot compare (NUL in a text value) is a 400, not a 500
+    for (const c of [
+      ["a", "\u0000"],
+      ["\u0000", "x"],
+    ]) {
+      const enc = Buffer.from(JSON.stringify(c), "utf8").toString("base64url");
+      const r = await rootReq({
+        method: "GET",
+        url: `/api/v1/admin/extensions/dir-mini/directory/orgs?cursor=${enc}`,
+      });
+      expect(r.statusCode, r.body).toBe(400);
+    }
+    // any other id is just a position: org ids are text
+    const odd = Buffer.from(JSON.stringify(["a", "not-an-id"]), "utf8").toString("base64url");
+    const oddRes = await rootReq({
+      method: "GET",
+      url: `/api/v1/admin/extensions/dir-mini/directory/orgs?cursor=${odd}`,
+    });
+    expect(oddRes.statusCode, oddRes.body).toBe(200);
+    const unknown = await rootReq({
+      method: "GET",
+      url: "/api/v1/admin/extensions/no-such-extension/directory/orgs",
+    });
+    expect(unknown.statusCode, unknown.body).toBe(404);
+    expect(unknown.json().error.code).toBe("extension.not_found");
     const denied = await ownerReq({
       method: "GET",
       url: "/api/v1/admin/extensions/dir-mini/directory/orgs",

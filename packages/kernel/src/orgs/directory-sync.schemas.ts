@@ -12,16 +12,14 @@ export function encodeDirectoryOrgCursor(name: string, id: string): string {
   return Buffer.from(JSON.stringify([name, id]), "utf8").toString("base64url");
 }
 
+/** A cursor part Postgres can compare: a string without NUL, which no text column holds. */
+const cursorPart = (v: unknown): v is string => typeof v === "string" && !v.includes("\u0000");
+
 /** The cursor's (name, id), or null when it is not one {@link encodeDirectoryOrgCursor} made. */
 export function decodeDirectoryOrgCursor(token: string): [string, string] | null {
   try {
     const v = JSON.parse(Buffer.from(token, "base64url").toString("utf8")) as unknown;
-    if (
-      Array.isArray(v) &&
-      v.length === 2 &&
-      typeof v[0] === "string" &&
-      typeof v[1] === "string"
-    ) {
+    if (Array.isArray(v) && v.length === 2 && cursorPart(v[0]) && cursorPart(v[1])) {
       return [v[0], v[1]];
     }
   } catch {

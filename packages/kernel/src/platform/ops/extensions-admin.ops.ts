@@ -807,6 +807,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
         confirm: "read",
         run: async (input, ctx) => {
           await assertExtensionNotOtherOrgs(this.kdb.db, input.name, ctx.orgId);
+          await this.admin.assertKnown(input.name);
           return this.channelSummaries.forPlugin(input.name);
         },
       }),
@@ -821,6 +822,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
         confirm: "read",
         run: async (input, ctx) => {
           await assertExtensionNotOtherOrgs(this.kdb.db, input.name, ctx.orgId);
+          await this.admin.assertKnown(input.name);
           return this.directoryStates.listForPlugin(input.name, {
             cursor: input.cursor,
             attention: input.attention === "1",

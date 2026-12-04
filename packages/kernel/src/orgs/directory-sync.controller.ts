@@ -29,7 +29,7 @@ export class DirectorySyncController {
 
   /**
    * The org's directory sync state of the extension (last run, its outcome and reason, people,
-   * whether a run holds the lock now), or `{ state: null }` before the first recorded run. The
+   * whether a run holds the lock now) as `state`; null before the first recorded run. The
    * same role as the manual sync reads it.
    */
   @Get()
@@ -37,8 +37,8 @@ export class DirectorySyncController {
   async state(
     @CurrentOrg() org: OrgContext,
     @ZParam(OrgDirectoryParamsDto) { extension }: z.infer<typeof OrgDirectoryParams>,
-  ): Promise<DirectorySyncState | { state: null }> {
-    return (await this.states.get(org.orgId, extension)) ?? { state: null };
+  ): Promise<{ state: DirectorySyncState | null }> {
+    return { state: await this.states.get(org.orgId, extension) };
   }
 
   @Post("sync")
