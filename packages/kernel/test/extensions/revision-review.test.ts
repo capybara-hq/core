@@ -204,6 +204,32 @@ describe("buildRevisionReview: re-consent matrix", () => {
     });
   });
 
+  it("reviews a downgrade: a rollback never continues", () => {
+    const r = review({ revision: { plugin: "p", version: "0.9.0", sha512: sha("0") } });
+    expect(r.consent).toEqual({
+      kind: "review",
+      reason: "a version below the approved one is a rollback: it needs its own grant",
+    });
+  });
+
+  it("reviews a wider scope than the revision's own live grant covers", () => {
+    const own = previousGrant({ revision: { plugin: "p", version: "1.1.0", sha512: sha("2") } });
+    expect(review({ own, approvalScope: { mode: "all" } }).consent).toEqual({
+      kind: "review",
+      reason:
+        "the live grant of this revision covers the optional scope only; revoke it to review the all scope",
+    });
+    expect(review({ own, approvalScope: { mode: "named", orgs: ["a"] } }).consent).toEqual({
+      kind: "granted",
+      generation: 1,
+    });
+  });
+
+  it("shows the authority the confirm exercises: a continuation carries its source's", () => {
+    expect(review().display.authority).toBe("operator");
+    expect(review({ previous: undefined }).display.authority).toBe("super_admin");
+  });
+
   it("blocks a grant for a revision without purposes", () => {
     expect(review({ set: setOf({ bare: true }) }).blocked).toBe(
       "missing purposes: permissions.network:api.example.com; republish with purposes",

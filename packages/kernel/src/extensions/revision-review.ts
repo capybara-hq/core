@@ -1,4 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
+import semver from "semver";
 import type { PublisherEvidence } from "../catalog/provenance.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
@@ -17,6 +18,7 @@ import {
   reviewDisplay,
   revisionReviewHash,
 } from "./review-hash.js";
+import { scopeWider } from "./revision-approvals.js";
 import {
   type ApprovalScope,
   continuityProblem,
@@ -114,19 +116,6 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
   const server = true;
   const client = input.pkg.section.client !== undefined ? {} : undefined;
   const configSchemaIsolatable = deploymentConfigIsolatable(input.pkg.section as never);
-  const display = reviewDisplay({
-    revision: input.revision,
-    set: input.set,
-    host: input.host,
-    server,
-    client,
-    configSchemaIsolatable,
-    approvalScope,
-    authority: "super_admin",
-    publisher: input.publisher,
-    evidenceDigest: input.evidenceDigest,
-    previous: input.previous,
-  });
   const decision = executionDecision({
     keys: permissionKeys(input.set),
     server,
@@ -135,25 +124,56 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
     configSchemaIsolatable,
   });
   const { rows } = grantPurposeRows(input.set, decision);
-  const own = input.own;
-  // A revoked or retired revision comes back only through a fresh human review, never continuity
+  const { own, previous } = input;
+  const ownLive = own !== undefined && isLive(own.state);
+  const lower =
+    previous !== undefined &&
+    semver.valid(input.revision.version) !== null &&
+    semver.valid(previous.revision.version) !== null &&
+    semver.lt(input.revision.version, previous.revision.version);
   const problem =
-    own !== undefined && !isLive(own.state)
+    // A revoked or retired revision comes back only through a fresh human review, never continuity
+    own !== undefined && !ownLive
       ? `its grant is ${own.state}; only a new review restores it`
-      : input.previous
-        ? continuityProblem(input.previous, {
-            purposes: rows,
-            realms: decision.fullAccess,
-            approvalScope,
-            publisher: input.publisher,
-          })
-        : "there is no approved revision to continue";
+      : ownLive && scopeWider(approvalScope, own.approvalScope)
+        ? `the live grant of this revision covers the ${own.approvalScope.mode} scope only; revoke it to review the ${approvalScope.mode} scope`
+        : // a rollback is served only under the selected revision's own grant, never continuity
+          lower
+          ? "a version below the approved one is a rollback: it needs its own grant"
+          : previous
+            ? continuityProblem(previous, {
+                purposes: rows,
+                realms: decision.fullAccess,
+                approvalScope,
+                publisher: input.publisher,
+              })
+            : "there is no approved revision to continue";
   const consent: RevisionReview["consent"] =
-    own !== undefined && isLive(own.state)
+    ownLive && !scopeWider(approvalScope, own.approvalScope)
       ? { kind: "granted", generation: own.generation }
       : problem === undefined
         ? { kind: "continuity" }
         : { kind: "review", reason: problem };
+  // The display shows the authority the confirm exercises: a continuation carries its source's
+  const authority =
+    consent.kind === "continuity" && previous
+      ? previous.authority
+      : consent.kind === "granted" && own
+        ? own.authority
+        : "super_admin";
+  const display = reviewDisplay({
+    revision: input.revision,
+    set: input.set,
+    host: input.host,
+    server,
+    client,
+    configSchemaIsolatable,
+    approvalScope,
+    authority,
+    publisher: input.publisher,
+    evidenceDigest: input.evidenceDigest,
+    previous,
+  });
   const blocked =
     display.missingPurposes.length > 0
       ? `missing purposes: ${display.missingPurposes.join(", ")}; republish with purposes`

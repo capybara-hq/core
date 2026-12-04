@@ -15,11 +15,13 @@ import { PackageDigestBackfillJob } from "../../src/extensions/package-digest.jo
 import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
 import {
   ExtensionRevisionGrants,
+  RevisionGrantError,
   type RevisionIdentity,
 } from "../../src/extensions/revision-grants.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
@@ -252,6 +254,55 @@ describe("shadow decisions", () => {
       wouldServe: false,
       uncoveredForcing: { server: ["host.no-isolation"] },
     });
+  });
+
+  it("leaves the install running when the grant is revoked between its read and the promotion", async () => {
+    const { revision, sha256, bytes } = await stored("race-p", "1.0.0");
+    await asPlatform("install the fixture", () =>
+      k.app.get(ExtensionAdminOps).install("race-p", sha256, null),
+    );
+    await grants.record({
+      revision,
+      purposes: [
+        { key: "execution.full-access:server", zh: "完全访问", en: "Full access" },
+        { key: "permissions.network:api.example.com", ...purpose },
+      ],
+      realms: { server: ["host.no-isolation"] },
+      reviewHash: "review-race",
+      approvalScope: { mode: "all" },
+      source: "review",
+      publisher,
+      approvedBy: null,
+    });
+    const set = permissionSetOfPackage(
+      await readExtensionPackage(bytes, {
+        maxBytes: 64 * 1024 * 1024,
+        hostSdkVersion: SDK_VERSION,
+      }),
+    );
+    // the revocation commits after promoteIn's read: the store's promote then finds no live grant
+    const promote = vi
+      .spyOn(grants, "promote")
+      .mockRejectedValueOnce(
+        new RevisionGrantError("terminal", "The grant of race-p@1.0.0 is revoked"),
+      );
+    try {
+      const outcome = await asPlatform("promote the installed revision", () =>
+        k.app.get(TransactionHost).run(() => approvals.promoteInstalled(revision, set, "upgrade")),
+      );
+      expect(outcome).toEqual({
+        status: "pending",
+        reason: "The grant of race-p@1.0.0 is revoked",
+      });
+    } finally {
+      promote.mockRestore();
+    }
+    const row = await db
+      .selectFrom("extension_installs")
+      .select(["approved_version", "candidate_version"])
+      .where("name", "=", "race-p")
+      .executeTakeFirstOrThrow();
+    expect(row).toEqual({ approved_version: null, candidate_version: "1.0.0" });
   });
 
   it("asks to republish a revision that lacks purposes", async () => {

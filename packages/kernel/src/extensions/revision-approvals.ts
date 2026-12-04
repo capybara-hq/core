@@ -340,8 +340,9 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     for (const row of installs) {
       const revision = { plugin: row.name, version: row.version, sha512: row.sha512 };
       let set: PermissionSet;
+      let section: ExtensionPackage["section"];
       try {
-        set = await this.setOf(row.sha256);
+        ({ set, section } = await this.packageOf(row.sha256));
       } catch {
         out.push({
           revision,
@@ -372,13 +373,12 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
               sha512: row.approved_sha512 as string,
             })
           : undefined;
-      const pkg = await this.packageOf(row.sha256);
       const decision = executionDecision({
         keys: permissionKeys(set),
         server: true,
-        client: pkg.section.client !== undefined ? {} : undefined,
+        client: section.client !== undefined ? {} : undefined,
         host: provisionalHostIsolation(this.config.get()),
-        configSchemaIsolatable: deploymentConfigIsolatable(pkg.section),
+        configSchemaIsolatable: deploymentConfigIsolatable(section),
       });
       // awaiting_acknowledgement only where a person's catalog review grants it: a required
       // (bootstrap) install is granted by the bootstrap approval (1.3c), and unknown keys block
@@ -478,15 +478,27 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     kind: PromotionKind,
     purposes: PromotionPurposes,
   ): Promise<PromotionOutcome> {
-    const own = await this.grants.live(candidate);
-    if (own) {
-      await this.grants.promote(candidate);
-      return { status: "promoted", grant: own, continued: false };
-    }
     const pending = async (reason: string): Promise<PromotionOutcome> => {
       await this.grants.setCandidate(candidate.plugin, candidate);
       return { status: "pending", reason };
     };
+    const own = await this.grants.live(candidate);
+    if (own) {
+      try {
+        // rechecked under the grant's row lock: a revocation committed since the read leaves the
+        // revision a candidate, it never fails the install that called (shadow mode)
+        await this.grants.promote(candidate);
+      } catch (err) {
+        if (
+          err instanceof RevisionGrantError &&
+          (err.code === "not_found" || err.code === "terminal")
+        ) {
+          return pending(err.message);
+        }
+        throw err;
+      }
+      return { status: "promoted", grant: own, continued: false };
+    }
     const newest = await this.grants.get(candidate);
     if (newest) return pending(`its grant is ${newest.state}; it needs a new review`);
     if (kind === "rollback") return pending("a rollback is served only under its own grant");

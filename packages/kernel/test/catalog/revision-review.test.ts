@@ -4,14 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import {
+  type FakeNpmRegistry,
   fakeExtensionEntry,
+  startFakeNpmRegistry,
   startTestPostgres,
   startTestRedis,
   startTestS3,
   type TestContainer,
   type TestS3,
 } from "@capybara-hq/testing";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
@@ -34,7 +36,15 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { accountsFor } from "../helpers/identity.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
-import { PW, type Req, runConfig, session, startKernel, type TestKernel } from "../helpers/runs.js";
+import {
+  createOrg,
+  PW,
+  type Req,
+  runConfig,
+  session,
+  startKernel,
+  type TestKernel,
+} from "../helpers/runs.js";
 import { skillPlugin } from "./packages.js";
 
 /**
@@ -51,6 +61,7 @@ const MAX_BYTES = 4 * 1024 * 1024;
 let pgc: TestContainer;
 let rd: TestContainer;
 let s3: TestS3;
+let reg: FakeNpmRegistry;
 let db: KernelSchemaDb;
 let destroyDb: () => Promise<void>;
 let pluginsDir: string;
@@ -130,12 +141,21 @@ beforeAll(async () => {
   db = kernelDb(raw);
   destroyDb = () => raw.destroy();
   pluginsDir = await mkdtemp(join(tmpdir(), "kernel-revision-review-"));
+  reg = await startFakeNpmRegistry({
+    packages: await Promise.all(
+      ["1.0.0", "1.1.0"].map(async (version) => ({
+        name: "@acme/plugin-rr-http",
+        version,
+        tgz: await tgz("rr-http", version),
+      })),
+    ),
+  });
   const config: KernelConfig = runConfig(
     { pg: pgc.url, redis: rd.url },
     {
       roles: ["api", "worker"],
       extensionHost: { dir: pluginsDir },
-      packages: { maxBytes: MAX_BYTES },
+      packages: { maxBytes: MAX_BYTES, npmRegistry: reg.url },
       // object storage for a declarative plugin's skills
       extensions: [fakeExtensionEntry("fake-object-store")],
       extensionConfig: {
@@ -166,6 +186,7 @@ afterAll(async () => {
   await k?.close();
   await destroyDb?.();
   if (pluginsDir) await rm(pluginsDir, { recursive: true, force: true });
+  await reg?.stop();
   await Promise.all([pgc?.stop(), rd?.stop(), s3?.stop()]);
 });
 
@@ -375,6 +396,121 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     });
     expect(res.statusCode, res.body).toBe(409);
     expect(res.json()).toMatchObject({ error: { code: "plugin.review_stale" } });
+  });
+});
+
+describe("grants as recorded through the catalog", () => {
+  it("binds the kernel's migration warnings row and a named scope with its orgs", async () => {
+    const orgId = await createOrg(admin, "Revision Review Org");
+    const bytes = await pluginTgz({
+      manifest: { name: "rr-warn", version: "1.0.0" },
+      packageName: "@acme/plugin-rr-warn",
+      files: { "migrations/0001_init.sql": "DO $$ BEGIN PERFORM 1; END $$;\n" },
+      extension: {
+        entry: "export default {}",
+        section: { migrations: "./migrations" },
+        manifest: { permissions: { network: [{ value: "api.example.com", purpose }] } } as never,
+      },
+    });
+    const { stagingId, review, permission } = await prepare(bytes);
+    const res = await confirm(stagingId, {
+      reviewHash: review.reviewHash,
+      scope: "named",
+      orgs: [orgId],
+      fullAccessAcknowledgement: { reviewHash: permission.hash, realms: permission.acknowledge },
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    expect(res.json()).toMatchObject({ grant: { status: "granted" } });
+    const [grant] = await grantRows("rr-warn");
+    const warnings = grant?.keys.find((key) => key.startsWith("migration.warnings:"));
+    expect(warnings).toBeDefined();
+    expect(grant?.purposes).toContainEqual(
+      expect.objectContaining({ key: warnings, en: expect.stringContaining("need review") }),
+    );
+    expect(grant?.approval_scope).toBe("named");
+    const orgs = await asPlatform("read the grant's named orgs", () =>
+      db
+        .selectFrom("extension_revision_grant_orgs")
+        .select("org_id")
+        .where("plugin", "=", "rr-warn")
+        .execute(),
+    );
+    expect(orgs.map((r) => r.org_id)).toEqual([orgId]);
+  });
+
+  it("reports an item scope widened beyond its grant", async () => {
+    await prepareAndGrant("rr-scope", "1.0.0");
+    const approvals = k.app.get(ExtensionRevisionApprovals);
+    const decisionOf = async () =>
+      (await approvals.decisions()).find((d) => d.revision.plugin === "rr-scope");
+    expect(await decisionOf()).toMatchObject({ status: "granted" });
+    await db
+      .updateTable("catalog_items")
+      .set({ scope: "all" })
+      .where("name", "=", "rr-scope")
+      .execute();
+    expect(await decisionOf()).toMatchObject({ status: "scope_exceeds_grant", wouldServe: true });
+  });
+
+  it("continues a verified upgrade through the npm import and confirm routes", async () => {
+    const identity: PublisherIdentity = {
+      issuer: "https://token.actions.githubusercontent.com",
+      identity: "https://github.com/acme/plugins/.github/workflows/release.yml",
+      repository: "https://github.com/acme/plugins",
+      repositoryId: "1",
+      ownerId: "2",
+      workflow: ".github/workflows/release.yml",
+      refClass: "refs/heads/main",
+    };
+    // the fake registry serves no real attestations: stand in for a verified publisher
+    const evidence = vi.spyOn(k.app.get(ExtensionInstalls), "npmEvidence").mockResolvedValue({
+      provenance: { checked: false, reason: "test" },
+      publisher: { evidence: { evidence: "verified", identity }, digest: "d".repeat(64) },
+    });
+    try {
+      const importNpm = async (version: string) => {
+        const res = await admin({
+          method: "POST",
+          url: "/api/v1/admin/catalog/import/npm",
+          payload: { package: "@acme/plugin-rr-http", version },
+        });
+        expect(res.statusCode, res.body).toBe(200);
+        return res.json() as {
+          stagingId: string;
+          review: { reviewHash: string; extension: { revision: PermissionReview } };
+        };
+      };
+      const v1 = await importNpm("1.0.0");
+      const first = await confirm(v1.stagingId, {
+        reviewHash: v1.review.reviewHash,
+        fullAccessAcknowledgement: {
+          reviewHash: v1.review.extension.revision.hash,
+          realms: v1.review.extension.revision.acknowledge,
+        },
+      });
+      expect(first.json()).toMatchObject({ grant: { status: "granted" } });
+      const v2 = await importNpm("1.1.0");
+      expect(v2.review.extension.revision.consent).toEqual({ kind: "continuity" });
+      const second = await confirm(v2.stagingId, { reviewHash: v2.review.reviewHash });
+      expect(second.statusCode, second.body).toBe(201);
+      expect(second.json()).toMatchObject({
+        grant: { status: "continued", fullAccess: ["server"] },
+      });
+      expect((await grantRows("rr-http")).map((g) => [g.version, g.source, g.authority])).toEqual([
+        ["1.0.0", "review", "super_admin"],
+        ["1.1.0", "continuity", "super_admin"],
+      ]);
+      expect(await installRow("rr-http")).toMatchObject({ approved_version: "1.1.0" });
+      const audits = await db
+        .selectFrom("audit_events")
+        .select("action")
+        .where("target", "=", "rr-http")
+        .where("action", "=", "extension.full_access_continued")
+        .execute();
+      expect(audits).toHaveLength(1);
+    } finally {
+      evidence.mockRestore();
+    }
   });
 });
 

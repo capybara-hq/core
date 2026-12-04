@@ -21,7 +21,7 @@ import {
   NpmFetchError,
   PackageTooLargeError,
 } from "../packages/npm.js";
-import { fetchPublisherAttestation } from "../packages/official-publisher.js";
+import { fetchAttestationEvidence } from "../packages/official-publisher.js";
 import {
   fetchProvenance,
   PROVENANCE_TIMEOUT_MS,
@@ -418,14 +418,18 @@ export class ExtensionInstalls {
   }
 
   /**
-   * The publisher evidence of an npm revision outside the official marketplace's policies: its
+   * One attestations fetch of an npm revision outside the official marketplace's policies: the
+   * review's display provenance (as {@link fetchProvenance}) and the publisher evidence, its
    * attestations verified as any GitHub Actions publisher (`verified` with the normalized
    * identity), else `none`. Never throws; the bytes were already checked against `integrity`.
    */
-  async publisherEvidence(
+  async npmEvidence(
     input: { package: string; version: string; integrity: string },
     signal?: AbortSignal,
-  ): Promise<{ evidence: PublisherEvidence; digest?: string }> {
+  ): Promise<{
+    provenance: ProvenanceResult;
+    publisher: { evidence: PublisherEvidence; digest?: string };
+  }> {
     const c = this.config.get();
     const cfg: NpmFetchConfig = {
       registry: c.packages.npmRegistry,
@@ -433,16 +437,20 @@ export class ExtensionInstalls {
       net: marketplaceNetPolicy(c),
       ...(c.packages.npmToken !== undefined && { token: c.packages.npmToken }),
     };
-    const attestation = await fetchPublisherAttestation(
+    const { provenance, attestation } = await fetchAttestationEvidence(
       cfg,
       { name: input.package, version: input.version, integrity: input.integrity },
       signal,
     );
     const outcome = classifyPublisherEvidence({ integrity: "match", attestation });
-    if (outcome.outcome !== "accepted") return { evidence: { evidence: "none" } };
+    if (outcome.outcome !== "accepted")
+      return { provenance, publisher: { evidence: { evidence: "none" } } };
     return {
-      evidence: outcome.publisher,
-      ...(outcome.evidenceDigest !== undefined && { digest: outcome.evidenceDigest }),
+      provenance,
+      publisher: {
+        evidence: outcome.publisher,
+        ...(outcome.evidenceDigest !== undefined && { digest: outcome.evidenceDigest }),
+      },
     };
   }
 

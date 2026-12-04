@@ -501,10 +501,10 @@ export class CatalogService {
             version: src.npm.version,
             integrity: got.integrity,
           };
-          const [p, evidence] = await Promise.all([
-            this.installs.fetchProvenance(revision, opts.signal),
-            this.installs.publisherEvidence(revision, opts.signal),
-          ]);
+          const { provenance: p, publisher: evidence } = await this.installs.npmEvidence(
+            revision,
+            opts.signal,
+          );
           publisher = evidence;
           // A git marketplace may point to packages built in a different repository.
           const mismatch =

@@ -4922,6 +4922,8 @@
         "extensionPackageUploaded": "Uploaded an extension package",
         "extensionPermissionsApproved": "Confirmed an extension's permissions",
         "extensionGrantRevoked": "Revoked an extension revision's grant",
+        "extensionRevisionGranted": "Granted an extension revision after reviewing its permissions",
+        "extensionFullAccessContinued": "Continued an extension's full access for a new revision",
         "extensionFullAccessRetired": "Retired an extension revision's host-isolation full access",
         "extensionPermissionsRestored": "Restored an extension's permissions",
         "extensionPermissionDenied": "An extension call was denied a permission",

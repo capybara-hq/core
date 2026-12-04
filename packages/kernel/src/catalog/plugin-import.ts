@@ -974,7 +974,7 @@ export class PluginImport {
           },
           pkg: ext,
           set: permissionSetOfPackage(ext),
-          approvalScope: await this.preparedScope(existing?.id),
+          approvalScope: await this.itemApprovalScope(existing?.id),
           publisher: opts.publisher?.evidence ?? { evidence: "none" },
           evidenceDigest: opts.publisher?.digest,
         });
@@ -1186,10 +1186,7 @@ export class PluginImport {
   ): Promise<{ stagingId: string; review: PluginReview }> {
     const got = await this.installs.fetchNpm(input);
     const revision = { package: input.package, version: got.version, integrity: got.integrity };
-    const [provenance, publisher] = await Promise.all([
-      this.installs.fetchProvenance(revision),
-      this.installs.publisherEvidence(revision),
-    ]);
+    const { provenance, publisher } = await this.installs.npmEvidence(revision);
     const r = await this.prepare(
       actor,
       got.bytes,
@@ -1441,10 +1438,14 @@ export class PluginImport {
     if (owner !== undefined) assertDeclarativeUpload(manifest);
     const reviewed = review.extension;
     // Read the stored package outside the transaction unless it was already installed as is
+    // A keep reads the package only for the revision grant: unreadable, the confirm still records
+    // the version (the grant is skipped and the result says why)
     const stored =
-      reviewed && (reviewed.action !== "keep" || reviewed.revision !== undefined)
+      reviewed && reviewed.action !== "keep"
         ? await this.readStored(reviewed.sha256)
-        : undefined;
+        : reviewed?.revision !== undefined
+          ? await this.readStored(reviewed.sha256).catch(() => undefined)
+          : undefined;
     // The platform components of the item's first usable version: planned and their files copied
     // (keyed by content) before the transaction, their rows written in it
     const prepared =
@@ -1512,7 +1513,7 @@ export class PluginImport {
    * else `optional`, the confirm's default. A new item's scope chosen at confirm is what the grant
    * binds; confirm rechecks the review with this one.
    */
-  private async preparedScope(itemId: string | undefined): Promise<ApprovalScope> {
+  private async itemApprovalScope(itemId: string | undefined): Promise<ApprovalScope> {
     if (itemId === undefined) return { mode: "optional" };
     const item = await this.db
       .selectFrom("catalog_items")
@@ -1707,23 +1708,6 @@ export class PluginImport {
                 .execute()
             ).map((r) => r.org_id),
           };
-    // The revision grant, under the extension's install lock, for the scope the item has after this
-    // confirm (shadow mode: recorded beside the legacy snapshot, which keeps governing admission)
-    let grant: RevisionGrantOutcome | undefined;
-    if (now?.revision !== undefined && stored !== undefined) {
-      const outcome = await this.revisionReviews.confirm({
-        actor,
-        actorTokenId: opts.actorTokenId,
-        prepared: now.revision,
-        pkg: stored,
-        set: permissionSetOfPackage(stored),
-        approvalScope:
-          actual.scope === "named" ? { mode: "named", orgs: actual.orgs } : { mode: actual.scope },
-        ack,
-      });
-      if (outcome === "stale") throw stale();
-      grant = outcome;
-    }
     if (staged.retry === true) {
       // An org's own version imported already (pre-flight F4): nothing to write, the caller
       // retries its update; it must still be there as reviewed
@@ -1743,7 +1727,6 @@ export class PluginImport {
         created: false,
         now,
         previous,
-        ...(grant !== undefined && { grant }),
       };
     }
     const {
@@ -1831,6 +1814,27 @@ export class PluginImport {
     const requestOrgs = await resolveImportRequests(t, this.hints, stagingId, itemId, actor, opts);
     if (item !== undefined) {
       for (const org of requestOrgs) await addScopeOrg(t, this.hints, actor, item, org, opts);
+    }
+    // The revision grant, under the extension's install lock, for the scope the item has after this
+    // confirm, the orgs of the import requests it answers included (shadow mode: recorded beside
+    // the legacy snapshot, which keeps governing admission)
+    let grant: RevisionGrantOutcome | undefined;
+    if (now?.revision !== undefined) {
+      if (stored === undefined) {
+        grant = { status: "skipped", reason: "the stored package cannot be read" };
+      } else {
+        const outcome = await this.revisionReviews.confirm({
+          actor,
+          actorTokenId: opts.actorTokenId,
+          prepared: now.revision,
+          pkg: stored,
+          set: permissionSetOfPackage(stored),
+          approvalScope: await this.itemApprovalScope(itemId),
+          ack,
+        });
+        if (outcome === "stale") throw stale();
+        grant = outcome;
+      }
     }
     if (owner !== undefined && created) await markVersionApplied(t, itemId, staged.version);
     if (created) {
