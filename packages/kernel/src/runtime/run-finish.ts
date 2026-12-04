@@ -6,7 +6,7 @@ import { type AppendEvent, EventLog } from "../conversations/event-log.js";
 import type { ConversationEvent } from "../conversations/events.js";
 import { pauseQueueIn } from "../conversations/queue.js";
 import { oweRunLifecycleFor } from "../extensions/run-lifecycle-owe.js";
-import { GitRunEnd } from "../git/run-end.js";
+import { GitRunEnd, oweGitFetchAudit } from "../git/run-end.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -71,8 +71,8 @@ export class RunFinish {
     /** An automation's run follows its kernel run's end in the same transaction (spec §6). */
     @Inject(AutomationRunTracker)
     private readonly taskRuns: Pick<AutomationRunTracker, "onRunFinished">,
-    /** The run's git tickets are revoked and its fetch summaries written after the commit. */
-    @Inject(GitRunEnd) private readonly gitRunEnd: Pick<GitRunEnd, "onRunFinished">,
+    /** The run's git tickets are revoked after the commit (its fetch summaries are owed). */
+    @Inject(GitRunEnd) private readonly gitRunEnd: Pick<GitRunEnd, "revokeTickets" | "hasFetches">,
     /** The run's end owes the conversation's ensure-run backstop (transactional outbox spec §6). */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     /** A finished run's pending approvals are cancelled in its terminal transaction. */
@@ -193,7 +193,11 @@ export class RunFinish {
     }
     // the terminal status is committed first, then the tickets go (the one place runs end)
     afterCommit(() => recordRun(a.status));
-    afterCommit(() => this.gitRunEnd.onRunFinished(a.runId));
+    afterCommit(() => this.gitRunEnd.revokeTickets(a.runId));
+    // the run's `git.fetch` summaries are audit: owed here, so a crash after the commit keeps them
+    if (conv && (await this.gitRunEnd.hasFetches(a.runId))) {
+      await oweGitFetchAudit(this.outbox, a.runId, conv.org_id);
+    }
     // a failed or stopped run pauses the queued messages until the person resumes (spec §5.7);
     // an idle compact run never does (idle compaction spec §5.2, S3): preempted by input, that
     // input (a queued message among them) goes out next; failed or stopped, its end is not in the
