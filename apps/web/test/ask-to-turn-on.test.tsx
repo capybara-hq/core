@@ -387,7 +387,7 @@ describe("the agent page's pickers (connectors in Tools, models in Model)", () =
     expect(within(guestList).queryByText("Wiki")).toBeNull();
   });
 
-  it("Model: an org admin's off model links to the org's Models settings, without an ask", async () => {
+  it("Model: an org admin's off model links to its model service's settings page, without an ask", async () => {
     const r = pageRoutes([]);
     const calls = stubApi(r);
     await renderEditAgent({ routes: r, section: "model", me: as("admin") });
@@ -397,7 +397,7 @@ describe("the agent page's pickers (connectors in Tools, models in Model)", () =
     expect(within(vision).queryByRole("button")).toBeNull();
     expect(
       within(vision).getByRole("link", { name: "Northstar Vision" }).getAttribute("href"),
-    ).toBe("/settings/models");
+    ).toBe("/settings/models/ns");
     await settle();
     expect(asks(calls)).toHaveLength(0);
   });
