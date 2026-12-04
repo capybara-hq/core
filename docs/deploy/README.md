@@ -1266,8 +1266,9 @@ The integration and container tests apply the same owner migration to disposable
 and use the restricted runtime login. Set `CAPYBARA_TEST_RLS=off` for the control run of
 those test projects.
 
-The collab, memory, todo and device-local plugin policies stay dark until their two-org
-enforce tests pass. Device-local also needs the first-hello organization binding fix.
+The Collab, Memory, Todo and Device Local plugin policies stay dark until their two-org
+enforce tests pass. Keep Device Local trusted and its policies dark until a release ships the
+[authenticated first-hello org binding fix](https://github.com/capybara-hq/plugins/pull/394).
 
 ## Rotating the master key
 

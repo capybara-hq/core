@@ -268,20 +268,26 @@ bind sources and launches each sandbox before returning its ID.
   revocation and pool shutdown across replicas. Restore a backup in a disposable deployment
   and repeat the checks. Keep policy activation sequenced per the
   [tenancy plan](../superpowers/plans/2026-12-01-db-roles-tenancy.md#5-enforce-in-ci-then-production).
-  Device Local still needs authenticated org attribution on its first dial-in write before its
-  plugin policies can be forced.
+  Keep Device Local trusted and its plugin policies dark until a release ships the
+  [authenticated first-hello org binding fix](https://github.com/capybara-hq/plugins/pull/394).
 - Measure the [RLS budgets](../superpowers/specs/2026-11-23-postgres-rls-design.md#8-cost-and-how-to-measure-it)
   and the [isolated unary latency budget](../superpowers/specs/2026-12-03-extension-isolation-design.md)
   with the released kernel, runtime and proxy under one and 32 concurrent calls. Record p50,
   p95 and p99 and cold startup against the same effective-config work. The December 4 ruling
   sets added p95 targets of 5 ms for warm cached grants and 20 ms for cold grants at
   32 calls. Report either miss as an advisory benchmark alert.
-- Stop ingress and fence old serving replicas before running init on the released image. Pass the
-  owner and extension provisioning URLs only to init. Keep real Collab reminder, escalation and
-  expiry jobs. Ensure any deployment moving to the Collab contract has already verified its
-  legacy drain and fenced old writers. Start the new replicas, then check readiness, trusted
-  providers and an isolated tool in two orgs. A required policy that is refused or unavailable
-  must deny its protected action without running the tool.
+- Stop ingress and fence old serving replicas before running init on the released image. Store
+  `CAPYBARA_DB__MIGRATION_URL` and `CAPYBARA_DB__EXTENSION_PROVISIONING_URL` in the protected,
+  root-owned Compose `.env` with mode `0600`. Keep both URLs out of `compose.override.yaml` and
+  the shared `x-kernel-env` block. The base file passes them only to init. Keep real Collab
+  reminder, escalation and expiry jobs. Ensure any deployment moving to the Collab contract
+  has already verified its legacy drain and fenced old writers. Start the new replicas, then
+  check readiness, trusted providers and an isolated tool in two orgs.
+- In a disposable two-replica rehearsal, use the `reclassified-policy` fixture from the
+  [isolated policy test](../../packages/kernel/test/extensions/isolated-policy.dual.test.ts).
+  Record the trusted `1.0.0` baseline, the refused `2.0.0` revision and the `echo` call with
+  input `{"deny":true}`. Keep the policy required while its revision is refused or unavailable.
+  Both replicas must deny with `notLoaded: true` before the tool handler runs.
 - If the supervisor fails, fence the replicas and restore the reviewed configuration with
   isolation unset on the same supported release. Leave split credentials and kernel RLS enforced.
   Isolated revisions become unavailable and required policies still fail closed. A binary rollback
