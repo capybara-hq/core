@@ -1,12 +1,13 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 
-// PostgreSQL 17 after 0235. Re-review the ownership map before updating this fingerprint.
+// PostgreSQL 17 after 0236. Re-review the ownership map before updating this fingerprint.
 // 0234 adds extension_grant_epoch: deployment state with no org or account reference, so it
 // needs no erasure rule. 0235 adds extension_revision_grants (approver columns cleared by account
 // erasure, deployment scope) and extension_revision_grant_orgs (an org row rule; the org FK
 // cascades), plus the install revision columns, their grant foreign key and extension_packages.sha512.
-// It includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
+// 0236 adds the handoff inventory and admission refusals, both deployment metadata.
+// The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
   const { rows } = await sql<{ fingerprint: string }>`
@@ -36,5 +37,5 @@ WITH catalog AS (
 )
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
-  return rows[0]?.fingerprint === "60a7149a0dfc828182edfff04edf99de" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "a9f59a4747b2fa6ee329121f9a0af5b3" ? undefined : "schema-drift";
 }
