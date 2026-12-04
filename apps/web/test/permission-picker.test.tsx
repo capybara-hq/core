@@ -2,7 +2,7 @@ import { ComposerBox } from "@capybara-hq/design";
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   modeMenuFromPickers,
   usePermissionChoice,
@@ -25,11 +25,12 @@ import {
 } from "./support/conversation";
 import { resetNavigation, router } from "./support/navigation";
 import { orgSettingsReply } from "./support/org-settings";
-import { renderRouteWithCache } from "./support/query";
+import { preloadRoute, renderRouteWithCache } from "./support/query";
 import { ME, pageElement, renderPage, testQueryClient } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
+beforeAll(() => preloadRoute("/", "/chat/c1"));
 beforeEach(() => {
   resetNavigation("/");
   vi.stubGlobal("EventSource", FakeEventSource);
@@ -169,12 +170,8 @@ describe("the permission choice in the composer", () => {
     );
     // the default is Approve for me
     expect(selection()).toEqual({ profile: "approve-for-me" });
-    await waitFor(async () => {
-      const menu = await openMenu(user);
-      expect(full(menu).getAttribute("aria-disabled")).toBeNull();
-      await user.keyboard("{Escape}");
-    });
     const menu = await openMenu(user);
+    await waitFor(() => expect(full(menu).getAttribute("aria-disabled")).toBeNull());
     const items = rows(menu);
     expect(items.map((i) => i.querySelector('[data-part="menu-desc"]') !== null)).toEqual([
       true,
@@ -303,12 +300,8 @@ describe("unavailable choices and their reasons", () => {
       const user = userEvent.setup();
       const { calls } = mount({ deviceId: "d1" }, preview);
       await waitFor(() => expect(calls).toHaveLength(1));
-      await waitFor(async () => {
-        const menu = await openMenu(user);
-        expect(full(menu).getAttribute("aria-disabled")).toBeNull();
-        await user.keyboard("{Escape}");
-      });
       const menu = await openMenu(user);
+      await waitFor(() => expect(full(menu).getAttribute("aria-disabled")).toBeNull());
       expect(menu.textContent).not.toContain("Not allowed on this device");
     },
   );
@@ -325,12 +318,8 @@ describe("unavailable choices and their reasons", () => {
         },
       },
     );
-    await waitFor(async () => {
-      const menu = await openMenu(user);
-      expect(menu.textContent).toContain("needs an update");
-      await user.keyboard("{Escape}");
-    });
     const menu = await openMenu(user);
+    await waitFor(() => expect(menu.textContent).toContain("needs an update"));
     expect(rows(menu).map((r) => r.getAttribute("aria-disabled"))).toEqual([null, null, null]);
     expect(menu.textContent).toContain(
       "This device's sandbox plugin (sandbox-docker 0.4.1) needs an update before device tools can run; a super admin updates it in Plugins.",
@@ -351,12 +340,10 @@ describe("unavailable choices and their reasons", () => {
         },
       },
     );
-    await waitFor(async () => {
-      const menu = await openMenu(user);
-      expect(menu.textContent).toContain("This device's runtime can't enforce its sandbox");
-      await user.keyboard("{Escape}");
-    });
     const menu = await openMenu(user);
+    await waitFor(() =>
+      expect(menu.textContent).toContain("This device's runtime can't enforce its sandbox"),
+    );
     expect(rows(menu).map((r) => r.getAttribute("aria-disabled"))).toEqual([null, null, null]);
     expect(menu.textContent).not.toContain("raw runtime reason");
   });
@@ -386,12 +373,8 @@ describe("unavailable choices and their reasons", () => {
       },
     );
     await waitFor(() => expect(calls).toHaveLength(1));
-    await waitFor(async () => {
-      const menu = await openMenu(user);
-      expect(full(menu).getAttribute("aria-disabled")).toBeNull();
-      await user.keyboard("{Escape}");
-    });
     const menu = await openMenu(user);
+    await waitFor(() => expect(full(menu).getAttribute("aria-disabled")).toBeNull());
     expect(rows(menu).map((r) => r.getAttribute("aria-disabled"))).toEqual([null, null, null]);
   });
 
@@ -426,23 +409,19 @@ describe("unavailable choices and their reasons", () => {
       },
     });
     renderPage(<Harness deviceId="d1" />, { client: testQueryClient() });
-    await waitFor(async () => {
-      const menu = await openMenu(user);
-      expect(within(full(menu)).getByText("Couldn't check this device")).toBeTruthy();
-      await user.keyboard("{Escape}");
-    });
     const menu = await openMenu(user);
+    await waitFor(() =>
+      expect(within(full(menu)).getByText("Couldn't check this device")).toBeTruthy(),
+    );
     expect(full(menu).getAttribute("aria-disabled")).toBe("true");
   });
 });
 
 describe("Auto consent", () => {
   async function chooseFull(user: ReturnType<typeof userEvent.setup>) {
-    await waitFor(async () => {
-      const menu = await openMenu(user);
-      expect(full(menu).getAttribute("aria-disabled")).toBeNull();
-      await user.click(full(menu));
-    });
+    const menu = await openMenu(user);
+    await waitFor(() => expect(full(menu).getAttribute("aria-disabled")).toBeNull());
+    await user.click(full(menu));
     return screen.getByRole("dialog");
   }
 
@@ -707,11 +686,9 @@ describe("a recorded Auto is the current state, never a new consent (10C review 
     let menu = await openMenu(user);
     await user.click(within(menu).getByRole("menuitemradio", { name: "Approve for me" }));
     expect(selection()).toEqual({ profile: "approve-for-me" });
-    await waitFor(async () => {
-      menu = await openMenu(user);
-      expect(full(menu).getAttribute("aria-disabled")).toBeNull();
-      await user.click(full(menu));
-    });
+    menu = await openMenu(user);
+    await waitFor(() => expect(full(menu).getAttribute("aria-disabled")).toBeNull());
+    await user.click(full(menu));
     const dialog = screen.getByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Use Auto" }));
     expect(selection()).toEqual({ profile: "full-access", consentScopeRevision: "scope-1" });

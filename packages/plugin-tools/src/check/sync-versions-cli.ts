@@ -1,10 +1,10 @@
 import { relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { discoverPlugins } from "../discover.js";
+import { SYNC_VERSIONS_USAGE } from "../usage.js";
 import { syncPluginVersions } from "./plugin-versions.js";
 
-export const SYNC_VERSIONS_USAGE =
-  "capybara-plugin sync-versions [--root <dir>] [--plugins <glob>]";
+export { SYNC_VERSIONS_USAGE };
 
 /**
  * `capybara-plugin sync-versions`: copies each plugin's `package.json` version into its

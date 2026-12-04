@@ -37,14 +37,23 @@ export interface SourceFile {
   isTest: boolean;
 }
 
+export interface ListSourceFilesOptions {
+  /** Only include files matching this pattern (default: JS/TS source extensions). */
+  extensions?: RegExp;
+  /** Additional top-level directory names to skip alongside `dist`. */
+  skipTopDirs?: readonly string[];
+}
+
 /**
- * 递归列出目录下的源码文件。node_modules 与 packer 的临时目录 `.capybara-pack-*` 在任何深度都跳过；
- * dist 只在根目录跳过（构建产物），
- * test / tests / __tests__ 目录只在根目录算测试（标 isTest），更深处同名目录照常当源码扫描，
- * 否则 `src/test/impl.ts` 再 re-export 就能绕过全部检查。结果有序。
+ * Recursively lists source files under `dir`. Skips `node_modules` and temporary `.capybara-pack-*`
+ * directories at any depth, and skips `dist` (plus any `options.skipTopDirs`) at depth 0.
+ * `test` / `tests` / `__tests__` mark `isTest` only at depth 0 so deeper source directories with
+ * the same names are still checked. Results are sorted.
  */
-export function listSourceFiles(dir: string): SourceFile[] {
+export function listSourceFiles(dir: string, options?: ListSourceFilesOptions): SourceFile[] {
   if (!existsSync(dir)) return [];
+  const ext = options?.extensions ?? SOURCE_EXT;
+  const skipTop = options?.skipTopDirs ? new Set(options.skipTopDirs) : undefined;
   const out: SourceFile[] = [];
   const visit = (d: string, depth: number, inTestRoot: boolean) => {
     for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) =>
@@ -53,11 +62,11 @@ export function listSourceFiles(dir: string): SourceFile[] {
       const p = join(d, e.name);
       if (e.isDirectory()) {
         if (e.name === "node_modules") continue;
-        // packer 的临时目录（旧版本建在插件目录里，崩溃后可能残留）：里面是打包产物，不是插件源码
+        // Temporary packer directories left behind by older versions hold packed output, not source.
         if (e.name.startsWith(".capybara-pack-")) continue;
-        if (depth === 0 && e.name === "dist") continue;
+        if (depth === 0 && (e.name === "dist" || skipTop?.has(e.name))) continue;
         visit(p, depth + 1, inTestRoot || (depth === 0 && ROOT_TEST_DIRS.has(e.name)));
-      } else if (e.isFile() && SOURCE_EXT.test(e.name)) {
+      } else if (e.isFile() && ext.test(e.name)) {
         out.push({ file: p, isTest: inTestRoot || TEST_FILE.test(e.name) });
       }
     }
@@ -71,20 +80,23 @@ export interface ParsedFile {
   source: string;
   program: Node;
   comments: Comment[];
-  /** 偏移量 -> 1 基行号。 */
+  /** Byte/character offset to 1-based line number. */
   lineOf(offset: number): number;
-  /** 取 1 基行号的原文。 */
+  /** Original text of a 1-based line number. */
   lineText(line: number): string;
 }
 
-/** 解析一个文件；语法错误时返回 Finding（rule: parse-error），检查不能因解析失败而静默放过。 */
-export function parseFile(file: string): ParsedFile | Finding {
-  const source = readFileSync(file, "utf8");
+/** Parses one file (using `givenSource` when already read); returns a `parse-error` finding on syntax errors. */
+export function parseFile(file: string, givenSource?: string): ParsedFile | Finding {
+  const source = givenSource ?? readFileSync(file, "utf8");
   const result = parseSync(file, source);
   const first = result.errors[0];
-  const starts = [0];
-  for (let i = 0; i < source.length; i++) if (source[i] === "\n") starts.push(i + 1);
+  let starts: number[] | undefined;
   const lineOf = (offset: number): number => {
+    if (starts === undefined) {
+      starts = [0];
+      for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) starts.push(i + 1);
+    }
     let lo = 0;
     let hi = starts.length - 1;
     while (lo < hi) {
@@ -94,7 +106,7 @@ export function parseFile(file: string): ParsedFile | Finding {
     }
     return lo + 1;
   };
-  const lines = source.split("\n");
+  let lines: string[] | undefined;
   if (first) {
     const label = first.labels?.[0];
     return {
@@ -110,11 +122,14 @@ export function parseFile(file: string): ParsedFile | Finding {
     program: result.program as unknown as Node,
     comments: result.comments,
     lineOf,
-    lineText: (n) => lines[n - 1] ?? "",
+    lineText: (n) => {
+      lines ??= source.split("\n");
+      return lines[n - 1] ?? "";
+    },
   };
 }
 
-/** 判断 parseFile 的结果是不是解析失败。 */
+/** Reports whether `parseFile` failed to parse the file. */
 export function isParseError(x: ParsedFile | Finding): x is Finding {
   return "rule" in x;
 }
@@ -122,7 +137,7 @@ export function isParseError(x: ParsedFile | Finding): x is Finding {
 const isNode = (v: unknown): v is Node =>
   typeof v === "object" && v !== null && typeof (v as Node).type === "string";
 
-/** 深度优先遍历 AST；visit 收到节点、父节点与它在父节点上的属性名。 */
+/** Depth-first AST walk; `visit` receives the node, its parent, and the property name on its parent. */
 export function walk(
   node: unknown,
   visit: (n: Node, parent: Node | null, key: string) => void,
@@ -130,13 +145,14 @@ export function walk(
   key = "",
 ): void {
   if (Array.isArray(node)) {
-    for (const item of node) walk(item, visit, parent, key);
+    for (let i = 0; i < node.length; i++) walk(node[i], visit, parent, key);
     return;
   }
   if (!isNode(node)) return;
   visit(node, parent, key);
-  for (const [k, v] of Object.entries(node)) {
+  for (const k in node) {
     if (k === "type" || k === "start" || k === "end") continue;
+    const v = node[k];
     if (typeof v === "object" && v !== null) walk(v, visit, node, k);
   }
 }

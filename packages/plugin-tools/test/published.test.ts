@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,15 +49,40 @@ describe("the published @capybara-hq/plugin-tools", () => {
   });
 
   it("its bin runs on the compiled dist with plain node", () => {
-    const help = execFileSync(
-      process.execPath,
-      [join(pkgDir, "bin/capybara-plugin.mjs"), "--help"],
-      {
-        encoding: "utf8",
-        env: { ...process.env, NODE_OPTIONS: "" },
-      },
-    );
-    expect(help).toContain("capybara-plugin pack");
-    expect(help).toContain("capybara-plugin sync-versions");
+    const bin = join(pkgDir, "bin/capybara-plugin.mjs");
+    const env = { ...process.env, NODE_OPTIONS: "" };
+    const run = (args: string[], cwd = pkgDir) =>
+      spawnSync(process.execPath, [bin, ...args], { cwd, encoding: "utf8", env });
+
+    const help = run(["--help"]);
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain("capybara-plugin pack");
+    expect(help.stdout).toContain("capybara-plugin sync-versions");
+
+    // Prototype property names must not dispatch as commands.
+    const proto = run(["constructor"]);
+    expect(proto.status).toBe(2);
+    expect(proto.stderr).toContain("unknown command constructor");
+
+    // Exercise compiled dist command modules (not just usage.ts) under plain node without pulling
+    // in `@capybara-hq/kernel`, whose cold import exceeds the default test timeout under load.
+    const empty = join(out, "empty");
+    mkdirSync(empty, { recursive: true });
+
+    const pack = run(["pack", "--all", empty]);
+    expect(pack.status).toBe(1);
+    expect(pack.stderr).toMatch(/no plugin found/);
+
+    const syncVersions = run(["sync-versions", "--root", empty]);
+    expect(syncVersions.status).toBe(1);
+    expect(syncVersions.stderr).toMatch(/no plugin found/);
+
+    const release = run(["release", "--dry-run", "--root", empty]);
+    expect(release.status).toBe(1);
+    expect(release.stderr).toMatch(/no workspace package found/);
+
+    const guide = run(["guide", "missing-id"], empty);
+    expect(guide.status).toBe(2);
+    expect(guide.stderr).toMatch(/missing \.capybara-plugin\/plugin\.json/);
   });
 });

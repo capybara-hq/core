@@ -2,10 +2,10 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { formatFinding } from "../check/report.js";
 import { errorsOf } from "../check/source.js";
+import { BOOTSTRAP_USAGE } from "../usage.js";
 import { BOOTSTRAP_EXTRA_FILE, syncBootstrapExtra } from "./check.js";
 
-export const BOOTSTRAP_USAGE =
-  "capybara-plugin bootstrap --check|--write [--file <path>] [--root <dir>] [--marketplace <name>] [--out <dir>] [--network]";
+export { BOOTSTRAP_USAGE };
 
 /**
  * `capybara-plugin bootstrap`: checks (`--check`) or pins (`--write`) a distribution's extra

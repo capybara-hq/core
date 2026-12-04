@@ -1,6 +1,7 @@
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { discoverPlugins, pluginsGlobOf } from "../discover.js";
+import { CHECK_USAGE } from "../usage.js";
 import {
   diffAppliedMigrations,
   diffMigrationNumbers,
@@ -8,7 +9,7 @@ import {
 } from "./applied-migrations.js";
 import { type NamedCheck, pluginChecks, runChecks } from "./run.js";
 
-export const CHECK_USAGE = "capybara-plugin check [--root <dir>] [--plugins <glob>] [--base <ref>]";
+export { CHECK_USAGE };
 
 /**
  * `capybara-plugin check`: runs every plugin-scoped check on the plugins of a repository.

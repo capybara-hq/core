@@ -2,7 +2,7 @@ import { formSectionLayout } from "@capybara-hq/design";
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
 import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { activeNavOf } from "../src/components/shell/nav";
@@ -10,7 +10,7 @@ import type { Me } from "../src/lib/session";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
 import { modelServiceExtension } from "./support/model-services";
 import { resetNavigation } from "./support/navigation";
-import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
+import { preloadRoute, renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { fieldOptionLabels, pickOption } from "./support/select";
 
@@ -192,6 +192,7 @@ const purposeBox = async (purpose: string) =>
     }),
   );
 
+beforeAll(() => preloadRoute("/admin/models", "/admin/models/alpha", "/settings/models"));
 beforeEach(() => {
   resetNavigation("/admin/models");
   // The tabs and the open provider live in the address: every test starts on a bare one
@@ -363,32 +364,31 @@ describe("Admin model services and provider details", () => {
       });
       await renderRouteWithCache("/admin/models/alpha", lastStubRoutes(), { locale });
       const table = await screen.findByRole("table", { name: "alpha" });
-      const row = () => within(table).getByText("Alpha Small").closest("tr") as HTMLElement;
+      const inTable = within(table);
+      const row = () => inTable.getByText("Alpha Small").closest("tr") as HTMLElement;
       const user = userEvent.setup();
       await user.click(within(row()).getByRole("button", { name: ROW_ACTIONS[locale] }));
       await user.click(
         await screen.findByRole("menuitem", { name: m.models.admin.menu.editPrice }),
       );
-      await user.type(await screen.findByRole("textbox", { name: p.input }), "0.25");
-      await user.type(screen.getByRole("textbox", { name: p.output }), "1.25");
+      await user.type(await inTable.findByRole("textbox", { name: p.input }), "0.25");
+      await user.type(inTable.getByRole("textbox", { name: p.output }), "1.25");
       const tierLabel =
         locale === "en"
           ? "Cache write, 3600 s (per million tokens)"
           : "缓存写，3600 秒（每百万 token）";
-      const tier = screen.getByRole("textbox", { name: tierLabel });
+      const tier = inTable.getByRole("textbox", { name: tierLabel });
       await user.type(tier, "-1");
-      const save = screen.getByRole("button", {
+      const save = inTable.getByRole("button", {
         name: fill(p.saveLabel, { model: "Alpha Small" }),
-      });
-      expect((save as HTMLButtonElement).disabled).toBe(true);
+      }) as HTMLButtonElement;
+      expect(save.disabled).toBe(true);
       await user.clear(tier);
       await user.type(tier, "2.5");
-      await user.click(
-        screen.getByRole("button", { name: fill(p.saveLabel, { model: "Alpha Small" }) }),
-      );
+      await user.click(save);
       await vi.waitFor(() => expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual(next));
       expect(await screen.findByText(fill(p.saved, { model: "Alpha Small" }))).toBeTruthy();
-      await vi.waitFor(() => expect(screen.queryByRole("textbox", { name: p.input })).toBeNull());
+      await vi.waitFor(() => expect(inTable.queryByRole("textbox", { name: p.input })).toBeNull());
       expect(within(row()).getByText("0.25")).toBeTruthy();
       expect(within(row()).getByText("1.25")).toBeTruthy();
       expect(
@@ -406,18 +406,19 @@ describe("Admin model services and provider details", () => {
     });
     await renderRouteWithCache("/admin/models/alpha", lastStubRoutes());
     const table = await screen.findByRole("table", { name: "alpha" });
-    const row = within(table).getByText("Alpha Large").closest("tr") as HTMLElement;
+    const inTable = within(table);
+    const row = inTable.getByText("Alpha Large").closest("tr") as HTMLElement;
     expect(within(row).getByText("300 s · 0")).toBeTruthy();
     const user = userEvent.setup();
     await user.click(within(row).getByRole("button", { name: ROW_ACTIONS.en }));
     await user.click(await screen.findByRole("menuitem", { name: en.models.admin.menu.editPrice }));
-    const tier = screen.getByRole("textbox", {
+    const tier = inTable.getByRole("textbox", {
       name: fill(p.cacheTier, { ttl: 300 }),
     }) as HTMLInputElement;
     expect(tier.value).toBe("0");
     await user.clear(tier);
     await user.click(
-      screen.getByRole("button", { name: fill(p.saveLabel, { model: "Alpha Large" }) }),
+      inTable.getByRole("button", { name: fill(p.saveLabel, { model: "Alpha Large" }) }),
     );
     await vi.waitFor(() =>
       expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
@@ -432,17 +433,21 @@ describe("Admin model services and provider details", () => {
     const calls = adminRoutes();
     await renderRouteWithCache("/admin/models/alpha", lastStubRoutes());
     const table = await screen.findByRole("table", { name: "alpha" });
-    const row = within(table).getByText("Alpha Small").closest("tr") as HTMLElement;
+    const inTable = within(table);
+    const row = inTable.getByText("Alpha Small").closest("tr") as HTMLElement;
     const user = userEvent.setup();
     await user.click(within(row).getByRole("button", { name: ROW_ACTIONS.en }));
     await user.click(await screen.findByRole("menuitem", { name: en.models.admin.menu.editPrice }));
-    await user.type(await screen.findByRole("textbox", { name: p.input }), "-1");
-    const save = screen.getByRole("button", { name: fill(p.saveLabel, { model: "Alpha Small" }) });
-    expect((save as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText(`${p.invalid}`)).toBeTruthy();
-    await user.clear(screen.getByRole("textbox", { name: p.input }));
-    await user.type(screen.getByRole("textbox", { name: p.input }), "1");
-    expect((save as HTMLButtonElement).disabled).toBe(true);
+    const input = await inTable.findByRole("textbox", { name: p.input });
+    await user.type(input, "-1");
+    const save = inTable.getByRole("button", {
+      name: fill(p.saveLabel, { model: "Alpha Small" }),
+    }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect(inTable.getByText(`${p.invalid}`)).toBeTruthy();
+    await user.clear(input);
+    await user.type(input, "1");
+    expect(save.disabled).toBe(true);
     expect(calls.filter((c) => c.method === "PUT")).toEqual([]);
   });
 
