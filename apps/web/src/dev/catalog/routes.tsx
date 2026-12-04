@@ -49,6 +49,8 @@ export const PAGE_ROUTES = [
   "pages/member-conversations",
   "pages/member-inbox",
   "pages/member-profile",
+  // the composer's model picker drawn open, a model off in the org asked for ("Ask to turn on")
+  "pages/member-model-picker",
   // the org admin pages of phase 2 (`admin-pages.tsx`)
   "pages/org-members",
   "pages/org-tokens",

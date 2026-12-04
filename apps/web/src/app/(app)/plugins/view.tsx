@@ -70,7 +70,7 @@ import NotFound from "../not-found";
  * Enabled / Off; Setup failed links to the detail with the error; a pending request). A row opens
  * the plugin's detail, where Overview owns the plugin's switch and the Extension tab the
  * extension's. Under it, Deployment extensions: the extensions without a single canonical plugin
- * (declared in the deployment's config, or shipped by several plugins), each opening its own page
+ * (declared in the startup configuration, or shipped by several plugins), each opening its own page
  * (`/plugins/extensions/<name>`); then the org's default providers, its file previewers and a
  * pointer to the arrangement of extension UI (Org settings → Appearance). The head keeps Upload and the
  * Marketplace tab (spec §5.1; left out while the deployment keeps the entries from orgs). An old link to

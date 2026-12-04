@@ -39,6 +39,23 @@ export const LONG_MODELS_FIXTURE: {
   query: "",
 };
 
+/**
+ * The model menu's unavailable rows (§6.16.3 state `unavailable`): under the first provider of
+ * CONV_FIXTURE, one model the org turned off that the member may ask for and one already asked
+ * for (pending, no action).
+ */
+export const PICKER_UNAVAILABLE_FIXTURE: {
+  /** The provider (CONV_FIXTURE.models) whose group the rows follow. */
+  provider: string;
+  rows: { id: string; label: string; status: string; action?: string }[];
+} = {
+  provider: "anthropic",
+  rows: [
+    { id: "claude-vision", label: "vision 5", status: "本组织未启用", action: "申请启用" },
+    { id: "claude-audio", label: "audio 5", status: "已向组织管理员发送申请" },
+  ],
+};
+
 export const CONV_FIXTURE: {
   title: string;
   /** A 60-character CJK title for the long-title block. */

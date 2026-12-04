@@ -2496,3 +2496,11 @@ li:first-child > .cb-setup-step {
     padding-bottom: calc(var(--cb-touch-prominent) + 2 * var(--cb-space-4));
   }
 }
+/* A plain row's meta or title that took focus after its action went (useFocusFallback). */
+.cb-item-list-meta:focus-visible,
+.cb-item-list-title:focus-visible,
+.cb-object-card-name[data-static="true"]:focus-visible {
+  outline: 1px solid var(--cb-accent);
+  outline-offset: 2px;
+  border-radius: var(--cb-radius-sm);
+}

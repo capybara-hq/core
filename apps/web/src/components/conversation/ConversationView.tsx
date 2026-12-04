@@ -81,6 +81,7 @@ import { FormError } from "../form-error";
 import { usePagePath } from "../shell/path";
 import { useSession } from "../shell/session";
 import { useDeviceName } from "../use-device-name";
+import { useEnableAsk } from "../use-enable-ask";
 import {
   ComposerBar,
   type ComposerControl,
@@ -222,7 +223,8 @@ export function useConversationPage(
   const modelsQ = modelsQuery(orgId);
   const providers = useQuery({ ...modelsQ, retryOnMount: retryOnMountOf(modelsQ.queryKey) }).data
     ?.providers;
-  const selection = useSelection(providers, agent, conv.conversation?.selection);
+  const ask = useEnableAsk(orgId);
+  const selection = useSelection(providers, agent, conv.conversation?.selection, { ask });
   const deviceQ = conversationDeviceQuery(orgId, conversationId);
   const device = useQuery({
     ...deviceQ,

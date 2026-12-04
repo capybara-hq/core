@@ -419,7 +419,7 @@ describe("/plugins: the org admin's table of plugins", () => {
         [`GET ${ORG}/extensions`]: () =>
           json(200, {
             extensions: [
-              // declared in the deployment's config: no catalog item
+              // declared in the startup configuration: no catalog item
               ext({ plugin: "sso", catalogItem: null, pluginUsable: null }),
               // required, no plugin of its own: managed in the deployment's settings
               ext({ plugin: "store", catalogItem: null, required: true, switchable: false }),

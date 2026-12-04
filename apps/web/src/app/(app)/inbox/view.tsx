@@ -65,6 +65,7 @@ import {
   requesterOf as directoryRequester,
   dismissOrgRequest,
   displayNameOf,
+  enableSubjectHref,
   isNetworkRequest,
   isSetupRequest,
   requestSubject,
@@ -1772,6 +1773,10 @@ function decidedRequestDetail({
   // an enable request a switch change cancelled: the member asks again for what is needed now
   const cancelled = request.status === "cancelled";
   const outcome = approved ? "approved" : cancelled ? "cancelled" : "rejected";
+  // an enable request (the member's own subject, a follower's too) leads back to where it is used
+  // (its picker), never to the admins' Plugins page
+  const useHref =
+    request.enable != null ? enableSubjectHref(request.enable.subject, request.status) : null;
   return {
     facts: [
       { label: tdd("status"), value: tdd(outcome) },
@@ -1805,10 +1810,19 @@ function decidedRequestDetail({
             <Text variant="prose">{request.reason}</Text>
           </Stack>
         )}
-        {admin && subject.id !== null && (
+        {useHref !== null ? (
           <Text>
-            <Link href={`/plugins/${encodeURIComponent(subject.id)}`}>{tdd("openItem")}</Link>
+            <Link href={useHref}>{tdd("openSubject")}</Link>
           </Text>
+        ) : (
+          // the plugin page is an org admin's (management pages need it): members get no link
+          admin &&
+          request.enable == null &&
+          subject.id !== null && (
+            <Text>
+              <Link href={`/plugins/${encodeURIComponent(subject.id)}`}>{tdd("openItem")}</Link>
+            </Text>
+          )
         )}
       </Stack>
     ),

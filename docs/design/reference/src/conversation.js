@@ -681,6 +681,35 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     return `<div class="r-sh-stage" data-part="sheet-stage" style="--r-drag:0"><div class="r-sh-scrim" data-part="scrim"></div><div class="r-sh r-cmm-sheet" role="dialog" aria-modal="true" aria-label="${esc(K.place)}" data-part="composer-place-sheet">${head}${body}</div></div>`;
   }
 
+  /**
+   * The options sheet's model page (§6.16.2 compact, §6.59 in-sheet drill-in, §6.16.3
+   * "Unavailable rows"): one group per provider under its heading, the choices as radios, then the
+   * provider's models off in the organization, each its name, status and a real dense button (none
+   * once asked), at rest over an empty page at the phone size.
+   */
+  function modelSheet() {
+    const PU = F.PICKER_UNAVAILABLE_FIXTURE;
+    const opt = (m, checked) =>
+      `<div class="r-sheet-option" data-part="option" role="radio" aria-checked="${checked}"><span class="r-sheet-option-check">${checked ? icon("check", 14) : ""}</span><span class="r-ellipsis">${esc(m.label)}</span></div>`;
+    const off = (r) =>
+      `<li class="r-options-unavailable-row" data-part="options-unavailable-row"><span class="r-options-body"><span class="r-ellipsis">${esc(r.label)}</span><span class="r-options-desc" data-part="options-desc">${esc(r.status)}</span></span>${r.action ? `<button class="r-btn" data-variant="default" data-step="dense" aria-label="${esc(`${r.action} · ${r.label}`)}">${esc(r.action)}</button>` : ""}</li>`;
+    const groups = C.models
+      .map((g) => {
+        const rows = g.models
+          .map((m) => opt(m, g.provider === C.selected.provider && m.id === C.selected.model))
+          .join("");
+        const asks =
+          g.provider === PU.provider
+            ? `<ul class="r-options-unavailable" data-part="options-unavailable">${PU.rows.map(off).join("")}</ul>`
+            : "";
+        return `<h3 class="r-sheet-heading" data-part="sheet-group-heading">${esc(g.label)}</h3><div class="r-sheet-group" data-part="options-model-group" role="group" aria-label="${esc(g.label)}"><div role="radiogroup" aria-label="${esc(g.label)}">${rows}</div>${asks}</div>`;
+      })
+      .join("");
+    const head = `<div class="r-sh-handle-zone" data-part="handle-zone"><span class="r-sh-handle" data-part="sheet-handle" aria-label="拖动以关闭"></span></div><div class="r-cmm-sheet-head" data-part="sheet-head"><button class="r-cmm-sheet-back" data-part="sheet-back" aria-label="返回会话选项">${icon("chevron-left", 16)}</button><h2 class="r-cmm-sheet-title">模型</h2><button class="r-cmm-sheet-close" data-part="sheet-close" aria-label="关闭">${icon("x", 14)}</button></div>`;
+    const body = `<div class="r-cmm-sheet-body"><div class="r-model-page" data-part="options-models">${groups}<p class="r-options-sheet-note">${esc(K.modelHint)}</p></div></div>`;
+    return `<div class="r-sh-stage" data-part="sheet-stage" style="--r-drag:0"><div class="r-sh-scrim" data-part="scrim"></div><div class="r-sh r-cmm-sheet" role="dialog" aria-modal="true" aria-label="模型" data-part="composer-options-sheet">${head}${body}</div></div>`;
+  }
+
   function composer(o = {}) {
     if (o.place) return placeComposer(o);
     const isNew = o.state === "new";
@@ -790,7 +819,19 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
 
   function pickerMenu(o) {
     let body;
-    if (o.menu === "model") {
+    if (o.menu === "model" || o.menu === "unavailable") {
+      // state unavailable (§6.16.3 "Unavailable rows"): the provider's off models follow its
+      // choices, a described row ending in the action's button-styled label, or disabled once asked
+      const PU = F.PICKER_UNAVAILABLE_FIXTURE;
+      const offRows = (g) =>
+        o.menu === "unavailable" && g.provider === PU.provider
+          ? PU.rows
+              .map(
+                (r) =>
+                  `<div class="r-menu-item" data-described role="menuitem" aria-label="${esc(r.action ? `${r.action} · ${r.label}` : `${r.label} · ${r.status}`)}"${r.action ? "" : ' aria-disabled="true" data-disabled'}><span class="r-menu-body"><span class="r-menu-head"><span>${esc(r.label)}</span></span><span class="r-menu-desc" data-part="menu-desc">${esc(r.status)}</span></span>${r.action ? `<span class="r-menu-trail" data-part="menu-trail" aria-hidden="true">${esc(r.action)}</span>` : ""}</div>`,
+              )
+              .join("")
+          : "";
       body = C.models
         .map((g, gi) => {
           const items = g.models
@@ -800,10 +841,13 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
               return `<div class="r-menu-item" role="menuitemradio" aria-checked="${sel}">${esc(m.label)}${tag}<span class="r-grow"></span>${sel ? icon("check", 14) : ""}</div>`;
             })
             .join("");
-          return `<div class="r-menu-label">${esc(g.label)}</div>${items}`;
+          return `<div class="r-menu-label">${esc(g.label)}</div>${items}${offRows(g)}`;
         })
         .join("");
       body += `<div class="r-menu-note">${esc(K.modelHint)}</div>`;
+      if (o.menu === "unavailable") {
+        return `<div class="r-menu-stage" data-tall>${composer({ state: "idle", menu: "model" })}<div class="r-menu r-anchored-menu r-anchored-end" role="menu">${body}</div></div>`;
+      }
     } else if (o.menu === "effort") {
       const efforts = C.models[0].models[0].efforts;
       body = efforts
@@ -1501,7 +1545,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   return {
     "conv-template": template,
     "title-bar": (o) => `<div class="r-titlebar-stage">${titleBar(o)}</div>`,
-    composer: (o) => (o.sheet ? placeSheet() : col(composer(o))),
+    composer: (o) => (o.sheet ? placeSheet() : o.modelSheet ? modelSheet() : col(composer(o))),
     "composer-menu": (o) => (o.state === "compact" ? composerMenu(o) : col(composerMenu(o))),
     "project-file-picker": projectFilePicker,
     "picker-menu": (o) => col(pickerMenu({ menu: o.state })),

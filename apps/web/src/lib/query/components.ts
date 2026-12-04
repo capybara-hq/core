@@ -45,5 +45,6 @@ export const orgComponentsQuery = (
   defineQuery({
     key: keys.org(orgId).components(filter.kind ?? "", filter.itemId ?? ""),
     fn: () => listOrgComponents(orgId, filter),
-    freshness: "orgConfig",
+    // live like the inbox: other people's requests and switches change its request fields
+    freshness: "live",
   });

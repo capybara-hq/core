@@ -857,6 +857,43 @@ export interface EnableTarget {
   id: string;
 }
 
+/**
+ * A model as a request subject: its id the canonical JSON tuple the kernel writes
+ * (`encodeModelId`: `["<provider>","<model>"]`, no spaces).
+ */
+export const modelSubject = (provider: string, model: string): EnableTarget => ({
+  kind: "model",
+  id: JSON.stringify([provider, model]),
+});
+
+/**
+ * Where a member uses what an enable request pointed at (its picker), for the decision notice's
+ * link: the new conversation's model picker, the connectors, the skills; an agent template's page
+ * only once approved (the kernel answers 404 for a template that is not usable), else the templates
+ * tab, where its card carries the ask; null for a subject that has no member page (a plugin or an
+ * extension).
+ */
+export function enableSubjectHref(
+  subject: EnableTarget,
+  status: CatalogRequest["status"],
+): string | null {
+  switch (subject.kind) {
+    case "model":
+      return "/";
+    case "connector":
+    case "connector_template":
+      return "/connectors";
+    case "agent_template":
+      return status === "approved"
+        ? `/agents/templates/${enc(subject.id)}`
+        : "/agents?tab=templates";
+    case "skill":
+      return "/skills";
+    default:
+      return null;
+  }
+}
+
 /** The `enable` fields of a {@link CatalogRequest}. */
 export interface EnableRequestInfo {
   target: EnableTarget;
@@ -1525,6 +1562,15 @@ export const requestNetworkHosts = (
   body: { hosts: string[]; note?: string; conversationId?: string; agentId?: string },
 ) => apiFetch<{ request: CatalogRequest }>(`${org(orgId)}/catalog-requests/network`, post(body));
 
+/**
+ * A member asks the org admins to turn on what a picker entry needs ("Ask to turn on", org-usable
+ * spec "Members and guests"): the kernel resolves the owning switch from the subject. 201 with a new
+ * request, 200 with the org's pending one for the same switch (another member's comes back
+ * redacted): both mean the request is with the admins.
+ */
+export const requestEnable = (orgId: string, body: { subject: EnableTarget; note?: string }) =>
+  apiFetch<{ request: CatalogRequest }>(`${org(orgId)}/catalog-requests/enable`, post(body));
+
 /** An org admin asks for a marketplace entry to be imported (deployment setting `orgMarketplaceBrowse`). */
 export const requestMarketplaceEntry = (
   orgId: string,
@@ -1584,7 +1630,7 @@ export const decideOrgRequest = (orgId: string, id: string, decision: RequestDec
     post(decision),
   );
 
-// ---- 纯函数 ----
+// ---- Pure functions ----
 
 /** The description in the UI language: the Chinese one in zh when there is one, else the English. */
 export const descriptionOf = (
