@@ -239,7 +239,7 @@ describe("shadow decisions", () => {
 });
 
 describe("shadow mode", () => {
-  it("keeps the legacy approval governing while the shadow decision is missing a grant", async () => {
+  it("keeps the legacy approval governing while the shadow decision has no grant", async () => {
     const { sha256, bytes } = await stored("legacy-gov", "1.0.0");
     await asPlatform("install the fixture", () =>
       k.app.get(ExtensionAdminOps).install("legacy-gov", sha256, null),
@@ -273,8 +273,15 @@ describe("shadow mode", () => {
       if (sha256 === bad.sha256) throw new Error("storage is down");
       return real(sha256);
     });
-    // the convergence report may have read it already: drop the cached set
-    (approvals as unknown as { sets: Map<string, unknown> }).sets.delete(bad.sha256);
+    // the convergence report may have read it already, and one still running may cache it again:
+    // drop the cached entry and keep it from coming back while the package is unreadable
+    const sets = (approvals as unknown as { sets: Map<string, unknown> }).sets;
+    const cache = vi
+      .spyOn(sets, "set")
+      .mockImplementation((key, value) =>
+        key === bad.sha256 ? sets : Map.prototype.set.call(sets, key, value),
+      );
+    sets.delete(bad.sha256);
     try {
       const all = await approvals.decisions();
       expect(all.find((d) => d.revision.plugin === "unreadable-p")).toMatchObject({
@@ -288,6 +295,7 @@ describe("shadow mode", () => {
       });
     } finally {
       get.mockRestore();
+      cache.mockRestore();
     }
   });
 

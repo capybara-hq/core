@@ -49,6 +49,12 @@ import {
   permissionKeyItems,
 } from "../extensions/permission-view.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
+import type { ApprovalScope } from "../extensions/revision-grants.js";
+import {
+  type RevisionGrantOutcome,
+  type RevisionReview,
+  RevisionReviews,
+} from "../extensions/revision-review.js";
 import type { SingleProviderBlock } from "../extensions/single-provider.js";
 import { audit } from "../identity/audit.js";
 import { assertCustomAllowed } from "../identity/settings.js";
@@ -129,6 +135,7 @@ import {
   readPluginPackage,
   themeApiError,
 } from "./plugin-package.js";
+import type { PublisherEvidence } from "./provenance.js";
 import { OFFICIAL_MARKETPLACE_ID, officialPublisherProofMode } from "./publisher-policy.js";
 import { hasImportRequests, importRequestOf, resolveImportRequests } from "./request-rules.js";
 import { assertNameNotReserved } from "./reserved-names.js";
@@ -220,6 +227,12 @@ export interface PluginReviewExtension {
   reviewHash: string;
   /** Sensitive permissions or migration warnings. */
   sensitive: boolean;
+  /**
+   * The permission review of this exact revision (plan task 1.3a): the 1.2e display and its
+   * `review:v1:` hash, the consent it needs and the realms to acknowledge (1.3d). Absent for a
+   * bootstrap import (its grants are the bootstrap approval's, plan task 1.3c).
+   */
+  revision?: RevisionReview;
   /**
    * The extension's client code (client extensions spec §5.4, §9.1), for the 客户端代码 group of
    * the review: every file of `extension.client` by its manifest key with its size, checked
@@ -447,6 +460,11 @@ export interface PluginConfirmResult {
   /** null when there is nothing to deploy (no extension, or keep). */
   deploy: ExtensionDeployResult | null;
   /**
+   * What the confirmation did with the revision grant (shadow mode until plan task 1.5a: the
+   * import completes either way); absent without an extension permission review.
+   */
+  grant?: RevisionGrantOutcome;
+  /**
    * A confirm with `deploy: false` that approved the extension's permissions (its snapshot
    * written): what {@link PluginImport.restoreApproval} needs to put the previous approval back
    * when the step that was to deploy it fails. Never sent over HTTP (the route always deploys).
@@ -481,6 +499,12 @@ export interface PluginPrepareExpect {
 export interface ReviewProvenance {
   provenance: ProvenanceResult;
   warning?: "repository_mismatch";
+}
+
+/** The classified publisher evidence of a revision (`classifyPublisherEvidence`) and its digest. */
+export interface ReviewPublisher {
+  evidence: PublisherEvidence;
+  digest?: string | undefined;
 }
 
 /** The provenance of every import that is not from npm. */
@@ -645,6 +669,8 @@ export class PluginImport {
     /** The item's scope sync, owed by the confirm's commit when it deploys no extension. */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
     @Inject(InvalidationHints) private readonly hints: HintPublisher,
+    /** The permission review of the extension revision and its grant (plan task 1.3a). */
+    @Inject(RevisionReviews) private readonly revisionReviews: RevisionReviews,
   ) {
     this.files = storage;
   }
@@ -703,6 +729,8 @@ export class PluginImport {
       claudeManifestIgnored?: true;
       /** An org upload (a `file` source only, ruling P3-7). */
       owner?: ImportOwner;
+      /** The revision's classified publisher evidence (npm sources). */
+      publisher?: ReviewPublisher;
     } = {},
   ): Promise<{
     stagingId: string;
@@ -833,6 +861,8 @@ export class PluginImport {
       repository?: string;
       claudeManifestIgnored?: true;
       owner?: ImportOwner;
+      /** The revision's classified publisher evidence (npm sources; `none` without). */
+      publisher?: ReviewPublisher;
     },
   ): Promise<{
     stagingId: string;
@@ -931,6 +961,22 @@ export class PluginImport {
         this.extensionDbIdentity,
         this.config.get().db.connectTimeoutMs,
       );
+      if (source.kind !== "bootstrap") {
+        extension.revision = await this.revisionReviews.prepare({
+          revision: {
+            plugin: ext.section.name,
+            version: ext.section.version,
+            sha512: createHash("sha512")
+              .update(bytes as Uint8Array)
+              .digest("hex"),
+          },
+          pkg: ext,
+          set: permissionSetOfPackage(ext),
+          approvalScope: await this.preparedScope(existing?.id),
+          publisher: opts.publisher?.evidence ?? { evidence: "none" },
+          evidenceDigest: opts.publisher?.digest,
+        });
+      }
     }
     // Display files go to PG with the staging row; skills and templates need object storage, which a
     // bootstrap import never has (the object store may be a bootstrap plugin itself). A file that is
@@ -1137,11 +1183,11 @@ export class PluginImport {
     opts: ActorOpts = {},
   ): Promise<{ stagingId: string; review: PluginReview }> {
     const got = await this.installs.fetchNpm(input);
-    const provenance = await this.installs.fetchProvenance({
-      package: input.package,
-      version: got.version,
-      integrity: got.integrity,
-    });
+    const revision = { package: input.package, version: got.version, integrity: got.integrity };
+    const [provenance, publisher] = await Promise.all([
+      this.installs.fetchProvenance(revision),
+      this.installs.publisherEvidence(revision),
+    ]);
     const r = await this.prepare(
       actor,
       got.bytes,
@@ -1151,7 +1197,7 @@ export class PluginImport {
         integrity: got.integrity,
         detail: { registry: new URL(this.config.get().packages.npmRegistry).origin },
       },
-      { ...opts, expect: { packageName: input.package }, provenance: { provenance } },
+      { ...opts, expect: { packageName: input.package }, provenance: { provenance }, publisher },
     );
     return { stagingId: r.stagingId, review: r.review };
   }
@@ -1382,7 +1428,9 @@ export class PluginImport {
     const reviewed = review.extension;
     // Read the stored package outside the transaction unless it was already installed as is
     const stored =
-      reviewed && reviewed.action !== "keep" ? await this.readStored(reviewed.sha256) : undefined;
+      reviewed && (reviewed.action !== "keep" || reviewed.revision !== undefined)
+        ? await this.readStored(reviewed.sha256)
+        : undefined;
     // The platform components of the item's first usable version: planned and their files copied
     // (keyed by content) before the transaction, their rows written in it
     const prepared =
@@ -1411,11 +1459,13 @@ export class PluginImport {
     );
 
     const { now } = committed;
+    const grant = committed.grant !== undefined ? { grant: committed.grant } : {};
     if (input.deploy === false) {
       return {
         item: await this.itemView(committed.itemId),
         created: committed.created,
         deploy: null,
+        ...grant,
         ...(now &&
           committed.previous !== undefined && {
             approval: { review, extension: now, previous: committed.previous },
@@ -1438,7 +1488,34 @@ export class PluginImport {
       item: await this.itemView(committed.itemId),
       created: committed.created,
       deploy,
+      ...grant,
     };
+  }
+
+  /**
+   * The org scope a revision's review is prepared with: the live item's (a new version keeps it),
+   * else `optional`, the confirm's default. A new item's scope chosen at confirm is what the grant
+   * binds; confirm rechecks the review with this one.
+   */
+  private async preparedScope(itemId: string | undefined): Promise<ApprovalScope> {
+    if (itemId === undefined) return { mode: "optional" };
+    const item = await this.db
+      .selectFrom("catalog_items")
+      .select("scope")
+      .where("id", "=", itemId)
+      .executeTakeFirst();
+    if (item === undefined) return { mode: "optional" };
+    if (item.scope !== "named") return { mode: item.scope };
+    // org-filter: deployment-wide: the item's whole named list (spans orgs), keyed by its item id
+    const orgs = await asPlatform("read the named scope a revision review is prepared with", () =>
+      this.db
+        .selectFrom("catalog_item_scope_orgs")
+        .select("org_id")
+        .where("item_id", "=", itemId)
+        .orderBy("org_id")
+        .execute(),
+    );
+    return { mode: "named", orgs: orgs.map((r) => r.org_id) };
   }
 
   /**
@@ -1504,6 +1581,7 @@ export class PluginImport {
     created: boolean;
     now: PluginReviewExtension | undefined;
     previous: PreviousSnapshot | null | undefined;
+    grant?: RevisionGrantOutcome;
   }> {
     const { stagingId, review, staged, src, manifest } = c;
     const reviewed = review.extension;
@@ -1613,6 +1691,22 @@ export class PluginImport {
                 .execute()
             ).map((r) => r.org_id),
           };
+    // The revision grant, under the extension's install lock, for the scope the item has after this
+    // confirm (shadow mode: recorded beside the legacy snapshot, which keeps governing admission)
+    let grant: RevisionGrantOutcome | undefined;
+    if (now?.revision !== undefined && stored !== undefined) {
+      const outcome = await this.revisionReviews.confirm({
+        actor,
+        actorTokenId: opts.actorTokenId,
+        prepared: now.revision,
+        pkg: stored,
+        set: permissionSetOfPackage(stored),
+        approvalScope:
+          actual.scope === "named" ? { mode: "named", orgs: actual.orgs } : { mode: actual.scope },
+      });
+      if (outcome === "stale") throw stale();
+      grant = outcome;
+    }
     if (staged.retry === true) {
       // An org's own version imported already (pre-flight F4): nothing to write, the caller
       // retries its update; it must still be there as reviewed
@@ -1632,6 +1726,7 @@ export class PluginImport {
         created: false,
         now,
         previous,
+        ...(grant !== undefined && { grant }),
       };
     }
     const {
@@ -1753,6 +1848,7 @@ export class PluginImport {
       created,
       now,
       previous,
+      ...(grant !== undefined && { grant }),
     };
   }
 
@@ -2493,7 +2589,17 @@ export function pluginReviewHash(
     r.name,
     r.version,
     r.contentDigest,
-    e ? [e.name, e.sha256, e.action, e.currentVersion, e.currentSha256, e.reviewHash] : null,
+    e
+      ? [
+          e.name,
+          e.sha256,
+          e.action,
+          e.currentVersion,
+          e.currentSha256,
+          e.reviewHash,
+          e.revision?.hash ?? null,
+        ]
+      : null,
     r.connectorTemplates.map((t) => [
       t.id,
       t.plugin,

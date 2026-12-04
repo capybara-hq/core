@@ -10,6 +10,7 @@ import { ExtensionInstalls } from "./installs.js";
 import { ExtensionRegistryModule } from "./registry.js";
 import { ExtensionRevisionApprovals } from "./revision-approvals.js";
 import { ExtensionRevisionGrants } from "./revision-grants.js";
+import { RevisionReviews } from "./revision-review.js";
 
 /**
  * The extension state the model domain reads below the host: the install records with their
@@ -34,6 +35,7 @@ import { ExtensionRevisionGrants } from "./revision-grants.js";
     EffectiveConfigs,
     ExtensionRevisionGrants,
     ExtensionRevisionApprovals,
+    RevisionReviews,
   ],
   exports: [
     ExtensionRegistryModule,
@@ -43,6 +45,7 @@ import { ExtensionRevisionGrants } from "./revision-grants.js";
     EffectiveConfigs,
     ExtensionRevisionGrants,
     ExtensionRevisionApprovals,
+    RevisionReviews,
   ],
 })
 export class ExtensionStateModule {}

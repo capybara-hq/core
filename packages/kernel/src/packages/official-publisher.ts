@@ -314,6 +314,60 @@ export function verifyOfficialPublisher(
   };
 }
 
+/**
+ * The official release workflow's certificate claims, without the per-build commit: what an
+ * official proof ({@link verifyOfficialPublisher}) established, for normalizing its publisher
+ * identity without the attestation bundle.
+ */
+export const OFFICIAL_PUBLISHER_CERTIFICATE: Readonly<Omit<PublisherCertificate, "commit">> =
+  Object.freeze({
+    issuer: GITHUB_ISSUER,
+    identity: WORKFLOW_IDENTITY,
+    repository: REPOSITORY,
+    repositoryId: REPOSITORY_ID,
+    ownerId: OWNER_ID,
+    workflow: WORKFLOW,
+    ref: MAIN_REF,
+  });
+
+/** The result of {@link fetchPublisherAttestation}: verified, or why not. */
+export type PublisherAttestation =
+  | { ok: true; verified: VerifiedPublisher }
+  | { ok: false; reason: string; transient: boolean };
+
+/**
+ * Fetches a revision's attestations and verifies them as any GitHub Actions publisher
+ * ({@link verifyPublisher}). Never throws: a missing, unreadable or unverifiable attestation is
+ * `ok: false` (transient for a network or registry hiccup). Integrity was checked by the caller.
+ */
+export async function fetchPublisherAttestation(
+  cfg: NpmFetchConfig,
+  revision: OfficialNpmRevision,
+  signal?: AbortSignal,
+): Promise<PublisherAttestation> {
+  const timeout = AbortSignal.timeout(PROVENANCE_TIMEOUT_MS);
+  let attestations: unknown;
+  try {
+    attestations = await fetchNpmAttestations(
+      cfg,
+      revision.name,
+      revision.version,
+      signal ? AbortSignal.any([signal, timeout]) : timeout,
+    );
+  } catch (e) {
+    return {
+      ok: false,
+      reason: e instanceof Error ? e.message : String(e),
+      transient: isTransientAttestationsFailure(e),
+    };
+  }
+  try {
+    return { ok: true, verified: verifyPublisher(attestations, revision) };
+  } catch (e) {
+    return { ok: false, reason: e instanceof Error ? e.message : String(e), transient: false };
+  }
+}
+
 /** Uses the same bounded registry client as the review's display-only provenance. */
 export async function fetchOfficialPublisher(
   cfg: NpmFetchConfig,

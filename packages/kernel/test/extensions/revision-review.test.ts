@@ -1,0 +1,217 @@
+import { createHash } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { executionDecision } from "../../src/extensions/execution-realm.js";
+import { buildPermissionSet, permissionKeys } from "../../src/extensions/permission-set.js";
+import { grantPurposeRows } from "../../src/extensions/review-hash.js";
+import type { PublisherIdentity, RevisionGrant } from "../../src/extensions/revision-grants.js";
+import {
+  buildRevisionReview,
+  type RevisionReviewInput,
+} from "../../src/extensions/revision-review.js";
+
+/**
+ * The re-consent rules of a revision review (extension permission model spec, "Review, updates
+ * and provenance" step 4; plan task 1.3a).
+ * Re-consent is exactly "not a continuation" of the install's approved grant.
+ */
+
+const network = { zh: "调用接口", en: "Calls the API" };
+const secrets = { zh: "读取密钥", en: "Reads secrets" };
+const sha = (seed: string) => createHash("sha512").update(seed).digest("hex");
+const identity: PublisherIdentity = {
+  issuer: "https://token.actions.githubusercontent.com",
+  identity: "https://github.com/acme/plugins/.github/workflows/release.yml",
+  repository: "https://github.com/acme/plugins",
+  repositoryId: "1",
+  ownerId: "2",
+  workflow: ".github/workflows/release.yml",
+  refClass: "refs/heads/main",
+};
+const verified = { evidence: "verified" as const, identity };
+
+const setOf = (
+  o: { secrets?: boolean; en?: string; zh?: string; setup?: boolean; bare?: boolean } = {},
+) =>
+  buildPermissionSet({
+    provides: [],
+    config: { deployment: [] },
+    tables: [],
+    permissions: {
+      network: ["api.example.com"],
+      ...(o.secrets && { secrets: true }),
+      ...(o.setup && { setupChecks: ["probe"] }),
+    },
+    ...(!o.bare && {
+      purposes: new Map([
+        [
+          "permissions.network:api.example.com",
+          { ...network, ...(o.en && { en: o.en }), ...(o.zh && { zh: o.zh }) },
+        ],
+        ...(o.secrets ? ([["permissions.secrets", secrets]] as const) : []),
+        ...(o.setup ? ([["setup.check:probe", { zh: "检查", en: "Checks" }]] as const) : []),
+      ]),
+    }),
+  });
+
+const section = { manifest: { config: { deployment: [] } } } as never;
+
+/** The approved grant of the previous revision: the base set, on a host without isolation. */
+const previousGrant = (over: Partial<RevisionGrant> = {}): RevisionGrant => {
+  const set = setOf();
+  const decision = executionDecision({
+    keys: permissionKeys(set),
+    server: true,
+    host: "not_configured",
+  });
+  const rows = grantPurposeRows(set, decision).rows;
+  return {
+    revision: { plugin: "p", version: "1.0.0", sha512: sha("1") },
+    generation: 1,
+    keys: rows.map((r) => r.key),
+    purposes: rows,
+    purposesDigest: "0".repeat(64),
+    realms: decision.fullAccess,
+    reviewHash: "review:v1:old",
+    approvalScope: { mode: "optional" },
+    source: "operator_cli",
+    authority: "operator",
+    publisher: identity,
+    publisherEvidence: "verified",
+    continuedFrom: null,
+    state: "approved",
+    disabledKeys: [],
+    retiredKeys: [],
+    retiredForcing: {},
+    approvedBy: null,
+    approvedAt: new Date(0),
+    stateChangedBy: null,
+    stateChangedAt: null,
+    ...over,
+  };
+};
+
+const review = (over: Partial<RevisionReviewInput> = {}) =>
+  buildRevisionReview({
+    revision: { plugin: "p", version: "1.1.0", sha512: sha("2") },
+    pkg: { section },
+    set: setOf(),
+    host: "not_configured",
+    approvalScope: { mode: "optional" },
+    publisher: verified,
+    previous: previousGrant(),
+    ...over,
+  });
+
+describe("buildRevisionReview: re-consent matrix", () => {
+  it("continues an unchanged revision from the same verified publisher, with nothing to acknowledge", () => {
+    const r = review();
+    expect(r.consent).toEqual({ kind: "continuity" });
+    expect(r.acknowledge).toEqual([]);
+    expect(r.hash).toMatch(/^review:v1:[0-9a-f]{64}$/);
+    expect(r.blocked).toBeUndefined();
+  });
+
+  it("continues a narrower revision (a removed key)", () => {
+    const narrower = previousGrant({
+      keys: [...previousGrant().keys, "permissions.secrets"],
+      purposes: [...previousGrant().purposes, { key: "permissions.secrets", ...secrets }],
+    });
+    expect(review({ previous: narrower }).consent).toEqual({ kind: "continuity" });
+  });
+
+  it.each<[string, Partial<RevisionReviewInput>, string]>([
+    ["a new key", { set: setOf({ secrets: true }) }, "permissions.secrets is not served"],
+    ["a new informational row", { set: setOf({ setup: true }) }, "setup.check:probe is not served"],
+    [
+      "a changed English purpose",
+      { set: setOf({ en: "Calls the API." }) },
+      "the purpose of permissions.network:api.example.com changed",
+    ],
+    [
+      "a changed Chinese purpose",
+      { set: setOf({ zh: "调用接口。" }) },
+      "the purpose of permissions.network:api.example.com changed",
+    ],
+    ["a widened scope", { approvalScope: { mode: "all" } }, "the all scope is wider than optional"],
+    [
+      "a pin-only publisher (#1368)",
+      { publisher: { evidence: "pin_only" } },
+      "continuity needs the same verified publisher",
+    ],
+    [
+      "an unverified publisher",
+      { publisher: { evidence: "none" } },
+      "continuity needs the same verified publisher",
+    ],
+    [
+      "another verified publisher",
+      {
+        publisher: {
+          evidence: "verified",
+          identity: { ...identity, repository: "https://github.com/acme/fork" },
+        },
+      },
+      "continuity needs the same verified publisher",
+    ],
+    [
+      "a revoked key of the approved grant",
+      {
+        previous: previousGrant({
+          state: "partially_revoked",
+          disabledKeys: ["permissions.network:api.example.com"],
+        }),
+      },
+      "permissions.network:api.example.com is not served",
+    ],
+    [
+      "full access the approved grant does not cover (a retired host.no-isolation coming back)",
+      { previous: previousGrant({ retiredForcing: { server: ["host.no-isolation"] } }) },
+      "full access for server is not covered",
+    ],
+    ["no approved revision", { previous: undefined }, "there is no approved revision to continue"],
+  ])("re-consents %s", (_name, over, reason) => {
+    const r = review(over);
+    expect(r.consent.kind).toBe("review");
+    expect(r.consent.kind === "review" && r.consent.reason).toContain(reason);
+    // a review grant on a host without isolation confers server full access
+    expect(r.acknowledge).toEqual(["server"]);
+  });
+
+  it("re-consents full access newly forced on a host that lost isolation", () => {
+    const isolated = previousGrant({
+      keys: ["permissions.network:api.example.com"],
+      purposes: [{ key: "permissions.network:api.example.com", ...network }],
+      realms: {},
+    });
+    expect(review({ previous: isolated, host: "available" }).consent).toEqual({
+      kind: "continuity",
+    });
+    const r = review({ previous: isolated, host: "not_configured" });
+    expect(r.consent).toMatchObject({ kind: "review" });
+    expect(r.acknowledge).toEqual(["server"]);
+  });
+
+  it("keeps a live grant of the exact revision, and reviews a revoked one again", () => {
+    const own = previousGrant({ revision: { plugin: "p", version: "1.1.0", sha512: sha("2") } });
+    expect(review({ own }).consent).toEqual({ kind: "granted", generation: 1 });
+    expect(review({ own }).acknowledge).toEqual([]);
+    const revoked = review({ own: { ...own, state: "revoked" } });
+    expect(revoked.consent).toEqual({
+      kind: "review",
+      reason: "its grant is revoked; only a new review restores it",
+    });
+  });
+
+  it("blocks a grant for a revision without purposes", () => {
+    expect(review({ set: setOf({ bare: true }) }).blocked).toBe(
+      "missing purposes: permissions.network:api.example.com; republish with purposes",
+    );
+  });
+
+  it("binds the prepared scope into the hash", () => {
+    expect(review({ approvalScope: { mode: "named", orgs: ["b", "a"] } }).hash).toBe(
+      review({ approvalScope: { mode: "named", orgs: ["a", "b"] } }).hash,
+    );
+    expect(review({ approvalScope: { mode: "all" } }).hash).not.toBe(review().hash);
+  });
+});

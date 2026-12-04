@@ -1,0 +1,517 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
+import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { KernelConfig } from "../../src/config/schema.js";
+import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
+import { migrate } from "../../src/db/migrator.js";
+import { createDb } from "../../src/db/pool.js";
+import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
+import { executionDecision } from "../../src/extensions/execution-realm.js";
+import { ExtensionInstalls } from "../../src/extensions/installs.js";
+import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
+import { permissionKeys } from "../../src/extensions/permission-set.js";
+import { grantPurposeRows } from "../../src/extensions/review-hash.js";
+import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
+import {
+  ExtensionRevisionGrants,
+  type PublisherIdentity,
+  type RevisionIdentity,
+} from "../../src/extensions/revision-grants.js";
+import { RevisionReviews } from "../../src/extensions/revision-review.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { accountsFor } from "../helpers/identity.js";
+import { pluginTgz } from "../helpers/plugin-packages.js";
+import { PW, type Req, runConfig, session, startKernel, type TestKernel } from "../helpers/runs.js";
+
+/**
+ * Review, upgrade and provenance (extension permission model plan tasks 1.3a and 1.3d): the
+ * catalog prepare binds the revision's permission review, a person's confirm records its grant
+ * (shadow mode: the legacy import completes either way), continuity carries the approved grant's
+ * authority, and the install's approved / candidate revision follows the deployment.
+ */
+
+const purpose = { zh: "调用接口", en: "Calls the API" };
+const MAX_BYTES = 4 * 1024 * 1024;
+
+let pgc: TestContainer;
+let rd: TestContainer;
+let db: KernelSchemaDb;
+let destroyDb: () => Promise<void>;
+let pluginsDir: string;
+let k: TestKernel;
+let admin: Req;
+let adminId: string;
+
+const tgz = (name: string, version: string, hosts = ["api.example.com"]) =>
+  pluginTgz({
+    manifest: { name, version },
+    packageName: `@acme/plugin-${name}`,
+    extension: {
+      entry: "export default {}",
+      manifest: {
+        permissions: { network: hosts.map((value) => ({ value, purpose })) },
+      } as never,
+    },
+  });
+
+const sha512 = (bytes: Uint8Array) => createHash("sha512").update(bytes).digest("hex");
+
+interface PermissionReview {
+  revision: RevisionIdentity;
+  hash: string;
+  consent: { kind: string; reason?: string; generation?: number };
+  acknowledge: string[];
+  blocked?: string;
+  display: { execution: { realms: Record<string, string[]> } };
+}
+
+async function prepare(bytes: Uint8Array) {
+  const res = await admin({
+    method: "POST",
+    url: "/api/v1/admin/catalog/import/file",
+    headers: { "content-type": "application/octet-stream" },
+    payload: Buffer.from(bytes),
+  });
+  expect(res.statusCode, res.body).toBe(200);
+  const body = res.json() as {
+    stagingId: string;
+    review: { reviewHash: string; extension: { revision: PermissionReview } };
+  };
+  return {
+    stagingId: body.stagingId,
+    review: body.review,
+    permission: body.review.extension.revision,
+  };
+}
+
+const confirm = (stagingId: string, body: Record<string, unknown>) =>
+  admin({
+    method: "POST",
+    url: `/api/v1/admin/catalog/imports/${stagingId}/confirm`,
+    payload: body,
+  });
+
+const grantRows = (plugin: string) =>
+  db
+    .selectFrom("extension_revision_grants")
+    .selectAll()
+    .where("plugin", "=", plugin)
+    .orderBy("version")
+    .orderBy("generation")
+    .execute();
+
+const installRow = (plugin: string) =>
+  db
+    .selectFrom("extension_installs")
+    .select(["version", "approved_version", "approved_generation", "candidate_version"])
+    .where("name", "=", plugin)
+    .executeTakeFirstOrThrow();
+
+beforeAll(async () => {
+  [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  await migrate(pgc.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+  const raw = createDb(pgc.url, 3);
+  db = kernelDb(raw);
+  destroyDb = () => raw.destroy();
+  pluginsDir = await mkdtemp(join(tmpdir(), "kernel-revision-review-"));
+  const config: KernelConfig = runConfig(
+    { pg: pgc.url, redis: rd.url },
+    {
+      roles: ["api", "worker"],
+      extensionHost: { dir: pluginsDir },
+      packages: { maxBytes: MAX_BYTES },
+    },
+  );
+  k = await startKernel(config, { env: {} });
+  adminId = (
+    await accountsFor(db).createLocal({
+      login: "root",
+      password: PW,
+      displayName: "R",
+      superAdmin: true,
+    })
+  ).id;
+  admin = await session(k, "root");
+});
+
+afterAll(async () => {
+  await k?.close();
+  await destroyDb?.();
+  if (pluginsDir) await rm(pluginsDir, { recursive: true, force: true });
+  await Promise.all([pgc?.stop(), rd?.stop()]);
+});
+
+describe("prepare binds the permission review", () => {
+  it("shows the revision, its realms and the re-consent it needs", async () => {
+    const bytes = await tgz("rr-prep", "1.0.0");
+    const { permission } = await prepare(bytes);
+    expect(permission.revision).toEqual({
+      plugin: "rr-prep",
+      version: "1.0.0",
+      sha512: sha512(bytes),
+    });
+    expect(permission.hash).toMatch(/^review:v1:[0-9a-f]{64}$/);
+    // the test host runs without isolation: host.no-isolation forces server full access
+    expect(permission.display.execution.realms).toEqual({ server: ["host.no-isolation"] });
+    expect(permission.consent).toEqual({
+      kind: "review",
+      reason: "there is no approved revision to continue",
+    });
+    expect(permission.acknowledge).toEqual(["server"]);
+    expect(permission.blocked).toBeUndefined();
+  });
+});
+
+describe("confirm records the revision grant", () => {
+  it("records a review grant bound to the chosen scope, then approves the deployed revision", async () => {
+    const bytes = await tgz("rr-grant", "1.0.0");
+    const { stagingId, review, permission } = await prepare(bytes);
+    const res = await confirm(stagingId, {
+      reviewHash: review.reviewHash,
+      scope: "all",
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    expect(res.json()).toMatchObject({ grant: { status: "granted", generation: 1 } });
+    const [grant] = await grantRows("rr-grant");
+    expect(grant).toMatchObject({
+      version: "1.0.0",
+      sha512: sha512(bytes),
+      source: "review",
+      authority: "super_admin",
+      approval_scope: "all",
+      approved_by: adminId,
+      publisher_evidence: "none",
+      realms: { server: ["host.no-isolation"] },
+      state: "approved",
+    });
+    expect(grant?.keys).toEqual([
+      "execution.full-access:server",
+      "permissions.network:api.example.com",
+    ]);
+    // the grant binds the display with the scope chosen at confirm, not the prepared default
+    expect(grant?.review_hash).toMatch(/^review:v1:/);
+    expect(grant?.review_hash).not.toBe(permission.hash);
+    const audits = await db
+      .selectFrom("audit_events")
+      .select(["action", "detail"])
+      .where("target", "=", "rr-grant")
+      .where("action", "=", "extension.revision_granted")
+      .execute();
+    expect(audits).toHaveLength(1);
+    expect(audits[0]?.detail).toMatchObject({ authority: "super_admin" });
+    expect(await installRow("rr-grant")).toMatchObject({
+      approved_version: "1.0.0",
+      approved_generation: 1,
+      candidate_version: null,
+    });
+    const decision = (await k.app.get(ExtensionRevisionApprovals).decisions()).find(
+      (d) => d.revision.plugin === "rr-grant",
+    );
+    expect(decision).toMatchObject({ status: "granted", wouldServe: true });
+  });
+
+  it("re-consents an upgrade whose publisher is not verified", async () => {
+    await prepareAndGrant("rr-up", "1.0.0");
+    const { stagingId, review, permission } = await prepare(await tgz("rr-up", "1.1.0"));
+    expect(permission.consent).toEqual({
+      kind: "review",
+      reason: "continuity needs the same verified publisher",
+    });
+    const res = await confirm(stagingId, {
+      reviewHash: review.reviewHash,
+    });
+    expect(res.json()).toMatchObject({ grant: { status: "granted" } });
+    expect(await installRow("rr-up")).toMatchObject({ approved_version: "1.1.0" });
+  });
+
+  it("makes a prepared review stale when the approved grant changes before confirm", async () => {
+    await prepareAndGrant("rr-stale", "1.0.0");
+    const { stagingId, review, permission } = await prepare(await tgz("rr-stale", "1.1.0"));
+    const grants = k.app.get(ExtensionRevisionGrants);
+    const [old] = await grantRows("rr-stale");
+    await grants.revokeKeys(
+      { plugin: "rr-stale", version: "1.0.0", sha512: old?.sha512 as string },
+      ["permissions.network:api.example.com"],
+      null,
+    );
+    const res = await confirm(stagingId, {
+      reviewHash: review.reviewHash,
+    });
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json()).toMatchObject({ error: { code: "plugin.review_stale" } });
+  });
+});
+
+describe("continuity and pin-only evidence", () => {
+  const identity: PublisherIdentity = {
+    issuer: "https://token.actions.githubusercontent.com",
+    identity: "https://github.com/acme/plugins/.github/workflows/release.yml",
+    repository: "https://github.com/acme/plugins",
+    repositoryId: "1",
+    ownerId: "2",
+    workflow: ".github/workflows/release.yml",
+    refClass: "refs/heads/main",
+  };
+
+  /** Stores a package and returns what the review needs, read the way the catalog reads it. */
+  async function storedRevision(name: string, version: string, hosts?: string[]) {
+    const bytes = await tgz(name, version, hosts);
+    const review = await asPlatform("store a fixture package", () =>
+      k.app
+        .get(ExtensionInstalls)
+        .ingest(null, bytes, { source: "file", ref: `${name}-${version}` }),
+    );
+    const pkg = await readExtensionPackage(bytes, {
+      maxBytes: MAX_BYTES,
+      hostSdkVersion: SDK_VERSION,
+    });
+    return {
+      revision: { plugin: name, version, sha512: sha512(bytes) },
+      sha256: review.sha256,
+      pkg,
+      set: permissionSetOfPackage(pkg),
+    };
+  }
+
+  it("continues a verified, unchanged revision, carrying the operator's authority and auditing full access", async () => {
+    const reviews = k.app.get(RevisionReviews);
+    const grants = k.app.get(ExtensionRevisionGrants);
+    const v3 = await storedRevision("rr-cont", "1.2.0");
+    await asPlatform("install v3", () =>
+      k.app.get(ExtensionAdminOps).install("rr-cont", v3.sha256, null),
+    );
+    const decision = executionDecision({
+      keys: permissionKeys(v3.set),
+      server: true,
+      host: "not_configured",
+    });
+    await grants.record({
+      revision: v3.revision,
+      purposes: grantPurposeRows(v3.set, decision).rows,
+      realms: decision.fullAccess,
+      reviewHash: "review:v1:operator",
+      approvalScope: { mode: "optional" },
+      source: "operator_cli",
+      publisher: { evidence: "verified", identity },
+      approvedBy: null,
+    });
+    await asPlatform("approve v3", () => grants.promote(v3.revision));
+    const v4 = await storedRevision("rr-cont", "1.3.0");
+    const next = await reviews.prepare({
+      revision: v4.revision,
+      pkg: v4.pkg,
+      set: v4.set,
+      approvalScope: { mode: "optional" },
+      publisher: { evidence: "verified", identity },
+    });
+    expect(next.consent).toEqual({ kind: "continuity" });
+    expect(next.acknowledge).toEqual([]);
+    const outcome = await asPlatform("confirm v4", () =>
+      k.app.get(TransactionHost).run(() =>
+        reviews.confirm({
+          actor: adminId,
+          prepared: next,
+          pkg: v4.pkg,
+          set: v4.set,
+          approvalScope: { mode: "optional" },
+        }),
+      ),
+    );
+    expect(outcome).toEqual({ status: "continued", generation: 1, fullAccess: ["server"] });
+    const continued = await grants.live(v4.revision);
+    expect(continued).toMatchObject({
+      source: "continuity",
+      authority: "operator",
+      continuedFrom: { ...v3.revision, generation: 1 },
+    });
+    const audits = await db
+      .selectFrom("audit_events")
+      .select("detail")
+      .where("action", "=", "extension.full_access_continued")
+      .where("target", "=", "rr-cont")
+      .execute();
+    expect(audits).toHaveLength(1);
+
+    // a wider scope is not a continuation: re-consent
+    const wider = await reviews.prepare({
+      revision: (await storedRevision("rr-cont", "1.4.0")).revision,
+      pkg: v4.pkg,
+      set: v4.set,
+      approvalScope: { mode: "all" },
+      publisher: { evidence: "verified", identity },
+    });
+    expect(wider.consent).toEqual({
+      kind: "review",
+      reason: "the all scope is wider than optional",
+    });
+  });
+
+  it("gives a pin-only revision the same review and grant, with no continuity (#1368)", async () => {
+    const reviews = k.app.get(RevisionReviews);
+    const pin = await storedRevision("rr-pin", "1.0.0");
+    const prepared = await reviews.prepare({
+      revision: pin.revision,
+      pkg: pin.pkg,
+      set: pin.set,
+      approvalScope: { mode: "optional" },
+      publisher: { evidence: "pin_only" },
+    });
+    expect(prepared.consent.kind).toBe("review");
+    const outcome = await asPlatform("confirm the pin-only revision", () =>
+      k.app.get(TransactionHost).run(() =>
+        reviews.confirm({
+          actor: adminId,
+          prepared,
+          pkg: pin.pkg,
+          set: pin.set,
+          approvalScope: { mode: "optional" },
+        }),
+      ),
+    );
+    expect(outcome).toEqual({ status: "granted", generation: 1 });
+    const approvals = k.app.get(ExtensionRevisionApprovals);
+    expect(await approvals.reviewedGrant(pin.revision)).toMatchObject({
+      publisherEvidence: "pin_only",
+      source: "review",
+    });
+    // a pin-only grant never continues: the next revision needs its own review
+    const next = await storedRevision("rr-pin", "1.0.1");
+    await asPlatform("install and approve 1.0.0", async () => {
+      await k.app.get(ExtensionAdminOps).install("rr-pin", pin.sha256, null);
+    });
+    const after = await reviews.prepare({
+      revision: next.revision,
+      pkg: next.pkg,
+      set: next.set,
+      approvalScope: { mode: "optional" },
+      publisher: { evidence: "pin_only" },
+    });
+    expect(after.consent).toEqual({
+      kind: "review",
+      reason: "continuity needs the same verified publisher",
+    });
+  });
+
+  it("records no grant for a confirm without a person, and keeps an operator's grant", async () => {
+    const reviews = k.app.get(RevisionReviews);
+    const r = await storedRevision("rr-cli", "1.0.0");
+    const prepared = await reviews.prepare({
+      revision: r.revision,
+      pkg: r.pkg,
+      set: r.set,
+      approvalScope: { mode: "optional" },
+      publisher: { evidence: "none" },
+    });
+    const outcome = await asPlatform("confirm as the CLI", () =>
+      k.app.get(TransactionHost).run(() =>
+        reviews.confirm({
+          actor: null,
+          prepared,
+          pkg: r.pkg,
+          set: r.set,
+          approvalScope: { mode: "optional" },
+        }),
+      ),
+    );
+    expect(outcome).toEqual({
+      status: "skipped",
+      reason: "only a person's review records a grant",
+    });
+
+    // an operator approved this exact revision before: a review keeps that live grant
+    const decision = executionDecision({
+      keys: permissionKeys(r.set),
+      server: true,
+      host: "not_configured",
+    });
+    await k.app.get(ExtensionRevisionGrants).record({
+      revision: r.revision,
+      purposes: grantPurposeRows(r.set, decision).rows,
+      realms: decision.fullAccess,
+      reviewHash: "review:v1:operator",
+      approvalScope: { mode: "all" },
+      source: "operator_cli",
+      publisher: { evidence: "none" },
+      approvedBy: null,
+    });
+    const kept = await reviews.prepare({
+      revision: r.revision,
+      pkg: r.pkg,
+      set: r.set,
+      approvalScope: { mode: "optional" },
+      publisher: { evidence: "none" },
+    });
+    expect(kept.consent).toEqual({ kind: "granted", generation: 1 });
+    expect(kept.acknowledge).toEqual([]);
+    expect(
+      await asPlatform("confirm against the operator grant", () =>
+        k.app.get(TransactionHost).run(() =>
+          reviews.confirm({
+            actor: adminId,
+            prepared: kept,
+            pkg: r.pkg,
+            set: r.set,
+            approvalScope: { mode: "optional" },
+          }),
+        ),
+      ),
+    ).toEqual({ status: "kept", generation: 1 });
+  });
+});
+
+describe("the install's approved and candidate revision", () => {
+  it("rolls back only under the selected revision's own grant", async () => {
+    await prepareAndGrant("rr-roll", "1.0.0");
+    await prepareAndGrant("rr-roll", "1.1.0");
+    expect(await installRow("rr-roll")).toMatchObject({
+      version: "1.1.0",
+      approved_version: "1.1.0",
+    });
+    const [v1] = await grantRows("rr-roll");
+    const packages = await db
+      .selectFrom("extension_packages")
+      .select(["sha256", "version"])
+      .where("name", "=", "rr-roll")
+      .execute();
+    const v1Sha256 = packages.find((p) => p.version === "1.0.0")?.sha256 as string;
+    await asPlatform("roll back to 1.0.0", () =>
+      k.app.get(ExtensionAdminOps).install("rr-roll", v1Sha256, adminId),
+    );
+    expect(await installRow("rr-roll")).toMatchObject({
+      version: "1.0.0",
+      approved_version: "1.0.0",
+    });
+    // revoking 1.0.0's grant, then rolling forward and back again leaves 1.0.0 a candidate
+    await k.app
+      .get(ExtensionRevisionGrants)
+      .revoke({ plugin: "rr-roll", version: "1.0.0", sha512: v1?.sha512 as string }, null);
+    const v11 = packages.find((p) => p.version === "1.1.0")?.sha256 as string;
+    await asPlatform("forward to 1.1.0", () =>
+      k.app.get(ExtensionAdminOps).install("rr-roll", v11, adminId),
+    );
+    await asPlatform("back to 1.0.0", () =>
+      k.app.get(ExtensionAdminOps).install("rr-roll", v1Sha256, adminId),
+    );
+    expect(await installRow("rr-roll")).toMatchObject({
+      version: "1.0.0",
+      approved_version: "1.1.0",
+      candidate_version: "1.0.0",
+    });
+  });
+});
+
+/** Prepares, confirms and deploys a revision. */
+async function prepareAndGrant(name: string, version: string): Promise<void> {
+  const { stagingId, review, permission } = await prepare(await tgz(name, version));
+  const res = await confirm(stagingId, {
+    reviewHash: review.reviewHash,
+  });
+  expect(res.statusCode, res.body).toBe(201);
+  expect(res.json()).toMatchObject({ grant: { status: "granted" } });
+}
