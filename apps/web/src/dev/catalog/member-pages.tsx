@@ -1,7 +1,14 @@
 "use client";
 
-import { AppShell, AVATAR_PRESET_IDS, PageLevelContext } from "@capybara-hq/design";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  AppShell,
+  AVATAR_PRESET_IDS,
+  OverviewPage,
+  PageLevelContext,
+  Picker,
+} from "@capybara-hq/design";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { useTranslations } from "next-intl";
 import { useState } from "react";
 import AccountProfileView from "../../app/(app)/account/profile/view";
 import AgentsView from "../../app/(app)/agents/view";
@@ -11,9 +18,12 @@ import ConversationsView from "../../app/(app)/conversations/view";
 import FilesView from "../../app/(app)/files/view";
 import InboxView from "../../app/(app)/inbox/view";
 import SkillsView from "../../app/(app)/skills/view";
+import { useSelection } from "../../components/conversation/useSelection";
 import { pathLevel } from "../../components/shell/levels";
+import { usePagePath } from "../../components/shell/path";
 import { type Session, SessionContext } from "../../components/shell/session";
-import type { Agent } from "../../lib/agents";
+import { useEnableAsk } from "../../components/use-enable-ask";
+import type { Agent, ModelInfo, ProviderModels } from "../../lib/agents";
 import type { AutomationListItem } from "../../lib/automations";
 import type { ConnectorSummary } from "../../lib/connectors";
 import type { Conversation, ConversationListRow } from "../../lib/conversations";
@@ -23,7 +33,7 @@ import { agentsQuery, agentTemplatesQuery } from "../../lib/query/agents";
 import { authSourcesQuery } from "../../lib/query/auth";
 import { acceptanceRulesQuery, automationsQuery } from "../../lib/query/automations";
 import { orgComponentsQuery } from "../../lib/query/components";
-import { connectorsQuery } from "../../lib/query/conversation";
+import { connectorsQuery, modelsQuery } from "../../lib/query/conversation";
 import { inboxQuery } from "../../lib/query/inbox";
 import { libraryFilesQuery, libraryUsageQuery } from "../../lib/query/library";
 import { membersQuery } from "../../lib/query/members";
@@ -43,7 +53,7 @@ import { sidebarProps } from "./shell-fixture";
 
 /**
  * `/dev/ui/pages/member-<page>`: the member pages (agents, skills, connectors, automations'
- * list, files, conversations, inbox, account profile) drawn from a seeded query cache in the workspace
+ * list, files, conversations, inbox, account profile, the composer's model picker) drawn from a seeded query cache in the workspace
  * shell (no kernel), for the responsive matrix (`visual/responsive.spec.ts`). A member role, so
  * the compact rows, the actions of each row and the page's own primary show as a person sees them.
  */
@@ -282,6 +292,74 @@ const LIBRARY: LibraryFileView[] = [
   libraryFile("fl5", "Supplier agreement.docx", "application/msword", 204_000, day(20), null),
 ];
 
+/** A chat model of the picker page (no parameters: the picker reads only names). */
+const chatModel = (id: string, displayName: string): ModelInfo => ({
+  id,
+  displayName,
+  kind: "chat",
+  contextWindow: 200_000,
+  capabilities: { reasoning: false },
+  parameters: [],
+});
+
+/**
+ * The org's chat models of the picker page: two usable, one the org turned off that the member
+ * may ask for ("Ask to turn on") and one already asked for (pending).
+ */
+const MODEL_PROVIDERS: ProviderModels[] = [
+  {
+    provider: "northstar",
+    displayName: { en: "Northstar", zh: "Northstar" },
+    icon: null,
+    models: [
+      chatModel("northstar-standard", "Northstar Standard"),
+      chatModel("northstar-mini", "Northstar Mini"),
+    ],
+    requestableModels: [
+      {
+        ...chatModel("northstar-vision", "Northstar Vision"),
+        requestable: true,
+        pendingRequestId: null,
+      },
+      {
+        ...chatModel("northstar-audio", "Northstar Audio"),
+        requestable: true,
+        pendingRequestId: "rq1",
+      },
+    ],
+  },
+];
+
+/** The picker page's agent: the first fixture agent on Northstar Standard. */
+const PICKER_AGENT: Agent | undefined = AGENTS[0] && {
+  ...AGENTS[0],
+  definition: {
+    ...AGENTS[0].definition,
+    model: { provider: "northstar", model: "northstar-standard" },
+  },
+};
+
+/**
+ * The composer's model picker drawn open in place, from the real selection hook: the usable
+ * models to choose, then the off ones as unavailable rows with "Ask to turn on" or the pending
+ * state (org-usable spec "Members and guests").
+ */
+function ModelPickerPage() {
+  const t = useTranslations("chat");
+  const scope = usePagePath("home");
+  const providers = useQuery(modelsQuery(ORG)).data?.providers;
+  const ask = useEnableAsk(ORG);
+  const { modelPicker } = useSelection(providers, PICKER_AGENT, undefined, {
+    newConversation: true,
+    ask,
+  });
+  return (
+    <OverviewPage header={{ path: [...scope, { label: t("pickModel") }], title: t("pickModel") }}>
+      <Picker {...modelPicker} referenceOpen referenceSide="bottom" searchable />
+    </OverviewPage>
+  );
+}
+
 /** The layout's session (no kernel behind it: nothing reloads or switches). */
 const SESSION: Session = {
   me: ME,
@@ -311,6 +389,7 @@ export function seeded(): QueryClient {
   }
   qc.setQueryData(skillsQuery(ORG).queryKey, { skills: SKILLS });
   qc.setQueryData(connectorsQuery(ORG).queryKey, { connectors: CONNECTORS });
+  qc.setQueryData(modelsQuery(ORG).queryKey, { providers: MODEL_PROVIDERS });
   qc.setQueryData(orgSettingsQuery(ORG).queryKey, {
     settings: { automations: { enabled: true, minIntervalMinutes: 60 } },
   });
@@ -349,6 +428,7 @@ const ROUTE: Record<MemberPage, string> = {
   conversations: "/conversations",
   inbox: "/inbox",
   profile: "/account/profile",
+  "model-picker": "/",
 };
 
 function Page({ page }: { page: MemberPage }) {
@@ -373,6 +453,8 @@ function Page({ page }: { page: MemberPage }) {
       return <InboxView />;
     case "profile":
       return <AccountProfileView />;
+    case "model-picker":
+      return <ModelPickerPage />;
   }
 }
 

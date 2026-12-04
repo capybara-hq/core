@@ -1,6 +1,16 @@
 "use client";
 
-import { Callout, Field, FormSection, Select, Stack } from "@capybara-hq/design";
+import {
+  Button,
+  Callout,
+  Field,
+  FormSection,
+  ItemList,
+  type ItemListRow,
+  Select,
+  Stack,
+  Subsection,
+} from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import {
@@ -12,9 +22,11 @@ import {
   warningsOf,
 } from "../../lib/agents";
 import { ApiClientError } from "../../lib/api";
+import { modelSubject } from "../../lib/catalog";
 import { labelLocale } from "../../lib/extension-label";
 import { pickerOptions } from "../../lib/models";
 import { ModelParams } from "../ModelParams";
+import { useEnableAsk } from "../use-enable-ask";
 import { decodeModel, encodeModel, sameJson, savedDefinition } from "./definition-parts";
 import {
   SaveFeedback,
@@ -28,6 +40,9 @@ import { ModelReadOnly } from "./ModelReadOnly";
 import { useSectionDraft } from "./useSectionDraft";
 
 type Params = Record<string, ParamValue>;
+/** Where an org admin switches a model service's models in the org. */
+const orgModelServiceHref = (provider: string) =>
+  `/settings/models/${encodeURIComponent(provider)}`;
 type ParamField = "modelParams" | "fallbackParams";
 /** Per params field: key → error text. */
 type FieldErrors = Record<ParamField, Record<string, string>>;
@@ -56,10 +71,12 @@ export function ModelSection() {
 
 function ModelEdit({ data }: { data: AgentFormData }) {
   const t = useTranslations("agents");
+  const ta = useTranslations("enableAsk");
   const locale = useLocale();
   const lang = labelLocale(locale);
-  const { agent } = useAgentPage();
+  const { agent, orgId } = useAgentPage();
   const save = useDefinitionSave();
+  const ask = useEnableAsk(orgId);
   const actionRow = useSectionActionRow();
   const saved = draftOf(agent);
   const draft = useSectionDraft(saved);
@@ -82,6 +99,39 @@ function ModelEdit({ data }: { data: AgentFormData }) {
   // Chat models only (the kernel refuses another kind), grouped by provider and publisher
   const options = pickerOptions(providers, lang);
   const noModels = options.length === 0;
+  // "Ask to turn on": the models the org turned off that the reader may ask an org admin for,
+  // listed under the selects (never options of them)
+  const offRows: ItemListRow[] = providers.flatMap((p) =>
+    (p.requestableModels ?? []).flatMap((m) => {
+      const row = ask.rowOf(modelSubject(p.provider, m.id), m);
+      if (row === null) return [];
+      const name = m.displayName || m.id;
+      return [
+        {
+          id: `${p.provider}/${m.id}`,
+          title: name,
+          meta: row.status,
+          // an org admin turns it on where its model switch is: its model service's page in the
+          // org's Models settings (the projection lists only models the org itself turned off)
+          ...(row.admin === true ? { href: orgModelServiceHref(p.provider) } : {}),
+          ...(row.action !== undefined
+            ? {
+                actions: (
+                  <Button
+                    density="dense"
+                    aria-label={`${row.action.label} · ${name}`}
+                    loading={row.action.loading}
+                    onClick={row.action.onSelect}
+                  >
+                    {row.action.label}
+                  </Button>
+                ),
+              }
+            : {}),
+        },
+      ];
+    }),
+  );
   // Persistent hints, live while editing: the draft's fallback against the draft's model. With
   // the model and fallback untouched, the last save's warnings of this section count as well.
   const fb = decodeModel(d.fallback);
@@ -214,6 +264,11 @@ function ModelEdit({ data }: { data: AgentFormData }) {
                 options={[{ value: "", label: t("form.fallbackNone") }, ...options]}
               />
             </Field>
+            {offRows.length > 0 && (
+              <Subsection title={ta("offModels")} description={ta("offModelsHint")}>
+                <ItemList label={ta("offModels")} rows={offRows} />
+              </Subsection>
+            )}
           </FormSection>
           {modelDecl.length > 0 && (
             <FormSection

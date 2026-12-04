@@ -101,7 +101,7 @@ export interface OrgExtension {
   /**
    * The catalog item whose detail owns the extension's tab on the Plugins surface (kernel
    * `canonicalItemId`): its one live source item the org can see; null without one (declared in
-   * the deployment's config) or with several.
+   * the startup configuration) or with several.
    */
   canonicalItemId?: string | null;
   /** The live source items of the extension the org can see (kernel `sourceItemIds`). */

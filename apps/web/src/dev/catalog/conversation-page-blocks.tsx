@@ -22,6 +22,7 @@ import {
   ComposerMenu,
   type ComposerMenuGroup,
   type ComposerMenuProps,
+  ComposerOptions,
   type ComposerPlace,
   ComposerPlaceChip,
   ContextSection,
@@ -89,6 +90,7 @@ import {
   NEW_CONVERSATION_FIXTURE,
   PANEL_FIXTURE,
   PERMISSION_FIXTURE,
+  PICKER_UNAVAILABLE_FIXTURE,
   PROJECT_FILES_FIXTURE,
   PROJECT_FIXTURE,
   PROSE_FIXTURE,
@@ -111,6 +113,7 @@ import { sidebarProps } from "./shell-fixture";
 const noop = () => {};
 const C = CONV_FIXTURE;
 const K = CONV_COPY;
+const PU = PICKER_UNAVAILABLE_FIXTURE;
 const S = SUBAGENT_FIXTURE;
 const P = PANEL_FIXTURE;
 const FI = FILE_FIXTURE;
@@ -450,7 +453,7 @@ function modelLabel(provider: string, id: string): string {
 
 function pickers(
   state: ComposerState,
-  open?: "agent" | "model" | "effort" | "long" | "permission",
+  open?: "agent" | "model" | "effort" | "long" | "permission" | "unavailable",
 ) {
   const model = state === "no-effort" ? C.noEffortModel : C.selected;
   const agent: PickerProps = {
@@ -491,10 +494,23 @@ function pickers(
               ...(gi === 0 && mi === 0 ? { tag: "智能体默认" } : {}),
               checked: g.provider === model.provider && m.id === model.model,
             })),
+            // the unavailable state: the provider's models off in the org, after its choices
+            ...(open === "unavailable" && g.provider === PU.provider
+              ? {
+                  unavailable: PU.rows.map((r) => ({
+                    id: r.id,
+                    label: r.label,
+                    status: r.status,
+                    ...(r.action !== undefined
+                      ? { action: { label: r.action, onSelect: noop } }
+                      : {}),
+                  })),
+                }
+              : {}),
           })),
           note: K.modelHint,
           onPick: noop,
-          referenceOpen: open === "model",
+          referenceOpen: open === "model" || open === "unavailable",
         };
   const efforts = C.models[0]?.models[0]?.efforts ?? [];
   const effort: PickerProps = {
@@ -560,7 +576,7 @@ function pickers(
 
 function composerProps(
   state: ComposerState,
-  open?: "agent" | "model" | "effort" | "long" | "permission",
+  open?: "agent" | "model" | "effort" | "long" | "permission" | "unavailable",
 ): ComposerBoxProps {
   const value =
     state === "attachments"
@@ -726,6 +742,13 @@ function composerBlocks(): ReactNode {
       </RefBlock>
       <RefBlock id="composer-compact-place-sheet" width={390} height={844}>
         <ComposerPlaceChip {...placeProps(false)} referenceSheet={{}} />
+      </RefBlock>
+      {/* the options sheet's model page: a provider's off models after its choices */}
+      <RefBlock id="composer-compact-model-sheet" width={390} height={844}>
+        <ComposerOptions
+          model={{ ...pickers("idle", "unavailable").model, referenceOpen: false }}
+          referenceSheet={{}}
+        />
       </RefBlock>
     </>
   );
@@ -1103,6 +1126,10 @@ function pickerMenuBlocks(): ReactNode {
       {/* the permission profiles: described rows, one neutral look, the action and the note */}
       <Block id="picker-menu-permission" offsetTop={380}>
         <ComposerBox {...composerProps("idle", "permission")} />
+      </Block>
+      {/* the model menu with a provider's off models: the ask, and one asked for already */}
+      <Block id="picker-menu-unavailable" offsetTop={380}>
+        <ComposerBox {...composerProps("idle", "unavailable")} />
       </Block>
       {/* 100 models: the filter, the capped list scrolled to the checked one, the note kept */}
       <Block id="picker-menu-long" offsetTop={380}>

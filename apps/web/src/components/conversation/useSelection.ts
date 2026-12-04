@@ -1,6 +1,6 @@
 "use client";
 
-import type { PickerProps } from "@capybara-hq/design";
+import type { PickerProps, PickerUnavailableItem } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useCallback, useMemo, useState } from "react";
@@ -12,6 +12,7 @@ import {
   type ModelInfo,
   type ProviderModels,
 } from "../../lib/agents";
+import { modelSubject } from "../../lib/catalog";
 import type { TargetDeviceOptions, TargetOption } from "../../lib/conversation-targets";
 import type { ModelRef, Selection } from "../../lib/conversations";
 import {
@@ -26,6 +27,7 @@ import { extensionLabel } from "../../lib/extension-label";
 import { retryOnMountOf } from "../../lib/query/client";
 import { deviceProjectsQuery } from "../../lib/query/devices";
 import { useDeviceName } from "../use-device-name";
+import type { EnableAskRow, Requestable } from "../use-enable-ask";
 
 export type { Effort } from "../../lib/agents";
 
@@ -66,7 +68,9 @@ export type SelectionView = {
  * the agent's model and saved effort) plus the person's picks, which are kept here and sent with the
  * next message (`model` / `effort` on the message), so the log records the switch at send time. The
  * model list is the org's chat models grouped by provider, the agent's model first; the effort list
- * is exactly what the selected model declares.
+ * is exactly what the selected model declares. With `ask`, the models the org turned off that the
+ * reader may ask an org admin to turn on (`requestableModels`) follow as unavailable rows, never
+ * choosable, and the list is read again each time the menu opens.
  */
 export function useSelection(
   providers: ProviderModels[] | undefined,
@@ -74,7 +78,14 @@ export function useSelection(
   selection: Selection | undefined,
   /** A new conversation: the pick is its first message's, so the menus carry no "from the next
    * message on" note (acceptance 2026-11-07). */
-  opts: { newConversation?: boolean } = {},
+  opts: {
+    newConversation?: boolean;
+    /** "Ask to turn on" (`useEnableAsk`): each requestable model's row, and the read on open. */
+    ask?: {
+      rowOf(subject: ReturnType<typeof modelSubject>, entry: Requestable): EnableAskRow | null;
+      refresh(list: "models"): void;
+    };
+  } = {},
 ): SelectionView {
   const t = useTranslations("chat");
   const nextNote = opts.newConversation ? {} : { note: t("nextMessage") };
@@ -107,7 +118,7 @@ export function useSelection(
     r === null ? "—" : ((providers && findModel(providers, r)?.displayName) ?? r.model);
 
   const locale = useLocale() === "zh" ? "zh" : "en";
-  const groups = useMemo(() => {
+  const sorted = useMemo(() => {
     const list = [...(providers ?? [])];
     // The agent's provider first, and its model first within it.
     list.sort((a, b) =>
@@ -122,6 +133,7 @@ export function useSelection(
             : 0,
       );
       return {
+        provider: p,
         label: extensionLabel({ name: p.provider, displayName: p.displayName }, locale),
         items: models.map((m) => {
           const ref = { provider: p.provider, model: m.id };
@@ -152,12 +164,37 @@ export function useSelection(
     [providers],
   );
 
+  // A provider's models the org turned off that the reader may ask for follow its choices under
+  // its label. Never choosable: `pickModel` looks only at `p.models`. Rows the reader can do
+  // nothing about (an org admin's: they switch it on themselves) are not drawn.
+  const groups: PickerProps["groups"] = sorted.flatMap(
+    ({ provider: p, label: groupLabel, items }) => {
+      const unavailable: PickerUnavailableItem[] =
+        opts.ask === undefined
+          ? []
+          : (p.requestableModels ?? []).flatMap((m) => {
+              const row = opts.ask?.rowOf(modelSubject(p.provider, m.id), m) ?? null;
+              if (row === null || row.admin === true) return [];
+              return [
+                {
+                  id: refId({ provider: p.provider, model: m.id }),
+                  label: m.displayName || m.id,
+                  status: row.status,
+                  ...(row.action !== undefined ? { action: row.action } : {}),
+                },
+              ];
+            });
+      return [{ label: groupLabel, items, ...(unavailable.length > 0 ? { unavailable } : {}) }];
+    },
+  );
+
   const modelPicker: PickerProps = {
     label: t("pickModel"),
     value: label(model),
     groups,
     ...nextNote,
     disabled: providers === undefined,
+    ...(opts.ask !== undefined ? { onOpen: () => opts.ask?.refresh("models") } : {}),
     onPick: pickModel,
   };
   const effortPicker: PickerProps | undefined =

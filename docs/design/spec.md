@@ -1627,7 +1627,7 @@ States: `default`, `untitled`, `rename-menu`, `panel-active`, `overflow`, `long-
 - **Token warning** (setup guides v2 spec §12.1, decided 2026-11-09): every composer (new conversation, a conversation, sub-agent replies) warns before sending a draft that holds something credential-like, scanned in the browser by `findTokenLikeSpans` (`conversation/token-like.ts`: Slack `xox[bpaer]-` / `xapp-`, GitHub `gh[pousr]_` / `github_pat_`, `sk-` keys, AWS `AKIA`, Google `AIza`, PEM private keys, JWTs, and runs of 32 or more base64url characters at 4.0 bits per character or more holding a digit and a letter, except URLs, `data:` URIs, paths, identifiers and package names made of words, UUIDs, hex hashes, SRI hashes, raw file base64 and code spans that hold words). A paste holding such text raises it at once; typed text is checked on send, where the first ↵ (or send click) shows the warning instead of sending. It is the Callout's warn line (§6.19) at the top of the field (under the tray when there is one), above the attachment strip, `space.2` inline margin like the text, never a box in the composer box: 「这段内容看起来像密钥或令牌（Slack 令牌）。密钥只应填在设置页的对应字段里，不要发到对话中。」 / "This looks like a secret or token (Slack token). Secrets belong in the setting's field, not in the conversation." naming each kind found once, with 「移除」 / "Remove" (deletes the matched spans, focus back in the text except on a touch device) and 「仍然发送」 / "Send anyway" (sends the draft unchanged: `onSend`, which also works while the button is Stop); the buttons go under the sentence when the row is short (a phone). While it shows, ↵ sends; an edit that leaves no match clears it. Nothing blocks sending, nothing is highlighted in the text, and nothing is logged, reported or sent to the kernel.
 
 <!-- states: composer -->
-States: `idle`, `new`, `running`, `attachments`, `focus`, `no-effort`, `skill`, `device`, `device-locked`, `suggestion`, `context-meter`, `context-meter-over`, `place`, `place-locked`, `place-focus`, `place-bare`, `place-medium`, `compact-place`, `compact-place-sheet`
+States: `idle`, `new`, `running`, `attachments`, `focus`, `no-effort`, `skill`, `device`, `device-locked`, `suggestion`, `context-meter`, `context-meter-over`, `place`, `place-locked`, `place-focus`, `place-bare`, `place-medium`, `compact-place`, `compact-place-sheet`, `compact-model-sheet`
 
 <!-- size-table: composer -->
 | Part | State | Property | Value |
@@ -1708,6 +1708,10 @@ States: `idle`, `new`, `running`, `attachments`, `focus`, `no-effort`, `skill`, 
 | sheet-group | compact-place-sheet | border-top-left-radius | radius.sm |
 | sheet-group-heading | compact-place-sheet | font-size | type.micro |
 | sheet-group-heading | compact-place-sheet | color | color.muted |
+| options-unavailable-row | compact-model-sheet | padding-left | space.2 |
+| options-unavailable-row | compact-model-sheet | padding-top | space.2 |
+| options-desc | compact-model-sheet | font-size | type.small |
+| options-desc | compact-model-sheet | color | color.muted |
 
 **Composer editor** (composer inline tokens spec `docs/superpowers/specs/2026-11-28-composer-inline-tokens-design.md` §1, §2, §6): the composer's Lexical text box with inline tokens (`ComposerEditor`, `InlineToken`); the blocks draw it alone in the composer frame.
 
@@ -1741,12 +1745,13 @@ States: `empty`, `tokens`, `selected`, `refused`, `skill`, `compact`
 - Items are `menuitemradio`, `row.default` high, padding 0 `pad.default.x`, radius `sm`, `ink`; the selected item has `aria-checked="true"`, the `selected` ground and a `check` 14 at its end.
 - **Model**: grouped by provider, each group under a label (`micro` `muted`, padding `space.2` `pad.default.x` `space.1`); the chat models of the org's enabled providers (`GET /orgs/:orgId/models`), the agent's own model first and tagged "agent 默认" / "agent default" (`micro` `muted` on the `selected` ground, radius `sm`, padding 0 `space.1`). The agent's fallback model is never listed.
 - **Effort**: exactly the values the selected model declares, in the order low, medium, high, xhigh, max.
+- **Unavailable rows** (`PickerProps.groups[].unavailable`, state `unavailable`, org-usable spec 2026-12-02 "Members and guests"): what the person cannot choose but may ask about (a model the org turned off that an org admin can turn on) follows its group's choices under the same label, so identically named models of two providers stay apart and the model search keeps each under its heading (found by its name or its provider's); never choosable and never counted for the search threshold. In the menu each is a described row (name, then its status in `prose-small` `muted`: 本组织未启用 / Off in this organization, or 已向组织管理员发送申请 / Request sent to organization admins once asked) ending in its action's label drawn as a dense default button (`menu-trail`: `control.dense` high, 1px `line` border, radius `sm`, `small`; hidden from assistive tech); the row is the one control (a `menuitem` named "申请启用 · <name>" / "Ask to turn on · <name>", the status its description) and activating it runs the action. A row without an action (asked already) is disabled and named "<name> · <status>". A page never passes a row the person can do nothing about (an org admin's: they switch it on themselves). In the phone sheet (state `compact-model-sheet` of the composer) the rows follow the provider's radios inside its group, under a `line` rule: name and status (`small` `muted`), and the action as a real dense `Button` named "<action> · <name>" that keeps the sheet open, showing `loading` while the action runs; once it goes (asked), focus moves to the row's status (`tabIndex=-1`) instead of falling to the page; the mobile sizes give it its 44 px and the rows `row.default`; the sheet's search filters them like the models. `PickerProps.onOpen` runs as the menu or the sheet opens, so a list other people change is read again. Pages draw the same ask outside a picker as an `ItemList` row's dense button or an `ObjectCard`'s primary; both keep the focus rule (`useFocusFallback`): when a pressed action goes busy and then away, focus returns to the row's next action, else its meta line (its title without one) or the card's link (its name without one), each `tabIndex=-1`, never to the page.
 - **Agent**: the agents the person can use (new conversation only).
 - **Permission** (`pickers.permission`, conversation permission profiles spec 2026-11-16; state `permission`): the phone sheet's group after 设备 (智能体 · 设备 · 权限 · 模型 · 档位); from 640 up the same rows are the mode menu's (§6.16.3a), and a page passing no mode menu draws this picker after the device picker. Three **described rows** in this order: 请求批准 / Request approval (`hand`), 帮我批准 / Approve for me (`shield-check`, the default), 自动模式 / Auto (`lock-open`, identifier `full-access`). A described row (`PickerItem.icon`, `PickerItem.description`; `data-described`) grows to two lines: a 20 px muted icon spaced `space.3` from the medium-weight label and optional reason tag, with a 13 px muted sentence 2 px below (disabled with the row), 10 px vertical padding, `pad.default.x` horizontal padding and `radius.md` corners; its accessible name is the label and the tag, its description the sentence. All three rows use one look (maintainer decision 2026-11-16): no tone, badge or accent for Auto, the chosen row marked by a `selected` ground and a 16 px check. Pointer and keyboard highlight use `hover` on unselected rows. The checked row keeps `selected` when highlighted. A row that cannot be chosen is a disabled item with its reason as the tag; a device without scoped operations does not disable a profile (its notice is the mode menu's, §6.16.3a), and the Auto item carries only the transient tags 检查中 / Checking and 检查失败 / Check failed. An optional **action** (`PickerProps.action`, not a choice) follows the rows after a separator as a plain `menuitem` with its icon (设置审查模型 / Set up the review model, org admins only); choosing it closes the menu; in the phone sheet it is a dense ghost button under the group. There is no standing note; only a transient one (the device is checked when it starts).
 - A note closes each menu (`micro` `muted`, a `line-soft` top line, padding `space.2` `pad.default.x` `space.1`): model and effort "从下一条消息起生效" / "Applies from the next message" (an ongoing conversation only: on a new conversation the pick is the first message's, so its menus have no note); agent "发送第一条消息后不能再换 agent" / "The agent can't change after the first message".
 
 <!-- states: picker-menu -->
-States: `model`, `effort`, `agent`, `permission`, `long`
+States: `model`, `effort`, `agent`, `permission`, `long`, `unavailable`
 
 <!-- size-table: picker-menu -->
 | Part | State | Property | Value |
@@ -1782,6 +1787,13 @@ States: `model`, `effort`, `agent`, `permission`, `long`
 | menu-filter | long | font-size | type.small |
 | menu-item | long | height | row.default |
 | menu-note | long | color | color.muted |
+| menu-item[data-described=true] | unavailable | padding-left | pad.default.x |
+| menu-desc | unavailable | font-size | type.prose-small |
+| menu-desc | unavailable | color | color.muted |
+| menu-trail | unavailable | height | control.dense |
+| menu-trail | unavailable | border-top-color | color.line |
+| menu-trail | unavailable | border-radius | radius.sm |
+| menu-trail | unavailable | font-size | type.small |
 
 #### 6.16.3a Mode menu
 

@@ -39,6 +39,7 @@ export {
   Picker,
   type PickerItem,
   type PickerProps,
+  type PickerUnavailableItem,
 } from "./composer";
 export {
   ComposerEditor,

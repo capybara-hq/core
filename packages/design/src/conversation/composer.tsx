@@ -121,6 +121,25 @@ export type PickerItem = {
   description?: string;
 };
 
+/**
+ * Something the person cannot choose but may ask about (§6.16.3 "Unavailable rows"): a model the
+ * org turned off that an org admin can turn on. Drawn after the choices, never choosable.
+ */
+export type PickerUnavailableItem = {
+  id: string;
+  label: string;
+  /**
+   * Why it cannot be chosen, under the label ("Off in this organization"; "Request sent to
+   * organization admins" once asked).
+   */
+  status: string;
+  /**
+   * The one thing the person can do about it ("Ask to turn on"); absent: the row only explains.
+   * `loading` while it runs (the sheet's button shows its spinner; the menu has closed).
+   */
+  action?: { label: string; onSelect(): void; loading?: boolean };
+};
+
 export type PickerProps = {
   /** What the picker chooses, its accessible name ("切换模型"). */
   label: string;
@@ -137,7 +156,15 @@ export type PickerProps = {
    */
   locked?: { hint: string; warning?: { label: string; onInspect(): void } };
   disabled?: boolean;
-  groups: { label?: string; items: PickerItem[] }[];
+  /**
+   * The choices by group. A group's `unavailable` rows (§6.16.3 "Unavailable rows") follow its
+   * items under the same label (a provider's models the org turned off): in the menu a two-line
+   * item (name, status) ending in the action's button-styled label, which activating the row runs,
+   * named "<action> · <name>"; without an action the row is disabled and named "<name> · <status>".
+   * In the phone sheet a row with a real button. Never choosable; the search keeps them under their
+   * group and never counts them for its threshold.
+   */
+  groups: { label?: string; items: PickerItem[]; unavailable?: PickerUnavailableItem[] }[];
   /** The note that closes the menu ("从下一条消息起生效"). */
   note?: string;
   /** One muted line at the top of the mode menu (why something does not work now), not a choice. */
@@ -147,9 +174,20 @@ export type PickerProps = {
    * that closes the menu, a ghost button in the phone sheet.
    */
   action?: { label: string; icon?: IconName; onSelect(): void };
+  /**
+   * Called as the menu (or the phone sheet holding it) opens: a picker whose list other people
+   * change reads it again.
+   */
+  onOpen?(): void;
   onPick(id: string): void;
   /** The reference set only: the menu drawn open in place. */
   referenceOpen?: boolean;
+  /**
+   * The reference set and catalog only: the side the open-in-place menu is drawn on (default
+   * `top`, as above the composer; `bottom` for a picker at the top of a page, so the menu never
+   * covers the page's head or the shell's back).
+   */
+  referenceSide?: "top" | "bottom";
 };
 
 /**
@@ -175,8 +213,10 @@ export function Picker({
   groups,
   note,
   action,
+  onOpen,
   onPick,
   referenceOpen,
+  referenceSide,
   searchable,
   titled,
   density,
@@ -253,7 +293,29 @@ export function Picker({
         onSelect: () => onPick(it.id),
       });
     }
+    // after the group's choices, under its label: what can only be asked for
+    for (const u of g.unavailable ?? []) {
+      entries.push({
+        kind: "item",
+        id: `unavailable:${u.id}`,
+        label: u.label,
+        ...(g.label ? { keywords: g.label } : {}),
+        description: u.status,
+        ...(u.action
+          ? {
+              trail: u.action.label,
+              accessibleName: `${u.action.label} · ${u.label}`,
+              onSelect: u.action.onSelect,
+            }
+          : {
+              accessibleName: `${u.label} · ${u.status}`,
+              disabled: true,
+              onSelect: () => {},
+            }),
+      });
+    }
   }
+  const asks = groups.reduce((n, g) => n + (g.unavailable?.length ?? 0), 0);
   if (action)
     entries.push(
       // the line parts the action from the items; with no items the action stands alone
@@ -273,16 +335,20 @@ export function Picker({
       label={label}
       anchored
       prefer="top"
-      // drawn open in place (the reference set): above, as on the conversation page
-      side="top"
+      // drawn open in place (the reference set): above, as on the conversation page, unless the
+      // catalog draws it at the top of a page
+      side={referenceSide ?? "top"}
       align={align}
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (o) onOpen?.();
+      }}
       {...(searchable
         ? {
             filter: {
-              // the action is an item too, but no model
-              threshold: LONG_PICKER_THRESHOLD + (action ? 1 : 0),
+              // the action and the unavailable rows are items too, but no choices
+              threshold: LONG_PICKER_THRESHOLD + (action ? 1 : 0) + asks,
               label: t("composer.models.search"),
               empty: t("composer.models.noMatch"),
             },

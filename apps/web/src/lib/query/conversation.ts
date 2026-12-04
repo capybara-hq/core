@@ -305,7 +305,8 @@ export const connectorsQuery = (orgId: string) =>
   defineQuery({
     key: keys.org(orgId).connectors(),
     fn: () => listConnectors(orgId),
-    freshness: "orgConfig",
+    // live like the inbox: other people's requests and switches change its request fields
+    freshness: "live",
   });
 
 /** The connector kinds the org can create connectors of (`{ kinds }`; org admins). */
@@ -332,7 +333,8 @@ export const modelsQuery = (orgId: string) =>
   defineQuery({
     key: keys.org(orgId).models("chat"),
     fn: () => listModels(orgId, "chat"),
-    freshness: "orgConfig",
+    // live like the inbox: other people's requests and switches change its request fields
+    freshness: "live",
   });
 
 /** The org's enabled models of every kind (the purposes pick by the purpose's kind). */
@@ -340,7 +342,8 @@ export const allModelsQuery = (orgId: string) =>
   defineQuery({
     key: keys.org(orgId).models("all"),
     fn: () => listModels(orgId),
-    freshness: "orgConfig",
+    // live like the inbox: other people's requests and switches change its request fields
+    freshness: "live",
   });
 
 /** A call's full archived output (paged in; `complete: false` past the most it reads). */
