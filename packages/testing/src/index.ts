@@ -211,6 +211,7 @@ export {
   createLocalAccount,
   createOrg,
   enableModelProviders,
+  enableOrgExtension,
   eventsOf,
   joinOrg,
   type KernelApp,
