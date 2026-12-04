@@ -456,6 +456,8 @@ export const ERROR_CODES = {
   "conversation.request_not_found": 404,
   /** The request was already answered; the first answer stands. */
   "conversation.request_answered": 409,
+  /** The target closed the request without an answer (`external_request_closed`). */
+  "conversation.request_closed": 409,
   "run.not_active": 409,
   /** A run that is not one of the conversation's (the live draft route, spec 2026-11-07 §3.2). */
   "run.not_found": 404,

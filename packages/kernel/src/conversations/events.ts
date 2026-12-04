@@ -2347,6 +2347,18 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
     }),
   ),
   /**
+   * The target closed an open `external_request` without an answer (its turn was stopped or
+   * interrupted, its process restarted); later answers are refused. Not model-visible; external
+   * conversations have no runs, no DriftReason.
+   */
+  ev(
+    "external_request_closed",
+    z.object({
+      requestId: externalId,
+      reason: z.enum(["cancelled", "expired", "superseded"]),
+    }),
+  ),
+  /**
    * The end of the target's turn: `ended`, or `failed` with the error shown to the person. Not
    * model-visible; external conversations have no runs, no DriftReason.
    */

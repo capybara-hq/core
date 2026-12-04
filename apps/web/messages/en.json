@@ -227,6 +227,7 @@
       "external_fields": "A local agent's conversation takes text only. Remove attachments, references, skills and model changes, then send again.",
       "request_not_found": "This request no longer exists. Reload the conversation.",
       "request_answered": "This request has already been answered.",
+      "request_closed": "The local agent no longer needs an answer to this request.",
       "connector_unavailable": {
         "default": "A connector in this message can't be used. Remove it and try again.",
         "not_found": "This connector no longer exists or is turned off",

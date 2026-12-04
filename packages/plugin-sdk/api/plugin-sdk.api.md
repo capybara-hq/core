@@ -2316,6 +2316,12 @@ export type ExternalEvent = {
         options: TargetOption[];
     };
 } | {
+    type: "external_request_closed";
+    payload: {
+        requestId: string;
+        reason: ExternalRequestCloseReason;
+    };
+} | {
     type: "external_turn";
     payload: {
         state: "ended" | "failed";
@@ -2333,6 +2339,9 @@ export interface ExternalIdentity {
     source: string;
     tenantId: string;
 }
+
+// @public
+export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded";
 
 // @public
 export const FILE_PREVIEW_EXTENSION_POINT = "file-preview@1";

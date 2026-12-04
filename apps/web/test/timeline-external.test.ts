@@ -88,7 +88,14 @@ describe("buildExternalTimeline", () => {
     ]);
     expect(open[0]).toMatchObject({
       kind: "external-request",
-      item: { requestId: "q1", title: "Run rm?", detail: "in /tmp", options, answered: null },
+      item: {
+        requestId: "q1",
+        title: "Run rm?",
+        detail: "in /tmp",
+        options,
+        answered: null,
+        closed: null,
+      },
     });
     const done = buildExternalTimeline([
       ev(1, "external_request", { requestId: "q1", title: "Run rm?", options }),
@@ -97,6 +104,23 @@ describe("buildExternalTimeline", () => {
     expect(done[0]).toMatchObject({
       kind: "external-request",
       item: { answered: { optionId: "yes", byAccountId: "a1" } },
+    });
+  });
+
+  it("fills the reason from external_request_closed; the first of answer and close stands", () => {
+    const closed = buildExternalTimeline([
+      ev(1, "external_request", { requestId: "q1", title: "Run rm?", options }),
+      ev(2, "external_request_closed", { requestId: "q1", reason: "expired" }),
+      ev(3, "external_request_answered", { requestId: "q1", optionId: "yes", byAccountId: "a1" }),
+    ]);
+    expect(closed[0]).toMatchObject({ item: { answered: null, closed: "expired" } });
+    const answered = buildExternalTimeline([
+      ev(1, "external_request", { requestId: "q1", title: "Run rm?", options }),
+      ev(2, "external_request_answered", { requestId: "q1", optionId: "yes", byAccountId: "a1" }),
+      ev(3, "external_request_closed", { requestId: "q1", reason: "cancelled" }),
+    ]);
+    expect(answered[0]).toMatchObject({
+      item: { answered: { optionId: "yes", byAccountId: "a1" }, closed: null },
     });
   });
 

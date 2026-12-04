@@ -589,6 +589,7 @@ function transcriptLine(e: ConversationEvent, notes: ReadonlyMap<number, string>
     case "external_activity":
     case "external_request":
     case "external_request_answered":
+    case "external_request_closed":
     case "external_turn":
       return null;
     default: {
