@@ -1,5 +1,5 @@
-import { Children, type ReactNode, useId, useRef } from "react";
-import { LinkPendingMark, useDesignLink } from "../provider";
+import { Children, type ReactNode, type RefObject, useId, useRef } from "react";
+import { type LinkComponent, LinkPendingMark, useDesignLink } from "../provider";
 import { EmptyState, type EmptyStateProps } from "./empty-state";
 import { useFocusFallback } from "./focus-fallback";
 import { ListEnd, ListMoreButton, type ListMoreProps } from "./list-end";
@@ -16,10 +16,15 @@ export type ItemListRow = {
    */
   mark?: { text: string; image?: string | null };
   title: string;
+  /** A mono id after the title on its line (`small`, `muted`): a slug, a key. */
+  code?: string;
   /** One muted line under the title (who, where, when). */
   meta?: string;
-  /** A short state after the title ("Waiting for you"). */
-  status?: { label: string; tone?: "default" | "accent" | "fail" };
+  /**
+   * A short state after the title ("Waiting for you"): `warn` for a state that needs attention
+   * (disabled, needs configuration), `fail` for a danger.
+   */
+  status?: { label: string; tone?: "default" | "accent" | "warn" | "fail" };
   /** The title links here. */
   href?: string;
   /** Buttons at the end of the row. */
@@ -108,15 +113,15 @@ function PlainRow({ row: r }: { row: ItemListRow }) {
       ) : null}
       {r.mark ? <ObjectMark text={r.mark.text} image={r.mark.image ?? null} size={28} /> : null}
       <span className="cb-item-list-text">
-        {r.href ? (
-          <Link href={r.href} className="cb-item-list-title">
-            {r.title}
-            <LinkPendingMark />
-          </Link>
-        ) : (
-          <span ref={title} className="cb-item-list-title" {...(r.meta ? {} : { tabIndex: -1 })}>
-            {r.title}
+        {r.code ? (
+          <span className="cb-item-list-titles">
+            {titleOf(r, Link, title)}
+            <span className="cb-item-list-code" data-part="item-list-code">
+              {r.code}
+            </span>
           </span>
+        ) : (
+          titleOf(r, Link, title)
         )}
         {r.meta ? (
           <span ref={meta} className="cb-item-list-meta" tabIndex={-1}>
@@ -131,6 +136,20 @@ function PlainRow({ row: r }: { row: ItemListRow }) {
       ) : null}
       {r.actions ? <span className="cb-item-list-actions">{r.actions}</span> : null}
     </li>
+  );
+}
+
+/** A plain row's title: a link with `href`, else text that takes focus programmatically. */
+function titleOf(r: ItemListRow, Link: LinkComponent, ref: RefObject<HTMLSpanElement | null>) {
+  return r.href ? (
+    <Link href={r.href} className="cb-item-list-title">
+      {r.title}
+      <LinkPendingMark />
+    </Link>
+  ) : (
+    <span ref={ref} className="cb-item-list-title" {...(r.meta ? {} : { tabIndex: -1 })}>
+      {r.title}
+    </span>
   );
 }
 

@@ -52,6 +52,58 @@ describe("ItemList", () => {
     expect(within(rows[1] as HTMLElement).queryByRole("link")).toBeNull();
   });
 
+  it("a one-line row: the mark's icon, a linked title, its mono id and a warn status", () => {
+    const { container } = zh(
+      <ItemList
+        label="连接器"
+        rows={[
+          {
+            id: "c1",
+            mark: { text: "GitHub", image: "/icon.svg" },
+            title: "GitHub",
+            code: "github",
+            href: "/admin/connectors/c1",
+            status: { label: "待配置", tone: "warn" },
+          },
+          { id: "c2", mark: { text: "Jira" }, title: "Jira" },
+        ]}
+      />,
+    );
+    const [first, second] = within(screen.getByRole("list", { name: "连接器" })).getAllByRole(
+      "listitem",
+    ) as HTMLElement[];
+    expect(
+      within(first as HTMLElement)
+        .getByRole("link", { name: "GitHub" })
+        .getAttribute("href"),
+    ).toBe("/admin/connectors/c1");
+    const code = within(first as HTMLElement).getByText("github");
+    expect(code.getAttribute("data-part")).toBe("item-list-code");
+    // the id stands on the title's line, after the title
+    expect(code.parentElement?.className).toBe("cb-item-list-titles");
+    expect(
+      within(first as HTMLElement)
+        .getByText("待配置")
+        .getAttribute("data-tone"),
+    ).toBe("warn");
+    expect(first?.querySelector("img")?.getAttribute("src")).toBe("/icon.svg");
+    // no icon: the initial; no id: the title alone
+    expect(second?.querySelector("img")).toBeNull();
+    expect(second?.querySelector('[data-part="item-list-code"]')).toBeNull();
+    expect(container.querySelectorAll(".cb-item-list-titles")).toHaveLength(1);
+  });
+
+  it("the warn status is drawn in warn, and a row's id gives way before its title", () => {
+    const css = readFileSync(resolve(__dirname, "../src/styles/templates.css"), "utf8");
+    expect(css).toMatch(
+      /\.cb-item-list-status\[data-tone="warn"\]\s*\{\s*color: var\(--cb-warn\);/,
+    );
+    expect(css).toMatch(
+      /\.cb-item-list-titles > \.cb-item-list-code \{[^}]*text-overflow: ellipsis;/,
+    );
+    expect(css).toMatch(/\.cb-item-list-titles > \.cb-item-list-title \{[^}]*flex: none;/);
+  });
+
   it("empty: the panel empty state (a list is always inside a box, spec §6.18), no list", () => {
     const { container } = zh(<ItemList label="会话" rows={[]} empty="还没有会话。" />);
     expect(screen.queryByRole("list")).toBeNull();

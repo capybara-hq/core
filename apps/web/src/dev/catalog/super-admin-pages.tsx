@@ -1,8 +1,10 @@
 "use client";
 
 import { AppShell, PageLevelContext } from "@capybara-hq/design";
+import { PLUGIN_ICON_FIXTURE } from "@capybara-hq/design/fixtures";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
+import AdminAgentView from "../../app/(app)/admin/agents/[id]/view";
 import AdminAgentTemplateView from "../../app/(app)/admin/agents/templates/[id]/view";
 import AdminAgentTemplatesView from "../../app/(app)/admin/agents/templates/view";
 import AdminAuditView from "../../app/(app)/admin/audit/view";
@@ -16,6 +18,7 @@ import { pathLevel } from "../../components/shell/levels";
 import { type Session, SessionContext } from "../../components/shell/session";
 import { ADMIN_ORG_BLANK, type AdminOrg, type DeploymentSettings } from "../../lib/admin";
 import type { AdminExtension, DeploymentConfigView } from "../../lib/admin-extensions";
+import type { AdminAgentDetail } from "../../lib/admin-items";
 import { PLATFORM_AUDIT_BLANK } from "../../lib/audit-filters";
 import type { CatalogItem, CatalogItemDetail } from "../../lib/catalog";
 import type { ComponentVersion, PlatformComponent } from "../../lib/components";
@@ -37,6 +40,7 @@ import {
   platformAuditActorsQuery,
   platformAuditQuery,
 } from "../../lib/query/admin";
+import { adminAgentQuery } from "../../lib/query/admin-items";
 import { adminComponentsQuery, componentVersionsQuery } from "../../lib/query/components";
 import { deploymentGuidesQuery } from "../../lib/query/setup";
 import { meQuery } from "../../lib/query/shell";
@@ -67,6 +71,85 @@ const SUPER_ME: Me = {
 const SESSION: Session = { me: SUPER_ME, reload: async () => {}, switchOrg: async () => {} };
 
 const TEMPLATE_ID = "tpl1";
+const AGENT_ID = "ag1";
+
+/**
+ * One agent of the org (`/admin/agents/<id>`): connectors in every state, one with its plugin's
+ * icon and the rest without, pending connectors and every kind of sub-agent.
+ */
+const AGENT = {
+  id: AGENT_ID,
+  orgId: ORG,
+  orgName: "Acme",
+  name: "Research analyst",
+  avatar: null,
+  ownerAccountId: ME.account.id,
+  ownerName: ME.account.displayName,
+  ownerAvatarUrl: null,
+  needsReassignment: false,
+  visibility: "org",
+  createdFrom: { templateId: TEMPLATE_ID, name: "Research analyst" },
+  skillsOff: 1,
+  updatedAt: RECENT,
+  createdAt: T,
+  versions: 3,
+  memberIds: null,
+  profile: {
+    description: "Collects sources and writes cited briefs.",
+    quickActions: [{ label: "Summarize this week's tickets" }],
+  },
+  definition: {
+    name: "Research analyst",
+    instructions: "Collect sources, then write a cited brief.",
+    model: { provider: "polaris-models", model: "polaris-pro" },
+    fallback: null,
+    pendingConnectors: [
+      { key: "linear", label: "Linear", source: { template: "linear" } },
+      {
+        key: "wiki",
+        label: "Internal wiki",
+        source: {
+          needs: {
+            protocol: "mcp",
+            endpoint: "https://wiki.example.com/mcp",
+            tools: [],
+            label: "Wiki",
+          },
+        },
+      },
+    ],
+    subagents: {
+      general: true,
+      templates: ["research-core:fact-checker"],
+      inline: [{ name: "Citation formatter", description: "", instructions: "" }],
+      agents: [{ agentId: "ag2", as: "support-triage", description: "" }],
+    },
+  },
+  skills: [
+    { id: "s1", name: "web-research", scope: "org" },
+    { id: "s2", name: "citations", scope: "agent" },
+  ],
+  connectors: [
+    {
+      id: "c1",
+      name: "GitHub",
+      slug: "github",
+      status: "active",
+      setup: "ready",
+      icon: PLUGIN_ICON_FIXTURE,
+    },
+    { id: "c2", name: "Jira", slug: "jira", status: "active", setup: "needs_config", icon: null },
+    { id: "c3", name: "Notion", slug: "notion", status: "disabled", setup: "ready", icon: null },
+    {
+      id: "c4",
+      name: "客户知识库",
+      slug: "kb_customer_internal",
+      status: "active",
+      setup: "ready",
+      icon: null,
+    },
+  ],
+} as unknown as AdminAgentDetail;
 
 const TEMPLATES: PlatformComponent[] = [
   ["tpl1", "Research analyst", "Collects sources and writes cited briefs.", "all", "platform"],
@@ -383,6 +466,7 @@ function seededSuper(): QueryClient {
     versions: VERSIONS,
   });
   qc.setQueryData(adminOrgsQuery().queryKey, { orgs: ORGS });
+  qc.setQueryData(adminAgentQuery(AGENT_ID).queryKey, AGENT);
   qc.setQueryData(deploymentSettingsQuery().queryKey, SETTINGS);
   // the platform audit log under one filter (the actor), so the filter row shows its Clear filters button too
   qc.setQueryData(platformAuditQuery(pagedArgsOf(AUDIT_FILTERED)).queryKey, AUDIT);
@@ -429,6 +513,7 @@ function seededSuper(): QueryClient {
 const ROUTE: Record<SuperAdminPage, string> = {
   "agent-templates": "/admin/agents/templates",
   "agent-template": "/admin/agents/templates/tpl1",
+  agent: `/admin/agents/${AGENT_ID}`,
   settings: "/admin/settings",
   plugins: "/admin/plugins",
   "plugin-extension": `/admin/plugins/${MODEL_ITEM}`,
@@ -443,6 +528,8 @@ function Page({ page }: { page: SuperAdminPage }) {
       return <AdminAgentTemplatesView />;
     case "agent-template":
       return <AdminAgentTemplateView id={TEMPLATE_ID} />;
+    case "agent":
+      return <AdminAgentView id={AGENT_ID} />;
     case "settings":
       return <AdminSettingsView />;
     case "plugins":
@@ -466,7 +553,7 @@ export function SuperAdminPageCatalog({ page }: { page: SuperAdminPage }) {
       active:
         page === "settings"
           ? "settings"
-          : page === "agent-templates" || page === "agent-template"
+          : page === "agent-templates" || page === "agent-template" || page === "agent"
             ? "agents"
             : page === "audit" || page === "orgs"
               ? page

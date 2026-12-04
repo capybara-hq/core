@@ -235,6 +235,7 @@ describe("the code font role", () => {
     ".cb-copy-code-manual": "the copy-by-hand line, UI text",
     ".cb-sidebar-kbd": "a shortcut hint in the UI skeleton",
     ".cb-palette-item > .cb-kbd": "placement only; the face is .cb-kbd's",
+    ".cb-item-list-titles > .cb-item-list-code": "sizing only; the face is .cb-item-list-code's",
   };
   const codeLike = (selector: string, decls: Record<string, string>) => {
     const last = selector.split(/[\s>+~]+/).at(-1) ?? selector;

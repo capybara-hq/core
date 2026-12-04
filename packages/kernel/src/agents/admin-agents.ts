@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { escapeLike } from "../conversations/conversations.service.js";
 import { ApiError } from "../errors.js";
+import { PluginIcons } from "../extensions/plugin-icons.js";
 import { type AccountAvatar, avatarColumns, personAvatarUrl } from "../identity/account-avatar.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import {
@@ -20,6 +21,8 @@ import {
   skillIdsOf,
   usableSkillVersions,
 } from "../skills/usable.js";
+import { type ConnectorSetup, connectorSetups } from "../tools/connector-setup.js";
+import { type ConnectorAuth, Credentials } from "../tools/credentials.js";
 import { AgentLookup, type AgentVisibility } from "./agent-lookup.js";
 import { avatarView } from "./avatar-view.js";
 import {
@@ -72,7 +75,8 @@ export interface AdminAgentDetail extends AdminAgentRow {
   skills: { id: string; name: string; scope: "org" | "agent" }[];
   /**
    * The org's live connectors it can use by name (tools default-on): every one but those whose
-   * every tool it turns off. Never auth, credentials or a member's state.
+   * every tool it turns off, with their state and icon. Never auth, credentials or a member's
+   * state.
    */
   connectors: AdminAgentConnector[];
 }
@@ -82,6 +86,16 @@ export interface AdminAgentConnector {
   name: string;
   slug: string;
   status: "active" | "disabled";
+  /**
+   * Derived from key presence only, as on the org's connector routes: `needs_config` while the
+   * org input its auth needs (an OAuth client or an org credential) is absent.
+   */
+  setup: ConnectorSetup;
+  /**
+   * The icon it shows on the super admin's routes: its platform template's own icon, else its
+   * plugin's (`GET /api/v1/admin/catalog/...`), else null (a custom connector, or none).
+   */
+  icon: string | null;
 }
 
 export interface AdminAgentListQuery {
@@ -106,6 +120,8 @@ export class AdminAgents {
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(AgentLookup) private readonly lookup: AgentLookup,
+    @Inject(Credentials) private readonly credentials: Pick<Credentials, "orgInputs">,
+    @Inject(PluginIcons) private readonly icons: Pick<PluginIcons, "ofTemplatesOrItems">,
   ) {}
 
   /**
@@ -238,7 +254,8 @@ export class AdminAgents {
 
   /**
    * The org's live connectors by name, minus those the agent turns off as a whole: `tools: "all"`,
-   * or a list naming every tool the connector has (a connector without tools stays listed).
+   * or a list naming every tool the connector has (a connector without tools stays listed). Each
+   * with its derived setup state and its icon on the admin routes (one lookup each for all).
    */
   private async connectorsOf(
     orgId: string,
@@ -246,7 +263,15 @@ export class AdminAgents {
   ): Promise<AdminAgentConnector[]> {
     const rows = await this.db
       .selectFrom("connectors as c")
-      .select(["c.id", "c.name", "c.slug", "c.status"])
+      .select([
+        "c.id",
+        "c.name",
+        "c.slug",
+        "c.status",
+        "c.auth",
+        "c.platform_template_id",
+        "c.catalog_item_id",
+      ])
       .select(
         sql<string[]>`coalesce((SELECT array_agg(t.name) FROM capybara.connector_tools t
           WHERE t.connector_id = c.id), '{}')`.as("tools"),
@@ -269,9 +294,29 @@ export class AdminAgents {
       if (off === "all") return true;
       return tools.length > 0 && tools.every((t) => off.has(t));
     };
-    return rows
-      .filter((r) => !allOff(r.id, r.tools))
-      .map((r) => ({ id: r.id, name: r.name, slug: r.slug, status: r.status }));
+    const listed = rows.filter((r) => !allOff(r.id, r.tools));
+    const [setups, icons] = await Promise.all([
+      connectorSetups(
+        this.credentials,
+        orgId,
+        listed.map((r) => ({ id: r.id, auth: r.auth as unknown as ConnectorAuth })),
+      ),
+      this.icons.ofTemplatesOrItems(
+        listed.map((r) => ({
+          templateId: r.platform_template_id ?? null,
+          itemId: r.catalog_item_id ?? null,
+        })),
+        { kind: "admin" },
+      ),
+    ]);
+    return listed.map((r, i) => ({
+      id: r.id,
+      name: r.name,
+      slug: r.slug,
+      status: r.status,
+      setup: setups.get(r.id) ?? "needs_config",
+      icon: icons[i] ?? null,
+    }));
   }
 
   /** The list columns of live agents in live orgs. */

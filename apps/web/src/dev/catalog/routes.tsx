@@ -68,6 +68,8 @@ export const PAGE_ROUTES = [
   // three super admin pages of the sizing audit (`super-admin-pages.tsx`)
   "pages/platform-agent-templates",
   "pages/platform-agent-template",
+  // one agent of any org, read-only: its connectors, pending connectors and sub-agents as rows
+  "pages/platform-agent",
   "pages/platform-settings",
   // the super admin's Plugins surface (org usability spec, layout A)
   "pages/platform-plugins",

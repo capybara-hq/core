@@ -53,7 +53,19 @@ export interface AdminAgentDetail extends AdminAgentRow {
   /** The skills it has by name: the org's skills it does not turn off, and its own (`agent`). */
   skills: { id: string; name: string; scope: "org" | "agent" }[];
   /** The org's live connectors it uses (all but those it turns off entirely), by name. */
-  connectors: { id: string; name: string; slug: string; status: "active" | "disabled" }[];
+  connectors: AdminAgentConnector[];
+}
+
+/** One connector an agent uses, as the admin agent detail lists it (kernel `AdminAgentConnector`). */
+export interface AdminAgentConnector {
+  id: string;
+  name: string;
+  slug: string;
+  status: "active" | "disabled";
+  /** `needs_config` while the org input its auth needs is absent: it is never called then. */
+  setup: "ready" | "needs_config";
+  /** Its template's or plugin's icon on the admin routes; null: none (the initial stands in). */
+  icon: string | null;
 }
 
 /** A page of every org's agents by number (no snapshot). */

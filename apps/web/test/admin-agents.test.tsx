@@ -111,8 +111,16 @@ const DETAIL = {
     { id: "sk1", name: "web-research", scope: "org" },
   ],
   connectors: [
-    { id: "c1", name: "Jira", slug: "jira", status: "disabled" },
-    { id: "c2", name: "Slack", slug: "slack", status: "active" },
+    { id: "c1", name: "Jira", slug: "jira", status: "disabled", setup: "ready", icon: null },
+    {
+      id: "c2",
+      name: "Slack",
+      slug: "slack",
+      status: "active",
+      setup: "ready",
+      icon: "/api/v1/admin/catalog/items/i1/icon?v=1.0.0",
+    },
+    { id: "c3", name: "Wiki", slug: "wiki", status: "active", setup: "needs_config", icon: null },
   ],
 };
 const MEMBERS = {
@@ -424,6 +432,45 @@ describe("/admin/agents/[id]", () => {
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     // an agent's owner is its 所有者 in zh (maintainer decision V, messages-parity.test.ts)
     expect(zh.adminItems.agents.actions).toEqual({ transfer: "转移所有者", delete: "删除" });
+  });
+
+  it("connector rows: the icon (else the initial), the name linking to its admin detail, the slug and a warn state", async () => {
+    await renderRouteWithCache("/admin/agents/ag1", base);
+    const connectors = await screen.findByRole("list", { name: A.detail.sections.connectors });
+    const [jira, slack, wiki] = within(connectors).getAllByRole("listitem") as HTMLElement[];
+    for (const [r, id, name] of [
+      [jira, "c1", "Jira"],
+      [slack, "c2", "Slack"],
+      [wiki, "c3", "Wiki"],
+    ] as const) {
+      expect(
+        within(r as HTMLElement)
+          .getByRole("link", { name })
+          .getAttribute("href"),
+      ).toBe(`/admin/connectors/${id}`);
+    }
+    // the slug on the title's line, in the mono id style
+    expect(within(slack as HTMLElement).getByText("slack").dataset.part).toBe("item-list-code");
+    // the icon the kernel resolved; without one the initial stands in
+    expect(slack?.querySelector("img")?.getAttribute("src")).toBe(
+      "/api/v1/admin/catalog/items/i1/icon?v=1.0.0",
+    );
+    expect(jira?.querySelector("img")).toBeNull();
+    expect(within(jira as HTMLElement).getByText("J")).toBeTruthy();
+    // active plain; disabled and needs-config in warn
+    const state = (r: HTMLElement | undefined, label: string) =>
+      within(r as HTMLElement).getByText(label).dataset.tone;
+    expect(state(slack, A.detail.connectorStatus.active)).toBe("default");
+    expect(state(jira, A.detail.connectorStatus.disabled)).toBe("warn");
+    expect(state(wiki, A.detail.connectorStatus.needsConfig)).toBe("warn");
+    // the pending connectors and the sub-agents draw the same rows; another agent links to its page
+    const pending = screen.getByRole("list", { name: A.detail.sections.pending });
+    expect(within(pending).getByText("ct1").dataset.part).toBe("item-list-code");
+    const sub = screen.getByRole("list", { name: A.detail.sections.subagents });
+    expect(within(sub).getByRole("link", { name: "writer" }).getAttribute("href")).toBe(
+      "/admin/agents/ag2",
+    );
+    expect(within(sub).getByText(A.detail.subagents.on)).toBeTruthy();
   });
 
   it("folds long instructions and more than eight skills and uses one-line empty states", async () => {
