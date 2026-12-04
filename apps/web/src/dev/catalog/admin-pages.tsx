@@ -174,7 +174,7 @@ const EXTENSIONS: OrgExtension[] = [
   overrideState: needsConfig ? "following" : "none",
 })) as OrgExtension[];
 
-/** A deployment extension: declared in the deployment's config, no plugin of its own. */
+/** A deployment extension: declared in the startup configuration, no plugin of its own. */
 const DEPLOYMENT_EXTENSION = {
   plugin: "directory-sso",
   displayName: { en: "Directory sign-in", zh: "通讯录登录" },

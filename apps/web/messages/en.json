@@ -6802,7 +6802,7 @@
     },
     "deployment": {
       "title": "Deployment extensions",
-      "description": "Extensions the deployment provides without a single plugin of their own: declared in its configuration, or shipped by several plugins.",
+      "description": "Extensions the deployment provides without a single plugin of their own: declared in the startup configuration, or shipped by several plugins.",
       "subtitle": "Deployment extension"
     },
     "arrangementPointer": "Replacing, showing, hiding and ordering extension UI is set on the organization's Appearance settings.",
