@@ -77,7 +77,7 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
   // Automations for members up (guests can't create tasks; automations spec §10)
   const primary = ["agents", "skills-connectors", "automations"];
   // Organization settings is shown to members too (read-only for them; user decision, role pass item 8)
-  // 插件 is the org admin's one management surface (org usability spec): members and guests have
+  // Plugins is the org admin's one management surface (org usability spec): members and guests have
   // no Plugins item, and nobody has an Extensions item (its page became the Extension tab)
   // 智能体模板 is no item: it is the 模板 tab of 智能体 (ruling P4-14)
   // Devices sits under More (acceptance 2026-11-12); Files leads More for members up (option B; guests

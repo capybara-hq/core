@@ -606,19 +606,65 @@ describe("/settings/models: model services", () => {
     }) as HTMLButtonElement;
     expect(toggle.disabled).toBe(false);
     expect(toggle.getAttribute("aria-checked")).toBe("false");
-    // its one plugin's Extension tab
+    // its one plugin's Extension tab; each Configure is named for its service
+    const configureOf = (name: string) =>
+      en.models.org.providers.configureLabel.replace("{plugin}", name);
     expect(
       within(row)
-        .getByRole("link", { name: en.models.org.providers.configure })
+        .getByRole("link", { name: configureOf("Anthropic models") })
         .getAttribute("href"),
     ).toBe("/plugins/i1?tab=extension");
     // no canonical plugin: the deployment extension's own page
     const local = within(services).getByText("local").closest("li") as HTMLElement;
     expect(
       within(local)
-        .getByRole("link", { name: en.models.org.providers.configure })
+        .getByRole("link", { name: configureOf("local") })
         .getAttribute("href"),
     ).toBe("/plugins/extensions/local");
+    expect(within(local).getByRole("link", { name: configureOf("local") }).textContent).toBe(
+      en.models.org.providers.configure,
+    );
+  });
+
+  it("a refused switch-off shows its problem under that service's name, with its own Disable anyway", async () => {
+    const calls = orgKernel([
+      anthropic({ enabled: true, configurable: true, overrideState: "following" }),
+      anthropic({ plugin: "local", displayName: null, enabled: true, canonicalItemId: null }),
+    ]);
+    const routes = lastStubRoutes();
+    routes["PUT /api/v1/orgs/o1/extensions/anthropic"] = () =>
+      json(409, {
+        error: {
+          code: "extension.has_dependents",
+          message: "x",
+          details: [{ plugin: "memory" }],
+        },
+      });
+    await renderRouteWithCache("/settings/models", routes, {
+      me: orgAdmin,
+      readiness: NOT_ENABLED,
+    });
+    const user = userEvent.setup();
+    const services = await screen.findByRole("list", { name: en.models.org.providers.title });
+    const row = within(services).getByText("Anthropic models").closest("li") as HTMLElement;
+    await user.click(
+      within(row).getByRole("switch", {
+        name: en.models.org.providers.enableLabel.replace("{plugin}", "Anthropic models"),
+      }),
+    );
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: en.extensions.switchOff.confirm,
+      }),
+    );
+    const force = await screen.findByRole("button", {
+      name: en.extensions.forceDisableLabel.replace("{name}", "Anthropic models"),
+    });
+    expect(force.textContent).toBe(en.extensions.forceDisable);
+    expect(screen.getByRole("heading", { name: "Anthropic models", level: 3 })).toBeTruthy();
+    // the other service has no problem and no second force button
+    expect(screen.getAllByRole("button", { name: /anyway/ })).toHaveLength(1);
+    void calls;
   });
 
   it("a service the platform cannot run: its state, a disabled switch and no other action for an org admin", async () => {

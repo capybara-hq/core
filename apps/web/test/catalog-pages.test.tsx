@@ -55,7 +55,7 @@ const ADMIN_DEFAULTS: Routes = {
   // entries (org admins; the 市场 tab)
   "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
   "GET /api/v1/orgs/o1/marketplaces/entries": () => json(200, { items: [] }),
-  // The 插件 list's sections (org admins): the default providers and the file previewers
+  // The Plugins list's sections (org admins): the default providers and the file previewers
   "GET /api/v1/orgs/o1/extension-points": () => json(200, { points: [] }),
   "GET /api/v1/orgs/o1/file-previewers": () => json(200, { items: [] }),
   "GET /api/v1/orgs/o1/plugin-installs": () => json(200, { installs: [] }),
@@ -288,9 +288,14 @@ describe("/plugins: the org admin's table of plugins", () => {
     has("on", p.status.enabled);
     has("offered", p.state.not_offered);
     has("asked", p.state.requested);
-    // A plugin never reads needs configuration: not installed it is off, installed it is on
+    // Needs configuration only once installed (not installed it is off); it links to the
+    // plugin, where its Extension tab holds the configuration
     has("needs", p.state.off);
-    has("broken", p.status.enabled);
+    expect(
+      within(tableRow(table, "broken"))
+        .getByRole("link", { name: p.status.needsConfig })
+        .getAttribute("href"),
+    ).toBe("/plugins/h");
     // A failed setup links to the detail, where the install shows the error
     const failed = within(tableRow(table, "failed")).getByRole("link", {
       name: p.status.setupFailed,
@@ -308,8 +313,74 @@ describe("/plugins: the org admin's table of plugins", () => {
     });
     await renderPlugins();
     const table = await screen.findByRole("table", { name: en.plugins.title });
-    await userEvent.setup().click(within(tableRow(table, "notes")).getByText(en.plugins.state.off));
+    await userEvent.setup().click(within(tableRow(table, "notes")).getByText("notes"));
     expect(router.push).toHaveBeenCalledWith("/plugins/a");
+  });
+
+  it.each(LOCALES)(
+    "rows needing attention come first: needs configuration and an extension turned off link to the Extension tab (%s)",
+    async (locale) => {
+      const p = msgs[locale].plugins;
+      const own = (plugin: string, itemId: string, over: Record<string, unknown>) => ({
+        plugin,
+        version: "1.0.0",
+        enabled: true,
+        configurable: true,
+        permissions: [],
+        provides: [],
+        needsConfig: false,
+        available: true,
+        switchable: true,
+        catalogItem: { itemId, scope: "optional" },
+        canonicalItemId: itemId,
+        sourceItemIds: [itemId],
+        pluginUsable: true,
+        ...over,
+      });
+      stubApi({
+        [`GET ${ORG}/catalog`]: () =>
+          json(200, {
+            items: [
+              orgItem({ id: "a", name: "fine", state: "on", installed: ON }),
+              orgItem({ id: "b", name: "stopped", state: "on", installed: ON }),
+              orgItem({ id: "c", name: "unset", state: "on", installed: ON }),
+            ],
+          }),
+        [`GET ${ORG}/extensions`]: () =>
+          json(200, {
+            extensions: [
+              own("fine-ext", "a", {}),
+              own("stopped-ext", "b", { enabled: false }),
+              own("unset-ext", "c", { needsConfig: true, overrideState: "following" }),
+            ],
+          }),
+      });
+      await renderPlugins({ locale });
+      const table = await screen.findByRole("table", { name: p.title });
+      const rows = within(table).getAllByRole("row");
+      const at = (name: string) => rows.indexOf(tableRow(table, name));
+      expect(at("fine")).toBeGreaterThan(at("stopped"));
+      expect(at("fine")).toBeGreaterThan(at("unset"));
+      const link = (row: string, name: string) =>
+        within(tableRow(table, row)).getByRole("link", { name }).getAttribute("href");
+      expect(link("stopped", p.status.extensionOff)).toBe("/plugins/b?tab=extension");
+      expect(link("unset", p.status.needsConfig)).toBe("/plugins/c?tab=extension");
+      expect(within(tableRow(table, "fine")).getByText(p.status.enabled)).toBeTruthy();
+      // a status link goes to its own place, never through the row's open
+      await userEvent
+        .setup()
+        .click(within(tableRow(table, "unset")).getByText(p.status.needsConfig));
+      expect(router.push).not.toHaveBeenCalledWith("/plugins/c");
+    },
+  );
+
+  it("the appearance pointer links to the organization's Appearance settings", async () => {
+    stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem({ id: "a" })] }) });
+    await renderPlugins();
+    expect(await screen.findByText(en.plugins.arrangementPointer)).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: en.plugins.arrangementLink }).getAttribute("href"),
+    ).toMatch(/\/settings\/appearance$/);
   });
 
   it("the search filters the rows by name", async () => {
@@ -352,6 +423,15 @@ describe("/plugins: the org admin's table of plugins", () => {
               ext({ plugin: "sso", catalogItem: null, pluginUsable: null }),
               // required, no plugin of its own: managed in the deployment's settings
               ext({ plugin: "store", catalogItem: null, required: true, switchable: false }),
+              // required, but the org must configure it: that is said, not hidden as managed
+              ext({
+                plugin: "vault",
+                catalogItem: null,
+                required: true,
+                switchable: false,
+                needsConfig: true,
+                overrideState: "following",
+              }),
               // the listed plugin's own extension: on its detail, not here
               ext({
                 plugin: "notes-ext",
@@ -364,7 +444,11 @@ describe("/plugins: the org admin's table of plugins", () => {
       });
       await renderPlugins({ locale });
       const table = await screen.findByRole("table", { name: p.deployment.title });
-      expect(within(table).getAllByRole("row")).toHaveLength(3);
+      expect(within(table).getAllByRole("row")).toHaveLength(4);
+      expect(
+        within(tableRow(table, "vault")).getByText(msgs[locale].extensions.needsConfig),
+      ).toBeTruthy();
+      expect(within(tableRow(table, "vault")).queryByText(p.status.managed)).toBeNull();
       expect(within(table).queryByText("notes-ext")).toBeNull();
       expect(within(tableRow(table, "store")).getByText(p.status.managed)).toBeTruthy();
       expect(within(tableRow(table, "store")).getByText(p.availability.required)).toBeTruthy();
@@ -498,7 +582,7 @@ describe("/plugins: the org admin's table of plugins", () => {
     expect(await within(list).findByText(p.state.requested)).toBeTruthy();
     cleanup();
     vi.unstubAllGlobals();
-    // orgMarketplaceBrowse off: the entries route is a 404 and there is no 市场 tab
+    // orgMarketplaceBrowse off: the entries route is a 404 and there is no Marketplace tab
     stubApi({
       [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem()] }),
       [`GET ${ORG}/marketplaces/entries`]: () =>
@@ -790,6 +874,9 @@ describe("/plugins/[itemId]: the Overview's plugin switch", () => {
     expect(within(dialog).queryAllByRole("heading", { level: 3 })).toHaveLength(0);
     expect(within(dialog).getByRole("button", { name: p.switchOff.cancel })).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: p.switchOff.confirm })).toBeTruthy();
+    // the spec's bundle action words
+    expect(msgs.en.plugins.switchOff.confirm).toBe("Disable plugin");
+    expect(msgs.zh.plugins.switchOff.confirm).toBe("停用插件");
   });
 
   it("switching off shows what it takes away, the agents included, then confirms with its hash", async () => {
@@ -1092,6 +1179,97 @@ describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
     await renderDetail({ locale }, "extension");
     expect(((await extSwitch(locale)) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(msgs[locale].plugins.extensionTab.pluginOff)).toBeTruthy();
+  });
+
+  it.each(LOCALES)(
+    "Overview says when the extension needs configuration or is off, linking to the tab (%s)",
+    async (locale) => {
+      const p = msgs[locale].plugins;
+      let ext: Record<string, unknown> = { ...EXT, enabled: false };
+      stubApi({
+        [`GET ${ORG}/catalog/${ID}`]: () => item(),
+        [`GET ${ORG}/extensions`]: () => json(200, { extensions: [ext] }),
+      });
+      await renderDetail({ locale });
+      const off = await screen.findByRole("link", { name: p.status.extensionOff });
+      expect(off.getAttribute("href")).toBe(`/plugins/${ID}?tab=extension`);
+      cleanup();
+      ext = { ...EXT, needsConfig: true };
+      await renderDetail({ locale });
+      const needs = await screen.findByRole("link", { name: p.status.needsConfig });
+      expect(needs.getAttribute("href")).toBe(`/plugins/${ID}?tab=extension`);
+    },
+  );
+
+  it("a plugin the platform keeps on (not built in) says why its switch is locked", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => item({ switchable: false }),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+    });
+    await renderDetail({});
+    const toggle = await bundleSwitch("en", "crm");
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(en.plugins.bundle.lockedByPlatform)).toBeTruthy();
+  });
+
+  it("?tab=extension never paints Overview first while the extensions are on the way", async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => item(),
+      [`GET ${ORG}/extensions`]: async () => {
+        await held;
+        return json(200, { extensions: [EXT] });
+      },
+    });
+    params.current = { itemId: ID };
+    window.history.replaceState(null, "", `/plugins/${ID}?tab=extension`);
+    await renderRouteEmptyCache(`/plugins/${ID}?tab=extension`, lastStubRoutes(), {});
+    await waitFor(() => expect(document.querySelector('[aria-busy="true"]')).not.toBeNull());
+    expect(screen.queryByRole("region", { name: en.plugins.bundle.title })).toBeNull();
+    release();
+    expect(await extSwitch()).toBeTruthy();
+  });
+
+  it("unsaved org configuration: switching to Overview asks first; its form was prefetched", async () => {
+    const OVR = `${ORG}/extensions/crm/overrides`;
+    const configurable = { ...EXT, configurable: true, overrideState: "following" };
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => item(),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [configurable] }),
+      [`GET ${OVR}`]: () =>
+        json(200, {
+          state: "following",
+          valid: true,
+          issues: [],
+          fields: [{ path: "baseUrl", secret: false, platform: { value: "https://p.example" } }],
+        }),
+    });
+    const { calls } = await renderDetail({}, "extension");
+    // the route table read the form's data on the server
+    expect(
+      calls.some((c) => c.method === "GET" && c.url.endsWith("/extensions/crm/overrides")),
+    ).toBe(true);
+    const user = userEvent.setup();
+    const field = (await screen.findByLabelText("baseUrl")) as HTMLInputElement;
+    await user.clear(field);
+    await user.type(field, "https://org.example");
+    await user.click(screen.getByRole("tab", { name: en.plugins.detail.tabs.overview }));
+    const dialog = await screen.findByRole("dialog", { name: en.leaveGuard.title });
+    await user.click(within(dialog).getByRole("button", { name: en.leaveGuard.keep }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect((screen.getByLabelText("baseUrl") as HTMLInputElement).value).toBe(
+      "https://org.example",
+    );
+    await user.click(screen.getByRole("tab", { name: en.plugins.detail.tabs.overview }));
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: en.leaveGuard.discard,
+      }),
+    );
+    expect(await bundleSwitch("en", "crm")).toBeTruthy();
   });
 
   it("an extension several plugins ship has no tab here: the facts link to its own page", async () => {
@@ -2242,6 +2420,9 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
     // the extension: what it provides and, since it needs config, the note
     expect(screen.getByText("tools@1")).toBeTruthy();
     expect(screen.getByText(r.configAfterEnable)).toBeTruthy();
+    // the next step names the plugin's Extension tab (the Extensions page is retired)
+    expect(en.catalog.admin.review.configAfterEnable).toContain("Extension tab");
+    expect(zh.catalog.admin.review.configAfterEnable).toContain("「扩展」标签页");
     // the dependencies are installed with it
     expect(screen.getByText(c.dependenciesWith)).toBeTruthy();
     expect(screen.getByText("crm-core")).toBeTruthy();
@@ -5858,7 +6039,7 @@ const cardName = (name: string) =>
   ) ?? null;
 
 describe("/plugins: rows without a configure action, market source filter", () => {
-  it("an on plugin with overridable config has no configure action in its row, nor does a needs-config one (it is configured on its Extension tab)", async () => {
+  it("a plugin whose extension needs configuration has no configure button in its row, only its status linking to its Extension tab", async () => {
     const p = en.plugins;
     const ext = (itemId: string, name: string) => ({
       plugin: name,
@@ -5909,10 +6090,17 @@ describe("/plugins: rows without a configure action, market source filter", () =
     });
     await renderPlugins({ locale: "en" });
     const table = await screen.findByRole("table", { name: p.title });
-    for (const name of ["cfg-on", "needs"]) {
+    for (const [name, id] of [
+      ["cfg-on", "i"],
+      ["needs", "g"],
+    ] as const) {
       const row = tableRow(table, name);
       expect(within(row).queryAllByRole("button")).toEqual([]);
-      expect(within(row).queryAllByRole("link")).toEqual([]);
+      // the one link is the status: needs configuration, on the plugin's Extension tab
+      const links = within(row).getAllByRole("link");
+      expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
+        [p.status.needsConfig, `/plugins/${id}?tab=extension`],
+      ]);
     }
     // their extensions belong to these plugins: no Deployment extensions section
     expect(screen.queryByRole("table", { name: p.deployment.title })).toBeNull();
