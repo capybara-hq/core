@@ -14,6 +14,7 @@ import { MarketplacesService } from "../catalog/marketplaces.service.js";
 import { PlatformComponents } from "../catalog/platform-components.js";
 import { PluginImport } from "../catalog/plugin-import.js";
 import { PlatformPluginUpdater } from "../catalog/plugin-upgrade.js";
+import { officialPublisherProofMode } from "../catalog/publisher-policy.js";
 import { ChannelJobs } from "../channels/jobs.js";
 import { ChannelOutbound } from "../channels/outbound.js";
 import type { KernelConfig } from "../config/schema.js";
@@ -37,7 +38,12 @@ import {
 } from "../extensions/bootstrap-extra.js";
 import { ExtensionHost } from "../extensions/host.js";
 import { ExtensionInstalls } from "../extensions/installs.js";
-import { installedExtensionTier } from "../extensions/isolated/tier.js";
+import {
+  installedExtensionTier,
+  type PinOnlyAdmission,
+  REVIEWED_GRANTS,
+  type ReviewedGrants,
+} from "../extensions/isolated/tier.js";
 import { ExtensionLifecycle } from "../extensions/lifecycle.js";
 import { ensureMigrated } from "../extensions/migrate-lock.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
@@ -173,8 +179,24 @@ export class KernelLifecycle
     // present exactly when its role is (checked at the start)
     @Optional() @Inject(WorkerRole) private readonly worker?: WorkerRole,
     @Optional() @Inject(GatewayRole) private readonly gateway?: GatewayRole,
+    /**
+     * The human-reviewed grant of an exact revision (plan task 1.3a provides it): admits a
+     * proofless official revision under pin-only (#1368). Absent until then, which keeps today's
+     * refusal.
+     */
+    @Optional() @Inject(REVIEWED_GRANTS) private readonly reviewedGrants?: ReviewedGrants,
   ) {
     this.config = configService.get();
+  }
+
+  /** Pin-only admission of proofless official revisions, once the reviewed-grant lookup exists. */
+  private pinOnlyAdmission(): PinOnlyAdmission | undefined {
+    const grants = this.reviewedGrants;
+    if (!grants) return undefined;
+    return {
+      mode: () => officialPublisherProofMode(this.kdb.db),
+      reviewedGrant: (revision) => grants.reviewedGrant(revision),
+    };
   }
 
   /** The kernel HTTP application (set up by `buildKernelApp` before `init()`). */
@@ -313,7 +335,13 @@ export class KernelLifecycle
       installs: {
         desired: () => this.installs.desired(),
         tier: (d, verifyBytes) =>
-          installedExtensionTier(d, () => this.manifest(), this.blobs, verifyBytes),
+          installedExtensionTier(
+            d,
+            () => this.manifest(),
+            this.blobs,
+            verifyBytes,
+            this.pinOnlyAdmission(),
+          ),
         sync: (d) =>
           syncPackage(cfg().extensionHost.dir, d.name, d.sha256, this.blobs, {
             maxBytes: cfg().packages.maxBytes,
