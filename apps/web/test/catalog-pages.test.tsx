@@ -1272,6 +1272,50 @@ describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
     expect(await bundleSwitch("en", "crm")).toBeTruthy();
   });
 
+  it("the switch and its confirmation name the extension by its plugin's display name, the id only in the facts", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        item({ displayName: { en: "CRM Suite", zh: "CRM 套件" } }),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+    });
+    await renderDetail({}, "extension");
+    const toggle = await screen.findByRole("switch", {
+      name: fill(en.plugins.extensionTab.status.switchLabel, { name: "CRM Suite" }),
+    });
+    const facts = screen.getByRole("region", { name: en.plugins.extensionTab.details.title });
+    expect(within(facts).getByText("crm", { exact: true })).toBeTruthy();
+    await userEvent.setup().click(toggle);
+    expect(
+      await screen.findByRole("dialog", {
+        name: fill(en.extensions.switchOff.title, { name: "CRM Suite" }),
+      }),
+    ).toBeTruthy();
+  });
+
+  it("a deployment extension's switch uses its display name", async () => {
+    stubApi({
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, {
+          extensions: [
+            {
+              ...EXT,
+              plugin: "dir-sso",
+              displayName: { en: "Directory sign-in", zh: "通讯录登录" },
+              catalogItem: null,
+              canonicalItemId: null,
+              pluginUsable: null,
+            },
+          ],
+        }),
+    });
+    await renderRouteWithCache("/plugins/extensions/dir-sso", lastStubRoutes(), { locale: "zh" });
+    expect(
+      await screen.findByRole("switch", {
+        name: fill(zh.plugins.extensionTab.status.switchLabel, { name: "通讯录登录" }),
+      }),
+    ).toBeTruthy();
+  });
+
   it("an extension several plugins ship has no tab here: the facts link to its own page", async () => {
     stubApi({
       [`GET ${ORG}/catalog/${ID}`]: () => item(),

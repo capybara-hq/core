@@ -170,6 +170,12 @@ function CatalogItemDetail({
   // The Extension tab belongs to the extension's one canonical plugin
   const canonical = own !== undefined && canonicalItemOf(own) === item.id;
   const active: PluginDetailTab = canonical ? tab : "overview";
+  // The switch, its confirmation and the head speak of the extension by a human name: its own
+  // display name, else its plugin's (the raw id stays in the details' Extension fact)
+  const named =
+    own === undefined || own.displayName != null || item.displayName === null
+      ? own
+      : { ...own, displayName: item.displayName };
   const name = displayNameOf(item, locale);
   const href = `/plugins/${encodeURIComponent(item.id)}`;
   // Unsaved org configuration on the Extension tab: a tab switch or a link out asks first
@@ -232,12 +238,12 @@ function CatalogItemDetail({
           }
         : {})}
     >
-      {active === "extension" && own !== undefined ? (
+      {active === "extension" && named !== undefined ? (
         <OrgExtensionTab
           orgId={orgId}
-          extension={own}
+          extension={named}
           label={extensionLabel(
-            { name: own.plugin, displayName: own.displayName },
+            { name: named.plugin, displayName: named.displayName },
             labelLocale(locale),
           )}
           superAdmin={superAdmin}
