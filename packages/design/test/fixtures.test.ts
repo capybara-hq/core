@@ -99,13 +99,13 @@ describe("@capybara-hq/design/fixtures", () => {
     expect(fixtures.NAV_FIXTURE.filter((n) => n.place === "brand").map((n) => n.id)).toEqual([
       "inbox",
     ]);
-    // More's fixed items (option B): Files first, then Channels, Plugins, Extensions, Evals, Settings;
+    // More's fixed items (option B): Files first, then Channels, Plugins (org admins; Extensions
+    // became its Extension tab), Evals, Settings;
     // agent templates are the Templates tab of Agents, no More item (ruling P4-14)
     expect(fixtures.NAV_FIXTURE.filter((n) => n.place === "more").map((n) => n.id)).toEqual([
       "files",
       "channels",
       "plugins",
-      "extensions",
       "evals",
       "settings",
     ]);

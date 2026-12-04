@@ -194,9 +194,11 @@ describe("界面位置 on /settings/appearance (组织设置 › 外观)", () =>
   });
 });
 
-describe("/extensions points to 外观", () => {
-  function extensionsApi() {
+describe("/plugins points to 外观", () => {
+  function pluginsApi() {
     return stubApi({
+      [`GET ${BASE}/catalog`]: () => json(200, { items: [] }),
+      [`GET ${BASE}/marketplaces/entries`]: () => json(200, { items: [] }),
       [`GET ${BASE}/extensions`]: () => json(200, { extensions: [] }),
       [`GET ${BASE}/file-previewers`]: () => json(200, { items: [] }),
       [`GET ${BASE}/extension-points`]: () => json(200, { points: [] }),
@@ -206,33 +208,28 @@ describe("/extensions points to 外观", () => {
     });
   }
 
-  for (const role of ["admin", "member"] as const) {
-    it(`an org ${role} finds one line with a link to 组织设置 › 外观, not the arrangement`, async () => {
-      resetNavigation("/extensions");
-      const calls = extensionsApi();
-      await renderRouteWithCache("/extensions", lastStubRoutes(), {
-        locale: "zh",
-        me: as(role),
-      });
-      const link = await screen.findByRole("link", { name: zh.extensions.arrangementLink });
-      expect(link.getAttribute("href")).toBe("/settings/appearance");
-      expect(screen.getByText(zh.extensions.arrangementPointer)).toBeTruthy();
-      expect(screen.queryByRole("region", { name: zh.uiArrangement.title })).toBeNull();
-      expect(screen.queryByRole("table", { name: zh.uiArrangement.replaceTitle })).toBeNull();
-      // the page no longer reads the arrangement
-      expect(calls.some((c) => c.url === `${BASE}/ui/arrangement`)).toBe(false);
-    });
-  }
+  it("an org admin finds one line with a link to 组织设置 › 外观, not the arrangement", async () => {
+    resetNavigation("/plugins");
+    const calls = pluginsApi();
+    await renderRouteWithCache("/plugins", lastStubRoutes(), { locale: "zh", me: as("admin") });
+    const link = await screen.findByRole("link", { name: zh.plugins.arrangementLink });
+    expect(link.getAttribute("href")).toBe("/settings/appearance");
+    expect(screen.getByText(zh.plugins.arrangementPointer)).toBeTruthy();
+    expect(screen.queryByRole("region", { name: zh.uiArrangement.title })).toBeNull();
+    expect(screen.queryByRole("table", { name: zh.uiArrangement.replaceTitle })).toBeNull();
+    // the page does not read the arrangement
+    expect(calls.some((c) => c.url === `${BASE}/ui/arrangement`)).toBe(false);
+  });
 
   it("a search hides the pointer", async () => {
-    resetNavigation("/extensions");
-    extensionsApi();
-    await renderRouteWithCache("/extensions", lastStubRoutes(), { me: as("admin") });
+    resetNavigation("/plugins");
+    pluginsApi();
+    await renderRouteWithCache("/plugins", lastStubRoutes(), { me: as("admin") });
     const user = userEvent.setup();
-    await screen.findByRole("link", { name: en.extensions.arrangementLink });
+    await screen.findByRole("link", { name: en.plugins.arrangementLink });
     await user.type(screen.getByRole("searchbox"), "x");
     await waitFor(() =>
-      expect(screen.queryByRole("link", { name: en.extensions.arrangementLink })).toBeNull(),
+      expect(screen.queryByRole("link", { name: en.plugins.arrangementLink })).toBeNull(),
     );
   });
 });

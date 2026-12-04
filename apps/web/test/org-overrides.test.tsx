@@ -1,5 +1,5 @@
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
-import { cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -7,7 +7,7 @@ import zh from "../messages/zh.json";
 import { keys } from "../src/lib/query/keys";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
-import { resetNavigation } from "./support/navigation";
+import { resetNavigation, router } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 
@@ -102,9 +102,7 @@ const COPY = {
 
 function routes(view: unknown, extra: Parameters<typeof stubApi>[0] = {}) {
   return stubApi({
-    [`GET ${BASE}/file-previewers`]: () => json(200, { items: [] }),
     [`GET ${BASE}/ui/arrangement`]: () => json(200, { slots: [] }),
-    [`GET ${BASE}/extension-points`]: () => json(200, { points: [] }),
     "GET /api/v1/auth/sources": () => json(200, { sources: [] }),
     [`GET ${BASE}/extensions`]: () => json(200, { extensions: [BAILIAN] }),
     [`GET ${OVERRIDES}`]: () => json(200, view),
@@ -112,8 +110,11 @@ function routes(view: unknown, extra: Parameters<typeof stubApi>[0] = {}) {
   });
 }
 
+/** The deployment extension's page on the Plugins surface: the Extension tab alone. */
+const PAGE = "/plugins/extensions/bailian";
+
 beforeEach(() => {
-  resetNavigation("/extensions");
+  resetNavigation(PAGE);
   window.history.replaceState(null, "", "/");
 });
 afterEach(() => {
@@ -121,16 +122,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** Opens the Extension tab; `sheet` is its Organization configuration section. */
 async function openSheet(locale: "zh" | "en" = "en") {
-  const name = locale === "zh" ? "百炼" : "Bailian";
-  await renderRouteWithCache("/extensions", lastStubRoutes(), { locale });
+  await renderRouteWithCache(PAGE, lastStubRoutes(), { locale });
   const user = userEvent.setup();
-  await user.click(await screen.findByText(name, { selector: ".cb-cell-title-name" }));
-  const sheet = await screen.findByRole("dialog", { name });
+  const sheet = await screen.findByRole("region", {
+    name: msgs[locale].plugins.extensionTab.config.title,
+  });
   return { user, sheet };
 }
 
-describe("the org form of a two-level extension config (Sheet)", () => {
+describe("the org form of a two-level extension config (Extension tab)", () => {
   it.each(["zh", "en"] as const)(
     "following: no read-only field, one form, a secret shows who holds it and no value (%s)",
     async (locale) => {
@@ -162,15 +164,19 @@ describe("the org form of a two-level extension config (Sheet)", () => {
     },
   );
 
-  it("the Sheet has no read-only field and no org-config section even when the view still lists one", async () => {
+  it("the tab has the status first, then the one org configuration form, no read-only field", async () => {
     routes(FOLLOWING);
     const { sheet } = await openSheet("en");
     await within(sheet).findByLabelText("baseUrl");
-    // the one form comes first, then the state: no second (org-config) form region
-    const headings = within(sheet)
-      .getAllByRole("heading", { level: 3 })
-      .map((h) => h.textContent);
-    expect(headings.slice(0, 2)).toEqual([en.extensions.overrides.title, en.extensions.stateTitle]);
+    const t = en.plugins.extensionTab;
+    // layout A: the switch's section, then the configuration, then the facts
+    expect(
+      screen
+        .getAllByRole("heading", { level: 2 })
+        .map((h) => h.textContent)
+        .filter((h) => h === t.status.title || h === t.config.title || h === t.details.title),
+    ).toEqual([t.status.title, t.config.title, t.details.title]);
+    expect(screen.getAllByRole("region", { name: t.config.title })).toHaveLength(1);
     for (const el of within(sheet).getAllByRole("textbox"))
       expect((el as HTMLInputElement).readOnly).toBe(false);
   });
@@ -200,7 +206,7 @@ describe("the org form of a two-level extension config (Sheet)", () => {
     expect(zh.admin.extensions.status.runningOrgsConfigure).toContain("运行中 · 组织需各自配置");
   });
 
-  it("the first edit says the org needs its own keys, and the empty secret is required in the same save", async () => {
+  it("saving the org copy: the first edit says the org needs its own keys, the empty secret is required in the same save, then the form shows the copy", async () => {
     const p = en.extensions.overrides;
     let view: unknown = FOLLOWING;
     const calls = routes(FOLLOWING, {
@@ -373,24 +379,31 @@ describe("the org form of a two-level extension config (Sheet)", () => {
     },
   );
 
-  it("a member's list: no overrides read, the state only", async () => {
-    const members = { ...BAILIAN, overrideState: undefined, needsConfig: false };
-    const calls = routes(FOLLOWING, {
-      [`GET ${BASE}/extensions`]: () => json(200, { extensions: [members] }),
+  it("a member gets the no-access state: no extensions or overrides read", async () => {
+    const calls = routes(FOLLOWING);
+    const { calls: server } = await renderRouteWithCache(PAGE, lastStubRoutes(), {
+      locale: "en",
+      me: MEMBER,
     });
-    await renderRouteWithCache("/extensions", lastStubRoutes(), { locale: "en", me: MEMBER });
-    await screen.findByText("Bailian", { selector: ".cb-cell-title-name" });
-    expect(calls.some((c) => c.url.endsWith("/overrides"))).toBe(false);
+    expect(await screen.findByText(en.roles.noAccess.title)).toBeTruthy();
+    for (const c of [...calls, ...server]) {
+      expect(c.url.endsWith("/overrides")).toBe(false);
+      expect(c.url).not.toBe(`${BASE}/extensions`);
+    }
   });
 
-  it("the kernel's needsConfig decides 待配置 and keeps the switch locked while off", async () => {
+  it("the kernel's needsConfig says the org configuration comes first, the switch stays usable", async () => {
     routes(FOLLOWING, {
       [`GET ${BASE}/extensions`]: () =>
         json(200, { extensions: [{ ...BAILIAN, enabled: false, needsConfig: true }] }),
     });
-    await renderRouteWithCache("/extensions", lastStubRoutes(), { locale: "en" });
-    const row = await screen.findByRole("row", { name: /Bailian/ });
-    expect(within(row).getByText(en.extensions.needsConfig)).toBeTruthy();
+    await renderRouteWithCache(PAGE, lastStubRoutes(), { locale: "en" });
+    expect(await screen.findByText(en.extensions.configFirstHint)).toBeTruthy();
+    const sw = screen.getByRole("switch", {
+      name: en.plugins.extensionTab.status.switchLabel.replace("{name}", "Bailian"),
+    }) as HTMLButtonElement;
+    expect(sw.disabled).toBe(false);
+    expect(sw.getAttribute("aria-checked")).toBe("false");
   });
 
   it("drawn from the kernel's schema: its labels, an optional secret stays optional ", async () => {
@@ -416,11 +429,12 @@ describe("the org form of a two-level extension config (Sheet)", () => {
   it("a refetch of an unchanged view keeps the typed draft", async () => {
     const p = en.extensions.overrides;
     const calls = routes(FOLLOWING);
-    await renderRouteWithCache("/extensions", lastStubRoutes(), { locale: "en" }).then(
+    await renderRouteWithCache(PAGE, lastStubRoutes(), { locale: "en" }).then(
       async ({ client }) => {
         const user = userEvent.setup();
-        await user.click(await screen.findByText("Bailian", { selector: ".cb-cell-title-name" }));
-        const sheet = await screen.findByRole("dialog", { name: "Bailian" });
+        const sheet = await screen.findByRole("region", {
+          name: en.plugins.extensionTab.config.title,
+        });
         const url = (await within(sheet).findByLabelText("baseUrl")) as HTMLInputElement;
         await user.type(url, "/v2");
         const reads = () => calls.filter((c) => c.method === "GET" && c.url.endsWith("/overrides"));
@@ -528,5 +542,90 @@ describe("the org form of a two-level extension config (Sheet)", () => {
     expect(bodyOf(calls.filter((c) => c.method === "PUT")[1])).toEqual({
       values: { apiKey: "sk-org-key-fixed", models: [{ id: "gpt-5" }] },
     });
+  });
+});
+
+describe("unsaved org configuration on /plugins/extensions/[name] (the leave guard)", () => {
+  const unload = () => {
+    const ev = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  };
+  const edit = async (user: ReturnType<typeof userEvent.setup>, sheet: HTMLElement) => {
+    const baseUrl = await within(sheet).findByLabelText("baseUrl");
+    await user.clear(baseUrl);
+    await user.type(baseUrl, "https://own.example");
+  };
+
+  it("beforeunload asks only while the form is dirty, and no longer after a save", async () => {
+    let view: unknown = FOLLOWING;
+    routes(FOLLOWING, {
+      [`GET ${OVERRIDES}`]: () => json(200, view),
+      [`PUT ${OVERRIDES}`]: () => {
+        view = COPY;
+        return json(200, COPY);
+      },
+    });
+    const { user, sheet } = await openSheet();
+    await within(sheet).findByLabelText("baseUrl");
+    expect(unload()).toBe(false);
+    await edit(user, sheet);
+    expect(unload()).toBe(true);
+    await user.type(within(sheet).getByLabelText(/^apiKey/), "sk-own");
+    await user.click(
+      within(sheet).getByRole("button", { name: en.extensions.overrides.saveLabel }),
+    );
+    expect(await within(sheet).findByText(en.extensions.overrides.ownConfig)).toBeTruthy();
+    await vi.waitFor(() => expect(unload()).toBe(false));
+  });
+
+  it("an in-app link is held while dirty, then followed after Discard", async () => {
+    routes(FOLLOWING);
+    const { user, sheet } = await openSheet();
+    await edit(user, sheet);
+    const a = document.createElement("a");
+    a.setAttribute("href", "/plugins");
+    a.textContent = "Plugins";
+    document.body.append(a);
+    try {
+      const ev = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+      act(() => {
+        a.dispatchEvent(ev);
+      });
+      expect(ev.defaultPrevented).toBe(true);
+      const dialog = await screen.findByRole("dialog", { name: en.leaveGuard.title });
+      expect(router.push).not.toHaveBeenCalled();
+      await user.click(within(dialog).getByRole("button", { name: en.leaveGuard.discard }));
+      expect(router.push).toHaveBeenCalledWith("/plugins");
+      expect(unload()).toBe(false);
+    } finally {
+      a.remove();
+    }
+  });
+
+  it("a form that goes away while dirty leaves no guard armed", async () => {
+    routes(FOLLOWING);
+    await renderRouteWithCache(PAGE, lastStubRoutes(), { locale: "en" }).then(
+      async ({ client }) => {
+        const user = userEvent.setup();
+        const sheet = await screen.findByRole("region", {
+          name: en.plugins.extensionTab.config.title,
+        });
+        await edit(user, sheet);
+        expect(unload()).toBe(true);
+        // the extension becomes unavailable: its configuration section is gone
+        act(() => {
+          client.setQueryData(keys.org("o1").orgExtensions(), {
+            extensions: [{ ...BAILIAN, available: false, reason: "failed" }],
+          });
+        });
+        await vi.waitFor(() =>
+          expect(
+            screen.queryByRole("region", { name: en.plugins.extensionTab.config.title }),
+          ).toBeNull(),
+        );
+        expect(unload()).toBe(false);
+      },
+    );
   });
 });

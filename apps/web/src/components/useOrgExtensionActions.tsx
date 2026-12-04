@@ -17,8 +17,8 @@ import { orgExtensionsQuery } from "../lib/query/channels";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import { useErrorMessage } from "../lib/use-error-message";
-import type { ToggleProblem } from "./OrgExtensionSheet";
 import { onStateOf, useOnStateLabel } from "./PluginSwitch";
+import type { ToggleProblem } from "./plugins/ExtensionTab";
 
 type Busy = "toggle" | "sync";
 
@@ -56,10 +56,11 @@ const strings = (raw: unknown[], key: string): string[] => [
 ];
 
 /**
- * What an org admin does with the org's extensions, shared by every page that lists them (the
- * Extensions page, Model services on `/settings/models`): each extension's row state (unavailable
- * with the kernel's reason, a refused switch, Needs config, on / platform / off), the switch, the
- * directory sync, and why a switch was refused (the Sheet opens for it via `onOpen`). The switch
+ * What an org admin does with the org's extensions, shared by every place that shows them (the
+ * Plugins surface's lists and Extension tab, Model services on `/settings/models`): each
+ * extension's row state (unavailable with the kernel's reason, a refused switch, Needs config, on /
+ * platform / off), the switch, the directory sync, and why a switch was refused (`onOpen` tells the
+ * page, which shows {@link OrgExtensionRow.problem}). The switch
  * starts or stops the extension only, never its plugin (extension switch spec 2026-12-02): switching
  * off asks first in {@link OrgExtensionActions.switchOffDialog} (one confirmation, no preview: the
  * plugin stays installed and its config is kept), switching on does not. A change also invalidates
@@ -75,7 +76,7 @@ export function useOrgExtensionActions({
   orgId: string;
   canEdit: boolean;
   extensions: readonly OrgExtension[];
-  /** Opens the extension's Sheet (a refusal is shown there). */
+  /** A switch of this extension was refused (its row's `problem` says why). */
   onOpen(plugin: string): void;
 }) {
   const t = useTranslations("extensions");
@@ -110,11 +111,13 @@ export function useOrgExtensionActions({
   const put = useAppMutation({
     fn: (v: { plugin: string; input: PutOrgExtensionInput }) =>
       putOrgExtension(orgId, v.plugin, v.input),
-    // (the catalog's view shows the plugin's state, which follows its extension's)
+    // (the catalog's view shows the plugin's state, which follows its extension's; the
+    // components and their capability projections follow the extension too)
     invalidates: () => [
       ...orgExtensionChangeKeys(orgId),
       keys.org(orgId).catalog(),
       keys.org(orgId).catalogItemsAll(),
+      keys.org(orgId).componentsAll(),
     ],
     onSuccess: (r) => onSaved(r.extension),
   });
@@ -197,9 +200,7 @@ export function useOrgExtensionActions({
     }
   }
 
-  /**
-   * Why a switch was refused, shown under the state in the extension's Sheet (opened for it).
-   */
+  /** Why a switch was refused, shown under the extension's switch. */
   function refused(row: OrgExtensionRow, e: unknown) {
     const plugin = row.ext.plugin;
     onOpen(plugin);
@@ -217,7 +218,7 @@ export function useOrgExtensionActions({
         message: errorMessage(e),
         extra: issueLines(e),
         // Refused by its plugin (stopped by the platform, not offered to this org, not installed
-        // here): link to the Plugins page to request or enable it
+        // here): the plugin's Overview requests or enables it
         catalog:
           e instanceof ApiClientError &&
           (e.code === "plugin.disabled" ||
@@ -240,16 +241,8 @@ export function useOrgExtensionActions({
     }
   }
 
-  /** The `OrgExtensionSheet` props the actions decide for `row` (the page adds the rest). */
-  const sheetProps = (row: OrgExtensionRow) => ({
-    extension: row.ext,
-    label: row.label,
-    state: row.state,
-    platform: row.platform,
-    unavailable: row.unavailable,
-    overrides: row.overrides,
-    needsConfig: row.needsConfig,
-    problem: row.problem,
+  /** What the actions decide for `row` besides its state: in flight, force-disable, sync. */
+  const rowProps = (row: OrgExtensionRow) => ({
     busy: busy[row.ext.plugin],
     onForceDisable: () => void request(row, false, true),
     onSync: () => void sync(row),
@@ -274,7 +267,7 @@ export function useOrgExtensionActions({
     busy,
     /** Switches on at once; switching off opens {@link switchOffDialog} first. */
     toggle: (row: OrgExtensionRow, enabled: boolean) => request(row, enabled),
-    sheetProps,
+    rowProps,
     switchOffDialog,
   };
 }
@@ -282,9 +275,9 @@ export function useOrgExtensionActions({
 export type OrgExtensionActions = ReturnType<typeof useOrgExtensionActions>;
 
 /**
- * The confirmation of switching one extension off (extension switch spec 2026-12-02 §3.4): the org
- * stops using what it provides, while its plugin stays installed and its config is kept. No
- * preview: nothing is removed.
+ * The confirmation of switching one extension off (extension switch spec 2026-12-02 §3.4, org
+ * usability spec copy table): the org loses what it provides, while its plugin stays installed and
+ * its settings are kept. No preview: nothing is removed. Shared by the Extension tab and Models.
  */
 function ExtensionSwitchOffDialog({
   name,

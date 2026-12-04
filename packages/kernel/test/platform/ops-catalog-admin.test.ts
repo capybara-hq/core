@@ -375,14 +375,30 @@ describe("platform extensions (super admin)", () => {
     const row = list.items.find((x) => x.id === "fake-connector");
     expect(row).toMatchObject({ id: "fake-connector", state: "enabled" });
     expect(Object.keys(row ?? {}).sort()).toEqual(
-      ["enabledOrgs", "id", "name", "required", "state", "version"].sort(),
+      [
+        "canonicalItemId",
+        "enabledOrgs",
+        "id",
+        "name",
+        "required",
+        "sourceItemIds",
+        "state",
+        "version",
+      ].sort(),
     );
+    // declared in the startup config: no source plugin
+    expect(row).toMatchObject({ canonicalItemId: null, sourceItemIds: [] });
     const got = (await run(
       "extensions.platform-get",
       { name: "fake-object-store" },
       ctxOf(env.rootId),
     )) as Record<string, unknown>;
-    expect(got).toMatchObject({ name: "fake-object-store", status: "enabled" });
+    expect(got).toMatchObject({
+      name: "fake-object-store",
+      status: "enabled",
+      canonicalItemId: null,
+      sourceItemIds: [],
+    });
     expect(got).not.toHaveProperty("reviewHash");
     // the deployment config's secret never appears
     expect(JSON.stringify(got)).not.toContain('secretAccessKey":"');

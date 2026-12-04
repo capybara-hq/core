@@ -30,6 +30,7 @@ import { createChannel, type InboundMode, type UnboundPolicy } from "../../../..
 import { extensionLabel, labelLocale } from "../../../../lib/extension-label";
 import { provides } from "../../../../lib/extensions";
 import type { ConfigIssue } from "../../../../lib/json-schema";
+import { extensionHref } from "../../../../lib/plugin-surface";
 import { agentsQuery } from "../../../../lib/query/agents";
 import {
   channelGuideRefQuery,
@@ -133,8 +134,9 @@ function NewChannel({
   const enabled = channels.filter((p) => p.enabled);
   if (enabled.length === 0) {
     // Nothing to create: say what is missing and who acts (#1226). A channel extension the org
-    // has but keeps off is switched on in Extensions; none at all means the platform has no channel
-    // plugin yet, which only a super admin can import (from the plugin market).
+    // has but keeps off is switched on on its Extension tab of Plugins (the list when several);
+    // none at all means the platform has no channel plugin yet, which only a super admin can
+    // import (from the plugin market).
     const empty =
       channels.length > 0
         ? {
@@ -142,7 +144,7 @@ function NewChannel({
             action: {
               label: t("form.openExtensions"),
               variant: "primary" as const,
-              href: "/extensions",
+              href: channels.length === 1 && channels[0] ? extensionHref(channels[0]) : "/plugins",
             },
           }
         : superAdmin

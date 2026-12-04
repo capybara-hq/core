@@ -338,17 +338,18 @@ function orgRoutes(state: "following" | "copy", extra: Record<string, (c: Call) 
 
 describe("/settings/models: the org's catalog", () => {
   it.each(["zh", "en"] as const)(
-    "the detail header opens the provider’s configuration (%s)",
+    "the detail header links to the provider's Extension tab for its configuration (%s)",
     async (locale) => {
       orgRoutes("following");
       await renderRouteWithCache("/settings/models/alpha", lastStubRoutes(), { locale });
       const m = locale === "zh" ? zh : en;
       const banner = within(screen.getByRole("banner"));
       expect(banner.getByText("alpha · v1.0.0")).toBeTruthy();
-      await userEvent
-        .setup()
-        .click(banner.getByRole("button", { name: m.models.org.providers.configure }));
-      expect(await screen.findByRole("dialog", { name: "alpha" })).toBeTruthy();
+      // configuration lives on the Plugins surface (no canonical plugin here: its own page)
+      expect(
+        banner.getByRole("link", { name: m.models.org.providers.configure }).getAttribute("href"),
+      ).toBe("/plugins/extensions/alpha");
+      expect(screen.queryByRole("dialog")).toBeNull();
     },
   );
 

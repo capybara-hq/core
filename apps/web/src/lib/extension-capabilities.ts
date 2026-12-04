@@ -2,8 +2,9 @@ import type { PermissionGroup } from "./extensions";
 
 /**
  * What an extension can do, read from its permission groups (`provides` and the `tools` / `ui`
- * categories), and the 扩展 pages' tabs by capability (workspace `/extensions` and the admin
- * console's `/admin/extensions`). This module is the one place that maps extension points to tabs.
+ * categories), and the admin console's Extensions page tabs by capability (`/admin/extensions`);
+ * the Plugins surface's Extension tab names capabilities with the same labels. This module is the
+ * one place that maps extension points to tabs.
  *
  * - A tab per kind of capability: 模型, 网页, 连接器, 沙箱, 存储, and 工具与界面.
  * - An extension that provides points of two tabs is in both; in 全部 it is one row. Under a tab

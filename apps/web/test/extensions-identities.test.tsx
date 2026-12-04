@@ -1,12 +1,12 @@
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
-import { act, cleanup, screen, within } from "@testing-library/react";
+import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, lastStubRoutes, noContent, stubApi } from "./support/api";
-import { resetNavigation } from "./support/navigation";
+import { resetNavigation, router } from "./support/navigation";
 import { ORG_SETTINGS, orgSettingsReply } from "./support/org-settings";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
@@ -96,8 +96,7 @@ const CORE = {
 };
 
 beforeEach(() => {
-  resetNavigation("/extensions");
-  // The tab is written to the URL (`?tab=`): every test starts on a clean one.
+  resetNavigation("/plugins");
   window.history.replaceState(null, "", "/");
 });
 afterEach(() => {
@@ -105,209 +104,58 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** A web extension providing both web points: in 网页 once. */
-const JINA = {
-  ...CORE,
-  plugin: "jina",
-  displayName: { zh: "Jina", en: "Jina" },
-  enabled: false,
-  permissions: [
-    {
-      category: "provides",
-      sensitive: false,
-      items: ["web-search@1", "web-fetch@1"],
-      entries: [
-        { value: "web-search@1", sensitive: false },
-        { value: "web-fetch@1", sensitive: false },
-      ],
-    },
-  ],
-  provides: ["web-search@1", "web-fetch@1"],
-};
-/** Spans two tabs: a model provider and a sandbox, plus agent tools. */
-const DUO = {
-  ...CORE,
-  plugin: "duo",
-  enabled: true,
-  permissions: [
-    {
-      category: "provides",
-      sensitive: false,
-      items: ["model-provider@2", "device-provider@1"],
-      entries: [
-        { value: "model-provider@2", sensitive: false },
-        { value: "device-provider@1", sensitive: false },
-      ],
-    },
-    {
-      category: "tools",
-      sensitive: true,
-      items: ["run"],
-      entries: [{ value: "run", sensitive: true, reason: "tools" }],
-    },
-  ],
-  provides: ["model-provider@2", "device-provider@1"],
-};
-
 const isDisabled = (el: HTMLElement) =>
   el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true";
-/** The table's rows (the header row left out), as their first cell's name. */
-const rowNames = () =>
-  screen
-    .getAllByRole("row")
-    .slice(1)
-    .map((r) => r.querySelector(".cb-cell-title-name")?.textContent);
-/** Opens an extension's Sheet by clicking its row (its name). */
-async function openSheet(user: ReturnType<typeof userEvent.setup>, name: string) {
-  await user.click(await screen.findByText(name, { selector: ".cb-cell-title-name" }));
-  return screen.findByRole("dialog", { name });
+
+/** A deployment extension's page (no canonical plugin): the Extension tab's content alone. */
+const PAGE = (plugin = "fake-im") => `/plugins/extensions/${plugin}`;
+async function renderTab(locale: "zh" | "en" = "en", plugin = "fake-im", me?: Me) {
+  resetNavigation(PAGE(plugin));
+  await renderRouteWithCache(PAGE(plugin), lastStubRoutes(), { locale, ...(me ? { me } : {}) });
+  return screen.findByRole("region", { name: msgs[locale].plugins.extensionTab.status.title });
 }
 
-describe("/extensions (ListPage + DataTable by capability, details in a Sheet)", () => {
+describe("the Extension tab (switch, org configuration, details)", () => {
   it.each(["zh", "en"] as const)(
-    "tabs carry counts; an extension spanning two tabs is in both and once in 全部; Jina once in 网页 (%s)",
+    "the switch section first, then the org configuration, then the details with the permissions folded into one line (%s)",
     async (locale) => {
       const m = msgs[locale].extensions;
-      api({
-        [`GET ${BASE}/extensions`]: () => json(200, { extensions: [FAKE_IM_SET, CORE, JINA, DUO] }),
-      });
-      const { container } = await renderRouteWithCache("/extensions", lastStubRoutes(), {
-        locale,
-      });
-      expect(container.querySelector('[data-template="ListPage"]')).not.toBeNull();
-      const tabs = screen.getByRole("tablist");
-      const tab = (id: keyof typeof m.tabs) =>
-        within(tabs).getByRole("tab", { name: new RegExp(`^${m.tabs[id]}`) });
-      for (const [id, n] of [
-        ["all", 4],
-        ["model", 1],
-        ["web", 1],
-        ["connector", 0],
-        ["deviceProvider", 1],
-        ["storage", 0],
-        // fake-im (channel, directory, tools) and core-dir (an unknown point) fall to the catch-all
-        ["tools", 2],
-      ] as const) {
-        expect(tab(id).textContent).toContain(String(n));
-      }
-      expect(rowNames()).toHaveLength(4);
-      // In 全部 duo shows everything it can do
-      const duo = screen.getByRole("row", { name: /duo/ });
-      expect(duo.textContent).toContain(m.capability.model);
-      expect(duo.textContent).toContain(m.capability.deviceProvider);
-      expect(duo.textContent).toContain(m.capability.tools);
-      const user = userEvent.setup();
-      // Under 沙箱 its row shows only what it provides there
-      await user.click(tab("deviceProvider"));
-      expect(rowNames()).toEqual(["duo"]);
-      const sandboxRow = screen.getByRole("row", { name: /duo/ });
-      expect(sandboxRow.textContent).toContain(m.capability.deviceProvider);
-      expect(sandboxRow.textContent).not.toContain(m.capability.model);
-      expect(window.location.search).toBe("?tab=deviceProvider");
-      await user.click(tab("model"));
-      expect(rowNames()).toEqual(["duo"]);
-      await user.click(tab("web"));
-      expect(rowNames()).toEqual(["Jina"]);
-      const jina = screen.getByRole("row", { name: /Jina/ });
-      expect(jina.textContent).toContain(m.capability.webSearch);
-      expect(jina.textContent).toContain(m.capability.webFetch);
-      await user.click(tab("connector"));
-      expect(screen.getByText(m.emptyTab)).toBeTruthy();
-      await user.click(tab("all"));
-      expect(window.location.search).toBe("");
-    },
-  );
-
-  it("?tab= opens that tab; search filters by name and id", async () => {
-    api({
-      [`GET ${BASE}/extensions`]: () => json(200, { extensions: [FAKE_IM_SET, CORE, JINA, DUO] }),
-    });
-    resetNavigation("/extensions?tab=tools");
-    await renderRouteWithCache("/extensions?tab=tools", lastStubRoutes());
-    expect(screen.getByRole("tab", { selected: true }).textContent).toContain(
-      en.extensions.tabs.tools,
-    );
-    expect(rowNames().sort()).toEqual(["core-dir", "fake-im"]);
-    const user = userEvent.setup();
-    await user.type(screen.getByRole("searchbox", { name: en.extensions.search }), "core");
-    expect(rowNames()).toEqual(["core-dir"]);
-  });
-
-  it("the tab follows the address: a link to the bare page while 工具与界面 is open goes back to 全部", async () => {
-    api({
-      [`GET ${BASE}/extensions`]: () => json(200, { extensions: [FAKE_IM_SET, CORE, JINA, DUO] }),
-    });
-    resetNavigation("/extensions");
-    window.history.replaceState(null, "", "/extensions");
-    const { navigate } = await renderRouteWithCache("/extensions", lastStubRoutes());
-    await userEvent
-      .setup()
-      .click(screen.getByRole("tab", { name: new RegExp(`^${en.extensions.tabs.tools}`) }));
-    expect(window.location.search).toBe("?tab=tools");
-    expect(rowNames().sort()).toEqual(["core-dir", "fake-im"]);
-    // the sidebar's 扩展: Next moves the address to the bare page and renders it again
-    window.history.replaceState(null, "", "/extensions");
-    await act(async () => navigate("/extensions"));
-    expect(screen.getByRole("tab", { selected: true }).textContent).toContain(
-      en.extensions.tabs.all,
-    );
-    expect(rowNames()).toHaveLength(4);
-  });
-
-  it("sorting: needs attention (待配置) first, then on, then off or unavailable, by name", async () => {
-    const m = zh.extensions;
-    api({
-      [`GET ${BASE}/extensions`]: () =>
-        json(200, {
-          extensions: [
-            { ...CORE, plugin: "zeta-off", enabled: false },
-            { ...CORE, plugin: "beta-on" },
-            { ...CORE, plugin: "gone", available: false },
-            FAKE_IM,
-            { ...CORE, plugin: "alpha-on" },
-            { ...CORE, plugin: "alpha-off", enabled: false },
-          ],
-        }),
-    });
-    await renderRouteWithCache("/extensions", lastStubRoutes(), { locale: "zh" });
-    expect(rowNames()).toEqual(["fake-im", "alpha-on", "beta-on", "alpha-off", "gone", "zeta-off"]);
-    const fakeIm = screen.getByRole("row", { name: /fake-im/ });
-    expect(within(fakeIm).getByText(m.needsConfig).getAttribute("data-tone")).toBe("warn");
-  });
-
-  it.each(["zh", "en"] as const)(
-    "a row opens its Sheet: the overrides form on top, the state, the permissions folded into one line (%s)",
-    async (locale) => {
-      const m = msgs[locale].extensions;
+      const p = msgs[locale].plugins.extensionTab;
       api({
         [`GET ${BASE}/extensions`]: () => json(200, { extensions: [FAKE_IM_SET, CORE] }),
       });
-      await renderRouteWithCache("/extensions", lastStubRoutes(), { locale });
-      const user = userEvent.setup();
-      const sheet = await openSheet(user, "fake-im");
-      expect(await within(sheet).findByRole("textbox", { name: /^url/ })).toBeTruthy();
+      const status = await renderTab(locale);
       expect(
-        within(sheet).getByRole("button", { name: msgs[locale].extensions.overrides.saveLabel }),
+        within(status).getByRole("switch", {
+          name: fill(p.status.switchLabel.replace("{name}", "{plugin}")),
+        }),
       ).toBeTruthy();
-      // The regions in order (spec §6.7): Config, Status, Permissions; no status line on a valid
-      // config
-      expect(
-        within(sheet)
-          .getAllByRole("heading", { level: 3 })
-          .map((h) => h.textContent),
-      ).toEqual([m.overrides.title, m.stateTitle, m.permissions]);
-      expect(sheet.querySelector('[data-part="callout"]')).toBeNull();
+      const config = screen.getByRole("region", { name: p.config.title });
+      expect(await within(config).findByRole("textbox", { name: /^url/ })).toBeTruthy();
+      expect(within(config).getByRole("button", { name: m.overrides.saveLabel })).toBeTruthy();
+      // Layout A: the controls first, the facts after
+      expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(
+        expect.arrayContaining([p.status.title, p.config.title, p.details.title]),
+      );
+      const order = screen
+        .getAllByRole("heading", { level: 2 })
+        .map((h) => h.textContent)
+        .filter((t) => [p.status.title, p.config.title, p.details.title].includes(t ?? ""));
+      expect(order).toEqual([p.status.title, p.config.title, p.details.title]);
+      // a valid config: no notice
+      expect(within(status).queryByText(m.configFirstHint)).toBeNull();
+      const details = screen.getByRole("region", { name: p.details.title });
+      expect(details.textContent).toContain(m.capability.channel);
+      expect(details.textContent).toContain(m.capability.directory);
       // Folded: one line with the categories' counts and the 「敏感」 mark
-      const summary = within(sheet).getByRole("button", { expanded: false });
+      const summary = within(details).getByRole("button", { expanded: false });
       expect(summary.textContent).toContain(`${m.category.secrets} 1`);
       expect(summary.textContent).toContain(`${m.category.tools} 1`);
       expect(summary.textContent).toContain(m.sensitive);
-      // neither region repeats its heading: no 状态 key, no 权限 word in the folded line
-      expect(within(sheet).queryByText(m.stateTitle, { selector: "dt" })).toBeNull();
-      expect(summary.textContent?.includes(m.permissions)).toBe(false);
-      expect(within(sheet).queryByRole("region", { name: fill(m.permissionsLabel) })).toBeNull();
+      expect(within(details).queryByRole("region", { name: fill(m.permissionsLabel) })).toBeNull();
+      const user = userEvent.setup();
       await user.click(summary);
-      const perms = within(sheet).getByRole("region", { name: fill(m.permissionsLabel) });
+      const perms = within(details).getByRole("region", { name: fill(m.permissionsLabel) });
       expect(within(perms).getAllByText(m.sensitive)).toHaveLength(2);
       // Only the 「敏感」 mark is yellow; a sensitive item is the plain muted list colour.
       expect(within(perms).getByText("· post_announcement").getAttribute("data-tone")).toBe(
@@ -316,16 +164,13 @@ describe("/extensions (ListPage + DataTable by capability, details in a Sheet)",
       for (const mark of within(perms).getAllByText(m.sensitive)) {
         expect(mark.getAttribute("data-tone")).toBe("warn");
       }
-      expect(within(perms).getByText("· channel@1").getAttribute("data-tone")).toBe("muted");
-      // One box (acceptance item AB): a row per category in the Sheet, never a card
       expect(within(perms).getByRole("group", { name: m.category.tools })).toBeTruthy();
-      expect(sheet.querySelector('[data-part="card"]')).toBeNull();
       expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     },
   );
 
   it.each(["zh", "en"] as const)(
-    "the row's switch PUTs enabled without opening the Sheet; then 立即同步 is in the Sheet (%s)",
+    "switching on PUTs enabled at once; then 立即同步 is in the switch section (%s)",
     async (locale) => {
       const m = msgs[locale].extensions;
       const calls = api({
@@ -334,75 +179,18 @@ describe("/extensions (ListPage + DataTable by capability, details in a Sheet)",
           json(200, { extension: { ...FAKE_IM_SET, ...(bodyOf(c) as object) } }),
         [`POST ${BASE}/extensions/fake-im/directory/sync`]: () => json(202, { jobId: "j1" }),
       });
-      await renderRouteWithCache("/extensions", lastStubRoutes(), { locale });
+      const status = await renderTab(locale);
+      expect(within(status).queryByRole("button", { name: fill(m.syncLabel) })).toBeNull();
       const user = userEvent.setup();
-      await user.click(screen.getByRole("switch", { name: fill(m.enableLabel) }));
+      await user.click(within(status).getByRole("switch"));
       await vi.waitFor(() =>
         expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({ enabled: true }),
       );
       expect(await screen.findByText(fill(m.enabledToast))).toBeTruthy();
       expect(screen.queryByRole("dialog")).toBeNull();
-      const sheet = await openSheet(user, "fake-im");
-      await user.click(within(sheet).getByRole("button", { name: fill(m.syncLabel) }));
+      await user.click(await within(status).findByRole("button", { name: fill(m.syncLabel) }));
       expect(await screen.findByText(m.syncStarted)).toBeTruthy();
       expect(calls.some((c) => c.method === "POST")).toBe(true);
-    },
-  );
-
-  it.each(["zh", "en"] as const)(
-    "a member reads the same list: tabs and chips from `provides`, states, no switch; the Sheet has no config or permissions (%s)",
-    async (locale) => {
-      const m = msgs[locale].extensions;
-      const member = ({ overrideState: _o, permissions: _p, ...rest }: typeof FAKE_IM) => ({
-        ...rest,
-        needsConfig: false,
-      });
-      const calls = api({
-        [`GET ${BASE}/extensions`]: () =>
-          json(200, {
-            extensions: [
-              { ...member(FAKE_IM), provides: ["channel@1", "directory@1"] },
-              {
-                ...member(FAKE_IM),
-                plugin: "jina",
-                enabled: true,
-                provides: ["web-search@1", "web-fetch@1"],
-              },
-            ],
-          }),
-      });
-      await renderRouteWithCache("/extensions", lastStubRoutes(), { locale, me: MEMBER });
-      expect(await screen.findByText(m.disabled)).toBeTruthy();
-      expect(screen.getByText(msgs[locale].plugins.state.on)).toBeTruthy();
-      expect(screen.queryByRole("switch")).toBeNull();
-      const tabs = screen.getByRole("tablist");
-      const tab = (id: keyof typeof m.tabs) =>
-        within(tabs).getByRole("tab", { name: new RegExp(`^${m.tabs[id]}`) });
-      expect(tab("all").textContent).toContain("2");
-      expect(tab("web").textContent).toContain("1");
-      expect(tab("tools").textContent).toContain("1");
-      const jina = screen.getByRole("row", { name: /jina/ });
-      expect(jina.textContent).toContain(m.capability.webSearch);
-      expect(jina.textContent).toContain(m.capability.webFetch);
-      expect(screen.getByRole("row", { name: /fake-im/ }).textContent).toContain(
-        m.capability.channel,
-      );
-      const user = userEvent.setup();
-      await user.click(tab("web"));
-      expect(rowNames()).toEqual(["jina"]);
-      await user.click(tab("all"));
-      const sheet = await openSheet(user, "fake-im");
-      // A member's Sheet: the 状态 region only (no config, no permissions)
-      expect(
-        within(sheet)
-          .getAllByRole("heading", { level: 3 })
-          .map((h) => h.textContent),
-      ).toEqual([m.stateTitle]);
-      expect(within(sheet).getByText(m.capabilitiesTitle)).toBeTruthy();
-      expect(within(sheet).getByText(new RegExp(m.capability.directory))).toBeTruthy();
-      expect(within(sheet).queryByText(m.permissions)).toBeNull();
-      expect(within(sheet).queryByRole("textbox")).toBeNull();
-      expect(calls.some((c) => String(c.url).includes("file-previewers"))).toBe(false);
     },
   );
 
@@ -418,36 +206,33 @@ describe("/extensions (ListPage + DataTable by capability, details in a Sheet)",
                 ...FAKE_IM,
                 enabled: true,
                 configurable: false,
-                secrets: [],
                 permissions: [],
                 available: false,
               },
             ],
           }),
       });
-      await renderRouteWithCache("/extensions", lastStubRoutes(), { locale });
-      const toggle = await screen.findByRole("switch", { name: fill(m.enableLabel) });
+      const status = await renderTab(locale);
+      const toggle = within(status).getByRole("switch");
       expect(isDisabled(toggle)).toBe(true);
-      // A state, not a badge: attention text (warn), never orange.
-      const state = screen.getByText(m.unavailable);
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      // A state, not a badge: attention text (warn)
+      const state = within(status).getByText(m.unavailable);
       expect(state.closest(".cb-badge")).toBeNull();
       expect(state.getAttribute("data-tone")).toBe("warn");
-      // The state and the switch take their content's width, never an ellipsis (F13).
-      expect(state.closest("td")?.getAttribute("data-fit")).toBe("true");
-      expect(toggle.closest("td")?.getAttribute("data-fit")).toBe("true");
-      const user = userEvent.setup();
-      await user.click(toggle);
+      expect(within(status).getByText(m.unavailableHint)).toBeTruthy();
+      await userEvent.setup().click(toggle);
       expect(calls.some((c) => c.method === "PUT")).toBe(false);
-      const sheet = await openSheet(user, "fake-im");
-      expect(within(sheet).getByText(m.unavailableHint)).toBeTruthy();
-      expect(within(sheet).queryByRole("button", { name: fill(m.syncLabel) })).toBeNull();
+      expect(within(status).queryByRole("button", { name: fill(m.syncLabel) })).toBeNull();
+      expect(
+        screen.queryByRole("region", { name: msgs[locale].plugins.extensionTab.config.title }),
+      ).toBeNull();
     },
   );
 
   it.each(["zh", "en"] as const)(
     "a required bootstrap plugin: the switch is read-only (always on) with a note, no PUT (%s)",
     async (locale) => {
-      const m = msgs[locale].extensions;
       const calls = api({
         [`GET ${BASE}/extensions`]: () =>
           json(200, {
@@ -456,58 +241,25 @@ describe("/extensions (ListPage + DataTable by capability, details in a Sheet)",
                 ...FAKE_IM,
                 enabled: true,
                 configurable: false,
-                secrets: [],
                 permissions: [],
                 provides: [],
                 required: true,
                 needsConfig: false,
+                overrideState: "none",
               },
             ],
           }),
       });
-      await renderRouteWithCache("/extensions", lastStubRoutes(), { locale });
-      const toggle = await screen.findByRole("switch", { name: fill(m.enableLabel) });
+      const status = await renderTab(locale);
+      const toggle = within(status).getByRole("switch");
       expect(isDisabled(toggle)).toBe(true);
-      // On in every org: 已启用 · 平台统一 with the hint, no badge
-      const state = screen.getByText(msgs[locale].plugins.state.platform);
-      expect(state.closest(".cb-badge")).toBeNull();
-      const user = userEvent.setup();
-      await user.click(toggle);
+      expect(within(status).getByText(msgs[locale].plugins.extensionTab.required)).toBeTruthy();
+      await userEvent.setup().click(toggle);
       expect(calls.some((c) => c.method === "PUT")).toBe(false);
-      const sheet = await openSheet(user, "fake-im");
-      expect(within(sheet).getByText(m.platformHint)).toBeTruthy();
     },
   );
 
-  it("on states read as on the plugins page: a builtin plugin's extension is 已启用 · 平台统一, an `all` one 平台默认启用 (#1226)", async () => {
-    api({
-      [`GET ${BASE}/extensions`]: () =>
-        json(200, {
-          extensions: [
-            // a builtin plugin's extension: locked on by its plugin, not required
-            {
-              ...FAKE_IM_SET,
-              enabled: true,
-              required: false,
-              switchable: false,
-              catalogItem: { itemId: "i1", scope: "all" },
-            },
-            { ...CORE, switchable: true, catalogItem: { itemId: "i2", scope: "all" } },
-          ],
-        }),
-    });
-    await renderRouteWithCache("/extensions", lastStubRoutes(), { locale: "zh" });
-    const rowOf = async (name: string) =>
-      (await screen.findByText(name, { selector: ".cb-cell-title-name" })).closest(
-        "tr",
-      ) as HTMLElement;
-    expect(within(await rowOf("fake-im")).getByText(zh.plugins.state.platform)).toBeTruthy();
-    expect(
-      within(await rowOf("core-dir")).getByText(zh.plugins.state.platformDefault),
-    ).toBeTruthy();
-  });
-
-  it("missing dependency (extension.dependency_missing): the Sheet opens with the missing points", async () => {
+  it("missing dependency (extension.dependency_missing): the switch section shows the missing points", async () => {
     api({
       [`GET ${BASE}/extensions`]: () => json(200, { extensions: [FAKE_IM_SET] }),
       [`PUT ${BASE}/extensions/fake-im`]: () =>
@@ -519,23 +271,16 @@ describe("/extensions (ListPage + DataTable by capability, details in a Sheet)",
           },
         }),
     });
-    await renderRouteWithCache("/extensions", lastStubRoutes());
-    await userEvent.setup().click(await screen.findByRole("switch", { name: "Enable fake-im" }));
-    const sheet = await screen.findByRole("dialog", { name: "fake-im" });
-    const alert = await within(sheet).findByRole("alert");
+    const status = await renderTab();
+    await userEvent.setup().click(within(status).getByRole("switch"));
+    const alert = await within(status).findByRole("alert");
     expect(alert.textContent).toContain(en.extensions.dependencyMissing);
     expect(alert.textContent).toContain("knowledge@1");
-    // The refused switch needs attention: its row says so and sorts first
-    const row = screen.getByRole("row", { name: /fake-im/ });
-    expect(within(row).getByText(en.extensions.enableFailed).getAttribute("data-tone")).toBe(
-      "fail",
-    );
   });
 
   it("still has dependents (extension.has_dependents): lists them and offers a forced disable", async () => {
     const calls = api({
       [`GET ${BASE}/extensions`]: () => json(200, { extensions: [CORE] }),
-      [`GET ${BASE}/extensions/core-dir/tools`]: () => json(200, { tools: [] }),
       [`PUT ${BASE}/extensions/core-dir`]: (c) =>
         (bodyOf(c) as { force?: boolean }).force
           ? json(200, { extension: { ...CORE, enabled: false } })
@@ -550,20 +295,21 @@ describe("/extensions (ListPage + DataTable by capability, details in a Sheet)",
               },
             }),
     });
-    await renderRouteWithCache("/extensions", lastStubRoutes(), { locale: "zh" });
+    const status = await renderTab("zh", "core-dir");
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("switch", { name: "启用 core-dir" }));
-    const ask = (name = zh.extensions.switchOff.title.replace("{name}", "core-dir")) =>
-      screen.findByRole("dialog", { name });
+    await user.click(within(status).getByRole("switch"));
+    const ask = () =>
+      screen.findByRole("dialog", {
+        name: zh.extensions.switchOff.title.replace("{name}", "core-dir"),
+      });
     await user.click(
       within(await ask()).getByRole("button", { name: zh.extensions.switchOff.confirm }),
     );
-    const sheet = await screen.findByRole("dialog", { name: "core-dir" });
-    const alert = await within(sheet).findByRole("alert");
+    const alert = await within(status).findByRole("alert");
     expect(alert.textContent).toContain(zh.extensions.hasDependents);
     expect(alert.textContent).toContain("fake-im");
     expect(alert.textContent).toContain("lark");
-    await user.click(within(sheet).getByRole("button", { name: zh.extensions.forceDisable }));
+    await user.click(within(status).getByRole("button", { name: zh.extensions.forceDisable }));
     // the forced disable asks first too
     await user.click(
       within(await ask()).getByRole("button", { name: zh.extensions.switchOff.confirm }),
@@ -577,7 +323,7 @@ describe("/extensions (ListPage + DataTable by capability, details in a Sheet)",
   });
 
   it.each(["zh", "en"] as const)(
-    "off with the effective config invalid: 待配置, the switch is on offer and stays 待配置 once on; the Sheet says to configure (%s)",
+    "off with the effective config invalid: the switch is on offer; the section says to fill in the org configuration below (%s)",
     async (locale) => {
       const m = msgs[locale].extensions;
       const calls = api({
@@ -585,98 +331,52 @@ describe("/extensions (ListPage + DataTable by capability, details in a Sheet)",
         [`PUT ${BASE}/extensions/fake-im`]: () =>
           json(200, { extension: { ...FAKE_IM, enabled: true } }),
       });
-      await renderRouteWithCache("/extensions", lastStubRoutes(), { locale });
-      const toggle = await screen.findByRole("switch", { name: fill(m.enableLabel) });
-      // switch on, then configure: as on the Plugins page and the kernel route
+      const status = await renderTab(locale);
+      const toggle = within(status).getByRole("switch");
+      // switch on, then configure: as on the plugin's switch and the kernel route
       expect(isDisabled(toggle)).toBe(false);
-      expect(screen.getByText(m.needsConfig)).toBeTruthy();
+      expect(within(status).getByText(m.configFirstHint).getAttribute("data-tone")).toBe("warn");
       const user = userEvent.setup();
       await user.click(toggle);
       await vi.waitFor(() =>
         expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({ enabled: true }),
       );
       await vi.waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
-      // on, but still waiting for its config: the state says so
-      expect(screen.getByText(m.needsConfig)).toBeTruthy();
-      const sheet = await openSheet(user, "fake-im");
-      const notice = within(sheet).getByText(m.configFirstHint);
-      expect(notice.closest('[data-part="callout"]')?.getAttribute("data-tone")).toBe("warn");
+      // on, but still waiting for its config: the line stays
+      expect(within(status).getByText(m.configFirstHint)).toBeTruthy();
       // One form, no save-and-enable: the overrides form has its own save
-      expect(await within(sheet).findByRole("textbox", { name: /^url/ })).toBeTruthy();
-      expect(within(sheet).getAllByRole("button", { name: m.overrides.saveLabel })).toHaveLength(1);
-    },
-  );
-
-  it.each([
-    ["admin", true],
-    ["member", false],
-  ] as const)(
-    "a needs-config row for an org %s: 待配置 + 配置, or 待管理员配置 alone",
-    async (_role, admin) => {
-      const m = zh.extensions;
-      api({ [`GET ${BASE}/extensions`]: () => json(200, { extensions: [FAKE_IM, CORE] }) });
-      await renderRouteWithCache("/extensions", lastStubRoutes(), {
-        locale: "zh",
-        ...(admin ? {} : { me: MEMBER }),
+      const config = screen.getByRole("region", {
+        name: msgs[locale].plugins.extensionTab.config.title,
       });
-      const row = await screen.findByRole("row", { name: /fake-im/ });
-      const core = screen.getByRole("row", { name: /core-dir/ });
-      expect(within(core).queryByRole("button", { name: m.configure })).toBeNull();
-      if (admin) {
-        expect(within(row).getByText(m.needsConfig)).toBeTruthy();
-        const configure = within(row).getByRole("button", { name: m.configure });
-        expect(configure.getAttribute("data-no-open")).toBe("true");
-        configure.focus();
-        await userEvent.setup().keyboard("{Enter}");
-        expect(await screen.findByRole("dialog", { name: "fake-im" })).toBeTruthy();
-      } else {
-        expect(within(row).getByText(m.needsAdmin)).toBeTruthy();
-        expect(within(row).queryByText(m.needsConfig)).toBeNull();
-        expect(within(row).queryByRole("button")).toBeNull();
-      }
+      expect(await within(config).findByRole("textbox", { name: /^url/ })).toBeTruthy();
+      expect(screen.getAllByRole("button", { name: m.overrides.saveLabel })).toHaveLength(1);
     },
   );
 
-  it("on with the effective config invalid and a copy to fill in: the Sheet says so", async () => {
-    api({
-      [`GET ${BASE}/extensions`]: () => json(200, { extensions: [{ ...FAKE_IM, enabled: true }] }),
-    });
-    await renderRouteWithCache("/extensions", lastStubRoutes());
-    const sheet = await openSheet(userEvent.setup(), "fake-im");
-    expect(within(sheet).getByText(en.extensions.configFirstHint)).toBeTruthy();
-  });
-
-  it("the effective config invalid but nothing the org can override: no hint", async () => {
+  it("the effective config invalid but nothing the org can override: needs config, no form, no fill-in hint", async () => {
     const platformOnly = { ...FAKE_IM, configurable: false, overrideState: "none" };
     api({ [`GET ${BASE}/extensions`]: () => json(200, { extensions: [platformOnly] }) });
-    await renderRouteWithCache("/extensions", lastStubRoutes());
-    expect(await screen.findByText(en.extensions.needsConfig)).toBeTruthy();
-    const sheet = await openSheet(userEvent.setup(), "fake-im");
-    expect(within(sheet).queryByText(en.extensions.configFirstHint)).toBeNull();
+    const status = await renderTab();
+    expect(within(status).getByText(en.extensions.needsConfig)).toBeTruthy();
+    expect(within(status).queryByText(en.extensions.configFirstHint)).toBeNull();
+    expect(screen.queryByRole("region", { name: en.plugins.extensionTab.config.title })).toBeNull();
   });
 
-  it("a valid effective config: the switch is on offer, no hint", async () => {
-    api({ [`GET ${BASE}/extensions`]: () => json(200, { extensions: [FAKE_IM_SET] }) });
-    await renderRouteWithCache("/extensions", lastStubRoutes());
-    const toggle = await screen.findByRole("switch", { name: "Enable fake-im" });
-    expect(isDisabled(toggle)).toBe(false);
-    expect(screen.queryByText(en.extensions.needsConfig)).toBeNull();
-    const sheet = await openSheet(userEvent.setup(), "fake-im");
-    expect(within(sheet).queryByText(en.extensions.configFirstHint)).toBeNull();
+  it("an old #plugin=<name> link on /plugins goes on to that extension's page", async () => {
+    resetNavigation("/plugins");
+    api({
+      [`GET ${BASE}/extensions`]: () => json(200, { extensions: [FAKE_IM_SET, CORE] }),
+      [`GET ${BASE}/catalog`]: () => json(200, { items: [] }),
+      [`GET ${BASE}/marketplaces/entries`]: () => json(200, { items: [] }),
+    });
+    window.history.replaceState(null, "", "/plugins#plugin=fake-im");
+    await renderRouteWithCache("/plugins", lastStubRoutes());
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(PAGE("fake-im")));
   });
+});
 
-  it("#plugin=<name> opens that extension's Sheet, and closing it clears the hash", async () => {
-    api({ [`GET ${BASE}/extensions`]: () => json(200, { extensions: [FAKE_IM_SET, CORE] }) });
-    window.history.replaceState(null, "", "/#plugin=fake-im");
-    await renderRouteWithCache("/extensions", lastStubRoutes());
-    const sheet = await screen.findByRole("dialog", { name: "fake-im" });
-    expect(within(sheet).getByText(en.extensions.stateTitle)).toBeTruthy();
-    await userEvent.setup().keyboard("{Escape}");
-    await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "fake-im" })).toBeNull());
-    expect(window.location.hash).toBe("");
-  });
-
-  it("the org settings nav has no 扩展 (it is the workspace page)", async () => {
+describe("org settings", () => {
+  it("the org settings nav has no 扩展 (plugins are the workspace surface)", async () => {
     api({ [`GET ${BASE}/settings`]: () => json(200, ORG_SETTINGS) });
     await renderRouteWithCache("/settings/organization", lastStubRoutes(), { me: MEMBER });
     await screen.findByText(en.orgSettings.readonly);

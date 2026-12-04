@@ -388,17 +388,17 @@ const as = (role: "owner" | "admin" | "member"): Me => ({
   memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role }],
 });
 
-describe("应用此插件的外观 on /extensions", () => {
-  beforeEach(() => resetNavigation("/extensions"));
+describe("应用此插件的外观 on the Extension tab", () => {
+  const PAGE = "/plugins/extensions/theme-neon";
+  beforeEach(() => resetNavigation(PAGE));
 
-  it("an org admin applies it from the extension's Sheet", async () => {
+  it("an org admin applies it from the extension's tab", async () => {
     const calls = orgRoutes(ext({ suggestedAppearance: SUGGESTION }));
-    const { client } = await renderRouteWithCache("/extensions", lastStubRoutes(), {
+    const { client } = await renderRouteWithCache(PAGE, lastStubRoutes(), {
       me: as("admin"),
     });
     client.setQueryData(keys.org("o1").clientExtensions(), { enabled: true, items: [] });
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("row", { name: /Neon theme/ }));
     await user.click(
       await screen.findByRole("button", { name: fill(A.actionLabel, { name: "Neon theme" }) }),
     );
@@ -433,10 +433,9 @@ describe("应用此插件的外观 on /extensions", () => {
 
   it("an org apply of a plugin with client code reloads the page (zh copy)", async () => {
     const calls = orgRoutes(ext({ suggestedAppearance: SUGGESTION, client: CLIENT }));
-    await renderRouteWithCache("/extensions", lastStubRoutes(), { me: as("admin"), locale: "zh" });
+    await renderRouteWithCache(PAGE, lastStubRoutes(), { me: as("admin"), locale: "zh" });
     const z = zh.applyAppearance;
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("row", { name: /霓虹主题/ }));
     await user.click(
       await screen.findByRole("button", { name: fill(z.actionLabel, { name: "霓虹主题" }) }),
     );
@@ -464,10 +463,9 @@ describe("应用此插件的外观 on /extensions", () => {
         ],
         skipped: [],
       });
-    await renderRouteWithCache("/extensions", r, { me: as("admin"), locale: "zh" });
+    await renderRouteWithCache(PAGE, r, { me: as("admin"), locale: "zh" });
     const z = zh.applyAppearance;
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("row", { name: /霓虹主题/ }));
     await user.click(
       await screen.findByRole("button", { name: fill(z.actionLabel, { name: "霓虹主题" }) }),
     );
@@ -491,10 +489,9 @@ describe("应用此插件的外观 on /extensions", () => {
       n++ === 0
         ? json(200, RESULT)
         : json(400, { error: { code: "theme.not_available", message: "not on in this org" } });
-    await renderRouteWithCache("/extensions", routes, { me: as("admin"), locale: "zh" });
+    await renderRouteWithCache(PAGE, routes, { me: as("admin"), locale: "zh" });
     const z = zh.applyAppearance;
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("row", { name: /霓虹主题/ }));
     await user.click(
       await screen.findByRole("button", { name: fill(z.actionLabel, { name: "霓虹主题" }) }),
     );
@@ -504,20 +501,17 @@ describe("应用此插件的外观 on /extensions", () => {
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(2);
   });
 
-  it("members see no apply action", async () => {
-    // the kernel gives members no suggestion; even with one the page offers no action
+  it("members get the no-access state and no reads of the extensions", async () => {
     const calls = orgRoutes(ext({ suggestedAppearance: SUGGESTION }));
-    await renderRouteWithCache("/extensions", lastStubRoutes(), { me: as("member") });
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("row", { name: /Neon theme/ }));
-    await screen.findByRole("dialog", { name: "Neon theme" });
+    const { calls: server } = await renderRouteWithCache(PAGE, lastStubRoutes(), {
+      me: as("member"),
+    });
+    expect(await screen.findByText(en.roles.noAccess.title)).toBeTruthy();
+    expect(server.some((c) => c.url === `${ORG}/extensions`)).toBe(false);
     expect(
       screen.queryByRole("button", { name: fill(A.actionLabel, { name: "Neon theme" }) }),
     ).toBeNull();
-    expect(screen.queryByText(en.extensions.appearanceTitle)).toBeNull();
-    // 替换 lives on 组织设置 › 外观 (read only for members there): not on this page
-    expect(screen.queryByRole("table", { name: en.uiArrangement.replaceTitle })).toBeNull();
+    expect(calls.some((c) => c.url === `${ORG}/extensions`)).toBe(false);
     expect(calls.some((c) => c.method === "POST" || c.method === "PATCH")).toBe(false);
-    expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 });

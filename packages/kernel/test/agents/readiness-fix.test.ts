@@ -14,6 +14,8 @@ const view = (over: Partial<OrgExtensionView>): OrgExtensionView => ({
   catalogItem: null,
   switchable: true,
   pluginUsable: null,
+  canonicalItemId: null,
+  sourceItemIds: [],
   overrideState: "following",
   needsConfig: false,
   ...over,

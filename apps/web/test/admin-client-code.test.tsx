@@ -569,8 +569,8 @@ describe("客户端代码 with sizes in the reviews", () => {
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 
-  it("the org Sheet's permission review lists the running build's files with sizes", async () => {
-    resetNavigation("/extensions");
+  it("the org Extension tab's permission review lists the running build's files with sizes", async () => {
+    resetNavigation("/plugins/extensions/theme-neon");
     stubApi({
       "GET /api/v1/orgs/o1/extensions": () =>
         json(200, {
@@ -593,16 +593,12 @@ describe("客户端代码 with sizes in the reviews", () => {
             },
           ],
         }),
-      "GET /api/v1/orgs/o1/file-previewers": () => json(200, { items: [] }),
-      "GET /api/v1/orgs/o1/extension-points": () => json(200, { points: [] }),
-      "GET /api/v1/orgs/o1/ui/arrangement": () => json(200, { slots: [] }),
-      "GET /api/v1/orgs/o1/extensions/theme-neon/tools": () => json(200, { tools: [] }),
-      "GET /api/v1/auth/sources": () => json(200, { sources: [] }),
     });
-    await renderRouteWithCache("/extensions", lastStubRoutes());
+    await renderRouteWithCache("/plugins/extensions/theme-neon", lastStubRoutes());
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("row", { name: /Neon theme/ }));
-    const sheet = await screen.findByRole("dialog", { name: "Neon theme" });
+    const sheet = await screen.findByRole("region", {
+      name: en.plugins.extensionTab.details.title,
+    });
     // the permissions are folded into one line: open them
     await user.click(
       within(sheet).getByRole("button", { name: new RegExp(en.extensions.sensitive) }),

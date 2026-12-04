@@ -1,11 +1,12 @@
-// /extensions and /trajectories declare compact rows: at 390 the rows are grouped (title,
-// subtitle, trailing), the extension tabs stay one scrolling row, the trajectory filters move into
-// the Filter sheet and later pages are read as the list's end comes into view (spec §4, §6.1).
+// A deployment extension's page at 390 (the Extension tab in one column, its switch usable with
+// no nested box), and /trajectories with compact rows: at 390 the rows are grouped (title,
+// subtitle, trailing), the trajectory filters move into the Filter sheet and later pages are read
+// as the list's end comes into view (spec §4, §6.1).
+import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
 import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
-import { CAPABILITY_TABS } from "../src/lib/extension-capabilities";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
@@ -64,36 +65,27 @@ const EXT = {
   provides: ["model-provider@2"],
 };
 
-describe("/extensions at 390", () => {
-  it("grouped rows: name title, capabilities subtitle, the enable switch trailing", async () => {
-    resetNavigation("/extensions");
+describe("/plugins/extensions/[name] at 390", () => {
+  it("one column: the switch section first, no nested box; the switch asks before it turns off", async () => {
+    resetNavigation("/plugins/extensions/fancy-ai");
     const browser = stubApi({
       [`GET ${O}/extensions`]: () => json(200, { extensions: [EXT] }),
       [`PUT ${O}/extensions/fancy-ai`]: (c) =>
         json(200, { extension: { ...EXT, ...(bodyOf(c) as object) } }),
-      [`GET ${O}/file-previewers`]: () => json(200, { items: [] }),
-      [`GET ${O}/ui/arrangement`]: () => json(200, { slots: [] }),
-      [`GET ${O}/extension-points`]: () => json(200, { points: [] }),
       "GET /api/v1/auth/sources": () => json(200, { sources: [] }),
     });
-    await renderRouteWithCache("/extensions", lastStubRoutes(), { locale: "en" });
-    const table = await vi.waitFor(compact);
-    expect(within(table).getByText("Fancy AI", { selector: ".cb-cell-title-name" })).toBeTruthy();
-    expect(within(table).getByText("Models")).toBeTruthy();
-    const trailing = table.querySelector('[data-part="compact-trailing"]') as HTMLElement;
-    const toggle = within(trailing).getByRole("switch", { name: /Fancy AI/ });
-    expect(toggle).toBeTruthy();
-    // the tabs are still one row (D4): every tab is in the tablist, the first with its count
-    const tabs = within(screen.getByRole("tablist")).getAllByRole("tab");
-    expect(tabs).toHaveLength(["all", ...CAPABILITY_TABS].length);
-    expect(tabs[0]?.textContent).toMatch(/1/);
-    // an admin's row has one trailing cell (the switch): the state label is in the meta part
-    const meta = table.querySelector('[data-part="compact-meta"]') as HTMLElement;
-    expect(meta.textContent).toContain(en.plugins.state.on);
-    // tapping the switch toggles the extension (after the switch-off confirmation) and does not
-    // open the detail (the row tap)
+    await renderRouteWithCache("/plugins/extensions/fancy-ai", lastStubRoutes(), {
+      locale: "en",
+    });
+    const status = await screen.findByRole("region", {
+      name: en.plugins.extensionTab.status.title,
+    });
+    expect(
+      screen.getByRole("region", { name: en.plugins.extensionTab.details.title }),
+    ).toBeTruthy();
+    expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     const user = userEvent.setup();
-    await user.click(toggle);
+    await user.click(within(status).getByRole("switch", { name: /Fancy AI/ }));
     const ask = await screen.findByRole("dialog", {
       name: en.extensions.switchOff.title.replace("{name}", "Fancy AI"),
     });

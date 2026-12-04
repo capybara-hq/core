@@ -6,7 +6,9 @@ import { useState } from "react";
 import EvalSetView from "../../app/(app)/evals/[setId]/view";
 import EvalRunView from "../../app/(app)/evals/runs/[runId]/view";
 import EvalSetsView from "../../app/(app)/evals/view";
-import ExtensionsView from "../../app/(app)/extensions/view";
+import PluginItemView from "../../app/(app)/plugins/[itemId]/view";
+import DeploymentExtensionView from "../../app/(app)/plugins/extensions/[name]/view";
+import PluginsView from "../../app/(app)/plugins/view";
 import AuditView from "../../app/(app)/settings/audit/view";
 import AutomationSettingsView from "../../app/(app)/settings/automations/view";
 import MembersView from "../../app/(app)/settings/members/view";
@@ -16,6 +18,7 @@ import { pathLevel } from "../../components/shell/levels";
 import { type Session, SessionContext } from "../../components/shell/session";
 import type { AuditEvent, AuditPage } from "../../lib/admin";
 import { AUDIT_BLANK } from "../../lib/audit-filters";
+import type { OrgCatalogDetail, OrgCatalogItem } from "../../lib/catalog";
 import type { EvalResultRow, EvalRun, EvalSet, EvalSetDetail } from "../../lib/evals";
 import type { OrgExtension } from "../../lib/extensions";
 import type { Invitation, Member } from "../../lib/members";
@@ -23,7 +26,13 @@ import type { ServiceToken } from "../../lib/orgs";
 import { pagedArgsOf, pagedUrlOf } from "../../lib/paged-url";
 import { agentQuery } from "../../lib/query/agents";
 import { automationsQuery } from "../../lib/query/automations";
-import { orgExtensionsQuery } from "../../lib/query/channels";
+import {
+  orgCatalogItemQuery,
+  orgCatalogQuery,
+  orgMarketplaceEntriesQuery,
+} from "../../lib/query/catalog";
+import { orgExtensionOverridesQuery, orgExtensionsQuery } from "../../lib/query/channels";
+import { orgComponentsQuery } from "../../lib/query/components";
 import {
   type EvalRunState,
   evalRunQuery,
@@ -36,6 +45,7 @@ import {
   invitationsQuery,
   orgAuditActorsQuery,
   orgAuditQuery,
+  pluginInstallsQuery,
   serviceTokensQuery,
 } from "../../lib/query/settings";
 import { meQuery } from "../../lib/query/shell";
@@ -49,7 +59,7 @@ import { sidebarProps } from "./shell-fixture";
 
 /**
  * `/dev/ui/pages/org-<page>`: the org admin pages phase 2 changed (settings members, tokens,
- * automations and audit, extensions, trajectories, evals with a set and a run) drawn from a seeded
+ * automations and audit, plugins, trajectories, evals with a set and a run) drawn from a seeded
  * query cache at an admin's role, for the responsive matrix (`visual/responsive.spec.ts`). They
  * are desktop-only on touch, so the matrix draws them with a fine pointer at every width.
  */
@@ -158,8 +168,90 @@ const EXTENSIONS: OrgExtension[] = [
   available: true,
   switchable: true,
   catalogItem: { itemId: `item-${plugin}`, scope: "optional" },
+  pluginUsable: true,
+  canonicalItemId: `item-${plugin}`,
+  sourceItemIds: [`item-${plugin}`],
   overrideState: needsConfig ? "following" : "none",
 })) as OrgExtension[];
+
+/** A deployment extension: declared in the deployment's config, no plugin of its own. */
+const DEPLOYMENT_EXTENSION = {
+  plugin: "directory-sso",
+  displayName: { en: "Directory sign-in", zh: "通讯录登录" },
+  version: "1.0.0",
+  enabled: true,
+  configurable: true,
+  permissions: [],
+  provides: ["identity-source@1"],
+  needsConfig: false,
+  available: true,
+  required: true,
+  switchable: false,
+  catalogItem: null,
+  pluginUsable: null,
+  canonicalItemId: null,
+  sourceItemIds: [],
+  overrideState: "following",
+} as OrgExtension;
+
+/** The plugin the detail pages draw: Lark, whose extension needs the org's configuration. */
+const DETAIL_ITEM = "item-lark";
+
+/** The org configuration of an extension (the Extension tab's form), following the platform. */
+const OVERRIDES = {
+  state: "following" as const,
+  valid: false,
+  issues: [],
+  fields: [
+    { path: "appId", secret: false, platform: { value: "cli_platform" } },
+    { path: "appSecret", secret: true, platform: { set: false } },
+  ],
+};
+
+/** The Plugins surface's rows: a builtin locked row, on, off and a failed setup (the mockups). */
+const CATALOG: OrgCatalogItem[] = (
+  [
+    ["skills-core", "Core skills", true, "on", undefined],
+    ["search-web", "Web search", false, "on", undefined],
+    ["lark", "Lark", false, "on", undefined],
+    ["model-fake", "Scripted model", false, "off", undefined],
+    ["memory", "Memory", false, "on", "install_failed"],
+  ] as const
+).map(([name, en, builtin, state, setup]) => ({
+  id: `item-${name}`,
+  name,
+  publisher: "capybara",
+  displayName: { en, zh: en },
+  description: "",
+  descriptionZh: null,
+  scope: builtin ? "all" : "optional",
+  builtin,
+  disabled: false,
+  owner: { kind: "platform" },
+  shareable: false,
+  latestVersion: "1.0.0",
+  versions: ["1.0.0"],
+  source: "bootstrap",
+  contentChanged: false,
+  componentCounts: {
+    extension: builtin ? 0 : 1,
+    skills: builtin ? 4 : 0,
+    connectorTemplates: 0,
+    agentTemplates: 0,
+    themes: 0,
+  },
+  sourceFormat: "capybara",
+  updatedAt: RECENT,
+  state,
+  switchable: !builtin,
+  notDeployed: false,
+  ...(setup !== undefined ? { setup } : {}),
+  installed:
+    state === "on"
+      ? { pluginInstallId: `pi-${name}`, version: "1.0.0", upgradeAvailable: null }
+      : null,
+  request: null,
+})) as OrgCatalogItem[];
 
 const RUN_STATUSES = ["completed", "failed", "running", "completed", "aborted"] as const;
 
@@ -289,7 +381,31 @@ function seededAdmin(): QueryClient {
     truncated: false,
   });
   qc.setQueryData(automationsQuery(ORG, "all").queryKey, { items: AUTOMATIONS });
-  qc.setQueryData(orgExtensionsQuery(ORG).queryKey, { extensions: EXTENSIONS });
+  qc.setQueryData(orgExtensionsQuery(ORG).queryKey, {
+    extensions: [...EXTENSIONS, DEPLOYMENT_EXTENSION],
+  });
+  const lark = CATALOG.find((i) => i.id === DETAIL_ITEM);
+  if (lark !== undefined) {
+    const detail: OrgCatalogDetail = {
+      item: { ...lark, description: "Chat with your agents in Lark groups and direct messages." },
+      hasIcon: false,
+      extension: "lark",
+      templates: [],
+      dependencies: [],
+      skills: [],
+      agents: [],
+    };
+    qc.setQueryData(orgCatalogItemQuery(ORG, DETAIL_ITEM).queryKey, detail);
+  }
+  qc.setQueryData(orgComponentsQuery(ORG, { itemId: DETAIL_ITEM }).queryKey, { components: [] });
+  qc.setQueryData(pluginInstallsQuery(ORG).queryKey, { installs: [] });
+  qc.setQueryData(orgExtensionOverridesQuery(ORG, "lark").queryKey, OVERRIDES);
+  qc.setQueryData(orgExtensionOverridesQuery(ORG, DEPLOYMENT_EXTENSION.plugin).queryKey, {
+    ...OVERRIDES,
+    valid: true,
+  });
+  qc.setQueryData(orgCatalogQuery(ORG).queryKey, { items: CATALOG });
+  qc.setQueryData(orgMarketplaceEntriesQuery(ORG, "", "").queryKey, { items: [] });
   qc.setQueryData(trajectoriesQuery(ORG, trajectoryFilters("", "")).queryKey, {
     items: TRAJECTORIES,
     next: null,
@@ -316,7 +432,10 @@ const ROUTE: Record<AdminPage, string> = {
   tokens: "/settings/tokens",
   automations: "/settings/automations",
   audit: "/settings/audit",
-  extensions: "/extensions",
+  plugins: "/plugins",
+  plugin: `/plugins/${DETAIL_ITEM}`,
+  "plugin-extension": `/plugins/${DETAIL_ITEM}`,
+  "deployment-extension": "/plugins/extensions/directory-sso",
   trajectories: "/trajectories",
   evals: "/evals",
   "eval-set": "/evals/s1",
@@ -333,8 +452,14 @@ function Page({ page }: { page: AdminPage }) {
       return <AutomationSettingsView />;
     case "audit":
       return <AuditView initial={pagedUrlOf({}, AUDIT_BLANK)} />;
-    case "extensions":
-      return <ExtensionsView tab="all" />;
+    case "plugins":
+      return <PluginsView staging={null} />;
+    case "plugin":
+      return <PluginItemView itemId={DETAIL_ITEM} tab="overview" />;
+    case "plugin-extension":
+      return <PluginItemView itemId={DETAIL_ITEM} tab="extension" />;
+    case "deployment-extension":
+      return <DeploymentExtensionView name={DEPLOYMENT_EXTENSION.plugin} />;
     case "trajectories":
       return <TrajectoriesView filters={trajectoryFilters("", "")} />;
     case "evals":

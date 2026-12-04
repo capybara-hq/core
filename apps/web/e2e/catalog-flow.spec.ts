@@ -34,6 +34,16 @@ async function importEntry(page: Page, pkg: string): Promise<void> {
   await expect(page.locator('[data-template="WizardPage"]')).toBeVisible();
 }
 
+/** A row of the org's Plugins table (a DataTable; a row opens the plugin's detail). */
+const pluginRow = (page: Page, name: string) =>
+  page.getByRole("table", { name: P.title, exact: true }).getByRole("row").filter({
+    hasText: name,
+  });
+
+/** The plugin's own switch on its detail's Overview (the bundle's install and uninstall). */
+const bundleSwitch = (page: Page, name: string) =>
+  page.getByRole("switch", { name: fill(P.bundle.switchLabel, { name }), exact: true });
+
 const connectorCard = (page: Page) =>
   page.locator('[data-part="object-card"]').filter({
     has: page.getByRole("link", { name: "GitHub", exact: true }),
@@ -144,13 +154,14 @@ test("catalog: refresh the official marketplace -> import a dependency plugin wi
     )
     .toBe(200);
 
-  // 6. The org's plugins page: crm is off and brings a connector template -> its review page
+  // 6. The org's Plugins table: crm is off and brings a connector template; its detail's
+  //    Overview switch goes to its review page
   await page.goto("/plugins");
-  const appRow = page.getByRole("listitem").filter({ hasText: "CRM 套件" });
-  await expect(appRow.getByRole("link", { name: P.action.enable })).toBeVisible({
-    timeout: 60_000,
-  });
-  await appRow.getByRole("link", { name: P.action.enable }).click();
+  const appRow = pluginRow(page, "CRM 套件");
+  await expect(appRow.getByText(P.state.off, { exact: true })).toBeVisible({ timeout: 60_000 });
+  await appRow.getByText("CRM 套件", { exact: true }).click();
+  await expect(page).toHaveURL(/\/plugins\/[0-9a-f-]{36}$/);
+  await bundleSwitch(page, "CRM 套件").click();
   await expect(page).toHaveURL(/\/plugins\/[0-9a-f-]{36}\/enable$/);
   // One review page, nothing to fill in: the template it creates, crm-core installed with it
   await expect(
@@ -225,16 +236,15 @@ test("catalog: refresh the official marketplace -> import a dependency plugin wi
     .toBe("ready");
   await page.goto(pluginUrl);
 
-  // 停用 is in the head's ⋯ menu (destructive items)
-  await page.getByRole("button", { name: OBJECT_ROW_MENU }).first().click();
-  await page.getByRole("menuitem", { name: P.action.disable, exact: true }).click();
+  // Turning the plugin off is its Overview switch, confirmed with "Disable plugin"
+  await bundleSwitch(page, "CRM 套件").click();
   const dialog = page.getByRole("dialog");
   // the impact preview keeps crm-core, with the reason as the row's note
   const keptRow = dialog.getByRole("listitem").filter({ hasText: "crm-core" });
   await expect(keptRow).toContainText(D.plugins.componentKind.plugin);
   await expect(keptRow).toContainText(D.plugins.report.reason.pre_existing);
   await dialog.getByRole("button", { name: P.switchOff.confirm }).click();
-  await expect(page.getByText(P.state.off, { exact: true }).first()).toBeVisible({
+  await expect(bundleSwitch(page, "CRM 套件")).toHaveAttribute("aria-checked", "false", {
     timeout: 60_000,
   });
 });
@@ -296,13 +306,16 @@ test("git marketplace: add a repository in the admin console -> refresh -> insta
   // 2. Install notes 1.0.0 and turn it on in the org (a skills-only plugin: no input)
   await importNotes(page, "1.0.0", { latest: false });
   await page.goto("/plugins");
-  // The plugin's display name (plugin.json displayName) names the row, the link and the toasts
-  const row = page.getByRole("listitem").filter({ hasText: "笔记" });
-  await row.getByRole("button", { name: P.action.enable }).click();
-  await expect(row.getByText(P.state.on, { exact: true })).toBeVisible({ timeout: 60_000 });
-  await row.getByRole("link", { name: "笔记", exact: true }).click();
+  // The plugin's display name (plugin.json displayName) names the row, the switch and the toasts;
+  // a row opens the detail, whose Overview switch turns it on (no input: switched at once)
+  const row = pluginRow(page, "笔记");
+  await row.getByText("笔记", { exact: true }).click();
   await expect(page).toHaveURL(/\/plugins\/[0-9a-f-]{36}$/);
   const detail = page.url();
+  await bundleSwitch(page, "笔记").click();
+  await expect(bundleSwitch(page, "笔记")).toHaveAttribute("aria-checked", "true", {
+    timeout: 60_000,
+  });
   await expect(page.getByText("v1.0.0", { exact: true })).toBeVisible();
   const orgSkills = page.getByRole("region", { name: D.components.skills });
   await expect(orgSkills.getByText("notes", { exact: true })).toBeVisible();
@@ -345,12 +358,11 @@ test("git marketplace: add a repository in the admin console -> refresh -> insta
   await page.goto(detail);
   await expect(page.getByText("v1.1.0", { exact: true })).toBeVisible();
   const facts = page.getByRole("definition");
-  await expect(facts.filter({ hasText: P.state.on })).toBeVisible();
+  await expect(facts.filter({ hasText: P.status.enabled })).toBeVisible();
   await expect(orgSkills.getByText("notes-extra", { exact: true })).toBeVisible();
 
-  // Turn the unused skills-only plugin off from the detail menu.
-  await page.getByRole("button", { name: OBJECT_ROW_MENU }).first().click();
-  await page.getByRole("menuitem", { name: P.action.disable, exact: true }).click();
+  // Turn the unused skills-only plugin off with its Overview switch ("Disable plugin").
+  await bundleSwitch(page, "笔记").click();
   await page.getByRole("dialog").getByRole("button", { name: P.switchOff.confirm }).click();
   await expect(facts.filter({ hasText: P.state.off })).toBeVisible();
 });

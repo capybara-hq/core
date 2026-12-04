@@ -77,17 +77,20 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
   // Automations for members up (guests can't create tasks; automations spec §10)
   const primary = ["agents", "skills-connectors", "automations"];
   // Organization settings is shown to members too (read-only for them; user decision, role pass item 8)
-  // 插件 and 扩展 for members up (read-only for members; the kernel's org.extensions.read)
+  // Plugins is the org admin's one management surface (org usability spec): members and guests have
+  // no Plugins item, and nobody has an Extensions item (its page became the Extension tab)
   // 智能体模板 is no item: it is the 模板 tab of 智能体 (ruling P4-14)
   // Devices sits under More (acceptance 2026-11-12); Files leads More for members up (option B; guests
   // have no library, file library spec §6)
-  const member = ["files", "devices", "plugins", "extensions", "settings"];
-  const admin = ["files", "devices", "channels", "plugins", "extensions", "evals", "settings"];
+  const member = ["files", "devices", "settings"];
+  const admin = ["files", "devices", "channels", "plugins", "evals", "settings"];
   const cases: [NavLevel, boolean, string[], string[]][] = [
     ["guest", false, primaryGuest, ["devices"]],
     ["member", false, primary, member],
     ["admin", false, primary, admin],
     ["guest", true, primaryGuest, ["devices"]],
+    // a super admin who is only a member here: the kernel gates Plugins on the org role
+    ["member", true, primary, member],
     ["admin", true, primary, admin],
   ];
   for (const [level, superAdmin, top, more] of cases) {
@@ -110,7 +113,7 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
     }
   });
 
-  it("the nav reads 智能体 技能 · 连接器 自动化 after 新会话; members see 文件 设备 插件 扩展 组织设置 under 更多; org admins also 渠道 评测与运行", () => {
+  it("the nav reads 智能体 技能 · 连接器 自动化 after 新会话; members see 文件 设备 组织设置 under 更多; org admins also 渠道 插件 评测与运行", () => {
     function Labels({ level }: { level: NavLevel }) {
       const { primary, more } = useNav(0, level, false, false);
       return (
@@ -138,19 +141,16 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
       more: [
         ["文件", "file", "/files"],
         ["设备", "cpu", "/devices"],
-        ["插件", "catalog", "/plugins"],
-        ["扩展", "extension", "/extensions"],
         ["组织设置", "settings", "/settings/organization"],
       ],
     });
     expect(read("admin").primary).toEqual(read("member").primary);
-    // Files, Devices, Channels, Plugins, Extensions, Evals & runs, Organization settings (option B)
+    // Files, Devices, Channels, Plugins, Evals & runs, Organization settings (option B)
     expect(read("admin").more).toEqual([
       ["文件", "file", "/files"],
       ["设备", "cpu", "/devices"],
       ["渠道", "channel", "/channels"],
       ["插件", "catalog", "/plugins"],
-      ["扩展", "extension", "/extensions"],
       ["评测与运行", "evals", "/evals"],
       ["组织设置", "settings", "/settings/organization"],
     ]);
@@ -279,7 +279,7 @@ describe("the compact drawer's navigation (useDrawerNav, mobile touch plan Task 
   it("the management items never enter it, whatever the role", () => {
     const d = drawer("admin");
     const hrefs = [...d.sections, ...d.more].map((i) => i.href);
-    for (const managed of ["/plugins", "/extensions", "/channels", "/evals", "/settings"])
+    for (const managed of ["/plugins", "/channels", "/evals", "/settings"])
       expect(hrefs.some((h) => h.startsWith(managed))).toBe(false);
     expect(hrefs).not.toContain("/admin");
   });
@@ -425,7 +425,8 @@ describe("activeNavOf", () => {
     ["/files", "files"],
     ["/plugins", "plugins"],
     ["/plugins/i1/enable", "plugins"],
-    ["/extensions", "extensions"],
+    // the deployment extension page is part of the Plugins surface
+    ["/plugins/extensions/web-search", "plugins"],
     ["/trajectories/x", "evals"],
     ["/account/connections", ""],
     // the new conversation is the home at `/`: 新会话 is current; `/chat` redirects there first

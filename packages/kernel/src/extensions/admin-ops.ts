@@ -747,6 +747,8 @@ function fallbackView(
     scope: null,
     enabledOrgs: 0,
     builtin: false,
+    canonicalItemId: null,
+    sourceItemIds: [],
     installSource: null,
     uiDropped: [],
     client: null,

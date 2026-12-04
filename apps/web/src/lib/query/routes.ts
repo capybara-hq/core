@@ -18,6 +18,7 @@ import {
 } from "../automation-calendar";
 import {
   type CatalogItem,
+  type OrgCatalogDetail,
   ownerOrgOf,
   type PlatformUpdatePreview,
   type PluginPrepared,
@@ -36,11 +37,13 @@ import { chosenDeviceId, type DeviceList } from "../devices";
 import type { EvalSetDetail } from "../evals";
 import { parseExtensionTab, pointsOf } from "../extension-capabilities";
 import { labelLocale } from "../extension-label";
+import type { OrgExtension } from "../extensions";
 import { filesUrlOf, libraryFilterOf } from "../files-url";
 import type { InboxItem } from "../inbox";
 import { myRole, type OrgRole, roleAtLeast } from "../members";
 import { canEditAgent } from "../org-settings";
 import { pagedArgsOf, pagedUrlOf } from "../paged-url";
+import { EXTENSION_TAB } from "../plugin-surface";
 import { libraryDraftFileIds } from "../routes";
 import type { Me } from "../session";
 import {
@@ -112,7 +115,13 @@ import {
   grantableToolsQuery,
 } from "./automations";
 import { orgCatalogItemQuery, orgCatalogQuery, orgMarketplaceEntriesQuery } from "./catalog";
-import { channelQuery, channelSchemaQuery, channelsQuery, orgExtensionsQuery } from "./channels";
+import {
+  channelQuery,
+  channelSchemaQuery,
+  channelsQuery,
+  orgExtensionOverridesQuery,
+  orgExtensionsQuery,
+} from "./channels";
 import { adminComponentsQuery, componentVersionsQuery, orgComponentsQuery } from "./components";
 import {
   allModelsQuery,
@@ -272,6 +281,16 @@ async function prefetchNewConversation(
   await qc.prefetchQuery({ ...q(deviceProjectsQuery(orgId, deviceId)), retry: false });
   // The initial project is free mode, exactly as the composer starts; no device is provisioned.
   await qc.prefetchQuery({ ...q(permissionPreviewQuery(orgId, deviceId)), retry: false });
+}
+
+/**
+ * The org configuration of an extension on its Extension tab: only an available extension with
+ * overridable fields has one (the overrides read).
+ */
+async function prefetchOverrides(qc: QueryClient, orgId: string, ext: OrgExtension) {
+  if (ext.available === false || ext.overrideState === undefined || ext.overrideState === "none")
+    return;
+  await qc.prefetchQuery({ ...q(orgExtensionOverridesQuery(orgId, ext.plugin)), retry: false });
 }
 
 /**
@@ -1150,21 +1169,6 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     },
   },
   {
-    pattern: "/extensions",
-    // Members: the extensions' state; org admins also the default providers and the file
-    // previewers (sections). 界面位置 lives on /settings/appearance.
-    queries: ({ orgId, me }) =>
-      orgId === null || !atLeast(me, "member")
-        ? []
-        : !atLeast(me, "admin")
-          ? [q(orgExtensionsQuery(orgId))]
-          : [
-              q(orgExtensionsQuery(orgId)),
-              q(extensionPointDefaultsQuery(orgId)),
-              q(orgFilePreviewersQuery(orgId)),
-            ],
-  },
-  {
     pattern: "/files",
     // Members up (guests have no library): the list for the address's filters, the usage and the
     // agents (the agent filter, the rows' agent names). The open file is the hash, which the
@@ -1255,37 +1259,52 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/plugins",
-    // Members up; org admins also read the org's extensions (a row's 组织配置 and whether 启用
-    // asks for input) and the marketplace entries (the 市场 tab; a 404 when browsing is off).
+    // Org admins (members and guests have no Plugins surface and read nothing here): the catalog,
+    // the org's extensions (the deployment extensions, an old `#plugin=` link), the marketplace
+    // entries (the Marketplace tab; a 404 when browsing is off), the default providers and the file
+    // previewers (sections).
     queries: ({ orgId, me }) =>
-      orgId === null || !atLeast(me, "member")
+      orgId === null || !atLeast(me, "admin")
         ? []
         : [
             q(orgCatalogQuery(orgId)),
-            ...(atLeast(me, "admin")
-              ? [q(orgExtensionsQuery(orgId)), q(orgMarketplaceEntriesQuery(orgId, "", ""))]
-              : []),
+            q(orgExtensionsQuery(orgId)),
+            q(orgMarketplaceEntriesQuery(orgId, "", "")),
+            q(extensionPointDefaultsQuery(orgId)),
+            q(orgFilePreviewersQuery(orgId)),
           ],
   },
   {
     pattern: "/plugins/[itemId]",
-    // Members up: the item, its components and the org's connectors (the connectors made from its
-    // templates); org admins also read the installs (the installed section) and the extensions.
+    // Org admins: the item, its components, the org's connectors (the connectors made from its
+    // templates), the installs (the installed section) and the extensions (the Extension tab).
     queries: ({ orgId, me, params }) =>
-      orgId === null || params.itemId === undefined || !atLeast(me, "member")
+      orgId === null || params.itemId === undefined || !atLeast(me, "admin")
         ? []
         : [
             q(orgCatalogItemQuery(orgId, params.itemId)),
             q(orgComponentsQuery(orgId, { itemId: params.itemId })),
             q(connectorsQuery(orgId)),
             q(orgExtensionsQuery(orgId)),
-            ...(atLeast(me, "admin") ? [q(pluginInstallsQuery(orgId))] : []),
+            q(pluginInstallsQuery(orgId)),
           ],
     // The personal connectors made from its templates show the viewer's own connection: their
     // details (this person's credential status)
     // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
-    then: async ({ orgId, me, params }, qc) => {
-      if (orgId === null || params.itemId === undefined || !atLeast(me, "member")) return;
+    then: async ({ orgId, me, params, search }, qc) => {
+      if (orgId === null || params.itemId === undefined || !atLeast(me, "admin")) return;
+      // `?tab=extension`: the org configuration of the plugin's own extension
+      if (search.get("tab") === EXTENSION_TAB) {
+        const detail = qc.getQueryData<OrgCatalogDetail>(
+          orgCatalogItemQuery(orgId, params.itemId).queryKey,
+        );
+        const own = qc
+          .getQueryData<{ extensions: OrgExtension[] }>(orgExtensionsQuery(orgId).queryKey)
+          ?.extensions.find((e) => e.plugin === detail?.extension);
+        if (own !== undefined && own.canonicalItemId === params.itemId) {
+          await prefetchOverrides(qc, orgId, own);
+        }
+      }
       const list = qc.getQueryData<{ connectors: ConnectorSummary[] }>(
         connectorsQuery(orgId).queryKey,
       );
@@ -1306,7 +1325,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/plugins/[itemId]/enable",
     // Org admins: the item, the org's extensions (an extension that needs config goes on to its
-    // Sheet after the review) and the item's components (the descriptions of its skills and agent
+    // Extension tab after the review) and the item's components (the descriptions of its skills and agent
     // templates).
     queries: ({ orgId, me, params }) =>
       orgId === null || params.itemId === undefined || !atLeast(me, "admin")
@@ -1316,6 +1335,23 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
             q(orgExtensionsQuery(orgId)),
             q(orgComponentsQuery(orgId, { itemId: params.itemId })),
           ],
+  },
+  {
+    pattern: "/plugins/extensions/[name]",
+    // Org admins: the org's extensions (a deployment extension's page reads its one entry), then
+    // its org configuration.
+    queries: ({ orgId, me, params }) =>
+      orgId === null || params.name === undefined || !atLeast(me, "admin")
+        ? []
+        : [q(orgExtensionsQuery(orgId))],
+    // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
+    then: async ({ orgId, me, params }, qc) => {
+      if (orgId === null || params.name === undefined || !atLeast(me, "admin")) return;
+      const ext = qc
+        .getQueryData<{ extensions: OrgExtension[] }>(orgExtensionsQuery(orgId).queryKey)
+        ?.extensions.find((e) => e.plugin === params.name);
+      if (ext !== undefined) await prefetchOverrides(qc, orgId, ext);
+    },
   },
   {
     pattern: "/s/[code]",
@@ -1601,12 +1637,11 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
 ];
 
 /**
- * The route prefixes that are desktop-only on touch: plugins, extensions, channels, organization
- * settings, evals and runs, and the admin console (mobile layout spec §15, decision 4).
+ * The route prefixes that are desktop-only on touch: plugins, channels, organization settings,
+ * evals and runs, and the admin console (mobile layout spec §15, decision 4).
  */
 export const DESKTOP_ONLY_PREFIXES = [
   "/plugins",
-  "/extensions",
   "/channels",
   "/settings",
   "/evals",

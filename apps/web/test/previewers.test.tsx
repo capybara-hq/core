@@ -161,16 +161,18 @@ describe("reorder", () => {
   });
 });
 
-beforeEach(() => resetNavigation("/extensions"));
+beforeEach(() => resetNavigation("/plugins"));
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
 
-describe("org file previewers section", () => {
+describe("org file previewers section on /plugins", () => {
   it.each(["zh", "en"] as const)("moves and disables previewers with PUT (%s)", async (locale) => {
     const m = (locale === "zh" ? zh : en).filePreviewers;
     const calls = stubApi({
+      [`GET ${BASE}/catalog`]: () => json(200, { items: [] }),
+      [`GET ${BASE}/marketplaces/entries`]: () => json(200, { items: [] }),
       [`GET ${BASE}/extensions`]: () => json(200, { extensions: [] }),
       [`GET ${BASE}/extension-points`]: () => json(200, { points: [] }),
       [`GET ${BASE}/file-previewers`]: () => json(200, { items: [P("a", 0), P("b", 1)] }),
@@ -180,7 +182,7 @@ describe("org file previewers section", () => {
         return json(200, { items: items.map((i, n) => P(i.id, n, i.disabled)) });
       },
     });
-    await renderRouteWithCache("/extensions", lastStubRoutes(), { locale });
+    await renderRouteWithCache("/plugins", lastStubRoutes(), { locale });
     const section = await screen.findByRole("region", { name: m.title });
     const user = userEvent.setup();
     await user.click(
@@ -212,13 +214,15 @@ describe("org file previewers section", () => {
 
   it("is hidden when no enabled extension provides a previewer", async () => {
     stubApi({
+      [`GET ${BASE}/catalog`]: () => json(200, { items: [] }),
+      [`GET ${BASE}/marketplaces/entries`]: () => json(200, { items: [] }),
       [`GET ${BASE}/extensions`]: () => json(200, { extensions: [] }),
       [`GET ${BASE}/extension-points`]: () => json(200, { points: [] }),
       [`GET ${BASE}/file-previewers`]: () => json(200, { items: [] }),
       [`GET ${BASE}/ui/arrangement`]: () => json(200, { slots: [] }),
     });
-    await renderRouteWithCache("/extensions", lastStubRoutes(), { locale: "en" });
-    await screen.findByText(en.extensions.empty);
+    await renderRouteWithCache("/plugins", lastStubRoutes(), { locale: "en" });
+    await screen.findByText(en.plugins.empty);
     expect(screen.queryByRole("region", { name: en.filePreviewers.title })).toBeNull();
   });
 });

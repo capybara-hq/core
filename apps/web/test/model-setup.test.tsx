@@ -64,6 +64,7 @@ const anthropic = (over: Record<string, unknown> = {}) => ({
   available: true,
   required: false,
   catalogItem: { itemId: "i1", scope: "optional" },
+  canonicalItemId: "i1",
   switchable: true,
   provides: ["model-provider@2"],
   overrideState: "none",
@@ -485,9 +486,16 @@ describe("/settings/models: model services", () => {
   });
 
   it.each(["needs_config", "error"] as const)(
-    "opens configuration from the %s detail state",
+    "links to the Extension tab for configuration from the %s detail state",
     async (status) => {
-      orgKernel([anthropic({ enabled: true, configurable: true, overrideState: "following" })]);
+      orgKernel([
+        anthropic({
+          enabled: true,
+          configurable: true,
+          overrideState: "following",
+          pluginUsable: true,
+        }),
+      ]);
       stubApi({
         ...lastStubRoutes(),
         "GET /api/v1/orgs/o1/models/catalog": () =>
@@ -521,22 +529,23 @@ describe("/settings/models: model services", () => {
         const card = screen
           .getByText(d.needsConfig.replace("{provider}", "Anthropic models"))
           .closest('[data-part="card"]') as HTMLElement;
-        await user.click(
-          within(card).getByRole("button", { name: en.models.org.providers.configure }),
-        );
+        expect(
+          within(card)
+            .getByRole("link", { name: en.models.org.providers.configure })
+            .getAttribute("href"),
+        ).toBe("/plugins/i1?tab=extension");
       } else {
         expect(
           screen.getByText(en.models.admin.providerError.replace("{provider}", "Anthropic models")),
         ).toBeTruthy();
         await user.click(screen.getByRole("button", { expanded: false }));
         expect(screen.getByText("Upstream listing failed")).toBeTruthy();
-        await user.click(screen.getByRole("button", { name: d.checkConfig }));
+        expect(screen.getByRole("link", { name: d.checkConfig }).getAttribute("href")).toBe(
+          "/plugins/i1?tab=extension",
+        );
       }
-      expect(
-        await within(
-          await screen.findByRole("dialog", { name: "Anthropic models" }),
-        ).findByLabelText(/^apiKey/),
-      ).toBeTruthy();
+      // configuration lives on the Plugins surface: no Sheet here
+      expect(screen.queryByRole("dialog")).toBeNull();
     },
   );
 
@@ -566,9 +575,23 @@ describe("/settings/models: model services", () => {
     },
   );
 
-  it("the list opens the existing configuration sheet and saves overridable fields", async () => {
-    const { calls } = orgKernel([
-      anthropic({ configurable: true, overrideState: "following", needsConfig: true }),
+  it("the list links an overridable service to its Extension tab for configuration", async () => {
+    orgKernel([
+      anthropic({
+        configurable: true,
+        overrideState: "following",
+        needsConfig: true,
+        pluginUsable: true,
+      }),
+      anthropic({
+        plugin: "local",
+        displayName: null,
+        configurable: true,
+        overrideState: "following",
+        catalogItem: null,
+        canonicalItemId: null,
+        pluginUsable: null,
+      }),
     ]);
     await renderRouteWithCache("/settings/models", lastStubRoutes(), {
       me: orgAdmin,
@@ -583,22 +606,65 @@ describe("/settings/models: model services", () => {
     }) as HTMLButtonElement;
     expect(toggle.disabled).toBe(false);
     expect(toggle.getAttribute("aria-checked")).toBe("false");
+    // its one plugin's Extension tab; each Configure is named for its service
+    const configureOf = (name: string) =>
+      en.models.org.providers.configureLabel.replace("{plugin}", name);
+    expect(
+      within(row)
+        .getByRole("link", { name: configureOf("Anthropic models") })
+        .getAttribute("href"),
+    ).toBe("/plugins/i1?tab=extension");
+    // no canonical plugin: the deployment extension's own page
+    const local = within(services).getByText("local").closest("li") as HTMLElement;
+    expect(
+      within(local)
+        .getByRole("link", { name: configureOf("local") })
+        .getAttribute("href"),
+    ).toBe("/plugins/extensions/local");
+    expect(within(local).getByRole("link", { name: configureOf("local") }).textContent).toBe(
+      en.models.org.providers.configure,
+    );
+  });
+
+  it("a refused switch-off shows its problem under that service's name, with its own Disable anyway", async () => {
+    const calls = orgKernel([
+      anthropic({ enabled: true, configurable: true, overrideState: "following" }),
+      anthropic({ plugin: "local", displayName: null, enabled: true, canonicalItemId: null }),
+    ]);
+    const routes = lastStubRoutes();
+    routes["PUT /api/v1/orgs/o1/extensions/anthropic"] = () =>
+      json(409, {
+        error: {
+          code: "extension.has_dependents",
+          message: "x",
+          details: [{ plugin: "memory" }],
+        },
+      });
+    await renderRouteWithCache("/settings/models", routes, {
+      me: orgAdmin,
+      readiness: NOT_ENABLED,
+    });
     const user = userEvent.setup();
+    const services = await screen.findByRole("list", { name: en.models.org.providers.title });
+    const row = within(services).getByText("Anthropic models").closest("li") as HTMLElement;
     await user.click(
-      within(row).getByRole("button", {
-        name: en.models.org.providers.configureLabel.replace("{plugin}", "Anthropic models"),
+      within(row).getByRole("switch", {
+        name: en.models.org.providers.enableLabel.replace("{plugin}", "Anthropic models"),
       }),
     );
-    const sheet = await screen.findByRole("dialog", { name: "Anthropic models" });
-    await user.type(await within(sheet).findByLabelText(/^apiKey/), "sk-1");
     await user.click(
-      within(sheet).getByRole("button", { name: en.extensions.overrides.saveLabel }),
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: en.extensions.switchOff.confirm,
+      }),
     );
-    await vi.waitFor(() =>
-      expect(bodyOf(calls.find((c) => c.method === "PUT" && c.url.endsWith("/overrides")))).toEqual(
-        { values: { apiKey: "sk-1" } },
-      ),
-    );
+    const force = await screen.findByRole("button", {
+      name: en.extensions.forceDisableLabel.replace("{name}", "Anthropic models"),
+    });
+    expect(force.textContent).toBe(en.extensions.forceDisable);
+    expect(screen.getByRole("heading", { name: "Anthropic models", level: 3 })).toBeTruthy();
+    // the other service has no problem and no second force button
+    expect(screen.getAllByRole("button", { name: /anyway/ })).toHaveLength(1);
+    void calls;
   });
 
   it("a service the platform cannot run: its state, a disabled switch and no other action for an org admin", async () => {
@@ -651,6 +717,7 @@ describe("/settings/models: model services", () => {
     const on = anthropic({
       enabled: true,
       catalogItem: { itemId: "i1", scope: "all" },
+      canonicalItemId: "i1",
       pluginUsable: true,
     });
     const calls = stubApi({
@@ -714,7 +781,13 @@ describe("/settings/models: model services", () => {
       [
         anthropic({ pluginUsable: true }),
         anthropic({ plugin: "openai", displayName: null, pluginUsable: false }),
-        anthropic({ plugin: "local", displayName: null, catalogItem: null, pluginUsable: null }),
+        anthropic({
+          plugin: "local",
+          displayName: null,
+          catalogItem: null,
+          canonicalItemId: null,
+          pluginUsable: null,
+        }),
       ],
       MODEL_READY,
     );

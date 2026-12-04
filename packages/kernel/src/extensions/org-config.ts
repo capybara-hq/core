@@ -54,6 +54,7 @@ import {
   itemLocked,
   pluginItemsOf,
   pluginPathItem,
+  sourceFields,
 } from "./plugin-items.js";
 import { ExtensionAvailability, type ExtensionUnavailableReason } from "./unavailable.js";
 
@@ -100,6 +101,14 @@ export interface OrgExtensionView {
   switchable: boolean;
   /** Effective intent of the plugin whose switch this extension follows, or null without one. */
   pluginUsable: boolean | null;
+  /**
+   * The catalog item whose detail owns the extension's tab on the org's Plugins surface: its one
+   * live source item the org can see (builtin included). Null without one (declared in the startup
+   * config) or with several (the extension then has its own page, which each source links to).
+   */
+  canonicalItemId: string | null;
+  /** The live source items of the extension the org can see (`extension_catalog_sources`), by id. */
+  sourceItemIds: string[];
   /**
    * The two-level deployment config (spec A §5.3, §5.4): `following` the platform, a `copy` of the
    * overridable fields, or `none` (the extension has no overridable field, or is unavailable).
@@ -164,13 +173,16 @@ function scopeFields(
   items: readonly ExtensionPluginItem[] | undefined,
   required: boolean,
   seen?: ReadonlySet<string>,
-): Pick<OrgExtensionView, "catalogItem" | "switchable"> {
-  const primary = items?.find((item) => seen === undefined || seen.has(item.id));
+): Pick<OrgExtensionView, "catalogItem" | "switchable" | "canonicalItemId" | "sourceItemIds"> {
+  const visible = (items ?? []).filter((item) => seen === undefined || seen.has(item.id));
+  const primary = visible[0];
   const locked = required || items?.some(itemLocked) === true;
-  if (!primary) return { catalogItem: null, switchable: !locked };
+  const sources = sourceFields(visible);
+  if (!primary) return { catalogItem: null, switchable: !locked, ...sources };
   return {
     catalogItem: { itemId: primary.id, scope: locked ? "all" : primary.scope },
     switchable: !locked,
+    ...sources,
   };
 }
 
@@ -433,12 +445,22 @@ export class OrgExtensionConfigs {
     const required = (await requiredExtensions(t)).has(plugin);
     const locked = required || (await alwaysOnExtensions(t)).has(plugin);
     const item = (await pluginItemsOf(t, [plugin])).get(plugin);
+    // The answer's source fields follow the org's view, as the list's do
+    const seen =
+      item === undefined
+        ? undefined
+        : await itemsSeenBy(
+            t,
+            orgId,
+            item.map((i) => i.id),
+            "offered",
+          );
     const before = await isExtensionEnabled(t, orgId, plugin);
     if (required && input.enabled === false) throw requiredError(plugin);
     if (locked && input.enabled === false) throw scopeLockedError();
     const pathItem = pluginPathItem(item, required);
     const bundleUsable = pathItem === null ? null : await pluginUsable(t, orgId, pathItem);
-    const snapshot = () => this.view(manifest, before, required, item, bundleUsable);
+    const snapshot = () => this.view(manifest, before, required, item, bundleUsable, seen);
     if (opts.viaItem !== undefined) {
       // A bundle applies effects. The org's extension choice belongs to its own switch.
       if (locked || pathItem !== opts.viaItem || row?.enabled === false) {
@@ -495,7 +517,7 @@ export class OrgExtensionConfigs {
         ...opts.auditDetail,
       },
     });
-    const view = this.view(manifest, enabled, required, item, bundleUsable);
+    const view = this.view(manifest, enabled, required, item, bundleUsable, seen);
     // Only once the root transaction committed (an outer caller's too): a rolled-back write
     // disconnects nothing
     afterCommit(async () => {

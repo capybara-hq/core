@@ -46,16 +46,18 @@ type Point = {
   effective: string | null;
 };
 
-/** The page's other section, answered empty. */
+/** The page's other reads, answered empty. */
 const PREVIEWERS = {
+  [`GET ${ORG}/catalog`]: () => json(200, { items: [] }),
+  [`GET ${ORG}/marketplaces/entries`]: () => json(200, { items: [] }),
   [`GET ${ORG}/file-previewers`]: () => json(200, { items: [] }),
   [`GET ${ORG}/ui/arrangement`]: () => json(200, { slots: [] }),
 };
 
 const settle = () => new Promise((r) => setTimeout(r, 50));
 
-describe("org extensions page: default providers (web tools spec §6)", () => {
-  beforeEach(() => resetNavigation("/extensions"));
+describe("org Plugins page: default providers (web tools spec §6)", () => {
+  beforeEach(() => resetNavigation("/plugins"));
 
   it.each(["zh", "en"] as const)(
     "two candidates and none chosen: Not selected with the hint; choosing PUTs the default (%s)",
@@ -84,7 +86,7 @@ describe("org extensions page: default providers (web tools spec §6)", () => {
           return noContent();
         },
       });
-      await renderRouteWithCache("/extensions", lastStubRoutes(), { locale });
+      await renderRouteWithCache("/plugins", lastStubRoutes(), { locale });
       const section = await screen.findByRole("region", { name: m.title });
       const select = within(section).getByRole("combobox", { name: m.points.webSearch });
       expect(select).toHaveProperty("value", "");
@@ -127,7 +129,7 @@ describe("org extensions page: default providers (web tools spec §6)", () => {
           ],
         }),
     });
-    await renderRouteWithCache("/extensions", lastStubRoutes(), { locale: "en" });
+    await renderRouteWithCache("/plugins", lastStubRoutes(), { locale: "en" });
     const select = await screen.findByRole("combobox", { name: m.points.webSearch });
     expect(select).toHaveProperty("value", "fake-web-2");
     expect(fieldOptionLabels(select)).toContain(m.unavailable.replace("{extension}", "fake-web-2"));
@@ -145,7 +147,7 @@ describe("org extensions page: default providers (web tools spec §6)", () => {
           ],
         }),
     });
-    await renderRouteWithCache("/extensions", lastStubRoutes(), { locale: "en" });
+    await renderRouteWithCache("/plugins", lastStubRoutes(), { locale: "en" });
     await screen.findByRole("row", { name: /fake-web/ });
     await vi.waitFor(() =>
       expect(screen.queryByRole("region", { name: en.extensions.pointDefaults.title })).toBeNull(),
@@ -154,6 +156,7 @@ describe("org extensions page: default providers (web tools spec §6)", () => {
 
   it("a first render from the hydrated cache makes no browser read (the defaults are prefetched)", async () => {
     const routes = {
+      ...PREVIEWERS,
       [`GET ${ORG}/extensions`]: () =>
         json(200, { extensions: [webExtension("fake-web"), webExtension("fake-web-2")] }),
       [`GET ${ORG}/extension-points`]: () =>
@@ -171,7 +174,7 @@ describe("org extensions page: default providers (web tools spec §6)", () => {
       [`GET ${ORG}/ui/arrangement`]: () => json(200, { slots: [] }),
     };
     const browser = expectNoFirstPaintFetch();
-    const { calls } = await renderRouteWithCache("/extensions", routes);
+    const { calls } = await renderRouteWithCache("/plugins", routes);
     expect(calls.map((c) => c.url)).toContain(`${ORG}/extension-points`);
     expect(screen.getByRole("region", { name: en.extensions.pointDefaults.title })).toBeTruthy();
     await settle();
@@ -179,7 +182,8 @@ describe("org extensions page: default providers (web tools spec §6)", () => {
   });
 
   it("an empty cache reads the defaults with the extensions, then shows the section", async () => {
-    await renderRouteEmptyCache("/extensions", {
+    await renderRouteEmptyCache("/plugins", {
+      ...PREVIEWERS,
       [`GET ${ORG}/extensions`]: () =>
         json(200, { extensions: [webExtension("fake-web"), webExtension("fake-web-2")] }),
       [`GET ${ORG}/extension-points`]: () =>
@@ -220,7 +224,7 @@ describe("org extensions page: default providers (web tools spec §6)", () => {
         }),
       [`PUT ${ORG}/extension-points/web-search/default`]: () => noContent(),
     });
-    const { client } = await renderRouteWithCache("/extensions", lastStubRoutes());
+    const { client } = await renderRouteWithCache("/plugins", lastStubRoutes());
     const spy = vi.spyOn(client, "invalidateQueries");
     const user = userEvent.setup();
     await pickOption(
@@ -236,7 +240,7 @@ describe("org extensions page: default providers (web tools spec §6)", () => {
     );
   });
 
-  it("enabling an extension invalidates the default providers", async () => {
+  it("enabling an extension on its tab invalidates the default providers", async () => {
     stubApi({
       ...PREVIEWERS,
       [`GET ${ORG}/extensions`]: () =>
@@ -244,12 +248,13 @@ describe("org extensions page: default providers (web tools spec §6)", () => {
       [`GET ${ORG}/extension-points`]: () => json(200, { points: [] }),
       [`PUT ${ORG}/extensions/fake-web`]: () => json(200, { extension: webExtension("fake-web") }),
     });
-    const { client } = await renderRouteWithCache("/extensions", lastStubRoutes());
+    resetNavigation("/plugins/extensions/fake-web");
+    const { client } = await renderRouteWithCache("/plugins/extensions/fake-web", lastStubRoutes());
     const spy = vi.spyOn(client, "invalidateQueries");
     const user = userEvent.setup();
     await user.click(
       await screen.findByRole("switch", {
-        name: en.extensions.enableLabel.replace("{plugin}", "fake-web"),
+        name: en.plugins.extensionTab.status.switchLabel.replace("{name}", "fake-web"),
       }),
     );
     const k = keys.org("o1");

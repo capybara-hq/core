@@ -1,13 +1,14 @@
-import { cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import type { Me } from "../src/lib/session";
-import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
+import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
-import { renderRouteWithCache } from "./support/query";
+import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
+import { expectNoFirstPaintFetch } from "./support/server";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -25,6 +26,7 @@ const TODO = {
   status: "enabled",
   required: false,
   catalogItem: { itemId: "i1", scope: "optional" },
+  canonicalItemId: "i1",
   switchable: true,
   pluginUsable: true,
   overrideState: "none",
@@ -32,24 +34,52 @@ const TODO = {
   provides: ["tool@1"],
 };
 
-const api = () =>
+/** Declared in the startup config: no plugin path, its own page on the Plugins surface. */
+const LOCAL = { ...TODO, plugin: "local-ext", catalogItem: null, pluginUsable: null };
+
+/** The plugin `todo` ships in (the canonical plugin of its Extension tab). */
+const ITEM = {
+  id: "i1",
+  name: "todo",
+  publisher: "Acme",
+  displayName: null,
+  description: "",
+  scope: "optional",
+  builtin: false,
+  disabled: false,
+  latestVersion: "1.0.0",
+  versions: ["1.0.0"],
+  source: "file",
+  updatedAt: "2026-10-22T00:00:00.000Z",
+  state: "on",
+  switchable: true,
+  notDeployed: false,
+  installed: { pluginInstallId: "pi1", version: "1.0.0", upgradeAvailable: null },
+  request: null,
+  componentCounts: { extension: 1, skills: 0, connectorTemplates: 0, agentTemplates: 0, themes: 0 },
+  sourceFormat: "capybara",
+};
+
+const api = (extensions: unknown[] = [TODO, LOCAL], item: object = ITEM) =>
   stubApi({
-    [`GET ${BASE}/extensions`]: () =>
-      json(200, {
-        extensions: [
-          TODO,
-          // offered, its plugin not installed here: the Plugins page enables it
-          { ...TODO, plugin: "crm", enabled: false, pluginUsable: false },
-          // declared in the startup config: no plugin path
-          { ...TODO, plugin: "local-ext", catalogItem: null, pluginUsable: null },
-        ],
-      }),
+    [`GET ${BASE}/extensions`]: () => json(200, { extensions }),
     [`PUT ${BASE}/extensions/todo`]: (c) =>
       json(200, { extension: { ...TODO, ...(bodyOf(c) as object) } }),
-    [`GET ${BASE}/file-previewers`]: () => json(200, { items: [] }),
-    [`GET ${BASE}/ui/arrangement`]: () => json(200, { slots: [] }),
-    [`GET ${BASE}/ui/contributions`]: () => json(200, { items: [] }),
-    [`GET ${BASE}/extension-points`]: () => json(200, { points: [] }),
+    [`PUT ${BASE}/extensions/local-ext`]: (c) =>
+      json(200, { extension: { ...LOCAL, ...(bodyOf(c) as object) } }),
+    [`GET ${BASE}/catalog/i1`]: () =>
+      json(200, {
+        item,
+        hasIcon: false,
+        extension: "todo",
+        templates: [],
+        dependencies: [],
+        skills: [],
+        agents: [],
+      }),
+    [`GET ${BASE}/components?itemId=i1`]: () => json(200, { components: [] }),
+    [`GET ${BASE}/connectors`]: () => json(200, { connectors: [] }),
+    [`GET ${BASE}/plugin-installs`]: () => json(200, { installs: [] }),
     "GET /api/v1/auth/sources": () => json(200, { sources: [] }),
   });
 
@@ -58,9 +88,15 @@ const admin: Me = {
   account: { ...ME.account, isSuperAdmin: false },
   memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "admin" }],
 };
+const member: Me = {
+  ...admin,
+  memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "member" }],
+};
+
+const LOCAL_PATH = "/plugins/extensions/local-ext";
 
 beforeEach(() => {
-  resetNavigation("/extensions");
+  resetNavigation(LOCAL_PATH);
   window.history.replaceState(null, "", "/");
 });
 afterEach(() => {
@@ -68,50 +104,165 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** Extension switch spec 2026-12-02: the switch starts or stops the extension, never its plugin. */
-describe("/extensions: the extension's own switch", () => {
-  it("lists installed plugins' extensions and the plugin-less ones, not one whose plugin is not installed", async () => {
-    api();
-    await renderRouteWithCache("/extensions", lastStubRoutes(), { locale: "en", me: admin });
-    expect(await screen.findByRole("row", { name: /todo/ })).toBeTruthy();
-    expect(screen.getByRole("row", { name: /local-ext/ })).toBeTruthy();
-    expect(screen.queryByRole("row", { name: /crm/ })).toBeNull();
-  });
+const puts = (calls: Call[]) => calls.filter((c) => c.method === "PUT");
 
+/** Extension switch spec 2026-12-02: the switch starts or stops the extension, never its plugin. */
+describe("the Extension tab: the extension's own switch", () => {
   it.each(["zh", "en"] as const)(
     "switching off asks once, with no uninstall preview, then writes the switch alone (%s)",
     async (locale) => {
       const m = msgs[locale];
       const calls = api();
-      await renderRouteWithCache("/extensions", lastStubRoutes(), { locale, me: admin });
-      const row = await screen.findByRole("row", { name: /todo/ });
+      await renderRouteWithCache(LOCAL_PATH, lastStubRoutes(), { locale, me: admin });
       const user = userEvent.setup();
-      await user.click(within(row).getByRole("switch"));
+      await user.click(await screen.findByRole("switch"));
       const dialog = await screen.findByRole("dialog", {
-        name: m.extensions.switchOff.title.replace("{name}", "todo"),
+        name: m.extensions.switchOff.title.replace("{name}", "local-ext"),
       });
       expect(within(dialog).getByText(m.extensions.switchOff.body)).toBeTruthy();
       expect(within(dialog).queryByText(m.plugins.switchOff.removed)).toBeNull();
-      expect(calls.filter((c) => c.method === "PUT")).toEqual([]);
+      expect(puts(calls)).toEqual([]);
       await user.click(
         within(dialog).getByRole("button", { name: m.extensions.switchOff.confirm }),
       );
       await vi.waitFor(() =>
-        expect(calls.filter((c) => c.method === "PUT").map(bodyOf)).toEqual([{ enabled: false }]),
+        expect(puts(calls).map((c) => [c.url, bodyOf(c)])).toEqual([
+          [`${BASE}/extensions/local-ext`, { enabled: false }],
+        ]),
       );
       await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      // never the plugin's switch
+      expect(calls.some((c) => c.url.includes("/catalog/"))).toBe(false);
     },
   );
 
+  it("the plugin's Extension tab switches the extension only, never the catalog switch", async () => {
+    resetNavigation("/plugins/i1?tab=extension");
+    const calls = api();
+    await renderRouteWithCache("/plugins/i1?tab=extension", lastStubRoutes(), {
+      locale: "en",
+      me: admin,
+    });
+    const status = await screen.findByRole("region", {
+      name: en.plugins.extensionTab.status.title,
+    });
+    const user = userEvent.setup();
+    await user.click(within(status).getByRole("switch"));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: en.extensions.switchOff.confirm }));
+    await vi.waitFor(() =>
+      expect(puts(calls).map((c) => c.url)).toEqual([`${BASE}/extensions/todo`]),
+    );
+    expect(calls.some((c) => c.url.endsWith("/switch"))).toBe(false);
+  });
+
   it("cancelling the confirmation writes nothing", async () => {
     const calls = api();
-    await renderRouteWithCache("/extensions", lastStubRoutes(), { locale: "en", me: admin });
-    const row = await screen.findByRole("row", { name: /todo/ });
+    await renderRouteWithCache(LOCAL_PATH, lastStubRoutes(), { locale: "en", me: admin });
     const user = userEvent.setup();
-    await user.click(within(row).getByRole("switch"));
+    await user.click(await screen.findByRole("switch"));
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: en.extensions.switchOff.cancel }));
     await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(calls.filter((c) => c.method === "PUT")).toEqual([]);
+    expect(puts(calls)).toEqual([]);
+  });
+
+  it("switching on writes at once, without a confirmation", async () => {
+    const calls = api([TODO, { ...LOCAL, enabled: false }]);
+    await renderRouteWithCache(LOCAL_PATH, lastStubRoutes(), { locale: "en", me: admin });
+    expect(await screen.findByText(en.plugins.extensionTab.stopped)).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch"));
+    await vi.waitFor(() => expect(puts(calls).map(bodyOf)).toEqual([{ enabled: true }]));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each(["zh", "en"] as const)(
+    "a required or builtin extension's switch is disabled and says why (%s)",
+    async (locale) => {
+      const m = msgs[locale];
+      api([{ ...LOCAL, required: true, switchable: false }]);
+      await renderRouteWithCache(LOCAL_PATH, lastStubRoutes(), { locale, me: admin });
+      expect((await screen.findByRole("switch")).hasAttribute("disabled")).toBe(true);
+      expect(screen.getByText(m.plugins.extensionTab.required)).toBeTruthy();
+      cleanup();
+      api([{ ...LOCAL, switchable: false }]);
+      await renderRouteWithCache(LOCAL_PATH, lastStubRoutes(), { locale, me: admin });
+      expect((await screen.findByRole("switch")).hasAttribute("disabled")).toBe(true);
+      expect(screen.getByText(m.extensions.platformHint)).toBeTruthy();
+    },
+  );
+
+  it.each(["zh", "en"] as const)(
+    "with its plugin off the switch waits for Overview: the tab never installs the plugin (%s)",
+    async (locale) => {
+      const m = msgs[locale];
+      resetNavigation("/plugins/i1?tab=extension");
+      api([{ ...TODO, enabled: false, pluginUsable: false }], {
+        ...ITEM,
+        state: "off",
+        installed: null,
+      });
+      await renderRouteWithCache("/plugins/i1?tab=extension", lastStubRoutes(), {
+        locale,
+        me: admin,
+      });
+      const status = await screen.findByRole("region", {
+        name: m.plugins.extensionTab.status.title,
+      });
+      expect(within(status).getByRole("switch").hasAttribute("disabled")).toBe(true);
+      expect(within(status).getByText(m.plugins.extensionTab.pluginOff)).toBeTruthy();
+      expect(
+        within(status).getByRole("link", { name: m.plugins.extensionTab.openOverview }),
+      ).toBeTruthy();
+    },
+  );
+});
+
+describe("/plugins/extensions/[name]: the deployment extension's page", () => {
+  it("members get the no-access state and nothing is read", async () => {
+    const { calls } = await renderRouteWithCache(LOCAL_PATH, {}, { locale: "en", me: member });
+    expect(await screen.findByText(en.roles.noAccess.title)).toBeTruthy();
+    expect(calls.some((c) => c.url.includes("/extensions"))).toBe(false);
+  });
+
+  it("a first render from the hydrated cache makes no browser read", async () => {
+    api();
+    const routes = lastStubRoutes();
+    await renderRouteWithCache(LOCAL_PATH, routes, { locale: "en", me: admin });
+    const browser = expectNoFirstPaintFetch();
+    expect(await screen.findByRole("heading", { name: "local-ext", level: 1 })).toBeTruthy();
+    expect(screen.getByRole("switch")).toBeTruthy();
+    expect(browser).toEqual([]);
+  });
+
+  it("an empty cache shows the template's loading state, then the data", async () => {
+    api();
+    const routes = lastStubRoutes();
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    await renderRouteEmptyCache(
+      LOCAL_PATH,
+      {
+        ...routes,
+        [`GET ${BASE}/extensions`]: async (c) => {
+          await held;
+          return (routes[`GET ${BASE}/extensions`] as (c: unknown) => Response)(c);
+        },
+      },
+      { locale: "en", me: admin },
+    );
+    await vi.waitFor(() => expect(document.querySelector('[aria-busy="true"]')).not.toBeNull());
+    expect(screen.queryByRole("switch")).toBeNull();
+    await act(async () => release());
+    expect(await screen.findByRole("switch")).toBeTruthy();
+  });
+
+  it("an extension the org does not see is the not-found state", async () => {
+    api([TODO]);
+    await renderRouteWithCache(LOCAL_PATH, lastStubRoutes(), { locale: "en", me: admin });
+    expect(screen.queryByRole("switch")).toBeNull();
   });
 });

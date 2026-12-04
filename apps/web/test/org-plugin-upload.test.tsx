@@ -41,6 +41,8 @@ const DEFAULTS: Routes = {
   [`GET ${ORG}/plugin-installs`]: () => json(200, { installs: [] }),
   [`GET ${ORG}/components`]: () => json(200, { components: [] }),
   [`GET ${ORG}/connectors`]: () => json(200, { connectors: [] }),
+  [`GET ${ORG}/extension-points`]: () => json(200, { points: [] }),
+  [`GET ${ORG}/file-previewers`]: () => json(200, { items: [] }),
 };
 const stubApi = (routes: Routes) => stubApiOnly({ ...DEFAULTS, ...routes });
 
@@ -134,14 +136,16 @@ const LONG =
   "Use when a meeting ends.\nIt writes the minutes, lists the decisions and the follow-ups, and names who owns each one, so nothing said in the room is lost on the way out of it.";
 
 describe("/plugins: 上传插件包", () => {
-  it("org admins see 上传插件包; members do not", async () => {
+  it("org admins see 上传插件包; members have no Plugins page at all", async () => {
     stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [] }) });
     await renderPlugins({ locale: "zh" });
     expect(await screen.findByRole("button", { name: zh.plugins.upload.action })).toBeTruthy();
     cleanup();
     stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [] }) });
     await renderPlugins({ locale: "zh", me: MEMBER });
-    await screen.findByText(zh.plugins.empty);
+    expect(
+      document.querySelector('[data-template="StatusPage"][data-kind="no-access"]'),
+    ).not.toBeNull();
     expect(screen.queryByRole("button", { name: zh.plugins.upload.action })).toBeNull();
   });
 
@@ -419,20 +423,21 @@ describe("/plugins/<id>: the org's own plugin", () => {
     expect(await within(dialog).findByText(en.plugins.delete.removed)).toBeTruthy();
   });
 
-  it("members see 本组织上传 and the state, without the switch's action or 删除", async () => {
+  it("members have no plugin page: the no-access state, no 可共享 switch or 删除", async () => {
     stubApi({
       [`GET ${ORG}/catalog/${ID}`]: () =>
         json(200, detailOf(orgItem({ owner: ACME, shareable: true }))),
     });
     await renderItem({ locale: "zh", me: MEMBER });
-    expect(await screen.findByText(zh.plugins.chips.ownUpload)).toBeTruthy();
-    const sw = screen.getByRole("switch", { name: zh.plugins.owned.shareable });
-    expect(sw.hasAttribute("disabled")).toBe(true);
-    expect(screen.queryByRole("button", { name: zh.plugins.action.delete })).toBeNull();
+    expect(
+      document.querySelector('[data-template="StatusPage"][data-kind="no-access"]'),
+    ).not.toBeNull();
+    expect(screen.queryByText(zh.plugins.chips.ownUpload)).toBeNull();
+    expect(screen.queryByRole("switch", { name: zh.plugins.owned.shareable })).toBeNull();
     expect(screen.queryByRole("button", { name: zh.common.moreActions })).toBeNull();
   });
 
-  it("shows the enable action as busy while the switch is pending", async () => {
+  it("the plugin's switch waits (disabled) while switching on is pending", async () => {
     let answer: () => void = () => {};
     const held = new Promise<void>((r) => {
       answer = r;
@@ -447,14 +452,17 @@ describe("/plugins/<id>: the org's own plugin", () => {
     });
     await renderItem({ locale: "en" });
     const user = userEvent.setup();
-    const enable = await screen.findByRole("button", { name: en.plugins.action.enable });
-    await user.click(enable);
-    await waitFor(() => expect(enable.getAttribute("aria-busy")).toBe("true"));
+    const sw = (await screen.findByRole("switch", {
+      name: fill(en.plugins.bundle.switchLabel, { name: "crm" }),
+    })) as HTMLButtonElement;
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    await user.click(sw);
+    await waitFor(() => expect(sw.disabled).toBe(true));
     await act(async () => answer());
-    await waitFor(() => expect(enable.getAttribute("aria-busy")).toBeNull());
+    await waitFor(() => expect(sw.disabled).toBe(false));
   });
 
-  it("one centred column: the full description first, the facts as a KeyValue with the owner", async () => {
+  it("one centred column: the plugin's switch first, then its details: the full description and the facts with the owner", async () => {
     stubApi({
       [`GET ${ORG}/catalog/${ID}`]: () =>
         json(200, detailOf(orgItem({ owner: ACME, description: LONG }))),
@@ -462,16 +470,21 @@ describe("/plugins/<id>: the org's own plugin", () => {
     await renderItem({ locale: "zh" });
     await screen.findByText(zh.plugins.chips.ownUpload);
     expect(document.querySelector(".cb-body")?.getAttribute("data-layout")).toBe("single");
-    // The head carries no description: the full text (line breaks kept) leads the facts block
+    // The head carries no description: the switch's section comes first (layout A), then the
+    // details, where the full text (line breaks kept) leads the facts
     expect(document.querySelector('[data-part="page-header-description"]')).toBeNull();
-    const block = document.querySelector('[data-part="detail-facts"]');
-    const first = block?.querySelector(".cb-stack")?.firstElementChild;
+    const sections = [
+      ...document.querySelectorAll('[data-part="form-section"], [data-part="content-section"]'),
+    ];
+    expect(sections[0]?.getAttribute("aria-label")).toBe(zh.plugins.bundle.title);
+    const block = screen.getByRole("region", { name: zh.plugins.details.title });
+    const first = block.querySelector(".cb-stack")?.firstElementChild;
     expect(first?.textContent).toBe(LONG);
     expect(first?.getAttribute("data-pre")).toBe("true");
-    const facts = block?.querySelector('[data-part="key-value"]');
+    const facts = block.querySelector('[data-part="key-value"]');
     expect(facts?.textContent).toContain(zh.catalog.org.detail.fields.owner);
     expect(facts?.textContent).toContain(zh.catalog.owner.self);
-    // one view: no tab row; the version is the head's, not a fact again
+    // no extension: one view, no tab row; the version is the head's, not a fact again
     expect(document.querySelector('[data-part="page-tabs"]')).toBeNull();
     expect(facts?.textContent).not.toContain(zh.catalog.org.detail.fields.version);
   });

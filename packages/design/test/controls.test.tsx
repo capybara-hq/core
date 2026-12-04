@@ -117,6 +117,21 @@ describe("LinkButton", () => {
     expect(link.getAttribute("data-variant")).toBe("default");
     expect(link.getAttribute("data-density")).toBe("dense");
   });
+
+  it("takes an accessible name that tells repeated labels apart", () => {
+    zh(
+      <>
+        <LinkButton href="/a" aria-label="配置 Anthropic">
+          配置
+        </LinkButton>
+        <LinkButton href="/b" aria-label="配置 OpenAI">
+          配置
+        </LinkButton>
+      </>,
+    );
+    expect(screen.getByRole("link", { name: "配置 OpenAI" }).getAttribute("href")).toBe("/b");
+    expect(screen.getByRole("link", { name: "配置 Anthropic" }).textContent).toBe("配置");
+  });
 });
 
 describe("density and parts of the refined controls", () => {

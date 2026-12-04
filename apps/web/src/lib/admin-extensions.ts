@@ -104,6 +104,13 @@ export interface AdminExtension {
   enabledOrgs?: number;
   /** Shipped with the deployment (a required bootstrap plugin). */
   builtin?: boolean;
+  /**
+   * The catalog item whose detail owns the extension's tab (kernel `canonicalItemId`): its one live
+   * source item; null without one or with several.
+   */
+  canonicalItemId?: string | null;
+  /** Every live source item of the extension (kernel `sourceItemIds`). */
+  sourceItemIds?: string[];
   sha256: string | null;
   status: ExtensionStatus;
   desired: { version: string; sha256: string; state: "enabled" | "disabled" } | null;
