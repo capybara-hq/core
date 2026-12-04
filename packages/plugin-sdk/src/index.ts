@@ -38,6 +38,12 @@ export * from "./native-failure.js";
 export * from "./net.js";
 export * from "./network-classes.js";
 export * from "./permission-catalog.js";
+export {
+  type ExtensionPermissionDeclarations,
+  type ExtensionPointDeclarations,
+  extensionPointRefs,
+  type PermissionDeclaration,
+} from "./permission-declarations.js";
 export * from "./permissions.js";
 export * from "./platform-only.js";
 export * from "./plugin-manifest.js";

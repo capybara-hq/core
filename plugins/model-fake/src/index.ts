@@ -109,7 +109,13 @@ const DeploymentConfig = z.object({
       }),
     )
     .optional()
-    .meta(label("模型", "Models")),
+    .meta(label("模型", "Models"))
+    .meta({
+      purpose: {
+        en: "Read the configured list of fake models to expose.",
+        zh: "读取要公开的模拟模型配置列表。",
+      },
+    }),
 });
 
 /**
@@ -128,7 +134,15 @@ export default defineExtension({
   name: "model-fake",
   version: "0.1.0-rc.102",
   sdk: "^0.1.0-rc.0",
-  provides: [MODEL_PROVIDER_EXTENSION_POINT_V2],
+  provides: [
+    {
+      value: MODEL_PROVIDER_EXTENSION_POINT_V2,
+      purpose: {
+        en: "Serve deterministic model responses for tests and demos without vendor credentials.",
+        zh: "为测试和演示提供确定性的模型响应，无需供应商凭据。",
+      },
+    },
+  ],
   config: { deployment: DeploymentConfig },
   setup(ctx) {
     const { models } = DeploymentConfig.parse(ctx.config ?? {});

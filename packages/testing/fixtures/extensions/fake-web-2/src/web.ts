@@ -17,7 +17,14 @@ import { z } from "zod";
  * platform may leave it empty (orgs then need their own copy); `configured()` is false for the
  * token `unconfigured` and throws for the token `throw:configured`.
  */
-export const FakeWebConfig = z.object({ token: secret(z.string().min(1)) });
+export const FakeWebConfig = z.object({
+  token: secret(z.string().min(1)).meta({
+    purpose: {
+      en: "Read the alternate provider’s test token for configuration checks.",
+      zh: "读取备用提供方的测试令牌以检查配置。",
+    },
+  }),
+});
 
 /** One provider call, recorded on `globalThis.__fakeWeb` (in-process kernels only). */
 export interface FakeWebCall {

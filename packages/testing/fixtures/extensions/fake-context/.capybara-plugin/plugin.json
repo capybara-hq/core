@@ -3,28 +3,5 @@
   "name": "fake-context",
   "version": "0.1.0",
   "publisher": "Capybara",
-  "description": "Test fake: a scripted context provider (context@1) and one tool limited to one-to-one conversations",
-  "permissionPurposes": [
-    {
-      "family": "provides",
-      "purpose": {
-        "en": "Supply scripted context to conversations in runtime tests.",
-        "zh": "在运行时测试中向会话提供脚本化上下文。"
-      }
-    },
-    {
-      "family": "config.deployment",
-      "purpose": {
-        "en": "Select the scripted context mode and text.",
-        "zh": "选择脚本化上下文的模式与文本。"
-      }
-    },
-    {
-      "family": "permissions.tools",
-      "purpose": {
-        "en": "Record a note for the context fixture to return later.",
-        "zh": "记录一条笔记，供上下文测试组件稍后返回。"
-      }
-    }
-  ]
+  "description": "Test fake: a scripted context provider (context@1) and one tool limited to one-to-one conversations"
 }

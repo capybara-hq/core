@@ -3,35 +3,5 @@
   "name": "fake-bootstrap-b",
   "version": "0.1.0",
   "publisher": "Capybara",
-  "description": "Test fake for bootstrap: an object-store@1 extension that keeps objects in its PostgreSQL schema",
-  "permissionPurposes": [
-    {
-      "family": "provides",
-      "purpose": {
-        "en": "Serve test object storage while verifying bootstrap installation.",
-        "zh": "验证引导安装时提供测试对象存储。"
-      }
-    },
-    {
-      "family": "config.deployment",
-      "purpose": {
-        "en": "Select the test storage bucket.",
-        "zh": "选择测试存储桶。"
-      }
-    },
-    {
-      "family": "config.deployment.secret",
-      "purpose": {
-        "en": "Read the test credential used in bootstrap storage checks.",
-        "zh": "读取引导存储检查使用的测试凭据。"
-      }
-    },
-    {
-      "family": "table",
-      "purpose": {
-        "en": "Persist fixture objects so storage operations can read and delete them.",
-        "zh": "保存测试对象，以便存储操作读取和删除。"
-      }
-    }
-  ]
+  "description": "Test fake for bootstrap: an object-store@1 extension that keeps objects in its PostgreSQL schema"
 }

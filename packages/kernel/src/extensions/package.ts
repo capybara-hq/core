@@ -8,6 +8,7 @@ import {
   PLUGIN_MANIFEST_FILE,
   type PluginExtensionSection,
   parsePluginManifest,
+  staticPermissionDeclarations,
 } from "@capybara-hq/plugin-sdk";
 import { init as lexerInit, parse as lexerParse } from "es-module-lexer";
 import {
@@ -26,7 +27,12 @@ import {
   packagePath,
   unpackPackageTgz,
 } from "../packages/tgz.js";
-import { buildPermissionSet, type PermissionSet, parseCreatedTables } from "./permission-set.js";
+import {
+  buildPermissionSet,
+  FULL_ACCESS_UNSUPPORTED,
+  type PermissionSet,
+  parseCreatedTables,
+} from "./permission-set.js";
 import { migrationWarnings, warningsDigest } from "./permission-view.js";
 
 /**
@@ -212,6 +218,9 @@ export async function readExtensionPackage(
     );
   }
 
+  if (ext.manifest.permissions.fullAccess !== undefined)
+    throw new ExtensionPackageError([FULL_ACCESS_UNSUPPORTED]);
+
   await lexerInit;
   const issues = checkModuleGraph(packagePath(ext.entry), files);
   const migrationSql: ExtensionPackage["migrationSql"] = [];
@@ -257,17 +266,19 @@ export function permissionSetOfSection(
   migrationSql: { file: string; sql: string }[],
 ): PermissionSet {
   const m = section.manifest;
+  const declaration = staticPermissionDeclarations(m);
   const schema = pluginSchemaName(m.name);
   const tables = migrationSql.flatMap((f) => parseCreatedTables(f.sql, schema));
   const strip = (fs: { path: string; secret: boolean }[]) =>
     fs.map((f) => ({ path: f.path, secret: f.secret }));
   return buildPermissionSet({
-    provides: m.provides,
-    requires: m.requires,
-    optional: m.optional,
+    provides: declaration.provides,
+    requires: declaration.requires,
+    optional: declaration.optional,
     config: { deployment: strip(m.config.deployment) },
     tables,
-    permissions: m.permissions,
+    permissions: declaration.permissions,
+    purposes: declaration.purposes,
     warningsDigest: warningsDigest(migrationWarnings(migrationSql, m.name)),
   });
 }

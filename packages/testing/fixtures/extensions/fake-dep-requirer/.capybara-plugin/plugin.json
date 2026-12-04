@@ -4,26 +4,5 @@
   "version": "0.1.0",
   "publisher": "Capybara",
   "description": "Test fake: requires counter@1 and depends on the plugin fake-dep-provider",
-  "dependencies": [
-    {
-      "name": "fake-dep-provider",
-      "version": "^0.1.0"
-    }
-  ],
-  "permissionPurposes": [
-    {
-      "family": "requires",
-      "purpose": {
-        "en": "Check that the fixture counter is available before this dependency test runs.",
-        "zh": "在运行依赖测试前确认测试计数器可用。"
-      }
-    },
-    {
-      "family": "permissions.http",
-      "purpose": {
-        "en": "Expose a public ping route to verify the dependent loaded.",
-        "zh": "公开探测路由以确认依赖方已加载。"
-      }
-    }
-  ]
+  "dependencies": [{ "name": "fake-dep-provider", "version": "^0.1.0" }]
 }

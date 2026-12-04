@@ -22,6 +22,24 @@ export default defineExtension({
     },
     { id: "empty", title: t("问候", "Greeting"), slot: "conversation.empty", kind: "component" },
   ],
-  permissions: { client: true, ui: { components: ["boom", "empty"] } },
+  permissions: {
+    client: {
+      purpose: {
+        en: "Load client code to test recovery from failed components.",
+        zh: "加载客户端代码以测试组件故障恢复。",
+      },
+    },
+    ui: {
+      components: [
+        {
+          covers: ["boom", "empty"],
+          purpose: {
+            en: "Render failing and empty components to verify UI error boundaries.",
+            zh: "渲染故障和空白组件以验证界面错误边界。",
+          },
+        },
+      ],
+    },
+  },
   setup() {},
 });

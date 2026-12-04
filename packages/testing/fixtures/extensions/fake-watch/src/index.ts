@@ -92,7 +92,17 @@ export default defineExtension({
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
   provides: [],
-  permissions: { tools: ["wait", "nowatch"] },
+  permissions: {
+    tools: [
+      {
+        covers: ["wait", "nowatch"],
+        purpose: {
+          en: "Exercise watched and unwatched input waits with fixture tools.",
+          zh: "使用测试工具验证有监视和无监视的输入等待。",
+        },
+      },
+    ],
+  },
   setup(ctx) {
     ctx.tools.register(
       WAIT,

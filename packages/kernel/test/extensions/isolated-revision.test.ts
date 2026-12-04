@@ -1,8 +1,9 @@
-import type {
-  PluginExtensionSection,
-  SetupCheckDefinition,
-  ToolHandler,
-  ToolSpec,
+import {
+  type PluginExtensionSection,
+  type SetupCheckDefinition,
+  staticPermissionDeclarations,
+  type ToolHandler,
+  type ToolSpec,
 } from "@capybara-hq/plugin-sdk";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
@@ -128,7 +129,7 @@ async function fixture(roles: ServingRole[] = ["api", "worker"]) {
       version: section.manifest.version,
       sdk: section.manifest.sdk,
       provides: [],
-      permissions: section.manifest.permissions,
+      permissions: staticPermissionDeclarations(section.manifest).permissions,
       setup() {},
     },
     revision: "reviewed-digest",

@@ -88,7 +88,7 @@ export const AGENTS_KEY = "permissions.agents";
 export const CONVERSATIONS_KEY = "permissions.conversations";
 export const PEOPLE_KEY = "permissions.people";
 
-/** Key prefix of a client component (`ui.component:<id>`): sensitive and blocking. */
+/** Key prefix of a reviewed client component (`ui.component:<id>`). */
 export const UI_COMPONENT_KEY_PREFIX = "ui.component:";
 
 /** Key prefix for schema views. */
@@ -114,6 +114,9 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
   for (const t of s.tables ?? []) keys.push(`table:${t}`);
   if (p.secrets) keys.push("permissions.secrets");
   if (p.storage) keys.push("permissions.storage");
+  for (const name of ["kv", "lock", "bus", "queue", "outbox"] as const) {
+    if (p[name]) keys.push(`permissions.${name}`);
+  }
   for (const r of p.http ?? []) {
     // a snapshot from before route access has no `access`: its key matches no current key, so the
     // extension waits for re-approval
@@ -128,6 +131,8 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
   for (const v of p.ui?.views ?? []) keys.push(`${UI_VIEW_KEY_PREFIX}${v}`);
   for (const e of p.ui?.embeds ?? []) keys.push(`ui.embed:${e}`);
   for (const c of p.ui?.components ?? []) keys.push(`${UI_COMPONENT_KEY_PREFIX}${c}`);
+  for (const q of p.ui?.queries ?? []) keys.push(`ui.query:${q}`);
+  for (const a of p.ui?.actions ?? []) keys.push(`ui.action:${a}`);
   for (const c of p.setupChecks ?? []) keys.push(`${SETUP_CHECK_KEY_PREFIX}${c}`);
   if (p.dialIn?.protocol) keys.push(`${DIAL_IN_KEY_PREFIX}${p.dialIn.protocol}`);
   for (const svc of p.deviceAccess?.services ?? []) keys.push(`${DEVICE_ACCESS_KEY_PREFIX}${svc}`);
@@ -162,24 +167,42 @@ interface CatalogRow {
   reason: string;
 }
 
+const custodianPoint =
+  "(?:channel|config-source|connector|context|conversation-target|device-provider|directory|file-preview|identity-source|model-provider|object-store|push-provider|secret-store|trigger-source|web-fetch|web-search)@\\d+";
+
 const sensitiveMounts = "model\\.(?:request|response)|tool\\.(?:preExecute|postExecute)";
 
 /** Review vocabulary. The optional capture is the declaration within a family. */
 export const PERMISSION_CATALOG = {
   provides: {
-    pattern: /^provides:(.+)$/,
+    pattern: new RegExp(`^provides:(${custodianPoint})$`),
     risk: "custodian",
     reason: "Implements a kernel capability and sees the resource it serves.",
   },
+  "provides.standard": {
+    pattern: new RegExp(`^provides:(?!${custodianPoint}$)(.+)$`),
+    risk: "standard",
+    reason: "Implements this kernel capability.",
+  },
   requires: {
-    pattern: /^requires:(.+)$/,
+    pattern: new RegExp(`^requires:(?!${custodianPoint}$)(.+)$`),
     risk: "informational",
     reason: "Requires this extension point at startup.",
   },
   optional: {
-    pattern: /^optional:(.+)$/,
+    pattern: new RegExp(`^optional:(?!${custodianPoint}$)(.+)$`),
     risk: "informational",
     reason: "Orders startup after this extension point when present.",
+  },
+  "requires.custodian": {
+    pattern: new RegExp(`^requires:(${custodianPoint})$`),
+    risk: "sensitive",
+    reason: "Depends on a provider that handles a protected resource.",
+  },
+  "optional.custodian": {
+    pattern: new RegExp(`^optional:(${custodianPoint})$`),
+    risk: "sensitive",
+    reason: "Depends on a provider that handles a protected resource.",
   },
   "config.deployment": {
     pattern: /^config\.deployment:(.+)$/,
@@ -205,6 +228,31 @@ export const PERMISSION_CATALOG = {
     pattern: /^permissions\.storage$/,
     risk: "standard",
     reason: "Reads or writes objects in its scoped storage prefix.",
+  },
+  "permissions.kv": {
+    pattern: /^permissions\.kv$/,
+    risk: "standard",
+    reason: "Reads and writes keys in the extension namespace.",
+  },
+  "permissions.lock": {
+    pattern: /^permissions\.lock$/,
+    risk: "standard",
+    reason: "Coordinates work using locks in the extension namespace.",
+  },
+  "permissions.bus": {
+    pattern: /^permissions\.bus$/,
+    risk: "standard",
+    reason: "Publishes and receives events in the extension namespace.",
+  },
+  "permissions.queue": {
+    pattern: /^permissions\.queue$/,
+    risk: "standard",
+    reason: "Schedules work in the extension namespace.",
+  },
+  "permissions.outbox": {
+    pattern: /^permissions\.outbox$/,
+    risk: "standard",
+    reason: "Stages durable effects in the extension namespace.",
   },
   "permissions.http": {
     pattern: /^permissions\.http(?:\.(public|embed|member|admin))?:(.+)$/,
@@ -260,6 +308,16 @@ export const PERMISSION_CATALOG = {
     pattern: /^ui\.component:(.+)$/,
     risk: "standard",
     reason: "Renders this named component in the app.",
+  },
+  "ui.query": {
+    pattern: /^ui\.query:(.+)$/,
+    risk: "standard",
+    reason: "Handles this named query for its extension UI.",
+  },
+  "ui.action": {
+    pattern: /^ui\.action:(.+)$/,
+    risk: "standard",
+    reason: "Handles this named action for its extension UI.",
   },
   "setup.check": {
     pattern: /^setup\.check:(.+)$/,
@@ -321,6 +379,21 @@ export const PERMISSION_CATALOG = {
     risk: "sensitive",
     reason: "Contains migration statements that require review.",
   },
+  "execution.full-access": {
+    pattern: /^execution\.full-access(?::(.+))?$/,
+    risk: "fullAccess",
+    reason: "Runs with the privileges of the approved execution realm.",
+  },
+  "host.no-isolation": {
+    pattern: /^host\.no-isolation$/,
+    risk: "fullAccess",
+    reason: "Runs without a host isolation supervisor.",
+  },
+  "execution.provider.unsupported": {
+    pattern: /^execution\.provider\.unsupported:(.+)$/,
+    risk: "fullAccess",
+    reason: "This provider contract does not yet have an isolated execution form.",
+  },
   "permissions.fullaccess.rawegress": {
     pattern: /^permissions\.fullaccess\.rawegress$/,
     risk: "fullAccess",
@@ -334,14 +407,6 @@ export type PermissionFamily = keyof typeof PERMISSION_CATALOG;
 /** All families accepted by this catalog version. */
 export const PERMISSION_FAMILIES = Object.keys(PERMISSION_CATALOG) as PermissionFamily[];
 
-/** The manifest explains a whole enumerated family or one exact declaration within that family. */
-export interface PermissionPurposeDeclaration {
-  family: PermissionFamily;
-  /** The declaration suffix, for example `read` or `public:GET /events`. Omit for the family. */
-  declaration?: string;
-  purpose: PermissionPurpose;
-}
-
 /** All matching rows for a canonical key. A supported key must match exactly one. */
 export function permissionCatalogMatches(key: string) {
   return PERMISSION_FAMILIES.flatMap((family) => {
@@ -352,45 +417,22 @@ export function permissionCatalogMatches(key: string) {
   });
 }
 
-/** Resolve manifest purpose rows against actual declarations and report incomplete coverage. */
+/** Lint exact purpose bindings derived from the inline declarations. Missing purposes warn. */
 export function lintPermissionPurposes(
   input: PermissionKeyInput,
-  declarations: readonly PermissionPurposeDeclaration[] = [],
+  inline: ReadonlyMap<string, PermissionPurpose> = new Map(),
 ): { purposes: Map<string, PermissionPurpose>; errors: string[]; warnings: string[] } {
-  const keys = permissionKeys(input);
-  const errors: string[] = [];
-  const warnings: string[] = [];
-  const purposes = new Map<string, PermissionPurpose>();
-  const byFamily = new Map<PermissionFamily, { key: string; declaration: string }[]>();
-  for (const key of keys) {
-    const matches = permissionCatalogMatches(key);
-    const match = matches[0];
-    if (matches.length !== 1 || !match) {
-      errors.push(`Expected one catalog risk row for ${key}`);
-      continue;
-    }
-    const entries = byFamily.get(match.family) ?? [];
-    entries.push({ key, declaration: match.declaration });
-    byFamily.set(match.family, entries);
-  }
+  const keys = new Set(permissionKeys(input));
+  const purposes = new Map(inline);
   const raw = input.permissions?.fullAccess?.rawEgress;
   if (raw) purposes.set(RAW_EGRESS_PERMISSION_KEY, raw.purpose);
-
-  for (const { family, declaration, purpose } of declarations) {
-    const entries = (byFamily.get(family) ?? []).filter(
-      (entry) => declaration === undefined || entry.declaration === declaration,
-    );
-    if (entries.length === 0)
-      errors.push(
-        `Purpose does not match a declaration: ${family}${declaration === undefined ? "" : `:${declaration}`}`,
-      );
-    for (const { key } of entries) {
-      if (purposes.has(key)) errors.push(`Overlapping purposes for ${key}`);
-      else purposes.set(key, purpose);
-    }
-  }
+  const errors = [...purposes.keys()]
+    .filter((key) => !keys.has(key) || key.startsWith(WARNINGS_KEY_PREFIX))
+    .map((key) => `Purpose does not match a declaration: ${key}`);
+  const warnings: string[] = [];
   for (const key of keys) {
-    // The kernel computes migration warning digests after reading SQL.
+    if (permissionCatalogMatches(key).length !== 1)
+      errors.push(`Expected one catalog risk row for ${key}`);
     if (!purposes.has(key) && !key.startsWith(WARNINGS_KEY_PREFIX))
       warnings.push(`Missing permission purpose: ${key}`);
   }

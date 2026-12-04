@@ -9,42 +9,5 @@
       "id": "fake-im-app",
       "place": "channel-connection"
     }
-  ],
-  "permissionPurposes": [
-    {
-      "family": "provides",
-      "purpose": {
-        "en": "Simulate messaging, sign-in and directory callbacks in integration tests.",
-        "zh": "在集成测试中模拟消息、登录和目录回调。"
-      }
-    },
-    {
-      "family": "config.deployment",
-      "purpose": {
-        "en": "Select the test tenant, OAuth client and messaging and directory endpoints.",
-        "zh": "选择测试租户、OAuth 客户端以及消息与目录端点。"
-      }
-    },
-    {
-      "family": "config.deployment.secret",
-      "purpose": {
-        "en": "Authenticate the test OAuth client during sign-in exchange tests.",
-        "zh": "在登录交换测试期间验证测试 OAuth 客户端身份。"
-      }
-    },
-    {
-      "family": "permissions.tools",
-      "purpose": {
-        "en": "Send scripted announcements through the fake messaging channel.",
-        "zh": "通过模拟消息渠道发送脚本化公告。"
-      }
-    },
-    {
-      "family": "setup.check",
-      "purpose": {
-        "en": "Verify setup probe output, cancellation, limits and credential handling.",
-        "zh": "验证设置探测的输出、取消、限制和凭据处理。"
-      }
-    }
   ]
 }

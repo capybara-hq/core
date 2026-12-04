@@ -3,21 +3,5 @@
   "name": "fake-web-2",
   "version": "0.1.0",
   "publisher": "Capybara",
-  "description": "Test fake: a scripted web search and web fetch provider (web-search@1, web-fetch@1)",
-  "permissionPurposes": [
-    {
-      "family": "provides",
-      "purpose": {
-        "en": "Supply an alternate scripted provider to test search and fetch selection.",
-        "zh": "提供备用脚本化提供方以测试搜索与抓取选择。"
-      }
-    },
-    {
-      "family": "config.deployment.secret",
-      "purpose": {
-        "en": "Read the alternate provider’s test token for configuration checks.",
-        "zh": "读取备用提供方的测试令牌以检查配置。"
-      }
-    }
-  ]
+  "description": "Test fake: a scripted web search and web fetch provider (web-search@1, web-fetch@1)"
 }

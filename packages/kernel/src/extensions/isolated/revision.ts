@@ -280,7 +280,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       });
       const descriptors = callbackList(
         await instance.register(),
-        section.manifest.permissions.tools ?? [],
+        manifest.permissions?.tools ?? [],
       );
       for (const descriptor of descriptors) {
         await bind(

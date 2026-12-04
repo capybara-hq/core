@@ -32,12 +32,55 @@ import { z } from "zod";
 /** Platform-only (object-store@1 is infrastructure, unified config spec §5.3). */
 const DeploymentConfig = platformOnly(
   z.object({
-    endpoint: z.string().url().optional(),
-    region: z.string().min(1),
-    bucket: z.string().min(1),
-    accessKeyId: secret(z.string().min(1)),
-    secretAccessKey: secret(z.string().min(1)),
-    forcePathStyle: z.boolean().default(true),
+    endpoint: z
+      .string()
+      .url()
+      .optional()
+      .meta({
+        purpose: {
+          en: "Select the test bucket, region, endpoint and addressing mode.",
+          zh: "选择测试存储桶、区域、端点和寻址模式。",
+        },
+      }),
+    region: z
+      .string()
+      .min(1)
+      .meta({
+        purpose: {
+          en: "Select the test bucket, region, endpoint and addressing mode.",
+          zh: "选择测试存储桶、区域、端点和寻址模式。",
+        },
+      }),
+    bucket: z
+      .string()
+      .min(1)
+      .meta({
+        purpose: {
+          en: "Select the test bucket, region, endpoint and addressing mode.",
+          zh: "选择测试存储桶、区域、端点和寻址模式。",
+        },
+      }),
+    accessKeyId: secret(z.string().min(1)).meta({
+      purpose: {
+        en: "Authenticate requests to the test object storage backend.",
+        zh: "验证发往测试对象存储后端的请求。",
+      },
+    }),
+    secretAccessKey: secret(z.string().min(1)).meta({
+      purpose: {
+        en: "Authenticate requests to the test object storage backend.",
+        zh: "验证发往测试对象存储后端的请求。",
+      },
+    }),
+    forcePathStyle: z
+      .boolean()
+      .default(true)
+      .meta({
+        purpose: {
+          en: "Select the test bucket, region, endpoint and addressing mode.",
+          zh: "选择测试存储桶、区域、端点和寻址模式。",
+        },
+      }),
   }),
 );
 
@@ -203,7 +246,15 @@ export default defineExtension({
   name: "fake-object-store",
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
-  provides: [OBJECT_STORE_EXTENSION_POINT],
+  provides: [
+    {
+      value: OBJECT_STORE_EXTENSION_POINT,
+      purpose: {
+        en: "Exercise object storage operations against a configured test backend.",
+        zh: "使用配置的测试后端验证对象存储操作。",
+      },
+    },
+  ],
   config: { deployment: DeploymentConfig },
   setup(ctx) {
     ctx.provide(

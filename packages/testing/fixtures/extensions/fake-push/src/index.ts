@@ -21,8 +21,23 @@ export { type FakePushSend, fakePushProbe, makeFakePush } from "./push.js";
  */
 const DeploymentConfig = platformOnly(
   z.object({
-    apps: z.array(z.string().min(1)).default(["com.example.app"]),
-    key: secret(z.string()).optional(),
+    apps: z
+      .array(z.string().min(1))
+      .default(["com.example.app"])
+      .meta({
+        purpose: {
+          en: "Read the configured fixture push application IDs.",
+          zh: "读取配置中的测试推送应用 ID。",
+        },
+      }),
+    key: secret(z.string())
+      .optional()
+      .meta({
+        purpose: {
+          en: "Read a test push key to verify credential handling.",
+          zh: "读取测试推送密钥以验证凭据处理。",
+        },
+      }),
   }),
 );
 
@@ -30,9 +45,35 @@ export default defineExtension({
   name: "fake-push",
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
-  provides: [PUSH_PROVIDER_EXTENSION_POINT],
-  permissions: { setupChecks: ["fake-push-key"] },
-  migrations: "../migrations",
+  provides: [
+    {
+      value: PUSH_PROVIDER_EXTENSION_POINT,
+      purpose: {
+        en: "Record push deliveries so tests can assert their routing and payloads.",
+        zh: "记录推送投递，以便测试验证路由和载荷。",
+      },
+    },
+  ],
+  permissions: {
+    setupChecks: [
+      {
+        value: "fake-push-key",
+        purpose: {
+          en: "Verify whether the fixture has its expected push credential.",
+          zh: "检查测试组件是否具有预期的推送凭据。",
+        },
+      },
+    ],
+  },
+  migrations: {
+    path: "../migrations",
+    tables: [
+      {
+        covers: ["sends"],
+        purpose: { en: "Persist the fixture push delivery records.", zh: "保存测试推送投递记录。" },
+      },
+    ],
+  },
   config: { deployment: DeploymentConfig },
   setup(ctx) {
     const cfg = DeploymentConfig.parse(ctx.config);

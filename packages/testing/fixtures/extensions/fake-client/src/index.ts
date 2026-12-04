@@ -33,8 +33,23 @@ export default defineExtension({
     { id: "fx", title: t("特效", "Effects"), slot: "shell.overlay", kind: "component" },
   ],
   permissions: {
-    client: true,
-    ui: { components: ["hud", "brand", "empty", "frame", "fx"] },
+    client: {
+      purpose: {
+        en: "Load test client code to exercise UI slot registration.",
+        zh: "加载测试客户端代码以验证界面插槽注册。",
+      },
+    },
+    ui: {
+      components: [
+        {
+          covers: ["hud", "brand", "empty", "frame", "fx"],
+          purpose: {
+            en: "Render the fixture slot components with normal, empty and interactive content.",
+            zh: "使用普通、空白和交互内容渲染测试插槽组件。",
+          },
+        },
+      ],
+    },
   },
   setup(ctx) {
     const withData = (n: number): UiView => ({ blocks: [], data: { n } });

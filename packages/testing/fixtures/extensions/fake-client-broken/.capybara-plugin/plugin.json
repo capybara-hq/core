@@ -3,21 +3,5 @@
   "name": "fake-client-broken",
   "version": "0.1.0",
   "publisher": "Capybara",
-  "description": "Test fake: client code that throws (a component, an events listener and a conversation.empty replacement)",
-  "permissionPurposes": [
-    {
-      "family": "permissions.client",
-      "purpose": {
-        "en": "Load client code to test recovery from failed components.",
-        "zh": "加载客户端代码以测试组件故障恢复。"
-      }
-    },
-    {
-      "family": "ui.component",
-      "purpose": {
-        "en": "Render failing and empty components to verify UI error boundaries.",
-        "zh": "渲染故障和空白组件以验证界面错误边界。"
-      }
-    }
-  ]
+  "description": "Test fake: client code that throws (a component, an events listener and a conversation.empty replacement)"
 }

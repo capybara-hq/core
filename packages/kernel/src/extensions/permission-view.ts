@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import {
   type LocalizedName,
   lintPermissionPurposes,
-  type PermissionPurposeDeclaration,
   permissionCatalogMatches,
   type UiDropReason,
 } from "@capybara-hq/plugin-sdk";
@@ -30,34 +29,22 @@ import {
 } from "./permission-set.js";
 import type { ExtensionSource } from "./sources.js";
 
-function escapePurposeText(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
-/** Build the review rows for the versioned catalog. The existing approval path still uses its current grouping. */
-export function reviewPermissionRows(
-  set: PermissionSet,
-  declarations?: readonly PermissionPurposeDeclaration[],
-) {
-  const { purposes, errors, warnings } = lintPermissionPurposes(set, declarations);
+/** Review data contains plain purpose text. Renderers escape it as text on output. */
+export function reviewPermissionRows(set: PermissionSet) {
+  const { purposes, errors, warnings } = lintPermissionPurposes(
+    set,
+    new Map(Object.entries(set.purposes ?? {})),
+  );
   const rows = permissionKeys(set).flatMap((key) => {
     const [entry, ...otherMatches] = permissionCatalogMatches(key);
     if (!entry || otherMatches.length > 0) return [];
-    const purpose = purposes.get(key);
     return [
       {
         key,
         family: entry.family,
         risk: entry.risk,
         reason: entry.reason,
-        escapedPurpose: purpose
-          ? { zh: escapePurposeText(purpose.zh), en: escapePurposeText(purpose.en) }
-          : undefined,
+        purpose: purposes.get(key),
       },
     ];
   });

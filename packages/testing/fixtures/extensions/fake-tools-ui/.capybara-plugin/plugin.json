@@ -3,28 +3,5 @@
   "name": "fake-tools-ui",
   "version": "0.1.0",
   "publisher": "Capybara",
-  "description": "Test fake: an extension tool with a conversation view, a migration, a skill and a connector template",
-  "permissionPurposes": [
-    {
-      "family": "permissions.tools",
-      "purpose": {
-        "en": "Expose fixture tools that read and update test tasks and notes.",
-        "zh": "公开读取和更新测试任务与笔记的工具。"
-      }
-    },
-    {
-      "family": "table",
-      "purpose": {
-        "en": "Persist fixture data for the tools and their schema views.",
-        "zh": "保存工具与结构化视图使用的测试数据。"
-      }
-    },
-    {
-      "family": "ui.view",
-      "purpose": {
-        "en": "Render fixture schema views for agents, tasks and admin pages.",
-        "zh": "为智能体、任务和管理页面渲染测试结构化视图。"
-      }
-    }
-  ]
+  "description": "Test fake: an extension tool with a conversation view, a migration, a skill and a connector template"
 }

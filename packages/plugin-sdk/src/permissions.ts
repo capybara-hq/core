@@ -2,6 +2,10 @@ import { DEVICE_PROVIDER_EXTENSION_POINT, DEVICE_SERVICE_NAME_RE } from "./devic
 import { DIAL_IN_PROTOCOL_RE } from "./dial-in.js";
 import { POLICY_HOOKS, type PolicyHook } from "./hooks.js";
 import { HTTP_ACCESS, type HttpPermission } from "./http-access.js";
+import {
+  normalizePermissionDeclarations,
+  validPermissionPurpose,
+} from "./permission-declarations.js";
 import { SETUP_CHECK_ID_RE, SETUP_CHECK_LIMITS } from "./setup-check.js";
 import { TRIGGER_MAX_TYPES, TRIGGER_TYPE_RE } from "./triggers.js";
 import { UI_ICONS, UI_PAGE_FRAMES, UI_PAGE_NAVS, type UiContribution } from "./ui.js";
@@ -22,6 +26,12 @@ export interface ExtensionPermissions {
   fullAccess?: { rawEgress?: { purpose: PermissionPurpose } };
   /** ctx.secrets */
   secrets?: boolean;
+  /** Namespaced kernel capabilities declared for permission review. */
+  kv?: boolean;
+  lock?: boolean;
+  bus?: boolean;
+  queue?: boolean;
+  outbox?: boolean;
   /** Routes registered with ctx.http.route; each declares who may call it (`access`). */
   http?: HttpPermission[];
   /** Tool names for ctx.tools.register. */
@@ -63,7 +73,13 @@ export interface ExtensionPermissions {
    * are recorded in the snapshot without blocking the load; `embeds` and `components` block the
    * load until approved and are sensitive. `components` needs `client: true`.
    */
-  ui?: { views?: string[]; embeds?: string[]; components?: string[] };
+  ui?: {
+    views?: string[];
+    embeds?: string[];
+    components?: string[];
+    queries?: string[];
+    actions?: string[];
+  };
   /**
    * Setup check ids registered with `ctx.setup.check` (each matches `SETUP_CHECK_ID_RE`, at most
    * `SETUP_CHECK_LIMITS.idsPerExtension`). Recorded in the snapshot and shown at review as
@@ -159,8 +175,13 @@ export class ExtensionPointUnavailableError extends Error {
   }
 }
 
-const KEYS = new Set([
+export const PERMISSION_DECLARATION_KEYS = [
   "fullAccess",
+  "kv",
+  "lock",
+  "bus",
+  "queue",
+  "outbox",
   "secrets",
   "http",
   "tools",
@@ -179,7 +200,8 @@ const KEYS = new Set([
   "agents",
   "conversations",
   "people",
-]);
+] as const;
+const KEYS: ReadonlySet<string> = new Set(PERMISSION_DECLARATION_KEYS);
 const POLICY: ReadonlySet<string> = new Set(POLICY_HOOKS);
 const METHODS = new Set(["GET", "POST", "PUT", "DELETE"]);
 const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
@@ -212,6 +234,17 @@ export function validatePermissions(
 ): string[] {
   if (p === undefined) return [];
   if (!isObj(p)) return ["permissions must be an object"];
+  const normalized = normalizePermissionDeclarations(p);
+  const value = normalized.permissions as Record<string, unknown>;
+  const errs = normalized.errors;
+  return [...errs, ...validateNormalizedPermissions(plugin, value, provides)];
+}
+
+function validateNormalizedPermissions(
+  plugin: string,
+  p: Record<string, unknown>,
+  provides: readonly string[],
+): string[] {
   const errs: string[] = [];
   for (const k of Object.keys(p)) {
     if (!KEYS.has(k)) errs.push(`unknown permissions key "${k}"`);
@@ -225,18 +258,23 @@ export function validatePermissions(
       if (
         !isObj(rawEgress) ||
         Object.keys(rawEgress).some((key) => key !== "purpose") ||
-        !isObj(rawEgress.purpose) ||
-        Object.keys(rawEgress.purpose).some((key) => key !== "zh" && key !== "en") ||
-        [rawEgress.purpose.zh, rawEgress.purpose.en].some(
-          (text) =>
-            typeof text !== "string" || !text.trim() || text.length > PERMISSION_PURPOSE_MAX_CHARS,
-        )
+        !validPermissionPurpose(rawEgress.purpose)
       ) {
         errs.push("permissions.fullAccess.rawEgress needs a purpose with nonempty zh/en text");
       }
     }
   }
-  for (const k of ["secrets", "storage", "client", "inbox"]) {
+  for (const k of [
+    "secrets",
+    "storage",
+    "client",
+    "inbox",
+    "kv",
+    "lock",
+    "bus",
+    "queue",
+    "outbox",
+  ]) {
     if (p[k] !== undefined && typeof p[k] !== "boolean") {
       errs.push(`permissions.${k} must be a boolean`);
     }
@@ -327,11 +365,12 @@ export function validatePermissions(
     if (!isObj(p.ui)) errs.push("permissions.ui must be an object");
     else {
       for (const k of Object.keys(p.ui)) {
-        if (k !== "views" && k !== "embeds" && k !== "components")
+        if (!["views", "embeds", "components", "queries", "actions"].includes(k))
           errs.push(`unknown permissions.ui key "${k}"`);
       }
-      if (p.ui.components !== undefined)
-        strList("permissions.ui.components", p.ui.components, errs);
+      for (const field of ["components", "queries", "actions"]) {
+        if (p.ui[field] !== undefined) strList(`permissions.ui.${field}`, p.ui[field], errs);
+      }
       const views =
         p.ui.views === undefined ? [] : strList("permissions.ui.views", p.ui.views, errs);
       const embeds =
@@ -487,7 +526,8 @@ const UI_EMBED_PREFIX = "/ui/";
  * Assumes `permissions` passed {@link validatePermissions}.
  */
 export function validateUiContributions(ui: unknown, permissions: unknown): string[] {
-  const perms = isObj(permissions) ? permissions : {};
+  const normalized = normalizePermissionDeclarations(permissions).permissions;
+  const perms = isObj(normalized) ? normalized : {};
   const pui = isObj(perms.ui) ? perms.ui : {};
   const listed = (k: "views" | "embeds" | "components"): string[] =>
     Array.isArray(pui[k])

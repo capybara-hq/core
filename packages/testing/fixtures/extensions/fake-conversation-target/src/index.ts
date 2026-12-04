@@ -150,7 +150,15 @@ export default defineExtension({
   name: "fake-conversation-target",
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
-  provides: ["conversation-target@1"],
+  provides: [
+    {
+      value: "conversation-target@1",
+      purpose: {
+        en: "Simulate an external conversation target and its device-bound callbacks.",
+        zh: "模拟外部会话目标及其绑定到设备的回调。",
+      },
+    },
+  ],
   permissions: {},
   setup(ctx) {
     probe().conversations = ctx.conversations;

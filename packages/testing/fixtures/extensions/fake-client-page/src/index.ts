@@ -51,8 +51,32 @@ export default defineExtension({
     { id: "summary", title: t("概要", "Summary"), slot: "org.page", kind: "view" },
   ],
   permissions: {
-    client: true,
-    ui: { components: ["board", "platform-board"], views: ["summary"] },
+    client: {
+      purpose: {
+        en: "Load fixture code for org and platform pages.",
+        zh: "加载组织和平台页面的测试代码。",
+      },
+    },
+    ui: {
+      components: [
+        {
+          covers: ["board", "platform-board"],
+          purpose: {
+            en: "Render the test boards and exercise query and form actions.",
+            zh: "渲染测试面板并验证查询与表单操作。",
+          },
+        },
+      ],
+      views: [
+        {
+          value: "summary",
+          purpose: {
+            en: "Render a schema-based summary beside the fixture page.",
+            zh: "在测试页面旁渲染结构化摘要。",
+          },
+        },
+      ],
+    },
   },
   setup(ctx) {
     const handleQuery = async (

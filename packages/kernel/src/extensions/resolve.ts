@@ -3,7 +3,9 @@ import {
   EXTENSION_POINTS,
   type ExtensionManifest,
   type ExtensionPointRef,
+  extensionPointRefs,
   OBJECT_STORE_EXTENSION_POINT,
+  type PermissionDeclaration,
   parseExtensionPoint,
 } from "@capybara-hq/plugin-sdk";
 import semver from "semver";
@@ -75,7 +77,10 @@ export function singlePointsOf(provides: readonly string[]): string[] {
  * single-provider guard names its winners, so a refusal names the provider actually running.
  */
 export function electSingleProviders(
-  desired: readonly { name: string; section: { manifest: { provides: readonly string[] } } }[],
+  desired: readonly {
+    name: string;
+    section: { manifest: { provides: readonly PermissionDeclaration<string>[] } };
+  }[],
 ): {
   owners: Map<string, string>;
   losers: Map<string, { extensionPoint: string; winner: string }>;
@@ -83,7 +88,7 @@ export function electSingleProviders(
   const owners = new Map<string, string>();
   const losers = new Map<string, { extensionPoint: string; winner: string }>();
   for (const d of desired) {
-    const points = singlePointsOf(d.section.manifest.provides);
+    const points = singlePointsOf(extensionPointRefs(d.section.manifest.provides));
     const lost = points.find((p) => owners.has(p));
     if (lost !== undefined) {
       losers.set(d.name, { extensionPoint: lost, winner: owners.get(lost) as string });

@@ -9,8 +9,26 @@ export default defineExtension({
   name: "fake-dep-provider",
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
-  provides: ["counter@1"],
-  permissions: { http: [{ method: "GET", path: "/ping", access: "public" }] },
+  provides: [
+    {
+      value: "counter@1",
+      purpose: {
+        en: "Supply a test counter for dependency ordering checks.",
+        zh: "提供测试计数器以检查依赖加载顺序。",
+      },
+    },
+  ],
+  permissions: {
+    http: [
+      {
+        value: { method: "GET", path: "/ping", access: "public" },
+        purpose: {
+          en: "Expose a public ping route to verify the provider loaded.",
+          zh: "公开探测路由以确认提供方已加载。",
+        },
+      },
+    ],
+  },
   setup(ctx) {
     const pong = "pong from fake-dep-provider";
     ctx.provide("counter@1", { ping: () => pong });

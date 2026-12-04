@@ -21,8 +21,24 @@ import { z } from "zod";
  */
 
 const DeploymentConfig = z.object({
-  text: z.string().default("fake context"),
-  mode: z.enum(["ok", "null", "throw", "hang"]).default("ok"),
+  text: z
+    .string()
+    .default("fake context")
+    .meta({
+      purpose: {
+        en: "Select the scripted context mode and text.",
+        zh: "选择脚本化上下文的模式与文本。",
+      },
+    }),
+  mode: z
+    .enum(["ok", "null", "throw", "hang"])
+    .default("ok")
+    .meta({
+      purpose: {
+        en: "Select the scripted context mode and text.",
+        zh: "选择脚本化上下文的模式与文本。",
+      },
+    }),
 });
 
 /** One `provide` call: the request the kernel sent, without its signal. */
@@ -68,9 +84,27 @@ export default defineExtension({
   name: "fake-context",
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
-  provides: ["context@1"],
+  provides: [
+    {
+      value: "context@1",
+      purpose: {
+        en: "Supply scripted context to conversations in runtime tests.",
+        zh: "在运行时测试中向会话提供脚本化上下文。",
+      },
+    },
+  ],
   config: { deployment: DeploymentConfig },
-  permissions: { tools: ["note"] },
+  permissions: {
+    tools: [
+      {
+        value: "note",
+        purpose: {
+          en: "Record a note for the context fixture to return later.",
+          zh: "记录一条笔记，供上下文测试组件稍后返回。",
+        },
+      },
+    ],
+  },
   setup(ctx) {
     ctx.provide("context@1", provider);
     ctx.tools.register(NOTE, async () => ({ content: [{ type: "text", text: "Noted." }] }));

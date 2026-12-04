@@ -3,14 +3,5 @@
   "name": "fake-conversation-target",
   "version": "0.1.0",
   "publisher": "Capybara",
-  "description": "Test fake: a conversation target (conversation-target@1) that echoes messages back",
-  "permissionPurposes": [
-    {
-      "family": "provides",
-      "purpose": {
-        "en": "Simulate an external conversation target and its device-bound callbacks.",
-        "zh": "模拟外部会话目标及其绑定到设备的回调。"
-      }
-    }
-  ]
+  "description": "Test fake: a conversation target (conversation-target@1) that echoes messages back"
 }

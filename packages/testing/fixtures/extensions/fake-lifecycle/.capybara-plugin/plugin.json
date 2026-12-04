@@ -3,28 +3,5 @@
   "name": "fake-lifecycle",
   "version": "0.1.0",
   "publisher": "Capybara",
-  "description": "Test fake: observes the lifecycle hooks and records each delivery in its own table",
-  "permissionPurposes": [
-    {
-      "family": "config.deployment",
-      "purpose": {
-        "en": "Set fixture labels and inject a configured number of test delivery failures.",
-        "zh": "设置测试标签并注入指定次数的投递故障。"
-      }
-    },
-    {
-      "family": "permissions.hooks.observe",
-      "purpose": {
-        "en": "Observe deletion and membership lifecycle events to verify callback delivery.",
-        "zh": "观察删除和成员生命周期事件以验证回调投递。"
-      }
-    },
-    {
-      "family": "table",
-      "purpose": {
-        "en": "Record fixture callback calls and deliveries for test assertions.",
-        "zh": "记录测试回调调用和投递以供断言。"
-      }
-    }
-  ]
+  "description": "Test fake: observes the lifecycle hooks and records each delivery in its own table"
 }

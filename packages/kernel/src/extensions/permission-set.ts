@@ -5,7 +5,10 @@ import {
   type ExtensionManifest,
   type ExtensionPermissions,
   type HttpAccess,
+  type PermissionPurpose,
   SETUP_CHECK_KEY_PREFIX,
+  staticManifestOf,
+  staticPermissionDeclarations,
   UI_VIEW_KEY_PREFIX,
 } from "@capybara-hq/plugin-sdk";
 import type { core } from "zod";
@@ -50,9 +53,15 @@ export interface PermissionSet {
   config: { deployment: PermissionConfigField[] };
   /** 插件迁移里 `CREATE TABLE` 的表名（插件自己 schema 下的不带前缀）。 */
   tables: string[];
+  purposes?: Record<string, PermissionPurpose>;
   permissions: {
     secrets: boolean;
     storage: boolean;
+    kv?: true;
+    lock?: true;
+    bus?: true;
+    queue?: true;
+    outbox?: true;
     http: { method: string; path: string; access: HttpAccess }[];
     tools: string[];
     hooks: string[];
@@ -76,7 +85,13 @@ export interface PermissionSet {
      * load (added to the snapshot automatically on upgrade); `embeds` and `components` block the
      * load like any other permission. Older snapshots lack `ui` or `components` (read as empty).
      */
-    ui: { views: string[]; embeds: string[]; components: string[] };
+    ui: {
+      views: string[];
+      embeds: string[];
+      components: string[];
+      queries?: string[];
+      actions?: string[];
+    };
     /**
      * Setup check ids (`permissions.setupChecks`, setup guides v2 §10.2): recorded and shown at
      * review but never blocking loading, like `ui.views` (a check gets only data the extension
@@ -121,7 +136,6 @@ export interface PermissionSet {
     agents?: { read: true };
     conversations?: { subjects: true };
     people?: { read: true };
-    fullAccess?: NonNullable<ExtensionPermissions["fullAccess"]>;
   };
   /**
    * 安装记录包迁移警告的摘要（`warningsDigest`，Ruling P4）；没有警告或不是安装记录时省略。
@@ -210,6 +224,7 @@ export async function computePermissionSet(
     },
     tables,
     permissions: manifest.permissions,
+    purposes: staticPermissionDeclarations(staticManifestOf(manifest)).purposes,
   });
 }
 
@@ -225,8 +240,10 @@ export function buildPermissionSet(input: {
   tables: readonly string[];
   permissions?: ExtensionPermissions | undefined;
   warningsDigest?: string | undefined;
+  purposes?: ReadonlyMap<string, PermissionPurpose>;
 }): PermissionSet {
   const p = input.permissions ?? {};
+  if (p.fullAccess !== undefined) throw new Error(FULL_ACCESS_UNSUPPORTED);
   const byPath = (a: PermissionConfigField, b: PermissionConfigField) => cmp(a.path, b.path);
   return {
     provides: sortedUnique(input.provides),
@@ -236,9 +253,15 @@ export function buildPermissionSet(input: {
       deployment: [...input.config.deployment].sort(byPath),
     },
     tables: sortedUnique(input.tables),
+    ...(input.purposes?.size && { purposes: Object.fromEntries(input.purposes) }),
     permissions: {
       secrets: p.secrets === true,
       storage: p.storage === true,
+      ...(p.kv && { kv: true as const }),
+      ...(p.lock && { lock: true as const }),
+      ...(p.bus && { bus: true as const }),
+      ...(p.queue && { queue: true as const }),
+      ...(p.outbox && { outbox: true as const }),
       http: (p.http ?? [])
         .map((r) => ({ method: r.method, path: r.path, access: r.access }))
         .sort((a, b) => cmp(`${a.method} ${a.path}`, `${b.method} ${b.path}`)),
@@ -257,6 +280,8 @@ export function buildPermissionSet(input: {
         views: sortedUnique(p.ui?.views),
         embeds: sortedUnique(p.ui?.embeds),
         components: sortedUnique(p.ui?.components),
+        ...(p.ui?.queries?.length && { queries: sortedUnique(p.ui.queries) }),
+        ...(p.ui?.actions?.length && { actions: sortedUnique(p.ui.actions) }),
       },
       // only when declared: sets (and snapshots) of plugins without setup checks stay as they were
       ...(p.setupChecks && p.setupChecks.length > 0
@@ -284,11 +309,14 @@ export function buildPermissionSet(input: {
       ...(p.agents?.read === true ? { agents: { read: true as const } } : {}),
       ...(p.conversations?.subjects === true ? { conversations: { subjects: true as const } } : {}),
       ...(p.people?.read === true ? { people: { read: true as const } } : {}),
-      ...(p.fullAccess?.rawEgress ? { fullAccess: { rawEgress: p.fullAccess.rawEgress } } : {}),
     },
     ...(input.warningsDigest ? { warningsDigest: input.warningsDigest } : {}),
   };
 }
+
+/** Legacy approval cannot authorize a privileged execution realm. */
+export const FULL_ACCESS_UNSUPPORTED =
+  "permissions.fullAccess is not yet supported by extension approval";
 
 /** Expand the kernel snapshot's declarations using the SDK's canonical catalog. */
 export function permissionKeys(set: PermissionSet): string[] {

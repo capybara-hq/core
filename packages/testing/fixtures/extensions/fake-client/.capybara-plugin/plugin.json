@@ -6,24 +6,6 @@
   "description": "Test fake: client extension components in five slots, CSS decoration, an events listener and a suggested appearance",
   "suggestedAppearance": {
     "theme": "fake",
-    "replacements": {
-      "shell.brand": "brand"
-    }
-  },
-  "permissionPurposes": [
-    {
-      "family": "permissions.client",
-      "purpose": {
-        "en": "Load test client code to exercise UI slot registration.",
-        "zh": "加载测试客户端代码以验证界面插槽注册。"
-      }
-    },
-    {
-      "family": "ui.component",
-      "purpose": {
-        "en": "Render the fixture slot components with normal, empty and interactive content.",
-        "zh": "使用普通、空白和交互内容渲染测试插槽组件。"
-      }
-    }
-  ]
+    "replacements": { "shell.brand": "brand" }
+  }
 }

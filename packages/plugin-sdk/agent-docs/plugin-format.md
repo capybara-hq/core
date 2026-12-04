@@ -41,7 +41,6 @@ file is strict: an unknown key is an error. Fields (agent templates are listed u
 | `themes` | array of object | no |
 | `setupGuides` | array of object | no |
 | `suggestedAppearance` | object | no |
-| `permissionPurposes` | array of object | no |
 | `extension` | object | no |
 <!-- /generated -->
 
@@ -55,14 +54,17 @@ Rules that the schema cannot show:
 - `skills`, `connectorTemplates`, `agents`, `themes` list paths starting with `./` that stay inside the plugin.
   Omit them to scan the default folders. Names and ids are unique within the plugin.
 - `dependencies`: plugin name plus semver range; no self-dependency.
-- `permissionPurposes` explains why the extension uses its declared permissions. A row contains
-  `family`, `purpose: { zh, en }` and optionally a `declaration` within that family. For example,
-  `{ "family": "permissions.tools", "declaration": "read", "purpose": { "zh": "读取任务", "en": "Read tasks" } }`
-  documents one tool. Omitting `declaration` documents every declared tool in that family.
-  Each permission can have one purpose. The catalog derives keys from the actual declarations and
-  reports missing purposes as warnings during rollout.
-- In the extension entry, `permissions.fullAccess.rawEgress` takes `{ purpose: { zh, en } }`
-  and explains the need for network access outside the kernel egress broker.
+- Write permission purposes in the extension definition, where the capability is declared.
+  A tool can use `{ value: "read", purpose: { zh: "读取任务", en: "Read tasks" } }`.
+  To share an explanation, list the exact members in `covers`, such as
+  `{ covers: ["channel@1", "identity-source@1"], purpose: { zh, en } }`.
+  A route can include `purpose` beside `method`, `path` and `access`. A capability flag uses
+  `{ purpose: { zh, en } }` in place of `true`. Config fields use Zod metadata and migration
+  tables are listed on the migration declaration. Overlapping rows are invalid.
+  The packer retains the inline declarations, and the catalog derives the reviewed keys.
+  Missing purposes are warnings during rollout.
+- `permissions.fullAccess.rawEgress` uses the same `{ purpose: { zh, en } }` form.
+  Legacy kernels on the current approval path refuse a package that declares full access.
 - `agents`: at most 64 templates (see `agent-templates`).
 - `themes`: at most 10 `<id>.json` files; the id is the file's base name. A theme file is checked
   by `parseThemeFile` (schema `https://capybarahq.com/schemas/theme.v1.schema.json`).

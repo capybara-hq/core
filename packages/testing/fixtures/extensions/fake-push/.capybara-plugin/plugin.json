@@ -9,42 +9,5 @@
       "id": "fake-push-key",
       "place": "extension-deployment"
     }
-  ],
-  "permissionPurposes": [
-    {
-      "family": "provides",
-      "purpose": {
-        "en": "Record push deliveries so tests can assert their routing and payloads.",
-        "zh": "记录推送投递，以便测试验证路由和载荷。"
-      }
-    },
-    {
-      "family": "config.deployment",
-      "purpose": {
-        "en": "Read the configured fixture push application IDs.",
-        "zh": "读取配置中的测试推送应用 ID。"
-      }
-    },
-    {
-      "family": "config.deployment.secret",
-      "purpose": {
-        "en": "Read a test push key to verify credential handling.",
-        "zh": "读取测试推送密钥以验证凭据处理。"
-      }
-    },
-    {
-      "family": "setup.check",
-      "purpose": {
-        "en": "Verify whether the fixture has its expected push credential.",
-        "zh": "检查测试组件是否具有预期的推送凭据。"
-      }
-    },
-    {
-      "family": "table",
-      "purpose": {
-        "en": "Persist the fixture push delivery records.",
-        "zh": "保存测试推送投递记录。"
-      }
-    }
   ]
 }

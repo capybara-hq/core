@@ -17,8 +17,22 @@ import { z } from "zod";
 /** Platform-only as a whole: the platform must set the key before the extension loads. */
 const DeploymentConfig = platformOnly(
   z.object({
-    apiKey: secret(z.string().min(1)),
-    baseUrl: z.string().url().optional(),
+    apiKey: secret(z.string().min(1)).meta({
+      purpose: {
+        en: "Read the test API key for bootstrap credential checks.",
+        zh: "读取测试 API 密钥以检查引导凭据。",
+      },
+    }),
+    baseUrl: z
+      .string()
+      .url()
+      .optional()
+      .meta({
+        purpose: {
+          en: "Read the test model endpoint for bootstrap checks.",
+          zh: "读取用于引导检查的测试模型端点。",
+        },
+      }),
   }),
 );
 
@@ -57,7 +71,15 @@ export default defineExtension({
   name: "fake-bootstrap-a",
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
-  provides: [MODEL_PROVIDER_EXTENSION_POINT_V2],
+  provides: [
+    {
+      value: MODEL_PROVIDER_EXTENSION_POINT_V2,
+      purpose: {
+        en: "Exercise bootstrap installation with a test model provider.",
+        zh: "使用测试模型提供方验证引导安装。",
+      },
+    },
+  ],
   config: { deployment: DeploymentConfig },
   setup(ctx) {
     ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, provider);

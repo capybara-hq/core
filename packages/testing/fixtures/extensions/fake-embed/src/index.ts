@@ -110,14 +110,32 @@ export default defineExtension({
   ],
   permissions: {
     http: [
-      { method: "GET", path: "/ui/panel", access: "public" },
-      { method: "GET", path: "/ui/panel-conv", access: "public" },
-      { method: "GET", path: "/ui/panel.js", access: "public" },
-      { method: "GET", path: "/ui/claims", access: "embed" },
-      { method: "POST", path: "/ui/events", access: "embed" },
-      { method: "GET", path: "/ui/events", access: "embed" },
+      {
+        covers: [
+          { method: "GET", path: "/ui/panel", access: "public" },
+          { method: "GET", path: "/ui/panel-conv", access: "public" },
+          { method: "GET", path: "/ui/panel.js", access: "public" },
+          { method: "GET", path: "/ui/claims", access: "embed" },
+          { method: "POST", path: "/ui/events", access: "embed" },
+          { method: "GET", path: "/ui/events", access: "embed" },
+        ],
+        purpose: {
+          en: "Serve test embed assets and exchange scoped events over token-checked routes.",
+          zh: "提供测试嵌入资源，并通过验证令牌的路由交换限定范围的事件。",
+        },
+      },
     ],
-    ui: { embeds: ["panel", "panel-conv"] },
+    ui: {
+      embeds: [
+        {
+          covers: ["panel", "panel-conv"],
+          purpose: {
+            en: "Render test embeds on an org page and in a conversation tab.",
+            zh: "在组织页面和会话标签页渲染测试嵌入内容。",
+          },
+        },
+      ],
+    },
   },
   setup(ctx) {
     /** The org-scope embed caller (every contribution here is in an org slot), or null. */

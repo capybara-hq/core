@@ -3,14 +3,5 @@
   "name": "fake-watch",
   "version": "0.1.0",
   "publisher": "Capybara",
-  "description": "Test fake: an extension tool with a watched input wait, scripted through ctx.kv",
-  "permissionPurposes": [
-    {
-      "family": "permissions.tools",
-      "purpose": {
-        "en": "Exercise watched and unwatched input waits with fixture tools.",
-        "zh": "使用测试工具验证有监视和无监视的输入等待。"
-      }
-    }
-  ]
+  "description": "Test fake: an extension tool with a watched input wait, scripted through ctx.kv"
 }

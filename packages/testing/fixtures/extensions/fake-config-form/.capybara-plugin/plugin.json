@@ -7,21 +7,5 @@
   },
   "version": "0.1.0",
   "publisher": "Capybara",
-  "description": "Test fake: an openai-compatible-shaped deployment config schema with config form hints",
-  "permissionPurposes": [
-    {
-      "family": "config.deployment",
-      "purpose": {
-        "en": "Supply endpoint values for configuration form tests.",
-        "zh": "为配置表单测试提供端点值。"
-      }
-    },
-    {
-      "family": "config.deployment.secret",
-      "purpose": {
-        "en": "Supply test API keys to verify masked configuration fields.",
-        "zh": "提供测试 API 密钥以验证配置字段的遮蔽。"
-      }
-    }
-  ]
+  "description": "Test fake: an openai-compatible-shaped deployment config schema with config form hints"
 }
