@@ -91,16 +91,16 @@ export class StepLog {
     return { written, toSeq: fresh.length > 0 ? Math.max(...fresh.map((e) => e.seq)) : null };
   }
 
-  /** Appends events with their audit row (a hook denial). */
+  /** Appends events with an audit row for a newly recorded denial. */
   @Transactional({ propagation: "requires_new", admission: "shared" })
   async appendAudited(
     conversationId: string,
     events: AppendEvent[],
     entry: StepAuditEntry,
   ): Promise<ConversationEvent[]> {
-    const out = await this.eventLog.appendIn(conversationId, events);
-    await audit(this.kdb.db, entry);
-    return out;
+    const result = await this.eventLog.appendInReport(conversationId, events);
+    if (result.fresh.some(Boolean)) await audit(this.kdb.db, entry);
+    return result.events;
   }
 
   /**

@@ -299,14 +299,17 @@ following handoff preserves commit atomicity without sharing a connection or usi
    including delivery after the original handle expires. New signatures use the active key ID.
    Publish the keyring and its active ID atomically. Once a key is inactive, the kernel retires
    it only after in-flight writes and all unsettled handoffs, including parked rows, release it.
+   A missing provisioned table defers key retirement until the relay can read its envelopes again.
    The envelope contains no secret config or bearer capabilities. The SDK writes it through the exact local transaction. The transaction stays
    local to the extension. A rollback erases both the plugin write and the intent. A copied or
    edited envelope cannot gain scope, change its payload or select another destination.
 3. A kernel-owned relay reads committed envelopes through a deployment-provisioned narrow
    read/settle grant on the contract table only. The deployment contract owner holds the
    table, and extension logins receive insert only. An extension may remove its own schema
-   and disrupt availability, so the relay treats a missing contract table as a health fault.
-   The worker uses the host inventory of qualified tables, bounded batches and one claimed relay
+   and disrupt availability, so the relay reports a missing provisioned table as a health fault
+   once per outage across replicas. A claimed name alone never implies a table. A revision refused
+   before activation emits one redacted diagnostic with a remediation step. The worker keeps
+   provisioned tables in its durable inventory after unload and uses bounded batches and one claimed relay
    per extension. It treats all table contents as untrusted and verifies the
    envelope before using it. Persist a unique kernel receipt keyed by extension, org, effect
    kind and idempotency key. Check normalized payload hash on duplicates and surface a

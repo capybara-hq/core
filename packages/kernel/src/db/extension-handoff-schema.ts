@@ -23,6 +23,13 @@ function createHandoffTable(table: string, ifNotExists = true): string {
   `;
 }
 
+async function recordHandoffTable(owner: pg.ClientBase, schema: string): Promise<void> {
+  await owner.query(
+    "insert into capybara.extension_handoff_tables (schema_name) values ($1) on conflict do nothing",
+    [schema],
+  );
+}
+
 /** Creates a handoff owned by the one-shot provisioner. The extension can append only. */
 export async function provisionExtensionHandoff(
   owner: pg.ClientBase,
@@ -99,6 +106,7 @@ export async function provisionExtensionHandoff(
   await owner.query(
     `grant update (attempts, last_error, next_attempt_at, parked_at) on table ${table} to ${reader}`,
   );
+  await recordHandoffTable(owner, schema);
 }
 
 /** Single-login deployments use the kernel's own connection for this table. */
@@ -127,6 +135,7 @@ export async function ensureLocalExtensionHandoff(
     const table = `${ns}.${pg.escapeIdentifier(EXTENSION_EFFECT_HANDOFF)}`;
     await client.query(`create schema if not exists ${ns}`);
     await client.query(createHandoffTable(table));
+    await recordHandoffTable(client, schema);
     await client.query("commit");
   } finally {
     await client.end();

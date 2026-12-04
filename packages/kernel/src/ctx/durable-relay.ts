@@ -1,13 +1,17 @@
 import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
-import { ConfiguredExtensionDbIdentity, type ExtensionDbIdentity } from "../db/extension-db.js";
-import { ExtensionRegistry } from "../extensions/registry.js";
-import { ReplicaStatusStore } from "../extensions/sources.js";
+import {
+  ConfiguredExtensionDbIdentity,
+  type ExtensionDbIdentity,
+  pluginSchemaName,
+} from "../db/extension-db.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import {
+  EXTENSION_EFFECT_HANDOFF,
   type HandoffRow,
   handoffReference,
+  handoffTable,
   markHandoffParked,
   readHandoff,
   readHandoffRow,
@@ -49,8 +53,6 @@ export class ExtensionEffectRelay {
     @Inject(ExtensionEffects) private readonly effects: ExtensionEffects,
     @Inject(ExtensionEffectKeys) private readonly keys: ExtensionEffectKeys,
     @Inject(ConfiguredExtensionDbIdentity) private readonly identity: ExtensionDbIdentity,
-    @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
-    @Inject(ReplicaStatusStore) private readonly status: ReplicaStatusStore,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(KernelConfigService) readonly config: KernelConfigService,
     @Inject(LockService) readonly lockService: LockService,
@@ -68,13 +70,18 @@ export class ExtensionEffectRelay {
   }
 
   async relayOnce(signal?: AbortSignal): Promise<void> {
-    const plugins = await asPlatform("Find known extension handoff tables", () =>
-      this.db.db.selectFrom("extension_name_owners").select("name").execute(),
-    );
-    const names = new Set([
-      ...plugins.map(({ name }) => name),
-      ...this.registry.all().map(({ name }) => name),
-    ]);
+    const tables = await asPlatform("Find provisioned extension handoff tables", async () => {
+      // During a rolling upgrade an older provisioner can still create a table without recording it.
+      await sql`
+        insert into capybara.extension_handoff_tables (schema_name)
+        select n.nspname from pg_catalog.pg_class c
+        join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+        where c.relname = ${EXTENSION_EFFECT_HANDOFF} and c.relkind = 'r'
+          and n.nspname ~ '^plugin_[a-z][a-z0-9_]{1,40}$'
+        on conflict do nothing
+      `.execute(this.db.db);
+      return this.db.db.selectFrom("extension_handoff_tables").select("schema_name").execute();
+    });
     let loaded: ReturnType<ExtensionEffectKeys["forVerification"]> | undefined;
     let loadedAt = 0;
     let refreshed = false;
@@ -99,9 +106,10 @@ export class ExtensionEffectRelay {
       }
       return keys;
     };
-    for (const plugin of names) {
+    for (const { schema_name: schema } of tables) {
       if (signal?.aborted) return;
-      if (!EXTENSION_NAME_RE.test(plugin)) continue;
+      const plugin = schema.slice("plugin_".length).replaceAll("_", "-");
+      if (!EXTENSION_NAME_RE.test(plugin) || pluginSchemaName(plugin) !== schema) continue;
       const lease = await this.lockService.acquire(`extension-effect-relay-${plugin}`, {
         ttlMs: 30_000,
         ...(signal && { signal }),
@@ -109,6 +117,16 @@ export class ExtensionEffectRelay {
       if (!lease) continue;
       const active = signal ? AbortSignal.any([lease.lost, signal]) : lease.lost;
       try {
+        const {
+          rows: [table],
+        } = await sql<{ present: boolean }>`
+          select pg_catalog.to_regclass(${handoffTable(plugin)}) is not null as present
+        `.execute(this.db.db);
+        if (!table?.present)
+          throw new ExtensionEffectFailure(
+            "handoff_missing",
+            "The extension handoff table is missing",
+          );
         const identity = this.identity.resolve(plugin);
         const login = identity.separate ? identity.login : null;
         await asPlatform("Relay extension handoffs and their outbox references", async () => {
@@ -116,16 +134,18 @@ export class ExtensionEffectRelay {
           await this.ingest(plugin, login, ring, active);
           await this.cleanup(plugin, login, ring, active);
         });
-        await this.status.clearNote(plugin, HANDOFF_MISSING);
+        if (!active.aborted) await this.handoffHealth(schema, plugin, false);
       } catch (error) {
+        if (active.aborted) continue;
         const failure = classifyEffectFailure(error);
         if (failure.code === "handoff_missing") {
-          this.log.error("Extension handoff health fault", {
-            plugin,
-            code: failure.code,
-            message: failure.message,
-          });
-          await this.status.note(plugin, HANDOFF_MISSING);
+          if (await this.handoffHealth(schema, plugin, true)) {
+            this.log.error("Extension handoff health fault", {
+              plugin,
+              code: failure.code,
+              message: failure.message,
+            });
+          }
         } else {
           this.log.warn("Extension handoff relay failed", { plugin, code: failure.code });
         }
@@ -133,6 +153,25 @@ export class ExtensionEffectRelay {
         await lease.release();
       }
     }
+  }
+
+  private async handoffHealth(schema: string, plugin: string, missing: boolean): Promise<boolean> {
+    const transition = await this.db.db
+      .updateTable("extension_handoff_tables")
+      .set({ missing })
+      .where("schema_name", "=", schema)
+      .where("missing", "=", !missing)
+      .returning("schema_name")
+      .executeTakeFirst();
+    // Admission and setup errors take precedence over the handoff note.
+    await this.db.db
+      .updateTable("extension_replica_status")
+      .set({ detail: missing ? HANDOFF_MISSING : null })
+      .where("plugin", "=", plugin)
+      .$if(missing, (query) => query.where("detail", "is", null))
+      .$if(!missing, (query) => query.where("detail", "=", HANDOFF_MISSING))
+      .execute();
+    return transition !== undefined;
   }
 
   private async redrive(
