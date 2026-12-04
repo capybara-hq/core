@@ -47,6 +47,32 @@ it("bounds late audit cleanup, retains deployment audit, and blocks on live outb
   ]);
 });
 
+it("erases the deleted org's directory sync state and keeps another org's", async () => {
+  const db = kernelDb(pool);
+  await sql`insert into capybara.orgs(id,slug,name,deleted_at) values
+    ('dir-target','dir-target','Target',now()), ('dir-survivor','dir-survivor','Survivor',null)`.execute(
+    db,
+  );
+  await sql`insert into capybara.directory_sync_state (org_id, plugin, last_outcome, last_error)
+    values ('dir-target','slack','failed','boom'), ('dir-survivor','slack','synced',null)`.execute(
+    db,
+  );
+  await withOrgScope("dir-target", async () => {
+    expect(await orgResidual(db, "dir-target")).toBe("directory_sync_state");
+    let removed = 0;
+    for (let i = 0; i < 20 && (await orgResidual(db, "dir-target")) !== undefined; i++) {
+      const r = await db.transaction().execute((h) => eraseOrgBatch(h, "dir-target", "rows"));
+      expect(r.blocked).toBeUndefined();
+      removed += r.removed;
+    }
+    expect(removed).toBe(1);
+    expect(await orgResidual(db, "dir-target")).toBeUndefined();
+  });
+  expect(await db.selectFrom("directory_sync_state").select("org_id").execute()).toEqual([
+    { org_id: "dir-survivor" },
+  ]);
+});
+
 it("removes only the deleted org's durable receipts and retains the cancellation record", async () => {
   const db = kernelDb(pool);
   await sql`insert into capybara.orgs (id,slug,name,deleted_at) values
