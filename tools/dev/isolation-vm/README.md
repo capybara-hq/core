@@ -5,9 +5,9 @@ Use a dedicated Ubuntu Server VM or development host. Supported targets are Ubun
 choose the arm64 installer in Parallels. Use a private network for the VM. The source kernel
 listens on TCP 18080 on the VM's interfaces.
 
-CI checks Bash syntax, ShellCheck, and the Compose configuration, and runs the dry-run plan
-inside Ubuntu 24.04 and 26.04 containers on amd64 and arm64. Those checks do not boot either
-distribution or start a second Docker daemon. The end-to-end host run is for the maintainer's
+CI checks Bash syntax, ShellCheck, the Compose configuration, and a digest pull through a
+loopback registry. It runs the dry-run plan inside Ubuntu 24.04 and 26.04 containers on amd64
+and arm64. Those checks do not boot either distribution or start a second Docker daemon. The end-to-end host run is for the maintainer's
 Ubuntu 26.04.1 arm64 Parallels VM with Linux 7.0.
 
 ## Set up the host

@@ -89,3 +89,20 @@ jobs:
               (($s["extension-engine-proxy"].ports // []) | length == 0) and
               .networks["extension-engine"].internal and .networks["extension-engine-backend"].internal
             '
+      - name: Resolve and pull a loopback registry manifest digest on native Linux
+        run: |
+          registry_id=$(docker run --rm -d -p 127.0.0.1:15000:5000 registry:3)
+          trap 'docker stop "$registry_id" >/dev/null' EXIT
+          endpoint=127.0.0.1:15000
+          curl --noproxy '*' -fsS --max-time 10 --retry 5 --retry-all-errors \
+            "http://$endpoint/v2/" > /dev/null
+          repo="$endpoint/capybara-extension-runtime"
+          docker tag ubuntu:24.04 "$repo:vm"
+          docker push "$repo:vm"
+          digest=$(curl --noproxy '*' -fsSI --max-time 10 \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+            "http://$endpoint/v2/capybara-extension-runtime/manifests/vm" |
+            awk 'tolower($1) == "docker-content-digest:" { gsub(/\r/, "", $2); print $2 }')
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker pull --platform "linux/$ARCH" "$repo@$digest"
+          test "$(docker image inspect "$repo@$digest" --format '{{.Architecture}}')" = "$ARCH"
