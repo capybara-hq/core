@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto";
+import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
+import { writeSnapshot } from "../../src/extensions/approvals.js";
 import { ExtensionBlobs, packageSha512 } from "../../src/extensions/blobs.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
+import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import { PackageDigestBackfillJob } from "../../src/extensions/package-digest.job.js";
 import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
 import {
@@ -108,6 +112,22 @@ describe("package sha512", () => {
     expect(row.sha512).toBe(createHash("sha512").update(bytes).digest("hex"));
   });
 
+  it("is recorded when a package stored without it is stored again", async () => {
+    const { sha256, bytes } = await stored("digest-repair", "1.0.0");
+    await sql`UPDATE capybara.extension_packages SET sha512 = NULL WHERE sha256 = ${sha256}`.execute(
+      raw,
+    );
+    await asPlatform("store the package again", () =>
+      k.app.get(ExtensionInstalls).ingest(null, bytes, { source: "file", ref: "again" }),
+    );
+    const row = await db
+      .selectFrom("extension_packages")
+      .select("sha512")
+      .where("sha256", "=", sha256)
+      .executeTakeFirstOrThrow();
+    expect(row.sha512).toBe(packageSha512(bytes));
+  });
+
   it("is backfilled idempotently, passing over a package whose bytes cannot be read", async () => {
     const { sha256 } = await stored("digest-backfill", "1.0.0");
     const broken = "0".repeat(64);
@@ -199,6 +219,54 @@ describe("shadow decisions", () => {
   });
 });
 
+describe("shadow mode", () => {
+  it("keeps the legacy approval governing while the shadow decision is missing a grant", async () => {
+    const { sha256, bytes } = await stored("legacy-gov", "1.0.0");
+    await asPlatform("install the fixture", () =>
+      k.app.get(ExtensionAdminOps).install("legacy-gov", sha256, null),
+    );
+    const set = permissionSetOfPackage(
+      await readExtensionPackage(bytes, {
+        maxBytes: 64 * 1024 * 1024,
+        hostSdkVersion: SDK_VERSION,
+      }),
+    );
+    await writeSnapshot(db, "legacy-gov", "1.0.0", set, { source: "cli" });
+    expect(await decisionOf("legacy-gov")).toMatchObject({
+      status: "missing_grant",
+      legacy: "approved",
+      wouldServe: false,
+      diverges: true,
+    });
+    expect((await approvals.startGate()).diverging.map((d) => d.revision.plugin)).toContain(
+      "legacy-gov",
+    );
+  });
+
+  it("never lets a failing report reach the start or the reconcile", async () => {
+    const host = k.app.get(ExtensionHost) as unknown as {
+      revisionApprovals: unknown;
+      lastShadowReport: unknown;
+      reportShadowStartGate(): Promise<void>;
+    };
+    const real = host.revisionApprovals;
+    host.revisionApprovals = { startGate: () => Promise.reject(new Error("storage is down")) };
+    try {
+      await expect(host.reportShadowStartGate()).resolves.toBeUndefined();
+      expect(lines.some((line) => line.includes("shadow revision grant decisions failed"))).toBe(
+        true,
+      );
+    } finally {
+      host.revisionApprovals = real;
+    }
+    host.lastShadowReport = undefined;
+    await host.reportShadowStartGate();
+    expect(
+      lines.some((line) => line.includes("the enforcing start gate would hold these back")),
+    ).toBe(true);
+  });
+});
+
 describe("promotion", () => {
   it("promotes under its own grant, continues to a later revision, and rolls back to its own grant", async () => {
     const v1 = await stored("promote-p", "1.0.0");
@@ -262,6 +330,68 @@ describe("promotion", () => {
       ...v1.revision,
       generation: 1,
     });
+  });
+
+  it("leaves a revision pending, without throwing, for every refusal", async () => {
+    const v1 = await stored("refusals", "1.0.0");
+    const v2 = await stored("refusals", "2.0.0");
+    const v3 = await stored("refusals", "3.0.0");
+    const v4 = await stored("refusals", "4.0.0");
+    await asPlatform("install the fixture", () =>
+      k.app.get(ExtensionAdminOps).install("refusals", v1.sha256, null),
+    );
+    const rows = [{ key: "permissions.network:api.example.com", ...purpose }];
+    const review = (revision: RevisionIdentity, reviewHash: string) =>
+      grants.record({
+        revision,
+        purposes: rows,
+        reviewHash,
+        approvalScope: { mode: "all" },
+        source: "review",
+        publisher,
+        approvedBy: null,
+      });
+    await review(v1.revision, "r1");
+    await approvals.promote(v1.revision, { publisher });
+
+    // its own grant was revoked: a new review, never continuity
+    await review(v2.revision, "r2");
+    await grants.revoke(v2.revision, null);
+    expect(await approvals.promote(v2.revision, { publisher })).toEqual({
+      status: "pending",
+      reason: "its grant is revoked; it needs a new review",
+    });
+    // a rollback to a revision without its own grant never continues a newer one
+    expect(await approvals.promote(v3.revision, { publisher }, "rollback")).toEqual({
+      status: "pending",
+      reason: "a rollback is served only under its own grant",
+    });
+    // the digest is not recorded yet
+    await sql`UPDATE capybara.extension_packages SET sha512 = NULL WHERE sha256 = ${v4.sha256}`.execute(
+      raw,
+    );
+    expect(await approvals.promote(v4.revision, { publisher })).toEqual({
+      status: "pending",
+      reason: "the package digest is not recorded",
+    });
+    await sql`UPDATE capybara.extension_packages SET sha512 = ${v4.revision.sha512}
+      WHERE sha256 = ${v4.sha256}`.execute(raw);
+    // the source is revoked between the check and the record
+    const source = await grants.live(v1.revision);
+    const live = vi
+      .spyOn(grants, "live")
+      .mockImplementation(async (revision) => (revision.version === "1.0.0" ? source : undefined));
+    await grants.revoke(v1.revision, null);
+    try {
+      expect(await approvals.promote(v4.revision, { publisher })).toMatchObject({
+        status: "pending",
+        reason: expect.stringContaining("Continuity needs a live grant"),
+      });
+    } finally {
+      live.mockRestore();
+    }
+    expect(await grants.live(v4.revision)).toBeUndefined();
+    expect((await grants.installRevisions("refusals")).candidate).toEqual(v4.revision);
   });
 
   it("leaves a revision pending when no approved revision has a live grant", async () => {

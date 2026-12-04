@@ -6,9 +6,16 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { canonicalJson } from "../tools/canonical-json.js";
+import { ExtensionApprovals } from "./approvals.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { permissionSetOfPackage, readExtensionPackage } from "./package.js";
-import { type PermissionSet, permissionKeys } from "./permission-set.js";
+import {
+  blockingKeys,
+  diffPermissions,
+  type PermissionSet,
+  permissionKeys,
+  WARNINGS_KEY_PREFIX,
+} from "./permission-set.js";
 import { reviewPermissionRows } from "./permission-view.js";
 import {
   continuityProblem,
@@ -17,6 +24,7 @@ import {
   type NewRevisionGrant,
   type PurposeRow,
   type RevisionGrant,
+  RevisionGrantError,
   type RevisionIdentity,
 } from "./revision-grants.js";
 
@@ -36,22 +44,29 @@ import {
 export type ShadowGrantStatus =
   /** Its own live grant covers every current key. */
   | "granted"
-  /** Its own live grant has revoked or retired some current keys; the rest would serve. */
+  /** Its own live grant does not serve some current keys; the rest would serve. */
   | "partially_revoked"
   /** No live grant of its own; it waits for review. */
   | "missing_grant"
   /** No live grant, and the manifest lacks bilingual purposes: Republish with purposes. */
   | "missing_purposes"
   /** The package sha512 is not recorded yet (the backfill job fills it); no grant can match. */
-  | "unknown_digest";
+  | "unknown_digest"
+  /** The stored package could not be read (storage unavailable, too large, refused). */
+  | "unreadable";
+
+/** What the legacy snapshot path, which governs admission until 1.5a, decides. */
+export type LegacyDecision = "approved" | "pending";
 
 export interface ShadowRevisionDecision {
   revision: { plugin: string; version: string; sha512: string | null };
   status: ShadowGrantStatus;
   /** The generation of the live grant it resolved to. */
   generation?: number;
-  /** Current keys the grant does not serve (revoked, retired or never granted). */
+  /** Current keys its grant revoked or retired. */
   refusedKeys: string[];
+  /** Current keys its grant never had (a key set that changed since the review). */
+  ungrantedKeys: string[];
   /** Keys without a bilingual purpose. */
   missingPurposes: string[];
   /** Why the approved revision's grant does not carry over as continuity, when there is one. */
@@ -60,6 +75,10 @@ export interface ShadowRevisionDecision {
   required: boolean;
   /** Whether the enforcing path would register and serve it ("register only after the grant"). */
   wouldServe: boolean;
+  /** The legacy snapshot decision, which governs today. */
+  legacy: LegacyDecision;
+  /** The legacy and the enforcing decision differ: what the cutover would change. */
+  diverges: boolean;
 }
 
 export interface ShadowStartGate {
@@ -67,9 +86,29 @@ export interface ShadowStartGate {
   missingRequired: ShadowRevisionDecision[];
   /** Every other install that would not serve (they would wait as pending). */
   pending: ShadowRevisionDecision[];
+  /** Installs whose legacy and enforcing decisions differ: what the cutover would change. */
+  diverging: ShadowRevisionDecision[];
 }
 
-/** The reviewed purpose rows of a permission set, and the keys that lack one. */
+/**
+ * The kernel-written purpose of a migration warnings digest key. The key carries the digest, so a
+ * revision whose risky migration statements changed has a key its predecessor's grant lacks, and
+ * continuity refuses it: the change goes to review.
+ */
+export function warningsPurpose(key: string): PurposeRow {
+  const digest = key.slice(WARNINGS_KEY_PREFIX.length);
+  return {
+    key,
+    zh: `迁移脚本含有需要审阅的语句（摘要 ${digest}）`,
+    en: `The migration SQL contains statements that need review (digest ${digest})`,
+  };
+}
+
+/**
+ * The reviewed purpose rows of a permission set, and the keys that lack one. A migration warnings
+ * digest key gets the kernel-written row of {@link warningsPurpose}: authors cannot write one, and
+ * the grant must still bind the digest.
+ */
 export function purposeRowsOf(set: PermissionSet): { rows: PurposeRow[]; missing: string[] } {
   const { rows } = reviewPermissionRows(set);
   const purposes = new Map(rows.map((row) => [row.key, row.purpose]));
@@ -77,10 +116,21 @@ export function purposeRowsOf(set: PermissionSet): { rows: PurposeRow[]; missing
   const missing: string[] = [];
   for (const key of permissionKeys(set)) {
     const purpose = purposes.get(key);
-    if (purpose) out.push({ key, zh: purpose.zh, en: purpose.en });
-    else if (!key.startsWith("migration.warnings:")) missing.push(key);
+    if (key.startsWith(WARNINGS_KEY_PREFIX)) out.push(warningsPurpose(key));
+    else if (purpose) out.push({ key, zh: purpose.zh, en: purpose.en });
+    else missing.push(key);
   }
   return { rows: out, missing };
+}
+
+/** The legacy decision for a revision's set against its snapshot (as `planApprovals` judges it). */
+export function legacyDecision(
+  set: PermissionSet,
+  snapshot: { permissions: PermissionSet } | undefined,
+): LegacyDecision {
+  if (!snapshot) return "pending";
+  const { added } = diffPermissions(snapshot.permissions, set);
+  return blockingKeys(added).length > 0 ? "pending" : "approved";
 }
 
 /**
@@ -95,23 +145,38 @@ export function resolveRevisionGrant(input: {
   required: boolean;
   own: RevisionGrant | undefined;
   approved: RevisionGrant | undefined;
+  legacy: LegacyDecision;
 }): ShadowRevisionDecision {
-  const { revision, set, required, own, approved } = input;
+  const { revision, set, required, own, approved, legacy } = input;
   const { rows, missing } = purposeRowsOf(set);
-  const base = { revision, refusedKeys: [], missingPurposes: missing, required };
-  if (revision.sha512 === null) {
-    return { ...base, status: "unknown_digest", wouldServe: false };
-  }
+  const decide = (
+    status: ShadowGrantStatus,
+    wouldServe: boolean,
+    extra: Partial<ShadowRevisionDecision> = {},
+  ): ShadowRevisionDecision => ({
+    revision,
+    status,
+    refusedKeys: [],
+    ungrantedKeys: [],
+    missingPurposes: missing,
+    required,
+    wouldServe,
+    legacy,
+    diverges: (legacy === "approved") !== wouldServe,
+    ...extra,
+  });
+  if (revision.sha512 === null) return decide("unknown_digest", false);
   if (own) {
     const serving = new Set(effectiveKeys(own));
-    const refusedKeys = permissionKeys(set).filter((key) => !serving.has(key));
-    return {
-      ...base,
-      status: refusedKeys.length > 0 ? "partially_revoked" : "granted",
+    const granted = new Set(own.keys);
+    const keys = permissionKeys(set).filter((key) => !serving.has(key));
+    const refusedKeys = keys.filter((key) => granted.has(key));
+    const ungrantedKeys = keys.filter((key) => !granted.has(key));
+    return decide(keys.length > 0 ? "partially_revoked" : "granted", true, {
       generation: own.generation,
       refusedKeys,
-      wouldServe: true,
-    };
+      ungrantedKeys,
+    });
   }
   const continuity = approved
     ? (continuityProblem(approved, {
@@ -121,12 +186,9 @@ export function resolveRevisionGrant(input: {
         publisher: { evidence: "none" },
       }) ?? "continuity is recorded when the revision is promoted")
     : undefined;
-  return {
-    ...base,
-    status: missing.length > 0 ? "missing_purposes" : "missing_grant",
+  return decide(missing.length > 0 ? "missing_purposes" : "missing_grant", false, {
     ...(continuity !== undefined && { continuity }),
-    wouldServe: false,
-  };
+  });
 }
 
 const SET_CACHE_ENTRIES = 512;
@@ -135,6 +197,12 @@ const SET_CACHE_ENTRIES = 512;
 export interface PromotionEvidence {
   publisher: NewRevisionGrant["publisher"];
 }
+
+/**
+ * An upgrade may continue the approved revision's grant; a rollback never does: it is served
+ * only under the selected revision's own grant.
+ */
+export type PromotionKind = "upgrade" | "rollback";
 
 export type PromotionOutcome =
   | { status: "promoted"; grant: RevisionGrant; continued: boolean }
@@ -150,11 +218,15 @@ export class ExtensionRevisionApprovals {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(ExtensionRevisionGrants) private readonly grants: ExtensionRevisionGrants,
+    @Inject(ExtensionApprovals) private readonly approvals: Pick<ExtensionApprovals, "all">,
     @Inject(ExtensionBlobs) private readonly blobs: Pick<ExtensionBlobs, "get">,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
   ) {}
 
-  /** The shadow decision of every install record, by name. */
+  /**
+   * The shadow decision of every install record. A package that cannot be read is reported as
+   * `unreadable` and never hides the others.
+   */
   async decisions(): Promise<ShadowRevisionDecision[]> {
     const installs = await this.kdb.db
       .selectFrom("extension_installs as i")
@@ -170,9 +242,27 @@ export class ExtensionRevisionApprovals {
       ])
       .orderBy("i.name")
       .execute();
+    const snapshots = await this.approvals.all();
     const out: ShadowRevisionDecision[] = [];
     for (const row of installs) {
       const revision = { plugin: row.name, version: row.version, sha512: row.sha512 };
+      let set: PermissionSet;
+      try {
+        set = await this.setOf(row.sha256);
+      } catch {
+        out.push({
+          revision,
+          status: "unreadable",
+          refusedKeys: [],
+          ungrantedKeys: [],
+          missingPurposes: [],
+          required: row.required,
+          wouldServe: false,
+          legacy: snapshots.has(row.name) ? "approved" : "pending",
+          diverges: snapshots.has(row.name),
+        });
+        continue;
+      }
       const own =
         row.sha512 === null
           ? undefined
@@ -192,10 +282,11 @@ export class ExtensionRevisionApprovals {
       out.push(
         resolveRevisionGrant({
           revision,
-          set: await this.setOf(row.sha256),
+          set,
           required: row.required,
           own,
           approved,
+          legacy: legacyDecision(set, snapshots.get(row.name)),
         }),
       );
     }
@@ -208,62 +299,93 @@ export class ExtensionRevisionApprovals {
     return {
       missingRequired: all.filter((d) => d.required && !d.wouldServe),
       pending: all.filter((d) => !d.required && !d.wouldServe),
+      diverging: all.filter((d) => d.diverges),
     };
   }
 
   /**
-   * Makes a revision the approved one of its install. A revision with its own live grant (a
-   * rollback too) is promoted under it. Otherwise, when the install's approved revision has a live
-   * grant and the candidate is a continuation of it (the store's rules), the continuity grant is
-   * recorded in this same transaction before the promotion. Anything else leaves the revision as
-   * the install's candidate, pending review.
+   * Makes a revision the approved one of its install. A revision with its own live grant is
+   * promoted under it (an upgrade or a rollback). An upgrade without one continues the install's
+   * approved revision when that has a live grant and the candidate is a continuation of it (the
+   * store's rules): the continuity grant is recorded in the same transaction before the promotion.
+   * Anything else leaves the revision as the install's candidate, pending review, with the reason;
+   * it never throws for a refusal. A continuation carries no full-access realm (narrower, so safe):
+   * realms and the `extension.full_access_continued` audit come with plan tasks 1.2e and 1.3a.
+   *
+   * The package is read before the transaction: no object storage call holds a connection.
    */
-  @Transactional()
   async promote(
     candidate: RevisionIdentity,
     evidence: PromotionEvidence,
+    kind: PromotionKind = "upgrade",
+  ): Promise<PromotionOutcome> {
+    const sha256 = await this.sha256Of(candidate);
+    const purposes = sha256 === undefined ? undefined : purposeRowsOf(await this.setOf(sha256));
+    return this.promoteIn(candidate, evidence, kind, purposes);
+  }
+
+  @Transactional()
+  private async promoteIn(
+    candidate: RevisionIdentity,
+    evidence: PromotionEvidence,
+    kind: PromotionKind,
+    purposes: { rows: PurposeRow[]; missing: string[] } | undefined,
   ): Promise<PromotionOutcome> {
     const own = await this.grants.live(candidate);
     if (own) {
       await this.grants.promote(candidate);
       return { status: "promoted", grant: own, continued: false };
     }
+    const pending = async (reason: string): Promise<PromotionOutcome> => {
+      await this.grants.setCandidate(candidate.plugin, candidate);
+      return { status: "pending", reason };
+    };
+    const newest = await this.grants.get(candidate);
+    if (newest) return pending(`its grant is ${newest.state}; it needs a new review`);
+    if (kind === "rollback") return pending("a rollback is served only under its own grant");
+    if (!purposes) return pending("the package digest is not recorded");
+    if (purposes.missing.length > 0) {
+      return pending(`missing purposes: ${purposes.missing.join(", ")}`);
+    }
     const { approved } = await this.grants.installRevisions(candidate.plugin);
     const source = approved ? await this.grants.live(approved) : undefined;
-    if (!approved || !source) {
-      await this.grants.setCandidate(candidate.plugin, candidate);
-      return { status: "pending", reason: "no live grant to continue" };
-    }
-    const sha256 = await this.sha256Of(candidate);
-    const { rows, missing } = purposeRowsOf(await this.setOf(sha256));
-    const problem =
-      missing.length > 0
-        ? `missing purposes: ${missing.join(", ")}`
-        : continuityProblem(source, {
-            purposes: rows,
-            realms: {},
-            approvalScope: source.approvalScope,
-            publisher: evidence.publisher,
-          });
-    if (problem) {
-      await this.grants.setCandidate(candidate.plugin, candidate);
-      return { status: "pending", reason: problem };
-    }
-    const grant = await this.grants.record({
-      revision: candidate,
-      purposes: rows,
-      reviewHash: continuityReviewHash(source, candidate, rows),
+    if (!approved || !source) return pending("no live grant to continue");
+    const problem = continuityProblem(source, {
+      purposes: purposes.rows,
+      realms: {},
       approvalScope: source.approvalScope,
-      source: "continuity",
       publisher: evidence.publisher,
-      continuedFrom: source.revision,
-      approvedBy: null,
     });
+    if (problem) return pending(problem);
+    let grant: RevisionGrant;
+    try {
+      // The store checks continuity again under the source's share lock.
+      grant = await this.grants.record({
+        revision: candidate,
+        purposes: purposes.rows,
+        reviewHash: continuityReviewHash(source, candidate, purposes.rows),
+        approvalScope: source.approvalScope,
+        source: "continuity",
+        publisher: evidence.publisher,
+        continuedFrom: source.revision,
+        approvedBy: null,
+      });
+    } catch (err) {
+      // The source was revoked meanwhile, or no longer continues: the candidate waits.
+      if (
+        err instanceof RevisionGrantError &&
+        (err.code === "not_live" || err.code === "not_continuous" || err.code === "terminal")
+      ) {
+        return pending(err.message);
+      }
+      throw err;
+    }
     await this.grants.promote(candidate);
     return { status: "promoted", grant, continued: true };
   }
 
-  private async sha256Of(revision: RevisionIdentity): Promise<string> {
+  /** The stored package of a revision, or undefined while its sha512 is not recorded. */
+  private async sha256Of(revision: RevisionIdentity): Promise<string | undefined> {
     const row = await this.kdb.db
       .selectFrom("extension_packages")
       .select("sha256")
@@ -271,8 +393,7 @@ export class ExtensionRevisionApprovals {
       .where("version", "=", revision.version)
       .where("sha512", "=", revision.sha512)
       .executeTakeFirst();
-    if (!row) throw new Error(`No stored package for ${revision.plugin}@${revision.version}`);
-    return row.sha256;
+    return row?.sha256;
   }
 
   private async setOf(sha256: string): Promise<PermissionSet> {

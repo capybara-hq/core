@@ -1249,34 +1249,35 @@ export class ExtensionHost {
     }
   }
 
-  /**
-   * Shadow mode (plan task 1.2b, rollout fence until 1.5a): what the enforcing start gate would
-   * decide from revision grants, reported in the log after the start and after each install
-   * convergence. The legacy snapshots govern; this never
-   * refuses, never blocks the start (it runs after it, reading packages in the background) and its
-   * failures only warn. Config-declared extensions have no stored package digest and are left to
-   * the bootstrap review (plan task 1.3c).
-   */
   /** The last shadow report logged by this replica (a log de-duplication, not state). */
   private lastShadowReport: string | undefined;
 
+  /**
+   * Shadow mode (plan task 1.2b, rollout fence until 1.5a): what the enforcing start gate would
+   * decide from revision grants, reported in the log after the start and after each install
+   * convergence, when it changes. The legacy snapshots govern; this never refuses, never blocks
+   * the start (it runs after it, reading packages in the background) and its failures only warn.
+   * An info line, not a warning: until the first reviews (plan tasks 1.3a and 1.3c) every install
+   * is listed. Config-declared extensions have no stored package digest and are left to the
+   * bootstrap review (1.3c) and the cutover preflight (1.5a).
+   */
   private async reportShadowStartGate(): Promise<void> {
     try {
       if (!this.revisionApprovals) return;
       const gate = await this.revisionApprovals.startGate();
       if (this.closed) return;
       const name = (d: (typeof gate.pending)[number]) =>
-        `${d.revision.plugin}@${d.revision.version} (${d.status})`;
+        `${d.revision.plugin}@${d.revision.version} (${d.status}, legacy ${d.legacy})`;
       const report = {
         missingRequired: gate.missingRequired.map(name),
         pending: gate.pending.map(name),
+        diverging: gate.diverging.length,
       };
-      // logged when it changes, so the periodic reconcile does not repeat it
       const digest = JSON.stringify(report);
       if (digest === this.lastShadowReport) return;
       this.lastShadowReport = digest;
       if (report.missingRequired.length > 0 || report.pending.length > 0) {
-        this.log.warn(
+        this.log.info(
           "shadow revision grants: the enforcing start gate would hold these back",
           report,
         );

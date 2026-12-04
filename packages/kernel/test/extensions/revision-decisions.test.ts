@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import { buildPermissionSet } from "../../src/extensions/permission-set.js";
 import {
   continuityReviewHash,
+  legacyDecision,
   purposeRowsOf,
   resolveRevisionGrant,
+  warningsPurpose,
 } from "../../src/extensions/revision-approvals.js";
 import type { RevisionGrant } from "../../src/extensions/revision-grants.js";
 
@@ -60,6 +62,25 @@ const grantOf = (version: string, over: Partial<RevisionGrant> = {}): RevisionGr
   ...over,
 });
 
+const resolve = (
+  input: Omit<Parameters<typeof resolveRevisionGrant>[0], "legacy"> & {
+    legacy?: "approved" | "pending";
+  },
+) => resolveRevisionGrant({ legacy: "pending", ...input });
+
+const withWarnings = (digest: string) =>
+  buildPermissionSet({
+    provides: [],
+    config: { deployment: [] },
+    tables: [],
+    permissions: { network: ["api.example.com"], storage: true },
+    purposes: new Map([
+      ["permissions.network:api.example.com", network],
+      ["permissions.storage", storage],
+    ]),
+    warningsDigest: digest,
+  });
+
 const revision = (version: string, sha512: string | null = sha(version)) => ({
   plugin: "p",
   version,
@@ -69,7 +90,7 @@ const revision = (version: string, sha512: string | null = sha(version)) => ({
 describe("resolveRevisionGrant", () => {
   it("serves a revision whose own grant covers every key", () => {
     expect(
-      resolveRevisionGrant({
+      resolve({
         revision: revision("1.0.0"),
         set: complete,
         required: false,
@@ -80,7 +101,7 @@ describe("resolveRevisionGrant", () => {
   });
 
   it("serves the rest and lists the revoked and retired keys of a partially revoked grant", () => {
-    const decision = resolveRevisionGrant({
+    const decision = resolve({
       revision: revision("1.0.0"),
       set: complete,
       required: false,
@@ -93,7 +114,7 @@ describe("resolveRevisionGrant", () => {
       wouldServe: true,
     });
     expect(
-      resolveRevisionGrant({
+      resolve({
         revision: revision("1.0.0"),
         set: complete,
         required: false,
@@ -105,7 +126,7 @@ describe("resolveRevisionGrant", () => {
 
   it("does not serve a revision without a grant of its own", () => {
     expect(
-      resolveRevisionGrant({
+      resolve({
         revision: revision("1.0.0"),
         set: complete,
         required: true,
@@ -117,7 +138,7 @@ describe("resolveRevisionGrant", () => {
 
   it("asks to republish with purposes when keys lack them", () => {
     expect(
-      resolveRevisionGrant({
+      resolve({
         revision: revision("1.0.0"),
         set: setOf({ "permissions.storage": storage }),
         required: false,
@@ -133,7 +154,7 @@ describe("resolveRevisionGrant", () => {
 
   it("reports an unknown digest until the backfill records the sha512", () => {
     expect(
-      resolveRevisionGrant({
+      resolve({
         revision: revision("1.0.0", null),
         set: complete,
         required: false,
@@ -146,7 +167,7 @@ describe("resolveRevisionGrant", () => {
   it("never inherits another version's grant: an upgrade or a rollback waits for its own", () => {
     for (const version of ["2.0.0", "0.9.0"]) {
       expect(
-        resolveRevisionGrant({
+        resolve({
           revision: revision(version),
           set: complete,
           required: false,
@@ -163,7 +184,7 @@ describe("resolveRevisionGrant", () => {
 
   it("explains why the approved revision's grant would not continue", () => {
     expect(
-      resolveRevisionGrant({
+      resolve({
         revision: revision("2.0.0"),
         set: complete,
         required: false,
@@ -174,6 +195,85 @@ describe("resolveRevisionGrant", () => {
         }),
       }).continuity,
     ).toBe("permissions.storage is not served by the grant it continues");
+  });
+});
+
+describe("migration warnings, keys and the legacy decision", () => {
+  it("binds the warnings digest with a kernel-written purpose and serves a grant that has it", () => {
+    const set = withWarnings("abc");
+    const { rows, missing } = purposeRowsOf(set);
+    expect(missing).toEqual([]);
+    expect(rows.find((row) => row.key === "migration.warnings:abc")).toEqual(
+      warningsPurpose("migration.warnings:abc"),
+    );
+    const own = grantOf("1.0.0", {
+      keys: rows.map((row) => row.key),
+      purposes: rows,
+    });
+    expect(
+      resolve({ revision: revision("1.0.0"), set, required: false, own, approved: undefined }),
+    ).toMatchObject({ status: "granted", refusedKeys: [], ungrantedKeys: [] });
+  });
+
+  it("refuses continuity when the migration warnings changed", () => {
+    const before = purposeRowsOf(withWarnings("abc")).rows;
+    const approved = grantOf("1.0.0", { keys: before.map((row) => row.key), purposes: before });
+    expect(
+      resolve({
+        revision: revision("2.0.0"),
+        set: withWarnings("def"),
+        required: false,
+        own: undefined,
+        approved,
+      }).continuity,
+    ).toBe("migration.warnings:def is not served by the grant it continues");
+  });
+
+  it("tells revoked keys from keys the grant never had, for a required install too", () => {
+    const decision = resolve({
+      revision: revision("1.0.0"),
+      set: complete,
+      required: true,
+      own: grantOf("1.0.0", {
+        keys: [KEYS[0] as string],
+        purposes: [{ key: KEYS[0] as string, ...network }],
+        state: "partially_revoked",
+        disabledKeys: [KEYS[0] as string],
+      }),
+      approved: undefined,
+    });
+    expect(decision).toMatchObject({
+      status: "partially_revoked",
+      required: true,
+      refusedKeys: [KEYS[0]],
+      ungrantedKeys: [KEYS[1]],
+      wouldServe: true,
+    });
+  });
+
+  it("reports the legacy decision next to the enforcing one and whether they differ", () => {
+    expect(legacyDecision(complete, undefined)).toBe("pending");
+    expect(legacyDecision(complete, { permissions: complete })).toBe("approved");
+    expect(
+      resolve({
+        revision: revision("1.0.0"),
+        set: complete,
+        required: false,
+        own: undefined,
+        approved: undefined,
+        legacy: "approved",
+      }),
+    ).toMatchObject({ legacy: "approved", wouldServe: false, diverges: true });
+    expect(
+      resolve({
+        revision: revision("1.0.0"),
+        set: complete,
+        required: false,
+        own: grantOf("1.0.0"),
+        approved: undefined,
+        legacy: "approved",
+      }),
+    ).toMatchObject({ diverges: false });
   });
 });
 

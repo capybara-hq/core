@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -44,41 +45,49 @@ export class PackageDigestBackfillJob {
   async fill(stop?: AbortSignal): Promise<{ filled: number; failed: number }> {
     let filled = 0;
     let failed = 0;
-    // A cursor over sha256: a package whose bytes cannot be read is passed over within the tick
-    // (and retried on the next), so it never holds back the rows after it.
-    let after = "";
-    for (let page = 0; page < PACKAGE_SHA512_BACKFILL_PAGES && !stop?.aborted; page++) {
-      const rows = await this.kdb.db
-        .selectFrom("extension_packages")
-        .select("sha256")
-        .where("sha512", "is", null)
-        .where("sha256", ">", after)
-        .orderBy("sha256")
-        .limit(PACKAGE_SHA512_BACKFILL_BATCH)
-        .execute();
-      for (const { sha256 } of rows) {
-        if (stop?.aborted) break;
-        after = sha256;
-        let sha512: string;
-        try {
-          sha512 = packageSha512(await this.blobs.get(sha256));
-        } catch (err) {
-          failed += 1;
-          this.log.warn("cannot read a stored extension package to record its sha512", {
-            sha256,
-            err,
-          });
-          continue;
-        }
-        const result = await this.kdb.db
-          .updateTable("extension_packages")
-          .set({ sha512 })
-          .where("sha256", "=", sha256)
+    // Each tick starts at a random point of the sha256 order and wraps around, so packages whose
+    // bytes cannot be read never use up every tick's budget ahead of the same rows: every row is
+    // reached within a few ticks however many are unreadable.
+    const start = randomBytes(32).toString("hex");
+    let read = 0;
+    for (const half of ["after", "upto"] as const) {
+      let after = half === "after" ? start : "";
+      while (
+        read < PACKAGE_SHA512_BACKFILL_BATCH * PACKAGE_SHA512_BACKFILL_PAGES &&
+        !stop?.aborted
+      ) {
+        let query = this.kdb.db
+          .selectFrom("extension_packages")
+          .select("sha256")
           .where("sha512", "is", null)
-          .executeTakeFirst();
-        if (result.numUpdatedRows > 0n) filled += 1;
+          .where("sha256", ">", after);
+        if (half === "upto") query = query.where("sha256", "<=", start);
+        const rows = await query.orderBy("sha256").limit(PACKAGE_SHA512_BACKFILL_BATCH).execute();
+        for (const { sha256 } of rows) {
+          if (stop?.aborted) break;
+          after = sha256;
+          read += 1;
+          let sha512: string;
+          try {
+            sha512 = packageSha512(await this.blobs.get(sha256));
+          } catch (err) {
+            failed += 1;
+            this.log.warn("cannot read a stored extension package to record its sha512", {
+              sha256,
+              err,
+            });
+            continue;
+          }
+          const result = await this.kdb.db
+            .updateTable("extension_packages")
+            .set({ sha512 })
+            .where("sha256", "=", sha256)
+            .where("sha512", "is", null)
+            .executeTakeFirst();
+          if (result.numUpdatedRows > 0n) filled += 1;
+        }
+        if (rows.length < PACKAGE_SHA512_BACKFILL_BATCH) break;
       }
-      if (rows.length < PACKAGE_SHA512_BACKFILL_BATCH) break;
     }
     if (filled > 0 || failed > 0) {
       this.log.info("extension package sha512 backfill", { filled, failed });
