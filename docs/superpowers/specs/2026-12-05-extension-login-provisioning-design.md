@@ -308,8 +308,8 @@ The quickstart's existing single `.env` block gains three generated lines
 
 ## AGENTS.md rules touched
 
-- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note. (This is the
-  spec-template rule. Here it means the credentials directory is removed outright, while the
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
+  (This is the spec-template rule. Here it means the credentials directory is removed outright, while the
   single-login to split-mode conversion stays as a supported transition.)
 - **Migrations**, rewritten in three sentences:
   - Today: "With `db.extensionsUrl` set, each plugin schema and its journal belong to its
