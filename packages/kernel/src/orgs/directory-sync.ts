@@ -10,9 +10,9 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { Queue } from "bullmq";
 import type { Redis } from "ioredis";
 import type { z } from "zod";
-import { getPath } from "../config/fields.js";
+import { secretValues as secretConfigValues, secretScalars } from "../config/fields.js";
 import { ApiError } from "../errors.js";
-import { EffectiveConfigs, secretLeafPaths } from "../extensions/effective-config.js";
+import { EffectiveConfigs } from "../extensions/effective-config.js";
 import { enabledExtensionsByOrg } from "../extensions/enabled.js";
 import { OrgExtensionConfigs } from "../extensions/org-config.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
@@ -176,13 +176,6 @@ class ListingStopped extends Error {
   ) {
     super(message);
   }
-}
-
-/** The string values under a node of the config (a secret may be a record or an object). */
-function stringsIn(v: unknown, out: string[]): void {
-  if (typeof v === "string") out.push(v);
-  else if (Array.isArray(v)) for (const x of v) stringsIn(x, out);
-  else if (typeof v === "object" && v !== null) for (const x of Object.values(v)) stringsIn(x, out);
 }
 
 type Eligible =
@@ -492,8 +485,8 @@ export class DirectorySync {
     const signal = lease.lost;
     try {
       // intent first: the page shows the run from here; a crash leaves it to lapse with the lock
-      await this.states.markStarted(orgId, plugin, opts.trigger ?? "manual");
-      return await this.run(orgId, plugin, e.directory, e.config, signal, opts);
+      const startedAt = await this.states.markStarted(orgId, plugin, opts.trigger ?? "manual");
+      return await this.run(orgId, plugin, e.directory, e.config, signal, startedAt, opts);
     } finally {
       await lease.release().catch(() => {});
       await this.rerunIfDirty(orgId, plugin, dirtyKey);
@@ -520,6 +513,8 @@ export class DirectorySync {
     directory: Directory,
     config: unknown,
     signal: AbortSignal,
+    /** This run's start as recorded: the outcome is written only while no newer run started. */
+    startedAt: Date,
     opts: {
       trigger?: DirectorySyncTrigger;
       requestedBy?: string | undefined;
@@ -535,6 +530,8 @@ export class DirectorySync {
     let listed = false;
     /** Why the listing stopped, and the extension's message (redacted before it is stored). */
     let listFailure: { code: DirectorySyncErrorCode; message: string } | undefined;
+    /** The run lost its lock while listing: partial (Ruling A17 removals skipped), not a failure. */
+    let lockLost = false;
     let pageTimeout: AbortSignal | undefined;
     try {
       let cursor: string | undefined;
@@ -580,152 +577,168 @@ export class DirectorySync {
       listed = true;
     } catch (err) {
       this.log.warn("directory sync stopped before listing all members", { orgId, plugin, err });
-      listFailure = {
-        code:
-          err instanceof ListingStopped
-            ? err.code
-            : pageTimeout?.aborted === true && !signal.aborted
-              ? "timeout"
-              : "list_failed",
-        message: err instanceof Error ? err.message : String(err),
-      };
+      if (signal.aborted) lockLost = true;
+      else
+        listFailure = {
+          code:
+            err instanceof ListingStopped
+              ? err.code
+              : pageTimeout?.aborted === true && !signal.aborted
+                ? "timeout"
+                : "list_failed",
+          message: err instanceof Error ? err.message : String(err),
+        };
     }
 
-    const trigger = opts.trigger ?? "manual";
-    let partial = !listed || counts.failed > 0;
-    /** Why a listed round is partial (the stored error code). */
-    let partialCode: DirectorySyncErrorCode | undefined =
-      listed && counts.failed > 0 ? "member_failures" : undefined;
-    let removalBlocked = false;
-    if (!partial) {
-      // 移除前复核：同步途中插件可能已被停用、组织级配置可能已变得无效，此时列表不再可信，不移除任何人
-      const still = await this.eligible(orgId, plugin);
-      if (!still.ok) {
-        partial = true;
-        partialCode = "no_longer_eligible";
-        // 途中通讯录配置被清空（Ruling A28）：照样不移除，但不记警告
-        if (!silentSkip(still.reason)) {
-          this.log.warn("directory sync: plugin no longer eligible before removals", {
-            orgId,
-            plugin,
-            reason: still.reason,
-          });
+    try {
+      const trigger = opts.trigger ?? "manual";
+      let partial = !listed || counts.failed > 0;
+      /** Why a listed round is partial (the stored error code). */
+      let partialCode: DirectorySyncErrorCode | undefined =
+        listed && counts.failed > 0 ? "member_failures" : undefined;
+      let removalBlocked = false;
+      if (!partial) {
+        // 移除前复核：同步途中插件可能已被停用、组织级配置可能已变得无效，此时列表不再可信，不移除任何人
+        const still = await this.eligible(orgId, plugin);
+        if (!still.ok) {
+          partial = true;
+          partialCode = "no_longer_eligible";
+          // 途中通讯录配置被清空（Ruling A28）：照样不移除，但不记警告
+          if (!silentSkip(still.reason)) {
+            this.log.warn("directory sync: plugin no longer eligible before removals", {
+              orgId,
+              plugin,
+              reason: still.reason,
+            });
+          }
         }
       }
-    }
-    // Ruling A32：本轮持锁期间来过变更（另一任务因锁被占记下了脏标记）——已读过的页可能早于变更，列表不再可信，
-    // 本轮不移除任何人；结束时 rerunIfDirty 取走标记补跑一轮，由那一轮移除。这里只 GET，不能取走标记。
-    let partialReason: "changed_during_sync" | undefined;
-    if (!partial) {
-      let dirty: string | null;
-      try {
-        dirty = await this.redis.get(directorySyncDirtyKey(orgId, plugin));
-      } catch (err) {
-        this.log.warn("directory sync: cannot read the dirty flag; skipping removals", {
-          orgId,
-          plugin,
-          err,
-        });
-        dirty = "1";
+      // Ruling A32：本轮持锁期间来过变更（另一任务因锁被占记下了脏标记）——已读过的页可能早于变更，列表不再可信，
+      // 本轮不移除任何人；结束时 rerunIfDirty 取走标记补跑一轮，由那一轮移除。这里只 GET，不能取走标记。
+      let partialReason: "changed_during_sync" | undefined;
+      if (!partial) {
+        let dirty: string | null;
+        try {
+          dirty = await this.redis.get(directorySyncDirtyKey(orgId, plugin));
+        } catch (err) {
+          this.log.warn("directory sync: cannot read the dirty flag; skipping removals", {
+            orgId,
+            plugin,
+            err,
+          });
+          dirty = "1";
+        }
+        if (dirty !== null) {
+          partial = true;
+          partialReason = "changed_during_sync";
+          partialCode = "changed_during_sync";
+        }
       }
-      if (dirty !== null) {
-        partial = true;
-        partialReason = "changed_during_sync";
-        partialCode = "changed_during_sync";
+      if (!partial) {
+        const existing = await this.db
+          .selectFrom("memberships")
+          .select("account_id")
+          .where("org_id", "=", orgId)
+          .where("source", "=", source)
+          .orderBy("account_id")
+          .execute();
+        const planned = existing.filter((c) => !seen.has(c.account_id));
+        // Ruling A17：非手动触发的一轮要移除太多人（或通讯录忽然一个在职的人都没有）时，多半是插件或平台出错，先不删
+        const threshold = Math.max(
+          DIRECTORY_REMOVAL_GUARD_MIN,
+          Math.floor(DIRECTORY_REMOVAL_GUARD_RATIO * existing.length),
+        );
+        if (
+          trigger !== "manual" &&
+          (planned.length > threshold || (active === 0 && existing.length > 0))
+        ) {
+          partial = true;
+          removalBlocked = true;
+          this.log.warn("directory sync: mass removal blocked", {
+            orgId,
+            plugin,
+            planned: planned.length,
+            existing: existing.length,
+          });
+          await audit(this.db.db, {
+            orgId,
+            action: "org.directory.removal_blocked",
+            target: plugin,
+            detail: {
+              plugin,
+              trigger,
+              planned: planned.length,
+              existing: existing.length,
+              active,
+              threshold,
+            },
+          });
+        }
+        for (const c of removalBlocked ? [] : planned) {
+          if (signal.aborted) {
+            partial = true;
+            break;
+          }
+          const outcome = await this.offboardOne(orgId, plugin, source, c.account_id);
+          if (outcome === "removed") counts.removed++;
+          else if (outcome === "last_owner") counts.skippedLastOwner++;
+          else if (outcome === "failed") counts.failed++;
+        }
       }
-    }
-    if (!partial) {
-      const existing = await this.db
-        .selectFrom("memberships")
-        .select("account_id")
-        .where("org_id", "=", orgId)
-        .where("source", "=", source)
-        .orderBy("account_id")
-        .execute();
-      const planned = existing.filter((c) => !seen.has(c.account_id));
-      // Ruling A17：非手动触发的一轮要移除太多人（或通讯录忽然一个在职的人都没有）时，多半是插件或平台出错，先不删
-      const threshold = Math.max(
-        DIRECTORY_REMOVAL_GUARD_MIN,
-        Math.floor(DIRECTORY_REMOVAL_GUARD_RATIO * existing.length),
-      );
-      if (
-        trigger !== "manual" &&
-        (planned.length > threshold || (active === 0 && existing.length > 0))
-      ) {
-        partial = true;
-        removalBlocked = true;
-        this.log.warn("directory sync: mass removal blocked", {
-          orgId,
-          plugin,
-          planned: planned.length,
-          existing: existing.length,
-        });
-        await audit(this.db.db, {
-          orgId,
-          action: "org.directory.removal_blocked",
-          target: plugin,
+
+      const outcome: DirectorySyncOutcome = !listed
+        ? lockLost
+          ? "partial"
+          : "failed"
+        : removalBlocked
+          ? "removal_blocked"
+          : partial
+            ? "partial"
+            : "synced";
+      await this.finish(orgId, plugin, startedAt, {
+        audit: {
+          ...(opts.requestedBy !== undefined && { actorAccountId: opts.requestedBy }),
+          ...(opts.requestedByToken !== undefined && { actorTokenId: opts.requestedByToken }),
           detail: {
             plugin,
             trigger,
-            planned: planned.length,
-            existing: existing.length,
-            active,
-            threshold,
+            ...counts,
+            partial,
+            removalBlocked,
+            ...(partialReason !== undefined && { partialReason }),
           },
-        });
-      }
-      for (const c of removalBlocked ? [] : planned) {
-        if (signal.aborted) {
-          partial = true;
-          break;
-        }
-        const outcome = await this.offboardOne(orgId, plugin, source, c.account_id);
-        if (outcome === "removed") counts.removed++;
-        else if (outcome === "last_owner") counts.skippedLastOwner++;
-        else if (outcome === "failed") counts.failed++;
-      }
-    }
-
-    const outcome: DirectorySyncOutcome = !listed
-      ? "failed"
-      : removalBlocked
-        ? "removal_blocked"
-        : partial
-          ? "partial"
-          : "synced";
-    await this.finish(orgId, plugin, {
-      audit: {
-        ...(opts.requestedBy !== undefined && { actorAccountId: opts.requestedBy }),
-        ...(opts.requestedByToken !== undefined && { actorTokenId: opts.requestedByToken }),
-        detail: {
-          plugin,
-          trigger,
-          ...counts,
-          partial,
-          removalBlocked,
-          ...(partialReason !== undefined && { partialReason }),
         },
-      },
-      state: {
-        outcome,
+        state: {
+          outcome,
+          counts: { ...counts },
+          ...(listFailure !== undefined
+            ? {
+                errorCode: listFailure.code,
+                error: redactSyncError(listFailure.message, this.secretValues(plugin, config)),
+              }
+            : outcome === "partial" && partialCode !== undefined
+              ? { errorCode: partialCode }
+              : {}),
+        },
+      });
+      return {
+        status: "synced",
+        ...counts,
+        partial,
+        removalBlocked,
+        ...(partialReason !== undefined && { partialReason }),
+      };
+    } catch (err) {
+      // a throw after the listing (a database error, the outcome write itself): record what is
+      // known in a separate transaction, since the failed one rolled back
+      await this.recordInterrupted(orgId, plugin, startedAt, config, {
+        outcome: listed || lockLost ? "partial" : "failed",
         counts: { ...counts },
-        ...(listFailure !== undefined
-          ? {
-              errorCode: listFailure.code,
-              error: redactSyncError(listFailure.message, this.secretValues(plugin, config)),
-            }
-          : outcome === "partial" && partialCode !== undefined
-            ? { errorCode: partialCode }
-            : {}),
-      },
-    });
-    return {
-      status: "synced",
-      ...counts,
-      partial,
-      removalBlocked,
-      ...(partialReason !== undefined && { partialReason }),
-    };
+        ...(listFailure !== undefined && !listed && { errorCode: listFailure.code }),
+        message: err instanceof Error ? err.message : String(err),
+      });
+      throw err;
+    }
   }
 
   /** The run's `org.directory.synced` audit row and its recorded state, in one transaction. */
@@ -733,6 +746,7 @@ export class DirectorySync {
   private async finish(
     orgId: string,
     plugin: string,
+    startedAt: Date,
     r: {
       audit: {
         actorAccountId?: string;
@@ -753,28 +767,54 @@ export class DirectorySync {
       action: "org.directory.synced",
       target: plugin,
     });
-    await this.states.markFinished(orgId, plugin, r.state);
+    await this.states.markFinished(orgId, plugin, startedAt, r.state);
   }
 
   /**
-   * The values of the secret fields of the config the run used (the org's effective config):
-   * masked in a stored error message, since an extension may echo a token in its error.
+   * The outcome of a run that threw after its lock was taken, written on its own (never inside
+   * the transaction that failed); a failure to write it is only logged.
+   */
+  private async recordInterrupted(
+    orgId: string,
+    plugin: string,
+    startedAt: Date,
+    config: unknown,
+    r: {
+      outcome: DirectorySyncOutcome;
+      counts: DirectorySyncCounts;
+      errorCode?: DirectorySyncErrorCode;
+      message: string;
+    },
+  ): Promise<void> {
+    try {
+      await this.states.markFinished(orgId, plugin, startedAt, {
+        outcome: r.outcome,
+        counts: r.counts,
+        ...(r.errorCode !== undefined && { errorCode: r.errorCode }),
+        error: redactSyncError(r.message, this.secretValues(plugin, config)),
+      });
+    } catch (err) {
+      this.log.warn("directory sync: cannot record the interrupted run", { orgId, plugin, err });
+    }
+  }
+
+  /**
+   * The secret values a stored error message masks, since an extension may echo a token in its
+   * error: those of the config the run used (the org's effective config) and those of the
+   * platform's running deployment config (an org with its own copy runs without the platform's
+   * overridable secrets, which the extension still holds in `ctx.config`).
    */
   private secretValues(plugin: string, config: unknown): string[] {
-    const schema = this.registry.current(plugin)?.manifest.config?.deployment as
-      | z.ZodTypeAny
-      | undefined;
+    const inst = this.registry.current(plugin);
+    const schema = inst?.manifest.config?.deployment as z.ZodTypeAny | undefined;
+    const configs = [config, inst?.config];
     if (schema === undefined) return [];
-    const out: string[] = [];
     try {
-      for (const path of secretLeafPaths(schema)) stringsIn(getPath(config, path), out);
+      return configs.flatMap((c) => secretConfigValues(schema, c));
     } catch {
-      // a schema the walk cannot read: mask every string value of the config instead
-      const all: string[] = [];
-      stringsIn(config, all);
-      return all;
+      // a schema the walk cannot read: mask every scalar of both configs instead
+      return configs.flatMap((c) => secretScalars(c));
     }
-    return out;
   }
 
   /**

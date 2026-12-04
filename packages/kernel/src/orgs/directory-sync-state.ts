@@ -125,14 +125,17 @@ export class DirectorySyncStates {
     @Inject(REDIS) private readonly redis: Pick<Redis, "exists">,
   ) {}
 
-  /** A run took the lock (intent first: visible as running until it ends or the lock lapses). */
+  /**
+   * A run took the lock (intent first: visible as running until it ends or the lock lapses).
+   * Returns the recorded start, which the run passes to {@link markFinished}.
+   */
   @Transactional()
   async markStarted(
     orgId: string,
     plugin: string,
     trigger: DirectorySyncTrigger,
     now: Date = new Date(),
-  ): Promise<void> {
+  ): Promise<Date> {
     await this.db
       .insertInto("directory_sync_state")
       .values({
@@ -150,17 +153,21 @@ export class DirectorySyncStates {
         }),
       )
       .execute();
+    return now;
   }
 
   /**
    * A run ended: its outcome, counts and (for `failed` / `partial`) the reason. Joins the caller's
    * transaction, the one that writes the run's `org.directory.synced` audit row. `error` must
    * already be redacted ({@link redactSyncError}); it is truncated again here as a guard.
+   * Written only while the row's start is still `startedAt`: a run that lost its lock never
+   * overwrites the state of a newer run that took it since. Returns whether it was written.
    */
   @Transactional()
   async markFinished(
     orgId: string,
     plugin: string,
+    startedAt: Date,
     result: {
       outcome: DirectorySyncOutcome;
       counts: DirectorySyncCounts;
@@ -168,17 +175,18 @@ export class DirectorySyncStates {
       error?: string | undefined;
     },
     now: Date = new Date(),
-  ): Promise<void> {
+  ): Promise<boolean> {
     const failed = result.outcome === "failed";
     const success = result.outcome === "synced";
     const error = result.error === undefined ? null : redactSyncError(result.error, []);
     const counts = JSON.stringify(result.counts);
-    await this.db
+    const r = await this.db
       .insertInto("directory_sync_state")
       .values({
         org_id: orgId,
         plugin,
         running_since: null,
+        last_started_at: startedAt,
         last_finished_at: now,
         last_outcome: result.outcome,
         last_counts: counts,
@@ -188,20 +196,24 @@ export class DirectorySyncStates {
         consecutive_failures: failed ? 1 : 0,
       })
       .onConflict((oc) =>
-        oc.columns(["org_id", "plugin"]).doUpdateSet((eb) => ({
-          running_since: null,
-          last_finished_at: now,
-          last_outcome: result.outcome,
-          last_counts: counts,
-          last_error_code: result.errorCode ?? null,
-          last_error: error,
-          ...(success && { last_success_at: now }),
-          consecutive_failures: failed
-            ? sql<number>`${eb.ref("directory_sync_state.consecutive_failures")} + 1`
-            : 0,
-        })),
+        oc
+          .columns(["org_id", "plugin"])
+          .doUpdateSet((eb) => ({
+            running_since: null,
+            last_finished_at: now,
+            last_outcome: result.outcome,
+            last_counts: counts,
+            last_error_code: result.errorCode ?? null,
+            last_error: error,
+            ...(success && { last_success_at: now }),
+            consecutive_failures: failed
+              ? sql<number>`${eb.ref("directory_sync_state.consecutive_failures")} + 1`
+              : 0,
+          }))
+          .where("directory_sync_state.last_started_at", "=", startedAt),
       )
-      .execute();
+      .executeTakeFirst();
+    return Number(r.numInsertedOrUpdatedRows ?? 0) > 0;
   }
 
   /**

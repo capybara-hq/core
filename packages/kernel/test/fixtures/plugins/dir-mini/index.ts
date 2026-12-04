@@ -7,8 +7,9 @@ import { makeFakeImDirectory } from "../../../../../testing/fixtures/extensions/
  * (identity source key `dir-mini:<tenant>`). Its deployment field `directoryUrl` (a book of
  * startFakeChannelServer()) is required and org-overridable: the platform leaves it empty, so an
  * org needs its own copy before it syncs (`needs_config` until then). The optional secret
- * `botToken` stands for a platform token: a failed listing echoes it in its error message, as a
- * careless extension might, so tests can check that the kernel never stores it.
+ * `botToken` stands for a platform token: a failed listing echoes the org's token, else the
+ * platform's, in its error message, as a careless extension might, so tests can check that the
+ * kernel never stores either.
  */
 export default defineExtension({
   name: "dir-mini",
@@ -29,7 +30,10 @@ export default defineExtension({
         try {
           return await directory.listMembers(input);
         } catch (err) {
-          const token = (input.config as { botToken?: string }).botToken;
+          // the org's own token, else the platform's (an org copy runs without it)
+          const token =
+            (input.config as { botToken?: string }).botToken ??
+            (ctx.config as { botToken?: string }).botToken;
           if (token === undefined) throw err;
           throw new Error(`invalid_auth for ${token}: ${(err as Error).message}`);
         }

@@ -32,7 +32,10 @@ import {
   hourBucket,
   minuteBucket,
 } from "../../src/orgs/directory-sync.js";
-import { DirectorySyncStates } from "../../src/orgs/directory-sync-state.js";
+import {
+  DirectorySyncStates,
+  type DirectorySyncTrigger,
+} from "../../src/orgs/directory-sync-state.js";
 import { OrgNetworkAllowances } from "../../src/orgs/network-allowances.service.js";
 import type { OffboardResult } from "../../src/orgs/offboarding.js";
 import { Offboarding } from "../../src/orgs/offboarding.js";
@@ -67,6 +70,8 @@ const SOURCE = "dir-mini:t1";
 const INTERNAL = "directory.internal";
 const INTERNAL_IP = "10.0.0.7";
 const DIR_SOURCE = "directory:dir-mini";
+/** dir-mini's platform `botToken`: a failed listing of an org without its own token echoes it. */
+const PLATFORM_TOKEN = "xoxb-platform-5d1c0a77e2";
 
 let pgc: TestContainer;
 let rd: TestContainer;
@@ -93,7 +98,12 @@ beforeAll(async () => {
   k = await startKernel(
     runConfig(
       { pg: pgc.url, redis: rd.url },
-      { extensions: [MODEL_FAKE, DIR_MINI, DIR_OPT], auth: { cookieSecure: false } },
+      {
+        extensions: [MODEL_FAKE, DIR_MINI, DIR_OPT],
+        auth: { cookieSecure: false },
+        // the platform's overridable secret, which an org with its own copy runs without
+        extensionConfig: { "dir-mini": { botToken: PLATFORM_TOKEN } },
+      },
     ),
     {
       overrides: [
@@ -1455,6 +1465,100 @@ describe("directory sync state (multi-capability extension pages spec §3)", () 
       await lease?.release();
     }
     expect(await stateOf(orgId, "dir-mini", now)).toMatchObject({ running: false });
+  });
+});
+
+describe("directory sync state: interrupted runs and secrets", () => {
+  const states = () => k.app.get(DirectorySyncStates);
+  const stateOf = (orgId: string) => withOrgScope(orgId, () => states().get(orgId, "dir-mini"));
+  /** A lock service whose lease is already lost: the run stops before its first page. */
+  const lostLock = {
+    acquire: async () => ({ lost: AbortSignal.abort(), release: async () => {} }),
+  } as never;
+
+  it("masks the platform's secret in the error of an org with its own copy", async () => {
+    const { orgId, book } = await setupOrg();
+    book.failOnPage = 0;
+    expect(await sync(orgId)).toMatchObject({ partial: true });
+    const s = await stateOf(orgId);
+    expect(s).toMatchObject({ lastOutcome: "failed", lastErrorCode: "list_failed" });
+    expect(s?.lastError).toContain("invalid_auth for ***");
+    expect(s?.lastError).not.toContain(PLATFORM_TOKEN);
+  });
+
+  it("a run that lost its lock records partial, not a listing failure", async () => {
+    const { orgId, book } = await setupOrg();
+    book.members = [person("ll-1")];
+    const directory = directorySyncFor(k, { lockService: lostLock });
+    expect(await sync(orgId, "dir-mini", undefined, directory)).toMatchObject({
+      added: 0,
+      partial: true,
+    });
+    expect(await stateOf(orgId)).toMatchObject({
+      lastOutcome: "partial",
+      lastErrorCode: null,
+      lastError: null,
+      consecutiveFailures: 0,
+      running: false,
+    });
+  });
+
+  it("a run that lost its lock never overwrites a newer run's state", async () => {
+    const { orgId } = await setupOrg();
+    const real = states();
+    let newer: Date | undefined;
+    const directory = directorySyncFor(k, {
+      lockService: lostLock,
+      states: {
+        markStarted: async (o: string, p: string, t: DirectorySyncTrigger) => {
+          const started = await real.markStarted(o, p, t, new Date(Date.now() - 1_000));
+          // a newer run takes the lock while this one still runs
+          newer = await real.markStarted(o, p, "schedule", new Date());
+          return started;
+        },
+        markFinished: real.markFinished.bind(real),
+      },
+    });
+    await sync(orgId, "dir-mini", undefined, directory);
+    expect(await stateOf(orgId)).toMatchObject({
+      runningSince: newer?.toISOString(),
+      lastStartedAt: newer?.toISOString(),
+      lastTrigger: "schedule",
+      lastOutcome: null,
+      lastFinishedAt: null,
+    });
+  });
+
+  it("a sync that throws after markStarted records its outcome outside the failed transaction", async () => {
+    const { orgId, book } = await setupOrg();
+    book.members = [person("th-1")];
+    const real = states();
+    let calls = 0;
+    const directory = directorySyncFor(k, {
+      states: {
+        markStarted: real.markStarted.bind(real),
+        markFinished: async (...args: Parameters<DirectorySyncStates["markFinished"]>) => {
+          calls++;
+          if (calls === 1) throw new Error(`database went away ${PLATFORM_TOKEN}`);
+          return real.markFinished(...args);
+        },
+      },
+    });
+    await expect(sync(orgId, "dir-mini", undefined, directory)).rejects.toThrow(
+      "database went away",
+    );
+    expect(calls).toBe(2);
+    const s = await stateOf(orgId);
+    expect(s).toMatchObject({
+      lastOutcome: "partial",
+      lastErrorCode: null,
+      running: false,
+      runningSince: null,
+      people: 1,
+    });
+    expect(s?.lastError).toBe("database went away ***");
+    // the audit row rolled back with the failed transaction
+    expect(await audits(orgId, "org.directory.synced")).toEqual([]);
   });
 });
 

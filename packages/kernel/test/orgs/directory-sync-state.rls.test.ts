@@ -3,7 +3,11 @@ import { type Kysely, sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import {
+  asPlatform,
+  withOrgScope,
+  withUnscopedQueryCheck,
+} from "../../src/infra/database/org-scope.js";
 import { DirectorySyncStates } from "../../src/orgs/directory-sync-state.js";
 import { handlesFor } from "../helpers/identity.js";
 
@@ -35,6 +39,11 @@ beforeAll(async () => {
       (${ORG_A}, 'dss-rls-a', 'A'), (${ORG_B}, 'dss-rls-b', 'B')`.execute(raw);
     await sql`insert into capybara.directory_sync_state (org_id, plugin, last_outcome, last_error)
       values (${ORG_A}, 'dir', 'failed', 'a only')`.execute(raw);
+    // the extension is on in both orgs (an org switch; no catalog source)
+    await sql`insert into capybara.component_org_switches (kind, component_id, org_id, enabled)
+      values ('extension', 'dir', ${ORG_A}, true), ('extension', 'dir', ${ORG_B}, true)`.execute(
+      raw,
+    );
     const r = await sql<{ enabled: boolean; forced: boolean; policies: string[] }>`
       select c.relrowsecurity as enabled, c.relforcerowsecurity as forced,
         array(select p.polname::text from pg_policy p where p.polrelid = c.oid order by 1) as policies
@@ -75,7 +84,7 @@ describe("directory_sync_state RLS", () => {
     ).rejects.toThrow(/row-level security/);
     await expect(
       withOrgScope(ORG_B, () =>
-        states.markFinished(ORG_A, "dir", {
+        states.markFinished(ORG_A, "dir", new Date(), {
           outcome: "synced",
           counts: { added: 0, removed: 0, failed: 0, total: 0, skippedLastOwner: 0 },
         }),
@@ -100,5 +109,25 @@ describe("directory_sync_state RLS", () => {
         .execute(),
     );
     expect(platform.map((r) => r.org_id)).toEqual([ORG_A, ORG_B]);
+  });
+
+  it("a read without a scope, or under another org's, sees no row", async () => {
+    const read = () =>
+      handlesFor(enforce).db.selectFrom("directory_sync_state").select("org_id").execute();
+    expect(await withUnscopedQueryCheck(undefined, read)).toEqual([]);
+    expect(await withOrgScope("dss-rls-nobody", read)).toEqual([]);
+    expect(await withOrgScope("dss-rls-nobody", () => states.get(ORG_A, "dir"))).toBeNull();
+  });
+
+  it("listForPlugin reads every enabled org inside its own asPlatform, under any caller scope", async () => {
+    // called from org B's scope: the list still covers both orgs (it scopes itself)
+    const list = await withOrgScope(ORG_B, () => states.listForPlugin("dir"));
+    expect(list.items.map((r) => [r.orgId, r.lastOutcome])).toEqual([
+      [ORG_A, "failed"],
+      [ORG_B, null],
+    ]);
+    expect(list.items[0]).toMatchObject({ orgName: "A", config: { kind: "platform" }, people: 0 });
+    const attention = await states.listForPlugin("dir", { attention: true });
+    expect(attention.items.map((r) => r.orgId)).toEqual([ORG_A]);
   });
 });
