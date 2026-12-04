@@ -33,6 +33,7 @@ import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { PluginsReconcileJob } from "../extensions/lifecycle.js";
 import { LifecycleHookWorkersModule } from "../extensions/lifecycle-hooks.js";
 import { PackageDigestBackfillJob } from "../extensions/package-digest.job.js";
+import { PublisherProofRecheckJob } from "../extensions/publisher-proof.job.js";
 import { BlobSweepModule } from "../files/blob-sweep.job.js";
 import { FileDraftCleanupJob } from "../files/draft-cleanup.job.js";
 import { FileLibraryKickoffJob } from "../files/hash-job.js";
@@ -171,6 +172,8 @@ export class WorkerModule {
         CatalogJobs,
         // sha512 of packages stored before migration 0235 (extension permission model plan 1.2b)
         PackageDigestBackfillJob,
+        // publisher proofs of official revisions imported before they were recorded (rc.165)
+        PublisherProofRecheckJob,
         DirectoryScanJob,
         PluginsReconcileJob,
         GatewayCheckJob,

@@ -50,7 +50,27 @@ const NPM_NAME_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
 const SEMVER_RE = /^[0-9A-Za-z.+-]{1,256}$/;
 const COMMIT_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
-class NpmAttestationsError extends Error {}
+class NpmAttestationsError extends Error {
+  constructor(
+    message: string,
+    /** A network or registry hiccup worth retrying soon; false for the registry's definite answers. */
+    readonly transient: boolean,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+  }
+}
+class AttestationsTooLarge extends Error {}
+
+/**
+ * Whether a {@link fetchNpmAttestations} failure may pass on a retry soon (timeouts, network
+ * errors, other HTTP statuses than 404) rather than being the registry's answer (no provenance, an
+ * invalid name, a malformed or oversized body).
+ */
+export function isTransientAttestationsFailure(e: unknown): boolean {
+  if (e instanceof NpmAttestationsError) return e.transient;
+  return !(e instanceof SyntaxError || e instanceof AttestationsTooLarge);
+}
 
 const notChecked = (reason: string): ProvenanceNotChecked => ({ checked: false, reason });
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -103,7 +123,7 @@ export async function fetchNpmAttestations(
   signal: AbortSignal,
 ): Promise<unknown> {
   if (!NPM_NAME_RE.test(name) || name.length > 214 || !SEMVER_RE.test(version)) {
-    throw new NpmAttestationsError("not a valid npm package name and version");
+    throw new NpmAttestationsError("not a valid npm package name and version", false);
   }
   try {
     const registry = new URL(cfg.registry.endsWith("/") ? cfg.registry : `${cfg.registry}/`);
@@ -125,25 +145,28 @@ export async function fetchNpmAttestations(
     );
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
-      throw new NpmAttestationsError(
-        res.status === 404
-          ? "the registry has no provenance for this version"
-          : `the registry answered HTTP ${res.status} for the attestations`,
-      );
+      throw res.status === 404
+        ? new NpmAttestationsError("the registry has no provenance for this version", false)
+        : new NpmAttestationsError(
+            `the registry answered HTTP ${res.status} for the attestations`,
+            true,
+          );
     }
     const raw = await readCapped(
       res,
       MAX_ATTESTATION_BYTES,
-      () => new Error("the attestations are too large"),
+      () => new AttestationsTooLarge("the attestations are too large"),
     );
     return JSON.parse(raw.toString("utf8"));
   } catch (e) {
     if (signal.aborted)
-      throw new NpmAttestationsError("the registry did not answer in time", { cause: e });
+      throw new NpmAttestationsError("the registry did not answer in time", true, { cause: e });
     if (e instanceof NetDeniedError) {
-      throw new NpmAttestationsError(`the network rules refused the attestations: ${e.message}`, {
-        cause: e,
-      });
+      throw new NpmAttestationsError(
+        `the network rules refused the attestations: ${e.message}`,
+        true,
+        { cause: e },
+      );
     }
     throw e;
   }

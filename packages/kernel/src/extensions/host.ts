@@ -28,6 +28,7 @@ import type { Redis } from "ioredis";
 import type { core, z } from "zod";
 import type { KernelAppOptions } from "../app.js";
 import { TRIGGER_EVENTS_BACKEND } from "../automations/events/token.js";
+import { officialPublisherProofMode } from "../catalog/publisher-policy.js";
 import {
   changedPaths,
   configFields,
@@ -134,7 +135,11 @@ import {
 import { IsolatedExtensionQuota, type IsolatedLanes } from "./isolated/lanes.js";
 import { isolatedRevision } from "./isolated/revision.js";
 import { sweepExtensionSandboxOrphans } from "./isolated/sandbox.js";
-import type { ExtensionTier } from "./isolated/tier.js";
+import {
+  type ExtensionTier,
+  publisherProofMissing,
+  publisherProofRefusal,
+} from "./isolated/tier.js";
 import { parseLoadGate } from "./org-levels.js";
 import { declaredDisplayName, permissionSetOfSection, readMigrationSql } from "./package.js";
 import {
@@ -1433,12 +1438,21 @@ export class ExtensionHost {
     const wanted = new Map<string, DesiredExtension>();
     const tiers = new Map<string, ExtensionTier>();
     const rejected = new Map<string, string>();
+    const rejectedActions = new Map<string, string>();
+    let proofMode: "require" | "pin-only" | undefined;
     for (const d of electAmong) {
       if (declared.has(d.name)) continue;
       try {
         const tier = await this.tierOf(loader, d, false);
         if (tier === "refused") {
-          rejected.set(d.name, "The extension revision did not pass trust admission");
+          if (publisherProofMissing(d)) {
+            proofMode ??= await officialPublisherProofMode(kernelDb(this.deps.db));
+            const refusal = publisherProofRefusal(proofMode);
+            rejected.set(d.name, refusal.detail);
+            rejectedActions.set(d.name, refusal.action);
+          } else {
+            rejected.set(d.name, "The extension revision did not pass trust admission");
+          }
           continue;
         }
         if (tier === "isolated") assertIsolatedSection(d.section);
@@ -1517,7 +1531,8 @@ export class ExtensionHost {
         d.name,
         d.sha256,
         detail,
-        "Review the plugin revision and install a package eligible for this deployment.",
+        rejectedActions.get(d.name) ??
+          "Review the plugin revision and install a package eligible for this deployment.",
       );
       await this.writeStatus({
         plugin: d.name,

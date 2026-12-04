@@ -6,7 +6,12 @@ import {
   isolatedDeploymentSchema,
   isTrustedPublisherRevision,
 } from "../../src/extensions/isolated/admission.js";
-import { installedExtensionTier } from "../../src/extensions/isolated/tier.js";
+import {
+  installedExtensionTier,
+  PUBLISHER_PROOF_MISSING,
+  publisherProofMissing,
+  publisherProofRefusal,
+} from "../../src/extensions/isolated/tier.js";
 
 it("only trusts publisher evidence for the exact approved official version", () => {
   const integrity = `sha512-${Buffer.alloc(64).toString("base64")}`;
@@ -98,4 +103,43 @@ it("refuses official marketplace installs whose revision evidence is absent", as
   await expect(
     installedExtensionTier(revision, unavailable, { get: unavailable }, true),
   ).resolves.toBe("refused");
+});
+
+it("names a missing publisher proof only for official marketplace revisions without one", () => {
+  const evidence = {
+    marketplaceId: OFFICIAL_MARKETPLACE_ID,
+    npmName: "@capybara-hq/plugin-example",
+    version: "1.0.0",
+    source: "marketplace",
+    integrity: `sha512-${Buffer.alloc(64).toString("base64")}`,
+    proof: undefined,
+  };
+  const revision = {
+    name: "example",
+    source: "catalog",
+    marketplaceId: OFFICIAL_MARKETPLACE_ID,
+    sha256: "a".repeat(64),
+    version: "1.0.0",
+    catalogEvidence: evidence,
+  } as DesiredExtension;
+  expect(publisherProofMissing(revision)).toBe(true);
+  expect(
+    publisherProofMissing({
+      ...revision,
+      catalogEvidence: { ...evidence, proof: { checked: true } },
+    }),
+  ).toBe(false);
+  expect(publisherProofMissing({ ...revision, marketplaceId: "acme" })).toBe(false);
+  expect(publisherProofMissing({ ...revision, source: "file" })).toBe(false);
+});
+
+it("advises an upgrade for a missing proof only when the platform requires publisher proof", () => {
+  const required = publisherProofRefusal("require");
+  expect(required.detail).toBe(PUBLISHER_PROOF_MISSING);
+  expect(required.action).toMatch(/rechecks .* automatically/);
+  expect(required.action).toMatch(/upgrade it from the official marketplace/);
+  const pinOnly = publisherProofRefusal("pin-only");
+  expect(pinOnly.detail).not.toMatch(/upgrade/);
+  expect(pinOnly.action).toMatch(/record no proof/);
+  expect(pinOnly.action).toMatch(/require/);
 });

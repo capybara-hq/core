@@ -7,6 +7,44 @@ import { isTrustedPublisherRevision } from "./admission.js";
 
 export type ExtensionTier = "trusted" | "isolated" | "refused";
 
+export const PUBLISHER_PROOF_MISSING =
+  "Publisher proof missing for this revision; upgrade it from the official marketplace";
+
+/**
+ * The status detail and the log's action for {@link publisherProofMissing}. Under pin-only an
+ * upgrade records no proof either, so it is not advised there.
+ */
+export function publisherProofRefusal(mode: "require" | "pin-only"): {
+  detail: string;
+  action: string;
+} {
+  return mode === "pin-only"
+    ? {
+        detail: "Publisher proof missing for this revision; pin-only admission records none",
+        action:
+          "Upgrades under pin-only record no proof either. Switch official publisher proof to require so the kernel verifies this revision, or keep it refused until the pin-only revision review admits it.",
+      }
+    : {
+        detail: PUBLISHER_PROOF_MISSING,
+        action:
+          "The kernel rechecks the publisher attestations of this revision automatically (job extension-publisher-proof-recheck). If it stays refused, upgrade it from the official marketplace.",
+      };
+}
+
+/**
+ * An official-marketplace revision imported before the kernel recorded publisher proofs: the
+ * `extension-publisher-proof-recheck` worker job verifies and records it, or it stays refused.
+ */
+export function publisherProofMissing(extension: DesiredExtension): boolean {
+  const evidence = extension.catalogEvidence;
+  return (
+    extension.source === "catalog" &&
+    (extension.marketplaceId ?? evidence?.marketplaceId) === OFFICIAL_MARKETPLACE_ID &&
+    evidence?.source === "marketplace" &&
+    evidence.proof == null
+  );
+}
+
 /** Source, reviewed package revision and integrity jointly determine admission, never the plugin name. */
 export async function installedExtensionTier(
   extension: DesiredExtension,
