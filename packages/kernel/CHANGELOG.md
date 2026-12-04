@@ -1,5 +1,14 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.139
+
+### Patch Changes
+
+- 5d52f5d: Retire the old extension enablement column and plugin scope failure table after the rc.166 data conversion.
+  Migration 0232 allows a rolling upgrade from rc.166 and guards against unconverted legacy writes.
+  See the [plugin schema contract instructions](https://github.com/capybara-hq/core/blob/main/docs/deploy/upgrade.md#plugin-schema-contract).
+- cc8f2c4: Refresh official plugin and Compose pins for the supervised extension promotion.
+
 ## 0.1.0-rc.138
 
 ### Minor Changes
