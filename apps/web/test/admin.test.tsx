@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import { SEARCH_DEBOUNCE_MS } from "../src/components/paged-table";
 import { activeNavOf } from "../src/components/shell/nav";
 import { Catalog } from "../src/dev/catalog";
 import { adminUsageQuery } from "../src/lib/query/admin";
@@ -1746,14 +1747,21 @@ describe("/admin/orgs paging", () => {
     );
     await renderRouteWithCache("/admin/orgs?page=2", routes, { locale: "en" });
     const calls = stubApi(routes);
-    const user = userEvent.setup();
-    await user.type(screen.getByRole("searchbox", { name: en.admin.orgs.search }), "bet");
-    await waitFor(() => expect(window.location.search).toBe("?q=bet"));
-    await waitFor(() =>
-      expect(calls.map((c) => c.url)).toContain("/api/v1/admin/orgs?page=1&size=20&q=bet"),
-    );
-    await waitFor(() => expect(screen.queryByText("Acme")).toBeNull());
-    expect(screen.getByText("Beta")).toBeTruthy();
+    // The search waits for typing to stop: fake timers run that wait, so load cannot outlast it
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      await user.type(screen.getByRole("searchbox", { name: en.admin.orgs.search }), "bet");
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS);
+      await waitFor(() => expect(window.location.search).toBe("?q=bet"));
+      await waitFor(() =>
+        expect(calls.map((c) => c.url)).toContain("/api/v1/admin/orgs?page=1&size=20&q=bet"),
+      );
+      await waitFor(() => expect(screen.queryByText("Acme")).toBeNull());
+      expect(screen.getByText("Beta")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("no match: the no-results state says no org matches the search", async () => {

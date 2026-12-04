@@ -6,7 +6,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { PagedFilters } from "../lib/paged-url";
 
 /** The search box's debounce (a browser timer; no server state involved). */
-const SEARCH_DEBOUNCE_MS = 300;
+export const SEARCH_DEBOUNCE_MS = 300;
 
 /** What a page's filter row and head search need from a paged table's filters. */
 export interface PagedSearch<F extends PagedFilters> {

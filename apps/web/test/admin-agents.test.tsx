@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { ADMIN_PAGES } from "../src/components/admin-nav";
+import { SEARCH_DEBOUNCE_MS } from "../src/components/paged-table";
 import { activeAdminOf } from "../src/components/shell/nav";
 import { APP_PAGES } from "../src/components/shell/path";
 import { adminAvatarValue } from "../src/lib/admin-items";
@@ -239,12 +240,19 @@ describe("/admin/agents", () => {
 
   it("the head's search writes the address after typing stops, on page 1", async () => {
     const { calls } = await open("/admin/agents?orgId=o2&page=3");
-    const user = userEvent.setup();
-    await user.type(screen.getByRole("searchbox", { name: A.search }), "res");
-    await waitFor(() => expect(window.location.search).toBe("?orgId=o2&q=res"));
-    await waitFor(() =>
-      expect(calls.map((c) => c.url)).toContain(`${LIST}?page=1&size=20&orgId=o2&q=res`),
-    );
+    // The search waits for typing to stop: fake timers run that wait, so load cannot outlast it
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      await user.type(screen.getByRole("searchbox", { name: A.search }), "res");
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS);
+      await waitFor(() => expect(window.location.search).toBe("?orgId=o2&q=res"));
+      await waitFor(() =>
+        expect(calls.map((c) => c.url)).toContain(`${LIST}?page=1&size=20&orgId=o2&q=res`),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("Clear filters drops every filter and the search", async () => {

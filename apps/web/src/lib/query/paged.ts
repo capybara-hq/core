@@ -91,11 +91,10 @@ export interface PagedQuery<T, F extends PagedFilters, A extends PagedAnswer<T> 
 function writeAddress<F extends PagedFilters>(u: PagedUrl<F>, prefix: string): void {
   // In an event handler, never during render (web-ssr-location).
   const search = pagedSearchOf(u, new URLSearchParams(window.location.search), prefix);
-  window.history.replaceState(
-    window.history.state,
-    "",
-    window.location.pathname + search + window.location.hash,
-  );
+  // A null state: Next copies its own history state over it and moves its router's search
+  // params to the new address; passing `window.history.state` (marked `__NA`) would leave
+  // `useSearchParams` on the old address.
+  window.history.replaceState(null, "", window.location.pathname + search + window.location.hash);
 }
 
 /** The blank filters of a filter set (its names, each ""). */
@@ -204,10 +203,11 @@ export function usePagedQuery<A extends PagedAnswer<unknown>, F extends PagedFil
     void qc.prefetchQuery(def(argsOf(page + 1)));
   }, [paged, settled, nextKey]);
 
+  // `seen` keeps following the router's params only: a write never sets it, so a render before
+  // Next's params catch up cannot take the state back to the address left behind.
   const write = (next: PagedUrl<F>) => {
     const key = pagedSearchOf(next);
     setUrl(next);
-    setSeen(key);
     setHeld({ key, last: next.page });
     writeAddress(next, prefix);
   };

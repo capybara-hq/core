@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import { SEARCH_DEBOUNCE_MS } from "../src/components/paged-table";
 import type { Me } from "../src/lib/session";
 import {
   bodyOf,
@@ -540,15 +541,22 @@ describe("members page: server paging (table pagination spec §2.3, §2.5)", () 
   it("the head's search reads page 1 of the matches on the server and leaves the page", async () => {
     const { browser } = await load("?page=2");
     expect(await screen.findByText("Member 21")).toBeTruthy();
-    await userEvent
-      .setup()
-      .type(screen.getByRole("searchbox", { name: en.members.search }), "Member 4");
-    // Member 41 is on page 3 unfiltered: it shows only once the search was read
-    expect(await screen.findByText("Member 41")).toBeTruthy();
-    await vi.waitFor(() => expect(screen.queryByText("Member 21")).toBeNull());
-    expect(reads(browser, "members").at(-1)).toBe("page=1&size=20&q=Member+4");
-    const address = new URLSearchParams(window.location.search);
-    expect(address.get("q")).toBe("Member 4");
-    expect(address.get("page")).toBeNull();
+    // The search waits for typing to stop: fake timers run that wait, so load cannot outlast it
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await userEvent
+        .setup({ advanceTimers: vi.advanceTimersByTime })
+        .type(screen.getByRole("searchbox", { name: en.members.search }), "Member 4");
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS);
+      // Member 41 is on page 3 unfiltered: it shows only once the search was read
+      expect(await screen.findByText("Member 41")).toBeTruthy();
+      await vi.waitFor(() => expect(screen.queryByText("Member 21")).toBeNull());
+      expect(reads(browser, "members").at(-1)).toBe("page=1&size=20&q=Member+4");
+      const address = new URLSearchParams(window.location.search);
+      expect(address.get("q")).toBe("Member 4");
+      expect(address.get("page")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

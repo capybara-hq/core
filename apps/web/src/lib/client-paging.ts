@@ -47,8 +47,11 @@ function writeAddress(names: { page: string; size: string }, s: State): void {
   if (s.page !== 1) q.set(names.page, String(s.page));
   if (s.size !== DEFAULT_PAGE_SIZE) q.set(names.size, String(s.size));
   const search = q.toString();
+  // A null state: Next copies its own history state over it and moves its router's search
+  // params to the new address; passing `window.history.state` (marked `__NA`) would leave
+  // `useSearchParams` on the old address.
   window.history.replaceState(
-    window.history.state,
+    null,
     "",
     window.location.pathname + (search === "" ? "" : `?${search}`) + window.location.hash,
   );
@@ -84,9 +87,9 @@ export function useClientPaging<T>(
     setState(fromUrl);
   }
 
+  // `seen` keeps following the router's params only (see usePagedQuery).
   const write = (next: State) => {
     setState(next);
-    setSeen(keyOf(next));
     writeAddress(names, next);
   };
 

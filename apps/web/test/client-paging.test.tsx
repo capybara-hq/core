@@ -57,6 +57,15 @@ describe("useClientPaging", () => {
     expect(result.current.paging).toMatchObject({ page: 1, size: 20 });
   });
 
+  it("a page change sticks on a Next history entry (state marked __NA)", () => {
+    window.history.replaceState({ __NA: true }, "", "/settings/members");
+    const { result, rerender } = mount(list(45));
+    act(() => result.current.paging.onPage(2));
+    rerender({ rows: list(45) });
+    expect(result.current.paging.page).toBe(2);
+    expect(window.location.search).toBe("?page=2");
+  });
+
   it("a page past the end shows the last page", () => {
     at("?page=9");
     const { result, rerender } = mount(list(45));
