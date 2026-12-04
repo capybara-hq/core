@@ -127,16 +127,19 @@ Enabling a source whose deployment config is invalid (`needsConfig`) is refused
 login page never offers a button that fails.
 
 Web:
-- **The login extension's page** (`/admin/extensions/<name>`) gets a 「登录」 section when the
+- **The login extension's page** (now its plugin's Extension tab, `/admin/plugins/<item>?tab=extension`) gets a 「登录」 section when the
   extension provides `identity-source@1`: switch 「在登录页显示」, 「未绑定的账号」 (单选: 去绑定页
   (推荐) / 自动注册新账号), 「可信租户」 (a list field using the declared label, pattern and help, with
   the existing trust warning), and the callback URL to copy. Design components only (a `FormSection`
   on the existing page template).
 - **Order**: the platform settings page gets a 「登录方式」 section listing the login extensions on
-  the platform (enabled first, in login page order, each linking to its extension page); the
+  the platform (enabled first, in login page order); the
   enabled ones are reordered by drag (with keyboard move up / down for accessibility), saved through
   the order route. A list of all login methods needs one place; everything about one method stays
-  on its page (maintainer decision 2026-11-26).
+  on its page (maintainer decision 2026-11-26). Revised 2026-12-05 (multi-capability extension
+  page design, decision 3): a method's row opens the 登录 Sheet, which is the extension page's
+  登录 section drawn in place (its switch, unlinked accounts, trusted tenants, login fields and
+  callback URL) and links to that section (`#capability-identity-source`) on the page.
 
 `Platform` operations, built from the route schemas (`check:platform-ops`, parity test):
 `login-sources.list`, `login-sources.update`, `login-sources.reorder`. They carry no secret (the
