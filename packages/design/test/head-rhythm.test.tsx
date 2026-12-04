@@ -295,6 +295,13 @@ const BODY_ALLOWED: Record<string, { prop: string; value: string; why: string }>
     why: "the narrow-window filter / details buttons row, a block of its own",
   },
 };
+// This pair extends the scrollport over the head's existing gap with zero net offset.
+const FOCUS_SCROLLPORT =
+  '.cb-template:is([data-template="ListPage"], [data-template="SettingsPage"]) .cb-body-content:has(> .cb-body-frame[data-width="content"])';
+const FOCUS_SCROLLPORT_SPACE: Record<string, string> = {
+  "margin-block-start": "calc(-1 * var(--cb-space-1))",
+  "padding-block-start": "var(--cb-space-1)",
+};
 const TOP_SPACE =
   /^(margin|margin-top|margin-block(-start)?|padding|padding-top|padding-block(-start)?|top|inset|inset-block(-start)?)$/;
 /** The top value of a declaration (`margin: 0 auto` → `0`; `top: 8px` → `8px`). */
@@ -336,7 +343,14 @@ function bodyFindings(all: Rule[]): string[] {
     // A direct child of the content frame is a first block unless a sibling combinator leads to it.
     const frameChild = !sibling && /\.cb-body-frame[^\s>+~]*\s*>\s*[^\s>+~]+$/.test(r.selector);
     if (!body && !first && !frameChild) continue;
-    for (const [prop, value] of decls(r.body)) {
+    const declarations = decls(r.body);
+    const focusScrollport =
+      r.selector.replace(/\s+/g, " ") === FOCUS_SCROLLPORT &&
+      Object.entries(FOCUS_SCROLLPORT_SPACE).every(([prop, value]) =>
+        declarations.some(([p, v]) => p === prop && v === value),
+      );
+    for (const [prop, value] of declarations) {
+      if (focusScrollport && FOCUS_SCROLLPORT_SPACE[prop] === value) continue;
       if (!TOP_SPACE.test(prop) || isZero(topOf(prop, value))) continue;
       const ok = BODY_ALLOWED[r.selector];
       if (ok && ok.prop === prop && ok.value === value) continue;
@@ -392,6 +406,14 @@ describe("the head gaps are the head tokens, set once", () => {
     [
       "a template's body frame padding",
       '.cb-template[data-template="DetailPage"] .cb-body-frame { padding-top: 8px; }',
+    ],
+    [
+      "focus room that adds to the head gap",
+      `${FOCUS_SCROLLPORT} { padding-block-start: var(--cb-space-1); }`,
+    ],
+    [
+      "focus room with a mismatched margin",
+      `${FOCUS_SCROLLPORT} { padding-block-start: var(--cb-space-1); margin-block-start: -8px; }`,
     ],
     ["a loose body's top padding", '.cb-body-frame[data-gap="loose"] { padding: 8px 0 0; }'],
     ["a first block's margin", ".cb-settings-grid { margin-top: 8px; }"],
