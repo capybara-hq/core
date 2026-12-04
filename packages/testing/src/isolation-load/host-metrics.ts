@@ -104,7 +104,10 @@ export interface HostMetricsReport {
   queue: BucketSummary;
   /** Kernel-side time before the frame reaches the lane (`call_overhead`). */
   overhead: { warm: BucketSummary; cold: BucketSummary };
-  /** Lane starts (`lane_starts`) by reason and their admission-to-initialize time. */
+  /**
+   * Lane starts (`lane_starts`) by reason and their admission-to-initialize time, from the arm's
+   * first snapshot (warm-up included: lanes start on the first calls) to the window's end.
+   */
   laneStarts: { total: number; byReason: Record<string, number>; seconds: BucketSummary };
   /** Calls that waited on a lane start over calls admitted to a serving lane. */
   coldWait: { calls: number; total: number; ratio: number | null };
@@ -216,6 +219,8 @@ export function hostMetricsReport(
   const first = inside[0];
   const last = inside.at(-1);
   if (!first || !last || first === last) return undefined;
+  // Lanes start on the first calls, during warm-up: count them from the arm's first snapshot.
+  const armStart = snapshots[0] ?? first;
   const delta = (name: string, match?: Record<string, string>) =>
     sumOf(last.points, name, match) - sumOf(first.points, name, match);
   const deltaBy = (name: string, by: string) => {
@@ -278,9 +283,24 @@ export function hostMetricsReport(
       cold: hist("capybara.isolation.call_overhead", { temperature: "cold" }),
     },
     laneStarts: {
-      total: delta("capybara.isolation.lane_starts"),
-      byReason: deltaBy("capybara.isolation.lane_starts", "reason"),
-      seconds: hist("capybara.isolation.lane_start"),
+      total:
+        sumOf(last.points, "capybara.isolation.lane_starts") -
+        sumOf(armStart.points, "capybara.isolation.lane_starts"),
+      byReason: (() => {
+        const after = groupSum(last.points, "capybara.isolation.lane_starts", "reason");
+        const before = groupSum(armStart.points, "capybara.isolation.lane_starts", "reason");
+        return Object.fromEntries(
+          Object.entries(after)
+            .map(([reason, value]) => [reason, value - (before[reason] ?? 0)] as const)
+            .filter(([, value]) => value > 0),
+        );
+      })(),
+      seconds: bucketSummary(
+        minusHistogram(
+          histogram(last.points, "capybara.isolation.lane_start"),
+          histogram(armStart.points, "capybara.isolation.lane_start"),
+        ),
+      ),
     },
     coldWait: {
       calls: coldCalls,

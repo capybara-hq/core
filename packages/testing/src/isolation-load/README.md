@@ -94,7 +94,7 @@ summary). Added overhead is the isolated percentile minus the in-process percent
 | Queue time | `capybara.isolation.queue`: admission wait for a serving lane, plus `call_overhead` (kernel-side time before the frame reaches the lane, warm and cold) |
 | Saturation | `capybara.isolation.lanes` (by state) and `lane_utilization` per plugin, sampled every second |
 | Cold-wait ratio | `capybara.isolation.cold_wait` over calls admitted to a serving lane |
-| Lane starts | `capybara.isolation.lane_starts` by reason and `lane_start` (admission to `initialize` returning) |
+| Lane starts | `capybara.isolation.lane_starts` by reason and `lane_start` (admission to `initialize` returning), from the arm's start (warm-up included, where lanes start) to the end of the steady window |
 | Rejections | `capybara.isolation.rejections` by reason (`queue_full`, `deadline`, `call_limit`, `preflight_limit`, `crash_backoff`; a lane's refused broker callbacks: `callback_budget`, `callback_limit`); the failed calls by error code as the harness saw them are listed too |
 | Resources | Harness process CPU and RSS (both replicas, driver and fake servers), PostgreSQL backends of the arm's database by login, and sandbox count, memory and CPU from the Engine |
 | Revocation | See below |

@@ -8,7 +8,10 @@
  *
  * The `standard` preset is exactly the limits the isolated host had as constants before this
  * change, so a deployment that sets nothing keeps today's behaviour. The `dev` and `large` values
- * stay within today's lane model (one serving lane per role, mode and org); the lane groups,
+ * stay within today's lane model (one serving lane per role, mode and org). `large` raises the
+ * ingress budget well beyond its extra lanes, so each lane's share grows about tenfold (about
+ * 1,000 frames/s instead of about 102): the VM baseline of 2026-12-05 showed that share as the
+ * cause of nearly every `overloaded` refusal (`callback_budget`). The lane groups,
  * classes and fair queuing of C2 replace several of these fields and revise the presets then.
  *
  * Per-extension and per-org overrides (`extension_capacity_overrides`, plan task 2.2e) layer on top
@@ -122,7 +125,7 @@ export const CAPACITY_FIELDS = {
     hot: true,
     description:
       "RPC frames per second an extension's lanes may send to the kernel per replica, split evenly across servingLanes + controlLanes; a new lane takes its share",
-    presets: { dev: 512, standard: 512, large: 1_024 },
+    presets: { dev: 512, standard: 512, large: 10_240 },
   },
   ingressBytesPerSecond: {
     min: 65_536,
@@ -130,7 +133,7 @@ export const CAPACITY_FIELDS = {
     hot: true,
     description:
       "RPC bytes per second an extension's lanes may send to the kernel per replica, split like ingressFramesPerSecond",
-    presets: { dev: 4 * MIB, standard: 4 * MIB, large: 8 * MIB },
+    presets: { dev: 4 * MIB, standard: 4 * MIB, large: 64 * MIB },
   },
   idleReapMs: {
     min: 1_000,

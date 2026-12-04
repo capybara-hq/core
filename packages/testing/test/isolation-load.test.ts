@@ -508,7 +508,8 @@ describe("isolated host metrics (task 1.2c)", () => {
     // Differences between the snapshots at 1 s and 9 s: n goes from 2 to 12.
     expect(host?.queue).toEqual({ count: 100, mean: 2, p50: 1, p95: 10, p99: 10 });
     expect(host?.overhead.warm.count).toBe(100);
-    expect(host?.laneStarts).toMatchObject({ total: 10, byReason: { demand: 10 } });
+    // Lane starts count from the arm's first snapshot (warm-up): n goes from 1 to 12.
+    expect(host?.laneStarts).toMatchObject({ total: 11, byReason: { demand: 11 } });
     expect(host?.laneStarts.seconds.p95).toBe(100);
     expect(host?.coldWait).toEqual({ calls: 10, total: 100, ratio: 0.1 });
     expect(host?.rejections).toEqual({ total: 30, byReason: { preflight_limit: 30 } });
@@ -576,8 +577,8 @@ describe("isolated host metrics (task 1.2c)", () => {
           controlWaitMs: 2_000,
           startsPerSecond: 8,
           controlStartsPerSecond: 4,
-          ingressFramesPerSecond: 1_024,
-          ingressBytesPerSecond: 8 * 1024 * 1024,
+          ingressFramesPerSecond: 10_240,
+          ingressBytesPerSecond: 64 * 1024 * 1024,
           idleReapMs: 60_000,
           grantEpochMaxAgeMs: 3_000,
           grantCacheEntries: 50_000,
