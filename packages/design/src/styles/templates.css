@@ -103,6 +103,18 @@
   }
 }
 
+/* The first filter or table toolbar can touch the body's scrollport. Give its focus
+   outline (2px + 2px offset, spec §2.5) room inside the scrollport without moving
+   the controls or changing the head-to-content gap. Compact scrolls the whole template. */
+@media (min-width: 600px) {
+  .cb-template:is([data-template="ListPage"], [data-template="SettingsPage"])
+    .cb-body-content:has(> .cb-body-frame[data-width="content"]) {
+    margin-block-start: calc(-1 * var(--cb-space-1));
+    padding-block-start: var(--cb-space-1);
+    scroll-padding-block-start: var(--cb-space-1);
+  }
+}
+
 /*
  * FormSection (spec §5.3): the head (the h2 title over a prose-small muted description) above the
  * field card (panel, radius md, space.4 padding, space.3 between fields); sections are separated
