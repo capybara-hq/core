@@ -1,7 +1,8 @@
-import { createHash, createHmac, pbkdf2Sync, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import pg from "pg";
 import type { KernelConfig } from "../config/schema.js";
 import type { ExtensionDbConnection } from "./extension-db.js";
+import { SCRAM_ITERATIONS as scramIterations, scramVerifier } from "./scram-verifier.js";
 
 export const EMPTY_EXTENSION_SCHEMA_COMMENT = "Capybara provisioned empty extension schema";
 
@@ -24,16 +25,6 @@ type ExtensionLimits = Pick<
   | "extensionIdleTransactionTimeoutMs"
   | "extensionTempFileLimitKb"
 >;
-
-const scramIterations = 4096;
-
-function scramVerifier(password: string, salt: Buffer, iterations: number): string {
-  const salted = pbkdf2Sync(password, salt, iterations, 32, "sha256");
-  const client = createHmac("sha256", salted).update("Client Key").digest();
-  const stored = createHash("sha256").update(client).digest("base64");
-  const server = createHmac("sha256", salted).update("Server Key").digest("base64");
-  return `SCRAM-SHA-256$${iterations}:${salt.toString("base64")}$${stored}:${server}`;
-}
 
 function matchesCredential(password: string, stored: string | null): boolean {
   const match = stored?.match(/^SCRAM-SHA-256\$(\d+):([A-Za-z0-9+/]+=*)\$/);

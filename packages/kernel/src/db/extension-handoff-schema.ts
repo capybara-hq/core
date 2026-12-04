@@ -1,27 +1,9 @@
 import { type Kysely, sql } from "kysely";
 import pg from "pg";
 import { EXTENSION_EFFECT_HANDOFF } from "../infra/database/extension-handoff.js";
+import { createHandoffTable } from "./extension-handoff-ddl.js";
 import { lockMigrationSchema } from "./migrator.js";
 import { pgConnectOptions } from "./pool.js";
-
-function createHandoffTable(table: string, ifNotExists = true): string {
-  return `
-    create table ${ifNotExists ? "if not exists " : ""}${table} (
-      id uuid primary key,
-      created_at timestamptz not null default pg_catalog.now(),
-      attempts integer not null default 0,
-      last_error text,
-      parked_at timestamptz,
-      next_attempt_at timestamptz not null default pg_catalog.now(),
-      envelope jsonb not null check (pg_catalog.octet_length(envelope::text) <= 131500)
-    );
-    create index if not exists _capybara_effect_due on ${table} (next_attempt_at, id)
-      where parked_at is null;
-    create index if not exists _capybara_effect_parked on ${table} (parked_at, id)
-      where parked_at is not null;
-    create index if not exists _capybara_effect_key on ${table} ((envelope->>'keyId'))
-  `;
-}
 
 async function recordHandoffTable(owner: pg.ClientBase, schema: string): Promise<void> {
   await owner.query(

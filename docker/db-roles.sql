@@ -80,19 +80,28 @@ BEGIN
   EXECUTE format('GRANT CONNECT ON DATABASE %I TO capybara_runtime', current_database());
   IF split_capable THEN
     EXECUTE format('GRANT CONNECT, CREATE ON DATABASE %I TO capybara_provisioner', current_database());
+    -- The provisioner grants CONNECT to each login it creates, and revokes it as the grantor on
+    -- purge. temp_file_limit, a role default of every login, is a superuser-only parameter.
+    EXECUTE format('GRANT CONNECT ON DATABASE %I TO capybara_provisioner WITH GRANT OPTION', current_database());
+    GRANT SET ON PARAMETER temp_file_limit TO capybara_provisioner;
     -- Nothing an extension creates in its schema can capture a provisioner call.
     ALTER ROLE capybara_provisioner SET search_path TO pg_catalog, pg_temp;
   END IF;
   -- Logins that relied on PUBLIC's CONNECT: the previous application login and the dedicated
-  -- extension logins of this database.
+  -- extension logins of this database. A login the provisioner administers has its CONNECT from
+  -- the provisioner, which must be able to revoke it on purge.
   IF EXISTS (SELECT FROM pg_roles WHERE rolname = legacy_role) THEN
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), legacy_role);
   END IF;
   FOR identity IN
-    SELECT rolname AS name FROM pg_roles
+    SELECT rolname AS name FROM pg_roles r
     WHERE rolname ~ '^cap_ext_[0-9a-f]{40}$'
       AND starts_with(shobj_description(oid, 'pg_authid'),
         'Capybara extension login for ' || current_database() || '/')
+      AND NOT EXISTS (
+        SELECT FROM pg_auth_members m
+        WHERE m.roleid = r.oid AND m.member = to_regrole('capybara_provisioner') AND m.admin_option
+      )
   LOOP
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), identity.name);
   END LOOP;
@@ -436,9 +445,10 @@ BEGIN
     RAISE EXCEPTION 'capybara_provisioner must have no privileges on the capybara schema';
   END IF;
 
-  IF NOT has_database_privilege(provisioner, current_database(), 'CONNECT')
-    OR NOT has_database_privilege(provisioner, current_database(), 'CREATE') THEN
-    RAISE EXCEPTION 'capybara_provisioner needs CONNECT and CREATE on the database';
+  IF NOT has_database_privilege(provisioner, current_database(), 'CONNECT WITH GRANT OPTION')
+    OR NOT has_database_privilege(provisioner, current_database(), 'CREATE')
+    OR NOT has_parameter_privilege(provisioner, 'temp_file_limit', 'SET') THEN
+    RAISE EXCEPTION 'capybara_provisioner needs CONNECT (with grant option) and CREATE on the database and SET on temp_file_limit';
   END IF;
   IF EXISTS (
     SELECT FROM pg_database d
