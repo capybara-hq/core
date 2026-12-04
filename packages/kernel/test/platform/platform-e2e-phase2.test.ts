@@ -28,7 +28,7 @@ import {
  */
 
 const NAME = "keyed-ai";
-const ADMIN_PATH = `admin console → Extensions → ${NAME} → fill in the deployment config`;
+const ADMIN_PATH = `Open the Extension tab of ${NAME} in the admin console's Plugins (/admin/plugins/extensions/${encodeURIComponent(NAME)} opens it) → fill in the deployment config`;
 
 let env: OrgEnv;
 /** The super admin's private agent (admin-console operations run only through it). */

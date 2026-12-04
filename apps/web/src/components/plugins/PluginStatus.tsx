@@ -2,10 +2,12 @@
 
 import { Stack, Switch, Text, TextLink } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
-import type { OrgCatalogItem } from "../../lib/catalog";
+import type { AdminExtension } from "../../lib/admin-extensions";
+import type { CatalogItem, OrgCatalogItem } from "../../lib/catalog";
 import type { OrgExtension } from "../../lib/extensions";
 import { canonicalItemOf, EXTENSION_TAB } from "../../lib/plugin-surface";
 import { usePluginState } from "../PluginSwitch";
+import { pluginState } from "../PluginsHead";
 
 /**
  * A plugin's status on the Plugins surface (the list's Status column and the Overview's status
@@ -58,6 +60,52 @@ export function usePluginStatus(): (
     }
     const s = stateOf(item);
     return { label: s.label, tone: s.tone, rank: 2 };
+  };
+}
+
+/** The deployment states of an extension that wait on the super admin (not a passing one). */
+const ATTENTION = new Set([
+  "pending_approval",
+  "pending_config",
+  "failed",
+  "dependency",
+  "conflict",
+]);
+
+/**
+ * A plugin's status on the super admin's Plugins list: what needs the super admin first (permissions
+ * to confirm, its extension waiting for approval or configuration, failed, missing a dependency or
+ * in conflict), each linking to where it is fixed (the Pending tab, the Extension tab), then its
+ * extension turned off on the deployment, built in and locked, off, an update available, or running.
+ */
+export function usePlatformPluginStatus(): (
+  item: CatalogItem,
+  extension?: AdminExtension,
+) => PluginStatus {
+  const t = useTranslations("catalog.admin");
+  const tp = useTranslations("plugins.status");
+  const tx = useTranslations("admin.extensions.status");
+  return (item, extension) => {
+    const detail = `/admin/plugins/${encodeURIComponent(item.id)}`;
+    const ext = extension?.canonicalItemId === item.id ? extension : undefined;
+    const tab = `${detail}?tab=${EXTENSION_TAB}`;
+    if (item.pending)
+      return { label: t("state.pending"), tone: "warn", href: "/admin/plugins/pending", rank: 0 };
+    if (ext !== undefined && ATTENTION.has(ext.status))
+      return {
+        label: tx(ext.status),
+        tone: ext.status === "failed" || ext.status === "dependency" ? "fail" : "warn",
+        href: tab,
+        rank: 0,
+      };
+    // turned off on the deployment wins over built in: a built-in extension that is not required
+    // can be turned off, and the row must not read "locked on"
+    if (ext !== undefined && ext.desired?.state === "disabled")
+      return { label: tp("extensionOff"), tone: "muted", href: tab, rank: 2 };
+    if (item.builtin) return { label: tp("locked"), tone: "muted", locked: true, rank: 1 };
+    if (item.disabled) return { label: t("state.disabled"), tone: "muted", rank: 2 };
+    const s = pluginState(item, t);
+    return { label: s.label, tone: s.tone, rank: 1 };
   };
 }
 

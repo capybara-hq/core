@@ -693,8 +693,8 @@ Every other official plugin is published on npm as `@capybara-hq/plugin-<name>` 
 runtime:
 
 - **Admin console:** Admin → Plugins → Import (`/admin/plugins/import`): importing a plugin installs and
-  enables its extension, and the Admin → Extensions page manages the installed ones (there is no
-  separate install wizard there). Upload a `.tgz` or enter an npm package name and version, review the
+  enables its extension, and each plugin's Extension tab (Admin → Plugins → the plugin) manages
+  the installed extension: its deployment status, permissions and configuration. Upload a `.tgz` or enter an npm package name and version, review the
   permissions, then confirm.
 - **CLI**, inside a running kernel container:
 
@@ -1264,7 +1264,7 @@ Offline route (no access to ghcr.io): build the images locally with
 GitHub), or `docker build -t capybara-sandbox:latest https://github.com/capybara-hq/plugins.git#<commit>:plugins/device-docker/image`
 and `.../egress-proxy` for `capybara-sandbox-egress:latest`. Set `CAPYBARA_SANDBOX__IMAGE` for the
 kernel roles in [a Compose override](#more-kernel-settings-composeoverrideyaml) and set the
-plugin's `egressProxyImage` in **Admin → Extensions → device-docker** to the respective tags.
+plugin's `egressProxyImage` on **Admin → Plugins → device-docker → Extension** to the respective tags.
 
 ## Row level security (`db.rls`)
 

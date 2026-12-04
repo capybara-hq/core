@@ -5,6 +5,7 @@ import type {
   DrawerNavData,
   IconName,
   NavBadge,
+  SidebarNavGroup,
   SidebarNavItem,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -19,7 +20,7 @@ import { keys } from "../../lib/query/keys";
 import { orgSettingsQuery } from "../../lib/query/settings";
 import { extensionPagesQuery, inboxCountQuery } from "../../lib/query/shell";
 import { ICON_OF, type UiCompactForm, type UiContributionItem, uiLocale } from "../../lib/ui";
-import { ADMIN_PAGES, type AdminExtensionPage, type AdminPageId } from "../admin-nav";
+import { ADMIN_GROUPS, type AdminExtensionPage, type AdminPageId } from "../admin-nav";
 import { useOfferedContributions } from "../extension-ui/ClientComponentBlock";
 
 /**
@@ -387,7 +388,6 @@ const ADMIN_ICONS: Record<AdminPageId, IconName> = {
   accounts: "user",
   orgs: "building",
   plugins: "catalog",
-  extensions: "extension",
   skills: "skills",
   connectors: "connector",
   themes: "image",
@@ -396,36 +396,60 @@ const ADMIN_ICONS: Record<AdminPageId, IconName> = {
   settings: "sliders",
 };
 
+/** An admin nav item: the route it opens, and the prefix it stays current under. */
+export type AdminNavItem = SidebarNavItem & { match?: string };
+
 /**
- * The admin context's items (web order §2.2), from the admin pages. `counts` puts a count on an
- * item: 收件箱 shows what waits on the platform, 插件 what waits in its 待确认 tab (spec §9).
+ * The admin context's navigation in its groups (web order §2.2; org usability spec "Platform
+ * nav"): Operations, Access, Capabilities and Settings. `counts` puts a count on an item: Inbox
+ * shows what waits on the platform, Plugins what waits in its Pending tab (spec §9); the extensions'
+ * platform pages (`platform.page`) follow Capabilities' core entries, labelled as
+ * `adminExtensionItems` names them (with the plugin when two share a title).
  */
-export function useAdminItems(
+export function useAdminGroups(
   counts: Partial<Record<AdminPageId, number | undefined>> = {},
-  /** The extensions' platform pages (`platform.page`), listed after the fixed pages. */
   pages: readonly AdminExtensionPage[] = [],
-): SidebarNavItem[] {
+): (Omit<SidebarNavGroup, "items"> & { items: AdminNavItem[] })[] {
   const t = useTranslations("admin.nav");
-  return [
-    ...ADMIN_PAGES.map((p) => {
-      const count = counts[p.id];
-      return {
-        id: p.id,
-        label: t(p.id),
-        href: p.href,
-        icon: ADMIN_ICONS[p.id],
-        ...(count !== undefined && count > 0 ? { count } : {}),
-      };
-    }),
-    ...pages.map((p) => ({ ...p, id: `ext:${p.id}`, icon: "extension" as const })),
-  ];
+  return ADMIN_GROUPS.map((g) => ({
+    id: g.id,
+    label: t(`groups.${g.id}`),
+    items: [
+      ...g.pages.map((p): AdminNavItem => {
+        const count = counts[p.id];
+        return {
+          id: p.id,
+          label: t("label" in p ? p.label : p.id),
+          href: p.href,
+          icon: ADMIN_ICONS[p.id],
+          ...("match" in p ? { match: p.match } : {}),
+          ...(count !== undefined && count > 0 ? { count } : {}),
+        };
+      }),
+      ...(g.id === "capabilities"
+        ? pages.map((p) => ({
+            id: `ext:${p.id}`,
+            label: p.label,
+            href: p.href,
+            icon: "extension" as const,
+          }))
+        : []),
+    ],
+  }));
 }
 
-/** The admin item a route belongs to: the longest matching href (`/admin` only by itself). */
-export function activeAdminOf(pathname: string, items: { id: string; href: string }[]): string {
+/**
+ * The admin item a route belongs to: the longest matching route (`match`, else `href`; `/admin`
+ * only by itself).
+ */
+export function activeAdminOf(
+  pathname: string,
+  items: readonly { id: string; href: string; match?: string }[],
+): string {
   const hit = items
-    .filter((i) => (i.href === "/admin" ? pathname === i.href : under(pathname, i.href)))
-    .sort((a, b) => b.href.length - a.href.length)[0];
+    .map((i) => ({ id: i.id, at: i.match ?? i.href }))
+    .filter((i) => (i.at === "/admin" ? pathname === i.at : under(pathname, i.at)))
+    .sort((a, b) => b.at.length - a.at.length)[0];
   return hit?.id ?? "";
 }
 

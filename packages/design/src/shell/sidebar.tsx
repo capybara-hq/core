@@ -1,5 +1,6 @@
 import * as RD from "@radix-ui/react-dialog";
 import {
+  Fragment,
   type MouseEvent,
   type ReactElement,
   type ReactNode,
@@ -49,6 +50,17 @@ export type SidebarNavItem = {
   countMore?: boolean;
   /** A desktop-only page's entry (plan Task 29): `data-desktop-only`, hidden under the touch query. */
   desktopOnly?: boolean;
+};
+
+/**
+ * A labelled group of the admin context's navigation (the platform nav: Operations, Access,
+ * Capabilities, Settings). The full sidebar draws its label over its items as a `group`; the rail draws a divider
+ * between groups instead.
+ */
+export type SidebarNavGroup = {
+  id: string;
+  label: string;
+  items: SidebarNavItem[];
 };
 
 /**
@@ -115,7 +127,8 @@ export type SidebarContext =
       kind: "admin";
       /** "← Back to workspace ~/<slug>". */
       back: { href: string; slug: string | null };
-      items: SidebarNavItem[];
+      /** The platform nav in its labelled groups (empty groups are left out). */
+      groups: SidebarNavGroup[];
     }
   | {
       kind: "setup";
@@ -841,11 +854,10 @@ function SidebarNav({
   const Link = useDesignLink();
   const ctx = p.context;
   const work = ctx.kind === "work";
+  const groups = ctx.kind === "admin" ? ctx.groups.filter((g) => g.items.length > 0) : [];
   const primary = work
     ? [...ctx.primary, ...(ctx.primaryExtensions ?? [])]
-    : ctx.kind === "admin"
-      ? ctx.items
-      : [];
+    : groups.flatMap((g) => g.items);
   const more = work ? ctx.more : [];
   const moreExtensions = work ? (ctx.moreExtensions ?? []) : [];
   const hasMore = work && more.length + moreExtensions.length > 0;
@@ -990,7 +1002,26 @@ function SidebarNav({
           </button>
         </RailTip>
       ) : null}
-      {primary.map((n) => item(n.id, n))}
+      {ctx.kind === "admin"
+        ? groups.map((g, at) =>
+            rail ? (
+              <Fragment key={g.id}>
+                {at > 0 ? (
+                  <span
+                    className="cb-sidebar-nav-divider"
+                    data-part="nav-group-divider"
+                    aria-hidden="true"
+                  />
+                ) : null}
+                {g.items.map((n) => item(n.id, n))}
+              </Fragment>
+            ) : (
+              <NavGroup key={g.id} label={g.label}>
+                {g.items.map((n) => item(n.id, n))}
+              </NavGroup>
+            ),
+          )
+        : primary.map((n) => item(n.id, n))}
       {hasMore ? (
         <Menu
           key="more"
@@ -1006,6 +1037,20 @@ function SidebarNav({
         />
       ) : null}
     </nav>
+  );
+}
+
+/** A labelled group of navigation items (the admin context's groups in the full sidebar). */
+function NavGroup({ label, children }: { label: string; children: ReactNode }) {
+  const id = `cb-nav-group-${useId().replace(/[^\w-]/g, "")}`;
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a fieldset is a form control group
+    <div className="cb-sidebar-nav-group" role="group" aria-labelledby={id}>
+      <span className="cb-sidebar-nav-group-label" data-part="nav-group-label" id={id}>
+        {label}
+      </span>
+      {children}
+    </div>
   );
 }
 

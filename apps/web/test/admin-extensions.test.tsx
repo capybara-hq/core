@@ -5,12 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi as stubFetch } from "./support/api";
-import { resetNavigation } from "./support/navigation";
+import { resetNavigation, router } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
+import { pickOption } from "./support/select";
+import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 const params = { current: { name: "demo" } as Record<string, string> };
-const detailPage = () => `/admin/extensions/${encodeURIComponent(params.current.name ?? "")}`;
+/** A deployment extension's page in the Plugins family (its Extension tab's content alone). */
+const detailPage = () => {
+  const path = `/admin/plugins/extensions/${encodeURIComponent(params.current.name ?? "")}`;
+  resetNavigation(path);
+  return path;
+};
 vi.mock("next/navigation", () => ({
   redirect: (to: string) => {
     throw new Error(`REDIRECT ${to}`);
@@ -124,7 +131,7 @@ const S3 = plugin({
 });
 
 beforeEach(() => {
-  resetNavigation("/admin/extensions");
+  resetNavigation("/admin/plugins");
   // The tab is written to the URL (`?tab=`): every test starts on a clean one.
   window.history.replaceState(null, "", "/");
   params.current = { name: "demo" };
@@ -134,9 +141,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** The table's rows (the header row left out), as their first cell's name. */
-const rowNames = () =>
-  screen
+/** A table's rows (the header row left out), as their first cell's name. */
+const rowNames = (table: HTMLElement) =>
+  within(table)
     .getAllByRole("row")
     .slice(1)
     .map((r) => r.querySelector(".cb-cell-title-name")?.textContent);
@@ -163,9 +170,58 @@ function stubApi(routes: Parameters<typeof stubFetch>[0]) {
   });
 }
 
-/** The extension list and, for a Sheet, the deployment config of each (no platform guides). */
-function listRoutes(extensions: View[]) {
+const ITEM_ID = "11111111-1111-4111-8111-111111111111";
+const T = "2026-11-01T08:00:00.000Z";
+
+/** A catalog item of the admin Plugins list. */
+const catalogItem = (over: View = {}): View => ({
+  id: ITEM_ID,
+  name: "crm",
+  publisher: "Acme",
+  displayName: null,
+  description: "",
+  scope: "optional",
+  scopeOrgs: [],
+  builtin: false,
+  disabled: false,
+  shownToOthers: true,
+  enabledOrgs: 0,
+  pending: false,
+  permissionsHash: null,
+  latestVersion: "1.0.0",
+  versions: ["1.0.0"],
+  installs: 2,
+  source: "file",
+  marketplaceId: null,
+  latestMarketplaceVersion: null,
+  newerInMarketplace: false,
+  contentChanged: false,
+  componentCounts: { extension: 1, skills: 0, connectorTemplates: 0, agentTemplates: 0 },
+  sourceFormat: "capybara",
+  updatedAt: T,
+  ...over,
+});
+
+/** What the admin Plugins list reads besides the extensions (its head's counts and sections). */
+function pluginsRoutes(items: View[] = []) {
+  return {
+    "GET /api/v1/admin/catalog/items": () => json(200, { items, nextOffset: null }),
+    "GET /api/v1/admin/catalog/items?pending=true": () =>
+      json(200, { items: [], nextOffset: null }),
+    "GET /api/v1/admin/catalog/requests": () => json(200, { requests: [] }),
+    "GET /api/v1/admin/marketplaces": () => json(200, { items: [], offline: false }),
+    "GET /api/v1/admin/orgs": () => json(200, { orgs: [], limitDefaults: {} }),
+  };
+}
+
+/**
+ * The extension list, the deployment config of each (no platform guides) and what the admin
+ * Plugins list reads (`items`: its catalog items; by default one plugin without an extension of
+ * its own, since an empty catalog draws the list's empty state).
+ */
+function listRoutes(extensions: View[], items: View[] = [catalogItem()]) {
   return stubApi({
+    ...pluginsRoutes(items),
     "GET /api/v1/admin/extensions": () => json(200, { extensions, drainSeconds: 30 }),
     ...Object.fromEntries(
       extensions.map((v) => [
@@ -192,13 +248,15 @@ function listRoutes(extensions: View[]) {
   });
 }
 
-describe("/admin/extensions (ListPage + DataTable by capability, details in a Sheet)", () => {
+const deploymentTable = (locale: "zh" | "en" = "en") =>
+  screen.getByRole("table", { name: msgs[locale].catalog.admin.deployment.title });
+
+describe("/admin/plugins: deployment extensions, the attention callout and the capability filter", () => {
   it.each(LOCALES)(
-    "warn callout first; tabs by capability with counts; attention sorts first; rows with state, source, scope, replicas (%s)",
+    "the warn callout names what needs attention; the Deployment extensions sort attention first; locked rows say why (%s)",
     async (locale) => {
       const p = msgs[locale].admin.extensions;
-      const m = msgs[locale].extensions;
-      const c = msgs[locale].catalog.scope;
+      const d = msgs[locale].catalog.admin.deployment;
       const diverged = plugin({
         name: "split",
         status: "failed",
@@ -217,379 +275,157 @@ describe("/admin/extensions (ListPage + DataTable by capability, details in a Sh
         status: "disabled",
         desired: { version: "1.0.0", sha256: SHA, state: "disabled" },
       });
-      listRoutes([plugin({ scope: "optional", enabledOrgs: 3 }), diverged, S3, off]);
-      await renderRouteWithCache("/admin/extensions", lastStubRoutes(), { locale });
+      const core = plugin({ name: "core-ext", builtin: true, required: true, scope: "all" });
+      // built in but not required: the kernel lets it be turned off, so no lock
+      const preview = plugin({
+        name: "preview-ext",
+        builtin: true,
+        required: false,
+        installSource: "bootstrap",
+      });
+      const cfg = plugin({ name: "cfg", source: "config", installSource: null });
+      listRoutes([plugin(), diverged, S3, off, core, preview, cfg]);
+      await renderRouteWithCache("/admin/plugins", lastStubRoutes(), { locale });
       expect(template("ListPage")).not.toBeNull();
-      expect(screen.getByRole("table", { name: p.title })).toBeTruthy();
       // The callout names the two extensions that need attention, above the tabs
       const callout = document.querySelector(".cb-callout") as HTMLElement;
       expect(callout.textContent).toContain("split");
       expect(callout.textContent).toContain("object-store-s3");
       expect(callout.textContent).not.toContain("quiet");
       // Needs attention first, then enabled, then disabled; by name within each
-      expect(rowNames()).toEqual(["object-store-s3", "split", "demo", "quiet"]);
-      const tabs = screen.getByRole("tablist");
-      const tab = (id: keyof typeof m.tabs) =>
-        within(tabs).getByRole("tab", { name: new RegExp(`^${m.tabs[id]}`) });
-      for (const [id, n] of [
-        ["all", 4],
-        ["storage", 1],
-        ["tools", 3],
-        ["model", 0],
-      ] as const) {
-        expect(tab(id).textContent).toContain(String(n));
-      }
+      const table = deploymentTable(locale);
+      expect(rowNames(table)).toEqual([
+        "object-store-s3",
+        "split",
+        "cfg",
+        "core-ext",
+        "demo",
+        "preview-ext",
+        "quiet",
+      ]);
       const s3 = tableRow("object-store-s3");
       expect(within(s3).getByText(p.status.pending_config)).toBeTruthy();
-      expect(s3.textContent).toContain(m.capability.objectStore);
       expect(s3.textContent).toContain(`${p.source.bootstrap} · ${p.required}`);
-      const demo = tableRow("demo");
-      expect(within(demo).getByText(p.status.enabled)).toBeTruthy();
-      expect(within(demo).getByText(p.sensitive).getAttribute("data-tone")).toBe("warn");
-      expect(demo.textContent).toContain(m.capability.tools);
-      expect(demo.textContent).toContain(p.source.install);
-      expect(demo.textContent).not.toContain(p.required);
-      expect(demo.textContent).toContain(`${c.optional} · ${fill(p.meta.orgs, { n: 3 })}`);
-      expect(demo.textContent).toContain(fill(p.replicas.consistent, { ok: 2, n: 2 }));
-      // The replica and status cells take their content's width, never an ellipsis (F13).
-      const replicaCell = within(demo).getByText(fill(p.replicas.consistent, { ok: 2, n: 2 }));
-      expect(replicaCell.closest("td")?.getAttribute("data-fit")).toBe("true");
-      expect(within(demo).getByText(p.status.enabled).closest("td")?.getAttribute("data-fit")).toBe(
-        "true",
-      );
-      expect(tableRow("split").textContent).toContain(fill(p.replicas.diverged, { ok: 1, n: 2 }));
-      const user = userEvent.setup();
-      await user.click(tab("storage"));
-      expect(rowNames()).toEqual(["object-store-s3"]);
-      expect(window.location.search).toBe("?tab=storage");
-    },
-  );
-
-  it.each(LOCALES)(
-    "a 待配置 row offers 配置, which opens its Sheet; other rows none (%s)",
-    async (locale) => {
-      const p = msgs[locale].admin.extensions;
-      listRoutes([plugin(), S3]);
-      await renderRouteWithCache("/admin/extensions", lastStubRoutes(), { locale });
-      const s3 = tableRow("object-store-s3");
-      expect(within(s3).getByText(p.status.pending_config)).toBeTruthy();
-      expect(within(tableRow("demo")).queryByRole("button", { name: p.configure })).toBeNull();
-      const configure = within(s3).getByRole("button", { name: p.configure });
-      expect(configure.getAttribute("data-no-open")).toBe("true");
-      configure.focus();
-      await userEvent.setup().keyboard("{Enter}");
-      expect(await screen.findByRole("dialog", { name: "object-store-s3" })).toBeTruthy();
-    },
-  );
-
-  it.each(LOCALES)(
-    "a row opens a Sheet: config, state, the actions and replicas, permissions folded (%s)",
-    async (locale) => {
-      const p = msgs[locale].admin.extensions;
-      const m = msgs[locale].extensions;
-      listRoutes([plugin(), plugin({ name: "core-ext", scope: "all", builtin: true })]);
-      await renderRouteWithCache("/admin/extensions", lastStubRoutes(), { locale });
-      expect(tableRow("core-ext").textContent).toContain(p.builtin);
-      const user = userEvent.setup();
-      await user.click(screen.getByText("demo", { selector: ".cb-cell-title-name" }));
-      const sheet = await screen.findByRole("dialog", { name: "demo" });
-      expect(tableRow("demo").getAttribute("aria-current")).toBe("true");
-      // Its page opens from the Sheet's head
-      expect(
-        within(sheet)
-          .getAllByRole("link")
-          .some((l) => l.getAttribute("href") === "/admin/extensions/demo"),
-      ).toBe(true);
-      // 状态's first line is the state itself, no 状态 key repeating the heading
-      expect(within(sheet).queryByText(p.detail.sections.status, { selector: "dt" })).toBeNull();
-      const stateRegion = within(sheet).getByRole("region", { name: p.detail.sections.status });
-      expect(
-        stateRegion.querySelector('[data-part="subsection-body"]')?.firstElementChild?.textContent,
-      ).toContain(p.status.enabled);
-      // The regions (spec §6.7): no deployment config here, so 状态, 副本, 权限
-      expect(
-        within(sheet)
-          .getAllByRole("heading", { level: 3 })
-          .map((h) => h.textContent),
-      ).toEqual([
-        p.detail.sections.status,
-        p.detail.sections.replicas,
-        p.detail.sections.permissions,
-      ]);
-      const replicas = within(sheet).getByRole("table", { name: p.detail.replicasTitle });
-      // every replica runs the extension's version: no 版本 column; the heartbeat is relative
-      expect(
-        within(replicas)
-          .getAllByRole("columnheader")
-          .map((h) => h.textContent),
-      ).toEqual([
-        p.detail.replicaColumns.replica,
-        p.detail.replicaColumns.state,
-        p.detail.replicaColumns.reason,
-        p.detail.replicaColumns.heartbeat,
-      ]);
-      expect(within(sheet).getByRole("button", { name: p.detail.actions.disable })).toBeTruthy();
-      expect(
-        within(sheet).getByRole("link", { name: p.detail.actions.upgrade }).getAttribute("href"),
-      ).toBe("/admin/plugins/import");
-      // Folded until opened
-      const summary = within(sheet).getByRole("button", { expanded: false });
-      expect(summary.textContent).toContain(`${m.category.tools} 1`);
-      // under the 权限 heading the line does not say 权限 again
-      expect(summary.textContent?.startsWith(m.permissions)).toBe(false);
-      expect(summary.textContent).toContain(m.sensitive);
-      expect(within(sheet).queryByText(p.approve.notApproved)).toBeNull();
-      await user.click(summary);
-      expect(
-        within(sheet).getByRole("region", { name: m.permissionsLabel.replace("{plugin}", "demo") }),
-      ).toBeTruthy();
-      // One box (acceptance item AB): the Sheet holds rows and lines, never a card
-      expect(sheet.querySelector('[data-part="card"]')).toBeNull();
+      expect(within(tableRow("demo")).getByText(p.status.enabled)).toBeTruthy();
+      expect(tableRow("demo").textContent).toContain(p.source.install);
+      expect(within(tableRow("quiet")).getByText(p.status.disabled)).toBeTruthy();
+      // Required and config-declared rows: a disabled switch and why it is locked
+      for (const [name, why] of [
+        ["core-ext", d.locked.required],
+        ["cfg", d.locked.config],
+      ] as const) {
+        const row = tableRow(name);
+        const lock = within(row).getByRole("switch", { name: fill(d.lockedLabel, { name }) });
+        expect(lock).toHaveProperty("disabled", true);
+        expect(within(row).getByText(why)).toBeTruthy();
+      }
+      // a built-in extension that is not required: its state, no lock
+      const builtin = tableRow("preview-ext");
+      expect(within(builtin).queryByRole("switch")).toBeNull();
+      expect(within(builtin).getByText(p.status.enabled)).toBeTruthy();
+      expect(builtin.textContent).toContain(p.builtin);
       expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     },
   );
 
-  it.each(LOCALES)(
-    "the Sheet of a pending required plugin: one notice, regions in order, one facts block, save in the footer (%s)",
-    async (locale) => {
-      const p = msgs[locale].admin.extensions;
-      const m = msgs[locale].extensions;
-      const cf = msgs[locale].configForm;
-      const view = plugin({
-        name: "openai-compatible",
-        displayName: { zh: "OpenAI Compatible", en: "OpenAI Compatible" },
-        installSource: "bootstrap",
-        required: true,
-        status: "pending_config",
-        configValid: false,
-        replicas: [
-          {
-            replicaId: "web-1-111-aaaaaa",
-            version: "1.0.0",
-            state: "pending",
-            reason: "config",
-            detail: null,
-            heartbeatAt: HEARTBEAT,
-          },
-        ],
-      });
-      const calls = stubApi({
-        "GET /api/v1/admin/extensions": () => json(200, { extensions: [view], drainSeconds: 30 }),
-        "GET /api/v1/admin/extensions/openai-compatible/guides": () => json(200, { guides: [] }),
-        "GET /api/v1/admin/extensions/openai-compatible/config": () =>
-          json(200, {
-            plugin: "openai-compatible",
-            version: "1.0.0",
-            configurable: true,
-            schema: {
-              type: "object",
-              properties: {
-                endpoints: {
-                  type: "array",
-                  minItems: 1,
-                  items: {
-                    type: "object",
-                    properties: { name: { type: "string" }, baseUrl: { type: "string" } },
-                    required: ["name", "baseUrl"],
-                  },
-                },
-              },
-              required: ["endpoints"],
-            },
-            fields: [
-              { path: "endpoints", secret: false, hot: false, source: "unset", readonly: false },
-            ],
-            valid: false,
-            validated: true,
-            issues: [{ path: "endpoints", segments: ["endpoints"], message: "expected array" }],
-          }),
-        "PUT /api/v1/admin/extensions/openai-compatible/config": () =>
-          json(400, {
-            error: {
-              code: "extension.config_invalid",
-              message: "invalid",
-              details: [
-                {
-                  path: "endpoints.0.baseUrl",
-                  segments: ["endpoints", 0, "baseUrl"],
-                  message: "invalid url",
-                },
-              ],
-            },
-          }),
-      });
-      await renderRouteWithCache("/admin/extensions", lastStubRoutes(), { locale });
-      const user = userEvent.setup();
-      await user.click(
-        await screen.findByText("OpenAI Compatible", { selector: ".cb-cell-title-name" }),
-      );
-      const sheet = await screen.findByRole("dialog", { name: "OpenAI Compatible" });
-      await within(sheet).findByRole("group", { name: "endpoints" });
-      // 1. one warn line naming what is missing; no red line, no field error on the pristine form
-      const notice = within(sheet).getByText(
-        fill(p.config.pendingMissing, { fields: "endpoints" }),
-      );
-      expect(notice.closest('[data-part="callout"]')?.getAttribute("data-tone")).toBe("warn");
-      expect(sheet.querySelectorAll('[data-part="callout"]')).toHaveLength(1);
-      expect(within(sheet).queryByText(p.config.invalid)).toBeNull();
-      expect(within(sheet).queryByText("expected array")).toBeNull();
-      expect(within(sheet).queryByText(cf.errors.addOne)).toBeNull();
-      // 3. no read-only field: no read-only hint
-      expect(within(sheet).queryByText(p.config.hint)).toBeNull();
-      // the regions in order
-      expect(
-        within(sheet)
-          .getAllByRole("heading", { level: 3 })
-          .map((h) => h.textContent),
-      ).toEqual([
-        p.detail.sections.config,
-        p.detail.sections.status,
-        p.detail.sections.replicas,
-        p.detail.sections.permissions,
-      ]);
-      // 5. one facts block in one key column: no 标识 (the meta), 期望状态 only when it differs
-      const keys = [...sheet.querySelectorAll("dt")].map((d) => d.textContent);
-      expect(keys).toEqual([
-        m.capabilitiesTitle,
-        p.detail.fields.source,
-        p.detail.fields.version,
-        p.detail.fields.sha,
-      ]);
-      expect(within(sheet).getByText(SHA.slice(0, 16))).toBeTruthy();
-      // 6. the required note is one line; 7. 升级 is neutral
-      expect(within(sheet).getByText(p.detail.requiredNote)).toBeTruthy();
-      expect(
-        within(sheet)
-          .getByRole("link", { name: p.detail.actions.upgrade })
-          .getAttribute("data-variant"),
-      ).toBe("default");
-      // 8. the replica's state in the list's words, its reason whole (a wrap cell)
-      const replicas = within(sheet).getByRole("table", { name: p.detail.replicasTitle });
-      expect(within(replicas).getByText(p.status.pending_config)).toBeTruthy();
-      const reason = within(replicas).getByText(p.detail.replicaReason.config);
-      expect(reason.closest("[data-wrap]")?.getAttribute("data-wrap")).toBe("true");
-      // 4. the save is in the footer, enabled only with changes; no "no changes" text
-      const foot = sheet.querySelector(".cb-sheet-foot") as HTMLElement;
-      const save = within(foot).getByRole("button", { name: p.config.save }) as HTMLButtonElement;
-      expect(save.getAttribute("data-variant")).toBe("primary");
-      expect(save.disabled).toBe(true);
-      expect(within(sheet).queryAllByRole("button", { name: p.config.save })).toHaveLength(1);
-      // nothing stored here: nothing to clear
-      expect(within(sheet).queryByRole("button", { name: p.config.clear })).toBeNull();
-      const list = within(sheet).getByRole("group", { name: "endpoints" });
-      await user.click(within(list).getByRole("button", { name: new RegExp(cf.add) }));
-      await user.type(within(list).getByLabelText(/^name/), "vllm");
-      await user.type(within(list).getByLabelText(/^baseUrl/), "nope");
-      expect(save.disabled).toBe(false);
-      // what saving does is one quiet line beside the save, not a sentence in the form
-      const note = [p.config.appliesNow, p.config.willReload.split("{")[0] as string];
-      expect(note.some((n) => foot.textContent?.includes(n))).toBe(true);
-      // 2. a failed save: the field says it in the page's words, never the kernel's text
-      await user.click(save);
-      await vi.waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
-      expect(await within(sheet).findByText(cf.errors.invalid)).toBeTruthy();
-      expect(within(sheet).queryByText("invalid url")).toBeNull();
-      expect(within(sheet).getByText(p.config.saveInvalid)).toBeTruthy();
-    },
-  );
+  it("a row opens the extension's own page in the Plugins family", async () => {
+    listRoutes([plugin()]);
+    await renderRouteWithCache("/admin/plugins", lastStubRoutes());
+    await userEvent.setup().click(screen.getByText("demo", { selector: ".cb-cell-title-name" }));
+    expect(router.push).toHaveBeenCalledWith("/admin/plugins/extensions/demo");
+  });
+
+  it("the capability filter narrows the plugins and the deployment extensions", async () => {
+    const m = en.extensions;
+    const own = plugin({ name: "crm-ext", canonicalItemId: ITEM_ID });
+    listRoutes([plugin(), S3, own], [catalogItem()]);
+    await renderRouteWithCache("/admin/plugins", lastStubRoutes());
+    expect(rowNames(deploymentTable())).toEqual(["object-store-s3", "demo"]);
+    // the plugin's own extension speaks for the plugin: not a deployment extension
+    expect(screen.getByRole("table", { name: en.catalog.admin.title })).toBeTruthy();
+    const user = userEvent.setup();
+    const filter = screen.getAllByRole("combobox", { name: m.capabilityFilter })[0] as HTMLElement;
+    await pickOption(filter, m.tabs.storage, user);
+    expect(rowNames(deploymentTable())).toEqual(["object-store-s3"]);
+    // crm's extension provides tools only: no plugin row under Storage
+    expect(screen.queryByText("crm", { selector: ".cb-cell-title-name" })).toBeNull();
+    await pickOption(filter, m.tabs.tools, user);
+    expect(screen.getByText("crm", { selector: ".cb-cell-title-name" })).toBeTruthy();
+  });
+
+  it("the capability filter lives in the address: ?tab=<capability> opens filtered, a pick writes it", async () => {
+    const m = en.extensions;
+    window.history.replaceState(null, "", "/admin/plugins?tab=storage");
+    try {
+      listRoutes([plugin(), S3]);
+      await renderRouteWithCache("/admin/plugins?tab=storage", lastStubRoutes());
+      expect(rowNames(deploymentTable())).toEqual(["object-store-s3"]);
+      const filter = screen.getAllByRole("combobox", {
+        name: m.capabilityFilter,
+      })[0] as HTMLElement;
+      await pickOption(filter, m.tabs.all, userEvent.setup());
+      expect(rowNames(deploymentTable())).toEqual(["object-store-s3", "demo"]);
+      expect(window.location.search).toBe("");
+      await pickOption(filter, m.tabs.tools, userEvent.setup());
+      expect(window.location.search).toBe("?tab=tools");
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("a built-in plugin whose extension is off on the platform reads Off, not locked on", async () => {
+    const own = plugin({
+      name: "preview-ext",
+      canonicalItemId: "b1",
+      builtin: true,
+      required: false,
+      status: "disabled",
+      desired: { version: "1.0.0", sha256: SHA, state: "disabled" },
+    });
+    listRoutes([own], [catalogItem({ id: "b1", name: "base", builtin: true })]);
+    await renderRouteWithCache("/admin/plugins", lastStubRoutes());
+    const base = tableRow("base");
+    expect(within(base).queryByRole("switch")).toBeNull();
+    expect(
+      within(base).getByRole("link", { name: en.plugins.status.extensionOff }).getAttribute("href"),
+    ).toBe("/admin/plugins/b1?tab=extension");
+  });
+
+  it("a plugin whose extension waits on the super admin links its status to the Extension tab", async () => {
+    const p = en.admin.extensions;
+    const own = plugin({ name: "crm-ext", canonicalItemId: ITEM_ID, status: "pending_config" });
+    listRoutes([own], [catalogItem(), catalogItem({ id: "b1", name: "base", builtin: true })]);
+    await renderRouteWithCache("/admin/plugins", lastStubRoutes());
+    const crm = tableRow("crm");
+    expect(
+      within(crm).getByRole("link", { name: p.status.pending_config }).getAttribute("href"),
+    ).toBe(`/admin/plugins/${ITEM_ID}?tab=extension`);
+    // a built-in plugin: the disabled switch, built in and always on
+    const base = tableRow("base");
+    expect(
+      within(base).getByRole("switch", {
+        name: fill(en.plugins.status.lockedLabel, { name: "base" }),
+      }),
+    ).toHaveProperty("disabled", true);
+    expect(within(base).getByText(en.plugins.status.locked)).toBeTruthy();
+    // its extension needs attention: the callout's one action opens the tab
+    expect(screen.getByRole("link", { name: p.calloutFix }).getAttribute("href")).toBe(
+      `/admin/plugins/${ITEM_ID}?tab=extension`,
+    );
+  });
+
+  it("one deployment extension needs attention: the callout's action opens its page", async () => {
+    listRoutes([plugin(), S3]);
+    await renderRouteWithCache("/admin/plugins", lastStubRoutes(), { locale: "zh" });
+    expect(
+      screen.getByRole("link", { name: zh.admin.extensions.calloutFix }).getAttribute("href"),
+    ).toBe("/admin/plugins/extensions/object-store-s3");
+  });
 
   it.each(LOCALES)(
-    "the Sheet's 清空配置: only with a stored config; asks with the name, DELETEs, the view replaced (%s)",
+    "the elected provider is not running: the list callout and the page say the capability has no running provider (%s)",
     async (locale) => {
       const p = msgs[locale].admin.extensions;
-      const view = plugin({ name: "openai-compatible", displayName: null });
-      const schema = {
-        type: "object",
-        properties: { baseUrl: { type: "string" }, region: { type: "string" } },
-        required: ["baseUrl"],
-      };
-      const configView = (stored: boolean) => ({
-        plugin: "openai-compatible",
-        version: "1.0.0",
-        configurable: true,
-        schema,
-        fields: [
-          stored
-            ? {
-                path: "baseUrl",
-                secret: false,
-                hot: false,
-                source: "db",
-                readonly: false,
-                value: "https://a.example",
-              }
-            : { path: "baseUrl", secret: false, hot: false, source: "unset", readonly: false },
-          {
-            path: "region",
-            secret: false,
-            hot: false,
-            source: "env",
-            readonly: true,
-            value: "eu",
-          },
-        ],
-        valid: stored,
-        validated: true,
-        issues: stored
-          ? []
-          : [{ path: "baseUrl", segments: ["baseUrl"], message: "expected string" }],
-        orgMustConfigure: [],
-      });
-      const calls = stubApi({
-        "GET /api/v1/admin/extensions": () => json(200, { extensions: [view], drainSeconds: 30 }),
-        "GET /api/v1/admin/extensions/openai-compatible/guides": () => json(200, { guides: [] }),
-        "GET /api/v1/admin/extensions/openai-compatible/config": () =>
-          json(200, configView(!calls.some((c) => c.method === "DELETE"))),
-        "DELETE /api/v1/admin/extensions/openai-compatible/config": () =>
-          json(200, configView(false)),
-      });
-      await renderRouteWithCache("/admin/extensions", lastStubRoutes(), { locale });
-      const user = userEvent.setup();
-      await user.click(
-        await screen.findByText("openai-compatible", { selector: ".cb-cell-title-name" }),
-      );
-      const sheet = await screen.findByRole("dialog", { name: "openai-compatible" });
-      const foot = sheet.querySelector(".cb-sheet-foot") as HTMLElement;
-      const clear = await within(foot).findByRole("button", { name: p.config.clear });
-      // a secondary action beside the save, never the primary
-      expect(clear.getAttribute("data-variant")).toBe("default");
-      await user.click(clear);
-      const dialog = await screen.findByRole("dialog", {
-        name: fill(p.config.clearConfirm.title, { name: "openai-compatible" }),
-      });
-      expect(within(dialog).getByText(p.config.clearConfirm.hint)).toBeTruthy();
-      const confirm = within(dialog).getByRole("button", { name: p.config.clearConfirm.confirm });
-      expect(confirm).toHaveProperty("disabled", true);
-      await user.type(within(dialog).getByRole("textbox"), "openai-compatible");
-      await user.click(confirm);
-      await vi.waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
-      expect(await screen.findByText(p.config.cleared)).toBeTruthy();
-      // the answer replaces the cached view: nothing stored, so no clear action any more
-      await vi.waitFor(() =>
-        expect(within(foot).queryByRole("button", { name: p.config.clear })).toBeNull(),
-      );
-      expect(screen.queryByRole("dialog", { name: /openai-compatible.*/ })).toBeTruthy();
-      // the list is read again after the clear (the page's prefetch read it before)
-      await vi.waitFor(() => {
-        const after = calls.slice(calls.findIndex((c) => c.method === "DELETE"));
-        expect(
-          after.some(
-            (c) => c.method === "GET" && c.url.split("?")[0] === "/api/v1/admin/extensions",
-          ),
-        ).toBe(true);
-      });
-    },
-  );
-
-  it.each(LOCALES)(
-    "a single-provider conflict reads 冲突 (not 依赖缺失) and the Sheet names the provider to disable (%s)",
-    async (locale) => {
-      const p = msgs[locale].admin.extensions;
-      const docker = plugin({
-        name: "object-store-s3",
-        displayName: { zh: "S3 存储", en: "S3 storage" },
-        permissions: [group("provides", ["object-store@1"])],
-      });
       const e2b = plugin({
         name: "object-store-oss",
         displayName: { zh: "OSS 存储", en: "OSS storage" },
@@ -601,8 +437,149 @@ describe("/admin/extensions (ListPage + DataTable by capability, details in a Sh
             version: "1.0.0",
             state: "pending",
             reason: "conflict",
-            detail:
-              "extension point object-store@1 is provided by more than one extension: object-store-s3, object-store-oss",
+            detail: "object-store-s3 is not loaded, so object-store@1 has no running provider",
+            heartbeatAt: HEARTBEAT,
+          },
+        ],
+        conflict: {
+          extensionPoint: "object-store@1",
+          providers: [
+            { name: "object-store-s3", displayName: { zh: "S3 存储", en: "S3 storage" } },
+          ],
+          unprovided: true,
+        },
+      });
+      listRoutes([e2b]);
+      await renderRouteWithCache("/admin/plugins", lastStubRoutes(), { locale });
+      const store = msgs[locale].extensions.capability.objectStore;
+      const noProvider = fill(p.calloutNoProvider, { point: store });
+      if (locale === "zh") expect(noProvider).toBe("没有正在运行的对象存储扩展。");
+      expect(screen.getByText(noProvider, { exact: false })).toBeTruthy();
+      cleanup();
+      params.current = { name: "object-store-oss" };
+      await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale });
+      const line = fill(p.detail.noProviderLine, {
+        point: store,
+        others: locale === "zh" ? "S3 存储" : "S3 storage",
+        name: locale === "zh" ? "OSS 存储" : "OSS storage",
+      });
+      expect(await screen.findByText(line)).toBeTruthy();
+    },
+  );
+
+  it.each(LOCALES)(
+    "an enabled extension whose orgs must configure their own reads running · orgs configure with the count; one that is off does not (%s)",
+    async (locale) => {
+      const p = msgs[locale].admin.extensions;
+      listRoutes([
+        plugin({ name: "demo", orgsNeedingConfig: 3 }),
+        plugin({
+          name: "quiet",
+          status: "disabled",
+          orgsNeedingConfig: 2,
+          desired: { version: "1.0.0", sha256: SHA, state: "disabled" },
+        }),
+      ]);
+      await renderRouteWithCache("/admin/plugins", lastStubRoutes(), { locale });
+      const text = fill(p.status.runningOrgsConfigure, { count: 3 });
+      expect(within(tableRow("demo")).getByText(text)).toBeTruthy();
+      expect(within(tableRow("quiet")).queryByText(/\(2\)|（2）/)).toBeNull();
+      expect(within(tableRow("quiet")).getByText(p.status.disabled)).toBeTruthy();
+      // the extension's page says the same in its running state (from the org counts)
+      cleanup();
+      await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale });
+      expect(await screen.findByText(text)).toBeTruthy();
+    },
+  );
+});
+
+describe("/admin/plugins/extensions/[name]: the Extension tab's content", () => {
+  it.each(LOCALES)(
+    "one column: the deployment switch, the configuration, then the facts with replicas, permissions folded (%s)",
+    async (locale) => {
+      const p = msgs[locale].admin.extensions;
+      const tt = p.tab;
+      const m = msgs[locale].extensions;
+      detailRoutes(plugin());
+      await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale });
+      expect(template("DetailPage")).not.toBeNull();
+      // no tab row for one view, no package or plugin switch of its own
+      expect(screen.queryByRole("tablist")).toBeNull();
+      const toggle = await screen.findByRole("switch", {
+        name: fill(tt.status.switchLabel, { name: "demo" }),
+      });
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      expect(screen.getByRole("heading", { name: tt.status.title })).toBeTruthy();
+      expect(screen.getByRole("heading", { name: tt.config.title })).toBeTruthy();
+      // no approval waiting: no permission review section
+      expect(screen.queryByRole("heading", { name: tt.permissions.title })).toBeNull();
+      // the facts: running replicas "2 / 2", the source, the digest
+      expect(screen.getByText(tt.details.replicas)).toBeTruthy();
+      expect(screen.getByText(fill(tt.details.replicasValue, { ok: 2, n: 2 }))).toBeTruthy();
+      expect(screen.getByText(SHA.slice(0, 16))).toBeTruthy();
+      const replicas = screen.getByRole("table", { name: p.detail.replicasTitle });
+      // every replica runs the extension's version: no version column
+      expect(
+        within(replicas)
+          .getAllByRole("columnheader")
+          .map((h) => h.textContent),
+      ).toEqual([
+        p.detail.replicaColumns.replica,
+        p.detail.replicaColumns.state,
+        p.detail.replicaColumns.reason,
+        p.detail.replicaColumns.heartbeat,
+      ]);
+      // permissions folded into one line, approved when; the review opens from it
+      expect(screen.getAllByText(new RegExp(escapeRe(p.approve.via.web))).length).toBeGreaterThan(
+        0,
+      );
+      const summary = screen.getByRole("button", {
+        expanded: false,
+        name: new RegExp(m.category.tools),
+      });
+      expect(summary.textContent).toContain(m.sensitive);
+      await userEvent.setup().click(summary);
+      expect(
+        screen.getByRole("region", { name: m.permissionsLabel.replace("{plugin}", "demo") }),
+      ).toBeTruthy();
+      expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
+    },
+  );
+
+  it("diverged replicas read out of step in the facts", async () => {
+    detailRoutes(
+      plugin({
+        status: "failed",
+        replicas: [
+          { ...(plugin().replicas as View[])[0], state: "loaded" },
+          { ...(plugin().replicas as View[])[1], state: "failed", reason: "setup_failed" },
+        ],
+      }),
+    );
+    await renderRouteWithCache(detailPage(), lastStubRoutes());
+    expect(
+      await screen.findByText(
+        fill(en.admin.extensions.tab.details.replicasDiverged, { ok: 1, n: 2 }),
+      ),
+    ).toBeTruthy();
+  });
+
+  it.each(LOCALES)(
+    "a single-provider conflict reads conflict (not dependency) and names the provider to disable (%s)",
+    async (locale) => {
+      const p = msgs[locale].admin.extensions;
+      const e2b = plugin({
+        name: "object-store-oss",
+        displayName: { zh: "OSS 存储", en: "OSS storage" },
+        status: "conflict",
+        permissions: [group("provides", ["object-store@1"])],
+        replicas: [
+          {
+            replicaId: "web-1-111-aaaaaa",
+            version: "1.0.0",
+            state: "pending",
+            reason: "conflict",
+            detail: "extension point object-store@1 is provided by more than one extension",
             heartbeatAt: HEARTBEAT,
           },
         ],
@@ -613,44 +590,32 @@ describe("/admin/extensions (ListPage + DataTable by capability, details in a Sh
           ],
         },
       });
-      listRoutes([docker, e2b]);
-      await renderRouteWithCache("/admin/extensions", lastStubRoutes(), { locale });
-      const row = tableRow(locale === "zh" ? "OSS 存储" : "OSS storage");
-      expect(within(row).getByText(p.status.conflict)).toBeTruthy();
-      expect(within(row).queryByText(p.status.dependency)).toBeNull();
-      const user = userEvent.setup();
-      await user.click(
-        screen.getByText(locale === "zh" ? "OSS 存储" : "OSS storage", {
-          selector: ".cb-cell-title-name",
-        }),
-      );
-      const sheet = await screen.findByRole("dialog");
+      params.current = { name: "object-store-oss" };
+      detailRoutes(e2b);
+      await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale });
+      expect((await screen.findAllByText(p.status.conflict)).length).toBeGreaterThan(0);
+      expect(screen.queryByText(p.status.dependency)).toBeNull();
       const line = fill(p.detail.conflictLine, {
         point: msgs[locale].extensions.capability.objectStore,
         others: locale === "zh" ? "S3 存储" : "S3 storage",
         name: locale === "zh" ? "OSS 存储" : "OSS storage",
       });
-      expect(within(sheet).getByText(line)).toBeTruthy();
+      expect(screen.getByText(line)).toBeTruthy();
       if (locale === "zh") {
         expect(p.status.conflict).toBe("冲突");
         expect(line).toBe(
           "对象存储只能启用一个提供方：S3 存储已启用，先停用它，OSS 存储就会加载。",
         );
       }
-      expect(within(sheet).getAllByText(p.detail.replicaReason.conflict).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(p.detail.replicaReason.conflict).length).toBeGreaterThan(0);
       expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     },
   );
 
   it.each(LOCALES)(
-    "a second object store while another is enabled: 启用 is off, the line names the one to disable first and links to it (%s)",
+    "a second object store while another is enabled: the switch is off and disabled, the line names the one to disable first and links to it (%s)",
     async (locale) => {
       const p = msgs[locale].admin.extensions;
-      const docker = plugin({
-        name: "object-store-s3",
-        displayName: { zh: "S3 存储", en: "S3 storage" },
-        permissions: [group("provides", ["object-store@1"])],
-      });
       const e2b = plugin({
         name: "object-store-oss",
         displayName: { zh: "OSS 存储", en: "OSS storage" },
@@ -660,21 +625,12 @@ describe("/admin/extensions (ListPage + DataTable by capability, details in a Sh
         permissions: [group("provides", ["object-store@1"])],
         enableBlocked: {
           extensionPoint: "object-store@1",
-          enabled: {
-            name: "object-store-s3",
-            displayName: { zh: "S3 存储", en: "S3 storage" },
-          },
+          enabled: { name: "object-store-s3", displayName: { zh: "S3 存储", en: "S3 storage" } },
         },
       });
-      const calls = listRoutes([docker, e2b]);
-      await renderRouteWithCache("/admin/extensions", lastStubRoutes(), { locale });
-      const user = userEvent.setup();
-      await user.click(
-        screen.getByText(locale === "zh" ? "OSS 存储" : "OSS storage", {
-          selector: ".cb-cell-title-name",
-        }),
-      );
-      const sheet = await screen.findByRole("dialog");
+      params.current = { name: "object-store-oss" };
+      const calls = detailRoutes(e2b);
+      await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale });
       const line = fill(p.detail.enableBlocked, {
         point: msgs[locale].extensions.capability.objectStore,
         other: locale === "zh" ? "S3 存储" : "S3 storage",
@@ -683,17 +639,19 @@ describe("/admin/extensions (ListPage + DataTable by capability, details in a Sh
       if (locale === "zh") {
         expect(line).toBe("对象存储只能启用一个提供方：请先停用 S3 存储，再启用 OSS 存储。");
       }
-      expect(within(sheet).getByText(line)).toBeTruthy();
-      const enable = within(sheet).getByRole("button", { name: p.detail.actions.enable });
-      expect((enable as HTMLButtonElement).disabled).toBe(true);
-      await user.click(enable);
-      expect(calls.some((c) => c.method === "POST")).toBe(false);
-      const link = within(sheet).getByRole("link", {
-        name: fill(p.detail.openOther, {
-          name: locale === "zh" ? "S3 存储" : "S3 storage",
+      expect(await screen.findByText(line)).toBeTruthy();
+      const toggle = screen.getByRole("switch", {
+        name: fill(p.tab.status.switchLabel, {
+          name: locale === "zh" ? "OSS 存储" : "OSS storage",
         }),
       });
-      expect(link.getAttribute("href")).toBe("/admin/extensions/object-store-s3");
+      expect(toggle).toHaveProperty("disabled", true);
+      await userEvent.setup().click(toggle);
+      expect(calls.some((c) => c.method === "POST")).toBe(false);
+      const link = screen.getByRole("link", {
+        name: fill(p.detail.openOther, { name: locale === "zh" ? "S3 存储" : "S3 storage" }),
+      });
+      expect(link.getAttribute("href")).toBe("/admin/plugins/extensions/object-store-s3");
       expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     },
   );
@@ -710,8 +668,7 @@ describe("/admin/extensions (ListPage + DataTable by capability, details in a Sh
         json(409, {
           error: {
             code: "extension.single_provider_enabled",
-            message:
-              "Only one extension may provide object-store@1; disable Other storage first, then enable demo",
+            message: "Only one extension may provide object-store@1",
             details: [
               {
                 extensionPoint: "object-store@1",
@@ -727,34 +684,29 @@ describe("/admin/extensions (ListPage + DataTable by capability, details in a Sh
     await renderRouteWithCache(detailPage(), lastStubRoutes());
     const p = en.admin.extensions;
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: p.detail.actions.enable }));
+    const toggle = await screen.findByRole("switch", {
+      name: fill(p.tab.status.switchLabel, { name: "demo" }),
+    });
+    await user.click(toggle);
     const line = fill(p.detail.enableBlocked, {
       point: en.extensions.capability.objectStore,
       other: "Other storage",
       name: "demo",
     });
     expect(await screen.findByText(line)).toBeTruthy();
-    expect(
-      (screen.getByRole("button", { name: p.detail.actions.enable }) as HTMLButtonElement).disabled,
-    ).toBe(true);
+    expect(toggle).toHaveProperty("disabled", true);
     expect(
       screen
         .getByRole("link", { name: fill(p.detail.openOther, { name: "Other storage" }) })
         .getAttribute("href"),
-    ).toBe("/admin/extensions/other-store");
+    ).toBe("/admin/plugins/extensions/other-store");
   });
 
   it.each(LOCALES)(
-    "a point a required plugin holds: 启用 is off and the line says it can't be replaced (%s)",
+    "a capability a required plugin holds: the switch is off and the line says it can't be replaced (%s)",
     async (locale) => {
       const p = msgs[locale].admin.extensions;
       const s3Name = { zh: "S3 对象存储", en: "S3 object store" };
-      const s3 = plugin({
-        name: "object-store-s3",
-        displayName: s3Name,
-        required: true,
-        permissions: [group("provides", ["object-store@1"])],
-      });
       const other = plugin({
         name: "object-store-other",
         displayName: { zh: "另一个对象存储", en: "Other object store" },
@@ -768,15 +720,9 @@ describe("/admin/extensions (ListPage + DataTable by capability, details in a Sh
           required: true,
         },
       });
-      listRoutes([s3, other]);
-      await renderRouteWithCache("/admin/extensions", lastStubRoutes(), { locale });
-      const user = userEvent.setup();
-      await user.click(
-        screen.getByText(locale === "zh" ? "另一个对象存储" : "Other object store", {
-          selector: ".cb-cell-title-name",
-        }),
-      );
-      const sheet = await screen.findByRole("dialog");
+      params.current = { name: "object-store-other" };
+      detailRoutes(other);
+      await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale });
       const line = fill(p.detail.enableBlockedRequired, {
         point: msgs[locale].extensions.capability.objectStore,
         other: s3Name[locale],
@@ -784,11 +730,8 @@ describe("/admin/extensions (ListPage + DataTable by capability, details in a Sh
       if (locale === "zh") {
         expect(line).toBe("对象存储由部署必需的插件「S3 对象存储」提供，不能替换。");
       }
-      expect(within(sheet).getByText(line)).toBeTruthy();
-      expect(
-        (within(sheet).getByRole("button", { name: p.detail.actions.enable }) as HTMLButtonElement)
-          .disabled,
-      ).toBe(true);
+      expect(await screen.findByText(line)).toBeTruthy();
+      expect(screen.getByRole("switch")).toHaveProperty("disabled", true);
     },
   );
 
@@ -804,8 +747,7 @@ describe("/admin/extensions (ListPage + DataTable by capability, details in a Sh
         json(409, {
           error: {
             code: "extension.single_provider_required",
-            message:
-              "object-store@1 is provided by the required plugin S3 object store; it can't be replaced",
+            message: "object-store@1 is provided by the required plugin S3 object store",
             details: [
               {
                 extensionPoint: "object-store@1",
@@ -821,8 +763,7 @@ describe("/admin/extensions (ListPage + DataTable by capability, details in a Sh
     });
     await renderRouteWithCache(detailPage(), lastStubRoutes());
     const p = en.admin.extensions;
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: p.detail.actions.enable }));
+    await userEvent.setup().click(await screen.findByRole("switch"));
     const line = fill(p.detail.enableBlockedRequired, {
       point: en.extensions.capability.objectStore,
       other: "S3 object store",
@@ -830,90 +771,8 @@ describe("/admin/extensions (ListPage + DataTable by capability, details in a Sh
     expect(await screen.findByText(line)).toBeTruthy();
   });
 
-  it.each(LOCALES)(
-    "the elected provider is not running: the list callout and the Sheet say the point has no running provider (%s)",
-    async (locale) => {
-      const p = msgs[locale].admin.extensions;
-      const e2b = plugin({
-        name: "object-store-oss",
-        displayName: { zh: "OSS 存储", en: "OSS storage" },
-        status: "conflict",
-        permissions: [group("provides", ["object-store@1"])],
-        replicas: [
-          {
-            replicaId: "web-1-111-aaaaaa",
-            version: "1.0.0",
-            state: "pending",
-            reason: "conflict",
-            detail:
-              "extension point object-store@1 is provided by more than one extension: object-store-s3, object-store-oss; object-store-s3 is not loaded, so object-store@1 has no running provider",
-            heartbeatAt: HEARTBEAT,
-          },
-        ],
-        conflict: {
-          extensionPoint: "object-store@1",
-          providers: [
-            { name: "object-store-s3", displayName: { zh: "S3 存储", en: "S3 storage" } },
-          ],
-          unprovided: true,
-        },
-      });
-      listRoutes([e2b]);
-      await renderRouteWithCache("/admin/extensions", lastStubRoutes(), { locale });
-      const store = msgs[locale].extensions.capability.objectStore;
-      const noProvider = fill(p.calloutNoProvider, { point: store });
-      if (locale === "zh") expect(noProvider).toBe("没有正在运行的对象存储扩展。");
-      expect(screen.getByText(noProvider, { exact: false })).toBeTruthy();
-      const user = userEvent.setup();
-      await user.click(
-        screen.getByText(locale === "zh" ? "OSS 存储" : "OSS storage", {
-          selector: ".cb-cell-title-name",
-        }),
-      );
-      const sheet = await screen.findByRole("dialog");
-      const line = fill(p.detail.noProviderLine, {
-        point: store,
-        others: locale === "zh" ? "S3 存储" : "S3 storage",
-        name: locale === "zh" ? "OSS 存储" : "OSS storage",
-      });
-      expect(within(sheet).getByText(line)).toBeTruthy();
-    },
-  );
-
-  it("in the Sheet the failed replicas are the fail line, not the tinted callout (spec §6.19)", async () => {
-    const split = plugin({
-      status: "failed",
-      replicas: [
-        { ...(plugin().replicas as View[])[0], state: "loaded" },
-        {
-          ...(plugin().replicas as View[])[1],
-          state: "failed",
-          reason: "setup_failed",
-          detail: "boom",
-        },
-      ],
-    });
-    listRoutes([split]);
-    await renderRouteWithCache("/admin/extensions", lastStubRoutes());
-    const user = userEvent.setup();
-    await user.click(screen.getByText("demo", { selector: ".cb-cell-title-name" }));
-    const sheet = await screen.findByRole("dialog", { name: "demo" });
-    const p = en.admin.extensions;
-    const line = within(sheet).getByText(
-      fill(p.detail.failedReplica, {
-        replica: "web-2-222-bbbbbb",
-        reason: p.detail.replicaReason.setup_failed,
-      }),
-    );
-    const callout = line.closest('[data-part="callout"]') as HTMLElement;
-    expect(callout.getAttribute("data-framed")).toBe("false");
-    expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
-  });
-
-  it("the config in the Sheet: a nested object is a subsection, the Sheet the one box (acceptance item AB)", async () => {
-    stubApi({
-      "GET /api/v1/admin/extensions": () => json(200, { extensions: [plugin()], drainSeconds: 30 }),
-      "GET /api/v1/admin/extensions/demo/guides": () => json(200, { guides: [] }),
+  it("the configuration: a nested object is a subsection inside the one section box (acceptance item AB)", async () => {
+    detailRoutes(plugin(), {
       "GET /api/v1/admin/extensions/demo/config": () =>
         json(200, {
           plugin: "demo",
@@ -942,53 +801,182 @@ describe("/admin/extensions (ListPage + DataTable by capability, details in a Sh
           issues: [],
         }),
     });
-    await renderRouteWithCache("/admin/extensions", lastStubRoutes());
-    const user = userEvent.setup();
-    await user.click(screen.getByText("demo", { selector: ".cb-cell-title-name" }));
-    const sheet = await screen.findByRole("dialog", { name: "demo" });
-    const limits = await within(sheet).findByRole("region", { name: "limits" });
+    await renderRouteWithCache(detailPage(), lastStubRoutes());
+    const limits = await screen.findByRole("region", { name: "limits" });
     expect(limits.getAttribute("data-part")).toBe("subsection");
     expect(within(limits).getByLabelText(/^burst/)).toBeTruthy();
-    expect(sheet.querySelector('[data-part="card"]')).toBeNull();
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 
-  it("an approval waiting: the permissions open by themselves in the Sheet; approving POSTs", async () => {
+  it.each(LOCALES)(
+    "clear configuration: only with a stored config; asks with the name, DELETEs, the view replaced (%s)",
+    async (locale) => {
+      const p = msgs[locale].admin.extensions;
+      const view = plugin({ name: "openai-compatible", displayName: null });
+      const schema = {
+        type: "object",
+        properties: { baseUrl: { type: "string" }, region: { type: "string" } },
+        required: ["baseUrl"],
+      };
+      const configView = (stored: boolean) => ({
+        plugin: "openai-compatible",
+        version: "1.0.0",
+        configurable: true,
+        schema,
+        fields: [
+          stored
+            ? {
+                path: "baseUrl",
+                secret: false,
+                hot: false,
+                source: "db",
+                readonly: false,
+                value: "https://a.example",
+              }
+            : { path: "baseUrl", secret: false, hot: false, source: "unset", readonly: false },
+          { path: "region", secret: false, hot: false, source: "env", readonly: true, value: "eu" },
+        ],
+        valid: stored,
+        validated: true,
+        issues: stored
+          ? []
+          : [{ path: "baseUrl", segments: ["baseUrl"], message: "expected string" }],
+        orgMustConfigure: [],
+      });
+      params.current = { name: "openai-compatible" };
+      const calls = detailRoutes(view, {
+        "GET /api/v1/admin/extensions/openai-compatible/config": () =>
+          json(200, configView(!calls.some((c) => c.method === "DELETE"))),
+        "DELETE /api/v1/admin/extensions/openai-compatible/config": () =>
+          json(200, configView(false)),
+      });
+      await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale });
+      const user = userEvent.setup();
+      const clear = await screen.findByRole("button", { name: p.config.clear });
+      // a secondary action beside the save, never the primary
+      expect(clear.getAttribute("data-variant")).toBe("default");
+      await user.click(clear);
+      const dialog = await screen.findByRole("dialog", {
+        name: fill(p.config.clearConfirm.title, { name: "openai-compatible" }),
+      });
+      expect(within(dialog).getByText(p.config.clearConfirm.hint)).toBeTruthy();
+      const confirm = within(dialog).getByRole("button", { name: p.config.clearConfirm.confirm });
+      expect(confirm).toHaveProperty("disabled", true);
+      await user.type(within(dialog).getByRole("textbox"), "openai-compatible");
+      await user.click(confirm);
+      await vi.waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
+      expect(await screen.findByText(p.config.cleared)).toBeTruthy();
+      // the answer replaces the cached view: nothing stored, so no clear action any more
+      await vi.waitFor(() =>
+        expect(screen.queryByRole("button", { name: p.config.clear })).toBeNull(),
+      );
+      // the extensions are read again after the clear
+      await vi.waitFor(() => {
+        const after = calls.slice(calls.findIndex((c) => c.method === "DELETE"));
+        expect(
+          after.some(
+            (c) => c.method === "GET" && c.url.split("?")[0] === "/api/v1/admin/extensions",
+          ),
+        ).toBe(true);
+      });
+    },
+  );
+
+  it("a pending required plugin with a failing save: one warn notice, the field error in the page's words", async () => {
+    const p = en.admin.extensions;
+    const cf = en.configForm;
+    const view = plugin({
+      name: "openai-compatible",
+      installSource: "bootstrap",
+      required: true,
+      status: "pending_config",
+      configValid: false,
+    });
+    params.current = { name: "openai-compatible" };
+    const calls = detailRoutes(view, {
+      "GET /api/v1/admin/extensions/openai-compatible/config": () =>
+        json(200, {
+          plugin: "openai-compatible",
+          version: "1.0.0",
+          configurable: true,
+          schema: {
+            type: "object",
+            properties: {
+              endpoints: {
+                type: "array",
+                minItems: 1,
+                items: {
+                  type: "object",
+                  properties: { name: { type: "string" }, baseUrl: { type: "string" } },
+                  required: ["name", "baseUrl"],
+                },
+              },
+            },
+            required: ["endpoints"],
+          },
+          fields: [
+            { path: "endpoints", secret: false, hot: false, source: "unset", readonly: false },
+          ],
+          valid: false,
+          validated: true,
+          issues: [{ path: "endpoints", segments: ["endpoints"], message: "expected array" }],
+        }),
+      "PUT /api/v1/admin/extensions/openai-compatible/config": () =>
+        json(400, {
+          error: {
+            code: "extension.config_invalid",
+            message: "invalid",
+            details: [
+              {
+                path: "endpoints.0.baseUrl",
+                segments: ["endpoints", 0, "baseUrl"],
+                message: "invalid url",
+              },
+            ],
+          },
+        }),
+    });
+    await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale: "en" });
+    const list = await screen.findByRole("group", { name: "endpoints" });
+    const notice = screen.getByText(fill(p.config.pendingMissing, { fields: "endpoints" }));
+    expect(notice.closest('[data-part="callout"]')?.getAttribute("data-tone")).toBe("warn");
+    expect(screen.queryByText("expected array")).toBeNull();
+    const save = screen.getByRole("button", { name: p.config.save }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    const user = userEvent.setup();
+    await user.click(within(list).getByRole("button", { name: new RegExp(cf.add) }));
+    await user.type(within(list).getByLabelText(/^name/), "vllm");
+    await user.type(within(list).getByLabelText(/^baseUrl/), "nope");
+    expect(save.disabled).toBe(false);
+    await user.click(save);
+    await vi.waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+    expect(await screen.findByText(cf.errors.invalid)).toBeTruthy();
+    expect(screen.queryByText("invalid url")).toBeNull();
+    expect(screen.getByText(p.config.saveInvalid)).toBeTruthy();
+  });
+
+  it("an approval waiting: the permission review section with the approval; approving POSTs", async () => {
+    const tt = en.admin.extensions.tab;
     const pending = plugin({
       status: "pending_approval",
       snapshot: null,
       ...addedOf(["echo"], { echo: "tools" }),
     });
-    const calls = stubApi({
-      "GET /api/v1/admin/extensions": () => json(200, { extensions: [pending], drainSeconds: 30 }),
-      "GET /api/v1/admin/extensions/demo/guides": () => json(200, { guides: [] }),
-      "GET /api/v1/admin/extensions/demo/config": () =>
-        json(200, {
-          plugin: "demo",
-          version: "1.0.0",
-          configurable: false,
-          schema: null,
-          fields: [],
-          valid: true,
-          validated: true,
-          issues: [],
-        }),
+    const calls = detailRoutes(pending, {
       "POST /api/v1/admin/extensions/demo/approve": () => json(200, plugin({ status: "enabled" })),
     });
-    await renderRouteWithCache("/admin/extensions", lastStubRoutes());
-    const user = userEvent.setup();
-    await user.click(screen.getByText("demo", { selector: ".cb-cell-title-name" }));
-    const sheet = await screen.findByRole("dialog", { name: "demo" });
-    expect(within(sheet).getByText(en.admin.extensions.approve.notApproved)).toBeTruthy();
-    // the approval is a subsection in the Sheet, not an accent card
-    const approval = within(sheet).getByRole("region", { name: en.admin.extensions.approve.title });
+    await renderRouteWithCache(detailPage(), lastStubRoutes());
+    expect(await screen.findByRole("heading", { name: tt.permissions.title })).toBeTruthy();
+    expect(screen.getByText(en.admin.extensions.approve.notApproved)).toBeTruthy();
+    // the facts say the approval waits
+    expect(screen.getByText(en.admin.extensions.approve.pendingShort)).toBeTruthy();
+    const approval = screen.getByRole("region", { name: en.admin.extensions.approve.title });
     expect(approval.getAttribute("data-part")).toBe("subsection");
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
-    const submit = within(sheet).getByRole("button", { name: en.admin.extensions.approve.submit });
+    const user = userEvent.setup();
+    const submit = screen.getByRole("button", { name: en.admin.extensions.approve.submit });
     expect(submit).toHaveProperty("disabled", true);
-    await user.click(
-      within(sheet).getByRole("checkbox", { name: en.admin.extensions.approve.ack }),
-    );
+    await user.click(screen.getByRole("checkbox", { name: en.admin.extensions.approve.ack }));
     await user.click(submit);
     await vi.waitFor(() =>
       expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
@@ -996,53 +984,152 @@ describe("/admin/extensions (ListPage + DataTable by capability, details in a Sh
         reviewHash: "0123456789abcdef",
       }),
     );
-    // The answer replaces the row: it no longer needs attention
-    expect(
-      await within(tableRow("demo")).findByText(en.admin.extensions.status.enabled),
-    ).toBeTruthy();
-  });
-
-  it("one extension needs attention: the callout's action opens its Sheet", async () => {
-    listRoutes([plugin(), S3]);
-    await renderRouteWithCache("/admin/extensions", lastStubRoutes(), { locale: "zh" });
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: zh.admin.extensions.calloutFix }));
-    expect(await screen.findByRole("dialog", { name: "object-store-s3" })).toBeTruthy();
-  });
-
-  it("row menu: 升级 for an installed extension; no menu for one from the startup config", async () => {
-    const p = msgs.zh.admin.extensions;
-    listRoutes([plugin(), plugin({ name: "cfg", source: "config", installSource: null })]);
-    await renderRouteWithCache("/admin/extensions", lastStubRoutes(), { locale: "zh" });
-    const user = userEvent.setup();
-    expect(within(tableRow("cfg")).queryByRole("button", { name: "行操作" })).toBeNull();
-    await user.click(within(tableRow("demo")).getByRole("button", { name: "行操作" }));
-    expect((await screen.findByRole("menuitem", { name: p.upgrade })).getAttribute("href")).toBe(
-      "/admin/plugins/import",
+    // the answer replaces the extension: no approval waits any more
+    await vi.waitFor(() =>
+      expect(screen.queryByRole("heading", { name: tt.permissions.title })).toBeNull(),
     );
-    // The menu does not open the Sheet
-    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("zh copy is exactly the accepted wording", () => {
-    expect(zh.admin.extensions.description).toBe(
-      "插件里在部署上运行的代码。部署级配置、权限和运行状态在这里。",
-    );
-    expect(zh.admin.extensions.meta.orgs.replace("{n}", "3")).toBe("3 个组织启用");
-  });
-
-  it("nothing needs attention: no callout; the description is shown", async () => {
-    listRoutes([plugin(), plugin({ name: "other" })]);
-    await renderRouteWithCache("/admin/extensions", lastStubRoutes());
-    await screen.findByRole("table", { name: en.admin.extensions.title });
-    expect(document.querySelector(".cb-callout")).toBeNull();
-    expect(screen.getByText(en.admin.extensions.description)).toBeTruthy();
-    expect(document.querySelector('a[href="/admin/extensions/install"]')).toBeNull();
+  it("at 390 the page holds no box inside a box and its switch is usable", async () => {
+    stubWindowWidth(390);
+    detailRoutes(plugin());
+    await renderRouteWithCache(detailPage(), lastStubRoutes());
+    expect(await screen.findByRole("switch")).toHaveProperty("disabled", false);
+    expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 });
 
-/** 只给详情页用的路由：列表（详情页从列表取，带 drainSeconds）与配置。 */
+/**
+ * The Extension tab's blocks in document order (layout A): the deployment status, the deployment
+ * configuration, the extension details; and whether a facts list stands before the first.
+ */
+function extensionTabOrder() {
+  const status = document.getElementById("extension-status") as HTMLElement;
+  const config = document.getElementById("extension-config") as HTMLElement;
+  const details = screen
+    .getByRole("heading", { name: en.plugins.extensionTab.details.title })
+    .closest("section") as HTMLElement;
+  const before = (a: Node, b: Node) =>
+    (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  const facts = [...document.querySelectorAll('[data-part="key-value"], dl')];
+  return {
+    ordered: before(status, config) && before(config, details),
+    factsBefore: facts.filter((f) => before(f, status)).length,
+  };
+}
+
+describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", () => {
+  const CONFIG_PATH = "/api/v1/admin/extensions/crm-ext/config";
+  const own = plugin({ name: "crm-ext", canonicalItemId: ITEM_ID, sourceItemIds: [ITEM_ID] });
+  function itemRoutes() {
+    return stubApi({
+      ...pluginsRoutes([catalogItem()]),
+      "GET /api/v1/admin/components?kind=skill": () => json(200, { components: [] }),
+      "GET /api/v1/admin/components?kind=connector_template": () => json(200, { components: [] }),
+      "GET /api/v1/admin/components?kind=agent_template": () => json(200, { components: [] }),
+      [`GET /api/v1/admin/catalog/items/${ITEM_ID}`]: () =>
+        json(200, {
+          item: { ...catalogItem(), packageName: null, deletedAt: null },
+          versions: [
+            {
+              version: "1.0.0",
+              source: "file",
+              sourceRef: "upload",
+              integrity: null,
+              contentDigest: null,
+              sourceDetail: null,
+              manifest: { name: "crm", version: "1.0.0", publisher: "Acme", description: "CRM" },
+              size: 1024,
+              extensionSha256: null,
+              importedAt: T,
+            },
+          ],
+          hasIcon: false,
+        }),
+      "GET /api/v1/admin/extensions": () => json(200, { extensions: [own], drainSeconds: 30 }),
+      "GET /api/v1/admin/extensions/crm-ext": () => json(200, own),
+      "GET /api/v1/admin/extensions/crm-ext/guides": () => json(200, { guides: [] }),
+      "GET /api/v1/admin/extensions/crm-ext/org-overrides": () => json(200, { overrides: [] }),
+      [`GET ${CONFIG_PATH}`]: () =>
+        json(200, {
+          plugin: "crm-ext",
+          version: "1.0.0",
+          configurable: true,
+          schema: { type: "object", properties: { baseUrl: { type: "string" } } },
+          fields: [
+            {
+              path: "baseUrl",
+              secret: false,
+              hot: true,
+              source: "db",
+              readonly: false,
+              value: "https://p.example",
+            },
+          ],
+          valid: true,
+          validated: true,
+          issues: [],
+        }),
+    });
+  }
+  const open = async () => {
+    const path = `/admin/plugins/${ITEM_ID}?tab=extension`;
+    resetNavigation(`/admin/plugins/${ITEM_ID}`);
+    window.history.replaceState(null, "", path);
+    return renderRouteWithCache(path, lastStubRoutes(), { locale: "en" });
+  };
+
+  it("the Extension tab holds the deployment switch and the configuration the route table prefetched", async () => {
+    itemRoutes();
+    const { calls } = await open();
+    // the route table read the deployment configuration on the server
+    expect(calls.some((c) => c.method === "GET" && c.url === CONFIG_PATH)).toBe(true);
+    const tab = screen.getByRole("tab", { name: en.catalog.admin.detail.tabs.extension });
+    expect(tab.getAttribute("aria-selected")).toBe("true");
+    expect(
+      screen.getByRole("switch", {
+        name: fill(en.admin.extensions.tab.status.switchLabel, { name: "crm-ext" }),
+      }),
+    ).toBeTruthy();
+    expect((await screen.findByLabelText("baseUrl")) as HTMLInputElement).toBeTruthy();
+  });
+
+  it("layout A: deployment status, then configuration, then the extension details; no plugin facts above", async () => {
+    itemRoutes();
+    await open();
+    await screen.findByLabelText("baseUrl");
+    expect(extensionTabOrder()).toEqual({ ordered: true, factsBefore: 0 });
+    // the plugin's facts stay on its other tabs
+    expect(screen.queryByText(en.catalog.admin.detail.fields.publisher)).toBeNull();
+    expect(screen.queryByText(en.catalog.admin.detail.fields.orgs)).toBeNull();
+  });
+
+  it("unsaved deployment configuration: switching tabs asks first", async () => {
+    itemRoutes();
+    await open();
+    const user = userEvent.setup();
+    const field = (await screen.findByLabelText("baseUrl")) as HTMLInputElement;
+    await user.clear(field);
+    await user.type(field, "https://q.example");
+    const components = screen.getByRole("tab", {
+      name: new RegExp(en.catalog.admin.detail.tabs.components),
+    });
+    await user.click(components);
+    const dialog = await screen.findByRole("dialog", { name: en.leaveGuard.title });
+    await user.click(within(dialog).getByRole("button", { name: en.leaveGuard.keep }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect((screen.getByLabelText("baseUrl") as HTMLInputElement).value).toBe("https://q.example");
+    await user.click(components);
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: en.leaveGuard.discard,
+      }),
+    );
+    await vi.waitFor(() => expect(screen.queryByLabelText("baseUrl")).toBeNull());
+  });
+});
+
+/** The routes of an extension's page: the list (the page reads it from there, with drainSeconds) and its config. */
 function detailRoutes(view: View, extra: Record<string, (c: Call) => Response> = {}) {
   return stubApi({
     "GET /api/v1/admin/extensions": () => json(200, { extensions: [view], drainSeconds: 45 }),
@@ -1089,7 +1176,7 @@ describe("platform setup guides on the extension page (place extension-deploymen
     target: null,
   };
 
-  it("the config tab shows each guide in its card with live rows run against the deployment", async () => {
+  it("the page shows each guide in its section with live rows run against the deployment", async () => {
     params.current = { name: "demo" };
     const calls = detailRoutes(plugin(), {
       [`GET ${GUIDES}`]: () => json(200, { guides: [guide] }),
@@ -1106,10 +1193,6 @@ describe("platform setup guides on the extension page (place extension-deploymen
     const { container } = await renderRouteWithCache(detailPage(), lastStubRoutes(), {
       locale: "en",
     });
-    const user = userEvent.setup();
-    await user.click(
-      await screen.findByRole("tab", { name: en.admin.extensions.detail.tabs.config }),
-    );
     expect(await screen.findByText("Connect the push service")).toBeTruthy();
     expect(screen.getByText(en.setupGuide.deploymentHint)).toBeTruthy();
     // a row without a fresh result runs once, with no target in the body
@@ -1130,10 +1213,6 @@ describe("platform setup guides on the extension page (place extension-deploymen
     params.current = { name: "demo" };
     detailRoutes(plugin(), { [`GET ${GUIDES}`]: () => json(200, { guides: [] }) });
     await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale: "en" });
-    const user = userEvent.setup();
-    await user.click(
-      await screen.findByRole("tab", { name: en.admin.extensions.detail.tabs.config }),
-    );
     expect(await screen.findByText(en.admin.extensions.config.none)).toBeTruthy();
     expect(screen.queryByText(en.setupGuide.title)).toBeNull();
   });
@@ -1142,9 +1221,9 @@ describe("platform setup guides on the extension page (place extension-deploymen
 describe("plugin icons on the admin extension pages (maintainer decision 2026-11-08)", () => {
   const ICON = "/api/v1/admin/catalog/items/i1/icon?v=1.0.0";
 
-  it("a row draws its plugin's icon on the name tile; one without an icon its initial", async () => {
+  it("a deployment extension row draws its plugin's icon on the name tile; one without an icon its initial", async () => {
     listRoutes([plugin({ icon: ICON }), plugin({ name: "quiet", icon: null })]);
-    await renderRouteWithCache("/admin/extensions", lastStubRoutes(), { locale: "en" });
+    await renderRouteWithCache("/admin/plugins", lastStubRoutes(), { locale: "en" });
     const demo = tableRow("demo").querySelector(".cb-cell-initial") as HTMLElement;
     const img = demo.querySelector('img[data-part="mark-image"]');
     expect(img?.getAttribute("src")).toBe(ICON);
@@ -1152,11 +1231,6 @@ describe("plugin icons on the admin extension pages (maintainer decision 2026-11
     const quiet = tableRow("quiet").querySelector(".cb-cell-initial") as HTMLElement;
     expect(quiet.querySelector("img")).toBeNull();
     expect(quiet.textContent).toBe("Q");
-    // the Sheet's head carries the same mark
-    await userEvent.click(screen.getByText("demo", { selector: ".cb-cell-title-name" }));
-    const sheet = await screen.findByRole("dialog", { name: "demo" });
-    const head = sheet.querySelector(".cb-sheet-head") as HTMLElement;
-    expect(head.querySelector('img[data-part="mark-image"]')?.getAttribute("src")).toBe(ICON);
   });
 
   it("the detail page's head draws the icon", async () => {
@@ -1167,23 +1241,22 @@ describe("plugin icons on the admin extension pages (maintainer decision 2026-11
   });
 });
 
-describe("/admin/extensions/[name] (DetailPage)", () => {
+describe("/admin/plugins/extensions/[name]: deployment state, permissions and configuration", () => {
   it.each(LOCALES)(
-    "a required bootstrap plugin: no disable or uninstall, says why; upgradable; approved via bootstrap (%s)",
+    "a required bootstrap plugin: a locked switch that says why, no uninstall; upgradable; approved via bootstrap (%s)",
     async (locale) => {
       const p = msgs[locale].admin.extensions;
       params.current = { name: "object-store-s3" };
       detailRoutes(S3);
       await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale });
       expect(template("DetailPage")).not.toBeNull();
-      // waiting for config: the page opens on the Config tab
-      const user = userEvent.setup();
-      const configTab = await screen.findByRole("tab", { name: p.detail.tabs.config });
-      expect(configTab.getAttribute("aria-selected")).toBe("true");
-      await user.click(screen.getByRole("tab", { name: p.detail.tabs.overview }));
-      await screen.findByText(p.detail.requiredNote);
-      expect(screen.getByText(p.source.bootstrap)).toBeTruthy();
-      expect(screen.queryByRole("button", { name: p.detail.actions.disable })).toBeNull();
+      await screen.findByText(p.tab.locked.required);
+      const toggle = screen.getByRole("switch", {
+        name: fill(p.tab.status.switchLabel, { name: "object-store-s3" }),
+      });
+      expect(toggle).toHaveProperty("disabled", true);
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      expect(screen.getByText(`${p.source.bootstrap} · ${p.required}`)).toBeTruthy();
       expect(screen.queryByRole("button", { name: p.detail.actions.uninstall })).toBeNull();
       expect(screen.queryByText(p.detail.uninstallNeedsDisable)).toBeNull();
       const upgrade = screen.getByRole("link", { name: p.detail.actions.upgrade });
@@ -1191,15 +1264,6 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
       // 升级 is a neutral button (the accent is the save's), never a browser-default blue link
       expect(upgrade.getAttribute("data-variant")).toBe("default");
       expect(upgrade.className).toContain("cb-btn");
-      // One quiet line, no trailing period
-      expect(p.detail.requiredNote).toBe(
-        locale === "zh"
-          ? "必需插件 · 不能停用或卸载"
-          : "Required plugin · cannot be disabled or uninstalled",
-      );
-      await user.click(
-        screen.getByRole("tab", { name: new RegExp(`^${p.detail.tabs.permissions}`) }),
-      );
       expect(await screen.findByText(new RegExp(escapeRe(p.approve.via.bootstrap)))).toBeTruthy();
       expect(screen.queryByRole("button", { name: p.approve.submit })).toBeNull();
     },
@@ -1216,22 +1280,75 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
     await renderRouteWithCache(detailPage(), lastStubRoutes());
     const p = en.admin.extensions;
     expect(await screen.findByText(p.source.bootstrap)).toBeTruthy();
-    expect(screen.queryByText(p.detail.requiredNote)).toBeNull();
-    expect(screen.getByRole("button", { name: p.detail.actions.enable })).toBeTruthy();
+    expect(screen.queryByText(p.tab.locked.required)).toBeNull();
+    const toggle = screen.getByRole("switch", {
+      name: fill(p.tab.status.switchLabel, { name: "demo" }),
+    });
+    expect(toggle).toHaveProperty("disabled", false);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(screen.getByRole("button", { name: p.detail.actions.uninstall })).toBeTruthy();
   });
 
-  it("配置声明的插件：同样没有生命周期按钮，并说明要改启动配置", async () => {
+  it("a built-in extension that is not required: built in is a fact, the switch works and turning it off asks first", async () => {
+    let current = plugin({ builtin: true, required: false, installSource: "bootstrap" });
+    const calls = detailRoutes(current, {
+      "GET /api/v1/admin/extensions": () => json(200, { extensions: [current], drainSeconds: 45 }),
+      "POST /api/v1/admin/extensions/demo/disable": () => {
+        current = plugin({
+          builtin: true,
+          required: false,
+          installSource: "bootstrap",
+          status: "converging",
+          desired: { version: "1.0.0", sha256: SHA, state: "disabled" },
+        });
+        return json(200, current);
+      },
+    });
+    await renderRouteWithCache(detailPage(), lastStubRoutes());
+    const p = en.admin.extensions;
+    const toggle = await screen.findByRole("switch", {
+      name: fill(p.tab.status.switchLabel, { name: "demo" }),
+    });
+    expect(toggle).toHaveProperty("disabled", false);
+    expect(screen.queryByText(p.tab.locked.required)).toBeNull();
+    expect(screen.getByText(p.builtin)).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(toggle);
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: p.detail.disableConfirm.confirm }));
+    await vi.waitFor(() =>
+      expect(calls.some((c) => c.url.endsWith("/demo/disable") && c.method === "POST")).toBe(true),
+    );
+  });
+
+  it("layout A on the deployment extension page: status, configuration, then details, no facts above", async () => {
+    detailRoutes(plugin());
+    await renderRouteWithCache(detailPage(), lastStubRoutes());
+    await screen.findByRole("switch");
+    await vi.waitFor(() => expect(document.getElementById("extension-config")).not.toBeNull());
+    expect(extensionTabOrder()).toEqual({ ordered: true, factsBefore: 0 });
+  });
+
+  it("the page's sections have unique ids", async () => {
+    detailRoutes(plugin({ status: "pending_approval", added: ["tools:x"] }));
+    await renderRouteWithCache(detailPage(), lastStubRoutes());
+    await screen.findByRole("switch");
+    const ids = [...document.querySelectorAll("[id]")].map((e) => e.id);
+    expect(ids.length).toBe(new Set(ids).size);
+  });
+
+  it("a config-declared extension: a locked switch that says to change the startup config; no upgrade or uninstall", async () => {
     detailRoutes(plugin({ source: "config", sha256: null, desired: null, removable: false }));
     await renderRouteWithCache(detailPage(), lastStubRoutes());
     const p = en.admin.extensions;
-    await screen.findByText(p.detail.configNote);
-    expect(screen.queryByRole("button", { name: p.detail.actions.disable })).toBeNull();
+    await screen.findByText(p.tab.locked.config);
+    expect(screen.getByRole("switch")).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("link", { name: p.detail.actions.upgrade })).toBeNull();
     expect(screen.queryByRole("button", { name: p.detail.actions.uninstall })).toBeNull();
   });
 
   it.each(LOCALES)(
-    "副本分歧：列出出错的副本与翻译后的原因、心跳；新版失败而旧版仍在服务时两者都显示（%s）",
+    "diverged replicas: the failed one with its translated reason and heartbeat; a failed new version and the old one still serving both show (%s)",
     async (locale) => {
       const view = plugin({
         status: "failed",
@@ -1255,10 +1372,11 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
         fill(p.detail.failedReplica, { replica: "web-2-222-bbbbbb", reason }),
       );
       expect(alert).toBeTruthy();
-      // On the extension's page (no box around it) the failures are the tinted fail callout
+      // inside the status section's box the failures are the fail line (spec §6.19)
       const callout = alert.closest('[data-part="callout"]') as HTMLElement;
       expect(callout.getAttribute("data-tone")).toBe("fail");
-      expect(callout.hasAttribute("data-framed")).toBe(false);
+      expect(callout.getAttribute("data-framed")).toBe("false");
+      expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
       // the raw text is one click away, never inline
       expect(screen.queryByText(/connect ECONNREFUSED/)).toBeNull();
       await userEvent.setup().click(screen.getByRole("button", { name: p.detail.rawDetail }));
@@ -1283,7 +1401,7 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
     },
   );
 
-  it("停用：确认框写明在途调用最多等待 N 秒；确认后 POST disable 并显示收敛中", async () => {
+  it("turning the switch off asks with the drain time limit; confirming POSTs disable and shows the replicas taking it", async () => {
     // the page renders again on the server after the change: the list then answers with the new state
     let current = plugin();
     const calls = detailRoutes(plugin(), {
@@ -1299,7 +1417,7 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
     await renderRouteWithCache(detailPage(), lastStubRoutes());
     const p = en.admin.extensions;
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: p.detail.actions.disable }));
+    await user.click(await screen.findByRole("switch"));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(fill(p.detail.drainHint, { seconds: 45 }))).toBeTruthy();
     expect(calls.some((c) => c.method === "POST")).toBe(false);
@@ -1310,7 +1428,7 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
     expect(await screen.findByText(p.detail.converging)).toBeTruthy();
   });
 
-  it("启用中的安装记录：卸载须先停用（不提供卸载按钮）；升级链接到安装向导", async () => {
+  it("an enabled install: uninstall needs it off first (no uninstall button); upgrade links to the import page", async () => {
     detailRoutes(plugin());
     await renderRouteWithCache(detailPage(), lastStubRoutes());
     const p = en.admin.extensions;
@@ -1321,7 +1439,7 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
     );
   });
 
-  it("待批准：勾选「我已了解敏感项」前批准不可用；409 approval_stale 时提示刷新，刷新后重读", async () => {
+  it("an approval waiting: approve stays off until the sensitive items are acknowledged; a stale approval offers a refresh that reads again", async () => {
     const pending = plugin({
       status: "pending_approval",
       snapshot: null,
@@ -1334,9 +1452,6 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
     await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale: "zh" });
     const p = zh.admin.extensions;
     const user = userEvent.setup();
-    await user.click(
-      await screen.findByRole("tab", { name: new RegExp(`^${p.detail.tabs.permissions}`) }),
-    );
     const submit = await screen.findByRole("button", { name: p.approve.submit });
     expect(submit.hasAttribute("disabled")).toBe(true);
     await user.click(screen.getByRole("checkbox", { name: p.approve.ack }));
@@ -1354,7 +1469,7 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
     await vi.waitFor(() => expect(lists()).toBeGreaterThan(before));
   });
 
-  it("待批准且包里有迁移警告（权限都不敏感）：详情页列出警告，批准前同样须勾选", async () => {
+  it("an approval waiting with migration warnings (no sensitive permission): the page lists them and approval needs the acknowledgement too", async () => {
     const pending = plugin({
       status: "pending_approval",
       snapshot: null,
@@ -1375,9 +1490,6 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
     await renderRouteWithCache(detailPage(), lastStubRoutes());
     const p = en.admin.extensions;
     const user = userEvent.setup();
-    await user.click(
-      await screen.findByRole("tab", { name: new RegExp(`^${p.detail.tabs.permissions}`) }),
-    );
     expect(await screen.findByText("DROP TABLE plugin_demo.old")).toBeTruthy();
     const submit = screen.getByRole("button", { name: p.approve.submit });
     expect(submit.hasAttribute("disabled")).toBe(true);
@@ -1385,7 +1497,7 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
     expect(submit.hasAttribute("disabled")).toBe(false);
   });
 
-  it("新增权限按内核给的逐项标记高亮并写原因码对应的文案（界面不自己判定）", async () => {
+  it("added permissions are marked from the kernel's per-item flags with the reason's words (the UI decides nothing)", async () => {
     const pending = plugin({
       status: "pending_approval",
       ...addedOf(["permissions.tools:echo", "permissions.network:x.example.com"], {
@@ -1394,12 +1506,6 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
     });
     detailRoutes(pending);
     await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale: "zh" });
-    const user = userEvent.setup();
-    await user.click(
-      await screen.findByRole("tab", {
-        name: new RegExp(`^${zh.admin.extensions.detail.tabs.permissions}`),
-      }),
-    );
     expect(
       await screen.findByText(`+ permissions.tools:echo · ${zh.extensions.review.reason.tools}`),
     ).toBeTruthy();
@@ -1448,7 +1554,7 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
       await renderRouteWithCache(detailPage(), lastStubRoutes());
       const p = en.admin.extensions;
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-      await user.click(await screen.findByRole("button", { name: p.detail.actions.disable }));
+      await user.click(await screen.findByRole("switch"));
       const dialog = await screen.findByRole("dialog");
       await user.click(
         within(dialog).getByRole("button", { name: p.detail.disableConfirm.confirm }),
@@ -1461,7 +1567,7 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
     }
   });
 
-  it("收敛中：只轮询 GET /:name；轮询出错时保留上一次的数据", async () => {
+  it("converging: only GET /:name is polled; a failed poll keeps the last data", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       let polls = 0;
@@ -1478,7 +1584,7 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
       expect(await screen.findByText(p.detail.converging)).toBeTruthy();
       await vi.advanceTimersByTimeAsync(3100);
       await vi.waitFor(() => expect(polls).toBe(1));
-      // 出错：仍显示上一次的数据（收敛中），没有变成错误页
+      // a failure: the last data (converging) stays, no error page
       expect(screen.getByText(p.detail.converging)).toBeTruthy();
       expect(screen.getByRole("table", { name: p.detail.replicasTitle })).toBeTruthy();
       await vi.advanceTimersByTimeAsync(3100);
@@ -1491,7 +1597,7 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
   });
 
   it.each(LOCALES)(
-    "配置：只读字段显示来源且不可改；密钥不回显，只能设置或清除；保存只发改动（补丁）（%s）",
+    "config: read-only fields name their source and cannot change; secrets are never echoed, only set or cleared; a save sends only the changes (%s)",
     async (locale) => {
       const p = msgs[locale].admin.extensions;
       const sf = msgs[locale].configForm;
@@ -1550,21 +1656,20 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
       });
       await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale });
       const user = userEvent.setup();
-      await user.click(await screen.findByRole("tab", { name: p.detail.tabs.config }));
       const region = (await screen.findByLabelText("region")) as HTMLInputElement;
       expect(region.disabled).toBe(true);
       expect(region.value).toBe("eu-1");
       expect(
         screen.getAllByText(locale === "zh" ? /来自配置文件/ : /From the config file/).length,
       ).toBeGreaterThan(0);
-      // 密钥：不回显值、密码框，可清除
+      // a secret: no value echoed, a password box, can be cleared
       const token = screen.getByLabelText("token") as HTMLInputElement;
       expect(token.type).toBe("password");
       expect(token.value).toBe("");
       expect(
         screen.getByRole("button", { name: fill(sf.clearLabel, { field: "token" }) }),
       ).toBeTruthy();
-      // 改 hot 字段 + 清除密钥 + 填嵌套字段
+      // change a hot field, clear the secret, fill a nested field
       const greeting = screen.getByLabelText("greeting") as HTMLInputElement;
       await user.clear(greeting);
       await user.type(greeting, "hello");
@@ -1602,7 +1707,6 @@ describe("/admin/extensions/[name] (DetailPage)", () => {
     });
     await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale: "en" });
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: p.detail.tabs.config }));
     const sf = en.configForm;
     await user.click(
       await screen.findByRole("button", { name: fill(sf.replaceLabel, { field: "token" }) }),
@@ -1787,10 +1891,6 @@ describe("two-level extension config on the admin side", () => {
         "GET /api/v1/admin/extensions/demo/org-overrides": () => json(200, { overrides: [] }),
       });
       await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale });
-      const user = userEvent.setup();
-      await user.click(
-        await screen.findByRole("tab", { name: m.admin.extensions.detail.tabs.config }),
-      );
       await screen.findByLabelText("region");
       for (const level of ["platform", "override"] as const)
         expect(
@@ -1807,10 +1907,6 @@ describe("two-level extension config on the admin side", () => {
       "GET /api/v1/admin/extensions/demo/org-overrides": () => json(200, COPIES),
     });
     await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale: "en" });
-    const user = userEvent.setup();
-    await user.click(
-      await screen.findByRole("tab", { name: en.admin.extensions.detail.tabs.config }),
-    );
     const list = await screen.findByRole("list", { name: m.title });
     expect(within(list).getByText("Globex")).toBeTruthy();
     expect(within(list).getByText(fill(m.differing, { fields: "baseUrl" }))).toBeTruthy();
@@ -1826,31 +1922,6 @@ describe("two-level extension config on the admin side", () => {
       "GET /api/v1/admin/extensions/demo/org-overrides": () => json(200, { overrides: [] }),
     });
     await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale: "en" });
-    const user = userEvent.setup();
-    await user.click(
-      await screen.findByRole("tab", { name: en.admin.extensions.detail.tabs.config }),
-    );
     expect(await screen.findByText(en.admin.extensions.orgCopies.empty)).toBeTruthy();
   });
-
-  it.each(LOCALES)(
-    "an enabled extension whose orgs must configure their own reads 运行中 · 组织需各自配置 with the count; one that is off does not (%s)",
-    async (locale) => {
-      const p = msgs[locale].admin.extensions;
-      listRoutes([
-        plugin({ name: "demo", orgsNeedingConfig: 3 }),
-        plugin({
-          name: "quiet",
-          status: "disabled",
-          orgsNeedingConfig: 2,
-          desired: { version: "1.0.0", sha256: SHA, state: "disabled" },
-        }),
-      ]);
-      await renderRouteWithCache("/admin/extensions", lastStubRoutes(), { locale });
-      const text = fill(p.status.runningOrgsConfigure, { count: 3 });
-      expect(within(tableRow("demo")).getByText(text)).toBeTruthy();
-      expect(within(tableRow("quiet")).queryByText(/\(2\)|（2）/)).toBeNull();
-      expect(within(tableRow("quiet")).getByText(p.status.disabled)).toBeTruthy();
-    },
-  );
 });

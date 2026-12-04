@@ -846,97 +846,92 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(client.getQueryState(["deployment", "adminOverview"])?.isInvalidated).toBe(true);
   });
 
-  it("/admin/extensions: a first render from the hydrated cache makes no browser read", async () => {
+  it("/admin/plugins: the deployment extensions from the hydrated cache, with no browser read", async () => {
     const browser = expectNoFirstPaintFetch();
-    await renderRouteWithCache("/admin/extensions", ROUTES);
-    expect(screen.getByText("demo")).toBeTruthy();
+    await renderRouteWithCache("/admin/plugins", ROUTES);
+    // demo has no catalog item: a row of the Deployment extensions block
+    const table = screen.getByRole("table", { name: en.catalog.admin.deployment.title });
+    expect(within(table).getByText("demo")).toBeTruthy();
     await settle();
     expect(browser).toEqual([]);
   });
 
-  it("/admin/extensions/[name]: the extension and its config, with no browser read", async () => {
+  it("/admin/plugins/extensions/[name]: the extension and its config, with no browser read", async () => {
     const browser = expectNoFirstPaintFetch();
-    await renderRouteWithCache("/admin/extensions/demo", ROUTES);
-    await userEvent
-      .setup()
-      .click(screen.getByRole("tab", { name: en.admin.extensions.detail.tabs.config }));
+    await renderRouteWithCache("/admin/plugins/extensions/demo", ROUTES);
     expect((screen.getByLabelText("region") as HTMLInputElement).value).toBe("eu-1");
     await settle();
     expect(browser).toEqual([]);
   });
 
-  it.each([
-    ["/admin/extensions", "ListPage"],
-    ["/admin/extensions/demo", "DetailPage"],
-  ])("%s: an empty cache shows the template's loading state, then the data", async (path, name) => {
-    const { release } = await renderHeld(path, "GET /api/v1/admin/extensions");
-    await expectLoading(name, "v1.0.0");
+  it("/admin/plugins/extensions/[name]: an empty cache shows the template's loading state, then the data", async () => {
+    const { release } = await renderHeld(
+      "/admin/plugins/extensions/demo",
+      "GET /api/v1/admin/extensions",
+    );
+    await expectLoading("DetailPage", "v1.0.0");
     await release();
     await vi.waitFor(() => expect(document.querySelector("[aria-busy='true']")).toBeNull());
     expect(screen.getAllByText(/1\.0\.0/).length).toBeGreaterThan(0);
   });
 
-  it("/admin/extensions/[name]: the loading overview is its facts, its buttons and the replicas table", async () => {
-    const { release } = await renderHeld("/admin/extensions/demo", "GET /api/v1/admin/extensions");
-    await expectLoading("DetailPage", "v1.0.0");
-    expect(document.querySelectorAll('[data-part="loading-card"]')).toHaveLength(0);
-    const kv = document.querySelector('[data-part="loading-key-value"]');
-    expect(kv?.getAttribute("data-columns")).toBe("2");
-    expect(screen.getByText(en.admin.extensions.detail.replicasTitle)).toBeTruthy();
-    expect(screen.getByText(en.admin.extensions.detail.replicaColumns.heartbeat)).toBeTruthy();
-    expect(
-      screen
-        .getByRole("tab", { name: en.admin.extensions.detail.tabs.overview })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
-    await release();
-  });
-
-  it("/admin/extensions/[name]: a cached pending-config extension loads on its config tab", async () => {
-    const client = testQueryClient();
-    // the extension is cached (its poll entry) while the list is still on its way
-    client.setQueryData(["deployment", "extension", "demo"], ext({ status: "pending_config" }));
-    const { release } = await renderHeld(
-      "/admin/extensions/demo",
-      "GET /api/v1/admin/extensions",
-      ROUTES,
-      { client },
-    );
-    await expectLoading("DetailPage", "v1.0.0");
-    expect(
-      screen
-        .getByRole("tab", { name: en.admin.extensions.detail.tabs.config })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
-    await release();
-  });
-
-  it("/admin/extensions/[name]: a config the kernel fails is the tab's own error, not read again on mount; retry reads it", async () => {
+  it("/admin/plugins/extensions/[name]: a config the kernel fails is the section's own error, not read again on mount; retry reads it", async () => {
     const browser = stubApi({
       "GET /api/v1/admin/extensions/demo/config": () => json(200, CONFIG),
     });
-    await renderRouteWithCache("/admin/extensions/demo", {
+    await renderRouteWithCache("/admin/plugins/extensions/demo", {
       ...ROUTES,
       "GET /api/v1/admin/extensions/demo/config": failing,
     });
     expect(screen.getByText("demo", { selector: "h1" })).toBeTruthy();
-    const u = userEvent.setup();
-    await u.click(screen.getByRole("tab", { name: en.admin.extensions.detail.tabs.config }));
     await settle();
     expect(browser).toEqual([]);
-    await u.click(screen.getByRole("button", { name: en.admin.extensions.retry }));
+    await userEvent.setup().click(screen.getByRole("button", { name: en.admin.extensions.retry }));
     expect(await screen.findByLabelText("region")).toBeTruthy();
     expect(browser.map((c) => c.url)).toEqual(["/api/v1/admin/extensions/demo/config"]);
   });
 
-  it("/admin/extensions/[name]: an extension not in the list is not found", async () => {
+  it("/admin/plugins/extensions/[name]: an extension not in the list is not found", async () => {
     expectNoFirstPaintFetch();
-    await renderRouteWithCache("/admin/extensions/ghost", {
+    await renderRouteWithCache("/admin/plugins/extensions/ghost", {
       ...ROUTES,
       "GET /api/v1/admin/extensions/ghost/config": () =>
         json(404, { error: { code: "extension.not_found", message: "x" } }),
     });
-    expect(screen.getByText(en.admin.extensions.detail.notFound)).toBeTruthy();
+    expect(template("StatusPage")?.getAttribute("data-kind")).toBe("404");
+  });
+
+  it("/admin/plugins/extensions/[name]: the forward keeps the incoming query and hash", async () => {
+    const routes = {
+      ...ROUTES,
+      "GET /api/v1/admin/extensions": () =>
+        json(200, { extensions: [ext({ canonicalItemId: ITEM_ID })], drainSeconds: 45 }),
+    };
+    stubApi(routes);
+    window.history.replaceState(null, "", "/admin/plugins/extensions/demo?tab=config&from=inbox#x");
+    try {
+      await renderRouteWithCache("/admin/plugins/extensions/demo", routes);
+      await vi.waitFor(() =>
+        expect(router.replace).toHaveBeenCalledWith(
+          `/admin/plugins/${ITEM_ID}?tab=extension&from=inbox#x`,
+        ),
+      );
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("/admin/plugins/extensions/[name]: an extension with a canonical plugin goes on to its Extension tab", async () => {
+    const routes = {
+      ...ROUTES,
+      "GET /api/v1/admin/extensions": () =>
+        json(200, { extensions: [ext({ canonicalItemId: ITEM_ID })], drainSeconds: 45 }),
+    };
+    stubApi(routes);
+    await renderRouteWithCache("/admin/plugins/extensions/demo", routes);
+    await vi.waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith(`/admin/plugins/${ITEM_ID}?tab=extension`),
+    );
   });
 
   it("enabling an extension writes it into the cached list and invalidates the org's readiness", async () => {
@@ -948,10 +943,12 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       ...ROUTES,
       "POST /api/v1/admin/extensions/demo/enable": () => json(200, enabled),
     });
-    const { client } = await renderRouteWithCache("/admin/extensions/demo", ROUTES);
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: en.admin.extensions.detail.actions.enable }));
+    const { client } = await renderRouteWithCache("/admin/plugins/extensions/demo", ROUTES);
+    await userEvent.setup().click(
+      screen.getByRole("switch", {
+        name: en.admin.extensions.tab.status.switchLabel.replace("{name}", "demo"),
+      }),
+    );
     await vi.waitFor(() =>
       expect(
         (
@@ -973,7 +970,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
   it("/admin/plugins: a first render from the hydrated cache makes no browser read (sources from the marketplaces)", async () => {
     const browser = expectNoFirstPaintFetch();
     await renderRouteWithCache("/admin/plugins", ROUTES);
-    expect(screen.getByText(/^v[^ ]+ · .* orgs? using it$/)).toBeTruthy();
+    expect(screen.getByText(/ · \d+ orgs? using it$/)).toBeTruthy();
     await settle();
     expect(browser).toEqual([]);
   });
@@ -984,7 +981,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       ...ROUTES,
       "GET /api/v1/admin/marketplaces": failing,
     });
-    expect(screen.getByText(/^v[^ ]+ · .* orgs? using it$/)).toBeTruthy();
+    expect(screen.getByText(/ · \d+ orgs? using it$/)).toBeTruthy();
     await settle();
     expect(browser).toEqual([]);
   });
@@ -1268,9 +1265,8 @@ const CACHED: string[] = [
   "/admin/orgs",
   "/admin/settings",
   "/admin/models",
-  "/admin/extensions",
-  "/admin/extensions/demo",
   "/admin/plugins",
+  "/admin/plugins/extensions/demo",
   `/admin/plugins/${ITEM_ID}`,
   "/admin/plugins/import",
   "/admin/plugins/pending",

@@ -48,6 +48,8 @@ const ADMIN_DEFAULTS: Routes = {
   "GET /api/v1/admin/components?kind=connector_template": () => json(200, { components: [] }),
   "GET /api/v1/admin/components?kind=agent_template": () => json(200, { components: [] }),
   "GET /api/v1/admin/orgs": () => json(200, { orgs: [] }),
+  // The deployment's extensions: each plugin's extension state and the Deployment extensions
+  "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
   "GET /api/v1/admin/catalog/items": () => json(200, { items: [], nextOffset: null }),
   "GET /api/v1/admin/catalog/items?pending=true": () => json(200, { items: [], nextOffset: null }),
   "GET /api/v1/admin/catalog/requests": () => json(200, { requests: [] }),
@@ -2232,10 +2234,13 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
         json(200, { stagingId: "st7", review: REVIEW2 }),
     });
     await renderRouteWithCache("/admin/plugins", lastStubRoutes());
-    const list = await screen.findByRole("list", { name: en.catalog.admin.title });
-    const row = within(list).getByText("crm").closest("li") as HTMLElement;
-    await userEvent.setup().click(
-      within(row).getByRole("button", {
+    const table = await screen.findByRole("table", { name: en.catalog.admin.title });
+    const row = within(table).getByText("crm", { exact: true }).closest("tr") as HTMLElement;
+    const user = userEvent.setup();
+    // the row menu holds the update (the row itself opens the plugin)
+    await user.click(within(row).getByRole("button", { name: "Row actions" }));
+    await user.click(
+      await screen.findByRole("menuitem", {
         name: fill(en.catalog.admin.detail.actions.update, { version: "v2.0.0" }),
       }),
     );
@@ -3438,7 +3443,7 @@ describe("/admin/plugins and marketplace entries", () => {
   });
 
   it.each(LOCALES)(
-    "list and item detail show the description in the UI language (%s)",
+    "the item detail shows the description in the UI language (%s)",
     async (locale) => {
       const want = locale === "zh" ? "客户管理插件" : "CRM plugin";
       const zhItem = item({
@@ -3446,14 +3451,6 @@ describe("/admin/plugins and marketplace entries", () => {
         description: "CRM plugin",
         descriptionZh: "客户管理插件",
       });
-      stubApi({
-        "GET /api/v1/admin/catalog/items": () => json(200, { items: [zhItem], nextOffset: null }),
-        "GET /api/v1/admin/marketplaces": () => json(200, SOURCES),
-      });
-      await renderRouteWithCache("/admin/plugins", lastStubRoutes(), { locale });
-      expect(await screen.findByText(want)).toBeTruthy();
-      cleanup();
-      vi.unstubAllGlobals();
       params.current = { itemId: ID };
       stubApi({
         [`GET /api/v1/admin/catalog/items/${ID}`]: () =>
@@ -3499,11 +3496,9 @@ describe("/admin/plugins and marketplace entries", () => {
       "GET /api/v1/admin/marketplaces": () => json(200, SOURCES),
     });
     await renderRouteWithCache("/admin/plugins", lastStubRoutes());
-    const list = await screen.findByRole("list", { name: t.admin.title });
+    const list = await screen.findByRole("table", { name: t.admin.title });
     const row = (name: string) =>
-      within(list)
-        .getAllByText(new RegExp(name))
-        .map((n) => n.closest("li") as HTMLElement)[0] as HTMLElement;
+      within(list).getByText(name, { exact: true }).closest("tr") as HTMLElement;
     expect(within(row("cat-a")).getByText(new RegExp(t.source.official))).toBeTruthy();
     // a newer compatible version in its marketplace is the row's state
     const update = fill(t.admin.state.update, { version: "v2.0.0" });
@@ -3969,17 +3964,41 @@ describe("/admin/plugins and marketplace entries", () => {
         ).toBeTruthy();
         if (locale === "zh") {
           expect(fill(d.deleteExtensionEnabled, { name: label })).toBe(
-            "请先在扩展页停用「Docker 沙箱」，再删除插件。",
+            "请先在扩展标签页停用「Docker 沙箱」，再删除插件。",
           );
         }
         const link = within(dialog).getByRole("link", { name: d.deleteConfirm.openExtension });
-        expect(link.getAttribute("href")).toBe("/admin/extensions/sandbox-docker");
+        expect(link.getAttribute("href")).toBe("/admin/plugins/extensions/sandbox-docker");
         await user.type(within(dialog).getByRole("textbox"), "sandbox-docker");
         const confirm = within(dialog).getByRole("button", { name: d.deleteConfirm.confirm });
         expect((confirm as HTMLButtonElement).disabled).toBe(true);
         expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
       },
     );
+
+    it("the plugin's own extension: the link closes the dialog and opens this page's Extension tab", async () => {
+      params.current = { itemId: ID };
+      const d = en.catalog.admin.detail;
+      const own = { ...extension("enabled"), canonicalItemId: ID, sourceItemIds: [ID] };
+      stubApi({
+        [`GET /api/v1/admin/catalog/items/${ID}`]: sandboxItem,
+        "GET /api/v1/admin/marketplaces": () => json(200, SOURCES),
+        "GET /api/v1/admin/extensions/sandbox-docker": () => json(200, own),
+        "GET /api/v1/admin/extensions": () => json(200, { extensions: [own], drainSeconds: 30 }),
+        "GET /api/v1/admin/extensions/sandbox-docker/guides": () => json(200, { guides: [] }),
+        "GET /api/v1/admin/extensions/counts/orgs": () => json(200, { counts: [] }),
+      });
+      await renderRouteWithCache(adminItemPath(), lastStubRoutes(), { locale: "en" });
+      const { user, dialog } = await openDelete("en");
+      const link = within(dialog).getByRole("link", { name: d.deleteConfirm.openExtension });
+      expect(link.getAttribute("href")).toBe(`/admin/plugins/${ID}?tab=extension`);
+      await user.click(link);
+      await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(
+        screen.getByRole("tab", { name: d.tabs.extension }).getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(router.push).not.toHaveBeenCalled();
+    });
 
     it("disabled here but enabled meanwhile: the 409 shows the named message in the dialog", async () => {
       params.current = { itemId: ID };
@@ -4753,8 +4772,8 @@ describe("phase A1: git marketplaces, source detail and provenance", () => {
       "GET /api/v1/admin/marketplaces": () => json(200, { offline: false, items: [GIT_SOURCE] }),
     });
     await renderRouteWithCache("/admin/plugins", lastStubRoutes());
-    const list = await screen.findByRole("list", { name: en.catalog.admin.title });
-    expect(within(list).getByText(en.catalog.contentChanged)).toBeTruthy();
+    const list = await screen.findByRole("table", { name: en.catalog.admin.title });
+    expect(within(list).getByText(new RegExp(escapeRe(en.catalog.contentChanged)))).toBeTruthy();
   });
 });
 
@@ -5716,7 +5735,7 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
   it("list: the tabs 已安装 / 市场 / 待确认 with counts, the actions, the 内置 chip and the states", async () => {
     stubApi(listRoutes);
     await renderRouteWithCache("/admin/plugins", lastStubRoutes());
-    const list = await screen.findByRole("list", { name: P.title });
+    const list = await screen.findByRole("table", { name: P.title });
     const tab = (name: string) =>
       screen.getByRole("link", { name: new RegExp(`^${escapeRe(name)}`) });
     expect(tab(P.tabs.installed).getAttribute("href")).toBe("/admin/plugins");
@@ -5730,34 +5749,51 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     expect(screen.getByRole("link", { name: P.actions.upload }).getAttribute("href")).toBe(
       "/admin/plugins/import",
     );
-    const row = (name: string) => within(list).getByText(name).closest("li") as HTMLElement;
+    const row = (name: string) =>
+      within(list).getByText(name, { exact: true }).closest("tr") as HTMLElement;
+    // availability: built in, else the scope and how many orgs use it
     expect(within(row("openai-compatible")).getByText(P.chips.builtin)).toBeTruthy();
     expect(within(row("jina")).queryByText(P.chips.builtin)).toBeNull();
-    expect(within(row("openai-compatible")).getByText(P.state.running)).toBeTruthy();
+    expect(within(row("jina")).getByText("Organizations choose · 3 orgs using it")).toBeTruthy();
+    // a builtin row: the locked switch with "Built in · locked on"
+    expect(
+      within(row("openai-compatible")).getByRole("switch", {
+        name: fill(en.plugins.status.lockedLabel, { name: "openai-compatible" }),
+      }),
+    ).toHaveProperty("disabled", true);
+    expect(within(row("openai-compatible")).getByText(en.plugins.status.locked)).toBeTruthy();
     expect(within(row("jina")).getByText(fill(P.state.update, { version: "v1.3.0" }))).toBeTruthy();
-    expect(within(row("jina")).getByText(/3 orgs using it/)).toBeTruthy();
-    // meta: version · source · components · scope · orgs using it
+    // the package line: version · source · components
     expect(
-      within(row("jina")).getByText(
-        /^v1\.2\.0 · .+ · 1 extension · 2 skills · 1 agent template · Organizations choose · 3 orgs using it$/,
-      ),
+      within(row("jina")).getByText(/^v1\.2\.0 · .+ · 1 extension · 2 skills · 1 agent template$/),
     ).toBeTruthy();
-    expect(within(row("superpowers")).getByText(P.chips.claudeCode)).toBeTruthy();
-    expect(within(row("jina")).queryByText(P.chips.claudeCode)).toBeNull();
-    expect(within(row("object-store-s3")).getByText(P.state.pending)).toBeTruthy();
+    expect(within(row("superpowers")).getByText(new RegExp(P.chips.claudeCode))).toBeTruthy();
+    expect(within(row("jina")).queryByText(new RegExp(P.chips.claudeCode))).toBeNull();
+    // permissions to confirm: first, linking to the Pending tab
     expect(
-      within(row("object-store-s3")).getByRole("link", { name: P.rowConfirm }).getAttribute("href"),
+      within(row("object-store-s3"))
+        .getByRole("link", { name: P.state.pending })
+        .getAttribute("href"),
     ).toBe("/admin/plugins/pending");
+    expect(within(list).getAllByRole("row")[1]?.textContent).toContain("object-store-s3");
   });
 
-  it("installed plugins render as cards with the same facts", async () => {
+  it("installed plugins are one record list (ListPage + DataTable), its rows opening the plugin", async () => {
     stubApi(listRoutes);
     await renderRouteWithCache("/admin/plugins", lastStubRoutes());
-    const list = await screen.findByRole("list", { name: P.title });
-    expect(list.getAttribute("data-part")).toBe("card-grid");
-    const card = within(list).getByText("openai-compatible").closest("li") as HTMLElement;
-    expect(within(card).getByText(P.chips.builtin)).toBeTruthy();
-    expect(within(card).getByText(P.state.running)).toBeTruthy();
+    const list = await screen.findByRole("table", { name: P.title });
+    const headers = within(list)
+      .getAllByRole("columnheader")
+      .map((h) => h.textContent);
+    expect(headers.slice(0, 3)).toEqual([
+      en.plugins.columns.package,
+      en.plugins.columns.availability,
+      en.plugins.columns.status,
+    ]);
+    await userEvent.setup().click(within(list).getByText("jina", { exact: true }));
+    expect(router.push).toHaveBeenCalledWith(
+      expect.stringMatching(/^\/admin\/plugins\/[0-9a-f-]+$/),
+    );
   });
 
   it("detail: 设置范围 previews the affected orgs and agents, then confirms with the scopeHash", async () => {

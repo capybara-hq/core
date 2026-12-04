@@ -307,7 +307,7 @@ describe("Admin model services and provider details", () => {
       );
       expect(header.getByText("own · v1.0.0")).toBeTruthy();
       expect(header.getByRole("link", { name: d.extension }).getAttribute("href")).toBe(
-        "/admin/extensions/own",
+        "/admin/plugins/extensions/own",
       );
       expect(screen.queryByRole("table")).toBeNull();
       const user = userEvent.setup();

@@ -34,7 +34,7 @@ const memberNext = (name: string) =>
 
 /** The next step for an unavailable plugin or extension, keyed by role. */
 export function unavailableNext(reason: PluginUnavailableReason, name: string): OperationErrorNext {
-  const adminPath = `Open the admin console → Extensions → ${name}`;
+  const adminPath = `Open the Extension tab of ${name} in the admin console's Plugins (/admin/plugins/extensions/${encodeURIComponent(name)} opens it)`;
   switch (reason) {
     case "loading":
     case "pending_migration":
@@ -85,7 +85,7 @@ export function unavailableNext(reason: PluginUnavailableReason, name: string): 
       };
     case "not_deployed":
       return {
-        superAdmin: `Install the extension of ${name}: admin console → Extensions (or update the plugin in the admin console under Plugins), then switch it on again.`,
+        superAdmin: `Install the extension of ${name}: import or update its plugin in the admin console under Plugins, then switch it on again.`,
         orgAdmin: `Only the super admin can install the extension of ${name}. ${TELL_SUPER_ADMIN}`,
         member: memberNext(name),
       };

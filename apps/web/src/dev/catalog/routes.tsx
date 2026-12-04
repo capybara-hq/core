@@ -69,6 +69,10 @@ export const PAGE_ROUTES = [
   "pages/platform-agent-templates",
   "pages/platform-agent-template",
   "pages/platform-settings",
+  // the super admin's Plugins surface (org usability spec, layout A)
+  "pages/platform-plugins",
+  "pages/platform-plugin-extension",
+  "pages/platform-deployment-extension",
   // the collab plugin redesign prototype (`collab-prototype.tsx`), no visual spec
   "pages/collab-projects",
   "pages/collab-project",

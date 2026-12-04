@@ -74,8 +74,8 @@ import {
   type ExtensionNavItem,
   navLevelOf,
   statusPrompt,
+  useAdminGroups,
   useAdminInboxCount,
-  useAdminItems,
   useDrawerNav,
   useExtensions,
   useNav,
@@ -428,7 +428,7 @@ function ShellFrame({
   // path change.
   const adminContext = me.account.isSuperAdmin && under(pathname, "/admin");
   const adminPages = useAdminExtensionPages(adminContext);
-  const adminItems = useAdminItems(
+  const adminGroups = useAdminGroups(
     {
       inbox: useAdminInboxCount(adminContext),
       plugins: usePluginPendingCount(adminContext),
@@ -865,7 +865,11 @@ function ShellFrame({
     ? {
         kind: "admin",
         back: { href: HOME_PATH, slug: currentOrg?.slug ?? null },
-        items: adminItems,
+        // the match prefixes stay with the shell's active-item rule
+        groups: adminGroups.map((g) => ({
+          ...g,
+          items: g.items.map(({ match: _, ...item }) => item),
+        })),
       }
     : {
         kind: "work",
@@ -887,7 +891,12 @@ function ShellFrame({
         context,
         // A new conversation starts at the composer; nothing is created before the first send.
         newConversation: { href: HOME_PATH },
-        activeNav: inAdmin ? activeAdminOf(pathname, adminItems) : activeNavOf(pathname),
+        activeNav: inAdmin
+          ? activeAdminOf(
+              pathname,
+              adminGroups.flatMap((g) => g.items),
+            )
+          : activeNavOf(pathname),
         conversations,
         account: {
           name: me.account.displayName,

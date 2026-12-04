@@ -217,6 +217,9 @@ const detailRoutes = (
 ) =>
   stubApi({
     "GET /api/v1/admin/extensions": () => json(200, { extensions: [view], drainSeconds: 30 }),
+    // the running state's org counts
+    "GET /api/v1/admin/extensions/counts/orgs": () =>
+      json(200, { counts: [{ name: "theme-neon", enabledOrgs: 0 }] }),
     [`GET /api/v1/admin/extensions/${String(view.name)}/guides`]: () => json(200, { guides: [] }),
     [`GET /api/v1/admin/extensions/${String(view.name)}/config`]: () =>
       json(200, {
@@ -245,12 +248,15 @@ const detailRoutes = (
     ...extra,
   });
 
-describe("界面代码 on /admin/extensions/[name]", () => {
-  beforeEach(() => resetNavigation("/admin/extensions/theme-neon"));
+describe("client code on the extension's page (/admin/plugins/extensions/[name])", () => {
+  beforeEach(() => resetNavigation("/admin/plugins/extensions/theme-neon"));
 
-  it("the extension detail lists the build and reports and 停用界面代码 writes disabled", async () => {
+  it("the extension's page lists the build and reports and Stop client code writes disabled", async () => {
     const calls = detailRoutes(ext());
-    const { client } = await renderRouteWithCache("/admin/extensions/theme-neon", lastStubRoutes());
+    const { client } = await renderRouteWithCache(
+      "/admin/plugins/extensions/theme-neon",
+      lastStubRoutes(),
+    );
     client.setQueryData(keys.org("o1").clientExtensions(), { enabled: true, items: [] });
     expect(await screen.findByText(C.title)).toBeTruthy();
     // the settings were read on the server (the extension has client code): no browser read
@@ -294,7 +300,7 @@ describe("界面代码 on /admin/extensions/[name]", () => {
         clientReports: [report("o1", "brand"), report("o-gone", "hud"), report(null, "page")],
       }),
     );
-    await renderRouteWithCache("/admin/extensions/theme-neon", lastStubRoutes());
+    await renderRouteWithCache("/admin/plugins/extensions/theme-neon", lastStubRoutes());
     const reports = await screen.findByRole("table", { name: C.reportsTitle });
     const rowOf = (text: string) => within(reports).getByRole("row", { name: new RegExp(text) });
     // the org list was read on the server with the extension (reports name orgs)
@@ -305,7 +311,7 @@ describe("界面代码 on /admin/extensions/[name]", () => {
     expect(within(rowOf("failed in page")).getByText(C.adminPages)).toBeTruthy();
   });
 
-  it("恢复界面代码 takes a stopped plugin out of the list; no reports shows the empty line (zh)", async () => {
+  it("Resume client code takes a stopped plugin out of the list; no reports shows the empty line (zh)", async () => {
     const calls = detailRoutes(ext({ clientReports: [] }), {
       "GET /api/v1/admin/platform/icons": () => json(200, { icons: [] }),
       "GET /api/v1/platform/theme": () => json(200, null),
@@ -315,7 +321,9 @@ describe("界面代码 on /admin/extensions/[name]", () => {
           clientExtensions: { enabled: true, disabled: ["other", "theme-neon"] },
         }),
     });
-    await renderRouteWithCache("/admin/extensions/theme-neon", lastStubRoutes(), { locale: "zh" });
+    await renderRouteWithCache("/admin/plugins/extensions/theme-neon", lastStubRoutes(), {
+      locale: "zh",
+    });
     const z = zh.admin.extensions.clientCode;
     expect(await screen.findByText(z.stoppedState)).toBeTruthy();
     expect(screen.getByText(z.noReports)).toBeTruthy();
@@ -326,7 +334,7 @@ describe("界面代码 on /admin/extensions/[name]", () => {
     });
   });
 
-  it("停用界面代码 reads the list fresh, so another super admin's change is kept", async () => {
+  it("Stop client code reads the list fresh, so another super admin's change is kept", async () => {
     let reads = 0;
     const calls = detailRoutes(ext(), {
       // the page read [] on its first load; meanwhile someone stopped "other"
@@ -338,7 +346,7 @@ describe("界面代码 on /admin/extensions/[name]", () => {
           clientExtensions: { enabled: true, disabled: reads++ === 0 ? [] : ["other"] },
         }),
     });
-    await renderRouteWithCache("/admin/extensions/theme-neon", lastStubRoutes());
+    await renderRouteWithCache("/admin/plugins/extensions/theme-neon", lastStubRoutes());
     await userEvent.setup().click(await screen.findByRole("button", { name: C.stop }));
     await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
     expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
@@ -346,10 +354,10 @@ describe("界面代码 on /admin/extensions/[name]", () => {
     });
   });
 
-  it("an extension without client code shows no 界面代码 and reads no settings", async () => {
+  it("an extension without client code shows no client code section and reads no settings", async () => {
     const calls = detailRoutes(ext({ client: null, clientReports: [] }));
-    await renderRouteWithCache("/admin/extensions/theme-neon", lastStubRoutes());
-    await screen.findByRole("tab", { name: new RegExp(en.admin.extensions.detail.tabs.overview) });
+    await renderRouteWithCache("/admin/plugins/extensions/theme-neon", lastStubRoutes());
+    await screen.findByRole("heading", { name: en.admin.extensions.tab.status.title });
     expect(screen.queryByText(C.title)).toBeNull();
     expect(calls.some((c) => c.url === "/api/v1/admin/settings")).toBe(false);
   });

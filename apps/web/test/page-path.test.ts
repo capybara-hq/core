@@ -178,7 +178,7 @@ describe("the path level follows navigation (maintainer decision 2026-11-29)", (
       "/admin/plugins/import",
       "/admin/plugins/sources",
       "/admin/plugins/i1",
-      "/admin/extensions/memory",
+      "/admin/plugins/extensions/memory",
     ]) {
       expect(pathLevel(href), href).toBe("deeper");
     }
@@ -216,11 +216,11 @@ describe("routeSegments", () => {
 
   it("keeps the admin scope in the links and shortens UUIDs", () => {
     const id = "0b5c3a4e-1111-4222-8333-944455556666";
-    expect(routeSegments(`/admin/extensions/${id}/x`)).toEqual({
+    expect(routeSegments(`/admin/plugins/${id}/x`)).toEqual({
       scope: "admin",
       rest: [
-        { label: "extensions", href: "/admin/extensions" },
-        { label: "0b5c3a4e", href: `/admin/extensions/${id}` },
+        { label: "plugins", href: "/admin/plugins" },
+        { label: "0b5c3a4e", href: `/admin/plugins/${id}` },
         { label: "x" },
       ],
     });

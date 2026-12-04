@@ -881,6 +881,7 @@ describe("admin plugin detail: components and the platform update", () => {
     [`GET /api/v1/admin/catalog/items/${ITEM}`]: () =>
       json(200, { item, versions: [version("1.3.0"), version("1.2.0")], hasIcon: false }),
     "GET /api/v1/admin/marketplaces": () => json(200, { offline: false, items: [] }),
+    "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
     ...over,
   });
 

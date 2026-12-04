@@ -656,12 +656,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.cb-sidebar-step-group {
+.cb-sidebar-step-group,
+.cb-sidebar-nav-group {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
-.cb-sidebar-step-group-label {
+.cb-sidebar-step-group-label,
+.cb-sidebar-nav-group-label {
   display: flex;
   align-items: flex-end;
   height: var(--cb-row-dense);
@@ -673,7 +675,8 @@
   letter-spacing: 0.06em;
   line-height: var(--cb-type-micro-line);
 }
-.cb-sidebar-step-divider {
+.cb-sidebar-step-divider,
+.cb-sidebar-nav-divider {
   flex: none;
   width: var(--cb-control-dense);
   height: 1px;

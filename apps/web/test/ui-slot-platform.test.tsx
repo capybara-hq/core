@@ -3,7 +3,8 @@ import { cleanup, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
-import { useAdminNav } from "../src/components/admin-nav";
+import { useAdminExtensionPages } from "../src/components/admin-nav";
+import { useAdminGroups } from "../src/components/shell/nav";
 import type { Me } from "../src/lib/session";
 import type { UiContributionItem } from "../src/lib/ui";
 import { json, lastStubRoutes, stubApi } from "./support/api";
@@ -45,23 +46,32 @@ afterEach(() => {
   FakeEventSource.instances = [];
 });
 
+/** The admin nav as the shell builds it: the groups, with the platform pages read. */
+function useNavGroups() {
+  return useAdminGroups({}, useAdminExtensionPages());
+}
 function Nav() {
-  const groups = useAdminNav();
+  const groups = useNavGroups();
   return (
-    <pre data-testid="nav">{JSON.stringify(groups.map((g) => [g.group, g.items.length]))}</pre>
+    <pre data-testid="nav">{JSON.stringify(groups.map((g) => [g.label, g.items.length]))}</pre>
   );
 }
 function NavItems() {
-  const groups = useAdminNav();
+  const groups = useNavGroups();
   return (
     <pre data-testid="items">
-      {JSON.stringify(groups.at(-1)?.items.map((i) => [i.label, i.href]))}
+      {JSON.stringify(
+        groups
+          .find((g) => g.id === "capabilities")
+          ?.items.filter((i) => i.id.startsWith("ext:"))
+          .map((i) => [i.label, i.href]),
+      )}
     </pre>
   );
 }
 
 describe("the admin nav", () => {
-  it("the admin nav lists platform pages under 扩展", async () => {
+  it("the admin nav lists platform pages in 功能, after its core entries", async () => {
     stubApi({ [`GET ${ADMIN}/ui/contributions`]: () => json(200, { items: [home] }) });
     renderPage(<NavItems />, { locale: "zh" });
     await waitFor(() =>
@@ -72,21 +82,25 @@ describe("the admin nav", () => {
     cleanup();
     renderPage(<Nav />, { locale: "zh" });
     await waitFor(() =>
-      expect(JSON.parse(screen.getByTestId("nav").textContent ?? "[]").at(-1)).toEqual([
-        zh.admin.nav.extensionPages,
-        1,
+      expect(JSON.parse(screen.getByTestId("nav").textContent ?? "[]")).toEqual([
+        [zh.admin.nav.groups.operations, 3],
+        [zh.admin.nav.groups.access, 2],
+        [zh.admin.nav.groups.capabilities, 6],
+        [zh.admin.nav.groups.settings, 2],
       ]),
     );
-    expect(zh.admin.nav.extensionPages).toBe("扩展");
   });
 
-  it("no platform pages, no group", async () => {
+  it("no platform pages: 功能 holds only its core entries", async () => {
     const calls = stubApi({ [`GET ${ADMIN}/ui/contributions`]: () => json(200, { items: [] }) });
     renderPage(<Nav />, { locale: "zh" });
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/ui/contributions"))).toBe(true));
     await waitFor(() =>
       expect(JSON.parse(screen.getByTestId("nav").textContent ?? "[]")).toEqual([
-        [zh.admin.nav.group, 13],
+        [zh.admin.nav.groups.operations, 3],
+        [zh.admin.nav.groups.access, 2],
+        [zh.admin.nav.groups.capabilities, 5],
+        [zh.admin.nav.groups.settings, 2],
       ]),
     );
   });
@@ -198,7 +212,7 @@ describe("/admin/p/[plugin]/[id]", () => {
   });
 });
 
-describe("未生效的界面 on the extension detail", () => {
+describe("UI left out, on the Extension tab", () => {
   const SHA = "a".repeat(64);
   const ext = (uiDropped: unknown[]) => ({
     name: "demo",
@@ -228,6 +242,7 @@ describe("未生效的界面 on the extension detail", () => {
       [`GET ${ADMIN}/extensions`]: () =>
         json(200, { extensions: [ext(uiDropped)], drainSeconds: 30 }),
       [`GET ${ADMIN}/extensions/demo/guides`]: () => json(200, { guides: [] }),
+      [`GET ${ADMIN}/extensions/counts/orgs`]: () => json(200, { counts: [] }),
       [`GET ${ADMIN}/extensions/demo/config`]: () =>
         json(200, {
           plugin: "demo",
@@ -240,11 +255,13 @@ describe("未生效的界面 on the extension detail", () => {
           issues: [],
         }),
     });
-    return renderRouteWithCache("/admin/extensions/demo", lastStubRoutes(), { locale: "zh" });
+    return renderRouteWithCache("/admin/plugins/extensions/demo", lastStubRoutes(), {
+      locale: "zh",
+    });
   }
 
-  it("未生效的界面 lists dropped contributions with their reason", async () => {
-    resetNavigation("/admin/extensions/demo");
+  it("lists the dropped contributions with their reason", async () => {
+    resetNavigation("/admin/plugins/extensions/demo");
     await detail([
       { id: "a-page", ref: "nowhere.page@1", reason: "unknown-slot" },
       { id: "b-panel", ref: "conversation.panel@9", reason: "unsupported-version" },
@@ -262,7 +279,7 @@ describe("未生效的界面 on the extension detail", () => {
   });
 
   it("no dropped contributions, no section", async () => {
-    resetNavigation("/admin/extensions/demo");
+    resetNavigation("/admin/plugins/extensions/demo");
     await detail([]);
     await screen.findAllByText("v1.0.0", { exact: false });
     expect(screen.queryByText("未生效的界面")).toBeNull();

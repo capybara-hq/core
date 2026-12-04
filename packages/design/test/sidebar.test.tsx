@@ -330,9 +330,18 @@ describe("Sidebar navigation (work context)", () => {
           context: {
             kind: "admin",
             back: { href: "/", slug: "demo" },
-            items: [
-              { id: "overview", label: "概览", href: "/admin", icon: "home" },
-              { id: "accounts", label: "账号", href: "/admin/accounts", icon: "user" },
+            groups: [
+              {
+                id: "operations",
+                label: "运营",
+                items: [{ id: "overview", label: "概览", href: "/admin", icon: "home" }],
+              },
+              {
+                id: "access",
+                label: "账号与组织",
+                items: [{ id: "accounts", label: "账号", href: "/admin/accounts", icon: "user" }],
+              },
+              { id: "empty", label: "空", items: [] },
             ],
           },
         })}
@@ -359,6 +368,20 @@ describe("Sidebar navigation (work context)", () => {
         .getAllByRole("link")
         .map((l) => l.textContent),
     ).toEqual(["概览", "账号"]);
+    // each group is labelled by its name; an empty group is left out
+    expect(
+      within(nav)
+        .getAllByRole("group")
+        .map((g) => [
+          g.getAttribute("aria-labelledby") !== null,
+          within(g).getAllByRole("link").length,
+        ]),
+    ).toEqual([
+      [true, 1],
+      [true, 1],
+    ]);
+    expect(within(nav).getByRole("group", { name: "账号与组织" })).toBeTruthy();
+    expect(within(nav).queryByRole("group", { name: "空" })).toBeNull();
     expect(within(nav).getByRole("link", { name: "账号" }).getAttribute("aria-current")).toBe(
       "page",
     );
@@ -416,7 +439,18 @@ describe("Sidebar admin rail", () => {
           context: {
             kind: "admin",
             back: { href: "/", slug: "demo" },
-            items: [{ id: "overview", label: "概览", href: "/admin", icon: "home" }],
+            groups: [
+              {
+                id: "operations",
+                label: "运营",
+                items: [{ id: "overview", label: "概览", href: "/admin", icon: "home" }],
+              },
+              {
+                id: "access",
+                label: "账号与组织",
+                items: [{ id: "accounts", label: "账号", href: "/admin/accounts", icon: "user" }],
+              },
+            ],
           },
         })}
         mode="rail"
@@ -429,6 +463,11 @@ describe("Sidebar admin rail", () => {
     const back = screen.getByRole("link", { name: "回到工作区 ~/demo" });
     expect(back.closest(".cb-sidebar-context")?.contains(block)).toBe(true);
     expect(block.contains(back)).toBe(false);
+    // the rail draws a divider between the groups, no labels
+    const nav = mainNav();
+    expect(nav.querySelectorAll('[data-part="nav-group-divider"]')).toHaveLength(1);
+    expect(nav.querySelector('[data-part="nav-group-label"]')).toBeNull();
+    expect(within(nav).getAllByRole("link")).toHaveLength(2);
   });
 });
 
@@ -1382,7 +1421,7 @@ describe("Sidebar first paint and remembered state", () => {
 
 describe("Sidebar setup context", () => {
   const steps: SetupStep[] = [
-    { id: "model", label: "配置模型", state: "done", href: "/admin/extensions" },
+    { id: "model", label: "配置模型", state: "done", href: "/admin/models" },
     { id: "agent", label: "创建 agent", state: "todo", href: "/agents/new" },
     { id: "members", label: "邀请成员", state: "waiting", reason: "等待管理员配置模型" },
     { id: "channels", label: "连接渠道", state: "todo", href: "/channels/new", optional: true },
@@ -1439,7 +1478,7 @@ describe("Sidebar setup context", () => {
   it("done and to-do steps are links; a waiting step is not a link (aria-disabled)", () => {
     zh(<Sidebar {...setupProps()} mode="full" />);
     expect(item("配置模型").tagName).toBe("A");
-    expect(item("配置模型").getAttribute("href")).toBe("/admin/extensions");
+    expect(item("配置模型").getAttribute("href")).toBe("/admin/models");
     expect(item("创建 agent").getAttribute("href")).toBe("/agents/new");
     const waiting = item("邀请成员");
     expect(waiting.tagName).not.toBe("A");

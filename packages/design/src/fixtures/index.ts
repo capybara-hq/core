@@ -114,16 +114,53 @@ export const ORG_SWITCHER_FIXTURE = {
   role: "组织所有者",
 };
 
-/** The admin context's items (web-order spec §2.2). */
-export const ADMIN_NAV_FIXTURE: { id: string; label: string; href: string; icon: IconName }[] = [
-  { id: "overview", label: "概览", href: "/admin", icon: "gauge" },
-  { id: "accounts", label: "账号", href: "/admin/accounts", icon: "user" },
-  { id: "orgs", label: "组织", href: "/admin/orgs", icon: "building" },
-  { id: "extensions", label: "扩展", href: "/admin/extensions", icon: "extension" },
-  { id: "catalog", label: "平台目录", href: "/admin/catalog", icon: "catalog" },
-  { id: "marketplaces", label: "市场", href: "/admin/marketplaces", icon: "store" },
-  { id: "models", label: "模型", href: "/admin/models", icon: "cpu" },
-  { id: "settings", label: "部署设置", href: "/admin/settings", icon: "sliders" },
+/** The admin context's groups (web-order spec §2.2; org usability spec "Platform nav"). */
+export const ADMIN_NAV_FIXTURE: {
+  id: string;
+  label: string;
+  items: { id: string; label: string; href: string; icon: IconName }[];
+}[] = [
+  {
+    id: "operations",
+    label: "运营",
+    items: [
+      { id: "overview", label: "概览", href: "/admin", icon: "gauge" },
+      { id: "inbox", label: "收件箱", href: "/admin/inbox", icon: "inbox" },
+      { id: "audit", label: "审计日志", href: "/admin/audit", icon: "file-text" },
+    ],
+  },
+  {
+    id: "access",
+    label: "账号与组织",
+    items: [
+      { id: "accounts", label: "账号", href: "/admin/accounts", icon: "user" },
+      { id: "orgs", label: "组织", href: "/admin/orgs", icon: "building" },
+    ],
+  },
+  {
+    id: "capabilities",
+    label: "功能",
+    items: [
+      { id: "plugins", label: "插件", href: "/admin/plugins", icon: "catalog" },
+      { id: "skills", label: "技能", href: "/admin/skills", icon: "skills" },
+      { id: "agents", label: "智能体模板", href: "/admin/agents/templates", icon: "agent" },
+      {
+        id: "connectors",
+        label: "连接器模板",
+        href: "/admin/connectors/templates",
+        icon: "connector",
+      },
+      { id: "models", label: "模型", href: "/admin/models", icon: "cpu" },
+    ],
+  },
+  {
+    id: "settings",
+    label: "设置",
+    items: [
+      { id: "themes", label: "主题", href: "/admin/themes", icon: "image" },
+      { id: "settings", label: "部署设置", href: "/admin/settings", icon: "sliders" },
+    ],
+  },
 ];
 
 /** The archived entry's count (`已归档 · 7`). */

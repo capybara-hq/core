@@ -760,7 +760,7 @@ export class CatalogAdminOperations implements OnModuleInit {
           },
           {
             code: "catalog.extension_enabled",
-            next: "The plugin's extension (named in the message) is still enabled on the platform: disable it first with extensions.platform-disable (or in the admin console under Extensions), then delete the plugin again.",
+            next: "The plugin's extension (named in the message) is still enabled on the platform: disable it first with extensions.platform-disable (or with the deployment switch on the plugin's Extension tab in the admin console), then delete the plugin again.",
           },
         ],
         precheck: async (i, ctx) => {

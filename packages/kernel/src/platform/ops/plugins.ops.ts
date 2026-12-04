@@ -272,7 +272,7 @@ export class PluginsOperations implements OnModuleInit {
             code: "catalog.not_deployed",
             next: {
               superAdmin:
-                "Open the admin console → Extensions → the plugin's extension to see why it is not running (deployment config, permission approval, disabled, or failed to load); fix it, then call again.",
+                "Open the plugin's Extension tab in the admin console's Plugins to see why its extension is not running (deployment config, permission approval, disabled, or failed to load); fix it, then call again.",
               orgAdmin:
                 "Only the super admin can make the plugin's extension run; plugins.get shows the reason. There is no request operation for this (requests.create covers enabling and access only), so tell the super admin directly.",
               member:

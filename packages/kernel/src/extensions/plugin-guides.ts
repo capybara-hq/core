@@ -715,7 +715,7 @@ export class PluginGuides {
 
   /**
    * The `extension-deployment` guides of an extension, rendered for the platform (the super
-   * admin's extension page, `GET /admin/extensions/:name/guides`): the guides of that place in the
+   * admin's Extension tab, `GET /admin/extensions/:name/guides`): the guides of that place in the
    * latest version of the catalog item of the same name, admin audience, no org and no target.
    * None when the extension has no catalog item; a guide that cannot be rendered is left out and
    * logged.

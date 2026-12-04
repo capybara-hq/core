@@ -300,7 +300,7 @@
     },
     "extension": {
       "not_found": "The extension is not installed.",
-      "not_enabled": "The extension is not enabled for this organization. Enable it under Settings → Extensions.",
+      "not_enabled": "The extension is not on in this organization. An org admin turns it on in Plugins, on the plugin's Extension tab.",
       "plugin_not_installed": "Its plugin is off in this organization. Turn it on from the Plugins page first.",
       "config_invalid": "The config is invalid:",
       "dependency_missing": "Enable the extensions it depends on first.",
@@ -359,7 +359,7 @@
       "not_shareable": "Its owner organization has not made it shareable, so it cannot be shown or associated with other organizations.",
       "owner_required": "The owner organization cannot be removed from its own item's list.",
       "org_upload_code": "Remove the extension and its browser client code before uploading, or ask a super admin to import the package on the platform.",
-      "extension_enabled": "This plugin's extension is still enabled on the deployment: disable it on the Extensions page first, then delete the plugin.",
+      "extension_enabled": "This plugin's extension still runs on the deployment: turn it off on the plugin's Extension tab first, then delete the plugin.",
       "item_removed": "This plugin has been removed.",
       "preview_stale": "What deleting this plugin does has changed since the preview. Preview it again and confirm.",
       "not_owned": "Only your organization's own skills and agent templates can be shared.",
@@ -3502,7 +3502,7 @@
       "deployment_disabled": "disabled on the platform"
     },
     "unavailableNext": {
-      "superAdmin": "Fix it on the admin console's Extensions page and it becomes usable.",
+      "superAdmin": "Fix it on the plugin's Extension tab in the admin console's Plugins and it becomes usable.",
       "orgAdmin": "Only the super admin can fix this; contact them.",
       "member": "Contact an org admin; the super admin fixes it on the platform.",
       "wait": "The platform is loading it; check again in a moment."
@@ -3695,7 +3695,8 @@
       "retry": "Retry"
     },
     "appearanceTitle": "Appearance",
-    "forceDisableLabel": "Disable {name} anyway"
+    "forceDisableLabel": "Disable {name} anyway",
+    "capabilityFilter": "Capability"
   },
   "identities": {
     "title": "Linked accounts",
@@ -3772,7 +3773,7 @@
     },
     "methods": {
       "title": "Login methods",
-      "description": "The login page offers third-party sign-ins in this order. Drag them or move them up and down; each method's settings are on its extension page.",
+      "description": "The login page offers third-party sign-ins in this order. Drag them or move them up and down; each method's settings are on its Extension tab in Plugins.",
       "orderLabel": "Order on the login page",
       "others": "Not on the login page",
       "off": "Off",
@@ -4487,21 +4488,26 @@
   "admin": {
     "title": "Overview",
     "nav": {
-      "group": "Admin",
+      "groups": {
+        "operations": "Operations",
+        "access": "Access",
+        "capabilities": "Capabilities",
+        "settings": "Settings"
+      },
       "overview": "Overview",
       "inbox": "Inbox",
       "audit": "Audit log",
       "accounts": "Accounts",
       "orgs": "Organizations",
       "settings": "Deployment settings",
-      "extensions": "Extensions",
       "skills": "Skills",
       "agents": "Agents",
+      "agentTemplates": "Agent templates",
       "connectors": "Connectors",
+      "connectorTemplates": "Connector templates",
       "themes": "Themes",
       "models": "Models",
-      "plugins": "Plugins",
-      "extensionPages": "Extensions"
+      "plugins": "Plugins"
     },
     "overview": {
       "intro": "Manage the whole deployment: accounts, organizations, extensions and deployment settings.",
@@ -5325,27 +5331,7 @@
       }
     },
     "extensions": {
-      "title": "Extensions",
-      "empty": "No extensions yet.",
-      "noResults": "No extensions match the filters.",
-      "sensitive": "Sensitive",
       "required": "Required",
-      "columns": {
-        "name": "Name",
-        "version": "Version",
-        "source": "Source",
-        "status": "Status",
-        "sensitive": "Sensitive",
-        "replicas": "Replicas",
-        "capabilities": "Capabilities",
-        "scope": "Scope"
-      },
-      "filters": {
-        "status": "Status",
-        "source": "Source",
-        "allStatuses": "All statuses",
-        "allSources": "All sources"
-      },
       "source": {
         "bootstrap": "Bootstrap",
         "config": "Config",
@@ -5357,15 +5343,13 @@
         "pending_approval": "Awaiting approval",
         "pending_config": "Needs config",
         "pending_migration": "Awaiting migration",
-        "converging": "Converging",
+        "converging": "Taking effect",
         "failed": "Failed",
         "dependency": "Missing dependency",
         "conflict": "Conflict",
         "runningOrgsConfigure": "Running · orgs configure their own ({count})"
       },
       "replicas": {
-        "consistent": "In sync {ok}/{n}",
-        "diverged": "Out of sync {ok}/{n}",
         "none": "None reported"
       },
       "uiDropped": {
@@ -5380,17 +5364,7 @@
         "unsupportedVersion": "The slot version is not supported"
       },
       "detail": {
-        "tabsLabel": "Extension details",
-        "tabs": {
-          "overview": "Overview",
-          "permissions": "Permissions",
-          "config": "Config"
-        },
-        "notFound": "The extension does not exist or has been uninstalled.",
         "fields": {
-          "id": "ID",
-          "source": "Source",
-          "version": "Version",
           "desired": "Desired state",
           "sha": "Package"
         },
@@ -5413,23 +5387,19 @@
           "config": "Deployment config missing or invalid",
           "approval": "Permissions awaiting approval",
           "migration": "Another replica is running the migrations",
-          "dependency": "A required extension point has no available provider",
-          "conflict": "Another extension already provides an extension point that allows only one provider",
+          "dependency": "A capability it needs has no available provider",
+          "conflict": "Another extension already provides a capability that allows only one provider",
           "sync_failed": "Could not sync the extension package",
-          "sha_mismatch": "Package contents do not match the recorded sha256",
+          "sha_mismatch": "The extension package does not match its recorded checksum",
           "import_failed": "Could not import the extension module",
-          "manifest_mismatch": "Extension module does not match the reviewed manifest",
+          "manifest_mismatch": "The extension module does not match its reviewed declaration",
           "setup_failed": "Extension setup failed",
           "migration_failed": "Extension migration failed"
         },
-        "converging": "Replicas are converging to the desired state; this page refreshes automatically",
+        "converging": "The replicas are switching to the new state; the page refreshes by itself",
         "refresh": "Refresh",
         "noReplicas": "No replica has reported yet.",
-        "requiredNote": "Required plugin · cannot be disabled or uninstalled",
-        "configNote": "Declared in the startup config · cannot be disabled, upgraded or uninstalled here",
         "actions": {
-          "enable": "Enable",
-          "disable": "Disable",
           "upgrade": "Upgrade",
           "uninstall": "Uninstall"
         },
@@ -5459,10 +5429,7 @@
         "packageError": "The extension package cannot be read: {error}",
         "replicaPending": "Pending",
         "sections": {
-          "config": "Deployment config",
-          "status": "Status",
-          "replicas": "Replicas",
-          "permissions": "Permissions"
+          "config": "Deployment config"
         },
         "rawDetail": "Raw error"
       },
@@ -5481,7 +5448,8 @@
           "auto": "auto-approved",
           "web": "web",
           "bootstrap": "bootstrap (npm)"
-        }
+        },
+        "pendingShort": "Waiting for permission approval"
       },
       "config": {
         "none": "This extension has no deployment config",
@@ -5508,19 +5476,9 @@
       "callout": "{n, plural, one {# extension needs attention} other {# extensions need attention}}: {names}",
       "calloutFix": "Fix now",
       "calloutNoProvider": "{point} has no running provider.",
-      "configure": "Configure",
-      "settings": "Settings",
-      "upgrade": "Upgrade",
-      "meta": {
-        "points": "{n, plural, one {# extension point} other {# extension points}}",
-        "permissions": "{n, plural, one {# permission} other {# permissions}}",
-        "orgs": "Enabled in {n} organizations"
-      },
       "loadFailed": "Could not load extensions.",
       "retry": "Retry",
-      "importPlugin": "Install a plugin",
       "builtin": "Built-in",
-      "description": "Code from plugins that runs on the deployment. Deployment config, permissions and run status live here.",
       "wizard": {
         "choose": "Choose a .tgz file",
         "drop": "Drop the .tgz file to choose it",
@@ -5578,6 +5536,33 @@
           "event": "Event",
           "api": "Unsupported API",
           "budget": "Turned off"
+        }
+      },
+      "tab": {
+        "status": {
+          "title": "Deployment status",
+          "description": "Controls whether the platform runs this extension: {capabilities}.",
+          "descriptionNone": "Controls whether the platform runs this extension.",
+          "switchLabel": "Run {name} on the platform"
+        },
+        "state": "Running state",
+        "locked": {
+          "required": "Required by the deployment: always runs in every organization; it cannot be turned off or uninstalled.",
+          "config": "Declared in the startup configuration: enable or remove it there; it cannot be turned off, upgraded or uninstalled here."
+        },
+        "permissions": {
+          "title": "Permission review",
+          "description": "The platform runs this version only after you approve the permissions it asks for."
+        },
+        "config": {
+          "title": "Deployment configuration",
+          "description": "These settings are the platform's defaults; organizations may keep their own copy of the fields they can change."
+        },
+        "details": {
+          "source": "Source",
+          "replicas": "Running replicas",
+          "replicasValue": "{ok} / {n}",
+          "replicasDiverged": "{ok} / {n} (out of step)"
         }
       }
     }
@@ -5735,6 +5720,7 @@
         "tabs": {
           "versions": "Versions",
           "components": "Components",
+          "extension": "Extension",
           "orgs": "Organizations"
         },
         "deleted": "This plugin was deleted. Organizations can no longer see it; installed components are not affected.",
@@ -5754,10 +5740,10 @@
           "title": "Delete plugin {name}",
           "hint": "Organizations will no longer see this plugin; installed components are not affected. You can install it again later.",
           "confirm": "Delete",
-          "extensionNote": "A plugin whose extension is enabled on the platform cannot be deleted: disable the extension on the Extensions page first. After the delete the extension stays on the Extensions page, where you can uninstall it.",
-          "openExtension": "Disable it on the Extensions page"
+          "extensionNote": "A plugin whose extension runs on the platform cannot be deleted: turn the extension off on the plugin's Extension tab first. After the delete the extension stays listed under Deployment extensions on Plugins, where you can uninstall it.",
+          "openExtension": "Turn it off on the Extension tab"
         },
-        "deleteExtensionEnabled": "Disable \"{name}\" on the Extensions page first, then delete the plugin.",
+        "deleteExtensionEnabled": "Turn \"{name}\" off on the Extension tab first, then delete the plugin.",
         "deletedToast": "Deleted \"{name}\".",
         "versionColumns": {
           "version": "Version",
@@ -5804,7 +5790,9 @@
         "ownerValue": "{org} (new versions come from it)",
         "uiComponents": "Contributes interface components: {ids}.",
         "dependencyVersions": "The platform has {versions}.",
-        "dependencyMissing": "Not on the platform yet."
+        "dependencyMissing": "Not on the platform yet.",
+        "sharedExtension": "The \"{name}\" extension of this plugin is also supplied by other plugins; its deployment status and configuration are managed on its own page.",
+        "openSharedExtension": "Open the extension"
       },
       "review": {
         "title": "Install plugin",
@@ -5836,7 +5824,7 @@
         "confirm": "Install",
         "done": "Installed plugin \"{name}\".",
         "deployResult": "Install result",
-        "deployFailed": "{name} {version} was not installed, error code {code}. The plugin is on the platform; retry on the Extensions page.",
+        "deployFailed": "{name} {version} was not installed, error code {code}. The plugin is on the platform; retry on its Extension tab in Plugins.",
         "deployLeftDisabled": "{name} {version} is installed but not enabled, since only one {point} provider can be enabled. Disable {other} first, then enable it.",
         "deployLeftDisabledRequired": "{name} {version} is installed but not enabled, since {point} comes from \"{other}\", a plugin the platform requires, and cannot be replaced.",
         "openEnabled": "Open {name}",
@@ -5963,7 +5951,7 @@
         "unverified": "not verified",
         "noneOf": "No {kinds}.",
         "newMark": "New",
-        "configAfterInstall": "Set up on the Extensions page after installing",
+        "configAfterInstall": "Set up on the plugin's Extension tab after installing",
         "needsOAuthClient": "Needs an OAuth client",
         "needsOrgCredential": "Needs an organization credential",
         "endpointUnchecked": "Address not checked",
@@ -6207,6 +6195,17 @@
         "reason": "Reason",
         "reasonHelp": "Optional; the requester sees it.",
         "grantsTitle": "Permissions to grant"
+      },
+      "deployment": {
+        "title": "Deployment extensions",
+        "description": "Extensions without a single plugin of their own: declared in the startup configuration, or supplied by several plugins. Their deployment status, permissions and configuration are managed on their own pages.",
+        "subtitle": "Deployment extension",
+        "shared": "Supplied by {n} plugins",
+        "lockedLabel": "{name} always runs",
+        "locked": {
+          "required": "Required · always runs",
+          "config": "Managed in the startup configuration"
+        }
       }
     },
     "org": {

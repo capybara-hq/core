@@ -113,6 +113,75 @@ describe("the route table", () => {
     expect(match.entry.queries?.({ ...ctx, me })).toEqual([]);
   });
 
+  it("prefetches a deployment extension's page only for super admins", () => {
+    const match = matchRoute("/admin/plugins/extensions/demo");
+    expect(match?.entry.pattern).toBe("/admin/plugins/extensions/[name]");
+    if (match === null) throw new Error("Missing deployment extension route");
+    const ctx = {
+      params: match.params,
+      search: match.search,
+      orgId: "o1",
+      locale: "en" as const,
+      cookie: () => undefined,
+      now: 0,
+    };
+    const deployment = keys.deployment();
+    expect(match.entry.queries?.({ ...ctx, me: ME }).map((query) => query.queryKey)).toEqual([
+      deployment.extensions(),
+      deployment.extensionConfig("demo"),
+    ]);
+    const me = { ...ME, account: { ...ME.account, isSuperAdmin: false } };
+    expect(match.entry.queries?.({ ...ctx, me })).toEqual([]);
+  });
+
+  it("the plugin detail's ?tab=extension step prefetches its extension's reads only for super admins", async () => {
+    const match = matchRoute("/admin/plugins/item-1?tab=extension");
+    expect(match?.entry.pattern).toBe("/admin/plugins/[itemId]");
+    if (match === null || match.entry.then === undefined) throw new Error("Missing then step");
+    const ctx = {
+      params: match.params,
+      search: match.search,
+      orgId: "o1",
+      locale: "en" as const,
+      cookie: () => undefined,
+      now: 0,
+    };
+    const deployment = keys.deployment();
+    const seeded = () => {
+      const qc = makeQueryClient();
+      qc.setQueryData(deployment.extensions(), {
+        extensions: [{ name: "demo", canonicalItemId: "item-1", permissions: [], client: null }],
+        drainSeconds: 30,
+      });
+      return qc;
+    };
+    // not a super admin: nothing is read, nothing lands in the cache
+    const calls = stubApi({});
+    const me = { ...ME, account: { ...ME.account, isSuperAdmin: false } };
+    expect(match.entry.queries?.({ ...ctx, me })).toEqual([]);
+    const plain = seeded();
+    await match.entry.then({ ...ctx, me }, plain);
+    expect(calls).toEqual([]);
+    expect(
+      plain
+        .getQueryCache()
+        .getAll()
+        .map((x) => x.queryKey),
+    ).toEqual([deployment.extensions()]);
+    // a super admin: the extension's configuration among the reads
+    stubApi({
+      "GET /api/v1/admin/extensions/demo/config": () => json(200, { plugin: "demo", fields: [] }),
+      "GET /api/v1/admin/extensions/counts/orgs": () => json(200, { counts: [] }),
+      "GET /api/v1/admin/extensions/demo/guides": () => json(200, { guides: [] }),
+    });
+    const admin = seeded();
+    await match.entry.then({ ...ctx, me: ME }, admin);
+    expect(admin.getQueryData(deployment.extensionConfig("demo"))).toEqual({
+      plugin: "demo",
+      fields: [],
+    });
+  });
+
   it("prefetches the org model detail for organization admins", () => {
     const match = matchRoute("/settings/models/model-fake");
     expect(match?.entry.pattern).toBe("/settings/models/[plugin]");

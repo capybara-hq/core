@@ -112,6 +112,9 @@ describe("登录 on an identity source's extension page", () => {
   function routes(item: Source | null, ext = extension("slack"), answer?: (c: Call) => Response) {
     return stubApi({
       "GET /api/v1/admin/extensions": () => json(200, { extensions: [ext], drainSeconds: 30 }),
+      // the running state's org counts
+      "GET /api/v1/admin/extensions/counts/orgs": () =>
+        json(200, { counts: [{ name: ext.name, enabledOrgs: 0 }] }),
       [`GET /api/v1/admin/extensions/${ext.name}/guides`]: () => json(200, { guides: [] }),
       [`GET /api/v1/admin/extensions/${ext.name}/config`]: () =>
         json(200, {
@@ -132,14 +135,11 @@ describe("登录 on an identity source's extension page", () => {
   }
 
   async function openConfig(name = "slack") {
-    resetNavigation(`/admin/extensions/${name}`);
-    const r = await renderRouteWithCache(`/admin/extensions/${name}`, lastStubRoutes(), {
+    resetNavigation(`/admin/plugins/extensions/${name}`);
+    const r = await renderRouteWithCache(`/admin/plugins/extensions/${name}`, lastStubRoutes(), {
       locale: "en",
     });
     const user = userEvent.setup();
-    await user.click(
-      await screen.findByRole("tab", { name: en.admin.extensions.detail.tabs.config }),
-    );
     const section = (await screen.findByRole("heading", { name: S.title })).closest(
       "section",
     ) as HTMLElement;
@@ -244,12 +244,11 @@ describe("登录 on an identity source's extension page", () => {
 
   it("an extension that is no identity source has no 登录 section and reads no methods", async () => {
     const calls = routes(null, extension("demo", { permissions: [group("tools", ["echo"])] }));
-    resetNavigation("/admin/extensions/demo");
-    await renderRouteWithCache("/admin/extensions/demo", lastStubRoutes(), { locale: "en" });
-    const user = userEvent.setup();
-    await user.click(
-      await screen.findByRole("tab", { name: en.admin.extensions.detail.tabs.config }),
-    );
+    resetNavigation("/admin/plugins/extensions/demo");
+    await renderRouteWithCache("/admin/plugins/extensions/demo", lastStubRoutes(), {
+      locale: "en",
+    });
+    await screen.findByRole("heading", { name: en.admin.extensions.tab.status.title });
     expect(screen.queryByRole("heading", { name: S.title })).toBeNull();
     expect(calls.filter((c) => c.url === "/api/v1/admin/login-sources")).toEqual([]);
   });
@@ -312,7 +311,7 @@ describe("登录方式 on /admin/settings", () => {
     const { section } = await render();
     expect(ordered(section)).toEqual(["Slack", "Lark", "Google"]);
     expect(within(section).getByRole("link", { name: "Lark" }).getAttribute("href")).toBe(
-      "/admin/extensions/lark",
+      "/admin/plugins/extensions/lark",
     );
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
@@ -340,7 +339,7 @@ describe("登录方式 on /admin/settings", () => {
     const { section } = await render();
     const others = within(section).getByRole("list", { name: M.others });
     expect(within(others).getByRole("link", { name: "Github" }).getAttribute("href")).toBe(
-      "/admin/extensions/github",
+      "/admin/plugins/extensions/github",
     );
     expect(within(others).getByText(M.off)).toBeTruthy();
     expect(within(others).getByText(M.needsConfig)).toBeTruthy();

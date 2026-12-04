@@ -23,6 +23,7 @@ import { NoAccess } from "../../../../../components/NoAccess";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { extensionLabel, labelLocale } from "../../../../../lib/extension-label";
 import { type AdminModels, type AdminProvider, isModelService } from "../../../../../lib/models";
+import { adminDeploymentExtensionHref } from "../../../../../lib/plugin-surface";
 import {
   adminExtensionsQuery,
   adminModelsQuery,
@@ -76,7 +77,7 @@ function ModelServiceDetail({ plugin, orgId }: { plugin: string; orgId: string |
     {
       label: t("admin.detail.extension"),
       variant: "default",
-      href: `/admin/extensions/${encodeURIComponent(plugin)}`,
+      href: adminDeploymentExtensionHref(plugin),
     },
   ];
   if (extension.configurable) {

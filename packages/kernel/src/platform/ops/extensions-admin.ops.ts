@@ -164,7 +164,7 @@ const why = (v: AdminExtensionView) => {
   );
   return {
     ...fields,
-    next: `Only one extension may provide ${v.conflict.extensionPoint}, and ${others.join(", ")} already does. Disable it (extensions.platform-disable, or the admin console → Extensions) and ${enName(v)} loads by itself, no restart.`,
+    next: `Only one extension may provide ${v.conflict.extensionPoint}, and ${others.join(", ")} already does. Disable it (extensions.platform-disable, or the deployment switch on its Extension tab in the admin console's Plugins) and ${enName(v)} loads by itself, no restart.`,
   };
 };
 
@@ -203,7 +203,7 @@ const pendingExtension = (v: AdminExtensionView) => ({
   kind: "extension" as const,
   version: v.version,
   permissions: { added: v.added, removed: v.removed, sensitive: v.sensitive },
-  next: `${CONFIRM_ON_WEB} (Extensions → ${enName(v)})`,
+  next: `${CONFIRM_ON_WEB} (Plugins → ${enName(v)} → Extension tab)`,
 });
 
 /** A catalog plugin waiting for a permission confirmation: a compact row. */
@@ -346,7 +346,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
           } | null;
           const rows = r?.items;
           if (rows === undefined || rows.length === 0) return null;
-          // the one extension's page only when the whole waiting set is that extension
+          // the one extension's tab only when the whole waiting set is that extension
           const onlyExtension =
             r?.total === 1 && rows.length === 1 && rows[0]?.kind === "extension";
           const id = rows[0]?.id;
@@ -360,7 +360,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
               type: "link",
               url:
                 onlyExtension && typeof id === "string"
-                  ? `/admin/extensions/${encodeURIComponent(id)}`
+                  ? `/admin/plugins/extensions/${encodeURIComponent(id)}`
                   : "/admin/plugins/pending",
             },
           };
@@ -524,7 +524,10 @@ export class ExtensionsAdminOperations implements OnModuleInit {
               zh: "审阅并确认扩展的权限",
               en: "Review and confirm the extension's permissions",
             },
-            target: { type: "link", url: `/admin/extensions/${encodeURIComponent(input.name)}` },
+            target: {
+              type: "link",
+              url: `/admin/plugins/extensions/${encodeURIComponent(input.name)}`,
+            },
           };
         },
       }),
@@ -785,7 +788,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.platform-guides",
         description:
-          "Read an extension's platform setup guides (super admin): the guides it ships for its deployment config (for example a push provider's credentials), rendered with the steps and the checks as check rows (run them with extensions.platform-check). Secrets are never in a guide: the person types each one into the deployment config form in the admin console (Extensions → the extension), or in the secure input request of extensions.platform-set-config. Empty when the extension ships none.",
+          "Read an extension's platform setup guides (super admin): the guides it ships for its deployment config (for example a push provider's credentials), rendered with the steps and the checks as check rows (run them with extensions.platform-check). Secrets are never in a guide: the person types each one into the deployment config form in the admin console (Plugins → the plugin's Extension tab, or the deployment extension's page), or in the secure input request of extensions.platform-set-config. Empty when the extension ships none.",
         input: DeploymentGuidesPathParams.extend(DeploymentGuidesQuery.shape).strict(),
         example: { name: "push-apns" },
         authz: { superAdmin: true },
@@ -804,10 +807,13 @@ export class ExtensionsAdminOperations implements OnModuleInit {
         handoff: (input) => ({
           kind: "handoff",
           title: {
-            zh: "在扩展页面填写部署配置",
-            en: "Fill in the deployment config on the extension page",
+            zh: "在插件的扩展标签页填写部署配置",
+            en: "Fill in the deployment config on the plugin's Extension tab",
           },
-          target: { type: "link", url: `/admin/extensions/${encodeURIComponent(input.name)}` },
+          target: {
+            type: "link",
+            url: `/admin/plugins/extensions/${encodeURIComponent(input.name)}`,
+          },
         }),
       }),
       defineOperation({

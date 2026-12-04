@@ -1,26 +1,73 @@
 "use client";
 
-import { useLocale, useTranslations } from "next-intl";
+import { useLocale } from "next-intl";
 import { type UiCompactForm, type UiContributionItem, uiLocale } from "../lib/ui";
 import { useOfferedPlatformPages } from "./extension-ui/ClientComponentBlock";
 import { usePlatformPages } from "./extension-ui/ExtensionSlot";
 
-/** 后台各页的 id 与路由（只列已存在的页面）。 */
-export const ADMIN_PAGES = [
-  { id: "overview", href: "/admin" },
-  { id: "inbox", href: "/admin/inbox" },
-  { id: "audit", href: "/admin/audit" },
-  { id: "accounts", href: "/admin/accounts" },
-  { id: "orgs", href: "/admin/orgs" },
-  { id: "plugins", href: "/admin/plugins" },
-  { id: "extensions", href: "/admin/extensions" },
-  { id: "skills", href: "/admin/skills" },
-  { id: "agents", href: "/admin/agents" },
-  { id: "connectors", href: "/admin/connectors" },
-  { id: "themes", href: "/admin/themes" },
-  { id: "models", href: "/admin/models" },
-  { id: "settings", href: "/admin/settings" },
+/**
+ * The admin console's navigation in its four groups (org usability spec "Platform nav", maintainer
+ * decision 2026-12-02): Operations, Access, Capabilities (the extensions' platform pages follow
+ * its core entries) and Settings. `label` names the item's message when it is not the id;
+ * `match` is the route prefix the item stays current under when it differs from `href` (the agent
+ * and connector template items open the templates tab of pages whose list is the item's other tab).
+ */
+export const ADMIN_GROUPS = [
+  {
+    id: "operations",
+    pages: [
+      { id: "overview", href: "/admin" },
+      { id: "inbox", href: "/admin/inbox" },
+      { id: "audit", href: "/admin/audit" },
+    ],
+  },
+  {
+    id: "access",
+    pages: [
+      { id: "accounts", href: "/admin/accounts" },
+      { id: "orgs", href: "/admin/orgs" },
+    ],
+  },
+  {
+    id: "capabilities",
+    pages: [
+      { id: "plugins", href: "/admin/plugins" },
+      { id: "skills", href: "/admin/skills" },
+      {
+        id: "agents",
+        label: "agentTemplates",
+        href: "/admin/agents/templates",
+        match: "/admin/agents",
+      },
+      {
+        id: "connectors",
+        label: "connectorTemplates",
+        href: "/admin/connectors/templates",
+        match: "/admin/connectors",
+      },
+      { id: "models", href: "/admin/models" },
+    ],
+  },
+  {
+    id: "settings",
+    pages: [
+      { id: "themes", href: "/admin/themes" },
+      { id: "settings", href: "/admin/settings" },
+    ],
+  },
 ] as const;
+
+export type AdminGroupId = (typeof ADMIN_GROUPS)[number]["id"];
+
+type AdminPageOf = (typeof ADMIN_GROUPS)[number]["pages"][number];
+
+/** One page of the admin nav: its id, route, message key and the prefix it stays current under. */
+export type AdminPage = { id: AdminPageOf["id"]; href: string; label?: string; match?: string };
+
+/** Every page of the admin nav, in nav order. */
+export const ADMIN_PAGES: readonly AdminPage[] = ADMIN_GROUPS.flatMap(
+  (g): readonly AdminPage[] => g.pages,
+);
 
 /** The admin console route of a platform page (`platform.page`): `/admin/p/<plugin>/<id>`. */
 export const adminPageHref = (plugin: string, id: string) =>
@@ -64,27 +111,4 @@ export function useAdminExtensionPages(enabled = true): AdminExtensionPage[] {
   return adminExtensionItems(useOfferedPlatformPages(items), locale);
 }
 
-export type AdminPageId = (typeof ADMIN_PAGES)[number]["id"];
-
-/**
- * The admin console's (super admins) navigation: overview, the inbox, the audit log, accounts,
- * orgs, plugins (its tabs hold the marketplaces and the pending confirmations), extensions, the platform skills,
- * agents and connectors (each with a 模板 tab), and themes, models, deployment settings, then a 扩展 group
- * of the extensions' platform pages (hidden when there are none). It feeds the sidebar's admin
- * context only; admin pages carry no inner navigation. An org's own settings stay under
- * `/settings/*`.
- */
-export function useAdminNav(): {
-  group: string;
-  items: { id: string; label: string; href: string }[];
-}[] {
-  const t = useTranslations("admin.nav");
-  const pages = useAdminExtensionPages();
-  return [
-    {
-      group: t("group"),
-      items: ADMIN_PAGES.map((p) => ({ id: p.id, label: t(p.id), href: p.href })),
-    },
-    ...(pages.length === 0 ? [] : [{ group: t("extensionPages"), items: pages }]),
-  ];
-}
+export type AdminPageId = AdminPage["id"];

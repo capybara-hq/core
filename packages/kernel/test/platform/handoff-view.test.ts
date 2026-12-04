@@ -321,7 +321,7 @@ describe("handoffs of import and upload operations", () => {
     expect(
       handoffOf("extensions.platform-enable", { extension: { state: "pending_approval" } }),
     ).toMatchObject({
-      target: { type: "link", url: `/admin/extensions/${name}` },
+      target: { type: "link", url: `/admin/plugins/extensions/${name}` },
     });
     expect(handoffOf("extensions.platform-enable", { extension: { state: "enabled" } })).toBeNull();
   });
@@ -403,7 +403,7 @@ describe("handoffs of import and upload operations", () => {
       return v?.target.type === "link" ? v.target.url : null;
     };
     expect(url([])).toBeNull();
-    expect(url([{ kind: "extension", id: "crm" }])).toBe("/admin/extensions/crm");
+    expect(url([{ kind: "extension", id: "crm" }])).toBe("/admin/plugins/extensions/crm");
     expect(url([{ kind: "plugin", id: "p1" }])).toBe("/admin/plugins/pending");
     // one extension on this page of a larger waiting set
     expect(url([{ kind: "extension", id: "crm" }], 60)).toBe("/admin/plugins/pending");

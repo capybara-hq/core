@@ -15,6 +15,7 @@ import { useTranslations } from "next-intl";
 import type { ReactNode } from "react";
 import { capabilitiesIn } from "../../lib/extension-capabilities";
 import { capabilityGroups, type OrgExtension, provides } from "../../lib/extensions";
+import { adminDeploymentExtensionHref } from "../../lib/plugin-surface";
 import { ApplyAppearanceAction } from "../ApplyAppearance";
 import { useCapabilityLabel } from "../ExtensionTabs";
 import { FormError } from "../form-error";
@@ -52,6 +53,7 @@ export type StatusLine = {
  * actions of the extension (`children`: a directory sync, the plugin's appearance).
  */
 export function ExtensionStatusSection({
+  title,
   description,
   switchLabel,
   checked,
@@ -61,6 +63,8 @@ export function ExtensionStatusSection({
   problem,
   children,
 }: {
+  /** The section's heading (the org's "Extension status" by default). */
+  title?: string;
   /** What the switch controls, in capability words. */
   description: string;
   /** The switch's accessible and visible name. */
@@ -75,7 +79,7 @@ export function ExtensionStatusSection({
 }) {
   const t = useTranslations("plugins.extensionTab");
   return (
-    <FormSection id="extension-status" title={t("status.title")} description={description}>
+    <FormSection id="extension-status" title={title ?? t("status.title")} description={description}>
       <Stack gap={12}>
         <SwitchField
           label={switchLabel}
@@ -108,15 +112,21 @@ export function ExtensionStatusSection({
 
 /** The configuration form's section (the org's copy, or the deployment config on the platform). */
 export function ExtensionConfigSection({
+  id = "extension-config",
+  title,
   description,
   children,
 }: {
+  /** The section's id, unique on the page (several sections use this frame on the platform). */
+  id?: string;
+  /** The section's heading (the org's "Organization configuration" by default). */
+  title?: string;
   description: string;
   children: ReactNode;
 }) {
   const t = useTranslations("plugins.extensionTab");
   return (
-    <FormSection id="extension-config" title={t("config.title")} description={description}>
+    <FormSection id={id} title={title ?? t("config.title")} description={description}>
       {children}
     </FormSection>
   );
@@ -132,52 +142,67 @@ export function ExtensionDetailsFacts({
   version,
   name,
   permissions,
+  permissionsView,
+  facts = [],
+  children,
 }: {
   capabilities: string[];
-  availability: string;
+  /** Where it is available (the org's view; the platform's facts say where it comes from). */
+  availability?: string;
   version: string;
   /** The extension's id (mono), when its display name is shown elsewhere. */
   name: string;
   /** Left out where the viewer may not read them. */
   permissions?: Pick<OrgExtension, "plugin" | "permissions" | "client">;
+  /** The permissions fact drawn by the caller (the platform's, with its approval). */
+  permissionsView?: ReactNode;
+  /** More facts after the permissions (the platform's source, replicas, package). */
+  facts?: { k: string; v: ReactNode; mono?: boolean }[];
+  /** Blocks under the facts (the platform's replicas table, client code, UI left out). */
+  children?: ReactNode;
 }) {
   const t = useTranslations("plugins.extensionTab.details");
   const groups = permissions?.permissions ?? [];
   return (
     <ContentSection title={t("title")}>
-      <KeyValue
-        keyWidth="14ch"
-        rows={[
-          {
-            k: t("capabilities"),
-            v: capabilities.length > 0 ? capabilities.join(" · ") : "—",
-          },
-          ...(permissions !== undefined
-            ? [
-                {
-                  k: t("permissions"),
-                  v:
-                    groups.length === 0 ? (
-                      t("permissionsNone")
-                    ) : (
-                      <PermissionSummary groups={groups}>
-                        <PermissionReview
-                          plugin={permissions.plugin}
-                          groups={groups}
-                          {...(permissions.client != null && {
-                            clientFiles: permissions.client.files,
-                          })}
-                        />
-                      </PermissionSummary>
-                    ),
-                },
-              ]
-            : []),
-          { k: t("availability"), v: availability },
-          { k: t("name"), v: name, mono: true },
-          { k: t("version"), v: version, mono: true },
-        ]}
-      />
+      <Stack gap={16}>
+        <KeyValue
+          keyWidth="14ch"
+          rows={[
+            {
+              k: t("capabilities"),
+              v: capabilities.length > 0 ? capabilities.join(" · ") : "—",
+            },
+            ...(permissions !== undefined
+              ? [
+                  {
+                    k: t("permissions"),
+                    v:
+                      groups.length === 0 ? (
+                        t("permissionsNone")
+                      ) : (
+                        <PermissionSummary groups={groups}>
+                          <PermissionReview
+                            plugin={permissions.plugin}
+                            groups={groups}
+                            {...(permissions.client != null && {
+                              clientFiles: permissions.client.files,
+                            })}
+                          />
+                        </PermissionSummary>
+                      ),
+                  },
+                ]
+              : []),
+            ...(permissionsView !== undefined ? [{ k: t("permissions"), v: permissionsView }] : []),
+            ...facts,
+            ...(availability !== undefined ? [{ k: t("availability"), v: availability }] : []),
+            { k: t("name"), v: name, mono: true },
+            { k: t("version"), v: version, mono: true },
+          ]}
+        />
+        {children}
+      </Stack>
     </ContentSection>
   );
 }
@@ -439,7 +464,7 @@ function statusLines({
           reason !== undefined &&
           reason !== "loading" &&
           reason !== "pending_migration" && {
-            href: `/admin/extensions/${encodeURIComponent(ext.plugin)}`,
+            href: adminDeploymentExtensionHref(ext.plugin),
             link: te("openAdmin"),
           }),
       },

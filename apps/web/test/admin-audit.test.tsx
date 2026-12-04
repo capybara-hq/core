@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { ADMIN_PAGES } from "../src/components/admin-nav";
-import { activeAdminOf, useAdminItems } from "../src/components/shell/nav";
+import { activeAdminOf, useAdminGroups } from "../src/components/shell/nav";
 import { APP_PAGES } from "../src/components/shell/path";
 import { type Call, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
@@ -347,7 +347,7 @@ describe("/admin/audit（ListPage）", () => {
 describe("审计日志 in the admin sidebar", () => {
   it("comes right after 收件箱 and is active on /admin/audit", () => {
     function Admin() {
-      const items = useAdminItems();
+      const items = useAdminGroups().flatMap((g) => g.items);
       return (
         <pre data-testid="admin">{JSON.stringify(items.map((i) => [i.id, i.label, i.href]))}</pre>
       );
