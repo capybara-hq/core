@@ -60,7 +60,9 @@ export type SettingsNavGroup = {
  * §5.1 "Filters"): the field filters ListPage takes, drawn the same way with the same parts: from
  * 600 one wrapping row in the content column (after the description, above the children), below
  * 600 the Filter button with the active count there, opening one bottom sheet with the filters one
- * per line. Kept while loading.
+ * per line. Kept while loading. Without section `tabs` the head's search joins that row as its first
+ * item from 600 (a row of the search alone without filters) and the head draws no tab row there;
+ * below 600 the head keeps it as its search line.
  */
 export function SettingsPage({
   header,
@@ -94,7 +96,13 @@ export function SettingsPage({
 }) {
   // The tabs and the description belong to this section, not to the settings frame: both open
   // the content column, beside the sub-nav, so the head keeps one height on every settings page.
-  const { description, tabs, activeTab, ...head } = header;
+  const { description, tabs, activeTab, ...fullHead } = header;
+  // Without section tabs the search is not the head's from 600: it leads the content column's
+  // filter row (a row of the search alone without filters); below 600 the head keeps it as its
+  // search line (spec §5.8 "Filters"; maintainer decision 2026-12-05).
+  const search = (tabs?.length ?? 0) === 0 ? fullHead.search : undefined;
+  const head = search ? (({ search: _s, ...rest }) => rest)(fullHead) : fullHead;
+  const hasFilters = filters != null && filters !== false;
   const Link = useDesignLink();
   const t = useDesignT();
   // On phones the sub-nav is one scrolling row, sticky above the content: keep the current item
@@ -175,7 +183,11 @@ export function SettingsPage({
   );
   const page = (
     <>
-      <TemplateHead header={loading ? loadingHeader(head) : head} primaryForm="block" />
+      <TemplateHead
+        header={loading ? loadingHeader(head) : head}
+        primaryForm="block"
+        {...(search ? { compactSearch: search } : {})}
+      />
       <Body layout="single" width="content">
         <div className="cb-settings-grid">
           {rail}
@@ -196,14 +208,14 @@ export function SettingsPage({
                 {description}
               </p>
             ) : null}
-            {filters != null && filters !== false ? (
-              <>
-                <WideFilters filters={filters} />
-                <CompactFilters
-                  filters={filters}
-                  {...(filterCount !== undefined ? { count: filterCount } : {})}
-                />
-              </>
+            {hasFilters || search ? (
+              <WideFilters {...(hasFilters ? { filters } : {})} {...(search ? { search } : {})} />
+            ) : null}
+            {hasFilters ? (
+              <CompactFilters
+                filters={filters}
+                {...(filterCount !== undefined ? { count: filterCount } : {})}
+              />
             ) : null}
             {loading?.sections ? (
               loading.sections.map((s, i) => (

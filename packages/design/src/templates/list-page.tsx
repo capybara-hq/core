@@ -78,6 +78,11 @@ export type ListScope = {
   onChange(value: string): void;
 };
 
+/** The head's tabs, loaded or placeholders (`loading.tabs`): a head with none draws no tab row. */
+function tabsOf(header: PageHeaderProps): number {
+  return (header.tabs?.length ?? 0) + (header.loading?.tabs ?? 0);
+}
+
 /** The most options a wide `scope` draws as a Segmented (responsive system spec §2.2). */
 const SEGMENTED_MAX = 5;
 
@@ -129,7 +134,8 @@ function assertScope(scope: ListScope | undefined, filters: ReactNode): void {
  * (one search field after hydration); before hydration the compact stylesheet hides the head's
  * tab row. The field `filters` join the rail in the Body's Filter bottom sheet. Medium and
  * expanded keep the search and tabs in the head's tab row, the scope as a Segmented and the
- * filters inline above the list. A list that mounts on a back traversal gets its scroll position
+ * filters inline above the list; a head without tabs and without a scope draws no tab row, and
+ * its search leads the filters row instead (the row of the search alone without filters). A list that mounts on a back traversal gets its scroll position
  * back (see `useScrollRestore`, list-scroll.ts).
  */
 export function ListPage({
@@ -158,8 +164,8 @@ export function ListPage({
   /** The list's first answer is still loading (see {@link ListLoading}). */
   loading?: ListLoading;
   /**
-   * Field filters (`Field`, `Select`; spec §2.2 level 3): a row above the list from 600, in the
-   * Filter bottom sheet below. Never a view choice: that is `scope`. Kept while loading.
+   * Field filters (`Field`, `Select`; spec §2.2 level 3): a row above the list from 600 (after the
+   * head's search when the head has no tabs and no `scope`), in the Filter bottom sheet below. Never a view choice: that is `scope`. Kept while loading.
    */
   filters?: ReactNode;
   /** How many `filters` are active: shown on the compact Filter button. */
@@ -231,6 +237,11 @@ export function ListPage({
       : {}),
   });
   const head = callout ? { ...onePrimary, notice: <Callout {...callout} /> } : onePrimary;
+  // A head without tabs and without a scope keeps no tab row from 600: its search leads the filter
+  // row above the list (design spec §4.2, §5.1 "Filters"; maintainer decision 2026-12-05). Below
+  // 600 the search stays in the quick-return bar, as on every list.
+  const searchInRow = scope === undefined && tabsOf(header) === 0 && head.search !== undefined;
+  const wideHead = searchInRow ? (({ search: _s, ...rest }) => rest)(head) : head;
 
   // One Select for a scope of more than SEGMENTED_MAX options, wide and compact alike (its filter
   // input from ten options); a scope whose options carry avatars stays chips (§6.63).
@@ -304,7 +315,7 @@ export function ListPage({
       ...(keep ? { loading: keep } : {}),
     };
   };
-  const shownHead = form === "compact" && hasBar ? compactHead() : head;
+  const shownHead = form === "compact" && hasBar ? compactHead() : wideHead;
 
   // Wide (spec §2.2 level 2): a Segmented for five options or fewer, one Select for more
   // (its filter input from ten options); a scope whose chips carry avatars (the conversations'
@@ -397,8 +408,11 @@ export function ListPage({
                 </div>
               }
             />
-          ) : hasFilters ? (
-            <WideFilters filters={filters} />
+          ) : hasFilters || searchInRow ? (
+            <WideFilters
+              {...(hasFilters ? { filters } : {})}
+              {...(searchInRow && search ? { search } : {})}
+            />
           ) : null}
           {content}
         </WithStats>

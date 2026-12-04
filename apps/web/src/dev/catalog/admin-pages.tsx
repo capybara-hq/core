@@ -141,7 +141,8 @@ const AUDIT_EVENTS: [action: string, target: string | null, label: string | null
   ["org.settings_updated", "org_acme", "Acme"],
 ];
 
-const AUDIT: AuditPage = {
+/** The audit log's first page (also the platform audit page's, `super-admin-pages.tsx`). */
+export const AUDIT: AuditPage = {
   items: AUDIT_EVENTS.map(
     ([action, target, targetLabel], i): AuditEvent => ({
       id: String(100 - i),

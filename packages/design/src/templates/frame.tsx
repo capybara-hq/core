@@ -14,12 +14,13 @@ import { Grid, Stack, Text } from "../layout/index";
 import { DragFill } from "../shell/drag-fill";
 import {
   type ActionRowProps,
+  ClassForms,
   PageHeader,
   type PageHeaderProps,
   useCompactScroll,
   useRegisterScrolledTitle,
 } from "../shell/index";
-import { hasTabRow } from "../shell/page-header";
+import { HeadSearch, hasTabRow } from "../shell/page-header";
 import { type Column, DataTable } from "../table/index";
 import { assertSectionGroups } from "./section-layout";
 
@@ -140,6 +141,7 @@ export function TemplateHead({
   band = false,
   loadingStats = 0,
   primaryForm,
+  compactSearch,
   children,
 }: {
   header: PageHeaderProps;
@@ -148,6 +150,13 @@ export function TemplateHead({
   statsInHead?: boolean;
   /** A detail page's in-page tabs (DetailPage `tabs`): the head's tab row. */
   tabs?: TabsProps;
+  /**
+   * A search the head draws below 600 only, as the compact head's search line (a SettingsPage
+   * without section tabs: from 600 its search leads the content column's filter row instead,
+   * spec §5.8 "Filters"). Through `ClassForms`, so the server render is right at
+   * every width.
+   */
+  compactSearch?: NonNullable<PageHeaderProps["search"]>;
   /**
    * The band form (spec §4.2, §5.2): the page's first block is its own name band, so the head ends
    * with the path row — no bottom padding, and the tab row is drawn by the template after the band.
@@ -164,6 +173,8 @@ export function TemplateHead({
   const metrics = statsInHead ? (header.metrics ?? []) : [];
   const slots = statsInHead && metrics.length === 0 ? loadingStats : 0;
   const withTabs = tabs !== undefined || hasTabRow(header);
+  // a compact-only search line: the head's rhythm counts it as a tab row below 600 only
+  const tabsAttr = withTabs ? "true" : compactSearch ? "compact" : undefined;
   const scroll = useContext(TemplateScrollContext);
   const [head, setHead] = useState<HTMLDivElement | null>(null);
   // Every render: a loading head that turns loaded may swap the title's row; the frame's state
@@ -178,7 +189,7 @@ export function TemplateHead({
       ref={setHead}
       className="cb-template-head"
       data-part="template-head"
-      data-tabs={withTabs ? "true" : undefined}
+      data-tabs={tabsAttr}
       data-band={band ? "true" : undefined}
     >
       {/* The head's top strip in a desktop shell (above the title row of a head without a path
@@ -190,6 +201,18 @@ export function TemplateHead({
         data-stats={statsInHead ? "head" : undefined}
       >
         <PageHeader {...header} {...(primaryForm ? { primaryForm } : {})} />
+        {compactSearch ? (
+          <ClassForms
+            compact={
+              <div className="cb-pageheader-tabs" data-part="page-header-tabs">
+                <div className="cb-pageheader-search" data-part="page-header-search">
+                  <HeadSearch search={compactSearch} />
+                </div>
+              </div>
+            }
+            wide={null}
+          />
+        ) : null}
         {metrics.length > 0 ? <StatCards metrics={metrics} /> : <LoadingStats count={slots} />}
         {children}
         {tabs !== undefined ? (

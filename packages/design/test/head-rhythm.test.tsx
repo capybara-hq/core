@@ -208,6 +208,11 @@ const ALLOWED: Record<string, Record<string, string[]>> = {
   '.cb-template-head[data-tabs="true"]': {
     "padding-bottom": ["var(--cb-layout-head-tabs-content)"],
   },
+  // A search line the head draws below 600 only (a SettingsPage without section tabs, spec §5.8
+  // "Filters"): the head's tab-row gap on compact; from 600 the search is in the content's row.
+  '.cb-template-head[data-tabs="compact"]': {
+    "padding-bottom": ["var(--cb-layout-head-tabs-content)"],
+  },
   // The band form (spec §4.2, §5.2): the head ends with the path row; the template places the band
   // and the tab row below it, so the head adds nothing.
   '.cb-template-head[data-band="true"]': { "padding-bottom": ["0"] },
