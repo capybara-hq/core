@@ -33,13 +33,20 @@ export type LaneClass = "standard" | "control";
 export type LaneMode = "org" | "deployment" | "setupCheck" | "registration";
 export type LaneState = "starting" | "warm" | "busy" | "draining";
 export type LaneStartReason = "demand" | "crash" | "registration" | "setup_check";
-/** Why an isolated call was turned away before it reached a lane (all `overloaded` on the wire). */
+/**
+ * Why isolated work was refused as `overloaded`: a call before it reached a lane (`queue_full`,
+ * `deadline`, `call_limit`, `preflight_limit`, `crash_backoff`), or a lane's broker callback
+ * (`callback_budget`: the lane's request ingress budget was spent; `callback_limit`: too many
+ * callbacks in flight on the lane or the extension).
+ */
 export type RejectionReason =
   | "queue_full"
   | "deadline"
   | "call_limit"
   | "preflight_limit"
-  | "crash_backoff";
+  | "crash_backoff"
+  | "callback_budget"
+  | "callback_limit";
 export type StreamKind = "net" | "storage" | "models" | "upload";
 
 export interface CallLabels {
@@ -103,7 +110,8 @@ function create(meter: Meter): Instruments {
     }),
     rejections: meter.createCounter("capybara.isolation.rejections", {
       unit: "{call}",
-      description: "Isolated calls rejected as overloaded before they reached a lane, by reason",
+      description:
+        "Isolated calls refused as overloaded before they reached a lane, and broker callbacks refused by a lane's budget or in-flight limit, by reason",
     }),
     streams: meter.createUpDownCounter("capybara.isolation.streams", {
       unit: "{stream}",

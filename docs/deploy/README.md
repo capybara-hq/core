@@ -1496,7 +1496,7 @@ written in an active span include `traceId` and `spanId`. Resources include `ser
 | `capybara.isolation.lane_utilization` | Calls in flight over the call capacity of the running lanes, per lane group |
 | `capybara.isolation.lane_starts`, `capybara.isolation.lane_start` | Lane starts and their seconds to `initialize`, by `reason` (`demand`, `crash`, `registration`, `setup_check`) |
 | `capybara.isolation.cold_wait` | Isolated calls that waited on a lane start |
-| `capybara.isolation.rejections` | Isolated calls refused as `overloaded` before a lane, by `reason` (`queue_full`, `deadline`, `call_limit`, `preflight_limit`, `crash_backoff`) |
+| `capybara.isolation.rejections` | Isolated calls refused as `overloaded` before a lane, by `reason` (`queue_full`, `deadline`, `call_limit`, `preflight_limit`, `crash_backoff`; a lane's refused broker callbacks: `callback_budget`, `callback_limit`) |
 | `capybara.isolation.streams`, `capybara.isolation.stream_frames` | Open broker byte streams and their frames, by `kind` (`net`, `storage`, `models`, `upload`) |
 | `capybara.isolation.grant_epoch_lag` | Seconds since the replica's last successful grant epoch read |
 

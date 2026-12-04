@@ -87,6 +87,11 @@ export interface IsolatedRpcOptions {
   requestBudget?: RpcBudget;
   handle?: RpcHandler;
   onClose?: (error: IsolatedRpcError, cause: RpcCloseCause) => void;
+  /**
+   * An incoming request was answered `overloaded` without dispatch: too many in flight, or the
+   * request ingress budget was spent (for the rejection metrics).
+   */
+  onOverloaded?: (cause: "in_flight" | "budget") => void;
 }
 
 export interface RpcCallOptions {
@@ -314,11 +319,14 @@ export class IsolatedRpcPeer {
       case "request":
         if (frame.id <= this.lastReceived) throw new IsolatedRpcError("invalid");
         this.lastReceived = frame.id;
-        if (
-          this.incoming.size >= this.limits.inFlight ||
-          this.options.requestBudget?.take(bytes) === false
-        ) {
+        if (this.incoming.size >= this.limits.inFlight) {
           this.writeOrClose({ v: VERSION, t: "error", id: frame.id, code: "overloaded" });
+          this.options.onOverloaded?.("in_flight");
+          return;
+        }
+        if (this.options.requestBudget?.take(bytes) === false) {
+          this.writeOrClose({ v: VERSION, t: "error", id: frame.id, code: "overloaded" });
+          this.options.onOverloaded?.("budget");
           return;
         }
         void this.dispatch(frame);

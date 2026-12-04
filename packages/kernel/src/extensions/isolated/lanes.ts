@@ -927,6 +927,11 @@ export class IsolatedLanes {
       const rpc = new IsolatedRpcPeer(sandbox.output, sandbox.input, {
         budget: lease.budget,
         requestBudget: lease.requestBudget,
+        onOverloaded: (cause) =>
+          this.options.observer?.rejected(
+            labels,
+            cause === "budget" ? "callback_budget" : "callback_limit",
+          ),
         onClose: (_error, cause) => {
           if (cause === "transport" || (!initialized && cause === "protocol")) unexpectedExit();
           else tearDown();
@@ -947,10 +952,17 @@ export class IsolatedLanes {
           ) {
             throw new IsolatedRpcError("refused");
           }
-          if (services >= this.options.quota.servicesPerLane(kind))
-            throw new IsolatedRpcError("overloaded");
           this.options.observer?.callback(scope.orgId, method);
-          const releaseService = this.options.quota.service(kind);
+          let releaseService: () => void;
+          try {
+            if (services >= this.options.quota.servicesPerLane(kind)) {
+              throw new IsolatedRpcError("overloaded");
+            }
+            releaseService = this.options.quota.service(kind);
+          } catch (error) {
+            this.options.observer?.rejected(labels, "callback_limit");
+            throw error;
+          }
           services++;
           try {
             return await this.options.broker(
