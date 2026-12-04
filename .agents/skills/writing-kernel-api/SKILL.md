@@ -275,7 +275,7 @@ unscoped queries on org-scoped tables under the scoped pool. No PgBouncer transa
 Spec `docs/superpowers/specs/2026-11-12-transactional-outbox-design.md`. Post-commit work is one of two kinds; the test is: *if the process dies right after the commit, is anything wrong until someone notices?*
 
 - **Yes: owed work** (a run job, a resume, a wait timeout, a delivery, a wake, a usage report, a scope sync, a cleanup, a scheduled fire, an eval case). It is an outbox row written in the transaction that owes it.
-- **No: a hint** (a bus publish for SSE, `publishChanged`, a cache eviction, an in-process nudge, a delivery re-check something else re-derives). It stays in `afterCommit`.
+- **No: a hint** (a bus publish for SSE, `publishChanged`, a cache eviction, an in-process nudge, a delivery re-check something else re-derives). It stays in `afterCommit`. A write that changes what someone's inbox, requests or capabilities show publishes a kind-only account invalidation hint the same way, through `InvalidationHints.publishAfterCommit(topics, hint)` (`invalidation/`, topics built from the row the writer holds; account invalidation stream spec 2026-12-04 §4): the web refetches on its stream's (re)connect, so a lost hint costs nothing.
 
 Some direct adds are neither and keep a permanent `KC_EXCEPTIONS` entry with its reason: a job's own follow-up (a failed add fails the job, BullMQ retries it), a request-time add no write owes (a failed add fails the request), an inbound add of a platform event that is acked only after the add, a periodic scan's adds (the next tick re-derives them).
 

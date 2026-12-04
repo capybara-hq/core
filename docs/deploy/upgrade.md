@@ -26,6 +26,25 @@ Extension upgrades need no restart and are separate from kernel upgrades. Instal
 the admin console or with `capybara extensions install`. See
 [.agents/skills/writing-extensions](../../.agents/skills/writing-extensions/SKILL.md).
 
+### Conversation event backfill before 0219
+
+If migration `0219_event_org_constraint_check.sql` is pending and your database has conversation
+events without an organization, upgrade to **0.1.0-rc.159** first. This also applies to a database
+with events that has yet to apply 0215. Fresh databases and databases that finished the backfill
+can proceed directly.
+
+1. Run the rc.159 migration and bootstrap, then roll onto rc.159. Drain the replicas that were
+   running before 0215.
+2. Keep at least one rc.159 worker running so `EventOrgBackfillJob` can complete its batches.
+3. From a PostgreSQL session that can see all conversation events, verify this returns zero.
+
+   ```sql
+   SELECT count(*) FROM capybara.conversation_events WHERE org_id IS NULL;
+   ```
+
+Run the target release's migration only after the count is zero. `capybara migrate` checks before
+applying pending files. Migration 0219 also refuses remaining NULL rows.
+
 ### Organization extension switches
 
 An upgrade that applies `0228_extension_org_switches.sql` and

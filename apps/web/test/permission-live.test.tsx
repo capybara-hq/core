@@ -676,6 +676,29 @@ describe("an owner's child follows its root's profile (Important 1)", () => {
     expect(roots().at(-1)?.url).toContain("after=10");
   });
 
+  it("a superseded root stream waits for foreground before resuming from its cursor", async () => {
+    mount(() => inherited());
+    await renderRouteWithCache("/chat/c2", chatRoutes("c2", childRow, inherited(), childEvents), {
+      locale: "en",
+    });
+    await waitFor(() => expect(rootStream()).toBeDefined());
+    const roots = () =>
+      FakeEventSource.instances.filter((e) => e.url.includes("/conversations/c1/stream"));
+    const first = rootStream() as FakeEventSource;
+    await act(async () => {
+      first.emit("open");
+      first.emit("event", profileEvent(10, 3));
+      first.emit("closed", { reason: "superseded" });
+      expect(first.readyState).toBe(2);
+      first.giveUp();
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(roots()).toHaveLength(1);
+    act(() => void window.dispatchEvent(new Event("pageshow")));
+    expect(roots()).toHaveLength(2);
+    expect(roots().at(-1)?.url).toContain("after=10");
+  });
+
   it("unmount during the recovery's root row read never reopens the stream", async () => {
     let rowRead = 0;
     const held = deferred<Response>();

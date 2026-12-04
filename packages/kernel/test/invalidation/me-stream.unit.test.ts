@@ -110,8 +110,7 @@ function setup(o: { max?: number; recheckMs?: number } = {}) {
     const h = await streams.open(params, o.out);
     return { ...o, h };
   };
-  const byAccount = () => (streams as unknown as { byAccount: Map<string, unknown[]> }).byAccount;
-  return { runtime, bus, state, streams, open, byAccount };
+  return { runtime, bus, state, streams, open };
 }
 
 describe("MeStreams per-account cap", () => {
@@ -153,7 +152,7 @@ describe("MeStreams per-account cap", () => {
     expect(next.ended()).toBe(false);
   });
 
-  it("the account entry is gone after its last stream closes", async () => {
+  it("closing the streams releases their slots", async () => {
     const t = setup();
     const a = await t.open();
     const b = await t.open();
@@ -163,7 +162,6 @@ describe("MeStreams per-account cap", () => {
     a.h.close();
     b.h.close();
     expect(t.streams.countOf("a1")).toBe(0);
-    expect(t.byAccount().has("a1")).toBe(false);
     expect(t.streams.size).toBe(0);
   });
 

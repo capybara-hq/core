@@ -332,10 +332,14 @@ test("a reload paints complete with no skeleton and no browser read", async ({ p
     await expect(page.locator(`[data-template="${template}"]`)).toBeVisible();
     expect(await firstPaint()).toEqual({ busy: 0, templates: [template] });
     // the dehydrated cache feeds the view and the frame: the browser reads nothing but a stream
+    // (the conversation's, and the account invalidation stream, whose first open refetches only
+    // stale reads)
     await page.waitForTimeout(1500);
     gets.stop();
     expect(
-      gets.paths.filter((p) => !/\/conversations\/[^/]+\/stream\?after=\d+$/.test(p)),
+      gets.paths.filter(
+        (p) => !/\/conversations\/[^/]+\/stream\?after=\d+$/.test(p) && !p.endsWith("/me/stream"),
+      ),
       path,
     ).toEqual([]);
   }

@@ -133,7 +133,9 @@ Each line is the rule you must not miss; the skill has the rest.
   sections are siblings, `assertSectionGroups` throws in dev and tests otherwise)
   (`pnpm check:web-ui`); a DataTable that reads more than one page passes `paging` (Pagination
   from 600 up, infinite scroll below), never load-more, and its page and filters live in the URL;
-  object lists and feeds keep load-more (`web-ui-load-more`, `web-ui-table-load-more`); the new
+  object lists and feeds keep load-more (`web-ui-load-more`, `web-ui-table-load-more`); inbox,
+  request and capability queries also refresh from the account invalidation stream
+  (`useInvalidationStream`, one per browser per org); they stay `live` as the fallback; the new
   conversation is the workspace home at `/` (the setup layout while the org is not ready; `/chat`
   redirects there permanently with its query, maintainer decision 2026-11-07), a conversation is
   `/chat/<id>`; Plugins management (`/plugins/**`) is org admin only, gated in the view and in the

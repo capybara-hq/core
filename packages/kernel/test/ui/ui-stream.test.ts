@@ -7,7 +7,14 @@ import { waitFor } from "../helpers/runs.js";
 /** 组织级刷新流只给 member 以上（A38，组织页面不给 guest）：建立时与每次复核都按当前角色判定。 */
 
 const config = () =>
-  ({ runtime: { sseHeartbeatMs: 60_000, sseRecheckMs: 20 } }) as unknown as KernelConfig;
+  ({
+    runtime: {
+      sseHeartbeatMs: 60_000,
+      sseRecheckMs: 20,
+      orgUiStreamMaxPerAccount: 8,
+      platformUiStreamMaxPerAccount: 8,
+    },
+  }) as unknown as KernelConfig;
 const bus = { subscribe: async () => async () => {} };
 const quiet = { warn() {} };
 const streamsFor = (

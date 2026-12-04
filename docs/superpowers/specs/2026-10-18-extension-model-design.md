@@ -5,6 +5,9 @@
 - Relationship: supplements and revises chapter 2 "Kernel and plugin contract" of the *Capybara Architecture Design* (`2026-10-17-capybara-architecture-design.md`);
   written in parallel with M3 (tools and connectors) and **does not depend on the M3 implementation**; once M3 is merged, its conclusions are merged into the architecture spec (see section 10).
 
+The [2026-12-04 extension permission model](2026-12-04-extension-permission-model-design.md) supersedes the original in-process permission boundary
+and assigns configuration and secret custody to the kernel.
+
 ## 0. Background and goals
 
 The architecture spec already fixes that "the kernel only does config / database / plugin host / HTTP, and every capability is provided as a plugin", and the plugin manifest already has `provides` / `requires`.
@@ -20,7 +23,8 @@ This document defines a "plugin" as the unit that can extend any capability of t
 
 - Memory and knowledge bases are still not in the MVP (architecture spec 0.2 unchanged); the embedding and rerank contracts only reserve a shape and are not scheduled.
 - No model-call entry point is opened to external apps: the model capability layer serves only the kernel and the plugins of this deployment.
-- No process-level isolation of plugins (architecture spec 2.5 unchanged). The permission manifest is **governance at the platform interface layer**, not a security sandbox (see 7.5).
+- Process isolation was outside the original extension model. The newer permission model
+  introduces it as the default safeguard (see 7.5).
 - Generation models (text-to-image, text-to-video, TTS) do not enter the model capability layer and are built as tools (see 4.4). Real-time bidirectional voice is out of scope.
 
 ## 1. Terms
@@ -58,10 +62,14 @@ defineExtension({
 
 ### 2.2 Two kinds of capability: pass-through and brokered by the kernel
 
+This section describes the original contract. In the [extension permission model](2026-12-04-extension-permission-model-design.md),
+the kernel brokers every point, the SDK removes `ctx.extensionPoints.get` and `list`, and
+`requires` controls startup ordering only.
+
 | Kind | Examples | How the consumer uses it | Reason |
 |---|---|---|---|
 | **Pass-through** | `directory@1`, `channel@1`, `identity-source@1` | `ctx.extensionPoints.get` / `list` returns the implementation directly | No need for unified platform governance |
-| **Brokered (governed)** | `model-provider`, `embedding-provider`, `object-store`, `secret-store`, `connector`, `sandbox` | Usable only through platform capabilities (`ctx.models`, `ctx.storage`, ...); **the raw implementation is not reachable** | Credentials, metering, quotas, audit and tenant isolation must be handled uniformly in the kernel |
+| **Brokered (governed)** | `model-provider`, `embedding-provider`, `object-store`, `connector`, `sandbox` | Usable only through platform capabilities (`ctx.models`, `ctx.storage`, ...); **the raw implementation is not reachable** | Credentials, metering, quotas, audit and tenant isolation must be handled uniformly in the kernel |
 
 The capability registry (`EXTENSION_POINT_CARDINALITY`) is widened to `{ cardinality, brokered }`; `ctx.extensionPoints.get` throws directly for a `brokered` capability.
 
@@ -181,9 +189,11 @@ Three things kept apart:
 
 | | What is stored | Where | Who changes it |
 |---|---|---|---|
-| **Startup config** (`config-source@1`) | Database, Redis, master key, plugins to load | File / Nacos / env vars (needed before connecting to the database) | The deployer |
+| **Kernel startup config** | Database, Redis, master key, plugins to load | Kernel file / Nacos / env vars before connecting to the database | The deployer |
 | **Plugin config** (deployment-level, org-level) | A plugin's business config, such as client id, region, switches | PG, namespaced by plugin name | Enterprise admin / org admin (admin console UI) |
-| **Secrets** (`secret-store@1`) | client secret, token | PG envelope encryption by default; can be swapped for a Vault / cloud KMS plugin | Same, write-only and never echoed |
+| **Kernel secret custody** | Client secret, token | PG envelope encryption by default. A future Vault or KMS backend is configured in the kernel. | Same, write-only and never echoed |
+
+The target removes the unused `config-source@1` and `secret-store@1` extension points.
 
 - **Plugin config always has a schema** (manifest `config.deployment` / `config.org`, zod): validated on write, the UI generates forms from the schema,
   `secret()` fields are handed to the secret store automatically, and it can be shown in the manifest. Schema-less free key-value config is not provided; plugin runtime state uses `ctx.kv` (a TTL is required), and business data uses `ctx.db`.
@@ -241,17 +251,16 @@ Sensitive items are highlighted separately on the install confirmation page; an 
   and compares them with the manifest; using something undeclared fails. As usual it comes with a test where a violating fixture makes it fail.
 - Runtime backstop: an undeclared access throws `ExtensionPermissionError` and is audited.
 
-### 7.5 Boundary: this is not a sandbox
+### 7.5 Permission and execution boundary
 
-A plugin is trusted code running in-process; it can `import pg` and connect to the database itself, send network requests directly, and read env vars, and none of this can be stopped inside the process. Android permissions work because of process isolation, and we do not have that layer.
-So the permission manifest does the following:
+The kernel registers declared resources and supplies verified context to plugin handlers. Every
+permission carries a purpose and a kernel-authored risk description in the revision review.
+Isolated code can use only its approved broker surface. Capabilities outside that contract
+require explicit, audited full access for the exact revision and affected realm. Publisher
+proof is evidence for the approval and continuity review. It conveys no runtime authority.
 
-- **Really blocks platform resources**: models, credentials, object storage and conversation content are all held by the kernel and cannot be obtained without a declaration;
-- **Transparency and audit**: admins know what an installed plugin wants and what an upgrade asks for extra;
-- **Constrains honest plugin authors**: the automatic check makes "forgot to declare" fail in CI.
-
-The defense against malicious code is still architecture spec 2.5 / 7.4: only enterprise admins can install, npm provenance, automatic checks and review in the public marketplace; untrusted extensions are built as external apps.
-For items the platform cannot block, such as "external network", the install page honestly marks them as "declared" and does not create a false sense of security.
+See the [2026-12-04 extension permission model](2026-12-04-extension-permission-model-design.md) for confirmation, upgrade continuity, revocation, audits and per-point contracts.
+The M4 through M7 notes above describe the earlier implementation.
 
 ## 8. Impact on existing code and docs
 

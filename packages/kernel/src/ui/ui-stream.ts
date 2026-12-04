@@ -14,6 +14,7 @@ import {
   type StreamBus,
   type StreamHandle,
 } from "../runtime/stream.js";
+import { PerAccountStreamLimit, SUPERSEDED_FRAME } from "../runtime/stream-limit.js";
 import { isUiBusMessage, orgUiTopic, PLATFORM_UI_TOPIC, uiFrame } from "./registry.js";
 
 interface OrgUiStreamsDeps {
@@ -103,6 +104,8 @@ const MAX_BACKLOG_BYTES = 1024 * 1024;
 @Injectable()
 export class OrgUiStreams {
   private readonly active = new Set<OrgUiConnection>();
+  private readonly orgLimit = new PerAccountStreamLimit();
+  private readonly platformLimit = new PerAccountStreamLimit();
   /** Set by {@link closeAll}: streams opened afterwards end as soon as they begin. */
   private closing = false;
   private readonly d: OrgUiStreamsDeps;
@@ -136,7 +139,8 @@ export class OrgUiStreams {
     const denied = await authorize(this.d, p);
     if (denied !== null) throw new ApiError(denied, "Access denied");
     if (this.closing) return endedStream(out);
-    const conn = new OrgUiConnection(this.d, p, out, () => this.active.delete(conn));
+    const limit = p.scope === "platform" ? this.platformLimit : this.orgLimit;
+    const conn = new OrgUiConnection(this.d, p, out, limit, () => this.active.delete(conn));
     this.active.add(conn);
     try {
       await conn.subscribe();
@@ -168,13 +172,17 @@ class OrgUiConnection implements StreamHandle {
   private rechecking = false;
   private unsubscribe: (() => Promise<void>) | undefined;
   private timers: NodeJS.Timeout[] = [];
+  private readonly slot;
 
   constructor(
     private readonly d: OrgUiStreamsDeps,
     private readonly p: UiStreamParams,
     private readonly out: SseOutput,
+    limit: PerAccountStreamLimit,
     private readonly onClosed: () => void,
-  ) {}
+  ) {
+    this.slot = limit.register(p.viewerAccountId, () => this.close("end", SUPERSEDED_FRAME));
+  }
 
   async subscribe(): Promise<void> {
     const topic = this.p.scope === "platform" ? PLATFORM_UI_TOPIC : orgUiTopic(this.p.orgId);
@@ -187,18 +195,25 @@ class OrgUiConnection implements StreamHandle {
   }
 
   begin(): void {
-    if (this.closed) return;
+    if (this.closed || this.begun) return;
     this.begun = true;
-    const { sseHeartbeatMs, sseRecheckMs } = this.d.config.get().runtime;
+    const runtime = this.d.config.get().runtime;
+    const { sseHeartbeatMs, sseRecheckMs } = runtime;
+    this.slot.begin(
+      this.p.scope === "platform"
+        ? runtime.platformUiStreamMaxPerAccount
+        : runtime.orgUiStreamMaxPerAccount,
+    );
     this.timers.push(
       setInterval(() => this.write(": ping\n\n"), sseHeartbeatMs),
       setInterval(() => void this.recheck(), sseRecheckMs),
     );
   }
 
-  close(mode: "end" | "abort" = "end"): void {
+  close(mode: "end" | "abort" = "end", finalFrame?: string): void {
     if (this.closed) return;
     this.closed = true;
+    this.slot.close();
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
     const un = this.unsubscribe;
@@ -209,7 +224,10 @@ class OrgUiConnection implements StreamHandle {
     if (this.begun) {
       try {
         if (mode === "abort") this.out.abort();
-        else this.out.end();
+        else {
+          if (finalFrame !== undefined) this.out.write(finalFrame);
+          this.out.end();
+        }
       } catch {
         // 连接已断开
       }

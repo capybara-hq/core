@@ -154,6 +154,7 @@
   "runtime/project-knowledge-read.test.ts",
   "runtime/prompt-cache-settings.test.ts",
   "runtime/skill-fork.test.ts",
+  "runtime/stream-limit.test.ts",
   "runtime/stream.test.ts",
   "runtime/tool-map-render.test.ts",
   "runtime/write-base.test.ts",

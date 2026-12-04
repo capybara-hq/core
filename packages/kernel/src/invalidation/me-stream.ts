@@ -14,6 +14,7 @@ import {
   type StreamBus,
   type StreamHandle,
 } from "../runtime/stream.js";
+import { PerAccountStreamLimit, SUPERSEDED_FRAME } from "../runtime/stream-limit.js";
 import { type Hint, hintFrame, type InvalidationTopic, parseHint, streamTopics } from "./hints.js";
 
 /** What the recheck reads about the stream's account in its org (one query). */
@@ -76,9 +77,6 @@ export interface MeStreamParams {
 /** The slow client cap: hints are tiny, so a client this far behind has stopped reading. */
 export const ME_STREAM_MAX_BACKLOG_BYTES = 64 * 1024;
 
-/** The final frame sent to the oldest stream of an account over the per-account cap. */
-export const SUPERSEDED_FRAME = `event: closed\ndata: ${JSON.stringify({ reason: "superseded" })}\n\n`;
-
 const roleRank = (r: OrgRole): number => ORG_ROLES.indexOf(r);
 
 /** The verdict of an access check: the error code that ends the stream, or the live identity. */
@@ -108,8 +106,7 @@ async function verdict(d: MeStreamsDeps, p: MeStreamParams): Promise<Verdict> {
 @Injectable()
 export class MeStreams {
   private readonly active = new Set<MeConnection>();
-  /** Each account's streams on this replica, oldest first (replica-local resource accounting). */
-  private readonly byAccount = new Map<string, MeConnection[]>();
+  private readonly limit = new PerAccountStreamLimit();
   private closing = false;
   private readonly d: MeStreamsDeps;
 
@@ -130,13 +127,7 @@ export class MeStreams {
     const v = await verdict(this.d, p);
     if ("code" in v) throw new ApiError(v.code, "Access denied");
     if (this.closing) return endedStream(out);
-    const conn = new MeConnection(
-      this.d,
-      p,
-      out,
-      () => this.admit(conn),
-      () => this.forget(conn),
-    );
+    const conn = new MeConnection(this.d, p, out, this.limit, () => this.active.delete(conn));
     this.active.add(conn);
     try {
       await conn.apply(v.role, v.superAdmin, false);
@@ -165,30 +156,7 @@ export class MeStreams {
 
   /** How many streams `accountId` holds on this replica. */
   countOf(accountId: string): number {
-    return this.byAccount.get(accountId)?.length ?? 0;
-  }
-
-  /**
-   * Registers `conn` under its account as it begins, superseding the oldest streams over the cap
-   * (read now, so a lowered limit applies at the next stream). The list is complete before any victim closes: a
-   * victim's close finds itself already gone and never drops the account's entry.
-   */
-  private admit(conn: MeConnection): void {
-    const list = this.byAccount.get(conn.accountId) ?? [];
-    const max = this.d.config.get().runtime.meStreamMaxPerAccount;
-    const victims = list.splice(0, Math.max(0, list.length - max + 1));
-    list.push(conn);
-    this.byAccount.set(conn.accountId, list);
-    for (const v of victims) v.close("end", SUPERSEDED_FRAME);
-  }
-
-  private forget(conn: MeConnection): void {
-    this.active.delete(conn);
-    const list = this.byAccount.get(conn.accountId);
-    if (!list) return;
-    const i = list.indexOf(conn);
-    if (i >= 0) list.splice(i, 1);
-    if (list.length === 0) this.byAccount.delete(conn.accountId);
+    return this.limit.countOf(accountId);
   }
 }
 
@@ -210,18 +178,16 @@ class MeConnection implements StreamHandle {
    */
   private readonly subs = new Map<InvalidationTopic, Subscription>();
   private timers: NodeJS.Timeout[] = [];
+  private readonly slot;
 
   constructor(
     private readonly d: MeStreamsDeps,
     private readonly p: MeStreamParams,
     private readonly out: SseOutput,
-    /** Counts the stream against the per-account cap; called by `begin()`. */
-    private readonly onBegin: () => void,
+    limit: PerAccountStreamLimit,
     private readonly onClosed: () => void,
-  ) {}
-
-  get accountId(): string {
-    return this.p.accountId;
+  ) {
+    this.slot = limit.register(p.accountId, () => this.close("end", SUPERSEDED_FRAME));
   }
 
   get isClosed(): boolean {
@@ -294,6 +260,7 @@ class MeConnection implements StreamHandle {
   }
 
   begin(): void {
+    if (this.begun) return;
     if (this.closed) {
       // closed before the headers went out (shutdown): end the empty stream
       try {
@@ -304,8 +271,8 @@ class MeConnection implements StreamHandle {
       return;
     }
     this.begun = true;
-    this.onBegin();
-    const { sseHeartbeatMs, sseRecheckMs } = this.d.config.get().runtime;
+    const { sseHeartbeatMs, sseRecheckMs, meStreamMaxPerAccount } = this.d.config.get().runtime;
+    this.slot.begin(meStreamMaxPerAccount);
     this.timers.push(
       setInterval(() => this.write(": ping\n\n"), sseHeartbeatMs),
       setInterval(() => void this.recheck(), sseRecheckMs),
@@ -315,6 +282,7 @@ class MeConnection implements StreamHandle {
   close(mode: "end" | "abort" = "end", finalFrame?: string): void {
     if (this.closed) return;
     this.closed = true;
+    this.slot.close();
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
     for (const [topic, sub] of [...this.subs]) void this.release(topic, sub);

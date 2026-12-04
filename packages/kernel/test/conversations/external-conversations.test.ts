@@ -12,7 +12,7 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   type FakeTargetCall,
   fakeTargetCalls,
@@ -838,15 +838,20 @@ describe("delivery reliability", () => {
     expect(await owedRows(id)).toEqual([]);
     await sql`UPDATE capybara.conversation_events SET created_at = now() - interval '3 minutes'
       WHERE conversation_id = ${id}`.execute(raw);
-    await withOrgScope(orgId, () => k.app.get(ExternalCallsSweepJob).runOnce());
-    const owed = await owedRows(id);
-    expect(owed.map((o) => o.job_id)).toEqual([
-      expect.stringMatching(new RegExp(`^ext-start-${id}-1-stall\\d+$`)),
-    ]);
-    expect(owed[0]?.data).toEqual({ orgId, conversationId: id, call: "start", seq: 1 });
-    // the same window owes nothing more
-    await withOrgScope(orgId, () => k.app.get(ExternalCallsSweepJob).runOnce());
-    expect(await owedRows(id)).toHaveLength(1);
+    // Freeze Date.now for the two sweeps so their job IDs use the same deduplication window.
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      await withOrgScope(orgId, () => k.app.get(ExternalCallsSweepJob).runOnce());
+      const owed = await owedRows(id);
+      expect(owed.map((o) => o.job_id)).toEqual([
+        expect.stringMatching(new RegExp(`^ext-start-${id}-1-stall\\d+$`)),
+      ]);
+      expect(owed[0]?.data).toEqual({ orgId, conversationId: id, call: "start", seq: 1 });
+      await withOrgScope(orgId, () => k.app.get(ExternalCallsSweepJob).runOnce());
+      expect(await owedRows(id)).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
+    }
     await release();
     await waitFor(async () => (await echoes(id)).length === 1, 30_000, "the start delivered");
     expect(callsOf(id, "start")).toHaveLength(1);

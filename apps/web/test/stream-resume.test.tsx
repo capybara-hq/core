@@ -11,7 +11,7 @@ import { useConversation } from "../src/components/conversation/useConversation"
 import type { ConversationEvent } from "../src/lib/conversations";
 import { type EventWindow, eventsQuery } from "../src/lib/query/conversation";
 import { keys } from "../src/lib/query/keys";
-import { onForeground } from "../src/lib/stream";
+import { onForeground } from "../src/lib/sse";
 import { json, stubApi } from "./support/api";
 import { CONV, FakeEventSource, userMsg } from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
@@ -111,6 +111,25 @@ describe("the conversation stream back in the foreground", () => {
       `${BASE}/stream?after=3`,
     ]);
     for (const k of LIVE) expect(calls()).toContain(k);
+  });
+
+  it("a superseded stream pauses until visible and resumes from its last event", async () => {
+    stubApi({});
+    mount(cached());
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    await act(async () => {
+      es.emit("open");
+      es.emit("event", userMsg(3, "before supersession"));
+      es.emit("closed", { reason: "superseded" });
+      expect(es.readyState).toBe(2);
+      es.giveUp();
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(es.readyState).toBe(2);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    expect(screen.getByTestId("error").textContent).toBe("");
+    act(becomeVisible);
+    expect(FakeEventSource.instances[1]?.url).toBe(`${BASE}/stream?after=3`);
   });
 
   it("an open stream is left alone", () => {

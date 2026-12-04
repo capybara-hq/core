@@ -133,6 +133,48 @@ describe("openUiStream (shared ref-counted stream)", () => {
     expect(onOpenB).not.toHaveBeenCalled();
   });
 
+  it.each(["org-1", null])(
+    "pauses superseded stream %s until visible, keeping its subscribers",
+    (orgId) => {
+      const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      const onReconnect = vi.fn();
+      const onError = vi.fn();
+      subscribe(orgId, { onUi: vi.fn(), onReconnect, onError });
+      const first = FakeEventSource.instances[0] as FakeEventSource;
+      first.emit("open");
+      first.emit("closed", { reason: "superseded" });
+      first.emit("error");
+
+      expect(first.closed).toBe(true);
+      window.dispatchEvent(new Event("online"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(FakeEventSource.instances).toHaveLength(1);
+      expect(onError).not.toHaveBeenCalled();
+
+      const onUi = vi.fn();
+      const off = subscribe(orgId, { onUi });
+      expect(FakeEventSource.instances).toHaveLength(1);
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(FakeEventSource.instances).toHaveLength(2);
+      const resumed = FakeEventSource.instances[1] as FakeEventSource;
+      resumed.emit("open");
+      resumed.emit("ui", { plugin: "collab", contribution: "board" });
+      expect(onReconnect).toHaveBeenCalledOnce();
+      expect(onUi).toHaveBeenCalledOnce();
+      off();
+      visibility.mockRestore();
+    },
+  );
+
+  it("removes the foreground listener when a paused stream loses its last subscriber", () => {
+    const close = subscribe("org-1", { onUi: vi.fn() });
+    FakeEventSource.instances[0]?.emit("closed", { reason: "superseded" });
+    close();
+    window.dispatchEvent(new Event("pageshow"));
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
   it("fans out terminal server error frames to all subscribers and removes the closed stream", () => {
     const onErrorA = vi.fn();
     const onErrorB = vi.fn();
