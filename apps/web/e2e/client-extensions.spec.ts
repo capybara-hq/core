@@ -10,7 +10,7 @@ import {
   setClientExtensions,
   shellRead,
 } from "./support/client-fixtures";
-import { hydrated, mainNavLink } from "./support/nav";
+import { hydrated, mainNavLink, openExtensionTab } from "./support/nav";
 
 /**
  * Client extensions end to end (spec `docs/superpowers/specs/2026-11-09-client-extensions-design.md`
@@ -193,16 +193,13 @@ test("apply appearance picks the brand replacement and the theme", async ({ brow
   // the built-in brand and theme first
   await pickSlot(page.request, w.b.orgId, "shell.brand", null);
   await resetOrgTheme(page);
-  await page.goto("/extensions");
-  await hydrated(page);
+  // the plugin's appearance action is on its Extension tab (the Plugins surface)
+  await openExtensionTab(page, "fake-client");
   await expect(brandRow(page).getByTestId("fake-client-brand")).toHaveCount(0);
   const before = await rootToken(page, "--cb-accent");
   expect(before).not.toBe(FAKE_DARK_ACCENT);
 
-  // the extension's row by its name (`fake-client v<version> …`), never fake-client-broken's
-  await page.getByRole("row", { name: /^fake-client v/ }).click();
-  const sheet = page.getByRole("dialog");
-  await sheet.getByRole("button", { name: /^应用 .+ 的外观$/ }).click();
+  await page.getByRole("button", { name: /^应用 .+ 的外观$/ }).click();
   const confirm = page.getByRole("dialog", { name: /^应用 .+ 的外观？$/ });
   await expect(confirm).toBeVisible();
   // the plugin has client code: the dialog says the page reloads after the apply
