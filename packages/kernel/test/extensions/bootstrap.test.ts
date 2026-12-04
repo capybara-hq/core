@@ -32,6 +32,10 @@ import { ExtensionHost } from "../../src/extensions/host.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
+import {
+  BROKERED_ENDPOINT_PINS_SEAM,
+  PrivateEndpointMissingError,
+} from "../../src/net/private-endpoint-preflight.js";
 import type { KernelOverride } from "../../src/overrides.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
@@ -873,6 +877,60 @@ describe("tampered and missing packages (Review Focus 2)", () => {
       ["alpha", "1.0.0"],
       ["beta", "1.0.0"],
     ]);
+  });
+});
+
+describe("the private endpoint preflight (net.privateEndpoints, plan P1.2b)", () => {
+  beforeEach(reset);
+  // alpha stands in for object-store-s3: version 1.0.0 is its ctx.net build
+  const brokered: KernelOverride[] = [
+    {
+      provide: BROKERED_ENDPOINT_PINS_SEAM,
+      useValue: [
+        {
+          plugin: "alpha",
+          alias: "store",
+          methods: ["GET"],
+          target: (c: Readonly<Record<string, unknown>>) =>
+            typeof c.endpoint === "string" ? new URL(c.endpoint) : undefined,
+          ctxNetFrom: "1.0.0",
+        },
+      ],
+    },
+  ];
+  const endpoint = { extensionConfig: { alpha: { endpoint: "http://10.9.0.1:9000" } } };
+
+  it("refuses before installing anything when the ctx.net build's private endpoint has no alias", async () => {
+    const fx = await fixture([
+      { bytes: await lifePkg({ name: "alpha", version: "1.0.0" }), required: true },
+    ]);
+    const err = await boot(fx, endpoint, createLogger("error"), brokered).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    kernels.pop();
+    expect(err).toBeInstanceOf(PrivateEndpointMissingError);
+    expect((err as Error).message).toContain(
+      "CAPYBARA_NET__PRIVATE_ENDPOINTS__STORE__ORIGIN=http://10.9.0.1:9000",
+    );
+    expect(await installs()).toEqual([]);
+    expect(await db.selectFrom("bootstrap_runs").select("manifest_sha256").execute()).toEqual([]);
+
+    // the alias granted to alpha: the same manifest installs
+    await boot(
+      fx,
+      {
+        ...endpoint,
+        net: {
+          privateEndpoints: {
+            store: { origin: "http://10.9.0.1:9000", plugins: ["alpha"] },
+          },
+        },
+      },
+      createLogger("error"),
+      brokered,
+    );
+    expect((await installs()).map((r) => r.name)).toEqual(["alpha"]);
   });
 });
 

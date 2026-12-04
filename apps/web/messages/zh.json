@@ -4586,6 +4586,18 @@
           "worker": "worker（后台任务）",
           "gateway": "gateway（长连接）"
         },
+        "privateEndpoints": {
+          "title": "内网端点",
+          "kind": {
+            "missing": "{plugin} 的端点 {origin} 是内网地址，且没有授权给 {plugin} 的 net.privateEndpoints 端点。请按下方配置添加端点 {alias}。",
+            "narrow": "net.privateEndpoints 端点 {alias} 包含 {origin}，但没有允许 {plugin} 在那里用到的全部方法或路径。请按下方配置放宽。",
+            "address": "{plugin} 的端点 {origin} 解析到端点 {alias} 不能访问的地址。如下方有配置请照此设置；否则请把 {plugin} 改到其他地址。",
+            "unresolved": "{plugin} 的端点 {origin} 在内核这里无法解析，因此无法判断 {plugin} 是否需要端点。如果是内网地址，请按下方配置添加端点 {alias}。"
+          },
+          "now": "已安装的 {plugin} 版本通过内核的受控网络访问它。",
+          "upcoming": "{plugin} 的下一个版本会通过内核的受控网络访问它：请在升级前处理。",
+          "maybe": "{plugin} 通过内核的受控网络访问平台地址（从本次内核版本起，或在它更新之后）：请在升级前处理。"
+        },
         "retention": {
           "title": "受阻的保留任务",
           "workId": "任务 ID",

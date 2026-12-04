@@ -58,6 +58,8 @@ The rules (consistent with `packages/kernel/src/config/env.ts`):
 - Prefix `CAPYBARA_`;
 - levels of nesting are joined with a **double underscore** `__`;
 - each segment is converted from camelCase to SNAKE_CASE (upper case): `poolMax` -> `POOL_MAX`.
+- two record keys are kebab-case names, converted snake -> kebab instead: the extension name under
+  `extensionConfig` and the alias under `net.privateEndpoints` (`OBJECT_STORE` -> `object-store`).
 
 | Config path | Environment variable |
 |---|---|
@@ -67,6 +69,7 @@ The rules (consistent with `packages/kernel/src/config/env.ts`):
 | `masterKey` | `CAPYBARA_MASTER_KEY` |
 | `extensionConfig` | `CAPYBARA_EXTENSION_CONFIG` |
 | new `upstream.timeoutMs` | `CAPYBARA_UPSTREAM__TIMEOUT_MS` |
+| `net.privateEndpoints.object-store.origin` | `CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN` |
 
 Values are parsed as JSON (numbers, booleans, arrays and objects can all be passed, e.g. `CAPYBARA_EXTENSIONS='["a","b"]'`); a value that cannot be parsed is taken as a string. Environment variables take precedence **over** the config file / Nacos. Setting both `CAPYBARA_X` (scalar) and `CAPYBARA_X__Y` (nested) is a conflict: startup throws `ConfigError` naming both variables; an empty-string `CAPYBARA_CONFIG_SOURCE` is treated as unset.
 

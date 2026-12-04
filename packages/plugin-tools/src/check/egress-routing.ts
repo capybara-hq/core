@@ -8,7 +8,8 @@ import { stringValue } from "./source.js";
  *
  * A route holds only when the lint can see its value: the transport option is set inline or through
  * a `const`, to `ctx.net.fetch` (where `ctx` is the `setup` parameter or an `ExtensionContext`), to a
- * function or object the plugin defines, or to `configUrlFetch(<ctx.net>, { url, orgId })`. Options
+ * function or object the plugin defines, or to `configUrlFetch(<ctx.net>, { url, platform, orgId })`
+ * (every branch of it goes through ctx.net: the platform's own URL without `orgId`). Options
  * passed through parameters are followed to every call site in the plugin; an options object or
  * parameter that is changed, passed elsewhere or read through an accessor is not trusted. Every raw
  * primitive in the plugin's own code is found by the plain scan, so a function the plugin writes can
@@ -1641,7 +1642,8 @@ export class SdkRouting {
 
   /**
    * Every configUrlFetch call in the plugin's own code, wherever its result goes: the client must
-   * be ctx.net, and the options inline without `platform` (which returns the global fetch).
+   * be ctx.net. Its options do not change the route: every URL goes through the client, the
+   * platform's own (`platform`) without `orgId`, so a `net.privateEndpoints` alias can admit it.
    */
   private checkConfigUrlFetchCalls(module: OwnModule): void {
     const program = module.parsed.program;
@@ -1674,37 +1676,9 @@ export class SdkRouting {
         pkg: "@capybara-hq/plugin-sdk",
         depth: 0,
       };
-      const [client, opts] = call.arguments as Node[];
+      const [client] = call.arguments as Node[];
       if (client) this.judge("net", client, site);
       else this.cannotTell(module, call, "configUrlFetch(…)", "it is called without a client");
-      const object = opts && unwrap(opts);
-      if (object?.type !== "ObjectExpression") {
-        this.cannotTell(
-          module,
-          call,
-          "configUrlFetch(…)",
-          "its options are not an inline object, so the lint cannot see whether `platform` is set",
-        );
-        continue;
-      }
-      const props = object.properties as Node[];
-      if (props.some((p) => p.type !== "Property" || p.computed || p.kind !== "init")) {
-        this.cannotTell(
-          module,
-          call,
-          "configUrlFetch(…)",
-          "its options have spreads, computed keys or accessors, so `platform` may be set",
-        );
-        continue;
-      }
-      const platform = props.find((p) => propName(p) === "platform");
-      if (platform) {
-        this.add(
-          module,
-          platform,
-          "configUrlFetch(…, { platform }) returns the global fetch for the platform's own URL, which bypasses ctx.net there. Drop `platform` so every request goes through ctx.net.",
-        );
-      }
     }
   }
 

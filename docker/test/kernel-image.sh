@@ -91,6 +91,9 @@ ENV_ARGS=(
   -e "CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__FORCE_PATH_STYLE=true"
   -e "CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__ACCESS_KEY_ID=$S3_KEY"
   -e "CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY=$S3_SECRET"
+  # The object store is private (the docker network): extensions reach it through this alias
+  -e "CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN=http://$S3:8333"
+  -e 'CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__PLUGINS=["object-store-s3"]'
 )
 # The bootstrap step downloads the pinned plugins (the only network access of this test)
 if [ -n "${CAPYBARA_PACKAGES__NPM_REGISTRY:-}" ]; then

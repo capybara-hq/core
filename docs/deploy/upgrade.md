@@ -130,6 +130,88 @@ drain. Contention or slow scans may require a deliberate retry. Protocol cancell
 backend-signaling privilege; server or network failure may leave the remote commit outcome uncertain.
 These bounds do not change ordinary hot publication or migration timeouts.
 
+### Private endpoints for plugin egress
+
+Official plugins are moving their outbound requests onto the kernel's guarded client (`ctx.net`).
+A request made for the platform rather than for an organization reaches public addresses only,
+unless a `net.privateEndpoints` alias grants its origin to that plugin. Set the alias **before or
+with** the upgrade that brings a plugin's `ctx.net` build whenever the platform points that plugin
+at a private address: an internal S3 or MinIO, an internal model gateway, a self-hosted E2B or
+Telegram Bot API server.
+
+| Plugin | Platform setting that may be private | Suggested alias |
+|---|---|---|
+| object-store-s3 (required bootstrap plugin) | `extensionConfig.object-store-s3.endpoint` | `object-store` |
+| anthropic, openai, openai-compatible and the other model providers | the platform's base URL | `llm-gateway` |
+| device-e2b | its custom API endpoint | `e2b` |
+| telegram | its custom Bot API server | `telegram-api` |
+
+**Model providers change with the kernel, not the plugin.** Plugins use the kernel's copy of the
+SDK's `configUrlFetch`. From the release that adds `net.privateEndpoints`, it sends the platform's
+own base URL through `ctx.net` instead of the global fetch, and this applies to the plugin versions
+already installed. So before upgrading the kernel, add an alias for every model provider (for
+example openai-compatible) whose platform base URL is a private address; otherwise its model calls
+are refused ("the request … was refused by the platform's network rules"). URLs set by an
+organization are not affected. To find them, `capybara bootstrap` and every kernel start log a
+warning for each URL field of an enabled plugin's platform deployment config (the schema's URL
+fields, e.g. model providers' `baseUrl` and openai-compatible's `endpoints[].baseUrl`, device-e2b's
+and telegram's custom endpoints) that `ctx.net` would refuse without an organization: a private or
+loopback address, plain http, or a host that does not resolve. The warning names the alias lines
+to add, and the admin health overview lists the same. These warnings never stop a start.
+
+An alias names one origin (scheme, host and port) and the plugins allowed to use it. Optionally, it
+also names a path prefix (`pathPrefix`) and the allowed methods (`methods`):
+
+```bash
+CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN=http://minio.internal:9000
+CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__PLUGINS='["object-store-s3"]'
+```
+
+or in the config file (and Nacos):
+
+```yaml
+net:
+  privateEndpoints:
+    object-store:
+      origin: http://minio.internal:9000
+      plugins: [object-store-s3]
+    llm-gateway:
+      origin: https://llm.corp.internal:8443
+      pathPrefix: /v1
+      plugins: [anthropic, openai]
+```
+
+- Alias requests connect directly and never use `net.httpsProxy`, so an alias host needs no
+  `net.noProxy` entry. The kernel resolves and checks the host itself and pins the connection to
+  the checked addresses.
+- Link-local and cloud metadata addresses stay refused. Loopback (`localhost`, `127.0.0.1`) needs
+  `allowLoopback: true`. No alias may use the port of the extension isolation Engine API
+  (`extensionHost.isolation.engineUrl`), on any host. `net.allowInsecureLoopback` (tests and
+  development only) lifts every loopback refusal by itself, so never set it where the Engine
+  listens on loopback.
+- Under a narrower `pathPrefix`, paths with encoded slashes or percent signs, `;` parameters or
+  encoded dot segments are refused. With `methods`, method-override headers and a `_method` query
+  parameter are refused. A `_method` field in a form body is not inspected, so don't rely on
+  `methods` in front of a backend that honours it (Rails, Laravel, Symfony): narrow the path
+  instead.
+- object-store-s3 needs GET, HEAD, PUT, POST and DELETE on its endpoint path and bucket. With
+  `forcePathStyle` (MinIO, SeaweedFS) its requests go to the endpoint's origin. Without it, they go
+  to `<bucket>.<endpoint host>`, which is the origin the alias must name, except for an IP-literal
+  endpoint, which stays path style.
+- Redirects are not followed. An organization's own URLs (an org-overridden base URL) use that
+  organization's allowed internal endpoints, never a platform alias.
+- The shipped `docker/compose.yaml` already defines `object-store` for the bundled SeaweedFS. Keep
+  its origin equal to `CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__ENDPOINT` if you change it.
+
+`capybara bootstrap` (the compose `init` container) and a starting kernel check object-store-s3
+before they install anything. If its platform endpoint is private and has no alias, they log a
+warning while the pinned version still uses the global fetch. Once the pin moves to the `ctx.net`
+build, they refuse and stop, so storage is not lost after the swap. They also refuse when an alias
+exists but would not admit the plugin's requests (a missing method, a narrower path, a loopback
+address without `allowLoopback`). An endpoint host that does not resolve where the check runs is
+only a warning. Both print the exact variables
+to add. The admin overview's health section shows the same gap and the lines to set.
+
 ### Docker Compose
 
 Each release tags its commit `v<version>` (GitHub release), and the `compose.yaml` at that tag
