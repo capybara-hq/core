@@ -193,6 +193,9 @@ export class ExtensionRevocations {
         registrations: view.registrations.filter((key) => !was.has(key)),
         capabilities: view.capabilities.filter((key) => !was.has(key)),
         fullAccess: view.fullAccess,
+        // the realms the grant reviewed: a full-access grant's revocation is surfaced in the orgs
+        // it affects (plan task 1.4c, `audit/full-access.ts`)
+        realms: after.realms,
         serving: view.serving,
         scope: after.approvalScope,
         purposesDigest: after.purposesDigest,

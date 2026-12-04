@@ -4925,6 +4925,8 @@
         "extensionRevisionGranted": "Granted an extension revision after reviewing its permissions",
         "extensionFullAccessContinued": "Continued an extension's full access for a new revision",
         "extensionFullAccessRetired": "Retired an extension revision's host-isolation full access",
+        "extensionFullAccessEnabled": "Enabled a plugin that runs with full access",
+        "extensionBrowserKilled": "Stopped an extension's in-page client code (browser kill switch)",
         "extensionPermissionsRestored": "Restored an extension's permissions",
         "extensionPermissionDenied": "An extension call was denied a permission",
         "extensionDeploymentConfigUpdated": "Changed an extension's deployment config",
