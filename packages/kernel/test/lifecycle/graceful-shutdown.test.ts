@@ -121,10 +121,11 @@ const eventually = (fn: () => Promise<boolean>, timeoutMs = 2_000): Promise<bool
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  const rawPool = new pg.Pool({ connectionString: pgc.url, max: 3, application_name: "test" });
+  rawPool.on("error", () => {});
+  rawPool.on("connect", (client) => client.on("error", () => {}));
   raw = new Kysely({
-    dialect: new PostgresDialect({
-      pool: new pg.Pool({ connectionString: pgc.url, max: 3, application_name: "test" }),
-    }),
+    dialect: new PostgresDialect({ pool: rawPool }),
   });
 });
 afterEach(async () => {

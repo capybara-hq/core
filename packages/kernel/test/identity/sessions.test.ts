@@ -353,8 +353,11 @@ describe("SessionService 其他", () => {
     const acc = await account();
     const s = await replica().create(acc, {});
     let queries = 0;
+    const rawPool = new pg.Pool({ connectionString: pgUrl, max: 1 });
+    rawPool.on("error", () => {});
+    rawPool.on("connect", (client) => client.on("error", () => {}));
     const counted = new Kysely<unknown>({
-      dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: pgUrl, max: 1 }) }),
+      dialect: new PostgresDialect({ pool: rawPool }),
       log: (e) => {
         if (e.level === "query") queries++;
       },

@@ -115,4 +115,53 @@ describe("DatabaseModule client errors", () => {
       await app.close();
     }
   });
+
+  it("a backend killed while its client is idle is an error log, not an uncaught error, and the pool recovers", async () => {
+    const config = resolveConfig(
+      {
+        db: { url: pgc.url, poolMax: 1 },
+        redis: { url: "redis://127.0.0.1:1" },
+        masterKey: Buffer.alloc(32, 1).toString("base64"),
+      },
+      {},
+    );
+    const lines: string[] = [];
+    const log = createLogger("warn", { write: (l: string) => void lines.push(l) });
+    class Root {}
+    const app = await NestFactory.createApplicationContext(
+      {
+        module: Root,
+        imports: [
+          LoggingModule.forRoot(config, { logger: log }),
+          ConfigModule.forRoot(config),
+          DatabaseModule.forRoot(),
+        ],
+      },
+      { logger: false },
+    );
+    const uncaught: unknown[] = [];
+    const onUncaught = (e: unknown) => void uncaught.push(e);
+    process.on("uncaughtException", onUncaught);
+    try {
+      // biome-ignore lint/suspicious/noExplicitAny: the pool carries no schema types
+      const pool: Kysely<any> = app.get(KERNEL_POOL);
+      const before = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(pool);
+      const killer = new pg.Client({ connectionString: pgc.url });
+      await killer.connect();
+      try {
+        await killer.query("select pg_terminate_backend($1)", [before.rows[0]?.pid]);
+        await vi.waitFor(() => expect(lines.join("\n")).toContain("pg idle client error"), {
+          timeout: 10_000,
+        });
+      } finally {
+        await killer.end();
+      }
+      expect(uncaught).toEqual([]);
+      const after = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(pool);
+      expect(after.rows[0]?.pid).not.toBe(before.rows[0]?.pid);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+      await app.close();
+    }
+  });
 });
