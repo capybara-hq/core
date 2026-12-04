@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { NamedCheck } from "@capybara-hq/plugin-tools";
 import { checkAgentDocs } from "../agent-docs.js";
+import { checkAgentDocsBudget } from "../agent-docs-budget.js";
 import { BOOTSTRAP_COMPOSE_FILES, checkBootstrap } from "../bootstrap.js";
 import { checkComposeHaproxyRepo } from "../compose-haproxy.js";
 import { checkConfigDocs } from "../config-docs.js";
@@ -80,6 +81,7 @@ export const RUNNERS: Record<string, NamedCheck> = {
     ],
   },
   "agent-docs": { name: "Agent docs", run: () => checkAgentDocs(root) },
+  "agent-docs-budget": { name: "Agent docs budget", run: () => checkAgentDocsBudget(root) },
   terms: { name: "Terms", run: () => checkTerms(root) },
   "kernel-conventions": { name: "Kernel conventions", run: () => checkKernelConventions(root) },
   "outbox-registry": { name: "Outbox registry", run: () => checkOutboxRegistry(root) },

@@ -19,6 +19,10 @@ import { OUTBOX_DISPATCH_FAILS } from "./infra/outbox/outbox.dispatcher.js";
 import { OUTBOX_FAST_PATH_SETTLED } from "./infra/outbox/outbox.module.js";
 import { PRESENCE_INTERVAL_MS } from "./infra/presence/replica-presence.js";
 import type { KernelQueueName } from "./infra/queue/queue-names.js";
+import {
+  BROKERED_ENDPOINT_PINS_SEAM,
+  type BrokeredEndpointPin,
+} from "./net/private-endpoint-preflight.js";
 import { PUSH_SEND_TIMEOUT_MS } from "./push/delivery.js";
 import {
   PROJECT_KNOWLEDGE_TIMEOUT,
@@ -79,6 +83,8 @@ import { EMBED_TOKEN_CLOCK } from "./ui/embed-token.js";
  * - `PLUGIN_PUBLIC_WRITE_LIMIT`: a lower limit for unsafe methods on `public` extension routes;
  * - `EXTENSION_NET_SEAMS`: `ctx.net`'s DNS and dispatcher (a hostname resolving to a private address
  *   served by a loopback fake);
+ * - `BROKERED_ENDPOINT_PINS_SEAM`: the brokered pins the bootstrap's private endpoint preflight
+ *   checks (a fixture plugin standing in for object-store-s3's ctx.net build);
  * - `APP_INTERCEPTOR`: one more global interceptor (a probe of the matched routes);
  * - `TOOL_WATCH_TIMINGS`: shorter watched-wait poll timings (interval, watcher timeout);
  * - `PERMISSION_AUTO_GRANT_HOOKS`: a barrier after a Full access auto-grant's precheck (two
@@ -115,6 +121,7 @@ interface KernelSeams {
   [BACKGROUND_STOP_ATTEMPT_MS]: () => number;
   [PLUGIN_PUBLIC_WRITE_LIMIT]: number;
   [EXTENSION_NET_SEAMS]: ExtensionNetSeams;
+  [BROKERED_ENDPOINT_PINS_SEAM]: readonly BrokeredEndpointPin[];
   [APP_INTERCEPTOR]: NestInterceptor;
   [PERMISSION_AUTO_GRANT_HOOKS]: PermissionAutoGrantHooks;
   [TOOL_WATCH_TIMINGS]: Partial<ToolWatchTimings>;
@@ -160,6 +167,7 @@ const SEAM_TOKENS = [
   BACKGROUND_STOP_ATTEMPT_MS,
   PLUGIN_PUBLIC_WRITE_LIMIT,
   EXTENSION_NET_SEAMS,
+  BROKERED_ENDPOINT_PINS_SEAM,
   APP_INTERCEPTOR,
   PERMISSION_AUTO_GRANT_HOOKS,
   TOOL_WATCH_TIMINGS,

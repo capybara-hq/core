@@ -2,6 +2,7 @@
 
 import {
   Button,
+  CodeBlock,
   type Column,
   DataTable,
   DateTime,
@@ -22,6 +23,7 @@ import {
   type AdminHealth,
   type AdminHealthQueue,
   type AdminHealthReplica,
+  type AdminPrivateEndpointGap,
   type AdminRetentionBlocker,
   erasureReceiptHref,
   isErasureDispositionBlocker,
@@ -156,10 +158,43 @@ export function HealthSection({ poll = true }: { poll?: boolean }) {
         )}
       </Subsection>
       <ConnectionsGroup health={health} t={t} />
+      {health.privateEndpointGaps && health.privateEndpointGaps.length > 0 && (
+        <PrivateEndpointGaps gaps={health.privateEndpointGaps} t={t} />
+      )}
       {health.retentionBlockers && health.retentionBlockers.length > 0 && (
         <RetentionBlockers rows={health.retentionBlockers} t={t} />
       )}
     </OverviewSection>
+  );
+}
+
+/** Platform URLs (bootstrap pins and any enabled plugin) that need a net.privateEndpoints alias. */
+function PrivateEndpointGaps({ gaps, t }: { gaps: AdminPrivateEndpointGap[]; t: T }) {
+  return (
+    <Subsection title={t("privateEndpoints.title")} variant="divided">
+      <Stack gap={8}>
+        {gaps.map((g) => (
+          <Fragment key={`${g.plugin} ${g.field ?? ""} ${g.origin}`}>
+            <Text tone={g.blocking ? "fail" : "warn"} icon="circle-alert">
+              {t(`privateEndpoints.kind.${g.kind}`, {
+                plugin: g.field === undefined ? g.plugin : `${g.plugin} (${g.field})`,
+                origin: g.origin,
+                alias: g.alias,
+              })}{" "}
+              {t(
+                g.ctxNet === null
+                  ? "privateEndpoints.maybe"
+                  : g.ctxNet
+                    ? "privateEndpoints.now"
+                    : "privateEndpoints.upcoming",
+                { plugin: g.plugin },
+              )}
+            </Text>
+            {g.env !== "" && <CodeBlock language="sh" text={g.env} copyable />}
+          </Fragment>
+        ))}
+      </Stack>
+    </Subsection>
   );
 }
 

@@ -23,7 +23,8 @@ import {
  * - with `policy.proxy` (`net.httpsProxy`), an https URL whose host is not loopback and not in
  *   `noProxy` tunnels through the proxy (`proxy.ts`) instead: the host is not resolved locally
  *   (the proxy resolves it and owns SSRF protection for the resolved address), but an IP-literal
- *   host is still checked against the private ranges and `allowPrivateHosts`;
+ *   host is still checked against the private ranges and `allowPrivateHosts`; an origin a
+ *   `net.privateEndpoints` alias admitted (`policy.privateEndpoint`) never uses the proxy;
  * - redirects are never followed: a 3xx (other than 304) is {@link NetDeniedError} `net.redirect`,
  *   or, with `redirects: "return"`, returned to the caller as is (its body unread);
  * - with `maxBytes`, a declared or streamed body over the limit is {@link NetBodyTooLargeError}.
@@ -206,9 +207,12 @@ async function safeFetchOnce(
     throw new NetDeniedError("net.insecure_url", "", "The URL is not valid.");
   }
   const host = normalizeHost(target.hostname);
+  // a net.privateEndpoints alias admitted this exact origin (ctx.net): direct, http if configured
+  const aliased = policy.privateEndpoint?.origin === target.origin;
   const insecureOk =
     target.protocol === "http:" &&
-    ((policy.allowInsecureLoopback && isLoopbackHost(host)) ||
+    (aliased ||
+      (policy.allowInsecureLoopback && isLoopbackHost(host)) ||
       policy.trustedOrigins.some((o) => originOf(o) === target.origin));
   if (target.protocol !== "https:" && !insecureOk) {
     // an extension request to a host the org allows only as a host entry (https only): name the
@@ -218,13 +222,16 @@ async function safeFetchOnce(
       target.protocol === "http:" &&
       hostEntryExempts(host, policy)
         ? ` ${host} is allowed for the organization over https only; to allow plain http, ask a super admin to allow the origin ${target.origin}.`
-        : "";
+        : policy.extension?.insecureHint !== undefined && target.protocol === "http:"
+          ? ` If it is an internal endpoint: ${policy.extension.insecureHint}.`
+          : "";
     throw new NetDeniedError("net.insecure_url", host, `The URL must use https (${host}).${hint}`);
   }
   const proxy = policy.proxy;
   const proxied =
     proxy !== undefined &&
     target.protocol === "https:" &&
+    !aliased &&
     !isLoopbackHost(host) &&
     !bypassesProxy(host, proxy.noProxy);
   // getaddrinfo cannot be cancelled: stop waiting for it when the caller gives up

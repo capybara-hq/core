@@ -5,6 +5,12 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import type { Agent } from "undici";
 import type { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { aliasConfigHint, BROKERED_ENDPOINT_PINS } from "../net/private-endpoint-preflight.js";
+import {
+  aliasNetPolicy,
+  matchPrivateEndpoint,
+  type PrivateEndpointMatch,
+} from "../net/private-endpoints.js";
 import { type LookupFn, NetDeniedError, type NetPolicy } from "../net/public-address.js";
 import { safeFetch } from "../net/safe-fetch.js";
 import type { OrgNetworkAllowances } from "../orgs/network-allowances.service.js";
@@ -37,7 +43,19 @@ export const ORG_PRIVATE_HINT =
 
 /** What a refused private address tells the reader of a request made outside an organization. */
 export const NO_ORG_PRIVATE_HINT =
-  "a request made outside an organization reaches public addresses only";
+  "a request made outside an organization reaches public addresses only, or a private endpoint a super admin granted to this plugin";
+
+/** The refusal hint of a request made outside an organization: the alias config that would admit it. */
+function noOrgPrivateHint(url: string, plugin: string): string {
+  let origin: string;
+  try {
+    origin = new URL(url).origin;
+  } catch {
+    return NO_ORG_PRIVATE_HINT;
+  }
+  const alias = BROKERED_ENDPOINT_PINS.find((p) => p.plugin === plugin)?.alias ?? plugin;
+  return `${NO_ORG_PRIVATE_HINT}. ${aliasConfigHint(alias, origin, plugin)}`;
+}
 
 /**
  * `ctx.net` (plugin safe fetch spec): the kernel's guarded client (`safeFetch`) for URLs a person
@@ -47,6 +65,10 @@ export const NO_ORG_PRIVATE_HINT =
  *   replica; another org's allowances never apply), public addresses only without an org, and the
  *   deployment's egress proxy (`net.httpsProxy` / `net.noProxy`: a proxied https request is
  *   resolved by the proxy, which then owns SSRF protection; IP-literal targets are still checked);
+ * - without an org, a `net.privateEndpoints` alias granted to this plugin admits its exact origin,
+ *   path prefix and methods (`private-endpoints.ts`): private addresses allowed, checked and pinned
+ *   locally, never through the proxy, never the isolation Engine API; an org-bound request never
+ *   uses an alias;
  * - loopback, link-local and cloud metadata addresses are refused whatever the allowances
  *   (loopback allowed only under `net.allowInsecureLoopback`);
  * - redirects are never followed: `redirect: "manual"` returns the 3xx response, otherwise a 3xx
@@ -66,10 +88,32 @@ export function createExtensionNet(
   return {
     async fetch(url, init, opts) {
       const orgId = opts?.orgId;
-      const net = deps.config.get().net;
+      const cfg = deps.config.get();
+      const net = cfg.net;
       const exemptions = orgId
         ? await deps.allowances.policyFor(orgId)
         : { allowPrivateHosts: [], trustedOrigins: [] };
+      let alias: (PrivateEndpointMatch & NonNullable<NetPolicy["privateEndpoint"]>) | undefined;
+      try {
+        const match =
+          orgId === undefined
+            ? matchPrivateEndpoint(
+                net.privateEndpoints ?? {},
+                deps.plugin,
+                url,
+                init?.method ?? "GET",
+                init?.headers,
+              )
+            : undefined;
+        if (match !== undefined) {
+          alias = {
+            ...match,
+            ...aliasNetPolicy(match, cfg.extensionHost?.isolation?.engineUrl),
+          };
+        }
+      } catch (e) {
+        throw refusal(e, orgId);
+      }
       const policy: NetPolicy = {
         allowInsecureLoopback: net.allowInsecureLoopback,
         allowPrivateHosts: exemptions.allowPrivateHosts,
@@ -77,7 +121,18 @@ export function createExtensionNet(
         ...(net.httpsProxy !== undefined && {
           proxy: { url: net.httpsProxy, noProxy: net.noProxy },
         }),
-        extension: { privateHint: orgId ? ORG_PRIVATE_HINT : NO_ORG_PRIVATE_HINT },
+        extension: orgId
+          ? { privateHint: ORG_PRIVATE_HINT }
+          : {
+              privateHint: noOrgPrivateHint(url, deps.plugin),
+              insecureHint: noOrgPrivateHint(url, deps.plugin),
+            },
+        ...(alias !== undefined && {
+          privateEndpoint: {
+            origin: alias.origin,
+            allowLoopback: alias.allowLoopback,
+          },
+        }),
       };
       const signal = init?.signal ? AbortSignal.any([deps.signal, init.signal]) : deps.signal;
       try {
@@ -86,15 +141,21 @@ export function createExtensionNet(
           ...deps.seams,
         });
       } catch (e) {
-        if (!(e instanceof NetDeniedError)) throw e;
-        deps.log.warn("ctx.net.fetch refused a request", {
-          plugin: deps.plugin,
-          orgId: orgId ?? null,
-          host: e.host,
-          code: e.code,
-        });
-        throw new SdkNetDeniedError(e.code, e.host, e.message, e.status);
+        throw refusal(e, orgId, alias?.alias);
       }
     },
   };
+
+  /** A kernel refusal logged and turned into the SDK's error; anything else passes through. */
+  function refusal(e: unknown, orgId: string | undefined, alias?: string): unknown {
+    if (!(e instanceof NetDeniedError)) return e;
+    deps.log.warn("ctx.net.fetch refused a request", {
+      plugin: deps.plugin,
+      orgId: orgId ?? null,
+      host: e.host,
+      code: e.code,
+      ...(alias !== undefined && { privateEndpoint: alias }),
+    });
+    return new SdkNetDeniedError(e.code, e.host, e.message, e.status);
+  }
 }

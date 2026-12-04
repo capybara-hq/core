@@ -5,7 +5,6 @@ import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { recordHistoryExport } from "../../scripts/export-0210-history.js";
 import { AgentDefinitionSchema } from "../../src/agents/definition.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
@@ -18,6 +17,7 @@ import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { PW, runConfig, session, startKernel } from "../helpers/runs.js";
 import { backfillHistoricalEventOwners } from "./fixtures/event-ownership.js";
+import { recordHistoryExport } from "./fixtures/history-export-receipt.js";
 
 const historyMigration = "0210_normalize_conversation_history.sql";
 const migration = "0211_pre_release_cleanup.sql";

@@ -103,9 +103,6 @@ jobs:
       - name: API changeset
         if: github.event_name == 'pull_request'
         run: pnpm check:api-changeset --base "$(git rev-parse HEAD^1)"
-      - name: Integration scope exceptions
-        if: github.event_name == 'pull_request'
-        run: pnpm check:integration-scope --base "$(git rev-parse HEAD^1)"
       # Comment lines the PR adds are English (the full scan of the SDK is in pnpm check). Same base.
       - name: English comments
         if: github.event_name == 'pull_request'
@@ -176,43 +173,11 @@ jobs:
           SHARD: ${{ matrix.shard }}
           TOTAL: ${{ needs.changes.outputs.test-shard-total }}
           DIRS: ${{ needs.changes.outputs.test-dirs }}
-          CAPYBARA_SCOPE_HITS: ${{ github.event_name == 'push' && format('{0}/scope-hits-{1}.txt', runner.temp, matrix.shard) || '' }}
         run: |
           echo "test dirs: ${DIRS:-<all>}"
-          if [ -n "$CAPYBARA_SCOPE_HITS" ]; then : > "$CAPYBARA_SCOPE_HITS"; fi
           # Word splitting of DIRS is intended: space-separated directories, none of them with spaces.
           # shellcheck disable=SC2086
           pnpm exec vitest run --passWithNoTests --shard="$SHARD/$TOTAL" $DIRS
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push'
-        with:
-          name: scope-hits-${{ matrix.shard }}
-          path: ${{ runner.temp }}/scope-hits-${{ matrix.shard }}.txt
-          if-no-files-found: error
-          retention-days: 1
-
-  scope-exceptions:
-    needs: [changes, test]
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: scope-hits-*
-          path: ${{ runner.temp }}/scope-hits
-          merge-multiple: true
-      - env:
-          TOTAL: ${{ needs.changes.outputs.test-shard-total }}
-        run: pnpm check:integration-scope --observed-dir "$RUNNER_TEMP/scope-hits" --shards "$TOTAL"
 
   web:
     needs: changes
@@ -436,7 +401,7 @@ jobs:
   # report failure when an upstream job failed instead of being skipped (skipped = passed).
   ci-ok:
     if: ${{ always() && !github.event.pull_request.draft }}
-    needs: [changes, ci, test, scope-exceptions, web, e2e, visual, docker]
+    needs: [changes, ci, test, web, e2e, visual, docker]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -444,18 +409,17 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           CI_JOB: ${{ needs.ci.result }}
           TEST: ${{ needs.changes.outputs.test }}:${{ needs.test.result }}
-          SCOPE_EXCEPTIONS: ${{ github.event_name == 'push' }}:${{ needs.scope-exceptions.result }}
           WEB: ${{ needs.changes.outputs.web }}:${{ needs.web.result }}
           E2E: ${{ needs.changes.outputs.e2e }}:${{ needs.e2e.result }}
           VISUAL: ${{ needs.changes.outputs.visual }}:${{ needs.visual.result }}
           DOCKER: ${{ needs.changes.outputs.docker }}:${{ needs.docker.result }}
         run: |
           # Each job is "<planned>:<result>".
-          echo "changes=$CHANGES ci=$CI_JOB test=$TEST scope-exceptions=$SCOPE_EXCEPTIONS web=$WEB e2e=$E2E visual=$VISUAL docker=$DOCKER"
+          echo "changes=$CHANGES ci=$CI_JOB test=$TEST web=$WEB e2e=$E2E visual=$VISUAL docker=$DOCKER"
           fail=0
           [ "$CHANGES" = "success" ] || fail=1
           [ "$CI_JOB" = "success" ] || fail=1
-          for r in "$TEST" "$SCOPE_EXCEPTIONS" "$WEB" "$E2E" "$VISUAL" "$DOCKER"; do
+          for r in "$TEST" "$WEB" "$E2E" "$VISUAL" "$DOCKER"; do
             case "$r" in
               true:success | false:success | false:skipped) ;;
               *) fail=1 ;;

@@ -141,6 +141,15 @@ export function isLoopbackOrUnspecifiedAddress(ip: string): boolean {
   return inTable(ip, loopbackOrUnspecified);
 }
 
+const loopbackOnly = new BlockList();
+loopbackOnly.addSubnet("127.0.0.0", 8, "ipv4");
+loopbackOnly.addAddress("::1", "ipv6");
+
+/** Loopback only (`127.0.0.0/8`, `::1`, embedded forms included), never unspecified. */
+export function isLoopbackAddress(ip: string): boolean {
+  return inTable(ip, loopbackOnly);
+}
+
 /** A hostname normalized for comparison: lower case, no IPv6 brackets, no trailing dots. */
 export function normalizeHost(host: string): string {
   let h = host.trim().toLowerCase();
@@ -182,7 +191,18 @@ export type NetPolicy = {
    * `allowPrivateHosts` match subdomains (never the apex), and a refused private address says
    * `privateHint` (where such an endpoint is allowed) instead of the marketplace hint.
    */
-  extension?: { privateHint: string };
+  extension?: {
+    privateHint: string;
+    /** Appended to a refused plain-http URL (a request made outside an org: the alias to add). */
+    insecureHint?: string;
+  };
+  /**
+   * A `net.privateEndpoints` alias admitted this extension request (`private-endpoints.ts`): a
+   * request to exactly `origin` may resolve to private addresses (link-local and metadata stay
+   * refused; loopback only with `allowLoopback`), may use plain http when the origin is http, and
+   * never uses the egress proxy.
+   */
+  privateEndpoint?: { origin: string; allowLoopback: boolean };
 };
 
 export type LookupFn = (host: string) => Promise<{ address: string; family: number }[]>;
@@ -349,14 +369,22 @@ export async function resolvePublic(
     if (addrs.length === 0) throw new NetDeniedError("net.dns_failed", h, `Cannot resolve ${h}.`);
   }
   const ex = exemptions(h, policy, origin);
+  // a private endpoint alias exempts exactly its origin (see NetPolicy.privateEndpoint)
+  const alias =
+    policy.privateEndpoint !== undefined && origin === policy.privateEndpoint.origin
+      ? policy.privateEndpoint
+      : undefined;
   // extension requests never reach the kernel's own host, whatever the exemptions
   const ownHost = (a: string) =>
     policy.extension !== undefined &&
     !policy.allowInsecureLoopback &&
+    !(alias?.allowLoopback === true && isLoopbackAddress(a)) &&
     isLoopbackOrUnspecifiedAddress(a);
   const refused = (a: string) =>
     isForbiddenAddress(a) &&
-    (isLinkLocalAddress(a) || ownHost(a) || (!ex.all && !allowedBy(ex.cidrs, a)));
+    (isLinkLocalAddress(a) ||
+      ownHost(a) ||
+      (alias === undefined && !ex.all && !allowedBy(ex.cidrs, a)));
   if (addrs.some(refused)) {
     const hint =
       policy.extension?.privateHint ??

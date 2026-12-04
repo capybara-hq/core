@@ -4,6 +4,7 @@ import { createWriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  type CapacityConfig,
   closeKernelApp,
   createDb,
   createLogger,
@@ -129,6 +130,8 @@ export async function startArm(opts: {
   replicas: number;
   infra: Infra;
   workDir: string;
+  /** `extensionHost.capacity` of every replica (only the isolated arm reads it). */
+  capacity?: CapacityConfig;
 }): Promise<Arm> {
   const { kind, infra } = opts;
   if (kind === "isolated" && !infra.isolation) {
@@ -169,6 +172,7 @@ export async function startArm(opts: {
           db: prepared,
           extensionHost: {
             dir: join(opts.workDir, `cache-${kind}-${index}`),
+            ...(opts.capacity && { capacity: opts.capacity }),
             ...(kind === "isolated" &&
               isolation && {
                 isolation: {

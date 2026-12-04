@@ -17,6 +17,6 @@ creates `capybara_provisioner` (`CREATEROLE NOINHERIT`, its own validator, passw
 `capybara.bootstrap_provisioner_password` / `CAPYBARA_DB_PROVISIONER_PASSWORD`); on 15 it keeps
 preparing only the owner, runtime and extension logins and refuses a provisioner. It revokes
 `CONNECT` on the database from PUBLIC with explicit grants to the Capybara roles, and gives the
-runtime login SELECT only on `capybara.database_mode`. Migration 0238
+runtime login SELECT only on `capybara.database_mode`. Migration 0239
 adds `extension_db_logins` and `extension_data_purges`; `capybara secrets rewrap` also rewraps the
 sealed extension database passwords.

@@ -1,6 +1,7 @@
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import type { CapacityConfig } from "@capybara-hq/kernel";
 import { parseDuration } from "./profile.js";
 import { profileNamed } from "./profiles/index.js";
 import { renderMarkdown } from "./report.js";
@@ -15,6 +16,8 @@ const USAGE = `Usage: pnpm --filter @capybara-hq/testing isolation-load [options
   --out <dir>         report directory (default: a new directory under the system temp dir)
   --seed <n>          schedule seed (default 1)
   --control-only      run only the in-process arm (hosts without the isolation profile)
+  --capacity <json>   extensionHost.capacity of the isolated arm, e.g. '{"preset":"large"}' or
+                      '{"callsPerLane":16,"servingLanes":8}' (default: none, the standard preset)
 
 Exit status: 0 when the run completed or was skipped (budget misses are advisory), 1 when the
 harness failed to produce data, 2 on a usage error. See src/isolation-load/README.md.`;
@@ -27,6 +30,7 @@ interface CliOptions {
   coldBursts?: number;
   seed?: number;
   controlOnly: boolean;
+  capacity?: CapacityConfig;
 }
 
 /** Parses the arguments; throws on a usage error, returns undefined for --help. */
@@ -41,6 +45,7 @@ export function parseCli(argv: string[]): CliOptions | undefined {
       out: { type: "string" },
       seed: { type: "string" },
       "control-only": { type: "boolean", default: false },
+      capacity: { type: "string" },
       help: { type: "boolean", default: false },
     },
   });
@@ -52,6 +57,19 @@ export function parseCli(argv: string[]): CliOptions | undefined {
   }
   const seed = values.seed === undefined ? undefined : Number(values.seed);
   if (seed !== undefined && !Number.isInteger(seed)) throw new Error("--seed must be an integer");
+  let capacity: CapacityConfig | undefined;
+  if (values.capacity !== undefined) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(values.capacity);
+    } catch {
+      throw new Error("--capacity must be a JSON object");
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new Error("--capacity must be a JSON object");
+    }
+    capacity = parsed as CapacityConfig;
+  }
   return {
     profile: profileNamed(values.profile),
     controlOnly: values["control-only"],
@@ -60,6 +78,7 @@ export function parseCli(argv: string[]): CliOptions | undefined {
     ...(values.warmup !== undefined && { warmupMs: parseDuration(values.warmup) }),
     ...(coldBursts !== undefined && { coldBursts }),
     ...(seed !== undefined && { seed }),
+    ...(capacity !== undefined && { capacity }),
   };
 }
 

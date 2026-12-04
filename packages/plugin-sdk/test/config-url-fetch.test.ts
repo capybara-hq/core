@@ -25,14 +25,20 @@ describe("configUrlFetch", () => {
     ["equal", "https://h/v1", "https://h/v1"],
     ["trailing slashes ignored", "https://h/v1/", "https://h/v1"],
     ["in a platform list", "https://h/v1", ["https://a/", "https://h/v1/"]],
-  ])("keeps the global fetch for the platform URL (%s)", async (_n, url, platform) => {
-    const g = stubGlobal();
-    const { net, calls } = fakeNet();
-    const f = configUrlFetch(net, { url, platform, orgId: "o1" });
-    await f("https://h/v1/x");
-    expect(g).toHaveBeenCalledTimes(1);
-    expect(calls).toHaveLength(0);
-  });
+  ])(
+    "routes the platform URL through net.fetch without the orgId (%s)",
+    async (_n, url, platform) => {
+      const g = stubGlobal();
+      const { net, calls } = fakeNet();
+      const init = { method: "POST" };
+      const f = configUrlFetch(net, { url, platform, orgId: "o1" });
+      await f("https://h/v1/x", init);
+      // never the global fetch: the platform's network rules (and its private endpoint aliases)
+      // apply because the request carries no org
+      expect(g).not.toHaveBeenCalled();
+      expect(calls).toEqual([["https://h/v1/x", init, {}]]);
+    },
+  );
 
   it.each([
     ["different path", "https://h/v1/x", "https://h/v1"],

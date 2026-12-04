@@ -1000,6 +1000,65 @@ describe("what the profile never decides", () => {
     expect(await approvalsOf(child)).toEqual([]);
   });
 
+  it("an organization rule on Agent governs sub-agent dispatch: ask is a fixed ask, deny refuses", async () => {
+    const agentId = await createAgent({
+      subagents: {
+        inline: [{ name: "helper", description: "Helps.", instructions: "You are helper." }],
+      },
+    });
+    const dispatch = { description: "Help", prompt: "child-go", subagent_type: "helper" };
+    const children = async (root: string) =>
+      db
+        .selectFrom("conversations")
+        .select("id")
+        .where("parent_conversation_id", "=", root)
+        .execute();
+    scriptRules([
+      { when: { systemIncludes: CHILD }, reply: { text: "child done" } },
+      {
+        when: { lastUserIncludes: "org-agent", assistantTurns: 0 },
+        reply: { toolCalls: [{ name: "Agent", input: dispatch }] },
+      },
+      { when: { assistantTurns: 1 }, reply: { text: "done" } },
+    ]);
+
+    // ask: Full access does not approve it, and nothing is dispatched before a human approves once
+    await db
+      .insertInto("org_tool_policies")
+      .values({ org_id: orgId, tool_key: "Agent", policy: "ask", unattended_policy: "allow" })
+      .execute();
+    const asked = await start(agentId, "org-agent ask", "full-access");
+    const ask = await pendingApproval(asked);
+    expect(ask).toMatchObject({ tool_key: "Agent", scopes: ["once"] });
+    expect(await decisionsOf(asked)).toEqual([]);
+    expect(await children(asked)).toEqual([]);
+    expect((await decide(ask.id, { decision: "approve", scope: "once" })).statusCode).toBe(200);
+    await waitFor(
+      async () => (await children(asked))[0],
+      30_000,
+      "the sub-agent's conversation after the approval",
+    );
+    await settled(asked);
+
+    // deny: an org deny turns the tool off in the organization, so the call is refused as
+    // unavailable and no sub-agent conversation exists
+    await db
+      .updateTable("org_tool_policies")
+      .set({ policy: "deny" })
+      .where("org_id", "=", orgId)
+      .where("tool_key", "=", "Agent")
+      .execute();
+    const denied = await start(agentId, "org-agent deny", "full-access");
+    await settled(denied);
+    expect(await approvalsOf(denied)).toEqual([]);
+    expect(await children(denied)).toEqual([]);
+    const [result] = await resultsOf(denied);
+    expect(result?.payload).toMatchObject({
+      isError: true,
+      content: 'Tool "Agent" is unavailable: Tool Agent is turned off in this organization.',
+    });
+  });
+
   it("a sub-agent of a root on Approve for me: its review's usage lands in its own conversation", async () => {
     const agentId = await createAgent({
       subagents: {

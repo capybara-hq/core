@@ -34,6 +34,7 @@ import {
   MCP_TOKEN,
   type OrgEnv,
   resetOrgCatalog,
+  scopeQueueIdle,
   seedPlugin,
   setBuiltin,
   setPolicy,
@@ -1436,7 +1437,9 @@ describe("platform plugin update: template connectors (plugin pages spec §5.2.3
       templates: { gh: {} },
     });
     await installIn(env.orgId, item);
-    // org2 is on the list but has no install yet (it waited for its connector input before)
+    // Drain the install's scope work before setScope writes the scope and org list separately.
+    await waitFor(() => scopeQueueIdle(env), 30_000, "the initial install's scope work to settle");
+    // The fixture adds Beta to the list without scheduling its install before the preview.
     await setScope(env, item, "named", [env.orgId, org2]);
     const first = await previewOk(item, "1.1.0");
     expect(first.scopeInstalls).toEqual([{ orgId: org2, orgName: "Beta" }]);

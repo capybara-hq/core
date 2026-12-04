@@ -49,6 +49,24 @@ describe("parseSandboxPermissionSupport", () => {
     ).toBe("the OS sandbox is not installed");
   });
 
+  it("keeps the connection's project reach facts and refuses any other shape", () => {
+    const projectReach = { owner: "paths", enforces: false };
+    const parsed = parseSandboxPermissionSupport({ ...operationSupport(), projectReach });
+    expect(parsed.projectReach).toEqual(projectReach);
+    expect(Object.isFrozen(parsed.projectReach)).toBe(true);
+    expect(parseSandboxPermissionSupport(operationSupport())).not.toHaveProperty("projectReach");
+    for (const bad of [
+      { owner: "everywhere", enforces: false },
+      { owner: "paths" },
+      { owner: "paths", enforces: "yes" },
+      { owner: "paths", enforces: true, ceiling: "workspace" },
+      "paths",
+    ])
+      expect(() =>
+        parseSandboxPermissionSupport({ ...operationSupport(), projectReach: bad }),
+      ).toThrow(DeviceProtocolError);
+  });
+
   it("keeps limitedBy naming the owner for a closed crossing only", () => {
     const closed = {
       ...operationSupport(),

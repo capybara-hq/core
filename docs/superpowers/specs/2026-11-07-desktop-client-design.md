@@ -440,9 +440,9 @@ changes):
 |---|---|---|---|
 | Unreachable | Discovery fails to connect (DNS, refused, timeout 10 s) | 连接不上 <host>。检查地址是否拼错，或者网络、VPN 是否已连接。 | 重试 |
 | Not a Capybara deployment | `/api/v1/meta` answers 404, non-JSON or a body that is not the meta shape | 这个地址不是 Capybara 平台。确认组织给你的地址是否正确。 | 继续 |
-| Too old | The meta shape lacks `features.appSignIn` | 这个平台的版本太旧，还不支持桌面端登录。请联系平台管理员升级。 | 继续 |
+| Too old | The meta shape lacks `features.appSignIn` | 这个平台的版本太旧，还不支持桌面端登录。请联系超级管理员升级。 | 继续 |
 | Not https | `http://` to anything but loopback (normalization refuses it before any request) | 只能连接 https 地址（本机 localhost 除外）。 | 继续 |
-| Invalid certificate | The TLS handshake fails a certificate check (`net::ERR_CERT_*`) | 证书无效，无法安全连接到 <host>。请联系平台管理员。 | 重试 |
+| Invalid certificate | The TLS handshake fails a certificate check (`net::ERR_CERT_*`) | 证书无效，无法安全连接到 <host>。请联系超级管理员。 | 重试 |
 
 **Sign-in stage** (page 2's layout with an alert box above the primary button, 「换一个地址」
 below it):
@@ -451,8 +451,8 @@ below it):
 |---|---|---|---|
 | Timeout | No callback within the attempt's 10 minutes | 登录超时了（10 分钟内没有完成）。重新开始一次就好。 | 重新登录 |
 | Cancelled in the browser | Callback `error=access_denied` | 你在浏览器里取消了登录。 | 重新登录 |
-| App sign-in not allowed | Before opening the browser: `features.appSignIn` false, or the app's redirect URI missing from `appRedirectUris` (§6.2); after: the exchange answers `app_auth.unavailable` or `app_auth.redirect_uri_invalid` | 这个平台还没有允许桌面端登录。请联系平台管理员开启。 | 重试 |
-| Account unusable | The exchange answers `auth.account_disabled` | 这个账号无法登录 <平台名称>：可能已被停用，或不在任何组织里。换个账号登录，或联系平台管理员。 | 换个账号登录 |
+| App sign-in not allowed | Before opening the browser: `features.appSignIn` false, or the app's redirect URI missing from `appRedirectUris` (§6.2); after: the exchange answers `app_auth.unavailable` or `app_auth.redirect_uri_invalid` | 这个平台还没有允许桌面端登录。请联系超级管理员开启。 | 重试 |
+| Account unusable | The exchange answers `auth.account_disabled` | 这个账号无法登录 <平台名称>：可能已被停用，或不在任何组织里。换个账号登录，或联系超级管理员。 | 换个账号登录 |
 | Link invalid or used | The exchange answers `app_auth.code_invalid`, or a callback arrives for a `state` this app no longer holds while the small window waits for the same issuer | 这个登录链接已经失效或用过了。从这里重新开始登录。 | 重新登录 |
 
 Any other failure (the exchange times out, an unexpected status) uses the link-invalid copy. An

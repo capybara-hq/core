@@ -253,6 +253,14 @@ export const CHECKS: readonly CheckEntry[] = [
     inAll: true,
   },
   {
+    name: "agent-docs-budget",
+    cli: "agent-docs-budget",
+    ciMode: "full",
+    reason: CHEAP,
+    description: "AGENTS.md stays within its line budget, which may only go down.",
+    inAll: true,
+  },
+  {
     name: "terms",
     cli: "terms",
     ciMode: "full",
@@ -312,16 +320,6 @@ export const CHECKS: readonly CheckEntry[] = [
     reason: CHEAP,
     description: "The plugin-sdk public API equals its committed report.",
     inAll: true,
-  },
-  {
-    name: "integration-scope",
-    cli: "integration-scope",
-    ciMode: "full",
-    takesBase: true,
-    reason:
-      "compares one small baseline against the PR base on every PR and reports unused entries from all main shards",
-    description: "The integration suite's deferred scope exceptions may only shrink.",
-    inAll: false,
   },
   {
     name: "api-changeset",

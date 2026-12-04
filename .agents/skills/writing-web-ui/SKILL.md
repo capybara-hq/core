@@ -10,6 +10,39 @@ The visual source is the **reference set** in `docs/design/reference/` (one PNG 
 
 Tokens: `docs/design/tokens.json` is the source; `pnpm gen:tokens` writes `tokens.css` / `tokens.ts` (never edit them), `pnpm check:tokens` checks them. Sizes are steps of the spec §2.5 scales; a container picks the density step (`density="dense" | "default" | "prominent"`, or `DensityContext`), pages never pick sizes.
 
+## Rules from AGENTS.md
+
+AGENTS.md keeps one line per rule below and points here; this is the full text a change in this area must keep and a reviewer applies.
+
+- **Web UI:** page = template + design components; apps/web writes no styles; every read is a
+  TanStack Query `defineQuery`, every write `useAppMutation`; thin server `page.tsx` + client
+  `view.tsx`; pages never read the size class (`web-ui-size-branch`); a structure that differs per
+  class lives in a design template or component through `ClassForms`; one box is enough: never a
+  box inside a box (`web-ui-box-in-box` and the jsdom guard `findNestedBoxes`, both in
+  [tools/checks/README.md](../../../tools/checks/README.md)); form sections stand in two columns only
+  when the page has three or more, which the template decides from its count (no page prop;
+  sections are siblings, `assertSectionGroups` throws in dev and tests otherwise)
+  (`pnpm check:web-ui`); a DataTable that reads more than one page passes `paging` (Pagination
+  from 600 up, infinite scroll below), never load-more, and its page and filters live in the URL;
+  object lists and feeds keep load-more (`web-ui-load-more`, `web-ui-table-load-more`); inbox,
+  request and capability queries also refresh from the account invalidation stream
+  (`useInvalidationStream`, one per browser per org); they stay `live` as the fallback; the new
+  conversation is the workspace home at `/` (the setup layout while the org is not ready; `/chat`
+  redirects there permanently with its query, maintainer decision 2026-11-07), a conversation is
+  `/chat/<id>`; Plugins management (`/plugins/**`) is org admin only, gated in the view and in the
+  route-table prefetch, and `/admin/plugins/**` (the Extension tab holds an extension's deployment
+  state, permissions and config) super admin only the same way; the platform nav has four groups.
+- **Mobile and shells:** layout follows size classes by window width only (compact < 600, medium
+  600–840, expanded ≥ 841), adapted in design templates and the shell, never in pages
+  (`design-breakpoint`); control sizes take the mobile sizes at compact whatever the pointer, or
+  on a touch device at any width (one `MOBILE_SIZE_QUERY` in the design tokens, no separate mobile
+  components); a control with text pads wider than it is tall; native shells are detected only
+  through `window.capybaraShell` capabilities, never the user agent (`web-shell-access`);
+  dangerous shell capabilities are confirmed by the shell in UI the page cannot draw or click
+  (desktop: a shell-owned window); pages never call `useNative()`; overlays are design
+  primitives (`web-ui-overlay-primitive`).
+  [mobile layout](../../../docs/superpowers/specs/2026-11-19-mobile-layout-design.md)
+
 ## Core rules
 
 **Page = template + design components.** `apps/web` writes no styles: no `className`, `style`, `.css` or color literals; lay out with `Stack` / `Grid` / `Card` / `Text`, and colors come only from design tokens. When a component is missing, add it to the design package first (see "Adding a component or template" below); don't improvise one in a page.

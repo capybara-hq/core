@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
@@ -298,12 +299,19 @@ it("uses cached permissive settings across replicas and evicts them on an org se
   const check = (api: TestKernel) =>
     withOrgScope(orgId, () => api.app.get(ModelBudgetAdmission).check(orgId));
   await check(apiA);
-  const dbAccess = vi.spyOn(apiB.app.get(KernelDb), "db", "get");
+  // Worker jobs on replica B share this getter. Count only this admission call's accesses.
+  const checkingAdmission = new AsyncLocalStorage<true>();
+  const dbAccess = vi.fn();
+  const replicaDb = apiB.app.get(KernelDb);
+  const dbGetter = vi.spyOn(replicaDb, "db", "get").mockImplementation(() => {
+    if (checkingAdmission.getStore()) dbAccess();
+    return Reflect.get(KernelDb.prototype, "db", replicaDb);
+  });
   try {
-    await check(apiB);
+    await checkingAdmission.run(true, () => check(apiB));
     expect(dbAccess).not.toHaveBeenCalled();
   } finally {
-    dbAccess.mockRestore();
+    dbGetter.mockRestore();
   }
 
   const update = await owner({
