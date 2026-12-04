@@ -769,13 +769,9 @@ describe("deploying the extension at confirm", () => {
     expect(restored[0]?.detail).toMatchObject({ restoredVersion: "1.0.0" });
   });
 
-  it("a second provider of a single-provider point (sandbox) is installed disabled, and the result says why", async () => {
-    const first = await imported(
-      await lifePkg({ name: "sbx-one", version: "1.0.0", provides: ["config-source@1"] }),
-    );
-    expect(first.deploy).toMatchObject({ name: "sbx-one", result: "enabled" });
+  it("a second provider of a single-provider point is installed disabled, and the result says why", async () => {
     const second = await imported(
-      await lifePkg({ name: "sbx-two", version: "1.0.0", provides: ["config-source@1"] }),
+      await lifePkg({ name: "sbx-two", version: "1.0.0", provides: ["object-store@1"] }),
     );
     expect(second.deploy).toEqual({
       name: "sbx-two",
@@ -785,10 +781,10 @@ describe("deploying the extension at confirm", () => {
       result: "installed",
       code: "extension.single_provider_enabled",
       message:
-        "Only one extension may provide config-source@1; disable sbx-one first, then enable sbx-two",
+        "Only one extension may provide object-store@1; disable fake-object-store first, then enable sbx-two",
       singleProvider: {
-        extensionPoint: "config-source@1",
-        enabled: { name: "sbx-one", displayName: null },
+        extensionPoint: "object-store@1",
+        enabled: { name: "fake-object-store", displayName: null },
       },
     });
     expect(
@@ -797,10 +793,7 @@ describe("deploying the extension at confirm", () => {
         .select(["name", "desired_state"])
         .orderBy("name")
         .execute(),
-    ).toEqual([
-      { name: "sbx-one", desired_state: "enabled" },
-      { name: "sbx-two", desired_state: "disabled" },
-    ]);
+    ).toEqual([{ name: "sbx-two", desired_state: "disabled" }]);
   });
 
   it("an older version than the deployed one: recorded in the catalog only, the deployment keeps v2 (ruling H)", async () => {

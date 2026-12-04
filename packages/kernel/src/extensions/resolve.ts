@@ -52,8 +52,7 @@ export function parseProviderConflict(
 }
 
 /**
- * The single-provider extension points (`sandbox`, `object-store`, `secret-store`,
- * `config-source`; `EXTENSION_POINT_CARDINALITY`) among `provides`, sorted (the lock order).
+ * The single-provider extension points among `provides`, sorted in lock order.
  */
 export function singlePointsOf(provides: readonly string[]): string[] {
   return [
@@ -112,10 +111,10 @@ export class ExtensionResolveError extends Error {
 }
 
 /**
- * 校验 sdk 范围、依赖满足度、单选能力唯一性与无环，返回按依赖拓扑排序后的列表（同层保持输入顺序）。
- * `requires` 缺提供方报错；`optional` 缺提供方不报错，但存在的提供方与 `requires` 一样参与排序与环检测。
- * 声明了 `permissions.storage` 的插件隐含依赖 `object-store@1`（中转能力，不能 `requires`）：提供方排在它前面；
- * 缺提供方不在这里报错，由权限闸门把它列为 pending（见 approvals.ts）。
+ * Validate SDK ranges, dependencies, single-provider cardinality and cycles, then preserve input
+ * order within each dependency level. An absent required provider is an error. An optional provider
+ * participates in ordering and cycle detection when present. Storage permission implies ordering
+ * after the object-store provider. The approval gate marks missing storage providers pending.
  */
 export function resolveExtensions(
   manifests: ExtensionManifest[],

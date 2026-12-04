@@ -83,7 +83,6 @@ describe("trigger-source@1", () => {
     expect(EXTENSION_POINTS["trigger-source"]).toMatchObject({
       majors: [1],
       cardinality: "multi",
-      brokered: true,
       orgScoped: true,
     });
   });

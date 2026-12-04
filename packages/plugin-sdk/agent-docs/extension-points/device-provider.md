@@ -5,7 +5,7 @@
 - Provides devices (an instance plus kept files) agents run commands in: containers, microVMs, connected machines.
 - Providers: several
 - Enabled per org: yes
-- Brokered by the platform: yes (extensions use it only through `ctx`)
+- The kernel resolves and invokes implementations.
 <!-- /generated -->
 
 Contract: DeviceProvider (`device-provider.ts`)

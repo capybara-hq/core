@@ -4,7 +4,7 @@ The full repository map and the package dependency rules. [AGENTS.md](../AGENTS.
 
 ## Terms
 
-Terms (renamed 2026-10-24, see `docs/superpowers/specs/2026-10-22-package-ecosystem-design.md` §1): a **plugin** is the install and distribution unit (a bundle of an extension, connector templates and skills; the packages under `plugins/*` of `capybara-hq/plugins` and core's `plugins/model-fake`, npm `@capybara-hq/plugin-*`); an **extension** is the executable code inside a plugin (`defineExtension`, `ctx`, the permission manifest, approval); an **extension point** is a versioned contract an extension provides or consumes (`channel@1`); the **catalog** is what a deployment has imported for orgs to install; a **marketplace** is a manifest listing importable plugins; "app" means only an external app calling the kernel over HTTP. Data locations keep their old names (`plugin_<name>` schemas, `plugins/<plugin>/<orgId>/` storage keys, `/plugin-ui`, `/plugins/<name>/…` routes).
+Terms (renamed 2026-10-24, see `docs/superpowers/specs/2026-10-22-package-ecosystem-design.md` §1): a **plugin** is the install and distribution unit (a bundle of an extension, connector templates and skills; the packages under `plugins/*` of `capybara-hq/plugins` and core's `plugins/model-fake`, npm `@capybara-hq/plugin-*`); an **extension** is the executable code inside a plugin (`defineExtension`, `ctx`, the permission manifest, approval); an **extension point** is a versioned contract an extension implements (`channel@1`); the **catalog** is what a deployment has imported for orgs to install; a **marketplace** is a manifest listing importable plugins; "app" means only an external app calling the kernel over HTTP. Data locations keep their old names (`plugin_<name>` schemas, `plugins/<plugin>/<orgId>/` storage keys, `/plugin-ui`, `/plugins/<name>/…` routes).
 
 In the first isolation release, trusted bootstrap and official marketplace revisions run in the kernel. The extension host admits
 third-party code only through the Linux supervisor under `packages/kernel/src/extensions/isolated`.
@@ -16,10 +16,10 @@ providers stay on the trusted path. [Extension isolation design](superpowers/spe
 The [next permission model](superpowers/specs/2026-12-04-extension-permission-model-design.md)
 uses purpose-backed revision approval for every publisher. The kernel owns routes and verified
 context, runs compatible extensions in isolation and requires explicit full access for a
-capability the boundary cannot serve. Startup configuration and secret custody belong to the
-kernel. The target removes the unused `config-source@1` and `secret-store@1` points.
-A future Vault or KMS integration is a built-in kernel backend.
+capability the boundary cannot serve.
 
+The kernel resolves and invokes all extension points. It owns startup configuration and secret
+custody, including any future built-in Vault or KMS backend.
 
 Extension points that feed the model: `context@1` (`packages/plugin-sdk/src/context.ts`) lets an extension add text to the model's context at run start; the kernel records it as a `plugin_context` event (`runtime/context/plugin-context.ts`, called by `runtime/plugin-context.service.ts`). Tools can be limited to conversation sources (`ToolSpec.sources`), and the lifecycle hooks `org.member_removed`, `agent.deleted` and `org.deleted` are delivered durably (`extensions/lifecycle-hooks.ts`).
 

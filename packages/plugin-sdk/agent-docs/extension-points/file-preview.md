@@ -5,7 +5,7 @@
 - Renders previews of files of given types: conversation files, shared files and skill files.
 - Providers: several
 - Enabled per org: yes
-- Brokered by the platform: no
+- The kernel resolves and invokes implementations.
 <!-- /generated -->
 
 Contract: FilePreviewProvider (`file-preview.ts`)

@@ -167,7 +167,7 @@ export class ExtensionPermissionError extends Error {
   }
 }
 
-/** The consumed extension point is unavailable (not installed, not enabled, or not enabled in that org). */
+/** A kernel capability has no available provider. */
 export class ExtensionPointUnavailableError extends Error {
   constructor(message: string) {
     super(message);

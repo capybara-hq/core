@@ -316,12 +316,10 @@ provider's engine serves its device operations, with no access to the isolation 
 Engine or arbitrary private hosts. Raw sockets, processes and equivalent unbrokered behavior
 require disclosed full access.
 
-Remove `config-source@1` and `secret-store@1` from the SDK, registry, schemas, tooling and
-documentation. Neither has a kernel consumer. Kernel startup configuration comes from the kernel
+Kernel startup configuration comes from the kernel
 file, environment and built-in Nacos source. Secret custody and namespace enforcement belong to
 the kernel. PostgreSQL envelope encryption remains the default. A future Vault or KMS integration
 is a configurable kernel backend with a kernel-managed bootstrap credential, rotation and audit.
-Remove the unused declarations directly before 0.1.0 and keep applied migrations immutable.
 [Point registry](../../../packages/plugin-sdk/src/extension-point.ts),
 [configuration sources](../../../packages/kernel/src/config/sources.ts),
 [kernel secret custody](../../../packages/kernel/src/ctx/secrets.ts)
@@ -337,8 +335,7 @@ when declared, current and needed by the invocation.
 
 ## Isolated extension points and what they see
 
-Every point is kernel-brokered. Remove extension-side `ctx.extensionPoints.get` and `list` from
-the SDK. There is no official consumer. `requires` is for startup ordering only and conveys
+Every point is kernel-brokered. `requires` is for lifecycle ordering only and conveys
 no invocation authority. Kernel services resolve point implementations and supply the scoped
 envelope. State each provider's inherent access in the review even in isolation.
 

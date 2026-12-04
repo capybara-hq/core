@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { ExtensionPointUnavailableError, staticManifestOf } from "@capybara-hq/plugin-sdk";
+import { staticManifestOf } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
@@ -176,13 +176,10 @@ describe("插件撤销：每一种登记", () => {
     expect(firstCtx?.signal.aborted).toBe(true);
     // 旧 ctx 不能再登记
     await expect(firstCtx?.bus.subscribe("ping", () => {})).rejects.toThrow();
-    // optional 依赖方在本副本重新加载：取 everything 的能力抛 ExtensionPointUnavailableError
+    // Optional dependencies still reload on provider lifecycle changes.
     expect(consumer.setups).toBe(2);
     const consumerCtx = consumer.ctxs[1];
-    expect(() => consumerCtx?.extensionPoints.get("counter@1", "everything")).toThrow(
-      ExtensionPointUnavailableError,
-    );
-    expect(consumer.seen[1]).toEqual([]);
+    expect(consumerCtx).not.toHaveProperty("extensionPoints");
 
     // ---- 重新加载 ----
     const second = await h.reload("everything");
@@ -201,7 +198,7 @@ describe("插件撤销：每一种登记", () => {
     await waitFor(() => probe.messages.length === 1, "bus message");
     expect(probe.messages).toEqual([{ hi: 1 }]);
     expect(consumer.setups).toBe(3);
-    expect(consumer.ctxs[2]?.extensionPoints.get("counter@1", "everything")).toMatchObject({
+    expect(h.get("counter@1", "everything")).toMatchObject({
       from: "everything",
     });
   });
@@ -333,11 +330,7 @@ describe("插件撤销：每一种登记", () => {
     const setupsBefore = probe.setups;
     const deps0 = {
       kernel: deps,
-      extensionPointAccess: {
-        providers: () => [],
-        enabledPlugins: async () => new Set<string>(),
-        configOk: async () => true,
-      },
+      objectStore: () => undefined,
       nextGeneration: () => 7,
     };
     const input = {

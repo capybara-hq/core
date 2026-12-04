@@ -6,7 +6,6 @@ describe("EXTENSION_POINTS selection", () => {
     const want = {
       majors: [1],
       cardinality: "multi",
-      brokered: true,
       orgScoped: true,
       selection: "org-default",
     };
@@ -38,7 +37,6 @@ describe("device-provider@1", () => {
     expect(EXTENSION_POINTS["device-provider"]).toMatchObject({
       majors: [1],
       cardinality: "multi",
-      brokered: true,
       orgScoped: true,
     });
     expect(EXTENSION_POINTS.sandbox).toBeUndefined();
@@ -51,7 +49,6 @@ describe("conversation-target@1", () => {
     expect(EXTENSION_POINTS["conversation-target"]).toMatchObject({
       majors: [1],
       cardinality: "multi",
-      brokered: true,
       orgScoped: true,
     });
     expect(EXTENSION_POINTS["conversation-target"]?.selection).toBeUndefined();

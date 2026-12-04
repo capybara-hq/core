@@ -10,7 +10,6 @@ function mount(c: ExtensionContext): void {
 
 function deeper(ctx: ExtensionContext): void {
   void ctx.secrets.get("org", "token");
-  void ctx.extensionPoints.get<unknown>("counter@1");
 }
 
 export default defineExtension({
@@ -29,6 +28,5 @@ export default defineExtension({
     const alias = ctx;
     mount(alias);
     deeper(ctx);
-    void ctx.extensionPoints.list("model-provider@2");
   },
 });

@@ -5,7 +5,7 @@
 - Searches the web for the WebSearch tool; each org picks a default provider.
 - Providers: several; each org chooses its default
 - Enabled per org: yes
-- Brokered by the platform: yes (extensions use it only through `ctx`)
+- The kernel resolves and invokes implementations.
 <!-- /generated -->
 
 Contract: WebSearchProvider (`web.ts`)

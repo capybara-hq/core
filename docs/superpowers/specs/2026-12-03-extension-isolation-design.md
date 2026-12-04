@@ -165,7 +165,7 @@ comes through a dependency. Periodic reconciliation and grant expiry cover misse
 | `net`, `storage`, `models`, `secrets` | Permission-checked broker methods for net, model purposes and scoped storage. Stream bytes under credit. No raw presigned storage URL access or arbitrary secret-store enumeration. Disable `ctx.secrets` in this tier initially. |
 | `tools`, `ui`, `setup`, `hooks` | Tools, schema views/actions/queries, read-only setup checks and observe hooks. No client bundles, embeds or policy-hook registrations. Observe hooks keep the existing bounded/drop behavior. |
 | `triggers`, `inbox`, `outbox`, `agents`, `conversations`, `people` | Existing permission and authority checks through RPC. Durable effects use the contract below. |
-| `provide`, `extensionPoints` | Explicit per-point codecs and allowlist. Initial point surface is `trigger-source@1`. Model-provider streaming has a defined protocol below and remains disabled for this tier. Other points, dynamic HTTP routes, `devices`, `dialIn` and `deviceAccess` require a separate reviewed contract. Unsupported declarations fail before activation. |
+| `provide` | Explicit per-point codecs and allowlist. Initial point surface is `trigger-source@1`. Model-provider streaming has a defined protocol below and remains disabled for this tier. Other points, dynamic HTTP routes, `devices`, `dialIn` and `deviceAccess` require a separate reviewed contract. Unsupported declarations fail before activation. |
 
 The table records the first release's surface. The
 [permission model](2026-12-04-extension-permission-model-design.md#isolated-extension-points-and-what-they-see)

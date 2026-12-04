@@ -56,7 +56,6 @@ describe("extension point refs", () => {
     const want = {
       majors: [1],
       cardinality: "multi",
-      brokered: true,
       orgScoped: true,
       selection: "org-default",
     };

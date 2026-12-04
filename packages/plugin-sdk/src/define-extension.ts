@@ -26,11 +26,9 @@ export interface ExtensionManifest {
   version: string;
   sdk: string;
   provides: ExtensionPointRef[];
+  /** Required provider points for lifecycle ordering. This grants no access to a provider. */
   requires?: ExtensionPointRef[];
-  /**
-   * Optional dependencies: when missing the plugin still loads, and decides at runtime through
-   * ctx.extensionPoints.
-   */
+  /** Optional provider points for lifecycle ordering. Missing providers do not block loading. */
   optional?: ExtensionPointRef[];
   /** Permission manifest (governance, not a sandbox). */
   permissions?: ExtensionPermissions;
@@ -99,12 +97,7 @@ const NAME_RE = EXTENSION_NAME_RE;
  */
 const RESERVED_NAMES: ReadonlySet<string> = new Set(["kernel"]);
 
-function checkRefs(
-  label: string,
-  refs: readonly string[],
-  fail: (m: string) => never,
-  forbidBrokered = false,
-): void {
+function checkRefs(label: string, refs: readonly string[], fail: (m: string) => never): void {
   for (const ref of refs) {
     let name: string;
     try {
@@ -114,11 +107,6 @@ function checkRefs(
     }
     if (!Object.hasOwn(EXTENSION_POINTS, name)) {
       fail(`${label} entry "${ref}" references unregistered extension point "${name}"`);
-    }
-    if (forbidBrokered && EXTENSION_POINTS[name]?.brokered) {
-      fail(
-        `${label} entry "${ref}" is a brokered extension point and is used through the platform`,
-      );
     }
   }
 }
@@ -159,8 +147,8 @@ export function defineExtension(input: ExtensionDefinition): ExtensionManifest {
   const requires = refs("requires", m.requires ?? []);
   const optional = refs("optional", m.optional ?? []);
   checkRefs("provides", provides, fail);
-  checkRefs("requires", requires, fail, true);
-  checkRefs("optional", optional, fail, true);
+  checkRefs("requires", requires, fail);
+  checkRefs("optional", optional, fail);
   for (const r of requires) {
     if (provides.includes(r))
       fail(`field "requires" entry "${r}" is also provided by the same plugin`);

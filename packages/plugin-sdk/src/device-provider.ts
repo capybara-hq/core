@@ -1,6 +1,6 @@
 /**
  * Device provider contract `device-provider@1`: a multi, brokered, org-scoped extension point
- * (extensions may not `requires` it; the kernel's `SandboxService` consumes it). The provider implements only the
+ * (only the kernel's `SandboxService` consumes it; `requires` orders loading and grants no access). The provider implements only the
  * primitives below; the kernel builds `glob` / `grep` / `edit` from `exec` plus `readFile` /
  * `writeFile`.
  *

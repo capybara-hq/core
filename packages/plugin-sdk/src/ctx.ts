@@ -528,31 +528,6 @@ export interface ExtensionContext {
     register(spec: ToolSpec, handler: ToolHandler, opts?: { watch?: ToolWatcher }): void;
   };
   /**
-   * Consume extension points provided by other extensions: only non-brokered refs declared in the
-   * manifest's `requires` / `optional`. Without `orgId` it is the deployment-level view and returns
-   * synchronously; with `orgId` it returns a Promise, and orgScoped extension points (such as
-   * `channel`, `directory`) are filtered by that org's enablement (queried every time, not cached);
-   * with `orgId`, a provider whose effective config is not valid in that org is excluded too;
-   * `get` rejects with `ExtensionPointUnavailableError` when the provider is not enabled in that
-   * org or its config is not valid there.
-   * When there is no provider, `get` throws `ExtensionPointUnavailableError` and `list` returns an
-   * empty list.
-   */
-  extensionPoints: {
-    /** `provider` may be omitted for a single-select extension point; required for multi-select. */
-    get<T>(ref: ExtensionPointRef, provider?: string): T;
-    get<T>(
-      ref: ExtensionPointRef,
-      provider: string | undefined,
-      opts: { orgId: string },
-    ): Promise<T>;
-    list<T>(ref: ExtensionPointRef): { plugin: string; impl: T }[];
-    list<T>(
-      ref: ExtensionPointRef,
-      opts: { orgId: string },
-    ): Promise<{ plugin: string; impl: T }[]>;
-  };
-  /**
    * Runtime of UI contributions (manifest `ui` + `permissions.ui`):
    * - `view` / `action`: can be registered only during `setup`; the id is the contribution id of
    *   the kind-view entry in the manifest;

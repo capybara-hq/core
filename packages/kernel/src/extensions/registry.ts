@@ -1,4 +1,5 @@
 import {
+  EXTENSION_POINTS,
   type ExtensionManifest,
   type ExtensionPointRef,
   parseExtensionPoint,
@@ -103,6 +104,9 @@ export class ExtensionRegistry {
    * 实时取自注册表：调用方不要缓存实现对象（插件撤销 / 升级后旧实现不再有效）。
    */
   list(extensionPointName: string): ExtensionPointEntry[] {
+    if (!Object.hasOwn(EXTENSION_POINTS, extensionPointName)) {
+      throw new Error(`unknown extension point: ${extensionPointName}`);
+    }
     const out: ExtensionPointEntry[] = [];
     const tracked = TRACKED_EXTENSION_POINTS[extensionPointName];
     for (const i of this.instances.values()) {

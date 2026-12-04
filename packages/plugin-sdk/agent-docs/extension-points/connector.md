@@ -5,7 +5,7 @@
 - Speaks one protocol (MCP, OpenAPI) to external systems and exposes their tools to agents.
 - Providers: several
 - Enabled per org: no
-- Brokered by the platform: yes (extensions use it only through `ctx`)
+- The kernel resolves and invokes implementations.
 <!-- /generated -->
 
 Contract: Connector (`connector.ts`)

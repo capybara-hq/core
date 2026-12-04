@@ -9,8 +9,8 @@ Status: Draft for maintainer review. Tracks [#1196](https://github.com/capybara-
 
 The [2026-12-04 extension permission model](2026-12-04-extension-permission-model-design.md) supersedes the
 publisher-based tier selection and the infrastructure-provider exclusions below. The target
-removes `config-source@1` and `secret-store@1` from the point registry. Configuration and secret
-custody belong to the kernel, and `object-store@1` has a planned isolated provider contract.
+keeps configuration and secret custody in the kernel and defines a planned isolated provider
+contract for `object-store@1`.
 
 ## Goals and non-goals
 
@@ -35,7 +35,7 @@ extension's database role:
 
 **Non-goals:**
 - Replacing the in-process tier for platform-trusted bootstrap/core infrastructure plugins
-  (`config-source@1`, `secret-store@1`, `object-store@1`).
+  (`object-store@1`).
 - Changing the `@capybara-hq/plugin-sdk` author-facing API (`defineExtension`, `ctx`): existing
   plugins that follow the multi-replica discipline should move between tiers with zero or minimal
   code changes.
@@ -49,7 +49,7 @@ extension's database role:
 
 | Tier | Where it runs | PostgreSQL login | Trust model | Intended plugins |
 | --- | --- | --- | --- | --- |
-| **Tier 1: In-process** | Inside kernel replicas (`api`, `worker`, `gateway`) | Shared `capybara_extensions` (Batch 3 D3) | Platform-trusted; full process access | Bootstrap & infrastructure plugins (`config-source@1`, `secret-store@1`, `object-store@1`), latency-critical platform plugins approved for in-process |
+| **Tier 1: In-process** | Inside kernel replicas (`api`, `worker`, `gateway`) | Shared `capybara_extensions` (Batch 3 D3) | Platform-trusted; full process access | Bootstrap & infrastructure plugins (`object-store@1`), latency-critical platform plugins approved for in-process |
 | **Tier 2: Out-of-process** | Dedicated worker process per extension under extension host supervisor | Dedicated `capybara_ext_<id>` role owning only `plugin_<name>` | Untrusted code; isolated memory, env, and DB schema; kernel enforces all `ctx` capabilities | Third-party, community, and org-scoped plugins; official plugins that do not require Tier 1 |
 
 A plugin's tier is a **deployment governance decision**, not a self-declared bypass:
@@ -147,7 +147,7 @@ credentials**. Provisioning runs through a separate privileged boundary:
      or delegated to an external operator/Vault DB secrets engine in managed deployments).
    - Creates `capybara_ext_<hash>` with a freshly generated high-entropy password, creates
      `plugin_<name>` owned by it, and installs the schema's per-plugin RLS predicate helper.
-   - Seals the credential with the kernel keyring (or external `secret-store@1`) and records its
+   - Seals the credential with the kernel keyring and records its
      version in `extension_db_identities`.
 2. **Tier migration (Batch 3 -> Batch 4):** when an existing extension moves from shared
    `capybara_extensions` to a dedicated login, the provisioner runs Batch 3's validated
@@ -196,7 +196,6 @@ envelope:
 | `ctx.ui` (`view`, `action`, `query`, `invalidate`, `verifyEmbedToken`) | Kernel -> worker RPC for `view`/`action`/`query`; worker -> kernel RPC for `invalidate`/`verifyEmbedToken` | Kernel enforces `UI_LIMITS` byte caps and org/slot authorization before returning to web clients. |
 | `ctx.tools`, `ctx.setup.check`, `ctx.hooks` | Kernel -> worker RPC | Kernel enforces tool policies, timeouts, output archiving, redaction, and fail-closed policy hooks. |
 | `ctx.deviceAccess`, `ctx.dialIn`, `ctx.devices` | RPC to kernel | Kernel enforces owner-only device access, loopback/site-access grants, and command review. |
-| `ctx.extensionPoints` | RPC to kernel | Kernel brokers non-brokered `requires`/`optional` calls; Tier 2 extensions never receive direct JS object references to another extension. |
 | `ctx.config` | Pushed by kernel on load and on hot-config updates | Worker getter returns the latest validated snapshot; non-hot changes trigger worker reload. |
 
 ---
@@ -247,9 +246,6 @@ and `ctx.hooks` falls into one of three categories for Batch 4:
 
 ### 1. Tier 1 only (must stay in-process)
 
-- **`config-source@1`**: runs during kernel bootstrap before the extension host exists.
-- **`secret-store@1`**: resolves master/connector secrets on the critical path; moving it out of
-  process would create a circular credential dependency.
 - **`object-store@1`**: high-throughput binary blob streaming and presigning on the core storage
   path; remains Tier 1 unless a dedicated streaming sidecar is introduced later.
 

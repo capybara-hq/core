@@ -5,7 +5,7 @@
 - Signs people in through an external identity provider (SSO).
 - Providers: several
 - Enabled per org: no
-- Brokered by the platform: no
+- The kernel resolves and invokes implementations.
 <!-- /generated -->
 
 Contract: IdentitySource (`identity.ts`)

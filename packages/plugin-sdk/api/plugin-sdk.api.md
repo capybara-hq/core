@@ -1979,22 +1979,6 @@ export interface ExtensionContext {
     deviceAccess: DeviceAccessCtx;
     devices: DevicesCtx;
     dialIn: DialInChannel;
-    extensionPoints: {
-        get<T>(ref: ExtensionPointRef, provider?: string): T;
-        get<T>(ref: ExtensionPointRef, provider: string | undefined, opts: {
-            orgId: string;
-        }): Promise<T>;
-        list<T>(ref: ExtensionPointRef): {
-            plugin: string;
-            impl: T;
-        }[];
-        list<T>(ref: ExtensionPointRef, opts: {
-            orgId: string;
-        }): Promise<{
-            plugin: string;
-            impl: T;
-        }[]>;
-    };
     hooks: {
         on<K extends AvailableHook>(mount: K, handler: HookHandler<K>, opts: HookOptions): void;
     };
@@ -2304,7 +2288,6 @@ export type ExtensionPointDeclarations = PermissionDeclaration<ExtensionPointRef
 
 // @public
 export interface ExtensionPointInfo {
-    brokered: boolean;
     cardinality: Cardinality;
     description: string;
     majors: readonly number[];

@@ -1,6 +1,6 @@
 /**
  * Object storage contract `object-store@1`: a single-select, brokered extension point (extensions
- * may not `requires` it; they use it through `ctx.storage`). The provider implements
+ * use it only through `ctx.storage`; `requires` orders loading and grants no access). The provider implements
  * {@link ObjectStore}; the `ctx.storage` an extension gets ({@link ExtensionStorage}) is wrapped by
  * the kernel: every method takes a leading `orgId`, and keys get the prefix
  * `plugins/<extension name>/<orgId>/`.

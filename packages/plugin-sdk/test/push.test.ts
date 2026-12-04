@@ -34,7 +34,6 @@ describe("push-provider@1", () => {
     expect(EXTENSION_POINTS["push-provider"]).toMatchObject({
       majors: [1],
       cardinality: "multi",
-      brokered: true,
       orgScoped: false,
     });
   });

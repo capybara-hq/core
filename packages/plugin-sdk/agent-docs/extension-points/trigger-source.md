@@ -5,7 +5,7 @@
 - Declares the events an extension emits and which people may see their subjects.
 - Providers: several
 - Enabled per org: yes
-- Brokered by the platform: yes (extensions use it only through `ctx`)
+- The kernel resolves and invokes implementations.
 <!-- /generated -->
 
 Contract: TriggerSource (`trigger-source.ts`), with `ctx.triggers` (`triggers.ts`)
