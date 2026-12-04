@@ -11,6 +11,7 @@ import type { ExtensionEffectKeys } from "../../ctx/durable-keys.js";
 import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
 import { ISOLATED_MODEL_RESULT_BYTES } from "./child-protocol.js";
 import type { BrokerCall, Invocation } from "./lanes.js";
+import type { CallLabels, IsolationObserver, StreamKind } from "./metrics.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 
 function refuse(): never {
@@ -63,10 +64,41 @@ interface Reader {
   reading: boolean;
 }
 
+function callLabels(scope: Invocation): CallLabels {
+  return {
+    laneClass: scope.mode === "setupCheck" ? "control" : "standard",
+    mode: scope.mode,
+    role: scope.role ?? "none",
+    orgId: scope.orgId,
+  };
+}
+
 class Handles {
   private readonly owners = new WeakMap<Invocation, Map<string, unknown>>();
 
-  add<T>(scope: Invocation, value: T, close: () => Promise<unknown> | undefined): string {
+  constructor(private readonly observer?: IsolationObserver | undefined) {}
+
+  /** `stream`: the kind of byte stream the handle is, for the open streams gauge. */
+  add<T>(
+    scope: Invocation,
+    value: T,
+    release: () => Promise<unknown> | undefined,
+    stream?: StreamKind,
+  ): string {
+    let close = release;
+    if (stream && this.observer) {
+      const observer = this.observer;
+      const labels = callLabels(scope);
+      let open = true;
+      observer.streamOpened(labels, stream);
+      close = () => {
+        if (open) {
+          open = false;
+          observer.streamClosed(labels, stream);
+        }
+        return release();
+      };
+    }
     let entries = this.owners.get(scope);
     if (!entries) {
       entries = new Map();
@@ -161,6 +193,8 @@ export interface BrokerOptions {
   current: () => boolean;
   network: (url: URL, orgId?: string) => Promise<boolean>;
   redactLog?: (message: string, config: unknown) => string;
+  /** Metrics (streams, frames) and usage counters (ctx.net bytes) of the revision. */
+  observer?: IsolationObserver | undefined;
 }
 
 /** The only route from an isolated process to kernel services. Authority comes from the live call. */
@@ -168,9 +202,10 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
   const { ctx } = options;
   const loggedAt = new Map<string | undefined, number>();
   let modelRequests = 0;
-  const readers = new Handles();
+  const { observer } = options;
+  const readers = new Handles(observer);
   const leases = new Handles();
-  const uploads = new Handles();
+  const uploads = new Handles(observer);
   type Upload = {
     writer: WritableStreamDefaultWriter<Uint8Array>;
     result: ReturnType<ExtensionContext["storage"]["put"]>;
@@ -189,9 +224,13 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       if (typeof method !== "function") return refuse();
       return Reflect.apply(method, api, args);
     };
-  const openReader = (scope: Invocation, body: ReadableStream<Uint8Array>) => {
+  const openReader = (
+    scope: Invocation,
+    body: ReadableStream<Uint8Array>,
+    kind: "net" | "storage",
+  ) => {
     const reader = body.getReader();
-    return readers.add<Reader>(scope, { reader, reading: false }, () => reader.cancel());
+    return readers.add<Reader>(scope, { reader, reading: false }, () => reader.cancel(), kind);
   };
   const modelResult = async (run: () => Promise<unknown>, scope: Invocation) => {
     if (modelRequests >= 2) throw new IsolatedRpcError("overloaded");
@@ -220,13 +259,18 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       }).getReader();
       return {
         bytes: size,
-        stream: readers.add<Reader>(scope, { reader, reading: false }, async () => {
-          try {
-            await reader.cancel();
-          } finally {
-            release();
-          }
-        }),
+        stream: readers.add<Reader>(
+          scope,
+          { reader, reading: false },
+          async () => {
+            try {
+              await reader.cancel();
+            } finally {
+              release();
+            }
+          },
+          "models",
+        ),
       };
     } catch (error) {
       release();
@@ -243,6 +287,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     const url = new URL(string(urlValue));
     if (!(await options.network(url, org)) || !isCurrent(signal)) return refuse();
     const init = requestInit.parse(initValue);
+    if (init.body !== undefined) observer?.netBytesOut(org, Buffer.byteLength(init.body, "base64"));
     return ctx.net.fetch(
       url.href,
       {
@@ -380,7 +425,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         ...record(opts ?? {}),
         signal,
       });
-      return found && { head: found.head, stream: openReader(scope, found.body) };
+      return found && { head: found.head, stream: openReader(scope, found.body, "storage") };
     },
     "storage.openPut": ([supplied, key, opts], org, scope, signal) => {
       own(org, supplied);
@@ -398,7 +443,12 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         signal,
       });
       void result.catch(() => {});
-      return uploads.add<Upload>(scope, { writer, result, writing: false }, () => writer.abort());
+      return uploads.add<Upload>(
+        scope,
+        { writer, result, writing: false },
+        () => writer.abort(),
+        "upload",
+      );
     },
     "storage.write": async ([id, chunk], _org, scope) => {
       const upload = uploads.get<Upload>(scope, id);
@@ -408,6 +458,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       upload.writing = true;
       try {
         await upload.writer.write(chunk);
+        observer?.streamFrame(callLabels(scope), "upload");
       } finally {
         upload.writing = false;
       }
@@ -431,30 +482,36 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     "lock.renew": ([id], _org, scope) => leases.get<Lease>(scope, id).renew(),
     "lock.release": ([id], _org, scope) => leases.close(scope, id),
   };
-  const read: Dispatch = async ([id], _org, scope) => {
-    const stream = readers.get<Reader>(scope, id);
-    if (stream.reading) return refuse();
-    stream.reading = true;
-    try {
-      if (stream.remainder === undefined) {
-        const next = await stream.reader.read();
-        if (next.done) {
-          await readers.close(scope, id);
-          return { done: true };
+  const read =
+    (kind: "net" | "storage" | "models"): Dispatch =>
+    async ([id], org, scope) => {
+      const stream = readers.get<Reader>(scope, id);
+      if (stream.reading) return refuse();
+      stream.reading = true;
+      try {
+        if (stream.remainder === undefined) {
+          const next = await stream.reader.read();
+          if (next.done) {
+            await readers.close(scope, id);
+            return { done: true };
+          }
+          stream.remainder = next.value;
         }
-        stream.remainder = next.value;
+        const chunk = stream.remainder.subarray(0, CHUNK_BYTES);
+        stream.remainder =
+          stream.remainder.length > CHUNK_BYTES
+            ? stream.remainder.subarray(CHUNK_BYTES)
+            : undefined;
+        observer?.streamFrame(callLabels(scope), kind);
+        if (kind === "net") observer?.netBytesIn(org, chunk.length);
+        return new RpcByteChunk({ done: false }, chunk);
+      } finally {
+        stream.reading = false;
       }
-      const chunk = stream.remainder.subarray(0, CHUNK_BYTES);
-      stream.remainder =
-        stream.remainder.length > CHUNK_BYTES ? stream.remainder.subarray(CHUNK_BYTES) : undefined;
-      return new RpcByteChunk({ done: false }, chunk);
-    } finally {
-      stream.reading = false;
-    }
-  };
-  dispatch["net.read"] = read;
-  dispatch["storage.read"] = read;
-  dispatch["models.read"] = read;
+    };
+  dispatch["net.read"] = read("net");
+  dispatch["storage.read"] = read("storage");
+  dispatch["models.read"] = read("models");
   dispatch["models.close"] = ([id], _org, scope) => readers.close(scope, id);
   dispatch["net.close"] = ([id], _org, scope) => readers.close(scope, id);
   dispatch["storage.close"] = ([id], _org, scope) => readers.close(scope, id);
@@ -514,7 +571,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         status: response.status,
         statusText: response.statusText,
         headers: [...response.headers],
-        ...(response.body && { stream: openReader(scope, response.body) }),
+        ...(response.body && { stream: openReader(scope, response.body, "net") }),
       };
     }
     // The scope was checked before dispatch. Reporting a completed write as refused can cause

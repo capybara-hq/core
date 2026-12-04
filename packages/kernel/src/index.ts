@@ -31,6 +31,13 @@ export {
   samePublisher,
 } from "./catalog/provenance.js";
 export { gatewayReplicasKey } from "./channels/supervisor.js";
+export {
+  CAPACITY_PRESETS,
+  type CapacityConfig,
+  type CapacityPreset,
+  type IsolatedCapacity,
+  resolveCapacity,
+} from "./config/capacity-presets.js";
 export { envName, renderConfigDocs } from "./config/docs.js";
 export { envOverrides } from "./config/env.js";
 export { type ConfigField, changedPaths, configFields, secretValues } from "./config/fields.js";

@@ -27,6 +27,10 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
     deterministic id.
   - Periodic kernel jobs are `@LockedCron` / `@LockedInterval` (once per tick across replicas), and
     they and every queue consumer are provided only under `WorkerModule`.
+  - A replica-local timer may flush that replica's own in-process counters (metrics, usage) when
+    the flush is idempotent, bounded, stops on shutdown, and loses at most a stated window. Shared
+    periodic work stays `@LockedCron` / `@LockedInterval` under `WorkerModule`. Example: the
+    isolated usage flush (`extensions/isolated/usage.ts`), whose module comment states all four.
   - Writes run in `@Transactional()` methods. Work that must follow the commit is an outbox row
     written in the same transaction (`OutboxService.add`); `afterCommit` is only for hints whose loss
     is harmless (bus publishes for SSE, cache evictions). An external call whose effect must match a

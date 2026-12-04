@@ -68,6 +68,7 @@ boundary and the `device` edge are checked automatically (`pnpm check:deps`); th
   `// org-filter: deployment-wide …` marker (`check:org-filter`).
 - Delayed and one-off work is a BullMQ job with a deterministic id (no `:` in queue names or ids);
   periodic jobs are `@LockedCron` / `@LockedInterval`; both are provided only under `WorkerModule`.
+  A replica-local timer may flush only its own counters (idempotent, bounded, stopped on shutdown).
 - Writes run in `@Transactional()`; work owed after the commit is an outbox row in the same
   transaction (`afterCommit` only for harmless hints); external calls write their intent first;
   locks are `LockService` / `@WithLock`, never inside a transaction; extension writes owe kernel

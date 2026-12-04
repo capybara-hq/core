@@ -5,8 +5,10 @@ The acceptance harness of the [isolation capacity design](../../../../docs/super
 today's per-lane PostgreSQL gate) and compares each value with the D3 budgets. Plan task 1.1d
 built the `ci` profile and the hook for the `full` profile.
 
-Today's isolated host limits are the baseline: no capacity change (C2, C3) has landed yet, so the
-harness measures what exists.
+The isolated arm runs with `extensionHost.capacity` (plan task 1.2c): by default nothing is set,
+which is the `standard` preset, equal to the isolated host's limits before presets existed.
+`--capacity` passes a preset or explicit fields to compare. No lane-model change (C2, C3) has
+landed yet, so the harness measures what exists.
 
 ## Running it
 
@@ -23,6 +25,7 @@ pnpm --filter @capybara-hq/testing isolation-load --profile ci --duration 60s --
 | `--out` | a new temp directory | Where `report.json`, `report.md`, `samples-<arm>.jsonl` and `logs/` go |
 | `--seed` | 1 | Seed of the schedule and the Zipf draws |
 | `--control-only` | off | Run only the in-process arm, for harness work on hosts without the isolation profile |
+| `--capacity` | none (`standard`) | `extensionHost.capacity` of the isolated arm as JSON, e.g. `'{"preset":"large"}'` or `'{"servingLanes":8,"callsPerLane":16}'`; the report names the config and the limits it resolved to |
 
 A run takes about twice the steady duration plus start-up: the in-process control arm runs first,
 then the isolated arm runs on fresh replicas with the same schedule.
@@ -87,16 +90,22 @@ summary). Added overhead is the isolated percentile minus the in-process percent
 | --- | --- |
 | Added warm p50/p95/p99 | Successful warm member connector calls, by arm (`overhead.warm`). Model and channel too, under `overhead.byWorkload` |
 | Added cold-grant p50/p95/p99 | The cold probe bursts (`overhead.cold`) |
-| Queue time | Issue to the fixture handler's first line. The sandbox shares the host's wall clock, so this covers grant check, admission wait, lane start and transport |
-| Saturation | The harness's in-flight counts per replica and workload, set against today's lane key (one serving lane per role, mode and org) and 8 calls per lane: utilization, in-flight per lane, waiters |
-| Cold-wait ratio | Calls during whose dispatch the dedicated Engine started a sandbox (an upper bound) |
-| Lane starts | The Engine's container create to start (a lower bound: staging, attach and `initialize` excluded) |
-| Rejections | Failed calls by reason: the isolated RPC error code (`overloaded`, `refused`, …) or the error name |
+| Dispatch | Issue to the fixture handler's first line, in both arms. The sandbox shares the host's wall clock, so this covers grant check, admission wait, lane start and transport; the report subtracts the arms |
+| Queue time | `capybara.isolation.queue_seconds`: admission wait for a serving lane, plus `call_overhead_seconds` (kernel-side time before the frame reaches the lane, warm and cold) |
+| Saturation | `capybara.isolation.lanes` (by state) and `lane_utilization` per plugin, sampled every second |
+| Cold-wait ratio | `capybara.isolation.cold_wait` over calls admitted to a serving lane |
+| Lane starts | `capybara.isolation.lane_starts` by reason and `lane_start_seconds` (admission to `initialize` returning), with lane exits (`lane_exits`) and failed starts (`lane_start_failures`) by reason, from the arm's start (warm-up included, where lanes start) to the end of the steady window |
+| Rejections | `capybara.isolation.rejections` by reason (`queue_full`, `deadline`, `call_limit`, `preflight_limit`, `crash_backoff`; a lane's refused broker callbacks: `callback_budget`, `callback_limit`); the failed calls by error code as the harness saw them are listed too |
 | Resources | Harness process CPU and RSS (both replicas, driver and fake servers), PostgreSQL backends of the arm's database by login, and sandbox count, memory and CPU from the Engine |
 | Revocation | See below |
 
-The isolated host's §7 metrics land with task 1.2c. Until then every value is measured by the
-harness, and the report says so under "How this was measured".
+Queue time, saturation, lane starts, cold-wait and rejections come from the isolated host's own §7
+metrics. The arms' replicas run in the harness process, so the harness installs an in-memory
+OpenTelemetry reader as the global meter provider before any kernel starts and samples it every
+second (`host-metrics.ts`): counters and histograms are the difference across the steady window,
+gauges the samples inside it, summed over the arm's replicas; histogram percentiles are bucket
+upper bounds. Added overhead stays a harness measurement, because it compares the two arms. The
+report says so under "How this was measured".
 
 Budgets (D3): warm p95 ≤ 5 ms and p99 ≤ 10 ms, cold p95 ≤ 20 ms and p99 ≤ 40 ms, zero rejections,
 the heavy principal raising other members' p95 by at most 20%, revocation on the sibling replica

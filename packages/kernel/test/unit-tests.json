@@ -66,6 +66,8 @@
   "extensions/isolated-broker.test.ts",
   "extensions/isolated-child.test.ts",
   "extensions/isolated-postgres-gate.test.ts",
+  "extensions/isolated-metrics.test.ts",
+  "extensions/isolated-metrics-prometheus.test.ts",
   "extensions/isolated-lanes.test.ts",
   "extensions/isolated-revision.test.ts",
   "extensions/isolated-rpc.test.ts",
@@ -231,5 +233,6 @@
   "background/stop-failure.test.ts",
   "extensions/execution-realm.test.ts",
   "extensions/review-hash.test.ts",
-  "catalog/publisher-evidence.test.ts"
+  "catalog/publisher-evidence.test.ts",
+  "config/capacity-presets.test.ts"
 ]

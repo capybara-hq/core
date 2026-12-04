@@ -272,12 +272,19 @@ describe("isolated extension RPC", () => {
     const input = new PassThrough();
     const output = new PassThrough();
     const caller = new IsolatedRpcPeer(output, input);
-    const receiver = new IsolatedRpcPeer(input, output, { requestBudget, handle: () => true });
+    const refused: string[] = [];
+    const receiver = new IsolatedRpcPeer(input, output, {
+      requestBudget,
+      handle: () => true,
+      onOverloaded: (cause) => refused.push(cause),
+    });
     peers.push(caller, receiver);
 
     await expect(caller.call("test.first", null)).resolves.toBe(true);
     await expect(caller.call("test.second", null)).rejects.toMatchObject({ code: "overloaded" });
     expect(receiver.closed).toBe(false);
+    // The rejection metrics hear why the request was refused.
+    expect(refused).toEqual(["budget"]);
     now = 1_000;
     await expect(caller.call("test.later", null)).resolves.toBe(true);
   });
