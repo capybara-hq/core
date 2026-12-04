@@ -66,6 +66,8 @@ interface CachedGrant {
   /** When the last successful check started, for the periodic full revalidation backstop. */
   checkedAt: number;
   calls: number;
+  /** Admissions waiting in {@link IsolatedInvocationGrants.issue}: the entry is not idle. */
+  admitting: number;
 }
 
 interface InstanceGrants {
@@ -92,6 +94,7 @@ export interface GrantEpochView {
 /** A grant checked at the current epoch is still rechecked after this long (backstop only). */
 export const GRANT_FULL_REVALIDATION_MS = 5 * 60_000;
 const REVALIDATION_BATCH = 8;
+const IN_FLIGHT_RECHECK_BATCH = 64;
 
 /**
  * Replica-local cache of authority checked against deployment and org state.
@@ -159,15 +162,21 @@ export class IsolatedInvocationGrants {
         epoch: undefined,
         checkedAt: Number.NEGATIVE_INFINITY,
         calls: 0,
+        admitting: 0,
       };
       orgs.set(orgId, entry);
     }
     this.lru.set(entry, { orgs, orgId, entry });
-    for (;;) {
-      const epoch = this.epochs.fresh() ?? (await this.epochs.ensureFresh());
-      if (epoch === undefined || entry.abort.signal.aborted) return undefined;
-      if (this.valid(entry, epoch)) break;
-      if (!(await this.validate(orgs, orgId, entry))) return undefined;
+    entry.admitting += 1;
+    try {
+      for (;;) {
+        const epoch = this.epochs.fresh() ?? (await this.epochs.ensureFresh());
+        if (epoch === undefined || entry.abort.signal.aborted) return undefined;
+        if (this.valid(entry, epoch)) break;
+        if (!(await this.validate(orgs, orgId, entry))) return undefined;
+      }
+    } finally {
+      entry.admitting -= 1;
     }
     const call = new AbortController();
     entry.calls += 1;
@@ -215,13 +224,37 @@ export class IsolatedInvocationGrants {
   }
 
   /**
-   * The grant epoch advanced: some committed change may have revoked any cached grant. Each one is
-   * stale already ({@link valid} compares epochs); recheck the retained ones now so idle lanes and
-   * in-flight calls that lost their grant are closed without waiting for a new admission.
+   * The grant epoch advanced: some committed change may have revoked any cached grant. Every
+   * entry is stale for admission already ({@link valid} compares epochs), so idle entries are
+   * rechecked lazily by their next admission or the periodic reconcile. Entries with calls in
+   * flight are rechecked now, all together, so a call whose grant is gone is aborted quickly;
+   * {@link fenceStale} aborts the ones still unconfirmed at the settle deadline.
    */
-  epochChanged(): Promise<void> {
-    for (const grant of this.retained()) this.rechecks.set(grant.entry, grant);
-    return this.runRechecks();
+  async epochChanged(): Promise<void> {
+    const inFlight = [...this.retained()].filter(({ entry }) => entry.calls > 0);
+    for (let start = 0; start < inFlight.length; start += IN_FLIGHT_RECHECK_BATCH) {
+      await Promise.all(
+        inFlight.slice(start, start + IN_FLIGHT_RECHECK_BATCH).map(({ orgs, orgId, entry }) => {
+          // A check started before the change cannot confirm the new epoch: supersede it.
+          delete entry.pending;
+          return this.validate(orgs, orgId, entry);
+        }),
+      );
+    }
+  }
+
+  /**
+   * The settle deadline after an epoch change: abort calls whose grant was not confirmed at the
+   * current epoch, so no call outlives a revocation by more than the bound. Lanes stay up; the
+   * next admission checks PostgreSQL again.
+   */
+  fenceStale(): void {
+    const epoch = this.epochs.fresh();
+    for (const { orgs, orgId, entry } of [...this.retained()]) {
+      if (entry.calls === 0 || (epoch !== undefined && this.valid(entry, epoch))) continue;
+      this.drop(orgs, orgId, entry);
+      entry.abort.abort();
+    }
   }
 
   /**
@@ -243,7 +276,7 @@ export class IsolatedInvocationGrants {
 
   private evictIdle(): boolean {
     for (const { orgs, orgId, entry } of this.lru.values()) {
-      if (entry.calls !== 0 || entry.pending) continue;
+      if (entry.calls !== 0 || entry.admitting !== 0 || entry.pending) continue;
       this.drop(orgs, orgId, entry);
       entry.abort.abort();
       return true;

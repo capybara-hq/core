@@ -949,6 +949,7 @@ export class ExtensionHost {
             this.log.warn("isolated extension grant revalidation failed", { err }),
           );
       },
+      onSettleDeadline: () => this.isolatedGrants.fenceStale(),
       onExpired: () => {
         this.log.warn("isolated extension grants fenced: the grant epoch could not be read");
         this.isolatedGrants.fenceAll();

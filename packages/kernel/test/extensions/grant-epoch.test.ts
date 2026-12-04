@@ -1,69 +1,89 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GrantEpoch, REVOCATION_BOUND_MS } from "../../src/extensions/grant-epoch.js";
 
+beforeEach(() => {
+  vi.useFakeTimers();
+});
 afterEach(() => {
   vi.useRealTimers();
 });
 
-function epochOf(values: (string | Error)[], maxAgeMs = 3_000) {
-  let clock = 0;
-  const read = vi.fn(async () => {
-    const next = values.length > 1 ? values.shift() : values[0];
-    if (next instanceof Error) throw next;
-    if (next === undefined) throw new Error("No epoch value scripted");
-    return next;
+const never = () => new Promise<string>(() => {});
+
+/** A grant epoch whose reads follow `script` (a value, an error, or a read that never settles). */
+function epochOf(script: (string | Error | typeof never)[], maxAgeMs = 3_000) {
+  const read = vi.fn(() => {
+    const next = script.length > 1 ? script.shift() : script[0];
+    if (next === never) return never();
+    if (next instanceof Error) return Promise.reject(next);
+    if (typeof next !== "string") throw new Error("No epoch value scripted");
+    return Promise.resolve(next);
   });
   const onChange = vi.fn();
+  const onSettleDeadline = vi.fn();
   const onExpired = vi.fn();
   const onFault = vi.fn();
   const epoch = new GrantEpoch({
     read,
     maxAgeMs,
     onChange,
+    onSettleDeadline,
     onExpired,
     onFault,
-    now: () => clock,
+    now: () => Date.now(),
   });
-  return {
-    epoch,
-    read,
-    onChange,
-    onExpired,
-    onFault,
-    advance: (ms: number) => {
-      clock += ms;
-    },
-  };
+  return { epoch, read, onChange, onSettleDeadline, onExpired, onFault };
 }
 
 it("trusts a successful read only for the configured age", async () => {
-  const { epoch, read, advance } = epochOf(["7"]);
+  const { epoch, read } = epochOf(["7"]);
   expect(epoch.fresh()).toBeUndefined();
   await expect(epoch.ensureFresh()).resolves.toBe("7");
-  advance(2_999);
+  vi.advanceTimersByTime(2_999);
   expect(epoch.fresh()).toBe("7");
-  advance(1);
+  vi.advanceTimersByTime(1);
   expect(epoch.fresh()).toBeUndefined();
   await expect(epoch.ensureFresh()).resolves.toBe("7");
   expect(read).toHaveBeenCalledTimes(2);
 });
 
 it("fails closed when the epoch cannot be read", async () => {
-  const { epoch, onFault, advance } = epochOf(["7", new Error("PostgreSQL unavailable")]);
+  const { epoch, onFault } = epochOf(["7", new Error("PostgreSQL unavailable")]);
   await epoch.ensureFresh();
-  advance(3_000);
+  vi.advanceTimersByTime(3_000);
   await expect(epoch.ensureFresh()).resolves.toBeUndefined();
   expect(epoch.fresh()).toBeUndefined();
   expect(onFault).toHaveBeenCalledOnce();
 });
 
-it("reports a changed epoch, not the first read or an unchanged one", async () => {
-  const { epoch, onChange } = epochOf(["7", "7", "8"]);
-  await epoch.refresh();
-  await epoch.refresh();
+it("gives up on a read that never settles after maxAge minus the poll interval", async () => {
+  const { epoch, onFault } = epochOf([never]);
+  const pending = epoch.ensureFresh();
+  let settled: string | undefined | "open" = "open";
+  void pending.then((value) => {
+    settled = value;
+  });
+  await vi.advanceTimersByTimeAsync(1_999);
+  expect(settled).toBe("open");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(settled).toBeUndefined();
+  expect(onFault).toHaveBeenCalledOnce();
+});
+
+it("reports a changed epoch and arms the settle deadline at the bound minus maxAge", async () => {
+  const { epoch, onChange, onSettleDeadline } = epochOf(["7", "7", "8"]);
+  epoch.start();
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(1_000);
   expect(onChange).not.toHaveBeenCalled();
-  await epoch.refresh();
+  await vi.advanceTimersByTimeAsync(1_000);
   expect(onChange).toHaveBeenCalledExactlyOnceWith("8");
+  await vi.advanceTimersByTimeAsync(REVOCATION_BOUND_MS - 3_000 - 1);
+  expect(onSettleDeadline).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(onSettleDeadline).toHaveBeenCalledOnce();
+  epoch.stop();
 });
 
 it("shares one read between concurrent callers", async () => {
@@ -73,38 +93,32 @@ it("shares one read between concurrent callers", async () => {
   expect(read).toHaveBeenCalledOnce();
 });
 
-it("expires once per outage after the revocation bound", async () => {
-  const { epoch, onExpired, advance } = epochOf([
-    "7",
-    new Error("down"),
-    new Error("down"),
-    new Error("down"),
-    "7",
-    new Error("down"),
-  ]);
-  await epoch.refresh();
-  advance(REVOCATION_BOUND_MS - 1);
-  await epoch.refresh();
+it("fences exactly at the revocation bound when reads hang, and keeps polling", async () => {
+  const { epoch, read, onExpired } = epochOf(["7", never]);
+  epoch.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(epoch.fresh()).toBe("7");
+  await vi.advanceTimersByTimeAsync(REVOCATION_BOUND_MS - 1);
   expect(onExpired).not.toHaveBeenCalled();
-  advance(1);
-  await epoch.refresh();
-  await epoch.refresh();
+  // Hung reads time out and the next ticks read again instead of waiting forever.
+  expect(read.mock.calls.length).toBeGreaterThanOrEqual(3);
+  await vi.advanceTimersByTimeAsync(1);
   expect(onExpired).toHaveBeenCalledOnce();
-  await epoch.refresh();
-  advance(REVOCATION_BOUND_MS);
-  await epoch.refresh();
-  expect(onExpired).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(REVOCATION_BOUND_MS);
+  expect(onExpired).toHaveBeenCalledOnce();
+  epoch.stop();
+});
+
+it("re-arms the expiry on each successful read", async () => {
+  const { epoch, onExpired } = epochOf(["7"]);
+  epoch.start();
+  await vi.advanceTimersByTimeAsync(3 * REVOCATION_BOUND_MS);
+  expect(onExpired).not.toHaveBeenCalled();
+  epoch.stop();
 });
 
 it("polls every second once started and stops on stop", async () => {
-  vi.useFakeTimers();
-  const read = vi.fn(async () => "1");
-  const epoch = new GrantEpoch({
-    read,
-    maxAgeMs: 3_000,
-    onChange: () => {},
-    onExpired: () => {},
-  });
+  const { epoch, read } = epochOf(["1"]);
   epoch.start();
   epoch.start();
   await vi.advanceTimersByTimeAsync(0);
@@ -116,8 +130,33 @@ it("polls every second once started and stops on stop", async () => {
   expect(read).toHaveBeenCalledTimes(4);
 });
 
+it("runs its timers outside the context of the call that started polling", async () => {
+  const storage = new AsyncLocalStorage<string>();
+  const seen: (string | undefined)[] = [];
+  const epoch = new GrantEpoch({
+    read: async () => {
+      seen.push(storage.getStore());
+      return "1";
+    },
+    maxAgeMs: 3_000,
+    onChange: () => {},
+    onSettleDeadline: () => {},
+    onExpired: () => {},
+  });
+  storage.run("org scope of the first caller", () => epoch.start());
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(seen.length).toBeGreaterThanOrEqual(2);
+  expect(seen.slice(1)).toEqual(seen.slice(1).map(() => undefined));
+  epoch.stop();
+});
+
 it("refuses a maximum age that is not between the poll interval and the revocation bound", () => {
-  const options = { read: async () => "1", onChange: () => {}, onExpired: () => {} };
+  const options = {
+    read: async () => "1",
+    onChange: () => {},
+    onSettleDeadline: () => {},
+    onExpired: () => {},
+  };
   expect(() => new GrantEpoch({ ...options, maxAgeMs: 1_000 })).toThrow(RangeError);
   expect(() => new GrantEpoch({ ...options, maxAgeMs: REVOCATION_BOUND_MS })).toThrow(RangeError);
 });

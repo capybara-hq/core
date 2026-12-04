@@ -140,25 +140,65 @@ describe("trigger coverage", () => {
         });
     const named = new Set<string>();
     for (const query of queries)
-      for (const match of query.matchAll(/\b(?:from|join)\s+(?:capybara\.)?"?([a-z_]+)"?/gi))
-        if (match[1]) named.add(match[1].toLowerCase());
-    // Common table expressions and keywords are not tables: keep the names the schema has.
-    const tables = (
-      await sql<{ name: string }>`
-        SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'capybara' AND c.relkind IN ('r', 'p')`.execute(raw)
-    ).rows.map((row) => row.name);
-    const read = [...named].filter((name) => tables.includes(name)).sort();
-    const triggered = (
-      await sql<{ name: string }>`
-        SELECT c.relname AS name FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+      for (const match of query.matchAll(
+        /\b(?:from|join)\s+(?:"?capybara"?\.)?"?([a-z_]+)"?|,\s*(?:"?capybara"?\.)?"([a-z_]+)"/gi,
+      )) {
+        const name = match[1] ?? match[2];
+        if (name) named.add(name.toLowerCase());
+      }
+    const relations = (
+      await sql<{ name: string; kind: string }>`
+        SELECT c.relname AS name, c.relkind AS kind FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'capybara'`.execute(raw)
+    ).rows;
+    const kindOf = new Map(relations.map((row) => [row.name, row.kind]));
+    // A view would hide the tables behind it from this guard: the check must read tables only.
+    expect([...named].filter((name) => ["v", "m"].includes(kindOf.get(name) ?? ""))).toEqual([]);
+    // Common table expressions and keywords are not relations: keep the tables the schema has.
+    const read = [...named].filter((name) => ["r", "p"].includes(kindOf.get(name) ?? "")).sort();
+    const triggers = (
+      await sql<{ name: string; type: number; args: string; columns: string[] }>`
+        SELECT c.relname AS name, t.tgtype AS type,
+          coalesce((SELECT array_agg(a.attname::text) FROM pg_attribute a
+            WHERE a.attrelid = t.tgrelid AND a.attnum = ANY(t.tgattr)), '{}'::text[]) AS columns,
+          encode(t.tgargs, 'escape') AS args
+        FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
         WHERE t.tgname = 'grant_epoch'`.execute(raw)
-    ).rows
-      .map((row) => row.name)
-      .sort();
+    ).rows.map((row) => ({
+      ...row,
+      // pg's escape encoding writes each argument followed by a NUL as the four characters \000.
+      args: row.args.split("\\000").filter((arg) => arg !== ""),
+    }));
+    const byTable = new Map(triggers.map((row) => [row.name, row]));
     expect(read).toContain("orgs");
     expect(read).toContain("extension_permission_snapshots");
-    expect(read.filter((name) => !triggered.includes(name))).toEqual([]);
+    expect(read.filter((name) => !byTable.has(name))).toEqual([]);
+    const text = queries.join("\n");
+    for (const table of read) {
+      const trigger = byTable.get(table);
+      if (!trigger) continue;
+      // tgtype bits: 4 INSERT, 8 DELETE, 16 UPDATE (row-level AFTER triggers).
+      expect({
+        table,
+        update: (trigger.type & 16) !== 0,
+        delete: (trigger.type & 8) !== 0,
+      }).toEqual({
+        table,
+        update: true,
+        delete: true,
+      });
+      if (table !== "orgs")
+        expect({ table, insert: (trigger.type & 4) !== 0 }).toEqual({ table, insert: true });
+      // A column the trigger ignores, or a column list restricting UPDATE, is never read.
+      for (const column of [...trigger.args, ...(table === "orgs" ? [] : trigger.columns)])
+        expect({ table, column, read: new RegExp(`"?${column}"?\\b`).test(text) }).toEqual({
+          table,
+          column,
+          read: false,
+        });
+    }
+    // orgs fires on UPDATE OF exactly the columns the check reads.
+    expect(byTable.get("orgs")?.columns).toEqual(["deleted_at"]);
   });
 });
 
@@ -194,6 +234,37 @@ describe("table semantics", () => {
         db.updateTable("orgs").set({ name: "Renamed" }).where("id", "=", orgId).execute(),
       ),
     ).toBe(0n);
+  });
+});
+
+describe("audit columns", () => {
+  it("does not bump when only audit columns change, as in an account erasure cascade", async () => {
+    const itemId = await catalogItem(`audit-${randomUUID().slice(0, 8)}`);
+    await withOrgScope(orgId, () =>
+      k.app
+        .get(TransactionHost)
+        .run(() =>
+          k.app.get(ScopeWriter).setOrgSwitch({ kind: "plugin", id: itemId }, orgId, true, ownerId),
+        ),
+    );
+    expect(
+      await moved(() =>
+        db
+          .updateTable("catalog_item_org_switches")
+          .set({ updated_by: null, updated_at: new Date() })
+          .where("item_id", "=", itemId)
+          .execute(),
+      ),
+    ).toBe(0n);
+    expect(
+      await moved(() =>
+        db
+          .updateTable("catalog_item_org_switches")
+          .set({ enabled: false })
+          .where("item_id", "=", itemId)
+          .execute(),
+      ),
+    ).toBe(1n);
   });
 });
 

@@ -323,3 +323,90 @@ it("evicts the least recently used idle grant across instances and refuses when 
   (await grants.issue({ plugin: "first", orgId: "org-a" }, check, undefined, first))?.release();
   expect(check).toHaveBeenCalledTimes(4);
 });
+
+it("never trusts an allowed result whose check started before the epoch advanced", async () => {
+  const { grants, state } = epochGrants();
+  const generation = instance().signal;
+  let finish!: (allowed: boolean) => void;
+  const check = vi
+    .fn<() => Promise<boolean>>()
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValue(false);
+  const onRevoked = vi.fn();
+  const issued = grants.issue({ plugin: "first", orgId: "org-a" }, check, onRevoked, generation);
+  await Promise.resolve();
+  // The check read a snapshot from before the revocation; the revocation then committed.
+  state.epoch = "2";
+  finish(true);
+  await expect(issued).resolves.toBeUndefined();
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(onRevoked).toHaveBeenCalledOnce();
+});
+
+it("rechecks a superseded catalog check at the new epoch instead of reusing it", async () => {
+  const { grants, state } = epochGrants();
+  const generation = instance().signal;
+  const finishers: ((allowed: boolean) => void)[] = [];
+  const check = vi.fn(
+    () =>
+      new Promise<boolean>((resolve) => {
+        finishers.push(resolve);
+      }),
+  );
+  const issued = grants.issue({ plugin: "first", orgId: "org-a" }, check, undefined, generation);
+  await Promise.resolve();
+  const refreshed = grants.refreshOrgIntent("org-a");
+  await Promise.resolve();
+  expect(check).toHaveBeenCalledTimes(2);
+  // The fresh check also started before the epoch moved: its "allowed" is stale too.
+  state.epoch = "2";
+  finishers[1]?.(true);
+  finishers[0]?.(true);
+  await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(3));
+  finishers[2]?.(false);
+  await refreshed;
+  await expect(issued).resolves.toBeUndefined();
+});
+
+it("aborts in-flight calls not confirmed at the current epoch by the settle deadline", async () => {
+  const { grants, state } = epochGrants();
+  const generation = instance().signal;
+  const confirmed = vi.fn(async () => true);
+  const hanging = vi.fn(async () => true);
+  const kept = await grants.issue({ plugin: "first", orgId: "org-a" }, confirmed, undefined, generation);
+  const stuck = await grants.issue({ plugin: "first", orgId: "org-b" }, hanging, undefined, generation);
+  const idle = await grants.issue({ plugin: "first", orgId: "org-c" }, confirmed, undefined, generation);
+  idle?.release();
+  hanging.mockImplementation(() => new Promise(() => {}));
+  state.epoch = "2";
+  void grants.epochChanged();
+  await vi.waitFor(() => expect(confirmed).toHaveBeenCalledTimes(3));
+  grants.fenceStale();
+  expect(kept?.signal.aborted).toBe(false);
+  expect(stuck?.signal.aborted).toBe(true);
+  // Idle grants are not rechecked eagerly on an epoch change: only by their next admission.
+  expect(confirmed).toHaveBeenCalledTimes(3);
+});
+
+it("does not evict a grant whose admission is still waiting for its check", async () => {
+  const { grants } = epochGrants(1);
+  const generation = instance().signal;
+  let finish!: (allowed: boolean) => void;
+  const slow = vi.fn(
+    () =>
+      new Promise<boolean>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const waiting = grants.issue({ plugin: "first", orgId: "org-a" }, slow, undefined, generation);
+  await expect(
+    grants.issue({ plugin: "first", orgId: "org-b" }, async () => true, undefined, generation),
+  ).resolves.toBeUndefined();
+  finish(true);
+  await expect(waiting).resolves.toBeDefined();
+});

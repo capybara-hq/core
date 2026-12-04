@@ -616,7 +616,7 @@ export const KernelConfigSchema = z.strictObject({
             .meta(
               meta({
                 description:
-                  "Maximum isolated extension grants (revision, mode and org) each replica caches; the least recently used idle grant is evicted first, and a call is refused when every cached grant is in use",
+                  "Maximum isolated extension grants (one per running extension instance and org) each replica caches; the least recently used idle grant is evicted first, and a call is refused when every cached grant is in use",
               }),
             ),
         })
