@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { GrantEpoch, REVOCATION_BOUND_MS } from "../../src/extensions/grant-epoch.js";
+import {
+  FENCE_DEADLINE_MS,
+  GrantEpoch,
+  REVOCATION_BOUND_MS,
+} from "../../src/extensions/grant-epoch.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -71,7 +75,7 @@ it("gives up on a read that never settles after maxAge minus the poll interval",
   expect(onFault).toHaveBeenCalledOnce();
 });
 
-it("reports a changed epoch and arms the settle deadline 5 s after the last old-epoch read", async () => {
+it("reports a changed epoch and arms the settle deadline 4 s after the last old-epoch read", async () => {
   const { epoch, onChange, onSettleDeadline } = epochOf(["7", "7", "8"]);
   epoch.start();
   await vi.advanceTimersByTimeAsync(0);
@@ -79,15 +83,15 @@ it("reports a changed epoch and arms the settle deadline 5 s after the last old-
   expect(onChange).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1_000);
   expect(onChange).toHaveBeenCalledExactlyOnceWith("8");
-  // The last read that saw "7" started at 1 s: the deadline is 6 s.
-  await vi.advanceTimersByTimeAsync(3_999);
+  // The last read that saw "7" started at 1 s: the deadline is 1 s + 4 s = 5 s.
+  await vi.advanceTimersByTimeAsync(2_999);
   expect(onSettleDeadline).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   expect(onSettleDeadline).toHaveBeenCalledOnce();
   epoch.stop();
 });
 
-it("keeps the settle deadline within 5 s of the commit when reads are slow", async () => {
+it("fences by the deadline, with the slack left under the 5 s bound, when reads are slow", async () => {
   // Each read settles just under the 2 s timeout: the ticks in between reuse the read in flight.
   const resolvers: ((epoch: string) => void)[] = [];
   const read = vi.fn(
@@ -120,10 +124,10 @@ it("keeps the settle deadline within 5 s of the commit when reads are slow", asy
   expect(read).toHaveBeenCalledTimes(3);
   expect(onChange).toHaveBeenCalledExactlyOnceWith("8");
   const commitAfter = start + 2_000;
-  await vi.advanceTimersByTimeAsync(commitAfter + 5_000 - Date.now() - 1);
-  expect(onSettleDeadline).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1);
+  await vi.advanceTimersByTimeAsync(commitAfter + FENCE_DEADLINE_MS - Date.now());
   expect(onSettleDeadline).toHaveBeenCalledOnce();
+  // fenced by commit + 4 s: the remaining second absorbs timer and event-loop lag
+  expect(Date.now()).toBeLessThanOrEqual(commitAfter + REVOCATION_BOUND_MS - 1_000);
   epoch.stop();
 });
 
@@ -139,13 +143,13 @@ it("fences exactly at the revocation bound when reads hang, and keeps polling", 
   epoch.start();
   await vi.advanceTimersByTimeAsync(0);
   expect(epoch.fresh()).toBe("7");
-  await vi.advanceTimersByTimeAsync(REVOCATION_BOUND_MS - 1);
+  await vi.advanceTimersByTimeAsync(FENCE_DEADLINE_MS - 1);
   expect(onExpired).not.toHaveBeenCalled();
   // Hung reads time out and the next ticks read again instead of waiting forever.
   expect(read.mock.calls.length).toBeGreaterThanOrEqual(3);
   await vi.advanceTimersByTimeAsync(1);
   expect(onExpired).toHaveBeenCalledOnce();
-  await vi.advanceTimersByTimeAsync(REVOCATION_BOUND_MS);
+  await vi.advanceTimersByTimeAsync(FENCE_DEADLINE_MS);
   expect(onExpired).toHaveBeenCalledOnce();
   epoch.stop();
 });
@@ -153,7 +157,7 @@ it("fences exactly at the revocation bound when reads hang, and keeps polling", 
 it("re-arms the expiry on each successful read", async () => {
   const { epoch, onExpired } = epochOf(["7"]);
   epoch.start();
-  await vi.advanceTimersByTimeAsync(3 * REVOCATION_BOUND_MS);
+  await vi.advanceTimersByTimeAsync(3 * FENCE_DEADLINE_MS);
   expect(onExpired).not.toHaveBeenCalled();
   epoch.stop();
 });
@@ -199,5 +203,6 @@ it("refuses a maximum age that is not between the poll interval and the revocati
     onExpired: () => {},
   };
   expect(() => new GrantEpoch({ ...options, maxAgeMs: 1_000 })).toThrow(RangeError);
-  expect(() => new GrantEpoch({ ...options, maxAgeMs: REVOCATION_BOUND_MS })).toThrow(RangeError);
+  expect(() => new GrantEpoch({ ...options, maxAgeMs: FENCE_DEADLINE_MS })).toThrow(RangeError);
+  expect(FENCE_DEADLINE_MS).toBeLessThan(REVOCATION_BOUND_MS);
 });

@@ -60,11 +60,12 @@ Required change to `packages/kernel/src/extensions/isolated/authorization.ts`:
   unscoped. Reading PostgreSQL, not a Redis mirror, means a lost hint or a lost Redis write
   cannot hide a revocation. When the epoch changes, every cached grant is stale for admission;
   grants with calls in flight are rechecked at once, and calls not confirmed at the new epoch are
-  aborted at the revocation bound counted from the last read that saw the old epoch. Idle
-  grants are rechecked by their next admission.
+  aborted 4 s after the start of the last read that saw the old epoch. Idle grants are rechecked
+  by their next admission. The kernel acts at 4 s, not at the 5 s bound itself, so timer delay
+  and event-loop lag on a loaded replica (1 s of slack) never push a refusal past the bound.
 - A cached grant is valid only while the replica's last successful epoch read is younger than
   `grantEpochMaxAgeMs` (default 3 s). If epoch reads fail, the replica refuses admissions (fail
-  closed) until it reads the epoch again, and fences in-flight grants 5 s after the last
+  closed) until it reads the epoch again, and fences in-flight grants 4 s after the last
   successful read started. A failed grant check fences that grant without retiring its lanes;
   only a denying decision retires them.
 - `GRANT_TTL_MS` goes away. A periodic full revalidation (default every 5 min) stays as a

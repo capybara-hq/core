@@ -9,15 +9,18 @@ import { KERNEL_APPLICATION_NAME } from "../db/pool.js";
  * PostgreSQL advances `extension_grant_epoch.epoch` in the transaction of every committed change to
  * a table the isolated grant check reads (migration 0234). Each replica polls it once per second.
  * A changed epoch makes every cached grant stale; a replica that cannot read the epoch stops
- * trusting its cache after `maxAgeMs` and fences in-flight isolated work at the revocation bound.
+ * trusting its cache after `maxAgeMs` and fences in-flight isolated work at the fence deadline.
  *
- * Bounds for a revocation that commits after the start `t` of the last read that saw the old epoch
- * (that read's snapshot predates the commit):
- * - admissions: a cached grant is trusted only until `t + maxAgeMs`, below the 5 s bound;
+ * The user-visible bound is {@link REVOCATION_BOUND_MS} (5 s). The kernel acts by
+ * {@link FENCE_DEADLINE_MS} (4 s) so that timer delay and event-loop lag under load
+ * ({@link FENCE_SLACK_MS}, 1 s) never push a refusal past the bound. For a revocation that commits
+ * after the start `t` of the last read that saw the old epoch (that read's snapshot predates the
+ * commit):
+ * - admissions: a cached grant is trusted only until `t + maxAgeMs` (3 s by default);
  * - in-flight work: when a later read sees the change, work not revalidated at the new epoch is
- *   fenced at `t + 5 s` ({@link GrantEpochOptions.onSettleDeadline}), at once if that time has
+ *   fenced at `t + 4 s` ({@link GrantEpochOptions.onSettleDeadline}), at once if that time has
  *   passed, however slow the reads in between were;
- * - no successful read: the expiry timer fences everything at `t + 5 s` as well.
+ * - no successful read: the expiry timer fences everything at `t + 4 s` as well.
  *
  * Why a plain per-replica timer and not `@LockedInterval`: a locked interval runs once per tick
  * across all replicas, on a worker, but the epoch guards each replica's own in-memory cache, so
@@ -29,6 +32,10 @@ import { KERNEL_APPLICATION_NAME } from "../db/pool.js";
 
 /** #1373: stale kernel admission or broker access ends at most 5 s after a revocation commits. */
 export const REVOCATION_BOUND_MS = 5_000;
+/** Room left under the bound for timer delay and event-loop lag on a loaded replica. */
+export const FENCE_SLACK_MS = 1_000;
+/** When the kernel fences, counted from the last read that saw the old epoch. */
+export const FENCE_DEADLINE_MS = REVOCATION_BOUND_MS - FENCE_SLACK_MS;
 export const GRANT_EPOCH_POLL_MS = 1_000;
 
 /** How long one epoch read may take: what remains of the trusted age after a poll interval. */
@@ -97,11 +104,11 @@ export interface GrantEpochOptions {
   /** Called after a read that observed a different epoch than the previous successful read. */
   onChange: (epoch: string) => void;
   /**
-   * Called after a change was observed, at the revocation bound counted from the start of the last
-   * read that saw the old epoch: in-flight work not revalidated at the new epoch must be fenced.
+   * Called after a change was observed, at {@link FENCE_DEADLINE_MS} counted from the start of the
+   * last read that saw the old epoch: in-flight work not revalidated at the new epoch must be fenced.
    */
   onSettleDeadline: () => void;
-  /** Called once when no read has succeeded for {@link REVOCATION_BOUND_MS}. */
+  /** Called once when no read has succeeded for {@link FENCE_DEADLINE_MS}. */
   onExpired: () => void;
   onFault?: (err: unknown) => void;
   pollMs?: number;
@@ -135,8 +142,10 @@ export class GrantEpoch {
   constructor(private readonly options: GrantEpochOptions) {
     this.now = options.now ?? (() => performance.now());
     this.pollMs = options.pollMs ?? GRANT_EPOCH_POLL_MS;
-    if (options.maxAgeMs <= this.pollMs || options.maxAgeMs >= REVOCATION_BOUND_MS) {
-      throw new RangeError("The grant epoch age must exceed the poll interval and stay below 5 s");
+    if (options.maxAgeMs <= this.pollMs || options.maxAgeMs >= FENCE_DEADLINE_MS) {
+      throw new RangeError(
+        "The grant epoch age must exceed the poll interval and stay below the 4 s fence deadline",
+      );
     }
     this.readTimeoutMs = grantEpochReadTimeoutMs(options.maxAgeMs, this.pollMs);
   }
@@ -211,7 +220,7 @@ export class GrantEpoch {
   private armExpiry(): void {
     if (!this.running) return;
     clearTimeout(this.expiryTimer);
-    const delay = Math.max(0, this.readAt + REVOCATION_BOUND_MS - this.now());
+    const delay = Math.max(0, this.readAt + FENCE_DEADLINE_MS - this.now());
     this.expiryTimer = this.timer(() => {
       this.expiryTimer = undefined;
       this.options.onExpired();
@@ -221,7 +230,7 @@ export class GrantEpoch {
   /** `oldEpochReadAt`: start of the last read that saw the old epoch, before the commit. */
   private armSettleDeadline(oldEpochReadAt: number): void {
     if (!this.running) return;
-    const delay = Math.max(0, oldEpochReadAt + REVOCATION_BOUND_MS - this.now());
+    const delay = Math.max(0, oldEpochReadAt + FENCE_DEADLINE_MS - this.now());
     const timer = this.timer(() => {
       this.settleTimers.delete(timer);
       this.options.onSettleDeadline();
