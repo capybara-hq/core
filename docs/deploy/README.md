@@ -906,10 +906,12 @@ the RHEL 8 family (Anolis OS 8, Rocky Linux 8, AlmaLinux 8; kernel 4.18) in idem
 cgroup v2 through `grubby` and one reboot, a size-bounded loop state filesystem, the dedicated
 `userns-remap` Engine with its own bridge, data root and sandbox slice, the release's runtime
 image, and the guard and HAProxy overlay with the `extensionHost.isolation` settings for the
-serving roles. It does not change the default Engine. `precheck` runs read-only and reports
+serving roles. It leaves the default Engine's configuration, networks and containers alone and
+adds only the guard and HAProxy there. `precheck` runs read-only and reports
 what is missing, including the reboot's impact on the host's other services and containers.
-`preflight` runs the checks above plus a real probe sandbox. Every change phase accepts
-`--dry-run`, and each has a rollback. The guide lists what the reboot affects, what to verify
+`preflight` runs the checks above plus a real probe sandbox. `compose` stages the overlay
+without touching `.env`; `compose --activate` arms it for the window. Every change phase
+accepts `--dry-run`, and each has a rollback. The guide lists what the reboot affects, what to verify
 after it, and the rollback order.
 
 #### Configure the Engine and runtime

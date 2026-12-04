@@ -25,6 +25,8 @@ slice_file=/etc/systemd/system/$slice
 engine_socket=/run/capybara-isolation-engine/engine.sock
 bridge=capyiso0
 sysctl_file=/etc/sysctl.d/90-capybara-isolation.conf
+data_marker=.capybara-isolation-engine
+grub_defaults=/etc/default/grub
 lib_dir=/var/lib/capybara-isolation
 cgroup_arg=systemd.unified_cgroup_hierarchy=1
 guard_uid=10002
@@ -39,6 +41,7 @@ dry_run=false
 any_os=false
 purge=false
 start_proxy=true
+activate=false
 compose_dir=
 pg_socket=
 pg_container=
@@ -73,11 +76,12 @@ Changes (each idempotent; --dry-run prints every change without making it):
   engine              subuid/subgid, the socket group, the sandbox slice, the dedicated Engine.
   state               The size-bounded ext4 state filesystem and the guard's directories.
   runtime             Load the release's extension runtime on the dedicated Engine and probe it.
-  compose             Install the isolation overlays and .env settings in the Compose directory,
-                      then start the guard and HAProxy (serving roles change on the next up -d).
+  compose             Check the PostgreSQL socket, install the overlays, stage the settings in
+                      .env.isolation and start the guard and HAProxy. With --activate (in the
+                      window) also write them into .env: the next up -d switches the serving roles.
 
 Rollback (reverse order; see README.md):
-  rollback-compose    Stop the guard and HAProxy and remove the overlays and .env settings.
+  rollback-compose    Stop the guard and HAProxy, remove the overlays and the staged and .env settings.
   rollback-engine     Stop and remove the dedicated Engine (--purge also removes its data and user).
   rollback-state      Unmount the state filesystem (--purge also deletes the image).
   rollback-cgroup     Remove the cgroup v2 kernel argument. Reboot yourself.
@@ -85,11 +89,11 @@ Rollback (reverse order; see README.md):
 Options:
   --dry-run                 Print the changes instead of making them.
   --compose-dir DIR         The Compose deployment directory (for example /opt/capybara).
-  --pg-socket PATH          Host path of the upstream PostgreSQL socket (.s.PGSQL.PORT) that the
-                            serving roles may reach. Its directory is bind-mounted read-only.
-  --bundled-postgres        Use the Compose file's postgres service; its socket directory lives
-                            on the state filesystem.
-  --pg-container NAME       precheck: read pg_hba.conf of this PostgreSQL container.
+  --pg-socket PATH          Host path of the upstream PostgreSQL socket (.s.PGSQL.PORT), below a
+                            root-only 0700 directory. Its directory is bind-mounted read-only.
+  --pg-container NAME       The container serving that socket: the password check runs psql in it.
+  --bundled-postgres        Use the Compose file's postgres service; its socket is published in
+                            /var/lib/capybara-isolation/postgres/socket.
   --runtime-digest SHA256   The reviewed capybara-extension-runtime image index digest.
   --version VERSION         The core release (default: CAPYBARA_VERSION in the Compose .env).
   --image-prefix PREFIX     Registry prefix (default: CAPYBARA_IMAGE_PREFIX, else ghcr.io/capybara-hq/).
@@ -97,6 +101,8 @@ Options:
                             "default" Engine and load the verified image into the dedicated one.
   --release-dir DIR         A core checkout at the release tag (default: this script's checkout).
   --no-start                compose: do not start the guard and HAProxy.
+  --activate                compose: also write the settings into .env, so the next
+                            'docker compose up -d' switches the serving roles (the window).
   --data-root DIR           Dedicated Engine data root (default /var/lib/capybara-isolation/docker).
   --state-image FILE        State filesystem image (default /var/lib/capybara-isolation/state.ext4).
   --state-size SIZE         State filesystem size when created (default 4G).
@@ -119,6 +125,7 @@ while (($#)); do
     --any-os) any_os=true ;;
     --purge) purge=true ;;
     --no-start) start_proxy=false ;;
+    --activate) activate=true ;;
     --bundled-postgres) bundled_postgres=true ;;
     --compose-dir) need_arg "$@"; compose_dir=$2; shift ;;
     --pg-socket) need_arg "$@"; pg_socket=$2; shift ;;
@@ -149,10 +156,12 @@ done
 [[ -n $command ]] || { usage; exit 2; }
 
 # Fill unset layout options from host.env, then from the defaults.
+recorded_data_root='' recorded_pg_socket=''
+cli_data_root=$data_root
 if [[ -r $host_env ]]; then
   while IFS='=' read -r key value; do
     case "$key" in
-      DATA_ROOT) data_root=${data_root:-$value} ;;
+      DATA_ROOT) recorded_data_root=$value; data_root=${data_root:-$value} ;;
       STATE_IMAGE) state_image=${state_image:-$value} ;;
       STATE_SIZE) state_size=${state_size:-$value} ;;
       STATE_MOUNT) state_mount=${state_mount:-$value} ;;
@@ -162,6 +171,18 @@ if [[ -r $host_env ]]; then
       SLICE_TASKS) slice_tasks=${slice_tasks:-$value} ;;
     esac
   done <"$host_env"
+fi
+# The deployment recorded by compose, unless flags name one.
+if [[ -r $config_dir/compose.env ]]; then
+  while IFS='=' read -r key value; do
+    case "$key" in
+      COMPOSE_DIR) compose_dir=${compose_dir:-$value} ;;
+      PG_SOCKET) [[ -n $pg_socket ]] || "$bundled_postgres" || recorded_pg_socket=$value ;;
+      PG_CONTAINER) pg_container=${pg_container:-$value} ;;
+      BUNDLED_POSTGRES) [[ -n $pg_socket ]] || [[ $value != true ]] || bundled_postgres=true ;;
+    esac
+  done <"$config_dir/compose.env"
+  if ! "$bundled_postgres" && [[ -z $pg_socket ]]; then pg_socket=${recorded_pg_socket:-}; fi
 fi
 data_root=${data_root:-$lib_dir/docker}
 state_image=${state_image:-$lib_dir/state.ext4}
@@ -193,9 +214,19 @@ if [[ -n $pg_socket ]] && "$bundled_postgres"; then die 'Use either --pg-socket 
 [[ $bridge_address =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})/(2[4-9]|30)$ ]] ||
   die '--bridge-address must be an IPv4 address with a /24 to /30 prefix.'
 for octet in "${BASH_REMATCH[@]:1:4}"; do ((octet <= 255)) || die '--bridge-address is not an IPv4 address.'; done
+# The data root is deleted by rollback-engine --purge: it must be recognisably ours.
+[[ $data_root == *capybara-isolation* || $data_root == *capyiso* ]] ||
+  die '--data-root must contain capybara-isolation or capyiso in its path.'
+if [[ $command == rollback-engine && -n $cli_data_root && -n $recorded_data_root && $cli_data_root != "$recorded_data_root" ]]; then
+  die "--data-root differs from $recorded_data_root recorded in $host_env."
+fi
 state_dir=$state_mount/state
-pg_dir=$state_mount/pg
+# The published PostgreSQL socket directory sits under a root-only 0700 parent, off the
+# size-bounded state filesystem: only bind mounts reach it.
+pg_parent=$lib_dir/postgres
+pg_dir=$pg_parent/socket
 if "$bundled_postgres"; then pg_socket=$pg_dir/.s.PGSQL.5432; fi
+compose_env=$config_dir/compose.env
 
 # ---------------------------------------------------------------------------------------------
 # Output and change helpers.
@@ -440,6 +471,9 @@ render_daemon_json() {
   "exec-root": "/run/capybara-isolation-engine/exec",
   "pidfile": "/run/capybara-isolation-engine/dockerd.pid",
   "userns-remap": "$remap_user",
+  "containerd": "/run/containerd/containerd.sock",
+  "containerd-namespace": "capyiso",
+  "containerd-plugins-namespace": "capyiso-plugins",
   "exec-opts": ["native.cgroupdriver=systemd"],
   "cgroup-parent": "$slice",
   "bridge": "$bridge",
@@ -457,8 +491,11 @@ render_unit() {
 [Unit]
 Description=Capybara dedicated extension sandbox Docker Engine
 Documentation=https://github.com/capybara-hq/core/blob/main/docker/isolation-host/README.md
-After=network-online.target
-Wants=network-online.target
+# The host's containerd, under its own namespaces. Start before the default Engine, so the
+# guard it restores at boot finds this socket.
+After=network-online.target containerd.service
+Wants=network-online.target containerd.service
+Before=docker.service
 RequiresMountsFor=$data_root $state_mount
 
 [Service]
@@ -468,6 +505,9 @@ ExecStartPre=/bin/sh -ec '/usr/sbin/ip link show dev $bridge >/dev/null 2>&1 || 
 ExecStartPre=/usr/sbin/ip address replace $bridge_address dev $bridge
 ExecStartPre=/usr/sbin/ip link set dev $bridge up
 ExecStart=/usr/bin/dockerd --config-file=$daemon_config
+# Each start creates a new socket; the guard binds the socket file, so restart a guard that runs
+# (or failed to start) on the default Engine. At boot the default Engine is not up yet.
+ExecStartPost=-/bin/sh -c 'systemctl is-active --quiet docker.service || exit 0; ids=\$\$(/usr/bin/docker --host unix:///run/docker.sock ps -q --filter label=com.docker.compose.service=extension-engine-guard --filter status=running --filter status=created); [ -z "\$\$ids" ] || /usr/bin/docker --host unix:///run/docker.sock restart \$\$ids'
 RuntimeDirectory=capybara-isolation-engine
 Delegate=yes
 KillMode=process
@@ -637,6 +677,10 @@ check_cgroup() {
       ;;
     *) block "unknown cgroup filesystem at /sys/fs/cgroup: $fs" ;;
   esac
+  if [[ -r $grub_defaults ]] && [[ $fs == cgroup2fs || $(grubby_configured && echo yes) == yes ]] &&
+    [[ $(grep -E '^GRUB_CMDLINE_LINUX=' "$grub_defaults" || true) != *"$cgroup_arg"* ]]; then
+    warn "$grub_defaults lacks $cgroup_arg: a later grub2-mkconfig would boot cgroup v1 again (cgroup-v2 adds it)"
+  fi
   if [[ " $cmdline " == *" systemd.unified_cgroup_hierarchy=0 "* ]]; then warn 'the running kernel was booted with systemd.unified_cgroup_hierarchy=0'; fi
   if has grubby && [[ $EUID -eq 0 ]]; then
     local default_kernel
@@ -718,6 +762,11 @@ check_docker() {
     if [[ -n $driver ]]; then info "/etc/docker/daemon.json pins the cgroup driver to $driver"
     elif [[ $(jq -r '.CgroupVersion' <<<"$json") == 1 ]]; then
       info 'the default Engine uses cgroupfs on v1 and switches to the systemd driver on v2 (see the reboot checklist)'
+    fi
+    local parent
+    parent=$(jq -r '."cgroup-parent" // empty' /etc/docker/daemon.json 2>/dev/null || true)
+    if [[ -n $parent && $parent != *.slice ]]; then
+      warn "/etc/docker/daemon.json sets cgroup-parent $parent; with the systemd driver on cgroup v2 it must be a NAME.slice or containers fail to start"
     fi
     if jq -e '."default-address-pools" // empty' /etc/docker/daemon.json >/dev/null 2>&1; then
       info "custom default-address-pools: $(jq -c '."default-address-pools"' /etc/docker/daemon.json) (keep $bridge_address outside them)"
@@ -857,7 +906,11 @@ check_compose() {
   local v
   v=$(env_value CAPYBARA_VERSION)
   info "CAPYBARA_VERSION=${v:-unset}"
-  if env_block_present; then ok "the managed .env block is present"; else todo "write the managed .env block (compose)"; fi
+  env_markers_ok || block "$(markers_message)"
+  check_deployment_labels block
+  if env_block_present; then ok 'activated: the managed .env block is present'
+  elif [[ -f $(staged_env) ]]; then info 'staged: .env.isolation present, .env not activated (compose --activate in the window)'
+  else todo 'stage the settings (compose), activate them in the window (compose --activate)'; fi
   local stripped key
   stripped=$(env_without_block)
   for key in ${env_keys//|/ }; do
@@ -902,24 +955,27 @@ check_compose() {
 check_postgres_socket() {
   if "$bundled_postgres"; then
     if [[ -S $pg_socket ]]; then ok "bundled PostgreSQL socket $pg_socket"
-    else todo "bundled PostgreSQL publishes its socket in $pg_dir after compose and up -d postgres"; fi
+    else todo "bundled PostgreSQL publishes its socket in $pg_dir once postgres is recreated in the window"; fi
   elif [[ -n $pg_socket ]]; then
     if [[ -S $pg_socket ]]; then ok "PostgreSQL socket $pg_socket"
-    else block "$pg_socket is not a socket: expose the PostgreSQL socket directory on the host first (README.md)"; fi
-    [[ $(dirname "$pg_socket") != "$state_dir"* ]] || block "keep the PostgreSQL socket outside $state_dir"
+    else block "$pg_socket is not a socket: publish the PostgreSQL socket directory on the host first (README.md)"; fi
+    if pg_parent_private; then ok "$(dirname "$(dirname "$pg_socket")") is root-only"
+    else block "$(dirname "$(dirname "$pg_socket")") must be root-owned with mode 0700, so only bind mounts reach the socket"; fi
+    [[ $(dirname "$pg_socket") != "$state_mount"* ]] || block "keep the PostgreSQL socket off the state filesystem $state_mount"
   else
-    block 'no PostgreSQL socket: pass --pg-socket PATH or --bundled-postgres (extensionHost.isolation.postgresSocket)'
+    block 'no PostgreSQL socket: pass --pg-socket PATH with --pg-container NAME, or --bundled-postgres (extensionHost.isolation.postgresSocket)'
+    return
   fi
-  if [[ -n $pg_container ]] && has docker; then
-    local rules
-    # shellcheck disable=SC2016 # expanded inside the container
-    if rules=$(docker_default exec "$pg_container" sh -c 'grep -E "^[[:space:]]*local[[:space:]]" "${PGDATA:-/var/lib/postgresql/data}/pg_hba.conf"' 2>/dev/null); then
-      if grep -Eq '[[:space:]](trust|peer|ident)([[:space:]]|$)' <<<"$rules"; then
-        block "$pg_container accepts local socket logins without a password ($(tr -s ' \n' ' ' <<<"$rules")); the serving roles would reach every role through the socket: use scram-sha-256 for local lines (README.md)"
-      else ok "$pg_container local socket lines require passwords: $(tr -s ' \n' ' ' <<<"$rules")"; fi
-    else warn "could not read pg_hba.conf in $pg_container"; fi
-  elif [[ -n $pg_socket ]]; then
-    info 'pass --pg-container NAME to check that local socket logins require a password'
+  if has docker && { "$bundled_postgres" || [[ -n $pg_container ]]; }; then
+    local probe=0
+    pg_passwordless || probe=$?
+    case "$probe" in
+      0) ok 'PostgreSQL refuses local socket logins without a password' ;;
+      1) block 'PostgreSQL accepts local socket logins without a password (trust): anything with the socket is a superuser. Set every local line in pg_hba.conf to scram-sha-256 and reload (README.md)' ;;
+      *) block "cannot confirm that local socket logins require a password: $(tr -s '\n' ' ' <<<"$pg_probe_output")" ;;
+    esac
+  else
+    block 'pass --pg-container NAME so precheck can verify the socket refuses password-less logins'
   fi
 }
 
@@ -960,6 +1016,29 @@ check_reboot_impact() {
       [[ -n $source_path ]] || warn "mount $target ($fstype) has no fstab line or unit: it is gone after a reboot"
     done < <(findmnt -rn -o TARGET,FSTYPE 2>/dev/null | awk '$2 ~ /^(ext[234]|xfs|btrfs|nfs4?|cifs|fuse\..*|vfat)$/ && $1 !~ /^\/(var\/lib\/docker|run\/docker|proc|sys)/')
   fi
+  # The Docker data root on its own disk must come back before Docker, or Docker starts empty.
+  local root mount_target options
+  root=$(docker_default info --format '{{.DockerRootDir}}' 2>/dev/null || true)
+  if [[ -n $root ]]; then
+    mount_target=$(findmnt -n -T "$root" -o TARGET 2>/dev/null || true)
+    if [[ -n $mount_target && $mount_target != / ]]; then
+      options=$(findmnt --fstab -n -M "$mount_target" -o OPTIONS 2>/dev/null || true)
+      if [[ -z $options ]]; then warn "the Docker data root $root is on $mount_target, which has no fstab line"
+      elif [[ ,$options, == *,nofail,* || ,$options, == *,noauto,* ]]; then
+        warn "the Docker data root $root is on $mount_target mounted with nofail or noauto ($options): if it fails, Docker starts on an empty directory"
+      else ok "the Docker data root $root is on $mount_target from fstab ($options)"; fi
+    fi
+  fi
+  if has findmnt && [[ $EUID -eq 0 ]]; then
+    local verify
+    verify=$(findmnt --verify 2>&1 | grep -E '\[E\]|error' || true)
+    [[ -z $verify ]] || warn "findmnt --verify reports fstab errors: $(tr -s '\n' ' ' <<<"$verify")"
+  fi
+  if has needs-restarting; then
+    local pending
+    pending=$(needs-restarting -r 2>/dev/null | tail -n +2 | tr -s '\n' ' ' || true)
+    if ! needs-restarting -r >/dev/null 2>&1; then info "updated packages take effect at this reboot: $pending"; fi
+  fi
   if systemctl is-active --quiet firewalld 2>/dev/null; then info 'firewalld is active (its permanent rules return; runtime-only rules do not)'
   elif systemctl is-enabled --quiet iptables 2>/dev/null; then info 'iptables-services restores /etc/sysconfig/iptables at boot'
   else info 'no firewall service restores rules at boot: rules added by hand (not by Docker) are lost; inventory saves iptables-save for comparison'; fi
@@ -967,11 +1046,11 @@ check_reboot_impact() {
 
 check_containers() {
   has docker && has jq || return 0
-  local ids
+  local ids report line
   ids=$(docker_default ps -aq 2>/dev/null) || return 0
   [[ -n $ids ]] || { info 'no containers on the default Engine'; return 0; }
   # shellcheck disable=SC2086 # one ID per word
-  docker_default inspect $ids 2>/dev/null | jq -r --arg s "$state_mount" '
+  report=$(docker_default inspect $ids 2>/dev/null | jq -r '
     # Only these version keys are printed; other environment values may be secrets.
     def envkeys: (.Config.Env // []) | map(capture("^(?<k>[A-Z_]+)=(?<v>.*)$")) |
       map(select(.k | test("^(JAVA_VERSION|JDK_VERSION|MYSQL_VERSION|MYSQL_MAJOR|MARIADB_VERSION|ELASTIC_VERSION|ES_VERSION|NODE_VERSION|PG_VERSION|GOLANG_VERSION|DOTNET_VERSION|ASPNETCORE_VERSION)$")));
@@ -981,23 +1060,27 @@ check_containers() {
       (if $st == "running" and ($rp == "no" or $rp == "") then "warn  \($n): running with restart policy no; it stays stopped after the reboot" else empty end),
       (if $st == "running" and $rp == "on-failure" then "warn  \($n): restart policy on-failure; check it after the reboot" else empty end),
       (if $st != "running" and $rp == "always" then "warn  \($n): stopped with restart policy always; Docker starts it at boot" else empty end),
-      (if ($h.CpusetCpus // "") != "" or ($h.CpusetMems // "") != "" then "warn  \($n): cpuset limits; cgroup v2 on Linux 4.18 has no cpuset controller and Docker drops them" else empty end),
-      (if ($h.BlkioWeight // 0) > 0 or (($h.BlkioWeightDevice // []) | length) > 0 then "warn  \($n): blkio weight; not available under cgroup v2 on this kernel" else empty end),
+      (if ($h.CpusetCpus // "") != "" or ($h.CpusetMems // "") != "" then "warn  \($n): cpuset limits; they apply under cgroup v2 only if cgroup.controllers lists cpuset after the reboot" else empty end),
+      (if ($h.BlkioWeight // 0) > 0 or (($h.BlkioWeightDevice // []) | length) > 0 then "warn  \($n): blkio weight; under cgroup v2 it needs io.weight or BFQ, check after the reboot" else empty end),
       (if ($h.KernelMemory // 0) > 0 then "warn  \($n): kernel memory limit; ignored under cgroup v2" else empty end),
+      (if ($h.MemorySwappiness // -1) >= 0 then "info  \($n): memory swappiness is ignored under cgroup v2" else empty end),
       (if ($h.CpuRealtimeRuntime // 0) > 0 then "warn  \($n): real-time CPU runtime; not supported under cgroup v2" else empty end),
       (if ($h.CgroupParent // "") != "" then "warn  \($n): cgroup parent \($h.CgroupParent); the systemd driver needs a NAME.slice" else empty end),
       (if ($h.OomKillDisable // false) then "info  \($n): OOM kill disable is ignored under cgroup v2" else empty end),
       (if (.Mounts // []) | any((.Source // "") | startswith("/sys/fs/cgroup")) then "warn  \($n): mounts /sys/fs/cgroup; it must understand cgroup v2" else empty end),
       (if ((.Config.Entrypoint // []) + (.Config.Cmd // []) | map(tostring) | any(test("(^|/)(init|systemd)$"))) then "warn  \($n): runs systemd or init as PID 1; systemd older than 247 inside a container (CentOS 7 images) needs cgroup v1" else empty end),
+      (if ($img | test("dind|docker:.*dind|kindest|k3s|rancher|kubelet|podman"; "i")) then "warn  \($n) (\($img)): a nested container runtime; it must support cgroup v2" else empty end),
       (if ($img | test("java|jdk|jre|tomcat|mysql|mariadb|elastic|kibana|logstash|kafka|zookeeper|nacos|rocketmq|jenkins|sonar|nexus|flink|spark|hadoop|node"; "i")) or (envkeys | length) > 0
         then "check \($n) (\($img)) \(envkeys | map("\(.k)=\(.v)") | join(" ")): verify its memory and CPU detection on cgroup v2" else empty end)
-    ] | .[]' | while IFS= read -r line; do
-      case "$line" in
-        warn*) warn "${line#warn  }" ;;
-        info*) info "${line#info  }" ;;
-        check*) info "${line#check }" ;;
-      esac
-    done || warn 'could not inspect the containers'
+    ] | .[]') || { warn 'could not inspect the containers'; return 0; }
+  # Read from a here-string, not a pipe, so the warning count stays in this shell.
+  while IFS= read -r line; do
+    case "$line" in
+      warn*) warn "${line#warn  }" ;;
+      info*) info "${line#info  }" ;;
+      check*) info "${line#check }" ;;
+    esac
+  done <<<"$report"
   info "$(printf '%s\n' "$ids" | wc -l | tr -d ' ') containers inspected; the full list with restart policies is in inventory"
 }
 
@@ -1010,6 +1093,7 @@ cmd_precheck() {
   check_engine
   check_state
   check_runtime
+  if [[ -n $compose_dir && -d $compose_dir ]]; then compose_dir=$(cd "$compose_dir" && pwd -P); fi
   if [[ -n $compose_dir ]]; then check_compose
   else section 'Compose deployment'; info 'pass --compose-dir DIR (and --pg-socket or --bundled-postgres) to check the deployment'; fi
   check_reboot_impact
@@ -1029,7 +1113,14 @@ collect() {
     enabled) systemctl list-unit-files --state=enabled --no-legend 2>/dev/null | awk '{ print $1 }' | sort ;;
     mounts) findmnt -rn -o TARGET,SOURCE,FSTYPE 2>/dev/null | awk '$1 !~ /^\/(proc|sys|dev|run\/user|var\/lib\/docker|run\/docker|run\/containerd|run\/netns)/ && $3 !~ /^(overlay|nsfs|tmpfs|proc|sysfs|cgroup2?|devpts|mqueue|debugfs|tracefs|bpf|securityfs|pstore|configfs|hugetlbfs|autofs|fusectl|binfmt_misc|rpc_pipefs)$/' | sort ;;
     addresses) ip -o addr show 2>/dev/null | awk '$2 !~ /^veth/ { print $2, $3, $4 }' | sort ;;
-    routes) ip route show table main 2>/dev/null | sed 's/ linkdown//' | sort ;;
+    routes) { ip -4 route show table all; ip -6 route show table main; } 2>/dev/null |
+      sed 's/ linkdown//; s/ expires [0-9]*sec//' | grep -v '^local \|^broadcast \|^fe80\|^multicast ' | sort ;;
+    rules) ip rule show 2>/dev/null | sort ;;
+    nftables) nft list ruleset 2>/dev/null | grep -v 'counter packets\|^#' | sed 's/^[[:space:]]*//' | sort ;;
+    sysctl) sysctl -a 2>/dev/null | grep -Ev '^(kernel\.random|fs\.(dentry-state|inode-|file-nr|quota)|kernel\.ns_last_pid|kernel\.pty\.nr|net\.netfilter\.nf_conntrack_count|.*stable_secret|kernel\.sched_domain|fs\.aio-nr|kernel\.perf_event_max)' |
+      grep -Ev '\.(veth|br-|docker)' | sort ;;
+    modules) lsmod 2>/dev/null | awk 'NR > 1 { print $1 }' | sort ;;
+    swap) { swapon --show=NAME,SIZE --noheadings; printf 'thp %s\n' "$(cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null)"; } 2>/dev/null | sort ;;
     listening) ss -Hlntu 2>/dev/null | awk '{ print $1, $5 }' | sort -u ;;
     iptables) iptables-save 2>/dev/null | sed -e 's/\[[0-9]*:[0-9]*\]//' -e '/^#/d' | sort ;;
     containers)
@@ -1042,7 +1133,7 @@ collect() {
     host) printf 'kernel %s\ncmdline %s\ncgroup %s\n' "$(uname -r)" "$(cat /proc/cmdline 2>/dev/null)" "$(cgroup_fs)" | sort ;;
   esac
 }
-categories='host units enabled mounts addresses routes listening iptables containers'
+categories='host units enabled mounts addresses routes rules listening iptables nftables sysctl modules swap containers'
 
 cmd_inventory() {
   require_root
@@ -1050,7 +1141,8 @@ cmd_inventory() {
   if "$dry_run"; then printf 'Would save the inventory to %s (%s).\n' "$dir" "$categories"; return; fi
   mkdir -p "$dir"
   chmod 0700 "$dir"
-  for category in $categories; do collect "$category" >"$dir/$category.txt"; done
+  # A missing tool (nft, iptables-save) leaves its category empty.
+  for category in $categories; do collect "$category" >"$dir/$category.txt" || true; done
   printf 'Saved the inventory to %s. After the reboot run:\n  bash %s compare %s\n' "$dir" "$0" "$dir"
 }
 
@@ -1059,7 +1151,7 @@ cmd_compare() {
   local category missing added now
   for category in $categories; do
     [[ -r $inventory_dir/$category.txt ]] || continue
-    now=$(collect "$category")
+    now=$(collect "$category" || true)
     missing=$(comm -23 "$inventory_dir/$category.txt" <(printf '%s\n' "$now" | sed '/^$/d'))
     added=$(comm -13 "$inventory_dir/$category.txt" <(printf '%s\n' "$now" | sed '/^$/d'))
     section "$category"
@@ -1087,6 +1179,40 @@ install_packages() {
   ((${#packages[@]})) || return 0
   if has dnf; then run dnf -y install "${packages[@]}"
   else precondition "install ${packages[*]} first"; fi
+}
+
+# Add or remove the cgroup argument in GRUB_CMDLINE_LINUX of /etc/default/grub (backup first).
+grub_cmdline() {
+  local action=$1 current new line
+  if [[ ! -r $grub_defaults ]]; then
+    printf '  %s not found; nothing to keep in step\n' "$grub_defaults"
+    return
+  fi
+  current=$(<"$grub_defaults")
+  line=$(grep -E '^GRUB_CMDLINE_LINUX=' <<<"$current" | tail -n 1 || true)
+  if [[ -z $line ]]; then
+    [[ $action == remove ]] && return
+    precondition "$grub_defaults has no GRUB_CMDLINE_LINUX line; add $cgroup_arg there by hand"
+    return
+  fi
+  if [[ $line != GRUB_CMDLINE_LINUX=\"*\" ]]; then
+    precondition "GRUB_CMDLINE_LINUX in $grub_defaults is not double-quoted; edit it by hand"
+    return
+  fi
+  new=$(awk -v a="$cgroup_arg" -v action="$action" '
+    /^GRUB_CMDLINE_LINUX=/ {
+      v = substr($0, 21, length($0) - 21); n = split(v, w, " "); out = ""
+      for (i = 1; i <= n; i++) if (w[i] != a && w[i] != "systemd.unified_cgroup_hierarchy=0") out = out (out == "" ? "" : " ") w[i]
+      if (action == "add") out = out (out == "" ? "" : " ") a
+      $0 = "GRUB_CMDLINE_LINUX=\"" out "\""
+    }
+    { print }' <<<"$current")
+  if [[ $new == "$current" ]]; then
+    printf '  %s already %s\n' "$grub_defaults" "$([[ $action == add ]] && echo "has $cgroup_arg" || echo "lacks $cgroup_arg")"
+    return
+  fi
+  "$dry_run" || cp -p -- "$grub_defaults" "$grub_defaults.bak-isolation-$(date +%Y%m%d-%H%M%S)"
+  put_file "$grub_defaults" "$(stat -c '%a' "$grub_defaults")" "$new"
 }
 
 cmd_cgroup_v2() {
@@ -1117,6 +1243,8 @@ cmd_cgroup_v2() {
   else
     run grubby --update-kernel=ALL --args="$cgroup_arg"
   fi
+  say "Keep it in $grub_defaults (grub2-mkconfig regenerates kernelopts from it)"
+  grub_cmdline add
   say 'Save the pre-reboot inventory'
   inventory_dir=$lib_dir/inventory/pre-cgroup-v2-$(date +%Y%m%d-%H%M%S)
   if "$dry_run"; then
@@ -1159,7 +1287,11 @@ cmd_state() {
     local probe tmp="$state_image.new"
     probe=$(dirname "$state_image")
     while [[ ! -e $probe ]]; do probe=$(dirname "$probe"); done
-    printf '  %s free on the filesystem holding %s\n' "$(df -h --output=avail "$probe" | tail -n 1 | tr -d ' ')" "$state_image"
+    local avail need
+    avail=$(df -B1M --output=avail "$probe" | tail -n 1 | tr -d ' ')
+    need=${state_size%[MG]}; [[ $state_size == *G ]] && need=$((need * 1024))
+    printf '  %s MiB free on the filesystem holding %s; the image reserves %s MiB\n' "$avail" "$state_image" "$need"
+    ((avail > need + 1024)) || precondition "not enough space for a $state_size image plus 1 GiB headroom"
     [[ ! -e $tmp ]] || run rm -f -- "$tmp"
     run fallocate -l "$state_size" "$tmp"
     run chmod 0600 "$tmp"
@@ -1196,10 +1328,6 @@ cmd_state() {
   ensure_dir "$state_dir/binds" 0755 "$guard_uid" "$guard_uid"
   # The kernel (UID/GID 10001 in its containers) writes 0640 archives; setgid keeps the guard's group.
   ensure_dir "$state_dir/stage" 2770 "$guard_uid" "$kernel_gid"
-  if "$bundled_postgres"; then
-    # The postgres entrypoint makes it 3777 on start, like /var/run/postgresql in the image.
-    [[ -d $pg_dir ]] || run install -d -m 0755 "$pg_dir"
-  fi
   if ! "$dry_run"; then
     blocks=0 todos=0
     check_state_dirs
@@ -1220,7 +1348,13 @@ cmd_engine() {
   [[ $(selinux_mode) != Enforcing ]] || precondition 'SELinux is enforcing; this setup is not validated under enforcing SELinux'
   [[ -x /usr/bin/dockerd ]] || precondition '/usr/bin/dockerd not found'
   has containerd || precondition 'containerd not found'
+  [[ -S /run/containerd/containerd.sock ]] || precondition 'the host containerd socket /run/containerd/containerd.sock is missing (containerd.service)'
   default_engine_up || precondition 'the default Engine at /run/docker.sock does not answer'
+  local default_root=''
+  default_root=$(docker_default info --format '{{.DockerRootDir}}' 2>/dev/null || true)
+  if [[ -n $default_root && ( $data_root == "$default_root" || $data_root == "$default_root"/* || $default_root == "$data_root"/* ) ]]; then
+    precondition "--data-root $data_root overlaps the default Engine's data root $default_root"
+  fi
   mountpoint -q "$state_mount" 2>/dev/null || precondition "$state_mount is not mounted: run state first (the Engine requires it)"
   local overlaps
   overlaps=$(bridge_overlaps)
@@ -1278,11 +1412,20 @@ user.max_user_namespaces = 15000"
   say 'Engine configuration, sandbox slice and unit'
   write_host_env
   ensure_lib_parent "$data_root"
-  local restart=false
+  # The marker lets rollback-engine --purge recognise this data root.
+  # dockerd owns its mode and group (0710, the remapped root's GID) once it runs.
+  [[ -d $data_root ]] || run install -d -m 0710 "$data_root"
+  put_file "$data_root/$data_marker" 0644 "Data root of $engine_service, managed by docker/isolation-host/setup.sh."
+  local restart=false reload=false slice_changed=false
   put_file "$daemon_config" 0644 "$(render_daemon_json)"; "$file_changed" && restart=true
-  put_file "$slice_file" 0644 "$(render_slice)"; "$file_changed" && restart=true
+  put_file "$slice_file" 0644 "$(render_slice)"; "$file_changed" && slice_changed=true
   put_file "$unit_file" 0644 "$(render_unit)"; "$file_changed" && restart=true
-  if "$restart"; then run systemctl daemon-reload; fi
+  { "$restart" || "$slice_changed"; } && reload=true
+  if "$reload"; then run systemctl daemon-reload; fi
+  if "$slice_changed" && systemctl is-active --quiet "$slice" 2>/dev/null; then
+    # Apply new caps to the running slice without stopping its sandboxes.
+    run systemctl set-property --runtime "$slice" "MemoryMax=$slice_memory" "CPUQuota=$slice_cpu" "TasksMax=$slice_tasks"
+  fi
   if engine_active && "$restart"; then
     printf '  the configuration changed: restarting the dedicated Engine stops its running sandboxes\n'
     run systemctl restart "$engine_service"
@@ -1401,13 +1544,95 @@ copy_release_file() { # relative source, destination
   put_file "$target" 0644 "$(<"$source")"
 }
 
+# The overlays the isolated model loads, in order.
+isolation_files=()
+set_isolation_files() {
+  isolation_files=(compose.yaml)
+  [[ -f $compose_dir/compose.override.yaml ]] && isolation_files+=(compose.override.yaml)
+  isolation_files+=(compose.extension-isolation.yaml compose.isolation-host.yaml)
+  if "$bundled_postgres"; then isolation_files+=(compose.isolation-postgres.yaml); fi
+}
+staged_env() { printf '%s/.env.isolation' "$compose_dir"; }
+# The isolated model with explicit files and env files: it works before .env is activated and
+# ignores a COMPOSE_FILE that is not ours.
+compose_isolation() {
+  local args=() file
+  for file in "${isolation_files[@]}"; do args+=(-f "$file"); done
+  compose --env-file .env --env-file .env.isolation "${args[@]}" --profile extension-isolation "$@"
+}
+
+# Refuse a .env whose managed markers are unbalanced: a rewrite would drop the lines after BEGIN.
+env_markers_ok() {
+  [[ -r $(env_file) ]] || return 0
+  awk -v b="$env_begin" -v e="$env_end" '
+    index($0, b) == 1 { if (open) bad = 1; open = 1; n++ }
+    index($0, e) == 1 { if (!open) bad = 1; open = 0 }
+    END { exit (bad || open || n > 1) }' "$(env_file)"
+}
+markers_message() { printf "%s has unbalanced or repeated '%s' / '%s' markers; fix them by hand" "$(env_file)" "$env_begin" "$env_end"; }
+check_env_markers() { env_markers_ok || die "$(markers_message)."; }
+
+# The deployment must run from this directory with the default files (or ours): a -f or -p
+# invocation would ignore COMPOSE_FILE and the script would act on another model.
+check_deployment_labels() {
+  local report=${1:-precondition}
+  has docker && has jq || return 0
+  local project rows wd files name file allowed
+  project=$(compose config --format json 2>/dev/null | jq -r '.name // empty' || true)
+  rows=$(docker_default ps --filter label=com.docker.compose.service=api \
+    --format '{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}' 2>/dev/null || true)
+  if [[ -z $rows ]]; then
+    info "no running api container; cannot confirm how the deployment is started"
+    return 0
+  fi
+  allowed=' compose.yaml compose.override.yaml compose.extension-isolation.yaml compose.isolation-host.yaml compose.isolation-postgres.yaml '
+  local mismatch=false
+  flag() { mismatch=true; "$report" "$@"; }
+  while IFS='|' read -r name wd files; do
+    if [[ $wd != "$compose_dir" ]]; then
+      [[ $name != "$project" ]] && continue
+      flag "project $name runs api from $wd, not $compose_dir"
+      continue
+    fi
+    [[ $name == "$project" ]] || flag "api in $compose_dir runs as project $name, but the files there name $project (started with -p?)"
+    for file in ${files//,/ }; do
+      [[ $(dirname "$file") == "$compose_dir" && $allowed == *" $(basename "$file") "* ]] ||
+        flag "api was started with $file; this script assumes the default files in $compose_dir"
+    done
+  done <<<"$rows"
+  "$mismatch" || ok "api runs as project ${project:-?} from $compose_dir with the default files"
+}
+
+# Whether the PostgreSQL socket accepts a superuser login without a password. 0: refused,
+# 1: accepted, 2: unknown (pg_probe_output says why). It runs psql inside the server's container.
+pg_probe_output=''
+pg_passwordless() {
+  # shellcheck disable=SC2016 # expanded inside the container
+  local probe='psql -X -w -h /var/run/postgresql -U "${POSTGRES_USER:-postgres}" -d postgres -Atc "select 1"'
+  if "$bundled_postgres"; then
+    pg_probe_output=$(compose exec -T -u postgres postgres sh -c "$probe" 2>&1) && return 1
+  elif [[ -n $pg_container ]]; then
+    pg_probe_output=$(docker_default exec -u postgres "$pg_container" sh -c "$probe" 2>&1) && return 1
+  else
+    pg_probe_output='no container to probe (pass --pg-container NAME)'
+    return 2
+  fi
+  grep -Eq 'no password supplied|password authentication failed' <<<"$pg_probe_output" && return 0
+  return 2
+}
+# The published socket directory's parent must be root-only, so only bind mounts reach it.
+pg_parent_private() {
+  [[ $(stat -c '%u %a' "$(dirname "$(dirname "$pg_socket")")" 2>/dev/null) =~ ^0\ [0-7]00$ ]]
+}
+
 cmd_compose() {
   require_root
   take_lock
   [[ -n $compose_dir ]] || die 'Pass --compose-dir.'
   compose_dir=$(cd "$compose_dir" && pwd -P) || die "No directory $compose_dir."
   [[ -f $compose_dir/compose.yaml && -r $(env_file) ]] || die "$compose_dir needs compose.yaml and a readable .env."
-  [[ -n $pg_socket ]] || die 'Pass --pg-socket PATH or --bundled-postgres.'
+  [[ -n $pg_socket ]] || die 'Pass --pg-socket PATH (with --pg-container NAME) or --bundled-postgres.'
+  check_env_markers
   resolve_release_dir
   resolve_version
   local rv
@@ -1434,12 +1659,28 @@ cmd_compose() {
     gid=${gid:-'<engine socket GID>'}
   fi
   [[ $(owner_mode "$state_dir/stage" || true) == "$guard_uid:$kernel_gid 2770" ]] || precondition 'the state directories are missing: run state first'
-  if ! "$bundled_postgres"; then
+  check_deployment_labels
+
+  say 'PostgreSQL socket'
+  if "$bundled_postgres"; then
+    ensure_dir "$pg_parent" 0700 0 0
+    ensure_parent "$pg_dir"
+    [[ -n $(compose ps -q postgres 2>/dev/null || true) ]] || precondition 'the bundled postgres service is not running (the probe needs it)'
+  else
     [[ -S $pg_socket ]] || precondition "$pg_socket is not a socket"
+    pg_parent_private || precondition "$(dirname "$(dirname "$pg_socket")") must be a root-owned directory with mode 0700 (README.md)"
+    [[ -n $pg_container ]] || precondition 'pass --pg-container NAME so the script can verify the socket refuses password-less logins'
   fi
+  local probe=0
+  pg_passwordless || probe=$?
+  case "$probe" in
+    0) printf '  local socket logins require a password\n' ;;
+    1) precondition 'PostgreSQL accepts local socket logins without a password (trust): set every local line in pg_hba.conf to scram-sha-256 and reload' ;;
+    *) precondition "cannot confirm that local socket logins require a password: $(tr -s '\n' ' ' <<<"$pg_probe_output")" ;;
+  esac
   if ! "$dry_run"; then
-    printf '  prerequisites (precheck reports them): split database roles, dedicated extension logins,\n'
-    printf '  CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR and password-only local PostgreSQL logins\n'
+    printf '  other prerequisites (precheck reports them): split database roles, dedicated extension logins,\n'
+    printf '  CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR\n'
   fi
 
   say "Install the release's isolation overlays in $compose_dir"
@@ -1447,34 +1688,56 @@ cmd_compose() {
   copy_release_file docker/compose.extension-isolation.yaml compose.extension-isolation.yaml
   copy_release_file docker/extension-engine-proxy/haproxy.cfg extension-engine-proxy/haproxy.cfg
   copy_release_file docker/isolation-host/compose.isolation-host.yaml compose.isolation-host.yaml
-  local compose_files=compose.yaml
-  [[ -f $compose_dir/compose.override.yaml ]] && compose_files+=:compose.override.yaml
-  compose_files+=:compose.extension-isolation.yaml:compose.isolation-host.yaml
   if "$bundled_postgres"; then
     copy_release_file docker/isolation-host/compose.isolation-postgres.yaml compose.isolation-postgres.yaml
-    compose_files+=:compose.isolation-postgres.yaml
   fi
+  set_isolation_files
 
-  say "Write the managed block in $(env_file)"
-  local block content
-  block="$env_begin (docker/isolation-host/setup.sh; rollback-compose removes it)
-COMPOSE_FILE=$compose_files
-COMPOSE_PROFILES=extension-isolation
+  say "Stage the settings in $(staged_env) (Compose does not read it on its own)"
+  local settings
+  settings="# Managed by docker/isolation-host/setup.sh: the isolated tier's settings, staged.
 CAPYBARA_EXTENSION_GUARD_DIGEST=$digest
 CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID=$id
 CAPYBARA_EXTENSION_ENGINE_SOCKET=$engine_socket
 CAPYBARA_EXTENSION_ENGINE_SOCKET_GID=$gid
 CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY=$state_dir
 CAPYBARA_EXTENSION_POSTGRES_SOCKET=$pg_socket
-CAPYBARA_EXTENSION_POSTGRES_SOCKET_DIR=$(dirname "$pg_socket")
-$env_end"
-  content=$(printf '%s\n%s' "$stripped" "$block" | sed '/./,$!d')
-  write_env "$content"
+CAPYBARA_EXTENSION_POSTGRES_SOCKET_DIR=$(dirname "$pg_socket")"
+  put_file "$(staged_env)" 0600 "$settings"
+  ensure_dir "$config_dir" 0755 0 0
+  put_file "$compose_env" 0644 "# Managed by docker/isolation-host/setup.sh: the deployment later phases use.
+COMPOSE_DIR=$compose_dir
+PG_SOCKET=$pg_socket
+PG_CONTAINER=$pg_container
+BUNDLED_POSTGRES=$bundled_postgres"
 
-  if "$dry_run"; then finish_changes; return; fi
-  say 'Validate the Compose model'
-  compose config --quiet || die "docker compose config failed in $compose_dir."
-  compose config --format json | jq -e --arg stage "$state_dir/stage" --arg pg "$pg_socket" '
+  if "$activate"; then
+    say "Activate: write the managed block in $(env_file)"
+    local block
+    block="$env_begin (docker/isolation-host/setup.sh; rollback-compose removes it)
+COMPOSE_FILE=$(IFS=:; printf '%s' "${isolation_files[*]}")
+COMPOSE_PROFILES=extension-isolation
+$(sed 1d <<<"$settings")
+$env_end"
+    write_env "$(printf '%s\n%s' "$stripped" "$block" | sed '/./,$!d')"
+  fi
+
+  if "$dry_run"; then
+    local project
+    project=$(compose config --format json 2>/dev/null | jq -r '.name // empty' 2>/dev/null || true)
+    project=${project:-<project>}
+    if "$start_proxy"; then
+      changes=$((changes + 1))
+      printf '  would, on the default Engine: pull the guard image (capybara-extension-runtime:%s@sha256:%s) and HAProxy,\n' "$version" "$digest"
+      printf '    create the internal networks %s_extension-engine and %s_extension-engine-backend,\n' "$project" "$project"
+      printf '    start extension-engine-guard and (re)create extension-engine-proxy\n'
+    fi
+    finish_changes
+    return
+  fi
+  say 'Validate the isolated Compose model'
+  compose_isolation config --quiet || die "docker compose config failed for the isolated model in $compose_dir."
+  compose_isolation config --format json | jq -e --arg stage "$state_dir/stage" --arg pg "$pg_socket" '
     .services as $s | ["api", "worker", "gateway"] | all(. as $r |
       $s[$r].environment.CAPYBARA_EXTENSION_HOST__ISOLATION__SOCKET_DIR == $stage and
       $s[$r].environment.CAPYBARA_EXTENSION_HOST__ISOLATION__POSTGRES_SOCKET == $pg and
@@ -1483,21 +1746,27 @@ $env_end"
   printf '  serving roles: extension-engine network, staging bind, PostgreSQL socket and isolation config\n'
   if "$start_proxy"; then
     say 'Start the guard and HAProxy (the serving roles are not recreated)'
-    if "$bundled_postgres"; then
-      printf '  bundled PostgreSQL: recreate postgres in the window to publish %s\n' "$pg_socket"
-    fi
-    compose up -d extension-engine-guard
+    compose_isolation up -d extension-engine-guard
     # HAProxy is stateless; recreate it so a rerun never keeps a container with an older config.
-    compose up -d --no-deps --force-recreate extension-engine-proxy
+    compose_isolation up -d --no-deps --force-recreate extension-engine-proxy
     verify_proxy
   fi
-  cat <<NEXT
+  if "$activate"; then
+    cat <<NEXT
 
-The overlays are installed. The serving roles switch to the isolated tier on the next
-'docker compose up -d' in $compose_dir. Do that only inside the isolation window of
-docs/deploy/release.md (Extension isolation promotion): fence, run init, start, then run the
-two-org canaries and preflight --compose-dir $compose_dir.
+Activated. The next 'docker compose up -d' in $compose_dir recreates api, worker and gateway
+on the isolated tier$("$bundled_postgres" && printf ' and recreates postgres with its published socket'). Run it only inside the isolation window of
+docs/deploy/release.md (Extension isolation promotion): fence, run init, start, run the two-org
+canaries, then preflight --compose-dir $compose_dir.
 NEXT
+  else
+    cat <<NEXT
+
+Staged: the overlays and $(staged_env) are in place and the guard and HAProxy run, but .env is
+unchanged, so routine 'docker compose' commands keep the serving roles as they are. In the
+isolation window, run this phase again with --activate, then 'docker compose up -d'.
+NEXT
+  fi
 }
 
 write_env() {
@@ -1522,7 +1791,7 @@ write_env() {
 
 verify_proxy() {
   local proxy ip
-  proxy=$(compose ps -q extension-engine-proxy)
+  proxy=$(compose_isolation ps -q extension-engine-proxy)
   [[ -n $proxy ]] || die 'HAProxy is not running.'
   ip=$(docker_default inspect "$proxy" --format '{{json .NetworkSettings.Networks}}' |
     jq -er 'to_entries[] | select(.key | endswith("_extension-engine")) | .value.IPAddress | select(. != "")') ||
@@ -1534,7 +1803,7 @@ verify_proxy() {
   for ((attempt = 1; ; attempt++)); do
     curl --noproxy '*' -fsS --max-time 15 -H "x-capybara-extension-owner: $owner" \
       "http://$ip:2375/v1.44/info" >/dev/null 2>&1 && break
-    ((attempt < 10)) || die 'HAProxy cannot reach the guard. Check docker compose logs extension-engine-guard.'
+    ((attempt < 10)) || die 'HAProxy cannot reach the guard. Check the extension-engine-guard container logs.'
     sleep 2
   done
   printf '  HAProxy at %s reaches the guard and the dedicated Engine\n' "$ip"
@@ -1565,20 +1834,29 @@ cmd_preflight() {
   if [[ -n $compose_dir ]]; then
     section "Compose deployment $compose_dir"
     compose_dir=$(cd "$compose_dir" && pwd -P)
-    if env_block_present; then
-      ok 'managed .env block present'
+    if [[ -f $(staged_env) ]]; then
+      set_isolation_files
+      if env_block_present; then ok 'activated: the managed .env block is present'
+      else info 'staged, not activated: .env is unchanged (compose --activate in the window)'; fi
       local guard
-      guard=$(compose ps -q --status running extension-engine-guard 2>/dev/null || true)
+      guard=$(compose_isolation ps -q --status running extension-engine-guard 2>/dev/null || true)
       if [[ -n $guard ]]; then ok 'guard running'; verify_proxy; else block 'the guard is not running'; fi
+      local probe=0
+      pg_passwordless || probe=$?
+      case "$probe" in
+        0) ok 'PostgreSQL local socket logins require a password' ;;
+        1) block 'PostgreSQL accepts local socket logins without a password' ;;
+        *) block "cannot confirm that PostgreSQL local socket logins require a password: $(tr -s '\n' ' ' <<<"$pg_probe_output")" ;;
+      esac
       local role env
       for role in api worker gateway; do
-        env=$(compose ps -q "$role" 2>/dev/null | head -n 1 || true)
+        env=$(compose_isolation ps -q "$role" 2>/dev/null | head -n 1 || true)
         [[ -n $env ]] || { info "$role is not running"; continue; }
         env=$(docker_default inspect "$env" --format '{{json .Config.Env}}' |
           jq -r 'map(select(startswith("CAPYBARA_EXTENSION_HOST__ISOLATION__"))) | join(" ")')
         if [[ -n $env ]]; then ok "$role: $env"; else info "$role runs without isolation (recreate it in the window)"; fi
       done
-    else block 'the managed .env block is missing (compose)'; fi
+    else block "$(staged_env) is missing (compose)"; fi
   fi
   printf '\nPreflight: %d blocking, %d to change, %d warnings.\n' "$blocks" "$todos" "$warns"
   ((blocks == 0 && todos == 0)) || exit 2
@@ -1586,6 +1864,17 @@ cmd_preflight() {
 
 # ---------------------------------------------------------------------------------------------
 # Rollback.
+
+# Default Engine containers that bind anything on the state filesystem.
+state_users() {
+  has docker || return 0
+  local ids
+  ids=$(docker_default ps -aq 2>/dev/null || true)
+  [[ -n $ids ]] || return 0
+  # shellcheck disable=SC2086 # one ID per word
+  docker_default inspect --format '{{.Name}}{{range .Mounts}} {{.Source}}{{end}}' $ids 2>/dev/null |
+    awk -v m="$state_mount/" '{ for (i = 2; i <= NF; i++) if (index($i "/", m) == 1) { sub(/^\//, "", $1); printf "%s ", $1; break } }' || true
+}
 
 guard_running() {
   has docker || return 1
@@ -1605,23 +1894,34 @@ cmd_rollback_compose() {
   take_lock
   [[ -n $compose_dir ]] || die 'Pass --compose-dir.'
   compose_dir=$(cd "$compose_dir" && pwd -P) || die "No directory $compose_dir."
-  local project=''
+  check_env_markers
+  local project='' ids
+  project=$(compose config --format json 2>/dev/null | jq -r '.name // empty' 2>/dev/null || true)
+  say 'Stop and remove the guard and HAProxy'
+  ids=$(docker_default ps -aq --filter "label=com.docker.compose.project=${project:-capybara}" \
+    --filter label=com.docker.compose.service=extension-engine-guard 2>/dev/null || true)
+  ids+=" $(docker_default ps -aq --filter "label=com.docker.compose.project=${project:-capybara}" \
+    --filter label=com.docker.compose.service=extension-engine-proxy 2>/dev/null || true)"
+  if [[ -n ${ids// /} ]]; then
+    # shellcheck disable=SC2086 # one ID per word
+    run docker --host unix:///run/docker.sock rm -f $ids
+  else
+    printf '  neither runs\n'
+  fi
   if env_block_present; then
-    project=$(compose config --format json 2>/dev/null | jq -r '.name // empty' 2>/dev/null || true)
-    say 'Stop and remove the guard and HAProxy'
-    if "$dry_run"; then run docker compose rm --stop --force extension-engine-proxy extension-engine-guard
-    else compose rm --stop --force extension-engine-proxy extension-engine-guard; fi
     say "Remove the managed block from $(env_file)"
     write_env "$(env_without_block)"
-  else
-    printf '  no managed block in %s\n' "$(env_file)"
   fi
-  say 'Remove the overlays'
+  say 'Remove the staged settings and the overlays'
   local file
-  for file in compose.isolation-host.yaml compose.isolation-postgres.yaml compose.extension-isolation.yaml extension-engine-proxy/haproxy.cfg; do
+  for file in .env.isolation compose.isolation-host.yaml compose.isolation-postgres.yaml compose.extension-isolation.yaml extension-engine-proxy/haproxy.cfg; do
     remove_file "$compose_dir/$file"
   done
   [[ ! -d $compose_dir/extension-engine-proxy ]] || run rmdir --ignore-fail-on-non-empty "$compose_dir/extension-engine-proxy"
+  remove_file "$compose_env"
+  local backups
+  backups=$(find "$compose_dir" -maxdepth 1 -name '.env.bak-isolation-*' -printf '%f ' 2>/dev/null || true)
+  [[ -z $backups ]] || printf '  .env backups kept (they hold secrets; delete them when no longer needed): %s\n' "$backups"
   cat <<NEXT
 
 In the window, recreate the serving roles without isolation (the rollback gate in
@@ -1636,6 +1936,16 @@ cmd_rollback_engine() {
   require_root
   take_lock
   ! guard_running || die 'The guard still runs on the default Engine: run rollback-compose first.'
+  if "$purge" && [[ -d $data_root ]]; then
+    # Refuse before changing anything: the purge deletes this directory tree.
+    [[ -f $data_root/$data_marker ]] || compgen -G "$data_root/[0-9]*.[0-9]*" >/dev/null ||
+      die "$data_root has no $data_marker and no remap directory; refusing to delete it."
+    local default_root=''
+    default_root=$(docker_default info --format '{{.DockerRootDir}}' 2>/dev/null || true)
+    if [[ -n $default_root && ( $data_root == "$default_root" || $data_root == "$default_root"/* || $default_root == "$data_root"/* ) ]]; then
+      die "$data_root overlaps the default Engine's data root $default_root; refusing to delete it."
+    fi
+  fi
   say 'Remove extension sandboxes and stop the dedicated Engine'
   if engine_active; then
     local sandboxes
@@ -1657,6 +1967,9 @@ cmd_rollback_engine() {
       run kill -TERM $pids
     fi
   fi
+  if "$purge" && ! "$dry_run" && [[ -d $data_root && $(findmnt -rn -o TARGET) == *"$data_root/"* ]]; then
+    die "Mounts remain under $data_root after stopping the Engine; unmount them or reboot, then rerun."
+  fi
   say 'Remove the unit, slice, configuration and bridge'
   remove_file "$unit_file"
   remove_file "$slice_file"
@@ -1670,9 +1983,22 @@ cmd_rollback_engine() {
   if [[ -d /sys/class/net/$bridge ]]; then run ip link delete "$bridge"; fi
   if "$purge"; then
     say 'Purge the data root, the remap account and the socket group'
-    if [[ -d $data_root ]]; then
-      if [[ $(findmnt -rn -o TARGET) == *"$data_root/"* ]]; then die "Mounts remain under $data_root; reboot or unmount them first."; fi
-      run rm -rf --one-file-system -- "$data_root"
+    if [[ -d $data_root ]]; then run rm -rf --one-file-system -- "$data_root"; fi
+    # The host containerd keeps the Engine's namespaces with image leases and blobs.
+    if has ctr; then
+      local namespace items
+      local ctr_cmd=(ctr --address /run/containerd/containerd.sock)
+      for namespace in capyiso capyiso-plugins; do
+        [[ $'\n'$("${ctr_cmd[@]}" namespaces list -q 2>/dev/null || true)$'\n' == *$'\n'"$namespace"$'\n'* ]] || continue
+        items=$("${ctr_cmd[@]}" -n "$namespace" leases list -q 2>/dev/null || true)
+        # shellcheck disable=SC2086 # one ID per word
+        [[ -z $items ]] || run "${ctr_cmd[@]}" -n "$namespace" leases delete $items
+        items=$("${ctr_cmd[@]}" -n "$namespace" content list -q 2>/dev/null || true)
+        # shellcheck disable=SC2086 # one digest per word
+        [[ -z $items ]] || run "${ctr_cmd[@]}" -n "$namespace" content rm $items
+        run "${ctr_cmd[@]}" namespaces remove "$namespace" ||
+          printf '  containerd namespace %s is not empty; inspect it with ctr -n %s\n' "$namespace" "$namespace"
+      done
     fi
     if id "$remap_user" >/dev/null 2>&1; then run userdel "$remap_user"; fi
     # userdel usually removes the subordinate IDs; remove what remains.
@@ -1693,6 +2019,9 @@ cmd_rollback_state() {
   take_lock
   ! guard_running || die 'The guard still runs: run rollback-compose first.'
   ! engine_active || die 'The dedicated Engine still runs: run rollback-engine first.'
+  local users
+  users=$(state_users)
+  [[ -z $users ]] || die "Containers still bind $state_mount: $users. Recreate them without the overlays first (rollback-compose, then docker compose up -d)."
   local unit
   unit=$(state_mount_unit)
   say "Unmount $state_mount"
@@ -1719,17 +2048,16 @@ cmd_rollback_cgroup() {
   is_rhel8 || precondition 'rollback-cgroup uses grubby on the RHEL 8 family'
   has grubby || precondition 'grubby not found'
   ! systemctl is-enabled --quiet "$engine_service" 2>/dev/null || die 'The dedicated Engine is still enabled: run rollback-engine first.'
-  local args=''
-  if has grubby; then args=$(grubby --info=ALL 2>/dev/null | sed -n 's/^args=//p' || true); fi
-  if grep -qF "$cgroup_arg" <<<"$args" || ! has grubby; then
+  local entries=''
+  if has grubby; then entries=$(grubby --info=ALL 2>/dev/null | sed -n 's/^args=//p' || true); fi
+  if grep -qF "$cgroup_arg" <<<"$entries" || ! has grubby; then
     run grubby --update-kernel=ALL --remove-args="$cgroup_arg"
   else
     printf '  no boot entry has %s\n' "$cgroup_arg"
   fi
-  if ! "$dry_run"; then
-    inventory_dir=$lib_dir/inventory/pre-cgroup-v1-$(date +%Y%m%d-%H%M%S)
-    cmd_inventory
-  fi
+  grub_cmdline remove
+  inventory_dir=$lib_dir/inventory/pre-cgroup-v1-$(date +%Y%m%d-%H%M%S)
+  if "$dry_run"; then printf '  would save the inventory to %s\n' "$inventory_dir"; else cmd_inventory; fi
   printf '\nReboot in a planned window to return to cgroup v1, then run compare.\n'
   finish_changes
 }

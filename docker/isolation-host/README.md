@@ -5,17 +5,19 @@ RHCK kernel, Rocky Linux 8, AlmaLinux 8) for the
 [supervised third-party extension tier](../../docs/deploy/README.md#supervised-third-party-extensions).
 It switches the host to cgroup v2, adds a second rootful Docker Engine with `userns-remap`,
 creates a size-bounded state filesystem, loads the release's extension runtime and installs the
-guard and HAProxy overlay. It never changes the default Engine (`/run/docker.sock`, `docker0`,
-`/etc/docker/daemon.json`, its networks or its containers).
+guard and HAProxy overlay.
 
-Every change is idempotent, and `--dry-run` prints each command and file it would write
-without writing anything. The development VM for Ubuntu is a different setup:
+It does not change the default Engine's configuration (`/run/docker.sock`, `docker0`,
+`/etc/docker/daemon.json`) or its existing networks and containers. On the default Engine it adds
+only the guard and HAProxy containers and their two internal networks. Every change is
+idempotent, and `--dry-run` prints each command and file it would write without writing
+anything. The development VM for Ubuntu is a different setup:
 [tools/dev/isolation-vm](../../tools/dev/isolation-vm/README.md).
 
 ## Requirements
 
-- Docker CE 26.1 or newer from `download.docker.com` (`/usr/bin/dockerd`, `containerd`), Compose
-  2.23 or newer, systemd, and root.
+- Docker CE 26.1 or newer from `download.docker.com` (`/usr/bin/dockerd`, `containerd.service`),
+  Compose 2.23 or newer, systemd, and root.
 - The release checkout. Run the script from a core checkout at the deployment's tag, for example
   `git clone --depth 1 --branch v<version> https://github.com/capybara-hq/core.git`. The `compose`
   phase copies that release's overlays and refuses a checkout whose version differs from
@@ -23,78 +25,92 @@ without writing anything. The development VM for Ubuntu is a different setup:
 - Split database roles and dedicated extension logins
   ([Prepare separate PostgreSQL logins](../../docs/deploy/README.md#prepare-separate-postgresql-logins)).
   `precheck` reports them. The script does not create them.
+- PostgreSQL that refuses local socket logins without a password (see [PostgreSQL socket](#postgresql-socket)).
 - SELinux disabled or permissive. The script refuses enforcing SELinux; labels for the data root,
   loop filesystem and bind mounts have not been validated.
+- The Compose deployment started from its directory with the default files
+  (`compose.yaml`, optional `compose.override.yaml`), not with `-f` or `-p`. `precheck` and
+  `compose` compare the running api container's Compose labels with that.
 
-## What cgroup v2 provides on Linux 4.18
+## cgroup v2 on the RHEL 8 kernel
 
-`precheck` reads the running kernel's config before any change. Sandboxes need only the `cpu`,
-`memory` and `pids` controllers, which 4.18 provides on cgroup v2:
+Sandboxes need only the `cpu`, `memory` and `pids` controllers. Upstream Linux 4.18 has them on
+cgroup v2, with CPU quota and period (`cpu.max`), memory and swap limits (`memory.max`,
+`memory.swap.max` with swap accounting), process limits (`pids.max`) and device rules through
+cgroup BPF. `precheck` reads the running kernel's config for these before any change.
 
-| Need | cgroup v2 on 4.18 |
-| --- | --- |
-| CPU quota and period (`cpu.max`) | Yes (`CONFIG_CFS_BANDWIDTH`) |
-| Memory limit, swap limit (`memory.max`, `memory.swap.max`) | Yes, swap with swap accounting |
-| Process limit (`pids.max`) | Yes |
-| Device rules | Yes, cgroup BPF (`CONFIG_CGROUP_BPF`) |
-| `cpuset` | No, added in Linux 5.0. Docker drops cpuset limits |
-| Freezer (`docker pause`) | No, added in Linux 5.2 |
-| I/O weight (`blkio_config.weight`) | No without BFQ; `io.max` limits work |
+Upstream 4.18 lacks the v2 `cpuset` controller (5.0) and the freezer (5.2), and I/O weights need
+BFQ. Red Hat backports features into its 4.18 kernel, so read `/sys/fs/cgroup/cgroup.controllers`
+after the reboot rather than relying on version numbers; sandboxes use none of these.
 
-systemd 239 delegates `cpu`, `memory`, `pids` and `io` to a unit with `Delegate=yes`. Docker
-reports `CpuCfsQuota`, `CpuCfsPeriod`, `MemoryLimit`, `SwapLimit` and `PidsLimit` from the root
-cgroup's controllers. The `runtime` and `preflight` phases start a real sandbox and read its
-`memory.max`, `pids.max` and `cpu.max`, so a kernel that lists a controller but does not
-enforce it fails there. With `CONFIG_RT_GROUP_SCHED`, the `cpu` controller cannot be enabled
-below a real-time process; `precheck` lists such processes.
+systemd 239 delegates controllers to a unit with `Delegate=yes`. The `runtime` and `preflight`
+phases start a real sandbox and read its `memory.max`, `pids.max` and `cpu.max`, so a kernel that
+lists a controller but does not enforce it fails there. With `CONFIG_RT_GROUP_SCHED`, the `cpu`
+controller cannot be enabled below a real-time process; `precheck` lists such processes.
 
 ## Phases
 
 Run as root from the release checkout. Pass the same layout options to every phase, or none:
-`state` and `engine` record them in `/etc/capybara-isolation/host.env`, and later phases and
-rollbacks read them from there.
+`state` and `engine` record them in `/etc/capybara-isolation/host.env`, `compose` records the
+deployment in `/etc/capybara-isolation/compose.env`, and later phases and rollbacks read both.
 
 ```sh
-bash docker/isolation-host/setup.sh precheck --compose-dir /opt/capybara \
-  --pg-socket /srv/pg-socket/.s.PGSQL.5432 --pg-container <postgres container>
-bash docker/isolation-host/setup.sh cgroup-v2 --dry-run
-bash docker/isolation-host/setup.sh cgroup-v2      # then reboot in the window
-bash docker/isolation-host/setup.sh compare /var/lib/capybara-isolation/inventory/pre-cgroup-v2-<time>
-bash docker/isolation-host/setup.sh state
-bash docker/isolation-host/setup.sh engine
-bash docker/isolation-host/setup.sh runtime --runtime-digest <index digest> --compose-dir /opt/capybara
-bash docker/isolation-host/setup.sh compose --compose-dir /opt/capybara --pg-socket /srv/pg-socket/.s.PGSQL.5432
-bash docker/isolation-host/setup.sh preflight --compose-dir /opt/capybara
+S=docker/isolation-host/setup.sh
+PG="--pg-socket /var/lib/capybara-isolation/postgres/socket/.s.PGSQL.5432 --pg-container <postgres container>"
+bash $S precheck --compose-dir /opt/capybara $PG
+bash $S cgroup-v2 --dry-run
+bash $S cgroup-v2          # then reboot in the window and work through the checklist below
+bash $S state
+bash $S engine
+bash $S runtime --runtime-digest <index digest> --compose-dir /opt/capybara
+bash $S compose --compose-dir /opt/capybara $PG
+bash $S preflight
+# In the isolation window:
+bash $S compose --activate
+cd /opt/capybara && docker compose up -d   # following docs/deploy/release.md
+bash $S preflight
 ```
 
 | Phase | Changes |
 | --- | --- |
 | `precheck` | None. Reports `ok`, `todo` (a later phase changes it), `warn` and `BLOCK` (operator action). Exit 0 ready, 1 changes needed, 2 blocked. |
 | `inventory [DIR]`, `compare DIR` | Writes only the snapshot directory (mode 0700). |
-| `cgroup-v2` | `grubby --update-kernel=ALL --args=systemd.unified_cgroup_hierarchy=1` (and removes `=0`). New kernels inherit it from `kernelopts`. Saves an inventory. Never reboots. |
-| `state` | A sparse ext4 image (`--state-size`, default 4G) at `/var/lib/capybara-isolation/state.ext4`, the mount unit `srv-capyiso.mount` (loop, `nodev,nosuid`, `WantedBy=local-fs.target`), and `/srv/capyiso/state` with `binds` (10002:10002, 0755) and `stage` (10002:10001, 2770). |
-| `engine` | Group `capybara-isolate-engine`, locked system account `capybara-isolate-remap` with 65536 subordinate UIDs and GIDs above every existing allocation, `/etc/capybara-isolation/daemon.json`, `capyiso.slice`, `capybara-isolation-engine.service`, and `user.max_user_namespaces` only when it is 0. |
+| `cgroup-v2` | `grubby --update-kernel=ALL --args=systemd.unified_cgroup_hierarchy=1` (and removes `=0`), the same argument in `GRUB_CMDLINE_LINUX` of `/etc/default/grub` (backup first) so a later `grub2-mkconfig` keeps it, and an inventory. Never reboots. |
+| `state` | An ext4 image (`--state-size`, default 4G, fully reserved with `fallocate`) at `/var/lib/capybara-isolation/state.ext4`, the mount unit `srv-capyiso.mount` (loop, `nodev,nosuid`, `WantedBy=local-fs.target`), and `/srv/capyiso/state` with `binds` (10002:10002, 0755) and `stage` (10002:10001, 2770). |
+| `engine` | Group `capybara-isolate-engine`, locked system account `capybara-isolate-remap` with 65536 subordinate UIDs and GIDs above every allocation and local UID, `/etc/capybara-isolation/daemon.json`, `capyiso.slice`, `capybara-isolation-engine.service`, the data root with a marker file, and `user.max_user_namespaces` only when it is 0. |
 | `runtime` | Pulls `capybara-extension-runtime:<version>@sha256:<digest>` on the dedicated Engine, or with `--image-source default` pulls it on the default Engine and loads it into the dedicated one (the image ID is the config digest, so it matches). Probes a sandbox and writes `/etc/capybara-isolation/runtime.env`. |
-| `compose` | Copies `compose.extension-isolation.yaml`, `extension-engine-proxy/haproxy.cfg` and `compose.isolation-host.yaml` into the Compose directory, writes a marked block into `.env` (backup first), validates the model and starts the guard and HAProxy. The serving roles change on the next `docker compose up -d`. |
-| `preflight` | The [host preflight](../../docs/deploy/README.md#host-preflight) plus a probe sandbox; with `--compose-dir`, the guard, HAProxy and the serving roles' isolation settings. |
+| `compose` | Checks the PostgreSQL socket, copies `compose.extension-isolation.yaml`, `extension-engine-proxy/haproxy.cfg` and `compose.isolation-host.yaml` into the Compose directory, writes the settings to `.env.isolation`, validates the isolated model and starts the guard and HAProxy. Compose does not read `.env.isolation` on its own, so routine `docker compose` commands keep the serving roles unchanged. |
+| `compose --activate` | Also writes a marked block into `.env` (backup first) with `COMPOSE_FILE`, `COMPOSE_PROFILES` and the settings. From then on, every `docker compose up -d` in that directory runs the serving roles on the isolated tier. Run it only in the window. |
+| `preflight` | The [host preflight](../../docs/deploy/README.md#host-preflight) plus a probe sandbox; for the recorded deployment, the guard, HAProxy, the PostgreSQL password check and the serving roles' isolation settings. |
 
-A dry run lists every change. Where a real run would stop now (for example `engine` before the
-reboot), it prints `STOP` with the reason, keeps listing the plan, and exits 2.
+A dry run lists every change, including what `compose` would start on the default Engine. Where
+a real run would stop now (for example `engine` before the reboot), it prints `STOP` with the
+reason, keeps listing the plan, and exits 2.
 
 ### The dedicated Engine
 
 - Socket `/run/capybara-isolation-engine/engine.sock`, owned by the non-zero GID of
-  `capybara-isolate-engine`. Only the guard container gets that group. Membership is
-  root-equivalent on the dedicated Engine; add no people to it.
-- Its own containerd, data root (`--data-root`, default `/var/lib/capybara-isolation/docker`),
-  exec root and bridge `capyiso0` (`--bridge-address`, default `10.213.1.1/30`). `iptables`,
+  `capybara-isolate-engine`. Only the guard container gets that group. Access to any Docker socket
+  is root on the host (`--privileged --userns=host` bypasses the remap); add no people to it.
+- Its own data root (`--data-root`, default `/var/lib/capybara-isolation/docker`; the path must
+  name `capybara-isolation` or `capyiso` and must not overlap the default Engine's), exec root,
+  pidfile and bridge `capyiso0` (`--bridge-address`, default `10.213.1.1/30`). `iptables`,
   `ip6tables`, IP forwarding and masquerading are off, and the guard starts sandboxes with
   `--network none`. `precheck` refuses a bridge address that overlaps a host route or address.
-- `userns-remap` to `capybara-isolate-remap`, the systemd cgroup driver and the built-in
-  seccomp profile. The unit requires the state mount and the data root's mount.
+- The host's containerd (`/run/containerd/containerd.sock`) under its own namespaces, `capyiso`
+  and `capyiso-plugins`, so the two Engines never list each other's containers. A restart or
+  upgrade of `containerd.service` affects both Engines.
+- `userns-remap` to `capybara-isolate-remap`, the systemd cgroup driver and the built-in seccomp
+  profile. The unit requires the state mount and the data root's mount, and starts after
+  `containerd.service` and before `docker.service`, so the guard the default Engine restores at
+  boot finds the socket.
+- Every start creates a new socket, and the guard binds the socket file. The unit therefore
+  restarts a running (or never started) guard after the Engine starts, including after a crash
+  restart. At boot the default Engine is not up yet and starts the guard itself.
 - All sandboxes run in `capyiso.slice`, capped together at `--slice-memory` (4G),
   `--slice-cpu` (200%) and `--slice-tasks` (4096), so extensions cannot starve the host's
-  other services. Each sandbox keeps the guard's own limits (192 MiB, half a CPU, 32 processes).
+  other services. A changed cap is applied to the running slice without restarting the Engine.
+  Each sandbox keeps the guard's own limits (192 MiB, half a CPU, 32 processes).
 
 The state filesystem is a loop image because the root filesystem has no quota. An XFS
 filesystem mounted with `prjquota` and a project quota on the state directory also satisfies
@@ -118,18 +134,24 @@ reach the registry, use `--image-source default`. `CAPYBARA_IMAGE_PREFIX` in `.e
 
 `extensionHost.isolation.postgresSocket` is the upstream PostgreSQL Unix socket. The serving
 roles mount its directory read-only at the same path; each sandbox gets only a per-lane gate
-socket in `stage`.
+socket in `stage` that pins its login and database.
 
-- Bundled `postgres` service: pass `--bundled-postgres`. `compose.isolation-postgres.yaml` binds
-  `/srv/capyiso/pg` to its `/var/run/postgresql`. Recreate `postgres` in the window.
-- Any other PostgreSQL on the host: bind its socket directory to a host directory (for a
-  container, `-v /srv/pg-socket:/var/run/postgresql`, which recreates it; coordinate with its
-  owners) and pass `--pg-socket /srv/pg-socket/.s.PGSQL.5432`.
 - The socket must not accept password-less logins. The official PostgreSQL image initializes
-  `local all all trust`, which would let anything with the socket log in as any role, the
-  superuser included. Change every `local` line in `pg_hba.conf` to `scram-sha-256` and reload
-  (`SELECT pg_reload_conf();`). Local administration then needs `-h 127.0.0.1` and a password.
-  `precheck --pg-container NAME` reads the `local` lines.
+  `local all all trust`, which would make anything that reaches the socket a database superuser.
+  Change every `local` line in `pg_hba.conf` to `scram-sha-256` and reload
+  (`SELECT pg_reload_conf();`). Local administration then needs a password.
+  `precheck`, `compose` and `preflight` run `psql -w` as the superuser inside the server's
+  container and require the login to be refused; `compose` stops otherwise.
+- Publish the socket directory below a root-owned 0700 directory, so local accounts cannot reach
+  it and only bind mounts can: `/var/lib/capybara-isolation/postgres/socket`. It stays off the
+  state filesystem, which extensions can fill.
+- Bundled `postgres` service: pass `--bundled-postgres`. `compose` creates that directory and
+  `compose.isolation-postgres.yaml` binds it to `/var/run/postgresql`. The activated `up -d`
+  recreates `postgres` (a database restart in the window).
+- Another PostgreSQL container on the host: create the directory
+  (`install -d -m 0700 /var/lib/capybara-isolation/postgres`), recreate that container with
+  `-v /var/lib/capybara-isolation/postgres/socket:/var/run/postgresql` (coordinate with its
+  owners), and pass `--pg-socket …/socket/.s.PGSQL.5432 --pg-container NAME`.
 
 ## Reboot impact checklist
 
@@ -140,20 +162,31 @@ The cgroup v2 switch needs one reboot. Everything on the host restarts.
 - Every process and container on the host stops. Downtime is the boot, Docker's start and each
   container's health checks.
 - The default Engine starts containers with `restart: always` and `unless-stopped` (not those
-  stopped by hand). Containers with `restart: no` stay down. `precheck` lists running containers
-  without a restart policy, `on-failure` ones to check, and stopped `always` ones that will start.
+  stopped by hand). Containers with `restart: no` stay down.
 - Unless `/etc/docker/daemon.json` pins `native.cgroupdriver`, the default Engine moves from the
   `cgroupfs` to the `systemd` driver. Container cgroups become `system.slice/docker-<id>.scope`. A
-  container with a `cgroup_parent` that is not a `NAME.slice` fails to start.
-- Lost at reboot: filesystems mounted by hand (no fstab line or unit), including a Docker data
-  root on a data disk, runtime sysctls not in `/etc/sysctl.d`, routes and firewall rules added by
-  hand, `/run` and tmpfs contents, `nohup`, `screen` and `tmux` jobs, and services that run but
-  are not enabled. `precheck` reports each.
-- If the default boot entry has a newer kernel than the running one, the reboot also upgrades the
-  kernel. `precheck` shows it.
+  container with a `cgroup_parent`, or a daemon-wide `cgroup-parent`, that is not a `NAME.slice`
+  fails to start.
+- Lost at reboot: filesystems mounted by hand, runtime sysctls not in `/etc/sysctl.d`, routes,
+  rules and firewall entries added by hand, `/run` and tmpfs contents, `nohup`, `screen` and
+  `tmux` jobs, long-lived processes outside service units, and services that run but are not
+  enabled.
+- Packages updated since the last boot take effect, including a newer default kernel.
+- If `srv-capyiso.mount` fails at boot, the host still boots, but the dedicated Engine, the guard
+  and Capybara's serving roles (which bind `stage`) do not start.
 - Remote access: if SSH reaches the host through a VPN or tunnel on this or another host, that
   service must be enabled. Keep the cloud console ready. Reboot a host that serves the VPN for
   others separately from the hosts reached through it.
+
+`precheck` reports: running services that are not enabled, mounts without an fstab line or unit,
+the Docker data root's mount and its `nofail` or `noauto` options, `findmnt --verify` errors,
+running containers without a restart policy, `on-failure` ones and stopped `always` ones, the
+container settings below, a different default kernel, pending package restarts
+(`needs-restarting -r`), enabled `cgconfig` or `cgred`, and host cgroups made outside systemd. It
+cannot see hand-made runtime state; `inventory` saves it for `compare`: active and enabled units,
+mounts, addresses, IPv4 and IPv6 routes, `ip rule`, listening ports, `iptables-save`,
+`nft list ruleset`, `sysctl -a`, loaded modules, swap and transparent huge pages, and containers
+with state, restart policy and health. Write down jobs in `screen` or `tmux` by hand.
 
 ### Workloads to check on cgroup v2
 
@@ -161,17 +194,16 @@ The cgroup v2 switch needs one reboot. Everything on the host restarts.
   from host memory and CPUs, and the container is OOM-killed. Compare
   `java -XX:+PrintFlagsFinal -version | grep -E 'MaxHeapSize|ActiveProcessorCount'` before and after.
   This includes Elasticsearch, Kafka, ZooKeeper, Nacos, Jenkins and Tomcat images.
-- MySQL and MariaDB: check settings derived from memory (`innodb_dedicated_server`) and explicit
-  buffer pool sizes against the container limit.
-- Node.js before 20 ignores cgroup v2 memory for the default heap. Go before 1.25 sets
-  `GOMAXPROCS` from host CPUs unless the program uses `automaxprocs` 1.5 or newer. .NET 5+ reads v2.
+- Node.js before 20 ignores cgroup v2 memory for the default heap. Go programs using
+  `automaxprocs` older than 1.5 read only cgroup v1. .NET before 5 reads only cgroup v1.
+- MySQL, MariaDB and other databases: compare the memory they report with the container limit.
 - A container running systemd as PID 1 with systemd older than 247 (CentOS 7 images) needs v1.
-- Tools that read `/sys/fs/cgroup/<controller>/…` (old cAdvisor, monitoring and security agents)
-  need v2 support. `precheck` lists containers that mount `/sys/fs/cgroup` and host cgroups made
-  outside systemd, often by cloud agents, and warns about enabled `cgconfig` or `cgred`.
-- cpuset limits, blkio weights and kernel memory limits stop applying; `docker pause` fails.
+- Nested runtimes (Docker-in-Docker, kind, k3s) and tools that read
+  `/sys/fs/cgroup/<controller>/…` (old cAdvisor, monitoring and security agents) need v2 support.
+- cpuset limits, blkio weights and `docker pause` work only if the kernel provides the matching
+  v2 controller; kernel memory limits, swappiness and OOM-kill disable stop applying.
 
-`precheck` prints the containers whose image or version variables suggest these runtimes.
+`precheck` names the containers whose image, settings or version variables match these cases.
 
 ### Before the reboot
 
@@ -179,20 +211,21 @@ The cgroup v2 switch needs one reboot. Everything on the host restarts.
    add fstab lines or units for hand mounts, set restart policies.
 2. Back up the Capybara database as for a release upgrade, and tell the owners of other services
    on the host about the window.
-3. Run `cgroup-v2`. It saves an inventory: units, enabled units, mounts, addresses, routes,
-   `iptables-save`, listening ports, and containers with state, restart policy and health.
+3. Run `cgroup-v2`. It saves an inventory.
 
 ### After the reboot
 
 1. `bash docker/isolation-host/setup.sh compare <inventory>`. Every missing service, port,
-   container, mount and route needs an explanation. Docker rules change with container addresses.
+   container, mount, route, rule and sysctl needs an explanation. Docker's own rules change with
+   container addresses.
 2. `stat -fc %T /sys/fs/cgroup` prints `cgroup2fs`; `cat /sys/fs/cgroup/cgroup.controllers` lists
    `cpu memory pids`; `docker info` shows `Cgroup Version: 2`.
 3. `systemctl --failed` is empty or unchanged, and `journalctl -b -p err` shows nothing new.
 4. Every expected container runs and is healthy (`docker ps -a`, `docker compose ps` in each
-   project). `docker stats --no-stream` shows the expected memory limits. Check the Java, MySQL and
-   Node.js containers as above.
-5. Capybara: every role's `/readyz` answers 200 and the logs show no errors.
+   project). `docker stats --no-stream` shows the expected memory limits. Check the Java,
+   database and Node.js containers as above.
+5. Capybara: every role's `/readyz` answers 200 and the logs show no errors. Once the dedicated
+   Engine is set up, `preflight` passes after every later reboot too.
 6. Run `precheck` again; the cgroup section is `ok`.
 
 If a workload cannot run on cgroup v2, roll back to v1 (below) and keep isolation off on that host.
@@ -202,27 +235,35 @@ If the host fails to boot properly, select the entry in the console's GRUB menu,
 
 ## Rollback
 
-Undo in reverse order. Each step takes `--dry-run`.
+Undo in reverse order. Each step takes `--dry-run` and refuses while the next layer still uses
+what it removes.
 
-1. `rollback-compose --compose-dir DIR` stops and removes the guard and HAProxy, removes the
-   overlays and the `.env` block (backup first). Then recreate the serving roles without
-   isolation inside the window (the rollback gate in
-   [the release runbook](../../docs/deploy/release.md#promotion-and-rollback-gates)) with
-   `docker compose up -d`, and remove the two networks it prints.
+1. `rollback-compose` stops and removes the guard and HAProxy, removes the `.env` block (backup
+   first), `.env.isolation` and the overlays. Then, inside the window (the rollback gate in
+   [the release runbook](../../docs/deploy/release.md#promotion-and-rollback-gates)), recreate the
+   serving roles without isolation with `docker compose up -d` (with `--bundled-postgres` this also
+   recreates `postgres`), and remove the two networks it prints. The `.env.bak-isolation-*`
+   backups hold secrets; delete them when no longer needed.
 2. `rollback-engine` removes sandboxes, stops and disables the dedicated Engine and removes its
-   unit, slice, configuration, `runtime.env`, managed sysctl and bridge. `--purge` also deletes its
-   data root, the remap account with its subordinate IDs, and the socket group.
-3. `rollback-state` unmounts the state filesystem and removes its unit. `--purge` deletes the image.
-4. `rollback-cgroup` removes the kernel argument and saves an inventory. Reboot in a window, then
-   run `compare` and the checklist above.
+   unit, slice, configuration, `runtime.env`, managed sysctl and bridge. `--purge` also deletes the
+   recorded data root (only if it carries the marker or the remap directory), the Engine's
+   containerd namespaces, the remap account with its subordinate IDs, and the socket group.
+3. `rollback-state` unmounts the state filesystem and removes its unit; it refuses while any
+   container still binds it. `--purge` deletes the image.
+4. `rollback-cgroup` removes the kernel argument from the boot entries and `/etc/default/grub`
+   and saves an inventory. Reboot in a window, then run `compare` and the checklist above.
 
 Isolation can stay off on a cgroup v2 host; step 4 is only for workloads that need v1.
 
 ## Tests
 
-CI runs ShellCheck, the dry runs in Rocky Linux 8, AlmaLinux 8 and Anolis OS 8.8 containers with a
-read-only root, and a full run on an Ubuntu 24.04 runner with `--any-os`: state, engine (twice),
-runtime from both sources, compose, preflight and every rollback with `--purge`, checking that the
-default Engine's bridge and a running container survive. The same sequence was run in a Rocky
-Linux 8 container booting systemd 239 with Docker CE 26.1.3. Neither runs the 4.18 kernel;
-`precheck` and the sandbox probe check the kernel on the host itself.
+CI (`.github/workflows/isolation-host.yml`) runs ShellCheck and validates the overlays; dry-runs
+every phase in Rocky Linux 8, AlmaLinux 8 and Anolis OS 8.8 containers on a read-only root,
+including `cgroup-v2` against a stand-in `grubby` and kernel config; and on an Ubuntu 24.04
+runner (`--any-os`) runs `precheck`, `inventory` and `compare`, then state, engine, the real
+extension runtime built from the checkout, compose with the real guard and HAProxy against a
+PostgreSQL that requires passwords (and refuses one that trusts local logins), staged and
+activated, `preflight`, an Engine restart, and every rollback with `--purge`, checking that the
+default Engine's bridge and a running container survive. The same sequence ran in a Rocky Linux 8
+container booting systemd 239 with Docker CE 26.1.3. Neither runs the 4.18 kernel; `precheck` and
+the sandbox probe check the kernel on the host itself.
