@@ -578,6 +578,8 @@ env_block_present() { [[ -r $(env_file) ]] && grep -qF "$env_begin" "$(env_file)
 compose() {
   (cd "$compose_dir" && env -i HOME="${HOME:-/root}" PATH="$PATH" docker --host unix:///run/docker.sock compose "$@")
 }
+# The Compose project name, without jq.
+compose_project() { compose config 2>/dev/null | sed -n 's/^name: *//p' | head -n 1; }
 compose_version_ok() {
   local v
   v=$(docker_default compose version --short 2>/dev/null) || return 1
@@ -656,7 +658,9 @@ check_cgroup() {
     if ((${#missing[@]})); then block "kernel config lacks: ${missing[*]}"
     else ok 'kernel config: memcg (+swap), CFS bandwidth, pids, cgroup BPF devices, user namespaces, seccomp filter, overlay, loop, ext4'; fi
     if grep -q '^CONFIG_RT_GROUP_SCHED=y' <<<"$config"; then
-      rt=$(ps -eo pid=,cls=,comm= 2>/dev/null | awk '$2 == "FF" || $2 == "RR" { printf "%s(%s) ", $3, $1 }')
+      # Kernel threads (kthreadd and its children) always stay in the root cgroup; only user space counts.
+      rt=$(ps -eo pid=,ppid=,cls=,comm= 2>/dev/null |
+        awk '$1 != 2 && $2 != 2 && ($3 == "FF" || $3 == "RR") { printf "%s(%s) ", $4, $1 }')
       if [[ -n $rt ]]; then warn "CONFIG_RT_GROUP_SCHED=y and real-time processes run: $rt- cgroup v2 cannot enable the cpu controller below them; move them to the root cgroup or check after the reboot"; fi
     fi
   else
@@ -695,6 +699,7 @@ check_cgroup() {
   for unit in cgconfig.service cgred.service; do
     if systemctl is-enabled --quiet "$unit" 2>/dev/null; then warn "$unit is enabled: libcgroup rules assume cgroup v1"; fi
   done
+  local aegis_cgroups=false
   if [[ $fs == tmpfs ]]; then
     local controller dirs
     for controller in cpu,cpuacct memory pids blkio cpuset; do
@@ -703,7 +708,16 @@ check_cgroup() {
         ! -name system.slice ! -name user.slice ! -name init.scope ! -name machine.slice ! -name docker \
         -printf '%f ' 2>/dev/null || true)
       [[ -z $dirs ]] || warn "cgroup v1 groups created outside systemd under $controller: $dirs- their owner (often a cloud agent) must work on v2"
+      [[ $dirs != *aegis* ]] || aegis_cgroups=true
     done
+  fi
+  aegis_note "$aegis_cgroups"
+}
+
+# Called after the v1 scan; prints once.
+aegis_note() {
+  if "${1:-false}" || pgrep -x AliYunDun >/dev/null 2>&1 || [[ -d /usr/local/aegis ]]; then
+    info 'the Alibaba Cloud Security Center agent (AliYunDun, /usr/local/aegis) runs here and caps its own memory through a cgroup (aegisRtap0); check it after the reboot as README.md describes'
   fi
 }
 
@@ -737,30 +751,32 @@ check_docker() {
   if ! has docker; then block 'docker CLI not found'; return; fi
   if ! has dockerd || [[ ! -x /usr/bin/dockerd ]]; then block '/usr/bin/dockerd not found'; fi
   has containerd || block 'containerd not found (the dedicated Engine starts its own containerd)'
-  local json
-  if ! json=$(docker_default info --format '{{json .}}' 2>/dev/null); then
+  # Go templates, not jq: precheck must work on a host without jq.
+  local summary security cgroup_version
+  if ! summary=$(docker_default info --format 'Docker {{.ServerVersion}}, cgroup v{{.CgroupVersion}} driver {{.CgroupDriver}}, root {{.DockerRootDir}}, storage {{.Driver}}, {{.ContainersRunning}} running / {{.Containers}} containers' 2>/dev/null); then
     block 'the default Engine at /run/docker.sock does not answer'; return
   fi
-  if ! has jq; then info 'jq missing: default Engine details skipped'; return; fi
-  default_id=$(jq -r '.ID' <<<"$json")
-  info "$(jq -r '"Docker \(.ServerVersion), cgroup v\(.CgroupVersion) driver \(.CgroupDriver), root \(.DockerRootDir), storage \(.Driver), \(.ContainersRunning) running / \(.Containers) containers"' <<<"$json")"
-  if jq -e '(.SecurityOptions // []) | any(startswith("name=userns") or startswith("name=rootless"))' <<<"$json" >/dev/null; then
+  info "$summary"
+  default_id=$(docker_default info --format '{{.ID}}' 2>/dev/null || true)
+  cgroup_version=$(docker_default info --format '{{.CgroupVersion}}' 2>/dev/null || true)
+  security=$'\n'$(docker_default info --format '{{range .SecurityOptions}}{{println .}}{{end}}' 2>/dev/null || true)
+  if [[ $security == *$'\n'name=userns* || $security == *$'\n'name=rootless* ]]; then
     block 'the default Engine uses userns-remap or rootless; the guard needs host UIDs'
   else ok 'the default Engine uses host UIDs (the guard runs there as UID 10002)'; fi
-  if jq -e '(.SecurityOptions // []) | index("name=seccomp,profile=builtin") != null' <<<"$json" >/dev/null; then
-    ok 'built-in seccomp is available'
+  if [[ $security == *$'\n'name=seccomp,profile=builtin* ]]; then ok 'built-in seccomp is available'
   else block 'Docker has no built-in seccomp profile'; fi
-  local proxy
-  proxy=$(jq -r '[.HTTPProxy, .HTTPSProxy, .NoProxy] | map(select(. != null and . != "")) | join(" ")' <<<"$json")
+  local proxy mirrors
+  proxy=$(docker_default info --format '{{.HTTPProxy}}{{.HTTPSProxy}}' 2>/dev/null || true)
   [[ -z $proxy ]] || info "the default Engine pulls through a proxy (the dedicated Engine does not inherit it; runtime --image-source default reuses it)"
-  local mirrors
-  mirrors=$(jq -r '.RegistryConfig.Mirrors // [] | join(" ")' <<<"$json")
+  mirrors=$(docker_default info --format '{{range .RegistryConfig.Mirrors}}{{.}} {{end}}' 2>/dev/null || true)
   [[ -z $mirrors ]] || info "registry mirrors on the default Engine: $mirrors"
-  if [[ -r /etc/docker/daemon.json ]]; then
+  if [[ -r /etc/docker/daemon.json ]] && ! has jq; then
+    info '/etc/docker/daemon.json not read: jq is missing (dnf -y install jq)'
+  elif [[ -r /etc/docker/daemon.json ]]; then
     local driver
     driver=$(jq -r '(."exec-opts" // [])[] | select(startswith("native.cgroupdriver=")) | sub("native.cgroupdriver="; "")' /etc/docker/daemon.json 2>/dev/null || true)
     if [[ -n $driver ]]; then info "/etc/docker/daemon.json pins the cgroup driver to $driver"
-    elif [[ $(jq -r '.CgroupVersion' <<<"$json") == 1 ]]; then
+    elif [[ $cgroup_version == 1 ]]; then
       info 'the default Engine uses cgroupfs on v1 and switches to the systemd driver on v2 (see the reboot checklist)'
     fi
     local parent
@@ -925,31 +941,85 @@ check_compose() {
   if [[ -f $compose_dir/docker-compose.yml || -f $compose_dir/docker-compose.yaml ]]; then
     block 'the directory uses docker-compose.y(a)ml; the overlays assume compose.yaml'
   fi
-  # Inspect only key names and non-secret values of the serving environment.
-  if has jq; then
-    local cfg
-    if cfg=$(compose config --format json 2>/dev/null); then
-      local services
-      services=$(jq -r '.services | keys | join(" ")' <<<"$cfg")
-      info "services: $services"
-      if jq -e '.services.api.environment.CAPYBARA_DB__EXTENSIONS_URL // empty' <<<"$cfg" >/dev/null; then
-        ok 'split database roles: CAPYBARA_DB__EXTENSIONS_URL is set'
-      else block 'prerequisite: split database roles and dedicated extension logins (docs/deploy/README.md, Prepare separate PostgreSQL logins)'; fi
-      if jq -e '.services.api.environment.CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR // empty' <<<"$cfg" >/dev/null; then
-        ok 'CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR is set'
-      else block 'prerequisite: CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR (per-extension login passwords)'; fi
-      local rls
-      rls=$(jq -r '.services.api.environment.CAPYBARA_DB__RLS // "unset"' <<<"$cfg")
-      if [[ $rls == enforce ]]; then ok 'CAPYBARA_DB__RLS=enforce'
-      else warn "CAPYBARA_DB__RLS=$rls (the release runbook rehearses with enforce)"; fi
-      if "$bundled_postgres" && [[ " $services " != *" postgres "* ]]; then
-        block '--bundled-postgres needs a postgres service in the Compose model'
-      fi
+  local services
+  if services=$(compose config --services 2>/dev/null | tr '\n' ' '); then
+    info "services: $services"
+    if "$bundled_postgres" && [[ " $services " != *" postgres "* ]]; then
+      block '--bundled-postgres needs a postgres service in the Compose model'
+    fi
+  else
+    warn 'docker compose config failed; run it in the directory to see why'
+  fi
+  check_db_roles block
+  check_postgres_socket
+}
+
+# The deployment's database roles, read from what the serving roles actually get: the running api
+# container's environment (else the Compose model) and a mounted config file. Only key names and
+# non-secret values are read. Two split models are accepted:
+# - provisioned logins (db.mode: split, the provisioner of the 2026-12-05 provisioning design);
+# - file credentials (db.extensionsUrl with db.extensionCredentialsDir).
+db_keys='' db_mode='' db_rls='' db_sources='' db_blind=''
+read_db_config() {
+  db_keys='' db_mode='' db_rls='' db_sources='' db_blind=''
+  has docker || { db_blind='docker is not available'; return; }
+  local id env config_source config_file
+  id=$(docker_default ps -q --filter label=com.docker.compose.service=api \
+    --filter "label=com.docker.compose.project.working_dir=$compose_dir" 2>/dev/null | head -n 1 || true)
+  if [[ -n $id ]]; then
+    env=$(docker_default inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$id" 2>/dev/null || true)
+    db_sources='the running api container'
+  else
+    # Compose prints environment entries as KEY: value under each service.
+    env=$(compose config 2>/dev/null | sed -n 's/^[[:space:]]*\(CAPYBARA_[A-Z0-9_]*\): *\(.*\)$/\1=\2/p' || true)
+    db_sources='the Compose model (api is not running)'
+  fi
+  db_keys=$(awk -F= '/^CAPYBARA_DB__/ && $2 != "" { print $1 }' <<<"$env" | sort -u | tr '\n' ' ')
+  db_mode=$(sed -n 's/^CAPYBARA_DB__MODE=//p' <<<"$env" | tail -n 1 | tr -d "\"'")
+  db_rls=$(sed -n 's/^CAPYBARA_DB__RLS=//p' <<<"$env" | tail -n 1 | tr -d "\"'")
+  config_source=$(sed -n 's/^CAPYBARA_CONFIG_SOURCE=//p' <<<"$env" | tail -n 1)
+  config_file=$(sed -n 's/^CAPYBARA_CONFIG_FILE=//p' <<<"$env" | tail -n 1)
+  if [[ $config_source == nacos ]]; then db_blind='settings in Nacos are not visible to this script'; fi
+  if [[ $config_source != nacos && -n $config_file && -n $id ]]; then
+    # Map the file through the container's bind mounts and read the db section's keys.
+    local host_file='' dest src
+    while read -r dest src; do
+      [[ -n $dest && $config_file == "$dest"* ]] && host_file=$src${config_file#"$dest"}
+    done < <(docker_default inspect --format '{{range .Mounts}}{{.Destination}} {{.Source}}{{println}}{{end}}' "$id" 2>/dev/null || true)
+    if [[ -n $host_file && -r $host_file ]]; then
+      local section
+      section=$(awk '/^db:/ { in_db = 1; next } /^[^[:space:]#]/ { in_db = 0 } in_db' "$host_file")
+      grep -Eq '^[[:space:]]+extensionsUrl:[[:space:]]*[^[:space:]]' <<<"$section" && db_keys+='CAPYBARA_DB__EXTENSIONS_URL '
+      grep -Eq '^[[:space:]]+extensionCredentialsDir:[[:space:]]*[^[:space:]]' <<<"$section" && db_keys+='CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR '
+      grep -Eq '^[[:space:]]+provisionerUrl:[[:space:]]*[^[:space:]]' <<<"$section" && db_keys+='CAPYBARA_DB__PROVISIONER_URL '
+      [[ -n $db_mode ]] || db_mode=$(sed -n 's/^[[:space:]]\{1,\}mode:[[:space:]]*["'\'']\{0,1\}\([a-z]*\).*/\1/p' <<<"$section" | head -n 1)
+      [[ -n $db_rls ]] || db_rls=$(sed -n 's/^[[:space:]]\{1,\}rls:[[:space:]]*["'\'']\{0,1\}\([a-z]*\).*/\1/p' <<<"$section" | head -n 1)
+      db_sources+=" and $config_file"
     else
-      warn 'docker compose config failed; run it in the directory to see why'
+      db_blind="the config file $config_file is not readable on the host"
     fi
   fi
-  check_postgres_socket
+}
+
+check_db_roles() {
+  local report=${1:-block}
+  read_db_config
+  info "database settings read from $db_sources${db_keys:+: ${db_keys% }}"
+  if [[ $db_mode == split ]]; then
+    ok 'split database roles with provisioned extension logins (db.mode: split)'
+    info 'per the provisioning design (#1445), isolated extensions in split mode need the gate to authenticate them; until that lands the start gate refuses them (isolated_auth)'
+  elif [[ " $db_keys " == *" CAPYBARA_DB__EXTENSIONS_URL "* && " $db_keys " == *" CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR "* ]]; then
+    ok 'split database roles with file credentials (db.extensionsUrl, db.extensionCredentialsDir)'
+  elif [[ " $db_keys " == *" CAPYBARA_DB__EXTENSIONS_URL "* ]]; then
+    warn 'db.extensionsUrl is set but no credentials directory was found: dedicated extension logins need db.extensionCredentialsDir (or db.mode: split)'
+  elif [[ -n $db_blind ]]; then
+    warn "cannot confirm split database roles: $db_blind; isolated extensions need dedicated logins (db.mode: split, or db.extensionsUrl with db.extensionCredentialsDir)"
+  else
+    "$report" 'prerequisite: split database roles with dedicated extension logins (db.mode: split, or db.extensionsUrl with db.extensionCredentialsDir; docs/deploy/README.md, Prepare separate PostgreSQL logins)'
+  fi
+  if [[ $db_rls == enforce ]]; then ok 'db.rls: enforce'
+  elif [[ -n $db_blind && -z $db_rls ]]; then info 'db.rls not visible here (the release runbook rehearses with enforce)'
+  else warn "db.rls is ${db_rls:-unset} (the release runbook rehearses with enforce)"; fi
 }
 
 check_postgres_socket() {
@@ -1030,9 +1100,17 @@ check_reboot_impact() {
     fi
   fi
   if has findmnt && [[ $EUID -eq 0 ]]; then
-    local verify
-    verify=$(findmnt --verify 2>&1 | grep -E '\[E\]|error' || true)
-    [[ -z $verify ]] || warn "findmnt --verify reports fstab errors: $(tr -s '\n' ' ' <<<"$verify")"
+    # findmnt --verify exits non-zero only on errors; it prints a summary line even when clean.
+    local verify verify_rc=0 problems
+    verify=$(findmnt --verify 2>&1) || verify_rc=$?
+    if [[ $verify == *"can't read"* ]]; then
+      info 'findmnt --verify: no fstab to read'
+    elif ((verify_rc != 0)); then
+      problems=$(awk '/^\// { target = $1 } /\[E\]/ { sub(/^[[:space:]]*/, ""); print target ": " $0 } / parse errors?, /' <<<"$verify")
+      warn "findmnt --verify reports fstab errors: $(tr -s '\n' ' ' <<<"${problems:-$verify}")"
+    elif [[ $verify == *'[W]'* ]]; then
+      info "findmnt --verify: $(grep -E ' parse errors?, ' <<<"$verify" || echo 'warnings only')"
+    fi
   fi
   if has needs-restarting; then
     local pending
@@ -1045,7 +1123,11 @@ check_reboot_impact() {
 }
 
 check_containers() {
-  has docker && has jq || return 0
+  has docker || return 0
+  if ! has jq; then
+    warn 'jq is not installed, so the container review was skipped: install it (dnf -y install jq) and rerun precheck'
+    return 0
+  fi
   local ids report line
   ids=$(docker_default ps -aq 2>/dev/null) || return 0
   [[ -n $ids ]] || { info 'no containers on the default Engine'; return 0; }
@@ -1576,9 +1658,9 @@ check_env_markers() { env_markers_ok || die "$(markers_message)."; }
 # invocation would ignore COMPOSE_FILE and the script would act on another model.
 check_deployment_labels() {
   local report=${1:-precondition}
-  has docker && has jq || return 0
+  has docker || return 0
   local project rows wd files name file allowed
-  project=$(compose config --format json 2>/dev/null | jq -r '.name // empty' || true)
+  project=$(compose_project || true)
   rows=$(docker_default ps --filter label=com.docker.compose.service=api \
     --format '{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}' 2>/dev/null || true)
   if [[ -z $rows ]]; then
@@ -1678,10 +1760,8 @@ cmd_compose() {
     1) precondition 'PostgreSQL accepts local socket logins without a password (trust): set every local line in pg_hba.conf to scram-sha-256 and reload' ;;
     *) precondition "cannot confirm that local socket logins require a password: $(tr -s '\n' ' ' <<<"$pg_probe_output")" ;;
   esac
-  if ! "$dry_run"; then
-    printf '  other prerequisites (precheck reports them): split database roles, dedicated extension logins,\n'
-    printf '  CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR\n'
-  fi
+  say 'Database roles'
+  check_db_roles warn
 
   say "Install the release's isolation overlays in $compose_dir"
   ensure_parent "$compose_dir/extension-engine-proxy"
@@ -1724,7 +1804,7 @@ $env_end"
 
   if "$dry_run"; then
     local project
-    project=$(compose config --format json 2>/dev/null | jq -r '.name // empty' 2>/dev/null || true)
+    project=$(compose_project || true)
     project=${project:-<project>}
     if "$start_proxy"; then
       changes=$((changes + 1))
@@ -1896,7 +1976,7 @@ cmd_rollback_compose() {
   compose_dir=$(cd "$compose_dir" && pwd -P) || die "No directory $compose_dir."
   check_env_markers
   local project='' ids
-  project=$(compose config --format json 2>/dev/null | jq -r '.name // empty' 2>/dev/null || true)
+  project=$(compose_project || true)
   say 'Stop and remove the guard and HAProxy'
   ids=$(docker_default ps -aq --filter "label=com.docker.compose.project=${project:-capybara}" \
     --filter label=com.docker.compose.service=extension-engine-guard 2>/dev/null || true)

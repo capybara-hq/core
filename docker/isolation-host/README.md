@@ -22,9 +22,15 @@ anything. The development VM for Ubuntu is a different setup:
   `git clone --depth 1 --branch v<version> https://github.com/capybara-hq/core.git`. The `compose`
   phase copies that release's overlays and refuses a checkout whose version differs from
   `CAPYBARA_VERSION` in the deployment's `.env`.
-- Split database roles and dedicated extension logins
-  ([Prepare separate PostgreSQL logins](../../docs/deploy/README.md#prepare-separate-postgresql-logins)).
-  `precheck` reports them. The script does not create them.
+- Split database roles with dedicated extension logins, in either model: file credentials
+  (`db.extensionsUrl` with `db.extensionCredentialsDir`,
+  [Prepare separate PostgreSQL logins](../../docs/deploy/README.md#prepare-separate-postgresql-logins)),
+  or provisioned logins (`db.mode: split`, the
+  [provisioning design](../../docs/superpowers/specs/2026-12-05-extension-login-provisioning-design.md)).
+  `precheck` reads them from the running api container's environment (else the Compose model)
+  and a mounted `CAPYBARA_CONFIG_FILE`; it cannot see Nacos and then only warns. The design
+  keeps isolated extensions refused in `db.mode: split` until the gate authenticates them. The
+  script does not create roles.
 - PostgreSQL that refuses local socket logins without a password (see [PostgreSQL socket](#postgresql-socket)).
 - SELinux disabled or permissive. The script refuses enforcing SELinux; labels for the data root,
   loop filesystem and bind mounts have not been validated.
@@ -182,8 +188,10 @@ The cgroup v2 switch needs one reboot. Everything on the host restarts.
 the Docker data root's mount and its `nofail` or `noauto` options, `findmnt --verify` errors,
 running containers without a restart policy, `on-failure` ones and stopped `always` ones, the
 container settings below, a different default kernel, pending package restarts
-(`needs-restarting -r`), enabled `cgconfig` or `cgred`, and host cgroups made outside systemd. It
-cannot see hand-made runtime state; `inventory` saves it for `compare`: active and enabled units,
+(`needs-restarting -r`), enabled `cgconfig` or `cgred`, host cgroups made outside systemd (with
+a note for the Alibaba Cloud Security Center agent), and user-space real-time processes (kernel
+threads always stay in the root cgroup). Only the container review needs `jq`
+(`dnf -y install jq`). It cannot see hand-made runtime state; `inventory` saves it for `compare`: active and enabled units,
 mounts, addresses, IPv4 and IPv6 routes, `ip rule`, listening ports, `iptables-save`,
 `nft list ruleset`, `sysctl -a`, loaded modules, swap and transparent huge pages, and containers
 with state, restart policy and health. Write down jobs in `screen` or `tmux` by hand.
@@ -204,6 +212,40 @@ with state, restart policy and health. Write down jobs in `screen` or `tmux` by 
   v2 controller; kernel memory limits, swappiness and OOM-kill disable stop applying.
 
 `precheck` names the containers whose image, settings or version variables match these cases.
+
+### Alibaba Cloud Security Center agent
+
+On Alibaba Cloud ECS hosts, the Security Center agent (processes `AliYunDun`,
+`AliYunDunMonitor`, `AliYunDunUpdate` under `/usr/local/aegis`) limits its own resource use. The
+console sets the limit per server under *System Configuration > Feature Settings > Agent
+Settings*. Low Consumption mode caps memory at 200 MB and CPU at 10% (the default), Smooth mode
+at 300 MB and 30%, and Custom mode lets you choose. On Linux the CPU threshold applies to one core.
+If the agent goes over its limit, it stops working until usage drops. Alibaba's vulnerability FAQ
+says the memory limit "is typically managed by a control group (cgroup) named `aegisRtap0`".
+When a scan exceeds it, the kernel OOM-kills the scanning process `ALiSecCheck`, which "is normal
+behavior and does not indicate a system-wide memory shortage". On a cgroup v1 host `precheck`
+shows these groups as `aegis*` directories created outside systemd.
+
+Alibaba's documentation (checked December 2026) does not say how the agent behaves on cgroup v2.
+Check it on the first host you switch:
+
+1. Before the reboot: `ls -d /sys/fs/cgroup/*/aegis*` and the agent's status in the Security
+   Center console (online, protection mode).
+2. After the reboot: `pgrep -a AliYunDun` lists its processes, and the console shows the server
+   online with the same mode.
+3. Find its cgroup: `grep -l . /sys/fs/cgroup/aegis*/cgroup.procs` or `cat /proc/$(pgrep -x AliYunDun)/cgroup`.
+   If it created a v2 group, its `memory.max` should show the console's limit. If it runs
+   unconfined in a systemd unit or session scope, its cap is not enforced by the kernel; watch
+   its memory during the next scan and raise it with Alibaba Cloud support.
+4. `dmesg | grep -i ALiSecCheck`: OOM kills of `ALiSecCheck` inside its own cgroup are the
+   documented behaviour, not a host problem.
+
+Do not move the agent's processes or cap it with `systemctl set-property` yourself; the console
+setting is the supported control. Sources: the
+[agent settings](https://www.alibabacloud.com/help/en/security-center/user-guide/enable-features-on-the-agent-settings-tab)
+and [vulnerability FAQ](https://www.alibabacloud.com/help/en/security-center/user-guide/faq-about-risk-management)
+pages, and Alibaba Cloud Linux's
+[cgroup v1 and v2 comparison](https://help.aliyun.com/en/alinux/differences-between-cgroup-v1-and-cgroup-v2).
 
 ### Before the reboot
 
