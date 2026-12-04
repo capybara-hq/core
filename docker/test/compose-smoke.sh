@@ -98,7 +98,22 @@ printf '%s\n' "$PW" >"$PW_FILE"
 printf 'services:\n  postgres:\n    image: postgres:14\n' >"$TMP/pg14.yaml"
 
 echo "==> compose config: published ports and networks"
-dc config --format json >"$TMP/config.json"
+CAPYBARA_DB__MIGRATION_URL=postgres://migration-probe@postgres/capybara \
+  CAPYBARA_DB__EXTENSION_PROVISIONING_URL=postgres://provisioning-probe@postgres/capybara \
+  dc config --format json >"$TMP/config.json"
+node -e '
+const assert = require("node:assert/strict");
+const { services } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+for (const [key, login] of [
+  ["CAPYBARA_DB__MIGRATION_URL", "migration-probe"],
+  ["CAPYBARA_DB__EXTENSION_PROVISIONING_URL", "provisioning-probe"],
+]) {
+  assert.equal(services.init.environment[key], `postgres://${login}@postgres/capybara`);
+  for (const role of ["api", "worker", "gateway", "web"]) {
+    assert.equal(Object.hasOwn(services[role].environment ?? {}, key), false, `${role} receives ${key}`);
+  }
+}
+' "$TMP/config.json"
 # Only web publishes a port in the default deployment.
 PUBLISHED="$(node -e '
 const cfg = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
