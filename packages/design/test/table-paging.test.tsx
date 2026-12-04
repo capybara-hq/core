@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { userEvent } from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DensityContext } from "../src/controls/density";
 import { type Column, DataTable, DesignProvider, Pagination, type TablePaging } from "../src/index";
 import { openSelect, optionOf } from "./support/select";
 import { renderAtClass } from "./width";
@@ -298,5 +299,28 @@ describe("Pagination", () => {
       </DesignProvider>,
     );
     expect(screen.getByRole("button", { name: "Next" })).toHaveProperty("disabled", false);
+  });
+
+  it("draws the per-page select dense, as the previous / next buttons, inside any density", () => {
+    render(
+      <DesignProvider locale="en">
+        <DensityContext value="prominent">
+          <Pagination
+            page={2}
+            pageSize={20}
+            total={128}
+            pageSizes={[20, 50, 100]}
+            onPage={() => {}}
+            onPageSize={() => {}}
+          />
+        </DensityContext>
+      </DesignProvider>,
+    );
+    const nav = screen.getByRole("navigation");
+    const select = within(nav).getByRole("combobox");
+    expect(select.getAttribute("data-density")).toBe("dense");
+    for (const name of ["Previous", "Next"]) {
+      expect(within(nav).getByRole("button", { name }).getAttribute("data-density")).toBe("dense");
+    }
   });
 });

@@ -26,7 +26,8 @@ export type PaginationProps = {
 /**
  * Pagination (spec §6.4, the signed reference): "N total · page x / y" on the left ("Over N ·
  * page x" past the count's cap), the optional per-page select, then icon-only previous / next
- * buttons (`default`, `dense`) at the right edge; next is enabled by `hasNext` when given.
+ * buttons (`default`) at the right edge; next is enabled by `hasNext` when given. All three
+ * controls are `dense`, so they share one height (the mobile sizes included).
  */
 export function Pagination({
   page: requested,
@@ -54,6 +55,7 @@ export function Pagination({
       </span>
       {pageSizes && onPageSize ? (
         <Select
+          density="dense"
           aria-label={t("pagination.perPage")}
           value={String(pageSize)}
           onChange={(e) => onPageSize(Number(e.target.value))}

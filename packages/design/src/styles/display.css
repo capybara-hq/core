@@ -229,6 +229,10 @@
   flex: 1;
   min-width: 0;
 }
+/* the icon buttons stay squares of the control height in a narrow row (spec §2.5) */
+.cb-pagination .cb-icon-btn {
+  flex: none;
+}
 
 /* Badge / Kbd */
 /* A badge is one unit: it never shrinks or wraps beside a long text (no 「平 / 台」). */
