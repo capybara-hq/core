@@ -4,6 +4,7 @@ import {
   MAX_DEVICE_LIST_ENTRIES,
   MAX_DEVICE_PROJECT_NAME_LENGTH,
   MAX_DEVICE_SCAN_RESULTS,
+  projectReachNeedsUpdate,
   rootsOf,
 } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
@@ -641,6 +642,21 @@ describe("project reach negotiation for a bound device", () => {
       expect(chosen).toEqual(
         kind === "owner" ? { kind } : { kind, reason: "Upgrade the device program." },
       );
+    },
+  );
+
+  it.each([
+    ["machine", "workspace", false, true],
+    ["paths", "workspace", false, true],
+    ["machine", "paths", false, true],
+    ["machine", "paths", true, false],
+    ["paths", "paths", false, false],
+    ["workspace", "paths", false, false],
+    ["machine", "machine", false, false],
+  ] satisfies [DeviceProjectReach, DeviceProjectReach, boolean, boolean][])(
+    "an owner choosing %s under a %s ceiling (enforces: %s) needs a program update: %s",
+    (owner, ceiling, enforces, needed) => {
+      expect(projectReachNeedsUpdate({ owner, enforces }, ceiling)).toBe(needed);
     },
   );
 
