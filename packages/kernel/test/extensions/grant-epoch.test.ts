@@ -88,13 +88,12 @@ it("reports a changed epoch and arms the settle deadline 5 s after the last old-
 });
 
 it("keeps the settle deadline within 5 s of the commit when reads are slow", async () => {
-  // Each read takes just under the 2 s timeout: ticks in between reuse the read in flight.
-  const values = ["7", "7", "8"];
+  // Each read settles just under the 2 s timeout: the ticks in between reuse the read in flight.
+  const resolvers: ((epoch: string) => void)[] = [];
   const read = vi.fn(
     () =>
       new Promise<string>((resolve) => {
-        const value = values.length > 1 ? values.shift() : values[0];
-        setTimeout(() => resolve(value ?? "8"), 1_999);
+        resolvers.push(resolve);
       }),
   );
   const onSettleDeadline = vi.fn();
@@ -108,14 +107,23 @@ it("keeps the settle deadline within 5 s of the commit when reads are slow", asy
     now: () => Date.now(),
   });
   const start = Date.now();
+  const settleAt = async (offset: number, value: string) => {
+    await vi.advanceTimersByTimeAsync(start + offset - Date.now());
+    resolvers.at(-1)?.(value);
+    await vi.advanceTimersByTimeAsync(0);
+  };
   epoch.start();
-  // Reads start at 0 s ("7"), 2 s ("7", the revocation commits just after it starts) and 4 s.
-  await vi.advanceTimersByTimeAsync(5_999);
+  await settleAt(1_999, "7");
+  // The read starting at 2 s sees the old epoch; the revocation commits just after it starts.
+  await settleAt(3_999, "7");
+  await settleAt(5_999, "8");
+  expect(read).toHaveBeenCalledTimes(3);
   expect(onChange).toHaveBeenCalledExactlyOnceWith("8");
   const commitAfter = start + 2_000;
-  await vi.advanceTimersByTimeAsync(Math.max(0, commitAfter + 5_000 - Date.now()));
+  await vi.advanceTimersByTimeAsync(commitAfter + 5_000 - Date.now() - 1);
+  expect(onSettleDeadline).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
   expect(onSettleDeadline).toHaveBeenCalledOnce();
-  expect(Date.now()).toBeLessThanOrEqual(commitAfter + 5_000);
   epoch.stop();
 });
 

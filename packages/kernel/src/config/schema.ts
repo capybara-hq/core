@@ -25,6 +25,12 @@ export interface FieldMeta {
  * 构造给 Zod 4 `.meta()` 使用的字段元信息。
  * 用法：`z.string().meta(meta({ secret: true, description: "..." }))`。
  */
+/** Defaults of `extensionHost.capacity`, also used where a hand-built config leaves it out. */
+export const EXTENSION_CAPACITY_DEFAULTS = {
+  grantEpochMaxAgeMs: 3000,
+  grantCacheEntries: 10_000,
+} as const;
+
 export function meta(opts: FieldMeta): FieldMeta {
   return { ...opts };
 }
@@ -601,7 +607,7 @@ export const KernelConfigSchema = z.strictObject({
             .int()
             .min(1500)
             .max(4000)
-            .default(3000)
+            .default(EXTENSION_CAPACITY_DEFAULTS.grantEpochMaxAgeMs)
             .meta(
               meta({
                 description:
@@ -612,7 +618,7 @@ export const KernelConfigSchema = z.strictObject({
             .number()
             .int()
             .positive()
-            .default(10_000)
+            .default(EXTENSION_CAPACITY_DEFAULTS.grantCacheEntries)
             .meta(
               meta({
                 description:

@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import pg from "pg";
+import { KERNEL_APPLICATION_NAME } from "../db/pool.js";
 
 /**
  * The deployment grant epoch as one replica sees it (isolation capacity spec 2026-12-04,
@@ -28,6 +30,64 @@ import { AsyncLocalStorage } from "node:async_hooks";
 /** #1373: stale kernel admission or broker access ends at most 5 s after a revocation commits. */
 export const REVOCATION_BOUND_MS = 5_000;
 export const GRANT_EPOCH_POLL_MS = 1_000;
+
+/** How long one epoch read may take: what remains of the trusted age after a poll interval. */
+export function grantEpochReadTimeoutMs(maxAgeMs: number, pollMs = GRANT_EPOCH_POLL_MS): number {
+  return maxAgeMs - pollMs;
+}
+
+/**
+ * The epoch read on its own one-connection pool, opened at the first read. A blocked read (a lock
+ * on the epoch row, a saturated server) is cut off on both sides at the read timeout:
+ * `statement_timeout` and `lock_timeout` end it in PostgreSQL and `query_timeout` in the client,
+ * so it never holds a kernel pool connection or piles up connections of its own. The row has no
+ * org_id: deployment state, outside RLS and org scope.
+ */
+export function grantEpochReader(opts: {
+  url: string;
+  readTimeoutMs: number;
+  connectTimeoutMs?: number | undefined;
+  onError: (err: Error) => void;
+}): { read: () => Promise<string>; close: () => Promise<void> } {
+  let pool: pg.Pool | undefined;
+  let closed = false;
+  const connectTimeoutMs = Math.min(
+    opts.connectTimeoutMs ?? opts.readTimeoutMs,
+    opts.readTimeoutMs,
+  );
+  return {
+    read: async () => {
+      if (closed) throw new Error("The grant epoch reader is closed");
+      pool ??= (() => {
+        const created = new pg.Pool({
+          connectionString: opts.url,
+          max: 1,
+          application_name: `${KERNEL_APPLICATION_NAME}-grant-epoch`,
+          connectionTimeoutMillis: connectTimeoutMs,
+          statement_timeout: opts.readTimeoutMs,
+          lock_timeout: opts.readTimeoutMs,
+          query_timeout: opts.readTimeoutMs,
+          keepAlive: true,
+        });
+        created.on("error", opts.onError);
+        created.on("connect", (client) => client.on("error", opts.onError));
+        return created;
+      })();
+      const { rows } = await pool.query<{ epoch: string }>(
+        "SELECT epoch::text AS epoch FROM capybara.extension_grant_epoch WHERE id = 1",
+      );
+      const epoch = rows[0]?.epoch;
+      if (epoch === undefined) throw new Error("The grant epoch row is missing");
+      return epoch;
+    },
+    close: async () => {
+      closed = true;
+      const closing = pool;
+      pool = undefined;
+      await closing?.end();
+    },
+  };
+}
 
 export interface GrantEpochOptions {
   /** Reads the current epoch; rejects when PostgreSQL cannot be reached. */
@@ -78,7 +138,7 @@ export class GrantEpoch {
     if (options.maxAgeMs <= this.pollMs || options.maxAgeMs >= REVOCATION_BOUND_MS) {
       throw new RangeError("The grant epoch age must exceed the poll interval and stay below 5 s");
     }
-    this.readTimeoutMs = options.maxAgeMs - this.pollMs;
+    this.readTimeoutMs = grantEpochReadTimeoutMs(options.maxAgeMs, this.pollMs);
   }
 
   /** Starts polling on this replica; idempotent. */

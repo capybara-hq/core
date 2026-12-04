@@ -197,6 +197,12 @@ describe("trigger coverage", () => {
           read: false,
         });
     }
+    const truncating = (
+      await sql<{ name: string }>`
+        SELECT c.relname AS name FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+        WHERE t.tgname = 'grant_epoch_truncate'`.execute(raw)
+    ).rows.map((row) => row.name);
+    expect(read.filter((name) => !truncating.includes(name))).toEqual([]);
     // orgs fires on UPDATE OF exactly the columns the check reads.
     expect(byTable.get("orgs")?.columns).toEqual(["deleted_at"]);
   });
@@ -212,6 +218,28 @@ describe("table semantics", () => {
         }),
       ),
     ).toBe(1n);
+  });
+
+  it("bumps for a TRUNCATE, which fires no row triggers", async () => {
+    expect(await moved(() => sql`TRUNCATE capybara.catalog_dependency_edges`.execute(raw))).toBe(
+      1n,
+    );
+  });
+
+  it("is not suppressed by a bump flag left on a pooled session", async () => {
+    const itemId = await catalogItem(`stale-${randomUUID().slice(0, 8)}`);
+    await raw.connection().execute(async (conn) => {
+      // A session-level value (an earlier transaction id, or the old marker) survives on the
+      // connection; it must never match the transaction that writes next.
+      await sql`SELECT set_config('capybara.grant_epoch_bumped', txid_current()::text, false)`.execute(
+        conn,
+      );
+      const before = await epoch();
+      await sql`INSERT INTO capybara.catalog_item_scope_orgs (item_id, org_id) VALUES (${itemId}, ${orgId})`.execute(
+        conn,
+      );
+      expect((await epoch()) - before).toBe(1n);
+    });
   });
 
   it("does not bump for a rolled-back transaction or an org rename", async () => {

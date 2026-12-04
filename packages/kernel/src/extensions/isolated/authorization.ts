@@ -329,11 +329,15 @@ export class IsolatedInvocationGrants {
       // The epoch is captured before the query starts. A revocation committed after the query's
       // snapshot advances the epoch past this value, so the result is never trusted beyond it.
       const checkedAt = this.now();
+      let failed = false;
       const allowed =
         epoch !== undefined &&
         (await Promise.resolve()
           .then(entry.check)
-          .catch(() => false));
+          .catch(() => {
+            failed = true;
+            return false;
+          }));
       if (entry.pending !== pending) {
         // A catalog hint superseded this query. Share the next decision or reuse it if complete.
         if (entry.abort.signal.aborted || orgs.get(orgId) !== entry) return false;
@@ -355,9 +359,12 @@ export class IsolatedInvocationGrants {
         entry.checkedAt = checkedAt;
         return true;
       }
+      // Denied or not checkable: fence the grant (calls abort, the next admission checks again).
+      // Only a decision that denies retires the lanes; a failed query (a transient database error
+      // during any catalog write's recheck) is not a revocation.
       this.drop(orgs, orgId, entry);
       entry.abort.abort();
-      entry.onRevoked();
+      if (!failed) entry.onRevoked();
       return false;
     };
     // Start the query in this tick when the epoch is fresh, so concurrent callers coalesce on it.

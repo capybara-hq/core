@@ -378,9 +378,24 @@ it("aborts in-flight calls not confirmed at the current epoch by the settle dead
   const generation = instance().signal;
   const confirmed = vi.fn(async () => true);
   const hanging = vi.fn(async () => true);
-  const kept = await grants.issue({ plugin: "first", orgId: "org-a" }, confirmed, undefined, generation);
-  const stuck = await grants.issue({ plugin: "first", orgId: "org-b" }, hanging, undefined, generation);
-  const idle = await grants.issue({ plugin: "first", orgId: "org-c" }, confirmed, undefined, generation);
+  const kept = await grants.issue(
+    { plugin: "first", orgId: "org-a" },
+    confirmed,
+    undefined,
+    generation,
+  );
+  const stuck = await grants.issue(
+    { plugin: "first", orgId: "org-b" },
+    hanging,
+    undefined,
+    generation,
+  );
+  const idle = await grants.issue(
+    { plugin: "first", orgId: "org-c" },
+    confirmed,
+    undefined,
+    generation,
+  );
   idle?.release();
   hanging.mockImplementation(() => new Promise(() => {}));
   state.epoch = "2";
@@ -409,4 +424,27 @@ it("does not evict a grant whose admission is still waiting for its check", asyn
   ).resolves.toBeUndefined();
   finish(true);
   await expect(waiting).resolves.toBeDefined();
+});
+
+it("fences a grant whose check fails without retiring its lanes", async () => {
+  const { grants, state } = epochGrants();
+  const generation = instance().signal;
+  const check = vi.fn(async () => true);
+  const onRevoked = vi.fn();
+  const scope = { plugin: "first", orgId: "org-a" };
+  const active = await grants.issue(scope, check, onRevoked, generation);
+  check.mockRejectedValueOnce(new Error("Connection reset"));
+  state.epoch = "2";
+  await grants.epochChanged();
+  expect(active?.signal.aborted).toBe(true);
+  expect(onRevoked).not.toHaveBeenCalled();
+  const again = await grants.issue(scope, check, onRevoked, generation);
+  expect(again?.signal.aborted).toBe(false);
+  again?.release();
+  check.mockResolvedValue(false);
+  state.epoch = "3";
+  await grants.epochChanged();
+  expect(onRevoked).not.toHaveBeenCalled();
+  await expect(grants.issue(scope, check, onRevoked, generation)).resolves.toBeUndefined();
+  expect(onRevoked).toHaveBeenCalledOnce();
 });
