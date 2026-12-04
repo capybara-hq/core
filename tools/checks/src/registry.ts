@@ -253,6 +253,14 @@ export const CHECKS: readonly CheckEntry[] = [
     inAll: true,
   },
   {
+    name: "agent-docs-budget",
+    cli: "agent-docs-budget",
+    ciMode: "full",
+    reason: CHEAP,
+    description: "AGENTS.md stays within its line budget, which may only go down.",
+    inAll: true,
+  },
+  {
     name: "terms",
     cli: "terms",
     ciMode: "full",

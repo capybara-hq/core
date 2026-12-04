@@ -137,8 +137,7 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
   event's transaction, one `cap-push-deliver` job per registration, retries only there); a push
   token is sealed at rest and never logged, audited or returned; payloads carry no conversation
   content unless `push.previews` is `titles`, never message text. [mobile app spec §9]
-- **Object storage:** key prefixes are added by the kernel; presigned upload size enforced by the
-  store. [writing-object-store-providers](.agents/skills/writing-object-store-providers/SKILL.md)
+- **Object storage:** key prefixes are added by the kernel; presigned upload size enforced by the store. [writing-object-store-providers](.agents/skills/writing-object-store-providers/SKILL.md)
 - **Connectors:** protocols are connector extensions (`connector@1`); no stdio MCP. [writing-connectors](.agents/skills/writing-connectors/SKILL.md)
 - **Channels, login, directory:** ack only after `onEvent` resolves; long connections held only by
   the `gateway` role. [writing-channels](.agents/skills/writing-channels/SKILL.md)
@@ -160,7 +159,8 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
 - **Before 0.1.0:** no real users yet, so change formats, names and APIs directly; don't add
   compatibility layers for pre-release state. Applied migrations still stay immutable.
 - **When a rule can be checked automatically, the check is the authority.** Every check has a test
-  where a violating fixture makes it fail; a new check is proven red first. [tools/checks/README.md](tools/checks/README.md)
+  where a violating fixture makes it fail; a new check is proven red first, and its PR names the
+  rule or incident it guards. AGENTS.md's line budget only goes down (`check:agent-docs-budget`). [tools/checks/README.md](tools/checks/README.md)
 
 ## Common commands
 
