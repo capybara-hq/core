@@ -1,13 +1,18 @@
 import { lookup as dnsLookup } from "node:dns/promises";
-import { isIP } from "node:net";
 import semver from "semver";
 import type { KernelConfig } from "../config/schema.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import {
-  isForbiddenAddress,
-  isLoopbackHost,
+  aliasNetPolicy,
+  matchPrivateEndpoint,
+  type PrivateEndpointMatch,
+} from "./private-endpoints.js";
+import {
   type LookupFn,
+  NetDeniedError,
+  type NetPolicy,
   normalizeHost,
+  resolvePublic,
 } from "./public-address.js";
 
 /**
@@ -27,6 +32,8 @@ export type BrokeredEndpointPin = {
   field: string;
   /** The alias name a deployment adds for it (the compose files ship it). */
   alias: string;
+  /** The methods its requests use at the endpoint; the alias must admit them all under `/`. */
+  methods: readonly string[];
   /**
    * The first version that reaches the endpoint through `ctx.net`; undefined until it is released.
    * The PR moving the pin to that build sets it, which turns the warning into a refusal.
@@ -41,12 +48,18 @@ export type BrokeredEndpointPin = {
 export const BROKERED_ENDPOINT_PINS_SEAM = Symbol("BROKERED_ENDPOINT_PINS_SEAM");
 
 export const BROKERED_ENDPOINT_PINS: readonly BrokeredEndpointPin[] = [
-  { plugin: "object-store-s3", field: "endpoint", alias: "object-store", ctxNetFrom: undefined },
+  {
+    plugin: "object-store-s3",
+    field: "endpoint",
+    alias: "object-store",
+    methods: ["GET", "HEAD", "PUT", "POST", "DELETE"],
+    ctxNetFrom: undefined,
+  },
 ];
 
 export const PRIVATE_ENDPOINTS_DOC = "docs/deploy/upgrade.md#private-endpoints-for-plugin-egress";
 
-/** A brokered pin whose private platform endpoint no alias grants to it. */
+/** A brokered pin whose platform endpoint `ctx.net` would not admit (or cannot be checked). */
 export type PrivateEndpointGap = {
   plugin: string;
   version: string;
@@ -87,27 +100,97 @@ export function aliasConfigHint(alias: string, origin: string, plugin: string): 
 
 const defaultLookup: LookupFn = (host) => dnsLookup(host, { all: true, verbatim: true });
 
-/** Whether `host` is a private destination: loopback, a private IP, or a name resolving to one. */
-async function isPrivateHost(host: string, lookup: LookupFn): Promise<boolean> {
-  const h = normalizeHost(host);
-  if (isLoopbackHost(h)) return true;
-  if (isIP(h) !== 0) return isForbiddenAddress(h);
+/** The address check the runtime applies to a no-org request without an alias. */
+const NO_ALIAS_POLICY: NetPolicy = {
+  allowInsecureLoopback: false,
+  allowPrivateHosts: [],
+  trustedOrigins: [],
+  extension: { privateHint: "" },
+};
+
+type Verdict =
+  | { kind: "ok" }
+  | { kind: "missing" }
+  | { kind: "narrow"; alias: string; reason: string }
+  | { kind: "unresolved" };
+
+/**
+ * What `ctx.net` would do with `pin`'s platform requests to `url`, using its own matcher and
+ * address checks: admitted (`ok`: public, or an alias admits every method at every address), no
+ * alias for a private origin (`missing`), an alias that does not admit them (`narrow`: a method,
+ * path or address it refuses), or the host does not resolve here (`unresolved`).
+ */
+async function verdictFor(
+  pin: BrokeredEndpointPin,
+  url: URL,
+  config: Pick<KernelConfig, "net"> & {
+    extensionHost?: Pick<KernelConfig["extensionHost"], "isolation">;
+  },
+  lookup: LookupFn,
+): Promise<Verdict> {
+  const origin = url.origin;
+  const host = normalizeHost(url.hostname);
+  let match: PrivateEndpointMatch | undefined;
+  for (const method of pin.methods) {
+    try {
+      match = matchPrivateEndpoint(config.net.privateEndpoints, pin.plugin, `${origin}/`, method);
+    } catch (e) {
+      if (!(e instanceof NetDeniedError)) throw e;
+      return { kind: "narrow", alias: aliasesOf(config, pin, origin), reason: e.message };
+    }
+    if (match === undefined) break;
+  }
   try {
-    return (await lookup(h)).some((a) => isForbiddenAddress(a.address));
-  } catch {
-    // unknown: ctx.net would report net.dns_failed itself; no claim either way
-    return false;
+    const policy: NetPolicy =
+      match === undefined
+        ? NO_ALIAS_POLICY
+        : {
+            ...NO_ALIAS_POLICY,
+            privateEndpoint: await aliasNetPolicy(
+              match,
+              config.extensionHost?.isolation?.engineUrl,
+              lookup,
+            ),
+          };
+    await resolvePublic(host, policy, lookup, origin);
+    return { kind: "ok" };
+  } catch (e) {
+    if (!(e instanceof NetDeniedError)) throw e;
+    if (e.code === "net.dns_failed") return { kind: "unresolved" };
+    return match === undefined
+      ? { kind: "missing" }
+      : { kind: "narrow", alias: match.alias, reason: e.message };
   }
 }
+
+const aliasesOf = (
+  config: Pick<KernelConfig, "net">,
+  pin: BrokeredEndpointPin,
+  origin: string,
+): string =>
+  Object.entries(config.net.privateEndpoints)
+    .filter(([, e]) => {
+      try {
+        return e.plugins.includes(pin.plugin) && new URL(e.origin).origin === origin;
+      } catch {
+        return false;
+      }
+    })
+    .map(([name]) => name)
+    .join(", ");
 
 /**
  * The gaps of the given pins (`{ name, version }`: a bootstrap manifest's entries, or the
  * installed versions): for each brokered pin present, its platform endpoint (`extensionConfig`
- * from file / env / Nacos, else `storedEndpoint` from PG) when private and not granted by an alias
- * with its origin.
+ * from file / env / Nacos, else `storedEndpoint` from PG) when `ctx.net` would not admit its
+ * requests ({@link verdictFor}). A missing or too narrow alias blocks the pin's `ctx.net` build; a
+ * host that does not resolve where the check runs is only a warning (the check cannot tell; the
+ * runtime refusal then names the alias).
  */
 export async function privateEndpointGaps(o: {
-  config: Pick<KernelConfig, "net" | "extensionConfig">;
+  config: Pick<KernelConfig, "net" | "extensionConfig"> & {
+    extensionHost?: Pick<KernelConfig["extensionHost"], "isolation">;
+  };
   pins: readonly { name: string; version: string }[];
   storedEndpoint: (plugin: string, field: string) => Promise<unknown>;
   lookup?: LookupFn;
@@ -130,28 +213,25 @@ export async function privateEndpointGaps(o: {
       continue;
     }
     const origin = url.origin;
-    const granted = Object.values(o.config.net.privateEndpoints).some((e) => {
-      try {
-        return e.plugins.includes(pin.plugin) && new URL(e.origin).origin === origin;
-      } catch {
-        return false;
-      }
-    });
-    if (granted) continue;
-    if (!(await isPrivateHost(url.hostname, o.lookup ?? defaultLookup))) continue;
-    const blocking = routesThroughCtxNet(pin, entry.version);
-    const effect = blocking
-      ? `${pin.plugin} ${entry.version} reaches it through ctx.net, which refuses private addresses without an alias`
-      : `the ${pin.plugin} build that reaches it through ctx.net will refuse it without an alias`;
+    const verdict = await verdictFor(pin, url, o.config, o.lookup ?? defaultLookup);
+    if (verdict.kind === "ok") continue;
+    const ctxNet = routesThroughCtxNet(pin, entry.version);
+    const effect = ctxNet
+      ? `${pin.plugin} ${entry.version} reaches it through ctx.net, which refuses it`
+      : `the ${pin.plugin} build that reaches it through ctx.net will refuse it`;
+    const problem =
+      verdict.kind === "missing"
+        ? `is a private address and no net.privateEndpoints alias grants it to ${pin.plugin}: ${effect}. ${aliasConfigHint(pin.alias, origin, pin.plugin)}`
+        : verdict.kind === "narrow"
+          ? `is not admitted by the net.privateEndpoints alias ${verdict.alias} (${verdict.reason}): ${effect}. The alias must allow ${pin.methods.join(", ")} under / at an address it may reach. See ${PRIVATE_ENDPOINTS_DOC}.`
+          : `does not resolve where this check runs, so it cannot tell whether ${pin.plugin} needs an alias. If the endpoint is private, add one. ${aliasConfigHint(pin.alias, origin, pin.plugin)}`;
     gaps.push({
       plugin: pin.plugin,
       version: entry.version,
       origin,
       alias: pin.alias,
-      blocking,
-      message:
-        `${pin.plugin}'s platform endpoint ${origin} is a private address and no net.privateEndpoints alias grants it to ${pin.plugin}: ` +
-        `${effect}. ${aliasConfigHint(pin.alias, origin, pin.plugin)}`,
+      blocking: ctxNet && verdict.kind !== "unresolved",
+      message: `${pin.plugin}'s platform endpoint ${origin} ${problem}`,
       env: aliasEnvLines(pin.alias, origin, pin.plugin),
     });
   }

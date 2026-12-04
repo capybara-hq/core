@@ -1,5 +1,4 @@
 import { lookup as dnsLookup } from "node:dns/promises";
-import { isIP } from "node:net";
 import {
   type ExtensionNet,
   type Logger,
@@ -8,13 +7,12 @@ import {
 import type { Agent } from "undici";
 import type { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { aliasConfigHint, BROKERED_ENDPOINT_PINS } from "../net/private-endpoint-preflight.js";
-import { matchPrivateEndpoint, type PrivateEndpointMatch } from "../net/private-endpoints.js";
 import {
-  type LookupFn,
-  NetDeniedError,
-  type NetPolicy,
-  normalizeHost,
-} from "../net/public-address.js";
+  aliasNetPolicy,
+  matchPrivateEndpoint,
+  type PrivateEndpointMatch,
+} from "../net/private-endpoints.js";
+import { type LookupFn, NetDeniedError, type NetPolicy } from "../net/public-address.js";
 import { safeFetch } from "../net/safe-fetch.js";
 import type { OrgNetworkAllowances } from "../orgs/network-allowances.service.js";
 
@@ -60,35 +58,6 @@ function noOrgPrivateHint(url: string, plugin: string): string {
   return `${NO_ORG_PRIVATE_HINT}. ${aliasConfigHint(alias, origin, plugin)}`;
 }
 
-const defaultPort = (u: URL) => u.port || (u.protocol === "https:" ? "443" : "80");
-
-/**
- * The isolation tier's Engine API proxy addresses an alias request to `origin` must not reach:
- * those of `extensionHost.isolation.engineUrl` when it listens on the alias's port (none when no
- * isolation tier is configured or the ports differ). Its host failing to resolve fails closed.
- */
-async function engineAddresses(
-  engineUrl: string | undefined,
-  origin: string,
-  lookup: LookupFn,
-): Promise<string[]> {
-  if (engineUrl === undefined) return [];
-  const engine = new URL(engineUrl);
-  const target = new URL(origin);
-  if (defaultPort(engine) !== defaultPort(target)) return [];
-  const host = normalizeHost(engine.hostname);
-  if (isIP(host) !== 0) return [host];
-  try {
-    return (await lookup(host)).map((a) => a.address);
-  } catch {
-    throw new NetDeniedError(
-      "net.dns_failed",
-      normalizeHost(target.hostname),
-      `Cannot check ${normalizeHost(target.hostname)} against the extension isolation Engine API: its host does not resolve.`,
-    );
-  }
-}
-
 const defaultLookup: LookupFn = (host) => dnsLookup(host, { all: true, verbatim: true });
 
 /**
@@ -127,7 +96,7 @@ export function createExtensionNet(
       const exemptions = orgId
         ? await deps.allowances.policyFor(orgId)
         : { allowPrivateHosts: [], trustedOrigins: [] };
-      let alias: (PrivateEndpointMatch & { deniedAddresses: string[] }) | undefined;
+      let alias: (PrivateEndpointMatch & NonNullable<NetPolicy["privateEndpoint"]>) | undefined;
       try {
         const match =
           orgId === undefined
@@ -136,16 +105,17 @@ export function createExtensionNet(
                 deps.plugin,
                 url,
                 init?.method ?? "GET",
+                init?.headers,
               )
             : undefined;
         if (match !== undefined) {
           alias = {
             ...match,
-            deniedAddresses: await engineAddresses(
+            ...(await aliasNetPolicy(
+              match,
               cfg.extensionHost?.isolation?.engineUrl,
-              match.origin,
               deps.seams?.lookup ?? defaultLookup,
-            ),
+            )),
           };
         }
       } catch (e) {

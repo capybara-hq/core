@@ -3,7 +3,9 @@ import {
   isLinkLocalAddress,
   isLoopbackHost,
   isLoopbackOrUnspecifiedAddress,
+  type LookupFn,
   NetDeniedError,
+  type NetPolicy,
   normalizeHost,
 } from "./public-address.js";
 
@@ -92,8 +94,27 @@ function underPrefix(pathname: string, prefix: string): boolean {
   return pathname === p || pathname.startsWith(`${p}/`);
 }
 
-/** An encoded slash or backslash a backend might decode past the prefix. */
-const ENCODED_SEPARATOR = /%(2f|5c)/i;
+/**
+ * Whether a path could leave its prefix on some backend although the parsed path stays under it:
+ * an encoded slash or backslash, an encoded `%` (a double-decoding hop), a `;` path parameter
+ * (`/v1/..;/admin` on Tomcat or Jetty), or a segment that is `.` or `..` or holds a `;` once
+ * decoded.
+ */
+function ambiguousPath(pathname: string): boolean {
+  if (/%(2f|5c|25)/i.test(pathname) || pathname.includes(";")) return true;
+  return pathname.split("/").some((seg) => {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return true;
+    }
+    return decoded === "." || decoded === ".." || decoded.includes(";");
+  });
+}
+
+/** Headers by which a backend may run another method than the request line's. */
+const METHOD_OVERRIDE_HEADERS = ["x-http-method-override", "x-http-method", "x-method-override"];
 
 /** The alias that admits a request, as the `NetPolicy.privateEndpoint` it needs. */
 export type PrivateEndpointMatch = { alias: string; origin: string; allowLoopback: boolean };
@@ -109,6 +130,7 @@ export function matchPrivateEndpoint(
   plugin: string,
   url: string,
   method: string,
+  headers?: RequestInit["headers"],
 ): PrivateEndpointMatch | undefined {
   let target: URL;
   try {
@@ -121,12 +143,14 @@ export function matchPrivateEndpoint(
   );
   if (granted.length === 0) return undefined;
   const m = method.toUpperCase();
-  const encoded = ENCODED_SEPARATOR.test(target.pathname);
+  const ambiguous = ambiguousPath(target.pathname);
+  const h = new Headers(headers);
+  const overridden = METHOD_OVERRIDE_HEADERS.some((name) => h.has(name));
   for (const [alias, e] of granted) {
     const prefixed = e.pathPrefix.replace(/\/+$/, "") !== "";
-    if (prefixed && encoded) continue;
+    if (prefixed && ambiguous) continue;
     if (!underPrefix(target.pathname, e.pathPrefix)) continue;
-    if (e.methods !== undefined && !e.methods.includes(m)) continue;
+    if (e.methods !== undefined && (!e.methods.includes(m) || overridden)) continue;
     return { alias, origin: target.origin, allowLoopback: e.allowLoopback };
   }
   const host = normalizeHost(target.hostname);
@@ -165,4 +189,41 @@ export function privateEndpointEngineProblem(config: {
     }
   }
   return null;
+}
+
+const portOf = (u: URL) => u.port || (u.protocol === "https:" ? "443" : "80");
+
+/**
+ * The `NetPolicy.privateEndpoint` of an admitted alias. When the extension isolation Engine API
+ * (`engineUrl`) listens on the alias's port, its resolved addresses are refused, and so is loopback
+ * whatever `allowLoopback` says (an Engine proxy listening on every interface also answers on
+ * loopback). The Engine's host failing to resolve fails closed (`net.dns_failed`).
+ */
+export async function aliasNetPolicy(
+  match: PrivateEndpointMatch,
+  engineUrl: string | undefined,
+  lookup: LookupFn,
+): Promise<NonNullable<NetPolicy["privateEndpoint"]>> {
+  const target = new URL(match.origin);
+  const plain = { origin: match.origin, allowLoopback: match.allowLoopback, deniedAddresses: [] };
+  if (engineUrl === undefined) return plain;
+  const engine = new URL(engineUrl);
+  if (portOf(engine) !== portOf(target)) return plain;
+  const host = normalizeHost(engine.hostname);
+  let deniedAddresses: string[];
+  if (isIP(host) !== 0) {
+    deniedAddresses = [host];
+  } else {
+    try {
+      deniedAddresses = (await lookup(host)).map((a) => a.address);
+    } catch {
+      const name = normalizeHost(target.hostname);
+      throw new NetDeniedError(
+        "net.dns_failed",
+        name,
+        `Cannot check ${name} against the extension isolation Engine API: its host does not resolve.`,
+      );
+    }
+  }
+  return { origin: match.origin, allowLoopback: false, deniedAddresses };
 }

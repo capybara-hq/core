@@ -267,6 +267,10 @@ net:
   the checked addresses.
 - Link-local and cloud metadata addresses stay refused. Loopback (`localhost`, `127.0.0.1`) needs
   `allowLoopback: true`. An alias can never reach the extension isolation Engine API.
+- Under a narrower `pathPrefix`, paths with encoded slashes or percent signs, `;` parameters or
+  encoded dot segments are refused. With `methods`, method-override headers are refused.
+  object-store-s3 needs GET, HEAD, PUT, POST and DELETE under `/`, and path-style requests
+  (`forcePathStyle`): each virtual-hosted bucket host would be another origin.
 - Redirects are not followed. An organization's own URLs (an org-overridden base URL) use that
   organization's allowed internal endpoints, never a platform alias.
 - The shipped `docker/compose.yaml` already defines `object-store` for the bundled SeaweedFS. Keep
@@ -275,7 +279,10 @@ net:
 `capybara bootstrap` (the compose `init` container) and a starting kernel check object-store-s3
 before they install anything. If its platform endpoint is private and has no alias, they log a
 warning while the pinned version still uses the global fetch. Once the pin moves to the `ctx.net`
-build, they refuse and stop, so storage is not lost after the swap. Both print the exact variables
+build, they refuse and stop, so storage is not lost after the swap. They also refuse when an alias
+exists but would not admit the plugin's requests (a missing method, a narrower path, a loopback
+address without `allowLoopback`). An endpoint host that does not resolve where the check runs is
+only a warning. Both print the exact variables
 to add. The admin overview's health section shows the same gap and the lines to set.
 
 ### Docker Compose

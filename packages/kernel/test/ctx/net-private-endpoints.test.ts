@@ -211,19 +211,39 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
     const net = makeNet();
     expect((await net.fetch(`http://gw.internal:${httpPort}/v1`)).status).toBe(200);
     expect((await net.fetch(`http://gw.internal:${httpPort}/v1/models`)).status).toBe(200);
-    for (const path of ["/v10", "/admin", "/v1%2f..%2fadmin", "/v1/..%5cadmin"]) {
+    for (const path of [
+      "/v10",
+      "/admin",
+      "/v1%2f..%2fadmin",
+      "/v1/..%5cadmin",
+      "/v1/..;/admin",
+      "/v1;x/models",
+      "/v1/%252e%252e/admin",
+      "/v1/%2e%2e%3b/admin",
+    ]) {
       const e = await refused(net.fetch(`http://gw.internal:${httpPort}${path}`));
       expect(e.code).toBe("net.private_address");
       expect(e.message).not.toContain("admin");
     }
     // dot segments are resolved by the URL parser before the prefix check
     await refused(net.fetch(`http://gw.internal:${httpPort}/v1/../admin`));
+    // a method-override header could make a backend run another method
+    await refused(
+      net.fetch(`http://gw.internal:${httpPort}/v1`, {
+        method: "POST",
+        headers: { "X-HTTP-Method-Override": "DELETE" },
+      }),
+    );
+    expect((await net.fetch(`http://gw.internal:${httpPort}/v1`, { method: "post" })).status).toBe(
+      200,
+    );
     const del = await refused(net.fetch(`http://gw.internal:${httpPort}/v1`, { method: "DELETE" }));
     expect(del.message).toContain("llm-gateway");
     expect(warnings.at(-1)).toMatchObject({ plugin: "anthropic", code: "net.private_address" });
     expect(seen).toEqual([
       `GET gw.internal:${httpPort}/v1`,
       `GET gw.internal:${httpPort}/v1/models`,
+      `POST gw.internal:${httpPort}/v1`,
     ]);
   });
 
@@ -261,7 +281,19 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
     cfg.extensionHost = { isolation: { engineUrl: `http://engine.internal:${httpPort}` } };
     const e = await refused(makeNet().fetch(`http://gw.internal:${httpPort}/`));
     expect(e.message).toContain("isolation Engine API");
+    // a loopback alias on the Engine's port: loopback is refused whatever allowLoopback says
+    cfg.net.privateEndpoints = {
+      loop: alias({ origin: `http://loop.internal:${httpPort}`, allowLoopback: true }),
+    };
+    const loop = await refused(makeNet().fetch(`http://loop.internal:${httpPort}/`));
+    expect(loop.message).toContain("loopback");
+    // the Engine's host not resolving fails closed
+    cfg.extensionHost = { isolation: { engineUrl: `http://nowhere.internal:${httpPort}` } };
+    expect((await refused(makeNet().fetch(`http://loop.internal:${httpPort}/`))).code).toBe(
+      "net.dns_failed",
+    );
     // the Engine on another port: the alias is admitted
+    cfg.net.privateEndpoints = { "llm-gateway": alias() };
     cfg.extensionHost = { isolation: { engineUrl: `http://engine.internal:${httpPort + 1}` } };
     expect((await makeNet().fetch(`http://gw.internal:${httpPort}/`)).status).toBe(200);
     expect(seen).toHaveLength(1);
@@ -334,6 +366,7 @@ describe("net.privateEndpoints config", () => {
     ["a metadata address", { origin: "http://169.254.169.254" }],
     ["a loopback origin without allowLoopback", { origin: "http://127.0.0.1:9000" }],
     ["localhost without allowLoopback", { origin: "http://localhost:9000" }],
+    ["a mapped loopback IPv6 without allowLoopback", { origin: "http://[::ffff:127.0.0.1]:9000" }],
     ["a prefix with dot segments", { pathPrefix: "/v1/../admin" }],
     ["an encoded prefix", { pathPrefix: "/v1%2f" }],
     ["no plugins", { plugins: [] }],
@@ -401,7 +434,13 @@ describe("net.privateEndpoints config", () => {
 
 describe("the private endpoint preflight", () => {
   const PINS: BrokeredEndpointPin[] = [
-    { plugin: "object-store-s3", field: "endpoint", alias: "object-store", ctxNetFrom: "1.2.0" },
+    {
+      plugin: "object-store-s3",
+      field: "endpoint",
+      alias: "object-store",
+      methods: ["GET", "PUT"],
+      ctxNetFrom: "1.2.0",
+    },
   ];
   const gaps = (o: {
     endpoint?: string;
@@ -446,9 +485,51 @@ describe("the private endpoint preflight", () => {
     expect(await gaps({ stored: "http://10.1.2.3:9000" })).toHaveLength(1);
   });
 
-  it("has no gap for a public endpoint, an unresolvable one, or an alias granting the origin", async () => {
+  it("only warns about a host that does not resolve here, even for the ctx.net build", async () => {
+    const [g] = await gaps({ endpoint: "https://unknown.example", version: "1.2.0" });
+    expect(g).toMatchObject({ blocking: false });
+    expect(g?.message).toContain("does not resolve where this check runs");
+  });
+
+  it("blocks on an alias too narrow for the pin's requests", async () => {
+    const narrow = (over: Partial<PrivateEndpoint>) =>
+      gaps({
+        endpoint: "http://gw.internal:8333",
+        version: "1.2.0",
+        privateEndpoints: {
+          "object-store": {
+            origin: "http://gw.internal:8333",
+            pathPrefix: "/",
+            plugins: ["object-store-s3"],
+            allowLoopback: false,
+            ...over,
+          },
+        },
+      });
+    const [methods] = await narrow({ methods: ["GET"] });
+    expect(methods).toMatchObject({ blocking: true });
+    expect(methods?.message).toContain(
+      "not admitted by the net.privateEndpoints alias object-store",
+    );
+    expect(await narrow({ pathPrefix: "/bucket" })).toHaveLength(1);
+    // a name resolving to loopback without allowLoopback: refused at the address
+    const loop = await gaps({
+      endpoint: `http://loop.internal:8333`,
+      version: "1.2.0",
+      privateEndpoints: {
+        "object-store": {
+          origin: "http://loop.internal:8333",
+          pathPrefix: "/",
+          plugins: ["object-store-s3"],
+          allowLoopback: false,
+        },
+      },
+    });
+    expect(loop[0]?.message).toContain("loopback");
+  });
+
+  it("has no gap for a public endpoint, an unset one, or an alias admitting the origin", async () => {
     expect(await gaps({ endpoint: "https://public.example" })).toEqual([]);
-    expect(await gaps({ endpoint: "https://unknown.example" })).toEqual([]);
     expect(await gaps({})).toEqual([]);
     expect(
       await gaps({

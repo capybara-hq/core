@@ -17,7 +17,12 @@ import {
   privateEndpointPathPrefixProblem,
 } from "../net/private-endpoints.js";
 import { noProxyEntryProblem, proxyUrlProblem } from "../net/proxy.js";
-import { isLoopbackHost, privateHostEntryProblem } from "../net/public-address.js";
+import {
+  isLoopbackAddress,
+  isLoopbackHost,
+  normalizeHost,
+  privateHostEntryProblem,
+} from "../net/public-address.js";
 
 /** 配置字段的元信息：是否可热更新、是否敏感、说明。 */
 export interface FieldMeta {
@@ -956,7 +961,9 @@ export const KernelConfigSchema = z.strictObject({
         .superRefine((endpoints, ctx) => {
           for (const [alias, e] of Object.entries(endpoints)) {
             if (privateEndpointOriginProblem(e.origin) !== undefined) continue;
-            if (isLoopbackHost(new URL(e.origin).hostname) && !e.allowLoopback) {
+            const host = normalizeHost(new URL(e.origin).hostname);
+            const loopback = isLoopbackHost(host) || (isIP(host) !== 0 && isLoopbackAddress(host));
+            if (loopback && !e.allowLoopback) {
               ctx.addIssue({
                 code: "custom",
                 path: [alias, "origin"],
@@ -972,7 +979,7 @@ export const KernelConfigSchema = z.strictObject({
         .meta(
           meta({
             description:
-              'Named private destinations that extensions\' ctx.net.fetch requests made outside an organization may reach, e.g. {"llm-gateway":{"origin":"https://llm.corp.internal:8443","pathPrefix":"/v1","methods":["GET","POST"],"plugins":["anthropic","openai"]}} for a model provider pointed at an internal gateway. A request is admitted when it comes from a listed plugin (its extension name), carries no organization, and goes to exactly the origin (scheme, host and port; http allowed when the origin says http) under pathPrefix (default /; encoded slashes refused under a prefix) with one of methods (unset: any). Its host is still resolved and checked and the connection pinned to the checked addresses; link-local and cloud metadata addresses stay refused, loopback unless allowLoopback, and the extension isolation Engine API (extensionHost.isolation.engineUrl) always. Alias requests never use net.httpsProxy, so no net.noProxy entry is needed. Redirects are not followed. An organization\'s own URLs use its allowed internal endpoints, never an alias',
+              'Named private destinations that extensions\' ctx.net.fetch requests made outside an organization may reach, e.g. {"llm-gateway":{"origin":"https://llm.corp.internal:8443","pathPrefix":"/v1","methods":["GET","POST"],"plugins":["anthropic","openai"]}} for a model provider pointed at an internal gateway. A request is admitted when it comes from a listed plugin (its extension name), carries no organization, and goes to exactly the origin (scheme, host and port; http allowed when the origin says http) under pathPrefix (default /; under a narrower prefix, encoded slashes or percent signs, ; parameters and encoded dot segments are refused) with one of methods (unset: any; when set, method-override headers are refused). Its host is still resolved and checked and the connection pinned to the checked addresses; link-local and cloud metadata addresses stay refused, loopback unless allowLoopback, and the extension isolation Engine API (extensionHost.isolation.engineUrl) always. Alias requests never use net.httpsProxy, so no net.noProxy entry is needed. Redirects are not followed. An organization\'s own URLs use its allowed internal endpoints, never an alias. Loopback, link-local, metadata and the Engine are judged on the resolved addresses at request time',
           }),
         ),
     })

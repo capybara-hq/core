@@ -886,7 +886,15 @@ describe("the private endpoint preflight (net.privateEndpoints, plan P1.2b)", ()
   const brokered: KernelOverride[] = [
     {
       provide: BROKERED_ENDPOINT_PINS_SEAM,
-      useValue: [{ plugin: "alpha", field: "endpoint", alias: "store", ctxNetFrom: "1.0.0" }],
+      useValue: [
+        {
+          plugin: "alpha",
+          field: "endpoint",
+          alias: "store",
+          methods: ["GET"],
+          ctxNetFrom: "1.0.0",
+        },
+      ],
     },
   ];
   const endpoint = { extensionConfig: { alpha: { endpoint: "http://10.9.0.1:9000" } } };
