@@ -558,8 +558,9 @@ export class SdkRouting {
         return;
       }
       if (
+        grand &&
         sub?.kind === "client" &&
-        (sub.call ? grand?.type === "CallExpression" : grand?.type === "NewExpression")
+        (sub.call ? grand.type === "CallExpression" : grand.type === "NewExpression")
       ) {
         const args = grand.arguments as Node[];
         this.checkOptions(
