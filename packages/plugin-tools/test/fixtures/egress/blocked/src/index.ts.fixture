@@ -1,0 +1,38 @@
+import http from "node:http";
+import net from "node:net";
+import https from "https";
+import OpenAI from "openai";
+import tls from "tls";
+import { request } from "undici";
+
+export { load } from "bundled-transport";
+export { default as Socket } from "ws";
+
+export function direct() {
+  void fetch("https://example.invalid");
+  void globalThis.fetch("https://example.invalid");
+  void globalThis["fetch"]("https://example.invalid");
+  void new WebSocket("wss://example.invalid");
+  void import("node:child_process");
+  return [http, https, net, tls, OpenAI, request];
+}
+
+export function alternate(moduleName: string) {
+  const { fetch: fromGlobal } = globalThis;
+  const g = globalThis;
+  void g.fetch;
+  void fromGlobal;
+  void global.fetch;
+  void new EventSource("https://example.invalid");
+  void process.getBuiltinModule("http");
+  void process.binding("tcp_wrap");
+  void require(moduleName);
+  void import(moduleName);
+  return [import("node:worker_threads"), import("node:module"), import("node:http2"), import("node:dgram")];
+}
+
+export function assignedAlias() {
+  let g;
+  g = globalThis;
+  return g["fetch"];
+}

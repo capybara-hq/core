@@ -36,6 +36,7 @@ describe("scan scope of the plugin-scoped checks", () => {
   it("core's plugin-tools scope: every extension dir, the SDK boundary, builtins, kernel migrations", () => {
     const scope = corePluginScope();
     expect(scope.plugins).toEqual(extensionDirs());
+    expect(scope.egressDirs).toEqual(pluginDirs());
     expect(scope.sdkDirs).toEqual([join(root, "packages/plugin-sdk")]);
     expect(scope.toolDesignDirs).toEqual([join(root, "packages/kernel/src/tools/builtins")]);
     expect(scope.migrationDirs).toContain(join(root, "packages/kernel/src/migrations"));
@@ -47,6 +48,7 @@ describe("scan scope of the plugin-scoped checks", () => {
       "Dependency boundary",
       "Extension state",
       "Extension permissions",
+      "Extension egress",
       "Plugin pack",
       "Config forms",
       "Config classification",

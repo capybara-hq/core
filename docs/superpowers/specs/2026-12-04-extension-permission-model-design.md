@@ -730,11 +730,13 @@ provenance, source or a rollback image.
   full-access declarations. Print the isolated fit and forcing declarations. Core exhaustively
   tests that every `permissionKeys` family maps to exactly one risk row and checks all registered
   points and checked-in fixtures against that catalog.
-- **Egress lint.** Fail direct global fetch, direct socket/HTTP/upgrade libraries, child-process
-  egress or vendor SDK default transports outside approved broker adapters. Check server code and
-  bundled dependency paths, and treat a justified exception as a reviewed full-access declaration.
-  Static analysis catches mistakes. Sandbox egress controls remain the runtime boundary for
-  obfuscated or dynamic code.
+- **Egress lint.** Report direct global fetch, direct socket/HTTP/upgrade libraries, child-process
+  egress and vendor SDK default transports in server code and bundled dependencies. Core's shipped
+  workspace plugins must pass the check. In plugin repositories, report warnings until the
+  enforcing cutover (plan 1.5a), then report errors. The exception requires a validated inline
+  `permissions.fullAccess.rawEgress` declaration with a bilingual purpose. The runtime accepts
+  that full-access permission in plan 1.3b. Static analysis catches mistakes. Sandbox egress
+  controls remain the runtime boundary for obfuscated or dynamic code.
 - **Plugins CI.** Build and run migratable packages with the real isolated tier, dedicated PG
   identity and denied direct egress. Fail the isolated job if the fixture receives full access.
   Verify registration, org/role fencing, streams, timeout/cancellation, permission-denied cases,

@@ -68,6 +68,15 @@ export const CHECKS: readonly CheckEntry[] = [
     plugin: "Extension permissions",
   },
   {
+    name: "extension-egress",
+    cli: "extension-egress",
+    ciMode: "full",
+    reason: "A dependency or resolution change can add egress without changing plugin source.",
+    description: "Server extension bundles use brokered network transports.",
+    inAll: true,
+    plugin: "Extension egress",
+  },
+  {
     name: "tool-design",
     cli: "tool-design",
     ciMode: "full",

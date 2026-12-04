@@ -1,6 +1,7 @@
 import { checkConfigClassification } from "./config-classification.js";
 import { checkConfigForms } from "./config-forms.js";
 import { checkDeps } from "./deps.js";
+import { checkPluginEgress } from "./egress.js";
 import { checkMigrations, checkPluginMigrations } from "./migrations.js";
 import { checkPluginPack } from "./plugin-pack.js";
 import { checkPluginPermissions } from "./plugin-permissions.js";
@@ -12,6 +13,9 @@ import type { Finding } from "./source.js";
 import { checkPluginTestImports } from "./test-imports.js";
 import { checkThemes } from "./themes.js";
 import { checkToolDesign } from "./tool-design.js";
+
+// Plan 1.5a flips this once the official plugins have moved to brokered egress or full access.
+const ENFORCE_PLUGIN_EGRESS = false;
 
 /** What the plugin-scoped checks scan. */
 export interface PluginCheckScope {
@@ -26,6 +30,8 @@ export interface PluginCheckScope {
    * metadata, and the migrations in `<plugin>/migrations`).
    */
   plugins: string[];
+  /** Defaults to plugins. Core checks its shipped plugin sources for server egress. */
+  egressDirs?: string[];
   /** Package directories held to the SDK's boundary (core: `packages/plugin-sdk`). */
   sdkDirs?: string[];
   /** Package directories that may depend on `@capybara-hq/plugin-sdk` only (core: `packages/device`). */
@@ -62,6 +68,14 @@ export function pluginChecks(scope: PluginCheckScope): NamedCheck[] {
     },
     { name: "Extension state", run: () => checkPluginState(plugins) },
     { name: "Extension permissions", run: () => checkPluginPermissions(plugins) },
+    {
+      name: "Extension egress",
+      run: async () => {
+        const findings = await checkPluginEgress(scope.egressDirs ?? plugins);
+        if (scope.egressDirs !== undefined || ENFORCE_PLUGIN_EGRESS) return findings;
+        return findings.map((finding) => ({ ...finding, severity: "warning" as const }));
+      },
+    },
     { name: "Plugin pack", run: () => checkPluginPack(plugins) },
     { name: "Config forms", run: () => checkConfigForms(plugins) },
     { name: "Config classification", run: () => checkConfigClassification(plugins) },
