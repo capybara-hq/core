@@ -31,7 +31,7 @@ import { createDb } from "../../src/db/pool.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
-import type { KernelLogger } from "../../src/log.js";
+import { createLogger, type KernelLogger } from "../../src/log.js";
 import type { KernelOverride } from "../../src/overrides.js";
 import { packagePath } from "../../src/packages/tgz.js";
 import { SkillsService } from "../../src/skills/skills.service.js";
@@ -100,7 +100,10 @@ export async function startOrgEnv(
     marketplaces?: Record<string, unknown>;
     /** Replaces the `tools` config (default `{ timeoutMs: 5_000 }`). */
     tools?: Record<string, unknown>;
-    /** The kernel's logger (default: logs discarded). */
+    /**
+     * The kernel's logger (default: errors to stderr in CI so a 500 names its cause, issue #1428;
+     * discarded locally).
+     */
     logger?: KernelLogger;
     /** Kernel provider overrides (test seams such as `OUTBOX_DISPATCH_FAILS`). */
     kernelOverrides?: KernelOverride[];
@@ -165,9 +168,10 @@ export async function startOrgEnv(
       ...(overrides.tools !== undefined && { tools: overrides.tools }),
     },
   );
+  const logger = overrides.logger ?? (process.env.CI ? ciErrorLogger() : undefined);
   const k = await startKernel(config, {
     env: {},
-    ...(overrides.logger !== undefined && { logger: overrides.logger }),
+    ...(logger !== undefined && { logger }),
     overrides: [
       // an item's scope sync fans out to several chunk jobs
       ...(overrides.kernelOverrides ?? []),
@@ -773,4 +777,11 @@ export async function auditActions(env: OrgEnv): Promise<string[]> {
 export async function setDeployment(env: OrgEnv, patch: Record<string, unknown>): Promise<void> {
   const r = await env.root({ method: "PUT", url: "/api/v1/admin/settings", payload: patch });
   expect(r.statusCode).toBe(200);
+}
+
+/** Error-level kernel lines on stderr, one JSON record per line (CI only, issue #1428). */
+function ciErrorLogger(): KernelLogger {
+  return createLogger("error", {
+    write: (line) => process.stderr.write(line.endsWith("\n") ? line : `${line}\n`),
+  });
 }
