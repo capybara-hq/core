@@ -134,7 +134,11 @@ import {
 import { IsolatedExtensionQuota, type IsolatedLanes } from "./isolated/lanes.js";
 import { isolatedRevision } from "./isolated/revision.js";
 import { sweepExtensionSandboxOrphans } from "./isolated/sandbox.js";
-import type { ExtensionTier } from "./isolated/tier.js";
+import {
+  type ExtensionTier,
+  PUBLISHER_PROOF_MISSING,
+  publisherProofMissing,
+} from "./isolated/tier.js";
 import { parseLoadGate } from "./org-levels.js";
 import { declaredDisplayName, permissionSetOfSection, readMigrationSql } from "./package.js";
 import {
@@ -1438,7 +1442,12 @@ export class ExtensionHost {
       try {
         const tier = await this.tierOf(loader, d, false);
         if (tier === "refused") {
-          rejected.set(d.name, "The extension revision did not pass trust admission");
+          rejected.set(
+            d.name,
+            publisherProofMissing(d)
+              ? PUBLISHER_PROOF_MISSING
+              : "The extension revision did not pass trust admission",
+          );
           continue;
         }
         if (tier === "isolated") assertIsolatedSection(d.section);

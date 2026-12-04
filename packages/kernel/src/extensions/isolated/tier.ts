@@ -7,6 +7,23 @@ import { isTrustedPublisherRevision } from "./admission.js";
 
 export type ExtensionTier = "trusted" | "isolated" | "refused";
 
+export const PUBLISHER_PROOF_MISSING =
+  "Publisher proof missing for this revision; upgrade it from the official marketplace";
+
+/**
+ * An official-marketplace revision imported before the kernel recorded publisher proofs: the
+ * `extension-publisher-proof-recheck` worker job verifies and records it, or it stays refused.
+ */
+export function publisherProofMissing(extension: DesiredExtension): boolean {
+  const evidence = extension.catalogEvidence;
+  return (
+    extension.source === "catalog" &&
+    (extension.marketplaceId ?? evidence?.marketplaceId) === OFFICIAL_MARKETPLACE_ID &&
+    evidence?.source === "marketplace" &&
+    evidence.proof == null
+  );
+}
+
 /** Source, reviewed package revision and integrity jointly determine admission, never the plugin name. */
 export async function installedExtensionTier(
   extension: DesiredExtension,

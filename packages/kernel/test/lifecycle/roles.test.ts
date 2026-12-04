@@ -29,6 +29,7 @@ import { EVAL_QUEUE_NAME } from "../../src/evals/jobs.js";
 import { LIFECYCLE_QUEUE } from "../../src/extensions/lifecycle-hooks.js";
 import { PLUGINS_RECONCILE_JOB } from "../../src/extensions/lifecycle-topics.js";
 import { PACKAGE_SHA512_BACKFILL_JOB } from "../../src/extensions/package-digest.job.js";
+import { PUBLISHER_PROOF_RECHECK_JOB } from "../../src/extensions/publisher-proof.job.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
 import { LOCKED_JOB } from "../../src/infra/schedule/locked-tick.js";
@@ -250,6 +251,7 @@ describe("role modules", () => {
         "extension-handoff-relay",
         "extension-effect-key-retirement",
         PACKAGE_SHA512_BACKFILL_JOB,
+        PUBLISHER_PROOF_RECHECK_JOB,
       ]),
     );
     // job names become lock keys and BullMQ-adjacent ids: no `:`
@@ -279,6 +281,7 @@ describe("role modules", () => {
       "OutboxRelay",
       "PackageDigestBackfillJob",
       "PluginsReconcileJob",
+      "PublisherProofRecheckJob",
       "PushStaleJob",
       "RetentionSweep",
       "RunOrphanCheck",

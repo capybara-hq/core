@@ -168,6 +168,25 @@ declarative subset. In practice almost all official plugins need the trusted pat
   [#1373](https://github.com/capybara-hq/core/pull/1373)) replaces this source-based admission
   split with a uniform revision-bound permission review across sources.
 
+**Official marketplace installs from before publisher proofs.** The trusted tier admits an official
+marketplace revision only with the publisher proof the kernel records when it imports or upgrades
+it. Revisions imported before the kernel recorded proofs have none, so after upgrading across
+`0.1.0-rc.165` they are refused at load with the status detail *"Publisher proof missing for this
+revision; upgrade it from the official marketplace"*.
+
+- **What the kernel does automatically:** a worker job (`extension-publisher-proof-recheck`, once
+  per tick across replicas, at start and every 15 minutes) fetches the npm publish and workflow
+  attestations of exactly the installed `name@version`, verifies them against the bundled trust
+  root and the integrity recorded at import (the same check an import runs), and records the proof.
+  Every replica then admits the revision to the trusted tier on its next convergence (within
+  `extensionHost.reconcileIntervalSeconds`). A revision whose attestations are missing (versions
+  published with a token, before trusted publishing), signed by another identity or made for
+  another SHA-512 stays refused; the job checks it again after 6 hours. Package bytes that do not
+  match the recorded integrity are always refused. Under the super admin's `pin-only` publisher
+  proof choice the job fetches nothing.
+- **Manual fallback:** upgrade the plugin from the official marketplace (`Admin → Plugins`) to a
+  revision published by the release workflow; the upgrade records its proof.
+
 ### PostgreSQL runtime connections
 
 The kernel overrides PostgreSQL's server setting with `jit=off` for its runtime pool connections.
