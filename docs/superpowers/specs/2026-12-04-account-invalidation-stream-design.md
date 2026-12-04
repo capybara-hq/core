@@ -92,7 +92,10 @@ Each publisher is one `afterCommit(() => hints.publish(...))` call at an existin
   `catalog.service.ts`, `scope-writer.ts`) and the extension, model and connector switch writers
   publish `capabilities` on `org-caps.<orgId>`. A deployment-wide scope change publishes one hint
   per affected org from the set the writer already computed, capped at the existing org candidate
-  set.
+  set. A deployment-wide change that computes no affected-org set (the platform disabling a model,
+  a platform scope change or disable of a skill or agent template) publishes no hint: the orgs
+  converge through the `live` freshness and the refetch on reconnect, because a hint there would
+  need an extra read of every org.
 - **Platform notices:** `platform-notices.ts` publishes `platform-inbox`.
 
 `automation_attention` is computed on read, has no writer, and stays on freshness.

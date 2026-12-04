@@ -25,6 +25,7 @@ import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
+import { expectHints, expectNoHints, watchHints } from "../helpers/me-stream.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
   createOrgWithProviders,
@@ -513,6 +514,28 @@ describe("directed events: confirm and off", () => {
       agent: { id: agentId, name: "Watcher" },
     });
     expect(await deliveriesOf(automationId)).toHaveLength(1);
+  });
+
+  it("an offer and its decision publish inbox hints to its person; a decline tells the causer", async () => {
+    await setRule(owner, "confirm");
+    const person = await watchHints(k, "owner", ownerId, orgId);
+    const causer = await watchHints(k, "member", memberId, orgId);
+    try {
+      await dispatch(await assign());
+      const [offer] = await offers();
+      expect(offer?.state).toBe("open");
+      // the offer and its push-carrying inbox item, both the person's
+      await expectHints(person, ["inbox", "inbox"]);
+      await expectNoHints(k, causer, "capabilities");
+      const declined = await offerAction(owner, offer?.id as string, "decline");
+      expect(declined.statusCode, declined.body).toBe(204);
+      // the offer declined and its item resolved; the causer's declined notice
+      await expectHints(person, ["inbox", "inbox"]);
+      await expectHints(causer, ["inbox"]);
+    } finally {
+      person.s.close();
+      causer.s.close();
+    }
   });
 
   it("a declined notice keeps an absolute subject URL as a fact (an in-app link stays the link)", async () => {

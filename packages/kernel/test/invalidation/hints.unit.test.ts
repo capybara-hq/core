@@ -67,6 +67,18 @@ describe("hint schema", () => {
     expect(warned).toEqual(["invalidation hint publish failed"]);
   });
 
+  it("publishes nothing and fails nothing without a bus (the Redis-free CLI)", async () => {
+    const warned: unknown[] = [];
+    const hints = new InvalidationHints(undefined, { warn: (m) => void warned.push(m) });
+    await expect(hints.publish([acctTopic("a1")], { kind: "inbox" })).resolves.toBeUndefined();
+    // outside a transaction the after-commit publish runs at once: still a no-op
+    expect(() => hints.publishAfterCommit([acctTopic("a1")], { kind: "inbox" })).not.toThrow();
+    // a bad hint is still a programming error, bus or not
+    const forged = { kind: "inbox", orgId: "o1" } as unknown as Hint;
+    expect(() => hints.publishAfterCommit([acctTopic("a1")], forged)).toThrow();
+    expect(warned).toEqual([]);
+  });
+
   it("frames a hint as event: hint with the kind only", () => {
     expect(hintFrame({ kind: "requests" })).toBe('event: hint\ndata: {"kind":"requests"}\n\n');
   });

@@ -61,6 +61,8 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import type { ProvenanceResult } from "../packages/provenance.js";
@@ -642,6 +644,7 @@ export class PluginImport {
     @Inject(PlatformComponents) private readonly platform: PlatformComponents,
     /** The item's scope sync, owed by the confirm's commit when it deploys no extension. */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {
     this.files = storage;
   }
@@ -1691,7 +1694,12 @@ export class PluginImport {
           .where("id", "=", itemId)
           .execute();
       }
-      await writeScope(t, { kind: "plugin", id: itemId, scope: scope.scope, orgs: scope.orgs });
+      await writeScope(t, this.hints, {
+        kind: "plugin",
+        id: itemId,
+        scope: scope.scope,
+        orgs: scope.orgs,
+      });
     }
     // The org requests this staging answers resolve with the confirm; on an item that existed
     // already (imported meanwhile) a `named` scope gains their orgs. An org-owned item held back by
@@ -1708,9 +1716,9 @@ export class PluginImport {
     if (item !== undefined && !shareGate(item) && (await hasImportRequests(t, stagingId))) {
       assertShareable(item);
     }
-    const requestOrgs = await resolveImportRequests(t, stagingId, itemId, actor, opts);
+    const requestOrgs = await resolveImportRequests(t, this.hints, stagingId, itemId, actor, opts);
     if (item !== undefined) {
-      for (const org of requestOrgs) await addScopeOrg(t, actor, item, org, opts);
+      for (const org of requestOrgs) await addScopeOrg(t, this.hints, actor, item, org, opts);
     }
     if (owner !== undefined && created) await markVersionApplied(t, itemId, staged.version);
     if (created) {

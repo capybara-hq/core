@@ -35,6 +35,8 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import type { OrgAction } from "../orgs/roles.js";
 import { packagePath } from "../packages/tgz.js";
@@ -586,6 +588,7 @@ export class PluginInstaller {
     /** Owes the template connector ensure of an install's commit (`markInstalled`). */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   /** The kernel-schema handle of the current context (the transaction, else the pool). */
@@ -1346,7 +1349,7 @@ export class PluginInstaller {
     }
     if (!appliesOrgEffects(plan)) {
       if (ctx.parent === undefined) {
-        await resolveRequestsByInstall(t, orgId, itemId, actor, opts);
+        await resolveRequestsByInstall(t, this.hints, orgId, itemId, actor, opts);
         if (ctx.switchOn === true) {
           await audit(t, {
             actorAccountId: actor,
@@ -1429,7 +1432,7 @@ export class PluginInstaller {
         "The install record was cleaned up as stale while the install was running",
       );
     }
-    await resolveRequestsByInstall(t, orgId, itemId, actor, opts);
+    await resolveRequestsByInstall(t, this.hints, orgId, itemId, actor, opts);
     // The org's choice of connector templates is written with the install too: the chosen ones on,
     // the ones left out off (they stay available on the connectors page)
     for (const sw of ctx.via === "scope" ? [] : plan.templateSwitches) {

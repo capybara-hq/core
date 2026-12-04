@@ -16,6 +16,8 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { type HintPublisher, publishCapabilities } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import {
@@ -61,6 +63,7 @@ export class PluginScopeSync {
     @Inject(LockService) private readonly locks: LockService,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -193,6 +196,9 @@ export class PluginScopeSync {
     if (!(await this.settleGeneration(itemId, orgId, generation))) {
       throw new SupersededEffect();
     }
+    // the pair's generation settled: the org's capabilities changed (one hint per owed pair, the
+    // org set the writer computed)
+    publishCapabilities(this.hints, [orgId]);
     await this.db
       .updateTable("plugin_installs")
       .set({ status: "on", error: null })

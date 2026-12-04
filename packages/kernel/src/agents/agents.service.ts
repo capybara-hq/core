@@ -1184,7 +1184,7 @@ export class AgentsService {
       .where("org_id", "=", orgId)
       .execute();
     // the new owner hears about the agent's connector setup request (P4-T6-4)
-    await this.setupRequests.retargetIn([agentId], newOwnerId);
+    await this.setupRequests.retargetIn([agentId], newOwnerId, agent.owner_account_id);
     // the previous owner's asks to share the agent's skills lapse (the new owner did not ask);
     // a share request has no draft or trial, so nothing is left to clean up after the commit
     await this.skillChanges.cancelPendingForAgent(

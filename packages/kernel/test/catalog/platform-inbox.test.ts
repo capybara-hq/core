@@ -23,6 +23,9 @@ import {
   startOrgEnv,
 } from "./org-env.js";
 
+/** These direct calls publish no invalidation hints. */
+const NO_HINTS = { publishAfterCommit: () => undefined };
+
 /**
  * The super admin's inbox (`GET /api/v1/admin/inbox`, plugin scope phase 2 Task 11, spec §5.1 rule
  * 5 and §13.5): requests to the platform (`access` / `import`), plugins waiting for a permission
@@ -307,9 +310,9 @@ describe("platform inbox", () => {
   });
 
   it("lists one open push_auth_failed notice per plugin until it is dismissed", async () => {
-    await addPushAuthNotice(env.db, "push-a");
-    await addPushAuthNotice(env.db, "push-a");
-    await addPushAuthNotice(env.db, "push-b");
+    await addPushAuthNotice(env.db, NO_HINTS, "push-a");
+    await addPushAuthNotice(env.db, NO_HINTS, "push-a");
+    await addPushAuthNotice(env.db, NO_HINTS, "push-b");
     const view = await inbox();
     expect(view.byType).toEqual({ ...NO_ITEMS, push_auth_failed: 2 });
     const items = await ofType("push_auth_failed");
@@ -327,7 +330,7 @@ describe("platform inbox", () => {
     expect(r.statusCode, r.body).toBe(204);
     expect(await count()).toBe(1);
     // dismissed: the next refusal tells the platform again
-    await addPushAuthNotice(env.db, "push-a");
+    await addPushAuthNotice(env.db, NO_HINTS, "push-a");
     expect(await count()).toBe(2);
   });
 
@@ -381,6 +384,7 @@ describe("platform inbox", () => {
       { listDeployment: async () => [], countPendingDeployment: async () => 2 },
       { list: (async () => [pending(), pending()]) as never },
       env.k.app.get(KernelDb),
+      NO_HINTS,
     );
     const view = await asPlatform("list the fixture inbox as a super admin", () => service.list());
     expect(view.byType).toEqual({

@@ -132,6 +132,8 @@ export function approvalsFor(
         throw new Error("no device list in a hand-built approvals service");
       },
     },
+    // no invalidation hints from a hand-built approvals service
+    { publishAfterCommit: () => undefined },
   );
 }
 

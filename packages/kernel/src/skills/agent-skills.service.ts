@@ -19,6 +19,8 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { type HintPublisher, publishOrgAdminsInbox } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { roleAtLeast } from "../orgs/roles.js";
@@ -311,8 +313,10 @@ export class AgentSkillsService {
     @Inject(SkillsService) private readonly skills: SkillsService,
     @Inject(AttachmentsService) private readonly attachments: AttachmentsService,
     @Inject(OrgLock) private readonly orgLock: OrgLock,
+    /** A new change request publishes `inbox` to the org's admins after the commit. */
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {
-    this.catalogDeps = { db, log, eventLog };
+    this.catalogDeps = { db, log, eventLog, hints };
   }
 
   /**
@@ -945,6 +949,7 @@ export class AgentSkillsService {
         requested_in_conversation: here,
       })
       .execute();
+    publishOrgAdminsInbox(this.hints, [actor.orgId]);
     await audit(this.db.db, {
       actorAccountId: actor.accountId,
       ...(actor.actorTokenId !== undefined && { actorTokenId: actor.actorTokenId }),
@@ -1085,6 +1090,7 @@ export class AgentSkillsService {
         requested_in_conversation: null,
       })
       .execute();
+    publishOrgAdminsInbox(this.hints, [actor.orgId]);
     await audit(this.db.db, {
       ...who,
       action: "skill.share_requested",

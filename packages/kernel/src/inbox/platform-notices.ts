@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import type { OwnedRef } from "../catalog/ownership.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { PLATFORM_ADMINS_TOPIC } from "../invalidation/hints.js";
 
 export type PlatformNoticeKind = "ownership_transferred" | "push_auth_failed";
 
@@ -27,6 +29,7 @@ export interface PlatformNoticeDetails {
 
 export async function addPlatformNotice<K extends PlatformNoticeKind>(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   kind: K,
   detail: PlatformNoticeDetails[K],
 ): Promise<void> {
@@ -34,6 +37,7 @@ export async function addPlatformNotice<K extends PlatformNoticeKind>(
     .insertInto("platform_notices")
     .values({ id: randomUUID(), kind, detail: JSON.stringify(detail) })
     .execute();
+  hints.publishAfterCommit([PLATFORM_ADMINS_TOPIC], { kind: "platform-inbox" });
 }
 
 /**
@@ -42,9 +46,13 @@ export async function addPlatformNotice<K extends PlatformNoticeKind>(
  * `platform_notices_push_auth_open_idx` (migration 0173) keeps it at one open notice per plugin
  * even when deliveries on several replicas fail at once.
  */
-export async function addPushAuthNotice(db: KernelSchemaDb, plugin: string): Promise<void> {
+export async function addPushAuthNotice(
+  db: KernelSchemaDb,
+  hints: HintPublisher,
+  plugin: string,
+): Promise<void> {
   const detail: PlatformNoticeDetails["push_auth_failed"] = { plugin };
-  await db
+  const inserted = await db
     .insertInto("platform_notices")
     .values({ id: randomUUID(), kind: "push_auth_failed", detail: JSON.stringify(detail) })
     .onConflict((oc) =>
@@ -55,5 +63,9 @@ export async function addPushAuthNotice(db: KernelSchemaDb, plugin: string): Pro
         .where("dismissed_at", "is", null)
         .doNothing(),
     )
-    .execute();
+    .returning("id")
+    .executeTakeFirst();
+  if (inserted !== undefined) {
+    hints.publishAfterCommit([PLATFORM_ADMINS_TOPIC], { kind: "platform-inbox" });
+  }
 }

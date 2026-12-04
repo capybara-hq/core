@@ -18,6 +18,9 @@ import { Cacheable, CacheEvict } from "../infra/cache/cacheable.decorator.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { type HintPublisher, publishCapabilities } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { OrgLock, OrgLockModule } from "../orgs/org-lock.js";
 import type { OrgRole } from "../orgs/roles.js";
 
@@ -85,6 +88,7 @@ export class ModelEnablement {
     @Inject(ExtensionRegistry) private readonly extensions: Pick<ExtensionRegistry, "list">,
     @Inject(SuperAdminLock) private readonly adminLock: Pick<SuperAdminLock, "lockAndAuthorize">,
     @Inject(OrgLock) private readonly orgLock: Pick<OrgLock, "lockAndAuthorize">,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -232,19 +236,31 @@ export class ModelEnablement {
     }
     // models the platform disabled: every org's pending requests for them are cancelled
     if (orgId === null) {
-      await cancelEnableRequestsOfPlatformModels(this.db, provider, added, actor.accountId);
+      await cancelEnableRequestsOfPlatformModels(
+        this.db,
+        this.hints,
+        provider,
+        added,
+        actor.accountId,
+      );
     }
     // models an org admin switched back on settle the org's pending enable requests for them
     if (orgId !== null) {
       for (const model of removed) {
         await settleEnableRequests(
           this.db,
+          this.hints,
           orgId,
           { kind: "model", id: encodeModelId(provider, model) },
           actor.accountId,
           { ...(actor.tokenId !== undefined && { actorTokenId: actor.tokenId }) },
         );
       }
+    }
+    // an org's model list changed: its members' pickers refetch (a platform change reaches the orgs
+    // on freshness: the writer holds no org set, and it never reads every org)
+    if (orgId !== null && (added.length > 0 || removed.length > 0)) {
+      publishCapabilities(this.hints, [orgId]);
     }
     if (added.length > 0 || removed.length > 0) {
       await audit(this.db, {
@@ -346,7 +362,13 @@ export class ModelEnablement {
 
 /** The one {@link ModelEnablement}: the provider registry, purposes and the controllers read it. */
 @Module({
-  imports: [ExtensionRegistryModule, SuperAdminLockModule, OrgLockModule],
+  imports: [
+    // invalidation hints its writers publish after their commit
+    InvalidationHintsModule,
+    ExtensionRegistryModule,
+    SuperAdminLockModule,
+    OrgLockModule,
+  ],
   providers: [ModelEnablement],
   exports: [ModelEnablement],
 })

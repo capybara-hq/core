@@ -11,6 +11,9 @@ import {
 } from "../catalog/org-env.js";
 import { createOrg } from "../helpers/runs.js";
 
+/** These direct calls publish no invalidation hints. */
+const NO_HINTS = { publishAfterCommit: () => undefined };
+
 /**
  * Plugin scope phase 3, Task 3 (spec §14, P3-18, P3-22): org notices (`item_shared`,
  * `shared_item_updated`) and the platform notice `ownership_transferred`.
@@ -155,7 +158,7 @@ describe("owner notices", () => {
       .execute();
     const ref = { kind: "plugin", id: itemId } as const;
     expect((await orgsUsing(env.db, ref, { except: orgA })).map((o) => o.id)).toEqual([env.orgId]);
-    const n = await notifySharedUpdate(env.db, ref, {
+    const n = await notifySharedUpdate(env.db, NO_HINTS, ref, {
       name: "owned-crm",
       from: "1.0.0",
       to: "1.1.0",
@@ -189,6 +192,7 @@ describe("owner notices", () => {
     expect(
       await notifySharedUpdate(
         env.db,
+        NO_HINTS,
         { kind: "plugin", id: plat },
         { name: "plain", from: "1", to: "2" },
       ),
@@ -264,7 +268,7 @@ describe("owner notices", () => {
 
   it("the platform inbox total counts every open notice, as the count route does", async () => {
     for (let i = 0; i < 103; i++) {
-      await addPlatformNotice(env.db, "ownership_transferred", {
+      await addPlatformNotice(env.db, NO_HINTS, "ownership_transferred", {
         ref: { kind: "skill", id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}` },
         name: `s${i}`,
         fromOrg: { id: orgA, name: "A" },
@@ -288,7 +292,7 @@ describe("owner notices", () => {
         }
       ).total;
     const before = await count();
-    await addPlatformNotice(env.db, "ownership_transferred", {
+    await addPlatformNotice(env.db, NO_HINTS, "ownership_transferred", {
       ref: { kind: "skill", id: "00000000-0000-4000-8000-000000000001" },
       name: "owned-skill",
       fromOrg: { id: orgA, name: "A" },

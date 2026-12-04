@@ -28,6 +28,9 @@ import {
   templateConnectors,
 } from "./org-env.js";
 
+/** These direct calls publish no invalidation hints. */
+const NO_HINTS = { publishAfterCommit: () => undefined };
+
 // Point-of-use enable requests, decisions and their boundaries (org-usable spec 2026-12-02):
 // atomic approval against concurrent decisions, an extension target, guests, followers of a
 // duplicate ask, the member error oracles, and cancellation when the platform changes a plugin.
@@ -577,7 +580,7 @@ describe("second-round boundaries", () => {
       .set({ shown_to_others: false })
       .where("id", "=", itemId)
       .execute();
-    await writeScope(env.db, { kind: "plugin", id: itemId, scope: "named", orgs: [] });
+    await writeScope(env.db, NO_HINTS, { kind: "plugin", id: itemId, scope: "named", orgs: [] });
     expect(await requestRow(id)).toMatchObject({ status: "cancelled" });
   });
 

@@ -1,5 +1,6 @@
 import { Module } from "@nestjs/common";
 import { EventLogModule } from "../conversations/event-log.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
 import { PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionCeilingWrites } from "./permission-ceiling-writes.js";
@@ -13,7 +14,11 @@ import { PermissionTransitions } from "./permission-transitions.js";
  * has no kernel config, such as the Redis-free CLI and contexts over a borrowed pool.
  */
 @Module({
-  imports: [EventLogModule],
+  imports: [
+    // invalidation hints its writers publish after their commit
+    InvalidationHintsModule,
+    EventLogModule,
+  ],
   providers: [
     PermissionTransitions,
     PermissionCeilingWrites,

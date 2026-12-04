@@ -9,6 +9,7 @@ import {
 } from "../extensions/plugin-items.js";
 import { audit } from "../identity/audit.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
 import { can, type OrgRole } from "../orgs/roles.js";
 import {
   type ComponentKind,
@@ -32,6 +33,7 @@ import {
   targetKey,
 } from "./enable-targets.js";
 import { orgPluginDirectIntent, orgSees, orgUsable } from "./org-intent.js";
+import { publishRequestHints, type RequestHintRow } from "./request-hints.js";
 import type { RequestActorOpts } from "./request-rules.js";
 import { requestable } from "./scope.js";
 
@@ -683,10 +685,12 @@ interface Settler {
  * the requester's subject is usable (a `cancelReason: "target_changed"` cancellation otherwise),
  * and each follower's own outcome is recorded in `detail.followers` for their notice. Audits
  * each row under its own id. Returns the outcome of every row it settled (rows kept pending under
- * `reconcile` are absent).
+ * `reconcile` are absent). Every row it writes publishes `requests` after the commit
+ * ({@link publishRequestHints}: its requester, its followers, the org's admins).
  */
 export async function settleRequestRows(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   orgId: string,
   rows: readonly { id: string; detail: unknown; item_id?: string | null }[],
   mode: SettleMode,
@@ -702,6 +706,8 @@ export async function settleRequestRows(
     ...(p.d.followers ?? []).map((f) => f.subject),
   ]);
   const resolved = await resolveSubjects(db, orgId, subjects, true);
+  const written: RequestHintRow[] = [];
+  const dropped: string[] = [];
   const outcomeOf = (subject: EnableTarget, target: EnableTarget): EnableOutcome =>
     (mode.kind === "on" && sameTarget(subject, mode.target) && sameTarget(target, mode.target)) ||
     usableNow(resolved.get(targetKey(subject)))
@@ -720,12 +726,16 @@ export async function settleRequestRows(
         });
         if (kept.length !== followers.length) {
           const raw = (row.detail ?? {}) as Record<string, unknown>;
-          await db
+          const w = await db
             .updateTable("catalog_requests")
             .set({ detail: JSON.stringify({ ...raw, followers: kept }) })
             .where("id", "=", row.id)
             .where("org_id", "=", orgId)
-            .execute();
+            .returning(["org_id", "requested_by", "kind", "detail"])
+            .executeTakeFirst();
+          if (w !== undefined) written.push(w);
+          // a follower who stopped following no longer sees the request
+          dropped.push(...followers.filter((f) => !kept.includes(f)).map((f) => f.accountId));
         }
         continue;
       }
@@ -743,7 +753,7 @@ export async function settleRequestRows(
       }),
     };
     const s = settlerOf(row.id);
-    await db
+    const w = await db
       .updateTable("catalog_requests")
       .set({
         status: outcome === "approved" ? "approved" : "cancelled",
@@ -753,7 +763,9 @@ export async function settleRequestRows(
       })
       .where("id", "=", row.id)
       .where("org_id", "=", orgId)
-      .execute();
+      .returning(["org_id", "requested_by", "kind", "detail"])
+      .executeTakeFirst();
+    if (w !== undefined) written.push(w);
     await audit(db, {
       actorAccountId: s.actor,
       ...(s.actorTokenId !== undefined && { actorTokenId: s.actorTokenId }),
@@ -770,6 +782,7 @@ export async function settleRequestRows(
     });
     out.set(row.id, outcome);
   }
+  publishRequestHints(hints, written, dropped);
   return out;
 }
 
@@ -796,6 +809,7 @@ function ownDetail(detail: Record<string, unknown> | undefined): Record<string, 
  */
 export async function settleEnableRequests(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   orgId: string,
   target: EnableTarget,
   actor: string | null,
@@ -834,7 +848,7 @@ export async function settleEnableRequests(
   if (deciding !== undefined && rows.some((r) => r.id === deciding.requestId)) {
     deciding.settled = true;
   }
-  const settled = await settleRequestRows(db, orgId, rows, { kind: "on", target }, (id) =>
+  const settled = await settleRequestRows(db, hints, orgId, rows, { kind: "on", target }, (id) =>
     id === deciding?.requestId
       ? {
           actor: deciding.actor,
@@ -850,9 +864,13 @@ export async function settleEnableRequests(
   return [...settled.keys()];
 }
 
-/** Cancels the pending enable requests `where` selects in the org (rows the caller chose). */
+/**
+ * Cancels the pending enable requests `where` selects in the org (rows the caller chose); the
+ * cancelled rows publish `requests` after the commit ({@link publishRequestHints}).
+ */
 async function cancelEnableWhere(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   orgId: string,
   where: ReturnType<typeof sql<boolean>>,
   actor: string | null,
@@ -887,8 +905,9 @@ async function cancelEnableWhere(
       "in",
       locked.map((r) => r.id),
     )
-    .returning(["id", "detail"])
+    .returning(["id", "org_id", "requested_by", "kind", "detail"])
     .execute();
+  publishRequestHints(hints, rows);
   for (const r of rows) {
     await audit(db, {
       actorAccountId: actor,
@@ -908,12 +927,14 @@ async function cancelEnableWhere(
  */
 export function cancelEnableRequestsOfBundle(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   orgId: string,
   itemId: string,
   actor: string | null,
 ): Promise<void> {
   return cancelEnableWhere(
     db,
+    hints,
     orgId,
     sql<boolean>`detail ->> 'bundle' = ${itemId}`,
     actor,
@@ -928,12 +949,14 @@ export function cancelEnableRequestsOfBundle(
  */
 export function cancelEnableRequestsOfProvider(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   orgId: string,
   provider: string,
   actor: string | null,
 ): Promise<void> {
   return cancelEnableWhere(
     db,
+    hints,
     orgId,
     // a prefix match of the canonical tuple: never parses another row's id (nothing can throw)
     sql<boolean>`detail -> 'target' ->> 'kind' = 'model' AND starts_with(detail -> 'target' ->> 'id', '[' || to_jsonb(${provider}::text)::text || ',')`,
@@ -949,6 +972,7 @@ export function cancelEnableRequestsOfProvider(
  */
 export function cancelEnableRequestsOfConnector(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   orgId: string,
   connectorId: string,
   actor: string | null,
@@ -956,6 +980,7 @@ export function cancelEnableRequestsOfConnector(
 ): Promise<void> {
   return cancelEnableWhere(
     db,
+    hints,
     orgId,
     sql<boolean>`detail -> 'target' ->> 'kind' = 'connector' AND detail -> 'target' ->> 'id' = ${connectorId}`,
     actor,
@@ -970,6 +995,7 @@ export function cancelEnableRequestsOfConnector(
  */
 export async function cancelEnableRequestsOfPlatformModels(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   provider: string,
   models: readonly string[],
   actor: string | null,
@@ -1005,11 +1031,13 @@ export async function cancelEnableRequestsOfPlatformModels(
           "in",
           locked.map((r) => r.id),
         )
-        .returning(["id", "org_id", "detail"])
+        .returning(["id", "org_id", "requested_by", "kind", "detail"])
         .execute();
       return found;
     },
   );
+  // the cancelled rows' requesters, followers and orgs' admins (the orgs the rows name)
+  publishRequestHints(hints, rows);
   for (const r of rows) {
     await withOrgScope(r.org_id, () =>
       audit(db, {
@@ -1038,6 +1066,7 @@ export async function cancelEnableRequestsOfPlatformModels(
  */
 export async function reconcileEnableRequestsOf(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   subject: { kind: "plugin" | ComponentKind; id: string },
   actor: string | null,
 ): Promise<void> {
@@ -1072,7 +1101,7 @@ export async function reconcileEnableRequestsOf(
   for (const [orgId, list] of byOrg) {
     // each org's requests are checked and written in that org's scope
     await withOrgScope(orgId, () =>
-      settleRequestRows(db, orgId, list, { kind: "reconcile" }, () => ({ actor })),
+      settleRequestRows(db, hints, orgId, list, { kind: "reconcile" }, () => ({ actor })),
     );
   }
 }

@@ -11,6 +11,8 @@ import { notifyItemShared } from "../inbox/org-notices.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import {
   assertNotPlatformDefault,
   type ThemeAfter,
@@ -192,6 +194,7 @@ export class CatalogScopeService {
     @Inject(ExtensionAdminOps) private readonly ops: ExtensionAdminOps,
     @Inject(PluginScopeSync) private readonly sync: PluginScopeSync,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -416,6 +419,7 @@ export class CatalogScopeService {
           if (shared === "all_orgs" || shared.length > 0) {
             await notifyItemShared(
               this.db,
+              this.hints,
               item.owner_org_id,
               { kind: "plugin", id: itemId },
               item.name,
@@ -520,14 +524,14 @@ export class CatalogScopeService {
         .execute();
     }
     if (shareable) return;
-    const narrowed = await narrowItemOnUnshare(this.db, actor, item);
+    const narrowed = await narrowItemOnUnshare(this.db, this.hints, actor, item);
     for (const kind of COMPONENT_KINDS) {
       for (const c of await loadComponents(this.db, kind, { itemId, forUpdate: true })) {
-        await narrowComponentOnUnshare(this.db, actor, c);
+        await narrowComponentOnUnshare(this.db, this.hints, actor, c);
       }
     }
     // other orgs' pending enable requests for it (the share gate hides it from them now)
-    await reconcileEnableRequestsOf(this.db, { kind: "plugin", id: itemId }, actor);
+    await reconcileEnableRequestsOf(this.db, this.hints, { kind: "plugin", id: itemId }, actor);
     if (narrowed) await this.enqueue(itemId);
     this.scopeWriter.refreshIsolatedOrgIntent();
   }
@@ -546,7 +550,7 @@ export class CatalogScopeService {
     opts: ActorOpts & { requestId?: string } = {},
   ): Promise<boolean> {
     const item = await this.item(itemId, true);
-    const changed = await addScopeOrg(this.db, actor, item, orgId, opts);
+    const changed = await addScopeOrg(this.db, this.hints, actor, item, orgId, opts);
     if (changed) await this.enqueue(itemId);
     return changed;
   }

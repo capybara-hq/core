@@ -3,6 +3,7 @@ import type { EventLog } from "../conversations/event-log.js";
 import type { SkillChangeRequestsTable } from "../db/kernel-schema.js";
 import { audit } from "../identity/audit.js";
 import type { KernelDb } from "../infra/database/kernel-db.js";
+import { type HintPublisher, publishOrgAdminsInbox } from "../invalidation/audiences.js";
 import type { KernelLogger } from "../log.js";
 import { type CatalogSkill, type SkillsSnapshot, sameSnapshot } from "../runtime/context/skills.js";
 import { invocationOf, lockLatestCatalog } from "./catalog.js";
@@ -12,6 +13,8 @@ export interface ConversationCatalogDeps {
   db: KernelDb;
   log: KernelLogger;
   eventLog: EventLog;
+  /** A cancelled change request publishes `inbox` to its org's admins after the commit. */
+  hints: HintPublisher;
 }
 
 /** Cancelled requests: draft prefixes to delete and (conversation, seq) to publish after the commit. */
@@ -158,6 +161,7 @@ export async function cancelRequestIn(
     .where("id", "=", req.id)
     .where("org_id", "=", req.org_id)
     .execute();
+  publishOrgAdminsInbox(deps.hints, [req.org_id]);
   await audit(deps.db.db, {
     actorAccountId: how.actorAccountId,
     ...(how.actorTokenId !== undefined && { actorTokenId: how.actorTokenId }),

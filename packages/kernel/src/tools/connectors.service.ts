@@ -39,6 +39,8 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { type HintPublisher, publishCapabilities } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { firstOrgOwner } from "../orgs/org-owner.js";
 import type { OrgRole } from "../orgs/roles.js";
@@ -470,6 +472,7 @@ export class ConnectorsService {
     /** Setup guides of connector templates (spec 2026-11-09-setup-guides-v2-design.md §11). */
     @Inject(PluginGuides)
     private readonly guides: Pick<PluginGuides, "templateAck" | "connectorStates">,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   /** The kernel-schema handle of the current context (its transaction, else the pool). */
@@ -1006,6 +1009,8 @@ export class ConnectorsService {
         }),
       },
     });
+    // a new connector in the org: its members' pickers refetch
+    publishCapabilities(this.hints, [orgId]);
     return issues;
   }
 
@@ -1779,11 +1784,21 @@ export class ConnectorsService {
         .where("org_id", "=", orgId)
         .execute();
     }
+    if (patch.status !== undefined && patch.status !== app.status) {
+      publishCapabilities(this.hints, [orgId]);
+    }
     // switched back on: the org's pending enable requests for the connector are settled
     if (patch.status === "active" && app.status === "disabled") {
-      await settleEnableRequests(t, orgId, { kind: "connector", id: connectorId }, actorAccountId, {
-        ...(actorTokenId !== undefined && { actorTokenId }),
-      });
+      await settleEnableRequests(
+        t,
+        this.hints,
+        orgId,
+        { kind: "connector", id: connectorId },
+        actorAccountId,
+        {
+          ...(actorTokenId !== undefined && { actorTokenId }),
+        },
+      );
     }
     for (const [name, change] of toolChanges) {
       if (change.status === undefined) continue;
@@ -1985,8 +2000,16 @@ export class ConnectorsService {
       .where("org_id", "=", orgId)
       .where("deleted_at", "is", null)
       .execute();
+    publishCapabilities(this.hints, [orgId]);
     // its plugin is its owning switch now: a pending request for the connector is stale
-    await cancelEnableRequestsOfConnector(this.db, orgId, connectorId, null, "target_changed");
+    await cancelEnableRequestsOfConnector(
+      this.db,
+      this.hints,
+      orgId,
+      connectorId,
+      null,
+      "target_changed",
+    );
   }
 
   /** Owe a listing before changing the row's status and legacy last-update timestamp. */
@@ -2049,7 +2072,14 @@ export class ConnectorsService {
       .where("id", "=", connectorId)
       .where("org_id", "=", orgId)
       .execute();
-    await settleEnableRequests(this.db, orgId, { kind: "connector", id: connectorId }, null);
+    publishCapabilities(this.hints, [orgId]);
+    await settleEnableRequests(
+      this.db,
+      this.hints,
+      orgId,
+      { kind: "connector", id: connectorId },
+      null,
+    );
     return true;
   }
 
@@ -2081,9 +2111,11 @@ export class ConnectorsService {
       .where("id", "=", connectorId)
       .where("org_id", "=", orgId)
       .execute();
+    if (status !== app.status) publishCapabilities(this.hints, [orgId]);
     if (status === "active" && app.status === "disabled") {
       await settleEnableRequests(
         t,
+        this.hints,
         orgId,
         { kind: "connector", id: connectorId },
         actor.accountId,
@@ -2155,8 +2187,10 @@ export class ConnectorsService {
       .where("id", "=", connectorId)
       .where("org_id", "=", orgId)
       .execute();
+    publishCapabilities(this.hints, [orgId]);
     await cancelEnableRequestsOfConnector(
       t,
+      this.hints,
       orgId,
       connectorId,
       actorAccountId,

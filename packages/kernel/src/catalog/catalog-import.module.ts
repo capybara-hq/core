@@ -2,6 +2,7 @@ import { Module } from "@nestjs/common";
 import { ClientModule } from "../client/client.module.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { SuperAdminLockModule } from "../identity/super-admin.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { CatalogService } from "./catalog.service.js";
@@ -20,6 +21,8 @@ import { PluginImport } from "./plugin-import.js";
  */
 @Module({
   imports: [
+    // invalidation hints its writers publish after their commit
+    InvalidationHintsModule,
     ExtensionsModule,
     SuperAdminLockModule,
     // an org upload re-checks the owner org's admin (`PluginImport`, ruling P3-7)

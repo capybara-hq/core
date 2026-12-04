@@ -12,6 +12,8 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { type HintPublisher, publishCapabilities } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { ComponentKind } from "./component-state.js";
 import { EFFECT_CANDIDATES_LOCK, oweEffectWork } from "./effect-work.js";
 import {
@@ -71,11 +73,16 @@ type ScopeListChange =
 /**
  * Apply a typed scope change in the caller's transaction and under its target lock. Every scope
  * write re-checks the pending enable requests of the subject in every org
- * ({@link reconcileEnableRequestsOf}), so no caller can narrow a scope and leave a stale request.
+ * ({@link reconcileEnableRequestsOf}), so no caller can narrow a scope and leave a stale request;
+ * `hints` publishes the requests it settles.
  */
-export async function writeScope(db: KernelSchemaDb, change: ScopeListChange): Promise<void> {
+export async function writeScope(
+  db: KernelSchemaDb,
+  hints: HintPublisher,
+  change: ScopeListChange,
+): Promise<void> {
   await writeScopeRows(db, change);
-  await reconcileEnableRequestsOf(db, { kind: change.kind, id: change.id }, null);
+  await reconcileEnableRequestsOf(db, hints, { kind: change.kind, id: change.id }, null);
 }
 
 async function writeScopeRows(db: KernelSchemaDb, change: ScopeListChange): Promise<void> {
@@ -168,6 +175,7 @@ export class ScopeWriter {
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(KernelEvents) private readonly events: KernelEvents,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   @Transactional()
@@ -201,7 +209,7 @@ export class ScopeWriter {
           ).map((row) => row.org_id)
         : [];
     // (writeScope re-checks the pending enable requests of the subject)
-    await writeScope(db, change);
+    await writeScope(db, this.hints, change);
     if (change.kind === "connector_template") {
       await this.oweConnectorTemplate(change.id, { previousOrgs });
     }
@@ -220,7 +228,7 @@ export class ScopeWriter {
       .where("id", "=", subject.id)
       .execute();
     if (subject.kind === "connector_template") await this.oweConnectorTemplate(subject.id, {});
-    await reconcileEnableRequestsOf(this.kdb.db, subject, null);
+    await reconcileEnableRequestsOf(this.kdb.db, this.hints, subject, null);
     if ((subject.kind === "plugin" && disabled) || subject.kind === "connector_template") {
       this.refreshIsolatedOrgIntent();
     }
@@ -276,19 +284,37 @@ export class ScopeWriter {
       }
       await oweEffectWork(this.outbox, db, { itemIds: [subject.id], orgId, previousOrgs: [orgId] });
       if (enabled) {
-        await settleEnableRequests(db, orgId, { kind: "plugin", id: subject.id }, actor, opts);
-      } else await cancelEnableRequestsOfBundle(db, orgId, subject.id, actor);
+        await settleEnableRequests(
+          db,
+          this.hints,
+          orgId,
+          { kind: "plugin", id: subject.id },
+          actor,
+          opts,
+        );
+      } else await cancelEnableRequestsOfBundle(db, this.hints, orgId, subject.id, actor);
     } else {
       await writeComponentSwitch(db, { kind: subject.kind, id: subject.id }, orgId, enabled, actor);
       if (subject.kind === "connector_template") {
         await this.oweConnectorTemplate(subject.id, { orgId, previousOrgs: [orgId] });
       }
       if (enabled && subject.kind !== "theme") {
-        await settleEnableRequests(db, orgId, { kind: subject.kind, id: subject.id }, actor, opts);
+        await settleEnableRequests(
+          db,
+          this.hints,
+          orgId,
+          { kind: subject.kind, id: subject.id },
+          actor,
+          opts,
+        );
       }
     }
     if ((subject.kind === "plugin" && !enabled) || subject.kind === "connector_template") {
+      // (its `catalog.org-intent-changed` publishes the org's `capabilities` hint too)
       this.refreshIsolatedOrgIntent(orgId);
+    } else {
+      // the org's committed intent changed: its members' pickers refetch
+      publishCapabilities(this.hints, [orgId]);
     }
   }
 

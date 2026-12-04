@@ -1,5 +1,5 @@
 import type { ExtensionContext, Logger } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import { Hint, type InvalidationTopic } from "./hints.js";
@@ -10,11 +10,16 @@ import { Hint, type InvalidationTopic } from "./hints.js";
  * after-commit side effect, never an outbox row: {@link publishAfterCommit} is what a writer calls
  * inside its transaction; a rollback publishes nothing. Topics come from the builders in
  * `hints.ts` and the row the writer already holds. A publish failure is logged and swallowed.
+ * Without a bus (the Redis-free CLI contexts: `openKernelCli` with `redis: false`,
+ * `KernelCliModule.overPool`) publishing is a no-op: nobody there holds a stream.
  */
 @Injectable()
 export class InvalidationHints {
   constructor(
-    @Inject(KERNEL_BUS) private readonly bus: Pick<ExtensionContext["bus"], "publish">,
+    // Optional: the Redis-free CLI has no bus; a hint is harmless to lose, so there it is skipped
+    @Optional()
+    @Inject(KERNEL_BUS)
+    private readonly bus: Pick<ExtensionContext["bus"], "publish"> | undefined,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<Logger, "warn">,
   ) {}
 
@@ -24,11 +29,13 @@ export class InvalidationHints {
    */
   async publish(topics: readonly InvalidationTopic[], hint: Hint): Promise<void> {
     const h = Hint.parse(hint);
+    const bus = this.bus;
+    if (bus === undefined) return;
     const unique = [...new Set(topics)];
     await Promise.all(
       unique.map(async (topic) => {
         try {
-          await this.bus.publish(topic, { kind: h.kind });
+          await bus.publish(topic, { kind: h.kind });
         } catch (err) {
           this.log.warn("invalidation hint publish failed", { topic, kind: h.kind, err });
         }
