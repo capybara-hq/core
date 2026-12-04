@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
 import { isAbsolute, join } from "node:path";
 import type { Duplex } from "node:stream";
@@ -9,8 +8,12 @@ import {
   ATTACH_QUERY,
   CONTAINER_ID,
   EXTENSION_ENGINE_API,
+  EXTENSION_ENGINE_CAPACITY_CODE,
   EXTENSION_ENGINE_OWNER_HEADER,
+  EXTENSION_ENGINE_REQUEST_TIMEOUT_MS,
+  type ExtensionEngineCapacityKind,
   extensionContainerOptions,
+  extensionEngineCapacityMessage,
   OWNER_ID,
   OWNER_LABEL,
   PROXY_OWNER_LABEL,
@@ -27,7 +30,6 @@ const MAX_CONCURRENT_LAUNCHES = 2;
 const MAX_BODY = 16 * 1024;
 const MAX_RESPONSE = 256 * 1024;
 const MAX_INVENTORY_RESPONSE = 4 * 1024 * 1024;
-const ENGINE_TIMEOUT_MS = 10_000;
 const LIST_QUERY = new URLSearchParams({
   all: "true",
   filters: JSON.stringify({ label: [`${SANDBOX_LABEL}=1`], status: ["exited", "dead"] }),
@@ -119,10 +121,9 @@ async function launchBody(req: IncomingMessage) {
 async function launch(
   options: EngineProxyOptions,
   req: IncomingMessage,
-  res: ServerResponse,
   owner: string,
   name: string,
-  path: string,
+  state: { createdVault: boolean; attempted: boolean },
 ) {
   const { digest, incarnation, postgresPort } = await launchBody(req);
   const prepared = await stageBinds(
@@ -132,31 +133,28 @@ async function launch(
     owner,
     digest,
     postgresPort,
+    () => {
+      state.createdVault = true;
+    },
   ).catch(() => refuse());
-  let attempted = false;
-  try {
-    const mounts = [sandboxBind(prepared.pkg, SANDBOX_PACKAGE_ROOT)];
-    if (prepared.socket)
-      mounts.push(sandboxBind(prepared.socket, `${SANDBOX_POSTGRES_DIR}/.s.PGSQL.${postgresPort}`));
-    const container = extensionContainerOptions(options.image, mounts, incarnation);
-    await prepared.verify();
-    attempted = true;
-    const created = await docker(options, "POST", `/containers/create?name=${name}`, {
-      ...container,
-      Labels: { ...container.Labels, [PROXY_OWNER_LABEL]: owner },
-    });
-    if (created.status !== 201) throw new Error("Engine create failed");
-    const { Id, Warnings } = JSON.parse(created.data.toString("utf8"));
-    if (!CONTAINER_ID.test(Id ?? "") || Warnings?.length)
-      throw new Error("Engine did not confirm isolated resources");
-    await prepared.verify();
-    const started = await docker(options, "POST", `/containers/${Id}/start`);
-    if (started.status !== 204) throw new Error("Engine start failed");
-    finish(res, { status: 201, data: Buffer.from(JSON.stringify({ Id })) });
-  } catch (error) {
-    if (!attempted) await rm(path, { recursive: true, force: true });
-    throw error;
-  }
+  const mounts = [sandboxBind(prepared.pkg, SANDBOX_PACKAGE_ROOT)];
+  if (prepared.socket)
+    mounts.push(sandboxBind(prepared.socket, `${SANDBOX_POSTGRES_DIR}/.s.PGSQL.${postgresPort}`));
+  const container = extensionContainerOptions(options.image, mounts, incarnation);
+  await prepared.verify();
+  state.attempted = true;
+  const created = await docker(options, "POST", `/containers/create?name=${name}`, {
+    ...container,
+    Labels: { ...container.Labels, [PROXY_OWNER_LABEL]: owner },
+  });
+  if (created.status !== 201) throw new Error("Engine create failed");
+  const { Id, Warnings } = JSON.parse(created.data.toString("utf8"));
+  if (!CONTAINER_ID.test(Id ?? "") || Warnings?.length)
+    throw new Error("Engine did not confirm isolated resources");
+  await prepared.verify();
+  const started = await docker(options, "POST", `/containers/${Id}/start`);
+  if (started.status !== 204) throw new Error("Engine start failed");
+  return { status: 201, data: Buffer.from(JSON.stringify({ Id })) };
 }
 
 interface Inspect {
@@ -182,7 +180,7 @@ function docker(
         path: `${EXTENSION_ENGINE_API}${path}`,
         method,
         agent: false,
-        signal: AbortSignal.timeout(ENGINE_TIMEOUT_MS),
+        signal: AbortSignal.timeout(EXTENSION_ENGINE_REQUEST_TIMEOUT_MS),
         ...(body && {
           headers: { "Content-Type": "application/json", "Content-Length": body.length },
         }),
@@ -279,20 +277,11 @@ async function startupInventory(options: EngineProxyOptions): Promise<Set<string
     if (!Array.isArray(rows)) throw new Error();
     const names = new Set<string>();
     for (const row of rows) {
-      const name = row.Names?.[0];
-      if (
-        !CONTAINER_ID.test(row.Id ?? "") ||
-        !Array.isArray(row.Names) ||
-        row.Names.length !== 1 ||
-        typeof name !== "string" ||
-        !name.startsWith("/") ||
-        !SANDBOX_NAME.test(name.slice(1)) ||
-        row.Labels?.[SANDBOX_LABEL] !== "1" ||
-        !OWNER_ID.test(row.Labels[OWNER_LABEL] ?? "") ||
-        !CONTAINER_ID.test(row.Labels[PROXY_OWNER_LABEL] ?? "")
-      )
+      if (!Array.isArray(row?.Names) || row.Names.some((name) => typeof name !== "string"))
         throw new Error();
-      names.add(name.slice(1));
+      for (const name of row.Names) {
+        if (name.startsWith("/") && SANDBOX_NAME.test(name.slice(1))) names.add(name.slice(1));
+      }
     }
     return names;
   } catch (cause) {
@@ -312,9 +301,60 @@ const INFO_FIELDS = [
   "PidsLimit",
 ] as const;
 
+function writeCapacity(res: ServerResponse, kind: ExtensionEngineCapacityKind, limit: number) {
+  res.writeHead(503, { "Content-Type": "application/json", Connection: "close" }).end(
+    JSON.stringify({
+      code: EXTENSION_ENGINE_CAPACITY_CODE,
+      kind,
+      limit,
+      message: extensionEngineCapacityMessage(kind, limit),
+    }),
+  );
+}
+
+async function removeContainer(
+  options: EngineProxyOptions,
+  launching: ReadonlySet<string>,
+  removing: Set<string>,
+  vaults: EngineVaults,
+  target: string,
+  operation: "?force=true&v=true" | "?v=true",
+  owner: string,
+  res: ServerResponse,
+) {
+  const name = SANDBOX_NAME.test(target) ? target : (await inspect(options, target))?.name;
+  if (!name) {
+    res.writeHead(404).end();
+    return;
+  }
+  if (launching.has(name) || removing.has(name)) {
+    res.writeHead(409).end();
+    return;
+  }
+  removing.add(name);
+  try {
+    // Inspect inside the lock so an old ID cannot authorize removal of a new name's vault.
+    const found = await inspect(options, target);
+    if (!found) {
+      if (target === name) await vaults.remove(vaults.path(owner, name));
+      res.writeHead(404).end();
+      return;
+    }
+    const terminal = found.state === "exited" || found.state === "dead";
+    if (operation === "?v=true" ? !terminal : found.owner !== owner) refuse();
+    const removed = await docker(options, "DELETE", `/containers/${found.id}${operation}`);
+    if (removed.status === 204 || removed.status === 404)
+      await vaults.remove(vaults.path(found.owner, name));
+    finish(res, removed);
+  } finally {
+    removing.delete(name);
+  }
+}
+
 async function dispatch(
   options: EngineProxyOptions,
   launching: Set<string>,
+  removing: Set<string>,
   vaults: EngineVaults,
   req: IncomingMessage,
   res: ServerResponse,
@@ -329,22 +369,38 @@ async function dispatch(
     SANDBOX_NAME.test(path.slice(createPrefix.length))
   ) {
     const name = path.slice(createPrefix.length);
-    if (launching.has(name)) refuse();
+    if (launching.has(name) || removing.has(name)) {
+      res.writeHead(409).end();
+      return;
+    }
     const vault = vaults.path(owner, name);
-    if (launching.size >= MAX_CONCURRENT_LAUNCHES || !vaults.reserve(vault)) {
-      res.writeHead(503, { Connection: "close" }).end();
+    const admission = vaults.reserve(vault);
+    if (admission === "held") {
+      res.writeHead(409).end();
+      return;
+    }
+    if (admission === "full") {
+      writeCapacity(res, "vaults", vaults.limit);
+      return;
+    }
+    if (launching.size >= MAX_CONCURRENT_LAUNCHES) {
+      vaults.release(vault);
+      writeCapacity(res, "launches", MAX_CONCURRENT_LAUNCHES);
       return;
     }
     launching.add(name);
-    try {
-      await launch(options, req, res, owner, name, vault);
-    } finally {
+    const state = { createdVault: false, attempted: false };
+    const outcome = await launch(options, req, owner, name, state).finally(async () => {
       try {
-        await vaults.releaseUnused(vault);
+        if (!state.attempted) {
+          if (state.createdVault) await vaults.remove(vault);
+          else vaults.release(vault);
+        }
       } finally {
         launching.delete(name);
       }
-    }
+    });
+    finish(res, outcome);
     return;
   }
   if (hasBody(req)) refuse();
@@ -376,26 +432,7 @@ async function dispatch(
   const ownedDelete = method === "DELETE" && operation === "?force=true&v=true";
   const cleanTerminal = method === "DELETE" && CONTAINER_ID.test(target) && operation === "?v=true";
   if (!ownedDelete && !cleanTerminal) refuse();
-  if (launching.has(target)) {
-    res.writeHead(409).end();
-    return;
-  }
-  const found = await inspect(options, target);
-  if (launching.has(found?.name ?? target)) {
-    res.writeHead(409).end();
-    return;
-  }
-  if (!found) {
-    if (ownedDelete && SANDBOX_NAME.test(target)) await vaults.remove(vaults.path(owner, target));
-    res.writeHead(404).end();
-    return;
-  }
-  if (cleanTerminal ? found.state !== "exited" && found.state !== "dead" : found.owner !== owner)
-    refuse();
-  const removed = await docker(options, method, `/containers/${found.id}${operation}`);
-  if (removed.status === 204 || removed.status === 404)
-    await vaults.remove(vaults.path(found.owner, found.name));
-  finish(res, removed);
+  await removeContainer(options, launching, removing, vaults, target, operation, owner, res);
 }
 
 async function attach(
@@ -430,7 +467,7 @@ async function attach(
     client.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
   client.once("close", () => upstream.destroy());
   upstream.on("error", fail);
-  upstream.setTimeout(ENGINE_TIMEOUT_MS, () =>
+  upstream.setTimeout(EXTENSION_ENGINE_REQUEST_TIMEOUT_MS, () =>
     upstream.destroy(new Error("Engine attach timed out")),
   );
   upstream.once("response", (res) => {
@@ -471,10 +508,11 @@ export async function createEngineProxy(
   const vaults = new EngineVaults(options.stateDirectory, maxVaults);
   await vaults.recover(await startupInventory(options));
   const launching = new Set<string>();
+  const removing = new Set<string>();
   const server = createServer(
-    { requestTimeout: ENGINE_TIMEOUT_MS, maxHeaderSize: 4096 },
+    { requestTimeout: EXTENSION_ENGINE_REQUEST_TIMEOUT_MS, maxHeaderSize: 4096 },
     (req, res) => {
-      void dispatch(options, launching, vaults, req, res).catch((error: unknown) => {
+      void dispatch(options, launching, removing, vaults, req, res).catch((error: unknown) => {
         if (!res.headersSent)
           res.writeHead(error instanceof Refused ? 403 : 502, { Connection: "close" }).end();
       });

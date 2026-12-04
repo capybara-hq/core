@@ -1,3 +1,13 @@
+export const EXTENSION_ENGINE_REQUEST_TIMEOUT_MS = 10_000;
+export const EXTENSION_ENGINE_CAPACITY_CODE = "extension_sandbox_capacity";
+export type ExtensionEngineCapacityKind = "launches" | "vaults";
+
+export function extensionEngineCapacityMessage(kind: ExtensionEngineCapacityKind, limit: number) {
+  return kind === "vaults"
+    ? `Extension sandbox capacity reached (${limit})`
+    : `Concurrent extension sandbox launch capacity reached (${limit})`;
+}
+
 export const EXTENSION_ENGINE_API = "/v1.44";
 export const EXTENSION_ENGINE_OWNER_HEADER = "x-capybara-extension-owner";
 export const ATTACH_QUERY = "stream=true&stdin=true&stdout=true&stderr=true";

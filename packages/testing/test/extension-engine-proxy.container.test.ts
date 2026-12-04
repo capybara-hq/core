@@ -404,11 +404,17 @@ it("sweeps only unreferenced vaults and stale stage archives after a verified En
   const third = "capybara-extension-11111111-1111-4111-8111-111111111113";
   const retained = join(binds, owner, first);
   const abandoned = join(binds, abandonedOwner, second);
+  const fresh = join(binds, owner, third);
+  const otherVault = join(binds, abandonedOwner, first);
   await Promise.all([
     mkdir(retained, { recursive: true }),
     mkdir(abandoned, { recursive: true }),
+    mkdir(fresh, { recursive: true }),
+    mkdir(otherVault, { recursive: true }),
     mkdir(staging),
   ]);
+  await utimes(abandoned, new Date(0), new Date(0));
+  await utimes(otherVault, new Date(0), new Date(0));
   const oldArchive = join(staging, `${second}.tgz`);
   await writeFile(oldArchive, "old");
   await utimes(oldArchive, new Date(0), new Date(0));
@@ -424,19 +430,18 @@ it("sweeps only unreferenced vaults and stale stage archives after a verified En
       return;
     }
     if (!validInventory) {
-      res.end(JSON.stringify([{ Names: [`/${first}`] }]));
+      res.end(JSON.stringify([{ Names: [17] }]));
       return;
     }
-    await writeFile(join(staging, `${third}.tgz`), "concurrent");
+    await writeFile(join(staging, `${third}.tgz`), "fresh during inventory");
     res.end(
       JSON.stringify([
         {
           Id: "a".repeat(64),
-          Names: [`/${first}`],
+          Names: ["/unrelated", `/${first}`],
           Labels: {
             "com.capybara.extension-sandbox": "1",
             "com.capybara.extension-sandbox.owner": first.slice(-36),
-            "com.capybara.extension-sandbox.proxy-owner": owner,
           },
         },
       ]),
@@ -453,11 +458,13 @@ it("sweeps only unreferenced vaults and stale stage archives after a verified En
     expect((await lstat(abandoned)).isDirectory()).toBe(true);
     expect((await lstat(oldArchive)).isFile()).toBe(true);
     validInventory = true;
-    guard = await createEngineProxy(options, 1);
+    guard = await createEngineProxy(options, 3);
     expect((await lstat(retained)).isDirectory()).toBe(true);
     expect((await lstat(liveArchive)).isFile()).toBe(true);
-    expect(await readFile(join(staging, `${third}.tgz`), "utf8")).toBe("concurrent");
-    await expect(lstat(join(binds, abandonedOwner))).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await lstat(otherVault)).isDirectory()).toBe(true);
+    expect((await lstat(fresh)).isDirectory()).toBe(true);
+    expect(await readFile(join(staging, `${third}.tgz`), "utf8")).toBe("fresh during inventory");
+    await expect(lstat(abandoned)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(lstat(oldArchive)).rejects.toMatchObject({ code: "ENOENT" });
     guard.listen(0, "127.0.0.1");
     await once(guard, "listening");
@@ -482,3 +489,176 @@ it("sweeps only unreferenced vaults and stale stage archives after a verified En
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("serializes a same-name DELETE with admission and keeps failed creates charged until deletion", async () => {
+  const root = await realpath(await mkdtemp("/tmp/cap-vault-cap-"));
+  const stage = join(root, "stage");
+  await Promise.all([mkdir(stage), mkdir(join(root, "binds"))]);
+  const socket = join(root, "engine.sock");
+  const image = `sha256:${"a".repeat(64)}`;
+  const id = "a".repeat(64);
+  const owner = "b".repeat(64);
+  const nonce = "11111111-1111-4111-8111-111111111111";
+  const first = `capybara-extension-${nonce}`;
+  const second = `${first.slice(0, -1)}2`;
+  const unused = `${first.slice(0, -1)}3`;
+  let createArrived!: () => void;
+  let allowCreate!: () => void;
+  let deleteArrived!: () => void;
+  let allowDelete!: () => void;
+  const creating = new Promise<void>((resolve) => {
+    createArrived = resolve;
+  });
+  const createGate = new Promise<void>((resolve) => {
+    allowCreate = resolve;
+  });
+  const deleting = new Promise<void>((resolve) => {
+    deleteArrived = resolve;
+  });
+  const deleteGate = new Promise<void>((resolve) => {
+    allowDelete = resolve;
+  });
+
+  let unusedDeleteArrived!: () => void;
+  let allowUnusedDelete!: () => void;
+  const deletingUnused = new Promise<void>((resolve) => {
+    unusedDeleteArrived = resolve;
+  });
+  const unusedDeleteGate = new Promise<void>((resolve) => {
+    allowUnusedDelete = resolve;
+  });
+
+  const daemon = createServer(async (req, res) => {
+    const route = req.url ?? "";
+    if (route === inventoryPath) res.end("[]");
+    else if (route === `/v1.44/containers/create?name=${first}`) {
+      createArrived();
+      await createGate;
+      res.writeHead(500).end();
+    } else if (route === `/v1.44/containers/${first}/json`) {
+      deleteArrived();
+      await deleteGate;
+      res.writeHead(404).end();
+    } else if (route === `/v1.44/containers/${unused}/json`) {
+      unusedDeleteArrived();
+      await unusedDeleteGate;
+      res.writeHead(404).end();
+    } else if (route === `/v1.44/containers/create?name=${second}`) {
+      res.writeHead(201).end(JSON.stringify({ Id: id }));
+    } else if (route === `/v1.44/containers/${id}/start`) res.writeHead(204).end();
+    else res.writeHead(404).end();
+  });
+  daemon.listen(socket);
+  await once(daemon, "listening");
+  const guard = await createEngineProxy({ socket, image, stateDirectory: root }, 1);
+  guard.listen(0, "127.0.0.1");
+  await once(guard, "listening");
+  const address = guard.address();
+  if (!address || typeof address === "string") throw new Error("Missing guard listener");
+  const base = `http://127.0.0.1:${address.port}/v1.44`;
+  const archive = await packPackageTgz(new Map([["index.js", Buffer.from("fixture")]]));
+  const digest = createHash("sha256").update(archive).digest("hex");
+  const create = (name: string, secret = owner) =>
+    fetch(`${base}/containers/create?name=${name}`, {
+      method: "POST",
+      headers: { [EXTENSION_ENGINE_OWNER_HEADER]: secret, "Content-Type": "application/json" },
+      body: JSON.stringify({ digest, incarnation: nonce }),
+    });
+  const remove = (name: string) =>
+    fetch(`${base}/containers/${name}?force=true&v=true`, {
+      method: "DELETE",
+      headers: { [EXTENSION_ENGINE_OWNER_HEADER]: owner },
+    });
+  try {
+    expect((await create(first)).status).toBe(403);
+    await Promise.all(
+      [first, second].map((name) => writeFile(join(stage, `${name}.tgz`), archive)),
+    );
+    const initial = create(first);
+    await Promise.race([
+      creating,
+      initial.then((res) => {
+        throw new Error(`Create exited early: ${res.status}`);
+      }),
+    ]);
+    const capacity = await create(second);
+    expect(capacity.status).toBe(503);
+    expect(await capacity.json()).toMatchObject({
+      code: "extension_sandbox_capacity",
+      limit: 1,
+      message: "Extension sandbox capacity reached (1)",
+    });
+    expect((await remove(first)).status).toBe(409);
+    allowCreate();
+    expect((await initial).status).toBe(502);
+    expect((await create(first)).status).toBe(409);
+    expect((await create(second)).status).toBe(503);
+    const cleanup = remove(first);
+    await Promise.race([
+      deleting,
+      cleanup.then((res) => {
+        throw new Error(`Delete exited early: ${res.status}`);
+      }),
+    ]);
+    expect((await create(first, "c".repeat(64))).status).toBe(409);
+    allowDelete();
+    expect((await cleanup).status).toBe(404);
+    expect((await create(second)).status).toBe(201);
+    expect((await remove(second)).status).toBe(404);
+    const missing = remove(unused);
+    await Promise.race([
+      deletingUnused,
+      missing.then((res) => {
+        throw new Error(`Delete of an unused name exited early: ${res.status}`);
+      }),
+    ]);
+    expect((await create(unused)).status).toBe(409);
+    allowUnusedDelete();
+    expect((await missing).status).toBe(404);
+  } finally {
+    allowCreate();
+    allowDelete();
+    allowUnusedDelete();
+    guard.closeAllConnections();
+    await Promise.all(
+      [guard, daemon].map(
+        (server) => new Promise<void>((resolve) => server.close(() => resolve())),
+      ),
+    );
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each(["owner", "vault", "stage"])(
+  "fails closed before sweeping when a %s entry is a symlink",
+  async (entry) => {
+    const root = await realpath(await mkdtemp("/tmp/cap-unsafe-vault-"));
+    const binds = join(root, "binds");
+    const stage = join(root, "stage");
+    const owner = "a".repeat(64);
+    const other = "b".repeat(64);
+    const first = "capybara-extension-11111111-1111-4111-8111-111111111111";
+    const second = `${first.slice(0, -1)}2`;
+    const disposable = join(binds, owner, first);
+    const outside = join(root, "sentinel");
+    await Promise.all([mkdir(disposable, { recursive: true }), mkdir(stage), mkdir(outside)]);
+    await utimes(disposable, new Date(0), new Date(0));
+    if (entry === "owner") await symlink(outside, join(binds, other));
+    else if (entry === "vault") await symlink(outside, join(binds, owner, second));
+    else await symlink(outside, join(stage, `${second}.tgz`));
+    const socket = join(root, "engine.sock");
+    const daemon = createServer((_req, res) => res.end("[]"));
+    daemon.listen(socket);
+    await once(daemon, "listening");
+    try {
+      await expect(
+        createEngineProxy({ socket, image: `sha256:${owner}`, stateDirectory: root }),
+      ).rejects.toThrow(/Unsafe/);
+      expect((await lstat(disposable)).isDirectory()).toBe(true);
+      expect((await lstat(outside)).isDirectory()).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => daemon.close(() => resolve()));
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);

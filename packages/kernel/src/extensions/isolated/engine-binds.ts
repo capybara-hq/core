@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, open, realpath, rename, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, open, realpath, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { extractExtensionPackage } from "../package.js";
 
@@ -17,6 +17,7 @@ export async function protectedBind(path: string, kind: "directory" | "socket") 
     (await realpath(path)) !== path
   )
     throw new Error("Unsafe extension bind");
+  return entry;
 }
 
 export async function protectedStage(path: string): Promise<void> {
@@ -31,7 +32,8 @@ export async function stageBinds(
   name: string,
   owner: string,
   digest: string,
-  postgresPort?: string,
+  postgresPort: string | undefined,
+  onVaultCreated: () => void,
 ) {
   await protectedBind(join(binds, ".."), "directory");
   await protectedBind(binds, "directory");
@@ -60,42 +62,38 @@ export async function stageBinds(
   await protectedBind(ownerDir, "directory");
   const directory = join(ownerDir, name);
   await mkdir(directory, { mode: 0o755 });
-  try {
-    const temporary = await mkdtemp(join(directory, ".package-"));
-    const pkg = join(directory, digest);
-    await extractExtensionPackage(bytes, temporary, {
-      maxBytes: MAX_STAGED_ARCHIVE,
-      maxUnpackedBytes: MAX_STAGED_UNPACKED,
-    });
-    await chmod(temporary, 0o755);
-    await rename(temporary, pkg);
-    let lane: string | undefined;
-    let socket: string | undefined;
-    if (postgresPort) {
-      const stage = join(staging, `.pg-${name.slice(-36)}.${postgresPort}`);
-      lane = join(directory, `.pg-${name.slice(-36)}`);
-      await mkdir(lane, { mode: 0o755 });
-      socket = join(lane, `.s.PGSQL.${postgresPort}`);
-      await protectedBind(stage, "socket");
-      // Only the vault directory owns the socket name. The inode keeps the listener's identity.
-      await rename(stage, socket);
-      await protectedBind(socket, "socket");
-    }
-    const verify = async () => {
-      for (const path of [
-        join(binds, ".."),
-        binds,
-        ownerDir,
-        directory,
-        pkg,
-        ...(lane ? [lane] : []),
-      ])
-        await protectedBind(path, "directory");
-      if (socket) await protectedBind(socket, "socket");
-    };
-    return { pkg, socket, verify };
-  } catch (error) {
-    await rm(directory, { recursive: true, force: true });
-    throw error;
+  onVaultCreated();
+  const temporary = await mkdtemp(join(directory, ".package-"));
+  const pkg = join(directory, digest);
+  await extractExtensionPackage(bytes, temporary, {
+    maxBytes: MAX_STAGED_ARCHIVE,
+    maxUnpackedBytes: MAX_STAGED_UNPACKED,
+  });
+  await chmod(temporary, 0o755);
+  await rename(temporary, pkg);
+  let lane: string | undefined;
+  let socket: string | undefined;
+  if (postgresPort) {
+    const stage = join(staging, `.pg-${name.slice(-36)}.${postgresPort}`);
+    lane = join(directory, `.pg-${name.slice(-36)}`);
+    await mkdir(lane, { mode: 0o755 });
+    socket = join(lane, `.s.PGSQL.${postgresPort}`);
+    await protectedBind(stage, "socket");
+    // Only the vault directory owns the socket name. The inode keeps the listener's identity.
+    await rename(stage, socket);
+    await protectedBind(socket, "socket");
   }
+  const verify = async () => {
+    for (const path of [
+      join(binds, ".."),
+      binds,
+      ownerDir,
+      directory,
+      pkg,
+      ...(lane ? [lane] : []),
+    ])
+      await protectedBind(path, "directory");
+    if (socket) await protectedBind(socket, "socket");
+  };
+  return { pkg, socket, verify };
 }
