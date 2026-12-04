@@ -1,0 +1,11 @@
+# Only for the bundled postgres service (setup.sh --bundled-postgres): publish its Unix socket
+# directory on the host so compose.isolation-host.yaml can share it with the serving roles.
+# A deployment on another PostgreSQL exposes that server's socket directory instead.
+services:
+  postgres:
+    volumes:
+      - type: bind
+        source: ${CAPYBARA_EXTENSION_POSTGRES_SOCKET_DIR:?Set the directory of the upstream PostgreSQL socket}
+        target: /var/run/postgresql
+        bind:
+          create_host_path: false

@@ -1,0 +1,227 @@
+name: Isolation host setup
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - ".github/workflows/isolation-host.yml"
+      - "docker/isolation-host/**"
+      - "docker/compose.yaml"
+      - "docker/compose.extension-isolation.yaml"
+      - "docker/extension-engine-proxy/haproxy.cfg"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/isolation-host.yml"
+      - "docker/isolation-host/**"
+      - "docker/compose.yaml"
+      - "docker/compose.extension-isolation.yaml"
+      - "docker/extension-engine-proxy/haproxy.cfg"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Check shell syntax and lint
+        run: |
+          bash -n docker/isolation-host/setup.sh
+          if ! command -v shellcheck >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck
+          fi
+          shellcheck docker/isolation-host/setup.sh
+      - name: Validate the production isolation overlays
+        env:
+          POSTGRES_PASSWORD: ci-placeholder
+          CAPYBARA_MASTER_KEY: ci-placeholder
+          CAPYBARA_S3_ACCESS_KEY: ci-placeholder
+          CAPYBARA_S3_SECRET_KEY: ci-placeholder
+          CAPYBARA_EXTENSION_ENGINE_SOCKET: /run/capybara-isolation-engine/engine.sock
+          CAPYBARA_EXTENSION_ENGINE_SOCKET_GID: "990"
+          CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY: /srv/capyiso/state
+          CAPYBARA_EXTENSION_GUARD_DIGEST: "0000000000000000000000000000000000000000000000000000000000000001"
+          CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID: "sha256:0000000000000000000000000000000000000000000000000000000000000002"
+          CAPYBARA_EXTENSION_POSTGRES_SOCKET: /srv/capyiso/pg/.s.PGSQL.5432
+          CAPYBARA_EXTENSION_POSTGRES_SOCKET_DIR: /srv/capyiso/pg
+        run: |
+          docker compose -f docker/compose.yaml -f docker/compose.extension-isolation.yaml \
+            -f docker/isolation-host/compose.isolation-host.yaml \
+            -f docker/isolation-host/compose.isolation-postgres.yaml \
+            --profile extension-isolation config --format json |
+            jq -e '
+              .services as $s |
+              (["api", "worker", "gateway"] | all(. as $r |
+                $s[$r].environment.CAPYBARA_EXTENSION_HOST__ISOLATION__ENGINE_URL == "http://extension-engine-proxy:2375" and
+                $s[$r].environment.CAPYBARA_EXTENSION_HOST__ISOLATION__IMAGE == "sha256:0000000000000000000000000000000000000000000000000000000000000002" and
+                $s[$r].environment.CAPYBARA_EXTENSION_HOST__ISOLATION__SOCKET_DIR == "/srv/capyiso/state/stage" and
+                $s[$r].environment.CAPYBARA_EXTENSION_HOST__ISOLATION__POSTGRES_SOCKET == "/srv/capyiso/pg/.s.PGSQL.5432" and
+                ($s[$r].volumes | any(.source == "/srv/capyiso/pg" and .target == "/srv/capyiso/pg" and .read_only == true)) and
+                ($s[$r].volumes | any(.target == "/srv/capyiso/state/stage")) and
+                ($s[$r].volumes | all(.source != "/run/capybara-isolation-engine/engine.sock")))) and
+              ($s.postgres.volumes | any(.source == "/srv/capyiso/pg" and .target == "/var/run/postgresql")) and
+              ($s["extension-engine-guard"].volumes | any(.source == "/run/capybara-isolation-engine/engine.sock")) and
+              (($s["extension-engine-proxy"].ports // []) | length == 0) and
+              .networks["extension-engine"].internal and .networks["extension-engine-backend"].internal
+            '
+
+  dry-run:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    strategy:
+      matrix:
+        image: ["rockylinux:8", "almalinux:8", "openanolis/anolisos:8.8"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Dry-run every phase on a read-only RHEL 8 family root without network
+        run: |
+          docker pull -q "$IMAGE"
+          setup() {
+            docker run --rm --network none --read-only --tmpfs /tmp --env HOME=/tmp \
+              --mount "type=bind,source=$PWD,target=/repo,readonly" \
+              "$IMAGE" bash /repo/docker/isolation-host/setup.sh "$@"
+          }
+          # Run a phase, require its exit code, keep its output for the checks.
+          expect() {
+            local code=$1; shift
+            set +e; output=$(setup "$@" 2>&1); local got=$?; set -e
+            printf '%s\n' "$output"
+            [[ $got == "$code" ]] || { echo "::error::setup.sh $* exited $got, expected $code"; exit 1; }
+          }
+          has() { grep -F -- "$1" <<< "$output" >/dev/null || { echo "::error::missing: $1"; exit 1; }; }
+
+          expect 2 precheck --compose-dir /tmp --pg-socket /run/postgresql/.s.PGSQL.5432
+          has 'BLOCK not booted with systemd'
+          has 'todo  create the locked system account capybara-isolate-remap'
+          expect 2 cgroup-v2 --dry-run
+          has 'would run: grubby --update-kernel=ALL --args=systemd.unified_cgroup_hierarchy=1'
+          expect 2 state --dry-run --state-size 1G
+          has 'would run: fallocate -l 1G /var/lib/capybara-isolation/state.ext4.new'
+          has 'would run: mkfs.ext4 -q -F -L capyiso /var/lib/capybara-isolation/state.ext4.new'
+          has 'Options=loop,nodev,nosuid'
+          has 'would run: install -d -m 2770 -o 10002 -g 10001 /srv/capyiso/state/stage'
+          expect 2 engine --dry-run
+          has 'STOP  a real run stops here'
+          has 'would run: useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /sbin/nologin capybara-isolate-remap'
+          has 'would run: usermod --add-subuids'
+          has '"userns-remap": "capybara-isolate-remap"'
+          has '"cgroup-parent": "capyiso.slice"'
+          has '"iptables": false'
+          has 'ExecStart=/usr/bin/dockerd --config-file=/etc/capybara-isolation/daemon.json'
+          has 'MemoryMax=4G'
+          has 'would run: systemctl enable --now capybara-isolation-engine.service'
+          expect 2 runtime --dry-run --version 0.1.0 --runtime-digest "$(printf '1%.0s' {1..64})"
+          has 'capybara-extension-runtime:0.1.0@sha256:1111111111111111111111111111111111111111111111111111111111111111'
+          expect 2 rollback-cgroup --dry-run
+          has 'would run: grubby --update-kernel=ALL --remove-args=systemd.unified_cgroup_hierarchy=1'
+          expect 0 rollback-engine --dry-run --purge
+          expect 0 rollback-state --dry-run --purge
+          expect 1 state --dry-run --state-mount /srv/../etc
+          has '--state-mount must be a short, plain absolute path'
+          expect 1 engine --dry-run --bridge-address 10.213.1.1/16
+          has '--bridge-address must be an IPv4 address with a /24 to /30 prefix.'
+
+  engine:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up, verify and roll back the dedicated Engine beside the default one
+        run: |
+          setup=(sudo bash docker/isolation-host/setup.sh)
+          isolated=(sudo docker --host unix:///run/capybara-isolation-engine/engine.sock)
+          show_journal() {
+            local result=$?
+            if ((result != 0)); then sudo journalctl -u capybara-isolation-engine.service --no-pager | tail -n 100; fi
+          }
+          trap show_journal EXIT
+          zero_changes() { grep -F 'Dry run: 0 change(s)' >/dev/null || { echo "::error::$1 is not idempotent"; exit 1; }; }
+          # set -e ignores a command negated with !, so absence is checked explicitly.
+          absent() { if "$@" >/dev/null 2>&1; then echo "::error::still present: $*"; exit 1; fi; }
+
+          bridge_before=$(cat /sys/class/net/docker0/ifindex)
+          docker run -d --name keep --restart unless-stopped alpine:3.23 sleep infinity
+
+          "${setup[@]}" state --any-os --state-size 256M
+          "${setup[@]}" engine --any-os
+          "${setup[@]}" engine --any-os
+          "${setup[@]}" engine --any-os --dry-run | tee /dev/stderr | zero_changes engine
+          "${setup[@]}" state --any-os --dry-run | tee /dev/stderr | zero_changes state
+
+          # A stand-in runtime image: the probe needs UID 10001 and /bin/sh.
+          docker run -d --name registry -p 127.0.0.1:15000:5000 registry:3
+          for attempt in $(seq 1 30); do
+            curl --noproxy '*' -fsS --max-time 5 http://127.0.0.1:15000/v2/ >/dev/null 2>&1 && break
+            sleep 1
+          done
+          version=$(sed -n 's/.*capybara-api:\${CAPYBARA_VERSION:-\([^}]*\)}.*/\1/p' docker/compose.yaml | head -n 1)
+          tag=127.0.0.1:15000/capybara-extension-runtime:$version
+          printf 'FROM alpine:3.23\nUSER 10001:10001\n' | docker build -q -t "$tag" -
+          docker push -q "$tag"
+          digest=$(curl --noproxy '*' -fsSI --max-time 10 \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+            "http://127.0.0.1:15000/v2/capybara-extension-runtime/manifests/$version" |
+            awk 'tolower($1) == "docker-content-digest:" { gsub(/\r/, "", $2); sub(/^sha256:/, "", $2); print $2 }')
+          runtime=(runtime --image-prefix 127.0.0.1:15000/ --version "$version" --runtime-digest "$digest")
+          "${setup[@]}" "${runtime[@]}"
+          "${setup[@]}" "${runtime[@]}" --dry-run | tee /dev/stderr | zero_changes runtime
+          image_id=$(sudo sed -n 's/^IMAGE_ID=//p' /etc/capybara-isolation/runtime.env)
+          "${isolated[@]}" rmi -f "$image_id"
+          "${setup[@]}" "${runtime[@]}" --image-source default
+          test "$(sudo sed -n 's/^IMAGE_ID=//p' /etc/capybara-isolation/runtime.env)" = "$image_id"
+
+          # Sandboxes run in the capped slice.
+          sandbox=$("${isolated[@]}" run -d --rm --network none --entrypoint /bin/sleep "$image_id" 60)
+          pid=$("${isolated[@]}" inspect --format '{{.State.Pid}}' "$sandbox")
+          grep -F '/capyiso.slice/docker-' "/proc/$pid/cgroup"
+          "${isolated[@]}" rm -f "$sandbox" >/dev/null
+
+          # The Compose phase against the shipped compose.yaml and a stand-in PostgreSQL socket.
+          sudo install -d -m 0755 /opt/capybara /srv/pg-socket
+          sudo cp docker/compose.yaml /opt/capybara/compose.yaml
+          printf 'CAPYBARA_VERSION=%s\nCAPYBARA_IMAGE_PREFIX=127.0.0.1:15000/\nPOSTGRES_PASSWORD=ci\nCAPYBARA_MASTER_KEY=ci\nCAPYBARA_S3_ACCESS_KEY=ci\nCAPYBARA_S3_SECRET_KEY=ci\n' "$version" |
+            sudo tee /opt/capybara/.env >/dev/null
+          sudo chmod 0600 /opt/capybara/.env
+          sudo python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("/srv/pg-socket/.s.PGSQL.5432")'
+          env_before=$(sudo cat /opt/capybara/.env)
+          compose=(compose --compose-dir /opt/capybara --pg-socket /srv/pg-socket/.s.PGSQL.5432 --release-dir "$PWD" --no-start)
+          "${setup[@]}" "${compose[@]}"
+          "${setup[@]}" "${compose[@]}" --dry-run | tee /dev/stderr | zero_changes compose
+          (cd /opt/capybara && sudo docker compose config --format json) |
+            jq -e --arg id "$image_id" '.services.api.environment.CAPYBARA_EXTENSION_HOST__ISOLATION__IMAGE == $id and
+              (.services["extension-engine-guard"].group_add | length == 2)'
+          "${setup[@]}" preflight
+
+          test "$(cat /sys/class/net/docker0/ifindex)" = "$bridge_before"
+          test "$(docker inspect --format '{{.State.Running}}' keep)" = true
+
+          "${setup[@]}" rollback-compose --compose-dir /opt/capybara
+          test "$(sudo cat /opt/capybara/.env)" = "$env_before"
+          test ! -e /opt/capybara/compose.isolation-host.yaml
+          "${setup[@]}" rollback-engine --purge
+          "${setup[@]}" rollback-state --purge
+          absent systemctl cat capybara-isolation-engine.service
+          absent systemctl cat srv-capyiso.mount
+          absent id capybara-isolate-remap
+          absent getent group capybara-isolate-engine
+          absent grep -q capybara-isolate /etc/subuid /etc/subgid
+          absent test -e /sys/class/net/capyiso0
+          absent mountpoint -q /srv/capyiso
+          absent test -e /etc/capybara-isolation
+          test "$(cat /sys/class/net/docker0/ifindex)" = "$bridge_before"
+          test "$(docker inspect --format '{{.State.Running}}' keep)" = true
