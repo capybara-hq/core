@@ -1,5 +1,35 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.60
+
+### Patch Changes
+
+- 8729ba1: Remove the unused configuration and secret-store extension points and direct provider lookup from the extension context. The kernel consumes extension points through its service APIs. Manifest dependencies control lifecycle ordering.
+- c0d0711: The isolation-load harness runs its sibling-replica revocation check on the grant epoch: it drops
+  the sibling's hints and periodic revalidation, checks that the org switch-off advanced the epoch,
+  waits for a `refused` call and reports the epoch. Its Engine guard process gets the repository
+  tsconfig (it failed to start without it), and `CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1` makes its
+  self-test fail instead of skipping without the isolation profile.
+- 099cbcb: `startFakeModelServer` SSE responses take `intervalMs` to write one event per interval (a token
+  rate). `startPostgresContainer` takes `socketDir` to bind the server's Unix socket directory to the
+  host. Three fake extensions, `isolation-load-model`, `isolation-load-channel` and
+  `isolation-load-connector`, carry the workloads of the isolation-load harness
+  (`src/isolation-load`, run from a core checkout with `pnpm --filter @capybara-hq/testing
+  isolation-load`).
+- Updated dependencies [8729ba1]
+- Updated dependencies [7a2ee68]
+- Updated dependencies [be0cffe]
+- Updated dependencies [4fc9a2f]
+- Updated dependencies [96215d3]
+- Updated dependencies [6b86813]
+- Updated dependencies [7df9ba8]
+- Updated dependencies [5277601]
+- Updated dependencies [79e815a]
+- Updated dependencies [02187bb]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.102
+  - @capybara-hq/kernel@0.1.0-rc.144
+  - @capybara-hq/plugin-tools@0.1.0-rc.32
+
 ## 0.1.0-rc.59
 
 ### Patch Changes

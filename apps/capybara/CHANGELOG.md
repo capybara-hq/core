@@ -1,5 +1,37 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.172
+
+### Patch Changes
+
+- be0cffe: The grant epoch fences in-flight isolated grants at 4 s instead of exactly at the 5 s revocation
+  bound, leaving 1 s for timer and event-loop lag under load; `extensionHost.capacity.grantEpochMaxAgeMs`
+  now accepts at most 3500 ms.
+- 4fc9a2f: Isolated extension grants follow a deployment grant epoch instead of a 60 s TTL: a revocation
+  reaches every replica within 5 s even when its bus hint is lost, and a replica that cannot read
+  the epoch refuses new isolated calls. New settings `extensionHost.capacity.grantEpochMaxAgeMs`
+  and `extensionHost.capacity.grantCacheEntries`; migration 0234 adds `extension_grant_epoch`.
+- 691c55d: Ship the isolation proxy configuration as a file alongside the Compose overlay so Docker Compose
+  can mount it into the read-only HAProxy service.
+- 79e815a: Add the revision grant store: migration 0235 creates `extension_revision_grants` (one admin
+  approval per exact package revision, keyed by plugin, version and sha512) with its named org
+  scope, and adds the approved and candidate revision to `extension_installs`. Shadow mode: the
+  legacy permission snapshots still govern admission, and grant writes advance the grant epoch.
+- 02187bb: Shadow revision approvals: each installed revision is resolved against its own revision grant and
+  the enforcing start gate is computed and logged, while the legacy permission snapshots keep
+  governing admission (nothing is refused). Package archives now record their sha512 at ingest, and
+  a worker job backfills packages stored earlier. Promotion records a continuity grant under the
+  grant store's rules.
+- Updated dependencies [8729ba1]
+- Updated dependencies [be0cffe]
+- Updated dependencies [4fc9a2f]
+- Updated dependencies [96215d3]
+- Updated dependencies [6b86813]
+- Updated dependencies [5277601]
+- Updated dependencies [79e815a]
+- Updated dependencies [02187bb]
+  - @capybara-hq/kernel@0.1.0-rc.144
+
 ## 0.1.0-rc.171
 
 ### Patch Changes

@@ -1,5 +1,14 @@
 # @capybara-hq/plugin-model-fake
 
+## 0.1.0-rc.103
+
+### Patch Changes
+
+- 7a2ee68: Add a versioned extension permission catalog and optional inline bilingual purposes to extension declarations. Derive permission keys and risk rows from the shared catalog, and report missing purposes as lint warnings during rollout. Document model-fake's declared permissions.
+- Updated dependencies [8729ba1]
+- Updated dependencies [7a2ee68]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.102
+
 ## 0.1.0-rc.102
 
 ### Patch Changes

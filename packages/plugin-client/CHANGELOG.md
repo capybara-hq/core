@@ -1,5 +1,13 @@
 # @capybara-hq/plugin-client
 
+## 0.1.0-rc.14
+
+### Patch Changes
+
+- 96215d3: `DataTableProps` no longer takes the load-more props (`onLoadMore`, `hasMore`, `loadingMore`,
+  `loadMoreError`): a table never loads more (table pagination spec §2.6). `ListMoreProps` stay on
+  `ItemList` and `CardGrid`.
+
 ## 0.1.0-rc.13
 
 ### Patch Changes
