@@ -1528,6 +1528,9 @@ describe("/admin/accounts（ListPage）", () => {
     });
     await renderRouteWithCache("/admin/accounts", lastStubRoutes(), { locale });
     expect(template("ListPage")).not.toBeNull();
+    expect(screen.getByText(a.description).getAttribute("data-part")).toBe(
+      "page-header-description",
+    );
     const table = await screen.findByRole("table", { name: a.title });
     const alice = within(table).getByText("Alice").closest("tr") as HTMLElement;
     const user = userEvent.setup();
@@ -1793,7 +1796,7 @@ describe("/admin/orgs（ListPage）", () => {
     await renderRouteWithCache("/admin/orgs", lastStubRoutes(), { locale: "zh" });
     const hint = await screen.findByText(zh.admin.orgs.hint);
     expect(hint.textContent).toContain("需要成为组织管理员");
-    expect(hint.getAttribute("data-variant")).toBe("prose");
+    expect(hint.getAttribute("data-part")).toBe("page-header-description");
     expect("memberHint" in zh.admin.orgs).toBe(false);
   });
 

@@ -77,14 +77,23 @@ function AdminAccounts(props: Props) {
   const pw = usePathWord("admin");
   const t = useTranslations("admin.accounts");
   const p = usePagedQuery(adminAccountsQuery, props.initial);
-  const header = { path: [...scope, pw("accounts")], title: t("title") };
+  const header = {
+    path: [...scope, pw("accounts")],
+    title: t("title"),
+    description: t("description"),
+  };
   if (p.state === "notFound") return <NotFound />;
   if (p.state === "error") return <ErrorFrame reset={p.retry} />;
   if (p.state === "loading" || p.answer === undefined) {
     return (
       <ListPage
         // The "new account" button's slot (it opens a dialog onto the loaded list).
-        header={{ path: header.path, title: header.title, loading: { actions: 1 } }}
+        header={{
+          path: header.path,
+          title: header.title,
+          description: header.description,
+          loading: { actions: 1 },
+        }}
         loading={{ table: { label: t("title"), columns: accountColumns(t) } }}
       />
     );
@@ -140,7 +149,7 @@ function Accounts({
   eraseAccount,
   receipt,
 }: Props & {
-  header: { path: { label: string; href?: string }[]; title: string };
+  header: { path: { label: string; href?: string }[]; title: string; description: string };
   p: PagedQuery<AdminAccount, NoFilters, AdminAccountsPage>;
   answer: AdminAccountsPage;
 }) {
@@ -185,6 +194,7 @@ function Accounts({
       header={{
         path: header.path,
         title: header.title,
+        description: header.description,
         ...(count !== undefined ? { count } : {}),
         actions: [{ label: t("new"), variant: "primary", onSelect: () => setCreating(true) }],
       }}

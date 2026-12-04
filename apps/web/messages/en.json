@@ -5081,6 +5081,7 @@
     },
     "accounts": {
       "title": "Accounts",
+      "description": "Super admins can create, deactivate or reactivate deployment accounts, manage super admin access, and request personal data erasure when enabled.",
       "new": "New account",
       "empty": "No accounts yet.",
       "columns": {
