@@ -100,18 +100,20 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
   the same 1,000-org fixture, the median was 1,129 ms with 500 items and 1,110 ms with
   20 items.
 
-### A4. Convert and cut over in SQL
+### A4. Contract the retired schema
 
-- [ ] Use the next free migration number. Drop `extension_org_configs.enabled` after the A2
-  conversion and drop `plugin_scope_sync_failures` after the A3 conversion. Preserve
-  config, credentials and state outside the scope change. Justify destructive statements with the migration exemption comments.
-- [ ] Confirm the A3 admin count bound and benchmark results before cutover.
+- [x] Migration 0232 drops `extension_org_configs.enabled` after the A2 conversion and drops
+  `plugin_scope_sync_failures` after the A3 conversion and snapshot drain. Refuse legacy
+  writes, ownership, or outbox work in the same transaction as the contract. Keep active
+  config, credentials, and effect state. Justify both drops with migration exemption comments.
+- [x] Confirm the A3 admin count bound and benchmark results before cutover. The maintainer
+  accepted the roughly 1.15 s authenticated count at 1,000 orgs and 20 names per page.
 - [ ] Exercise inherited and fresh fixtures for interrupted effects, failure, and retained
   ownership. Run schema drift, migration and org-filter checks.
-- [ ] Document the cutover in the release instructions. Stop all kernel roles and writers,
-  take a full `pg_dump`, and migrate the existing database with `CAPYBARA_DB__MIGRATION_URL`
-  pointing to `capybara_owner`. Start the new roles with `capybara_runtime` and the existing
-  `cap_ext_*` identities under `db.rls=enforce`. Roll back with the dump and previous images.
+- [x] Document the stopped-role cutover and full `pg_dump` in the release instructions.
+  Split-role deployments use `CAPYBARA_DB__MIGRATION_URL` for `capybara_owner` and retain
+  `capybara_runtime`, the `cap_ext_*` identities and `db.rls=enforce` for serving.
+  Single-login deployments retain their login. Roll back with the dump and previous images.
 
 ## B. Plugins management and requests where members use capabilities
 

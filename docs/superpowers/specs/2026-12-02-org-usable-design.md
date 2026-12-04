@@ -219,8 +219,12 @@ Redis and storage. The rollout has one authority at a time. Rollback uses the du
 images. A2 widens the component kind check and converts the extension switches once in SQL while all
 kernel roles are stopped. Its new readers and writers start together and use only the new
 switch rows. A3 converts the effects records before the new worker starts. A4 drops the
-unused column and failure table. A deployment that skips the intermediate releases runs
-the migrations in order during the same maintenance window.
+unused column and failure table in 0232. During the stopped-role window, 0232 refuses
+later writes to the old switch column and remaining legacy failure, ownership or outbox
+rows. Keep the converted failures in the current ledger. Drain the old failure snapshots
+only after backup and conversion. A deployment that skips intermediate releases applies
+the migrations in order and can pause after A3 to drain these snapshots. The
+[upgrade guide](../../deploy/upgrade.md#plugin-schema-contract) covers both database login modes.
 
 - The A2 migration creates the deployment dependency projection. The kernel resolves and
   backfills existing versions before any new role serves reads. It writes the completion
