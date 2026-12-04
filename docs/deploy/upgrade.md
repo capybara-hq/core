@@ -161,6 +161,15 @@ Compare your `.env` with the new `.env.example` before `up`. If you pinned `CAPY
 old compose file (only setting `CAPYBARA_VERSION`) works when the release notes say the compose file
 didn't change; otherwise take the compose file of the release too.
 
+**Keep both init URLs available on split-role deployments.** Store
+`CAPYBARA_DB__MIGRATION_URL` for `capybara_owner` and
+`CAPYBARA_DB__EXTENSION_PROVISIONING_URL` for the PostgreSQL operator in the root-owned
+Compose `.env` with mode `0600`. Keep them there for both commands above. A URL supplied with
+`docker compose run -e` applies only to that container. The following `up -d` can run
+`init` again, and the API, worker and gateway wait for it to succeed. The base Compose file
+passes the URLs only to `init`, which unsets them after migration and before bootstrap.
+See [split database roles](README.md#prepare-separate-postgresql-logins).
+
 **Run `init` on its own first.** A plain `docker compose up -d` replaces `api`, `worker`,
 `gateway` and `web` with new containers before the new `init` has run: compose recreates every
 changed service first and only then waits for `init` to complete. If `init` then fails (a
