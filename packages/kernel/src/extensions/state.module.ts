@@ -8,6 +8,7 @@ import { ExtensionBlobs } from "./blobs.js";
 import { EffectiveConfigs } from "./effective-config.js";
 import { ExtensionInstalls } from "./installs.js";
 import { ExtensionRegistryModule } from "./registry.js";
+import { ExtensionRevisionGrants } from "./revision-grants.js";
 
 /**
  * The extension state the model domain reads below the host: the install records with their
@@ -25,13 +26,20 @@ import { ExtensionRegistryModule } from "./registry.js";
     // a package with client code stores its client build (`ExtensionBlobs`)
     ClientModule,
   ],
-  providers: [ExtensionApprovals, ExtensionBlobs, ExtensionInstalls, EffectiveConfigs],
+  providers: [
+    ExtensionApprovals,
+    ExtensionBlobs,
+    ExtensionInstalls,
+    EffectiveConfigs,
+    ExtensionRevisionGrants,
+  ],
   exports: [
     ExtensionRegistryModule,
     ExtensionApprovals,
     ExtensionBlobs,
     ExtensionInstalls,
     EffectiveConfigs,
+    ExtensionRevisionGrants,
   ],
 })
 export class ExtensionStateModule {}

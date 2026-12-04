@@ -1736,6 +1736,8 @@ export interface ExtensionPackagesTable {
     string | null | undefined,
     string | null
   >;
+  /** 0235: lowercase hex sha512 of the archive; filled at ingest and backfilled by plan task 1.2b. */
+  sha512: ColumnType<string | null, string | null | undefined, string | null>;
 }
 
 /**
@@ -1779,6 +1781,60 @@ export interface ExtensionInstallsTable {
    * refused) the earliest enabled is the one every replica loads.
    */
   enabled_at: TsNullable;
+  /**
+   * 0235: the approved revision and the grant generation it was promoted under, or NULL. The
+   * foreign key guarantees that grant exists; its state is read at admission.
+   */
+  approved_version: ColumnType<string | null, string | null | undefined, string | null>;
+  approved_sha512: ColumnType<string | null, string | null | undefined, string | null>;
+  approved_generation: ColumnType<number | null, number | null | undefined, number | null>;
+  /** 0235: a candidate revision waiting for review (it may have no grant), or NULL. */
+  candidate_version: ColumnType<string | null, string | null | undefined, string | null>;
+  candidate_sha512: ColumnType<string | null, string | null | undefined, string | null>;
+}
+
+/** 0235: one admin approval bound to an exact package revision (see extensions/revision-grants.ts). */
+export interface ExtensionRevisionGrantsTable {
+  plugin: string;
+  version: string;
+  /** Lowercase hex sha512 of the package archive. */
+  sha512: string;
+  /** A new review of the same revision after revocation or retirement is the next generation. */
+  generation: number;
+  keys: Json<string[]>;
+  purposes: Json<{ key: string; zh: string; en: string }[]>;
+  purposes_digest: string;
+  realms: ColumnType<Record<string, string[]>, string | undefined, string>;
+  review_hash: string;
+  approval_scope: "all" | "optional" | "named";
+  source: "review" | "operator_config" | "operator_cli" | "auto" | "continuity";
+  authority: "super_admin" | "operator" | "auto";
+  publisher: ColumnType<Record<string, string> | null, string | null | undefined, string | null>;
+  publisher_evidence: "verified" | "pin_only" | "none";
+  continued_version: ColumnType<string | null, string | null | undefined, string | null>;
+  continued_sha512: ColumnType<string | null, string | null | undefined, string | null>;
+  continued_generation: ColumnType<number | null, number | null | undefined, number | null>;
+  state: ColumnType<
+    "approved" | "partially_revoked" | "revoked" | "retired",
+    "approved" | undefined,
+    "approved" | "partially_revoked" | "revoked" | "retired"
+  >;
+  disabled_keys: ColumnType<string[], string | undefined, string>;
+  retired_keys: ColumnType<string[], string | undefined, string>;
+  retired_forcing: ColumnType<Record<string, string[]>, string | undefined, string>;
+  approved_by: string | null;
+  approved_at: Ts;
+  state_changed_by: ColumnType<string | null, string | null | undefined, string | null>;
+  state_changed_at: TsNullable;
+}
+
+/** 0235: the orgs of a revision grant whose approval scope is `named`. */
+export interface ExtensionRevisionGrantOrgsTable {
+  plugin: string;
+  version: string;
+  sha512: string;
+  generation: number;
+  org_id: string;
 }
 
 /** Which npm package owns an extension name (Ruling P3): written on first install, kept on uninstall. */
@@ -2489,6 +2545,8 @@ export interface KernelDatabase {
   extension_packages: ExtensionPackagesTable;
   extension_blobs: ExtensionBlobsTable;
   extension_installs: ExtensionInstallsTable;
+  extension_revision_grants: ExtensionRevisionGrantsTable;
+  extension_revision_grant_orgs: ExtensionRevisionGrantOrgsTable;
   extension_replica_status: ExtensionReplicaStatusTable;
   extension_grant_epoch: ExtensionGrantEpochTable;
   extension_name_owners: ExtensionNameOwnersTable;

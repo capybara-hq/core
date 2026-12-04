@@ -163,6 +163,13 @@ const rules: Rule[] = [
   clear("extension_installs", "installed_by", deployment, "name"),
   clear("extension_installs", "updated_by", deployment, "name"),
   clear("extension_permission_snapshots", "approved_by", deployment, "plugin,version"),
+  clear("extension_revision_grants", "approved_by", deployment, "plugin,version,sha512,generation"),
+  clear(
+    "extension_revision_grants",
+    "state_changed_by",
+    deployment,
+    "plugin,version,sha512,generation",
+  ),
   clear("extension_packages", "uploaded_by", deployment, "sha256"),
   clear("extension_org_configs", "updated_by"),
   clear("extension_org_overrides", "created_by"),

@@ -149,21 +149,38 @@ Refuse the setting in official images, identified by a build-time marker, and wi
 
 ### Revision grants and enforcement cutover
 
-Store approval and revocation in `extension_revision_grants`. Its key is
-`(plugin, version, sha512)`. Columns include `keys`, `purposes_digest`, `realms`, `review_hash`,
-`state`, `approved_by`, `approved_at`, `approval_scope` and `approver_authority`. Record the
-maximum approved org scope, the actor and the authority exercised at approval. For example,
-a super admin grant records platform authority and an operator preseed or development
-auto-approval records its own source and authority. Persist the canonical bilingual purpose
-rows, verified publisher identity and forcing keys for each realm for continuity and audit.
-Canonically encode keys and retained strings for hashing. The digest binds the reviewed display.
-The stored per-key rows support
-subset comparisons when a revision removes keys. Grant states are approved, partially revoked,
-revoked and retired. Partial revocation records disabled keys without changing the historical
-reviewed rows.
+Store approval and revocation in `extension_revision_grants` (migration 0235). Its key is
+`(plugin, version, sha512, generation)`, where `sha512` is the lowercase hex digest of the
+archive. Each review of a revision is a generation, and at most one generation per revision is
+live (approved or partially revoked). A revoked or retired revision comes back only through a
+fresh human review (`review`, or an explicit `operator_cli` approval), which opens the next
+generation and keeps the old rows as history. A preseed, automatic approval or continuity never
+revives it. Columns include `keys`, the per-key bilingual `purposes` and `purposes_digest`,
+`realms`, `review_hash`, `state`, `approved_by`, `approved_at`, `approval_scope` (`named` orgs
+in `extension_revision_grant_orgs`), `source` and `authority`. `source` says how the grant was
+made (`review`, `operator_config`, `operator_cli`, `auto` or `continuity`); `authority` is the
+authority exercised (`super_admin`, `operator` or `auto`), and a continuity grant carries its
+source grant's authority. Persist the verified publisher identity and forcing keys for each
+realm for continuity and audit. Canonically encode keys and retained strings for hashing. The
+digest binds the reviewed display. The stored per-key rows support subset comparisons when a
+revision removes keys. Grant states are approved, partially revoked, revoked and retired.
+Partial revocation records disabled keys without changing the historical reviewed rows. Full
+access for a realm is also the kernel-generated key `execution.full-access:<realm>`, so one
+realm can be revoked on its own. Retiring a forcing key such as `host.no-isolation` records it
+per realm, and the realm's key retires when its last forcing key does; the rest of the grant
+stays live.
 
-On `extension_installs`, keep `approved_revision` and `candidate_revision` references to exact
-package identities. A candidate can exist without a grant. `planApprovals` resolves each
+Continuity is checked in the store against the live source grant: the continued keys are a
+subset of the keys the source still serves, with identical purpose rows, an org scope no wider
+than the source's (`all` ⊇ `optional` ⊇ `named`, named orgs a subset), full access only for
+forcing keys the source still covers, and the same verified publisher. Revoking a source grant
+leaves its continuations live: each revision has its own grant, and revoking a later revision
+is a separate decision.
+
+On `extension_installs`, keep the approved revision (`approved_version`, `approved_sha512`,
+`approved_generation`, a foreign key to its grant) and the candidate revision
+(`candidate_version`, `candidate_sha512`). A candidate can exist without a grant.
+`extension_packages.sha512` records each package's digest. `planApprovals` resolves each
 revision against its own live grant and removes `isOlder`. Continuity creates a new grant
 and audit event transactionally before promotion. On permitted rollback, recheck the selected
 revision's own grant, enablement and current host boundary.

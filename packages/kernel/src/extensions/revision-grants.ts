@@ -1,0 +1,767 @@
+import { createHash } from "node:crypto";
+import { Inject, Injectable } from "@nestjs/common";
+import { type ExpressionBuilder, sql } from "kysely";
+import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
+import { canonicalJson } from "../tools/canonical-json.js";
+
+/**
+ * Revision grants (extension permission model spec 2026-12-04, "Revision grants and enforcement
+ * cutover"; plan task 1.2a): the store of admin approvals, each bound to one exact package
+ * revision, and of the approved and candidate revision of each install.
+ *
+ * A revision can be reviewed again after its grant was revoked or retired: each review is a new
+ * generation, older generations stay as history, and at most one generation is live.
+ *
+ * Shadow mode until plan task 1.5a: grants are written and read here, but admission still follows
+ * the legacy permission snapshots and nothing refuses on account of a grant. Every write changes a
+ * table with the grant epoch trigger (migration 0234), so replicas see the change within the
+ * revocation bound once the grant check reads these tables.
+ */
+
+/** An exact package revision. `sha512` is the lowercase hex digest of the package archive. */
+export interface RevisionIdentity {
+  plugin: string;
+  version: string;
+  sha512: string;
+}
+
+export type RevisionGrantState = "approved" | "partially_revoked" | "revoked" | "retired";
+/** How a grant was made. */
+export type GrantSource = "review" | "operator_config" | "operator_cli" | "auto" | "continuity";
+/** The approving authority a grant exercises; continuity carries its source grant's. */
+export type GrantAuthority = "super_admin" | "operator" | "auto";
+export type PublisherEvidence = "verified" | "pin_only" | "none";
+export type ExecutionRealm = "server" | "browser" | "device";
+export type ApprovalScope =
+  | { mode: "all" | "optional" }
+  | { mode: "named"; orgs: readonly string[] };
+
+export const EXECUTION_REALMS: readonly ExecutionRealm[] = ["server", "browser", "device"];
+
+/** The kernel-generated permission key of full access in one realm, revocable on its own. */
+export function fullAccessKey(realm: ExecutionRealm): string {
+  return `execution.full-access:${realm}`;
+}
+
+/** One reviewed permission row with its bilingual purpose. */
+export interface PurposeRow {
+  key: string;
+  zh: string;
+  en: string;
+}
+
+export interface PublisherIdentity {
+  issuer: string;
+  identity: string;
+  repository?: string;
+  workflow?: string;
+}
+
+export interface NewRevisionGrant {
+  revision: RevisionIdentity;
+  /** Exactly one row per canonical key, the key set of the reviewed surface. */
+  purposes: readonly PurposeRow[];
+  /**
+   * Full-access realms granted, each with the forcing keys it covers. Each realm needs its
+   * {@link fullAccessKey} among the purposes, and that key needs a realm here.
+   */
+  realms?: Partial<Record<ExecutionRealm, readonly string[]>>;
+  reviewHash: string;
+  approvalScope: ApprovalScope;
+  source: GrantSource;
+  publisher:
+    | { evidence: "verified"; identity: PublisherIdentity }
+    | { evidence: "pin_only" | "none" };
+  /** The revision whose live grant this one continues; required with source `continuity` only. */
+  continuedFrom?: RevisionIdentity;
+  approvedBy: string | null;
+}
+
+export interface RevisionGrant {
+  revision: RevisionIdentity;
+  generation: number;
+  keys: string[];
+  purposes: PurposeRow[];
+  purposesDigest: string;
+  realms: Partial<Record<ExecutionRealm, string[]>>;
+  reviewHash: string;
+  approvalScope: ApprovalScope;
+  source: GrantSource;
+  authority: GrantAuthority;
+  publisher: PublisherIdentity | null;
+  publisherEvidence: PublisherEvidence;
+  continuedFrom: (RevisionIdentity & { generation: number }) | null;
+  state: RevisionGrantState;
+  disabledKeys: string[];
+  retiredKeys: string[];
+  retiredForcing: Partial<Record<ExecutionRealm, string[]>>;
+  approvedBy: string | null;
+  approvedAt: Date;
+  stateChangedBy: string | null;
+  stateChangedAt: Date | null;
+}
+
+/** The serving surface of a live grant: its keys minus the revoked and the retired ones. */
+export function effectiveKeys(
+  grant: Pick<RevisionGrant, "keys" | "disabledKeys" | "retiredKeys">,
+): string[] {
+  const gone = new Set([...grant.disabledKeys, ...grant.retiredKeys]);
+  return grant.keys.filter((key) => !gone.has(key));
+}
+
+/**
+ * The full-access realms a live grant still covers, each with its remaining forcing keys: a realm
+ * whose key was revoked or retired, or whose forcing keys were all retired, is gone.
+ */
+export function effectiveRealms(grant: RevisionGrant): Partial<Record<ExecutionRealm, string[]>> {
+  const keys = new Set(effectiveKeys(grant));
+  const realms: Partial<Record<ExecutionRealm, string[]>> = {};
+  for (const realm of EXECUTION_REALMS) {
+    const forcing = grant.realms[realm];
+    if (!forcing || !keys.has(fullAccessKey(realm))) continue;
+    const retired = new Set(grant.retiredForcing[realm] ?? []);
+    const remaining = forcing.filter((key) => !retired.has(key));
+    if (remaining.length > 0) realms[realm] = remaining;
+  }
+  return realms;
+}
+
+export function isLive(state: RevisionGrantState): boolean {
+  return state === "approved" || state === "partially_revoked";
+}
+
+export type RevisionGrantErrorCode =
+  | "invalid"
+  | "conflict"
+  | "not_found"
+  | "terminal"
+  | "unknown_keys"
+  | "not_live"
+  | "not_continuous";
+
+export class RevisionGrantError extends Error {
+  constructor(
+    readonly code: RevisionGrantErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "RevisionGrantError";
+  }
+}
+
+const SHA512_HEX = /^[0-9a-f]{128}$/;
+const FULL_ACCESS_PREFIX = "execution.full-access:";
+const SOURCE_AUTHORITY: Record<Exclude<GrantSource, "continuity">, GrantAuthority> = {
+  review: "super_admin",
+  operator_config: "operator",
+  operator_cli: "operator",
+  auto: "auto",
+};
+
+/** sha256 hex of the canonical encoding of the purpose rows, sorted by key. */
+export function purposesDigest(purposes: readonly PurposeRow[]): string {
+  return createHash("sha256")
+    .update(canonicalJson(sortPurposes(purposes)))
+    .digest("hex");
+}
+
+function sortPurposes(purposes: readonly PurposeRow[]): PurposeRow[] {
+  return [...purposes]
+    .map(({ key, zh, en }) => ({ key, zh, en }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+function checkRevision({ plugin, version, sha512 }: RevisionIdentity): void {
+  if (!plugin || !version || !SHA512_HEX.test(sha512)) {
+    throw new RevisionGrantError(
+      "invalid",
+      "A revision needs a plugin, a version and a hex sha512",
+    );
+  }
+}
+
+function normalize(input: NewRevisionGrant) {
+  checkRevision(input.revision);
+  const purposes = sortPurposes(input.purposes);
+  for (const [index, row] of purposes.entries()) {
+    if (!row.key || !row.zh.trim() || !row.en.trim()) {
+      throw new RevisionGrantError("invalid", `Purpose of ${row.key || "a key"} needs zh and en`);
+    }
+    if (index > 0 && purposes[index - 1]?.key === row.key) {
+      throw new RevisionGrantError("invalid", `Duplicate purpose row for ${row.key}`);
+    }
+  }
+  const keys = purposes.map((row) => row.key);
+  const realms: Partial<Record<ExecutionRealm, string[]>> = {};
+  for (const [realm, forcing] of Object.entries(input.realms ?? {})) {
+    if (!EXECUTION_REALMS.includes(realm as ExecutionRealm) || !forcing || forcing.length === 0) {
+      throw new RevisionGrantError("invalid", `Full access for ${realm} needs its forcing keys`);
+    }
+    realms[realm as ExecutionRealm] = [...new Set(forcing)].sort();
+  }
+  for (const key of keys) {
+    if (!key.startsWith(FULL_ACCESS_PREFIX)) continue;
+    if (!(key.slice(FULL_ACCESS_PREFIX.length) in realms)) {
+      throw new RevisionGrantError("invalid", `${key} needs the forcing keys of its realm`);
+    }
+  }
+  for (const realm of Object.keys(realms) as ExecutionRealm[]) {
+    if (!keys.includes(fullAccessKey(realm))) {
+      throw new RevisionGrantError(
+        "invalid",
+        `Full access for ${realm} needs ${fullAccessKey(realm)}`,
+      );
+    }
+  }
+  if (!input.reviewHash) throw new RevisionGrantError("invalid", "A grant needs its review hash");
+  if (input.approvalScope.mode === "named" && input.approvalScope.orgs.length === 0) {
+    throw new RevisionGrantError("invalid", "A named approval scope needs at least one org");
+  }
+  if ((input.source === "continuity") !== (input.continuedFrom !== undefined)) {
+    throw new RevisionGrantError("invalid", "Only a continuity grant names the grant it continues");
+  }
+  if (input.continuedFrom) {
+    checkRevision(input.continuedFrom);
+    if (input.continuedFrom.plugin !== input.revision.plugin) {
+      throw new RevisionGrantError("invalid", "Continuity stays within one plugin");
+    }
+  }
+  return { purposes, realms, keys };
+}
+
+type GrantRow = {
+  plugin: string;
+  version: string;
+  sha512: string;
+  generation: number;
+  keys: string[];
+  purposes: PurposeRow[];
+  purposes_digest: string;
+  realms: Record<string, string[]>;
+  review_hash: string;
+  approval_scope: "all" | "optional" | "named";
+  source: GrantSource;
+  authority: GrantAuthority;
+  publisher: Record<string, string> | null;
+  publisher_evidence: PublisherEvidence;
+  continued_version: string | null;
+  continued_sha512: string | null;
+  continued_generation: number | null;
+  state: RevisionGrantState;
+  disabled_keys: string[];
+  retired_keys: string[];
+  retired_forcing: Record<string, string[]>;
+  approved_by: string | null;
+  approved_at: Date;
+  state_changed_by: string | null;
+  state_changed_at: Date | null;
+};
+
+function toGrant(row: GrantRow, orgs: readonly string[]): RevisionGrant {
+  return {
+    revision: { plugin: row.plugin, version: row.version, sha512: row.sha512 },
+    generation: row.generation,
+    keys: row.keys,
+    purposes: row.purposes,
+    purposesDigest: row.purposes_digest,
+    realms: row.realms as Partial<Record<ExecutionRealm, string[]>>,
+    reviewHash: row.review_hash,
+    approvalScope:
+      row.approval_scope === "named"
+        ? { mode: "named", orgs: [...orgs].sort() }
+        : { mode: row.approval_scope },
+    source: row.source,
+    authority: row.authority,
+    publisher: row.publisher as PublisherIdentity | null,
+    publisherEvidence: row.publisher_evidence,
+    continuedFrom:
+      row.continued_version !== null &&
+      row.continued_sha512 !== null &&
+      row.continued_generation !== null
+        ? {
+            plugin: row.plugin,
+            version: row.continued_version,
+            sha512: row.continued_sha512,
+            generation: row.continued_generation,
+          }
+        : null,
+    state: row.state,
+    disabledKeys: row.disabled_keys,
+    retiredKeys: row.retired_keys,
+    retiredForcing: row.retired_forcing as Partial<Record<ExecutionRealm, string[]>>,
+    approvedBy: row.approved_by,
+    approvedAt: row.approved_at,
+    stateChangedBy: row.state_changed_by,
+    stateChangedAt: row.state_changed_at,
+  };
+}
+
+const LIVE_STATES = ["approved", "partially_revoked"] as const;
+/** The sources that may open a new generation after a revocation or retirement: human review. */
+const REVIVING_SOURCES: ReadonlySet<GrantSource> = new Set(["review", "operator_cli"]);
+const SCOPE_BREADTH = { named: 0, optional: 1, all: 2 } as const;
+
+/**
+ * The spec's continuity conditions, checked against the live source grant under its share lock:
+ * the continued surface is a subset of what still serves, with identical purposes, no wider org
+ * scope, full access only where the source still covers it, and the same verified publisher. A
+ * partially revoked source never resurrects its revoked or retired keys.
+ */
+function checkContinuity(
+  source: RevisionGrant,
+  input: NewRevisionGrant,
+  purposes: readonly PurposeRow[],
+  realms: Partial<Record<ExecutionRealm, string[]>>,
+): void {
+  const fail = (reason: string) => {
+    throw new RevisionGrantError("not_continuous", `Not a continuation: ${reason}`);
+  };
+  const serving = new Set(effectiveKeys(source));
+  const reviewed = new Map(source.purposes.map((row) => [row.key, row]));
+  for (const row of purposes) {
+    if (!serving.has(row.key)) fail(`${row.key} is not served by the grant it continues`);
+    const before = reviewed.get(row.key);
+    if (before?.zh !== row.zh || before?.en !== row.en) fail(`the purpose of ${row.key} changed`);
+  }
+  const scope = input.approvalScope;
+  if (SCOPE_BREADTH[scope.mode] > SCOPE_BREADTH[source.approvalScope.mode]) {
+    fail(`the ${scope.mode} scope is wider than ${source.approvalScope.mode}`);
+  }
+  if (scope.mode === "named" && source.approvalScope.mode === "named") {
+    const allowed = new Set(source.approvalScope.orgs);
+    if (scope.orgs.some((org) => !allowed.has(org))) fail("the named scope adds orgs");
+  }
+  const covered = effectiveRealms(source);
+  for (const realm of Object.keys(realms) as ExecutionRealm[]) {
+    const still = new Set(covered[realm] ?? []);
+    if ((realms[realm] ?? []).some((key) => !still.has(key))) {
+      fail(`full access for ${realm} is not covered by the grant it continues`);
+    }
+  }
+  if (
+    input.publisher.evidence !== "verified" ||
+    source.publisherEvidence !== "verified" ||
+    canonicalJson(input.publisher.identity) !== canonicalJson(source.publisher)
+  ) {
+    fail("continuity needs the same verified publisher");
+  }
+}
+const sortedUnion = (a: readonly string[], b: readonly string[]) =>
+  [...new Set([...a, ...b])].sort();
+
+/** The revision grants and the approved / candidate revision of each install (PG). */
+@Injectable()
+export class ExtensionRevisionGrants {
+  constructor(
+    @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+  ) {}
+
+  private get db(): KernelSchemaDb {
+    return this.kdb.db;
+  }
+
+  /**
+   * Records an approval for one exact revision as a new generation. Recording the same review
+   * while that grant is approved returns it; any other review while a grant is live is a
+   * conflict. After a revocation or retirement a new review opens the next generation. Two
+   * replicas recording at once end in the same outcome: the loser re-reads the winner's row.
+   */
+  @Transactional()
+  async record(input: NewRevisionGrant): Promise<RevisionGrant> {
+    const { purposes, realms, keys } = normalize(input);
+    const { revision } = input;
+    const live = await this.liveRow(revision, "update");
+    if (live) return this.sameReview(live, input.reviewHash);
+    const newest = await this.get(revision);
+    if (newest && !REVIVING_SOURCES.has(input.source)) {
+      // A revoked or retired revision comes back only through a fresh human review, never
+      // through a preseed, automatic approval or continuity re-running.
+      throw new RevisionGrantError(
+        "terminal",
+        `The grant of ${revision.plugin}@${revision.version} is ${newest.state}; only a new review restores it`,
+      );
+    }
+    let authority: GrantAuthority;
+    let continued: GrantRow | undefined;
+    if (input.continuedFrom) {
+      // A shared lock: continuations from one source don't queue behind each other, and a
+      // revocation of the source waits for this transaction.
+      continued = await this.liveRow(input.continuedFrom, "share");
+      if (!continued) {
+        throw new RevisionGrantError("not_live", "Continuity needs a live grant to continue");
+      }
+      checkContinuity(await this.withOrgs(continued), input, purposes, realms);
+      authority = continued.authority;
+    } else {
+      authority = SOURCE_AUTHORITY[input.source as Exclude<GrantSource, "continuity">];
+    }
+    const { next } = await this.db
+      .selectFrom("extension_revision_grants")
+      .select(sql<number>`coalesce(max(generation), 0) + 1`.as("next"))
+      .where(revisionIs(revision))
+      .executeTakeFirstOrThrow();
+    const inserted = await this.db
+      .insertInto("extension_revision_grants")
+      .values({
+        plugin: revision.plugin,
+        version: revision.version,
+        sha512: revision.sha512,
+        generation: next,
+        keys: JSON.stringify(keys),
+        purposes: JSON.stringify(purposes),
+        purposes_digest: purposesDigest(purposes),
+        realms: JSON.stringify(realms),
+        review_hash: input.reviewHash,
+        approval_scope: input.approvalScope.mode,
+        source: input.source,
+        authority,
+        publisher:
+          input.publisher.evidence === "verified" ? JSON.stringify(input.publisher.identity) : null,
+        publisher_evidence: input.publisher.evidence,
+        continued_version: continued?.version ?? null,
+        continued_sha512: continued?.sha512 ?? null,
+        continued_generation: continued?.generation ?? null,
+        approved_by: input.approvedBy,
+      })
+      .onConflict((conflict) => conflict.doNothing())
+      .returning("generation")
+      .executeTakeFirst();
+    if (!inserted) {
+      // Another transaction recorded this revision first (its commit released our insert).
+      const winner = await this.liveRow(revision, "update");
+      if (!winner) {
+        throw new RevisionGrantError("conflict", "The revision changed while recording its grant");
+      }
+      return this.sameReview(winner, input.reviewHash);
+    }
+    if (input.approvalScope.mode === "named") {
+      const orgs = [...new Set(input.approvalScope.orgs)];
+      // org-filter: deployment-wide: a platform approval lists the orgs of its named scope.
+      await asPlatform("record the named approval scope of a revision grant", () =>
+        this.db
+          .insertInto("extension_revision_grant_orgs")
+          .values(orgs.map((orgId) => ({ ...revision, generation: next, org_id: orgId })))
+          .execute(),
+      );
+    }
+    const stored = await this.liveRow(revision, "update");
+    if (!stored) throw new RevisionGrantError("not_found", "The recorded grant is missing");
+    return this.withOrgs(stored);
+  }
+
+  /** The newest generation of a revision's grant in any state, or undefined. */
+  async get(revision: RevisionIdentity): Promise<RevisionGrant | undefined> {
+    const row = (await this.select()
+      .where(revisionIs(revision))
+      .orderBy("generation", "desc")
+      .limit(1)
+      .executeTakeFirst()) as GrantRow | undefined;
+    return row ? this.withOrgs(row) : undefined;
+  }
+
+  /** The live (approved or partially revoked) grant of a revision, or undefined. */
+  async live(revision: RevisionIdentity): Promise<RevisionGrant | undefined> {
+    const row = await this.liveRow(revision);
+    return row ? this.withOrgs(row) : undefined;
+  }
+
+  /** Every generation of a revision's grant, oldest first. */
+  async history(revision: RevisionIdentity): Promise<RevisionGrant[]> {
+    const rows = (await this.select()
+      .where(revisionIs(revision))
+      .orderBy("generation")
+      .execute()) as GrantRow[];
+    return Promise.all(rows.map((row) => this.withOrgs(row)));
+  }
+
+  /** Every grant of a plugin, newest approval first. */
+  async forPlugin(plugin: string): Promise<RevisionGrant[]> {
+    const rows = (await this.select()
+      .where("plugin", "=", plugin)
+      .orderBy("approved_at", "desc")
+      .orderBy("generation", "desc")
+      .execute()) as GrantRow[];
+    return Promise.all(rows.map((row) => this.withOrgs(row)));
+  }
+
+  /**
+   * Revokes keys of a live grant (partial revocation; `execution.full-access:<realm>` revokes one
+   * realm). Revoking every key that is not retired revokes the grant. The reviewed rows stay;
+   * only `disabled_keys` grows.
+   */
+  @Transactional()
+  async revokeKeys(
+    revision: RevisionIdentity,
+    keys: readonly string[],
+    actor: string | null,
+  ): Promise<RevisionGrant> {
+    const row = await this.requireLive(revision);
+    this.checkKeys(row, keys);
+    const disabled = sortedUnion(row.disabled_keys, keys);
+    const remaining = row.keys.filter(
+      (key) => !disabled.includes(key) && !row.retired_keys.includes(key),
+    );
+    return this.update(row, actor, {
+      state: remaining.length === 0 ? "revoked" : "partially_revoked",
+      disabled_keys: disabled,
+    });
+  }
+
+  /** Revokes a live grant entirely. */
+  @Transactional()
+  async revoke(revision: RevisionIdentity, actor: string | null): Promise<RevisionGrant> {
+    const row = await this.requireLive(revision);
+    return this.update(row, actor, { state: "revoked" });
+  }
+
+  /**
+   * Retires a live grant whose revision is superseded as a whole. Retirement is not revocation,
+   * and nothing revives it automatically; a new review opens the next generation.
+   */
+  @Transactional()
+  async retire(revision: RevisionIdentity, actor: string | null): Promise<RevisionGrant> {
+    const row = await this.requireLive(revision);
+    return this.update(row, actor, { state: "retired" });
+  }
+
+  /**
+   * Retires keys of a live grant that are no longer needed; the grant stays live. Retiring every
+   * key leaves an approved revision with an empty surface, which is valid: a package may declare
+   * no permissions at all. Retire the whole grant with {@link retire} when the revision goes.
+   */
+  @Transactional()
+  async retireKeys(
+    revision: RevisionIdentity,
+    keys: readonly string[],
+    actor: string | null,
+  ): Promise<RevisionGrant> {
+    const row = await this.requireLive(revision);
+    this.checkKeys(row, keys);
+    return this.update(row, actor, { retired_keys: sortedUnion(row.retired_keys, keys) });
+  }
+
+  /**
+   * Retires one forcing key of a full-access realm (the supervisor became available, so
+   * `host.no-isolation` no longer applies). When no forcing key of the realm remains, its
+   * `execution.full-access:<realm>` key is retired too; the rest of the grant stays live.
+   */
+  @Transactional()
+  async retireForcing(
+    revision: RevisionIdentity,
+    realm: ExecutionRealm,
+    forcingKey: string,
+    actor: string | null,
+  ): Promise<RevisionGrant> {
+    const row = await this.requireLive(revision);
+    const forcing = row.realms[realm];
+    if (!forcing?.includes(forcingKey)) {
+      throw new RevisionGrantError("unknown_keys", `${forcingKey} does not force ${realm} here`);
+    }
+    const retiredForcing = { ...row.retired_forcing };
+    retiredForcing[realm] = sortedUnion(retiredForcing[realm] ?? [], [forcingKey]);
+    const exhausted = forcing.every((key) => retiredForcing[realm]?.includes(key));
+    return this.update(row, actor, {
+      retired_forcing: retiredForcing,
+      ...(exhausted && { retired_keys: sortedUnion(row.retired_keys, [fullAccessKey(realm)]) }),
+    });
+  }
+
+  /** The approved (with its grant generation) and candidate revision of an install. */
+  async installRevisions(plugin: string): Promise<{
+    approved: (RevisionIdentity & { generation: number }) | undefined;
+    candidate: RevisionIdentity | undefined;
+  }> {
+    const row = await this.db
+      .selectFrom("extension_installs")
+      .select([
+        "approved_version",
+        "approved_sha512",
+        "approved_generation",
+        "candidate_version",
+        "candidate_sha512",
+      ])
+      .where("name", "=", plugin)
+      .executeTakeFirst();
+    if (!row) throw new RevisionGrantError("not_found", `No install record for ${plugin}`);
+    return {
+      approved:
+        row.approved_version !== null &&
+        row.approved_sha512 !== null &&
+        row.approved_generation !== null
+          ? {
+              plugin,
+              version: row.approved_version,
+              sha512: row.approved_sha512,
+              generation: row.approved_generation,
+            }
+          : undefined,
+      candidate:
+        row.candidate_version !== null && row.candidate_sha512 !== null
+          ? { plugin, version: row.candidate_version, sha512: row.candidate_sha512 }
+          : undefined,
+    };
+  }
+
+  /** Sets or clears the candidate revision of an install; a candidate needs no grant. */
+  @Transactional()
+  async setCandidate(plugin: string, candidate: RevisionIdentity | null): Promise<void> {
+    if (candidate) {
+      checkRevision(candidate);
+      if (candidate.plugin !== plugin) {
+        throw new RevisionGrantError("invalid", "The candidate belongs to another plugin");
+      }
+    }
+    const result = await this.db
+      .updateTable("extension_installs")
+      .set({
+        candidate_version: candidate?.version ?? null,
+        candidate_sha512: candidate?.sha512 ?? null,
+      })
+      .where("name", "=", plugin)
+      .executeTakeFirst();
+    if (result.numUpdatedRows === 0n) {
+      throw new RevisionGrantError("not_found", `No install record for ${plugin}`);
+    }
+  }
+
+  /**
+   * Makes a revision the approved one of its install, under its live grant's generation (rechecked
+   * under the grant's row lock). The candidate is cleared in the same statement only if it is
+   * this revision, so a candidate another request set meanwhile survives.
+   */
+  @Transactional()
+  async promote(revision: RevisionIdentity): Promise<void> {
+    const row = await this.requireLive(revision);
+    const isThis = sql<boolean>`candidate_version = ${revision.version}
+      AND candidate_sha512 = ${revision.sha512}`;
+    const result = await this.db
+      .updateTable("extension_installs")
+      .set({
+        approved_version: revision.version,
+        approved_sha512: revision.sha512,
+        approved_generation: row.generation,
+        candidate_version: sql<
+          string | null
+        >`CASE WHEN ${isThis} THEN NULL ELSE candidate_version END`,
+        candidate_sha512: sql<
+          string | null
+        >`CASE WHEN ${isThis} THEN NULL ELSE candidate_sha512 END`,
+      })
+      .where("name", "=", revision.plugin)
+      .executeTakeFirst();
+    if (result.numUpdatedRows === 0n) {
+      throw new RevisionGrantError("not_found", `No install record for ${revision.plugin}`);
+    }
+  }
+
+  private sameReview(live: GrantRow, reviewHash: string): Promise<RevisionGrant> {
+    if (live.review_hash === reviewHash && live.state === "approved") return this.withOrgs(live);
+    const reason =
+      live.review_hash === reviewHash ? `is ${live.state}` : "was approved under another review";
+    throw new RevisionGrantError(
+      "conflict",
+      `The live grant of ${live.plugin}@${live.version} ${reason}`,
+    );
+  }
+
+  private checkKeys(row: GrantRow, keys: readonly string[]): void {
+    const unknown = keys.filter((key) => !row.keys.includes(key));
+    if (keys.length === 0 || unknown.length > 0) {
+      throw new RevisionGrantError("unknown_keys", `Not keys of this grant: ${unknown.join(", ")}`);
+    }
+  }
+
+  private async update(
+    row: GrantRow,
+    actor: string | null,
+    set: {
+      state?: RevisionGrantState;
+      disabled_keys?: readonly string[];
+      retired_keys?: readonly string[];
+      retired_forcing?: Record<string, string[]>;
+    },
+  ): Promise<RevisionGrant> {
+    await this.db
+      .updateTable("extension_revision_grants")
+      .set({
+        ...(set.state !== undefined && { state: set.state }),
+        ...(set.disabled_keys !== undefined && {
+          disabled_keys: JSON.stringify(set.disabled_keys),
+        }),
+        ...(set.retired_keys !== undefined && { retired_keys: JSON.stringify(set.retired_keys) }),
+        ...(set.retired_forcing !== undefined && {
+          retired_forcing: JSON.stringify(set.retired_forcing),
+        }),
+        state_changed_by: actor,
+        state_changed_at: sql<Date>`now()`,
+      })
+      .where(revisionIs(row))
+      .where("generation", "=", row.generation)
+      .execute();
+    const stored = (await this.select()
+      .where(revisionIs(row))
+      .where("generation", "=", row.generation)
+      .executeTakeFirst()) as GrantRow | undefined;
+    if (!stored) throw new RevisionGrantError("not_found", "The grant is missing");
+    return this.withOrgs(stored);
+  }
+
+  private async requireLive(revision: RevisionIdentity): Promise<GrantRow> {
+    checkRevision(revision);
+    const row = await this.liveRow(revision, "update");
+    if (row) return row;
+    const newest = await this.get(revision);
+    throw newest
+      ? new RevisionGrantError(
+          "terminal",
+          `The grant of ${revision.plugin}@${revision.version} is ${newest.state}`,
+        )
+      : new RevisionGrantError("not_found", `${revision.plugin}@${revision.version} has no grant`);
+  }
+
+  /** The live generation, optionally locked for this transaction (callers run inside one). */
+  private async liveRow(
+    revision: RevisionIdentity,
+    lock?: "update" | "share",
+  ): Promise<GrantRow | undefined> {
+    let query = this.select().where(revisionIs(revision)).where("state", "in", LIVE_STATES);
+    // NO KEY UPDATE: the row's key never changes, so promotions taking the installs foreign key's
+    // KEY SHARE lock on this row don't queue behind it.
+    if (lock === "update") query = query.forNoKeyUpdate();
+    if (lock === "share") query = query.forShare();
+    return (await query.executeTakeFirst()) as GrantRow | undefined;
+  }
+
+  private select() {
+    return this.db.selectFrom("extension_revision_grants").selectAll();
+  }
+
+  private async withOrgs(row: GrantRow): Promise<RevisionGrant> {
+    if (row.approval_scope !== "named") return toGrant(row, []);
+    // org-filter: deployment-wide: a platform approval's named scope spans orgs.
+    const orgs = await asPlatform("read the named approval scope of a revision grant", () =>
+      this.db
+        .selectFrom("extension_revision_grant_orgs")
+        .select("org_id")
+        .where("plugin", "=", row.plugin)
+        .where("version", "=", row.version)
+        .where("sha512", "=", row.sha512)
+        .where("generation", "=", row.generation)
+        .execute(),
+    );
+    return toGrant(
+      row,
+      orgs.map((org) => org.org_id),
+    );
+  }
+}
+
+function revisionIs({ plugin, version, sha512 }: RevisionIdentity) {
+  return (eb: ExpressionBuilder<KernelDatabase, "extension_revision_grants">) =>
+    eb.and([eb("plugin", "=", plugin), eb("version", "=", version), eb("sha512", "=", sha512)]);
+}
