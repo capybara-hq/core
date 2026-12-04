@@ -7,6 +7,7 @@ import { ExtensionApprovals } from "./approvals.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { EffectiveConfigs } from "./effective-config.js";
 import { ExtensionInstalls } from "./installs.js";
+import { REVIEWED_GRANTS } from "./isolated/tier.js";
 import { ExtensionRegistryModule } from "./registry.js";
 import { ExtensionRevisionApprovals } from "./revision-approvals.js";
 import { ExtensionRevisionGrants } from "./revision-grants.js";
@@ -35,6 +36,8 @@ import { RevisionReviews } from "./revision-review.js";
     EffectiveConfigs,
     ExtensionRevisionGrants,
     ExtensionRevisionApprovals,
+    // 1.3b's tier admits a reviewed pin-only official revision through it (#1368)
+    { provide: REVIEWED_GRANTS, useExisting: ExtensionRevisionApprovals },
     RevisionReviews,
   ],
   exports: [
@@ -45,6 +48,7 @@ import { RevisionReviews } from "./revision-review.js";
     EffectiveConfigs,
     ExtensionRevisionGrants,
     ExtensionRevisionApprovals,
+    REVIEWED_GRANTS,
     RevisionReviews,
   ],
 })

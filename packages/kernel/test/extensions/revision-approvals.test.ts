@@ -199,10 +199,15 @@ describe("shadow decisions", () => {
       "shadow-p",
     );
 
-    const rows = [{ key: "permissions.network:api.example.com", ...purpose }];
+    // the test host runs without isolation: the grant covers server full access (host.no-isolation)
+    const rows = [
+      { key: "execution.full-access:server", zh: "完全访问", en: "Full access" },
+      { key: "permissions.network:api.example.com", ...purpose },
+    ];
     await grants.record({
       revision,
       purposes: rows,
+      realms: { server: ["host.no-isolation"] },
       reviewHash: "review-shadow",
       approvalScope: { mode: "all" },
       source: "review",
@@ -213,11 +218,39 @@ describe("shadow decisions", () => {
     expect(
       (await approvals.startGate()).missingRequired.map((d) => d.revision.plugin),
     ).not.toContain("shadow-p");
-    // Revoking its only key revokes the grant: the revision waits for review again.
+    // Revoking one key leaves the rest serving; revoking every key revokes the grant and the
+    // revision waits for review again.
     await grants.revokeKeys(revision, ["permissions.network:api.example.com"], null);
+    expect(await decisionOf("shadow-p")).toMatchObject({
+      status: "partially_revoked",
+      refusedKeys: ["permissions.network:api.example.com"],
+      wouldServe: true,
+    });
+    await grants.revokeKeys(revision, ["execution.full-access:server"], null);
     expect(await decisionOf("shadow-p")).toMatchObject({
       status: "awaiting_acknowledgement",
       wouldServe: false,
+    });
+  });
+
+  it("does not serve a realm its grant does not cover (1.3b's uncoveredForcing)", async () => {
+    const { revision, sha256 } = await stored("uncovered-p", "1.0.0");
+    await asPlatform("install the fixture", () =>
+      k.app.get(ExtensionAdminOps).install("uncovered-p", sha256, null),
+    );
+    await grants.record({
+      revision,
+      purposes: [{ key: "permissions.network:api.example.com", ...purpose }],
+      reviewHash: "review-uncovered",
+      approvalScope: { mode: "all" },
+      source: "review",
+      publisher,
+      approvedBy: null,
+    });
+    expect(await decisionOf("uncovered-p")).toMatchObject({
+      status: "realm_uncovered",
+      wouldServe: false,
+      uncoveredForcing: { server: ["host.no-isolation"] },
     });
   });
 

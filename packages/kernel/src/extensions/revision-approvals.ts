@@ -11,6 +11,7 @@ import { ExtensionApprovals } from "./approvals.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { executionDecision } from "./execution-realm.js";
 import { deploymentConfigIsolatable } from "./isolated/admission.js";
+import { type ReviewedGrants, uncoveredForcing } from "./isolated/tier.js";
 import { type ExtensionPackage, permissionSetOfPackage, readExtensionPackage } from "./package.js";
 import {
   blockingKeys,
@@ -297,7 +298,7 @@ export type PromotionOutcome =
 
 /** The installed revisions' shadow decisions, and promotion with continuity. */
 @Injectable()
-export class ExtensionRevisionApprovals {
+export class ExtensionRevisionApprovals implements ReviewedGrants {
   /** Permission sets by package sha256: content-addressed, so a cached set never goes stale. */
   private readonly sets = new Map<
     string,
@@ -372,16 +373,14 @@ export class ExtensionRevisionApprovals {
             })
           : undefined;
       const pkg = await this.packageOf(row.sha256);
-      const fullAccess =
-        Object.keys(
-          executionDecision({
-            keys: permissionKeys(set),
-            server: true,
-            client: pkg.section.client !== undefined ? {} : undefined,
-            host: provisionalHostIsolation(this.config.get()),
-            configSchemaIsolatable: deploymentConfigIsolatable(pkg.section),
-          }).fullAccess,
-        ).length > 0;
+      const decision = executionDecision({
+        keys: permissionKeys(set),
+        server: true,
+        client: pkg.section.client !== undefined ? {} : undefined,
+        host: provisionalHostIsolation(this.config.get()),
+        configSchemaIsolatable: deploymentConfigIsolatable(pkg.section),
+      });
+      const fullAccess = Object.keys(decision.fullAccess).length > 0;
       out.push(
         resolveRevisionGrant({
           revision,
@@ -391,6 +390,9 @@ export class ExtensionRevisionApprovals {
           approved,
           legacy: legacyDecision(set, snapshots.get(row.name), autoApprove),
           fullAccess,
+          // 1.3b's one realm coverage rule: a realm whose forcing keys the grant does not cover
+          // would not serve
+          uncovered: own ? uncoveredForcing(decision, own) : undefined,
           itemScope: own ? await this.itemScope(row.catalog_item_id) : undefined,
         }),
       );
