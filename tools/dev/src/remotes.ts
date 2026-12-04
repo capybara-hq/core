@@ -23,8 +23,8 @@ export function parseRemoteConfig(output: string): Remote[] {
  * Reads the configured remote URLs as written in the git config. `git remote -v` is not used
  * because it applies `url.<base>.insteadOf` rewrites, which would hide the canonical URL.
  */
-export function readRemotes(cwd: string): Remote[] {
-  const r = spawnSync("git", REMOTE_URL_CONFIG_ARGS, { cwd, encoding: "utf8" });
+export function readRemotes(cwd: string, env: NodeJS.ProcessEnv = process.env): Remote[] {
+  const r = spawnSync("git", REMOTE_URL_CONFIG_ARGS, { cwd, env, encoding: "utf8" });
   return r.status === 0 ? parseRemoteConfig(r.stdout) : [];
 }
 

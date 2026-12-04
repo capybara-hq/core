@@ -1,9 +1,10 @@
 import { relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { discoverPlugins } from "../discover.js";
+import { PACK_USAGE } from "../usage.js";
 import { packPlugin } from "./pack.js";
 
-export const PACK_USAGE = "capybara-plugin pack [<dir>...] [--all <root>] [--out <dir>]";
+export { PACK_USAGE };
 
 /**
  * `capybara-plugin pack`: packs plugin directories into plugin tgz files.

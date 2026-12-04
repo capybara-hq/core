@@ -413,10 +413,9 @@ describe("Dither", () => {
     cleanup();
     const { container } = render(<Dither side="right" seed={7} />);
     expect(container.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
-    const rects = container.querySelectorAll("rect");
-    expect(rects.length).toBeGreaterThan(0);
-    expect(container.querySelector("rect[data-accent]")).toBeNull();
-    expect(rects[0]?.getAttribute("width")).toBe("4");
+    const d = container.querySelector("path")?.getAttribute("d") ?? "";
+    expect(d).toMatch(/^M\d+ \d+h4v4h-4z/);
+    expect(container.querySelector("[data-accent]")).toBeNull();
   });
 });
 

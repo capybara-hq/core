@@ -12,9 +12,9 @@ import {
   validateSetupGuide,
 } from "@capybara-hq/plugin-sdk";
 import { readSourceManifest } from "../pack/pack.js";
+import { GUIDE_USAGE } from "../usage.js";
 
-export const GUIDE_USAGE =
-  "capybara-plugin guide <id> [--locale en|zh] [--mode <mode>] [--audience <audience>] [--var <name>=<value>]...";
+export { GUIDE_USAGE };
 
 /** A fence of backticks longer than any run of backticks in `text`. */
 const fenceFor = (text: string) =>

@@ -1,17 +1,46 @@
 import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { timeZoneOptions } from "../src/lib/account-preferences";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { ORG_SETTINGS, orgSettingsReply } from "./support/org-settings";
-import { renderRouteWithCache } from "./support/query";
+import { preloadRoute, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { openSelect, optionOf, pickOption } from "./support/select";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
+
+/**
+ * Representative IANA list for the page interaction tests (above `MENU_FILTER_THRESHOLD = 10` so
+ * the filterable Select path still runs, without mounting ~420 Radix DropdownMenu items in jsdom
+ * per test). `timeZoneOptions` itself is still tested below against the real `Intl.supportedValuesOf`.
+ */
+const SAMPLE_ZONES = [
+  "Africa/Cairo",
+  "America/Los_Angeles",
+  "America/New_York",
+  "America/Sao_Paulo",
+  "Asia/Seoul",
+  "Asia/Shanghai",
+  "Asia/Tokyo",
+  "Australia/Sydney",
+  "Europe/Berlin",
+  "Europe/London",
+  "Pacific/Auckland",
+  "UTC",
+];
+
+function stubTimeZones() {
+  const intl = Intl as unknown as { supportedValuesOf?: (key: string) => string[] };
+  if (typeof intl.supportedValuesOf === "function") {
+    vi.spyOn(intl, "supportedValuesOf").mockReturnValue([...SAMPLE_ZONES]);
+  }
+}
+
+beforeAll(() => preloadRoute("/account/preferences"));
 
 const BASE = "/api/v1/orgs/o1";
 const PREFS = "/api/v1/me/preferences";
@@ -51,8 +80,14 @@ function saveButton(label: string): HTMLElement {
 }
 
 describe("/account/preferences: the time zone (run context spec §3.4)", () => {
-  beforeEach(() => resetNavigation("/account/preferences"));
-  afterEach(() => cleanup());
+  beforeEach(() => {
+    resetNavigation("/account/preferences");
+    stubTimeZones();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
 
   it.each(["zh", "en"] as const)(
     "defaults to following the browser; a chosen zone is saved with PUT (%s)",
@@ -100,6 +135,7 @@ describe("/account/preferences: the time zone (run context spec §3.4)", () => {
   });
 
   it("keeps a saved zone the browser does not list as an option", () => {
+    vi.restoreAllMocks();
     const options = timeZoneOptions("Etc/Unlisted");
     expect(options[0]).toEqual({ value: "UTC", label: "UTC" });
     expect(options.at(-1)).toEqual({ value: "Etc/Unlisted", label: "Etc/Unlisted" });
@@ -107,8 +143,14 @@ describe("/account/preferences: the time zone (run context spec §3.4)", () => {
 });
 
 describe("/account/preferences: idle compaction", () => {
-  beforeEach(() => resetNavigation("/account/preferences"));
-  afterEach(() => cleanup());
+  beforeEach(() => {
+    resetNavigation("/account/preferences");
+    stubTimeZones();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
 
   const sectionOf = async (label: string) => {
     const heading = await screen.findByText(label, { selector: "h1, h2, h3, h4" });

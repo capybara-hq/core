@@ -274,20 +274,21 @@ export function Select({
     isGroup(e) ? { kind: "group", label: e.group, items: e.options.map(item) } : item(e),
   );
 
-  // The sheet's groups: a run of plain options is one untitled group, each titled group its own;
-  // the search keeps a group whole when its title matches, else its matching options.
-  const needle = query.trim().toLowerCase();
-  const hit = (o: SelectOption) => !needle || o.label.toLowerCase().includes(needle);
+  // The sheet's groups: built only when the compact picker sheet is actually open.
   const sheetGroups: { title?: string; options: SelectOption[] }[] = [];
-  for (const e of entries) {
-    if (isGroup(e)) {
-      const kept =
-        needle && e.group.toLowerCase().includes(needle) ? e.options : e.options.filter(hit);
-      if (kept.length > 0) sheetGroups.push({ title: e.group, options: kept });
-    } else if (hit(e)) {
-      const prev = sheetGroups[sheetGroups.length - 1];
-      if (prev && prev.title === undefined) prev.options.push(e);
-      else sheetGroups.push({ options: [e] });
+  if (compact && sheetOpen && !disabled) {
+    const needle = query.trim().toLowerCase();
+    const hit = (o: SelectOption) => !needle || o.label.toLowerCase().includes(needle);
+    for (const e of entries) {
+      if (isGroup(e)) {
+        const kept =
+          needle && e.group.toLowerCase().includes(needle) ? e.options : e.options.filter(hit);
+        if (kept.length > 0) sheetGroups.push({ title: e.group, options: kept });
+      } else if (hit(e)) {
+        const prev = sheetGroups[sheetGroups.length - 1];
+        if (prev && prev.title === undefined) prev.options.push(e);
+        else sheetGroups.push({ options: [e] });
+      }
     }
   }
   const sheetOption = (o: SelectOption) => ({
