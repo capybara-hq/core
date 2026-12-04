@@ -50,6 +50,12 @@ export async function handoffKeysInUse(
     where pg_catalog.left(n.nspname, ${prefix.length}) = ${prefix}
       and c.relname = ${EXTENSION_EFFECT_HANDOFF}
   `.execute(db);
+  const { rows: expected } = await sql<{ schema_name: string }>`
+    select schema_name from capybara.extension_handoff_tables
+  `.execute(db);
+  const present = new Set(tables.map(({ schema }) => schema));
+  // A temporarily missing table may still hold envelopes when it is restored.
+  if (expected.some(({ schema_name }) => !present.has(schema_name))) return new Set(keyIds);
   const used = new Set<string>();
   for (const { schema, oid, ordinary, owner, login } of tables) {
     const plugin = schema.slice(prefix.length).replaceAll("_", "-");

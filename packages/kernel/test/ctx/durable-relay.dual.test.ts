@@ -516,7 +516,9 @@ it("ignores a claimed name whose handoff has never been provisioned", async () =
 });
 
 it("reports a missing handoff once across replicas and clears the fault after recovery", async () => {
-  const { id } = await stage();
+  const { id, envelope } = await stage();
+  const keys = b.app.get(ExtensionEffectKeys);
+  await keys.rotate();
   const renamed = "_temporarily_unavailable_handoff";
   const detail = "handoff_missing: The extension handoff table is missing";
   const reports = () =>
@@ -537,6 +539,8 @@ it("reports a missing handoff once across replicas and clears the fault after re
       ([message]) => message === "Extension handoff health fault",
     );
     expect(faults).toHaveLength(1);
+    await keys.retireUnused();
+    expect((await keys.forVerification()).keys[envelope.keyId]).toBeDefined();
   } finally {
     first.mockRestore();
     second.mockRestore();

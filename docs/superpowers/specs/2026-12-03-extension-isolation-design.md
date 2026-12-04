@@ -299,6 +299,7 @@ following handoff preserves commit atomicity without sharing a connection or usi
    including delivery after the original handle expires. New signatures use the active key ID.
    Publish the keyring and its active ID atomically. Once a key is inactive, the kernel retires
    it only after in-flight writes and all unsettled handoffs, including parked rows, release it.
+   A missing provisioned table defers key retirement until the relay can read its envelopes again.
    The envelope contains no secret config or bearer capabilities. The SDK writes it through the exact local transaction. The transaction stays
    local to the extension. A rollback erases both the plugin write and the intent. A copied or
    edited envelope cannot gain scope, change its payload or select another destination.
