@@ -2,7 +2,7 @@ import type { PermissionGroup } from "./extensions";
 
 /**
  * What an extension can do, read from its permission groups (`provides` and the `tools` / `ui`
- * categories), and the admin console's Extensions page tabs by capability (`/admin/extensions`);
+ * categories), and the admin console's Plugins capability filter (`/admin/plugins`);
  * the Plugins surface's Extension tab names capabilities with the same labels. This module is the
  * one place that maps extension points to tabs.
  *

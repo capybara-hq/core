@@ -35,7 +35,7 @@ const head = (t: (k: string) => string) => ({
 });
 
 /**
- * The sign-in section on an identity source's extension page (`/admin/extensions/<name>`, login
+ * The sign-in section on an identity source's Extension tab (`/admin/plugins/extensions/<name>`, login
  * extensions spec §3): the switch "show on the sign-in page" (off while the deployment config is
  * invalid or the extension is not running, with the hint), unlinked accounts (the link page or a
  * new account), trusted tenants (one tenant per line, named and checked by the source's tenant

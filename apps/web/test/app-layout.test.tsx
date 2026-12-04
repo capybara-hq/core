@@ -109,7 +109,8 @@ function shellRoutes(readiness: typeof READY, extra: Parameters<typeof serverRou
       }),
     [`GET ${O}/audit/actors`]: () => json(200, { accounts: [], tokens: [], truncated: false }),
     [`GET ${O}/automations/event-sources`]: () => json(200, { sources: [] }),
-    // and the admin console's /admin/extensions (the deployment's extensions)
+    // and the admin console's inbox (what waits on the platform)
+    "GET /api/v1/admin/inbox": () => json(200, { items: [] }),
     "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
     ...extra,
   });
@@ -150,7 +151,7 @@ describe("the (app) layout's setup redirect", () => {
       "/skills/s1",
       "/devices",
       "/devices/d1",
-      "/admin/extensions",
+      "/admin/inbox",
     ]) {
       shellRoutes(NOT_READY);
       await expect(layoutAt(path), path).resolves.toBeTruthy();
@@ -443,7 +444,7 @@ describe("the (app) layout's client code (client extensions spec §9.6, §10.1, 
       "GET /api/v1/admin/login-sources": () => json(200, { items: [] }),
       "GET /api/v1/admin/ui/arrangement": () => json(200, { slots: [] }),
     });
-    const consolePage = await layoutAt("/admin/extensions");
+    const consolePage = await layoutAt("/admin/inbox");
     expect(admin.map(pathOf)).not.toContain(`${O}/ui/client`);
     expect(admin.map(pathOf)).not.toContain("/api/v1/admin/ui/client");
     expect(find(consolePage, "ClientHostRoot")?.props).toMatchObject({ source: { kind: "none" } });

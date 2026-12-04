@@ -199,7 +199,7 @@ describe("setup layout scope", () => {
     ])
       expect(setupRouteOf(p), p).toBe("redirect");
     expect(setupRouteOf("/admin")).toBe("outside");
-    expect(setupRouteOf("/admin/extensions")).toBe("outside");
+    expect(setupRouteOf("/admin/plugins")).toBe("outside");
   });
 });
 
