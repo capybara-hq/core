@@ -1,6 +1,7 @@
 import { checkConfigClassification } from "./config-classification.js";
 import { checkConfigForms } from "./config-forms.js";
 import { checkDeps } from "./deps.js";
+import { checkPluginEgress } from "./egress.js";
 import { checkMigrations, checkPluginMigrations } from "./migrations.js";
 import { checkPluginPack } from "./plugin-pack.js";
 import { checkPluginPermissions } from "./plugin-permissions.js";
@@ -26,6 +27,8 @@ export interface PluginCheckScope {
    * metadata, and the migrations in `<plugin>/migrations`).
    */
   plugins: string[];
+  /** Defaults to plugins. Core checks its shipped plugin sources for server egress. */
+  egressDirs?: string[];
   /** Package directories held to the SDK's boundary (core: `packages/plugin-sdk`). */
   sdkDirs?: string[];
   /** Package directories that may depend on `@capybara-hq/plugin-sdk` only (core: `packages/device`). */
@@ -62,6 +65,7 @@ export function pluginChecks(scope: PluginCheckScope): NamedCheck[] {
     },
     { name: "Extension state", run: () => checkPluginState(plugins) },
     { name: "Extension permissions", run: () => checkPluginPermissions(plugins) },
+    { name: "Extension egress", run: () => checkPluginEgress(scope.egressDirs ?? plugins) },
     { name: "Plugin pack", run: () => checkPluginPack(plugins) },
     { name: "Config forms", run: () => checkConfigForms(plugins) },
     { name: "Config classification", run: () => checkConfigClassification(plugins) },

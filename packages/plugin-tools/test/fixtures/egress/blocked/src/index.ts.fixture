@@ -1,0 +1,18 @@
+import http from "node:http";
+import net from "node:net";
+import https from "https";
+import OpenAI from "openai";
+import tls from "tls";
+import { request } from "undici";
+
+export { load } from "bundled-transport";
+export { default as Socket } from "ws";
+
+export function direct() {
+  void fetch("https://example.invalid");
+  void globalThis.fetch("https://example.invalid");
+  void globalThis["fetch"]("https://example.invalid");
+  void new WebSocket("wss://example.invalid");
+  void import("node:child_process");
+  return [http, https, net, tls, OpenAI, request];
+}

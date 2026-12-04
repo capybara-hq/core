@@ -79,6 +79,7 @@ export function corePluginScope(): PluginCheckScope {
   return {
     root,
     plugins,
+    egressDirs: pluginDirs(),
     sdkDirs: [join(root, "packages/plugin-sdk")],
     deviceDirs: [join(root, "packages/device")],
     toolDesignDirs: toolDesignDirs([]),
