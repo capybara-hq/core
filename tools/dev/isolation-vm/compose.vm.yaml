@@ -1,0 +1,32 @@
+services:
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${CAPYBARA_VM_PG_PASSWORD:?}
+    ports: !override
+      - "127.0.0.1:15432:5432"
+    volumes:
+      - type: bind
+        source: /srv/cap-isolate/pg
+        target: /var/run/postgresql
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "capybara"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  valkey:
+    ports: !override
+      - "127.0.0.1:16379:6379"
+  seaweedfs:
+    ports: !override
+      - "127.0.0.1:18333:8333"
+  registry:
+    image: registry:3
+    ports:
+      - "127.0.0.1:15000:5000"
+  api: &source-only
+    image: capybara-unused:source
+    profiles: ["vm-unused"]
+  worker: *source-only
+  gateway: *source-only

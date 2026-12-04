@@ -1,0 +1,109 @@
+name: Isolation VM setup
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - ".github/workflows/isolation-vm.yml"
+      - "tools/dev/isolation-vm/**"
+      - "docker/compose.dev.yaml"
+      - "docker/compose.extension-isolation.yaml"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/isolation-vm.yml"
+      - "tools/dev/isolation-vm/**"
+      - "docker/compose.dev.yaml"
+      - "docker/compose.extension-isolation.yaml"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      ARCH: ${{ matrix.arch }}
+      CAPYBARA_VM_PG_PASSWORD: ci-placeholder
+      CAPYBARA_VERSION: vm
+      CAPYBARA_IMAGE_PREFIX: 127.0.0.1:15000/
+      CAPYBARA_EXTENSION_ENGINE_SOCKET: /run/capybara-isolation-engine/engine.sock
+      CAPYBARA_EXTENSION_ENGINE_SOCKET_GID: "10003"
+      CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY: /srv/cap-isolate/live
+      CAPYBARA_EXTENSION_GUARD_DIGEST: "0000000000000000000000000000000000000000000000000000000000000001"
+      CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID: "sha256:0000000000000000000000000000000000000000000000000000000000000002"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check shell syntax and lint
+        run: |
+          bash -n tools/dev/isolation-vm/setup.sh
+          if ! command -v shellcheck >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck
+          fi
+          shellcheck tools/dev/isolation-vm/setup.sh
+      - name: Dry-run on both Ubuntu suites without network or writable mounts
+        run: |
+          for target in '24.04 noble' '26.04 resolute'; do
+            read -r release suite <<< "$target"
+            output=$(docker run --rm --network none --read-only --env HOME=/tmp \
+              --mount "type=bind,source=$PWD/tools/dev/isolation-vm,target=/setup,readonly" \
+              "ubuntu:$release" bash /setup/setup.sh --dry-run --update --prepare-only)
+            printf '%s\n' "$output"
+            grep -F "Target Ubuntu $release ($suite), $ARCH." <<< "$output"
+            grep -F 'Fast-forward the checkout from its upstream.' <<< "$output"
+            grep -F 'Provision PostgreSQL roles' <<< "$output"
+            if grep -Fq 'Start the kernel in the foreground.' <<< "$output"; then
+              echo 'Prepare-only dry-run requested a kernel start.'
+              exit 1
+            fi
+          done
+          if bash tools/dev/isolation-vm/setup.sh --repo --dry-run; then
+            echo 'Expected missing --repo value to be refused.'
+            exit 1
+          fi
+      - name: Validate the dev and isolation Compose overlays
+        run: |
+          base=(docker compose -p capybara-isolation-vm
+            -f docker/compose.dev.yaml -f tools/dev/isolation-vm/compose.vm.yaml)
+          "${base[@]}" config --quiet
+          "${base[@]}" -f docker/compose.extension-isolation.yaml \
+            -f tools/dev/isolation-vm/compose.guard.yaml --profile extension-isolation \
+            config --format json |
+            jq -e '
+              .services as $s |
+              ($s.postgres.ports | length == 1 and .[0].host_ip == "127.0.0.1") and
+              ($s.valkey.ports | length == 1 and .[0].host_ip == "127.0.0.1") and
+              ($s.seaweedfs.ports | length == 1 and .[0].host_ip == "127.0.0.1") and
+              ($s.registry.ports | length == 1 and .[0].host_ip == "127.0.0.1") and
+              ($s["extension-engine-guard"].pull_policy == "never") and
+              (($s["extension-engine-guard"].ports // []) | length == 0) and
+              (($s["extension-engine-proxy"].ports // []) | length == 0) and
+              .networks["extension-engine"].internal and .networks["extension-engine-backend"].internal
+            '
+      - name: Resolve and pull a loopback registry manifest digest on native Linux
+        run: |
+          registry_id=$(docker run --rm -d -p 127.0.0.1:15000:5000 registry:3)
+          trap 'docker stop "$registry_id" >/dev/null' EXIT
+          endpoint=127.0.0.1:15000
+          curl --noproxy '*' -fsS --max-time 10 --retry 5 --retry-all-errors \
+            "http://$endpoint/v2/" > /dev/null
+          repo="$endpoint/capybara-extension-runtime"
+          tar -cf - --files-from /dev/null | docker import - "$repo:vm"
+          docker push "$repo:vm"
+          digest=$(curl --noproxy '*' -fsSI --max-time 10 \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+            "http://$endpoint/v2/capybara-extension-runtime/manifests/vm" |
+            awk 'tolower($1) == "docker-content-digest:" { gsub(/\r/, "", $2); print $2 }')
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker pull --platform "linux/$ARCH" "$repo@$digest"
+          test "$(docker image inspect "$repo@$digest" --format '{{.Architecture}}')" = "$ARCH"
