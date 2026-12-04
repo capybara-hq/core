@@ -566,6 +566,9 @@ describe("connectors and extensions", () => {
       state: "on",
       available: true,
       provides: ["connector@1"],
+      // declared in the startup config: no source plugin, managed on its own page
+      canonicalItemId: null,
+      sourceItemIds: [],
     });
     type Points = {
       points: { name: string; description: string; providers?: string[]; hasProvider?: boolean }[];

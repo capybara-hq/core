@@ -177,6 +177,8 @@ const row = (v: AdminExtensionView) => ({
   version: v.version,
   enabledOrgs: v.enabledOrgs,
   required: v.required,
+  canonicalItemId: v.canonicalItemId,
+  sourceItemIds: v.sourceItemIds,
 });
 
 /**

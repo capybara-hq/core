@@ -194,6 +194,9 @@ export class ExtensionsOperations implements OnModuleInit {
                 available: v.available,
                 provides: providesOf(v),
                 catalogItemId: v.catalogItem?.itemId ?? null,
+                // the plugin whose page manages it (its one source), and every source plugin
+                canonicalItemId: v.canonicalItemId,
+                sourceItemIds: v.sourceItemIds,
               };
             }),
             startOf(input.cursor),
