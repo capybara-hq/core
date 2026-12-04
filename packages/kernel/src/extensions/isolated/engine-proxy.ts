@@ -21,14 +21,21 @@ import {
   SHA256,
   sandboxBind,
 } from "./engine-policy.js";
+import { EngineVaults, MAX_ENGINE_VAULTS } from "./engine-vaults.js";
 
 const MAX_CONCURRENT_LAUNCHES = 2;
 const MAX_BODY = 16 * 1024;
 const MAX_RESPONSE = 256 * 1024;
+const MAX_INVENTORY_RESPONSE = 4 * 1024 * 1024;
 const ENGINE_TIMEOUT_MS = 10_000;
 const LIST_QUERY = new URLSearchParams({
   all: "true",
   filters: JSON.stringify({ label: [`${SANDBOX_LABEL}=1`], status: ["exited", "dead"] }),
+}).toString();
+
+const INVENTORY_QUERY = new URLSearchParams({
+  all: "true",
+  filters: JSON.stringify({ label: [`${SANDBOX_LABEL}=1`] }),
 }).toString();
 
 export interface EngineProxyOptions {
@@ -109,19 +116,15 @@ async function launchBody(req: IncomingMessage) {
   }
 }
 
-function vault(options: EngineProxyOptions, owner: string, name: string) {
-  return join(options.stateDirectory, "binds", owner, name);
-}
-
 async function launch(
   options: EngineProxyOptions,
   req: IncomingMessage,
   res: ServerResponse,
   owner: string,
   name: string,
+  path: string,
 ) {
   const { digest, incarnation, postgresPort } = await launchBody(req);
-  const path = vault(options, owner, name);
   const prepared = await stageBinds(
     join(options.stateDirectory, "stage"),
     join(options.stateDirectory, "binds"),
@@ -164,7 +167,13 @@ interface Inspect {
   State?: { Status?: string };
 }
 
-function docker(options: EngineProxyOptions, method: string, path: string, json?: object) {
+function docker(
+  options: EngineProxyOptions,
+  method: string,
+  path: string,
+  json?: object,
+  responseLimit = MAX_RESPONSE,
+) {
   const body = json === undefined ? undefined : Buffer.from(JSON.stringify(json));
   return new Promise<{ status: number; data: Buffer }>((resolve, reject) => {
     const req = request(
@@ -181,7 +190,7 @@ function docker(options: EngineProxyOptions, method: string, path: string, json?
       async (res) => {
         try {
           const status = res.statusCode ?? 502;
-          resolve({ status, data: await bodyBytes(res, MAX_RESPONSE) });
+          resolve({ status, data: await bodyBytes(res, responseLimit) });
         } catch (error) {
           reject(error);
         }
@@ -251,6 +260,41 @@ async function listTerminal(options: EngineProxyOptions, path: string) {
   return { status: response.status, data: Buffer.from(JSON.stringify(matching)) };
 }
 
+async function startupInventory(options: EngineProxyOptions): Promise<Set<string>> {
+  try {
+    const result = await docker(
+      options,
+      "GET",
+      `/containers/json?${INVENTORY_QUERY}`,
+      undefined,
+      MAX_INVENTORY_RESPONSE,
+    );
+    if (result.status !== 200) throw new Error();
+    const rows = JSON.parse(result.data.toString("utf8")) as ListedSandbox[];
+    if (!Array.isArray(rows)) throw new Error();
+    const names = new Set<string>();
+    for (const row of rows) {
+      const name = row.Names?.[0];
+      if (
+        !CONTAINER_ID.test(row.Id ?? "") ||
+        !Array.isArray(row.Names) ||
+        row.Names.length !== 1 ||
+        typeof name !== "string" ||
+        !name.startsWith("/") ||
+        !SANDBOX_NAME.test(name.slice(1)) ||
+        row.Labels?.[SANDBOX_LABEL] !== "1" ||
+        !OWNER_ID.test(row.Labels[OWNER_LABEL] ?? "") ||
+        !CONTAINER_ID.test(row.Labels[PROXY_OWNER_LABEL] ?? "")
+      )
+        throw new Error();
+      names.add(name.slice(1));
+    }
+    return names;
+  } catch (cause) {
+    throw new Error("The extension Engine guard could not verify its startup inventory", { cause });
+  }
+}
+
 const INFO_FIELDS = [
   "OSType",
   "CgroupDriver",
@@ -266,6 +310,7 @@ const INFO_FIELDS = [
 async function dispatch(
   options: EngineProxyOptions,
   launching: Set<string>,
+  vaults: EngineVaults,
   req: IncomingMessage,
   res: ServerResponse,
 ) {
@@ -280,15 +325,20 @@ async function dispatch(
   ) {
     const name = path.slice(createPrefix.length);
     if (launching.has(name)) refuse();
-    if (launching.size >= MAX_CONCURRENT_LAUNCHES) {
+    const vault = vaults.path(owner, name);
+    if (launching.size >= MAX_CONCURRENT_LAUNCHES || !vaults.reserve(vault)) {
       res.writeHead(503, { Connection: "close" }).end();
       return;
     }
     launching.add(name);
     try {
-      await launch(options, req, res, owner, name);
+      await launch(options, req, res, owner, name, vault);
     } finally {
-      launching.delete(name);
+      try {
+        await vaults.releaseUnused(vault);
+      } finally {
+        launching.delete(name);
+      }
     }
     return;
   }
@@ -326,21 +376,20 @@ async function dispatch(
     return;
   }
   const found = await inspect(options, target);
-  if (!found) {
-    if (ownedDelete && SANDBOX_NAME.test(target))
-      await rm(vault(options, owner, target), { recursive: true, force: true });
-    res.writeHead(404).end();
+  if (launching.has(found?.name ?? target)) {
+    res.writeHead(409).end();
     return;
   }
-  if (launching.has(found.name)) {
-    res.writeHead(409).end();
+  if (!found) {
+    if (ownedDelete && SANDBOX_NAME.test(target)) await vaults.remove(vaults.path(owner, target));
+    res.writeHead(404).end();
     return;
   }
   if (cleanTerminal ? found.state !== "exited" && found.state !== "dead" : found.owner !== owner)
     refuse();
   const removed = await docker(options, method, `/containers/${found.id}${operation}`);
   if (removed.status === 204 || removed.status === 404)
-    await rm(vault(options, found.owner, found.name), { recursive: true, force: true });
+    await vaults.remove(vaults.path(found.owner, found.name));
   finish(res, removed);
 }
 
@@ -405,18 +454,24 @@ async function attach(
   upstream.end();
 }
 
-export function createEngineProxy(options: EngineProxyOptions) {
+export async function createEngineProxy(
+  options: EngineProxyOptions,
+  maxVaults = MAX_ENGINE_VAULTS,
+) {
   if (
     !SHA256.test(options.image) ||
     ![options.socket, options.stateDirectory].every((path) => isAbsolute(path) && path !== "/")
   )
     throw new Error("Invalid Engine proxy settings");
+  const vaults = new EngineVaults(options.stateDirectory, maxVaults);
+  await vaults.recover(await startupInventory(options));
   const launching = new Set<string>();
   const server = createServer(
     { requestTimeout: ENGINE_TIMEOUT_MS, maxHeaderSize: 4096 },
     (req, res) => {
-      void dispatch(options, launching, req, res).catch((error: unknown) => {
-        res.writeHead(error instanceof Refused ? 403 : 502, { Connection: "close" }).end();
+      void dispatch(options, launching, vaults, req, res).catch((error: unknown) => {
+        if (!res.headersSent)
+          res.writeHead(error instanceof Refused ? 403 : 502, { Connection: "close" }).end();
       });
     },
   );

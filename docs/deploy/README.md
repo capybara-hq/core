@@ -906,6 +906,16 @@ Use the [Docker Engine v1.44 API reference](https://docs.docker.com/reference/ap
 for request shapes. Deny exec, image mutations, container updates, network and volume operations,
 and all other endpoints. The device sandbox proxy shipped in Compose has its own API policy.
 
+Run one Engine guard per state directory. Before accepting requests, the guard inventories all
+labelled containers on the dedicated Engine, including stopped and created containers. It keeps
+vaults whose name is still present, removes abandoned vaults and empty owner directories, and
+expires unreferenced staged archives older than one hour. If the inventory fails or is ambiguous,
+the guard keeps the filesystem intact and Compose restarts it.
+
+The guard counts recovered vaults and in-progress launches against a limit of 256 per state
+directory. When full, it returns HTTP 503 for new launches. Attach and cleanup remain available.
+The state filesystem or quota still bounds staged files and vault sizes.
+
 The supervisor labels each sandbox with `com.capybara.extension-sandbox=1` and a process incarnation
 in `com.capybara.extension-sandbox.owner`. On startup it removes labelled containers that Docker
 reports as exited or dead, with a non-forced delete so the Engine refuses any container that has

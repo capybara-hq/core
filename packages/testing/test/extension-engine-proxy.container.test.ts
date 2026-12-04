@@ -11,6 +11,7 @@ import {
   rm,
   symlink,
   truncate,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { createServer, request } from "node:http";
@@ -26,6 +27,11 @@ import {
 } from "../../kernel/src/extensions/isolated/engine-policy.js";
 import { createEngineProxy } from "../../kernel/src/extensions/isolated/engine-proxy.js";
 import { packPackageTgz } from "../../kernel/src/packages/tgz.js";
+
+const inventoryPath = `/v1.44/containers/json?${new URLSearchParams({
+  all: "true",
+  filters: JSON.stringify({ label: ["com.capybara.extension-sandbox=1"] }),
+})}`;
 
 it("launches only sealed extension binds and refuses unrelated requests through real HAProxy", async () => {
   const root = await realpath(await mkdtemp("/tmp/cap-engine-"));
@@ -103,6 +109,8 @@ it("launches only sealed extension binds and refuses unrelated requests through 
           State: { Status: state },
         }),
       );
+    } else if (route === inventoryPath) {
+      res.end("[]");
     } else if (route.startsWith("/v1.44/containers/json?") && committed) {
       res.end(
         JSON.stringify([
@@ -136,7 +144,7 @@ it("launches only sealed extension binds and refuses unrelated requests through 
   });
   daemon.listen(socket);
   await once(daemon, "listening");
-  const guard = createEngineProxy({ socket, image, stateDirectory: root });
+  const guard = await createEngineProxy({ socket, image, stateDirectory: root }, 2);
   guard.listen(0);
   await once(guard, "listening");
   const address = guard.address();
@@ -364,6 +372,8 @@ it("launches only sealed extension binds and refuses unrelated requests through 
       releaseLaunches();
       await Promise.all(occupied);
     }
+    expect((await sendLaunch(names[2] ?? "")).status).toBe(503);
+    expect(await (await send("/info")).json()).toEqual({ OSType: "linux" });
   } finally {
     releaseLaunches();
     await proxy?.stop();
@@ -372,6 +382,96 @@ it("launches only sealed extension binds and refuses unrelated requests through 
         (server) => new Promise<void>((resolve) => server.close(() => resolve())),
       ),
     );
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("sweeps only unreferenced vaults and stale stage archives after a verified Engine inventory", async () => {
+  const root = await realpath(await mkdtemp("/tmp/cap-vaults-"));
+  const binds = join(root, "binds");
+  const staging = join(root, "stage");
+  const owner = "b".repeat(64);
+  const abandonedOwner = "c".repeat(64);
+  const first = "capybara-extension-11111111-1111-4111-8111-111111111111";
+  const second = "capybara-extension-11111111-1111-4111-8111-111111111112";
+  const third = "capybara-extension-11111111-1111-4111-8111-111111111113";
+  const retained = join(binds, owner, first);
+  const abandoned = join(binds, abandonedOwner, second);
+  await Promise.all([
+    mkdir(retained, { recursive: true }),
+    mkdir(abandoned, { recursive: true }),
+    mkdir(staging),
+  ]);
+  const oldArchive = join(staging, `${second}.tgz`);
+  await writeFile(oldArchive, "old");
+  await utimes(oldArchive, new Date(0), new Date(0));
+  const liveArchive = join(staging, `${first}.tgz`);
+  await writeFile(liveArchive, "live");
+  await utimes(liveArchive, new Date(0), new Date(0));
+  const socket = join(root, "engine.sock");
+  let online = false;
+  let validInventory = false;
+  const daemon = createServer(async (req, res) => {
+    if (req.method !== "GET" || req.url !== inventoryPath || !online) {
+      res.writeHead(503).end();
+      return;
+    }
+    if (!validInventory) {
+      res.end(JSON.stringify([{ Names: [`/${first}`] }]));
+      return;
+    }
+    await writeFile(join(staging, `${third}.tgz`), "concurrent");
+    res.end(
+      JSON.stringify([
+        {
+          Id: "a".repeat(64),
+          Names: [`/${first}`],
+          Labels: {
+            "com.capybara.extension-sandbox": "1",
+            "com.capybara.extension-sandbox.owner": first.slice(-36),
+            "com.capybara.extension-sandbox.proxy-owner": owner,
+          },
+        },
+      ]),
+    );
+  });
+  daemon.listen(socket);
+  await once(daemon, "listening");
+  const options = { socket, image: `sha256:${"a".repeat(64)}`, stateDirectory: root };
+  let guard: Awaited<ReturnType<typeof createEngineProxy>> | undefined;
+  try {
+    await expect(createEngineProxy(options)).rejects.toThrow(/inventory/);
+    online = true;
+    await expect(createEngineProxy(options)).rejects.toThrow(/inventory/);
+    expect((await lstat(abandoned)).isDirectory()).toBe(true);
+    expect((await lstat(oldArchive)).isFile()).toBe(true);
+    validInventory = true;
+    guard = await createEngineProxy(options, 1);
+    expect((await lstat(retained)).isDirectory()).toBe(true);
+    expect((await lstat(liveArchive)).isFile()).toBe(true);
+    expect(await readFile(join(staging, `${third}.tgz`), "utf8")).toBe("concurrent");
+    await expect(lstat(join(binds, abandonedOwner))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(lstat(oldArchive)).rejects.toMatchObject({ code: "ENOENT" });
+    guard.listen(0, "127.0.0.1");
+    await once(guard, "listening");
+    const address = guard.address();
+    if (!address || typeof address === "string") throw new Error("Missing guard listener");
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/v1.44/containers/create?name=${third}`,
+      {
+        method: "POST",
+        headers: {
+          [EXTENSION_ENGINE_OWNER_HEADER]: "b".repeat(64),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ digest: "a".repeat(64), incarnation: first.slice(-36) }),
+      },
+    );
+    expect(response.status).toBe(503);
+  } finally {
+    guard?.closeAllConnections();
+    guard?.close();
+    await new Promise<void>((resolve) => daemon.close(() => resolve()));
     await rm(root, { recursive: true, force: true });
   }
 });

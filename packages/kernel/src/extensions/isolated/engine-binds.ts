@@ -19,6 +19,12 @@ export async function protectedBind(path: string, kind: "directory" | "socket") 
     throw new Error("Unsafe extension bind");
 }
 
+export async function protectedStage(path: string): Promise<void> {
+  const stage = await lstat(path);
+  if (!stage.isDirectory() || stage.uid !== process.getuid?.() || (await realpath(path)) !== path)
+    throw new Error("Unsafe extension staging directory");
+}
+
 export async function stageBinds(
   staging: string,
   binds: string,
@@ -29,17 +35,7 @@ export async function stageBinds(
 ) {
   await protectedBind(join(binds, ".."), "directory");
   await protectedBind(binds, "directory");
-  const stage = await lstat(staging);
-  if (
-    !stage.isDirectory() ||
-    stage.uid !== process.getuid?.() ||
-    (await realpath(staging)) !== staging
-  )
-    throw new Error("Unsafe extension staging directory");
-  const ownerDir = join(binds, owner);
-  await mkdir(ownerDir, { recursive: true, mode: 0o755 });
-  await protectedBind(ownerDir, "directory");
-  const directory = join(ownerDir, name);
+  await protectedStage(staging);
   const archive = await open(
     join(staging, `${name}.tgz`),
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -59,6 +55,10 @@ export async function stageBinds(
   } finally {
     await archive.close();
   }
+  const ownerDir = join(binds, owner);
+  await mkdir(ownerDir, { recursive: true, mode: 0o755 });
+  await protectedBind(ownerDir, "directory");
+  const directory = join(ownerDir, name);
   await mkdir(directory, { mode: 0o755 });
   try {
     const temporary = await mkdtemp(join(directory, ".package-"));
