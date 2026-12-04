@@ -1,5 +1,23 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.137
+
+### Patch Changes
+
+- 8d7a4ae: Page the audit logs by page number and filter them. `GET /api/v1/admin/audit` and
+  `GET /api/v1/orgs/:orgId/audit` take `page`, `size` (20, 50, 100) and `asOf` (a snapshot that keeps
+  pages still while events arrive) instead of `after` / `limit`, filter by `from`, `to`, `actor`,
+  `action`, `q` (and `orgId` on the platform route), and answer the total (counted up to 10,000), the
+  events newer than the snapshot and each target's display name. New routes list a log's actors.
+  The platform and org audit pages get the filter bar and pagination, and DataTable a `paging` prop
+  (pagination from 600, infinite scroll below).
+- c859550: Apply the same organization visibility rules to the plugin catalog, icons, and setup guides. Check client assets and client listings against the same extension enablement query.
+  
+  Store organization extension switches separately from configuration. A catalog extension follows its bundle unless the organization explicitly stops it, and platform scope changes preserve that choice. The upgrade requires a maintenance window as described in the upgrade guide.
+  
+  Evaluate declared plugin dependencies from the selected catalog versions. A valid enabled root keeps its dependencies usable before setup effects settle.
+- a82166d: Preserve pending extension handoff rows when splitting a legacy database login into dedicated roles.
+
 ## 0.1.0-rc.136
 
 ### Minor Changes
