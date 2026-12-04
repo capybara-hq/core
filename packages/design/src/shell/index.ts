@@ -74,6 +74,7 @@ export {
   type SidebarConversations,
   type SidebarFilter,
   type SidebarGroup,
+  type SidebarNavGroup,
   type SidebarNavItem,
   type SidebarOrg,
   type SidebarProps,

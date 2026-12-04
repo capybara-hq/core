@@ -275,7 +275,12 @@
     if (setup) {
       nav = setupNav(o);
     } else if (admin) {
-      nav = F.ADMIN_NAV_FIXTURE.map((n) => navItem(n, o)).join("");
+      // the platform nav's labelled groups; the rail draws a divider between them
+      nav = F.ADMIN_NAV_FIXTURE.map((g, at) => {
+        const items = g.items.map((n) => navItem(n, o)).join("");
+        if (rail) return `${at > 0 ? '<span class="r-step-divider" aria-hidden="true"></span>' : ""}${items}`;
+        return `<div class="r-step-group" role="group" aria-label="${esc(g.label)}"><span class="r-step-group-label">${esc(g.label)}</span>${items}</div>`;
+      }).join("");
     } else {
       const visible = F.NAV_FIXTURE.filter((n) => VISIBLE[level].includes(n.audience));
       const primary = visible.filter((n) => n.place === "primary");

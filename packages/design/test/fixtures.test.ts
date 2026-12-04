@@ -85,7 +85,10 @@ describe("@capybara-hq/design/fixtures", () => {
 
   it("nav items use known icons, unique ids, and follow the web-order §2.1 order", () => {
     const icons = new Set<string>(ICON_NAMES);
-    for (const n of [...fixtures.NAV_FIXTURE, ...fixtures.ADMIN_NAV_FIXTURE])
+    for (const n of [
+      ...fixtures.NAV_FIXTURE,
+      ...fixtures.ADMIN_NAV_FIXTURE.flatMap((g) => g.items),
+    ])
       expect(icons.has(n.icon), n.icon).toBe(true);
     const ids = fixtures.NAV_FIXTURE.map((n) => n.id);
     expect(new Set(ids).size).toBe(ids.length);
@@ -109,15 +112,11 @@ describe("@capybara-hq/design/fixtures", () => {
       "evals",
       "settings",
     ]);
-    expect(fixtures.ADMIN_NAV_FIXTURE.map((n) => n.label)).toEqual([
-      "概览",
-      "账号",
-      "组织",
-      "扩展",
-      "平台目录",
-      "市场",
-      "模型",
-      "部署设置",
+    expect(fixtures.ADMIN_NAV_FIXTURE.map((g) => [g.label, g.items.map((n) => n.label)])).toEqual([
+      ["运营", ["概览", "收件箱", "审计日志"]],
+      ["账号与组织", ["账号", "组织"]],
+      ["功能", ["插件", "技能", "智能体模板", "连接器模板", "模型"]],
+      ["设置", ["主题", "部署设置"]],
     ]);
     expect(fixtures.EXTENSION_PAGES_FIXTURE).toHaveLength(2);
   });
