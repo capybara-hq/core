@@ -5,12 +5,12 @@ import {
   Badge,
   Button,
   CodeBlock,
+  ContentSection,
   DateTime,
   DetailPage,
   Dialog,
   EmptyState,
   Field,
-  FormSection,
   ItemList,
   ItemListItem,
   KeyValue,
@@ -18,6 +18,7 @@ import {
   Select,
   Skeleton,
   Stack,
+  Subsection,
   Text,
   useToast,
 } from "@capybara-hq/design";
@@ -71,7 +72,7 @@ function AdminAgentRead({ id }: { id: string }) {
           title: "",
           loading: { avatar: true, actions: 2 },
         }}
-        loading={{ facts: { rows: 8, keyWidth: "10ch", columns: 2 }, blocks: 2 }}
+        loading={{ facts: { rows: 8, keyWidth: "10ch", columns: 2, lead: true }, blocks: 2 }}
       />
     );
   }
@@ -96,7 +97,7 @@ function AdminAgent({ agent }: { agent: AdminAgentDetail }) {
               variant: "default",
               onSelect: () => setOpen("transfer"),
             },
-            { label: t("actions.delete"), variant: "default", onSelect: () => setOpen("delete") },
+            { label: t("actions.delete"), variant: "danger", onSelect: () => setOpen("delete") },
           ],
         }}
         facts={<AgentFacts agent={agent} />}
@@ -120,10 +121,11 @@ function AgentFacts({ agent }: { agent: AdminAgentDetail }) {
   const te = useTranslations("agents.templatePage.effort");
   const locale = labelLocale(useLocale());
   const def = agent.definition;
+  const description = agent.profile.description ?? def.description ?? "";
   const effort = def.modelParams?.effort;
   const model = (m: { provider: string; model: string }) =>
     modelLabel({ name: m.provider }, m.model, locale);
-  return (
+  const facts = (
     <KeyValue
       keyWidth="10ch"
       columns={2}
@@ -149,20 +151,28 @@ function AgentFacts({ agent }: { agent: AdminAgentDetail }) {
         ...(def.fallback ? [{ k: t("facts.fallback"), v: model(def.fallback) }] : []),
         ...(isEffort(effort) ? [{ k: t("facts.effort"), v: te(effort) }] : []),
         { k: t("facts.from"), v: agent.createdFrom?.name ?? t("none") },
-        { k: t("facts.skillsOff"), v: String(agent.skillsOff) },
         { k: t("facts.versions"), v: String(agent.versions) },
         { k: t("facts.updated"), v: <DateTime value={agent.updatedAt} /> },
         { k: t("facts.created"), v: <DateTime value={agent.createdAt} /> },
       ]}
     />
   );
+  return description === "" ? (
+    facts
+  ) : (
+    <Stack gap={12}>
+      <Text variant="prose" tone="muted" pre>
+        {description}
+      </Text>
+      {facts}
+    </Stack>
+  );
 }
 
-/** The read-only sections, one box each on the page ground. */
+/** The read-only sections, aligned with the facts by DetailPage. */
 function AgentSections({ agent }: { agent: AdminAgentDetail }) {
   const t = useTranslations("adminItems.agents.detail");
   const def = agent.definition;
-  const description = agent.profile.description ?? def.description ?? "";
   const pending = def.pendingConnectors ?? [];
   const sub = def.subagents;
   const subRows = [
@@ -180,40 +190,25 @@ function AgentSections({ agent }: { agent: AdminAgentDetail }) {
       : []),
   ];
   return (
-    <Stack gap={16}>
-      {description !== "" && (
-        <Text variant="prose" tone="muted" pre>
-          {description}
-        </Text>
-      )}
-      <FormSection id="instructions" title={t("sections.instructions")}>
-        {def.instructions.trim() === "" ? (
-          <Text tone="faint">{t("instructionsEmpty")}</Text>
-        ) : (
-          <CodeBlock language="markdown" text={def.instructions} />
-        )}
-      </FormSection>
-      <FormSection id="quick-actions" title={t("sections.quickActions")} flush>
-        <ItemList label={t("sections.quickActions")} inset="flush" empty={t("quickActionsEmpty")}>
+    <>
+      <AgentInstructions text={def.instructions} />
+      <ContentSection
+        title={t("sections.quickActions")}
+        {...(agent.profile.quickActions.length === 0 ? { empty: t("quickActionsEmpty") } : {})}
+      >
+        <ItemList label={t("sections.quickActions")} inset="flush">
           {agent.profile.quickActions.map((a, i) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: labels may repeat; the order is the agent's
             <ItemListItem key={i} title={a.label} />
           ))}
         </ItemList>
-      </FormSection>
-      <FormSection id="skills" title={t("sections.skills")} flush>
-        <ItemList label={t("sections.skills")} inset="flush" empty={t("skillsNone")}>
-          {agent.skills.map((x) => (
-            <ItemListItem
-              key={x.id}
-              title={x.name}
-              marks={<Text tone="muted">{t(`skillScope.${x.scope}`)}</Text>}
-            />
-          ))}
-        </ItemList>
-      </FormSection>
-      <FormSection id="connectors" title={t("sections.connectors")} flush>
-        <ItemList label={t("sections.connectors")} inset="flush" empty={t("connectorsNone")}>
+      </ContentSection>
+      <AgentSkills skills={agent.skills} skillsOff={agent.skillsOff} />
+      <ContentSection
+        title={t("sections.connectors")}
+        {...(agent.connectors.length === 0 ? { empty: t("connectorsNone") } : {})}
+      >
+        <ItemList label={t("sections.connectors")} inset="flush">
           {agent.connectors.map((c) => (
             <ItemListItem
               key={c.id}
@@ -223,24 +218,108 @@ function AgentSections({ agent }: { agent: AdminAgentDetail }) {
             />
           ))}
         </ItemList>
-      </FormSection>
+      </ContentSection>
       {pending.length > 0 && (
-        <FormSection id="pending-connectors" title={t("sections.pending")} flush>
+        <ContentSection title={t("sections.pending")}>
           <ItemList label={t("sections.pending")} inset="flush">
             {pending.map((c) => (
               <ItemListItem key={c.key} title={c.label} />
             ))}
           </ItemList>
-        </FormSection>
+        </ContentSection>
       )}
-      <FormSection id="subagents" title={t("sections.subagents")}>
-        {subRows.length === 0 ? (
-          <Text tone="muted">{t("subagentsNone")}</Text>
-        ) : (
-          <KeyValue keyWidth="10ch" rows={subRows} />
-        )}
-      </FormSection>
-    </Stack>
+      <ContentSection
+        title={t("sections.subagents")}
+        {...(subRows.length === 0 ? { empty: t("subagentsNone") } : {})}
+      >
+        <KeyValue keyWidth="10ch" rows={subRows} />
+      </ContentSection>
+    </>
+  );
+}
+
+const INSTRUCTION_PREVIEW_LINES = 6;
+const INSTRUCTION_PREVIEW_CHARACTERS = 320;
+const SKILL_PREVIEW_COUNT = 8;
+
+function AgentInstructions({ text }: { text: string }) {
+  const t = useTranslations("adminItems.agents.detail");
+  const [expanded, setExpanded] = useState(false);
+  const preview = Array.from(text.split("\n", INSTRUCTION_PREVIEW_LINES).join("\n"))
+    .slice(0, INSTRUCTION_PREVIEW_CHARACTERS)
+    .join("")
+    .trimEnd();
+  const hasMore = preview !== text.trimEnd();
+  return (
+    <ContentSection
+      title={t("sections.instructions")}
+      {...(text.trim() === "" ? { empty: t("instructionsEmpty") } : {})}
+    >
+      <CodeBlock language="markdown" text={hasMore && !expanded ? `${preview}…` : text} />
+      {hasMore && (
+        <Stack direction="row">
+          <Button variant="ghost" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            {t(expanded ? "hideInstructions" : "showInstructions")}
+          </Button>
+        </Stack>
+      )}
+    </ContentSection>
+  );
+}
+
+function AgentSkills({
+  skills,
+  skillsOff,
+}: {
+  skills: AdminAgentDetail["skills"];
+  skillsOff: number;
+}) {
+  const t = useTranslations("adminItems.agents.detail");
+  const [expanded, setExpanded] = useState(false);
+  const organization = skills.filter((skill) => skill.scope === "org");
+  const own = skills.filter((skill) => skill.scope === "agent");
+  const groups = [
+    { scope: "org", all: organization, limit: SKILL_PREVIEW_COUNT },
+    { scope: "agent", all: own, limit: Math.max(0, SKILL_PREVIEW_COUNT - organization.length) },
+  ] as const;
+  const hidden = skills.length - SKILL_PREVIEW_COUNT;
+  return (
+    <ContentSection
+      title={t("sections.skills")}
+      count={skills.length}
+      actions={
+        <Text variant="small" tone="muted">
+          {t("skillsOff", { count: skillsOff })}
+        </Text>
+      }
+      {...(skills.length === 0 ? { empty: t("skillsNone") } : {})}
+    >
+      {groups
+        .filter(({ all }) => all.length > 0)
+        .map(({ scope, all, limit }) => (
+          <Subsection
+            key={scope}
+            title={t(`skillScope.${scope}`)}
+            count={all.length}
+            variant="divided"
+          >
+            <Stack direction="row" wrap>
+              {(expanded ? all : all.slice(0, limit)).map((skill) => (
+                <Badge key={skill.id} wrap>
+                  {skill.name}
+                </Badge>
+              ))}
+            </Stack>
+          </Subsection>
+        ))}
+      {hidden > 0 && (
+        <Stack direction="row">
+          <Button variant="ghost" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            {expanded ? t("showFewerSkills") : t("showMoreSkills", { count: hidden })}
+          </Button>
+        </Stack>
+      )}
+    </ContentSection>
   );
 }
 

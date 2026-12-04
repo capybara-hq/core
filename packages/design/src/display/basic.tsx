@@ -6,6 +6,7 @@ import { useDesignT } from "../provider";
 
 export function Badge({
   tone = "default",
+  wrap,
   children,
 }: {
   /**
@@ -13,10 +14,12 @@ export function Badge({
    * mark (a device that runs without a sandbox), the word in fail with no box.
    */
   tone?: "default" | "accent" | "warn" | "fail" | "count";
+  /** A long label in a wrapping collection can break within the available width. */
+  wrap?: boolean;
   children?: ReactNode;
 }) {
   return (
-    <span className="cb-badge" data-tone={tone}>
+    <span className="cb-badge" data-tone={tone} data-wrap={wrap ? "true" : undefined}>
       {children}
     </span>
   );

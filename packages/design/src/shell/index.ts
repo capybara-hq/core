@@ -17,6 +17,7 @@ export {
   type ConversationListProps,
 } from "./conversation-list";
 export { DecorationLayer } from "./decoration-layer";
+export { CompactFilters, WideFilters } from "./field-filters";
 export {
   backTarget,
   FloatingBar,

@@ -37,22 +37,33 @@ export function WideFilters({ filters }: { filters: ReactNode }) {
  * 600 (the template draws {@link WideFilters} there). `Body` draws it for a ListPage's filters;
  * a SettingsPage draws it in its content column, under the section's head.
  */
-export function CompactFilters({ filters, count }: { filters: ReactNode; count?: number }) {
+export function CompactFilters({
+  filters,
+  count,
+  inline = false,
+}: {
+  filters: ReactNode;
+  count?: number;
+  /** Place the button directly in an existing toolbar. */
+  inline?: boolean;
+}) {
   const t = useDesignT();
   const form = useClassForm();
   const [open, setOpen] = useState(false);
+  const button = (
+    <FilterButton {...(count !== undefined ? { count } : {})} onClick={() => setOpen(true)} />
+  );
   return (
     <>
       <ClassForms
         compact={
-          <div className="cb-body-tools" data-part="body-filter-tools">
-            <span className="cb-body-tool">
-              <FilterButton
-                {...(count !== undefined ? { count } : {})}
-                onClick={() => setOpen(true)}
-              />
-            </span>
-          </div>
+          inline ? (
+            button
+          ) : (
+            <div className="cb-body-tools" data-part="body-filter-tools">
+              <span className="cb-body-tool">{button}</span>
+            </div>
+          )
         }
         wide={null}
       />

@@ -6927,6 +6927,16 @@
           "endpoint": "Endpoint",
           "tools": "Tools"
         },
+        "toolsTable": {
+          "search": "Search tool name or identifier",
+          "name": "Tool name",
+          "identifier": "Identifier",
+          "status": "Status",
+          "policy": "Default policy",
+          "allStatuses": "All statuses",
+          "allPolicies": "All policies",
+          "noMatch": "No tools match the filters"
+        },
         "endpointEmpty": "No endpoint",
         "toolsNone": "This connector lists no tools",
         "toolStatus": {
@@ -6993,7 +7003,6 @@
           "fallback": "Fallback model",
           "effort": "Effort",
           "from": "From template",
-          "skillsOff": "Skills off",
           "versions": "Versions",
           "updated": "Updated",
           "created": "Created"
@@ -7008,6 +7017,11 @@
           "subagents": "Sub-agents",
           "pending": "Connectors to bind"
         },
+        "skillsOff": "Closed skills · {count}",
+        "showMoreSkills": "Show {count} more skills",
+        "showFewerSkills": "Show fewer skills",
+        "showInstructions": "Show full instructions",
+        "hideInstructions": "Show fewer instructions",
         "instructionsEmpty": "No instructions",
         "quickActionsEmpty": "No quick actions",
         "skillsNone": "No skills",
