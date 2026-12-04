@@ -11,6 +11,8 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { type HintPublisher, publishOrgAdminsInbox } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { StorageService } from "../storage/storage.service.js";
@@ -115,8 +117,10 @@ export class SkillChangesService {
     @Inject(OrgLock) private readonly orgLock: OrgLock,
     /** An approved version is an org skill version. */
     @Inject(SkillsService) private readonly skills: SkillsService,
+    /** A decision publishes `inbox` to the org's admins after the commit. */
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {
-    this.catalogDeps = { db, log, eventLog };
+    this.catalogDeps = { db, log, eventLog, hints };
   }
 
   /**
@@ -346,6 +350,7 @@ export class SkillChangesService {
       .where("org_id", "=", orgId)
       .returningAll()
       .executeTakeFirstOrThrow();
+    publishOrgAdminsInbox(this.hints, [orgId]);
     await audit(this.db.db, {
       actorAccountId: accountId,
       ...(actorTokenId !== undefined && { actorTokenId }),

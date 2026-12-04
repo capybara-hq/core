@@ -7,6 +7,7 @@ import {
   orgCapsTopic,
   orgRoleTopic,
   PLATFORM_ADMINS_TOPIC,
+  PLATFORM_CAPS_TOPIC,
   parseHint,
   roleTopicRoles,
   streamTopics,
@@ -67,6 +68,18 @@ describe("hint schema", () => {
     expect(warned).toEqual(["invalidation hint publish failed"]);
   });
 
+  it("publishes nothing and fails nothing without a bus (the Redis-free CLI)", async () => {
+    const warned: unknown[] = [];
+    const hints = new InvalidationHints(undefined, { warn: (m) => void warned.push(m) });
+    await expect(hints.publish([acctTopic("a1")], { kind: "inbox" })).resolves.toBeUndefined();
+    // outside a transaction the after-commit publish runs at once: still a no-op
+    expect(() => hints.publishAfterCommit([acctTopic("a1")], { kind: "inbox" })).not.toThrow();
+    // a bad hint is still a programming error, bus or not
+    const forged = { kind: "inbox", orgId: "o1" } as unknown as Hint;
+    expect(() => hints.publishAfterCommit([acctTopic("a1")], forged)).toThrow();
+    expect(warned).toEqual([]);
+  });
+
   it("frames a hint as event: hint with the kind only", () => {
     expect(hintFrame({ kind: "requests" })).toBe('event: hint\ndata: {"kind":"requests"}\n\n');
   });
@@ -77,6 +90,7 @@ describe("topic builders", () => {
     expect(acctTopic("acc_1")).toBe("acct.acc_1");
     expect(orgRoleTopic("org-1", "admin")).toBe("org-role.org-1.admin");
     expect(orgCapsTopic("org-1")).toBe("org-caps.org-1");
+    expect(PLATFORM_CAPS_TOPIC).toBe("platform-caps");
     expect(PLATFORM_ADMINS_TOPIC).toBe("platform-admins");
   });
 
@@ -105,11 +119,12 @@ describe("stream topics", () => {
     expect(streamTopics({ ...id, role: "guest" })).toEqual(["acct.a1"]);
   });
 
-  it("a member gets the member role topic and the caps topic", () => {
+  it("a member gets the member role topic and the org and platform caps topics", () => {
     expect(streamTopics({ ...id, role: "member" })).toEqual([
       "acct.a1",
       "org-role.o1.member",
       "org-caps.o1",
+      "platform-caps",
     ]);
   });
 
@@ -119,6 +134,7 @@ describe("stream topics", () => {
       "org-role.o1.member",
       "org-role.o1.admin",
       "org-caps.o1",
+      "platform-caps",
     ]);
     expect(streamTopics({ ...id, role: "owner" })).toEqual([
       "acct.a1",
@@ -126,6 +142,7 @@ describe("stream topics", () => {
       "org-role.o1.admin",
       "org-role.o1.owner",
       "org-caps.o1",
+      "platform-caps",
     ]);
   });
 

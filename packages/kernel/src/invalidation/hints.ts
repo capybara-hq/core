@@ -61,6 +61,13 @@ export function orgCapsTopic(orgId: string): InvalidationTopic {
 /** The topic of super admin streams. */
 export const PLATFORM_ADMINS_TOPIC = "platform-admins" as InvalidationTopic;
 
+/**
+ * The topic of deployment-wide capability changes with no affected-org set (a platform model
+ * disable, a platform skill or agent template scope change, a platform extension switch): every
+ * member-and-up stream of every org listens, as to its org's caps topic; guests do not.
+ */
+export const PLATFORM_CAPS_TOPIC = "platform-caps" as InvalidationTopic;
+
 /** The role topics a member with `role` listens to: every one at or below it (guest: none). */
 export function roleTopicRoles(role: OrgRole): TopicRole[] {
   return TOPIC_ROLES.filter((r) => roleAtLeast(role, r));
@@ -83,7 +90,7 @@ export function streamTopics(id: StreamIdentity): InvalidationTopic[] {
   if (!(ORG_ROLES as readonly string[]).includes(id.role)) throw new Error("invalid org role");
   const topics = [acctTopic(id.accountId)];
   for (const r of roleTopicRoles(id.role)) topics.push(orgRoleTopic(id.orgId, r));
-  if (roleAtLeast(id.role, "member")) topics.push(orgCapsTopic(id.orgId));
+  if (roleAtLeast(id.role, "member")) topics.push(orgCapsTopic(id.orgId), PLATFORM_CAPS_TOPIC);
   if (id.superAdmin) topics.push(PLATFORM_ADMINS_TOPIC);
   return topics;
 }

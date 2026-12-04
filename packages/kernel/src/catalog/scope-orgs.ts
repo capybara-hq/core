@@ -2,6 +2,7 @@ import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { audit } from "../identity/audit.js";
 import { notifyItemShared } from "../inbox/org-notices.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
 import { assertShareable, shareGate } from "./ownership.js";
 import { addNamedPluginOrg } from "./scope-writer.js";
 
@@ -16,6 +17,7 @@ import { addNamedPluginOrg } from "./scope-writer.js";
  */
 export async function addScopeOrg(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   actor: string | null,
   item: {
     id: string;
@@ -67,7 +69,7 @@ export async function addScopeOrg(
       ...(opts.requestId !== undefined && { requestId: opts.requestId }),
     },
   });
-  await notifyItemShared(db, item.owner_org_id, { kind: "plugin", id: item.id }, item.name, [
+  await notifyItemShared(db, hints, item.owner_org_id, { kind: "plugin", id: item.id }, item.name, [
     orgId,
   ]);
   return true;

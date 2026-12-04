@@ -13,6 +13,7 @@ import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { FileDeliveriesModule } from "../files/deliveries.module.js";
 import { LibraryReadModule } from "../files/library-read.module.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { ModelsModule } from "../models/models.module.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
 import { FileRefs } from "../platform/file-ref.js";
@@ -66,6 +67,8 @@ import { WatchedWaitsLock } from "./watched-waits-lock.js";
  */
 @Module({
   imports: [
+    // invalidation hints its writers publish after their commit
+    InvalidationHintsModule,
     PermissionCallGrantsModule,
     PermissionAuthorityModule,
     OperationAuthorityModule,

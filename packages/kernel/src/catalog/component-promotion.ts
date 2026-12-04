@@ -16,6 +16,8 @@ import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { StorageService } from "../storage/storage.service.js";
 import { putCatalogFiles } from "./catalog-items.js";
 import { platformSkillPrefix, uniqueVersionPrefix } from "./platform-components.js";
@@ -103,6 +105,7 @@ export class ComponentPromotion {
     /** Where files are read and written (the kernel's object storage). */
     @Inject(StorageService) private readonly files: StorageService,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -297,7 +300,7 @@ export class ComponentPromotion {
         .where("org_id", "=", row.orgId)
         .execute();
     }
-    await writeScope(this.db, {
+    await writeScope(this.db, this.hints, {
       kind: p.kind,
       id: p.platformId,
       scopeMode: "own",

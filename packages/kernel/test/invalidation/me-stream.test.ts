@@ -11,6 +11,7 @@ import {
   orgCapsTopic,
   orgRoleTopic,
   PLATFORM_ADMINS_TOPIC,
+  PLATFORM_CAPS_TOPIC,
 } from "../../src/invalidation/hints.js";
 import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
 import { MeStreams } from "../../src/invalidation/me-stream.js";
@@ -187,10 +188,11 @@ describe("me/stream: delivery and audience", () => {
       [orgRoleTopic(orgId, "admin"), "requests"],
       [orgRoleTopic(orgId, "owner"), "inbox"],
       [orgCapsTopic(orgId), "capabilities"],
+      [PLATFORM_CAPS_TOPIC, "capabilities"],
       [PLATFORM_ADMINS_TOPIC, "platform-inbox"],
     ];
     for (const [topic, kind] of topics) await hints.publish([topic], { kind });
-    await hintCount(s, topics.length, "six hints");
+    await hintCount(s, topics.length, "seven hints");
     expect(hintsIn(s.messages)).toEqual(topics.map(([, kind]) => kind));
     // only the kind travels: the frames carry nothing else
     for (const m of s.messages.filter((x) => x.event === "hint")) {
@@ -217,8 +219,9 @@ describe("me/stream: delivery and audience", () => {
     expect(hintsSince(s, from)).toEqual(["requests", "requests", "requests"]);
     await hints.publish([orgRoleTopic(orgId, "member")], { kind: "inbox" });
     await hints.publish([orgCapsTopic(orgId)], { kind: "capabilities" });
-    await hintCount(s, 5, "member and caps hints");
-    expect(hintsSince(s, from).slice(3)).toEqual(["inbox", "capabilities"]);
+    await hints.publish([PLATFORM_CAPS_TOPIC], { kind: "capabilities" });
+    await hintCount(s, 6, "member and caps hints");
+    expect(hintsSince(s, from).slice(3)).toEqual(["inbox", "capabilities", "capabilities"]);
   });
 
   it("a guest gets only its account topic", async () => {
@@ -231,7 +234,8 @@ describe("me/stream: delivery and audience", () => {
     await probe(s, orgRoleTopic(orgId, "member"), "inbox", me);
     await probe(s, orgRoleTopic(orgId, "admin"), "inbox", me);
     await probe(s, orgCapsTopic(orgId), "capabilities", me);
-    expect(hintsIn(s.messages)).toEqual(["requests", "requests", "requests"]);
+    await probe(s, PLATFORM_CAPS_TOPIC, "capabilities", me);
+    expect(hintsIn(s.messages)).toEqual(["requests", "requests", "requests", "requests"]);
     expect(await subscribers(orgCapsTopic(orgId))).toBe(0);
   });
 
@@ -393,8 +397,9 @@ describe("me/stream: recheck", () => {
     expect(hintsIn(s.messages)).toEqual(["capabilities", "inbox"]);
     await hints.publish([orgRoleTopic(orgId, "member")], { kind: "requests" });
     await hints.publish([orgCapsTopic(orgId)], { kind: "capabilities" });
-    await hintCount(s, 4, "member and caps hints after the upgrade");
-    expect(hintsIn(s.messages).slice(2)).toEqual(["requests", "capabilities"]);
+    await hints.publish([PLATFORM_CAPS_TOPIC], { kind: "capabilities" });
+    await hintCount(s, 5, "member and caps hints after the upgrade");
+    expect(hintsIn(s.messages).slice(2)).toEqual(["requests", "capabilities", "capabilities"]);
   });
 
   it("a member → admin upgrade adds the admin role topic and sends the refetch hints", async () => {

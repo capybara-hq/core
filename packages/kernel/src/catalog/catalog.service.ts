@@ -23,6 +23,8 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import type { OfficialPublisherProof } from "../packages/official-publisher.js";
 import { sameRepository } from "../packages/provenance.js";
@@ -359,6 +361,7 @@ export class CatalogService {
     @Inject(XactLock) private readonly xactLock: XactLock,
     @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(KernelEvents) private readonly events: KernelEvents,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   /** The kernel-schema handle of the current context (the transaction, else the pool). */
@@ -1008,9 +1011,9 @@ export class CatalogService {
     // new item, whose install switches them back on (`relinkDeletedItemConnectors`). The super
     // admin's delete locked their orgs first; an owner's delete or an org deletion removes an
     // item no other org uses (P3-19), so its connectors are the owner org's, already locked
-    await switchOffItemConnectors(t, itemId);
+    await switchOffItemConnectors(t, this.hints, itemId);
     // Pending requests for a deleted item are pointless: cancel them in the same transaction
-    await cancelPendingRequests(t, { itemId }, actor, "item_removed", opts);
+    await cancelPendingRequests(t, this.hints, { itemId }, actor, "item_removed", opts);
     await audit(t, {
       actorAccountId: actor,
       ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),

@@ -176,6 +176,8 @@ export function orgsFor(
       }),
     },
     { erasureIdentity: () => null },
+    // no invalidation hints from a hand-built service
+    { publishAfterCommit: () => undefined },
   );
 }
 
@@ -316,6 +318,8 @@ export function testOffboarding(
     (opts.log ?? quiet) as KernelLogger,
     ceilingWritesFor(db),
     orgLockFor(db),
+    // no invalidation hints from a hand-built service
+    { publishAfterCommit: () => undefined },
   );
 }
 
@@ -436,7 +440,9 @@ export function ceilingWritesOver(
   const outbox = new OutboxService(h.txHost, h.db, async () => {});
   const events = new EventLog(h.db, { publish: async () => {} }, quiet, outbox, h.txHost, NO_PUSH);
   return new PermissionCeilingWrites(
-    new PermissionTransitions(h.db, h.txHost, lock, events, outbox),
+    new PermissionTransitions(h.db, h.txHost, lock, events, outbox, {
+      publishAfterCommit: () => undefined,
+    }),
     h.db,
     h.txHost,
     lock,

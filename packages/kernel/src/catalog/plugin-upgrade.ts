@@ -31,6 +31,8 @@ import { KernelEvents } from "../infra/events/kernel-events.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import type { OfficialPublisherProof } from "../packages/official-publisher.js";
@@ -437,6 +439,7 @@ export class PlatformPluginUpdater {
     @Inject(PluginGuides) private readonly guides: Pick<PluginGuides, "templateGuideChanges">,
     /** Owes the template connector ensure of the orgs with a deferred connector (ruling R27). */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -978,7 +981,7 @@ export class PlatformPluginUpdater {
         .where("id", "=", c.id)
         .execute();
       // every org's pending enable requests that name it (target, subject or a follower's)
-      await reconcileEnableRequestsOf(t, { kind: c.kind, id: c.id }, null);
+      await reconcileEnableRequestsOf(t, this.hints, { kind: c.kind, id: c.id }, null);
     }
 
     // Pins of linked copies: moved to the plugin's version (spec §7.1)
@@ -1065,6 +1068,7 @@ export class PlatformPluginUpdater {
     if (diff.from !== null) {
       await notifySharedUpdate(
         t,
+        this.hints,
         { kind: "plugin", id: itemId },
         { name: diff.name, from: diff.from, to: diff.to.version },
       );

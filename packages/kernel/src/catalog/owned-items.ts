@@ -20,6 +20,8 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { SkillsService } from "../skills/skills.service.js";
@@ -140,6 +142,7 @@ export class OwnedItems {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(XactLock) private readonly xactLock: XactLock,
     @Inject(KernelEvents) private readonly events: KernelEvents,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -223,8 +226,8 @@ export class OwnedItems {
           .where("id", "=", c.id)
           .execute();
         if (!shareable) {
-          await narrowComponentOnUnshare(this.db, actor, c);
-          await reconcileEnableRequestsOf(this.db, { kind, id: c.id }, actor);
+          await narrowComponentOnUnshare(this.db, this.hints, actor, c);
+          await reconcileEnableRequestsOf(this.db, this.hints, { kind, id: c.id }, actor);
         }
       }
     }
@@ -557,7 +560,7 @@ export class OwnedItems {
     if (item.scope === "all") {
       // org-filter: deployment-wide rewrite of the transferred item's named list.
       await asPlatform("replace the transferred plugin's named scope", async () => {
-        await writeScope(t, {
+        await writeScope(t, this.hints, {
           kind: "plugin",
           id: item.id,
           scope: "named",
@@ -571,7 +574,7 @@ export class OwnedItems {
         .where("org_id", "=", owner)
         .execute();
       // the former owner's named entry went: its pending enable requests are checked again
-      await reconcileEnableRequestsOf(t, { kind: "plugin", id: item.id }, actor);
+      await reconcileEnableRequestsOf(t, this.hints, { kind: "plugin", id: item.id }, actor);
     }
     await t
       .deleteFrom("catalog_item_org_switches")
@@ -618,7 +621,7 @@ export class OwnedItems {
       .select(["id", "name"])
       .where("id", "=", owner)
       .executeTakeFirst();
-    await addPlatformNotice(t, "ownership_transferred", {
+    await addPlatformNotice(t, this.hints, "ownership_transferred", {
       ref,
       name: item.name,
       fromOrg: from ?? { id: owner, name: owner },
@@ -768,7 +771,7 @@ export class OwnedItems {
       .select(["id", "name"])
       .where("id", "=", owner)
       .executeTakeFirst();
-    await addPlatformNotice(t, "ownership_transferred", {
+    await addPlatformNotice(t, this.hints, "ownership_transferred", {
       ref,
       name: c.name,
       fromOrg: from ?? { id: owner, name: owner },
@@ -825,7 +828,7 @@ export class OwnedItems {
   ): Promise<void> {
     // org-filter: deployment-wide rewrite of the transferred component's named list.
     await asPlatform("replace the transferred component's named scope", () =>
-      writeScope(this.db, { kind, id, scopeMode: "own", scope: "named", orgs }),
+      writeScope(this.db, this.hints, { kind, id, scopeMode: "own", scope: "named", orgs }),
     );
   }
 

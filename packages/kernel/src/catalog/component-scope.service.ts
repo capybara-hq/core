@@ -12,6 +12,8 @@ import { notifyItemShared } from "../inbox/org-notices.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import type { OrgAction, OrgRole } from "../orgs/roles.js";
 import { type ThemeSwatch, themeDefinitions, themeSwatches } from "../themes/theme-state.js";
@@ -418,6 +420,7 @@ export class ComponentScopeService {
     @Inject(PluginGuides) private readonly guides: Pick<PluginGuides, "templateGuides">,
     /** A connector template switched on where its plugin is installed gets its connector. */
     @Inject(PluginInstaller) private readonly installer: PluginInstaller,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -1103,7 +1106,14 @@ export class ComponentScopeService {
             if (t.scopeMode === "own" && kind !== "connector_template" && kind !== "theme") {
               const shared = newlySharedWith(before, t);
               if (shared === "all_orgs" || shared.length > 0) {
-                await notifyItemShared(this.db, c.ownerOrgId, { kind, id }, c.name, shared);
+                await notifyItemShared(
+                  this.db,
+                  this.hints,
+                  c.ownerOrgId,
+                  { kind, id },
+                  c.name,
+                  shared,
+                );
               }
             }
             await audit(this.db, {

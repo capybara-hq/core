@@ -8,6 +8,7 @@ import {
   type InvalidationTopic,
   orgCapsTopic,
   orgRoleTopic,
+  PLATFORM_CAPS_TOPIC,
 } from "../../src/invalidation/hints.js";
 import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
 import { MeStreamAccess, MeStreams } from "../../src/invalidation/me-stream.js";
@@ -141,10 +142,12 @@ describe("me/stream (two replicas)", () => {
     });
     await hintsA.publish([orgRoleTopic(orgId, "owner")], { kind: "requests" });
     await hintsA.publish([orgCapsTopic(orgId)], { kind: "capabilities" });
-    await s.until((m) => hintsIn(m).length >= 3, 10_000, "three hints from replica A");
+    await hintsA.publish([PLATFORM_CAPS_TOPIC], { kind: "capabilities" });
+    await s.until((m) => hintsIn(m).length >= 4, 10_000, "four hints from replica A");
     expect(hintsIn(s.messages)).toEqual([
       '{"kind":"inbox"}',
       '{"kind":"requests"}',
+      '{"kind":"capabilities"}',
       '{"kind":"capabilities"}',
     ]);
   });

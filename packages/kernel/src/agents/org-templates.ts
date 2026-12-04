@@ -22,6 +22,8 @@ import { notifySharedUpdate } from "../inbox/org-notices.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import {
   builtinSkillIds,
@@ -754,6 +756,7 @@ export class OrgAgentTemplates {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** The extension tools loaded here (a wholly turned-off extension saved as its tool keys). */
     @Inject(ToolRegistry) private readonly tools: Pick<ToolRegistry, "extensionToolSpecs">,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -1013,6 +1016,7 @@ export class OrgAgentTemplates {
       .execute();
     await notifySharedUpdate(
       t,
+      this.hints,
       { kind: "agent_template", id: row.link },
       { name: row.name, from: String(p.current_version), to: String(to) },
     );

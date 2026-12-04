@@ -21,6 +21,8 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_BUS, KERNEL_LOGGER, KEYRING } from "../infra/tokens.js";
+import { PLATFORM_CAPS_TOPIC } from "../invalidation/hints.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { KERNEL_APP_OPTIONS } from "../lifecycle/tokens.js";
 import type { KernelLogger } from "../log.js";
 import type { PublishBus } from "./admin-view.js";
@@ -182,6 +184,8 @@ export class ExtensionDeploymentConfigService {
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     @Inject(KERNEL_APP_OPTIONS) options: Pick<KernelAppOptions, "env" | "extensionConfigSources">,
     @Inject(ExtensionDisplayNames) private readonly displayNames: ExtensionDisplayNames,
+    /** A saved or cleared config publishes `platform-caps` after it applied here. */
+    @Inject(InvalidationHints) private readonly hints: Pick<InvalidationHints, "publish">,
   ) {
     const env = options.env ?? process.env;
     this.sources =
@@ -332,6 +336,9 @@ export class ExtensionDeploymentConfigService {
             err,
           });
         }
+        // the config may move whether orgs can call the extension (needs config): every org's
+        // members refetch (already after the commit)
+        await this.hints.publish([PLATFORM_CAPS_TOPIC], { kind: "capabilities" });
       };
       // Inside a caller's transaction (a Platform write applying the person's sealed values) the
       // save is not committed yet: replicas re-read only after the commit
@@ -437,6 +444,7 @@ export class ExtensionDeploymentConfigService {
           err,
         });
       }
+      await this.hints.publish([PLATFORM_CAPS_TOPIC], { kind: "capabilities" });
     });
   }
 

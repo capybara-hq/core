@@ -18,6 +18,8 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { deletePushRegistrationsForSessions } from "../push/registration-cleanup.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
@@ -134,6 +136,7 @@ export class Offboarding {
     @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
     @Inject(OrgLock) private readonly orgLock: Pick<OrgLock, "lockForRemoval">,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   /**
@@ -328,6 +331,7 @@ export class Offboarding {
     // their connector setup requests follow them to the org owner (ruling P4-T6-4)
     await retargetSetupRequests(
       this.db.db,
+      this.hints,
       agents.map((a) => a.id),
       owner.account_id,
     );

@@ -15,6 +15,9 @@ import { isExtensionEnabled } from "../extensions/enabled.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { type HintPublisher, publishAccountInbox } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { PushOwed, PushOwedModule } from "../push/push-owed.js";
 import { pluginDisplayNames } from "../tools/display-names.js";
 import { INBOX_ITEMS_BACKEND } from "./token.js";
@@ -96,6 +99,8 @@ export class InboxItemsService {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(PushOwed) private readonly push: Pick<PushOwed, "oweInboxItem">,
+    /** Every write publishes `inbox` to the item's person after the commit. */
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   /**
@@ -170,6 +175,7 @@ export class InboxItemsService {
     // the conflicting item may close between the insert and the read: then the insert runs again
     for (let attempt = 0; attempt < 2; attempt++) {
       if ((await insert()) !== undefined) {
+        publishAccountInbox(this.hints, [p.accountId]);
         if (!opts.resolved) await this.push.oweInboxItem(id, p.orgId);
         return { itemId: id };
       }
@@ -233,7 +239,7 @@ export class InboxItemsService {
     accountId: string,
     postKey: string,
   ): Promise<void> {
-    await this.kdb.db
+    const r = await this.kdb.db
       .updateTable("inbox_items")
       .set({ state: "resolved", resolved_at: sql<Date>`now()` })
       .where("org_id", "=", orgId)
@@ -242,7 +248,8 @@ export class InboxItemsService {
       .where("plugin", "=", plugin)
       .where("dedupe_key", "=", postKey)
       .where("state", "=", "open")
-      .execute();
+      .executeTakeFirst();
+    if (r.numUpdatedRows > 0n) publishAccountInbox(this.hints, [accountId]);
   }
 
   /** The open items of (org, account, source, plugin) with `dedupe`, closed as `expired`. */
@@ -287,7 +294,7 @@ export class InboxItemsService {
    */
   @Transactional()
   async resolveKernelItem(orgId: string, accountId: string, dedupeKey: string): Promise<void> {
-    await this.kdb.db
+    const r = await this.kdb.db
       .updateTable("inbox_items")
       .set({ state: "resolved", resolved_at: sql<Date>`now()` })
       .where("org_id", "=", orgId)
@@ -296,7 +303,8 @@ export class InboxItemsService {
       .where("plugin", "is", null)
       .where("dedupe_key", "=", dedupeKey)
       .where("state", "=", "open")
-      .execute();
+      .executeTakeFirst();
+    if (r.numUpdatedRows > 0n) publishAccountInbox(this.hints, [accountId]);
   }
 
   /**
@@ -305,7 +313,7 @@ export class InboxItemsService {
    */
   @Transactional()
   async resolveKernelItems(orgId: string, accountId: string, prefix: string): Promise<void> {
-    await this.kdb.db
+    const r = await this.kdb.db
       .updateTable("inbox_items")
       .set({ state: "resolved", resolved_at: sql<Date>`now()` })
       .where("org_id", "=", orgId)
@@ -314,7 +322,8 @@ export class InboxItemsService {
       .where("plugin", "is", null)
       .where(sql<boolean>`starts_with(dedupe_key, ${prefix})`)
       .where("state", "=", "open")
-      .execute();
+      .executeTakeFirst();
+    if (r.numUpdatedRows > 0n) publishAccountInbox(this.hints, [accountId]);
   }
 
   /** Marks an open item resolved; whether it was open. */
@@ -326,8 +335,11 @@ export class InboxItemsService {
       .where("org_id", "=", orgId)
       .where("id", "=", itemId)
       .where("state", "=", "open")
+      .returning("account_id")
       .executeTakeFirst();
-    return r.numUpdatedRows > 0n;
+    if (r === undefined) return false;
+    publishAccountInbox(this.hints, [r.account_id]);
+    return true;
   }
 
   /** The open, unexpired item `itemId` of `accountId` in `orgId`, or `inbox.item_not_found`. */
@@ -424,7 +436,7 @@ export class InboxItemsService {
  * use) reach it without a module cycle.
  */
 @Module({
-  imports: [PushOwedModule],
+  imports: [PushOwedModule, InvalidationHintsModule],
   providers: [InboxItemsService, { provide: INBOX_ITEMS_BACKEND, useExisting: InboxItemsService }],
   exports: [InboxItemsService, INBOX_ITEMS_BACKEND],
 })

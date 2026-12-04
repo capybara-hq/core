@@ -24,6 +24,9 @@ import { TransactionHost } from "../../infra/database/transaction-host.js";
 import { Transactional } from "../../infra/database/transactional.decorator.js";
 import { OutboxService } from "../../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../../infra/tokens.js";
+import { type HintPublisher, publishAccountInbox } from "../../invalidation/audiences.js";
+import { InvalidationHints } from "../../invalidation/invalidation-hints.js";
+import { InvalidationHintsModule } from "../../invalidation/invalidation-hints.module.js";
 import type { KernelLogger } from "../../log.js";
 import { roleAtLeast } from "../../orgs/roles.js";
 import { pluginDisplayNames } from "../../tools/display-names.js";
@@ -159,6 +162,8 @@ const webLink = (url: string | undefined): string | undefined => {
 @Injectable()
 export class AcceptanceService {
   constructor(
+    /** Offers publish `inbox` to their person after the commit. */
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
@@ -456,6 +461,8 @@ export class AcceptanceService {
       .returning("id")
       .executeTakeFirst();
     if (row === undefined) return;
+    // the offer lists in its person's inbox
+    publishAccountInbox(this.hints, [audience.accountId]);
     const [names, agentName] = await Promise.all([
       pluginDisplayNames(db, [ev.plugin]),
       this.agentName(orgId, audience.agentId),
@@ -787,6 +794,7 @@ export class AcceptanceService {
       .where("org_id", "=", orgId)
       .where("id", "=", offerId)
       .execute();
+    publishAccountInbox(this.hints, [accountId]);
     if (offer.inbox_item_id !== null) await this.inbox.close(orgId, offer.inbox_item_id);
     await audit(db, {
       actorAccountId: accountId,
@@ -825,6 +833,7 @@ export class AcceptanceService {
       .where("org_id", "=", orgId)
       .where("id", "=", offerId)
       .execute();
+    publishAccountInbox(this.hints, [accountId]);
     if (offer.inbox_item_id !== null) await this.inbox.close(orgId, offer.inbox_item_id);
     await audit(db, {
       actorAccountId: accountId,
@@ -911,6 +920,7 @@ export class AcceptanceService {
       .returning(["event_id", "account_id", "agent_id", "inbox_item_id"])
       .executeTakeFirst();
     if (row === undefined) return false;
+    publishAccountInbox(this.hints, [row.account_id]);
     if (row.inbox_item_id !== null) await this.inbox.close(orgId, row.inbox_item_id);
     const ev = await db
       .selectFrom("trigger_events")
@@ -978,7 +988,13 @@ export class AcceptanceService {
  * acceptance routes, the inbox and the Platform operations (API) read and decide through it.
  */
 @Module({
-  imports: [ExtensionsModule, AgentLookupModule, InboxItemsModule],
+  imports: [
+    // invalidation hints its writers publish after their commit
+    InvalidationHintsModule,
+    ExtensionsModule,
+    AgentLookupModule,
+    InboxItemsModule,
+  ],
   providers: [AcceptanceService],
   exports: [AcceptanceService],
 })

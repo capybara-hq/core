@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import { AutomationsModule } from "../automations/automations.module.js";
 import { CatalogModule } from "../catalog/catalog.module.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { SkillsModule } from "../skills/skills.module.js";
 import { ToolsModule } from "../tools/tools.module.js";
 import { UiModule } from "../ui/ui.module.js";
@@ -16,6 +17,8 @@ import { PlatformInboxService } from "./platform-inbox.service.js";
  */
 @Module({
   imports: [
+    // the notice dismissals publish invalidation hints after their commit
+    InvalidationHintsModule,
     ToolsModule,
     SkillsModule,
     CatalogModule,

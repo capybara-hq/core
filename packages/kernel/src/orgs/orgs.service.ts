@@ -24,6 +24,8 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { STOP_DELETED_ORG_JOB, type StopDeletedOrgData } from "../runtime/run-deletion.js";
 import { USAGE_REPORT_QUEUE } from "../runtime/usage-report-jobs.js";
@@ -115,6 +117,7 @@ export class OrgsService {
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
     @Inject(ErasureRequests) private readonly erasure: Pick<ErasureRequests, "enqueue">,
     @Inject(StorageService) private readonly storage: Pick<StorageService, "erasureIdentity">,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   /**
@@ -354,6 +357,7 @@ export class OrgsService {
     // pending catalog requests (including those passed to super admins) are cancelled too
     await cancelPendingRequests(
       this.db.db,
+      this.hints,
       { orgId },
       actor.id,
       "org_deleted",

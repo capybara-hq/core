@@ -6,6 +6,7 @@
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { audit } from "../identity/audit.js";
 import { asPlatform } from "../infra/database/org-scope.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
 import {
   type ComponentRow,
   componentOn,
@@ -30,6 +31,7 @@ async function liveOrgIds(db: KernelSchemaDb): Promise<string[]> {
  */
 export async function narrowItemOnUnshare(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   actor: string | null,
   item: { id: string; name: string; scope: PluginScope; owner_org_id: string | null },
 ): Promise<boolean> {
@@ -58,7 +60,7 @@ export async function narrowItemOnUnshare(
           ...[...installs, ...switches].map((r) => r.org_id).filter((o) => live.has(o)),
         ]),
       ].sort();
-      await writeScope(db, { kind: "plugin", id: item.id, scope: "named", orgs: kept });
+      await writeScope(db, hints, { kind: "plugin", id: item.id, scope: "named", orgs: kept });
       return kept;
     },
   );
@@ -83,6 +85,7 @@ export async function narrowItemOnUnshare(
  */
 export async function narrowComponentOnUnshare(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   actor: string | null,
   c: ComponentRow,
 ): Promise<boolean> {
@@ -102,7 +105,7 @@ export async function narrowComponentOnUnshare(
         ),
       );
       const kept = [...new Set([ownerOrgId, ...on])].sort();
-      await writeScope(db, {
+      await writeScope(db, hints, {
         kind: c.kind,
         id: c.id,
         scopeMode: "own",
