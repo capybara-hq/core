@@ -100,11 +100,16 @@ export async function withExtensionCredential<T>(
   }
 }
 
-/** One node-postgres pool of a credential; `retire` resolves `retired` when a newer one replaces it. */
+/**
+ * One node-postgres pool of a credential. `retire` (a newer credential replaced it, or the pool
+ * ends) wakes the waits registered in `waiters`; each wait removes its own callback when it
+ * settles, so nothing accumulates between rotations.
+ */
 interface CredentialPool {
   connection: ExtensionDbConnection;
   pool: pg.Pool;
-  retired: Promise<void>;
+  retired: boolean;
+  waiters: Set<() => void>;
   retire(): void;
 }
 
@@ -177,16 +182,24 @@ export class RotatingExtensionPool implements ExtensionDbPoolControl {
   }
 
   private open(connection: ExtensionDbConnection): CredentialPool {
-    let retire = () => {};
-    const retired = new Promise<void>((resolve) => {
-      retire = resolve;
-    });
-    return {
+    const entry: CredentialPool = {
       connection,
       pool: createPgPool(connection.url, this.max, this.onError, this.opts),
-      retired,
-      retire,
+      retired: false,
+      waiters: new Set(),
+      retire() {
+        entry.retired = true;
+        const waiters = [...entry.waiters];
+        entry.waiters.clear();
+        for (const wake of waiters) wake();
+      },
     };
+    return entry;
+  }
+
+  /** Tests only: waits registered on the current credential's pool (0 when none is pending). */
+  get pendingWaits(): number {
+    return this.current.waiters.size;
   }
 
   /**
@@ -197,10 +210,18 @@ export class RotatingExtensionPool implements ExtensionDbPoolControl {
   private async checkout(retried = false): Promise<pg.PoolClient> {
     const entry = this.current;
     const connecting = entry.pool.connect();
-    const outcome = await Promise.race([
-      connecting.then((client) => ({ client })),
-      entry.retired.then(() => undefined),
-    ]);
+    let wake = () => {};
+    const retired = new Promise<undefined>((resolve) => {
+      wake = () => resolve(undefined);
+    });
+    if (entry.retired) wake();
+    else entry.waiters.add(wake);
+    let outcome: { client: pg.PoolClient } | undefined;
+    try {
+      outcome = await Promise.race([connecting.then((client) => ({ client })), retired]);
+    } finally {
+      entry.waiters.delete(wake);
+    }
     if (outcome === undefined) {
       connecting.then(
         (late) => late.release(true),

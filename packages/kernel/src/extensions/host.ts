@@ -431,11 +431,6 @@ function warnPending(log: KernelDeps["log"], p: PendingExtension): void {
 }
 
 /**
- * 跑单个插件的迁移（`migrationsDir` 为迁移目录的绝对路径；没有迁移时为 undefined）；返回已应用的文件，
- * 无迁移时返回 undefined。迁移器在会话上持有按 schema 的咨询锁：多副本同时启动时只有一个在执行，其余等它结束后
- * 发现都已应用。
- */
-/**
  * The identity of a host built without dependency injection: single mode as configured. Split
  * mode needs the kernel's sealed logins (`ConfiguredExtensionDbIdentity`), so it fails here.
  */
@@ -448,6 +443,12 @@ function singleModeIdentity(db: KernelConfig["db"]): ExtensionDbIdentity {
   return extensionDbIdentity(db);
 }
 
+/**
+ * Runs one extension's migrations (`migrationsDir` is the absolute migrations directory, undefined
+ * when there are none) and returns the applied files, or undefined without migrations. The
+ * migrator holds a per-schema advisory lock on its session: when several replicas start at once,
+ * one runs them and the others then find them all applied.
+ */
 async function migratePlugin(
   connection: ExtensionDbConnection,
   manifest: ExtensionManifest,

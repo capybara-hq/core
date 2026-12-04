@@ -25,6 +25,7 @@ import {
 } from "../../src/db/extension-db.js";
 import {
   type ExtensionDbPoolControl,
+  RotatingExtensionPool,
   withExtensionCredential,
 } from "../../src/db/extension-db-pool.js";
 import { ensureLocalExtensionHandoff } from "../../src/db/extension-handoff-schema.js";
@@ -1174,6 +1175,34 @@ describe.each(["pgvector/pgvector:pg17"])("extension database on %s", (image) =>
     }
   });
 
+  it("keeps no wait registered after checkouts that never see a rotation", async () => {
+    const name = "model-fake";
+    const identity = dedicated();
+    const controls: ExtensionDbPoolControl[] = [];
+    const pool = extensionDbPool(
+      await identity.resolve(name),
+      name,
+      { rls: "off", extensionPoolMax: 2 },
+      undefined,
+      {
+        candidates: () => identity.candidates(name),
+        track: (control) => {
+          controls.push(control);
+          return () => {};
+        },
+      },
+    );
+    try {
+      for (let i = 0; i < 50; i++) await sql`select 1`.execute(pool);
+      await Promise.all(Array.from({ length: 50 }, () => sql`select 1`.execute(pool)));
+      const [control] = controls;
+      if (!(control instanceof RotatingExtensionPool)) throw new Error("No tracked pool");
+      expect(control.pendingWaits).toBe(0);
+    } finally {
+      await pool.destroy();
+    }
+  });
+
   it("serves a request queued on a retired pool from the new one without the connect timeout", async () => {
     const name = "model-fake";
     const identity = dedicated();
@@ -1198,6 +1227,9 @@ describe.each(["pgvector/pgvector:pg17"])("extension database on %s", (image) =>
       // the only connection is checked out, so the next request waits in the old pool's queue
       const held = await pool.startTransaction().execute();
       const queued = sql<{ login: string }>`select current_user as login`.execute(pool);
+      const [control] = controls;
+      if (!(control instanceof RotatingExtensionPool)) throw new Error("No tracked pool");
+      await expect.poll(() => control.pendingWaits).toBe(1);
       const next = generateExtensionDbPassword();
       await sql`alter role ${sql.id(login)} password ${sql.lit(next)}`.execute(admin);
       await stage(name, next, (first.revision ?? 1) + 1);
@@ -1205,6 +1237,7 @@ describe.each(["pgvector/pgvector:pg17"])("extension database on %s", (image) =>
       await controls[0]?.refresh((first.revision ?? 1) + 1);
       expect((await queued).rows).toEqual([{ login }]);
       expect(Date.now() - started).toBeLessThan(15_000);
+      expect(control.pendingWaits).toBe(0);
       // the session checked out before the swap still finishes on the old password
       expect((await sql<{ one: number }>`select 1 as one`.execute(held)).rows).toEqual([
         { one: 1 },
