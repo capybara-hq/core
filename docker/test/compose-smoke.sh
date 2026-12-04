@@ -123,12 +123,20 @@ for (const role of ["api", "worker", "gateway"]) {
 console.log(`${on("frontend")} | ${on("objectstore")} | ${on("devices")} | ${nets(cfg.services.web).join(",")} | ${on("sandbox")}`);
 ' "$TMP/config.json")"
 [ "$NETS" = "api web | seaweedfs-s3 web | gateway web | devices,frontend,objectstore | api gateway sandbox-proxy worker" ] || fail "networks: $NETS"
-CAPYBARA_EXTENSION_GUARD_DIGEST="$(printf '%064d' 1)" \
-CAPYBARA_EXTENSION_ENGINE_SOCKET_GID=999 \
-CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID="sha256:$(printf '%064d' 0)" \
-CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY=/opt/capybara/isolation \
-CAPYBARA_EXTENSION_ENGINE_SOCKET=/run/capybara-extension-docker/docker.sock \
-dc -f "$ROOT/docker/compose.extension-isolation.yaml" --profile extension-isolation config --format json > "$TMP/isolation-config.json"
+(
+  export CAPYBARA_EXTENSION_ENGINE_SOCKET_GID=999
+  export CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID="sha256:$(printf '%064d' 0)"
+  export CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY=/opt/capybara/isolation
+  export CAPYBARA_EXTENSION_ENGINE_SOCKET=/run/capybara-extension-docker/docker.sock
+  overlay="$ROOT/docker/compose.extension-isolation.yaml"
+  if CAPYBARA_EXTENSION_GUARD_DIGEST= dc -f "$overlay" config --quiet 2>"$TMP/isolation-no-digest.log"; then
+    fail "extension-isolation accepted an empty guard image digest"
+  fi
+  grep -q 'CAPYBARA_EXTENSION_GUARD_DIGEST' "$TMP/isolation-no-digest.log" ||
+    fail "extension-isolation did not report the missing guard image digest"
+  CAPYBARA_EXTENSION_GUARD_DIGEST="$(printf '%064d' 1)" \
+    dc -f "$overlay" --profile extension-isolation config --format json >"$TMP/isolation-config.json"
+)
 # The guard is on an isolated backend network. Only it receives the extension Engine socket.
 node -e '
 const assert = require("node:assert/strict");

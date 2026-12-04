@@ -59,8 +59,14 @@ it("launches only sealed extension binds and refuses unrelated requests through 
     ["d".repeat(64), "capybara-api"],
     ["e".repeat(64), "capybara-device-probe"],
   ]);
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  let signalOccupied!: () => void;
+  let releaseLaunches!: () => void;
+  const bothOccupied = new Promise<void>((resolve) => {
+    signalOccupied = resolve;
+  });
+  const holdLaunches = new Promise<void>((resolve) => {
+    releaseLaunches = resolve;
+  });
   let heldLaunches = 0;
   const daemon = createServer(async (req, res) => {
     const route = req.url ?? "";
@@ -77,8 +83,8 @@ it("launches only sealed extension binds and refuses unrelated requests through 
       await symlink(sentinel, stageLane);
       res.writeHead(201).end(JSON.stringify({ Id: id }));
     } else if (route.startsWith("/v1.44/containers/create?name=capybara-extension-")) {
-      if (++heldLaunches === 2) entered.resolve();
-      await release.promise;
+      if (++heldLaunches === 2) signalOccupied();
+      await holdLaunches;
       res.writeHead(409).end();
     } else if (route.endsWith("/json") && route.includes("/containers/")) {
       const key = route.split("/")[3] ?? "";
@@ -347,14 +353,19 @@ it("launches only sealed extension binds and refuses unrelated requests through 
       );
     const occupied = names.slice(0, 2).map(sendLaunch);
     try {
-      await entered.promise;
+      await Promise.race([
+        bothOccupied,
+        Promise.race(occupied).then((response) => {
+          throw new Error(`A launch returned ${response.status} before both slots were occupied`);
+        }),
+      ]);
       expect((await sendLaunch(names[2] ?? "")).status).toBe(503);
     } finally {
-      release.resolve();
+      releaseLaunches();
       await Promise.all(occupied);
     }
   } finally {
-    release.resolve();
+    releaseLaunches();
     await proxy?.stop();
     await Promise.all(
       [daemon, guard, gate].map(
