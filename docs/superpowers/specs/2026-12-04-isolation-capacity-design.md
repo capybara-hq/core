@@ -37,6 +37,39 @@ replica, and a replica can serve at most 32 concurrent isolated calls per extens
 | Quota scope | one `IsolatedExtensionQuota` per extension per replica, all constants | `packages/kernel/src/extensions/host.ts:2516-2520` |
 | Trusted extension pool | 2 connections per extension login | `packages/kernel/src/config/schema.ts:464` |
 
+### Required change: grant epoch
+
+This one is a correctness defect, not a capacity tuning. The isolated grant cache trusts a
+successful check for `GRANT_TTL_MS` = 60 s (`authorization.ts:80`, applied at `:218`). Only a
+received catalog hint shortens that. A replica that misses the hint keeps admitting calls for
+up to 60 s after a revocation, which breaks #1373's bound of 5 seconds after commit with a missed
+notification.
+
+Required change to `packages/kernel/src/extensions/isolated/authorization.ts`:
+
+- Add a deployment **grant epoch**: one row in a kernel table (`extension_grant_epoch`, no
+  `org_id`), incremented in the same transaction as every revocation, partial revocation,
+  revision retirement and org disable that affects an extension grant. The commit hint names the
+  affected scope, as today.
+- Each replica reads the epoch from PostgreSQL once per second. That is a single-row primary-key
+  read per replica, under `asPlatform`, with a `// org-filter: deployment-wide` marker. Reading
+  PostgreSQL, not a Redis mirror, means a lost hint or a lost Redis write cannot hide a
+  revocation. When the epoch changes, the replica fences the scopes named by a received hint,
+  or every cached entry if it got no hint for that epoch, and requires a fresh decision before
+  the next admission.
+- A cached grant is valid only while the replica's last successful epoch read is younger than
+  `grantEpochMaxAgeMs` (default 3 s). If epoch reads fail for longer, the replica refuses
+  admissions that rely on cached grants (fail closed) until it reads the epoch again.
+- `GRANT_TTL_MS` goes away. A periodic full revalidation (default every 5 min) stays as a
+  backstop against epoch bookkeeping bugs, not as the revocation path.
+- Test: a dual-replica container test drops the hint on the sibling, revokes, and asserts
+  refusal there within 5 s, while an unaffected org keeps serving.
+
+This lands in roadmap step C1, independent of the capacity work, and before #1373's enforcement
+cutover relies on the 5 s bound.
+
+### Configuration and measured overhead
+
 None of these limits is configurable (`extensionHost.isolation` at `schema.ts:554` carries only
 the Engine URL, image, socket directory and PostgreSQL socket).
 
@@ -154,8 +187,7 @@ test orgs, so a deployment with many small orgs does not pay a warm floor per or
 Eligibility for pooling is computed by the kernel, never declared by the plugin. The revision
 must be platform-owned, approved at platform scope, have no raw-secret-read permission and no
 `execution.full-access`. An ineligible revision always gets dedicated groups, whatever the
-setting. Org-owned revisions are never pooled. That rule is already the #1373 rule for the
-future SaaS profile, and this spec applies it in every profile.
+setting. Org-owned revisions are never pooled.
 
 Tenancy stays correct in each option:
 
@@ -341,8 +373,7 @@ eligibility already limits pooling to platform-scope custodians.
 
 ### Redis
 
-Isolation adds very little per call: grant epoch reads (one `GET` per replica per second, §5),
-lane demand records (in PostgreSQL, not Redis), a pub/sub channel for capacity and grant hints,
+Isolation adds very little per call: lane demand records (in PostgreSQL, not Redis), a pub/sub channel for capacity and grant hints,
 and per-replica metering flushes (§7). Broker `kv`, `bus`, `queue` and `lock` calls make the
 same Redis calls as in process. At the reference load that is roughly 1,800 broker callbacks/s,
 of which about half touch Redis, well within one Valkey primary.
@@ -380,12 +411,10 @@ take the traffic through ordinary load balancing.
   a lane ends its pinned work with a typed error. Connectors then reopen under the existing
   single `onUnauthorized`-style retry rules, channels reconnect under the lease, and a model
   stream is a provider failure with no RPC-level replay.
-- **Grant cache scale.** Change the cache (`authorization.ts:79-81`) to a per-replica LRU keyed
-  `(revision, mode, org)` with capacity `grantCacheEntries` (default 10,000, about 2 MiB).
-  Replace the 60 s TTL, which exceeds #1373's 5 s bound, with a **grant epoch**: one
-  deployment counter bumped in the revoking transaction and mirrored to Redis after commit.
-  Each replica reads it once per second and, on a change, revalidates the entries named by the
-  hint, or all entries if the hint was lost. Cold reads stay coalesced per key, as today.
+- **Grant cache: required change to `authorization.ts`.** See "Required change: grant epoch"
+  above. In addition, the cache becomes a per-replica LRU keyed `(revision, mode, org)` with
+  capacity `grantCacheEntries` (default 10,000, about 2 MiB), replacing the 128-org cap per
+  instance. Cold reads stay coalesced per key, as today.
 - **Revocation fan-out.** One hint per revocation. Each replica scans only its own lane groups
   (tens of lanes) and fences the affected invocations and multiplexer leases. In a pooled group
   a revoked org is fenced while the process keeps serving others. Revoking or replacing the
@@ -502,15 +531,16 @@ This slots into #1373's roadmap. Capacity work lands before or with step 4.
 
 | Order | Capacity deliverable | #1373 step |
 | --- | --- | --- |
-| C1 | `extensionHost.capacity` config and presets, metrics, usage counters, the grant epoch replacing the 60 s TTL, the `ci` harness profile with today's limits as its baseline | With step 1 |
+| C1 | **Required:** the grant epoch in `authorization.ts`, replacing the 60 s TTL so revocation meets #1373's 5 s bound, with its dual-replica test. Also `extensionHost.capacity` config and presets, metrics, usage counters, and the `ci` harness profile with today's limits as its baseline | With step 1 |
 | C2 | Lane groups with role per invocation, lane classes, hierarchical fair queuing, scale up and down, prewarm and demand record, per-lane Unix socket transport, class-sized frame budgets, config by version | Before step 2 (codecs make more traffic isolated) |
 | C3 | PostgreSQL multiplexer replacing per-lane gates, guard per node with configurable launches, sandboxes and node budget, Kubernetes DaemonSet and Compose docs | Before step 3 (connectors and HTTP surfaces) |
 | C4 | Stream coalescing and batched credit, pooled groups for eligible revisions (`auto`), the `full` harness profile and its passing run | Gate for step 4 |
 
 ## Future SaaS profile
 
-#1373 adds a restart-bound, platform-only `deployment.profile` (`self-hosted` by default,
-`saas`). This spec does no SaaS sizing and schedules no SaaS work. It must not preclude:
+Capybara targets self-hosted enterprise deployments, and #1373 has no deployment profile setting.
+A multi-tenant SaaS offering is a future possibility only. This spec does no SaaS sizing and
+schedules no SaaS work, but it must not preclude:
 
 - dedicated per-org processes for org-provided or org-owned code, with no shared
   deployment or registration lane across tenants (§2 already never pools org-owned revisions
@@ -542,14 +572,16 @@ for any SaaS work.
 ## AGENTS.md rules touched
 
 - **Multi-replica discipline:** lane groups, fair-queue state and the grant cache are
-  replica-local caches of authority and capacity, never the source of truth. The grant epoch
-  makes the five-second revocation bound hold without per-entry TTLs. The lane demand record
+  replica-local caches of authority and capacity, never the source of truth. The grant epoch,
+  read from PostgreSQL every second and failing closed when stale, replaces the 60 s grant TTL
+  in `authorization.ts`, so the five-second revocation bound holds with a missed notification. The lane demand record
   and capacity overrides live in PostgreSQL. The demand record is written with `GREATEST`
   upserts and is advisory.
 - **Config:** a new platform-only `extensionHost.capacity` object with presets, plus super-admin
   per-extension and per-org overrides in PostgreSQL. Invalid capacity overrides fall back to the
   preset and never fail startup.
-- **Migrations:** `extension_capacity_overrides`, `extension_lane_demand` and `extension_usage`.
+- **Migrations:** `extension_grant_epoch` (deployment-wide, no `org_id`), `extension_capacity_overrides`,
+  `extension_lane_demand` and `extension_usage`.
   The tables with `org_id` ship their `org_scope` RLS policy in the same migration.
 - **Extensions:** isolated revisions run in lane groups keyed by revision, mode and org (or
   pooled for eligible platform-scope custodians). Extension database access goes through the
