@@ -1,5 +1,6 @@
 ---
 "@capybara-hq/kernel": minor
+"@capybara-hq/testing": patch
 ---
 
 The isolated tier's PostgreSQL gate authenticates upstream for the child, so a sandboxed
@@ -11,3 +12,5 @@ endpoint carry no password. A promoted password reaches the gate through the
 `extension-db-login-changed` hint (open sessions finish); a refused password re-reads the current
 then the pending one once. Split mode no longer refuses isolated extensions (`isolated_auth` is
 gone).
+`startPostgresContainer({ socketDir })` initializes local socket logins with SCRAM-SHA-256, so
+the isolation-load harness's isolated arm runs again through the gate.

@@ -124,7 +124,7 @@ export function isDisposableTestDatabase(url: string): boolean {
  * instance: many files connect at once (raise `max_connections`), and durability is irrelevant for
  * tests (no fsync). `socketDir` binds a host directory (writable by the container's postgres
  * user) over the server's Unix socket directory, so host processes can also reach it through
- * `<socketDir>/.s.PGSQL.5432` (Linux hosts).
+ * `<socketDir>/.s.PGSQL.5432` (Linux hosts); local logins then need a password (SCRAM-SHA-256).
  */
 export async function startPostgresContainer(
   opts: { tuned?: boolean; image?: string; socketDir?: string } = {},
@@ -132,6 +132,9 @@ export async function startPostgresContainer(
   const image = new PostgreSqlContainer(opts.image ?? TEST_PG_IMAGE);
   if (opts.socketDir !== undefined) {
     image.withBindMounts([{ source: opts.socketDir, target: "/var/run/postgresql" }]);
+    // A socket host processes reach asks for passwords, as the isolation host requires; the
+    // isolated gate refuses an upstream that trusts local logins.
+    image.withEnvironment({ POSTGRES_INITDB_ARGS: "--auth-local=scram-sha-256" });
   }
   if (opts.tuned) {
     image.withCommand([
