@@ -1,35 +1,32 @@
-import { appendFileSync } from "node:fs";
-import { relative } from "node:path";
-import { fileURLToPath } from "node:url";
-import { afterAll, expect } from "vitest";
+import { afterAll } from "vitest";
 // Import the scope module directly so each file can install its kernel mocks before loading the app.
 import { setUnscopedQueryCheck } from "../../kernel/src/infra/database/org-scope.js";
-import { classifyUnscopedQuery } from "./integration-scope.js";
-import DEFERRED_UNSCOPED_QUERIES from "./integration-scope-exceptions.json" with { type: "json" };
 
-const kernelTests = fileURLToPath(new URL("../../kernel/test/", import.meta.url));
-const hits = new Map<string, string>();
-const unexpected = new Set<string>();
+const FRAME =
+  /^\s+at (?:.*? \()?(?:file:\/\/)?[^\r\n]*?[/\\](packages[/\\](?:kernel|testing)[/\\](?:src|test)[/\\][^:]+:\d+):\d+\)?$/;
+const ORIGIN_PLUGIN = "packages/kernel/src/infra/database/scoped-dialect.ts";
+
+/** The first kernel or testing source frame of the query, skipping the plugin that captured it. */
+function querySite(origin: Error | undefined): string {
+  for (const frame of origin?.stack?.split("\n") ?? []) {
+    const site = FRAME.exec(frame)?.[1]?.replaceAll("\\", "/");
+    if (site && !site.startsWith(`${ORIGIN_PLUGIN}:`)) return site;
+  }
+  return "unknown origin";
+}
+
+// Every query on an org-scoped table runs under an org or platform scope. There is no exception
+// list: an unscoped query fails the test file.
+const unscoped = new Set<string>();
 setUnscopedQueryCheck((table, sql, origin) => {
-  const path = expect.getState().testPath;
-  const testFile = path ? relative(kernelTests, path).replaceAll("\\", "/") : "";
-  const result = classifyUnscopedQuery(DEFERRED_UNSCOPED_QUERIES, testFile, table, sql, origin);
-  if (result.kind === "deferred") hits.set(result.key, result.message);
-  else unexpected.add(result.message);
+  unscoped.add(`${querySite(origin)} queried ${table} without an org or platform scope\n${sql}`);
 });
 
 // Assert at teardown so a worker or HTTP handler cannot swallow the scope failure and leave the
 // test green. The query still runs to identify the other unscoped paths in the same test file.
 afterAll(() => {
   setUnscopedQueryCheck(undefined);
-  if (hits.size > 0) {
-    const output = process.env.CAPYBARA_SCOPE_HITS;
-    if (output) appendFileSync(output, `${[...hits.keys()].join("\n")}\n`);
-    console.warn(
-      `Unscoped queries tracked in #1175:\n${[...new Set(hits.values())].sort().join("\n")}`,
-    );
-  }
-  if (unexpected.size > 0) {
-    throw new Error(`Unscoped org queries:\n\n${[...unexpected].sort().join("\n\n")}`);
+  if (unscoped.size > 0) {
+    throw new Error(`Unscoped org queries:\n\n${[...unscoped].sort().join("\n\n")}`);
   }
 });
