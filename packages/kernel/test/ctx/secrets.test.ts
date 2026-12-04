@@ -6,12 +6,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   createKeyring,
   createSecrets,
+  extensionDbLoginAad,
   initialPasswordAad,
   platformSealedInputAad,
   platformSealedRevealAad,
   pushTokenAad,
   rewrapToCurrentMasterKey,
 } from "../../src/ctx/secrets.js";
+import { extensionLoginName } from "../../src/db/extension-login-name.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { createLogger } from "../../src/log.js";
@@ -207,6 +209,7 @@ describe("ctx.secrets", () => {
       sealedReveals: 0,
       sealedInputs: 0,
       pushTokens: 0,
+      extensionDbPasswords: 0,
     });
     expect(await createSecrets(db, createKeyring(k2, []), "ns-rot").get("rotorg", "k")).toBe(
       "persist-me",
@@ -400,6 +403,7 @@ describe("rewrapToCurrentMasterKey", () => {
       sealedReveals: 0,
       sealedInputs: 0,
       pushTokens: 0,
+      extensionDbPasswords: 0,
     });
     expect(new Set((await dataKeyIds()).values())).toEqual(new Set([ring2.currentId]));
     const onlyNew = createSecrets(db, createKeyring(k2, []), "ns-batch");
@@ -418,6 +422,7 @@ describe("rewrapToCurrentMasterKey", () => {
       sealedReveals: 0,
       sealedInputs: 0,
       pushTokens: 0,
+      extensionDbPasswords: 0,
     });
     const rows = await db
       .withSchema("capybara")
@@ -448,6 +453,7 @@ describe("rewrapToCurrentMasterKey", () => {
       sealedReveals: 1,
       sealedInputs: 0,
       pushTokens: 0,
+      extensionDbPasswords: 0,
     });
     const rows = await db
       .withSchema("capybara")
@@ -482,6 +488,7 @@ describe("rewrapToCurrentMasterKey", () => {
       sealedReveals: 0,
       sealedInputs: 1,
       pushTokens: 0,
+      extensionDbPasswords: 0,
     });
     const rows = await db
       .withSchema("capybara")
@@ -540,6 +547,7 @@ describe("rewrapToCurrentMasterKey", () => {
       sealedReveals: 0,
       sealedInputs: 0,
       pushTokens: 1,
+      extensionDbPasswords: 0,
     });
     const row = await db
       .withSchema("capybara")
@@ -554,6 +562,85 @@ describe("rewrapToCurrentMasterKey", () => {
         .toString(),
     ).toBe("device-token-1");
     expect((await rewrapToCurrentMasterKey(handlesOf(db), ring2)).pushTokens).toBe(0);
+  });
+
+  it("rewraps current and pending extension database passwords bound to the derived login", async () => {
+    const ring1 = createKeyring(k1, []);
+    const { rows } = await sql<{ name: string }>`select current_database() as name`.execute(db);
+    const login = extensionLoginName(rows[0]?.name as string, "db-rewrap");
+    const current = ring1.wrap(
+      Buffer.from("password-1"),
+      extensionDbLoginAad("db-rewrap", login, 1),
+    );
+    const pending = ring1.wrap(
+      Buffer.from("password-2"),
+      extensionDbLoginAad("db-rewrap", login, 2),
+    );
+    await db
+      .withSchema("capybara")
+      .insertInto("extension_db_logins")
+      .values([
+        {
+          name: "db-rewrap",
+          desired: "active",
+          password_revision: 1,
+          password_master_key_id: current.masterKeyId,
+          password_sealed: current.data,
+          pending_revision: 2,
+          pending_master_key_id: pending.masterKeyId,
+          pending_password_sealed: pending.data,
+        },
+        // no password sealed yet: nothing to rewrap
+        { name: "db-unsealed", desired: "active" },
+      ])
+      .execute();
+    const ring2 = createKeyring(k2, [k1]);
+    expect(await rewrapToCurrentMasterKey(handlesOf(db), ring2)).toEqual({
+      dataKeys: 0,
+      initialPasswords: 0,
+      sealedReveals: 0,
+      sealedInputs: 0,
+      pushTokens: 0,
+      extensionDbPasswords: 2,
+    });
+    const row = await db
+      .withSchema("capybara")
+      .selectFrom("extension_db_logins")
+      .selectAll()
+      .where("name", "=", "db-rewrap")
+      .executeTakeFirstOrThrow();
+    expect([row.password_master_key_id, row.pending_master_key_id]).toEqual([
+      ring2.currentId,
+      ring2.currentId,
+    ]);
+    const only2 = createKeyring(k2, []);
+    expect(
+      only2
+        .unwrap(
+          row.password_master_key_id,
+          Buffer.from(row.password_sealed),
+          extensionDbLoginAad("db-rewrap", login, 1),
+        )
+        .toString(),
+    ).toBe("password-1");
+    expect(
+      only2
+        .unwrap(
+          row.pending_master_key_id,
+          Buffer.from(row.pending_password_sealed),
+          extensionDbLoginAad("db-rewrap", login, 2),
+        )
+        .toString(),
+    ).toBe("password-2");
+    // the AAD binds the revision: the current ciphertext does not open as another revision
+    expect(() =>
+      only2.unwrap(
+        row.password_master_key_id,
+        Buffer.from(row.password_sealed),
+        extensionDbLoginAad("db-rewrap", login, 2),
+      ),
+    ).toThrow();
+    expect((await rewrapToCurrentMasterKey(handlesOf(db), ring2)).extensionDbPasswords).toBe(0);
   });
 
   it("a master key missing from the keyring fails before anything is written, naming ids only", async () => {

@@ -21,7 +21,7 @@ import { isDisposableTestDatabase, sharedPgAdminUrl } from "./containers.js";
 const PASSWORD = "disposable-db-role-test";
 type RuntimeDb = Pick<
   KernelConfig["db"],
-  "url" | "extensionsUrl" | "extensionCredentialsDir" | "rls"
+  "url" | "mode" | "extensionsUrl" | "extensionCredentialsDir" | "rls"
 >;
 
 const setupByUrl = new Map<string, Promise<RuntimeDb>>();
@@ -77,6 +77,7 @@ async function prepare(adminUrl: string, inspect?: AfterMigrate): Promise<Runtim
   credentialDirectories.add(extensionCredentialsDir);
   const runtime: RuntimeDb = {
     url: runtimeUrl,
+    mode: "split",
     extensionsUrl,
     extensionCredentialsDir,
     rls: "enforce",
@@ -91,6 +92,7 @@ async function prepare(adminUrl: string, inspect?: AfterMigrate): Promise<Runtim
         `SELECT set_config('capybara.bootstrap_owner_password', $1, true),
           set_config('capybara.bootstrap_runtime_password', $1, true),
           set_config('capybara.bootstrap_extensions_password', $1, true),
+          set_config('capybara.bootstrap_provisioner_password', $1, true),
           set_config('capybara.bootstrap_legacy_role', current_user, true)`,
         [PASSWORD],
       );
@@ -101,6 +103,9 @@ async function prepare(adminUrl: string, inspect?: AfterMigrate): Promise<Runtim
     }
 
     await migrate(ownerUrl, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+    // The fixture provisions extension logins directly instead of through the one-shot
+    // conversion, so it persists the split mode the conversion would have written.
+    await admin.query("UPDATE capybara.database_mode SET mode = 'split', changed_at = now()");
     await inspect?.(runtime);
     const config = KernelConfigSchema.shape.db.parse(runtime);
     const identity = extensionDbIdentity(config);

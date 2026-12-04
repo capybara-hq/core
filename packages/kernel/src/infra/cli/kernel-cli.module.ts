@@ -14,6 +14,7 @@ import type { Kysely } from "kysely";
 import type { KernelAppOptions } from "../../app.js";
 import type { KernelConfig } from "../../config/schema.js";
 import { type BusSubscriber, createBus } from "../../ctx/bus.js";
+import { checkDatabaseMode } from "../../db/database-mode.js";
 import { KERNEL_APP_OPTIONS } from "../../lifecycle/tokens.js";
 import type { KernelLogger } from "../../log.js";
 import { CacheModule } from "../cache/cache.module.js";
@@ -182,12 +183,14 @@ function createCliContext(module: DynamicModule): Promise<INestApplicationContex
 
 /**
  * Opens a CLI command's application context ({@link KernelCliModule.forRoot}); the caller closes
- * it (`app.close()`: the pool, and the Redis connection when the context has one).
+ * it (`app.close()`: the pool, and the Redis connection when the context has one). Like every
+ * process, it first refuses a `db.mode` that differs from the database's persisted mode.
  */
-export function openKernelCli(
+export async function openKernelCli(
   config: KernelConfig,
   opts: KernelCliOptions,
 ): Promise<INestApplicationContext> {
+  await checkDatabaseMode(config.db);
   return createCliContext(KernelCliModule.forRoot(config, opts));
 }
 

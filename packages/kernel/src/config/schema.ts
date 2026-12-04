@@ -378,6 +378,26 @@ export const KernelConfigSchema = z.strictObject({
             description: "PostgreSQL owner connection URL for capybara migrate only",
           }),
         ),
+      mode: z
+        .enum(["single", "split"])
+        .default("single")
+        .meta(
+          meta({
+            description:
+              "Database role mode, read by every process: single runs extensions on the runtime login, split gives each extension a dedicated login. Startup refuses a mode that differs from the one persisted in the database, and split needs PostgreSQL 16 or newer.",
+          }),
+        ),
+      provisionerUrl: z
+        .string()
+        .min(1)
+        .optional()
+        .meta(
+          meta({
+            secret: true,
+            description:
+              "PostgreSQL connection URL of the capybara_provisioner login that manages extension logins in split mode, for init and the worker role only",
+          }),
+        ),
       extensionsUrl: z
         .string()
         .min(1)
@@ -386,7 +406,7 @@ export const KernelConfigSchema = z.strictObject({
           meta({
             secret: true,
             description:
-              "PostgreSQL endpoint and former shared login name for dedicated extension database identities",
+              "PostgreSQL endpoint and former shared login name for dedicated extension database identities, set exactly when db.mode is split",
           }),
         ),
       extensionCredentialsDir: z
@@ -520,6 +540,29 @@ export const KernelConfigSchema = z.strictObject({
               "PostgreSQL row-level security mode where off leaves scope unset, scoped sets transaction-local scope while policies admit all rows, and enforce filters by transaction-local scope. Enforce requires the split database roles, the owner migration, and enabled and forced org policies at startup. Both scoped modes require session-capable connections, with ordinary standalone queries sharing a round trip with their scope setup.",
           }),
         ),
+    })
+    .superRefine((db, ctx) => {
+      if (db.mode === "single" && db.provisionerUrl !== undefined)
+        ctx.addIssue({
+          code: "custom",
+          path: ["provisionerUrl"],
+          message: "db.provisionerUrl is only used when db.mode is split",
+        });
+      // Until the shared extension login goes away, split mode is exactly a configured
+      // db.extensionsUrl. db.provisionerUrl becomes required in init and the worker in split
+      // mode together with its first consumer (the extension login reconcile).
+      if (db.mode === "split" && db.extensionsUrl === undefined)
+        ctx.addIssue({
+          code: "custom",
+          path: ["extensionsUrl"],
+          message: "db.mode split requires db.extensionsUrl",
+        });
+      if (db.mode === "single" && db.extensionsUrl !== undefined)
+        ctx.addIssue({
+          code: "custom",
+          path: ["mode"],
+          message: "db.extensionsUrl requires db.mode split",
+        });
     })
     .prefault({} as never),
   redis: z

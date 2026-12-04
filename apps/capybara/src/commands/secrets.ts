@@ -33,8 +33,8 @@ export async function runSecretsRewrap(
     const r = await rewrapMasterKeys(config, { logger: log });
     io.stdout.write(
       `rewrapped ${r.dataKeys} org data key(s), ${r.initialPasswords} initial password(s), ` +
-        `${r.sealedReveals} invitation link(s), ${r.sealedInputs} sealed approval input(s) and ` +
-        `${r.pushTokens} push token(s) ` +
+        `${r.sealedReveals} invitation link(s), ${r.sealedInputs} sealed approval input(s), ` +
+        `${r.pushTokens} push token(s) and ${r.extensionDbPasswords} extension database password(s) ` +
         `to master key ${r.currentMasterKeyId}\n`,
     );
     if (config.masterKeyPrevious.length > 0) {

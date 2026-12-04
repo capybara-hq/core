@@ -45,7 +45,7 @@ await probe.query(
   "CREATE SCHEMA benchmark_stats; CREATE EXTENSION pg_stat_statements WITH SCHEMA benchmark_stats; SET search_path TO benchmark_stats, public",
 );
 await probe.query(
-  "BEGIN; SET LOCAL capybara.bootstrap_owner_password='bench'; SET LOCAL capybara.bootstrap_runtime_password='bench'; SET LOCAL capybara.bootstrap_extensions_password='bench'; " +
+  "BEGIN; SET LOCAL capybara.bootstrap_owner_password='bench'; SET LOCAL capybara.bootstrap_runtime_password='bench'; SET LOCAL capybara.bootstrap_extensions_password='bench'; SET LOCAL capybara.bootstrap_provisioner_password='bench'; " +
     readFileSync("docker/db-roles.sql", "utf8") +
     " COMMIT;",
 );
@@ -65,6 +65,7 @@ for (const name of ["model-fake", "tools-count"]) {
 const config = KernelConfigSchema.parse({
   db: {
     url: runtimeUrl,
+    mode: "split",
     extensionsUrl,
     extensionCredentialsDir,
     rls: mode === "enforce" ? "enforce" : "off",

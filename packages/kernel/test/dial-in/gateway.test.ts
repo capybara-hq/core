@@ -623,6 +623,9 @@ describe("GET /device/connect", () => {
     await sql`CREATE ROLE ${sql.id(login)} LOGIN PASSWORD ${sql.lit(address.password)}`.execute(
       raw,
     );
+    // A database prepared for split roles gives PUBLIC no CONNECT.
+    const database = sql.id(decodeURIComponent(address.pathname.slice(1)));
+    await sql`GRANT CONNECT ON DATABASE ${database} TO ${sql.id(login)}`.execute(raw);
     const pool = createDb(address.toString(), 1, undefined, { rls: "enforce" });
     try {
       await raw.transaction().execute(async (tx) => {
@@ -674,7 +677,9 @@ describe("GET /device/connect", () => {
       }
     } finally {
       await pool.destroy();
-      await sql`DROP SCHEMA IF EXISTS hello_scope CASCADE; DROP ROLE ${sql.id(login)}`.execute(raw);
+      await sql`DROP SCHEMA IF EXISTS hello_scope CASCADE;
+        REVOKE CONNECT ON DATABASE ${database} FROM ${sql.id(login)};
+        DROP ROLE ${sql.id(login)}`.execute(raw);
     }
   });
 

@@ -56,7 +56,8 @@ const watchdog = await readFile(
 );
 const password = "disposable-extension-roles-test";
 const digest = "a".repeat(64);
-describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on %s", (image) => {
+// Split roles need PostgreSQL 16 or newer (role-bootstrap.test.ts covers the refusal on 15).
+describe.each(["pgvector/pgvector:pg17"])("extension database on %s", (image) => {
   let pg: TestContainer;
   let redis: TestContainer;
   let admin: ReturnType<typeof createDb>;
@@ -105,7 +106,8 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
     await admin.transaction().execute(async (tx) => {
       await sql`select set_config('capybara.bootstrap_owner_password', ${password}, true),
       set_config('capybara.bootstrap_runtime_password', ${password}, true),
-      set_config('capybara.bootstrap_extensions_password', ${password}, true)`.execute(tx);
+      set_config('capybara.bootstrap_extensions_password', ${password}, true),
+      set_config('capybara.bootstrap_provisioner_password', ${password}, true)`.execute(tx);
       await sql.raw(bootstrap).execute(tx);
     });
 
@@ -124,6 +126,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
           db: {
             url,
             migrationUrl: ownerUrl,
+            mode: "split",
             extensionsUrl,
             extensionCredentialsDir,
             extensionProvisioningUrl: pg.url,
@@ -200,7 +203,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
       runConfig(
         { pg: url, redis: redis.url },
         {
-          db: { url, extensionsUrl, extensionCredentialsDir, rls: "enforce" },
+          db: { url, mode: "split", extensionsUrl, extensionCredentialsDir, rls: "enforce" },
           extensions: [fixture, MODEL_FAKE],
           extensionHost: { dir: pluginDir },
           roles: ["api", "worker"],
@@ -412,7 +415,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
       const legacy = createDb(connection, 1);
       let legacyClosed = false;
       try {
-        await sql`grant create on database ${sql.id(identity.name)} to ${sql.id(legacyLogin)}`.execute(
+        await sql`grant connect, create on database ${sql.id(identity.name)} to ${sql.id(legacyLogin)}`.execute(
           admin,
         );
         // The fixture database already uses split roles. Give its synthetic old kernel login
@@ -442,6 +445,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
             db: {
               url,
               migrationUrl: ownerUrl,
+              mode: "split",
               extensionsUrl,
               extensionCredentialsDir,
               extensionProvisioningUrl: provisioning.href,
@@ -495,7 +499,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
         if (!legacyClosed) await legacy.destroy();
         await rm(file, { force: true });
         await sql`drop schema if exists ${sql.id(schema)} cascade`.execute(admin);
-        await sql`revoke create on database ${sql.id(identity.name)} from ${sql.id(legacyLogin)}`.execute(
+        await sql`revoke connect, create on database ${sql.id(identity.name)} from ${sql.id(legacyLogin)}`.execute(
           admin,
         );
         await sql`delete from capybara.extension_handoff_tables where schema_name = ${schema}`.execute(
@@ -518,6 +522,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
         db: {
           url,
           migrationUrl: ownerUrl,
+          mode: "split",
           extensionsUrl,
           extensionCredentialsDir,
           extensionProvisioningUrl: pg.url,
@@ -587,7 +592,13 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
       const config = runConfig(
         { pg: url, redis: redis.url },
         {
-          db: { url, extensionsUrl, extensionCredentialsDir, extensionConnectionLimit: 3 },
+          db: {
+            url,
+            mode: "split",
+            extensionsUrl,
+            extensionCredentialsDir,
+            extensionConnectionLimit: 3,
+          },
         },
       ).db;
       await transferKnownExtensionSchemas(pg.url, dedicated(), [], undefined, config);
@@ -911,7 +922,7 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
       const config = runConfig(
         { pg: url, redis: redis.url },
         {
-          db: { url, extensionsUrl, extensionCredentialsDir: directory },
+          db: { url, mode: "split", extensionsUrl, extensionCredentialsDir: directory },
         },
       ).db;
       await expect(prepareKernelDatabase(config)).rejects.toThrow(/db-left.*0600/);
@@ -984,12 +995,13 @@ describe.each(["postgres:15", "pgvector/pgvector:pg17"])("extension database on 
         return { login, url: roleUrl(login), separate: true };
       },
     };
-    // PostgreSQL requires the target owner to hold database CREATE for schema ownership.
+    // PostgreSQL requires the target owner to hold database CREATE for schema ownership; PUBLIC
+    // has no CONNECT on a database prepared for split roles.
     const {
       rows: [db],
     } = await sql<{ database: string }>`select current_database() as database`.execute(admin);
     if (!db) throw new Error("No fixture database");
-    await sql`grant create on database ${sql.id(db.database)} to fixture_shared, fixture_left, fixture_right`.execute(
+    await sql`grant connect, create on database ${sql.id(db.database)} to fixture_shared, fixture_left, fixture_right`.execute(
       admin,
     );
     await transferKnownExtensionSchemas(

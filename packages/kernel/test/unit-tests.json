@@ -28,6 +28,7 @@
   "channels/public-https.test.ts",
   "config/auth-trust.test.ts",
   "config/channels-webhook.test.ts",
+  "config/database-mode.test.ts",
   "config/device-sandbox-config.test.ts",
   "config/devices-dial-in.test.ts",
   "config/env.test.ts",

@@ -33,14 +33,14 @@ function configure(admin: Database, legacyRole: string) {
     await sql`select set_config('capybara.bootstrap_owner_password', ${password}, true),
       set_config('capybara.bootstrap_runtime_password', ${password}, true),
       set_config('capybara.bootstrap_extensions_password', ${password}, true),
+      set_config('capybara.bootstrap_provisioner_password', ${password}, true),
       set_config('capybara.bootstrap_legacy_role', ${legacyRole}, true)`.execute(tx);
     await sql.raw(bootstrap).execute(tx);
   });
 }
 
+// Split roles need PostgreSQL 16 or newer; the refusal on 15 is the last describe block.
 describe.each([
-  { image: "postgres:15", populated: false, vector: false },
-  { image: "postgres:15", populated: true, vector: false },
   { image: "pgvector/pgvector:pg17", populated: false, vector: true },
   { image: "pgvector/pgvector:pg17", populated: true, vector: true },
 ])("database roles on $image (populated: $populated)", ({ image, populated, vector }) => {
@@ -112,14 +112,43 @@ describe.each([
     await pg?.stop();
   });
 
-  it("checks readiness with the runtime login and rejects owner configuration in a serving process", async () => {
+  it("checks readiness with the runtime login, holds db.mode to the persisted mode and rejects owner configuration in a serving process", async () => {
     const extensionCredentialsDir = await mkdtemp(join(tmpdir(), "capybara-role-bootstrap-"));
+    const split = config({
+      url: runtimeUrl,
+      mode: "split",
+      extensionsUrl,
+      extensionCredentialsDir,
+    });
+    const quiet = createLogger("error", { write: () => {} });
     try {
+      // the database was never converted, so split mode is refused by every process
+      await expect(prepareKernelDatabase(split.db)).rejects.toThrow(
+        "db.mode is split but the database still uses one login",
+      );
       await expect(
-        prepareKernelDatabase(
-          config({ url: runtimeUrl, extensionsUrl, extensionCredentialsDir }).db,
-        ),
-      ).resolves.toBeUndefined();
+        openKernelCli(split, { logger: quiet, modules: [], redis: false }),
+      ).rejects.toThrow("db.mode is split but the database still uses one login");
+      await expect(migrateAll(config({ ...split.db, migrationUrl: ownerUrl }))).rejects.toThrow(
+        "db.mode is split but the database still uses one login",
+      );
+      await sql`UPDATE capybara.database_mode SET mode = 'split'`.execute(admin);
+      try {
+        await expect(prepareKernelDatabase(split.db)).resolves.toBeUndefined();
+        // there is no downgrade from split to single roles
+        const downgrade = "no downgrade from split to single roles";
+        await expect(prepareKernelDatabase(config({ url: runtimeUrl }).db)).rejects.toThrow(
+          downgrade,
+        );
+        await expect(
+          openKernelCli(config({ url: runtimeUrl }), { logger: quiet, modules: [], redis: false }),
+        ).rejects.toThrow(downgrade);
+        await expect(
+          migrateAll(config({ url: runtimeUrl, migrationUrl: ownerUrl })),
+        ).rejects.toThrow(downgrade);
+      } finally {
+        await sql`UPDATE capybara.database_mode SET mode = 'single'`.execute(admin);
+      }
     } finally {
       await rm(extensionCredentialsDir, { recursive: true, force: true });
     }
@@ -318,6 +347,147 @@ describe.each([
     ).toEqual([{ rolsuper: false, rolbypassrls: false }]);
   });
 
+  it("creates the provisioner with restricted attributes, CONNECT and CREATE only, and no kernel access", async () => {
+    expect(
+      (
+        await sql`SELECT rolcanlogin, rolcreaterole, rolsuper, rolcreatedb, rolreplication,
+          rolbypassrls, rolinherit, rolconnlimit,
+          has_database_privilege(oid, current_database(), 'CONNECT') AS connect,
+          has_database_privilege(oid, current_database(), 'CREATE') AS create,
+          has_database_privilege(oid, current_database(), 'TEMPORARY') AS temporary,
+          has_schema_privilege(oid, 'capybara', 'USAGE') AS kernel_usage,
+          EXISTS (SELECT FROM pg_auth_members WHERE member = r.oid) AS member,
+          (SELECT setconfig FROM pg_db_role_setting WHERE setrole = r.oid AND setdatabase = 0)
+            AS defaults
+          FROM pg_roles r WHERE rolname = 'capybara_provisioner'`.execute(admin)
+      ).rows,
+    ).toEqual([
+      {
+        rolcanlogin: true,
+        rolcreaterole: true,
+        rolsuper: false,
+        rolcreatedb: false,
+        rolreplication: false,
+        rolbypassrls: false,
+        rolinherit: false,
+        rolconnlimit: 16,
+        connect: true,
+        create: true,
+        temporary: false,
+        kernel_usage: false,
+        member: false,
+        defaults: ["search_path=pg_catalog, pg_temp"],
+      },
+    ]);
+    const provisioner = createDb(identity(pg.url, "capybara_provisioner"), 1);
+    try {
+      await expect(sql`SELECT * FROM capybara.orgs`.execute(provisioner)).rejects.toThrow(
+        "permission denied",
+      );
+      await sql`CREATE SCHEMA plugin_provisioner_probe; DROP SCHEMA plugin_provisioner_probe`.execute(
+        provisioner,
+      );
+      // PG16 CREATEROLE reaches only roles the provisioner administers
+      for (const statement of [
+        "ALTER ROLE capybara_runtime CONNECTION LIMIT 1",
+        "ALTER ROLE capybara_owner PASSWORD 'stolen'",
+        "GRANT capybara_runtime TO capybara_provisioner",
+        "GRANT pg_read_all_data TO capybara_provisioner",
+        "CREATE ROLE provisioner_probe SUPERUSER",
+        "CREATE ROLE provisioner_probe BYPASSRLS",
+        "CREATE ROLE provisioner_probe REPLICATION",
+      ]) {
+        await expect(sql.raw(statement).execute(provisioner)).rejects.toThrow(
+          /permission denied|must have|only roles with/,
+        );
+      }
+    } finally {
+      await provisioner.destroy();
+    }
+  });
+
+  it("revokes PUBLIC's CONNECT, so only the explicitly granted logins reach the database", async () => {
+    const { rows } = await sql<{ grantee: string }>`
+      SELECT CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(acl.grantee) END AS grantee
+      FROM pg_database d CROSS JOIN LATERAL aclexplode(d.datacl) acl
+      WHERE d.datname = current_database() AND acl.privilege_type = 'CONNECT'
+    `.execute(admin);
+    expect(rows.map((row) => row.grantee)).not.toContain("PUBLIC");
+    expect(rows.map((row) => row.grantee)).toEqual(
+      expect.arrayContaining([
+        "capybara_owner",
+        "capybara_runtime",
+        "capybara_extensions",
+        "capybara_provisioner",
+        legacyRole,
+      ]),
+    );
+    await sql`CREATE ROLE connect_probe LOGIN PASSWORD ${sql.lit(password)}`.execute(admin);
+    const probe = createDb(identity(pg.url, "connect_probe"), 1);
+    try {
+      await expect(sql`SELECT 1`.execute(probe)).rejects.toThrow("permission denied for database");
+      // a rerun takes a CONNECT granted back to PUBLIC away again
+      const { rows: database } = await sql<{
+        name: string;
+      }>`SELECT current_database() AS name`.execute(admin);
+      await sql`GRANT CONNECT ON DATABASE ${sql.id(database[0]?.name as string)} TO PUBLIC`.execute(
+        admin,
+      );
+      await configure(admin, legacyRole);
+      await expect(sql`SELECT 1`.execute(probe)).rejects.toThrow("permission denied for database");
+    } finally {
+      await probe.destroy();
+      await sql`DROP ROLE connect_probe`.execute(admin);
+    }
+  });
+
+  it("refuses a provisioner with widened attributes, foreign memberships or foreign objects", async () => {
+    await sql`ALTER ROLE capybara_provisioner INHERIT`.execute(admin);
+    try {
+      await expect(configure(admin, legacyRole)).rejects.toThrow(
+        "Unexpected attributes for capybara_provisioner",
+      );
+    } finally {
+      await sql`ALTER ROLE capybara_provisioner NOINHERIT`.execute(admin);
+    }
+    await sql`ALTER ROLE capybara_provisioner CONNECTION LIMIT -1`.execute(admin);
+    try {
+      await expect(configure(admin, legacyRole)).rejects.toThrow(
+        "Unexpected attributes for capybara_provisioner",
+      );
+    } finally {
+      await sql`ALTER ROLE capybara_provisioner CONNECTION LIMIT 16`.execute(admin);
+    }
+    await sql`GRANT pg_read_all_data TO capybara_provisioner`.execute(admin);
+    try {
+      await expect(configure(admin, legacyRole)).rejects.toThrow(
+        "Unexpected memberships for capybara_provisioner: pg_read_all_data",
+      );
+    } finally {
+      await sql`REVOKE pg_read_all_data FROM capybara_provisioner`.execute(admin);
+    }
+    await sql`CREATE ROLE provisioner_member NOLOGIN; GRANT capybara_provisioner TO provisioner_member`.execute(
+      admin,
+    );
+    try {
+      await expect(configure(admin, legacyRole)).rejects.toThrow(
+        "Unexpected members of capybara_provisioner: provisioner_member",
+      );
+    } finally {
+      await sql`DROP ROLE provisioner_member`.execute(admin);
+    }
+    await sql`CREATE TABLE plugin_legacy.provisioner_owned (id int);
+      ALTER TABLE plugin_legacy.provisioner_owned OWNER TO capybara_provisioner`.execute(admin);
+    try {
+      await expect(configure(admin, legacyRole)).rejects.toThrow(
+        "Unexpected objects owned by capybara_provisioner: table plugin_legacy.provisioner_owned",
+      );
+    } finally {
+      await sql`DROP TABLE plugin_legacy.provisioner_owned`.execute(admin);
+    }
+    await configure(admin, legacyRole);
+  });
+
   it("preserves existing core and plugin data", async () => {
     if (populated)
       expect(
@@ -420,5 +590,83 @@ describe.each([
       DROP TABLE public.column_grant_table;
       CREATE EXTENSION pgcrypto SCHEMA public`.execute(admin);
     await expect(configure(admin, legacyRole)).rejects.toThrow(/public\.digest/);
+  });
+});
+
+describe("split roles on postgres:15", () => {
+  let pg: Awaited<ReturnType<typeof startPostgresContainer>>;
+  let redis: Awaited<ReturnType<typeof startTestRedis>>;
+  let admin: Database;
+  const config = (db: object) =>
+    KernelConfigSchema.parse({
+      db,
+      redis: { url: "redis://unused" },
+      masterKey: Buffer.alloc(32, 5).toString("base64"),
+    });
+
+  beforeAll(async () => {
+    [pg, redis] = await Promise.all([
+      startPostgresContainer({ image: "postgres:15" }),
+      startTestRedis(),
+    ]);
+    admin = createDb(pg.url, 1);
+  });
+
+  afterAll(async () => {
+    await admin?.destroy();
+    await Promise.all([redis?.stop(), pg?.stop()]);
+  });
+
+  it("refuses db-roles.sql and the kernel's split mode, and starts with one login", async () => {
+    const legacyRole = decodeURIComponent(new URL(pg.url).username);
+    await expect(configure(admin, legacyRole)).rejects.toThrow(
+      /Split database roles need PostgreSQL 16 or newer \(server is 15\./,
+    );
+    expect(
+      (
+        await sql`SELECT count(*)::int AS roles FROM pg_roles
+        WHERE rolname IN ('capybara_owner', 'capybara_runtime', 'capybara_extensions', 'capybara_provisioner')`.execute(
+          admin,
+        )
+      ).rows,
+    ).toEqual([{ roles: 0 }]);
+
+    const extensionCredentialsDir = await mkdtemp(join(tmpdir(), "capybara-role-bootstrap-pg15-"));
+    try {
+      const split = config({
+        url: pg.url,
+        mode: "split",
+        extensionsUrl: identity(pg.url, "capybara_extensions"),
+        extensionCredentialsDir,
+      });
+      const refusal =
+        /^Split database roles need PostgreSQL 16 or newer \(server is 15\..*\); upgrade PostgreSQL or unset db\.provisionerUrl to run with one login$/;
+      await expect(migrateAll(split)).rejects.toThrow(refusal);
+      await expect(prepareKernelDatabase(split.db)).rejects.toThrow(refusal);
+      await expect(
+        openKernelCli(split, {
+          logger: createLogger("error", { write: () => {} }),
+          modules: [],
+          redis: false,
+        }),
+      ).rejects.toThrow(refusal);
+      // refused before anything was migrated
+      expect(
+        (await sql`SELECT to_regnamespace('capybara') IS NULL AS absent`.execute(admin)).rows,
+      ).toEqual([{ absent: true }]);
+    } finally {
+      await rm(extensionCredentialsDir, { recursive: true, force: true });
+    }
+
+    await migrateAll(config({ url: pg.url }));
+    const kernel = await buildKernelWithConfig(
+      runConfig({ pg: pg.url, redis: redis.url }, { roles: ["api"], extensions: [] }),
+    );
+    try {
+      await kernel.start();
+      expect(kernel.port).toBeGreaterThan(0);
+    } finally {
+      await kernel.close();
+    }
   });
 });

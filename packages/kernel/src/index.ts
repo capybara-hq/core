@@ -77,6 +77,11 @@ export {
   type RewrapResult,
   rewrapToCurrentMasterKey,
 } from "./ctx/secrets.js";
+export {
+  type DatabaseMode,
+  MIN_SPLIT_PG_VERSION_NUM,
+  splitRolesVersionMessage,
+} from "./db/database-mode.js";
 export { extensionDbIdentity } from "./db/extension-db.js";
 export { provisionExtensionHandoff } from "./db/extension-handoff-schema.js";
 export {
