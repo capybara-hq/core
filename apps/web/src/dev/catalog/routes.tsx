@@ -54,7 +54,7 @@ export const PAGE_ROUTES = [
   "pages/org-tokens",
   "pages/org-automations",
   "pages/org-audit",
-  "pages/org-extensions",
+  "pages/org-plugins",
   "pages/org-trajectories",
   "pages/org-evals",
   "pages/org-eval-set",

@@ -6,7 +6,7 @@ import { useState } from "react";
 import EvalSetView from "../../app/(app)/evals/[setId]/view";
 import EvalRunView from "../../app/(app)/evals/runs/[runId]/view";
 import EvalSetsView from "../../app/(app)/evals/view";
-import ExtensionsView from "../../app/(app)/extensions/view";
+import PluginsView from "../../app/(app)/plugins/view";
 import AuditView from "../../app/(app)/settings/audit/view";
 import AutomationSettingsView from "../../app/(app)/settings/automations/view";
 import MembersView from "../../app/(app)/settings/members/view";
@@ -16,6 +16,7 @@ import { pathLevel } from "../../components/shell/levels";
 import { type Session, SessionContext } from "../../components/shell/session";
 import type { AuditEvent, AuditPage } from "../../lib/admin";
 import { AUDIT_BLANK } from "../../lib/audit-filters";
+import type { OrgCatalogItem } from "../../lib/catalog";
 import type { EvalResultRow, EvalRun, EvalSet, EvalSetDetail } from "../../lib/evals";
 import type { OrgExtension } from "../../lib/extensions";
 import type { Invitation, Member } from "../../lib/members";
@@ -23,6 +24,7 @@ import type { ServiceToken } from "../../lib/orgs";
 import { pagedArgsOf, pagedUrlOf } from "../../lib/paged-url";
 import { agentQuery } from "../../lib/query/agents";
 import { automationsQuery } from "../../lib/query/automations";
+import { orgCatalogQuery, orgMarketplaceEntriesQuery } from "../../lib/query/catalog";
 import { orgExtensionsQuery } from "../../lib/query/channels";
 import {
   type EvalRunState,
@@ -49,7 +51,7 @@ import { sidebarProps } from "./shell-fixture";
 
 /**
  * `/dev/ui/pages/org-<page>`: the org admin pages phase 2 changed (settings members, tokens,
- * automations and audit, extensions, trajectories, evals with a set and a run) drawn from a seeded
+ * automations and audit, plugins, trajectories, evals with a set and a run) drawn from a seeded
  * query cache at an admin's role, for the responsive matrix (`visual/responsive.spec.ts`). They
  * are desktop-only on touch, so the matrix draws them with a fine pointer at every width.
  */
@@ -158,8 +160,54 @@ const EXTENSIONS: OrgExtension[] = [
   available: true,
   switchable: true,
   catalogItem: { itemId: `item-${plugin}`, scope: "optional" },
+  pluginUsable: true,
   overrideState: needsConfig ? "following" : "none",
 })) as OrgExtension[];
+
+/** The Plugins surface's rows: a builtin locked row, on, off and a failed setup (the mockups). */
+const CATALOG: OrgCatalogItem[] = (
+  [
+    ["skills-core", "Core skills", true, "on", undefined],
+    ["search-web", "Web search", false, "on", undefined],
+    ["lark", "Lark", false, "on", undefined],
+    ["model-fake", "Scripted model", false, "off", undefined],
+    ["memory", "Memory", false, "on", "install_failed"],
+  ] as const
+).map(([name, en, builtin, state, setup]) => ({
+  id: `item-${name}`,
+  name,
+  publisher: "capybara",
+  displayName: { en, zh: en },
+  description: "",
+  descriptionZh: null,
+  scope: builtin ? "all" : "optional",
+  builtin,
+  disabled: false,
+  owner: { kind: "platform" },
+  shareable: false,
+  latestVersion: "1.0.0",
+  versions: ["1.0.0"],
+  source: "bootstrap",
+  contentChanged: false,
+  componentCounts: {
+    extension: builtin ? 0 : 1,
+    skills: builtin ? 4 : 0,
+    connectorTemplates: 0,
+    agentTemplates: 0,
+    themes: 0,
+  },
+  sourceFormat: "capybara",
+  updatedAt: RECENT,
+  state,
+  switchable: !builtin,
+  notDeployed: false,
+  ...(setup !== undefined ? { setup } : {}),
+  installed:
+    state === "on"
+      ? { pluginInstallId: `pi-${name}`, version: "1.0.0", upgradeAvailable: null }
+      : null,
+  request: null,
+})) as OrgCatalogItem[];
 
 const RUN_STATUSES = ["completed", "failed", "running", "completed", "aborted"] as const;
 
@@ -290,6 +338,8 @@ function seededAdmin(): QueryClient {
   });
   qc.setQueryData(automationsQuery(ORG, "all").queryKey, { items: AUTOMATIONS });
   qc.setQueryData(orgExtensionsQuery(ORG).queryKey, { extensions: EXTENSIONS });
+  qc.setQueryData(orgCatalogQuery(ORG).queryKey, { items: CATALOG });
+  qc.setQueryData(orgMarketplaceEntriesQuery(ORG, "", "").queryKey, { items: [] });
   qc.setQueryData(trajectoriesQuery(ORG, trajectoryFilters("", "")).queryKey, {
     items: TRAJECTORIES,
     next: null,
@@ -316,7 +366,7 @@ const ROUTE: Record<AdminPage, string> = {
   tokens: "/settings/tokens",
   automations: "/settings/automations",
   audit: "/settings/audit",
-  extensions: "/extensions",
+  plugins: "/plugins",
   trajectories: "/trajectories",
   evals: "/evals",
   "eval-set": "/evals/s1",
@@ -333,8 +383,8 @@ function Page({ page }: { page: AdminPage }) {
       return <AutomationSettingsView />;
     case "audit":
       return <AuditView initial={pagedUrlOf({}, AUDIT_BLANK)} />;
-    case "extensions":
-      return <ExtensionsView tab="all" />;
+    case "plugins":
+      return <PluginsView staging={null} />;
     case "trajectories":
       return <TrajectoriesView filters={trajectoryFilters("", "")} />;
     case "evals":

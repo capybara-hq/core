@@ -32,6 +32,7 @@ import type { OrgComponent } from "../lib/components";
 import type { AuthType, ConnectorAuth } from "../lib/connectors";
 import type { OrgExtension } from "../lib/extensions";
 import type { TemplateConnectorInput } from "../lib/pending-connectors";
+import { extensionHref } from "../lib/plugin-surface";
 import { orgCatalogItemQuery, pluginChangeKeys } from "../lib/query/catalog";
 import { orgExtensionsQuery } from "../lib/query/channels";
 import { retryOnMountOf } from "../lib/query/client";
@@ -373,11 +374,9 @@ function Review({
     try {
       await install.mutateAsync(undefined);
       toast.success(tp("toast.enabled", { name }));
-      // An extension that still needs config goes on to its Sheet
+      // An extension that still needs config goes on to its tab (the org configuration)
       router.push(
-        own?.needsConfig === true
-          ? `/extensions#plugin=${encodeURIComponent(own.plugin)}`
-          : `/plugins/${encodeURIComponent(item.id)}`,
+        own?.needsConfig === true ? extensionHref(own) : `/plugins/${encodeURIComponent(item.id)}`,
       );
     } catch (e) {
       setError({ message: failureMessage(e), extra: [...failureLines(e), ...catalogLines(e)] });

@@ -1150,21 +1150,6 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     },
   },
   {
-    pattern: "/extensions",
-    // Members: the extensions' state; org admins also the default providers and the file
-    // previewers (sections). 界面位置 lives on /settings/appearance.
-    queries: ({ orgId, me }) =>
-      orgId === null || !atLeast(me, "member")
-        ? []
-        : !atLeast(me, "admin")
-          ? [q(orgExtensionsQuery(orgId))]
-          : [
-              q(orgExtensionsQuery(orgId)),
-              q(extensionPointDefaultsQuery(orgId)),
-              q(orgFilePreviewersQuery(orgId)),
-            ],
-  },
-  {
     pattern: "/files",
     // Members up (guests have no library): the list for the address's filters, the usage and the
     // agents (the agent filter, the rows' agent names). The open file is the hash, which the
@@ -1255,37 +1240,40 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/plugins",
-    // Members up; org admins also read the org's extensions (a row's 组织配置 and whether 启用
-    // asks for input) and the marketplace entries (the 市场 tab; a 404 when browsing is off).
+    // Org admins (members and guests have no Plugins surface and read nothing here): the catalog,
+    // the org's extensions (the deployment extensions, an old `#plugin=` link), the marketplace
+    // entries (the 市场 tab; a 404 when browsing is off), the default providers and the file
+    // previewers (sections).
     queries: ({ orgId, me }) =>
-      orgId === null || !atLeast(me, "member")
+      orgId === null || !atLeast(me, "admin")
         ? []
         : [
             q(orgCatalogQuery(orgId)),
-            ...(atLeast(me, "admin")
-              ? [q(orgExtensionsQuery(orgId)), q(orgMarketplaceEntriesQuery(orgId, "", ""))]
-              : []),
+            q(orgExtensionsQuery(orgId)),
+            q(orgMarketplaceEntriesQuery(orgId, "", "")),
+            q(extensionPointDefaultsQuery(orgId)),
+            q(orgFilePreviewersQuery(orgId)),
           ],
   },
   {
     pattern: "/plugins/[itemId]",
-    // Members up: the item, its components and the org's connectors (the connectors made from its
-    // templates); org admins also read the installs (the installed section) and the extensions.
+    // Org admins: the item, its components, the org's connectors (the connectors made from its
+    // templates), the installs (the installed section) and the extensions (the Extension tab).
     queries: ({ orgId, me, params }) =>
-      orgId === null || params.itemId === undefined || !atLeast(me, "member")
+      orgId === null || params.itemId === undefined || !atLeast(me, "admin")
         ? []
         : [
             q(orgCatalogItemQuery(orgId, params.itemId)),
             q(orgComponentsQuery(orgId, { itemId: params.itemId })),
             q(connectorsQuery(orgId)),
             q(orgExtensionsQuery(orgId)),
-            ...(atLeast(me, "admin") ? [q(pluginInstallsQuery(orgId))] : []),
+            q(pluginInstallsQuery(orgId)),
           ],
     // The personal connectors made from its templates show the viewer's own connection: their
     // details (this person's credential status)
     // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
     then: async ({ orgId, me, params }, qc) => {
-      if (orgId === null || params.itemId === undefined || !atLeast(me, "member")) return;
+      if (orgId === null || params.itemId === undefined || !atLeast(me, "admin")) return;
       const list = qc.getQueryData<{ connectors: ConnectorSummary[] }>(
         connectorsQuery(orgId).queryKey,
       );
@@ -1316,6 +1304,14 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
             q(orgExtensionsQuery(orgId)),
             q(orgComponentsQuery(orgId, { itemId: params.itemId })),
           ],
+  },
+  {
+    pattern: "/plugins/extensions/[name]",
+    // Org admins: the org's extensions (a deployment extension's page reads its one entry).
+    queries: ({ orgId, me, params }) =>
+      orgId === null || params.name === undefined || !atLeast(me, "admin")
+        ? []
+        : [q(orgExtensionsQuery(orgId))],
   },
   {
     pattern: "/s/[code]",
@@ -1601,12 +1597,11 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
 ];
 
 /**
- * The route prefixes that are desktop-only on touch: plugins, extensions, channels, organization
- * settings, evals and runs, and the admin console (mobile layout spec §15, decision 4).
+ * The route prefixes that are desktop-only on touch: plugins, channels, organization settings,
+ * evals and runs, and the admin console (mobile layout spec §15, decision 4).
  */
 export const DESKTOP_ONLY_PREFIXES = [
   "/plugins",
-  "/extensions",
   "/channels",
   "/settings",
   "/evals",

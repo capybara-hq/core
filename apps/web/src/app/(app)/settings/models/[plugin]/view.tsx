@@ -6,6 +6,7 @@ import {
   DetailPage,
   EmptyState,
   ErrorDetail,
+  LinkButton,
   ObjectMark,
   Stack,
   Text,
@@ -25,6 +26,7 @@ import {
 } from "../../../../../components/OrgModelProviders";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import type { OrgModelProvider } from "../../../../../lib/models";
+import { extensionHref } from "../../../../../lib/plugin-surface";
 import { orgExtensionsQuery } from "../../../../../lib/query/channels";
 import { retryOnMountOf } from "../../../../../lib/query/client";
 import { keys } from "../../../../../lib/query/keys";
@@ -36,25 +38,10 @@ export default function OrgModelProviderView({ plugin }: { plugin: string }) {
   const ws = useWorkspace({ min: "admin", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return (
-    <OrgModelServiceDetail
-      key={plugin}
-      plugin={plugin}
-      orgId={ws.orgId}
-      superAdmin={ws.me.account.isSuperAdmin}
-    />
-  );
+  return <OrgModelServiceDetail key={plugin} plugin={plugin} orgId={ws.orgId} />;
 }
 
-function OrgModelServiceDetail({
-  plugin,
-  orgId,
-  superAdmin,
-}: {
-  plugin: string;
-  orgId: string;
-  superAdmin: boolean;
-}) {
+function OrgModelServiceDetail({ plugin, orgId }: { plugin: string; orgId: string }) {
   const pw = usePathWord("org");
   const path = usePagePath(
     "org",
@@ -65,7 +52,7 @@ function OrgModelServiceDetail({
   const extensions = usePageQuery(orgExtensionsQuery(orgId));
   const catalog = usePageQuery(modelsCatalogQuery(orgId));
   const services = extensions.kind === "ready" ? modelProvidersOf(extensions.data.extensions) : [];
-  const actions = useOrgModelServiceActions(orgId, superAdmin, services);
+  const actions = useOrgModelServiceActions(orgId, services);
   const row = actions.rows.find((entry) => entry.ext.plugin === plugin);
 
   if (extensions.kind === "notFound" || catalog.kind === "notFound") notFound();
@@ -87,7 +74,8 @@ function OrgModelServiceDetail({
 
   const provider = catalog.data.providers.find((entry) => entry.plugin === plugin);
   const name = row.label;
-  const openConfig = () => actions.openSheet(plugin);
+  // Configuration lives on the extension's tab of the Plugins surface
+  const configHref = extensionHref(row.ext);
   const pending = actions.busy[plugin] !== undefined;
   const configure = t("org.providers.configure");
   const status = provider?.status ?? (row.needsConfig ? "needs_config" : undefined);
@@ -117,9 +105,9 @@ function OrgModelServiceDetail({
         <Stack gap={16} align="start">
           <Text variant="prose">{t("org.detail.needsConfig", { provider: name })}</Text>
           {row.overrides && (
-            <Button variant="primary" onClick={openConfig}>
+            <LinkButton variant="primary" href={configHref}>
               {configure}
-            </Button>
+            </LinkButton>
           )}
         </Stack>
       </Card>
@@ -132,9 +120,9 @@ function OrgModelServiceDetail({
           {...(provider.error === undefined ? {} : { detail: provider.error })}
         />
         {row.overrides && (
-          <Button variant="primary" onClick={openConfig}>
+          <LinkButton variant="primary" href={configHref}>
             {t("org.detail.checkConfig")}
-          </Button>
+          </LinkButton>
         )}
       </Stack>
     );
@@ -150,11 +138,7 @@ function OrgModelServiceDetail({
         description: `${plugin} · ${versionLabel(row.ext.version)}`,
         avatar: <ObjectMark text={name} image={row.ext.icon ?? provider?.icon ?? null} size={40} />,
         ...(row.overrides
-          ? {
-              actions: [
-                { label: configure, variant: "primary", disabled: pending, onSelect: openConfig },
-              ],
-            }
+          ? { actions: [{ label: configure, variant: "primary", href: configHref }] }
           : {}),
         controls: (
           <Stack direction="row" gap={8} align="center">
@@ -164,8 +148,10 @@ function OrgModelServiceDetail({
         ),
       }}
     >
-      {content}
-      {actions.sheet}
+      <Stack gap={16}>
+        {actions.problems}
+        {content}
+      </Stack>
       {actions.switchOffDialog}
     </DetailPage>
   );

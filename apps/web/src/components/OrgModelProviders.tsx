@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  Button,
   Callout,
   FormSection,
   ItemList,
@@ -14,14 +13,13 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
 import { capabilitiesIn } from "../lib/extension-capabilities";
 import { capabilityGroups, listedInOrg, type OrgExtension } from "../lib/extensions";
 import type { OrgModelProvider } from "../lib/models";
+import { extensionHref } from "../lib/plugin-surface";
 import { readinessQuery } from "../lib/query/shell";
-import { useCapabilityLabel } from "./ExtensionTabs";
 import { useModelServiceStatus } from "./model-service-status";
-import { OrgExtensionSheet } from "./OrgExtensionSheet";
+import { ExtensionProblem, pluginHrefOf } from "./plugins/ExtensionTab";
 import {
   type OrgExtensionActions,
   type OrgExtensionRow,
@@ -33,7 +31,7 @@ const isModelProvider = (e: OrgExtension): boolean =>
 
 /**
  * The org's model services as its Models page lists them: the model providers among its extensions,
- * by the Extensions page's rule ({@link listedInOrg}: not one whose plugin is not installed here).
+ * by the Plugins surface's rule ({@link listedInOrg}: not one whose plugin is not installed here).
  */
 export const modelProvidersOf = (extensions: readonly OrgExtension[]): OrgExtension[] =>
   extensions.filter((e) => isModelProvider(e) && listedInOrg(e));
@@ -45,36 +43,35 @@ export const modelProvidersOf = (extensions: readonly OrgExtension[]): OrgExtens
 export const moreModelPluginsIn = (extensions: readonly OrgExtension[]): boolean =>
   extensions.some((e) => isModelProvider(e) && !listedInOrg(e));
 
-/** Reuse the Extensions page's configuration and switch-off confirmation in both model views. */
-export function useOrgModelServiceActions(
-  orgId: string,
-  superAdmin: boolean,
-  providers: readonly OrgExtension[],
-) {
-  const [open, openSheet] = useState<string | null>(null);
-  const capabilityLabel = useCapabilityLabel();
+/**
+ * The model services' switch on both model views: the same mutation and switch-off confirmation as
+ * the Plugins surface's Extension tab (`useOrgExtensionActions`); configuration lives on that tab
+ * ({@link extensionHref}). `problems` draws why a switch was refused.
+ */
+export function useOrgModelServiceActions(orgId: string, providers: readonly OrgExtension[]) {
   const actions = useOrgExtensionActions({
     orgId,
     canEdit: true,
     extensions: providers,
-    onOpen: openSheet,
+    onOpen: () => {},
   });
-  const current = actions.rows.find((row) => row.ext.plugin === open);
+  const refused = actions.rows.filter((row) => row.problem !== undefined);
   return {
     ...actions,
-    openSheet,
-    sheet:
-      current === undefined ? null : (
-        <OrgExtensionSheet
-          key={current.ext.plugin}
-          orgId={orgId}
-          canEdit
-          superAdmin={superAdmin}
-          capabilities={capabilitiesIn(capabilityGroups(current.ext), "all").map(capabilityLabel)}
-          onClose={() => openSheet(null)}
-          {...actions.sheetProps(current)}
-        />
-      ),
+    problems:
+      refused.length === 0
+        ? null
+        : refused.map((row) =>
+            row.problem === undefined ? null : (
+              <ExtensionProblem
+                key={row.ext.plugin}
+                problem={row.problem}
+                busy={actions.busy[row.ext.plugin] !== undefined}
+                onForceDisable={actions.rowProps(row).onForceDisable}
+                pluginHref={pluginHrefOf(row.ext)}
+              />
+            ),
+          ),
   };
 }
 
@@ -114,7 +111,7 @@ export function OrgModelProviders({
   const te = useTranslations("extensions");
   const providerStatus = useModelServiceStatus();
   const fixable = useQuery(readinessQuery(orgId)).data?.modelProvider === "org_fixable";
-  const actions = useOrgModelServiceActions(orgId, superAdmin, providers);
+  const actions = useOrgModelServiceActions(orgId, providers);
   const byPlugin = new Map(catalog.map((provider) => [provider.plugin, provider]));
 
   const listRows: ItemListRow[] = actions.rows.map((r) => {
@@ -149,15 +146,11 @@ export function OrgModelProviders({
       status,
       actions: (
         <>
-          {r.overrides && (
-            <Button
-              density="dense"
-              disabled={pending}
-              aria-label={t("configureLabel", { plugin: r.label })}
-              onClick={() => actions.openSheet(plugin)}
-            >
+          {r.overrides && !pending && (
+            // configured on the extension's tab of the Plugins surface
+            <LinkButton density="dense" href={extensionHref(r.ext)}>
               {t("configure")}
-            </Button>
+            </LinkButton>
           )}
           {platformLink && (
             <LinkButton density="dense" href={`/admin/extensions/${encodeURIComponent(plugin)}`}>
@@ -173,6 +166,7 @@ export function OrgModelProviders({
   return (
     <>
       {fixable && <Callout tone="warn">{t("orgFixable")}</Callout>}
+      {actions.problems}
       <FormSection id="providers" title={t("title")} description={t("description")} flush>
         <ItemList label={t("title")} inset="flush" rows={listRows} />
       </FormSection>
@@ -181,7 +175,6 @@ export function OrgModelProviders({
           <TextLink href="/plugins">{t("morePlugins")}</TextLink>
         </Text>
       )}
-      {actions.sheet}
       {actions.switchOffDialog}
     </>
   );
