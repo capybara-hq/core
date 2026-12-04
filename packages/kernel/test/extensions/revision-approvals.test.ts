@@ -1,0 +1,456 @@
+import { createHash } from "node:crypto";
+import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
+import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { sql } from "kysely";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
+import { createDb } from "../../src/db/pool.js";
+import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
+import { writeSnapshot } from "../../src/extensions/approvals.js";
+import { ExtensionBlobs, packageSha512 } from "../../src/extensions/blobs.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
+import { ExtensionInstalls } from "../../src/extensions/installs.js";
+import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
+import { PackageDigestBackfillJob } from "../../src/extensions/package-digest.job.js";
+import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
+import {
+  ExtensionRevisionGrants,
+  type RevisionIdentity,
+} from "../../src/extensions/revision-grants.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
+import { LockService } from "../../src/infra/lock/lock.service.js";
+import { createLogger } from "../../src/log.js";
+import { pluginTgz } from "../helpers/plugin-packages.js";
+import { runConfig, startKernel, type TestKernel } from "../helpers/runs.js";
+
+/**
+ * Shadow revision approvals (plan task 1.2b): package sha512 at ingest and its backfill, the
+ * per-revision decisions next to the legacy approval, the start gate facts, and promotion with
+ * continuity. Nothing refuses: the legacy snapshots keep governing admission.
+ */
+
+let pgc: TestContainer;
+let rd: TestContainer;
+let raw: ReturnType<typeof createDb>;
+let db: KernelSchemaDb;
+let k: TestKernel;
+let grants: ExtensionRevisionGrants;
+let approvals: ExtensionRevisionApprovals;
+const lines: string[] = [];
+
+const publisher = {
+  evidence: "verified",
+  identity: { issuer: "https://token.actions.githubusercontent.com", identity: "repo:acme/x" },
+} as const;
+const purpose = { zh: "调用接口", en: "Calls the API" };
+
+/** Stores a package of `name@version` (with or without purposes) and returns its identity. */
+async function stored(
+  name: string,
+  version: string,
+  withPurposes = true,
+): Promise<{ revision: RevisionIdentity; sha256: string; bytes: Uint8Array }> {
+  const bytes = await pluginTgz({
+    manifest: { name, version },
+    extension: {
+      entry: "export default {}",
+      manifest: {
+        permissions: {
+          network: [withPurposes ? { value: "api.example.com", purpose } : "api.example.com"],
+        },
+      } as never,
+    },
+  });
+  const review = await asPlatform("store a fixture package", () =>
+    k.app.get(ExtensionInstalls).ingest(null, bytes, { source: "file", ref: `${name}-${version}` }),
+  );
+  return {
+    revision: { plugin: name, version, sha512: packageSha512(bytes) },
+    sha256: review.sha256,
+    bytes,
+  };
+}
+
+const decisionOf = async (name: string) =>
+  (await approvals.decisions()).find((d) => d.revision.plugin === name);
+
+const epoch = async () =>
+  BigInt(
+    (
+      await sql<{
+        epoch: string;
+      }>`SELECT epoch::text AS epoch FROM capybara.extension_grant_epoch`.execute(raw)
+    ).rows[0]?.epoch ?? "0",
+  );
+
+beforeAll(async () => {
+  [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  raw = createDb(pgc.url, 3);
+  db = kernelDb(raw);
+  k = await startKernel(runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api"] }), {
+    logger: createLogger("debug", { write: (line) => lines.push(line) }),
+  });
+  grants = k.app.get(ExtensionRevisionGrants);
+  approvals = k.app.get(ExtensionRevisionApprovals);
+});
+afterAll(async () => {
+  await k?.close();
+  await raw?.destroy();
+  await Promise.all([pgc?.stop(), rd?.stop()]);
+});
+
+describe("package sha512", () => {
+  it("is recorded at ingest", async () => {
+    const { sha256, bytes } = await stored("digest-ingest", "1.0.0");
+    const row = await db
+      .selectFrom("extension_packages")
+      .select("sha512")
+      .where("sha256", "=", sha256)
+      .executeTakeFirstOrThrow();
+    expect(row.sha512).toBe(createHash("sha512").update(bytes).digest("hex"));
+  });
+
+  it("is recorded when a package stored without it is stored again", async () => {
+    const { sha256, bytes } = await stored("digest-repair", "1.0.0");
+    await sql`UPDATE capybara.extension_packages SET sha512 = NULL WHERE sha256 = ${sha256}`.execute(
+      raw,
+    );
+    await asPlatform("store the package again", () =>
+      k.app.get(ExtensionInstalls).ingest(null, bytes, { source: "file", ref: "again" }),
+    );
+    const row = await db
+      .selectFrom("extension_packages")
+      .select("sha512")
+      .where("sha256", "=", sha256)
+      .executeTakeFirstOrThrow();
+    expect(row.sha512).toBe(packageSha512(bytes));
+  });
+
+  it("is backfilled idempotently, passing over a package whose bytes cannot be read", async () => {
+    const { sha256 } = await stored("digest-backfill", "1.0.0");
+    const broken = "0".repeat(64);
+    await sql`INSERT INTO capybara.extension_packages
+        (sha256, name, package_name, version, size, section, blob_store, source, source_ref)
+      VALUES (${broken}, 'digest-broken', '@acme/broken', '1.0.0', 1, '{}', 'pg', 'file', 'x')`.execute(
+      raw,
+    );
+    await sql`UPDATE capybara.extension_packages SET sha512 = NULL WHERE sha256 = ${sha256}`.execute(
+      raw,
+    );
+    const job = new PackageDigestBackfillJob(
+      k.app.get(KernelDb),
+      k.app.get(ExtensionBlobs),
+      k.app.get(KernelConfigService),
+      k.app.get(LockService),
+      createLogger("error"),
+    );
+    expect(await job.fill()).toEqual({ filled: 1, failed: 1 });
+    const filled = await db
+      .selectFrom("extension_packages")
+      .select(["sha256", "sha512"])
+      .where("sha256", "in", [sha256, broken])
+      .orderBy("sha256")
+      .execute();
+    expect(filled.find((r) => r.sha256 === sha256)?.sha512).toMatch(/^[0-9a-f]{128}$/);
+    expect(filled.find((r) => r.sha256 === broken)?.sha512).toBeNull();
+    expect(await job.fill()).toEqual({ filled: 0, failed: 1 });
+    await sql`DELETE FROM capybara.extension_packages WHERE sha256 = ${broken}`.execute(raw);
+  });
+});
+
+describe("package sha512 backfill cursor", () => {
+  it("fills rows on both sides of the tick's start", async () => {
+    const a = await stored("cursor-a", "1.0.0");
+    const b = await stored("cursor-b", "1.0.0");
+    const [low, high] = [a.sha256, b.sha256].sort();
+    await sql`UPDATE capybara.extension_packages SET sha512 = NULL
+      WHERE sha256 IN (${low as string}, ${high as string})`.execute(raw);
+    const job = new PackageDigestBackfillJob(
+      k.app.get(KernelDb),
+      k.app.get(ExtensionBlobs),
+      k.app.get(KernelConfigService),
+      k.app.get(LockService),
+      createLogger("error"),
+    );
+    // starting at the lower one: the higher row comes first, the lower one after the wrap
+    expect(await job.fill(undefined, low)).toEqual({ filled: 2, failed: 0 });
+  });
+});
+
+describe("shadow decisions", () => {
+  it("resolves each install against its own grant and reports the start gate, refusing nothing", async () => {
+    const { revision, sha256 } = await stored("shadow-p", "1.0.0");
+    await asPlatform("install the fixture", () =>
+      k.app.get(ExtensionAdminOps).install("shadow-p", sha256, null),
+    );
+    await sql`UPDATE capybara.extension_installs SET required = true WHERE name = 'shadow-p'`.execute(
+      raw,
+    );
+    expect(await decisionOf("shadow-p")).toMatchObject({
+      status: "missing_grant",
+      required: true,
+      wouldServe: false,
+    });
+    expect((await approvals.startGate()).missingRequired.map((d) => d.revision.plugin)).toContain(
+      "shadow-p",
+    );
+
+    const rows = [{ key: "permissions.network:api.example.com", ...purpose }];
+    await grants.record({
+      revision,
+      purposes: rows,
+      reviewHash: "review-shadow",
+      approvalScope: { mode: "all" },
+      source: "review",
+      publisher,
+      approvedBy: null,
+    });
+    expect(await decisionOf("shadow-p")).toMatchObject({ status: "granted", wouldServe: true });
+    expect(
+      (await approvals.startGate()).missingRequired.map((d) => d.revision.plugin),
+    ).not.toContain("shadow-p");
+    // Revoking its only key revokes the grant: the revision waits for review again.
+    await grants.revokeKeys(revision, ["permissions.network:api.example.com"], null);
+    expect(await decisionOf("shadow-p")).toMatchObject({
+      status: "missing_grant",
+      wouldServe: false,
+    });
+  });
+
+  it("asks to republish a revision that lacks purposes", async () => {
+    const { sha256 } = await stored("shadow-bare", "1.0.0", false);
+    await asPlatform("install the fixture", () =>
+      k.app.get(ExtensionAdminOps).install("shadow-bare", sha256, null),
+    );
+    expect(await decisionOf("shadow-bare")).toMatchObject({
+      status: "missing_purposes",
+      missingPurposes: ["permissions.network:api.example.com"],
+    });
+  });
+
+  it("reports the start gate in the log after the installs converge, and keeps serving", async () => {
+    // Each install above converged the host; the report runs in the background.
+    await vi.waitFor(() =>
+      expect(lines.some((line) => line.includes("shadow revision grants"))).toBe(true),
+    );
+  });
+});
+
+describe("shadow mode", () => {
+  it("keeps the legacy approval governing while the shadow decision is missing a grant", async () => {
+    const { sha256, bytes } = await stored("legacy-gov", "1.0.0");
+    await asPlatform("install the fixture", () =>
+      k.app.get(ExtensionAdminOps).install("legacy-gov", sha256, null),
+    );
+    const set = permissionSetOfPackage(
+      await readExtensionPackage(bytes, {
+        maxBytes: 64 * 1024 * 1024,
+        hostSdkVersion: SDK_VERSION,
+      }),
+    );
+    await writeSnapshot(db, "legacy-gov", "1.0.0", set, { source: "cli" });
+    expect(await decisionOf("legacy-gov")).toMatchObject({
+      status: "missing_grant",
+      legacy: "approved",
+      wouldServe: false,
+      diverges: true,
+    });
+    expect((await approvals.startGate()).diverging.map((d) => d.revision.plugin)).toContain(
+      "legacy-gov",
+    );
+  });
+
+  it("reports an unreadable package and keeps the other decisions; promoting it waits", async () => {
+    const bad = await stored("unreadable-p", "1.0.0");
+    await asPlatform("install the fixture", () =>
+      k.app.get(ExtensionAdminOps).install("unreadable-p", bad.sha256, null),
+    );
+    const blobs = k.app.get(ExtensionBlobs);
+    const real = blobs.get.bind(blobs);
+    const get = vi.spyOn(blobs, "get").mockImplementation(async (sha256) => {
+      if (sha256 === bad.sha256) throw new Error("storage is down");
+      return real(sha256);
+    });
+    // the convergence report may have read it already: drop the cached set
+    (approvals as unknown as { sets: Map<string, unknown> }).sets.delete(bad.sha256);
+    try {
+      const all = await approvals.decisions();
+      expect(all.find((d) => d.revision.plugin === "unreadable-p")).toMatchObject({
+        status: "unreadable",
+        wouldServe: false,
+      });
+      expect(all.length).toBeGreaterThan(1);
+      expect(await approvals.promote(bad.revision, { publisher })).toEqual({
+        status: "pending",
+        reason: "the stored package cannot be read",
+      });
+    } finally {
+      get.mockRestore();
+    }
+  });
+
+  it("never lets a failing report reach the start or the reconcile", async () => {
+    const host = k.app.get(ExtensionHost) as unknown as {
+      revisionApprovals: unknown;
+      lastShadowReport: unknown;
+      reportShadowStartGate(): Promise<void>;
+    };
+    const real = host.revisionApprovals;
+    host.revisionApprovals = { startGate: () => Promise.reject(new Error("storage is down")) };
+    try {
+      await expect(host.reportShadowStartGate()).resolves.toBeUndefined();
+      expect(lines.some((line) => line.includes("shadow revision grant decisions failed"))).toBe(
+        true,
+      );
+    } finally {
+      host.revisionApprovals = real;
+    }
+    host.lastShadowReport = undefined;
+    await host.reportShadowStartGate();
+    expect(
+      lines.some((line) => line.includes("the enforcing start gate would hold these back")),
+    ).toBe(true);
+  });
+});
+
+describe("promotion", () => {
+  it("promotes under its own grant, continues to a later revision, and rolls back to its own grant", async () => {
+    const v1 = await stored("promote-p", "1.0.0");
+    const v2 = await stored("promote-p", "2.0.0");
+    const v3 = await stored("promote-p", "3.0.0");
+    await asPlatform("install the fixture", () =>
+      k.app.get(ExtensionAdminOps).install("promote-p", v1.sha256, null),
+    );
+    await grants.record({
+      revision: v1.revision,
+      purposes: [{ key: "permissions.network:api.example.com", ...purpose }],
+      reviewHash: "review-v1",
+      approvalScope: { mode: "optional" },
+      source: "review",
+      publisher,
+      approvedBy: null,
+    });
+    expect(await approvals.promote(v1.revision, { publisher })).toMatchObject({
+      status: "promoted",
+      continued: false,
+    });
+
+    const before = await epoch();
+    const continued = await approvals.promote(v2.revision, { publisher });
+    expect(await epoch()).toBe(before + 1n);
+    expect(continued).toMatchObject({
+      status: "promoted",
+      continued: true,
+      grant: {
+        source: "continuity",
+        authority: "super_admin",
+        approvalScope: { mode: "optional" },
+        continuedFrom: { ...v1.revision, generation: 1 },
+      },
+    });
+    expect((await grants.installRevisions("promote-p")).approved).toEqual({
+      ...v2.revision,
+      generation: 1,
+    });
+
+    // Another publisher is not a continuation: the revision waits as the candidate.
+    const refused = await approvals.promote(v3.revision, {
+      publisher: { evidence: "verified", identity: { issuer: "x", identity: "someone-else" } },
+    });
+    expect(refused).toMatchObject({
+      status: "pending",
+      reason: "continuity needs the same verified publisher",
+    });
+    expect(await grants.installRevisions("promote-p")).toMatchObject({
+      approved: { ...v2.revision },
+      candidate: v3.revision,
+    });
+    expect(await grants.live(v3.revision)).toBeUndefined();
+
+    // A rollback rechecks the selected revision's own grant.
+    expect(await approvals.promote(v1.revision, { publisher })).toMatchObject({
+      status: "promoted",
+      continued: false,
+    });
+    expect((await grants.installRevisions("promote-p")).approved).toEqual({
+      ...v1.revision,
+      generation: 1,
+    });
+  });
+
+  it("leaves a revision pending, without throwing, for every refusal", async () => {
+    const v1 = await stored("refusals", "1.0.0");
+    const v2 = await stored("refusals", "2.0.0");
+    const v3 = await stored("refusals", "3.0.0");
+    const v4 = await stored("refusals", "4.0.0");
+    await asPlatform("install the fixture", () =>
+      k.app.get(ExtensionAdminOps).install("refusals", v1.sha256, null),
+    );
+    const rows = [{ key: "permissions.network:api.example.com", ...purpose }];
+    const review = (revision: RevisionIdentity, reviewHash: string) =>
+      grants.record({
+        revision,
+        purposes: rows,
+        reviewHash,
+        approvalScope: { mode: "all" },
+        source: "review",
+        publisher,
+        approvedBy: null,
+      });
+    await review(v1.revision, "r1");
+    await approvals.promote(v1.revision, { publisher });
+
+    // its own grant was revoked: a new review, never continuity
+    await review(v2.revision, "r2");
+    await grants.revoke(v2.revision, null);
+    expect(await approvals.promote(v2.revision, { publisher })).toEqual({
+      status: "pending",
+      reason: "its grant is revoked; it needs a new review",
+    });
+    // a rollback to a revision without its own grant never continues a newer one
+    expect(await approvals.promote(v3.revision, { publisher }, "rollback")).toEqual({
+      status: "pending",
+      reason: "a rollback is served only under its own grant",
+    });
+    // the digest is not recorded yet
+    await sql`UPDATE capybara.extension_packages SET sha512 = NULL WHERE sha256 = ${v4.sha256}`.execute(
+      raw,
+    );
+    expect(await approvals.promote(v4.revision, { publisher })).toEqual({
+      status: "pending",
+      reason: "the package digest is not recorded",
+    });
+    await sql`UPDATE capybara.extension_packages SET sha512 = ${v4.revision.sha512}
+      WHERE sha256 = ${v4.sha256}`.execute(raw);
+    // the source is revoked between the check and the record
+    const source = await grants.live(v1.revision);
+    const live = vi
+      .spyOn(grants, "live")
+      .mockImplementation(async (revision) => (revision.version === "1.0.0" ? source : undefined));
+    await grants.revoke(v1.revision, null);
+    try {
+      expect(await approvals.promote(v4.revision, { publisher })).toMatchObject({
+        status: "pending",
+        reason: expect.stringContaining("Continuity needs a live grant"),
+      });
+    } finally {
+      live.mockRestore();
+    }
+    expect(await grants.live(v4.revision)).toBeUndefined();
+    expect((await grants.installRevisions("refusals")).candidate).toEqual(v4.revision);
+  });
+
+  it("leaves a revision pending when no approved revision has a live grant", async () => {
+    const v1 = await stored("promote-none", "1.0.0");
+    await asPlatform("install the fixture", () =>
+      k.app.get(ExtensionAdminOps).install("promote-none", v1.sha256, null),
+    );
+    expect(await approvals.promote(v1.revision, { publisher })).toEqual({
+      status: "pending",
+      reason: "no live grant to continue",
+    });
+    expect((await grants.installRevisions("promote-none")).candidate).toEqual(v1.revision);
+  });
+});

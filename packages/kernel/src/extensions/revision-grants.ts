@@ -305,51 +305,58 @@ const LIVE_STATES = ["approved", "partially_revoked"] as const;
 const REVIVING_SOURCES: ReadonlySet<GrantSource> = new Set(["review", "operator_cli"]);
 const SCOPE_BREADTH = { named: 0, optional: 1, all: 2 } as const;
 
+/** What a continuation proposes: compared with the live source grant by {@link continuityProblem}. */
+export interface ContinuationCandidate {
+  purposes: readonly PurposeRow[];
+  realms: Partial<Record<ExecutionRealm, readonly string[]>>;
+  approvalScope: ApprovalScope;
+  publisher: NewRevisionGrant["publisher"];
+}
+
 /**
- * The spec's continuity conditions, checked against the live source grant under its share lock:
- * the continued surface is a subset of what still serves, with identical purposes, no wider org
- * scope, full access only where the source still covers it, and the same verified publisher. A
- * partially revoked source never resurrects its revoked or retired keys.
+ * The spec's continuity conditions against a live source grant; the reason the candidate is not a
+ * continuation, or undefined when it is. The continued surface is a subset of what still serves,
+ * with identical purposes, no wider org scope, full access only where the source still covers it,
+ * and the same verified publisher. A partially revoked source never resurrects its revoked or
+ * retired keys. The store checks it under the source's share lock; the shadow decisions use it to
+ * report why a revision would wait for review.
  */
-function checkContinuity(
+export function continuityProblem(
   source: RevisionGrant,
-  input: NewRevisionGrant,
-  purposes: readonly PurposeRow[],
-  realms: Partial<Record<ExecutionRealm, string[]>>,
-): void {
-  const fail = (reason: string) => {
-    throw new RevisionGrantError("not_continuous", `Not a continuation: ${reason}`);
-  };
+  candidate: ContinuationCandidate,
+): string | undefined {
   const serving = new Set(effectiveKeys(source));
   const reviewed = new Map(source.purposes.map((row) => [row.key, row]));
-  for (const row of purposes) {
-    if (!serving.has(row.key)) fail(`${row.key} is not served by the grant it continues`);
+  for (const row of candidate.purposes) {
+    if (!serving.has(row.key)) return `${row.key} is not served by the grant it continues`;
     const before = reviewed.get(row.key);
-    if (before?.zh !== row.zh || before?.en !== row.en) fail(`the purpose of ${row.key} changed`);
+    if (before?.zh !== row.zh || before?.en !== row.en) return `the purpose of ${row.key} changed`;
   }
-  const scope = input.approvalScope;
+  const scope = candidate.approvalScope;
   if (SCOPE_BREADTH[scope.mode] > SCOPE_BREADTH[source.approvalScope.mode]) {
-    fail(`the ${scope.mode} scope is wider than ${source.approvalScope.mode}`);
+    return `the ${scope.mode} scope is wider than ${source.approvalScope.mode}`;
   }
   if (scope.mode === "named" && source.approvalScope.mode === "named") {
     const allowed = new Set(source.approvalScope.orgs);
-    if (scope.orgs.some((org) => !allowed.has(org))) fail("the named scope adds orgs");
+    if (scope.orgs.some((org) => !allowed.has(org))) return "the named scope adds orgs";
   }
   const covered = effectiveRealms(source);
-  for (const realm of Object.keys(realms) as ExecutionRealm[]) {
+  for (const realm of Object.keys(candidate.realms) as ExecutionRealm[]) {
     const still = new Set(covered[realm] ?? []);
-    if ((realms[realm] ?? []).some((key) => !still.has(key))) {
-      fail(`full access for ${realm} is not covered by the grant it continues`);
+    if ((candidate.realms[realm] ?? []).some((key) => !still.has(key))) {
+      return `full access for ${realm} is not covered by the grant it continues`;
     }
   }
   if (
-    input.publisher.evidence !== "verified" ||
+    candidate.publisher.evidence !== "verified" ||
     source.publisherEvidence !== "verified" ||
-    canonicalJson(input.publisher.identity) !== canonicalJson(source.publisher)
+    canonicalJson(candidate.publisher.identity) !== canonicalJson(source.publisher)
   ) {
-    fail("continuity needs the same verified publisher");
+    return "continuity needs the same verified publisher";
   }
+  return undefined;
 }
+
 const sortedUnion = (a: readonly string[], b: readonly string[]) =>
   [...new Set([...a, ...b])].sort();
 
@@ -395,7 +402,13 @@ export class ExtensionRevisionGrants {
       if (!continued) {
         throw new RevisionGrantError("not_live", "Continuity needs a live grant to continue");
       }
-      checkContinuity(await this.withOrgs(continued), input, purposes, realms);
+      const problem = continuityProblem(await this.withOrgs(continued), {
+        purposes,
+        realms,
+        approvalScope: input.approvalScope,
+        publisher: input.publisher,
+      });
+      if (problem) throw new RevisionGrantError("not_continuous", `Not a continuation: ${problem}`);
       authority = continued.authority;
     } else {
       authority = SOURCE_AUTHORITY[input.source as Exclude<GrantSource, "continuity">];

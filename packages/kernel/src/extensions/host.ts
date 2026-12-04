@@ -152,6 +152,7 @@ import {
   providerConflictMessage,
   resolveExtensions,
 } from "./resolve.js";
+import { ExtensionRevisionApprovals } from "./revision-approvals.js";
 import {
   type ExtensionLoadStatus,
   type ExtensionSource,
@@ -922,6 +923,13 @@ export class ExtensionHost {
     @Optional() @Inject(EXTENSION_NET_SEAMS) netSeams?: ExtensionNetSeams,
     @Inject(ConfiguredExtensionDbIdentity)
     private readonly dbIdentity: ExtensionDbIdentity = extensionDbIdentity(config.get().db),
+    /**
+     * Shadow revision approvals (plan task 1.2b): reported at start, never refusing. Absent in a
+     * hand-built host, which then reports nothing.
+     */
+    @Optional()
+    @Inject(ExtensionRevisionApprovals)
+    private readonly revisionApprovals?: Pick<ExtensionRevisionApprovals, "startGate">,
   ) {
     const c = config.get();
     this.hooks = new HookRegistry({
@@ -1231,12 +1239,51 @@ export class ExtensionHost {
       await this.loadDeferred(deferred, dirs, urls, snapshots, approvals, installProviders);
     }
     await this.refreshPolicyExpectations(desired ?? []);
+    if (p.installs) void this.reportShadowStartGate();
 
     const orphans = Object.keys(this.extensionConfig).filter((k) => !this.sources.has(k));
     if (orphans.length > 0) {
       this.log.warn("extensionConfig has keys for extensions that are not loaded", {
         keys: orphans,
       });
+    }
+  }
+
+  /** The last shadow report logged by this replica (a log de-duplication, not state). */
+  private lastShadowReport: string | undefined;
+
+  /**
+   * Shadow mode (plan task 1.2b, rollout fence until 1.5a): what the enforcing start gate would
+   * decide from revision grants, reported in the log after the start and after each install
+   * convergence, when it changes. The legacy snapshots govern; this never refuses, never blocks
+   * the start (it runs after it, reading packages in the background) and its failures only warn.
+   * An info line, not a warning: until the first reviews (plan tasks 1.3a and 1.3c) every install
+   * is listed. Config-declared extensions have no stored package digest and are left to the
+   * bootstrap review (1.3c) and the cutover preflight (1.5a).
+   */
+  private async reportShadowStartGate(): Promise<void> {
+    try {
+      if (!this.revisionApprovals) return;
+      const gate = await this.revisionApprovals.startGate();
+      if (this.closed) return;
+      const name = (d: (typeof gate.pending)[number]) =>
+        `${d.revision.plugin}@${d.revision.version} (${d.status}, legacy ${d.legacy})`;
+      const report = {
+        missingRequired: gate.missingRequired.map(name),
+        pending: gate.pending.map(name),
+        diverging: gate.diverging.length,
+      };
+      const digest = JSON.stringify(report);
+      if (digest === this.lastShadowReport) return;
+      this.lastShadowReport = digest;
+      if (report.missingRequired.length > 0 || report.pending.length > 0) {
+        this.log.info(
+          "shadow revision grants: the enforcing start gate would hold these back",
+          report,
+        );
+      }
+    } catch (err) {
+      if (!this.closed) this.log.warn("shadow revision grant decisions failed", { err });
     }
   }
 
@@ -2363,6 +2410,7 @@ export class ExtensionHost {
       if (loader) {
         await this.applyInstalls(loader, desired, false);
         if (this.pendingActivations.size > 0) await this.activatePendingNow();
+        void this.reportShadowStartGate();
       }
       await this.refreshPolicyExpectations(desired);
     });

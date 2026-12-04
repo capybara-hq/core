@@ -8,6 +8,7 @@ import { ExtensionBlobs } from "./blobs.js";
 import { EffectiveConfigs } from "./effective-config.js";
 import { ExtensionInstalls } from "./installs.js";
 import { ExtensionRegistryModule } from "./registry.js";
+import { ExtensionRevisionApprovals } from "./revision-approvals.js";
 import { ExtensionRevisionGrants } from "./revision-grants.js";
 
 /**
@@ -32,6 +33,7 @@ import { ExtensionRevisionGrants } from "./revision-grants.js";
     ExtensionInstalls,
     EffectiveConfigs,
     ExtensionRevisionGrants,
+    ExtensionRevisionApprovals,
   ],
   exports: [
     ExtensionRegistryModule,
@@ -40,6 +42,7 @@ import { ExtensionRevisionGrants } from "./revision-grants.js";
     ExtensionInstalls,
     EffectiveConfigs,
     ExtensionRevisionGrants,
+    ExtensionRevisionApprovals,
   ],
 })
 export class ExtensionStateModule {}

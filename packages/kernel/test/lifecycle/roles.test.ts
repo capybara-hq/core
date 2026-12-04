@@ -28,6 +28,7 @@ import { SERVICE_EVENTS_QUEUE } from "../../src/device-access/service-events.js"
 import { EVAL_QUEUE_NAME } from "../../src/evals/jobs.js";
 import { LIFECYCLE_QUEUE } from "../../src/extensions/lifecycle-hooks.js";
 import { PLUGINS_RECONCILE_JOB } from "../../src/extensions/lifecycle-topics.js";
+import { PACKAGE_SHA512_BACKFILL_JOB } from "../../src/extensions/package-digest.job.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
 import { LOCKED_JOB } from "../../src/infra/schedule/locked-tick.js";
@@ -248,6 +249,7 @@ describe("role modules", () => {
         RUN_ORPHAN_CHECK_JOB,
         "extension-handoff-relay",
         "extension-effect-key-retirement",
+        PACKAGE_SHA512_BACKFILL_JOB,
       ]),
     );
     // job names become lock keys and BullMQ-adjacent ids: no `:`
@@ -275,6 +277,7 @@ describe("role modules", () => {
       "InitialPasswordCleanupJob",
       "LoopbackExpiryJob",
       "OutboxRelay",
+      "PackageDigestBackfillJob",
       "PluginsReconcileJob",
       "PushStaleJob",
       "RetentionSweep",
@@ -293,7 +296,7 @@ describe("role modules", () => {
   it("all roles in one process: the same crons and consumers, once each", async () => {
     const a = await start(["api", "worker", "gateway"]);
     const { jobHosts, processors } = scan(a);
-    expect(jobHosts).toHaveLength(29);
+    expect(jobHosts).toHaveLength(30);
     // the same cron jobs and intervals as the worker-only process, each registered once
     expect(workerSchedules).toBeDefined();
     expect(schedulesOf(a)).toEqual(workerSchedules);
