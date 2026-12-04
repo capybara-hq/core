@@ -170,8 +170,9 @@ harness. Depends on Tasks 2 and 3 for admission and Task 4 for durable capabilit
   startup, reclassification and revocation. Confirm setup checks have no write path.
 - Publish Linux measurements in the implementing PR. Include local control, one and 32
   concurrent requests, cold and warm lanes, p50/p95/p99, bounded queues, stream flow
-  control and cancellation. Require the design's unary RPC target before isolated
-  rollout. Stream results inform a later provider gate.
+  control and cancellation. Apply the design's 2026-12-04 ruling for warm cached-grant and
+  cold-grant unary calls. Report budget misses as benchmark alerts. Stream results inform a
+  later provider gate.
 
 ## 6. Drain Collab on the old release, then switch
 

@@ -1,0 +1,195 @@
+import type { ExtensionContext, ObjectHead } from "@capybara-hq/plugin-sdk";
+import { ISOLATED_STREAM_CHUNK } from "./child-protocol.js";
+import { RpcByteChunk } from "./rpc.js";
+
+export type InvokeBroker = <T>(
+  domain: string,
+  method: string,
+  args: unknown[],
+  signal?: AbortSignal | null,
+  bytes?: Uint8Array,
+) => Promise<T>;
+
+function readStream(
+  call: InvokeBroker,
+  domain: "net" | "storage",
+  handle: string,
+  signal?: AbortSignal | null,
+): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const part = await call<{ done: true } | RpcByteChunk>(domain, "read", [handle], signal);
+        if (!(part instanceof RpcByteChunk)) {
+          if (part?.done !== true) throw new Error("The broker returned invalid bytes");
+          controller.close();
+          return;
+        }
+        const { bytes, metadata } = part;
+        if (
+          (metadata as { done?: unknown } | null)?.done !== false ||
+          bytes.byteLength === 0 ||
+          bytes.byteLength > ISOLATED_STREAM_CHUNK
+        )
+          throw new Error("The broker exceeded the stream credit");
+        controller.enqueue(bytes);
+      },
+      async cancel() {
+        await call(domain, "close", [handle]).catch(() => {});
+      },
+    },
+    { highWaterMark: 0 },
+  );
+}
+
+interface NetReply {
+  status: number;
+  statusText: string;
+  headers: [string, string][];
+  stream?: string;
+}
+
+async function requestBytes(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const abort = () => void reader.cancel().catch(() => {});
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    signal.throwIfAborted();
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      size += part.value.byteLength;
+      if (size > ISOLATED_STREAM_CHUNK) throw new Error("The HTTP request body exceeds 64 KiB");
+      chunks.push(part.value);
+    }
+    signal.throwIfAborted();
+    return Buffer.concat(chunks, size).toString("base64");
+  } finally {
+    signal.removeEventListener("abort", abort);
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+export function childNet(
+  call: InvokeBroker,
+  currentSignal: () => AbortSignal,
+  probeOnly: () => boolean,
+): ExtensionContext["net"] {
+  return {
+    async fetch(url, init, opts) {
+      const active = currentSignal();
+      const request = new Request(url, init);
+      const s = AbortSignal.any([active, request.signal]);
+      if (probeOnly()) {
+        if (
+          request.method !== "HEAD" ||
+          [...request.headers].length > 0 ||
+          opts?.orgId !== undefined
+        ) {
+          throw new Error("Setup checks may only make header-free HEAD probes");
+        }
+        const result = await call<{ status: number }>("net", "probe", [request.url], s);
+        return new Response(null, { status: result.status });
+      }
+      const response = await call<NetReply>(
+        "net",
+        "fetch",
+        [
+          request.url,
+          {
+            method: request.method,
+            headers: [...request.headers],
+            redirect: request.redirect,
+            ...(request.body && { body: await requestBytes(request.body, s) }),
+          },
+          opts,
+        ],
+        s,
+      );
+      return new Response(
+        response.stream === undefined ? null : readStream(call, "net", response.stream, s),
+        {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        },
+      );
+    },
+  };
+}
+
+async function writeStream(
+  call: InvokeBroker,
+  handle: string,
+  input: Uint8Array | ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+): Promise<ObjectHead> {
+  const send = async (chunk: Uint8Array) => {
+    for (let at = 0; at < chunk.byteLength; at += ISOLATED_STREAM_CHUNK) {
+      const bytes = chunk.subarray(at, at + ISOLATED_STREAM_CHUNK);
+      await call("storage", "write", [handle], signal, bytes);
+    }
+  };
+  try {
+    if (input instanceof Uint8Array) {
+      await send(input);
+    } else {
+      const reader = input.getReader();
+      const abort = () => void reader.cancel().catch(() => {});
+      signal?.addEventListener("abort", abort, { once: true });
+      try {
+        signal?.throwIfAborted();
+        for (;;) {
+          const part = await reader.read();
+          if (part.done) break;
+          await send(part.value);
+        }
+        signal?.throwIfAborted();
+      } finally {
+        signal?.removeEventListener("abort", abort);
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
+    }
+    return await call("storage", "finishPut", [handle], signal);
+  } catch (error) {
+    await call("storage", "abortPut", [handle]).catch(() => {});
+    throw error;
+  }
+}
+
+export function childStorage(
+  call: InvokeBroker,
+  currentSignal: () => AbortSignal,
+  deny: () => never,
+): ExtensionContext["storage"] {
+  return {
+    async put(orgId, key, body, { signal, ...options }) {
+      const active = currentSignal();
+      const s = signal ? AbortSignal.any([active, signal]) : active;
+      const handle = await call<string>("storage", "openPut", [orgId, key, options], s);
+      return writeStream(call, handle, body, s);
+    },
+    async get(orgId, key, opts) {
+      const { signal, ...options } = opts ?? {};
+      const result = await call<{ head: ObjectHead; stream: string } | null>(
+        "storage",
+        "get",
+        [orgId, key, options],
+        signal,
+      );
+      return (
+        result && { head: result.head, body: readStream(call, "storage", result.stream, signal) }
+      );
+    },
+    head: (orgId, key) => call("storage", "head", [orgId, key]),
+    delete: (orgId, key) => call("storage", "delete", [orgId, key]),
+    deletePrefix: (orgId, prefix) => call("storage", "deletePrefix", [orgId, prefix]),
+    list: (orgId, prefix, opts) => call("storage", "list", [orgId, prefix, opts]),
+    presignGet: deny,
+    presignPut: deny,
+  };
+}

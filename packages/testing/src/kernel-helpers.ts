@@ -8,6 +8,7 @@ import {
   type ConversationEvent,
   closeKernelApp,
   createLogger,
+  KERNEL_FIXTURE_TRUST,
   type KernelConfig,
   KernelConfigSchema,
   type KernelHttp,
@@ -124,7 +125,7 @@ export interface TestKernel {
  * The kernel gets no process-wide signal handlers: a test stops it with `close()`. Logs are
  * discarded unless `log` is given (JSON lines at `log.level` and above go to `log.write`, e.g. to
  * assert a secret never reaches the log). Extensions named by package resolve from `resolveFrom`
- * (default `process.cwd()`).
+ * (default `process.cwd()`). The test harness runs its repository fixtures in process.
  */
 export async function startTestKernel(
   config: KernelConfig,
@@ -140,6 +141,7 @@ export async function startTestKernel(
     config,
     {
       env: {},
+      [KERNEL_FIXTURE_TRUST]: true,
       logger: createLogger(opts.log?.level ?? "error", { write: opts.log?.write ?? (() => {}) }),
       ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
     },

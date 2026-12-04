@@ -1,6 +1,6 @@
 /**
- * e2e global setup: Testcontainers start PostgreSQL and Valkey, and the CLI (`capybara migrate` /
- * `start`) starts a kernel from source that loads `model-fake`, the core fakes of
+ * e2e global setup: Testcontainers start PostgreSQL and Valkey. A fixture-only runner migrates
+ * and starts the kernel from source with `model-fake`, the core fakes of
  * `@capybara-hq/testing` (`fake-connector` as connector kind `mcp`, so the web install wizard
  * drives it as an MCP connector; `fake-openapi`, connector kind `openapi`, for the wizard's OpenAPI
  * flow; `fake-tools-ui`, a tool with a `conversation.panel` view and views for `agent.detail.section`, `org.settings.section` and `platform.page`; `fake-embed`, an `org.page` and a
@@ -20,7 +20,7 @@
  * registry and checked against their
  * sha512 by `capybara bootstrap` (as the compose init does; the only network access of this setup,
  * `CAPYBARA_PACKAGES__NPM_REGISTRY` names a mirror, and a matching tgz in the repository's
- * `./bootstrap` is used instead), before `capybara start`, which then finds the step done.
+ * `./bootstrap` is used instead), before the fixture kernel starts and finds the step done.
  * `model-fake`'s fake-1 declares image and document support. The device provider is the kernel
  * test fixture `device-fake` (a real /bin/sh, instance directories under a temp dir, for tests
  * only; the device providers among the bootstrap plugins, `device-docker` and `device-local`, are
@@ -45,7 +45,7 @@
  * and remove the temp dir.
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream, existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer, type ServerResponse } from "node:http";
@@ -56,6 +56,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import { GenericContainer, Wait } from "testcontainers";
+import { webExtensionFixtures } from "./fixture-extensions.js";
 
 // The kernel test helpers loaded by path (plugin-packages.ts and others) import workspace packages
 // (@capybara-hq/plugin-sdk): add the `@capybara-hq/source` export condition, as the CLI entry
@@ -71,39 +72,11 @@ registerHooks({
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const webDir = fileURLToPath(new URL("../", import.meta.url));
 const cli = join(repoRoot, "apps/capybara/bin/capybara.mjs");
-const modelFake = join(repoRoot, "plugins/model-fake/src/index.ts");
+const fixtureKernel = join(webDir, "e2e/fixture-kernel.mjs");
 /** Where the bootstrap plugins are downloaded from (the kernel's default). */
 const BOOTSTRAP_REGISTRY =
   process.env.CAPYBARA_PACKAGES__NPM_REGISTRY || "https://registry.npmjs.org/";
-/** The core fakes (`@capybara-hq/testing` fixtures), loaded by path like the plugins. */
-const fakeExtension = (name: string) =>
-  join(repoRoot, "packages/testing/fixtures/extensions", name, "src/index.ts");
-/** Connector extension `fake-connector`, configured as kind `mcp` (an MCP client). */
-const fakeConnector = fakeExtension("fake-connector");
-/** Tool `plugin__fake-tools-ui__write` and the `conversation.panel` view `tasks` (the right-hand "条目" tab), plus `agent-notes`, `org-admin`, `platform-home`. */
-const fakeToolsUi = fakeExtension("fake-tools-ui");
-/** Embeds `panel` (`org.page`) and `panel-conv` (`conversation.panel`), token-checked routes. */
-const fakeEmbed = fakeExtension("fake-embed");
-/** Connector extension `fake-openapi` (kind `openapi`), for the wizard's OpenAPI flow. */
-const fakeOpenApi = fakeExtension("fake-openapi");
-/** Two scripted web providers (`web-search@1`, `web-fetch@1`), for the org default provider. */
-const fakeWeb = fakeExtension("fake-web");
-const fakeWeb2 = fakeExtension("fake-web-2");
-/**
- * `fake-config-form` (表单样例): an openai-compatible-shaped deployment config with form hints, no
- * config given here, so it starts pending configuration and the admin form fills it.
- */
-const fakeConfigForm = fakeExtension("fake-config-form");
-/**
- * 假 IM 测试插件（内核测试夹具：channel@1 + identity-source@1 + directory@1），按路径加载。
- * 渠道连接的平台地址写在连接配置里（im-channels.spec 在 worker 里自起假 IM 平台）；部署级的 platformUrl
- * 只用于第三方登录，e2e 不走那条路，给一个占位地址。
- */
-const fakeIm = join(repoRoot, "packages/testing/fixtures/extensions/fake-im/src/index.ts");
-/**
- * 假 MCP 服务（测试工具包的源码）：按路径加载，与插件一样不作为 apps/web 的包依赖
- * （apps/web 只依赖 @capybara-hq/design）。
- */
+/** Fake MCP server, loaded by source path to keep the web package independent of the kernel. */
 const fakeMcpModule = join(repoRoot, "packages/testing/src/fake-mcp-server.ts");
 const containersModule = join(repoRoot, "packages/testing/src/containers.ts");
 /** 内核测试工具包里的插件包构造（按路径加载，不作为 apps/web 的依赖）。 */
@@ -115,16 +88,6 @@ const fakeNpmModule = join(repoRoot, "packages/testing/src/fake-npm-registry.ts"
 const fakeGitModule = join(repoRoot, "packages/testing/src/fake-git-server.ts");
 /** The fixture packer of the test kit (`packFixture`), for the declarative fixture plugins. */
 const testingFixturesModule = join(repoRoot, "packages/testing/src/fixtures.ts");
-/** 假沙箱插件（内核测试夹具，sandbox@1；没有任何隔离，只用于测试）。 */
-const deviceFake = join(repoRoot, "packages/kernel/test/fixtures/plugins/device-fake/index.ts");
-/** Kernel test fixture `fake-dial-in`: a dial-in device provider, for the device sign-in case. */
-const fakeDialIn = join(repoRoot, "packages/kernel/test/fixtures/plugins/fake-dial-in/index.ts");
-/**
- * Kernel test fixture `hooks-probe` (policy hooks on model.request / tool.preExecute, configured
- * per org through its own route), for the hook-denial case of conversation-capabilities.spec.ts;
- * it does nothing until an org enables it.
- */
-const hooksProbe = join(repoRoot, "packages/kernel/test/fixtures/plugins/hooks-probe/index.ts");
 /** The API key the pets API asks for (the e2e case enters it in the install wizard). */
 const OPENAPI_KEY = "e2e-openapi-key-7f3a";
 
@@ -362,6 +325,7 @@ type StartFakeMarketplace = (opts: {
 async function startCatalogFixtures(mcpUrl: string): Promise<{
   registryUrl: string;
   marketplaceUrl: string;
+  extensionDigest: string;
   stop(): Promise<void>;
 }> {
   const { pluginTgz } = (await import(pluginPackagesModule)) as {
@@ -389,7 +353,6 @@ async function startCatalogFixtures(mcpUrl: string): Promise<{
   const { startFakeMarketplace } = (await import(fakeMarketplaceModule)) as {
     startFakeMarketplace: StartFakeMarketplace;
   };
-  const { createHash } = await import("node:crypto");
   const sri = (b: Uint8Array) => `sha512-${createHash("sha512").update(b).digest("base64")}`;
   const core = await pluginTgz({
     manifest: {
@@ -460,6 +423,7 @@ async function startCatalogFixtures(mcpUrl: string): Promise<{
   return {
     registryUrl: registry.url,
     marketplaceUrl: marketplace.url,
+    extensionDigest: createHash("sha256").update(core).digest("hex"),
     async stop() {
       await Promise.all([registry.stop(), marketplace.stop()]);
     },
@@ -657,20 +621,7 @@ export default async function globalSetup(): Promise<Cleanup> {
       db: { url: pg.getConnectionUri() },
       redis: { url: `redis://${valkey.getHost()}:${valkey.getMappedPort(6379)}` },
       masterKey: randomBytes(32).toString("base64"),
-      extensions: [
-        modelFake,
-        fakeConnector,
-        fakeOpenApi,
-        fakeIm,
-        fakeToolsUi,
-        fakeEmbed,
-        fakeWeb,
-        fakeWeb2,
-        fakeConfigForm,
-        deviceFake,
-        fakeDialIn,
-        hooksProbe,
-      ],
+      extensions: webExtensionFixtures,
       extensionConfig: {
         // fake-1 声明支持图片与文档：上传附件用例核对模型收到的是 image 块（不是文字占位）
         // fake-2: the model the conversation page switches to (conversation-capabilities.spec.ts)
@@ -739,12 +690,12 @@ export default async function globalSetup(): Promise<Cleanup> {
 
     const migrate = run(
       process.execPath,
-      [cli, "--no-env-file", "migrate"],
+      ["--conditions=@capybara-hq/source", fixtureKernel, "migrate"],
       kernelEnv,
       logs.migrate,
     );
     if ((await exited(migrate)) !== 0) {
-      throw new Error(`capybara migrate failed:\n${await tail(logs.migrate)}`);
+      throw new Error(`fixture kernel migration failed:\n${await tail(logs.migrate)}`);
     }
 
     // fake-im on the login page (the `loginSources` deployment setting); an unlinked sign-in
@@ -776,14 +727,50 @@ export default async function globalSetup(): Promise<Cleanup> {
     const bootstrap = run(
       process.execPath,
       [cli, "--no-env-file", "bootstrap"],
-      { ...kernelEnv, CAPYBARA_PACKAGES__NPM_REGISTRY: BOOTSTRAP_REGISTRY },
+      {
+        ...kernelEnv,
+        CAPYBARA_EXTENSIONS: "[]",
+        CAPYBARA_PACKAGES__NPM_REGISTRY: BOOTSTRAP_REGISTRY,
+      },
       logs.bootstrap,
     );
     if ((await exited(bootstrap)) !== 0) {
       throw new Error(`capybara bootstrap failed:\n${await tail(logs.bootstrap)}`);
     }
 
-    const kernel = run(process.execPath, [cli, "--no-env-file", "start"], kernelEnv, logs.kernel);
+    const { greeterPkg } = (await import(pluginPackagesModule)) as {
+      greeterPkg: () => Promise<Uint8Array>;
+    };
+    const { packFixture } = (await import(testingFixturesModule)) as {
+      packFixture: (name: string, outDir: string) => Promise<{ file: string }>;
+    };
+    const greeterTgz = join(dir, "greeter-1.0.0.tgz");
+    await writeFile(greeterTgz, await greeterPkg());
+    const [theme, client, brokenClient] = await Promise.all([
+      packFixture("fake-theme", dir),
+      packFixture("fake-client", dir),
+      packFixture("fake-client-broken", dir),
+    ]);
+    process.env.CAPYBARA_E2E_GREETER_TGZ = greeterTgz;
+    process.env.CAPYBARA_E2E_THEME_TGZ = theme.file;
+    process.env.CAPYBARA_E2E_CLIENT_TGZ = client.file;
+    process.env.CAPYBARA_E2E_CLIENT_BROKEN_TGZ = brokenClient.file;
+    const fixtureDigests = join(dir, "fixture-digests.json");
+    const digests = await Promise.all(
+      [greeterTgz, client.file, brokenClient.file].map(async (file) =>
+        createHash("sha256")
+          .update(await readFile(file))
+          .digest("hex"),
+      ),
+    );
+    await writeFile(fixtureDigests, JSON.stringify([catalogFixtures.extensionDigest, ...digests]));
+
+    const kernel = run(
+      process.execPath,
+      ["--conditions=@capybara-hq/source", fixtureKernel, "start", fixtureDigests],
+      kernelEnv,
+      logs.kernel,
+    );
     cleanups.push(() => stopChild(kernel));
     await waitFor(`http://127.0.0.1:${kernelPort}/readyz`, kernel, 60_000).catch(async (e) => {
       throw new Error(`${(e as Error).message}\n${await tail(logs.kernel)}`);
@@ -817,22 +804,6 @@ export default async function globalSetup(): Promise<Cleanup> {
     process.env.CAPYBARA_E2E_OPENAPI_SPEC_URL = openapi.specUrl;
     process.env.CAPYBARA_E2E_OPENAPI_KEY = OPENAPI_KEY;
     process.env.CAPYBARA_E2E_GIT_MARKETPLACE_URL = gitMarketplace.url;
-    const { greeterPkg } = (await import(pluginPackagesModule)) as {
-      greeterPkg: () => Promise<Uint8Array>;
-    };
-    const greeterTgz = join(dir, "greeter-1.0.0.tgz");
-    await writeFile(greeterTgz, await greeterPkg());
-    process.env.CAPYBARA_E2E_GREETER_TGZ = greeterTgz;
-    const { packFixture } = (await import(testingFixturesModule)) as {
-      packFixture: (name: string, outDir: string) => Promise<{ file: string }>;
-    };
-    process.env.CAPYBARA_E2E_THEME_TGZ = (await packFixture("fake-theme", dir)).file;
-    // The client extension fixtures (packed with their client entry and styles) for
-    // client-extensions.spec.ts, which imports them through the catalog file import.
-    process.env.CAPYBARA_E2E_CLIENT_TGZ = (await packFixture("fake-client", dir)).file;
-    process.env.CAPYBARA_E2E_CLIENT_BROKEN_TGZ = (
-      await packFixture("fake-client-broken", dir)
-    ).file;
     console.log(`[e2e] kernel :${kernelPort}, web ${baseUrl} (${WEB_MODE}), logs in ${logDir}`);
   } catch (e) {
     await cleanup();

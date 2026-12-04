@@ -71,14 +71,32 @@ RUN --mount=type=cache,id=capybara-pnpm-store,target=/pnpm/store,sharing=locked 
     && ! find /out -name "*.ts" ! -name "*.d.ts" -path "*capybara-hq*" | grep . \
     && ! find /out/node_modules -path "*/node_modules/tsx" | grep .
 
-# ---- runtime ----
-FROM ${NODE_IMAGE}
+# ---- shared Node runtime ----
+FROM ${NODE_IMAGE} AS runtime-node
 
 # Only node is needed at runtime: drop npm, corepack, yarn and the C headers.
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
        /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
-       /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-* /usr/local/include \
-    && groupadd --system --gid 10001 capybara \
+       /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-* /usr/local/include
+
+# ---- isolated extension runtime, built separately with --target extension-runtime ----
+FROM build AS extension-dependencies
+RUN --mount=type=cache,id=capybara-pnpm-store,target=/pnpm/store,sharing=locked \
+    pnpm --filter @capybara-hq/kernel deploy --prod --legacy /extension-out \
+    && find /extension-out -name "*.map" -type f -delete \
+    && rm -rf /extension-out/node_modules/.tmp
+
+FROM runtime-node AS extension-runtime
+COPY --from=extension-dependencies /extension-out /app
+COPY docker/extension-sandbox-entry.mjs /app/sandbox-entry.mjs
+RUN mkdir -p /app/extension /run/extension-postgres
+USER 10001:10001
+WORKDIR /app/extension
+ENTRYPOINT ["/usr/local/bin/node", "/app/sandbox-entry.mjs"]
+
+# ---- kernel runtime ----
+FROM runtime-node
+RUN groupadd --system --gid 10001 capybara \
     && useradd --system --uid 10001 --gid capybara --home-dir /var/lib/capybara \
        --shell /usr/sbin/nologin capybara \
     && mkdir -p /var/lib/capybara/plugins \

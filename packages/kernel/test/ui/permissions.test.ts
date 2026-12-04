@@ -4,6 +4,7 @@ import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { createBusSubscriber } from "../../src/ctx/bus.js";
 import type { KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
@@ -325,7 +326,7 @@ describe("ExtensionHost.load: an extension upgrade adds a view / embed (review f
       deps.db,
     );
     // 批准 0.1.0（模拟 `capybara extensions approve`）
-    const [p] = await ExtensionHost.inspect([fx("ui-a")]);
+    const [p] = await ExtensionHost.inspect([fx("ui-a")], { [KERNEL_FIXTURE_TRUST]: true });
     if (!p) throw new Error("fixture missing");
     await approvalsFor(deps.db).approve("ui-a", "0.1.0", p.permissions, {
       source: "cli",

@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   createDualReplicaHarness,
@@ -10,7 +13,7 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { createBusSubscriber } from "../../src/ctx/bus.js";
 import type { KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
@@ -26,6 +29,7 @@ import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { testHost } from "../helpers/extensions.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
+import { writeStaticReviewFixture } from "../helpers/plugin-packages.js";
 import { enableExtensions, PW, waitForTerminal } from "../helpers/runs.js";
 import { openSse, type SseClient, uiFrames } from "../helpers/sse.js";
 
@@ -312,8 +316,12 @@ describe("M4 第三段验收（双副本）", () => {
       await deps.db.destroy();
     }
 
-    // 部署级审阅：`capybara extensions review` 列出 0.3.0 并把 embed 标为敏感
-    const review = await runCli(["extensions", "review"], [UI_A_EMBED]);
+    const dir = await mkdtemp(join(tmpdir(), "capybara-ui-review-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const embedArchive = await writeStaticReviewFixture(UI_A_EMBED, join(dir, "embed"));
+    const viewArchive = await writeStaticReviewFixture(UI_A_VIEW, join(dir, "view"));
+    // The deployment CLI reports the proposed embed as a sensitive permission.
+    const review = await runCli(["extensions", "review"], [embedArchive]);
     expect(review.code, review.stderr).toBe(0);
     expect(review.stdout).toContain(
       "ui-a 0.3.0: awaiting approval (permissions added since the approved snapshot)",
@@ -323,7 +331,7 @@ describe("M4 第三段验收（双副本）", () => {
     expect(review.stdout).not.toContain("ui.view:tasks");
 
     // A version that only adds a view: extensions review has nothing awaiting approval
-    const viewOnly = await runCli(["extensions", "review"], [UI_A_VIEW]);
+    const viewOnly = await runCli(["extensions", "review"], [viewArchive]);
     expect(viewOnly.code, viewOnly.stderr).toBe(0);
     expect(viewOnly.stdout).toContain("No extensions await permission approval.");
   });

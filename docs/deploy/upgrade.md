@@ -136,10 +136,12 @@ Only `capybara migrate` checks the PostgreSQL version, though, so keep the Job.
 
 ## Moving config-declared extensions to install records
 
-Extensions listed in the startup config's `extensions` (`CAPYBARA_EXTENSIONS`) still load. Their source is
-`config`. But the admin console shows them read-only: they can't be installed, upgraded or disabled
-there, changing the list needs a restart, and installing an extension with the same name returns 409
-`extension.config_declared`. The kernel doesn't convert them automatically. To move one:
+The startup config's `extensions` (`CAPYBARA_EXTENSIONS`) accepts local packed `.tgz` paths and file
+URLs. These declarations use the [isolated tier](README.md#supervised-third-party-extensions) and appear read-only
+in the admin console. A refused approved declaration fails startup and identifies the extension.
+A runtime sandbox failure marks the extension failed and retries it on reconciliation.
+Changing the list requires a restart. An install record for a declared name returns
+`extension.config_declared`. To move one:
 
 1. Get a package of the **same npm package**: a version from npm, or `capybara-plugin pack <dir>`
    (`pnpm pack-plugin plugins/<name>` in a core checkout) from a checkout. An extension name belongs to the npm package that first used it, and a different
@@ -149,5 +151,5 @@ there, changing the list needs a restart, and installing an extension with the s
    - Its deployment config in `extensionConfig` can stay and still applies. You can also move it to the
      admin console.
 3. Install the package (admin console, or `capybara extensions install …`) and enable it. The extension
-   schema, secrets, org config and approval record carry over. If the new package asks for no
-   permissions beyond the approved ones, it loads right away.
+   schema, secrets, org config and approval record carry over. The package loads after its
+   execution tier admits the revision and its permissions are approved.

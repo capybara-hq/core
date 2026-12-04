@@ -108,6 +108,15 @@ export interface DesiredExtension {
    * The reviewed extension section of the plugin (the migrations path is taken only from here).
    */
   section: PluginExtensionSection;
+  marketplaceId?: string | null;
+  catalogEvidence?: {
+    marketplaceId: string | null;
+    npmName: string | null;
+    version: string;
+    source: string;
+    integrity: string | null;
+    proof: unknown;
+  };
 }
 
 /**
@@ -504,6 +513,13 @@ export class ExtensionInstalls {
     const rows = await this.db
       .selectFrom("extension_installs")
       .innerJoin("extension_packages", "extension_packages.sha256", "extension_installs.sha256")
+      .leftJoin("catalog_items", "catalog_items.id", "extension_installs.catalog_item_id")
+      .leftJoin("catalog_item_versions as revision", (join) =>
+        join
+          .onRef("revision.item_id", "=", "catalog_items.id")
+          .onRef("revision.extension_sha256", "=", "extension_installs.sha256")
+          .onRef("revision.version", "=", "extension_installs.version"),
+      )
       .select([
         "extension_installs.name",
         "extension_installs.sha256",
@@ -513,6 +529,12 @@ export class ExtensionInstalls {
         "extension_installs.migrated_sha",
         "extension_packages.section",
         "extension_packages.blob_store",
+        "catalog_items.marketplace_id",
+        "catalog_items.package_name",
+        "revision.version as catalog_version",
+        "revision.source as catalog_source",
+        "revision.integrity",
+        "revision.source_detail",
       ])
       .where("extension_installs.desired_state", "=", "enabled")
       .orderBy(sql`extension_installs.enabled_at ASC NULLS LAST`)
@@ -528,6 +550,18 @@ export class ExtensionInstalls {
       migratedSha: r.migrated_sha,
       blobStore: r.blob_store,
       section: r.section as PluginExtensionSection,
+      marketplaceId: r.marketplace_id,
+      ...(r.catalog_version !== null &&
+        r.catalog_source !== null && {
+          catalogEvidence: {
+            marketplaceId: r.marketplace_id,
+            npmName: r.package_name,
+            version: r.catalog_version,
+            source: r.catalog_source,
+            integrity: r.integrity,
+            proof: r.source_detail?.publisherProof,
+          },
+        }),
     }));
   }
 }

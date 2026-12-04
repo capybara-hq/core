@@ -534,7 +534,7 @@ export const KernelConfigSchema = z.strictObject({
   extensions: z
     .array(z.string())
     .default([])
-    .meta(meta({ description: "Extension names to load" })),
+    .meta(meta({ description: "Local packed extension tarball paths or file URLs to load" })),
   extensionConfig: z
     .record(z.string(), z.unknown())
     .default({})
@@ -551,6 +551,45 @@ export const KernelConfigSchema = z.strictObject({
               "Local directory where each replica unpacks installed extension packages (<dir>/<name>/<first 16 hex of sha256>/), relative to the working directory unless absolute (the image sets /var/lib/capybara/plugins); safe to wipe, replicas re-download from the package store",
           }),
         ),
+      isolation: z
+        .strictObject({
+          dockerSocket: z
+            .string()
+            .min(1)
+            .meta(
+              meta({
+                description:
+                  "Absolute path to the local namespaced Linux Docker daemon socket used by the kernel supervisor.",
+              }),
+            ),
+          image: z
+            .string()
+            .regex(/^sha256:[a-f0-9]{64}$/)
+            .meta(
+              meta({
+                description: "Local immutable image ID of the isolated extension runtime.",
+              }),
+            ),
+          socketDir: z
+            .string()
+            .min(1)
+            .meta(
+              meta({
+                description:
+                  "Short absolute directory shared with the supervisor daemon for private per-lane PostgreSQL sockets.",
+              }),
+            ),
+          postgresSocket: z
+            .string()
+            .min(1)
+            .meta(
+              meta({
+                description:
+                  "Absolute path to the dedicated PostgreSQL Unix socket exposed to extension containers.",
+              }),
+            ),
+        })
+        .optional(),
       drainSeconds: z
         .number()
         .int()

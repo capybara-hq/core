@@ -419,6 +419,12 @@ export const KC_EXCEPTIONS: readonly KcException[] = [
   },
   {
     rule: "kc-rate-limit",
+    path: "packages/kernel/src/extensions/isolated/broker.ts",
+    within: "incrementIsolatedKv",
+    reason: "the broker delegates the SDK's org-scoped KV counter with a required TTL",
+  },
+  {
+    rule: "kc-rate-limit",
     path: "packages/kernel/src/git/gateway.ts",
     within: "acquireOrgSlot",
     reason:

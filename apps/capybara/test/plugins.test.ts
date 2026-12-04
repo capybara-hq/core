@@ -16,7 +16,11 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadFixtureAsStrings } from "../../../packages/kernel/test/catalog/claude-fixtures.js";
 import { skillPlugin, templatePlugin } from "../../../packages/kernel/test/catalog/packages.js";
-import { legacyTgz, pluginTgz } from "../../../packages/kernel/test/helpers/plugin-packages.js";
+import {
+  fixturePublisherProof,
+  legacyTgz,
+  pluginTgz,
+} from "../../../packages/kernel/test/helpers/plugin-packages.js";
 import { SKILL_MD } from "../../../packages/kernel/test/skills/zip.js";
 import { describeReview, parsePluginsImportTarget } from "../src/commands/plugins.js";
 import {
@@ -51,6 +55,7 @@ beforeAll(async () => {
     testEnv(true, []),
   );
   if (r.code !== 0) throw new Error(`capybara bootstrap failed: ${r.stderr}`);
+  await markFixtureObjectStoreVerified();
 }, 180_000);
 afterAll(async () => {
   await Promise.all([
@@ -112,6 +117,60 @@ async function query<T>(f: (db: ReturnType<typeof kernelDb>) => Promise<T>): Pro
   } finally {
     await raw.destroy();
   }
+}
+
+/** Simulate a verified marketplace install for the CLI's disposable object-store fixture. */
+async function markFixtureObjectStoreVerified(): Promise<void> {
+  const pin = boot.entries.find((entry) => entry.name === "fake-object-store");
+  if (pin?.source !== "npm") throw new Error("The object-store fixture pin is missing");
+  const revision = {
+    name: "@capybara-hq/plugin-fake-object-store",
+    version: pin.version,
+    integrity: pin.integrity,
+  };
+  await query((db) =>
+    db.transaction().execute(async (tx) => {
+      await tx
+        .insertInto("marketplaces")
+        .values({
+          id: "official",
+          name: "Official fixture marketplace",
+          url: "https://marketplace.example.test/marketplace.json",
+          mirrors: "[]",
+          builtin: true,
+          enabled: false,
+        })
+        .onConflict((conflict) => conflict.column("id").doNothing())
+        .execute();
+      const catalog = await tx
+        .updateTable("catalog_items")
+        .set({
+          marketplace_id: "official",
+          package_name: revision.name,
+        })
+        .where("name", "=", pin.name)
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      await tx
+        .updateTable("catalog_item_versions")
+        .set({
+          source: "marketplace",
+          integrity: revision.integrity,
+          source_detail: JSON.stringify({ publisherProof: fixturePublisherProof(revision) }),
+        })
+        .where("item_id", "=", catalog.id)
+        .where("version", "=", revision.version)
+        .execute();
+      await tx
+        .updateTable("extension_installs")
+        .set({
+          source: "catalog",
+          catalog_item_id: catalog.id,
+        })
+        .where("name", "=", pin.name)
+        .execute();
+    }),
+  );
 }
 
 const NO_MANIFEST = /plugin\.json not found in the package/;

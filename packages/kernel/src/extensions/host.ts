@@ -8,6 +8,7 @@ import {
   type ExtensionManifest,
   type ExtensionPointRef,
   type LocalizedName,
+  type PluginExtensionSection,
   parseExtensionPoint,
   SDK_VERSION,
   type StaticExtensionManifest,
@@ -47,6 +48,7 @@ import {
   type TriggersBackend,
 } from "../ctx/create-ctx.js";
 import { ExtensionEffects } from "../ctx/durable-effects.service.js";
+import { ExtensionEffectKeys } from "../ctx/durable-keys.js";
 import { EXTENSION_NET_SEAMS, type ExtensionNetSeams } from "../ctx/net.js";
 import type { Keyring } from "../ctx/secrets.js";
 import {
@@ -69,9 +71,14 @@ import { INBOX_ITEMS_BACKEND } from "../inbox/token.js";
 import { waitWithin } from "../infra/close-within.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_LOGGER, KEYRING, REDIS, REDIS_SUBSCRIBER } from "../infra/tokens.js";
-import { KERNEL_APP_OPTIONS } from "../lifecycle/tokens.js";
+import {
+  KERNEL_APP_OPTIONS,
+  KERNEL_FIXTURE_TRUST,
+  type KernelFixtureTrust,
+} from "../lifecycle/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { ModelEmbeddings } from "../models/embeddings.js";
 import { ModelImages } from "../models/images.js";
@@ -89,6 +96,7 @@ import {
   type PermissionSnapshot,
   planApprovals,
   readSnapshots,
+  snapshotCovers,
   withPreApproved,
 } from "./approvals.js";
 import { ExtensionBlobIntegrityError } from "./blobs.js";
@@ -109,6 +117,20 @@ import {
   setupInstance,
   warnUpgrades,
 } from "./instance.js";
+import { assertIsolatedSection, isolatedDeploymentSchema } from "./isolated/admission.js";
+import {
+  IsolatedInvocationGrants,
+  type IsolatedRevocation,
+  readIsolatedGrant,
+} from "./isolated/authorization.js";
+import {
+  readConfiguredExtensionPackage,
+  stageConfiguredExtensionPackage,
+} from "./isolated/configured-package.js";
+import { IsolatedExtensionQuota, type IsolatedLanes } from "./isolated/lanes.js";
+import { isolatedRevision } from "./isolated/revision.js";
+import { sweepExtensionSandboxOrphans } from "./isolated/sandbox.js";
+import type { ExtensionTier } from "./isolated/tier.js";
 import { parseLoadGate } from "./org-levels.js";
 import { declaredDisplayName, permissionSetOfSection, readMigrationSql } from "./package.js";
 import {
@@ -165,6 +187,7 @@ const KNOWN_NAMES_TTL_MS = 5_000;
 
 /** The load parameters of one extension ({@link ExtensionHost.reload} runs setup again with the same ones). */
 interface InstanceSpec {
+  isolated?: IsolatedSource | undefined;
   manifest: ExtensionManifest;
   entryUrl: string;
   source: ExtensionSource;
@@ -218,22 +241,60 @@ function toFileUrl(spec: string, resolveFrom: string): string {
   }
 }
 
+type IsolatedSource = {
+  root: string;
+  section: PluginExtensionSection;
+  digest?: string;
+  migrationSql?: Awaited<ReturnType<typeof readMigrationSql>>;
+  displayName?: LocalizedName;
+  npmName?: string;
+};
+
 interface ImportedEntry {
+  isolated?: IsolatedSource;
   manifest: ExtensionManifest;
   dir: string;
-  /** 模块入口（`file:` URL）。 */
   url: string;
 }
 
-/** 按顺序导入各 specifier 的插件模块（不排序）；同时给出模块所在目录。 */
-async function importEntries(specifiers: string[], resolveFrom: string): Promise<ImportedEntry[]> {
+/** Read reviewed static packages. Only the test harness supplies executable fixtures directly. */
+async function importEntries(
+  specifiers: string[],
+  resolveFrom: string,
+  fixtureTrust: boolean,
+  maxBytes?: number,
+  cacheDir?: string,
+): Promise<ImportedEntry[]> {
   const entries: ImportedEntry[] = [];
   for (const spec of specifiers) {
-    const url = toFileUrl(spec, resolveFrom);
+    if (fixtureTrust) {
+      const url = toFileUrl(spec, resolveFrom);
+      entries.push({
+        manifest: await importExtensionModule(url, spec, resolveFrom),
+        dir: dirname(fileURLToPath(url)),
+        url,
+      });
+      continue;
+    }
+    const snapshot = await readConfiguredExtensionPackage(spec, resolveFrom, maxBytes);
+    const { section, sha256, migrationSql, displayName, packageJson } = snapshot.review;
+    const staged =
+      cacheDir === undefined
+        ? undefined
+        : await stageConfiguredExtensionPackage(snapshot, cacheDir);
+    const root = staged?.root ?? dirname(fileURLToPath(snapshot.archiveUrl));
     entries.push({
-      manifest: await importExtensionModule(url, spec, resolveFrom),
-      dir: dirname(fileURLToPath(url)),
-      url,
+      manifest: manifestOfSection(section.manifest),
+      dir: root,
+      url: staged?.entryUrl ?? snapshot.archiveUrl,
+      isolated: {
+        section,
+        root,
+        digest: sha256,
+        migrationSql,
+        ...(displayName && { displayName }),
+        ...(typeof packageJson.name === "string" && { npmName: packageJson.name }),
+      },
     });
   }
   return entries;
@@ -260,6 +321,7 @@ async function packageNameOf(dir: string): Promise<string | undefined> {
 
 /** One item of {@link ExtensionHost.inspect}. */
 export interface InspectedExtension {
+  isolated?: true;
   /** Always `config`: the startup config `extensions` list. */
   source: "config";
   manifest: ExtensionManifest;
@@ -275,10 +337,20 @@ export interface InspectedExtension {
 async function permissionSets(
   ordered: ExtensionManifest[],
   dirs: Map<string, string>,
+  isolated: ReadonlyMap<string, IsolatedSource> = new Map(),
 ): Promise<Map<string, PermissionSet>> {
   const sets = new Map<string, PermissionSet>();
   for (const m of ordered) {
-    sets.set(m.name, await computePermissionSet(m, dirs.get(m.name) as string));
+    const source = isolated.get(m.name);
+    sets.set(
+      m.name,
+      source
+        ? permissionSetOfSection(
+            source.section,
+            source.migrationSql ?? (await readMigrationSql(source.root, source.section)),
+          )
+        : await computePermissionSet(m, dirs.get(m.name) as string),
+    );
   }
   return sets;
 }
@@ -391,6 +463,7 @@ const migrationsDirOf = (m: ExtensionManifest, dir: string): string | undefined 
  * extension must be ready).
  */
 export interface InstalledExtensionLoader {
+  tier?(d: DesiredExtension, verifyBytes: boolean): Promise<ExtensionTier>;
   desired(): Promise<DesiredExtension[]>;
   sync(d: DesiredExtension): Promise<string>;
   /**
@@ -441,6 +514,7 @@ export interface ExtensionLoadPlan {
 
 /** The load parameters of one extension (internal to {@link ExtensionHost}). */
 interface Activation {
+  isolated?: IsolatedSource | undefined;
   manifest: ExtensionManifest;
   source: ExtensionSource;
   optionalBootstrap?: boolean;
@@ -495,7 +569,19 @@ function manifestOfSection(m: StaticExtensionManifest): ExtensionManifest {
   } as unknown as ExtensionManifest;
 }
 
-/** 插件宿主：解析、校验配置、迁移、setup，并登记插件提供的能力与路由。 */
+function isolatedManifestOf(section: PluginExtensionSection): ExtensionManifest {
+  const manifest = manifestOfSection(section.manifest);
+  const schema = section.configSchemas?.deployment;
+  const checked = {
+    ...manifest,
+    ...(schema && { config: { deployment: isolatedDeploymentSchema(schema) } }),
+    ...(section.migrations && { migrations: packagePath(section.migrations) }),
+  };
+  assertSecretsReachable(checked);
+  return checked;
+}
+
+/** Resolves extensions and their configuration, runs migrations and registers capabilities. */
 @Injectable()
 export class ExtensionHost {
   /**
@@ -510,19 +596,31 @@ export class ExtensionHost {
    */
   static async migrateOnly(
     specifiers: string[],
-    opts: {
+    opts: KernelFixtureTrust & {
       dbUrl: string;
       extensionIdentity?: ExtensionDbIdentity;
       extensionProvisioning?: KernelConfig["db"];
       resolveFrom?: string;
       connectTimeoutMs?: number;
+      migrationTimeoutMs?: number;
+      packageCacheDir?: string;
+      maxPackageBytes?: number;
       autoApprove?: boolean;
       onPending?: (pending: PendingExtension[]) => void;
     },
   ): Promise<{ plugin: string; schema: string; applied: string[] }[]> {
     const from = resolvePath(opts.resolveFrom ?? process.cwd());
-    const entries = await importEntries(specifiers, from);
+    const entries = await importEntries(
+      specifiers,
+      from,
+      opts[KERNEL_FIXTURE_TRUST] !== undefined,
+      opts.maxPackageBytes,
+      opts.packageCacheDir ?? join(from, ".capybara", "plugins"),
+    );
     const dirs = new Map(entries.map((e) => [e.manifest.name, e.dir]));
+    const isolation = new Map(
+      entries.flatMap((e) => (e.isolated ? [[e.manifest.name, e.isolated] as const] : [])),
+    );
     const ordered = resolveExtensions(
       entries.map((e) => e.manifest),
       SDK_VERSION,
@@ -540,7 +638,7 @@ export class ExtensionHost {
     }
     let toMigrate = ordered;
     if (!opts.autoApprove && ordered.length > 0) {
-      const sets = await permissionSets(ordered, dirs);
+      const sets = await permissionSets(ordered, dirs, isolation);
       const raw = createDb(opts.dbUrl, 1, () => {}, { connectTimeoutMs: opts.connectTimeoutMs });
       let decisions: ApprovalDecision[];
       try {
@@ -555,28 +653,40 @@ export class ExtensionHost {
     }
     const out: { plugin: string; schema: string; applied: string[] }[] = [];
     for (const manifest of toMigrate) {
+      const name = manifest.name;
+      const target = identity.resolve(name);
+      const source = isolation.get(name);
+      if (source) {
+        assertIsolatedSection(source.section);
+        if (!target.dedicated) {
+          throw new Error("Isolated extension migrations require the dedicated login");
+        }
+      }
       const r = await migratePlugin(
-        identity.resolve(manifest.name),
-        manifest,
-        migrationsDirOf(manifest, dirs.get(manifest.name) as string),
+        target,
+        source ? isolatedManifestOf(source.section) : manifest,
+        source?.section.migrations
+          ? join(source.root, packagePath(source.section.migrations))
+          : migrationsDirOf(manifest, dirs.get(name) as string),
         opts.connectTimeoutMs,
+        source ? AbortSignal.timeout(opts.migrationTimeoutMs ?? 300_000) : undefined,
       );
       if (r) out.push({ plugin: manifest.name, ...r });
     }
     return out;
   }
 
-  /**
-   * The names of the config-declared extensions (`specifiers`, the startup config `extensions`
-   * list): imports their modules only (the same modules `load()` imports next, from Node's module
-   * cache). The kernel passes them to the bootstrap step before loading, so a bootstrap entry of
-   * the same name is kept and gets no install record (config wins, C15).
-   */
+  /** Reads configured package identities for bootstrap without starting extension code. */
   static async declaredNames(
     specifiers: string[],
-    opts: { resolveFrom?: string } = {},
+    opts: KernelFixtureTrust & { resolveFrom?: string; maxPackageBytes?: number } = {},
   ): Promise<Set<string>> {
-    const entries = await importEntries(specifiers, resolvePath(opts.resolveFrom ?? process.cwd()));
+    const entries = await importEntries(
+      specifiers,
+      resolvePath(opts.resolveFrom ?? process.cwd()),
+      opts[KERNEL_FIXTURE_TRUST] !== undefined,
+      opts.maxPackageBytes,
+    );
     return new Set(entries.map((e) => e.manifest.name));
   }
 
@@ -586,26 +696,46 @@ export class ExtensionHost {
    */
   static async inspect(
     specifiers: string[],
-    opts: { resolveFrom?: string } = {},
+    opts: KernelFixtureTrust & { resolveFrom?: string; maxPackageBytes?: number } = {},
   ): Promise<InspectedExtension[]> {
     const from = resolvePath(opts.resolveFrom ?? process.cwd());
-    const entries = await importEntries(specifiers, from);
+    const entries = await importEntries(
+      specifiers,
+      from,
+      opts[KERNEL_FIXTURE_TRUST] !== undefined,
+      opts.maxPackageBytes,
+    );
     const dirs = new Map(entries.map((e) => [e.manifest.name, e.dir]));
+    const isolation = new Map(
+      entries.flatMap((e) => (e.isolated ? [[e.manifest.name, e.isolated] as const] : [])),
+    );
     const ordered = resolveExtensions(
       entries.map((e) => e.manifest),
       SDK_VERSION,
     );
     for (const manifest of ordered) assertSecretsReachable(manifest);
-    const sets = await permissionSets(ordered, dirs);
+    const sets = await permissionSets(ordered, dirs, isolation);
     const out: InspectedExtension[] = [];
     for (const manifest of ordered) {
       const dir = dirs.get(manifest.name) as string;
+      const source = isolation.get(manifest.name);
+      let inspected = manifest;
+      if (source) {
+        try {
+          inspected = isolatedManifestOf(source.section);
+        } catch {
+          // The static permission review remains available for an inadmissible config schema.
+        }
+      }
       out.push({
         source: "config",
-        manifest,
+        ...(source && { isolated: true }),
+        manifest: inspected,
         dir,
         permissions: sets.get(manifest.name) as PermissionSet,
-        displayName: (await declaredDisplayName(dir, manifest.name)).displayName ?? null,
+        displayName: source
+          ? (source.displayName ?? null)
+          : ((await declaredDisplayName(dir, manifest.name)).displayName ?? null),
       });
     }
     return out;
@@ -615,6 +745,12 @@ export class ExtensionHost {
    * M-1: plugin → mount points where deployment state expects `policy` hooks. A per-replica copy of PG
    * deployment state (like the registry), rebuilt on every load / converge, never written elsewhere.
    */
+  private readonly declaredIsolation = new Map<string, IsolatedSource>();
+  private readonly quota = new Map<string, IsolatedExtensionQuota>();
+  private readonly isolatedAuthority = new WeakMap<ExtensionInstance, AbortController>();
+  private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
+  private readonly isolatedGrants = new IsolatedInvocationGrants();
+  private readonly executionTier = new Map<string, ExtensionTier>();
   private policyExpected = new Map<string, readonly string[]>();
   /**
    * Runs the hooks of this process's active plugin instances (resolved from the registry on every
@@ -730,7 +866,8 @@ export class ExtensionHost {
     @Inject(ShareLiveness) shares: ShareLiveness,
     @Inject(LockService) locks: LockService,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
-    @Inject(KERNEL_APP_OPTIONS) options: Pick<KernelAppOptions, "resolveFrom">,
+    @Inject(KERNEL_APP_OPTIONS)
+    private readonly options: Pick<KernelAppOptions, "resolveFrom" | typeof KERNEL_FIXTURE_TRUST>,
     /**
      * Each hook call's effective config for its organization, and the providers excluded from an
      * org's point resolution (layering spec A §6).
@@ -741,7 +878,7 @@ export class ExtensionHost {
     /** `ctx.models.generateImage`: the image generation calls (image generation spec §5.5). */
     @Inject(ModelImages) images: Pick<ModelImages, "generateForExtension" | "describeForExtension">,
     /** `ctx.net`: the internal endpoints each org's extension requests may reach (read per call). */
-    @Inject(OrgNetworkAllowances) allowances: OrgNetworkAllowances,
+    @Inject(OrgNetworkAllowances) private readonly allowances: OrgNetworkAllowances,
     /** `ctx.dialIn`: the dial-in relay and the check that a device is the extension's own. */
     @Inject(DialInAccess) dialIn: DialInAccess,
     /** `ctx.devices`: the stored device reports, read again when a provider says they changed. */
@@ -760,10 +897,11 @@ export class ExtensionHost {
      */
     @Optional()
     @Inject(ModuleRef)
-    modules?: {
+    private readonly modules?: {
       get(token: typeof DEVICE_ACCESS_BACKEND, opts: { strict: false }): DeviceAccessBackend;
       get(token: typeof SERVICE_EVENTS_BACKEND, opts: { strict: false }): ServiceEventsBackend;
       get(token: typeof ExtensionEffects, opts: { strict: false }): ExtensionEffects;
+      get(token: typeof ExtensionEffectKeys, opts: { strict: false }): ExtensionEffectKeys;
       get(token: typeof TRIGGER_EVENTS_BACKEND, opts: { strict: false }): TriggersBackend;
       get(token: typeof INBOX_ITEMS_BACKEND, opts: { strict: false }): InboxBackend;
       get(token: typeof PLUGIN_READS_BACKEND, opts: { strict: false }): PluginReadsBackend;
@@ -953,7 +1091,30 @@ export class ExtensionHost {
     this.didLoad = true;
     const p: ExtensionLoadPlan = Array.isArray(plan) ? { config: plan } : plan;
     this.installLoader = p.installs;
-    const entries = await importEntries(p.config ?? [], this.resolveFrom);
+    const isolation = this.config.get().extensionHost.isolation;
+    if (isolation) {
+      await sweepExtensionSandboxOrphans(isolation.dockerSocket).catch(() => {
+        this.log.error("Could not sweep exited isolated extension sandboxes");
+      });
+    }
+    const entries = await importEntries(
+      p.config ?? [],
+      this.resolveFrom,
+      this.options[KERNEL_FIXTURE_TRUST] !== undefined,
+      this.config.get().packages.maxBytes,
+      this.config.get().extensionHost.dir,
+    );
+    for (const { manifest, isolated } of entries) {
+      if (!isolated) continue;
+      try {
+        assertIsolatedSection(isolated.section);
+      } catch (cause) {
+        throw new Error(`Configured extension ${manifest.name} was refused: ${errMsg(cause)}`, {
+          cause,
+        });
+      }
+      this.declaredIsolation.set(manifest.name, isolated);
+    }
     await this.claimNames(entries);
     await this.noteDisplayNames(entries);
     const dirs = new Map(entries.map((e) => [e.manifest.name, e.dir]));
@@ -966,12 +1127,13 @@ export class ExtensionHost {
         )
       : { ready: entries.map((e) => e.manifest), deferred: [] };
     const ordered = resolveExtensions(ready, SDK_VERSION);
-    for (const e of entries) this.sources.set(e.manifest.name, { source: "config", sha256: null });
+    for (const e of entries)
+      this.sources.set(e.manifest.name, { source: "config", sha256: e.isolated?.digest ?? null });
     this.registry.declare(entries.map((e) => e.manifest.name));
 
     for (const e of entries) assertSecretsReachable(e.manifest);
 
-    const sets = await permissionSets(ordered, dirs);
+    const sets = await permissionSets(ordered, dirs, this.declaredIsolation);
     this.noteDeclared(ordered, sets);
     const approvals = this.approvals;
     if (this.autoApprove) {
@@ -991,9 +1153,10 @@ export class ExtensionHost {
       await this.activate(approvals, {
         manifest,
         source: this.sourceOf(manifest.name) as ExtensionSource,
-        sha256: null,
+        isolated: this.declaredIsolation.get(manifest.name),
+        sha256: this.declaredIsolation.get(manifest.name)?.digest ?? null,
         entryUrl: urls.get(manifest.name) as string,
-        migrationsDir: migrationsDirOf(manifest, dirs.get(manifest.name) as string),
+        migrationsDir: this.declaredMigrationDirectory(manifest, dirs),
         set: sets.get(manifest.name) as PermissionSet,
         decision: this.blockedByUnloaded(
           manifest,
@@ -1010,12 +1173,8 @@ export class ExtensionHost {
       try {
         desired = await p.installs.desired();
       } catch (e) {
-        this.log.error(
-          "cannot read extension install records; installed extensions are not loaded",
-          {
-            err: e,
-          },
-        );
+        this.log.error("Cannot load the authoritative extension policy inventory", { err: e });
+        throw new Error("Extension policy inventory is unavailable during startup", { cause: e });
       }
       if (desired) {
         // Packages kept in PG first: the object store serving the others may be one of them (a
@@ -1031,7 +1190,7 @@ export class ExtensionHost {
     if (deferred.length > 0) {
       await this.loadDeferred(deferred, dirs, urls, snapshots, approvals, installProviders);
     }
-    await this.refreshPolicyExpectations(p.installs ? desired : []);
+    await this.refreshPolicyExpectations(desired ?? []);
 
     const orphans = Object.keys(this.extensionConfig).filter((k) => !this.sources.has(k));
     if (orphans.length > 0) {
@@ -1067,7 +1226,7 @@ export class ExtensionHost {
   private async claimNames(entries: ImportedEntry[]): Promise<void> {
     const rows: { name: string; package_name: string }[] = [];
     for (const e of entries) {
-      const pkg = await packageNameOf(e.dir);
+      const pkg = e.isolated?.npmName ?? (await packageNameOf(e.dir));
       if (pkg === undefined) {
         this.log.warn("plugin module has no package.json name; its plugin name is not claimed", {
           plugin: e.manifest.name,
@@ -1152,18 +1311,24 @@ export class ExtensionHost {
     if (values.length > 0) this.log.addSecrets(values);
   }
 
+  private tierOf(
+    loader: InstalledExtensionLoader,
+    revision: DesiredExtension,
+    verifyBytes: boolean,
+  ): Promise<ExtensionTier> {
+    const fixtures = this.options[KERNEL_FIXTURE_TRUST];
+    if (fixtures === true || fixtures?.installDigests.includes(revision.sha256)) {
+      return Promise.resolve("trusted");
+    }
+    return loader.tier?.(revision, verifyBytes) ?? Promise.resolve("isolated");
+  }
+
   /**
-   * 安装记录收敛到 PG 期望状态（启动第 3 步与运行中的 {@link converge} 共用，C16）；`desired` 为期望启用的记录。
-   * 1. 不再期望启用的（停用 / 卸载）：卸下（排空在途调用），未加载但写过状态行的标为 unloaded；
-   * 2. 期望启用、本副本已在目标包上的：不动；
-   * 3. 其余：准备候选（同步 → 按静态清单与迁移 SQL 算权限集合；失败记 failed：`sync_failed` / `sha_mismatch`），
-   *    与生效的插件一起按依赖拓扑序逐个处理：权限闸门（新增权限待批准 → pending / approval，旧实例照常）、
-   *    必需能力（此刻没有生效的提供方 → pending / dependency）、导入模块并核对静态清单（`import_failed` /
-   *    `manifest_mismatch`；闸门放行之前不导入）、部署配置、
-   *    持锁迁移（busy → pending / migration）、setup，成功后登记新实例（先加载新、再撤销旧：旧实例在后台排空后撤销）；
-   *    任何一步失败旧实例保留，记 failed（`migration_failed` / `setup_failed`）。
-   * 4. 运行中（非启动）：对变了的能力做依赖方连锁（本轮刚加载的除外），此前因依赖卸下的插件随之补回。
-   * 返回启用的安装记录在静态清单里声明提供的能力（启动第 4 步据此判断待定还是缺提供方）。
+   * Reconciles enabled installs from PostgreSQL at startup and during convergence. It removes
+   * withdrawn revisions, verifies the tier, and prepares replacements in dependency order.
+   * Permission or dependency waits keep the same-tier serving revision. Import, migration and
+   * setup failures report the stage that failed. Successful replacements drain the old instance
+   * and changed providers trigger dependency reconciliation.
    */
   private async applyInstalls(
     loader: InstalledExtensionLoader,
@@ -1179,13 +1344,29 @@ export class ExtensionHost {
     const declared = this.declared();
     const installProviders = new Map<ExtensionPointRef, string[]>();
     const wanted = new Map<string, DesiredExtension>();
+    const tiers = new Map<string, ExtensionTier>();
+    const rejected = new Map<string, string>();
+    for (const d of electAmong) {
+      if (declared.has(d.name)) continue;
+      try {
+        const tier = await this.tierOf(loader, d, false);
+        if (tier === "refused") {
+          rejected.set(d.name, "The extension revision did not pass trust admission");
+          continue;
+        }
+        if (tier === "isolated") assertIsolatedSection(d.section);
+        tiers.set(d.name, tier);
+      } catch (error) {
+        rejected.set(d.name, errMsg(error));
+      }
+    }
     // Single-provider election: of the enabled install records providing one single-provider
     // extension point, only the earliest enabled is loaded (desired() order: enabled_at, install
     // time, name). Decided from PG alone, never from what loaded here, so every replica and every
     // restart picks the same one. Two enabled providers only remain from before a second enable
     // was refused; the others are pending / conflict until the super admin disables one. A loser
     // provides nothing (left out of `installProviders`, so `blockedBy` never names it).
-    const { losers } = electSingleProviders(electAmong.filter((d) => !declared.has(d.name)));
+    const { losers } = electSingleProviders(electAmong.filter((d) => tiers.has(d.name)));
     for (const d of desired) {
       const taken = declared.get(d.name);
       if (taken) {
@@ -1203,7 +1384,7 @@ export class ExtensionHost {
         }
         continue;
       }
-      if (losers.has(d.name)) continue;
+      if (losers.has(d.name) || !tiers.has(d.name)) continue;
       wanted.set(d.name, d);
       // 按审阅过的静态清单（不论随后加载成败）
       for (const cap of d.section.manifest.provides as ExtensionPointRef[]) {
@@ -1211,10 +1392,16 @@ export class ExtensionHost {
       }
     }
     this.installProvides = installProviders;
+    for (const name of this.unloadedForDependency) {
+      if (this.specs.get(name)?.source !== "install" || wanted.has(name)) continue;
+      this.unloadedForDependency.delete(name);
+      this.specs.delete(name);
+    }
+
     const drainMs = this.drainMs();
     const changed: ExtensionPointRef[] = [];
 
-    // 1. 不再期望启用：卸下；未加载但写过状态行的标为 unloaded
+    // Unload withdrawn instances and clear stale serving status.
     for (const inst of this.registry.all()) {
       if (inst.source !== "install" || wanted.has(inst.name)) continue;
       const gone = await this.doUnload(inst.name, drainMs, null);
@@ -1236,11 +1423,51 @@ export class ExtensionHost {
       });
     }
 
-    // 2 / 3. 需要换包或尚未加载的：准备候选
+    for (const d of desired) {
+      const detail = rejected.get(d.name);
+      if (detail)
+        await this.writeStatus({
+          plugin: d.name,
+          version: d.version,
+          sha256: d.sha256,
+          source: "install",
+          state: "failed",
+          reason: "import_failed",
+          detail,
+        });
+    }
+
     const candidates: InstallCandidate[] = [];
     for (const d of wanted.values()) {
       if (this.closed) throw new Error(CLOSED_DURING_LOAD);
-      if (this.registry.current(d.name)?.sha256 === d.sha256) continue;
+      const tier = tiers.get(d.name);
+      const current = this.registry.current(d.name);
+      if (current && this.executionTier.get(d.name) !== tier) {
+        const removed = await this.doUnload(d.name, drainMs, null);
+        if (removed) changed.push(...removed.manifest.provides);
+      } else if (current?.sha256 === d.sha256) {
+        continue;
+      }
+      if (tier === "trusted") {
+        let verified: ExtensionTier = "refused";
+        try {
+          verified = await this.tierOf(loader, d, true);
+        } catch {
+          this.log.warn("Extension revision integrity could not be verified", { plugin: d.name });
+        }
+        if (verified !== "trusted") {
+          await this.writeStatus({
+            plugin: d.name,
+            version: d.version,
+            sha256: d.sha256,
+            source: "install",
+            state: "failed",
+            reason: "sha_mismatch",
+            detail: "The trusted extension package did not match its verified integrity",
+          });
+          continue;
+        }
+      }
       const c = await this.prepare(loader, d);
       if (c) candidates.push(c);
     }
@@ -1331,8 +1558,10 @@ export class ExtensionHost {
       const c = byName.get(m.name);
       if (!c) continue;
       if (this.closed) throw new Error(CLOSED_DURING_LOAD);
+      const isolated = tiers.get(m.name) === "isolated";
       const a: Activation = {
         manifest: c.manifest,
+        ...(isolated && { isolated: { root: c.root, section: c.d.section } }),
         source: "install",
         optionalBootstrap: c.d.source === "bootstrap" && !c.d.required,
         sha256: c.d.sha256,
@@ -1342,13 +1571,14 @@ export class ExtensionHost {
         decision: { plugin: m.name, action: "pending" } as unknown as ApprovalDecision,
         fatal: false,
         migrate: () => loader.migrate(c.d, c.migrationsDir, this.abort.signal),
-        importModule: () => this.importInstalled(c),
+        ...(!isolated && { importModule: () => this.importInstalled(c) }),
       };
       a.decision = this.decidePending(m.name, a, snapshots, installProviders);
       const old = this.registry.current(m.name);
       // 安装记录不受信任：启动时 setup 同样限时（I3），挂住的 setup 不卡住内核启动；配置声明的启动时不限
       const inst = await this.activate(approvals, a, this.reloadSetupTimeoutMs());
       if (inst) {
+        this.executionTier.set(m.name, isolated ? "isolated" : "trusted");
         activated.add(m.name);
         changed.push(...inst.manifest.provides, ...(old?.manifest.provides ?? []));
       }
@@ -1516,7 +1746,7 @@ export class ExtensionHost {
     else this.pendingPlugins.push(p);
   }
 
-  /** 从待定清单里去掉。 */
+  /** Removes an extension from the pending list. */
   private dropPending(plugin: string): void {
     const at = this.pendingPlugins.findIndex((x) => x.plugin === plugin);
     if (at >= 0) this.pendingPlugins.splice(at, 1);
@@ -1529,6 +1759,16 @@ export class ExtensionHost {
    *   与「配置声明插件依赖待批准的配置声明插件」一致，内核照常启动；
    * - 缺的能力没有任何提供方 → 与此前一样抛错（内核启动失败）。
    */
+  private declaredMigrationDirectory(manifest: ExtensionManifest, dirs: Map<string, string>) {
+    const source = this.declaredIsolation.get(manifest.name);
+    if (source) {
+      return source.section.migrations
+        ? join(source.root, packagePath(source.section.migrations))
+        : undefined;
+    }
+    return migrationsDirOf(manifest, dirs.get(manifest.name) as string);
+  }
+
   private async loadDeferred(
     deferred: ExtensionManifest[],
     dirs: Map<string, string>,
@@ -1543,7 +1783,7 @@ export class ExtensionHost {
       [...loaded.map((i) => i.manifest), ...deferred],
       new Set(deferred.map((m) => m.name)),
     );
-    const deferredSets = await permissionSets(deferred, dirs);
+    const deferredSets = await permissionSets(deferred, dirs, this.declaredIsolation);
     this.noteDeclared(deferred, deferredSets);
     const sets = new Map([...loaded.map((i) => [i.name, i.permissions] as const), ...deferredSets]);
     const blockedProvides = new Set(blocked.flatMap((m) => m.provides));
@@ -1568,9 +1808,10 @@ export class ExtensionHost {
       await this.activate(approvals, {
         manifest: m,
         source: "config",
-        sha256: null,
+        isolated: this.declaredIsolation.get(m.name),
+        sha256: this.declaredIsolation.get(m.name)?.digest ?? null,
         entryUrl: urls.get(m.name) as string,
-        migrationsDir: migrationsDirOf(m, dirs.get(m.name) as string),
+        migrationsDir: this.declaredMigrationDirectory(m, dirs),
         set: sets.get(m.name) as PermissionSet,
         decision: {
           plugin: m.name,
@@ -1608,9 +1849,10 @@ export class ExtensionHost {
       await this.activate(approvals, {
         manifest,
         source: "config",
-        sha256: null,
+        isolated: this.declaredIsolation.get(manifest.name),
+        sha256: this.declaredIsolation.get(manifest.name)?.digest ?? null,
         entryUrl: urls.get(manifest.name) as string,
-        migrationsDir: migrationsDirOf(manifest, dirs.get(manifest.name) as string),
+        migrationsDir: this.declaredMigrationDirectory(manifest, dirs),
         set: sets.get(manifest.name) as PermissionSet,
         // 同一批里的提供方可能刚记为待配置：依赖方改为待定，不让启动失败
         decision: this.blockedByUnloaded(
@@ -1700,10 +1942,9 @@ export class ExtensionHost {
   }
 
   /**
-   * 加载一个插件：权限闸门结论、部署配置、迁移、setup、登记。`fatal` 时（配置声明）出错直接抛；
-   * 否则（安装记录）记 failed 后返回。部署配置不合法时（任何来源）只记 pending（reason config），不抛（C10）。
-   * 已有同名实例时（升级）：新实例登记后旧实例才撤销（后台排空在途调用）；新实例没加载成时旧实例保持不变。
-   * 返回新登记的实例（没有加载时返回 undefined）。
+   * Admit a reviewed revision, resolve deployment config, migrate, and register it. Ineligible
+   * config leaves the extension pending. A same-tier replacement keeps the previous instance
+   * available until the new instance registers. Tier transitions drain before replacement.
    */
   private async activate(
     approvals: ExtensionApprovals,
@@ -1714,12 +1955,24 @@ export class ExtensionHost {
     let manifest = a.manifest;
     const name = manifest.name;
     const base = { plugin: name, version: manifest.version, sha256: a.sha256, source: a.source };
-    const failSoft = async (reason: InstallFailureReason, e: unknown): Promise<undefined> => {
+    // Install records are reconciled from PostgreSQL, while declarations need a local retry.
+    const retryLater = () => {
+      if (a.source !== "install") this.pendingActivations.set(name, a);
+    };
+    const failSoft = async (
+      reason: InstallFailureReason,
+      e: unknown,
+      refusedDeclaration = false,
+    ): Promise<undefined> => {
       this.logFailure(name, a.sha256, reason, e, { version: manifest.version });
       await this.writeStatus({ ...base, state: "failed", reason, detail: errMsg(e) });
+      if (a.fatal && a.isolated && refusedDeclaration) {
+        throw new Error(`Configured extension ${name} was refused: ${errMsg(e)}`, { cause: e });
+      }
+      if (a.isolated) retryLater();
       return undefined;
     };
-    // 安装记录：闸门放行之后才导入真实模块（I1：批准之前不执行插件代码）；待批准时只有静态清单，不读部署配置
+    // Approved trusted installs may import here. Pending installs use only their static manifest.
     if (a.importModule && decision.action !== "pending") {
       try {
         manifest = await a.importModule();
@@ -1731,12 +1984,16 @@ export class ExtensionHost {
         );
       }
     }
+    if (a.isolated && decision.action !== "pending") {
+      try {
+        assertIsolatedSection(a.isolated.section);
+        manifest = isolatedManifestOf(a.isolated.section);
+      } catch (error) {
+        return failSoft("import_failed", error, true);
+      }
+    }
     const schema = manifest.config?.deployment;
-    // 安装记录每次 converge 都按 PG 重新判定，不进 pendingActivations
-    const retryLater = () => {
-      if (a.source !== "install") this.pendingActivations.set(name, a);
-    };
-    const readConfig = !(a.importModule && decision.action === "pending");
+    const readConfig = !((a.importModule || a.isolated) && decision.action === "pending");
     let raw: unknown;
     try {
       if (readConfig) raw = await this.rawConfigOf(name, schema);
@@ -1837,7 +2094,27 @@ export class ExtensionHost {
       this.reportSecrets(schema, config);
     }
     if (this.closed) throw new Error(CLOSED_DURING_LOAD);
-    // 安装记录：一个副本持锁迁移（C16），别的副本正在迁移时待定、旧实例照常；配置声明：按 schema 锁直接迁移
+    // The isolated runner must be available before an isolated revision can migrate or activate.
+    if (a.isolated && !this.config.get().extensionHost.isolation) {
+      return failSoft(
+        "setup_failed",
+        new Error("The isolated extension supervisor is not configured"),
+        true,
+      );
+    }
+    if (a.isolated) {
+      try {
+        const identity = this.dbIdentity.resolve(name);
+        if (!identity.dedicated) {
+          throw new Error("Isolated extension migrations require the dedicated login");
+        }
+      } catch {
+        return failSoft(
+          "migration_failed",
+          new Error("The isolated extension has no dedicated database identity"),
+        );
+      }
+    }
     const migrating: Promise<unknown> = a.migrate
       ? a.migrate()
       : migratePlugin(
@@ -1845,7 +2122,12 @@ export class ExtensionHost {
           manifest,
           a.migrationsDir,
           this.deps.connectTimeoutMs,
-          this.abort.signal,
+          a.isolated
+            ? AbortSignal.any([
+                this.abort.signal,
+                AbortSignal.timeout(this.config.get().extensionHost.migrationTimeoutSeconds * 1000),
+              ])
+            : this.abort.signal,
         );
     this.migrating = migrating;
     try {
@@ -1860,7 +2142,7 @@ export class ExtensionHost {
       }
     } catch (e) {
       if (this.closed) throw new Error(CLOSED_DURING_LOAD, { cause: e });
-      if (a.fatal) throw e;
+      if (a.fatal && !a.isolated) throw e;
       return failSoft("migration_failed", e);
     } finally {
       this.migrating = undefined;
@@ -1868,6 +2150,7 @@ export class ExtensionHost {
     if (this.closed) throw new Error(CLOSED_DURING_LOAD);
     const spec: InstanceSpec = {
       manifest,
+      isolated: a.isolated,
       entryUrl: a.entryUrl,
       source: a.source,
       sha256: a.sha256,
@@ -1880,7 +2163,7 @@ export class ExtensionHost {
       inst = await this.setup(spec, setupTimeoutMs);
     } catch (e) {
       if (this.closed) throw new Error(CLOSED_DURING_LOAD, { cause: e });
-      if (a.fatal) throw e;
+      if (a.fatal && !a.isolated) throw e;
       return failSoft("setup_failed", e);
     }
     if (this.closed) {
@@ -1894,6 +2177,7 @@ export class ExtensionHost {
     if (a.source !== "install") this.declaredActivations.set(name, a);
     this.unloadedForDependency.delete(name);
     const old = this.registry.activate(inst);
+    if (old) this.isolatedAuthority.get(old)?.abort();
     this.loggedFailures.delete(name);
     await this.writeStatus({
       ...base,
@@ -1962,63 +2246,44 @@ export class ExtensionHost {
     return this.serial(() => this.activatePendingNow());
   }
 
+  revokeIsolatedInvocations(scope: IsolatedRevocation): void {
+    this.isolatedGrants.revoke(scope);
+    for (const instance of this.registry.all()) {
+      if (scope.plugin !== undefined && scope.plugin !== instance.name) continue;
+      this.isolatedLanes.get(instance)?.revokeOrg(scope.orgId);
+    }
+  }
+
+  revalidateIsolatedInvocations(): Promise<void> {
+    return this.isolatedGrants.revalidate();
+  }
+
   /**
-   * 本副本收敛到部署的期望状态（T14 reconcile 的一步，与 unload / reload 串行）：
-   * 1. 待定的配置声明插件（批准后、或运行中加载失败的）按此刻的快照与生效的提供方重试；
-   * 2. 安装记录按 PG 期望状态收敛（见 {@link applyInstalls}：停用 / 卸载的卸下，换包的先加载新再撤销旧，
-   *    失败的每次重试），之后做依赖方连锁；
-   * 3. 再试一次第 1 步（安装记录提供的能力可能放行了依赖它的配置声明插件）。
-   * 读不到安装记录时只做第 1 步并抛错（调用方记日志，下一个周期再来）。
+   * Publish approved policy expectations before doing work that might leave a handler temporarily
+   * unavailable. Re-read after activation, which may have persisted new permission approvals.
    */
   converge(): Promise<void> {
     return this.serial(async () => {
-      await this.activatePendingNow();
       const loader = this.installLoader;
-      if (!loader) return;
-      const desired = await loader.desired();
-      // N-2: drop plugins no longer desired before applyInstalls unloads them (the drain can take
-      // extensionHost.drainSeconds; meanwhile a disabled policy plugin must not fail calls closed).
-      // Shrink only: plugins that are newly expected are added after they had their chance to load.
-      await this.refreshPolicyExpectations(desired, { shrinkOnly: true });
-      await this.applyInstalls(loader, desired, false);
-      if (this.pendingActivations.size > 0) await this.activatePendingNow();
+      const desired = (await loader?.desired()) ?? [];
+      await this.refreshPolicyExpectations(desired);
+      await this.activatePendingNow();
+      if (loader) {
+        await this.applyInstalls(loader, desired, false);
+        if (this.pendingActivations.size > 0) await this.activatePendingNow();
+      }
       await this.refreshPolicyExpectations(desired);
     });
   }
 
-  /**
-   * Refreshes {@link policyExpected} from deployment state (M-1):
-   * config-declared plugins and enabled installs (`desired`) from their approved permission snapshot.
-   * `desired` undefined (install records unreadable) keeps the previous install entries.
-   * `shrinkOnly`: only remove entries (a plugin no longer desired or approved), never add new ones.
-   */
-  private async refreshPolicyExpectations(
-    desired: readonly DesiredExtension[] | undefined,
-    opts: { shrinkOnly?: boolean } = {},
-  ) {
+  /** Policy expectations follow approval and deployment state for every execution tier. */
+  private async refreshPolicyExpectations(desired: readonly DesiredExtension[]) {
     const snapshots = await this.approvals.all();
+    const names = new Set([...this.declaredInfo.keys(), ...desired.map(({ name }) => name)]);
     const next = new Map<string, readonly string[]>();
-    const add = (name: string, set: PermissionSet | undefined) => {
-      const mounts = set?.permissions?.policyHooks ?? [];
+    for (const name of names) {
+      const mounts = snapshots.get(name)?.permissions.permissions.policyHooks ?? [];
       if (mounts.length > 0) next.set(name, [...mounts]);
-    };
-    for (const name of this.declaredInfo.keys()) {
-      add(name, snapshots.get(name)?.permissions);
-    }
-    const declared = this.declared();
-    if (desired === undefined) {
-      for (const [name, mounts] of this.policyExpected) {
-        if (!this.declaredInfo.has(name)) next.set(name, mounts);
-      }
-    } else {
-      for (const d of desired) {
-        if (!declared.has(d.name)) add(d.name, snapshots.get(d.name)?.permissions);
-      }
-    }
-    if (opts.shrinkOnly) {
-      for (const name of [...next.keys()]) {
-        if (!this.policyExpected.has(name)) next.delete(name);
-      }
     }
     this.policyExpected = next;
   }
@@ -2223,21 +2488,121 @@ export class ExtensionHost {
   }
 
   /**
-   * 按加载参数建一个新实例（setup 期间的 ctx 记在 `settingUp`，close() 时立即关闭）。
-   * `timeoutMs`（运行中重新加载）：setup 超时或宿主被关闭时关闭这个 ctx 并抛错；迟到完成的实例随即撤销。
-   * 配置声明的插件启动时不设时限（见 {@link load}）。
+   * Build a new generation. Track its context during setup so shutdown can close it immediately.
+   * A reload deadline closes incomplete setup and any late instance that reaches registration.
    */
   private async setup(spec: InstanceSpec, timeoutMs?: number): Promise<ExtensionInstance> {
     if (this.imports.record(spec.manifest.name, spec.entryUrl)) {
       warnUpgrades(this.log, this.imports);
     }
     let ctx: KernelExtensionContext | undefined;
+    let active: ExtensionInstance | undefined;
+    let lanes: IsolatedLanes | undefined;
+    const authority = spec.isolated ? new AbortController() : undefined;
     const name = spec.manifest.name;
     const identity = this.dbIdentity.resolve(name);
     const extensionDb = extensionDbPool(identity, name, this.config.get().db, (err) =>
       this.log.warn("extension database pool error", { plugin: name, err }),
     );
     const p = (async () => {
+      let manifest = spec.manifest;
+      if (spec.isolated && authority) {
+        const isolation = this.config.get().extensionHost.isolation;
+        if (!isolation) throw new Error("The isolated extension supervisor is not configured");
+        let quota = this.quota.get(name);
+        if (!quota) {
+          quota = new IsolatedExtensionQuota();
+          this.quota.set(name, quota);
+        }
+        const modules = this.modules;
+        const db = kernelDb(this.deps.db);
+        const current = () =>
+          active !== undefined &&
+          !authority.signal.aborted &&
+          !this.closed &&
+          this.registry.current(name) === active;
+        const authorize = (orgId?: string) => {
+          if (!current()) return Promise.resolve(undefined);
+          const scope = orgId === undefined ? { plugin: name } : { plugin: name, orgId };
+          const check = async () =>
+            current() &&
+            (await readIsolatedGrant(db, {
+              plugin: name,
+              installedSha: spec.source === "install" ? spec.sha256 : undefined,
+              permissions: spec.permissions,
+              orgId,
+            })) &&
+            current();
+          return this.isolatedGrants.issue(
+            scope,
+            () => (orgId === undefined ? check() : withOrgScope(orgId, check)),
+            () => lanes?.revokeOrg(orgId),
+            authority.signal,
+          );
+        };
+        const declared = spec.manifest.permissions?.network ?? [];
+        manifest = await isolatedRevision({
+          manifest,
+          revision: spec.sha256 ?? spec.entryUrl,
+          section: spec.isolated.section,
+          identity,
+          sandbox: {
+            dockerSocket: isolation.dockerSocket,
+            image: isolation.image,
+            postgresSocket: isolation.postgresSocket,
+            packageRoot: spec.isolated.root,
+          },
+          socketDir: isolation.socketDir,
+          runtimeUrl: this.config.get().db.url,
+          signal: AbortSignal.any([this.abort.signal, authority.signal]),
+          quota,
+          onLanes: (value) => {
+            lanes = value;
+          },
+          onCrash: (retryAfterMs) => {
+            this.log.warn("Isolated extension sandbox exited unexpectedly", {
+              plugin: name,
+              retryAfterMs,
+            });
+            void this.status
+              .note(name, `Isolated sandbox crashed. Retry is delayed by ${retryAfterMs} ms.`)
+              .catch(() => {});
+          },
+          cleanupFault: () => {
+            this.log.error("Isolated extension sandbox removal could not be confirmed", {
+              plugin: name,
+            });
+            void this.status
+              .note(name, "Isolated sandbox cleanup could not be confirmed")
+              .catch(() => {});
+          },
+          rls: this.config.get().db.rls,
+          roles: this.config.get().roles,
+          effective: (orgId) => this.effective.get(orgId, name),
+          authorize,
+          broker: {
+            plugin: name,
+            current,
+            effects: () => {
+              if (!modules) throw new Error("Extension effects are unavailable");
+              return modules.get(ExtensionEffects, { strict: false });
+            },
+            keys: () => {
+              if (!modules) throw new Error("Extension effect keys are unavailable");
+              return modules.get(ExtensionEffectKeys, { strict: false });
+            },
+            network: async (url, orgId) => {
+              const approved = (value: string) => value === url.hostname || value === url.origin;
+              if (declared.some(approved)) return true;
+              if (orgId === undefined) return false;
+              const policy = await this.allowances.policyFor(orgId);
+              return (
+                policy.trustedOrigins.some(approved) || policy.allowPrivateHosts.some(approved)
+              );
+            },
+          },
+        });
+      }
       if (!identity.separate) {
         await ensureLocalExtensionHandoff(
           this.deps.db,
@@ -2246,7 +2611,7 @@ export class ExtensionHost {
           this.deps.connectTimeoutMs,
         );
       }
-      return setupInstance(this.loadDeps, spec.manifest, {
+      active = await setupInstance(this.loadDeps, manifest, {
         entryUrl: spec.entryUrl,
         source: spec.source,
         sha256: spec.sha256,
@@ -2259,7 +2624,11 @@ export class ExtensionHost {
           if (c || this.settingUp === ctx) this.settingUp = c;
         },
       });
+      if (authority) this.isolatedAuthority.set(active, authority);
+      if (lanes) this.isolatedLanes.set(active, lanes);
+      return active;
     })().catch(async (error: unknown) => {
+      authority?.abort();
       if (!ctx) await extensionDb.destroy();
       throw error;
     });
@@ -2780,6 +3149,7 @@ export class ExtensionHost {
     if (this.closed) throw new Error("plugin host is closed");
     const inst = this.registry.deactivate(plugin);
     if (!inst) return undefined;
+    this.isolatedAuthority.get(inst)?.abort();
     if (reason === "dependency") this.unloadedForDependency.add(plugin);
     else this.unloadedForDependency.delete(plugin);
     await this.disposeQuietly(inst, drainMs);
@@ -2796,11 +3166,29 @@ export class ExtensionHost {
     return inst;
   }
 
+  private async assertCurrentInstall(spec: InstanceSpec): Promise<void> {
+    const name = spec.manifest.name;
+    const loader = this.installLoader;
+    const revision = loader && (await loader.desired()).find((d) => d.name === name);
+    if (!loader || !revision || revision.sha256 !== spec.sha256) {
+      throw new Error("The cached extension revision is no longer desired");
+    }
+    const tier = await this.tierOf(loader, revision, true);
+    if (tier !== (spec.isolated ? "isolated" : "trusted")) {
+      throw new Error("The cached extension revision no longer passes trust admission");
+    }
+    const snapshots = await this.approvals.all();
+    if (!snapshotCovers(snapshots.get(name), spec.permissions)) {
+      throw new Error("The cached extension revision no longer has its approved permissions");
+    }
+  }
+
   /** 新建实例并原子替换、撤销旧实例（不做连锁）。 */
   private async doReload(plugin: string, drainMs: number): Promise<ExtensionInstance> {
     if (this.closed) throw new Error("plugin host is closed");
     const spec = this.specs.get(plugin);
     if (!spec) throw new Error(`plugin ${plugin} has never been loaded in this process`);
+    if (spec.source === "install") await this.assertCurrentInstall(spec);
     const available = new Set(
       this.registry
         .all()
@@ -2820,6 +3208,7 @@ export class ExtensionHost {
     }
     this.unloadedForDependency.delete(plugin);
     const old = this.registry.activate(inst);
+    if (old) this.isolatedAuthority.get(old)?.abort();
     await this.writeStatus({
       plugin,
       version: inst.version,
@@ -2941,6 +3330,7 @@ export class ExtensionHost {
   async close(opts: { lifecycleWaitMs?: number } = {}): Promise<void> {
     this.closed = true;
     this.abort.abort();
+    this.revokeIsolatedInvocations({});
     await this.migrating?.catch(() => {});
     const lifecycleWaitMs = opts.lifecycleWaitMs ?? CLOSE_LIFECYCLE_WAIT_MS;
     await waitWithin(

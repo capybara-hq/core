@@ -7,6 +7,7 @@ import { expect } from "vitest";
 import {
   buildKernelApp,
   closeKernelApp,
+  KERNEL_FIXTURE_TRUST,
   type KernelAppOptions,
   kernelAppHttp,
   kernelAppPort,
@@ -115,10 +116,10 @@ export async function prepareRlsTestConfig(
 ): Promise<KernelConfig> {
   if (process.env.CAPYBARA_TEST_RLS === "enforce" && config.extensions.length > 0) {
     await registerTestExtensionNames(
-      await ExtensionHost.declaredNames(
-        config.extensions,
-        resolveFrom === undefined ? {} : { resolveFrom },
-      ),
+      await ExtensionHost.declaredNames(config.extensions, {
+        [KERNEL_FIXTURE_TRUST]: true,
+        ...(resolveFrom !== undefined && { resolveFrom }),
+      }),
     );
   }
   return { ...config, db: await prepareRlsTestDb(config.db) };
@@ -211,7 +212,12 @@ export async function buildKernelWithConfig(
 ): Promise<BuiltKernel> {
   const { allowOfficialMarketplace, ...appOpts } = opts;
   assertOffline(config, allowOfficialMarketplace);
-  const app = await buildKernelApp(config, { env: {}, logger: silent(), ...strictOutbox(appOpts) });
+  const app = await buildKernelApp(config, {
+    env: {},
+    logger: silent(),
+    [KERNEL_FIXTURE_TRUST]: true,
+    ...strictOutbox(appOpts),
+  });
   let started = false;
   return {
     ...testKernelOf(app),
@@ -238,7 +244,7 @@ export async function startKernel(
   assertOffline(config, allowOfficialMarketplace);
   const app = await startKernelApp(
     await prepareRlsTestConfig(config, opts.resolveFrom),
-    { env: {}, logger: silent(), ...strictOutbox(appOpts) },
+    { env: {}, logger: silent(), [KERNEL_FIXTURE_TRUST]: true, ...strictOutbox(appOpts) },
     { signals: new EventEmitter() },
   );
   return testKernelOf(app);

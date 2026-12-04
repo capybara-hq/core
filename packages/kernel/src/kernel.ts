@@ -8,6 +8,7 @@ import { createDb } from "./db/pool.js";
 import type { PendingExtension } from "./extensions/approvals.js";
 import { ExtensionHost } from "./extensions/host.js";
 import { runMigrationBackfill } from "./infra/database/kernel-db.js";
+import { KERNEL_FIXTURE_TRUST, type KernelFixtureTrust } from "./lifecycle/tokens.js";
 
 /**
  * The kernel migrations directory. `src/` and `dist/` are both one level below the package root,
@@ -24,8 +25,12 @@ export const KERNEL_SCHEMA = "capybara";
 export function declaredExtensionNames(
   specifiers: string[],
   resolveFrom?: string,
+  fixtures: KernelFixtureTrust = {},
 ): Promise<Set<string>> {
-  return ExtensionHost.declaredNames(specifiers, resolveFrom === undefined ? {} : { resolveFrom });
+  return ExtensionHost.declaredNames(specifiers, {
+    ...(resolveFrom !== undefined && { resolveFrom }),
+    ...fixtures,
+  });
 }
 
 const coreMigrations = { schema: KERNEL_SCHEMA, dir: KERNEL_MIGRATIONS_DIR };
@@ -66,7 +71,7 @@ export async function prepareKernelDatabase(
  */
 export async function migrateAll(
   config: KernelConfig,
-  opts: {
+  opts: KernelFixtureTrust & {
     resolveFrom?: string;
     onPending?: (pending: PendingExtension[]) => void;
   } = {},
@@ -87,12 +92,16 @@ export async function migrateAll(
     await pool.destroy();
   }
   const plugins = await ExtensionHost.migrateOnly(config.extensions, {
+    ...(opts[KERNEL_FIXTURE_TRUST] && { [KERNEL_FIXTURE_TRUST]: true }),
     dbUrl: config.db.url,
     ...(config.db.extensionsUrl !== undefined && {
       extensionIdentity: extensionDbIdentity(config.db),
       extensionProvisioning: config.db,
     }),
     connectTimeoutMs,
+    migrationTimeoutMs: config.extensionHost.migrationTimeoutSeconds * 1000,
+    packageCacheDir: config.extensionHost.dir,
+    maxPackageBytes: config.packages.maxBytes,
     autoApprove: config.extensionPermissions.autoApprove,
     ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
     ...(opts.onPending !== undefined && { onPending: opts.onPending }),

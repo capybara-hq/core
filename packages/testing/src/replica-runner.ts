@@ -1,5 +1,10 @@
 import { EventEmitter } from "node:events";
-import { KernelConfigSchema, kernelAppPort, startKernelApp } from "@capybara-hq/kernel";
+import {
+  KERNEL_FIXTURE_TRUST,
+  KernelConfigSchema,
+  kernelAppPort,
+  startKernelApp,
+} from "@capybara-hq/kernel";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
 
 /** 由 dual-replica 通过 IPC 发来的启动配置（含密钥，所以不走 argv / env）。 */
@@ -69,6 +74,7 @@ async function startKernel(c: RunnerConfig): Promise<void> {
     config,
     {
       resolveFrom: c.resolveFrom,
+      [KERNEL_FIXTURE_TRUST]: true,
       ...(c.bootstrap !== undefined && { bootstrap: c.bootstrap }),
       ...(c.bootstrapManifest !== undefined && { bootstrapManifest: c.bootstrapManifest }),
     },

@@ -1,0 +1,414 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  configJsonSchema,
+  type DurableEffectOptions,
+  defineExtension,
+  type ExtensionContext,
+  type ExtensionManifest,
+  type ExtensionOutbox,
+  type InboxCtx,
+  type StagedExtensionEffect,
+  staticManifestOf,
+  type TriggerEvent,
+  type TriggersCtx,
+} from "@capybara-hq/plugin-sdk";
+import type { Kysely } from "kysely";
+import pg from "pg";
+import type {
+  ExtensionEffect,
+  ExtensionEffectEnvelope,
+} from "../../ctx/durable-effects.service.js";
+import { guardDb } from "../../ctx/guard-db.js";
+import { extensionDbPool, pluginSchemaName } from "../../db/extension-db.js";
+import { pinSigningKey } from "../../infra/database/extension-effect-key-lock.js";
+import { appendEffect } from "../../infra/database/extension-handoff.js";
+import { withOrgScope } from "../../infra/database/org-scope.js";
+import {
+  type ChildBrokerCall,
+  type ChildInit,
+  type ChildRegistration,
+  childInitSchema,
+  childInvokeSchema,
+  ISOLATED_MODEL_RESULT_BYTES,
+  ISOLATED_STREAM_CHUNK,
+} from "./child-protocol.js";
+import { ChildRegistrationLedger } from "./child-registration.js";
+import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
+import { RpcByteChunk } from "./rpc.js";
+
+type Invocation = {
+  id: string;
+  active: boolean;
+  config: unknown;
+  signal: AbortSignal;
+};
+
+/** Disabled capability groups fail at access instead of exposing a partial service. */
+const unsupported = () => {
+  throw new Error("The capability is unavailable to isolated extensions");
+};
+
+const allowedDuringCheck = new Set(["log.info", "log.warn", "log.error", "net.probe"]);
+
+function cleanCause(event: TriggerEvent): TriggerEvent {
+  if (!event.cause || !("call" in event.cause)) return event;
+  // The kernel replaces this marker using its own original tool call.
+  return { ...event, cause: { call: true as unknown as typeof event.cause.call } };
+}
+
+function dbFor(init: ChildInit, plugin: string) {
+  if (init.mode !== "org") return undefined;
+  if (!init.orgId || !init.db)
+    throw new Error("An extension org lane requires its own credentials");
+  const client = new pg.Client({ connectionString: init.db.url });
+  if (client.user !== init.db.login || client.host !== "/run/extension-postgres") {
+    throw new Error("The isolated database endpoint is invalid");
+  }
+  return extensionDbPool({ ...init.db, separate: true, dedicated: true }, plugin, {
+    rls: init.rls ?? "enforce",
+    extensionPoolMax: 2,
+    connectTimeoutMs: 3000,
+  });
+}
+
+/** Dispatches only parent-issued calls and retains no live broker authority once a call settles. */
+export function createChildSession(root: string, send: ChildBrokerCall) {
+  const scope = new AsyncLocalStorage<Invocation>();
+  const lifecycle = new AbortController();
+  const ledger = new ChildRegistrationLedger();
+  const transactions = new WeakMap<object, Kysely<unknown>>();
+  let initialized = false;
+  let ready = false;
+  let mode: ChildInit["mode"];
+  let orgId: string | undefined;
+  let manifest: ExtensionManifest | undefined;
+  let context: ExtensionContext | undefined;
+  let pool: ReturnType<typeof dbFor>;
+  let database: ReturnType<typeof guardDb> | undefined;
+
+  function invocation() {
+    const state = scope.getStore();
+    if (!state?.active) throw new Error("The capability is unavailable outside an invocation");
+    state.signal.throwIfAborted();
+    return state;
+  }
+
+  const broker: InvokeBroker = async <T>(
+    domain: string,
+    method: string,
+    args: unknown[],
+    signal?: AbortSignal | null,
+    bytes?: Uint8Array,
+  ): Promise<T> => {
+    const state = invocation();
+    const qualified = `${domain}.${method}`;
+    if (mode === "setupCheck" && !allowedDuringCheck.has(qualified)) return unsupported();
+    while (args.length > 0 && args.at(-1) === undefined) args.pop();
+    const payload = { invocation: state.id, args };
+    return (await send(
+      `broker.${qualified}`,
+      bytes === undefined ? payload : new RpcByteChunk(payload, bytes),
+      { signal: signal ? AbortSignal.any([state.signal, signal]) : state.signal },
+    )) as T;
+  };
+
+  async function stage(
+    effect: ExtensionEffect,
+    options: DurableEffectOptions,
+  ): Promise<StagedExtensionEffect> {
+    const state = invocation();
+    const transaction = options.tx && transactions.get(options.tx);
+    if (mode !== "org" || !transaction || !manifest)
+      throw new Error("A staged effect needs a live local extension transaction");
+    const key = options.idempotencyKey;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const envelope = await broker<ExtensionEffectEnvelope>("outbox", "stage", [effect, key]);
+      if (!(await pinSigningKey(transaction, envelope.keyId))) continue;
+      if (!(await broker<boolean>("outbox", "confirmKey", [envelope.keyId]))) continue;
+      state.signal.throwIfAborted();
+      await appendEffect(transaction, manifest.name, envelope);
+      return { status: "staged", idempotencyKey: key };
+    }
+    throw new Error("The extension effect signing key changed while staging");
+  }
+
+  async function modelResult<T>(
+    method: string,
+    request: unknown,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const { stream, bytes } = await broker<{ stream: string; bytes: number }>(
+      "models",
+      method,
+      [request],
+      signal,
+    );
+    if (
+      typeof stream !== "string" ||
+      !Number.isSafeInteger(bytes) ||
+      bytes < 1 ||
+      bytes > ISOLATED_MODEL_RESULT_BYTES
+    )
+      throw new Error("Invalid isolated model result size");
+    const result = new Uint8Array(bytes);
+    let offset = 0;
+    try {
+      while (offset < bytes) {
+        const chunk = await broker<unknown>("models", "read", [stream], signal);
+        if (
+          !(chunk instanceof RpcByteChunk) ||
+          chunk.bytes.length === 0 ||
+          chunk.bytes.length > ISOLATED_STREAM_CHUNK ||
+          offset + chunk.bytes.length > bytes
+        ) {
+          throw new Error("Invalid isolated model result frame");
+        }
+        result.set(chunk.bytes, offset);
+        offset += chunk.bytes.length;
+      }
+      const terminal = await broker<{ done: boolean }>("models", "read", [stream], signal);
+      if (terminal?.done !== true) throw new Error("Missing isolated model result completion");
+      return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(result)) as T;
+    } finally {
+      await broker("models", "close", [stream]).catch(() => {});
+    }
+  }
+
+  function buildContext(): ExtensionContext {
+    const capability = ledger.runners();
+    const noGroup = () => unsupported();
+    const logFor =
+      (level: "info" | "warn" | "error") => (message: string, fields?: Record<string, unknown>) => {
+        if (!scope.getStore()?.active) return;
+        void broker("log", level, [message, fields]).catch(() => {});
+      };
+    const ctx: ExtensionContext = {
+      ...capability,
+      get config() {
+        const state = scope.getStore();
+        return state ? state.config : {};
+      },
+      get signal() {
+        return scope.getStore()?.signal ?? lifecycle.signal;
+      },
+      get db() {
+        invocation();
+        return database ?? unsupported();
+      },
+      get http() {
+        return noGroup();
+      },
+      get dialIn() {
+        return noGroup();
+      },
+      get devices() {
+        return noGroup();
+      },
+      get deviceAccess() {
+        return noGroup();
+      },
+      get secrets() {
+        return noGroup();
+      },
+      extensionPoints: { get: unsupported, list: unsupported },
+      log: { info: logFor("info"), warn: logFor("warn"), error: logFor("error") },
+      kv: {
+        get: (key) => broker("kv", "get", [key]),
+        set: (key, value, opts) => broker("kv", "set", [key, value, opts]),
+        del: (key) => broker("kv", "del", [key]),
+        incr: (key, opts) => broker("kv", "incr", [key, opts]),
+      },
+      lock: {
+        async acquire(key, opts) {
+          const handle = await broker<string | null>("lock", "acquire", [key, opts]);
+          return handle === null
+            ? null
+            : {
+                renew: () => broker("lock", "renew", [handle]),
+                release: () => broker("lock", "release", [handle]),
+              };
+        },
+      },
+      bus: {
+        publish: (topic, data) => broker("bus", "publish", [topic, data]),
+        async subscribe(topic, handler) {
+          const id = ledger.bus(topic, handler);
+          return async () => ledger.unsubscribe(id);
+        },
+      },
+      queue: {
+        define: (name, handler, opts) =>
+          ledger.queue(
+            name,
+            (data) => handler(data as Parameters<typeof handler>[0]),
+            opts?.concurrency,
+          ),
+        add: (name, data, opts) => broker("queue", "add", [name, data, opts]),
+      },
+      models: {
+        embed: ({ signal, ...req }) => modelResult("embed", req, signal),
+        generateImage: ({ signal, ...req }) => modelResult("generateImage", req, signal),
+        describe: (req) => broker("models", "describe", [req]),
+      },
+      net: childNet(
+        broker,
+        () => invocation().signal,
+        () => mode === "setupCheck",
+      ),
+      storage: childStorage(broker, () => invocation().signal, unsupported),
+      outbox: {
+        add: (async (effect, opts) =>
+          opts?.tx
+            ? stage(effect, opts)
+            : broker("outbox", "add", [effect, opts])) as ExtensionOutbox["add"],
+      },
+      triggers: {
+        causeOf: () => broker("triggers", "causeOf", []),
+        emit: (async (event, opts) => {
+          const data = cleanCause(event);
+          return opts?.tx
+            ? stage({ kind: "trigger", data }, opts)
+            : broker("triggers", "emit", [data, opts]);
+        }) as TriggersCtx["emit"],
+      },
+      inbox: {
+        post: (async (data, opts) =>
+          opts?.tx
+            ? stage({ kind: "inbox.post", data }, opts)
+            : broker("inbox", "post", [data, opts])) as InboxCtx["post"],
+        resolve: (args) => broker("inbox", "resolve", [args]),
+      },
+      ui: {
+        view: (target, render) =>
+          ledger.ui("view", target, (arg) => render(arg as Parameters<typeof render>[0])),
+        action: (target, action) =>
+          ledger.ui("action", target, (arg) => action(arg as Parameters<typeof action>[0])),
+        query: (target, query) =>
+          ledger.ui("query", target, (arg) => query(arg as Parameters<typeof query>[0])),
+        invalidate: (target) => broker("ui", "invalidate", [target]),
+        verifyEmbedToken: unsupported,
+      },
+      agents: { usableBy: (args) => broker("agents", "usableBy", [args]) },
+      conversations: {
+        bySubject: (args) => broker("conversations", "bySubject", [args]),
+        appendExternal: unsupported,
+        setExternalState: unsupported,
+        streamExternalText: unsupported,
+      },
+      people: {
+        get: (args) => broker("people", "get", [args]),
+        search: (args) => broker("people", "search", [args]),
+      },
+    };
+    return ctx;
+  }
+
+  async function destroyPool(): Promise<void> {
+    const owned = pool;
+    pool = undefined;
+    database = undefined;
+    await owned?.destroy();
+  }
+
+  async function initialize(value: unknown, remoteSignal: AbortSignal): Promise<ChildRegistration> {
+    if (initialized) throw new Error("The isolated process was already initialized");
+    initialized = true;
+    const signal = AbortSignal.any([lifecycle.signal, remoteSignal]);
+    signal.throwIfAborted();
+    const init = childInitSchema.parse(value);
+    mode = init.mode;
+    orgId = init.orgId;
+    if (mode !== "org" && init.db)
+      throw new Error("Database credentials require an organization lane");
+    if (mode === "org" && (!orgId || !init.db))
+      throw new Error("The isolated organization lane is not configured");
+    const entry = pathToFileURL(join(root, init.entry));
+    const loaded = (await import(entry.href)) as { default?: ExtensionManifest };
+    signal.throwIfAborted();
+    if (!loaded.default) throw new Error("The isolated extension has no manifest");
+    const declared = defineExtension(loaded.default);
+    if ((declared.permissions?.policyHooks?.length ?? 0) > 0)
+      throw new Error("Policy hooks require a trusted extension");
+    manifest = declared;
+    pool = dbFor(init, manifest.name);
+    database =
+      pool &&
+      guardDb(pool.withSchema(pluginSchemaName(manifest.name)), manifest.name, transactions);
+    const staticManifest = staticManifestOf(manifest);
+    const schema = manifest.config?.deployment;
+    context = buildContext();
+    try {
+      await manifest.setup(context);
+      signal.throwIfAborted();
+    } catch (error) {
+      await destroyPool();
+      throw error;
+    } finally {
+      ledger.seal();
+    }
+    ready = true;
+    return {
+      nonce: init.nonce,
+      manifest: staticManifest,
+      ...(schema && { configSchemas: { deployment: configJsonSchema(schema) } }),
+      callbacks: ledger.declarations,
+    };
+  }
+
+  async function invoke(value: unknown, remoteSignal: AbortSignal): Promise<unknown> {
+    if (!ready || mode === "registration")
+      throw new Error("The isolated callback lane is unavailable");
+    const call = childInvokeSchema.parse(value);
+    if ((mode === "setupCheck") !== call.callback.startsWith("setup.check:"))
+      throw new Error("This callback is unavailable in the isolated lane");
+    const run = ledger.handler(call.callback);
+    const signal = AbortSignal.any([lifecycle.signal, remoteSignal]);
+    signal.throwIfAborted();
+    const schema = manifest?.config?.deployment;
+    const raw = call.config === undefined ? {} : call.config;
+    const parsed = await schema?.safeParseAsync(raw);
+    if (parsed?.success === false)
+      throw new Error("The isolated extension configuration is invalid");
+    signal.throwIfAborted();
+    const state = {
+      id: call.invocation,
+      config: parsed?.success ? parsed.data : raw,
+      active: true,
+      signal,
+    };
+    try {
+      const execute = () => scope.run(state, () => run(call.args, signal, state.config));
+      return await (orgId ? withOrgScope(orgId, execute) : execute());
+    } finally {
+      state.active = false;
+    }
+  }
+
+  async function close(): Promise<void> {
+    if (lifecycle.signal.aborted) return;
+    lifecycle.abort();
+    try {
+      if (ready && context) await manifest?.dispose?.(context);
+    } finally {
+      await destroyPool();
+    }
+  }
+
+  async function handle(method: string, payload: unknown, signal: AbortSignal): Promise<unknown> {
+    switch (method) {
+      case "initialize":
+        return initialize(payload, signal);
+      case "invoke":
+        return invoke(payload, signal);
+      case "dispose":
+        await close();
+        return null;
+      default:
+        throw new Error("Unknown isolated runtime method");
+    }
+  }
+
+  return { handle, close };
+}

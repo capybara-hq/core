@@ -1,16 +1,17 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import {
   type BootstrapEntry,
   type BootstrapManifest,
   bootstrapFileName,
+  configJsonSchema,
   defineExtension,
   type ExtensionManifest,
   PLUGIN_MANIFEST_FILE,
@@ -25,6 +26,74 @@ import { pack as tarPack } from "tar-stream";
 import { readPluginPackage } from "../../src/catalog/plugin-package.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
+
+/** A stand-in for the proof already persisted by the import verifier in a disposable test DB. */
+export function fixturePublisherProof(revision: {
+  name: string;
+  version: string;
+  integrity: string;
+}) {
+  return {
+    checked: true,
+    policyVersion: 1,
+    repository: "https://github.com/capybara-hq/plugins",
+    workflow: ".github/workflows/release.yml",
+    commit: "1".repeat(40),
+    evidenceDigest: "2".repeat(64),
+    revision,
+  };
+}
+
+/** Packs an inert artifact so CLI review must use metadata without evaluating the server entry. */
+export async function writeStaticReviewFixture(entry: string, root: string): Promise<string> {
+  const { default: manifest } = (await import(pathToFileURL(entry).href)) as {
+    default: ExtensionManifest;
+  };
+  const files: Record<string, Uint8Array> = {};
+  if (manifest.migrations) {
+    const dir = resolve(dirname(entry), manifest.migrations);
+    for (const file of await readdir(dir, { withFileTypes: true })) {
+      if (file.isFile() && file.name.endsWith(".sql")) {
+        files[`migrations/${file.name}`] = await readFile(join(dir, file.name));
+      }
+    }
+  }
+  const schema = manifest.config?.deployment;
+  const clientEntry = "./dist/client/client.mjs";
+  const clientBytes = Buffer.from("export default {};");
+  const client = manifest.permissions?.client
+    ? {
+        entry: clientEntry,
+        apiVersion: 1,
+        integrity: {
+          [clientEntry]: `sha384-${createHash("sha384").update(clientBytes).digest("base64")}`,
+        },
+      }
+    : undefined;
+  if (client) files[clientEntry.slice(2)] = clientBytes;
+  const bytes = await pluginTgz({
+    manifest: {
+      name: manifest.name,
+      version: manifest.version,
+      publisher: "Test fixtures",
+      description: "A repository test fixture",
+    },
+    files,
+    extension: {
+      manifest: { ...staticManifestOf(manifest) },
+      section: {
+        ...(client && { client }),
+        ...(manifest.migrations && { migrations: "./migrations" }),
+        ...(schema && { configSchemas: { deployment: configJsonSchema(schema) } }),
+      },
+      entry: 'throw new Error("CLI review evaluated a plugin entry");\n',
+    },
+  });
+  await mkdir(root, { recursive: true });
+  const path = join(root, `${manifest.name}.tgz`);
+  await writeFile(path, bytes);
+  return path;
+}
 
 /** 用 tar-stream 拼一个 gzip 后的 tar（文件条目都在 `package/` 下由调用方写明）。 */
 export async function tgz(entries: { name: string; data: string | Buffer }[]): Promise<Uint8Array> {

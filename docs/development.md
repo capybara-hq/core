@@ -9,18 +9,9 @@ docker compose -f docker/compose.dev.yaml up -d      # postgres:5432 + valkey:63
 export CAPYBARA_DB__URL=postgres://capybara:capybara@localhost:5432/capybara
 export CAPYBARA_REDIS__URL=redis://localhost:6379
 export CAPYBARA_MASTER_KEY=$(openssl rand -base64 32)
-export CAPYBARA_EXTENSIONS='["@capybara-hq/plugin-model-fake"]'
-export CAPYBARA_EXTENSION_CONFIG='{"example-counter":{"step":1}}'   # optional, step defaults to 1
 export CAPYBARA_EXTENSION_PERMISSIONS__AUTO_APPROVE=true   # local trials only: auto-approve extension permissions (keep it off in production)
 
 pnpm capybara migrate     # migrate the kernel and extension schemas
-
-# example-counter, the reference extension, is not published: pack it from a capybara-hq/plugins checkout
-git clone https://github.com/capybara-hq/plugins.git ../plugins
-(cd ../plugins && pnpm install && pnpm pack-plugins)    # writes ../plugins/artifacts/plugins/*.tgz
-pnpm capybara extensions install ../plugins/artifacts/plugins/capybara-hq-plugin-example-counter-*.tgz --yes
-pnpm capybara extensions approve example-counter --yes
-pnpm capybara extensions enable example-counter
 
 pnpm dev:kernel           # capybara start with readable logs, also written to /tmp/capybara-dev-kernel.log; listens on :8080 (change with CAPYBARA_HTTP__PORT)
 ```
@@ -44,36 +35,37 @@ once. How to add a service, a route, a job or a test is in
 
 Instead of exporting the variables in every shell, put them in a `.env` file at the repository root (copy [.env.example](../.env.example); `.env` is gitignored): every `capybara` command loads `.env` from its working directory first, and variables already set in the shell win. `--env-file <path>` loads another file, `--no-env-file` none. Any config key can go there as `CAPYBARA_<A>__<B>`, next to `CAPYBARA_CONFIG_SOURCE` / `CAPYBARA_CONFIG_FILE` / `CAPYBARA_NACOS_*` choosing where the rest of the config comes from ([docs/config.md](config.md)).
 
-Here the startup config `CAPYBARA_EXTENSIONS` loads an extension straight from the workspace (development mode, source `config`). That works only for `@capybara-hq/plugin-model-fake`, the one official plugin left in core: entries are package names resolved from the working directory, or absolute paths / `file:` URLs of a module file. Every other plugin is installed as an extension package, as example-counter is above: a published one straight from npm (`pnpm capybara extensions install npm:@capybara-hq/plugin-todo --yes`, then `approve` and `enable`), see [Extensions](guide/extensions.md). Without `@<version>`, `npm:` installs the `latest` dist-tag; while the release is a candidate (`next`), name the version if `latest` doesn't point at it (`npm:@capybara-hq/plugin-todo@0.1.0-rc.0`). `openai-compatible` and `object-store-s3` are bootstrap plugins (pinned in `packages/kernel/bootstrap.json`), installed by `capybara bootstrap` or a starting kernel, so they don't need to be listed in `CAPYBARA_EXTENSIONS`. On the first start against a fresh database, `pnpm capybara start` installs them itself: it downloads the pinned versions from npm and checks each against its pinned sha512 (once per manifest; a later start needs no network). Set `CAPYBARA_PACKAGES__NPM_REGISTRY=<url>` for a mirror that serves the same tarballs, or `CAPYBARA_NET__HTTPS_PROXY=http://proxy:3128` to go through a proxy (the kernel's downloads go through `packages/kernel/src/net` and do not read `HTTPS_PROXY` / `NODE_USE_ENV_PROXY`). Fully offline, put the two tarballs in `./bootstrap/` (gitignored; another directory with `CAPYBARA_BOOTSTRAP__DIR`) under any file name, e.g. the output of `npm pack @capybara-hq/plugin-openai-compatible@0.1.0-rc.0` on another machine: a file whose sha512 equals a pin is installed instead of downloading it, any other file is ignored. A development database that was bootstrapped earlier keeps what it installed: a package at the same version with other bytes (for example the rc.0 plugins packed from core's workspace before they moved) is kept, with a warning, not replaced; recreate the database (or drop its volume) to test the npm packages.
+The platform installs the exact bootstrap pins in `packages/kernel/bootstrap.json`, including
+`openai-compatible` and `object-store-s3`. The first start obtains these packages from
+`packages.npmRegistry` and verifies their SHA-512 digests. For offline startup, put matching
+tarballs in `./bootstrap/` or the directory configured by `CAPYBARA_BOOTSTRAP__DIR`.
+Install additional trusted extensions through the official marketplace, which verifies the publisher
+for each revision. Local third-party development requires the
+[Linux extension supervisor and dedicated database identity](deploy/README.md#supervised-third-party-extensions).
+`CAPYBARA_EXTENSIONS` accepts packed `.tgz` paths or file URLs for that tier.
+`model-fake` is provided through the automated test harness.
 
 Extension permissions: an extension is **not loaded** (the startup log has a warn) when it appears for the first time, or when an upgrade makes its manifest request any permission beyond what was approved; extensions that depend on it are not loaded either.
 If permissions shrink or stay the same, it loads directly. In production, don't enable `autoApprove`; instead the super admin reviews and approves in the web app under "Admin → Extensions", or uses the CLI (it connects to PG directly and runs the kernel migrations first). After approval, running replicas load the extension **without a restart** (the CLI writes to PG and notifies the replicas through Redis; if the notification fails, the next reconcile cycle picks it up):
 
 ```bash
 pnpm capybara extensions review                    # list extensions pending approval and their newly requested permissions
-pnpm capybara extensions approve example-counter   # confirm in the terminal, then write the snapshot and an audit record; --yes skips the confirmation
+pnpm capybara extensions approve <name>   # confirm in the terminal, then write the snapshot and an audit record; --yes skips the confirmation
 ```
 
-Verify from another terminal:
+Verify from another terminal with `curl localhost:8080/healthz`.
+
+## Talk to an agent in the web app
+
+Keep the PostgreSQL, Redis, and master-key environment variables from above. Start the kernel
+and web app, then configure a model endpoint for the pinned `openai-compatible` provider in the
+platform admin console. Use the endpoint's credentials if it requires them.
 
 ```bash
-curl localhost:8080/healthz
-curl -X POST localhost:8080/plugins/example-counter/inc      # {"count":1}
-curl localhost:8080/plugins/example-counter/count            # {"count":1}
-curl -X POST localhost:8080/plugins/example-counter/inc-later  # returns {"jobId":"…"}; about 200ms later count goes up by 1 again
-```
-
-## Talk to an agent in the web app (no model key needed)
-
-`@capybara-hq/plugin-model-fake` is a deterministic scripted model that calls no external API, which makes it good for local trials and demos. Keep the database, Redis and master key environment variables from above, switch to loading it, then start the web app (Next, `apps/web`):
-
-```bash
-export CAPYBARA_EXTENSIONS='["@capybara-hq/plugin-model-fake"]'   # provides the model model-fake / fake-1
-export CAPYBARA_EXTENSION_CONFIG='{}'
-export CAPYBARA_HTTP__TRUST_PROXY=1          # trust this one proxy hop when the kernel is reached only through the web layer (see below)
+export CAPYBARA_HTTP__TRUST_PROXY=1          # trust this one proxy hop when the kernel is reached only through the web layer
 export CAPYBARA_AUTH__COOKIE_SECURE=false    # local plain-http trial
 pnpm capybara migrate
-pnpm dev:kernel                              # kernel on :8080, logs also in /tmp/capybara-dev-kernel.log
+pnpm dev:kernel
 ```
 
 In another terminal:
@@ -85,7 +77,8 @@ pnpm dev:web          # i.e. pnpm --filter @capybara-hq/web dev, started through
 # /device/connect to CAPYBARA_KERNEL_URL (the dev kernel runs the gateway role too), nothing to set
 ```
 
-Open <http://localhost:3000> in a browser: the setup wizard creates the admin and org → create an agent (pick the model `model-fake/fake-1`) → chat. `model-fake` decides its reply from the message prefix: `echo:<text>` replies with the text unchanged, `slow:<milliseconds>:<text>` streams chunk by chunk slowly (handy for trying "Stop" and mid-run messages), and any other text gets `You said: …`.
+Open <http://localhost:3000> and complete the setup wizard. Enable the configured model
+provider for the org, create an agent with that model, and open a conversation.
 
 - **The kernel behind the web layer needs `http.trustProxy: 1`** (`CAPYBARA_HTTP__TRUST_PROXY=1`): `server.mjs` drops forwarded headers forged by the client and rewrites `x-forwarded-for` to the real peer address before passing the request to the kernel; the kernel must trust that one hop to get the real client IP (login rate limiting counts per IP). The web layer must be started through `server.mjs` (`pnpm dev:web` / `pnpm --filter @capybara-hq/web start`); running `next dev` / `next start` directly skips this step.
 - **Opening the dev web from another device** (a LAN address such as `http://192.168.3.52:3000`):

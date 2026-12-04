@@ -20,6 +20,7 @@ import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import {
   BOOTSTRAP_LOCK_TTL,
   BootstrapFailedError,
@@ -28,7 +29,7 @@ import {
 import { bootstrapManifestSha256 } from "../../src/extensions/bootstrap-manifest.js";
 import { enabledExtensionsByOrg, isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
 import type { KernelOverride } from "../../src/overrides.js";
@@ -393,6 +394,35 @@ describe("a fresh deployment", () => {
     expect(
       (await admin({ method: "POST", url: "/api/v1/admin/extensions/beta/enable" })).statusCode,
     ).toBe(200);
+  });
+
+  it("records the selected install source when the same package bytes are reused", async () => {
+    const read = () =>
+      db
+        .selectFrom("extension_installs")
+        .select(["source", "sha256", "catalog_item_id"])
+        .where("name", "=", "beta")
+        .executeTakeFirstOrThrow();
+    const pinned = await read();
+    expect(pinned.source).toBe("bootstrap");
+    const ops = k.app.get(ExtensionAdminOps);
+    try {
+      // org-filter: deployment-wide extension install source regression.
+      await asPlatform("test install source", () => ops.install("beta", pinned.sha256, null));
+      expect(await read()).toEqual({ ...pinned, source: "file" });
+      const stored = await db
+        .selectFrom("extension_packages")
+        .select("source")
+        .where("sha256", "=", pinned.sha256)
+        .executeTakeFirstOrThrow();
+      expect(stored.source).toBe("bootstrap");
+    } finally {
+      // org-filter: deployment-wide restoration of the test bootstrap revision.
+      await asPlatform("restore bootstrap source", () =>
+        ops.install("beta", pinned.sha256, null, undefined, { bootstrap: true }),
+      );
+    }
+    expect(await read()).toEqual(pinned);
   });
 });
 

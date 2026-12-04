@@ -55,13 +55,7 @@ import {
   validateToolSpec,
 } from "@capybara-hq/plugin-sdk";
 import type { Redis } from "ioredis";
-import {
-  Command,
-  ConnectionBuilder,
-  ControlledTransactionBuilder,
-  Kysely,
-  TransactionBuilder,
-} from "kysely";
+import type { Kysely } from "kysely";
 import type { TriggerEventsService } from "../automations/events/trigger-events.service.js";
 import { conversationTopic } from "../conversations/event-log.js";
 import { checkExternalText } from "../conversations/external/external-calls.js";
@@ -77,7 +71,7 @@ import { checkHookRegistration, type RegisteredHook } from "../extensions/hooks.
 import { RegistrationLedger } from "../extensions/ledger.js";
 import { audit } from "../identity/audit.js";
 import type { InboxItemsService } from "../inbox/inbox-items.service.js";
-import { appendEffect, isExtensionTransaction } from "../infra/database/extension-handoff.js";
+import { appendEffect } from "../infra/database/extension-handoff.js";
 import { currentScope, withOrgScope } from "../infra/database/org-scope.js";
 import type { LockService } from "../infra/lock/lock.service.js";
 import type { ModelEmbeddings } from "../models/embeddings.js";
@@ -106,6 +100,7 @@ import {
   type ExtensionEffect,
   type ExtensionEffects,
 } from "./durable-effects.service.js";
+import { guardDb } from "./guard-db.js";
 import { createKv } from "./kv.js";
 import { createLock } from "./lock.js";
 import { createExtensionNet, type ExtensionNetServices } from "./net.js";
@@ -439,92 +434,6 @@ async function recordDenial(deps: KernelDeps, plugin: string, item: string): Pro
   } catch (e) {
     deps.log.warn("plugin permission denial audit failed", { plugin, item, err: e });
   }
-}
-
-/**
- * 包装插件拿到的 Kysely：`destroy`（及 `Symbol.asyncDispose`）换成抛错的函数（连接池归内核所有，插件销毁会拖垮整个进程的 DB 访问），
- * 其余属性透传。方法绑定到原对象（Kysely 用私有字段，以 Proxy 作 this 调用会失败）。
- * 递归包裹一切能再拿到 Kysely 的路径，使 `destroy` 在任何路径都被拦截：
- * - 方法返回的新 Kysely（`withSchema` / `withPlugin` 等）；
- * - 方法返回的构建器（`transaction()` / `connection()` / `startTransaction()` 及其链式方法、
- *   受控事务的 `Command`）：其方法收到的回调拿到的 Kysely（`transaction().execute(cb)`、
- *   `connection().execute(cb)`）与返回的 Promise 结果（`startTransaction().execute()` 得到的受控事务）。
- */
-function guardDb(
-  db: Kysely<unknown>,
-  plugin: string,
-  transactions: WeakMap<object, Kysely<unknown>>,
-): Kysely<unknown> {
-  const guarded = new Proxy(db, {
-    get(target, prop) {
-      // `await using` 经 Symbol.asyncDispose 调用 destroy，同样拦截
-      if (prop === "destroy" || prop === Symbol.asyncDispose) {
-        return () => {
-          throw new Error(
-            `plugin ${plugin}: ctx.db.destroy() is not allowed; the kernel owns the connection pool`,
-          );
-        };
-      }
-      const value: unknown = Reflect.get(target, prop, target);
-      if (typeof value !== "function") return value;
-      return (...args: unknown[]) =>
-        guardValue(
-          (value as (...a: unknown[]) => unknown).apply(target, args),
-          plugin,
-          transactions,
-        );
-    },
-  });
-  if (isExtensionTransaction(db)) transactions.set(guarded, db);
-  return guarded;
-}
-
-/** 能（经回调或返回值）再拿到 Kysely 的构建器类。 */
-const BUILDERS = [ConnectionBuilder, TransactionBuilder, ControlledTransactionBuilder, Command];
-
-const isBuilder = (v: unknown): v is object => BUILDERS.some((B) => v instanceof B);
-
-/** Kysely → guardDb；构建器 → guardBuilder；其余原样返回。 */
-function guardValue(
-  v: unknown,
-  plugin: string,
-  transactions: WeakMap<object, Kysely<unknown>>,
-): unknown {
-  if (v instanceof Kysely) return guardDb(v as Kysely<unknown>, plugin, transactions);
-  if (isBuilder(v)) return guardBuilder(v, plugin, transactions);
-  return v;
-}
-
-/** 包装构建器：回调参数里的 Kysely、返回值与 Promise 结果都经 guardValue。 */
-function guardBuilder<T extends object>(
-  builder: T,
-  plugin: string,
-  transactions: WeakMap<object, Kysely<unknown>>,
-): T {
-  return new Proxy(builder, {
-    get(target, prop) {
-      const value: unknown = Reflect.get(target, prop, target);
-      if (typeof value !== "function") return value;
-      return (...args: unknown[]) => {
-        const wrapped = args.map((a) =>
-          typeof a === "function"
-            ? (...cbArgs: unknown[]) =>
-                (a as (...x: unknown[]) => unknown)(
-                  ...cbArgs.map((c) => guardValue(c, plugin, transactions)),
-                )
-            : a,
-        );
-        const out = guardValue(
-          (value as (...a: unknown[]) => unknown).apply(target, wrapped),
-          plugin,
-          transactions,
-        );
-        return out instanceof Promise
-          ? out.then((r: unknown) => guardValue(r, plugin, transactions))
-          : out;
-      };
-    },
-  });
 }
 
 /** 未注入能力访问时（单独构造 ctx 的测试等）：没有任何提供方，组织启用照常查库。 */

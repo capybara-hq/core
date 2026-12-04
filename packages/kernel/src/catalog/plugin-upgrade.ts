@@ -261,8 +261,8 @@ interface ExtensionStep {
   to: string | null;
   /** The package to install; null for a removal. */
   sha256: string | null;
-  /** The install record's package before the update (null: none, the update installs it). */
-  previous: string | null;
+  /** The installation before the update, including the source used for admission. */
+  previous: { sha256: string; source: string; catalog_item_id: string | null } | null;
   needsApproval: boolean;
   orgs: string[];
 }
@@ -780,20 +780,15 @@ export class PlatformPluginUpdater {
         // An owner update was authorized at its start: the put-back is not checked again
         const back = opsOwner && { ...opsOwner, rollback: true as const };
         try {
-          if (ext.sha256 === null) {
-            // Removed by this update: the previous package reinstalled (as it was)
-            await this.ops.install(checked.name, ext.previous as string, actor, opts.actorTokenId, {
-              catalogItemId: itemId,
+          if (ext.previous !== null) {
+            const { source, sha256, catalog_item_id } = ext.previous;
+            await this.ops.install(checked.name, sha256, actor, opts.actorTokenId, {
+              ...(source === "catalog" && catalog_item_id && { catalogItemId: catalog_item_id }),
+              ...(source === "bootstrap" && { bootstrap: true }),
               ...(back && { owner: back }),
             });
-            if (removedEnabled) await this.ops.enable(checked.name, actor, opts.actorTokenId, back);
-          } else if (ext.previous !== null) {
-            await this.ops.install(checked.name, ext.previous, actor, opts.actorTokenId, {
-              ...(back && { owner: back }),
-            });
-            // The install left the enabled extension disabled (a held single-provider point): the
-            // previous version, which did not provide it, runs again
-            if (leftDisabled !== undefined) {
+            // Restore the serving state after a removal or a single-provider conflict.
+            if (removedEnabled || leftDisabled !== undefined) {
               await this.ops.enable(checked.name, actor, opts.actorTokenId, back);
             }
           } else {
@@ -1862,7 +1857,7 @@ export class PlatformPluginUpdater {
     const want = to.manifest.extension;
     const row = await this.db
       .selectFrom("extension_installs")
-      .select(["sha256", "version"])
+      .select(["sha256", "version", "source", "catalog_item_id"])
       .where("name", "=", name)
       .executeTakeFirst();
     // Only an extension declared in the startup config runs without an install record; one this
@@ -1871,7 +1866,7 @@ export class PlatformPluginUpdater {
     const loaded = declared ? this.registry.manifests().find((m) => m.name === name) : undefined;
     if (!want) {
       if (allowRemove && from?.manifest.extension && row && !declared) {
-        return { from: row.version, to: null, sha256: null, previous: row.sha256 };
+        return { from: row.version, to: null, sha256: null, previous: row };
       }
       if (from?.manifest.extension && (row || declared)) {
         throw targetInvalid(
@@ -1899,7 +1894,7 @@ export class PlatformPluginUpdater {
       from: row?.version ?? null,
       to: want.manifest.version,
       sha256: to.extension_sha256,
-      previous: row?.sha256 ?? null,
+      previous: row ?? null,
     };
   }
 

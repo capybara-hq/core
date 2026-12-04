@@ -1,8 +1,11 @@
 import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ExtensionPermissions, staticManifestOf } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import { permissionSetOfSection } from "../../src/extensions/package.js";
 import {
   blockingKeys,
@@ -17,6 +20,7 @@ import {
   permissionKeyItems,
 } from "../../src/extensions/permission-view.js";
 import clientA from "../fixtures/plugins/client-a/index.js";
+import { writeStaticReviewFixture } from "../helpers/plugin-packages.js";
 
 const CLIENT_A = fileURLToPath(new URL("../fixtures/plugins/client-a/index.ts", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -149,7 +153,10 @@ describe("capybara extensions review", () => {
 
   it("capybara extensions review marks client keys (sensitive)", async () => {
     pg = await startTestPostgres();
-    const review = await runCli(["extensions", "review"], pg.url, [CLIENT_A]);
+    const dir = await mkdtemp(join(tmpdir(), "capybara-client-review-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const archive = await writeStaticReviewFixture(CLIENT_A, dir);
+    const review = await runCli(["extensions", "review"], pg.url, [archive]);
     expect(review.code, review.stderr).toBe(0);
     const lines = review.stdout.split("\n");
     expect(review.stdout).toContain("client-a 0.1.0: awaiting approval (new extension)");

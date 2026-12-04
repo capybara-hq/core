@@ -20,3 +20,5 @@ export const STALE_RECONCILE_PERIODS = 3;
  * 插件此刻待配置时，下一次 reconcile 加载它。
  */
 export const PLUGIN_DEPLOYMENT_CONFIG_TOPIC = "plugin-deployment-config";
+
+export const ISOLATED_REVOKED_TOPIC = "plugins.isolated-revoked";

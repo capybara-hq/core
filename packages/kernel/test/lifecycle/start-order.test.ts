@@ -11,7 +11,13 @@ import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import { Redis } from "ioredis";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { buildKernelApp, closeKernelApp, createKernelApp, startKernelApp } from "../../src/app.js";
+import {
+  buildKernelApp,
+  closeKernelApp,
+  createKernelApp,
+  KERNEL_FIXTURE_TRUST,
+  startKernelApp,
+} from "../../src/app.js";
 import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
@@ -224,6 +230,7 @@ describe("start order", () => {
         ),
         {
           env: {},
+          [KERNEL_FIXTURE_TRUST]: true,
           logger: silent(),
           bootstrap: { dir: bootstrapDir },
           bootstrapManifest: manifest({

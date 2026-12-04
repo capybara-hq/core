@@ -1,0 +1,24 @@
+# Smoke-only backend for the shipped openai-compatible bootstrap plugin.
+x-model-config: &model-config
+  CAPYBARA_EXTENSION_CONFIG__OPENAI_COMPATIBLE__ENDPOINTS: >-
+    [{"name":"smoke","dialect":"generic","baseUrl":"http://smoke-model:8080/v1","models":[{"id":"echo","contextWindow":32768,"maxOutputTokens":2048}]}]
+
+services:
+  api:
+    environment: *model-config
+  worker:
+    environment: *model-config
+  gateway:
+    environment: *model-config
+  smoke-model:
+    image: capybara-api:test
+    entrypoint: ["node", "/tmp/compose-model.mjs"]
+    configs:
+      - source: smoke-model
+        target: /tmp/compose-model.mjs
+    healthcheck:
+      disable: true
+
+configs:
+  smoke-model:
+    file: ./test/compose-model.mjs

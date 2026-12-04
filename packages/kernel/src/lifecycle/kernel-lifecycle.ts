@@ -37,6 +37,7 @@ import {
 } from "../extensions/bootstrap-extra.js";
 import { ExtensionHost } from "../extensions/host.js";
 import { ExtensionInstalls } from "../extensions/installs.js";
+import { installedExtensionTier } from "../extensions/isolated/tier.js";
 import { ExtensionLifecycle } from "../extensions/lifecycle.js";
 import { ensureMigrated } from "../extensions/migrate-lock.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
@@ -61,7 +62,7 @@ import { WorkerRole } from "../roles/worker-role.js";
 import { UsageReporter } from "../runtime/usage-report.js";
 import { PermissionConfigPublication } from "../sandbox/permission-config-publication.js";
 import { sandboxConfigWarnings } from "../sandbox/sandbox.service.js";
-import { KERNEL_APP_OPTIONS } from "./tokens.js";
+import { KERNEL_APP_OPTIONS, KERNEL_FIXTURE_TRUST } from "./tokens.js";
 
 /**
  * The stop phase budgets. Each phase waits `min(its budget, what is left of the total)`, where the
@@ -294,6 +295,8 @@ export class KernelLifecycle
     if (opts.bootstrap !== undefined) {
       this.registry.declare(
         await ExtensionHost.declaredNames(config.extensions, {
+          maxPackageBytes: config.packages.maxBytes,
+          ...(opts[KERNEL_FIXTURE_TRUST] && { [KERNEL_FIXTURE_TRUST]: true }),
           ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
         }),
       );
@@ -307,6 +310,8 @@ export class KernelLifecycle
       config: config.extensions,
       installs: {
         desired: () => this.installs.desired(),
+        tier: (d, verifyBytes) =>
+          installedExtensionTier(d, () => this.manifest(), this.blobs, verifyBytes),
         sync: (d) =>
           syncPackage(cfg().extensionHost.dir, d.name, d.sha256, this.blobs, {
             maxBytes: cfg().packages.maxBytes,

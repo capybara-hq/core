@@ -10,9 +10,11 @@ import { ClientBuilds } from "../client/client-builds.service.js";
 import type { KernelConfig } from "../config/schema.js";
 import { ApiError } from "../errors.js";
 import { planApprovals, snapshotCovers } from "../extensions/approvals.js";
+import { loadBootstrapManifest } from "../extensions/bootstrap-extra.js";
 import { type ExtensionCli, openExtensionCli } from "../extensions/cli.js";
 import { assertSecretsReachable } from "../extensions/host.js";
 import { importExtensionModule, matchesSection } from "../extensions/instance.js";
+import { installedExtensionTier } from "../extensions/isolated/tier.js";
 import type { PermissionSet } from "../extensions/permission-set.js";
 import { packageRootOf, syncPackage } from "../extensions/sync.js";
 import type { KernelLogger } from "../log.js";
@@ -120,6 +122,10 @@ export async function loadCliObjectStore(
   };
   for (const provider of providers) {
     const name = provider.manifest.name;
+    if (provider.isolated) {
+      reasons.push(`${name} requires isolated execution`);
+      continue;
+    }
     const decision = decisions.find((d) => d.plugin === name);
     if (decision?.action === "pending") {
       reasons.push(`${name} awaits permission approval`);
@@ -134,6 +140,21 @@ export async function loadCliObjectStore(
     if (store) return { store };
   }
   for (const d of installed) {
+    try {
+      const tier = await installedExtensionTier(
+        d,
+        () => loadBootstrapManifest({}),
+        { get: (sha) => cli.readPackage(sha) },
+        true,
+      );
+      if (tier !== "trusted") {
+        reasons.push(`${d.name} did not pass trusted admission`);
+        continue;
+      }
+    } catch {
+      reasons.push(`${d.name} could not be verified for trusted execution`);
+      continue;
+    }
     // Replicas set it up only after its migrations ran (ensureMigrated records migrated_sha); the
     // CLI never migrates, so a package whose migrations have not run for this sha is skipped
     if (d.section.migrations !== undefined && d.migratedSha !== d.sha256) {

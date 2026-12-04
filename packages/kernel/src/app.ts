@@ -18,13 +18,16 @@ import {
 import { setupSwagger } from "./infra/swagger/swagger.js";
 import { KernelModule } from "./kernel.module.js";
 import { KernelLifecycle } from "./lifecycle/kernel-lifecycle.js";
+import type { KernelFixtureTrust } from "./lifecycle/tokens.js";
 import type { KernelLogger } from "./log.js";
 import { createConfiguredLogger } from "./log-config.js";
 import type { KernelOverride } from "./overrides.js";
 import { validatePermissionConfigActivation } from "./sandbox/permission-config-publication.js";
 
+export { KERNEL_FIXTURE_TRUST } from "./lifecycle/tokens.js";
+
 /** What {@link createKernelApp} takes besides the config. */
-export interface KernelAppOptions {
+export interface KernelAppOptions extends KernelFixtureTrust {
   /** Explicit startup CAS intent; never a reloadable configuration value. */
   permissionConfigActivation?: Readonly<{ expectedActiveHash: string }>;
   /** 配置来源；提供 `watch` 时启用热更新。 */

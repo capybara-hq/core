@@ -1,23 +1,31 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { defineExtension, type ExtensionManifest, secret } from "@capybara-hq/plugin-sdk";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  defineExtension,
+  type ExtensionManifest,
+  secret,
+  staticManifestOf,
+} from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { createBusSubscriber } from "../../src/ctx/bus.js";
 import { createExtensionContext, type KernelDeps } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { deploymentConfigHash, ExtensionHost } from "../../src/extensions/host.js";
+import type { DesiredExtension } from "../../src/extensions/installs.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { EmbedTokens } from "../../src/ui/embed-token.js";
+import dependentFixture from "../fixtures/plugins/dep-requirer/index.js";
 import { testHost } from "../helpers/extensions.js";
 
 // closefail 插件的 ctx.close() 失败（先真正关闭，避免泄漏连接），验证宿主记 warn
@@ -99,6 +107,54 @@ afterAll(async () => {
 });
 
 describe("ExtensionHost", () => {
+  it("refuses startup when the authoritative install inventory is unreadable", async () => {
+    const inventory = new Error("Install inventory unavailable");
+    await expect(
+      host().load({
+        installs: {
+          desired: async () => {
+            throw inventory;
+          },
+          sync: async () => {
+            throw new Error("No revision admitted");
+          },
+          migrate: async () => "migrated",
+        },
+      }),
+    ).rejects.toMatchObject({
+      message: "Extension policy inventory is unavailable during startup",
+      cause: inventory,
+    });
+  });
+
+  it("does not restore an installed dependency after its desired revision is revoked", async () => {
+    const h = host();
+    const revision: DesiredExtension = {
+      name: dependentFixture.name,
+      version: dependentFixture.version,
+      sha256: "a".repeat(64),
+      source: "file",
+      required: false,
+      migratedSha: null,
+      section: { entry: "./index.ts", manifest: staticManifestOf(dependentFixture) },
+    };
+    let desired = [revision];
+    await h.load({
+      config: [fx("dep-provider")],
+      installs: {
+        desired: async () => desired,
+        sync: async () => pathToFileURL(fx("dep-requirer")).href,
+        migrate: async () => "migrated",
+      },
+    });
+    expect(h.current(revision.name)).toBeDefined();
+    await h.unload("dep-provider");
+    expect(h.current(revision.name)).toBeUndefined();
+    desired = [];
+    await h.reload("dep-provider");
+    expect(h.current(revision.name)).toBeUndefined();
+  });
+
   it("load：迁移、setup、get/list/routes", async () => {
     const h = host({ fixture: { greeting: "yo" } });
     await h.load([fx("fixture"), fx("fixture2")]);
@@ -415,6 +471,7 @@ describe("createExtensionContext rules", () => {
 describe("ExtensionHost.migrateOnly", () => {
   it("只跑迁移、不调用 setup；返回每个有迁移的插件", async () => {
     const r = await ExtensionHost.migrateOnly([fx("fixture"), fx("throws")], {
+      [KERNEL_FIXTURE_TRUST]: true,
       dbUrl: deps.dbUrl,
       autoApprove: true,
     });
@@ -425,6 +482,7 @@ describe("ExtensionHost.migrateOnly", () => {
   it("插件的 secret 不在对象路径叶子上：同样拒绝（不迁移）", async () => {
     await expect(
       ExtensionHost.migrateOnly([fx("fixture2"), fx("secretunion")], {
+        [KERNEL_FIXTURE_TRUST]: true,
         dbUrl: deps.dbUrl,
         autoApprove: true,
       }),
@@ -436,6 +494,7 @@ describe("ExtensionHost.migrateOnly", () => {
   it("依赖解析失败同样报错（不迁移）", async () => {
     await expect(
       ExtensionHost.migrateOnly([fx("fixture"), fx("fixture")], {
+        [KERNEL_FIXTURE_TRUST]: true,
         dbUrl: deps.dbUrl,
         autoApprove: true,
       }),

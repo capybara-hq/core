@@ -6,7 +6,13 @@ import { Redis } from "ioredis";
 import { Kysely, PostgresDialect, sql } from "kysely";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { buildKernelApp, closeKernelApp, createKernelApp, startKernelApp } from "../../src/app.js";
+import {
+  buildKernelApp,
+  closeKernelApp,
+  createKernelApp,
+  KERNEL_FIXTURE_TRUST,
+  startKernelApp,
+} from "../../src/app.js";
 import { ChannelConnections } from "../../src/channels/connections.service.js";
 import { ChannelJobs } from "../../src/channels/jobs.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
@@ -147,7 +153,7 @@ describe("startKernelApp signal handling", () => {
             { extensions: [SLOW], extensionConfig: { slow: { key } } },
           ),
         ),
-        { env: {}, logger: silent() },
+        { env: {}, logger: silent(), [KERNEL_FIXTURE_TRUST]: true },
         { signals: p.signals, exit: p.exit },
       );
       starting.catch(() => {});
@@ -181,7 +187,7 @@ describe("startKernelApp signal handling", () => {
       await prepareRlsTestConfig(
         runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api", "worker"] }),
       ),
-      { env: {}, logger: silent() },
+      { env: {}, logger: silent(), [KERNEL_FIXTURE_TRUST]: true },
       { signals: p.signals, exit: p.exit },
     );
     apps.push(app);
@@ -221,7 +227,7 @@ describe("startKernelApp signal handling", () => {
     const p = fakeProcess();
     const app = await startKernelApp(
       await prepareRlsTestConfig(runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api"] })),
-      { env: {}, logger: silent() },
+      { env: {}, logger: silent(), [KERNEL_FIXTURE_TRUST]: true },
       { signals: p.signals, exit: p.exit },
     );
     apps.push(app);
@@ -278,7 +284,7 @@ describe("startKernelApp signal handling", () => {
       await prepareRlsTestConfig(
         runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api", "worker", "gateway"] }),
       ),
-      { env: {}, logger: silent() },
+      { env: {}, logger: silent(), [KERNEL_FIXTURE_TRUST]: true },
     );
     apps.push(app);
     const events = app.get(KernelEvents);
@@ -319,6 +325,7 @@ describe("startKernelApp signal handling", () => {
       await prepareRlsTestConfig(runConfig({ pg: pgc.url, redis: rd.url })),
       {
         env: {},
+        [KERNEL_FIXTURE_TRUST]: true,
         logger: silent(),
       },
     );
@@ -334,6 +341,7 @@ describe("startKernelApp signal handling", () => {
       await prepareRlsTestConfig(runConfig({ pg: pgc.url, redis: rd.url })),
       {
         env: {},
+        [KERNEL_FIXTURE_TRUST]: true,
         logger: silent(),
       },
     );
@@ -354,6 +362,7 @@ describe("startKernelApp signal handling", () => {
       await prepareRlsTestConfig(runConfig({ pg: pgc.url, redis: rd.url })),
       {
         env: {},
+        [KERNEL_FIXTURE_TRUST]: true,
         logger: silent(),
       },
     );

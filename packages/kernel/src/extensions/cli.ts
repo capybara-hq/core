@@ -115,6 +115,7 @@ export async function openExtensionCli(
   } = {},
 ): Promise<ExtensionCli> {
   const inspected = await ExtensionHost.inspect(config.extensions, {
+    maxPackageBytes: config.packages.maxBytes,
     ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
   });
   const app = await openKernelCli(config, {

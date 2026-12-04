@@ -1,13 +1,16 @@
 import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { KernelEvents } from "../infra/events/kernel-events.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { LockedInterval } from "../infra/schedule/locked-interval.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { ExtensionHost } from "./host.js";
 import { ExtensionInstalls } from "./installs.js";
+import type { IsolatedRevocation } from "./isolated/authorization.js";
 import {
+  ISOLATED_REVOKED_TOPIC,
   PLUGIN_DEPLOYMENT_CONFIG_TOPIC,
   PLUGINS_CHANGED_TOPIC,
   PLUGINS_RECONCILE_JOB,
@@ -58,6 +61,7 @@ export class ExtensionLifecycle {
     /** "Does any plugin subscribe to usage.report": its cached answer is cleared on PLUGINS_CHANGED. */
     @Inject(UsageSubscribers)
     private readonly usageSubscribers: Pick<UsageSubscribers, "invalidate">,
+    @Inject(KernelEvents) private readonly events: KernelEvents,
   ) {}
 
   /** 订阅三个主题（订阅失败只记 error：周期任务的消息同样收不到时，下次启动再来）。 */
@@ -74,9 +78,33 @@ export class ExtensionLifecycle {
       // 安装 / 卸载改变了「部署已知」的插件名：路由闸门不等 TTL
       this.host.invalidateKnownNames();
       this.usageSubscribers.invalidate();
-      this.trigger(`changed:${pluginOf(p)}`);
+      const plugin = pluginOf(p);
+      this.host.revokeIsolatedInvocations(plugin === "?" ? {} : { plugin });
+      this.trigger(`changed:${plugin}`);
     });
-    await on(PLUGINS_RECONCILE_TOPIC, () => this.trigger("periodic"));
+    await on(ISOLATED_REVOKED_TOPIC, (payload) => {
+      const { orgId, plugin } = (payload ?? {}) as IsolatedRevocation;
+      if (typeof orgId !== "string" || (plugin !== undefined && typeof plugin !== "string")) return;
+      this.host.revokeIsolatedInvocations(plugin === undefined ? { orgId } : { orgId, plugin });
+    });
+    const announce = async (scope: IsolatedRevocation) => {
+      this.host.revokeIsolatedInvocations(scope);
+      await this.bus.publish(ISOLATED_REVOKED_TOPIC, scope);
+    };
+    const removeOrg = this.events.on("org.deleted", ({ orgId }) => announce({ orgId }));
+    const removePlugin = this.events.on("extension.org-disabled", announce);
+    this.unsubs.push(async () => {
+      removeOrg();
+      removePlugin();
+    });
+    await on(PLUGINS_RECONCILE_TOPIC, () => {
+      void this.host
+        .revalidateIsolatedInvocations()
+        .catch((err: unknown) =>
+          this.log.warn("isolated extension grant revalidation failed", { err }),
+        );
+      this.trigger("periodic");
+    });
     await on(PLUGINS_MIGRATED_TOPIC, (p) => this.trigger(`migrated:${pluginOf(p)}`));
     await on(PLUGIN_DEPLOYMENT_CONFIG_TOPIC, (p) => {
       this.applyConfig(pluginOf(p)).catch((err: unknown) =>

@@ -29,6 +29,7 @@
   "evals/runs.dual.test.ts",
   "extensions/bootstrap.dual.test.ts",
   "extensions/deployment-config.dual.test.ts",
+  "extensions/isolated-policy.dual.test.ts",
   "extensions/lifecycle-hooks.dual.test.ts",
   "extensions/lifecycle.dual.test.ts",
   "extensions/m7-segment2.dual.test.ts",

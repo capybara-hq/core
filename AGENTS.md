@@ -10,7 +10,7 @@ dependency rules), [tools/checks/README.md](tools/checks/README.md) (every custo
 [tools/ci/README.md](tools/ci/README.md) (what CI runs when).
 
 **Terms:** a **plugin** is the install and distribution unit (an extension, connector templates,
-skills; npm `@capybara-hq/plugin-*`); an **extension** is the in-process code inside a plugin
+skills; npm `@capybara-hq/plugin-*`); an **extension** is the executable code inside a plugin
 (`defineExtension`, `ctx`, permissions); an **extension point** is a versioned contract
 (`channel@1`); the **catalog** is what a deployment imported for orgs to install; a **marketplace**
 lists importable plugins; "app" means only an external app calling the kernel over HTTP. The
@@ -151,12 +151,15 @@ Each line is the rule you must not miss; the skill has the rest.
   model sees goes into the log, and history sent to the model is append-only; new model-visible
   input needs a `DriftReason`. Run the zero-drift fixture tests before and after changing request
   building. [replay-evals](.agents/skills/replay-evals/SKILL.md)
-- **Extensions:** in-process, full trust (approval is governance, not a sandbox); lifecycle changes
-  never restart. Migrations expand during replica overlap and contract in a later release after
-  old readers and writers are fenced and queued work is drained or transferred.
-  Split `ctx.db` pools authenticate directly as the resolved
-  extension login and are bounded per active instance, with its schema followed by `public` in
-  `search_path`. The host closes them with the instance. Never change roles on a shared connection.
+- **Extensions:** exact SHA-512 bootstrap pins and verified official marketplace revisions run
+  in-process. Third-party code runs in the supervised Linux isolation tier with a dedicated database
+  login and private RPC. Approval is governance. Only the trusted tier can register policy hooks or
+  model providers. Failed isolation refuses activation. Lifecycle changes never restart. Migrations
+  expand during replica overlap and contract in a later release after old readers and writers are
+  fenced and queued work is drained or transferred. Split `ctx.db` pools authenticate directly as
+  the resolved extension login and are bounded per active instance, with its schema followed by
+  `public` in `search_path`. The host closes them with the instance. Never change roles on a shared
+  connection.
   Bootstrap plugins are pinned in `packages/kernel/bootstrap.json`
   (required ones are `builtin`; `builtin: true` entries are builtin but imported after the
   extensions load and may fail without stopping the start; the required / builtin set is exactly

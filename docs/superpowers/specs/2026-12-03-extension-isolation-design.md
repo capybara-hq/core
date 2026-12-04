@@ -197,13 +197,35 @@ queueing, concurrent org lanes and end-to-end provider behavior still need measu
 | 4 KiB | 13.83 / 20.75 / 33.87 | 4.37 / 4.92 / 6.04 |
 | 16 KiB | 50.33 / 81.83 / 95.17 | 13.67 / 16.75 / 17.13 |
 
-Before isolated rollout, compare in-process and isolated no-op tool, setup and broker round
-trips on Linux at one and 32 concurrent calls, measure cold/warm latency and resource use,
-and require at most 5 ms added p95 for warm unary RPC at 32 calls. Record p50/p95/p99 and
-saturation behavior. Prototype stream framing in the benchmark only. Record time to first frame,
-per-frame delay, throughput, memory under a slow reader and cancellation latency. A future
-model-provider admission review requires at most 10 ms added p95 time to first delta and 5%
-throughput loss at that load with bounded buffering.
+Compare in-process and isolated no-op tool, setup and broker round trips on Linux at one and
+32 concurrent calls. Report p50, p95, p99, resource use, and saturation behavior.
+
+**Maintainer ruling, 2026-12-04.** At 32 concurrent unary calls the budgets are **≤5 ms added
+p95 for warm calls with a cached grant** and **≤20 ms added p95 on a cold grant, including the
+PostgreSQL grant read and effective-config resolution**. Compare against the in-process path
+with the same effective-config work. Report misses as benchmark alerts and keep them advisory
+for CI and rollout.
+
+The [implementation measurement](https://github.com/capybara-hq/core/pull/1302) used Linux
+arm64, Docker 29.10.1 with user namespaces and cgroup v2, Node 24.22.1, PostgreSQL 15.20, and
+Valkey 8.1.10. Each arm ran 768 unary calls with a real 256-byte KV read, eight concurrent
+callbacks on each of four already-running org lanes. Warm grants used zero PostgreSQL reads.
+The cold run cleared cached grants while leaving the lanes running.
+
+| Effective config | Warm isolated p95 (ms) | In-process p95 (ms) | Added warm p95 (ms) | Cold isolated p95 (ms) | In-process p95 in cold run (ms) | Added cold p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Follows platform | 13.772 | 3.188 | 10.584 | 83.975 | 2.397 | 81.578 |
+| Org copy with encrypted secrets | 23.552 | 18.873 | 4.679 | 231.915 | 67.636 | 164.279 |
+
+The platform-following path exceeded the warm budget. Both paths exceeded the cold budget.
+Against direct in-process KV without config resolution, added p95 was 13.208 ms warm and
+83.379 ms cold for platform-following config, and 23.212 ms warm and 228.390 ms cold for org
+copies. The cold run for org copies had elevated tails across its control arms as well.
+
+Prototype stream framing in the benchmark only. Record time to first frame, per-frame delay,
+throughput, memory under a slow reader and cancellation latency. A future model-provider
+admission review requires at most 10 ms added p95 time to first delta and 5% throughput loss at
+that load with bounded buffering.
 
 ## Durable extension effects
 

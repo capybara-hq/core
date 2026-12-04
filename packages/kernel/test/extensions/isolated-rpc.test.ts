@@ -1,0 +1,284 @@
+import { PassThrough, Writable } from "node:stream";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createRpcBudget,
+  IsolatedRpcPeer,
+  RpcByteChunk,
+  type RpcHandler,
+} from "../../src/extensions/isolated/rpc.js";
+
+const peers: IsolatedRpcPeer[] = [];
+afterEach(() => {
+  for (const peer of peers.splice(0)) peer.close();
+  vi.useRealTimers();
+});
+
+function pair(handle: RpcHandler, options?: ConstructorParameters<typeof IsolatedRpcPeer>[2]) {
+  const one = new PassThrough();
+  const two = new PassThrough();
+  const caller = new IsolatedRpcPeer(one, two, options);
+  const receiver = new IsolatedRpcPeer(two, one, { handle });
+  peers.push(caller, receiver);
+  return { caller, receiver, one, two };
+}
+
+function gate() {
+  let open!: () => void;
+  const done = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { open, done };
+}
+
+function header(length: number) {
+  const out = Buffer.alloc(4);
+  out.writeUInt32BE(length);
+  return out;
+}
+
+describe("isolated extension RPC", () => {
+  it("dispatches method data and correlates concurrent replies", async () => {
+    const release = gate();
+    const { caller } = pair(async (method, payload) => {
+      if (method === "test.slow") await release.done;
+      return { method, payload };
+    });
+    const slow = caller.call("test.slow", 1);
+    await expect(caller.call("test.fast", 2)).resolves.toEqual({
+      method: "test.fast",
+      payload: 2,
+    });
+    release.open();
+    await expect(slow).resolves.toEqual({ method: "test.slow", payload: 1 });
+  });
+
+  it("rejects oversized frames on the header without receiving the body", async () => {
+    const handle = vi.fn();
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const closed = gate();
+    const onClose = vi.fn(() => closed.open());
+    const peer = new IsolatedRpcPeer(input, output, {
+      handle,
+      onClose,
+      limits: { frameBytes: 256 },
+    });
+    peers.push(peer);
+    const length = header(257);
+    input.write(length.subarray(0, 2));
+    expect(peer.closed).toBe(false);
+    input.write(length.subarray(2));
+    await closed.done;
+    expect(onClose).toHaveBeenCalledWith(expect.objectContaining({ code: "invalid" }), "protocol");
+    expect(handle).not.toHaveBeenCalled();
+  });
+
+  it("fails closed on an unknown frame field before dispatch", async () => {
+    const handle = vi.fn();
+    const { receiver, two } = pair(handle);
+    const frame = Buffer.from(
+      JSON.stringify({
+        v: 1,
+        t: "request",
+        id: 1,
+        method: "ok",
+        payload: 1,
+        timeoutMs: 50,
+        orgId: "unexpected",
+      }),
+    );
+    two.write(Buffer.concat([header(frame.length), frame]));
+    expect(receiver.closed).toBe(true);
+    expect(handle).not.toHaveBeenCalled();
+  });
+
+  it("aborts a running handler and rejects with a safe cancellation code", async () => {
+    const started = gate();
+    const cancelled = gate();
+    const { caller } = pair(async (_method, _payload, signal) => {
+      signal.addEventListener("abort", cancelled.open, { once: true });
+      started.open();
+      await cancelled.done;
+      return null;
+    });
+    const signal = new AbortController();
+    const call = caller.call("test.wait", null, { signal: signal.signal });
+    await started.done;
+    signal.abort(new Error("private abort reason"));
+    await expect(call).rejects.toMatchObject({ code: "cancelled" });
+    await cancelled.done;
+    expect(caller.closed).toBe(false);
+  });
+
+  it("aborts on deadline and closes pending calls on EOF", async () => {
+    vi.useFakeTimers();
+    const started = gate();
+    const cancelled = gate();
+    const { caller, one } = pair(async (_method, _payload, signal) => {
+      signal.addEventListener("abort", cancelled.open, { once: true });
+      started.open();
+      return new Promise<never>(() => {});
+    });
+    const call = caller.call("test.deadline", null, { timeoutMs: 20 });
+    const rejection = expect(call).rejects.toMatchObject({ code: "deadline" });
+    await started.done;
+    await vi.advanceTimersByTimeAsync(20);
+    await rejection;
+    await cancelled.done;
+    const pending = caller.call("test.pending", null);
+    one.end();
+    await expect(pending).rejects.toMatchObject({ code: "closed" });
+  });
+
+  it("refuses excess pending calls and never forwards private handler errors", async () => {
+    const release = gate();
+    const { caller } = pair(
+      async () => {
+        await release.done;
+        throw new Error("private handler detail");
+      },
+      { limits: { inFlight: 1 } },
+    );
+    const pending = caller.call("test.first", null);
+    await expect(caller.call("test.second", null)).rejects.toMatchObject({ code: "overloaded" });
+    release.open();
+    await expect(pending).rejects.toMatchObject({
+      code: "failed",
+      message: "Isolated RPC handler failed",
+    });
+  });
+
+  it("carries one bounded binary chunk with JSON metadata in each direction", async () => {
+    const original = new Uint8Array([0x00, 0xff, 0x1b, 0xfd]);
+    const { caller } = pair((_method, payload) => {
+      expect(payload).toBeInstanceOf(RpcByteChunk);
+      if (!(payload instanceof RpcByteChunk)) throw new Error("Expected bytes");
+      expect(payload.metadata).toEqual({ handle: "write" });
+      expect(Buffer.from(payload.bytes)).toEqual(Buffer.from(original));
+      return new RpcByteChunk({ eof: false }, payload.bytes.subarray(1));
+    });
+    const result = await caller.call("test.chunk", new RpcByteChunk({ handle: "write" }, original));
+    expect(result).toBeInstanceOf(RpcByteChunk);
+    if (!(result instanceof RpcByteChunk)) throw new Error("Expected bytes");
+    expect(result.metadata).toEqual({ eof: false });
+    expect(Buffer.from(result.bytes)).toEqual(Buffer.from(original.subarray(1)));
+  });
+
+  it("backpressures binary replies while the ingress bucket refills", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const reply = new RpcByteChunk({ eof: false }, new Uint8Array(220));
+    const budget = createRpcBudget({ framesPerSecond: 32, bytesPerSecond: 400 });
+    const { caller, one } = pair(() => reply, { budget });
+    await expect(caller.call("test.first", null)).resolves.toMatchObject({
+      metadata: reply.metadata,
+    });
+    const second = caller.call("test.second", null);
+    const expected = expect(second).resolves.toMatchObject({ metadata: reply.metadata });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(one.isPaused()).toBe(true);
+    expect(caller.closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expected;
+    expect(one.isPaused()).toBe(false);
+  });
+
+  it("rejects deeply nested payloads before dispatch", () => {
+    const handle = vi.fn();
+    const { receiver, two } = pair(handle);
+    let payload: unknown = "leaf";
+    for (let index = 0; index < 60; index++) payload = [payload];
+    const frame = Buffer.from(
+      JSON.stringify({ v: 1, t: "request", id: 1, method: "ok", payload, timeoutMs: 50 }),
+    );
+    two.write(Buffer.concat([header(frame.length), frame]));
+    expect(receiver.closed).toBe(true);
+    expect(handle).not.toHaveBeenCalled();
+  });
+
+  it("bounds buffered bytes when a peer stops reading", async () => {
+    const input = new PassThrough();
+    const output = new Writable({ write: () => {} });
+    const peer = new IsolatedRpcPeer(input, output, { limits: { writeBytes: 150 } });
+    peers.push(peer);
+    const pending = peer.call("test.blocked", "one");
+    const rejection = expect(pending).rejects.toMatchObject({ code: "closed" });
+    await expect(peer.call("test.later", "two")).rejects.toMatchObject({ code: "overloaded" });
+    expect(output.writableLength).toBeLessThanOrEqual(150);
+    peer.close();
+    await rejection;
+  });
+
+  it("waits for a cancelled handler to settle and keeps sibling calls alive", async () => {
+    const started = gate();
+    const aborted = gate();
+    const release = gate();
+    const { caller } = pair(async (method, _payload, signal) => {
+      if (method === "test.slow") {
+        signal.addEventListener("abort", aborted.open, { once: true });
+        started.open();
+        await release.done;
+      }
+      return method;
+    });
+    const controller = new AbortController();
+    const slow = caller.call("test.slow", null, {
+      signal: controller.signal,
+      cancelGraceMs: 500,
+    });
+    const cancelled = expect(slow).rejects.toMatchObject({ code: "cancelled" });
+    let settled = false;
+    void slow.catch(() => {
+      settled = true;
+    });
+    await started.done;
+    controller.abort();
+    await aborted.done;
+    await expect(caller.call("test.sibling", null)).resolves.toBe("test.sibling");
+    expect(settled).toBe(false);
+    release.open();
+    await cancelled;
+    expect(caller.closed).toBe(false);
+  });
+
+  it("closes a lane when the cancelled handler fails to settle during grace", async () => {
+    vi.useFakeTimers();
+    const started = gate();
+    const { caller } = pair(() => {
+      started.open();
+      return new Promise<never>(() => {});
+    });
+    const controller = new AbortController();
+    const slow = caller.call("test.slow", null, {
+      signal: controller.signal,
+      cancelGraceMs: 500,
+    });
+    const cancelled = expect(slow).rejects.toMatchObject({ code: "cancelled" });
+    await started.done;
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(499);
+    expect(caller.closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await cancelled;
+    expect(caller.closed).toBe(true);
+  });
+
+  it("refuses an over-budget request while keeping the peer alive", async () => {
+    let now = 0;
+    const requestBudget = createRpcBudget({
+      framesPerSecond: 1,
+      bytesPerSecond: 1024,
+      now: () => now,
+    });
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const caller = new IsolatedRpcPeer(output, input);
+    const receiver = new IsolatedRpcPeer(input, output, { requestBudget, handle: () => true });
+    peers.push(caller, receiver);
+
+    await expect(caller.call("test.first", null)).resolves.toBe(true);
+    await expect(caller.call("test.second", null)).rejects.toMatchObject({ code: "overloaded" });
+    expect(receiver.closed).toBe(false);
+    now = 1_000;
+    await expect(caller.call("test.later", null)).resolves.toBe(true);
+  });
+});

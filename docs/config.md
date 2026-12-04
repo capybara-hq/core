@@ -28,9 +28,13 @@ The defaults of secret fields do not appear in this document.
 | `redis.url` | `CAPYBARA_REDIS__URL` | `string` | required | no | yes | Redis connection URL |
 | `masterKey` | `CAPYBARA_MASTER_KEY` | `string` | required | no | yes | Base64 master key (32 bytes) for secret encryption |
 | `masterKeyPrevious` | `CAPYBARA_MASTER_KEY_PREVIOUS` | `array<string>` | — | no | yes | Previous master keys kept during rotation |
-| `extensions` | `CAPYBARA_EXTENSIONS` | `array<string>` | `[]` | no | no | Extension names to load |
+| `extensions` | `CAPYBARA_EXTENSIONS` | `array<string>` | `[]` | no | no | Local packed extension tarball paths or file URLs to load |
 | `extensionConfig` | `CAPYBARA_EXTENSION_CONFIG` | `record` | `{}` | no | no | Deployment-level config keyed by extension name |
 | `extensionHost.dir` | `CAPYBARA_EXTENSION_HOST__DIR` | `string` | `".capybara/plugins"` | no | no | Local directory where each replica unpacks installed extension packages (<dir>/<name>/<first 16 hex of sha256>/), relative to the working directory unless absolute (the image sets /var/lib/capybara/plugins); safe to wipe, replicas re-download from the package store |
+| `extensionHost.isolation.dockerSocket` | `CAPYBARA_EXTENSION_HOST__ISOLATION__DOCKER_SOCKET` | `string` | required | no | no | Absolute path to the local namespaced Linux Docker daemon socket used by the kernel supervisor. |
+| `extensionHost.isolation.image` | `CAPYBARA_EXTENSION_HOST__ISOLATION__IMAGE` | `string` | required | no | no | Local immutable image ID of the isolated extension runtime. |
+| `extensionHost.isolation.socketDir` | `CAPYBARA_EXTENSION_HOST__ISOLATION__SOCKET_DIR` | `string` | required | no | no | Short absolute directory shared with the supervisor daemon for private per-lane PostgreSQL sockets. |
+| `extensionHost.isolation.postgresSocket` | `CAPYBARA_EXTENSION_HOST__ISOLATION__POSTGRES_SOCKET` | `string` | required | no | no | Absolute path to the dedicated PostgreSQL Unix socket exposed to extension containers. |
 | `extensionHost.drainSeconds` | `CAPYBARA_EXTENSION_HOST__DRAIN_SECONDS` | `number` | `30` | no | no | Seconds in-flight tool calls and queue jobs of an extension being unloaded may keep running before they are aborted |
 | `extensionHost.disposeTimeoutSeconds` | `CAPYBARA_EXTENSION_HOST__DISPOSE_TIMEOUT_SECONDS` | `number` | `10` | no | no | Seconds an extension's dispose() may run when it is unloaded or replaced; after that the kernel logs a warning and moves on |
 | `extensionHost.reloadSetupTimeoutSeconds` | `CAPYBARA_EXTENSION_HOST__RELOAD_SETUP_TIMEOUT_SECONDS` | `number` | `60` | no | no | Seconds an extension's setup() may run when it is reloaded in a running process (enable, upgrade, dependency change), and when an installed extension (install record) is loaded at startup; on timeout the load fails and the previous instance, if any, stays. Built-in and config-declared extensions are not bounded at startup |

@@ -1,0 +1,304 @@
+import type {
+  PluginExtensionSection,
+  SetupCheckDefinition,
+  ToolHandler,
+  ToolSpec,
+} from "@capybara-hq/plugin-sdk";
+import { beforeEach, expect, it, vi } from "vitest";
+import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import type {
+  BrokerCall,
+  Invocation,
+  IsolatedLaneOptions,
+  ServingRole,
+} from "../../src/extensions/isolated/lanes.js";
+import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
+import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { createLogger } from "../../src/log.js";
+import { withJobContext, withLogContext } from "../../src/log-context.js";
+
+const transport = vi.hoisted(() => ({
+  invoke: vi.fn(async (_id: string, _args: readonly unknown[], _scope: Invocation) => ({
+    content: [],
+  })),
+  register: vi.fn<() => Promise<unknown>>(),
+  broker: undefined as BrokerCall | undefined,
+}));
+
+vi.mock("pg", () => ({
+  default: {
+    Client: class {
+      async connect() {}
+      async query() {}
+      async end() {}
+    },
+  },
+}));
+vi.mock(import("../../src/db/extension-db.js"), async (original) => ({
+  ...(await original()),
+  assertExtensionSchemaOwner: async () => {},
+  assertExtensionSession: async () => {},
+}));
+vi.mock(import("../../src/db/migrator.js"), async (original) => ({
+  ...(await original()),
+  assertSameMigrationDatabase: async () => {},
+}));
+vi.mock(import("../../src/extensions/isolated/lanes.js"), async (original) => {
+  const module = await original();
+  return {
+    ...module,
+    IsolatedLanes: class extends module.IsolatedLanes {
+      constructor(options: IsolatedLaneOptions) {
+        super(options);
+        transport.broker = options.broker;
+      }
+
+      override register = transport.register;
+      override invoke = transport.invoke;
+    },
+  };
+});
+
+const section: PluginExtensionSection = {
+  entry: "./index.mjs",
+  manifest: {
+    name: "isolated",
+    sdk: "*",
+    version: "1.0.0",
+    provides: [],
+    requires: [],
+    optional: [],
+    permissions: { tools: ["check"], setupChecks: ["check"] },
+    config: { deployment: [] },
+  },
+  configSchemas: {
+    deployment: {
+      type: "object",
+      properties: { token: { type: "string", "x-secret": true } },
+    },
+  },
+};
+const spec: ToolSpec = {
+  name: "check",
+  description: "Check the integration.",
+  inputSchema: { type: "object" },
+};
+const tool = { kind: "tool", id: "tool:check", spec };
+const call: Parameters<ToolHandler>[1] = {
+  orgId: "org-a",
+  accountId: "person",
+  agentId: "agent",
+  conversationId: "conversation",
+  rootConversationId: "conversation",
+  callId: "call",
+  signal: new AbortController().signal,
+};
+
+async function fixture(roles: ServingRole[] = ["api", "worker"]) {
+  let current = true;
+  let handler: ToolHandler | undefined;
+  let setupCheck: SetupCheckDefinition | undefined;
+  let queue: ((data: unknown) => unknown) | undefined;
+  const logs: string[] = [];
+  const ctx = {
+    signal: new AbortController().signal,
+    log: createLogger("info", { write: (line) => logs.push(line) }),
+    ledger: { add: () => {} },
+    tools: {
+      register(_tool: ToolSpec, run: ToolHandler) {
+        handler = run;
+      },
+    },
+    setup: {
+      check(_name: string, definition: SetupCheckDefinition) {
+        setupCheck = definition;
+      },
+    },
+    queue: {
+      define(_name: string, run: (data: unknown) => unknown) {
+        queue = run;
+      },
+    },
+  } as unknown as KernelExtensionContext;
+  const adapter = await isolatedRevision({
+    manifest: {
+      name: section.manifest.name,
+      version: section.manifest.version,
+      sdk: section.manifest.sdk,
+      provides: [],
+      permissions: section.manifest.permissions,
+      setup() {},
+    },
+    revision: "reviewed-digest",
+    section,
+    identity: {
+      login: "extension_login",
+      url: "postgresql://extension_login:dedicated-password@localhost/db",
+      separate: true,
+      dedicated: true,
+    },
+    sandbox: {
+      postgresSocket: "/tmp/.s.PGSQL.5432",
+      dockerSocket: "/docker.sock",
+      image: "sandbox",
+      packageRoot: "/package",
+    },
+    runtimeUrl: "postgresql://runtime:runtime-password@localhost/db",
+    socketDir: "/socket",
+    signal: new AbortController().signal,
+    quota: new IsolatedExtensionQuota(),
+    cleanupFault() {},
+    rls: "enforce",
+    roles,
+    effective: async () => ({ ok: true, config: { token: "config-sek" } }),
+    authorize: async () =>
+      current ? { signal: new AbortController().signal, release() {} } : undefined,
+    broker: {
+      plugin: "isolated",
+      current: () => current,
+      network: async () => false,
+      effects: () => {
+        throw new Error("No effects available");
+      },
+      keys: () => {
+        throw new Error("No keyring available");
+      },
+    },
+  });
+  return {
+    setup: () => adapter.setup(ctx),
+    replace: () => {
+      current = false;
+    },
+    tool: () => handler?.({}, call),
+    queue: () => withOrgScope("org-a", () => queue?.({ job: "id" })),
+    setupCheck: () =>
+      setupCheck?.run({
+        orgId: null,
+        config: {},
+        target: { kind: "extension-deployment", plugin: "isolated", config: {} },
+        mode: null,
+        locale: "en",
+        signal: call.signal,
+      }),
+    logs,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  transport.register.mockResolvedValue([tool]);
+});
+
+it.each([
+  { name: "unreviewed" },
+  { annotations: { readOnlyHint: "false" } },
+  { annotations: { unknownHint: true } },
+  { defaultPolicy: "allow" },
+  { defaultPolicy: "not-a-policy" },
+  { annotations: { readOnlyHint: true } },
+])("refuses unreviewed or invalid tool metadata %j", async (change) => {
+  transport.register.mockResolvedValue([{ ...tool, spec: { ...spec, ...change } }]);
+  const adapter = await fixture();
+  await expect(adapter.setup()).rejects.toMatchObject({ code: "refused" });
+});
+
+it("keeps reviewed read-only hints when the tool explicitly requires approval", async () => {
+  transport.register.mockResolvedValue([
+    { ...tool, spec: { ...spec, annotations: { readOnlyHint: true }, defaultPolicy: "ask" } },
+  ]);
+  const adapter = await fixture();
+  await adapter.setup();
+  await expect(adapter.tool()).resolves.toEqual({ content: [] });
+});
+
+it("fences an adapter captured before its revision was replaced", async () => {
+  const adapter = await fixture();
+  await adapter.setup();
+  await expect(adapter.tool()).resolves.toEqual({ content: [] });
+  adapter.replace();
+  await expect(adapter.tool()).rejects.toMatchObject({ code: "refused" });
+  await expect(
+    transport.broker?.(
+      "broker.log.info",
+      ["late message"],
+      {
+        mode: "org",
+        orgId: "org-a",
+      },
+      call.signal,
+    ),
+  ).rejects.toMatchObject({ code: "refused" });
+  expect(adapter.logs).toEqual([]);
+  expect(transport.invoke).toHaveBeenCalledTimes(1);
+});
+
+it("binds worker callbacks to the worker role even on an API-only replica", async () => {
+  transport.register.mockResolvedValue([tool, { kind: "queue", id: "queue:job", name: "job" }]);
+  const both = await fixture();
+  await both.setup();
+  await both.queue();
+  expect(transport.invoke).toHaveBeenCalledWith(
+    "queue:job",
+    [{ job: "id" }],
+    expect.objectContaining({ role: "worker", orgId: "org-a" }),
+  );
+  const api = await fixture(["api"]);
+  await api.setup();
+  await expect(api.queue()).rejects.toMatchObject({ code: "refused" });
+  await api.tool();
+  expect(transport.invoke).toHaveBeenLastCalledWith(
+    "tool:check",
+    expect.any(Array),
+    expect.objectContaining({ role: "api", orgId: "org-a" }),
+  );
+});
+
+it("keeps API and worker invocations of the same callback on distinct roles", async () => {
+  const adapter = await fixture();
+  await adapter.setup();
+  await withLogContext({ reqId: "request" }, () => adapter.tool());
+  expect(transport.invoke).toHaveBeenLastCalledWith(
+    "tool:check",
+    expect.any(Array),
+    expect.objectContaining({ role: "api", orgId: "org-a" }),
+  );
+  await withJobContext("test", { id: "job" }, async () => adapter.tool());
+  expect(transport.invoke).toHaveBeenLastCalledWith(
+    "tool:check",
+    expect.any(Array),
+    expect.objectContaining({ role: "worker", orgId: "org-a" }),
+  );
+});
+
+it("binds setup checks to the API role on a replica serving both roles", async () => {
+  transport.register.mockResolvedValue([
+    { kind: "setup.check", id: "setup:check", target: "check", place: "extension-deployment" },
+  ]);
+  const both = await fixture();
+  await both.setup();
+  await both.setupCheck();
+  expect(transport.invoke).toHaveBeenLastCalledWith(
+    "setup:check",
+    expect.any(Array),
+    expect.objectContaining({ role: "api", mode: "setupCheck" }),
+  );
+  const workerOnly = await fixture(["worker"]);
+  await workerOnly.setup();
+  await expect(workerOnly.setupCheck()).rejects.toMatchObject({ code: "refused" });
+});
+
+it("redacts isolated config and dedicated login credentials before logging", async () => {
+  const adapter = await fixture();
+  await adapter.setup();
+  await transport.broker?.(
+    "broker.log.info",
+    ["Status: config-sek dedicated-password"],
+    { mode: "org", orgId: "org-a", config: { token: "config-sek" } },
+    call.signal,
+  );
+  expect(JSON.parse(adapter.logs[0] ?? "{}")).toMatchObject({
+    extensionMessage: "Status: [REDACTED] [REDACTED]",
+  });
+});

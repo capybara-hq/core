@@ -817,6 +817,97 @@ other plugins) go through the catalog:
 - **Packages in the pre-0.1.0 format** are refused with a message asking to repack them with
   `capybara-plugin pack` (`pnpm pack-plugin <dir>` in a core checkout).
 
+
+### Supervised third-party extensions
+
+Third-party executable plugins require the Linux extension runner and dedicated PostgreSQL roles.
+Build the `extension-runtime` target from the exact core revision used for the kernel. Load it into
+a dedicated local Linux Engine with cgroup v2, the built-in seccomp profile, and either user
+namespace remapping or rootless Docker with systemd. When building on a different host, match the
+Engine's architecture and transfer the image with `docker save` and `docker load`. Resolve the
+image ID on the target Engine after loading.
+
+```sh
+docker build -f docker/kernel.Dockerfile --target extension-runtime -t capybara-extension-runtime .
+docker image inspect --format '{{.Id}}' capybara-extension-runtime
+```
+
+Use the local image ID and the following kernel configuration fields.
+
+- `extensionHost.isolation.dockerSocket` is the supervisor's local Engine API proxy socket.
+- `extensionHost.isolation.image` is the immutable image ID.
+- `extensionHost.isolation.socketDir` is a short absolute directory writable by the kernel
+  and visible at the same path to the daemon. The kernel creates private per-lane socket paths.
+- `extensionHost.isolation.postgresSocket` is the upstream PostgreSQL Unix socket on the same
+  database as the dedicated logins. The kernel verifies that database and mounts only its
+  per-lane gateway socket into each workload.
+- `extensionHost.dir` must be visible to the daemon at the same absolute path. The mapped
+  sandbox user needs read access to the verified package tree. Give write access to the kernel
+  operator and kernel process only. The runtime trusts this cache and mounts each snapshot read-only.
+
+For a local declaration, set `extensions` to the intentionally packaged `.tgz` paths or file URLs.
+The kernel captures the archive bytes and stages reviewed files in its digest-addressed package cache.
+
+Provision each dedicated login and schema with the tenancy operator procedure before activation.
+Without a healthy supervisor or a verified dedicated database identity, third-party code remains
+unavailable. The bundled bootstrap pins and verified official marketplace packages run through
+the existing trusted path. An approved policy remains required even when its extension cannot
+activate. A newly enabled policy denies protected calls during the extension's cold isolated
+start and continues denying if admission refuses the isolated revision. An Engine outage, missing
+image or failed sandbox registration marks a configured extension failed and schedules it for
+retry on reconciliation. A refused declaration still fails startup.
+
+Each replica caches broker grants by running instance and org. A cold grant checks PostgreSQL.
+Effective config is resolved separately for each call. Replacement and revocation fence in-flight
+broker work on replicas that receive the change and retire affected lanes and their database
+gates. Periodic reconciliation revalidates cached grants, including idle ones.
+
+#### Engine API policy
+
+Expose a Unix socket only to the trusted kernel control plane. Restrict its filesystem permissions
+to the proxy and kernel identities. Use a default-deny proxy that can validate request bodies and
+track the kernel identity, generated container names, and full container IDs. A read-only mount of
+the underlying Engine socket still allows writes through the API. Use the dedicated Engine for
+extension workloads only. Preload images with the operator's separate Engine access.
+
+| Engine API v1.44 operation | Proxy policy |
+| --- | --- |
+| `GET /info`, `GET /images/<image>/json` | Allow the daemon capability probe and inspection of the configured image ID or digest. |
+| `GET /containers/json` | Require `all=true`, the `com.capybara.extension-sandbox=1` label filter, and the `exited` and `dead` status filters. |
+| `POST /containers/create` | Require the generated `capybara-extension-<uuid>` name and sandbox labels. Allow the pinned runtime image, fixed entrypoint and UID, and the runner's namespaces, read-only filesystem, seccomp, resource limits and no network. Allow only the read-only, non-recursive reviewed package and exact per-lane PostgreSQL socket binds under operator-provisioned roots. Reject extra mounts, devices, capabilities, host namespaces, restart policies and environment overrides. |
+| `POST /containers/<id>/attach`, `POST /containers/<id>/start` | Allow only IDs created by the requesting supervisor. Forward the attach upgrade and its private stdin, stdout and stderr stream. |
+| `DELETE /containers/<id>` | Permit `force=true&v=true` only for the requesting supervisor's own sandbox ID or the generated name if the create response was lost. Allow `v=true` without force for labelled terminal sandboxes during startup cleanup. |
+
+Use the [Docker Engine v1.44 API reference](https://docs.docker.com/reference/api/engine/version/v1.44/)
+for request shapes. Deny exec, image mutations, container updates, network and volume operations,
+and all other endpoints. The device sandbox proxy shipped in Compose has its own API policy.
+
+The supervisor labels each sandbox with `com.capybara.extension-sandbox=1` and a process incarnation
+in `com.capybara.extension-sandbox.owner`. On startup it removes labelled containers that Docker
+reports as exited or dead, with a non-forced delete so the Engine refuses any container that has
+started running since listing. A crash between create and start can leave a container in the
+`created` state. The operator can remove it by full ID after confirming the labelled owner has
+stopped. A live supervisor can own a `created` container while it attaches.
+
+#### Linux resource smoke test
+
+After building the immutable image above, run this on a test Linux Engine with the same cgroup
+and user namespace requirements. Set `engine_socket` to its Unix socket, `fixture_dir` to an
+absolute directory visible at the same path to the daemon and its local client, and `image_id`
+to the full runtime image ID printed above. The smoke runs against a disposable Engine with direct
+socket access. It needs no PostgreSQL server or deployment credentials.
+
+```sh
+pnpm --filter @capybara-hq/kernel build
+node docker/test/extension-resource-smoke.mjs \
+  packages/kernel/dist/extensions/isolated "$engine_socket" "$image_id" "$fixture_dir"
+```
+
+The test uses the real OCI runner and RPC transport. It checks cgroup CPU throttling, the cgroup
+OOM kill during sustained allocation with swap disabled, and `EMFILE` at the per-process descriptor
+limit, and per-request RPC overload. A separate extension must serve requests during each pressure
+test and after it completes.
+
 ## IM channels: files
 
 When an agent delivers a file in a conversation reached through an IM channel whose plugin implements

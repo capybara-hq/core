@@ -1,0 +1,203 @@
+import type { PluginExtensionSection } from "@capybara-hq/plugin-sdk";
+import { z } from "zod";
+import { unreachableSecrets } from "../../config/fields.js";
+import type { OfficialNpmRevision } from "../../packages/official-publisher.js";
+
+const publisherProof = z.object({
+  checked: z.literal(true),
+  policyVersion: z.literal(1),
+  repository: z.literal("https://github.com/capybara-hq/plugins"),
+  workflow: z.literal(".github/workflows/release.yml"),
+  commit: z.string().regex(/^[a-f0-9]{40}$/),
+  evidenceDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  revision: z.object({
+    name: z.string().regex(/^@capybara-hq\/plugin-[a-z0-9][a-z0-9-]*$/),
+    version: z.string(),
+    integrity: z.string().regex(/^sha512-[A-Za-z0-9+/]{86}==$/),
+  }),
+});
+
+/** The proof is a kernel-written record of verification at import or upgrade. */
+export function isTrustedPublisherRevision(proof: unknown, expected: OfficialNpmRevision): boolean {
+  const result = publisherProof.safeParse(proof);
+  if (!result.success) return false;
+  const { revision } = result.data;
+  return (
+    revision.name === expected.name &&
+    revision.version === expected.version &&
+    revision.integrity === expected.integrity
+  );
+}
+
+const object = (input: unknown): Record<string, unknown> => {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return unsupported();
+  return input as Record<string, unknown>;
+};
+
+function unsupported(): never {
+  throw new Error("Unsupported isolated extension config schema");
+}
+
+const ANNOTATIONS = new Set([
+  "type",
+  "$schema",
+  "title",
+  "description",
+  "default",
+  "secret",
+  "platformOnly",
+  "x-secret",
+  "x-platform-only",
+  "x-hot",
+  "x-ui",
+]);
+
+const KEYWORDS: Record<string, readonly string[]> = {
+  object: ["properties", "required", "additionalProperties"],
+  array: ["items", "minItems", "maxItems"],
+  string: ["minLength", "maxLength", "format", "enum"],
+  number: ["minimum", "maximum"],
+  integer: ["minimum", "maximum"],
+  boolean: [],
+  null: [],
+};
+
+function limits(raw: Record<string, unknown>, min: string, max: string, count: boolean) {
+  const bounded = count ? z.number().int().min(0).max(1_000_000) : z.number();
+  return [raw[min], raw[max]].map((n) => {
+    if (n === undefined) return n;
+    const parsed = bounded.safeParse(n);
+    return parsed.success ? parsed.data : unsupported();
+  });
+}
+
+function fields(raw: Record<string, unknown>, depth: number) {
+  const entries = Object.entries(raw.properties === undefined ? {} : object(raw.properties));
+  if (entries.length > 100) return unsupported();
+  const required = z
+    .array(z.string())
+    .max(100)
+    .safeParse(raw.required ?? []);
+  if (!required.success || required.data.some((name) => !entries.some(([key]) => key === name))) {
+    return unsupported();
+  }
+  const shape: Record<string, z.ZodType> = {};
+  for (const [name, child] of entries) {
+    if (["__proto__", "constructor", "prototype"].includes(name) || name.includes(".")) {
+      return unsupported();
+    }
+    const schema = compile(child, depth + 1);
+    shape[name] = required.data.includes(name) ? schema : schema.optional();
+  }
+  if (raw.additionalProperties === false) return z.strictObject(shape);
+  if (raw.additionalProperties === undefined || raw.additionalProperties === true)
+    return z.object(shape);
+  return unsupported();
+}
+
+function compile(input: unknown, depth: number): z.ZodType {
+  if (depth > 12) return unsupported();
+  const raw = object(input);
+  const type = raw.type;
+  if (typeof type !== "string" || !Object.hasOwn(KEYWORDS, type)) return unsupported();
+  const accepted = KEYWORDS[type] ?? [];
+  if (Object.keys(raw).some((key) => !ANNOTATIONS.has(key) && !accepted.includes(key))) {
+    return unsupported();
+  }
+  let schema: z.ZodType;
+  switch (type) {
+    case "object":
+      schema = fields(raw, depth);
+      break;
+    case "array": {
+      const [min, max] = limits(raw, "minItems", "maxItems", true);
+      let array = z.array(compile(raw.items, depth + 1));
+      if (min !== undefined) array = array.min(min);
+      if (max !== undefined) array = array.max(max);
+      schema = array;
+      break;
+    }
+    case "string": {
+      if (raw.format !== undefined && raw.format !== "uri") return unsupported();
+      const [min, max] = limits(raw, "minLength", "maxLength", true);
+      let string = z.string();
+      if (raw.format === "uri") string = string.url();
+      if (min !== undefined) string = string.min(min);
+      if (max !== undefined) string = string.max(max);
+      const options = z.array(z.string()).min(1).max(100).safeParse(raw.enum);
+      if (raw.enum !== undefined && !options.success) return unsupported();
+      schema = options.success ? string.pipe(z.enum(options.data)) : string;
+      break;
+    }
+    case "number":
+    case "integer": {
+      const [min, max] = limits(raw, "minimum", "maximum", false);
+      let number = type === "integer" ? z.number().int() : z.number();
+      if (min !== undefined) number = number.min(min);
+      if (max !== undefined) number = number.max(max);
+      schema = number;
+      break;
+    }
+    case "boolean":
+      schema = z.boolean();
+      break;
+    case "null":
+      schema = z.null();
+      break;
+    default:
+      return unsupported();
+  }
+  if (Object.hasOwn(raw, "default") && raw["x-secret"] !== true && raw.secret !== true) {
+    const baseline = schema.safeParse(raw.default);
+    if (!baseline.success) return unsupported();
+    schema = schema.prefault(baseline.data);
+  }
+  return schema.meta({
+    ...(typeof raw.description === "string" && { description: raw.description }),
+    ...((raw["x-secret"] === true || raw.secret === true) && { secret: true }),
+    ...((raw["x-platform-only"] === true || raw.platformOnly === true) && { platformOnly: true }),
+    ...(typeof raw["x-ui"] === "object" && raw["x-ui"] !== null && { ui: raw["x-ui"] }),
+  });
+}
+
+/** Compile the deliberately bounded, executable-code-free subset used for kernel config gates. */
+export function isolatedDeploymentSchema(input: unknown): z.ZodType {
+  if (object(input).type !== "object") return unsupported();
+  const schema = compile(input, 0);
+  if (unreachableSecrets(schema).length > 0) return unsupported();
+  return schema;
+}
+
+/** The kernel must never compile executable or unbounded schema features from a child. */
+export function assertIsolatedToolSchema(input: unknown): void {
+  try {
+    isolatedDeploymentSchema(input);
+  } catch {
+    throw new Error("Unsupported isolated extension tool schema");
+  }
+}
+
+export function assertIsolatedSection(section: PluginExtensionSection): void {
+  const { manifest, client } = section;
+  const permissions = manifest.permissions;
+  if (
+    client !== undefined ||
+    permissions?.client ||
+    permissions?.secrets ||
+    manifest.provides.some((point) => point !== "trigger-source@1") ||
+    (manifest.requires ?? []).some((point) => point !== "trigger-source@1") ||
+    (manifest.optional ?? []).some((point) => point !== "trigger-source@1") ||
+    manifest.ui?.some((entry) => entry.kind !== "view") ||
+    permissions?.http ||
+    permissions?.dialIn ||
+    permissions?.deviceAccess ||
+    permissions?.policyHooks?.length
+  ) {
+    throw new Error("This extension declares a capability that requires trusted execution");
+  }
+  if (section.configSchemas?.deployment !== undefined) {
+    isolatedDeploymentSchema(section.configSchemas.deployment);
+  } else if (manifest.config.deployment.length) {
+    throw new Error("Isolated extensions must include a declarative deployment config schema");
+  }
+}

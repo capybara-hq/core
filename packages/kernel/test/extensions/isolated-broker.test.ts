@@ -1,0 +1,257 @@
+import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
+import { beforeEach, expect, it, vi } from "vitest";
+import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import type { Invocation } from "../../src/extensions/isolated/lanes.js";
+import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
+import { currentScope } from "../../src/infra/database/org-scope.js";
+import { createLogger } from "../../src/log.js";
+import { MemoryObjectStore } from "../storage/memory-store.js";
+
+const current = new AbortController();
+const lookup = vi.fn(async () => currentScope());
+const put = vi.fn(async () => {});
+const owe = vi.fn(async () => {});
+const allow = vi.fn(() => true);
+const network = vi.fn(async () => false);
+const fetcher = vi.fn<ExtensionContext["net"]["fetch"]>(async () => new Response(null));
+const getObject = vi.fn<ExtensionContext["storage"]["get"]>(async () => null);
+const putObject = vi.fn<ExtensionContext["storage"]["put"]>(async () => ({
+  key: "key",
+  size: 0,
+  contentType: "application/octet-stream",
+}));
+const logs: string[] = [];
+const log = createLogger("info", { write: (line) => logs.push(line) });
+log.addOrgSecrets(["org-credential-value"]);
+const modelData = { vectors: Array.from({ length: 120 }, () => Array(128).fill(1.25)) };
+const ctx = {
+  kv: { set: put },
+  people: { get: lookup },
+  net: { fetch: fetcher },
+  storage: { get: getObject, put: putObject },
+  log,
+  models: { embed: async () => modelData },
+  hasEffectQueue: (name: string) => name === "registered",
+  outbox: { add: owe },
+} as unknown as KernelExtensionContext;
+const org: Invocation = { mode: "org", orgId: "org-a" };
+let broker: ReturnType<typeof createIsolatedBroker>;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  allow.mockReturnValue(true);
+  network.mockResolvedValue(false);
+  logs.length = 0;
+  broker = createIsolatedBroker({
+    ctx,
+    plugin: "isolated-fixture",
+    current: allow,
+    network,
+    effects: () => {
+      throw new Error("No effects in this fixture");
+    },
+    keys: () => {
+      throw new Error("No keyring in this fixture");
+    },
+  });
+});
+
+it("uses the admitted organization and refuses an organization supplied by the child", async () => {
+  await expect(
+    broker("broker.people.get", [{ orgId: "org-b" }], org, current.signal),
+  ).rejects.toMatchObject({ code: "refused" });
+  expect(lookup).not.toHaveBeenCalled();
+  await expect(
+    broker("broker.people.get", [{ orgId: "org-a" }], org, current.signal),
+  ).resolves.toEqual({ kind: "org", orgId: "org-a" });
+});
+
+it("denies setup writes, stale admission and undeclared network calls", async () => {
+  await expect(
+    broker(
+      "broker.kv.set",
+      ["key", "value", { ttlSeconds: 10 }],
+      { ...org, mode: "setupCheck" },
+      current.signal,
+    ),
+  ).rejects.toMatchObject({ code: "refused" });
+  await expect(
+    broker(
+      "broker.net.fetch",
+      ["https://example.test", { method: "GET", headers: [] }],
+      org,
+      current.signal,
+    ),
+  ).rejects.toMatchObject({ code: "refused" });
+  allow.mockReturnValue(false);
+  await expect(
+    broker("broker.people.get", [{ orgId: "org-a" }], org, current.signal),
+  ).rejects.toMatchObject({ code: "refused" });
+  expect(put).not.toHaveBeenCalled();
+  expect(lookup).not.toHaveBeenCalled();
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("keeps keys scoped to the admitted organization", async () => {
+  await broker("broker.kv.set", ["key", "value", { ttlSeconds: 10 }], org, current.signal);
+  expect(put).toHaveBeenCalledWith("org-a:key", "value", { ttlSeconds: 10 });
+});
+
+it("acknowledges a completed KV write when its revision is revoked during the write", async () => {
+  put.mockImplementationOnce(async () => {
+    allow.mockReturnValue(false);
+  });
+  await expect(
+    broker("broker.kv.set", ["key", "value", { ttlSeconds: 10 }], org, current.signal),
+  ).resolves.toBeUndefined();
+  await expect(
+    broker("broker.kv.set", ["key", "new value", { ttlSeconds: 10 }], org, current.signal),
+  ).rejects.toMatchObject({ code: "refused" });
+  expect(put).toHaveBeenCalledTimes(1);
+});
+
+it("returns the storage receipt when cancellation races with a completed upload", async () => {
+  const finish = new AbortController();
+  const store = new MemoryObjectStore();
+  putObject.mockImplementationOnce(async (_orgId, key, body, options) => {
+    const receipt = await store.put(key, body, options);
+    finish.abort();
+    return receipt;
+  });
+  const contentType = "application/octet-stream";
+  const bytes = new Uint8Array([1, 2, 3]);
+  const id = await broker(
+    "broker.storage.openPut",
+    ["org-a", "key", { contentType }],
+    org,
+    current.signal,
+  );
+  await broker("broker.storage.write", [id, bytes], org, current.signal);
+  await expect(broker("broker.storage.finishPut", [id], org, finish.signal)).resolves.toEqual({
+    key: "key",
+    size: 3,
+    contentType,
+  });
+  expect(store.objects.get("key")?.data).toEqual(bytes);
+});
+
+it("withholds read data if the revision is revoked before the read returns", async () => {
+  lookup.mockImplementationOnce(async () => {
+    allow.mockReturnValue(false);
+    return currentScope();
+  });
+  await expect(
+    broker("broker.people.get", [{ orgId: "org-a" }], org, current.signal),
+  ).rejects.toMatchObject({ code: "refused" });
+});
+
+it("returns large model results using bounded binary pulls under the admitted handle", async () => {
+  const opening = await broker("broker.models.embed", [{ orgId: "org-a" }], org, current.signal);
+  const { stream, bytes } = opening as { stream: string; bytes: number };
+  expect(bytes).toBeGreaterThan(64 * 1024);
+  await expect(
+    broker("broker.models.read", [stream], { ...org }, current.signal),
+  ).rejects.toMatchObject({ code: "refused" });
+  const chunks: Buffer[] = [];
+  for (;;) {
+    const frame = await broker("broker.models.read", [stream], org, current.signal);
+    if (!(frame instanceof RpcByteChunk)) {
+      expect(frame).toEqual({ done: true });
+      break;
+    }
+    expect(frame.bytes.length).toBeLessThanOrEqual(64 * 1024);
+    chunks.push(Buffer.from(frame.bytes));
+  }
+  expect(JSON.parse(Buffer.concat(chunks).toString("utf8"))).toEqual(modelData);
+});
+
+it("owes only a registered queue job and derives the ID from the extension effect", async () => {
+  const args = ["registered", { unchanged: true }, { jobId: "caller-key" }];
+  await expect(
+    broker("broker.queue.add", ["invented", {}, {}], org, current.signal),
+  ).rejects.toMatchObject({ code: "refused" });
+  expect(owe).not.toHaveBeenCalled();
+  await broker("broker.queue.add", args, org, current.signal);
+  await broker("broker.queue.add", args, org, current.signal);
+  expect(owe.mock.calls[0]).toEqual(owe.mock.calls[1]);
+  expect(owe).toHaveBeenCalledWith(
+    { kind: "queue", orgId: "org-a", queue: "registered", data: { unchanged: true } },
+    { idempotencyKey: expect.stringMatching(/^[a-f0-9]{64}$/) },
+  );
+});
+
+it.each([
+  {
+    method: "net.fetch",
+    args: ["https://example.test", { method: "GET", headers: [] }],
+    signal: () => fetcher.mock.calls[0]?.[1]?.signal,
+  },
+  {
+    method: "storage.get",
+    args: ["org-a", "key"],
+    signal: () => getObject.mock.calls[0]?.[2]?.signal,
+  },
+  {
+    method: "storage.openPut",
+    args: ["org-a", "key", { contentType: "application/octet-stream" }],
+    signal: () => putObject.mock.calls[0]?.[3]?.signal,
+  },
+])("propagates request cancellation to $method", async ({ method, args, signal }) => {
+  const invocation = new AbortController();
+  const request = new AbortController();
+  network.mockResolvedValue(true);
+  await broker(
+    `broker.${method}`,
+    args,
+    { ...org, signal: invocation.signal },
+    AbortSignal.any([request.signal, invocation.signal]),
+  );
+  request.abort();
+  expect(signal()?.aborted).toBe(true);
+  expect(invocation.signal.aborted).toBe(false);
+});
+
+it("logs bounded, redacted messages at their reported severity", async () => {
+  const message = `Worker reported org-credential-value\n${"a".repeat(4096)}`;
+  await broker(
+    "broker.log.warn",
+    [message, { plugin: "spoofed", token: "arbitrary" }],
+    org,
+    current.signal,
+  );
+  await broker("broker.log.error", ["The second log exceeded the rate limit"], org, current.signal);
+  expect(logs).toHaveLength(1);
+  const entry = JSON.parse(logs[0] ?? "{}");
+  expect(entry).toMatchObject({
+    level: "warn",
+    extensionMessage: expect.stringContaining("Worker reported [REDACTED]"),
+  });
+  expect(entry.extensionMessage.length).toBeLessThanOrEqual(1024);
+  expect(entry.extensionMessage).not.toContain("\n");
+  expect(logs[0]).not.toMatch(/arbitrary|spoofed|org-credential-value/);
+});
+
+it("throttles repeated logs for one organization without suppressing another organization's logs", async () => {
+  for (const [orgId, message] of [
+    ["log-org-a", "First organization's log"],
+    ["log-org-a", "Repeated log"],
+    ["log-org-b", "Second organization's log"],
+  ] as const) {
+    await broker("broker.log.info", [message], { mode: "org", orgId }, current.signal);
+  }
+  expect(logs.map((line) => JSON.parse(line).extensionMessage)).toEqual([
+    "First organization's log",
+    "Second organization's log",
+  ]);
+});
+
+it("refuses malformed log entries without recording child data", async () => {
+  await expect(
+    broker("broker.log.info", [{ unsafe: "content" }], org, current.signal),
+  ).rejects.toMatchObject({ code: "refused" });
+  await expect(
+    broker("broker.log.debug", ["debug is unavailable"], org, current.signal),
+  ).rejects.toMatchObject({ code: "refused" });
+  expect(logs).toEqual([]);
+});
