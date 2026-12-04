@@ -30,6 +30,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
     env:
       ARCH: ${{ matrix.arch }}
       CAPYBARA_VM_PG_PASSWORD: ci-placeholder
@@ -97,7 +98,7 @@ jobs:
           curl --noproxy '*' -fsS --max-time 10 --retry 5 --retry-all-errors \
             "http://$endpoint/v2/" > /dev/null
           repo="$endpoint/capybara-extension-runtime"
-          docker tag ubuntu:24.04 "$repo:vm"
+          tar -cf - --files-from /dev/null | docker import - "$repo:vm"
           docker push "$repo:vm"
           digest=$(curl --noproxy '*' -fsSI --max-time 10 \
             -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json' \
