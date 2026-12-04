@@ -594,6 +594,33 @@ export const KernelConfigSchema = z.strictObject({
             ),
         })
         .optional(),
+      capacity: z
+        .strictObject({
+          grantEpochMaxAgeMs: z
+            .number()
+            .int()
+            .min(1500)
+            .max(4000)
+            .default(3000)
+            .meta(
+              meta({
+                description:
+                  "Milliseconds a replica trusts its cached isolated extension grants after its last successful read of the grant epoch (read every second); when the epoch is older, new isolated calls wait for a fresh read and are refused if it fails. Kept below the 5 s revocation bound",
+              }),
+            ),
+          grantCacheEntries: z
+            .number()
+            .int()
+            .positive()
+            .default(10_000)
+            .meta(
+              meta({
+                description:
+                  "Maximum isolated extension grants (revision, mode and org) each replica caches; the least recently used idle grant is evicted first, and a call is refused when every cached grant is in use",
+              }),
+            ),
+        })
+        .prefault({} as never),
       drainSeconds: z
         .number()
         .int()

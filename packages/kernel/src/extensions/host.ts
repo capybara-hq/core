@@ -104,6 +104,7 @@ import { deploymentConfigHash } from "./config-hash.js";
 import { type ConfigIssue, toIssues } from "./config-issues.js";
 import { configFormSchema, describeConfigUiProblems } from "./config-json-schema.js";
 import { EffectiveConfigs } from "./effective-config.js";
+import { GrantEpoch } from "./grant-epoch.js";
 import { HookRegistry } from "./hooks.js";
 import type { InflightTracker } from "./inflight.js";
 import { type DesiredExtension, ExtensionInstalls } from "./installs.js";
@@ -749,7 +750,9 @@ export class ExtensionHost {
   private readonly quota = new Map<string, IsolatedExtensionQuota>();
   private readonly isolatedAuthority = new WeakMap<ExtensionInstance, AbortController>();
   private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
-  private readonly isolatedGrants = new IsolatedInvocationGrants();
+  private readonly isolatedGrants: IsolatedInvocationGrants;
+  /** This replica's view of the deployment grant epoch; polls only once an isolated grant was issued. */
+  private readonly grantEpoch: GrantEpoch;
   private readonly executionTier = new Map<string, ExtensionTier>();
   private policyExpected = new Map<string, readonly string[]>();
   /**
@@ -926,6 +929,33 @@ export class ExtensionHost {
       config: () => ({ hooks: { timeoutMs: this.config.get().hooks.timeoutMs } }),
       log,
     });
+    const capacity = c.extensionHost.capacity;
+    const epochDb = kernelDb(kdb.pool);
+    this.grantEpoch = new GrantEpoch({
+      // One primary-key row with no org_id: deployment state, outside RLS and org scope.
+      read: async () =>
+        (
+          await epochDb
+            .selectFrom("extension_grant_epoch")
+            .select("epoch")
+            .where("id", "=", 1)
+            .executeTakeFirstOrThrow()
+        ).epoch,
+      maxAgeMs: capacity.grantEpochMaxAgeMs,
+      onChange: () => {
+        void this.isolatedGrants
+          .epochChanged()
+          .catch((err: unknown) =>
+            this.log.warn("isolated extension grant revalidation failed", { err }),
+          );
+      },
+      onExpired: () => {
+        this.log.warn("isolated extension grants fenced: the grant epoch could not be read");
+        this.isolatedGrants.fenceAll();
+      },
+      onFault: (err) => this.log.warn("reading the extension grant epoch failed", { err }),
+    });
+    this.isolatedGrants = new IsolatedInvocationGrants(this.grantEpoch, capacity.grantCacheEntries);
     this.deps = {
       db: kdb.pool,
       dbUrl: c.db.url,
@@ -3333,6 +3363,7 @@ export class ExtensionHost {
    */
   async close(opts: { lifecycleWaitMs?: number } = {}): Promise<void> {
     this.closed = true;
+    this.grantEpoch.stop();
     this.abort.abort();
     this.revokeIsolatedInvocations({});
     await this.migrating?.catch(() => {});

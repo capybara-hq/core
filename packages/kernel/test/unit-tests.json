@@ -57,6 +57,7 @@
   "evals/snapshot.unit.test.ts",
   "evals/trajectory.test.ts",
   "extensions/isolated-admission.test.ts",
+  "extensions/grant-epoch.test.ts",
   "extensions/isolated-authorization.test.ts",
   "extensions/isolated-broker.test.ts",
   "extensions/isolated-child.test.ts",
