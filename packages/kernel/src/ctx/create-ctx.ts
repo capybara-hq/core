@@ -1386,10 +1386,12 @@ export function createExtensionContext(
           dispose: () => queue.stopWorker(qname, drainDeadline),
         });
       },
-      add: (async (...args: Parameters<typeof queue.add>) => {
-        await revoked("permissions.queue");
-        return queue.add(...args);
-      }) as typeof queue.add,
+      // ctx/queue.ts's own add (a free function), behind the revocation check
+      add: ((enqueue: typeof queue.add) =>
+        (async (...args: Parameters<typeof queue.add>) => {
+          await revoked("permissions.queue");
+          return enqueue(...args);
+        }) as typeof queue.add)(queue.add),
     },
     db: guardDb(
       (identity.db ?? deps.db).withSchema(pluginSchemaName(name)),
