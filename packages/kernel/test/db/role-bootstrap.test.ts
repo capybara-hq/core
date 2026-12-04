@@ -372,7 +372,7 @@ describe.each([
     });
 
     if (provisioned) {
-      it("creates the provisioner with restricted attributes, CONNECT and CREATE only, and no kernel access", async () => {
+      it("creates the provisioner with restricted attributes, grantable CONNECT, CREATE and SET on temp_file_limit, and no kernel access", async () => {
         expect(
           (
             await sql`SELECT rolcanlogin, rolcreaterole, rolsuper, rolcreatedb, rolreplication,

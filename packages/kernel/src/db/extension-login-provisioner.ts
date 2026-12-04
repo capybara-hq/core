@@ -4,25 +4,43 @@ import pg from "pg";
 import type { KernelConfig } from "../config/schema.js";
 import { EXTENSION_EFFECT_HANDOFF } from "../infra/database/extension-handoff.js";
 import { pluginSchemaName } from "./extension-db.js";
-import { createHandoffTable } from "./extension-handoff-ddl.js";
+import {
+  createHandoffIndex,
+  createHandoffTable,
+  HANDOFF_INDEX_NAMES,
+} from "./extension-handoff-ddl.js";
 import { extensionLoginName } from "./extension-login-name.js";
 import { lockMigrationSchema, unlockMigrationSchema } from "./migrator.js";
 import { SCRAM_ITERATIONS, scramVerifier } from "./scram-verifier.js";
 
 // Run-time operations of `capybara_provisioner` (PostgreSQL 16+ CREATEROLE, no superuser) on one
-// extension's login, schema and handoff table. The caller holds the extension lock; every
-// operation here also holds the schema migration lock on the provisioner session.
+// extension's login, schema and handoff table. The caller holds the extension lock, which
+// serializes the role-level steps. Schema work also holds the schema migration lock on the
+// provisioner session.
 
-/** Typed refusals; the reconcile records them as `failed: <code>`. Messages carry no secret. */
+/**
+ * Typed refusals. The reconcile records them as `failed: <code>`, except the `retryable` ones,
+ * which it retries later. Messages carry no secret.
+ */
 export type ExtensionLoginErrorCode =
   /** The role exists but its marker comment names another database or extension. */
   | "role_marker"
   /** The role carries the right marker but the provisioner holds no ADMIN option on it. */
   | "role_unadopted"
-  /** Attributes the provisioner cannot re-assert differ (or differ after re-asserting). */
+  /**
+   * Attributes the provisioner cannot re-assert differ (or differ after re-asserting), or the
+   * login is a member of a role.
+   */
   | "role_attributes"
   /** The provisioner could not grant CONNECT on the database (no grant option). */
   | "connect_grant"
+  /** Another role than the provisioner granted the login CONNECT on the database. */
+  | "connect_foreign"
+  /**
+   * Retryable: the schema migration lock stayed held by the login's own migration (provision)
+   * or by a role the provisioner does not administer.
+   */
+  | "schema_lock_busy"
   /** The relay login is missing or is the extension login itself. */
   | "relay_login"
   /** `plugin_<name>` exists and belongs to another role. */
@@ -33,20 +51,31 @@ export type ExtensionLoginErrorCode =
   | "password"
   /** Purge: the login owns objects outside its schema; the message lists them. */
   | "owned_outside_schema"
-  /** Disable or purge: a session of the login survived termination. */
+  /** Retryable. Disable or purge: a session of the login survived termination. */
   | "sessions_remaining"
   /** Purge: `DROP ROLE` is blocked, e.g. by a privilege another role granted to the login. */
   | "role_dependencies";
 
+const RETRYABLE: ReadonlySet<ExtensionLoginErrorCode> = new Set([
+  "schema_lock_busy",
+  "sessions_remaining",
+]);
+
 export class ExtensionLoginError extends Error {
   readonly code: ExtensionLoginErrorCode;
+  /** A later run may succeed without anyone changing anything. */
+  readonly retryable: boolean;
 
   constructor(code: ExtensionLoginErrorCode, message: string) {
     super(message);
     this.name = "ExtensionLoginError";
     this.code = code;
+    this.retryable = RETRYABLE.has(code);
   }
 }
+
+/** How long one attempt waits for the schema migration lock (default 30 s). */
+export type SchemaLockWait = { schemaLockTimeoutMs?: number };
 
 export type ExtensionLoginLimits = Pick<
   KernelConfig["db"],
@@ -150,30 +179,116 @@ async function transaction<T>(client: pg.ClientBase, run: () => Promise<T>): Pro
   }
 }
 
-/** Holds the schema migration lock for the whole operation, across its transactions. */
+/** Inside a transaction: act as `role`, with the provisioner's search path. */
+async function asRole<T>(client: pg.ClientBase, role: string, run: () => Promise<T>) {
+  await client.query(`set role ${id(role)}`);
+  await client.query("set local search_path = pg_catalog, pg_temp");
+  const result = await run();
+  await client.query("reset role");
+  return result;
+}
+
+/** Inside a transaction: act as the extension's login. */
+function asLogin<T>(client: pg.ClientBase, target: Target, run: () => Promise<T>) {
+  return asRole(client, target.login, run);
+}
+
+async function tryLockSchema(client: pg.ClientBase, schema: string, timeoutMs: number) {
+  try {
+    await transaction(client, async () => {
+      await client.query(`set local lock_timeout = '${timeoutMs}ms'`);
+      await lockMigrationSchema(client, schema, "session");
+    });
+    return true;
+  } catch (error) {
+    if ((error as { code?: string }).code === "55P03") return false;
+    throw error;
+  }
+}
+
+/**
+ * Sessions holding the schema migration lock that the provisioner may end: those of another
+ * extension login it administers and may act as (an extension holding a foreign key misbehaves),
+ * or of the target's own login when `own` allows it.
+ */
+async function lockHolders(client: pg.ClientBase, target: Target, own: boolean) {
+  const { rows } = await client.query<{ pid: number; role: string; terminable: boolean }>(
+    `with key as (select pg_catalog.hashtext($1)::bigint as value),
+     me as (select oid from pg_catalog.pg_roles where rolname = current_user)
+     select l.pid, r.rolname as role,
+       r.rolname ~ '^cap_ext_[0-9a-f]{40}$'
+       and pg_catalog.starts_with(pg_catalog.shobj_description(r.oid, 'pg_authid'),
+         'Capybara extension login for ' || pg_catalog.current_database() || '/')
+       and exists (select from pg_catalog.pg_auth_members m
+         where m.roleid = r.oid and m.member = (select oid from me) and m.admin_option)
+       and exists (select from pg_catalog.pg_auth_members m
+         where m.roleid = r.oid and m.member = (select oid from me) and m.set_option)
+       and (r.rolname <> $2 or $3::boolean) as terminable
+     from pg_catalog.pg_locks l
+     cross join key
+     join pg_catalog.pg_stat_activity a on a.pid = l.pid
+     join pg_catalog.pg_roles r on r.oid = a.usesysid
+     where l.locktype = 'advisory' and l.granted and l.objsubid = 1
+       and l.database = (select oid from pg_catalog.pg_database
+         where datname = pg_catalog.current_database())
+       and l.classid::bigint = ((key.value >> 32) & 4294967295)
+       and l.objid::bigint = (key.value & 4294967295)
+       and l.pid <> pg_catalog.pg_backend_pid()`,
+    [`capybara-migrate:${target.schema}`, target.login, own],
+  );
+  return rows;
+}
+
+/**
+ * Takes the schema migration lock, which needs no privilege, so any login can hold it. After a
+ * timeout, sessions of other administered extension logins (or of the target's own login when
+ * `own` allows it) that hold it are ended, as their role, and the lock is tried once more.
+ */
+async function lockSchema(
+  client: pg.ClientBase,
+  target: Target,
+  own: boolean,
+  timeoutMs: number,
+): Promise<void> {
+  if (await tryLockSchema(client, target.schema, timeoutMs)) return;
+  const holders = await lockHolders(client, target, own);
+  const busy = () =>
+    new ExtensionLoginError(
+      "schema_lock_busy",
+      `The schema migration lock of ${target.schema} is held by ${
+        holders.map((holder) => holder.role).join(", ") || "another session"
+      }`,
+    );
+  // No holder left means it was released meanwhile: the retry below takes the lock.
+  if (holders.some((holder) => !holder.terminable)) throw busy();
+  for (const holder of holders) {
+    await transaction(client, () =>
+      asRole(client, holder.role, () =>
+        client.query("select pg_catalog.pg_terminate_backend($1, 5000)", [holder.pid]),
+      ),
+    );
+  }
+  if (!(await tryLockSchema(client, target.schema, timeoutMs))) throw busy();
+}
+
+/** Holds the schema migration lock for the whole run, across its transactions. */
 async function withSchemaLock<T>(
   client: pg.ClientBase,
-  schema: string,
+  target: Target,
+  options: { own: boolean; timeoutMs: number | undefined },
   run: () => Promise<T>,
 ): Promise<T> {
-  await transaction(client, () => lockMigrationSchema(client, schema, "session"));
+  const timeoutMs = Math.trunc(options.timeoutMs ?? 30_000);
+  if (!(timeoutMs > 0)) throw new Error("schemaLockTimeoutMs must be positive");
+  await lockSchema(client, target, options.own, timeoutMs);
   let result: T;
   try {
     result = await run();
   } catch (error) {
-    await unlockMigrationSchema(client, schema).catch(() => {});
+    await unlockMigrationSchema(client, target.schema).catch(() => {});
     throw error;
   }
-  await unlockMigrationSchema(client, schema);
-  return result;
-}
-
-/** Inside a transaction: act as the login, with the provisioner's search path. */
-async function asLogin<T>(client: pg.ClientBase, target: Target, run: () => Promise<T>) {
-  await client.query(`set role ${id(target.login)}`);
-  await client.query("set local search_path = pg_catalog, pg_temp");
-  const result = await run();
-  await client.query("reset role");
+  await unlockMigrationSchema(client, target.schema);
   return result;
 }
 
@@ -195,7 +310,9 @@ async function lookupRole(
        not (r.rolsuper or r.rolcreatedb or r.rolreplication or r.rolbypassrls
          or r.rolcreaterole or r.rolinherit)
          and r.rolconnlimit = coalesce($2::int, r.rolconnlimit)
-         and coalesce(r.rolvaliduntil, 'infinity') = 'infinity' as restricted
+         and coalesce(r.rolvaliduntil, 'infinity') = 'infinity'
+         and not exists (select from pg_catalog.pg_auth_members m where m.member = r.oid)
+         as restricted
      from pg_catalog.pg_roles r where r.rolname = $1`,
     [target.login, limits?.extensionConnectionLimit ?? null],
   );
@@ -281,6 +398,9 @@ async function fingerprint(client: pg.ClientBase, target: Target): Promise<strin
        ${sorted(`select pg_catalog.format('%s %s %s %s', a.grantor, a.grantee, a.privilege_type,
           a.is_grantable) from ns, pg_catalog.aclexplode(ns.nspacl) a`)},
        (select handoff.oid || ' ' || handoff.relowner from handoff),
+       ${sorted(`select c.relname::text from handoff
+          join pg_catalog.pg_index i on i.indrelid = handoff.oid
+          join pg_catalog.pg_class c on c.oid = i.indexrelid`)},
        ${sorted(`select pg_catalog.format('%s %s %s', a.grantee, a.privilege_type, a.is_grantable)
           from handoff, pg_catalog.aclexplode(handoff.relacl) a`)},
        ${sorted(`select pg_catalog.format('%s %s %s %s', att.attname, a.grantee, a.privilege_type,
@@ -334,11 +454,18 @@ async function assertRoleDefaults(
  */
 export async function provisionExtensionLogin(
   client: pg.ClientBase,
-  input: { name: string; password: string; limits: ExtensionLoginLimits; relayLogin: string },
+  input: {
+    name: string;
+    password: string;
+    limits: ExtensionLoginLimits;
+    relayLogin: string;
+  } & SchemaLockWait,
 ): Promise<ProvisionedExtensionLogin> {
   const { password, limits, relayLogin } = input;
   const target = await openTarget(client, input.name);
-  return withSchemaLock(client, target.schema, () =>
+  // The login's own migration holds the lock legitimately: wait for it, never end it.
+  const lock = { own: false, timeoutMs: input.schemaLockTimeoutMs };
+  return withSchemaLock(client, target, lock, () =>
     transaction(client, async () => {
       const login = id(target.login);
       const schema = id(target.schema);
@@ -389,7 +516,11 @@ export async function provisionExtensionLogin(
       const verifier = scramVerifier(password, randomBytes(16), SCRAM_ITERATIONS);
       try {
         await client.query(`alter role ${login} password ${literal(verifier)}`);
-      } catch {
+      } catch (error) {
+        // Connection loss and shutdown (classes 08 and 57) stay retryable plain errors. A pg
+        // error does not carry the statement, so the verifier stays out of it.
+        const code = (error as { code?: unknown }).code;
+        if (typeof code !== "string" || code.startsWith("08") || code.startsWith("57")) throw error;
         throw new ExtensionLoginError(
           "password",
           `Could not set the PostgreSQL password for extension ${target.name}`,
@@ -400,16 +531,26 @@ export async function provisionExtensionLogin(
 
       // PUBLIC has no CONNECT. Without the grant option PostgreSQL only warns, so check.
       await client.query(`grant connect on database ${id(target.database)} to ${login}`);
-      const { rows: connect } = await client.query(
-        `select from pg_catalog.pg_database d, pg_catalog.aclexplode(d.datacl) a
-         where d.datname = pg_catalog.current_database() and a.grantee = $1::oid
-           and a.privilege_type = 'CONNECT'`,
+      const { rows: connect } = await client.query<{ grantor: string }>(
+        `select pg_catalog.pg_get_userbyid(a.grantor) as grantor
+         from pg_catalog.pg_database d, pg_catalog.aclexplode(d.datacl) a
+         where d.datname = pg_catalog.current_database() and a.grantee = $1::oid`,
         [role.oid],
       );
-      if (!connect.length) {
+      if (!connect.some((grant) => grant.grantor === target.provisioner)) {
         throw new ExtensionLoginError(
           "connect_grant",
           `${target.provisioner} cannot grant CONNECT on database ${target.database}; rerun docker/db-roles.sql`,
+        );
+      }
+      // The provisioner revokes its own grant on purge; another grantor's would block DROP ROLE.
+      const others = connect.filter((grant) => grant.grantor !== target.provisioner);
+      if (others.length) {
+        throw new ExtensionLoginError(
+          "connect_foreign",
+          `Extension login ${target.login} also holds database privileges granted by ${[
+            ...new Set(others.map((grant) => grant.grantor)),
+          ].join(", ")}; revoke them`,
         );
       }
 
@@ -437,14 +578,28 @@ export async function provisionExtensionLogin(
       const existing = await lookupHandoff(client, target.schema);
       if (existing && (existing.owner !== target.provisioner || !existing.plain)) throw foreign();
       try {
-        // An object that appears after an absent lookup is never adopted.
-        await client.query(createHandoffTable(table, existing !== undefined));
+        if (!existing) {
+          // Strict DDL: an object that appears after the lookup, or a relation that pre-empts an
+          // index name in the extension-owned schema, fails instead of being adopted or skipped.
+          await client.query(createHandoffTable(table, false, false));
+        } else {
+          const { rows: indexes } = await client.query<{ name: string }>(
+            `select c.relname as name from pg_catalog.pg_index i
+             join pg_catalog.pg_class c on c.oid = i.indexrelid where i.indrelid = $1::oid`,
+            [existing.oid],
+          );
+          const present = new Set(indexes.map((index) => index.name));
+          for (const name of HANDOFF_INDEX_NAMES.filter((name) => !present.has(name))) {
+            await client.query(createHandoffIndex(table, name, false));
+          }
+        }
       } catch (error) {
         const code = (error as { code?: string }).code;
         if (code === "42P07" || code === "42710") throw foreign();
         throw error;
       }
-      await client.query(`revoke all on table ${table} from public, ${login}`);
+      // Revoked from the relay too, so no extra privilege (from a converted table) survives.
+      await client.query(`revoke all on table ${table} from public, ${login}, ${relay}`);
       await client.query(`grant insert (id, envelope) on table ${table} to ${login}`);
       await client.query(`grant select, delete on table ${table} to ${relay}`);
       await client.query(
@@ -514,50 +669,61 @@ async function disableRole(client: pg.ClientBase, target: Target) {
   });
 }
 
-/** Brings an extension's login to `disabled`: NOLOGIN, then its sessions end. The schema stays. */
+/**
+ * Brings an extension's login to `disabled`: NOLOGIN, then its sessions end. The schema stays.
+ * Role-level only, so it takes no schema lock (the login could hold that one forever); the
+ * caller's extension lock serializes it. Ending the sessions releases any lock they held.
+ */
 export async function disableExtensionLogin(
   client: pg.ClientBase,
   input: { name: string },
 ): Promise<DisabledExtensionLogin> {
   const target = await openTarget(client, input.name);
-  return withSchemaLock(client, target.schema, async () => {
-    const role = await disableRole(client, target);
-    if (!role) return { login: target.login, present: false, changed: false, terminated: 0 };
-    const terminated = await terminateSessions(client, target, role.oid);
-    return { login: target.login, present: true, changed: role.changed, terminated };
-  });
+  const role = await disableRole(client, target);
+  if (!role) return { login: target.login, present: false, changed: false, terminated: 0 };
+  const terminated = await terminateSessions(client, target, role.oid);
+  return { login: target.login, present: true, changed: role.changed, terminated };
 }
 
 /**
  * Removes an extension's login and data. The caller has verified the durable purge confirmation.
- * Order: disable and end sessions; settle (owed handoff rows mean `settling`, nothing dropped);
- * refuse objects owned outside the schema; then, as the login, `DROP SCHEMA … CASCADE` and
- * `DROP OWNED BY`; as the provisioner, revoke its CONNECT grant and `DROP ROLE`. The drops run
- * in one transaction, so a refused `DROP ROLE` leaves the schema in place.
+ * Order: disable and end sessions (before the schema lock, as in disable); then under the
+ * schema lock settle (owed handoff rows mean `settling`, nothing dropped); refuse objects owned
+ * outside the schema; then, as the login, `DROP SCHEMA … CASCADE` and `DROP OWNED BY`; as the
+ * provisioner, revoke its CONNECT grant and `DROP ROLE`. The drops run in one transaction, so a
+ * refused `DROP ROLE` leaves the schema in place.
  */
 export async function purgeExtensionLogin(
   client: pg.ClientBase,
-  input: { name: string },
+  input: { name: string } & SchemaLockWait,
 ): Promise<PurgedExtensionLogin> {
   const target = await openTarget(client, input.name);
   const { login, schema } = target;
-  return withSchemaLock(client, schema, async () => {
-    const role = await disableRole(client, target);
-    if (!role) {
-      const namespace = await lookupSchema(client, schema);
-      if (!namespace) return { outcome: "absent", login, schema };
-      throw new ExtensionLoginError(
-        "schema_owner",
-        `Extension schema ${schema} belongs to ${namespace.owner}, and ${login} does not exist`,
-      );
-    }
-    await terminateSessions(client, target, role.oid);
-    return transaction(client, async (): Promise<PurgedExtensionLogin> => {
+  const role = await disableRole(client, target);
+  if (!role) {
+    const namespace = await lookupSchema(client, schema);
+    if (!namespace) return { outcome: "absent", login, schema };
+    throw new ExtensionLoginError(
+      "schema_owner",
+      `Extension schema ${schema} belongs to ${namespace.owner}, and ${login} does not exist`,
+    );
+  }
+  await terminateSessions(client, target, role.oid);
+  // The login can no longer connect, so a holder of its own lock is a leftover: end it too.
+  const lock = { own: true, timeoutMs: input.schemaLockTimeoutMs };
+  return withSchemaLock(client, target, lock, () =>
+    transaction(client, async (): Promise<PurgedExtensionLogin> => {
       const namespace = await lookupSchema(client, schema);
       if (namespace && namespace.owner !== login) {
         throw new ExtensionLoginError(
           "schema_owner",
           `Extension schema ${schema} belongs to ${namespace.owner}, not ${login}`,
+        );
+      }
+      // The login may have revoked the provisioner's USAGE as its grantor; the count needs it.
+      if (namespace) {
+        await asLogin(client, target, () =>
+          client.query(`grant usage on schema ${id(schema)} to ${id(target.provisioner)}`),
         );
       }
       // Only the provisioner's table holds owed effects; the relay never claims from another.
@@ -615,6 +781,6 @@ export async function purgeExtensionLogin(
         );
       }
       return { outcome: "purged", login, schema };
-    });
-  });
+    }),
+  );
 }

@@ -70,8 +70,11 @@ describe("extension login provisioner operations (PostgreSQL 17, no superuser)",
     }
   }
 
-  const provision = (name: string, password = `${name}-password`) =>
-    provisionExtensionLogin(provisioner, { name, password, limits, relayLogin });
+  const provision = (
+    name: string,
+    password = `${name}-password`,
+    wait: { schemaLockTimeoutMs?: number } = {},
+  ) => provisionExtensionLogin(provisioner, { name, password, limits, relayLogin, ...wait });
   const loginOf = (name: string) => extensionLoginName(database, name);
 
   async function rejection(promise: Promise<unknown>): Promise<ExtensionLoginError> {
@@ -234,6 +237,10 @@ describe("extension login provisioner operations (PostgreSQL 17, no superuser)",
   it("re-asserts the verifier, attributes, defaults and grants an extension or operator changed", async () => {
     await provision("alpha");
     const login = loginOf("alpha");
+    await provisioner.query(
+      `alter role ${pg.escapeIdentifier(login)} createrole inherit connection limit 50;
+       grant update (envelope), insert on plugin_alpha.${handoff} to capybara_runtime`,
+    );
     const extension = await connect(login, "alpha-password");
     // as schema owner and grantor, the extension revokes the provisioner's and the relay's grants
     await extension.query(`revoke usage, create on schema plugin_alpha from capybara_provisioner;
@@ -243,12 +250,20 @@ describe("extension login provisioner operations (PostgreSQL 17, no superuser)",
       alter role current_user in database ${pg.escapeIdentifier(database)} set idle_in_transaction_session_timeout = 0`);
     await extension.query(`alter role current_user password 'chosen-by-extension'`);
     await extension.end();
-    await provisioner.query(
-      `alter role ${pg.escapeIdentifier(login)} createrole inherit connection limit 50`,
-    );
 
     const restored = await provision("alpha", "alpha-rotated");
     expect(restored).toMatchObject({ created: false, changed: true });
+    // extra relay privileges (a converted table's, say) do not survive
+    expect(
+      (
+        await admin.query(
+          `select has_column_privilege('capybara_runtime', $1, 'envelope', 'UPDATE') as envelope,
+             has_table_privilege('capybara_runtime', $1, 'INSERT') as insert,
+             has_column_privilege('capybara_runtime', $1, 'attempts', 'UPDATE') as attempts`,
+          [`plugin_alpha.${handoff}`],
+        )
+      ).rows,
+    ).toEqual([{ envelope: false, insert: false, attempts: true }]);
     const state = await roleState(login);
     expect(state).toMatchObject({ rolcreaterole: false, rolinherit: false, rolconnlimit: 4 });
     expect(state?.defaults).toEqual([
@@ -282,6 +297,14 @@ describe("extension login provisioner operations (PostgreSQL 17, no superuser)",
     await provision("alpha", "alpha-rotated");
     const login = loginOf("alpha");
     const idle = await connect(login, "alpha-rotated");
+    // objects named like the catalog ones cannot capture calls made while acting as the login
+    await idle.query(`create view plugin_alpha.pg_stat_activity as
+        select 0 as pid, 0::oid as usesysid where false;
+      create function plugin_alpha.pg_terminate_backend(integer, bigint) returns boolean
+        language sql as 'select false';
+      create function plugin_alpha.pg_backend_pid() returns integer language sql as 'select 0'`);
+    // the schema migration lock needs no privilege; the login holds its own on an idle session
+    await idle.query("select pg_advisory_lock(hashtext('capybara-migrate:plugin_alpha'))");
     expect(await sessions(login)).toBe(1);
     // a SET-only membership does not allow terminating the login's sessions directly
     await expect(
@@ -316,10 +339,54 @@ describe("extension login provisioner operations (PostgreSQL 17, no superuser)",
       terminated: 0,
     });
 
-    // re-enabling restores LOGIN
-    expect(await provision("alpha", "alpha-rotated")).toMatchObject({ changed: true });
+    // re-enabling restores LOGIN; the terminated session released the schema lock
+    expect(await provision("alpha", "alpha-rotated", { schemaLockTimeoutMs: 1000 })).toMatchObject({
+      changed: true,
+    });
     const back = await connect(login, "alpha-rotated");
+    await back.query(`drop view plugin_alpha.pg_stat_activity;
+      drop function plugin_alpha.pg_terminate_backend(integer, bigint);
+      drop function plugin_alpha.pg_backend_pid()`);
     await back.end();
+  });
+
+  it("ends foreign holders of the schema migration lock and reports other holders as busy", async () => {
+    await provision("beta");
+    await provision("kappa");
+    const key = "select pg_advisory_lock(hashtext('capybara-migrate:plugin_kappa'))";
+    const wait = { schemaLockTimeoutMs: 500 };
+
+    // another extension's login holding this key misbehaves: its session ends
+    const foreign = await connect(loginOf("beta"), "beta-password");
+    await foreign.query(key);
+    expect(await provision("kappa", undefined, wait)).toMatchObject({ created: false });
+    await expect(foreign.query("select 1")).rejects.toThrow();
+    expect(await sessions(loginOf("beta"))).toBe(0);
+
+    // the login's own migration is legitimate during provision: busy, retry later
+    const own = await connect(loginOf("kappa"), "kappa-password");
+    await own.query(key);
+    const ownBusy = await rejection(provision("kappa", undefined, wait));
+    expect(ownBusy).toMatchObject({ code: "schema_lock_busy", retryable: true });
+    expect(ownBusy.message).toContain(loginOf("kappa"));
+    await own.query("select pg_advisory_unlock(hashtext('capybara-migrate:plugin_kappa'))");
+
+    // a role the provisioner does not administer (the kernel's migrator, say) is never ended
+    const runtime = await connect("capybara_runtime");
+    await runtime.query(key);
+    const busy = await rejection(provision("kappa", undefined, wait));
+    expect(busy).toMatchObject({ code: "schema_lock_busy", retryable: true });
+    expect(busy.message).toContain("capybara_runtime");
+    expect(await sessions("capybara_runtime")).toBeGreaterThan(0);
+    await runtime.query("select pg_advisory_unlock(hashtext('capybara-migrate:plugin_kappa'))");
+    expect(await provision("kappa", undefined, wait)).toMatchObject({ changed: false });
+
+    // purge disables and ends the login's own sessions first, so its lock holder goes too
+    await own.query(key);
+    expect(await purgeExtensionLogin(provisioner, { name: "kappa", ...wait })).toMatchObject({
+      outcome: "purged",
+    });
+    await Promise.all([own.end().catch(() => {}), runtime.end()]);
   });
 
   it("refuses a foreign handoff table in the way and recreates a dropped one", async () => {
@@ -345,6 +412,31 @@ describe("extension login provisioner operations (PostgreSQL 17, no superuser)",
     await expect(extension.query(`delete from plugin_beta.${handoff}`)).rejects.toThrow(
       "permission denied",
     );
+
+    // index names can be pre-empted in the extension-owned schema: when verifying a table
+    await extension.query(`drop index plugin_beta._capybara_effect_due;
+      create table plugin_beta._capybara_effect_due (id int)`);
+    expect((await rejection(provision("beta"))).code).toBe("handoff");
+    await extension.query("drop table plugin_beta._capybara_effect_due");
+    expect(await provision("beta")).toMatchObject({ changed: true });
+    // and when creating one
+    await admin.query(`delete from plugin_beta.${handoff}`);
+    await extension.query(`drop table plugin_beta.${handoff};
+      create table plugin_beta._capybara_effect_key (id int)`);
+    expect((await rejection(provision("beta"))).code).toBe("handoff");
+    await extension.query("drop table plugin_beta._capybara_effect_key");
+    expect(await provision("beta")).toMatchObject({ changed: true });
+    const { rows: indexes } = await admin.query(
+      `select c.relname from pg_index i join pg_class c on c.oid = i.indexrelid
+       where i.indrelid = $1::regclass order by 1`,
+      [`plugin_beta.${handoff}`],
+    );
+    expect(indexes.map((row) => row.relname)).toEqual([
+      "_capybara_effect_due",
+      "_capybara_effect_handoff_pkey",
+      "_capybara_effect_key",
+      "_capybara_effect_parked",
+    ]);
     await extension.end();
   });
 
@@ -391,6 +483,14 @@ describe("extension login provisioner operations (PostgreSQL 17, no superuser)",
       await admin.query(`alter role ${id} nocreatedb`);
     }
     await expect(provision("gamma")).resolves.toMatchObject({ created: false });
+    // a login is a member of no role
+    await admin.query(`create role probe_group nologin; grant probe_group to ${id}`);
+    try {
+      expect((await rejection(provision("gamma"))).code).toBe("role_attributes");
+    } finally {
+      await admin.query("drop role probe_group");
+    }
+    await expect(provision("gamma")).resolves.toMatchObject({ changed: false });
 
     // a schema that belongs to another role; the refusal rolls the whole run back
     await admin.query("create schema plugin_iota");
@@ -465,8 +565,10 @@ describe("extension login provisioner operations (PostgreSQL 17, no superuser)",
     const extension = await connect(login, "zeta-password");
     await extension.query(`create table plugin_zeta.data (id int);
       insert into plugin_zeta.data values (1);
-      insert into plugin_zeta.${handoff} (id, envelope) values (gen_random_uuid(), '${envelope}')`);
+      insert into plugin_zeta.${handoff} (id, envelope) values (gen_random_uuid(), '${envelope}');
+      revoke usage, create on schema plugin_zeta from capybara_provisioner`);
 
+    // the provisioner's revoked USAGE is re-asserted before the settle count
     const settling = await purgeExtensionLogin(provisioner, { name: "zeta" });
     expect(settling).toEqual({ outcome: "settling", login, schema: "plugin_zeta", owedRows: 1 });
     // nothing dropped, but the login is disabled and its sessions ended
@@ -535,6 +637,8 @@ describe("extension login provisioner operations (PostgreSQL 17, no superuser)",
     // a grant the provisioner did not make and cannot revoke
     await admin.query(`grant connect on database ${pg.escapeIdentifier(database)} to ${login}`);
     try {
+      // provisioning surfaces the foreign grant before a purge would trip over it
+      expect((await rejection(provision("theta"))).code).toBe("connect_foreign");
       const error = await rejection(purgeExtensionLogin(provisioner, { name: "theta" }));
       expect(error.code).toBe("role_dependencies");
       expect(
