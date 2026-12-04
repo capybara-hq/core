@@ -62,6 +62,10 @@ defineExtension({
 
 ### 2.2 Two kinds of capability: pass-through and brokered by the kernel
 
+This section describes the original contract. In the [extension permission model](2026-12-04-extension-permission-model-design.md),
+the kernel brokers every point, the SDK removes `ctx.extensionPoints.get` and `list`, and
+`requires` controls startup ordering only.
+
 | Kind | Examples | How the consumer uses it | Reason |
 |---|---|---|---|
 | **Pass-through** | `directory@1`, `channel@1`, `identity-source@1` | `ctx.extensionPoints.get` / `list` returns the implementation directly | No need for unified platform governance |

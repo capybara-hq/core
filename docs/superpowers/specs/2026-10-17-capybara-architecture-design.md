@@ -164,7 +164,7 @@ export default defineExtension({
 | `ctx.lock` | Distributed lock (including leader election) |
 | `ctx.secrets` | Encrypted credentials isolated per org |
 | `ctx.config` | This plugin's deployment-level config (validated against the schema; `hot` fields read the new value) |
-| `ctx.extensionPoints` | Consume the pass-through capabilities declared in the manifest (adjusted 2026-10-19) |
+| `ctx.extensionPoints` | Original pass-through SDK. The [extension permission model](2026-12-04-extension-permission-model-design.md) removes direct lookup and brokers every point through the kernel. |
 | `ctx.storage` | Object storage; keys are automatically prefixed `plugins/<plugin name>/<orgId>/`; supports presigned URLs (adjusted 2026-10-19) |
 | `ctx.models` | Call models by purpose (chat, embedding), with unified metering and audit in the kernel; the interface is settled and is implemented with the first consumer (adjusted 2026-10-19) |
 | `ctx.http` | Register routes under `/plugins/<name>/*` |

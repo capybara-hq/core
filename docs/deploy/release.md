@@ -304,23 +304,31 @@ Run the [host preflight](README.md#host-preflight) before scheduling the isolati
 
 #### Permission-model rollout after implementation
 
-The [2026-12-04 design](../superpowers/specs/2026-12-04-extension-permission-model-design.md)
-defines the next admission model. Use these gates when the corresponding release ships.
+Use the [2026-12-04 permission model](../superpowers/specs/2026-12-04-extension-permission-model-design.md)
+when the enforcing release ships.
 
-- Inventory installed and bootstrap revisions, including extra-manifest, local and direct npm
-  sources. Show their declared purposes, org scope, provenance and isolated fit in import and
-  upgrade review. Record explicit revision-bound full-access approvals for capabilities without
-  an isolated contract. Required bootstrap approvals can be recorded in one offline rollout
-  batch with each privilege visible.
-- Publishers follow the same admission rule. Provenance can establish continuity of ordinary
-  grants and does not confer execution privilege. In `pin-only` mode, verify the bytes and show
-  the lack of publisher proof. Review a new revision when continuity is unavailable.
-- Check the supervisor before moving traffic to compatible isolated revisions. Check required
-  providers and fail-closed policy on every serving role. Preserve exact grants, revocations and
-  execution boundaries on rollback and keep the performance benchmark advisory.
-- Include an upgrade note that identifies the admission break introduced in rc.166, the affected
-  sources, the supervisor dependency for isolated code, and the operator's review and migration
-  steps. [Changelog issue](https://github.com/capybara-hq/core/issues/1372)
+- From the new image against shared PostgreSQL, run one-shot `capybara bootstrap review` and
+  `capybara bootstrap approve --review-hash <hash>` before serving rollout, in the init stage
+  with migrate. Review declared purposes, org scope, provenance and isolated fit. Inventory
+  lists legacy revisions pending **Republish with purposes**. First start uses this same CLI
+  init. If approval is missing, startup prints the exact batch hash and approve command.
+- Publish preseedable hashes for reviewed shipped batches and host profiles in the release notes.
+  Use `capybara bootstrap review --print-review` for the deployment's exact
+  `bootstrap.approvedReviews` entry. An operator who deliberately configures that hash records
+  consent as **operator (config)** in audit. Shipped pins provide content and review inputs.
+- Verify the supervisor before moving traffic to isolated revisions. A deliberately
+  non-isolated host needs a grant covering `host.no-isolation` for each in-process revision.
+  A configured but failing supervisor fails closed. Drain to isolation and retire the host
+  exception once the supervisor can serve the revision.
+- Publish provenance as evidence. Same verified publisher can continue a live full-access
+  decision only for the same realm with a subset of forcing keys and otherwise eligible
+  permissions and bilingual purposes. `pin-only` verifies bytes and requires fresh approval
+  on upgrades without publisher continuity.
+- Fence old binaries before enforcing revision grants and making legacy snapshots unusable.
+  Use a rehearsed grant-aware rollback image with exact revision grants. Check required
+  providers and fail-closed policy on every serving role. Keep performance benchmarks advisory.
+- Refer operators on the first admission model to the separate
+  [rc.166 changelog workstream](https://github.com/capybara-hq/core/issues/1372).
 
 ### The compose image tag
 

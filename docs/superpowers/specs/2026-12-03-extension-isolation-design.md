@@ -64,9 +64,12 @@ The [2026-12-04 permission model](2026-12-04-extension-permission-model-design.m
 source-based execution selection. Every revision follows the same purpose-backed approval
 review. An isolation-compatible capability always runs through isolation. A server or browser
 capability beyond that contract requires explicit, audited full access for the applicable realm
-and exact revision. An unavailable supervisor leaves isolated code unavailable. Publisher proof
-is review evidence and can substantiate continuity of ordinary permission grants. The operator
-confirms the exact bootstrap revisions before activation, with an offline record.
+and exact revision. A host configured without isolation needs explicit approval of the kernel's
+`host.no-isolation` reason. A configured but failing supervisor fails closed. Once the supervisor
+can serve the revision, drain to isolation and retire the host exception. Publisher proof is
+review evidence. It can substantiate grant continuity for the same publisher, with additional
+realm and forcing-key checks for full access. The operator confirms the exact bootstrap batch
+against shared PostgreSQL from the new image, with a deployment-approved offline review hash.
 
 Org uploads remain declarative-only. Only vetted built-in fixtures may bypass production
 admission in test harnesses.
@@ -83,7 +86,8 @@ and a PostgreSQL endpoint restricted to that extension are reachable. PostgreSQL
 socket or fixed local tunnel that cannot route arbitrary traffic. Deny all other raw egress,
 including DNS and loopback services. `ctx.net` is the sole outbound request API. Enforce the declared
 destination or org endpoint policy, redirects, TLS and private-address rules at the kernel broker.
-Refuse activation on deployments without the required OS isolation. A subprocess on its own,
+Refuse isolated activation when the required OS isolation is unavailable. Apply the reviewed
+host exception only when the host is configured without isolation. A subprocess on its own,
 `worker_threads`, `vm` and the Node permission model do not establish this boundary.
 
 Bind the private channel to the supervisor's extension, package digest, generation and serving
@@ -408,7 +412,7 @@ identity and SHA-512. It records no verified publisher. The current selector can
 official install for that absence. Correct it in the
 [permission-model rework](2026-12-04-extension-permission-model-design.md#defects-included-in-the-rework).
 Under that design, the digest-matched revision goes through common review, and requires fresh
-ordinary approval when publisher continuity is unavailable. Publisher evidence grants no
+approval when publisher continuity is unavailable. Publisher evidence grants no
 execution privilege. Offline bootstrap keeps using reviewed pins and approvals, with online
 verification at pin authoring.
 
