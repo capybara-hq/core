@@ -41,7 +41,11 @@ import {
   type UninstallPreview,
   type UninstallReport,
 } from "./plugin-install.js";
-import { CatalogRequestsService, type CatalogRequestView } from "./requests.service.js";
+import {
+  CatalogRequestsService,
+  type CatalogRequestView,
+  type OrgDecisionResult,
+} from "./requests.service.js";
 
 const TemplateConnectorBody = OrgTemplateConnectorSchema;
 
@@ -393,18 +397,17 @@ export class OrgCatalogController {
     @CurrentOrg() org: OrgContext,
     @Param("id") id: string,
     @ZBody(CatalogDecideBody) body: z.infer<typeof DecideBody>,
-  ): Promise<{ request: CatalogRequestView }> {
+  ): Promise<OrgDecisionResult> {
     const p = requireUser(principal);
     const tokenId = patTokenId(p);
-    return {
-      request: await this.requests.decideOrg(
-        org.orgId,
-        p.account.id,
-        id,
-        body,
-        tokenId !== undefined ? { actorTokenId: tokenId } : {},
-      ),
-    };
+    // `notice: "needs_another_switch"`: the switch is on, the member's item needs another one
+    return this.requests.decideOrg(
+      org.orgId,
+      p.account.id,
+      id,
+      body,
+      tokenId !== undefined ? { actorTokenId: tokenId } : {},
+    );
   }
 
   /** The requester dismisses a decided request from the inbox -> 204. */

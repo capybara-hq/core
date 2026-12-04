@@ -72,17 +72,33 @@ export const sameTarget = (a: EnableTarget, b: EnableTarget): boolean =>
  * the member pointed at (equal to `target` when the subject is its own switch; legacy rows have
  * none and count as their target); `bundle`, the plugin an extension or component target needs
  * on (switching that plugin off makes the request stale); `cancelReason`, set when a switch change
- * cancelled the pending request; `followers`, other members who asked for the same switch (they
- * get the decision notice too); `dismissedBy`, the followers who dismissed that notice.
+ * cancelled the pending request; `followers`, other members who asked for the same switch, each
+ * with their own subject and, once settled, their own outcome (they get their own notice);
+ * `dismissedBy`, the followers who dismissed that notice.
  */
 export interface EnableRequestDetail {
   target: EnableTarget;
   subject?: EnableTarget;
   bundle?: string | null;
   cancelReason?: "target_changed";
-  followers?: string[];
+  followers?: EnableFollower[];
   dismissedBy?: string[];
 }
+
+/** Another member who asked for the same switch, with what they pointed at. */
+export interface EnableFollower {
+  accountId: string;
+  subject: EnableTarget;
+  /** Set when the request is settled: whether their own subject is usable now. */
+  outcome?: "approved" | "target_changed";
+}
+
+const asTarget = (t: unknown): EnableTarget | undefined => {
+  const x = t as Partial<EnableTarget> | null | undefined;
+  return x && typeof x.id === "string" && ENABLE_TARGET_KINDS.includes(x.kind as never)
+    ? { kind: x.kind as EnableTarget["kind"], id: x.id }
+    : undefined;
+};
 
 /** Reads an `enable` request's detail; null when it carries no valid target. */
 export function readEnableDetail(detail: unknown): EnableRequestDetail | null {
@@ -97,5 +113,21 @@ export function readEnableDetail(detail: unknown): EnableRequestDetail | null {
       : {}),
     bundle: typeof d.bundle === "string" ? d.bundle : null,
     ...(d.cancelReason === "target_changed" && { cancelReason: "target_changed" as const }),
+    followers: (Array.isArray(d.followers) ? d.followers : []).flatMap((f): EnableFollower[] => {
+      const subject = asTarget(f?.subject);
+      if (typeof f?.accountId !== "string" || subject === undefined) return [];
+      return [
+        {
+          accountId: f.accountId,
+          subject,
+          ...((f.outcome === "approved" || f.outcome === "target_changed") && {
+            outcome: f.outcome,
+          }),
+        },
+      ];
+    }),
+    dismissedBy: Array.isArray(d.dismissedBy)
+      ? d.dismissedBy.filter((a): a is string => typeof a === "string")
+      : [],
   };
 }

@@ -6334,6 +6334,7 @@
       "approve": "Approve",
       "reject": "Reject",
       "approved": "Catalog request approved",
+      "needsAnotherSwitch": "Turned on. The member's item still needs another switch; they can ask for it.",
       "rejected": "Catalog request rejected",
       "openItem": "Open item"
     },

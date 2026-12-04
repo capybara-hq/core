@@ -1573,8 +1573,13 @@ export const uninstallPlugin = (orgId: string, installId: string) =>
     method: "DELETE",
   });
 
+/**
+ * An org admin decides a member's request. `notice: "needs_another_switch"`: approving turned the
+ * requested switch on, but the member's item still needs another switch (the request was
+ * cancelled so the member asks for it).
+ */
 export const decideOrgRequest = (orgId: string, id: string, decision: RequestDecision) =>
-  apiFetch<{ request: CatalogRequest }>(
+  apiFetch<{ request: CatalogRequest; notice: "needs_another_switch" | null }>(
     `${org(orgId)}/catalog-requests/${enc(id)}/decide`,
     post(decision),
   );

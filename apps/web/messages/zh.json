@@ -6322,6 +6322,7 @@
       "approve": "批准",
       "reject": "拒绝",
       "approved": "已批准平台目录申请",
+      "needsAnotherSwitch": "已启用。成员要用的内容还需要另一个开关，成员可以再申请。",
       "rejected": "已拒绝平台目录申请",
       "openItem": "查看条目"
     },

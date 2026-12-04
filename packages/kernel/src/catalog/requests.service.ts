@@ -13,6 +13,7 @@ import { readOrgMarketplaceBrowse } from "../identity/settings.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
@@ -35,7 +36,13 @@ import { CatalogScopeService } from "./catalog-scope.service.js";
 import { ComponentScopeService } from "./component-scope.service.js";
 import { loadComponents } from "./component-state.js";
 import { type EnableDecision, withEnableDecision } from "./enable-decision.js";
-import { type ModelListing, modelListingOf, resolveSubject } from "./enable-requests.js";
+import {
+  type EnableLive,
+  modelListingOf,
+  resolveSubject,
+  resolveSubjects,
+  settleRequestRows,
+} from "./enable-requests.js";
 import {
   decodeModelId,
   type EnableRequestDetail,
@@ -164,6 +171,16 @@ export interface EnableRequestView {
 export interface EnableRequestInput {
   subject: EnableTarget;
   note?: string | undefined;
+}
+
+/**
+ * An org admin's decision: the request, and `needs_another_switch` when approving turned the
+ * requested switch on but the member's item still needs another switch (the request is then
+ * cancelled so the member asks for it).
+ */
+export interface OrgDecisionResult {
+  request: CatalogRequestView;
+  notice: "needs_another_switch" | null;
 }
 
 /** A decision: approve, or reject with an optional reason the requester sees. */
@@ -560,16 +577,34 @@ export class CatalogRequestsService {
     if (!resolved.ok) throw resolved.error;
     await this.assertTargetLive(orgId, actor, resolved.target);
     const { id, created } = await this.writeEnableRequest(orgId, actor, isAdmin, input, live, opts);
-    return { request: redactFor(await this.view(id), actor), created };
+    return { request: await this.viewFor(id, actor), created };
   }
 
-  /** What the providers list for the org, read once when a subject is a model. */
-  private async liveFor(
-    orgId: string,
-    subjects: readonly EnableTarget[],
-  ): Promise<{ models?: ModelListing }> {
-    if (!subjects.some((s) => s.kind === "model")) return {};
-    return { models: modelListingOf(await this.providers.catalog(orgId)) };
+  /**
+   * What the providers list, read once when a subject is a model: for the org (its enabled
+   * providers), and the platform's view (a provider off in the org: its model names).
+   */
+  private async liveFor(orgId: string, subjects: readonly EnableTarget[]): Promise<EnableLive> {
+    const loaded = this.loadedExtensions();
+    if (!subjects.some((s) => s.kind === "model")) return { loaded };
+    const [org, platform] = await Promise.all([
+      this.providers.catalog(orgId),
+      this.providers.listWithStatus(),
+    ]);
+    return { models: modelListingOf(org), platformModels: modelListingOf(platform), loaded };
+  }
+
+  /** The extensions loaded on this replica (a config-declared one has no install row). */
+  private loadedExtensions(): ReadonlySet<string> {
+    return new Set(this.extensions.manifests().map((m) => m.name));
+  }
+
+  /** One request as `viewer` reads it ({@link personalize}). */
+  private async viewFor(id: string, viewer: string): Promise<CatalogRequestView> {
+    const row = await this.baseQuery().where("r.id", "=", id).executeTakeFirst();
+    if (!row) throw requestNotFound();
+    const [view] = await this.toViews([row]);
+    return personalize(view as CatalogRequestView, viewer, row.detail);
   }
 
   /**
@@ -602,7 +637,7 @@ export class CatalogRequestsService {
     actor: string,
     isAdmin: boolean,
     input: EnableRequestInput,
-    live: { models?: ModelListing },
+    live: EnableLive,
     opts: RequestActorOpts,
   ): Promise<{ id: string; created: boolean }> {
     const t = this.db;
@@ -611,9 +646,11 @@ export class CatalogRequestsService {
     const resolved = await resolveSubject(t, orgId, input.subject, isAdmin, live);
     if (!resolved.ok) throw resolved.error;
     const { target, bundle } = resolved;
+    // a model whose provider list cannot be read is recorded as the provider extension
+    const subject = resolved.subject ?? input.subject;
     const existing = await t
       .selectFrom("catalog_requests")
-      .select(["id", "requested_by"])
+      .select(["id", "requested_by", "detail"])
       .where("org_id", "=", orgId)
       .where("kind", "=", "enable")
       .where("status", "=", "pending")
@@ -624,20 +661,21 @@ export class CatalogRequestsService {
     if (existing) {
       // another member asking for the same switch follows the request (deduped): the decision
       // or a cancellation reaches them in the inbox too
-      if (existing.requested_by !== actor) {
+      // (row locked above); each follower keeps their own subject, judged on its own at settlement
+      const followers = readEnableDetail(existing.detail)?.followers ?? [];
+      if (existing.requested_by !== actor && !followers.some((f) => f.accountId === actor)) {
+        const raw = (existing.detail ?? {}) as Record<string, unknown>;
+        const next = { ...raw, followers: [...followers, { accountId: actor, subject }] };
         await t
           .updateTable("catalog_requests")
-          .set({
-            detail: sql`jsonb_set(detail, '{followers}', coalesce(detail -> 'followers', '[]'::jsonb) || to_jsonb(${actor}::text))`,
-          })
+          .set({ detail: JSON.stringify(next) })
           .where("id", "=", existing.id)
           .where("org_id", "=", orgId)
-          .where(sql<boolean>`NOT coalesce(detail -> 'followers', '[]'::jsonb) ? ${actor}`)
           .execute();
       }
       return { id: existing.id, created: false };
     }
-    const detail: EnableRequestDetail = { target, subject: input.subject, bundle };
+    const detail: EnableRequestDetail = { target, subject, bundle };
     const id = randomUUID();
     try {
       await t
@@ -664,7 +702,7 @@ export class CatalogRequestsService {
       orgId,
       action: "catalog.requested",
       target: id,
-      detail: { kind: "enable", target, subject: input.subject, ...opts.auditDetail },
+      detail: { kind: "enable", target, subject, ...opts.auditDetail },
     });
     return { id, created: true };
   }
@@ -802,7 +840,7 @@ export class CatalogRequestsService {
     requestId: string,
     decision: CatalogDecision,
     opts: RequestActorOpts = {},
-  ): Promise<CatalogRequestView> {
+  ): Promise<OrgDecisionResult> {
     if (!UUID_RE.test(requestId)) throw requestNotFound();
     if (decision.approve) {
       const detail = await this.pendingOrgRequest(orgId, actor, requestId);
@@ -810,7 +848,7 @@ export class CatalogRequestsService {
       if (detail !== null) return this.approveEnable(orgId, actor, requestId, detail, opts);
     }
     await this.writeDecision(requestId, actor, decision, opts, { orgId });
-    return this.view(requestId);
+    return { request: await this.view(requestId), notice: null };
   }
 
   /**
@@ -830,7 +868,7 @@ export class CatalogRequestsService {
     requestId: string,
     detail: EnableRequestDetail,
     opts: RequestActorOpts,
-  ): Promise<CatalogRequestView> {
+  ): Promise<OrgDecisionResult> {
     const subject = detail.subject ?? detail.target;
     const live = await this.liveFor(orgId, [subject]);
     const resolved = await resolveSubject(this.db, orgId, subject, true, live);
@@ -842,16 +880,32 @@ export class CatalogRequestsService {
         actor,
         actorTokenId: opts.actorTokenId,
         auditDetail: { requestId, ...opts.auditDetail },
-        approved: false,
       };
       await withEnableDecision(d, () =>
         this.applyEnable(orgId, actor, requestId, detail.target, opts),
       );
-      if (d.approved) return this.view(requestId);
+      // the committed row says what the writer's transaction decided (a rolled-back write, e.g.
+      // a failed install, left it pending and threw)
+      const after = await this.db
+        .selectFrom("catalog_requests")
+        .select(["status", "detail"])
+        .where("id", "=", requestId)
+        .where("org_id", "=", orgId)
+        .executeTakeFirstOrThrow();
+      // decided by someone else meanwhile (this writer had nothing to write)
+      if (after.status !== "pending" && d.settled !== true) throw alreadyDecided();
+      if (after.status === "approved") {
+        return { request: await this.view(requestId), notice: null };
+      }
+      if (after.status === "cancelled") {
+        // the switch is on, but the member's item needs another switch now
+        return { request: await this.view(requestId), notice: "needs_another_switch" };
+      }
+      if (after.status !== "pending") throw alreadyDecided();
     }
-    const outcome = await this.finishEnable(orgId, actor, requestId, live, opts);
-    if (outcome !== null) throw enableStale(outcome);
-    return this.view(requestId);
+    const why = await this.finishEnable(orgId, actor, requestId, live, opts);
+    if (why !== null) throw enableStale(why);
+    return { request: await this.view(requestId), notice: null };
   }
 
   /**
@@ -940,13 +994,13 @@ export class CatalogRequestsService {
     orgId: string,
     actor: string,
     requestId: string,
-    live: { models?: ModelListing },
+    live: EnableLive,
     opts: RequestActorOpts,
   ): Promise<string | null> {
     await this.orgLock.lockAndAuthorize(orgId, actor, "catalog.decide");
     const row = await this.db
       .selectFrom("catalog_requests")
-      .select(["status", "detail", "item_id"])
+      .select(["id", "status", "detail", "item_id"])
       .where("id", "=", requestId)
       .where("org_id", "=", orgId)
       .where("kind", "=", "enable")
@@ -956,33 +1010,13 @@ export class CatalogRequestsService {
     if (row.status !== "pending") throw alreadyDecided();
     const detail = readEnableDetail(row.detail);
     if (detail === null) throw requestNotFound();
+    const outcomes = await settleRequestRows(this.db, orgId, [row], { kind: "final" }, () => ({
+      actor,
+      actorTokenId: opts.actorTokenId,
+      auditDetail: { requestId, ...opts.auditDetail },
+    }));
+    if (outcomes.get(requestId) === "approved") return null;
     const now = await resolveSubject(this.db, orgId, detail.subject ?? detail.target, true, live);
-    const approve = !now.ok && now.on === true;
-    await this.db
-      .updateTable("catalog_requests")
-      .set({
-        status: approve ? "approved" : "cancelled",
-        ...(!approve && { detail: sql`detail || '{"cancelReason":"target_changed"}'::jsonb` }),
-        decided_by: actor,
-        decided_at: sql<Date>`now()`,
-      })
-      .where("id", "=", requestId)
-      .where("org_id", "=", orgId)
-      .execute();
-    await audit(this.db, {
-      actorAccountId: actor,
-      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
-      orgId,
-      action: approve ? "catalog.request_decided" : "catalog.request_cancelled",
-      target: requestId,
-      detail: {
-        itemId: row.item_id,
-        kind: "enable",
-        ...(approve ? { decision: "approve" } : { reason: "target_changed" }),
-        ...opts.auditDetail,
-      },
-    });
-    if (approve) return null;
     return now.ok ? "another switch has to be turned on first" : now.error.message;
   }
 
@@ -1333,7 +1367,9 @@ export class CatalogRequestsService {
       .where("kind", "=", "enable")
       .where("status", "in", DECIDED_STATUSES)
       .where(decidedForRequester("status", "detail"))
-      .where(sql<boolean>`detail -> 'followers' ? ${accountId}`)
+      .where(
+        sql<boolean>`detail -> 'followers' @> jsonb_build_array(jsonb_build_object('accountId', ${accountId}::text))`,
+      )
       .where(sql<boolean>`NOT coalesce(detail -> 'dismissedBy', '[]'::jsonb) ? ${accountId}`)
       .executeTakeFirst();
     if (f.numUpdatedRows === 0n) throw requestNotFound();
@@ -1390,14 +1426,16 @@ export class CatalogRequestsService {
     // nothing reveals the item's name to the org; a setup request of a deleted agent too
     const ids = [...new Set(rows.flatMap((r) => (r.item_id !== null ? [r.item_id] : [])))];
     const seen = await itemsSeenBy(this.db, orgId, ids);
+    // an enable request whose subject or target the org can no longer see is left out too
+    const hidden = await this.hiddenEnable(rows);
     return this.toViews(
       rows.filter((r) =>
         r.kind === "connector_setup"
           ? r.agent_id !== null && r.agent_deleted_at === null
           : r.kind === "network_allowlist" ||
-            // an enable request for a switch other than a plugin names no item
-            (r.kind === "enable" && r.item_id === null) ||
-            (r.item_id !== null && seen.has(r.item_id)),
+            (r.kind === "enable"
+              ? !hidden.has(r.id) && (r.item_id === null || seen.has(r.item_id))
+              : r.item_id !== null && seen.has(r.item_id)),
       ),
     );
   }
@@ -1405,7 +1443,7 @@ export class CatalogRequestsService {
   /** The inbox: the account's decided requests in the org it has not dismissed, newest first. */
   async listDecidedForRequester(orgId: string, accountId: string): Promise<CatalogRequestView[]> {
     // the requester's own (the partial requester index: status among the decided ones), then the
-    // enable requests the account follows, redacted ({@link redactFor})
+    // enable requests the account follows, as that follower reads them ({@link personalize})
     const [own, followed] = await Promise.all([
       this.baseQuery()
         .where("r.org_id", "=", orgId)
@@ -1422,14 +1460,19 @@ export class CatalogRequestsService {
         .where("r.kind", "=", "enable")
         .where("r.status", "in", DECIDED_STATUSES)
         .where(decidedForRequester("r.status", "r.detail"))
-        .where(sql<boolean>`r.detail -> 'followers' ? ${accountId}`)
+        .where(
+          sql<boolean>`r.detail -> 'followers' @> jsonb_build_array(jsonb_build_object('accountId', ${accountId}::text))`,
+        )
         .where(sql<boolean>`NOT coalesce(r.detail -> 'dismissedBy', '[]'::jsonb) ? ${accountId}`)
         .orderBy("r.decided_at", "desc")
         .orderBy("r.id")
         .limit(CATALOG_REQUESTS_LIST_MAX)
         .execute(),
     ]);
-    const views = (await this.toViews([...own, ...followed])).map((v) => redactFor(v, accountId));
+    const rows = [...own, ...followed];
+    const views = (await this.toViews(rows)).map((v, i) =>
+      personalize(v, accountId, rows[i]?.detail),
+    );
     return views
       .sort((a, b) =>
         (b.decidedAt ?? "") < (a.decidedAt ?? "")
@@ -1492,12 +1535,56 @@ export class CatalogRequestsService {
   }
 
   /**
+   * The ids of `rows`' enable requests whose subject or target their org can no longer see (hidden
+   * by scope, unshared, removed, or a model the platform disabled), resolved set-based per org.
+   */
+  private async hiddenEnable(
+    rows: readonly { id: string; org_id: string; kind: CatalogRequestKind; detail: unknown }[],
+  ): Promise<Set<string>> {
+    const out = new Set<string>();
+    const byOrg = new Map<string, { id: string; things: EnableTarget[] }[]>();
+    for (const r of rows) {
+      if (r.kind !== "enable") continue;
+      const d = readEnableDetail(r.detail);
+      if (d === null) continue;
+      const list = byOrg.get(r.org_id) ?? [];
+      list.push({ id: r.id, things: [d.target, d.subject ?? d.target] });
+      byOrg.set(r.org_id, list);
+    }
+    for (const [orgId, list] of byOrg) {
+      const resolved = await withOrgScope(orgId, () =>
+        resolveSubjects(
+          this.db,
+          orgId,
+          list.flatMap((l) => l.things),
+          true,
+          { loaded: this.loadedExtensions() },
+        ),
+      );
+      for (const l of list) {
+        if (
+          l.things.some((t) => {
+            const r = resolved.get(targetKey(t));
+            return r !== undefined && !r.ok && NOT_FOUND_CODES.has(r.error.code);
+          })
+        ) {
+          out.add(l.id);
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
    * The names of the targets of `rows`' enable requests, by {@link targetKey}: a plugin's item
    * name and display name, a component's name (a connector template's display name), a
    * connector's name, an extension's name, a model's own name.
    */
   private async enableNames(rows: RequestRow[]): Promise<Map<string, EnableName>> {
     const out = new Map<string, EnableName>();
+    // never the name of a subject or target the request's org can no longer see
+    const hidden = await this.hiddenEnable(rows);
+    rows = rows.filter((r) => !hidden.has(r.id));
     const byKind = new Map<EnableTarget["kind"], Set<string>>();
     for (const r of rows) {
       if (r.kind !== "enable") continue;
@@ -1700,14 +1787,28 @@ function enableFields(
 /** The statuses a requester's inbox notice can have (the requester index's predicate). */
 const DECIDED_STATUSES: CatalogRequestStatus[] = ["approved", "rejected", "cancelled"];
 
+/** The codes a resolution answers when the org cannot see the subject (it is hidden). */
+const NOT_FOUND_CODES: ReadonlySet<string> = new Set([
+  "catalog.item_not_found",
+  "extension.not_found",
+  "component.not_found",
+  "connector.not_found",
+  "model.not_found",
+]);
+
 /**
- * A request as another member sees it (a follower of an enable request, or the member a duplicate
- * ask returns it to): what it asks for and its state, never the requester, their note or the
- * decider. The requester sees it whole.
+ * A request as `viewer` reads it. The requester sees it whole. Another member (a follower of an
+ * enable request, or the member a duplicate ask returns it to) never sees the requester, their
+ * note, the reason or the decider; a follower sees their own subject and, once settled, their
+ * own outcome (approved, or cancelled with `target_changed`), never the requester's.
  */
-export function redactFor(view: CatalogRequestView, viewer: string): CatalogRequestView {
+export function personalize(
+  view: CatalogRequestView,
+  viewer: string,
+  detail: unknown,
+): CatalogRequestView {
   if (view.requestedBy === viewer) return view;
-  return {
+  const redacted: CatalogRequestView = {
     ...view,
     requestedBy: null,
     requestedByName: null,
@@ -1715,6 +1816,25 @@ export function redactFor(view: CatalogRequestView, viewer: string): CatalogRequ
     note: "",
     reason: null,
     decidedBy: null,
+  };
+  const follower =
+    view.kind === "enable"
+      ? readEnableDetail(detail)?.followers?.find((f) => f.accountId === viewer)
+      : undefined;
+  if (follower === undefined || redacted.enable === null) return redacted;
+  const settled = follower.outcome !== undefined && view.status !== "rejected";
+  return {
+    ...redacted,
+    ...(settled && { status: follower.outcome === "approved" ? "approved" : "cancelled" }),
+    enable: {
+      ...redacted.enable,
+      subject: follower.subject,
+      cancelReason: settled
+        ? follower.outcome === "target_changed"
+          ? "target_changed"
+          : null
+        : redacted.enable.cancelReason,
+    },
   };
 }
 

@@ -316,20 +316,22 @@ function Inbox({
   ) {
     setRequestPending(decision);
     try {
-      await decideRequestMutation.mutateAsync({
+      const r = await decideRequestMutation.mutateAsync({
         id: request.id,
         decision,
         ...(reason !== undefined ? { reason: reason.trim() } : {}),
       });
       handled(
         request.id,
-        isSetupRequest(request)
-          ? ts("rejected")
-          : isNetworkRequest(request)
-            ? tnr(decision === "approve" ? "approved" : "rejected")
-            : decision === "approve"
-              ? td("approved")
-              : td("rejected"),
+        r.notice === "needs_another_switch"
+          ? td("needsAnotherSwitch")
+          : isSetupRequest(request)
+            ? ts("rejected")
+            : isNetworkRequest(request)
+              ? tnr(decision === "approve" ? "approved" : "rejected")
+              : decision === "approve"
+                ? td("approved")
+                : td("rejected"),
       );
     } catch (e) {
       toast.error(errorMessage(e));

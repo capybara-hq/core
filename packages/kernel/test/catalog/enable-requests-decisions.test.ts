@@ -1,9 +1,18 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  currentEnableDecision,
+  withEnableDecision,
+  withoutEnableDecision,
+} from "../../src/catalog/enable-decision.js";
+import { writeScope } from "../../src/catalog/scope-writer.js";
+import { ApiError } from "../../src/errors.js";
+import { runJob } from "../../src/infra/queue/run-job.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
 import { availability } from "../../src/platform/availability.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
+import { ConnectorsService } from "../../src/tools/connectors.service.js";
 import { accountsFor } from "../helpers/identity.js";
 import { PW, type Req, session, waitFor } from "../helpers/runs.js";
 import { inTestOperationScope } from "../platform/operation-scope.js";
@@ -13,6 +22,7 @@ import {
   install,
   type OrgEnv,
   resetOrgCatalog,
+  seedPlugin,
   seedPluginItem,
   startOrgEnv,
   templateConnectors,
@@ -48,6 +58,10 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await env?.stop();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 beforeEach(async () => {
@@ -250,7 +264,9 @@ describe("followers and guests", () => {
     // asking twice records the follower once; the requester asking again is no follower
     await askToEnable(mem2, { kind: "skill", id: skill });
     await askToEnable(env.mem, { kind: "skill", id: skill });
-    expect((await requestRow(id)).detail).toMatchObject({ followers: [mem2Id] });
+    expect((await requestRow(id)).detail).toMatchObject({
+      followers: [{ accountId: mem2Id, subject: { kind: "skill", id: skill } }],
+    });
     expect((await decide(env.boss, id, true)).statusCode).toBe(200);
     const theirs = await inbox(mem2, "catalog_request_decided");
     expect(
@@ -445,5 +461,197 @@ describe("cancellation on other paths", () => {
     const del = await env.root({ method: "DELETE", url: `${base}/${d}` });
     expect([200, 204]).toContain(del.statusCode);
     expect(await requestRow(rd)).toMatchObject({ status: "cancelled" });
+  });
+});
+
+describe("second-round boundaries", () => {
+  it("each follower is judged by their own subject", async () => {
+    const itemId = await importSkill(env);
+    const skill = await skillId("pdf-tools");
+    // the requester points at the skill (switched off in the org), the follower at the plugin
+    await env.db
+      .insertInto("component_org_switches")
+      .values({ kind: "skill", component_id: skill, org_id: env.orgId, enabled: false })
+      .execute();
+    const first = await askToEnable(env.mem, { kind: "skill", id: skill });
+    const id = first.json().request.id as string;
+    const dup = await askToEnable(mem2, { kind: "plugin", id: itemId });
+    expect(dup.json().request).toMatchObject({
+      id,
+      enable: { subject: { kind: "plugin", id: itemId } },
+    });
+    // the plugin goes on from its page: the follower's plugin is usable, the skill is not
+    expect((await install(env.boss, env, itemId)).statusCode).toBe(201);
+    const theirs = await inbox(mem2, "catalog_request_decided");
+    expect(
+      theirs.map((i) => [
+        i.id,
+        i.request.status,
+        (i.request.enable as { subject: unknown }).subject,
+      ]),
+    ).toEqual([[id, "approved", { kind: "plugin", id: itemId }]]);
+    const mine = await inbox(env.mem, "catalog_request_decided");
+    expect(
+      mine.map((i) => [i.id, i.request.status, (i.request.enable as { subject: unknown }).subject]),
+    ).toEqual([[id, "cancelled", { kind: "skill", id: skill }]]);
+  });
+
+  it("an approval that turns the target on but leaves the subject unusable is cancelled and says so", async () => {
+    const itemId = await importSkill(env);
+    const skill = await skillId("pdf-tools");
+    await env.db
+      .insertInto("component_org_switches")
+      .values({ kind: "skill", component_id: skill, org_id: env.orgId, enabled: false })
+      .execute();
+    const id = (await askToEnable(env.mem, { kind: "skill", id: skill })).json().request
+      .id as string;
+    const r = await decide(env.boss, id, true);
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json()).toMatchObject({
+      notice: "needs_another_switch",
+      request: { status: "cancelled", enable: { cancelReason: "target_changed" } },
+    });
+    // the switch the admin turned on stays on
+    const sw = await env.db
+      .selectFrom("catalog_item_org_switches")
+      .select("enabled")
+      .where("item_id", "=", itemId)
+      .where("org_id", "=", env.orgId)
+      .executeTakeFirst();
+    expect(sw?.enabled).toBe(true);
+    // a plain approval carries no notice
+    const other = await importSkill(env, { name: "e-tools", skillName: "e-skill" });
+    const id2 = (await askToEnable(env.mem, { kind: "plugin", id: other })).json().request
+      .id as string;
+    expect((await decide(env.boss, id2, true)).json()).toMatchObject({
+      notice: null,
+      request: { status: "approved" },
+    });
+  });
+
+  it("a failed install keeps the request pending, never approved", async () => {
+    const r0 = await env.boss({
+      method: "PUT",
+      url: `/api/v1/orgs/${env.orgId}/extensions/fake-tools-ui`,
+      payload: { enabled: true },
+    });
+    expect(r0.statusCode, r0.body).toBe(200);
+    const appId = await seedPlugin(env, { name: "fake-dep-provider", extension: true });
+    const id = (await askToEnable(env.mem, { kind: "plugin", id: appId })).json().request
+      .id as string;
+    vi.spyOn(env.k.app.get(ConnectorsService), "createDeferredIn").mockRejectedValueOnce(
+      new ApiError("connector.connect_failed", "Could not create the connector"),
+    );
+    const r = await decide(env.boss, id, true);
+    expect(r.json().error.code).toBe("plugin.install_failed");
+    expect(await requestRow(id)).toMatchObject({ status: "pending" });
+    expect(await inbox(env.mem, "catalog_request_decided")).toEqual([]);
+  });
+
+  it("each settled request's audit names only itself", async () => {
+    const itemId = await importSkill(env);
+    const skill = await skillId("pdf-tools");
+    // the decided request (a skill, through its plugin) and a follower on the same row
+    const a = (await askToEnable(env.mem, { kind: "skill", id: skill })).json().request
+      .id as string;
+    await askToEnable(mem2, { kind: "plugin", id: itemId });
+    expect((await decide(env.boss, a, true)).statusCode).toBe(200);
+    const audits = await env.db
+      .selectFrom("audit_events")
+      .select(["action", "target", "detail"])
+      .where("action", "in", ["catalog.request_decided", "catalog.request_cancelled"])
+      .execute();
+    expect(audits.map((x) => x.target)).toEqual([a]);
+    for (const row of audits) {
+      const rid = (row.detail as { requestId?: string } | null)?.requestId;
+      expect(rid).toBe(row.target);
+    }
+  });
+
+  it("a scope write outside the scope writer reconciles pending requests", async () => {
+    const itemId = await importSkill(env);
+    const id = (await askToEnable(env.mem, { kind: "plugin", id: itemId })).json().request
+      .id as string;
+    await env.db
+      .updateTable("catalog_items")
+      .set({ shown_to_others: false })
+      .where("id", "=", itemId)
+      .execute();
+    await writeScope(env.db, { kind: "plugin", id: itemId, scope: "named", orgs: [] });
+    expect(await requestRow(id)).toMatchObject({ status: "cancelled" });
+  });
+
+  it("the platform disabling a model cancels the orgs' requests for it", async () => {
+    await env.boss({
+      method: "PATCH",
+      url: `/api/v1/orgs/${env.orgId}/models/model-fake/disabled`,
+      payload: { disable: ["fake-1"] },
+    });
+    const id = (await askToEnable(env.mem, { kind: "model", id: '["model-fake","fake-1"]' })).json()
+      .request.id as string;
+    const r = await env.root({
+      method: "PATCH",
+      url: "/api/v1/admin/models/model-fake/disabled",
+      payload: { disable: ["fake-1"] },
+    });
+    expect(r.statusCode, r.body).toBe(200);
+    expect(await requestRow(id)).toMatchObject({ status: "cancelled" });
+  });
+
+  it("the org admin's inbox never names a subject the org can no longer see", async () => {
+    const itemId = await importSkill(env);
+    const skill = await skillId("pdf-tools");
+    const id = (await askToEnable(env.mem, { kind: "skill", id: skill })).json().request
+      .id as string;
+    expect((await inbox(env.boss, "catalog_request")).map((i) => i.id)).toEqual([id]);
+    // hidden behind the writers' back (no reconciliation ran)
+    await env.db
+      .updateTable("catalog_items")
+      .set({ scope: "named", shown_to_others: false })
+      .where("id", "=", itemId)
+      .execute();
+    expect(await inbox(env.boss, "catalog_request")).toEqual([]);
+  });
+
+  it("a model of a provider that is off: unknown names are not found, a listed one targets the extension", async () => {
+    const off = await env.boss({
+      method: "PUT",
+      url: `/api/v1/orgs/${env.orgId}/extensions/model-fake`,
+      payload: { enabled: false },
+    });
+    expect(off.statusCode, off.body).toBe(200);
+    const unknown = await askToEnable(env.mem, { kind: "model", id: '["model-fake","nope"]' });
+    expect(unknown.statusCode, unknown.body).toBe(404);
+    expect(unknown.json().error.code).toBe("model.not_found");
+    const known = await askToEnable(env.mem, { kind: "model", id: '["model-fake","fake-1"]' });
+    expect(known.statusCode, known.body).toBe(201);
+    expect(known.json().request.enable).toMatchObject({
+      target: { kind: "extension", id: "model-fake" },
+      subject: { kind: "model", id: '["model-fake","fake-1"]' },
+    });
+  });
+
+  it("job and bus boundaries clear an in-flight decision", async () => {
+    const seen = await withEnableDecision(
+      {
+        orgId: env.orgId,
+        requestId: randomUUID(),
+        target: { kind: "plugin", id: randomUUID() },
+        actor: env.bossId,
+      },
+      async () => withoutEnableDecision(() => currentEnableDecision()),
+    );
+    expect(seen).toBeUndefined();
+    const inJob = await withEnableDecision(
+      {
+        orgId: env.orgId,
+        requestId: randomUUID(),
+        target: { kind: "plugin", id: randomUUID() },
+        actor: env.bossId,
+      },
+      () =>
+        runJob("cap-test", { id: "j1", data: {} } as never, async () => currentEnableDecision()),
+    );
+    expect(inJob).toBeUndefined();
   });
 });

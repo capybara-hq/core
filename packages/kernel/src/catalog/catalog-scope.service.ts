@@ -34,6 +34,7 @@ import {
   switchOf,
   themeIdClashes,
 } from "./component-state.js";
+import { reconcileEnableRequestsOf } from "./enable-requests.js";
 import { orgUsable } from "./org-intent.js";
 import {
   assertOwnerListed,
@@ -525,6 +526,8 @@ export class CatalogScopeService {
         await narrowComponentOnUnshare(this.db, actor, c);
       }
     }
+    // other orgs' pending enable requests for it (the share gate hides it from them now)
+    await reconcileEnableRequestsOf(this.db, { kind: "plugin", id: itemId }, actor);
     if (narrowed) await this.enqueue(itemId);
   }
 

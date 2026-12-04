@@ -1,5 +1,6 @@
 import { Inject, Injectable, Module } from "@nestjs/common";
 import {
+  cancelEnableRequestsOfPlatformModels,
   type ModelListing,
   type RequestableFields,
   requestableSubjects,
@@ -228,6 +229,10 @@ export class ModelEnablement {
           })),
         )
         .execute();
+    }
+    // models the platform disabled: every org's pending requests for them are cancelled
+    if (orgId === null) {
+      await cancelEnableRequestsOfPlatformModels(this.db, provider, added, actor.accountId);
     }
     // models an org admin switched back on settle the org's pending enable requests for them
     if (orgId !== null) {

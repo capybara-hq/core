@@ -49,7 +49,17 @@ import { requestable } from "./scope.js";
  * refused. `on`: refused because the subject is usable already (or is coming on with its plugin).
  */
 export type EnableResolution =
-  | { ok: true; target: EnableTarget; bundle: string | null }
+  | {
+      ok: true;
+      target: EnableTarget;
+      bundle: string | null;
+      /**
+       * The subject to record when it differs from what was asked: a model of a provider that is
+       * off and whose list cannot be read is recorded as the provider extension, so no notice
+       * claims that model.
+       */
+      subject?: EnableTarget;
+    }
   | { ok: false; error: ApiError; on?: true };
 
 /**
@@ -60,6 +70,17 @@ export type ModelListing = ReadonlyMap<
   string,
   { status: string; listed: ReadonlySet<string>; disabled: ReadonlySet<string> }
 >;
+
+/**
+ * The deployment's live state a resolution may use, read once by the caller: what the providers
+ * list for the org (`models`) and on the platform (`platformModels`, a provider off in the org),
+ * and the extensions loaded here (`loaded`: a config-declared extension has no install row).
+ */
+export interface EnableLive {
+  models?: ModelListing;
+  platformModels?: ModelListing;
+  loaded?: ReadonlySet<string>;
+}
 
 /** Builds a {@link ModelListing} from `ProviderRegistry.catalog(orgId)`. */
 export function modelListingOf(
@@ -257,6 +278,7 @@ async function resolveExtensions(
   orgId: string,
   names: readonly string[],
   isAdmin: boolean,
+  loaded?: ReadonlySet<string>,
 ): Promise<Map<string, EnableResolution>> {
   const out = new Map<string, EnableResolution>();
   if (names.length === 0) return out;
@@ -265,7 +287,7 @@ async function resolveExtensions(
   for (const name of names) {
     const items = f.items.get(name);
     const required = f.required.has(name);
-    if (items === undefined && !f.installed.has(name)) {
+    if (items === undefined && !f.installed.has(name) && loaded?.has(name) !== true) {
       out.set(name, extensionNotFound(name));
       continue;
     }
@@ -410,6 +432,8 @@ async function resolveModels(
   ids: readonly string[],
   isAdmin: boolean,
   listing: ModelListing | undefined,
+  platformListing: ModelListing | undefined,
+  loaded: ReadonlySet<string> | undefined,
 ): Promise<Map<string, EnableResolution>> {
   const out = new Map<string, EnableResolution>();
   const refs = new Map<string, { provider: string; model: string }>();
@@ -436,7 +460,7 @@ async function resolveModels(
     disabledRows.filter((r) => r.org_id !== null).map((r) => `${r.provider}\u0000${r.model}`),
   );
   const offProviders = providers.filter((p) => !facts.enabled.has(p));
-  const exts = await resolveExtensions(db, orgId, offProviders, isAdmin);
+  const exts = await resolveExtensions(db, orgId, offProviders, isAdmin, loaded);
   for (const [id, ref] of refs) {
     const key = `${ref.provider}\u0000${ref.model}`;
     if (platformOff.has(key)) {
@@ -444,14 +468,20 @@ async function resolveModels(
       continue;
     }
     if (!facts.enabled.has(ref.provider)) {
-      // the provider is off: its switch (or its plugin's) comes first; what it lists is unknown
+      // the provider is off in the org: its switch (or its plugin's) comes first. The name is
+      // checked against the platform's list of the provider (an unknown name is not found, like a
+      // platform-disabled one); without a readable list the subject is recorded as the extension
       const ext = exts.get(ref.provider);
-      out.set(
-        id,
-        ext === undefined || (!ext.ok && ext.error.code === "extension.not_found")
-          ? modelNotFound()
-          : ext,
-      );
+      if (ext === undefined || (!ext.ok && ext.error.code === "extension.not_found")) {
+        out.set(id, modelNotFound());
+        continue;
+      }
+      const platform = platformListing?.get(ref.provider);
+      if (platformListing !== undefined && platform?.status === "ok") {
+        out.set(id, platform.listed.has(ref.model) ? ext : modelNotFound());
+      } else if (platformListing !== undefined && ext.ok) {
+        out.set(id, { ...ext, subject: { kind: "extension", id: ref.provider } });
+      } else out.set(id, ext);
       continue;
     }
     const listed = listing?.get(ref.provider);
@@ -506,13 +536,13 @@ export async function resolveSubjects(
   orgId: string,
   subjects: readonly EnableTarget[],
   isAdmin: boolean,
-  live: { models?: ModelListing } = {},
+  live: EnableLive = {},
 ): Promise<Map<string, EnableResolution>> {
   const ids = (kind: EnableTarget["kind"]) =>
     subjects.filter((s) => s.kind === kind).map((s) => s.id);
   const parts: [EnableTarget["kind"], Promise<Map<string, EnableResolution>>][] = [
     ["plugin", resolvePlugins(db, orgId, ids("plugin"), isAdmin)],
-    ["extension", resolveExtensions(db, orgId, ids("extension"), isAdmin)],
+    ["extension", resolveExtensions(db, orgId, ids("extension"), isAdmin, live.loaded)],
     ["skill", resolveComponents(db, orgId, "skill", ids("skill"), isAdmin)],
     [
       "agent_template",
@@ -523,7 +553,18 @@ export async function resolveSubjects(
       resolveComponents(db, orgId, "connector_template", ids("connector_template"), isAdmin),
     ],
     ["connector", resolveConnectors(db, orgId, ids("connector"), isAdmin)],
-    ["model", resolveModels(db, orgId, ids("model"), isAdmin, live.models)],
+    [
+      "model",
+      resolveModels(
+        db,
+        orgId,
+        ids("model"),
+        isAdmin,
+        live.models,
+        live.platformModels,
+        live.loaded,
+      ),
+    ],
   ];
   const out = new Map<string, EnableResolution>();
   for (const [kind, part] of parts) {
@@ -538,7 +579,7 @@ export async function resolveSubject(
   orgId: string,
   subject: EnableTarget,
   isAdmin: boolean,
-  live: { models?: ModelListing } = {},
+  live: EnableLive = {},
 ): Promise<EnableResolution> {
   const r = (await resolveSubjects(db, orgId, [subject], isAdmin, live)).get(targetKey(subject));
   return r ?? refuse("catalog.request_invalid", "Unknown subject");
@@ -594,7 +635,7 @@ export async function requestableSubjects(
   orgId: string,
   role: OrgRole,
   subjects: readonly EnableTarget[],
-  live: { models?: ModelListing } = {},
+  live: EnableLive = {},
 ): Promise<Map<string, RequestableFields>> {
   const out = new Map<string, RequestableFields>();
   if (subjects.length === 0 || !can(role, "catalog.request")) return out;
@@ -614,16 +655,122 @@ export async function requestableSubjects(
 const decided = () =>
   new ApiError("catalog.request_decided", "This request has already been decided");
 
+/** Whether a resolution says the subject is usable (or coming on with its plugin). */
+const usableNow = (r: EnableResolution | undefined): boolean =>
+  r !== undefined && !r.ok && r.on === true;
+
+/** One settled outcome: approved, or cancelled because another switch is needed now. */
+export type EnableOutcome = "approved" | "target_changed";
+
+/**
+ * How {@link settleRequestRows} judges each subject (the requester's and every follower's):
+ * `on` (`target` was just turned on: a subject that is the target, or usable now, is approved);
+ * `final` (an admin's decision with nothing written: usable now is approved); `reconcile` (a
+ * platform change: a request whose owning switch is still its target stays pending).
+ */
+type SettleMode = { kind: "on"; target: EnableTarget } | { kind: "final" } | { kind: "reconcile" };
+
+/** Who settles a row and what its audit carries. */
+interface Settler {
+  actor: string | null;
+  actorTokenId?: string | undefined;
+  /** Merged into the row's audit (never another request's id). */
+  auditDetail?: Record<string, unknown> | undefined;
+}
+
+/**
+ * Settles locked pending enable rows of one org, in the caller's transaction: each subject (the
+ * requester's, and each follower's own) is resolved again in one batch; the row is approved when
+ * the requester's subject is usable (a `cancelReason: "target_changed"` cancellation otherwise),
+ * and each follower's own outcome is recorded in `detail.followers` for their notice. Audits
+ * each row under its own id. Returns the outcome of every row it settled (rows kept pending under
+ * `reconcile` are absent).
+ */
+export async function settleRequestRows(
+  db: KernelSchemaDb,
+  orgId: string,
+  rows: readonly { id: string; detail: unknown; item_id?: string | null }[],
+  mode: SettleMode,
+  settlerOf: (id: string) => Settler,
+): Promise<Map<string, EnableOutcome>> {
+  const out = new Map<string, EnableOutcome>();
+  const parsed = rows.flatMap((r) => {
+    const d = readEnableDetail(r.detail);
+    return d === null ? [] : [{ row: r, d, subject: d.subject ?? d.target }];
+  });
+  const subjects = parsed.flatMap((p) => [
+    p.subject,
+    ...(p.d.followers ?? []).map((f) => f.subject),
+  ]);
+  const resolved = await resolveSubjects(db, orgId, subjects, true);
+  const outcomeOf = (subject: EnableTarget, target: EnableTarget): EnableOutcome =>
+    (mode.kind === "on" && sameTarget(subject, mode.target) && sameTarget(target, mode.target)) ||
+    usableNow(resolved.get(targetKey(subject)))
+      ? "approved"
+      : "target_changed";
+  for (const { row, d, subject } of parsed) {
+    if (mode.kind === "reconcile") {
+      const now = resolved.get(targetKey(subject));
+      if (now?.ok && sameTarget(now.target, d.target)) continue;
+    }
+    const outcome = outcomeOf(subject, d.target);
+    const raw = (row.detail ?? {}) as Record<string, unknown>;
+    const next: Record<string, unknown> = {
+      ...raw,
+      ...(outcome === "target_changed" && { cancelReason: "target_changed" }),
+      ...((d.followers ?? []).length > 0 && {
+        followers: (d.followers ?? []).map((f) => ({
+          ...f,
+          outcome: outcomeOf(f.subject, d.target),
+        })),
+      }),
+    };
+    const s = settlerOf(row.id);
+    await db
+      .updateTable("catalog_requests")
+      .set({
+        status: outcome === "approved" ? "approved" : "cancelled",
+        detail: JSON.stringify(next),
+        decided_by: s.actor,
+        decided_at: sql<Date>`now()`,
+      })
+      .where("id", "=", row.id)
+      .where("org_id", "=", orgId)
+      .execute();
+    await audit(db, {
+      actorAccountId: s.actor,
+      ...(s.actorTokenId !== undefined && { actorTokenId: s.actorTokenId }),
+      orgId,
+      action: outcome === "approved" ? "catalog.request_decided" : "catalog.request_cancelled",
+      target: row.id,
+      detail: {
+        ...s.auditDetail,
+        itemId: row.item_id ?? null,
+        kind: "enable",
+        target: d.target,
+        ...(outcome === "approved" ? { decision: "approve" } : { reason: "target_changed" }),
+      },
+    });
+    out.set(row.id, outcome);
+  }
+  return out;
+}
+
+/** An audit detail without a `requestId` (it names the request the writer was called for). */
+function ownDetail(detail: Record<string, unknown> | undefined): Record<string, unknown> {
+  const { requestId: _requestId, ...rest } = detail ?? {};
+  return rest;
+}
+
 /**
  * A switch writer turned `target` on in the org, in its transaction: the org's pending enable
- * requests for that target are settled (rows locked FOR UPDATE). With an org admin's approval in
- * scope ({@link currentEnableDecision}) for this target, that request must still be pending (else
- * `catalog.request_decided`, which rolls the write back) and is approved here as the admin's
- * decision. Every other request is checked against its subject: a subject that is the target, or
- * that is usable now (or coming on with its plugin), is approved (decider: the writer's actor;
- * null for the kernel); one that needs another switch now is cancelled with
- * `cancelReason: "target_changed"`, and its requester asks again. The requester and followers
- * see both in the inbox. Audits each. Returns the ids it settled.
+ * requests for that target are settled (rows locked FOR UPDATE, {@link settleRequestRows}). With
+ * an org admin's approval in scope ({@link currentEnableDecision}) for this target, that request
+ * must still be pending (else `catalog.request_decided`, which rolls the write back) unless this
+ * transaction settled it already, and is settled as the admin's decision: approved when its
+ * subject is usable now, else cancelled (`target_changed`) and the admin is told another switch
+ * is needed. The caller reads the committed row: a rolled-back write leaves it pending.
+ * `opts.settle: false` (an install failure recording the switch) settles nothing.
  *
  * Called by: `ScopeWriter.setOrgSwitch` (plugin and component switches), `resolveRequestsByInstall`
  * (installs), `OrgExtensionConfigs` (the extension switch), `ModelEnablement.setOrg` (org models
@@ -635,14 +782,12 @@ export async function settleEnableRequests(
   orgId: string,
   target: EnableTarget,
   actor: string | null,
-  opts: RequestActorOpts = {},
+  opts: RequestActorOpts & { settle?: boolean } = {},
 ): Promise<string[]> {
+  if (opts.settle === false) return [];
   const decision = currentEnableDecision();
   const deciding =
-    decision !== undefined &&
-    decision.orgId === orgId &&
-    !decision.approved &&
-    sameTarget(decision.target, target)
+    decision !== undefined && decision.orgId === orgId && sameTarget(decision.target, target)
       ? decision
       : undefined;
   const rows = await db
@@ -656,59 +801,36 @@ export async function settleEnableRequests(
     .orderBy("id")
     .forUpdate()
     .execute();
-  if (deciding !== undefined && !rows.some((r) => r.id === deciding.requestId)) throw decided();
-  const indirect = rows.filter((r) => r.id !== deciding?.requestId && !subjectIsTarget(r.detail));
-  const resolved = await resolveSubjects(
-    db,
-    orgId,
-    indirect.flatMap((r) => {
-      const d = readEnableDetail(r.detail);
-      return d?.subject ? [d.subject] : [];
-    }),
-    true,
-  );
-  const settled: string[] = [];
-  for (const r of rows) {
-    const d = readEnableDetail(r.detail);
-    let approve = true;
-    if (r.id !== deciding?.requestId && !subjectIsTarget(r.detail) && d?.subject) {
-      const now = resolved.get(targetKey(d.subject));
-      approve = now !== undefined && !now.ok && now.on === true;
-    }
-    const byDecision = r.id === deciding?.requestId;
-    const decider = byDecision ? deciding.actor : actor;
-    await db
-      .updateTable("catalog_requests")
-      .set({
-        status: approve ? "approved" : "cancelled",
-        ...(!approve && { detail: sql`detail || '{"cancelReason":"target_changed"}'::jsonb` }),
-        decided_by: decider,
-        decided_at: sql<Date>`now()`,
-      })
-      .where("id", "=", r.id)
+  if (deciding !== undefined && !rows.some((r) => r.id === deciding.requestId)) {
+    // settled earlier in this same transaction (an install settles twice) is fine; decided by
+    // anyone else is a conflict
+    const mine = await db
+      .selectFrom("catalog_requests")
+      .select("id")
+      .where("id", "=", deciding.requestId)
       .where("org_id", "=", orgId)
-      .execute();
-    const tokenId = byDecision ? deciding.actorTokenId : opts.actorTokenId;
-    await audit(db, {
-      actorAccountId: decider,
-      ...(tokenId !== undefined && { actorTokenId: tokenId }),
-      orgId,
-      action: approve ? "catalog.request_decided" : "catalog.request_cancelled",
-      target: r.id,
-      detail: {
-        itemId: r.item_id,
-        kind: "enable",
-        target,
-        ...(approve
-          ? { decision: "approve", ...(!byDecision && { switched: true }) }
-          : { reason: "target_changed" }),
-        ...(byDecision ? deciding.auditDetail : opts.auditDetail),
-      },
-    });
-    if (byDecision) deciding.approved = true;
-    settled.push(r.id);
+      // written by this transaction: the row's xmin is our (32-bit) transaction id
+      .where(sql<boolean>`xmin::text::bigint = pg_current_xact_id()::text::bigint % 4294967296`)
+      .executeTakeFirst();
+    if (!mine) throw decided();
   }
-  return settled;
+  if (deciding !== undefined && rows.some((r) => r.id === deciding.requestId)) {
+    deciding.settled = true;
+  }
+  const settled = await settleRequestRows(db, orgId, rows, { kind: "on", target }, (id) =>
+    id === deciding?.requestId
+      ? {
+          actor: deciding.actor,
+          actorTokenId: deciding.actorTokenId,
+          auditDetail: deciding.auditDetail,
+        }
+      : {
+          actor,
+          actorTokenId: opts.actorTokenId,
+          auditDetail: { ...ownDetail(opts.auditDetail), switched: true },
+        },
+  );
+  return [...settled.keys()];
 }
 
 /** Cancels the pending enable requests `where` selects in the org (rows the caller chose). */
@@ -810,12 +932,63 @@ export function cancelEnableRequestsOfConnector(
 }
 
 /**
- * The platform changed a plugin's or a component's scope or disabled flag, in its transaction:
- * the pending enable requests of every org that target it, or that need the plugin on
- * (`detail.bundle`), are checked against their subjects again. A subject usable now approves the
- * request; one whose owning switch is still the stored target keeps it pending; any other outcome
- * (hidden, blocked, another switch first) cancels it with `cancelReason: "target_changed"`.
- * Called by `ScopeWriter.replaceScope` and `ScopeWriter.setDisabled`.
+ * The platform disabled models of a provider, in its transaction: every org's pending requests
+ * for them (as target or subject) are cancelled; the model is hidden from the orgs, so no "ask
+ * again" notice. Called by `ModelEnablement.setPlatform`.
+ */
+export async function cancelEnableRequestsOfPlatformModels(
+  db: KernelSchemaDb,
+  provider: string,
+  models: readonly string[],
+  actor: string | null,
+): Promise<void> {
+  if (models.length === 0) return;
+  const ids = models.map((m) => JSON.stringify([provider, m]));
+  const rows = await asPlatform(
+    "cancel every org's requests for models the platform disabled",
+    async () => {
+      // org-filter: deployment-wide: the platform's model list applies to every org
+      const found = await db
+        .updateTable("catalog_requests")
+        .set({ status: "cancelled", decided_by: actor, decided_at: sql<Date>`now()` })
+        .where("kind", "=", "enable")
+        .where("status", "=", "pending")
+        .where((eb) =>
+          eb.or([
+            sql<boolean>`(detail -> 'target' ->> 'kind' = 'model' AND detail -> 'target' ->> 'id' = ANY(${ids}::text[]))`,
+            sql<boolean>`(detail -> 'subject' ->> 'kind' = 'model' AND detail -> 'subject' ->> 'id' = ANY(${ids}::text[]))`,
+          ]),
+        )
+        .returning(["id", "org_id", "detail"])
+        .execute();
+      return found;
+    },
+  );
+  for (const r of rows) {
+    await withOrgScope(r.org_id, () =>
+      audit(db, {
+        actorAccountId: actor,
+        orgId: r.org_id,
+        action: "catalog.request_cancelled",
+        target: r.id,
+        detail: {
+          kind: "enable",
+          target: readEnableDetail(r.detail)?.target ?? null,
+          reason: "model_disabled",
+        },
+      }),
+    );
+  }
+}
+
+/**
+ * The platform changed a plugin's or a component's scope, share or disabled flag, in its
+ * transaction: the pending enable requests of every org that target it, or that need the plugin
+ * on (`detail.bundle`), are checked against their subjects again ({@link settleRequestRows},
+ * `reconcile`): a subject usable now approves the request, one whose owning switch is still the
+ * stored target keeps it pending, any other outcome (hidden, blocked, another switch first)
+ * cancels it with `cancelReason: "target_changed"`. Called by `writeScope` (every scope write),
+ * `ScopeWriter.setDisabled` and the unshare paths.
  */
 export async function reconcileEnableRequestsOf(
   db: KernelSchemaDb,
@@ -830,7 +1003,7 @@ export async function reconcileEnableRequestsOf(
       // org-filter: deployment-wide: a platform scope change re-checks the requests of every org
       const found = await db
         .selectFrom("catalog_requests")
-        .select(["id", "org_id", "detail"])
+        .select(["id", "org_id", "detail", "item_id"])
         .where("kind", "=", "enable")
         .where("status", "=", "pending")
         .where((eb) =>
@@ -849,44 +1022,9 @@ export async function reconcileEnableRequestsOf(
   for (const r of rows) byOrg.set(r.org_id, [...(byOrg.get(r.org_id) ?? []), r]);
   for (const [orgId, list] of byOrg) {
     // each org's requests are checked and written in that org's scope
-    await withOrgScope(orgId, async () => {
-      const subjects = list.flatMap((r) => {
-        const d = readEnableDetail(r.detail);
-        return d ? [d.subject ?? d.target] : [];
-      });
-      const resolved = await resolveSubjects(db, orgId, subjects, true);
-      for (const r of list) {
-        const d = readEnableDetail(r.detail);
-        if (d === null) continue;
-        const now = resolved.get(targetKey(d.subject ?? d.target));
-        if (now?.ok && sameTarget(now.target, d.target)) continue;
-        const approve = now !== undefined && !now.ok && now.on === true;
-        await db
-          .updateTable("catalog_requests")
-          .set({
-            status: approve ? "approved" : "cancelled",
-            ...(!approve && {
-              detail: sql`detail || '{"cancelReason":"target_changed"}'::jsonb`,
-            }),
-            decided_by: actor,
-            decided_at: sql<Date>`now()`,
-          })
-          .where("id", "=", r.id)
-          .where("org_id", "=", orgId)
-          .execute();
-        await audit(db, {
-          actorAccountId: actor,
-          orgId,
-          action: approve ? "catalog.request_decided" : "catalog.request_cancelled",
-          target: r.id,
-          detail: {
-            kind: "enable",
-            target: d.target,
-            ...(approve ? { decision: "approve", switched: true } : { reason: "target_changed" }),
-          },
-        });
-      }
-    });
+    await withOrgScope(orgId, () =>
+      settleRequestRows(db, orgId, list, { kind: "reconcile" }, () => ({ actor })),
+    );
   }
 }
 

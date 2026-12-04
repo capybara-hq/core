@@ -1,3 +1,4 @@
+import { withoutEnableDecision } from "../../catalog/enable-decision.js";
 import { type ContextJob, withJobContext } from "../../log-context.js";
 import { asPlatform, type OrgScope, withOrgScope, withoutOrgScope } from "../database/org-scope.js";
 import { runOutsideTransaction } from "../database/transaction-host.js";
@@ -27,7 +28,8 @@ export function runJob<T>(
   fn: () => Promise<T>,
   opts: { platform?: string; scope?: OrgScope | null } = {},
 ): Promise<T> {
-  const run = () => withJobContext(queue, job, fn);
+  // a job never inherits an admin's in-flight request decision (catalog/enable-decision.ts)
+  const run = () => withoutEnableDecision(() => withJobContext(queue, job, fn));
   return runOutsideTransaction(() => {
     if (opts.scope !== undefined) {
       if (opts.scope?.kind === "org") return withOrgScope(opts.scope.orgId, run);

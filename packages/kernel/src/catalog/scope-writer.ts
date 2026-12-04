@@ -66,8 +66,17 @@ type ScopeListChange =
       | { scopeMode: "follow"; scope?: never }
     ));
 
-/** Apply a typed scope change in the caller's transaction and under its target lock. */
+/**
+ * Apply a typed scope change in the caller's transaction and under its target lock. Every scope
+ * write re-checks the pending enable requests of the subject in every org
+ * ({@link reconcileEnableRequestsOf}), so no caller can narrow a scope and leave a stale request.
+ */
 export async function writeScope(db: KernelSchemaDb, change: ScopeListChange): Promise<void> {
+  await writeScopeRows(db, change);
+  await reconcileEnableRequestsOf(db, { kind: change.kind, id: change.id }, null);
+}
+
+async function writeScopeRows(db: KernelSchemaDb, change: ScopeListChange): Promise<void> {
   const { kind, id, scope, orgs } = change;
   const updated_at = sql<Date>`now()`;
   if (kind === "plugin") {
@@ -188,12 +197,11 @@ export class ScopeWriter {
               .execute()
           ).map((row) => row.org_id)
         : [];
+    // (writeScope re-checks the pending enable requests of the subject)
     await writeScope(db, change);
     if (change.kind === "connector_template") {
       await this.oweConnectorTemplate(change.id, { previousOrgs });
     }
-    // pending enable requests that target it, or need the plugin, are checked again
-    await reconcileEnableRequestsOf(db, { kind: change.kind, id: change.id }, null);
   }
 
   /** Persist deployment enablement after platform confirmation. */
@@ -221,8 +229,11 @@ export class ScopeWriter {
     orgId: string,
     enabled: boolean,
     actor: string | null,
-    /** The token and audit detail of the write, for the settled requests' audit. */
-    opts: RequestActorOpts = {},
+    /**
+     * The token and audit detail of the write, for the settled requests' audit; `settle: false`
+     * (an install failure recording the switch) leaves pending requests pending.
+     */
+    opts: RequestActorOpts & { settle?: boolean } = {},
   ): Promise<void> {
     const db = this.kdb.db;
     const values = { org_id: orgId, enabled, updated_by: actor };

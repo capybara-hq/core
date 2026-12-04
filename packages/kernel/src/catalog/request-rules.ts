@@ -3,6 +3,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { extensionSourcesQuery } from "../extensions/plugin-items.js";
 import { audit } from "../identity/audit.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { settleEnableRequests } from "./enable-requests.js";
 import { isUsable } from "./ownership.js";
 import { visibleTo } from "./scope.js";
@@ -183,29 +184,44 @@ export async function cancelPendingRequests(
   reason: "item_removed" | "org_deleted",
   opts: RequestActorOpts = {},
 ): Promise<number> {
-  let q = db
-    .updateTable("catalog_requests")
-    .set({ status: "cancelled", decided_by: actor, decided_at: sql<Date>`now()` })
-    .where("status", "=", "pending");
-  q =
+  const rows =
     "itemId" in where
-      ? q.where((eb) =>
-          eb.or([
-            eb("item_id", "=", where.itemId),
-            sql<boolean>`(kind = 'enable' AND (detail ->> 'bundle' = ${where.itemId} OR detail -> 'target' ->> 'id' = ${where.itemId}))`,
-          ]),
-        )
-      : q.where("org_id", "=", where.orgId);
-  const rows = await q.returning(["id", "org_id", "item_id", "kind"]).execute();
+      ? // An item's requests come from every org (another org's request for a shared item, an
+        // owner's delete running under the owner's scope): deployment-wide
+        await asPlatform("cancel every org's pending requests for a removed item", async () => {
+          // org-filter: deployment-wide: requests of every org for the removed item
+          const found = await db
+            .updateTable("catalog_requests")
+            .set({ status: "cancelled", decided_by: actor, decided_at: sql<Date>`now()` })
+            .where("status", "=", "pending")
+            .where((eb) =>
+              eb.or([
+                eb("item_id", "=", where.itemId),
+                sql<boolean>`(kind = 'enable' AND (detail ->> 'bundle' = ${where.itemId} OR detail -> 'target' ->> 'id' = ${where.itemId}))`,
+              ]),
+            )
+            .returning(["id", "org_id", "item_id", "kind"])
+            .execute();
+          return found;
+        })
+      : await db
+          .updateTable("catalog_requests")
+          .set({ status: "cancelled", decided_by: actor, decided_at: sql<Date>`now()` })
+          .where("status", "=", "pending")
+          .where("org_id", "=", where.orgId)
+          .returning(["id", "org_id", "item_id", "kind"])
+          .execute();
   for (const r of rows) {
-    await audit(db, {
-      actorAccountId: actor,
-      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
-      orgId: r.org_id,
-      action: "catalog.request_cancelled",
-      target: r.id,
-      detail: { itemId: r.item_id, kind: r.kind, reason },
-    });
+    await withOrgScope(r.org_id, () =>
+      audit(db, {
+        actorAccountId: actor,
+        ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
+        orgId: r.org_id,
+        action: "catalog.request_cancelled",
+        target: r.id,
+        detail: { itemId: r.item_id, kind: r.kind, reason },
+      }),
+    );
   }
   return rows.length;
 }
