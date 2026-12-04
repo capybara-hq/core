@@ -257,6 +257,8 @@ bind sources and launches each sandbox before returning its ID.
 
 #### Promotion and rollback gates
 
+Run the [host preflight](README.md#host-preflight) before scheduling the isolation window.
+
 - Built-in and optional distribution pins run trusted when their reviewed bytes match. Other
   official packages run trusted when their installed official marketplace revision carries
   matching kernel-verified publisher evidence and integrity. Missing or mismatched evidence
