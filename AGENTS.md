@@ -63,8 +63,9 @@ boundary and the `device` edge are checked automatically (`pnpm check:deps`); th
 
 - No state in process memory: `ctx` gives no timers or shared objects, every `ctx.kv` write has a
   TTL, and state read in another request or process lives in Redis / PG.
-- Every query on a kernel table with `org_id` runs under an org scope set at an entry point, or in
-  `asPlatform(reason)` with a `// org-filter: deployment-wide …` marker (`check:org-filter`).
+- Every query on a kernel table with `org_id` runs under an org scope, set only at entry points (org
+  guard, `runJob`, run claims, gateway events), or inside `asPlatform(reason)` with a
+  `// org-filter: deployment-wide …` marker (`check:org-filter`).
 - Delayed and one-off work is a BullMQ job with a deterministic id (no `:` in queue names or ids);
   periodic jobs are `@LockedCron` / `@LockedInterval`; both are provided only under `WorkerModule`.
 - Writes run in `@Transactional()`; work owed after the commit is an outbox row in the same
@@ -72,13 +73,11 @@ boundary and the `device` edge are checked automatically (`pnpm check:deps`); th
   locks are `LockService` / `@WithLock`, never inside a transaction; extension writes owe kernel
   effects through their own `ctx.db` transaction with an idempotency key.
 
-Full rules: [writing-kernel-api](.agents/skills/writing-kernel-api/SKILL.md#rules-from-agentsmd);
-details (the outbox, tick gates, lock loss, `XactLock`, sub-agent waits, sandbox leases) there too.
+Full rules and details (outbox, tick gates, lock loss, `XactLock`, sub-agent waits, sandbox leases): [writing-kernel-api](.agents/skills/writing-kernel-api/SKILL.md#rules-from-agentsmd).
 
 ## Rules by area
 
-Each line is the rule you must not miss; where a line links the `Rules from AGENTS.md` section of
-a skill, that section holds the rule's full text, which changes and reviews apply in full.
+Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill section is its full text.
 
 - **Language:** English for docs, code comments, identifiers and commit messages. When you touch a
   file, write new comments in English and translate the comments and test titles you edit (no bulk
@@ -87,68 +86,71 @@ a skill, that section holds the rule's full text, which changes and reviews appl
   超级管理员 / 智能体, never 企业 or the Latin word `agent` (`pnpm check:i18n`).
 - **Tests:** unit tests need no database or app; integration tests use one app per file;
   dual-replica tests live in the `container` project; no fixed sleeps, no per-test timeouts; a new
-  unit or container test joins its checked-in list in the same change (integration is the default).
-  [test-portfolio](docs/superpowers/specs/2026-11-14-test-portfolio-design.md)
+  unit or container test joins its checked-in list in the same change (integration is the default). [test-portfolio](docs/superpowers/specs/2026-11-14-test-portfolio-design.md)
 - **Migrations:** plain SQL `NNNN_<snake_desc>.sql`, `IF [NOT] EXISTS`, applied files are immutable;
   a kernel table with `org_id` ships, enables and forces its RLS policy in the same migration
   (`check:org-filter`); split extension logins own their schemas. [writing-migrations](.agents/skills/writing-migrations/SKILL.md#rules-from-agentsmd)
 - **Config:** env prefix `CAPYBARA_`, nesting with `__`, env wins; database URLs are secret and
-  non-hot; fields are org-overridable unless `platformOnly`; every org-bound extension call carries
-  the effective config for the org. [adding-config](.agents/skills/adding-config/SKILL.md#rules-from-agentsmd)
+  non-hot; `db.migrationUrl` is passed only to the one-shot core migrator; fields are
+  org-overridable unless `platformOnly`; every org-bound extension call carries the effective config
+  for the org. [adding-config](.agents/skills/adding-config/SKILL.md#rules-from-agentsmd)
 - **Kernel:** standard Nest: `@Injectable` providers, one module each, explicit `@Inject` on every
   constructor parameter, config through `KernelConfigService`, DTOs via `createZodDto`
   (`pnpm check:kernel-conventions`). [writing-kernel-api](.agents/skills/writing-kernel-api/SKILL.md)
-- **Web UI:** page = template + design components, apps/web writes no styles; reads are `defineQuery`,
-  writes `useAppMutation`; no size-class branches or box in a box in pages; multi-page tables page
-  in the URL (`pnpm check:web-ui`); management pages gated by role. [writing-web-ui](.agents/skills/writing-web-ui/SKILL.md#rules-from-agentsmd)
+- **Web UI:** page = template + design components, apps/web writes no styles; reads are
+  `defineQuery`, writes `useAppMutation`; no size-class branches or box in a box in pages;
+  multi-page tables page in the URL (`pnpm check:web-ui`); `/plugins/**` is org admin only, gated in
+  the view and in the route-table prefetch, `/admin/plugins/**` super admin only the same way. [writing-web-ui](.agents/skills/writing-web-ui/SKILL.md#rules-from-agentsmd)
 - **Mobile and shells:** size classes by window width, adapted only in design templates and the
   shell (`design-breakpoint`); shells detected only through `window.capybaraShell`
-  (`web-shell-access`); overlays are design primitives. [writing-web-ui](.agents/skills/writing-web-ui/SKILL.md#rules-from-agentsmd)
+  (`web-shell-access`); dangerous shell capabilities are confirmed by the shell in UI the page
+  cannot draw or click; overlays are design primitives. [writing-web-ui](.agents/skills/writing-web-ui/SKILL.md#rules-from-agentsmd)
 - **Runtime and replay:** the conversation event log is the single source of truth; everything the
   model sees goes into the log, and history sent to the model is append-only; new model-visible
   input needs a `DriftReason`. Run the zero-drift fixture tests before and after changing request
   building. [replay-evals](.agents/skills/replay-evals/SKILL.md)
 - **Extensions:** pinned or verified official code runs in-process, third-party code in supervised
-  isolation; lifecycle changes never restart; migrations expand, then contract; hooks observe or deny,
-  policy hooks fail closed; an org call carries its effective config. [writing-extensions](.agents/skills/writing-extensions/SKILL.md#rules-from-agentsmd)
-- **Device access (`ctx.deviceAccess`):** only the conversation's owner on their own personal device;
-  approvals and grants are bound and short-lived, never for unattended runs; host services only for
-  platform plugins, after on-machine consent, their stop owed transactionally. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md#rules-from-agentsmd)
+  isolation. Only the trusted tier can register policy hooks or model providers. Failed isolation
+  refuses activation. Lifecycle changes never restart; migrations expand, then contract; hooks
+  observe or deny, policy hooks fail closed; an org call carries its effective config. [writing-extensions](.agents/skills/writing-extensions/SKILL.md#rules-from-agentsmd)
+- **Device access (`ctx.deviceAccess`):** only the conversation's owner on their own personal
+  device; approvals and grants are bound and short-lived, never for unattended runs; host services
+  only for platform plugins, after on-machine consent, their stop owed transactionally. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md#rules-from-agentsmd)
 - **Plugins and the catalog:** downloads verified against recorded integrity and attestations; URLs
   through `packages/kernel/src/net` or `ctx.net`; org uploads declarative only; install collects no
   input (`needs_config`); platform components never copied into orgs. [writing-plugins](.agents/skills/writing-plugins/SKILL.md#rules-from-agentsmd)
-- **Platform tool:** every route is an operation built from its exported schemas or an exclusion with
-  a reason (`pnpm check:platform-ops`, `platform-parity.test.ts`); secrets are secure input, uploads
-  file references, web decisions handoffs; token writes only narrow. [writing-kernel-api](.agents/skills/writing-kernel-api/SKILL.md#rules-from-agentsmd)
+- **Platform tool:** every route is an operation built from its exported schemas or an exclusion
+  with a reason (`pnpm check:platform-ops`, `platform-parity.test.ts`); secrets are secure input,
+  uploads file references, web decisions handoffs. Platform and token writes may only narrow org
+  tool policy, profile availability and project reach; widening requires the interactive web route
+  and a handoff. [writing-kernel-api](.agents/skills/writing-kernel-api/SKILL.md#rules-from-agentsmd)
 - **Tools, sub-agents, web tools, skills:** English descriptions and actionable errors; tool keys
   contain no dots. [writing-tools](.agents/skills/writing-tools/SKILL.md)
-- **Model providers:** no retries inside the extension; only `chat`, `embedding` and `image_generation`
-  are callable; disabled models are refused; usage captures price and currency. [writing-model-providers](.agents/skills/writing-model-providers/SKILL.md#rules-from-agentsmd)
+- **Model providers:** no retries inside the extension; only `chat`, `embedding` and
+  `image_generation` are callable; disabled models are refused; usage captures price and currency. [writing-model-providers](.agents/skills/writing-model-providers/SKILL.md#rules-from-agentsmd)
 - **Sandboxes:** a device stays bound to its provider for life; writes stay in the project and
-  workspace; the network is one kernel setting under org and platform ceilings; every command and
-  outside write passes the command review, failing closed; abort kills. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md#rules-from-agentsmd)
+  workspace; the network is one kernel setting under org and platform ceilings; private ranges,
+  metadata and host services stay closed (only a granted loopback port opens); every command and
+  outside write passes the command review, failing closed; abort kills; never publish the socket
+  proxy on a host address. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md#rules-from-agentsmd)
 - **Push:** channels are `push-provider@1` plugins; delivery is the kernel's (an outbox row in the
   event's transaction, one `cap-push-deliver` job per registration, retries only there); a push
   token is sealed at rest and never logged, audited or returned; payloads carry no conversation
   content unless `push.previews` is `titles`, never message text. [mobile app spec §9]
 - **Object storage:** key prefixes are added by the kernel; presigned upload size enforced by the
   store. [writing-object-store-providers](.agents/skills/writing-object-store-providers/SKILL.md)
-- **Connectors:** protocols are connector extensions (`connector@1`); no stdio MCP.
-  [writing-connectors](.agents/skills/writing-connectors/SKILL.md)
+- **Connectors:** protocols are connector extensions (`connector@1`); no stdio MCP. [writing-connectors](.agents/skills/writing-connectors/SKILL.md)
 - **Channels, login, directory:** ack only after `onEvent` resolves; long connections held only by
   the `gateway` role. [writing-channels](.agents/skills/writing-channels/SKILL.md)
-- **Extension UI:** schema views or approved embeds; embed tokens never valid for `/api`. Plugin full
-  pages are forwarded design templates plus component queries (`ctx.ui.query`), never embeds.
-  [writing-extension-ui](.agents/skills/writing-extension-ui/SKILL.md)
-- **File sharing:** a share is a snapshot; external links need the platform and org switches;
-  shared and rendered HTML is served only with the sandbox CSP and the CDN allowlist, never from a
-  presigned URL on the app origin.
-  [file-sharing](docs/superpowers/specs/2026-11-18-file-sharing-design.md)
+- **Extension UI:** schema views or approved embeds; embed tokens never valid for `/api`. Plugin
+  full pages are forwarded design templates plus component queries (`ctx.ui.query`), never embeds. [writing-extension-ui](.agents/skills/writing-extension-ui/SKILL.md)
+- **File sharing:** a share is a snapshot; external links need the platform and org switches; shared
+  and rendered HTML is served only with the sandbox CSP and the CDN allowlist, never from a
+  presigned URL on the app origin. [file-sharing](docs/superpowers/specs/2026-11-18-file-sharing-design.md)
 - **Files:** a file belongs to one account and reaches a conversation only by reference; bytes are
   per-org blobs keyed by sha256, shared by files and shares, deleted only by the blob sweep when
   nothing refers to them; a presigned upload only writes a staging key, and finalize copies the
-  verified bytes to a kernel-owned blob key.
-  [file library](docs/superpowers/specs/2026-11-27-file-library-design.md)
+  verified bytes to a kernel-owned blob key. [file library](docs/superpowers/specs/2026-11-27-file-library-design.md)
 - **Public API reports:** changing the SDK's public API means `pnpm gen:sdk-api` plus a changeset
   bumping `@capybara-hq/plugin-sdk` (`check:sdk-api`); changing the client package's public API means
   `pnpm gen:plugin-client` plus a changeset bumping `@capybara-hq/plugin-client`
@@ -158,8 +160,7 @@ a skill, that section holds the rule's full text, which changes and reviews appl
 - **Before 0.1.0:** no real users yet, so change formats, names and APIs directly; don't add
   compatibility layers for pre-release state. Applied migrations still stay immutable.
 - **When a rule can be checked automatically, the check is the authority.** Every check has a test
-  where a violating fixture makes it fail; a new check is proven red first.
-  [tools/checks/README.md](tools/checks/README.md)
+  where a violating fixture makes it fail; a new check is proven red first. [tools/checks/README.md](tools/checks/README.md)
 
 ## Common commands
 
