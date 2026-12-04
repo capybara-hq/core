@@ -3675,7 +3675,8 @@
       "loadFailed": "无法读取配置。",
       "retry": "重试"
     },
-    "appearanceTitle": "外观"
+    "appearanceTitle": "外观",
+    "forceDisableLabel": "仍然停用 {name}"
   },
   "identities": {
     "title": "已绑定账号",
@@ -4414,7 +4415,8 @@
         "orgFixable": "本组织还没有可用的模型服务。启用一个服务或补全它的配置，智能体才能回答。",
         "enableLabel": "在本组织启用 {plugin}",
         "configure": "配置",
-        "morePlugins": "在插件页启用更多模型服务"
+        "morePlugins": "在插件页启用更多模型服务",
+        "configureLabel": "配置 {plugin}"
       }
     },
     "capability": {
@@ -5957,7 +5959,7 @@
         "endpointDetails": "地址详情",
         "orgCanChange": "组织可改",
         "collapse": "收起",
-        "configAfterEnable": "启用后在「扩展」页配置",
+        "configAfterEnable": "启用后在插件的「扩展」标签页配置",
         "licenseText": "全文",
         "close": "关闭",
         "skillBody": "SKILL.md"
@@ -6689,7 +6691,7 @@
       "disabled": "随插件停用",
       "disabledNote": "配置和凭据保留。",
       "kept": "保留",
-      "confirm": "停用",
+      "confirm": "停用插件",
       "cancel": "取消",
       "stale": "要移除的内容已变化，请再看一遍后确认。",
       "uses": "停用后将无法再用：{names}"
@@ -6773,7 +6775,9 @@
       "setupFailed": "设置失败",
       "settingUp": "正在设置",
       "enabled": "已启用",
-      "managed": "由部署设置管理"
+      "managed": "由部署设置管理",
+      "needsConfig": "需要配置",
+      "extensionOff": "扩展已停用"
     },
     "deployment": {
       "title": "部署扩展",
@@ -6788,7 +6792,8 @@
       "switchLabel": "在本组织使用 {name}",
       "locked": "内置插件：在所有组织中始终启用。",
       "setupFailed": "未能为此组织完成设置",
-      "setupFailedNext": "下方本组织的安装中有错误详情和清理方法。"
+      "setupFailedNext": "下方本组织的安装中有错误详情和清理方法。",
+      "lockedByPlatform": "平台为本组织保持启用此插件，此处不能停用。"
     },
     "details": {
       "title": "插件详情",
@@ -8059,5 +8064,11 @@
       "amount": "请输入非负金额（整数最多 30 位，小数最多 18 位）。",
       "currency": "请输入三位字母币种代码。"
     }
+  },
+  "leaveGuard": {
+    "title": "放弃未保存的修改？",
+    "body": "这个页面还有没保存的修改。可以继续编辑，或者放弃修改并离开。",
+    "keep": "继续编辑",
+    "discard": "放弃修改"
   }
 }

@@ -3,6 +3,7 @@
 import { DetailPage, ObjectMark } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
 import { ErrorFrame } from "../../../../../components/ErrorFrame";
+import { useLeaveGuard } from "../../../../../components/LeaveGuard";
 import { NoAccess } from "../../../../../components/NoAccess";
 import { OrgExtensionTab } from "../../../../../components/plugins/ExtensionTab";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
@@ -50,6 +51,8 @@ function DeploymentExtension({
   const t = useTranslations("plugins");
   const locale = useLocale();
   const read = usePageQuery(orgExtensionsQuery(orgId));
+  // Unsaved org configuration: a link out asks first
+  const guard = useLeaveGuard();
   const path = [...scope, pw("plugins", "/plugins")];
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
@@ -81,7 +84,14 @@ function DeploymentExtension({
         description: t("deployment.subtitle"),
       }}
     >
-      <OrgExtensionTab orgId={orgId} extension={ext} label={label} superAdmin={superAdmin} />
+      <OrgExtensionTab
+        orgId={orgId}
+        extension={ext}
+        label={label}
+        superAdmin={superAdmin}
+        onDirty={guard.setDirty}
+      />
+      {guard.dialog}
     </DetailPage>
   );
 }

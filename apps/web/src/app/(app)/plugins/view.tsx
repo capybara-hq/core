@@ -22,10 +22,10 @@ import { ErrorFrame } from "../../../components/ErrorFrame";
 import { FilePreviewersSection } from "../../../components/FilePreviewersSection";
 import { NoAccess } from "../../../components/NoAccess";
 import { OrgPluginUploadDialog } from "../../../components/OrgPluginUploadDialog";
-import { usePluginState } from "../../../components/PluginSwitch";
 import { useComponentsLabel } from "../../../components/PluginsHead";
 import { PointDefaultsSection } from "../../../components/PointDefaultsSection";
 import { useExtensionAvailability } from "../../../components/plugins/ExtensionTab";
+import { PluginStatusText, usePluginStatus } from "../../../components/plugins/PluginStatus";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
 import {
   type OrgExtensionRow,
@@ -66,14 +66,14 @@ import NotFound from "../not-found";
  * surface"; members and guests get the no-access state, and the route table prefetches nothing for
  * them). A record list (ListPage + DataTable) of the plugins the platform offers this org: Package
  * (icon, name, what it brings), Availability (built in, all organizations, the organization's
- * choice, this organization's upload) and Status (a builtin row's disabled switch, 内置 · 始终启用;
+ * choice, this organization's upload) and Status (a builtin row's disabled switch, "Built in · locked on";
  * Enabled / Off; Setup failed links to the detail with the error; a pending request). A row opens
  * the plugin's detail, where Overview owns the plugin's switch and the Extension tab the
  * extension's. Under it, Deployment extensions: the extensions without a single canonical plugin
  * (declared in the deployment's config, or shipped by several plugins), each opening its own page
  * (`/plugins/extensions/<name>`); then the org's default providers, its file previewers and a
- * pointer to the arrangement of extension UI (组织设置 → 外观). The head keeps 上传插件包 and the
- * 市场 tab (spec §5.1; left out while the deployment keeps the entries from orgs). An old link to
+ * pointer to the arrangement of extension UI (Org settings → Appearance). The head keeps Upload and the
+ * Marketplace tab (spec §5.1; left out while the deployment keeps the entries from orgs). An old link to
  * an extension (`#plugin=<name>`, the retired `/extensions` page's Sheet, which redirects here)
  * goes on to that extension's tab. From the query cache (the layout prefetched the catalog, the
  * extensions and the entries on a first load).
@@ -134,7 +134,7 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
     path: [...scope, pw("plugins")],
     title: t("title"),
     description: t("description"),
-    // 上传插件包 (spec §14): a .tgz plugin package, or a skill .zip
+    // Upload (spec §14): a .tgz plugin package, or a skill .zip
     actions: [
       {
         label: t("upload.action"),
@@ -231,42 +231,6 @@ function useExtensionHashRedirect(extensions: readonly OrgExtension[] | undefine
   }, [href, router]);
 }
 
-/** The status cell of a plugin row. */
-function PluginStatus({ item, name }: { item: OrgCatalogItem; name: string }) {
-  const t = useTranslations("plugins");
-  const stateOf = usePluginState();
-  if (item.builtin) {
-    // Built in: on in every organization, never switched here (a disabled switch says so)
-    return (
-      <Stack direction="row" gap={8} align="center">
-        <Switch label={t("status.lockedLabel", { name })} checked disabled onChange={() => {}} />
-        <Text variant="small" tone="muted">
-          {t("status.locked")}
-        </Text>
-      </Stack>
-    );
-  }
-  if (item.setup === "install_failed") {
-    // The detail's Overview shows the error and the clean-up
-    return (
-      <Text tone="fail" icon="circle-x">
-        <TextLink href={`/plugins/${encodeURIComponent(item.id)}`}>
-          {t("status.setupFailed")}
-        </TextLink>
-      </Text>
-    );
-  }
-  if (item.request === null && item.setup === "pending")
-    return <Text tone="muted">{t("status.settingUp")}</Text>;
-  if (
-    item.request === null &&
-    (item.state === "on" || (item.state === "needs_config" && item.installed !== null))
-  )
-    return <Text tone="ok">{t("status.enabled")}</Text>;
-  const state = stateOf(item);
-  return <Text tone={state.tone}>{state.label}</Text>;
-}
-
 function PluginList({
   orgId,
   header,
@@ -288,7 +252,6 @@ function PluginList({
   const router = useRouter();
   const componentsLabel = useComponentsLabel();
   const query = search.trim();
-  const shown = items.filter((i) => matchesSearch(query, displayNameOf(i, locale), i.name));
   const availability = (i: OrgCatalogItem) =>
     i.builtin
       ? t("availability.builtin")
@@ -297,6 +260,22 @@ function PluginList({
         : i.scope === "all"
           ? t("availability.all")
           : t("availability.choice");
+  const statusOf = usePluginStatus();
+  // The plugin's own extension (the one its detail's Extension tab manages), by item
+  const own = new Map(
+    (extensions ?? []).flatMap((e) => {
+      const item = canonicalItemOf(e);
+      return item === null ? [] : [[item, e] as const];
+    }),
+  );
+  const status = (i: OrgCatalogItem) => statusOf(i, own.get(i.id));
+  // What needs the org admin first (a failed setup, needs configuration, an extension turned off),
+  // then the rest in the kernel's order
+  const shown = items
+    .filter((i) => matchesSearch(query, displayNameOf(i, locale), i.name))
+    .map((i, at) => ({ i, at, rank: status(i).rank === 0 ? 0 : 1 }))
+    .sort((a, b) => a.rank - b.rank || a.at - b.at)
+    .map((r) => r.i);
   const columns: Column<OrgCatalogItem>[] = [
     {
       key: "package",
@@ -322,7 +301,9 @@ function PluginList({
     {
       key: "status",
       header: tc("status"),
-      cell: (i) => <PluginStatus item={i} name={displayNameOf(i, locale)} />,
+      // its links (setup failed, needs configuration, extension off) go to their own place
+      interactive: true,
+      cell: (i) => <PluginStatusText status={status(i)} name={displayNameOf(i, locale)} />,
     },
   ];
   // Extensions without a single canonical plugin in this list
@@ -406,8 +387,9 @@ function DeploymentExtensions({
     {
       key: "status",
       header: tc("status"),
+      // a locked one is managed by the deployment, unless the org has to configure it here
       cell: (r) =>
-        r.locked && !r.unavailable ? (
+        r.locked && !r.unavailable && !r.needsConfig ? (
           <Text tone="muted">{t("status.managed")}</Text>
         ) : (
           <Text tone={r.state.tone}>{r.state.label}</Text>
@@ -446,13 +428,13 @@ const sourcesOf = (items: MarketplaceEntry[]) =>
 const keyOf = (e: MarketplaceEntry) => `${e.sourceId}/${e.name}/${e.version ?? ""}`;
 
 /**
- * The 市场 tab (org admins, spec §5.1 rule 3): the marketplaces' plugins, one row per plugin of a
- * marketplace at its latest version, read-only; 申请安装 asks the super admin to bring the
+ * The Marketplace tab (org admins, spec §5.1 rule 3): the marketplaces' plugins, one row per plugin of a
+ * marketplace at its latest version, read-only; Request install asks the super admin to bring the
  * latest in (approving runs the import review with this org as the scope), and the row menu's
- * 其他版本 asks for another version (a deprecated one reads 已废弃 and cannot be asked for;
+ * Other versions asks for another version (a deprecated one reads Deprecated and cannot be asked for;
  * prereleases sit there while a stable version can be asked for). A version asked for in this
- * visit reads 已申请，等待处理 (the latest) or 已申请 <version>，等待处理; a plugin the deployment
- * has imported reads 已安装.
+ * visit reads Requested (the latest) or Requested <version>; a plugin the deployment
+ * has imported reads Installed.
  */
 function Market({
   orgId,

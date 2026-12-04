@@ -69,6 +69,7 @@ export function useOrgModelServiceActions(orgId: string, providers: readonly Org
                 busy={actions.busy[row.ext.plugin] !== undefined}
                 onForceDisable={actions.rowProps(row).onForceDisable}
                 pluginHref={pluginHrefOf(row.ext)}
+                name={row.label}
               />
             ),
           ),
@@ -117,7 +118,6 @@ export function OrgModelProviders({
   const listRows: ItemListRow[] = actions.rows.map((r) => {
     const plugin = r.ext.plugin;
     const provider = byPlugin.get(plugin);
-    const pending = actions.busy[plugin] !== undefined;
     const platformLink =
       superAdmin &&
       r.unavailable &&
@@ -146,9 +146,13 @@ export function OrgModelProviders({
       status,
       actions: (
         <>
-          {r.overrides && !pending && (
-            // configured on the extension's tab of the Plugins surface
-            <LinkButton density="dense" href={extensionHref(r.ext)}>
+          {r.overrides && (
+            // configured on the extension's tab of the Plugins surface (kept while a switch runs)
+            <LinkButton
+              density="dense"
+              href={extensionHref(r.ext)}
+              aria-label={t("configureLabel", { plugin: r.label })}
+            >
               {t("configure")}
             </LinkButton>
           )}

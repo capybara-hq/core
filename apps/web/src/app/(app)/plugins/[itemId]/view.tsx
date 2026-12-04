@@ -25,6 +25,7 @@ import { ComponentSection, useOwnerLabel } from "../../../../components/CatalogP
 import { ComponentSwitchList, useComponentSwitch } from "../../../../components/ComponentSwitch";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { FormError } from "../../../../components/form-error";
+import { useLeaveGuard } from "../../../../components/LeaveGuard";
 import { NoAccess } from "../../../../components/NoAccess";
 import { OwnedItemDeleteDialog } from "../../../../components/OwnedItemDeleteDialog";
 import { PluginInstallsSection } from "../../../../components/PluginInstallCards";
@@ -32,6 +33,7 @@ import { usePluginActions, usePluginState } from "../../../../components/PluginS
 import { fromOrgDetail } from "../../../../components/plugin-contents/from-org";
 import { PluginContents } from "../../../../components/plugin-contents/PluginContents";
 import { OrgExtensionTab } from "../../../../components/plugins/ExtensionTab";
+import { PluginStatusText, usePluginStatus } from "../../../../components/plugins/PluginStatus";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useRouter } from "../../../../i18n/navigation";
 import {
@@ -69,10 +71,10 @@ import NotFound from "../../not-found";
 /**
  * `/plugins/[itemId]`: a plugin of the org admin's Plugins surface (org usability spec, layout A:
  * the nameplate, then the tabs, one column, the switch and its configuration first, the facts
- * after). Overview: the plugin's own switch (启用 goes through the review page when the plugin
- * brings an extension or connector templates; 停用 opens the uninstall preview; a builtin plugin's
+ * after). Overview: the plugin's own switch (turning it on goes through the review page when the plugin
+ * brings an extension or connector templates; turning it off opens the uninstall preview; a builtin plugin's
  * switch is disabled with why; a plugin not offered to the org asks for access), the org's own
- * upload's 可共享 switch, the setup state (a failed setup says so and the install below shows the
+ * upload's Shareable switch, the setup state (a failed setup says so and the install below shows the
  * error and the clean-up), then the plugin's facts, this org's installs, connectors, components
  * and the latest version's contents. Extension (`?tab=extension`, only when the plugin is the
  * extension's one canonical plugin): {@link OrgExtensionTab}, the extension's own switch and the
@@ -170,6 +172,14 @@ function CatalogItemDetail({
   const active: PluginDetailTab = canonical ? tab : "overview";
   const name = displayNameOf(item, locale);
   const href = `/plugins/${encodeURIComponent(item.id)}`;
+  // Unsaved org configuration on the Extension tab: a tab switch or a link out asks first
+  const guard = useLeaveGuard();
+  // `?tab=extension` while the extensions are on the way: the tab's shape, never Overview first
+  const waiting =
+    tab === "extension" &&
+    detail.extension !== null &&
+    extensions.data === undefined &&
+    !extensions.isError;
   return (
     <DetailPage
       header={{
@@ -184,7 +194,7 @@ function CatalogItemDetail({
         title: name,
         count: versionLabel(item.latestVersion),
         ...(owned && { status: <Badge>{t("chips.ownUpload")}</Badge> }),
-        // The org's own plugin's 删除, in the ⋯ menu (a destructive item, spec §6.7)
+        // The org's own plugin's Delete, in the More menu (a destructive item, spec §6.7)
         ...(owned
           ? {
               actions: [
@@ -207,7 +217,17 @@ function CatalogItemDetail({
                 { id: "extension", label: t("detail.tabs.extension") },
               ],
               value: active,
-              onChange: (x: string) => setTab(parsePluginDetailTab(x)),
+              onChange: (x: string) => guard.attempt(() => setTab(parsePluginDetailTab(x))),
+            },
+          }
+        : {})}
+      {...(waiting
+        ? {
+            loading: {
+              content: [
+                { kind: "card" as const, card: { field: { control: "switch" as const } } },
+                { kind: "key-value" as const, rows: 5 },
+              ],
             },
           }
         : {})}
@@ -223,11 +243,13 @@ function CatalogItemDetail({
           superAdmin={superAdmin}
           setupFailed={item.setup === "install_failed"}
           overviewHref={href}
+          onDirty={guard.setDirty}
         />
       ) : (
         <Overview
           orgId={orgId}
           detail={detail}
+          own={canonical ? own : undefined}
           shared={
             own !== undefined && !canonical && (own.sourceItemIds ?? []).length > 1
               ? own
@@ -235,6 +257,7 @@ function CatalogItemDetail({
           }
         />
       )}
+      {guard.dialog}
       {deleting && (
         <OwnedItemDeleteDialog
           orgId={orgId}
@@ -255,21 +278,24 @@ function CatalogItemDetail({
 function Overview({
   orgId,
   detail,
+  own,
   shared,
 }: {
   orgId: string;
   detail: OrgCatalogDetail;
+  /** Its own extension (the Extension tab's), when it is the extension's canonical plugin. */
+  own: OrgExtension | undefined;
   /** Its extension when several plugins ship it (kernel `sourceItemIds`): managed on its own page. */
   shared: OrgExtension | undefined;
 }) {
   const t = useTranslations("catalog.org");
   const tp = useTranslations("plugins");
   const locale = useLocale();
-  const stateOf = usePluginState();
+  const statusOf = usePluginStatus();
   const ownerLabel = useOwnerLabel(orgId);
   const item = detail.item;
   const description = descriptionOf(item, locale);
-  const state = stateOf(item);
+  const status = statusOf(item, own);
   return (
     <Stack gap={24}>
       <BundleSection orgId={orgId} item={item} />
@@ -285,7 +311,10 @@ function Overview({
             rows={[
               { k: t("detail.fields.publisher"), v: item.publisher || "—" },
               { k: t("detail.fields.owner"), v: ownerLabel(item.owner) },
-              { k: t("detail.fields.status"), v: <Text tone={state.tone}>{state.label}</Text> },
+              {
+                k: t("detail.fields.status"),
+                v: <PluginStatusText status={status} name={displayNameOf(item, locale)} />,
+              },
               ...(item.setup !== undefined
                 ? [{ k: t("detail.fields.setup"), v: t(`detail.setup.${item.setup}`) }]
                 : []),
@@ -316,8 +345,8 @@ function Overview({
 /**
  * The plugin's own switch (the bundle: switching it on installs the plugin in the org, through
  * the review page when it asks for one; off opens the uninstall preview), its state lines (built in
- * and locked, setup failed, a pending request, not offered with 申请开放) and, for the org's own
- * upload, the 可共享 switch.
+ * and locked, setup failed, a pending request, not offered with Request) and, for the org's own
+ * upload, the Shareable switch.
  */
 function BundleSection({ orgId, item }: { orgId: string; item: OrgCatalogItem }) {
   const t = useTranslations("plugins");
@@ -339,6 +368,10 @@ function BundleSection({ orgId, item }: { orgId: string; item: OrgCatalogItem })
   const state = stateOf(item);
   const lines: { text: string; tone: "muted" | "warn" | "fail" }[] = [
     ...(item.builtin ? [{ text: t("bundle.locked"), tone: "muted" as const }] : []),
+    // on, not built in, and still not switchable here: the platform keeps it on for the org
+    ...(!item.builtin && on && disable === undefined && item.request === null
+      ? [{ text: t("bundle.lockedByPlatform"), tone: "muted" as const }]
+      : []),
     ...(item.setup === "install_failed"
       ? [
           { text: t("bundle.setupFailed"), tone: "fail" as const },
@@ -524,8 +557,8 @@ function OrgConnectorsSection({ orgId, itemId }: { orgId: string; itemId: string
 }
 
 /**
- * The org's own plugin (spec §14, P3-17 to P3-19): the 可共享 switch with its help text, inside the
- * plugin's switch section (its 删除, which opens {@link OwnedItemDeleteDialog} with the preview, is
+ * The org's own plugin (spec §14, P3-17 to P3-19): the Shareable switch with its help text, inside the
+ * plugin's switch section (its Delete, which opens {@link OwnedItemDeleteDialog} with the preview, is
  * the head's ⋯ menu item).
  */
 function Shareable({ orgId, item }: { orgId: string; item: OrgCatalogItem }) {

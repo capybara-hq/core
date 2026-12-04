@@ -65,6 +65,11 @@ export type LinkButtonProps = {
   tabIndex?: number;
   /** What the action is about (an ObjectCard's name), read after the label. */
   "aria-describedby"?: string;
+  /**
+   * The accessible name when the visible label repeats across a list (one "Configure" per row):
+   * it names the row's object too.
+   */
+  "aria-label"?: string;
   children: ReactNode;
 };
 
@@ -79,6 +84,7 @@ export function LinkButton({
   shortcut,
   tabIndex,
   "aria-describedby": describedBy,
+  "aria-label": label,
   children,
 }: LinkButtonProps) {
   const Link = useDesignLink();
@@ -93,6 +99,7 @@ export function LinkButton({
       data-density={step}
       {...(tabIndex !== undefined ? { tabIndex } : {})}
       {...(describedBy !== undefined ? { "aria-describedby": describedBy } : {})}
+      {...(label !== undefined ? { "aria-label": label } : {})}
     >
       <span className="cb-btn-body">
         {children}

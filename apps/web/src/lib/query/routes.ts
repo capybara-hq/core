@@ -18,6 +18,7 @@ import {
 } from "../automation-calendar";
 import {
   type CatalogItem,
+  type OrgCatalogDetail,
   ownerOrgOf,
   type PlatformUpdatePreview,
   type PluginPrepared,
@@ -36,11 +37,13 @@ import { chosenDeviceId, type DeviceList } from "../devices";
 import type { EvalSetDetail } from "../evals";
 import { parseExtensionTab, pointsOf } from "../extension-capabilities";
 import { labelLocale } from "../extension-label";
+import type { OrgExtension } from "../extensions";
 import { filesUrlOf, libraryFilterOf } from "../files-url";
 import type { InboxItem } from "../inbox";
 import { myRole, type OrgRole, roleAtLeast } from "../members";
 import { canEditAgent } from "../org-settings";
 import { pagedArgsOf, pagedUrlOf } from "../paged-url";
+import { EXTENSION_TAB } from "../plugin-surface";
 import { libraryDraftFileIds } from "../routes";
 import type { Me } from "../session";
 import {
@@ -112,7 +115,13 @@ import {
   grantableToolsQuery,
 } from "./automations";
 import { orgCatalogItemQuery, orgCatalogQuery, orgMarketplaceEntriesQuery } from "./catalog";
-import { channelQuery, channelSchemaQuery, channelsQuery, orgExtensionsQuery } from "./channels";
+import {
+  channelQuery,
+  channelSchemaQuery,
+  channelsQuery,
+  orgExtensionOverridesQuery,
+  orgExtensionsQuery,
+} from "./channels";
 import { adminComponentsQuery, componentVersionsQuery, orgComponentsQuery } from "./components";
 import {
   allModelsQuery,
@@ -272,6 +281,16 @@ async function prefetchNewConversation(
   await qc.prefetchQuery({ ...q(deviceProjectsQuery(orgId, deviceId)), retry: false });
   // The initial project is free mode, exactly as the composer starts; no device is provisioned.
   await qc.prefetchQuery({ ...q(permissionPreviewQuery(orgId, deviceId)), retry: false });
+}
+
+/**
+ * The org configuration of an extension on its Extension tab: only an available extension with
+ * overridable fields has one (the overrides read).
+ */
+async function prefetchOverrides(qc: QueryClient, orgId: string, ext: OrgExtension) {
+  if (ext.available === false || ext.overrideState === undefined || ext.overrideState === "none")
+    return;
+  await qc.prefetchQuery({ ...q(orgExtensionOverridesQuery(orgId, ext.plugin)), retry: false });
 }
 
 /**
@@ -1272,8 +1291,20 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     // The personal connectors made from its templates show the viewer's own connection: their
     // details (this person's credential status)
     // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
-    then: async ({ orgId, me, params }, qc) => {
+    then: async ({ orgId, me, params, search }, qc) => {
       if (orgId === null || params.itemId === undefined || !atLeast(me, "admin")) return;
+      // `?tab=extension`: the org configuration of the plugin's own extension
+      if (search.get("tab") === EXTENSION_TAB) {
+        const detail = qc.getQueryData<OrgCatalogDetail>(
+          orgCatalogItemQuery(orgId, params.itemId).queryKey,
+        );
+        const own = qc
+          .getQueryData<{ extensions: OrgExtension[] }>(orgExtensionsQuery(orgId).queryKey)
+          ?.extensions.find((e) => e.plugin === detail?.extension);
+        if (own !== undefined && own.canonicalItemId === params.itemId) {
+          await prefetchOverrides(qc, orgId, own);
+        }
+      }
       const list = qc.getQueryData<{ connectors: ConnectorSummary[] }>(
         connectorsQuery(orgId).queryKey,
       );
@@ -1307,11 +1338,20 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/plugins/extensions/[name]",
-    // Org admins: the org's extensions (a deployment extension's page reads its one entry).
+    // Org admins: the org's extensions (a deployment extension's page reads its one entry), then
+    // its org configuration.
     queries: ({ orgId, me, params }) =>
       orgId === null || params.name === undefined || !atLeast(me, "admin")
         ? []
         : [q(orgExtensionsQuery(orgId))],
+    // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
+    then: async ({ orgId, me, params }, qc) => {
+      if (orgId === null || params.name === undefined || !atLeast(me, "admin")) return;
+      const ext = qc
+        .getQueryData<{ extensions: OrgExtension[] }>(orgExtensionsQuery(orgId).queryKey)
+        ?.extensions.find((e) => e.plugin === params.name);
+      if (ext !== undefined) await prefetchOverrides(qc, orgId, ext);
+    },
   },
   {
     pattern: "/s/[code]",

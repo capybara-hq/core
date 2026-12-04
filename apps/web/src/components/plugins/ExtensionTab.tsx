@@ -192,38 +192,61 @@ export function ExtensionProblem({
   busy,
   onForceDisable,
   pluginHref,
+  name,
 }: {
   problem: ToggleProblem;
   busy: boolean;
   onForceDisable(): void;
   /** The plugin's Overview (the Plugins list without a canonical plugin). */
   pluginHref: string;
+  /**
+   * Where several extensions' problems stand together (Models): the extension's name heads its
+   * problem and names its "Disable anyway".
+   */
+  name?: string;
 }) {
   const t = useTranslations("extensions");
   const tp = useTranslations("plugins.extensionTab");
-  if (problem.kind === "dependency_missing")
-    return <FormError message={t("dependencyMissing")} extra={problem.extensionPoints} />;
-  if (problem.kind === "has_dependents")
-    return (
-      <Stack gap={8}>
-        <FormError message={t("hasDependents")} extra={problem.extensions} />
-        <Stack direction="row">
-          <Button density="dense" variant="danger" disabled={busy} onClick={onForceDisable}>
-            {t("forceDisable")}
-          </Button>
-        </Stack>
-      </Stack>
-    );
-  return (
+  const body = problemBody();
+  return name === undefined ? (
+    body
+  ) : (
     <Stack gap={4}>
-      <FormError message={problem.message} extra={problem.extra} />
-      {problem.catalog === true && (
-        <Text>
-          <TextLink href={pluginHref}>{tp("openPlugin")}</TextLink>
-        </Text>
-      )}
+      <Text variant="h3">{name}</Text>
+      {body}
     </Stack>
   );
+  function problemBody() {
+    if (problem.kind === "dependency_missing")
+      return <FormError message={t("dependencyMissing")} extra={problem.extensionPoints} />;
+    if (problem.kind === "has_dependents")
+      return (
+        <Stack gap={8}>
+          <FormError message={t("hasDependents")} extra={problem.extensions} />
+          <Stack direction="row">
+            <Button
+              density="dense"
+              variant="danger"
+              disabled={busy}
+              onClick={onForceDisable}
+              {...(name !== undefined && { "aria-label": t("forceDisableLabel", { name }) })}
+            >
+              {t("forceDisable")}
+            </Button>
+          </Stack>
+        </Stack>
+      );
+    return (
+      <Stack gap={4}>
+        <FormError message={problem.message} extra={problem.extra} />
+        {problem.catalog === true && (
+          <Text>
+            <TextLink href={pluginHref}>{tp("openPlugin")}</TextLink>
+          </Text>
+        )}
+      </Stack>
+    );
+  }
 }
 
 /** The plugin page an extension's plugin refusal links to. */
@@ -266,6 +289,7 @@ export function OrgExtensionTab({
   superAdmin,
   setupFailed = false,
   overviewHref,
+  onDirty,
 }: {
   orgId: string;
   extension: OrgExtension;
@@ -275,6 +299,8 @@ export function OrgExtensionTab({
   setupFailed?: boolean;
   /** The plugin's Overview (left out for a deployment extension). */
   overviewHref?: string;
+  /** The org configuration has unsaved edits (the page guards leaving it); a stable function. */
+  onDirty?: (dirty: boolean) => void;
 }) {
   const t = useTranslations("plugins.extensionTab");
   const te = useTranslations("extensions");
@@ -355,7 +381,7 @@ export function OrgExtensionTab({
       </ExtensionStatusSection>
       {row.overrides && (
         <ExtensionConfigSection description={t("config.description")}>
-          <OrgOverrideSection orgId={orgId} plugin={ext.plugin} onDirty={() => {}} />
+          <OrgOverrideSection orgId={orgId} plugin={ext.plugin} onDirty={onDirty ?? ignoreDirty} />
         </ExtensionConfigSection>
       )}
       <ExtensionDetailsFacts
@@ -430,3 +456,6 @@ function statusLines({
     lines.push({ text: row.overrides ? te("configFirstHint") : te("needsConfig"), tone: "warn" });
   return lines;
 }
+
+/** No guard on the page: the form's edits are its own. */
+const ignoreDirty = () => {};
