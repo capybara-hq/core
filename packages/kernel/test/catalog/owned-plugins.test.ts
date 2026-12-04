@@ -275,8 +275,7 @@ describe("org-owned plugins", () => {
     expect(row.deleted_at).not.toBeNull();
     expect(row.owner_org_id).toBe(orgA);
     expect(await usable(orgA)).not.toContain("own-rm-notes");
-    // the owner org's install is uninstalled through the normal path (ruling P3-41), and the
-    // owner org's audit log shows the removal (M6)
+    // The pure content plugin has no applied effects. The removal is audited in the owner org.
     expect(
       await env.db
         .selectFrom("plugin_installs")
@@ -289,12 +288,7 @@ describe("org-owned plugins", () => {
       .select(["action", "org_id"])
       .where("action", "in", ["plugin.org_uninstalled", "catalog.removed"])
       .execute();
-    expect(audits).toEqual(
-      expect.arrayContaining([
-        { action: "plugin.org_uninstalled", org_id: orgA },
-        { action: "catalog.removed", org_id: orgA },
-      ]),
-    );
+    expect(audits).toEqual([{ action: "catalog.removed", org_id: orgA }]);
     // gone: a second delete is a 404
     expect(errorOf(await del(env.boss, orgA, itemId, p.previewHash))).toEqual([
       404,

@@ -161,7 +161,7 @@ set-based writes run with `asPlatform` and re-enter org scope for workers.
 | --- | --- |
 | `component_org_switches` | PK `(kind, component_id, org_id)`. Replace the 0081 kind check in a new migration to include `extension`. Store the registered extension name in `component_id text`, with the existing `enabled boolean NOT NULL`, `updated_by text NULL`, `updated_at timestamptz NOT NULL` and org FK. An absent row means follow the source/default. Index `(org_id, component_id) WHERE kind = 'extension'` for org reads. Keep the 0182 `org_scope` policy. |
 | `catalog_dependency_edges` | Deployment-wide. PK `(item_id uuid, dependency_name text, template_id text)`. `item_version text` pins the source, `template_id` is empty for a manifest dependency, and `dependency_item_id uuid NULL` and `dependency_version text NULL` are either both set or both absent. The reverse index is `(dependency_item_id, dependency_version, item_id)` for resolved rows. Every traversal checks both selected versions and live catalog rows. The projection holds no FK row locks on items while publishing and has no `org_id` or RLS policy. |
-| `plugin_effect_work` | New table. PK `(item_id uuid, org_id text)`, with catalog item FK `ON DELETE RESTRICT` and org FK `ON DELETE CASCADE`. `generation bigint NOT NULL CHECK (generation > 0)`, `state text NOT NULL CHECK (state IN ('pending','settled'))`, `updated_at timestamptz NOT NULL`. Partial index `(updated_at, item_id, org_id) WHERE state = 'pending'`. Keep settled rows as generation counters through the lifetime of the pair. Add the 0182-style `org_scope` policy with `USING (rls_admits(org_id)) WITH CHECK (rls_admits(org_id))`. Enable and force RLS in the migration that creates this table. |
+| `plugin_effect_work` | New table. PK `(item_id uuid, org_id text)`, with catalog item FK `ON DELETE RESTRICT` and org FK `ON DELETE CASCADE`. `generation bigint NOT NULL CHECK (generation > 0)`, `state text NOT NULL CHECK (state IN ('pending','settled'))`, `generation_started_at timestamptz NOT NULL` records when intent owed the generation. `updated_at timestamptz NOT NULL` also tracks recovery. Partial index `(updated_at, item_id, org_id) WHERE state = 'pending'`. Keep settled rows as generation counters through the lifetime of the pair. Add the 0182-style `org_scope` policy with `USING (rls_admits(org_id)) WITH CHECK (rls_admits(org_id))`. Enable and force RLS in the migration that creates this table. |
 | `plugin_installs` | PK `id uuid`, one row per pair with an unconditional unique key `(org_id, item_id)` replacing the current partial index. Keep org and item FKs and `installed_by`, `installed_at`. `version text NULL` is the last applied version, including while an update or removal fails. `status text NOT NULL CHECK (status IN ('on','install_failed'))`, where `on` requires a version. Existing `error jsonb NULL` must be populated for `install_failed` and null for `on`. Error fields are `generation` (decimal string), `operation` (`install`, `update`, `uninstall` or `dependencies`), `code`, a safe `message`, and `attemptedAt` (ISO timestamp). The pending flag comes from work. Preserve the last failure during pending work, applied ownership during failure, and audit history on settlement. Successful removal deletes the effects row after cleanup and audit. Keep the existing `org_scope` policy. The nullable, unused `upgrade` column stays untouched. |
 | `plugin_install_components` | Keep PK `(install_id, kind, ref)` and its cascading FK to `plugin_installs.id`. Retain effect ownership in existing connector and migration records. Remove retired extension enablement entries during conversion. This table has no `org_id`. Resolve access through the org-scoped parent install. |
 | `outbox` | Keep PK `id bigint` and the pending uniqueness of `(queue, job_id)`. The writer supplies `queue`, `job_name`, `job_id`, `org_id` and `data jsonb` for each pair. Use the existing timestamps and dispatcher fields and the 0182 `org_scope` policy. |
@@ -200,10 +200,13 @@ effect failure surfaces as `install_failed` on the plugin and in the existing ad
    the result leaves the pair pending. The generation and org lock prevent stale work from
    overwriting a newer outcome.
 3. A single bounded worker-only `@LockedInterval` selects stale pending rows by the partial
-   index and re-owes their same job IDs through the outbox. Update `updated_at` with the
-   re-owe in the same transaction. Rely on the existing queue and outbox deduplication for
+   index once a row has gone two minutes without an update. Re-owe the same job IDs through
+   the outbox and update `updated_at` in that transaction. Keep the generation start time
+   fixed so recovery cannot extend the load deadline. Rely on the existing queue and outbox deduplication for
    already-owed work. Pending includes a worker disappearing before settlement or a job that
-   cannot start on the serving replica. Settled failures remain visible until an ordinary
+   cannot apply an enabled extension on this replica. If no live replica reports the desired
+   revision as loaded, or the generation is at least five minutes old, settle the install with
+   `catalog.not_deployed`. Settled failures remain visible until an ordinary
    intent or deployment change owes a new generation. Keep operational failure reporting in
    the existing inbox. Remove old scope jobs and their recovery path. Template connectors keep
    their existing effect owner.
@@ -215,9 +218,9 @@ kernel migration to the existing database, then start the new roles together. Ke
 Redis and storage. The rollout has one authority at a time. Rollback uses the dump and previous
 images. A2 widens the component kind check and converts the extension switches once in SQL while all
 kernel roles are stopped. Its new readers and writers start together and use only the new
-switch rows. A4 drops the unused column and converts the effects records, with the same
-stop, dump, migrate, and start sequence. Install A2 and A4 in order; skipping directly to
-A4 runs both migrations in the same stopped-role upgrade.
+switch rows. A3 converts the effects records before the new worker starts. A4 drops the
+unused column and failure table. A deployment that skips the intermediate releases runs
+the migrations in order during the same maintenance window.
 
 - The A2 migration creates the deployment dependency projection. The kernel resolves and
   backfills existing versions before any new role serves reads. It writes the completion
@@ -232,14 +235,15 @@ A4 runs both migrations in the same stopped-role upgrade.
   existing source authorization permits it. A false or absent row follows the default off.
   A retired source never becomes config-declared. Keep update actor and timestamp on copied rows.
   Keep config, secrets and connector credentials.
-- For each existing effects pair, retain the install ID that owns applied effects and preserve
+- In the A3 maintenance window, for each existing effects pair, retain the install ID that owns applied effects and preserve
   its ownership rows. Map a successful install to `on`, and map a failed record or latest
   scope error to `install_failed` with the last error and any still-applied version. Use the
   newest recorded attempt for the error when there are several rows. For an interrupted
   install or uninstall, carry its recorded ownership into the surviving pair and owe work
   from current intent. Seed mismatched and unfinished pairs with the same set-based insert
   and outbox path. Retire undelivered outbox entries for the old scope queue in the migration
-  after creating their replacement work. The new worker consumes only the new queue.
+  after creating their replacement work. The new worker consumes the new queue. A4 then
+  drops the unused legacy switch column and setup failure table.
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
 
 ## Catalog module boundary

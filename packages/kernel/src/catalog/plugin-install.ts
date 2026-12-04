@@ -13,10 +13,14 @@ import {
   SKILL_ENTRY_FILE,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
-import { sql } from "kysely";
 import semver from "semver";
 import { revertTemplateVersionIn, softDeleteTemplateIn } from "../agents/templates.js";
-import type { KernelSchemaDb, PluginInstallStatus, SourceFormat } from "../db/kernel-schema.js";
+import type {
+  KernelSchemaDb,
+  PluginEffectError,
+  PluginInstallStatus,
+  SourceFormat,
+} from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import {
@@ -26,14 +30,11 @@ import {
 } from "../extensions/org-config.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { audit } from "../identity/audit.js";
-import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
-import { KERNEL_LOGGER } from "../infra/tokens.js";
-import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import type { OrgAction } from "../orgs/roles.js";
 import { packagePath } from "../packages/tgz.js";
@@ -86,8 +87,7 @@ import {
   type TemplateSwitch,
   themeIdClashes,
 } from "./component-state.js";
-import { LIVE_INSTALL_STATUSES } from "./install-status.js";
-import { DEPENDENCY_DEPTH_LIMIT } from "./org-intent.js";
+import { contentLostWhenOff, DEPENDENCY_DEPTH_LIMIT } from "./org-intent.js";
 import {
   assertItemInstallable,
   disabledPluginItems,
@@ -176,9 +176,9 @@ export interface UninstallReport {
  * plugin's skills, connectors or agent templates.
  */
 export interface UninstallPreview {
-  installId: string;
+  installId: string | null;
   name: string;
-  version: string;
+  version: string | null;
   components: { kind: ComponentKind; ref: string; created: boolean }[];
   kept: UninstallReport["kept"];
   agents: { id: string; name: string; uses: { kind: ComponentKind; ref: string }[] }[];
@@ -212,12 +212,11 @@ export interface PluginInstallView {
   id: string;
   itemId: string;
   name: string;
-  version: string;
+  version: string | null;
   status: PluginInstallStatus;
   installedBy: string | null;
   installedAt: string;
-  /** The failed install's step and code, or the last failed upgrade's (the install stays installed). */
-  error: { step: string; code: string } | null;
+  error: PluginEffectError | null;
   /**
    * `dropped`: an upgrade removed it from the plugin but kept it because an agent uses it ("no
    * longer in the plugin"); uninstalling still removes it once nothing uses it.
@@ -288,6 +287,15 @@ export interface InstallPlan {
   dependencies: { dep: ResolvedDependency; plan: InstallPlan | null }[];
 }
 
+/** An install owns setup only when this plan or one of its dependencies applies org resources. */
+function appliesOrgEffects(plan: InstallPlan): boolean {
+  return (
+    plan.extension !== null ||
+    (plan.manifest.connectorTemplates?.length ?? 0) > 0 ||
+    plan.dependencies.some(({ plan: child }) => child === null || appliesOrgEffects(child))
+  );
+}
+
 /** A failed install step, carried up through the dependency installs to the root install. */
 export class InstallFailure extends Error {
   constructor(
@@ -332,8 +340,6 @@ const ALL_ACTIONS: OrgAction[] = [
 const installNotFound = () => new ApiError("plugin.install_not_found", "Plugin install not found");
 const fail = (path: string, message: string) =>
   new ApiError("validation_failed", "Request validation failed", [{ path, message }]);
-const isUniqueViolation = (e: unknown) =>
-  typeof e === "object" && e !== null && (e as { code?: unknown }).code === "23505";
 
 const unresolved = (name: string, range: string, why: string) =>
   new ApiError(
@@ -575,10 +581,8 @@ export class PluginInstaller {
     @Inject(SkillsService) private readonly skills: SkillsService,
     @Inject(OrgExtensionConfigs) private readonly orgConfigs: OrgExtensionConfigs,
     @Inject(ScopeWriter) private readonly scopeWriter: ScopeWriter,
-    @Inject(KernelConfigService) private readonly config: KernelConfigService,
     /** Org connectors: installs create, upgrade and remove them. */
     @Inject(ConnectorsService) private readonly connectors: ConnectorsService,
-    @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     /** Owes the template connector ensure of an install's commit (`markInstalled`). */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
@@ -587,11 +591,6 @@ export class PluginInstaller {
   /** The kernel-schema handle of the current context (the transaction, else the pool). */
   private get db(): KernelSchemaDb {
     return this.kdb.db;
-  }
-
-  /** `catalog.staleInstallMinutes`: an install `installing` for longer can be cleaned up by uninstalling it. */
-  staleInstallMinutes(): number {
-    return this.config.get().catalog.staleInstallMinutes;
   }
 
   /**
@@ -623,12 +622,14 @@ export class PluginInstaller {
       switchOn?: boolean;
       via?: "scope";
     } = {},
-  ): Promise<PluginInstallView> {
+  ): Promise<PluginInstallView | null> {
     const { switchOn, via, ...actorOpts } = opts;
     const plan = await this.plan(orgId, actor, itemId, version, input, "", undefined);
     await this.assertNoSkillConflicts(orgId, plan);
     await this.assertNoThemeClashes(orgId, itemId);
-    let installId: string;
+    const attemptedGeneration =
+      actor !== null && via === undefined ? await this.effectGeneration(orgId, itemId) : undefined;
+    let installId: string | null;
     try {
       installId = await this.execute(orgId, actor, plan, actorOpts, {
         actions: planActions(plan),
@@ -637,6 +638,17 @@ export class PluginInstaller {
       });
     } catch (e) {
       if (!(e instanceof InstallFailure)) throw e;
+      if (actor !== null && via === undefined) {
+        await this.recordInstallFailure(
+          orgId,
+          actor,
+          plan,
+          e,
+          switchOn === true,
+          attemptedGeneration,
+          actorOpts,
+        );
+      }
       // Retryable: a dependency another install is still installing, or the connector this install
       // would reuse went away meanwhile: a 409 as it is, with the message saying what to do
       if (
@@ -663,9 +675,85 @@ export class PluginInstaller {
         ],
       );
     }
+    if (installId === null) return null;
     const [view] = await this.list(orgId, installId);
     if (!view) throw installNotFound();
     return view;
+  }
+
+  private async effectGeneration(orgId: string, itemId: string): Promise<string | undefined> {
+    const work = await this.db
+      .selectFrom("plugin_effect_work")
+      .select("generation")
+      .where("item_id", "=", itemId)
+      .where("org_id", "=", orgId)
+      .executeTakeFirst();
+    return work?.generation;
+  }
+
+  @Transactional()
+  private async recordInstallFailure(
+    orgId: string,
+    actor: string,
+    plan: InstallPlan,
+    failure: InstallFailure,
+    switchOn: boolean,
+    attemptedGeneration: string | undefined,
+    opts: { actorTokenId?: string; auditDetail?: AuditDetail },
+  ): Promise<void> {
+    await lockOrgForActions(this.orgLock, orgId, actor, planActions(plan));
+    await assertItemInstallable(this.db, orgId, plan.itemId);
+    if ((await this.effectGeneration(orgId, plan.itemId)) !== attemptedGeneration) return;
+    const existing = await this.db
+      .selectFrom("plugin_installs")
+      .select("version")
+      .where("item_id", "=", plan.itemId)
+      .where("org_id", "=", orgId)
+      .executeTakeFirst();
+    if (existing?.version != null) return;
+    if (switchOn) {
+      await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: plan.itemId }, orgId, true, actor);
+    }
+    const work = await this.db
+      .updateTable("plugin_effect_work")
+      .set({ state: "settled", updated_at: new Date() })
+      .where("item_id", "=", plan.itemId)
+      .where("org_id", "=", orgId)
+      .returning("generation")
+      .executeTakeFirst();
+    const error: PluginEffectError = {
+      generation: work?.generation ?? "0",
+      operation: "install",
+      code: failure.code,
+      message: `Plugin setup failed at the ${failure.step} step (${failure.code}). Check the plugin's configuration and dependencies.`,
+      attemptedAt: new Date().toISOString(),
+    };
+    await this.db
+      .insertInto("plugin_installs")
+      .values({
+        id: randomUUID(),
+        item_id: plan.itemId,
+        org_id: orgId,
+        version: null,
+        installed_by: actor,
+        status: "install_failed",
+        error: JSON.stringify(error),
+      })
+      .onConflict((oc) =>
+        oc.columns(["org_id", "item_id"]).doUpdateSet({
+          status: "install_failed",
+          error: JSON.stringify(error),
+        }),
+      )
+      .execute();
+    await audit(this.db, {
+      actorAccountId: actor,
+      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
+      orgId,
+      action: "plugin.org_install_failed",
+      target: plan.itemId,
+      detail: { ...error, ...opts.auditDetail },
+    });
   }
 
   /**
@@ -997,15 +1085,16 @@ export class PluginInstaller {
     orgId: string,
     dep: ResolvedDependency,
     lock: boolean,
-  ): Promise<{ id: string; version: string; status: string } | undefined> {
+  ): Promise<{ id: string; version: string } | undefined> {
     let q = db
       .selectFrom("plugin_installs")
-      .select(["id", "version", "status"])
+      .select(["id", "version"])
       .where("org_id", "=", orgId)
       .where("item_id", "=", dep.itemId)
-      .where("status", "<>", "failed");
+      .where("version", "is not", null);
     if (lock) q = q.forShare();
-    return q.executeTakeFirst();
+    const row = await q.executeTakeFirst();
+    return row?.version == null ? undefined : { id: row.id, version: row.version };
   }
 
   /**
@@ -1017,7 +1106,7 @@ export class PluginInstaller {
    * `child`, the dependency install this install just created, must still exist. A step of an
    * install or upgrade: it commits on its own (`requires_new`), the undo on failure relies on it.
    */
-  @Transactional({ propagation: "requires_new" })
+  @Transactional({ propagation: "mandatory" })
   async recordDependency(
     orgId: string,
     dep: ResolvedDependency,
@@ -1028,7 +1117,7 @@ export class PluginInstaller {
     await this.orgLock.lock(orgId);
     const live = await this.findLiveDependency(t, orgId, dep, true);
     if (child !== undefined) {
-      if (live?.id !== child || live.status !== "installed") {
+      if (live?.id !== child) {
         throw unresolved(
           dep.name,
           dep.range,
@@ -1046,12 +1135,6 @@ export class PluginInstaller {
         `this organization has version ${live.version} installed; uninstall it to install a matching version`,
       );
     }
-    if (live.status !== "installed") {
-      throw new ApiError(
-        "plugin.install_in_progress",
-        `Dependency ${dep.name} is being installed by another install in this organization; try again when it finishes. An install stuck for longer than catalog.staleInstallMinutes can be removed by uninstalling it`,
-      );
-    }
     await record({ kind: "plugin", ref: live.id, created: false, skillVersion: null });
     return live.id;
   }
@@ -1061,6 +1144,7 @@ export class PluginInstaller {
    * {@link InstallFailure} once the row exists (after rolling back); errors before it propagate
    * as they are. Returns the install id.
    */
+  @Transactional()
   async execute(
     orgId: string,
     actor: string | null,
@@ -1074,13 +1158,13 @@ export class PluginInstaller {
       /** Installed by the plugin scope sync (recorded in the audits). */
       via?: "scope";
     },
-  ): Promise<string> {
+  ): Promise<string | null> {
     const { itemId } = plan;
     // The install row (role and item policy re-checked under the lock; one live install per org
     // and item)
-    const installId = randomUUID();
-    await this.createInstallRow(orgId, actor, plan, ctx, installId);
+    const installId = await this.createInstallRow(orgId, actor, plan, opts, ctx);
 
+    if (installId === null) return null;
     const done: Component[] = [];
     // Records a component in the transaction of the context (none: on its own; the install row
     // already cleaned up -> the FK fails, the install aborts and rolls back)
@@ -1115,7 +1199,7 @@ export class PluginInstaller {
             "its install in this organization was removed meanwhile; try again",
           );
         }
-        let child: string;
+        let child: string | null;
         try {
           child = await this.execute(orgId, actor, depPlan, opts, {
             actions: requiredActions(depPlan.manifest),
@@ -1127,17 +1211,9 @@ export class PluginInstaller {
           if (e instanceof InstallFailure) {
             throw new InstallFailure(e.step, e.cause, [dep.name, ...e.dependency], e.rolledBack);
           }
-          // Another install created it meanwhile: use that one
-          if (
-            e instanceof ApiError &&
-            e.code === "plugin.already_installed" &&
-            (await this.recordDependency(orgId, dep, record)) !== undefined
-          ) {
-            continue;
-          }
           throw new InstallFailure("dependencies", e, [dep.name], true);
         }
-        await this.recordDependency(orgId, dep, record, child);
+        if (child !== null) await this.recordDependency(orgId, dep, record, child);
       }
       step = "extension";
       if (plan.extension !== null) {
@@ -1148,7 +1224,6 @@ export class PluginInstaller {
           actor,
           opts.actorTokenId,
           { viaItem: itemId, ...(nested && { approvedBy }) },
-          record,
         );
       }
       step = "connectors";
@@ -1199,40 +1274,16 @@ export class PluginInstaller {
       return installId;
     } catch (e) {
       const failure = e instanceof InstallFailure ? e : undefined;
-      const code = failure ? failure.code : e instanceof ApiError ? e.code : "internal";
-      const rollbackErrors = await this.rollback(orgId, actor, installId, done, opts);
-      await this.markFailed(
-        orgId,
-        actor,
-        installId,
-        plan,
-        ctx,
-        { step, code, done, rollbackErrors },
-        opts,
-      );
       throw new InstallFailure(
         failure ? failure.step : step,
         failure ? failure.cause : e,
         failure ? failure.dependency : [],
-        rollbackErrors.length === 0 && (failure?.rolledBack ?? true),
+        true,
       );
     }
   }
 
-  /**
-   * The install row (role and item policy re-checked under the lock; one live install per org and
-   * item). A step of the install: committed on its own.
-   */
-  /**
-   * Enables a plugin's extension for the org and records it as a component of the install, in one
-   * transaction (`put` joins it): "enabled before" is decided under the org row lock (already
-   * enabled: `put` writes nothing, the config is untouched, the component is recorded as not
-   * created), and the ledger row is written before the COMMIT, so no concurrent uninstall fits
-   * between enabling and recording. Used only by a fresh install (and a dependency the install or a
-   * platform update adds): a platform update of an installed plugin and switching an installed
-   * plugin on again never call it, so an extension the org switched off stays off (extension switch
-   * spec 2026-12-02 §3.2).
-   */
+  /** Validates extension setup and owes connector discovery in the caller's transaction. */
   @Transactional()
   async enableExtension(
     orgId: string,
@@ -1241,23 +1292,16 @@ export class PluginInstaller {
     actor: string | null,
     actorTokenId: string | undefined,
     opts: Pick<OrgExtensionPutOptions, "viaItem" | "approvedBy">,
-    record: (c: Component) => Promise<void>,
   ): Promise<void> {
-    const ifDisabled = { skipped: false };
-    await this.orgConfigs.put(orgId, name, input, actor, actorTokenId, { ...opts, ifDisabled });
-    await record({
-      kind: "extension",
-      ref: name,
-      created: !ifDisabled.skipped,
-      skillVersion: null,
-    });
+    await this.orgConfigs.put(orgId, name, input, actor, actorTokenId, opts);
   }
 
-  @Transactional({ propagation: "requires_new" })
+  @Transactional({ propagation: "mandatory" })
   private async createInstallRow(
     orgId: string,
     actor: string | null,
     plan: InstallPlan,
+    opts: { actorTokenId?: string; auditDetail?: AuditDetail },
     ctx: {
       actions: OrgAction[];
       approvedBy?: string;
@@ -1265,8 +1309,7 @@ export class PluginInstaller {
       parent?: string;
       switchOn?: boolean;
     },
-    installId: string,
-  ): Promise<void> {
+  ): Promise<string | null> {
     const { itemId, version } = plan;
     const t = this.db;
     await lockOrgForActions(this.orgLock, orgId, actor, ctx.actions);
@@ -1293,38 +1336,57 @@ export class PluginInstaller {
       if (own.disabled) throw dependencyDisabled(plan.name);
     }
     await assertItemInstallable(t, orgId, itemId, ctx.approvedBy ?? itemId);
-    const live = await t
-      .selectFrom("plugin_installs")
-      .select("id")
-      .where("org_id", "=", orgId)
-      .where("item_id", "=", itemId)
-      .where("status", "<>", "failed")
-      .executeTakeFirst();
-    if (live) throw alreadyInstalled();
-    try {
-      await t
-        .insertInto("plugin_installs")
-        .values({
-          id: installId,
-          org_id: orgId,
-          item_id: itemId,
-          version,
-          status: "installing",
-          installed_by: actor,
-        })
-        .execute();
-    } catch (e) {
-      if (isUniqueViolation(e)) throw alreadyInstalled();
-      throw e;
-    }
-    // The connector and extension setup reads the committed bundle choice.
     if (ctx.switchOn === true && ctx.parent === undefined) {
       await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: itemId }, orgId, true, actor);
     }
+    if (!appliesOrgEffects(plan)) {
+      if (ctx.parent === undefined) {
+        await resolveRequestsByInstall(t, orgId, itemId, actor, opts);
+        if (ctx.switchOn === true) {
+          await audit(t, {
+            actorAccountId: actor,
+            ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
+            orgId,
+            action: "catalog.scope_changed",
+            target: itemId,
+            detail: { enabled: true, ...opts.auditDetail },
+          });
+        }
+      }
+      return null;
+    }
+    const existing = await t
+      .selectFrom("plugin_installs")
+      .select(["id", "version"])
+      .where("org_id", "=", orgId)
+      .where("item_id", "=", itemId)
+      .executeTakeFirst();
+    if (existing?.version != null) throw alreadyInstalled();
+    const installId = existing?.id ?? randomUUID();
+    await t
+      .insertInto("plugin_installs")
+      .values({
+        id: installId,
+        org_id: orgId,
+        item_id: itemId,
+        version,
+        status: "on",
+        installed_by: actor,
+      })
+      .onConflict((oc) =>
+        oc.columns(["org_id", "item_id"]).doUpdateSet({
+          version,
+          status: "on",
+          error: null,
+          installed_by: actor,
+        }),
+      )
+      .execute();
+    return installId;
   }
 
   /** The install `installed` and its `plugin.org_installed` audit, under the org row lock (its own transaction). */
-  @Transactional({ propagation: "requires_new" })
+  @Transactional({ propagation: "mandatory" })
   private async markInstalled(
     orgId: string,
     actor: string | null,
@@ -1342,7 +1404,7 @@ export class PluginInstaller {
     const updated = await t
       .updateTable("plugin_installs")
       .set((eb) => ({
-        status: "installed",
+        status: "on",
         version: eb.fn.coalesce(
           eb
             .selectFrom("catalog_items as i")
@@ -1353,7 +1415,6 @@ export class PluginInstaller {
       }))
       .where("id", "=", installId)
       .where("org_id", "=", orgId)
-      .where("status", "=", "installing")
       .executeTakeFirst();
     // The install row was already cleaned up as stale: do not audit plugin.org_installed, roll
     // back
@@ -1366,7 +1427,7 @@ export class PluginInstaller {
     await resolveRequestsByInstall(t, orgId, itemId, actor, opts);
     // The org's choice of connector templates is written with the install too: the chosen ones on,
     // the ones left out off (they stay available on the connectors page)
-    for (const sw of plan.templateSwitches) {
+    for (const sw of ctx.via === "scope" ? [] : plan.templateSwitches) {
       await this.scopeWriter.setOrgSwitch(
         { kind: "connector_template", id: sw.componentId },
         orgId,
@@ -1412,47 +1473,6 @@ export class PluginInstaller {
     });
   }
 
-  /** The install `failed` with `{ step, code }` and its `plugin.org_install_failed` audit (its own transaction). */
-  @Transactional({ propagation: "requires_new" })
-  private async markFailed(
-    orgId: string,
-    actor: string | null,
-    installId: string,
-    plan: InstallPlan,
-    ctx: { parent?: string; via?: "scope" },
-    f: { step: Step; code: string; done: Component[]; rollbackErrors: unknown[] },
-    opts: { actorTokenId?: string; auditDetail?: AuditDetail },
-  ): Promise<void> {
-    const { itemId, version } = plan;
-    const { step, code, done, rollbackErrors } = f;
-    const t = this.db;
-    await t
-      .updateTable("plugin_installs")
-      .set({ status: "failed", error: JSON.stringify({ step, code }) })
-      .where("id", "=", installId)
-      .where("org_id", "=", orgId)
-      .execute();
-    await audit(t, {
-      actorAccountId: actor,
-      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
-      orgId,
-      action: "plugin.org_install_failed",
-      target: installId,
-      detail: {
-        itemId,
-        name: plan.name,
-        version,
-        step,
-        code,
-        rolledBack: done,
-        rollbackErrors,
-        ...(ctx.parent !== undefined && { dependencyOf: ctx.parent }),
-        ...(ctx.via !== undefined && { via: ctx.via }),
-        ...opts.auditDetail,
-      },
-    });
-  }
-
   /**
    * The extension to enable: the plugin's own, when it has one. Not loaded on this replica ->
    * `catalog.not_deployed`; not yet enabled in this org while its own catalog item is disabled ->
@@ -1473,88 +1493,6 @@ export class PluginInstaller {
       throw pluginItemDisabled([name]);
     }
     return name;
-  }
-
-  /**
-   * Undoes the components this install created, in reverse order (the role is not re-checked: it
-   * undoes this install's own changes); returns the ones that failed. The component rows of undone
-   * (or already gone) components are deleted in the same transaction, so cleaning up the failed
-   * install later only handles what failed to undo or was kept, and does not undo again an extension
-   * an org admin re-enabled by hand or a skill version a user uploaded since.
-   */
-  private async rollback(
-    orgId: string,
-    actor: string | null,
-    installId: string,
-    done: Component[],
-    opts: { actorTokenId?: string },
-  ): Promise<{ kind: ComponentKind; ref: string }[]> {
-    const errors: { kind: ComponentKind; ref: string }[] = [];
-    for (const c of [...done].reverse()) {
-      if (!c.created && c.skillVersion === null) continue;
-      try {
-        const disabled = await this.rollbackOne(orgId, actor, installId, c, opts);
-        for (const p of disabled) await this.orgConfigs.afterDisable(orgId, p);
-      } catch (e) {
-        errors.push({ kind: c.kind, ref: c.ref });
-        this.log.warn("plugin install rollback step failed", {
-          orgId,
-          kind: c.kind,
-          ref: c.ref,
-          error: e instanceof Error ? e.message : String(e),
-        });
-      }
-    }
-    return errors;
-  }
-
-  /**
-   * Undoes one component of a failed install and deletes its component row, under the org row lock,
-   * in a transaction of its own (committed when it returns); returns the extensions it disabled
-   * (the caller notifies them).
-   */
-  @Transactional({ propagation: "requires_new" })
-  private async rollbackOne(
-    orgId: string,
-    actor: string | null,
-    installId: string,
-    c: Component,
-    opts: { actorTokenId?: string },
-  ): Promise<string[]> {
-    const disabled: string[] = [];
-    const t = this.db;
-    await this.orgLock.lock(orgId);
-    if (c.kind === "plugin") {
-      // A dependency install this install created: uninstalled by the usual rules
-      const sub: UninstallReport = { removed: [], kept: [] };
-      await this.uninstallIn(orgId, actor, c.ref, {
-        report: sub,
-        removing: new Set([installId]),
-        from: installId,
-        authorize: false,
-        reason: "plugin_install_rollback",
-        opts,
-      });
-      disabled.push(...sub.removed.filter((r) => r.kind === "extension").map((r) => r.ref));
-    } else {
-      // Another enabled extension depends on it (only it provides what that one needs in this
-      // org): kept (its component row too), so the other does not lose its dependency
-      if (
-        c.kind === "extension" &&
-        (await this.orgConfigs.enabledDependents(orgId, c.ref)).length > 0
-      ) {
-        return [];
-      }
-      const removed = await this.removeComponent(orgId, actor, c, "plugin_install_rollback");
-      if (removed && c.kind === "extension") disabled.push(c.ref);
-    }
-    await t
-      .deleteFrom("plugin_install_components")
-      .where("install_id", "=", installId)
-      .where("kind", "=", c.kind)
-      .where("ref", "=", c.ref)
-      .execute();
-    return disabled;
   }
 
   /** Removes one component (one already gone is no error); returns whether anything changed. */
@@ -1757,7 +1695,7 @@ export class PluginInstaller {
       .innerJoin("plugin_installs as a", "a.id", "c.install_id")
       .select("a.id")
       .where("a.org_id", "=", orgId)
-      .where("a.status", "in", [...LIVE_INSTALL_STATUSES])
+      .where("a.version", "is not", null)
       .where("c.kind", "=", kind)
       .where("c.ref", "=", ref);
     if (removing.size > 0) q = q.where("a.id", "not in", [...removing]);
@@ -1803,7 +1741,6 @@ export class PluginInstaller {
       mine.kept.push(x);
       ctx.report.kept.push(x);
     };
-    const staleMinutes = this.staleInstallMinutes();
     if (ctx.authorize) {
       const target = await t
         .selectFrom("plugin_installs as a")
@@ -1824,14 +1761,7 @@ export class PluginInstaller {
     const row = await t
       .selectFrom("plugin_installs as a")
       .innerJoin("catalog_items as i", "i.id", "a.item_id")
-      .select([
-        "a.id",
-        "a.item_id",
-        "a.version",
-        "a.status",
-        "i.name",
-        sql<boolean>`a.installed_at < now() - make_interval(mins => ${staleMinutes})`.as("stale"),
-      ])
+      .select(["a.id", "a.item_id", "a.version", "a.status", "i.name"])
       .where("a.id", "=", installId)
       .where("a.org_id", "=", orgId)
       .forUpdate("a")
@@ -1849,16 +1779,8 @@ export class PluginInstaller {
       if (ctx.from !== undefined) await this.handOver(user, "plugin", installId);
       return "kept";
     }
-    if (row.status === "uninstalling" || (row.status === "installing" && !row.stale)) {
-      throw new ApiError(
-        "plugin.install_in_progress",
-        `This plugin install is still in progress; it can be cleaned up after ${staleMinutes} minutes`,
-      );
-    }
     removing.add(installId);
-    // failed (already rolled back) and a stale installing (a replica crashed midway) are cleaned up
-    // as a rollback
-    const rollbackMode = row.status !== "installed";
+    const rollbackMode = row.version === null;
     // A dependency install removed by a failed install's rollback removes what it created, like
     // the rolled-back install itself: it is a rollback, not a switch-off
     const connectorRollback = rollbackMode || ctx.reason === "plugin_install_rollback";
@@ -1869,6 +1791,18 @@ export class PluginInstaller {
       .orderBy("kind")
       .orderBy("ref")
       .execute();
+    if (row.version !== null) {
+      const version = await t
+        .selectFrom("catalog_item_versions")
+        .select("manifest")
+        .where("item_id", "=", row.item_id)
+        .where("version", "=", row.version)
+        .executeTakeFirst();
+      const manifest = version?.manifest as PluginManifest | undefined;
+      if (manifest?.extension && !comps.some((component) => component.kind === "extension")) {
+        comps.push({ kind: "extension", ref: manifest.name, created: true, skill_version: null });
+      }
+    }
     // Skills and agent templates -> connectors -> extensions (in reverse requires order: dependents before providers)
     // -> dependency installs (created ones first)
     const extensionOrder = this.uninstallExtensionOrder(
@@ -2065,7 +1999,7 @@ export class PluginInstaller {
       status: r.status,
       installedBy: r.installed_by,
       installedAt: r.installed_at.toISOString(),
-      error: (r.error as PluginInstallView["error"]) ?? null,
+      error: r.error,
       components: comps
         .filter((c) => c.install_id === r.id)
         .map((c) => ({
@@ -2087,17 +2021,18 @@ export class PluginInstaller {
    * connector templates become connectors as at any install. A dependency already installed in
    * the org is recorded as it is (created false). Returns how many dependencies it installed.
    */
+  @Transactional()
   async addMissingDependencies(orgId: string, installId: string): Promise<number> {
     const row = await this.db
       .selectFrom("plugin_installs as a")
       .innerJoin("catalog_item_versions as v", (j) =>
         j.onRef("v.item_id", "=", "a.item_id").onRef("v.version", "=", "a.version"),
       )
-      .select(["a.item_id", "a.status", "v.manifest"])
+      .select(["a.item_id", "v.manifest"])
       .where("a.id", "=", installId)
       .where("a.org_id", "=", orgId)
       .executeTakeFirst();
-    if (row?.status !== "installed") return 0;
+    if (!row) return 0;
     let installed = 0;
     const record = async (c: Component) => {
       await this.db
@@ -2127,8 +2062,10 @@ export class PluginInstaller {
           via: "scope",
         },
       );
-      await this.recordDependency(orgId, dep, record, child);
-      installed += 1;
+      if (child !== null) {
+        await this.recordDependency(orgId, dep, record, child);
+        installed += 1;
+      }
     }
     return installed;
   }
@@ -2222,7 +2159,7 @@ export class PluginInstaller {
         j
           .onRef("a.item_id", "=", "t.catalog_item_id")
           .on("a.org_id", "=", orgId)
-          .on("a.status", "=", "installed"),
+          .on("a.version", "is not", null),
       )
       .select([
         "t.template_id",
@@ -2331,13 +2268,13 @@ export class PluginInstaller {
         j
           .onRef("a.item_id", "=", "t.catalog_item_id")
           .on("a.org_id", "=", orgId)
-          .on("a.status", "=", "installed"),
+          .on("a.version", "is not", null),
       )
       .select(["t.template_id", "t.catalog_item_id", "t.file", "a.version"])
       .where("t.id", "=", platformTemplateId)
       .where("t.deleted_at", "is", null)
       .executeTakeFirst();
-    if (row?.catalog_item_id == null) return undefined;
+    if (row?.catalog_item_id == null || row.version === null) return undefined;
     const itemId = row.catalog_item_id;
     if ((await this.liveTemplateConnector(orgId, itemId, row.template_id)) !== undefined) {
       return undefined;
@@ -2358,7 +2295,7 @@ export class PluginInstaller {
       return undefined;
     }
     const connectorId = await this.connectors.createDeferredIn(orgId, actor, ci, opts);
-    await this.recordTemplateConnectorIn(orgId, itemId, connectorId, ct.id, ["installed"]);
+    await this.recordTemplateConnectorIn(orgId, itemId, connectorId, ct.id);
     return connectorId;
   }
 
@@ -2373,14 +2310,13 @@ export class PluginInstaller {
     itemId: string,
     connectorId: string,
     templateId: string,
-    statuses: readonly PluginInstallStatus[],
   ): Promise<boolean> {
     const install = await this.db
       .selectFrom("plugin_installs")
       .select("id")
       .where("org_id", "=", orgId)
       .where("item_id", "=", itemId)
-      .where("status", "in", [...statuses])
+      .where("version", "is not", null)
       .executeTakeFirst();
     if (!install) return false;
     await this.db
@@ -2410,7 +2346,7 @@ export class PluginInstaller {
     templateId: string,
   ): Promise<void> {
     await this.orgLock.lock(orgId);
-    await this.recordTemplateConnectorIn(orgId, itemId, connectorId, templateId, ["installed"]);
+    await this.recordTemplateConnectorIn(orgId, itemId, connectorId, templateId);
   }
 
   /** The `connector@1` implementations loaded on this replica, by extension and kind. */
@@ -2452,6 +2388,39 @@ export class PluginInstaller {
       .where("a.org_id", "=", orgId)
       .executeTakeFirst();
     if (!row) throw installNotFound();
+    return this.previewRemoval(orgId, row, installId);
+  }
+
+  /** A pure content plugin can take components away without an org install row. */
+  async previewContentOff(orgId: string, itemId: string): Promise<UninstallPreview | null> {
+    const lost = await contentLostWhenOff(this.db, orgId, itemId);
+    if (lost.length === 0) return null;
+    const item = await this.db
+      .selectFrom("catalog_items")
+      .select(["id", "name", "latest_version", "platform_synced_version"])
+      .where("id", "=", itemId)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    if (!item) throw installNotFound();
+    return this.previewRemoval(
+      orgId,
+      {
+        item_id: item.id,
+        name: item.name,
+        version: item.platform_synced_version ?? item.latest_version,
+      },
+      null,
+      lost,
+    );
+  }
+
+  private async previewRemoval(
+    orgId: string,
+    row: { item_id: string; name: string; version: string | null },
+    installId: string | null,
+    lostContent: readonly string[] = [row.item_id],
+  ): Promise<UninstallPreview> {
+    const t = this.db;
     const ledger = (id: string) =>
       t
         .selectFrom("plugin_install_components")
@@ -2460,7 +2429,7 @@ export class PluginInstaller {
         .orderBy("kind")
         .orderBy("ref")
         .execute();
-    const comps = (await ledger(installId)).filter(
+    const comps = (installId === null ? [] : await ledger(installId)).filter(
       (c) => c.kind !== "skill" && c.kind !== "agent_template",
     );
     const agents = await agentDefinitionRefs(t, orgId);
@@ -2562,7 +2531,9 @@ export class PluginInstaller {
     };
     /** The themes that go off in the org with the install (and the dependencies it removes). */
     const lostThemes = new Map<string, Set<string>>();
-    await visit(row.item_id, comps, true, new Set([installId]));
+    for (const itemId of lostContent) {
+      await visit(itemId, comps, true, new Set(installId === null ? [] : [installId]));
+    }
     const themes = await themesPreview(t, lostThemes);
     return {
       installId,

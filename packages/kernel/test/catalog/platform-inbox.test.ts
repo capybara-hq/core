@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { CatalogItemView } from "../../src/catalog/catalog.service.js";
-import { LIVE_INSTALL_STATUSES } from "../../src/catalog/install-status.js";
 import { PluginScopeSync } from "../../src/catalog/scope-sync.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import {
@@ -14,6 +13,7 @@ import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js"
 import { SkillsService } from "../../src/skills/skills.service.js";
 import { SKILL_MD } from "../skills/zip.js";
 import {
+  effectFailure,
   importDeployedPlugin,
   importSkill,
   type OrgEnv,
@@ -67,7 +67,11 @@ async function count(): Promise<number> {
 }
 
 const failureRows = () =>
-  env.db.selectFrom("plugin_scope_sync_failures").select(["item_id", "op"]).execute();
+  env.db
+    .selectFrom("plugin_installs")
+    .select(["item_id", "error"])
+    .where("status", "=", "install_failed")
+    .execute();
 
 const liveIn = async (itemId: string): Promise<boolean> =>
   (await env.db
@@ -75,7 +79,7 @@ const liveIn = async (itemId: string): Promise<boolean> =>
     .select("id")
     .where("org_id", "=", env.orgId)
     .where("item_id", "=", itemId)
-    .where("status", "in", [...LIVE_INSTALL_STATUSES])
+    .where("version", "is not", null)
     .executeTakeFirst()) !== undefined;
 
 async function inbox(): Promise<{
@@ -186,37 +190,21 @@ describe("platform inbox", () => {
       .set({ deleted_at: new Date() })
       .where("id", "=", own.skill.id)
       .execute();
-    expect(await env.k.app.get(PluginScopeSync).syncPair(itemId, env.orgId)).toBe("installed");
+    expect(await env.k.app.get(PluginScopeSync).syncPair(itemId, env.orgId)).toBe("unchanged");
     expect(await ofType("scope_sync_failed")).toEqual([]);
-    expect(await env.db.selectFrom("plugin_scope_sync_failures").selectAll().execute()).toEqual([]);
-  });
-
-  it("a failure the org converged by other means is not listed", async () => {
-    const itemId = await seedPlugin(env, {
-      name: "gone-off",
-      skills: ["off-skill"],
-      templates: false,
-    });
-    // recorded: the uninstall failed, but nothing is installed in the org any more
-    await env.db
-      .insertInto("plugin_scope_sync_failures")
-      .values({
-        item_id: itemId,
-        org_id: env.orgId,
-        op: "uninstall",
-        code: "internal",
-        message: "boom",
-      })
-      .execute();
-    expect(await ofType("scope_sync_failed")).toEqual([]);
+    expect(await failureRows()).toEqual([]);
   });
 
   it("a dependency a platform update added that fails to install is listed until it installs", async () => {
-    const depId = await seedPlugin(env, { name: "depb", skills: ["depb-skill"], templates: false });
+    const depId = await seedPlugin(env, {
+      name: "depb",
+      skills: ["depb-skill"],
+      templates: { depb: {} },
+    });
     const itemId = await seedPlugin(env, {
       name: "depa",
       skills: ["depa-skill"],
-      templates: false,
+      templates: { depa: {} },
     });
     await setScope(env, itemId, "named", [env.orgId]);
     const sync = env.k.app.get(PluginScopeSync);
@@ -254,7 +242,7 @@ describe("platform inbox", () => {
     await seedPlugin(env, {
       name: "depb",
       skills: ["depb-skill"],
-      templates: false,
+      templates: { depb: {} },
       version: "2.0.0",
       addTo: depId,
     });
@@ -267,16 +255,11 @@ describe("platform inbox", () => {
     expect(await liveIn(depId)).toBe(true);
     expect(await ofType("scope_sync_failed")).toEqual([]);
     expect(await failureRows()).toEqual([]);
-    // the dependency re-sync after an uninstall clears the dependency's own open failure too
     await env.db
-      .insertInto("plugin_scope_sync_failures")
-      .values({
-        item_id: depId,
-        org_id: env.orgId,
-        op: "uninstall",
-        code: "internal",
-        message: "x",
-      })
+      .updateTable("plugin_installs")
+      .set({ status: "install_failed", error: effectFailure("uninstall") })
+      .where("item_id", "=", depId)
+      .where("org_id", "=", env.orgId)
       .execute();
     expect(await ofType("scope_sync_failed")).toHaveLength(1);
     await setScope(env, itemId, "named", []);
@@ -302,14 +285,15 @@ describe("platform inbox", () => {
       )
       .execute();
     await env.db
-      .insertInto("plugin_scope_sync_failures")
+      .insertInto("plugin_installs")
       .values(
         ids.map((id) => ({
           item_id: id,
           org_id: env.orgId,
-          op: "install" as const,
-          code: "internal",
-          message: "boom",
+          id: randomUUID(),
+          version: null,
+          status: "install_failed" as const,
+          error: effectFailure("install", "internal", "boom"),
         })),
       )
       .execute();
@@ -362,8 +346,15 @@ describe("platform inbox", () => {
       })
       .execute();
     await env.db
-      .insertInto("plugin_scope_sync_failures")
-      .values({ item_id: itemId, org_id: env.orgId, op: "install", code: "internal", message: "x" })
+      .insertInto("plugin_installs")
+      .values({
+        id: randomUUID(),
+        item_id: itemId,
+        org_id: env.orgId,
+        version: null,
+        status: "install_failed",
+        error: effectFailure("install"),
+      })
       .execute();
     await env.db
       .insertInto("platform_notices")

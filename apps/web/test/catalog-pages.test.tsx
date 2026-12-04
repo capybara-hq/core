@@ -2432,7 +2432,7 @@ const INSTALL = {
   itemId: ID,
   name: "crm",
   version: "1.0.0",
-  status: "installed",
+  status: "on",
   installedBy: "a1",
   installedAt: "2026-10-22T00:00:00.000Z",
   error: null,
@@ -2469,7 +2469,9 @@ describe("/plugins/[itemId]: this org's installs (org admins)", () => {
             agents: 1,
           }),
         [`GET ${ORG}/plugin-installs`]: () =>
-          json(200, { installs: gone ? [] : [{ ...INSTALL, status: "failed" }, DEP_INSTALL] }),
+          json(200, {
+            installs: gone ? [] : [{ ...INSTALL, status: "install_failed" }, DEP_INSTALL],
+          }),
         [`DELETE ${ORG}/plugin-installs/i1`]: () => {
           gone = true;
           return json(200, {
@@ -2549,24 +2551,6 @@ describe("/plugins/[itemId]: this org's installs (org admins)", () => {
     await renderInstalls();
     expect(await screen.findByText(fill(a.dependencyOf, { names: "crm" }))).toBeTruthy();
     expect(screen.queryByRole("button", { name: a.cleanup })).toBeNull();
-  });
-
-  it("still installing: a 409 plugin.install_in_progress explains it", async () => {
-    stubApi({
-      [`GET ${ORG}/plugin-installs`]: () =>
-        json(200, { installs: [{ ...INSTALL, status: "installing" }] }),
-      [`DELETE ${ORG}/plugin-installs/i1`]: () =>
-        json(409, { error: { code: "plugin.install_in_progress", message: "x" } }),
-    });
-    await renderInstalls();
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: en.catalog.plugins.cleanup }));
-    await user.click(
-      within(await screen.findByRole("dialog")).getByRole("button", {
-        name: en.catalog.plugins.confirm.confirm,
-      }),
-    );
-    expect(await screen.findByText(`${en.catalog.plugins.inProgress}`)).toBeTruthy();
   });
 });
 

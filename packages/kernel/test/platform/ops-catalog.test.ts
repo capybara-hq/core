@@ -320,8 +320,12 @@ describe("plugins in the org", () => {
     ).toEqual({ zh: `在本组织启用插件「${zh}」`, en: `Enable plugin "${en}" in the org` });
     const on = await run("plugins.set-enabled", { itemId: item, enabled: true }, ctxOf(env.bossId));
     expect(on).toMatchObject({ item: { id: item, state: "on" } });
-    const [installed] = await audits("plugin.org_installed");
-    expect(installed?.detail).toMatchObject({ via: "agent", operation: "plugins.set-enabled" });
+    const [installed] = await audits("catalog.scope_changed");
+    expect(installed?.detail).toMatchObject({
+      enabled: true,
+      via: "agent",
+      operation: "plugins.set-enabled",
+    });
 
     const listed = (await run("plugins.list", {}, ctxOf(env.memId))) as {
       items: { id: string; state: string }[];
@@ -329,6 +333,30 @@ describe("plugins in the org", () => {
     };
     expect(listed.items).toEqual([expect.objectContaining({ id: item, state: "on" })]);
     expect(listed.next).toBeNull();
+
+    const skill = await env.db
+      .selectFrom("platform_skills")
+      .select("id")
+      .where("catalog_item_id", "=", item)
+      .executeTakeFirstOrThrow();
+    const agent = await env.boss({
+      method: "POST",
+      url: `/api/v1/orgs/${env.orgId}/agents`,
+      payload: {
+        definition: {
+          name: "Uses the plugin",
+          instructions: "Use the skill.",
+          model: { provider: "model-fake", model: "fake-1" },
+          subagents: {
+            inline: [
+              { name: "helper", description: "Helps.", instructions: "Help.", skills: [skill.id] },
+            ],
+          },
+        },
+        visibility: "org",
+      },
+    });
+    expect(agent.statusCode, agent.body).toBe(201);
 
     // switching off needs confirm (schema), taken from plugins.disable-preview (org admins)
     expect(
@@ -338,11 +366,13 @@ describe("plugins in the org", () => {
     const got = await run("plugins.get", { itemId: item }, ctxOf(env.memId));
     expect(got).toMatchObject({ item: { id: item, state: "on" } });
     const preview = (await run("plugins.disable-preview", { itemId: item }, ctxOf(env.bossId))) as {
-      preview: { removed: unknown[] };
+      preview: { agents: { id: string }[] };
       confirm: string;
     };
     expect(preview.confirm).toMatch(/\S/);
-    expect(preview.preview).toBeTruthy();
+    expect(preview.preview.agents).toEqual([
+      expect.objectContaining({ id: agent.json().agent.id }),
+    ]);
     const stale = await failure(
       run(
         "plugins.set-enabled",
@@ -358,10 +388,10 @@ describe("plugins in the org", () => {
       ctxOf(env.bossId),
     );
     expect(offCard?.en).toMatch(
-      new RegExp(`^Disable plugin "${en}" in the org: removes \\d+ components; 0 agents use it$`),
+      new RegExp(`^Disable plugin "${en}" in the org: removes \\d+ components; 1 agents use it$`),
     );
     expect(offCard?.zh).toMatch(
-      new RegExp(`^在本组织停用插件「${zh}」：移除 \\d+ 个组件，0 个智能体在用$`),
+      new RegExp(`^在本组织停用插件「${zh}」：移除 \\d+ 个组件，1 个智能体在用$`),
     );
     const off = await run(
       "plugins.set-enabled",
@@ -369,8 +399,17 @@ describe("plugins in the org", () => {
       ctxOf(env.bossId),
     );
     expect(off).toMatchObject({ item: { id: item, state: "off" } });
-    const [removed] = await audits("plugin.org_uninstalled");
-    expect(removed?.detail).toMatchObject({ via: "agent", operation: "plugins.set-enabled" });
+    expect(await audits("catalog.scope_changed")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          detail: expect.objectContaining({
+            enabled: false,
+            via: "agent",
+            operation: "plugins.set-enabled",
+          }),
+        }),
+      ]),
+    );
   });
 
   it("a member gets plugins.set-enabled unavailable, and the service refuses a member anyway", async () => {

@@ -23,6 +23,7 @@ import {
 } from "../agents/definition.js";
 import type { EventPayload, ToolView } from "../conversations/events.js";
 import { EffectiveConfigs, NEEDS_CONFIG_REASON } from "../extensions/effective-config.js";
+import { isExtensionEnabled } from "../extensions/enabled.js";
 import { ExtensionHost } from "../extensions/host.js";
 import { extensionVisibleTo } from "../extensions/org-config.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
@@ -588,9 +589,12 @@ export class ToolRegistry {
       .sort((a, b) => a.kind.localeCompare(b.kind));
   }
 
-  /** True when `kind` is one of {@link connectorKindsFor}: loaded here and enabled in the org. */
+  /** Setup sees the same intent as the runtime, including writes in its transaction. */
   async connectorKindAvailable(orgId: string, kind: string): Promise<boolean> {
-    return (await this.connectorKindsFor(orgId)).some((k) => k.kind === kind);
+    const entry = this.extensions
+      .list("connector")
+      .find((entry) => (entry.impl as Connector | undefined)?.kind === kind);
+    return entry !== undefined && (await isExtensionEnabled(this.db.db, orgId, entry.plugin));
   }
 
   /**

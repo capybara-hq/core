@@ -2,11 +2,10 @@ import { randomUUID } from "node:crypto";
 import { getQueueToken } from "@nestjs/bullmq";
 import type { Queue } from "bullmq";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { LIVE_INSTALL_STATUSES } from "../../src/catalog/install-status.js";
 import { orgUsable } from "../../src/catalog/org-intent.js";
 import { PluginInstaller } from "../../src/catalog/plugin-install.js";
 import { ScopeNoLongerWanted, ScopeStillWanted } from "../../src/catalog/scope-state.js";
-import { PLUGIN_SCOPE_QUEUE, PluginScopeSync } from "../../src/catalog/scope-sync.js";
+import { PLUGIN_EFFECT_QUEUE, PluginScopeSync } from "../../src/catalog/scope-sync.js";
 import { isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
@@ -16,6 +15,7 @@ import { usableSkills } from "../../src/skills/usable.js";
 import { createOrg, enableConnectorExtensions, waitFor } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
 import {
+  effectFailure,
   importDeployedPlugin,
   type OrgEnv,
   resetOrgCatalog,
@@ -65,7 +65,7 @@ async function liveOrgs(itemId: string): Promise<string[]> {
     .selectFrom("plugin_installs")
     .select("org_id")
     .where("item_id", "=", itemId)
-    .where("status", "in", [...LIVE_INSTALL_STATUSES])
+    .where("version", "is not", null)
     .execute();
   return rows.map((r) => r.org_id).sort();
 }
@@ -92,7 +92,7 @@ async function waitForLiveInEveryOrg(itemId: string): Promise<string[]> {
       "a live install of the item in every org",
     );
   } catch (e) {
-    const queue = env.k.app.get<Queue>(getQueueToken(PLUGIN_SCOPE_QUEUE));
+    const queue = env.k.app.get<Queue>(getQueueToken(PLUGIN_EFFECT_QUEUE));
     const state = {
       queue: await queue.getJobCounts(),
       failedJobs: (await queue.getFailed(0, 10)).map((j) => ({
@@ -103,11 +103,12 @@ async function waitForLiveInEveryOrg(itemId: string): Promise<string[]> {
       outbox: await env.db
         .selectFrom("outbox")
         .select(["id", "job_id", "attempts", "last_error", "dead_at"])
-        .where("queue", "=", PLUGIN_SCOPE_QUEUE)
+        .where("queue", "=", PLUGIN_EFFECT_QUEUE)
         .execute(),
       failures: await env.db
-        .selectFrom("plugin_scope_sync_failures")
-        .selectAll()
+        .selectFrom("plugin_installs")
+        .select(["org_id", "error"])
+        .where("status", "=", "install_failed")
         .where("item_id", "=", itemId)
         .execute(),
       installs: await env.db
@@ -143,6 +144,25 @@ const skillsOnly = (name: string, deps?: { name: string; version: string }[]) =>
     ...(deps !== undefined && { dependencies: deps }),
   });
 
+const skillsAndConnector = (name: string, deps?: { name: string; version: string }[]) =>
+  seedPlugin(env, {
+    name,
+    skills: [`${name}-skill`],
+    templates: { [name]: {} },
+    ...(deps !== undefined && { dependencies: deps }),
+  });
+
+const usableOrgs = async (itemId: string) =>
+  (
+    await env.db
+      .selectFrom("orgs")
+      .select("id")
+      .where("deleted_at", "is", null)
+      .where(({ ref }) => orgUsable(env.db, ref("orgs.id"), itemId))
+      .orderBy("id")
+      .execute()
+  ).map((row) => row.id);
+
 /** The org's (env.orgId) switch of an item; null without a row. */
 async function switchOf(itemId: string): Promise<boolean | null> {
   const row = await env.db
@@ -162,35 +182,129 @@ async function switchRow(itemId: string, orgId: string, enabled: boolean): Promi
 }
 
 describe("plugin scope sync", () => {
-  it("all: every org gets a live install, and so does an org created afterwards", async () => {
+  it.each([
+    { name: "a fresh generation with another live replica", liveReplica: true, expired: false },
+    { name: "a fresh generation with only a stale replica", liveReplica: false, expired: false },
+    { name: "an expired generation with another live replica", liveReplica: true, expired: true },
+  ])("bounds extension loading for $name", async ({ liveReplica, expired }) => {
+    const plugin = "scope-unloaded";
+    const itemId = await seedPlugin(env, {
+      name: plugin,
+      extension: true,
+      skills: [],
+      templates: false,
+    });
+    await setScope(env, itemId, "named", [env.orgId]);
+    const sha256 = "a".repeat(64);
+    await env.db
+      .insertInto("extension_packages")
+      .values({
+        sha256,
+        name: plugin,
+        package_name: "@test/plugin-scope-unloaded",
+        version: "1.0.0",
+        size: 1,
+        section: "{}",
+        blob_store: "pg",
+        source: "file",
+        source_ref: "fixture",
+        uploaded_by: null,
+      })
+      .execute();
+    await env.db
+      .insertInto("extension_installs")
+      .values({
+        name: plugin,
+        sha256,
+        version: "1.0.0",
+        source: "file",
+        desired_state: "enabled",
+      })
+      .execute();
+    await env.db
+      .insertInto("extension_replica_status")
+      .values({
+        replica_id: "remote-fixture",
+        plugin,
+        version: "1.0.0",
+        sha256,
+        source: "install",
+        state: "loaded",
+        reason: null,
+        detail: null,
+        http_replica_id: null,
+        heartbeat_at: liveReplica ? new Date() : new Date(0),
+      })
+      .onConflict((oc) =>
+        oc.columns(["replica_id", "plugin"]).doUpdateSet({
+          heartbeat_at: liveReplica ? new Date() : new Date(0),
+        }),
+      )
+      .execute();
+    await env.db
+      .insertInto("plugin_effect_work")
+      .values({
+        item_id: itemId,
+        org_id: env.orgId,
+        generation: "1",
+        state: "pending",
+        generation_started_at: expired ? new Date(0) : new Date(),
+        updated_at: new Date(),
+      })
+      .execute();
+    await sync().process(
+      { kind: "chunk", itemId, orgIds: [env.orgId] },
+      `${itemId}-${env.orgId}-1`,
+    );
+    const work = await env.db
+      .selectFrom("plugin_effect_work")
+      .select(["state", "generation"])
+      .where("item_id", "=", itemId)
+      .where("org_id", "=", env.orgId)
+      .executeTakeFirstOrThrow();
+    const ledger = await env.db
+      .selectFrom("plugin_installs")
+      .select(["status", "version", "error"])
+      .where("item_id", "=", itemId)
+      .where("org_id", "=", env.orgId)
+      .executeTakeFirst();
+    if (liveReplica && !expired) {
+      expect(work).toEqual({ state: "pending", generation: "1" });
+      expect(ledger).toBeUndefined();
+    } else {
+      expect(work).toEqual({ state: "settled", generation: "1" });
+      expect(ledger).toMatchObject({
+        status: "install_failed",
+        version: null,
+        error: { operation: "install", code: "catalog.not_deployed", generation: "1" },
+      });
+    }
+  });
+
+  it("all: every org including a new org has intent with no install for pure content", async () => {
     const itemId = await skillsOnly("everywhere");
     const orgB = await createOrg(env.root, "Scope B");
     await setScope(env, itemId, "all");
     await enqueueItem(itemId);
     await idle();
-    const orgs = await env.db
-      .selectFrom("orgs")
-      .select("id")
-      .where("deleted_at", "is", null)
-      .execute();
-    expect(await liveOrgs(itemId)).toEqual(orgs.map((o) => o.id).sort());
-    expect(await liveOrgs(itemId)).toContain(orgB);
-    // installed by the system: no actor, via scope, and no switch row (nobody chose it)
-    const installed = await auditRows("plugin.org_installed");
-    expect(installed.length).toBe(orgs.length);
-    for (const r of installed) {
-      expect(r.actor_account_id).toBeNull();
-      expect(r.detail).toMatchObject({ itemId, via: "scope" });
-    }
-    expect(await env.db.selectFrom("catalog_item_org_switches").selectAll().execute()).toHaveLength(
-      0,
-    );
+    expect(await usableOrgs(itemId)).toContain(orgB);
+    expect(await liveOrgs(itemId)).toEqual([]);
     const orgC = await createOrg(env.root, "Scope C");
+    expect(await usableOrgs(itemId)).toContain(orgC);
     await waitFor(
-      async () => (await liveOrgs(itemId)).includes(orgC),
+      async () =>
+        (
+          await env.db
+            .selectFrom("plugin_effect_work")
+            .select("state")
+            .where("item_id", "=", itemId)
+            .where("org_id", "=", orgC)
+            .executeTakeFirst()
+        )?.state === "settled",
       30_000,
-      "install in the new org",
+      "new org effect generation settled",
     );
+    expect(await liveOrgs(itemId)).toEqual([]);
   });
 
   it("all on a model provider: a new org can use it once the scope job ran, with no admin action", async () => {
@@ -228,30 +342,28 @@ describe("plugin scope sync", () => {
     await setScope(env, itemId, "all");
     await enqueueItem(itemId);
     await idle();
-    expect(await liveOrgs(itemId)).toEqual(expect.arrayContaining([env.orgId, orgB]));
-    // org A's admin switches it off (preview, then the confirmed uninstall)
+    expect(await usableOrgs(itemId)).toEqual(expect.arrayContaining([env.orgId, orgB]));
+    // Org A chooses off. No connector or other org resource needs an uninstall preview.
     const url = `/api/v1/orgs/${env.orgId}/catalog/${itemId}/switch`;
-    const preview = await env.boss({ method: "PUT", url, payload: { enabled: false } });
-    expect(preview.statusCode, preview.body).toBe(200);
     const off = await env.boss({
       method: "PUT",
       url,
-      payload: { enabled: false, confirm: preview.json().confirm },
+      payload: { enabled: false },
     });
     expect(off.statusCode, off.body).toBe(200);
-    expect(await liveOrgs(itemId)).not.toContain(env.orgId);
+    expect(await usableOrgs(itemId)).not.toContain(env.orgId);
     // a resync of the same scope leaves it off
     await enqueueItem(itemId);
     await idle();
-    expect(await liveOrgs(itemId)).not.toContain(env.orgId);
+    expect(await usableOrgs(itemId)).not.toContain(env.orgId);
     await setScope(env, itemId, "optional");
     await enqueueItem(itemId);
     await idle();
-    expect(await liveOrgs(itemId)).toEqual([]);
+    expect(await usableOrgs(itemId)).toEqual([]);
     await setScope(env, itemId, "all");
     await enqueueItem(itemId);
     await idle();
-    const live = await liveOrgs(itemId);
+    const live = await usableOrgs(itemId);
     expect(live).not.toContain(env.orgId);
     expect(live).toContain(orgB);
     expect(
@@ -263,11 +375,11 @@ describe("plugin scope sync", () => {
     ).toEqual([{ org_id: env.orgId, enabled: false }]);
     const orgC = await createOrg(env.root, "All C");
     await waitFor(
-      async () => (await liveOrgs(itemId)).includes(orgC),
+      async () => (await usableOrgs(itemId)).includes(orgC),
       30_000,
       "install in the new org",
     );
-    expect(await liveOrgs(itemId)).not.toContain(env.orgId);
+    expect(await usableOrgs(itemId)).not.toContain(env.orgId);
   });
 
   it("preserves an explicit extension stop across platform scope loss and restore", async () => {
@@ -332,7 +444,7 @@ describe("plugin scope sync", () => {
     await switchRow(itemId, b, false);
     await enqueueItem(itemId);
     await idle();
-    expect(await liveOrgs(itemId)).toEqual([a]);
+    expect(await usableOrgs(itemId)).toEqual([a]);
     expect(await sync().syncPair(itemId, b)).toBe("unchanged");
     expect(await sync().syncPair(itemId, c)).toBe("unchanged");
   });
@@ -384,17 +496,24 @@ describe("plugin scope sync", () => {
     expect(failed).toHaveLength(1);
     expect(failed[0]?.detail).toMatchObject({ code: "connector.kind_unavailable" });
     const open = await env.db
-      .selectFrom("plugin_scope_sync_failures")
-      .select("code")
+      .selectFrom("plugin_installs")
+      .select("error")
+      .where("status", "=", "install_failed")
       .where("item_id", "=", itemId)
       .where("org_id", "=", lacking)
       .execute();
-    expect(open).toEqual([{ code: "connector.kind_unavailable" }]);
+    expect(open).toMatchObject([{ error: { code: "connector.kind_unavailable" } }]);
     expect(await liveOrgs(itemId)).not.toContain(lacking);
   });
 
   it("all -> optional without switch rows removes the installs", async () => {
-    const itemId = await skillsOnly("shrinking");
+    const itemId = await skillsAndConnector("shrinking");
+    const orgs = await env.db
+      .selectFrom("orgs")
+      .select("id")
+      .where("deleted_at", "is", null)
+      .execute();
+    for (const { id } of orgs) await enableConnectorExtensions(env.k, id);
     await setScope(env, itemId, "all");
     await enqueueItem(itemId);
     await idle();
@@ -416,8 +535,10 @@ describe("plugin scope sync", () => {
   it("a dependency stays installed where its dependent is on, whatever its own scope", async () => {
     const x = await createOrg(env.root, "Dep X");
     const y = await createOrg(env.root, "Dep Y");
-    const depId = await skillsOnly("dep-b");
-    const appId = await skillsOnly("app-a", [{ name: "dep-b", version: "^1.0.0" }]);
+    await enableConnectorExtensions(env.k, x);
+    await enableConnectorExtensions(env.k, y);
+    const depId = await skillsAndConnector("dep-b");
+    const appId = await skillsAndConnector("app-a", [{ name: "dep-b", version: "^1.0.0" }]);
     await setScope(env, appId, "optional");
     await switchRow(appId, x, true);
     await setScope(env, depId, "named", [y]);
@@ -435,8 +556,8 @@ describe("plugin scope sync", () => {
   });
 
   it("a created dependency its own scope wants on survives the dependent's switch-off, untouched", async () => {
-    const depId = await skillsOnly("dep-kept");
-    const appId = await skillsOnly("app-off", [{ name: "dep-kept", version: "^1.0.0" }]);
+    const depId = await skillsAndConnector("dep-kept");
+    const appId = await skillsAndConnector("app-off", [{ name: "dep-kept", version: "^1.0.0" }]);
     await setScope(env, appId, "optional");
     // a person switches A on (B comes along as A's dependency, created by A's install)
     const on = await env.boss({
@@ -480,7 +601,7 @@ describe("plugin scope sync", () => {
       .where("item_id", "=", depId)
       .where("org_id", "=", env.orgId)
       .execute();
-    expect(after).toEqual([{ id: depInstall.id, status: "installed" }]);
+    expect(after).toEqual([{ id: depInstall.id, status: "on" }]);
     expect((await usableSkills(env.db, env.orgId)).map((x) => x.name)).toContain("dep-kept-skill");
     // the sync leaves it as it is (no reinstall)
     expect(await sync().syncPair(depId, env.orgId)).toBe("unchanged");
@@ -517,7 +638,7 @@ describe("plugin scope sync", () => {
   });
 
   it("a scope uninstall after the person switched the plugin on is refused under the org lock", async () => {
-    const itemId = await skillsOnly("raced-off");
+    const itemId = await skillsAndConnector("raced-off");
     await setScope(env, itemId, "optional");
     // a person switches it on; the sync decided "wanted off" before that switch committed
     const on = await env.boss({
@@ -644,15 +765,22 @@ describe("plugin scope sync", () => {
       .execute();
     await enqueueItem(itemId);
     await waitFor(
-      async () => (await liveOrgs(itemId)).includes(env.orgId),
+      async () =>
+        !(await env.db
+          .selectFrom("plugin_installs")
+          .select("id")
+          .where("item_id", "=", itemId)
+          .where("org_id", "=", env.orgId)
+          .where("status", "=", "install_failed")
+          .executeTakeFirst()),
       30_000,
-      "installed by the next sync",
+      "the successful generation clears the previous failure",
     );
     await idle();
   });
 
   it("removing a failed install of an all plugin leaves no off switch; a live one is removed like a switch-off", async () => {
-    const itemId = await skillsOnly("all-failed");
+    const itemId = await skillsAndConnector("all-failed");
     await setScope(env, itemId, "all");
     const failedId = randomUUID();
     await env.db
@@ -661,8 +789,9 @@ describe("plugin scope sync", () => {
         id: failedId,
         org_id: env.orgId,
         item_id: itemId,
-        version: "1.0.0",
-        status: "failed",
+        version: null,
+        status: "install_failed",
+        error: effectFailure("install"),
         installed_by: env.bossId,
       })
       .execute();

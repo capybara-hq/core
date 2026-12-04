@@ -287,15 +287,26 @@ describe("插件列表与网页批准权限", () => {
     });
   });
 
-  it("详情：与列表一项相同；未知插件 404", async () => {
+  it("lists extension metadata, reads org counts separately, and returns 404 for unknown details", async () => {
     const res = await admin({ method: "GET", url: "/api/v1/admin/extensions/demo-pkg" });
     expect(res.statusCode, res.body).toBe(200);
-    // A replica's heartbeat ticks between the two reads, so only that timestamp may differ.
-    const sameShape = (v: { replicas: object[] }) => ({
+    const detail = res.json<View & { enabledOrgs: number }>();
+    const row = (await list()).get("demo-pkg");
+    // The replica heartbeat can tick between requests.
+    const withoutHeartbeat = (v: View) => ({
       ...v,
       replicas: v.replicas.map((r) => ({ ...r, heartbeatAt: null })),
     });
-    expect(sameShape(res.json())).toEqual(sameShape((await list()).get("demo-pkg") as never));
+    expect(row).toBeDefined();
+    if (!row) throw new Error("The extension is missing from the list");
+    expect(withoutHeartbeat(row)).not.toHaveProperty("enabledOrgs");
+    expect(withoutHeartbeat(detail)).toEqual({ ...withoutHeartbeat(row), enabledOrgs: 0 });
+    const counts = await admin({
+      method: "GET",
+      url: "/api/v1/admin/extensions/counts/orgs?names=demo-pkg",
+    });
+    expect(counts.statusCode, counts.body).toBe(200);
+    expect(counts.json().counts).toEqual([{ name: "demo-pkg", enabledOrgs: detail.enabledOrgs }]);
     const nope = await admin({ method: "GET", url: "/api/v1/admin/extensions/nope" });
     expect(nope.statusCode).toBe(404);
     expect(nope.json().error.code).toBe("extension.not_found");

@@ -13,6 +13,7 @@ import {
   stageConfiguredExtensionPackage,
 } from "../../src/extensions/isolated/configured-package.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { createLogger } from "../../src/log.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
@@ -164,6 +165,9 @@ it("starts the kernel when a declared extension's sandbox fails and retries on r
     engineReady = true;
     await app.get(ExtensionHost).converge();
     expect(await status()).toMatchObject({ state: "loaded" });
+    const registry = app.get(ExtensionRegistry);
+    expect(registry.current(name)?.manifest).toMatchObject({ name });
+    expect(registry.manifests()).toContainEqual(registry.current(name)?.manifest);
   } finally {
     if (app) await closeKernelApp(app);
     identity.mockRestore();

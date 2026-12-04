@@ -19,6 +19,8 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { XactLock } from "../infra/database/xact-lock.js";
+import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import type { OfficialPublisherProof } from "../packages/official-publisher.js";
 import { sameRepository } from "../packages/provenance.js";
@@ -34,6 +36,7 @@ import {
 } from "./catalog-items.js";
 import type { TranslationReport } from "./claude/report.js";
 import { retireCatalogDependencyEdges } from "./dependency-edges.js";
+import { EFFECT_CANDIDATES_LOCK, oweEffectWork } from "./effect-work.js";
 import {
   expandGitUrl,
   type GitLocation,
@@ -351,6 +354,8 @@ export class CatalogService {
     /** The orgs whose connectors a delete switches off, locked before the item (ruling P3-50). */
     @Inject(OrgLock) private readonly orgLock: OrgLock,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(XactLock) private readonly xactLock: XactLock,
+    @Inject(OutboxService) private readonly outbox: OutboxService,
   ) {}
 
   /** The kernel-schema handle of the current context (the transaction, else the pool). */
@@ -863,6 +868,7 @@ export class CatalogService {
 
   @Transactional()
   private async writeRemove(actor: string, itemId: string, opts: ActorOpts): Promise<void> {
+    await this.xactLock.lock(EFFECT_CANDIDATES_LOCK);
     await this.adminLock.lockAndAuthorize(actor);
     // The orgs whose connectors the delete switches off, sorted, before the item (the global lock
     // order, ruling P3-50, as the platform plugin update takes them)
@@ -1019,6 +1025,7 @@ export class CatalogService {
     for (const [plugin, before] of sourceIntent) {
       await restoreSourceIntent(t, plugin, before, actor);
     }
+    await oweEffectWork(this.outbox, t, { itemIds: [itemId] });
     await retireCatalogDependencyEdges(t, itemId);
     return { name: row.name };
   }

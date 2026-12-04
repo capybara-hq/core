@@ -246,6 +246,8 @@ const ROUTES: Routes = {
       diffHash: "d".repeat(64),
     }),
   "GET /api/v1/admin/extensions": () => json(200, { extensions: [ext()], drainSeconds: 45 }),
+  "GET /api/v1/admin/extensions/counts/orgs": () =>
+    json(200, { counts: [{ name: "demo", enabledOrgs: 1 }] }),
   "GET /api/v1/admin/extensions/demo/config": () => json(200, CONFIG),
   "GET /api/v1/admin/extensions/demo/guides": () => json(200, { guides: [] }),
   "GET /api/v1/admin/inbox": () =>

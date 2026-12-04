@@ -3,7 +3,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { Queue } from "bullmq";
 import type { Redis } from "ioredis";
 import { sql } from "kysely";
-import { PLUGIN_SCOPE_QUEUE } from "../catalog/scope-sync.js";
+import { PLUGIN_EFFECT_QUEUE } from "../catalog/scope-sync.js";
 import { TEMPLATE_CONNECTORS_QUEUE } from "../catalog/template-connector-jobs.js";
 import { CHANNEL_QUEUE_NAME } from "../channels/jobs.js";
 import { EXTERNAL_CALLS_QUEUE } from "../conversations/external/external-calls.js";
@@ -33,7 +33,7 @@ export const KERNEL_QUEUE_NAMES = [
   CHANNEL_QUEUE_NAME,
   MAINTENANCE_QUEUE_NAME,
   TOOL_WATCH_QUEUE,
-  PLUGIN_SCOPE_QUEUE,
+  PLUGIN_EFFECT_QUEUE,
   TITLE_QUEUE,
   PROMPT_SUGGESTION_QUEUE,
   USAGE_REPORT_QUEUE,
@@ -172,7 +172,7 @@ export class AdminHealthService {
     @Inject(getQueueToken(CHANNEL_QUEUE_NAME)) channels: Queue,
     @Inject(getQueueToken(MAINTENANCE_QUEUE_NAME)) maintenance: Queue,
     @Inject(getQueueToken(TOOL_WATCH_QUEUE)) toolWatch: Queue,
-    @Inject(getQueueToken(PLUGIN_SCOPE_QUEUE)) pluginScope: Queue,
+    @Inject(getQueueToken(PLUGIN_EFFECT_QUEUE)) pluginScope: Queue,
     @Inject(getQueueToken(TITLE_QUEUE)) titles: Queue,
     @Inject(getQueueToken(PROMPT_SUGGESTION_QUEUE)) suggestions: Queue,
     @Inject(getQueueToken(USAGE_REPORT_QUEUE)) usageReport: Queue,

@@ -1,7 +1,8 @@
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
-import { oweDeployedExtensionSync } from "../catalog/scope-jobs.js";
+import { EXTENSION_ORG_COUNT_PAGE_SIZE } from "../admin/extensions.schemas.js";
+import { oweDeployedExtensionSync } from "../catalog/effect-work.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
@@ -22,13 +23,14 @@ import { ExtensionBlobs } from "./blobs.js";
 import { ExtensionDeploymentConfigService } from "./deployment-config.js";
 import { ExtensionDisplayNames } from "./display-name.js";
 import { EffectiveConfigs } from "./effective-config.js";
-import { enabledExtensionsByOrg } from "./enabled.js";
+import { extensionOrgCountsQuery } from "./enabled.js";
 import { ExtensionHost } from "./host.js";
 import { type ExtensionInstallRow, ExtensionInstalls } from "./installs.js";
 import { ExtensionLifecycle, PLUGINS_CHANGED_TOPIC, STALE_RECONCILE_PERIODS } from "./lifecycle.js";
 import { PluginApproveLock } from "./locks.js";
 import { ExtensionPackageError, permissionSetOfPackage, readExtensionPackage } from "./package.js";
 import { buildPermissionSet, diffPermissions, type PermissionSet } from "./permission-set.js";
+import type { ExtensionOrgCounts } from "./permission-view.js";
 import {
   type AdminExtensionView,
   deriveExtensionStatus,
@@ -138,7 +140,7 @@ export class ExtensionAdmin {
     /** The plugins' icons (admin catalog routes). */
     @Inject(PluginIcons) private readonly icons: PluginIcons,
     /** The plugin scope sync an approval of an enabled extension owes. */
-    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
+    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -169,7 +171,9 @@ export class ExtensionAdmin {
         `Extension ${name} is not known to this deployment`,
       );
     if (!opts.allowUnreadable) assertReadable(s);
-    return (await this.views([s]))[0] as AdminExtensionView;
+    const [view] = await this.views([s]);
+    const [counts] = await this.orgCountsForSubjects([s]);
+    return { ...view, ...counts } as AdminExtensionView;
   }
 
   /**
@@ -377,6 +381,35 @@ export class ExtensionAdmin {
     return { ...cached, configurable: cached.set.config.deployment.length > 0 };
   }
 
+  async orgCounts(names: readonly string[]): Promise<ExtensionOrgCounts[]> {
+    if (names.length > EXTENSION_ORG_COUNT_PAGE_SIZE) {
+      throw new ApiError(
+        "validation_failed",
+        `Request at most ${EXTENSION_ORG_COUNT_PAGE_SIZE} extension names per page.`,
+      );
+    }
+    return this.orgCountsForSubjects(await this.subjects(undefined, new Set(names)));
+  }
+
+  private async orgCountsForSubjects(subjects: Subject[]): Promise<ExtensionOrgCounts[]> {
+    if (subjects.length === 0) return [];
+    const names = subjects.map((subject) => subject.name);
+    const needing = await this.orgsNeedingConfig(subjects);
+    const counts = new Map(
+      (await extensionOrgCountsQuery(this.db, names).execute()).map(
+        (r) => [r.plugin, Number(r.n)] as const,
+      ),
+    );
+    return names.map((name) => {
+      const orgsNeedingConfig = needing.get(name);
+      return {
+        name,
+        enabledOrgs: counts.get(name) ?? 0,
+        ...(orgsNeedingConfig !== undefined && { orgsNeedingConfig }),
+      };
+    });
+  }
+
   /**
    * For each configurable, readable extension whose platform config leaves required overridable
    * fields empty (spec A §5.4a): the number of orgs still needing their own config. Extensions
@@ -432,7 +465,6 @@ export class ExtensionAdmin {
       ...new Set([...conflicts].flatMap(([n, c]) => c.providers.filter((p) => p !== n))),
     ];
     const otherDisplay = otherNames.length > 0 ? await this.displayNames.many(otherNames) : null;
-    const needing = await this.orgsNeedingConfig(subjects);
     // A disabled install whose single-provider point another enabled extension provides: enabling
     // it would be refused, so the view says which one to disable first.
     const blocked = new Map<string, SingleProviderBlock>();
@@ -441,15 +473,6 @@ export class ExtensionAdmin {
       const block = await this.singleProvider.occupant(s.name, s.set.provides);
       if (block) blocked.set(s.name, block);
     }
-    const counts = new Map(
-      (
-        await this.db
-          .selectFrom(enabledExtensionsByOrg(this.db, names).as("en"))
-          .select(["en.plugin", (eb) => eb.fn.countAll<string>().as("n")])
-          .groupBy("en.plugin")
-          .execute()
-      ).map((r) => [r.plugin, Number(r.n)] as const),
-    );
     const { clients, reports } = await this.clientsOf(subjects, rows);
     return subjects.map((s) => {
       const of = items.get(s.name);
@@ -464,7 +487,6 @@ export class ExtensionAdmin {
             ? ("all" as const)
             : of[0].scope
           : null,
-        enabledOrgs: counts.get(s.name) ?? 0,
         builtin,
       };
       const replicas = rows.filter((r) => r.plugin === s.name);
@@ -558,7 +580,6 @@ export class ExtensionAdmin {
         snapshot: snapshotView(snap),
         configurable: s.configurable,
         configValid,
-        ...(needing.has(s.name) && { orgsNeedingConfig: needing.get(s.name) as number }),
         removable: s.source === "install" && install?.required !== true,
         required: install?.required === true,
         ...scopeInfo,

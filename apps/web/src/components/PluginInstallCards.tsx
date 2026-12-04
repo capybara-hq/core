@@ -106,12 +106,14 @@ function InstallCard({
 }) {
   const timeZone = useTimeZone();
   const t = useTranslations("catalog.plugins");
-  const ti = useTranslations("catalog.org.install.step");
+  const ti = useTranslations("admin.inbox.sync.op");
   const errorMessage = useErrorMessage();
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const broken = install.status === "failed" || install.status === "installing";
+  const broken = install.status === "install_failed";
+  const title =
+    install.version === null ? install.name : `${install.name} ${versionLabel(install.version)}`;
   // An uninstall removes what the plugin brought: everything a plugin change touches is read again.
   const remove = useAppMutation({
     fn: (installId: string) => uninstallPlugin(orgId, installId),
@@ -138,10 +140,10 @@ function InstallCard({
   };
 
   return (
-    <section aria-label={`${install.name} ${versionLabel(install.version)}`}>
+    <section aria-label={title}>
       <Card
-        title={`${install.name} ${versionLabel(install.version)}`}
-        tone={install.status === "failed" ? "danger" : "default"}
+        title={title}
+        tone={install.status === "install_failed" ? "danger" : "default"}
         actions={
           <Stack direction="row" gap={8}>
             {broken && (
@@ -153,7 +155,7 @@ function InstallCard({
         }
       >
         <Stack gap={8}>
-          <Text tone={install.status === "failed" ? "fail" : "muted"}>
+          <Text tone={install.status === "install_failed" ? "fail" : "muted"}>
             {`${t(`status.${install.status}`)} · ${t("installedAt", { at: formatDateTime(install.installedAt, "full", timeZone) })}`}
           </Text>
           {install.deploymentPending && <Text tone="warn">{t("deploymentPending")}</Text>}
@@ -165,7 +167,7 @@ function InstallCard({
           {install.error !== null && (
             <Text variant="small" tone="fail">
               {t("failedAt", {
-                step: ti.has(install.error.step) ? ti(install.error.step) : install.error.step,
+                step: ti(install.error.operation),
                 code: install.error.code,
               })}
             </Text>

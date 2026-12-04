@@ -652,15 +652,7 @@ describe("M6 第三段双副本验收（平台目录）", () => {
       components: { kind: string; ref: string; created: boolean }[];
     }[];
     const counter = installs.find((i) => i.name === "fake-dep-provider");
-    expect(counter?.components).toEqual([
-      {
-        kind: "extension",
-        ref: "fake-dep-provider",
-        created: true,
-        skillVersion: null,
-        dropped: false,
-      },
-    ]);
+    expect(counter?.components).toEqual([]);
     counterInstallId = counter?.id as string;
     expect(installs.find((i) => i.id === pluginInstallId)?.components).toContainEqual({
       kind: "plugin",
@@ -987,7 +979,7 @@ describe("M6 第三段双副本验收（平台目录）", () => {
     // B sees the update: the install, the org catalog, the skill, the connector
     expect(await installOn(1)).toMatchObject({
       version: "2.0.0",
-      status: "installed",
+      status: "on",
       upgradeAvailable: null,
     });
     const items = (await ok("boss", 1, "GET", `${base}/catalog`)).items as {

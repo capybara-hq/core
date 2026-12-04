@@ -66,14 +66,21 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
 - [ ] Add `plugin_effect_work` with the keys, pending index and RLS from the spec. Change
   `plugin_installs.status` to `on` or `install_failed` with the specified `error` and
   applied version. Reuse the install components relation for owned resources.
+- [ ] Convert the existing install ledger and re-owe legacy queue work in A3, so the
+  new uniqueness constraint, worker and stored data take effect together. Use the
+  split-role maintenance window below with the migration owner URL. A4 contracts
+  the unused column and failure table.
 - [ ] In the writer transaction, use one set-based insert/upsert of affected pairs and one
   outbox row per returned pair through `OutboxService`. Serialize org creation and scope writes
   before selecting candidates. Reuse the current job payload fields and use
   `<itemId>-<orgId>-<generation>` for the ID. Replace the old job registry and consumers.
   Workers use the existing org lock, compare generation, apply effects and settle atomically.
-- [ ] Add one worker-only stale-pending recovery tick. Use the pending partial index, owe the
-  same job ID and update its timestamp in the same transaction. Surface settled errors in
-  Plugins and the existing admin inbox.
+- [ ] Add one worker-only recovery tick for work pending without an update for two minutes.
+  Use the pending partial index, owe the same job ID and update its recovery timestamp in
+  the same transaction. Settle an install with `catalog.not_deployed` if the extension is
+  missing on the worker and no live replica has loaded the desired revision, or if the pending
+  generation has reached five minutes. Surface settled errors in Plugins and the existing
+  admin inbox.
 - [ ] Extend `scope-sync.test.ts` and `scope-sync.dual.test.ts` for zero work on unrelated orgs,
   named-list removal, all to optional, dependency changes, concurrent org creation and scope
   edit, transaction rollback, duplicate jobs, stale generations and worker loss before
@@ -85,18 +92,26 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
   path and check that page latency is independent of the total number of extensions. If counts are
   precomputed, verify that committed scope, source and org changes refresh them.
 
+  A3 limits the query to 20 extension names per page. On the 1,000-org fixture, the
+  median count query took 511 ms with 500 catalog items and 530 ms with 20 items.
+  The list keeps extension metadata for search and capability tabs and fetches counts
+  for the selected page. These timings cover the count query. The authenticated HTTP
+  benchmark includes `orgsNeedingConfig` for all 20 names. Over seven warm requests on
+  the same 1,000-org fixture, the median was 1,129 ms with 500 items and 1,110 ms with
+  20 items.
+
 ### A4. Convert and cut over in SQL
 
 - [ ] Use the next free migration number. Drop `extension_org_configs.enabled` after the A2
-  conversion. Consolidate old applied ownership and last failure per pair. Owe pending work and retire the
-  old scope outbox rows in the same migration. Preserve config, credentials and state outside
-  the scope change. Justify destructive statements with the migration exemption comments.
+  conversion and drop `plugin_scope_sync_failures` after the A3 conversion. Preserve
+  config, credentials and state outside the scope change. Justify destructive statements with the migration exemption comments.
 - [ ] Confirm the A3 admin count bound and benchmark results before cutover.
 - [ ] Exercise inherited and fresh fixtures for interrupted effects, failure, and retained
   ownership. Run schema drift, migration and org-filter checks.
 - [ ] Document the cutover in the release instructions. Stop all kernel roles and writers,
-  take a full `pg_dump`, migrate the existing database, then start the new roles. Roll back
-  with the dump and previous images.
+  take a full `pg_dump`, and migrate the existing database with `CAPYBARA_DB__MIGRATION_URL`
+  pointing to `capybara_owner`. Start the new roles with `capybara_runtime` and the existing
+  `cap_ext_*` identities under `db.rls=enforce`. Roll back with the dump and previous images.
 
 ## B. Plugins management and requests where members use capabilities
 

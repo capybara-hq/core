@@ -8,7 +8,10 @@ import { SuperAdminLock } from "../identity/super-admin.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { XactLock } from "../infra/database/xact-lock.js";
+import { OutboxService } from "../infra/outbox/outbox.service.js";
 import type { ComponentKind } from "./component-state.js";
+import { EFFECT_CANDIDATES_LOCK, oweEffectWork } from "./effect-work.js";
 import type { PluginScope } from "./scope.js";
 
 export const COMPONENT_SCOPE_TABLE = {
@@ -143,6 +146,8 @@ export class ScopeWriter {
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(PluginInstallLock) private readonly installLock: PluginInstallLock,
+    @Inject(XactLock) private readonly xactLock: XactLock,
+    @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
   ) {}
@@ -153,6 +158,7 @@ export class ScopeWriter {
     confirmation: ScopeConfirmation,
     prepare: () => Promise<PreparedScopeWrite<Result, Conflict> | undefined>,
   ): Promise<Result | undefined> {
+    await this.xactLock.lock(EFFECT_CANDIDATES_LOCK);
     await this.adminLock.lockAndAuthorize(actor);
     const change = await prepare();
     if (change === undefined) return undefined;
@@ -163,7 +169,23 @@ export class ScopeWriter {
   /** Persist the scope and its named list together after platform confirmation. */
   @Transactional({ propagation: "mandatory" })
   async replaceScope(change: ScopeListChange): Promise<void> {
-    await writeScope(this.kdb.db, change);
+    const db = this.kdb.db;
+    // org-filter: the platform scope change captures every previously listed organization.
+    const previousOrgs =
+      change.kind === "connector_template"
+        ? (
+            await db
+              .selectFrom("component_scope_orgs")
+              .select("org_id")
+              .where("kind", "=", change.kind)
+              .where("component_id", "=", change.id)
+              .execute()
+          ).map((row) => row.org_id)
+        : [];
+    await writeScope(db, change);
+    if (change.kind === "connector_template") {
+      await this.oweConnectorTemplate(change.id, { previousOrgs });
+    }
   }
 
   /** Persist deployment enablement after platform confirmation. */
@@ -175,6 +197,7 @@ export class ScopeWriter {
       .set({ disabled, updated_at: sql<Date>`now()` })
       .where("id", "=", subject.id)
       .execute();
+    if (subject.kind === "connector_template") await this.oweConnectorTemplate(subject.id, {});
   }
 
   /** Store local intent under the caller's transaction and org lock. */
@@ -215,8 +238,27 @@ export class ScopeWriter {
           )
           .execute();
       }
+      await oweEffectWork(this.outbox, db, { itemIds: [subject.id], orgId, previousOrgs: [orgId] });
     } else {
       await writeComponentSwitch(db, { kind: subject.kind, id: subject.id }, orgId, enabled, actor);
+      if (subject.kind === "connector_template") {
+        await this.oweConnectorTemplate(subject.id, { orgId, previousOrgs: [orgId] });
+      }
+    }
+  }
+
+  private async oweConnectorTemplate(
+    id: string,
+    scope: { orgId?: string; previousOrgs?: readonly string[] },
+  ): Promise<void> {
+    const db = this.kdb.db;
+    const template = await db
+      .selectFrom("platform_connector_templates")
+      .select("catalog_item_id")
+      .where("id", "=", id)
+      .executeTakeFirst();
+    if (template) {
+      await oweEffectWork(this.outbox, db, { itemIds: [template.catalog_item_id], ...scope });
     }
   }
 }

@@ -28,7 +28,9 @@ export interface LockedOrg {
  * log append (a conversation row, then the org foreign key check). Nothing takes the org row
  * `FOR UPDATE`: org deletion's `deleted_at` update is a no-key update too.
  *
- * The global lock order: the org admission lock ({@link lockForRemoval}; the run fence's shared
+ * The global lock order starts with `EFFECT_CANDIDATES_LOCK` when needed. It serializes org
+ * creation and deletion with plugin import commits and other writes that change effect
+ * candidates. Then take the org admission lock ({@link lockForRemoval}; the run fence's shared
  * admission, `RunExecution`) → this org row lock (also the run fence's exclusive admission) → a
  * membership row → a device row (`DevicesService.lockOwn`, the device project writes, the cloud
  * permission snapshot) → the super admin advisory lock (`SuperAdminLock`) → the permission

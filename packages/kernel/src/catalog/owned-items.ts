@@ -16,6 +16,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { XactLock } from "../infra/database/xact-lock.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
@@ -36,6 +37,7 @@ import {
   pluginFactsOf,
   switchOf,
 } from "./component-state.js";
+import { EFFECT_CANDIDATES_LOCK } from "./effect-work.js";
 import { type OwnedRef, orgsUsing } from "./ownership.js";
 import { PluginInstaller } from "./plugin-install.js";
 import { ScopeStillWanted } from "./scope-state.js";
@@ -133,6 +135,7 @@ export class OwnedItems {
     @Inject(SkillsService) private readonly skills: SkillsService,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(XactLock) private readonly xactLock: XactLock,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -155,6 +158,7 @@ export class OwnedItems {
     shareable: boolean,
     opts: ActorOpts & { auditDetail?: Record<string, unknown> } = {},
   ): Promise<void> {
+    await this.xactLock.lock(EFFECT_CANDIDATES_LOCK);
     if (ref.kind !== "plugin") {
       await this.setComponentShareable(orgId, actor, ref.kind, ref.id, shareable, opts);
       return;
@@ -467,6 +471,7 @@ export class OwnedItems {
     previewHash: string,
     opts: ActorOpts = {},
   ): Promise<"transferred" | "removed"> {
+    await this.xactLock.lock(EFFECT_CANDIDATES_LOCK);
     await this.orgLock.lockAndAuthorize(orgId, actor, "catalog.upload");
     const item = await this.ownedRow(orgId, itemId, true);
     if ((await this.computeDelete(orgId, item)).previewHash !== previewHash) throw previewStale();
@@ -829,7 +834,7 @@ export class OwnedItems {
       .select("id")
       .where("org_id", "=", owner)
       .where("item_id", "=", itemId)
-      .where("status", "=", "installed")
+      .where("version", "is not", null)
       .executeTakeFirst();
     if (live === undefined) return;
     try {

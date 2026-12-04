@@ -1,4 +1,3 @@
-import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CatalogScopeService } from "../../src/catalog/catalog-scope.service.js";
 import { PlatformComponents } from "../../src/catalog/platform-components.js";
@@ -143,7 +142,7 @@ const liveIn = async (itemId: string) =>
       .selectFrom("plugin_installs")
       .select("org_id")
       .where("item_id", "=", itemId)
-      .where("status", "in", ["installing", "installed"])
+      .where("version", "is not", null)
       .orderBy("org_id")
       .execute()
   ).map((r) => r.org_id);
@@ -303,7 +302,7 @@ describe("owner updates without an extension", () => {
     const p = (await prepared(env.boss, orgA, v2)) as Prepared & {
       update: { extension: { orgs: string[] } | null };
     };
-    expect(p.update?.extension?.orgs).toEqual([]);
+    expect(p.update?.extension?.orgs).toEqual([orgA]);
     // Every scope job owed so far runs as the update reaches its extension step, before its
     // commit recomputes the reviewed diff. The confirm's import of 2.0.0 must owe none (the
     // update owes the sync with its own commit): a sync then would install 1.0.0 in org A
@@ -317,21 +316,33 @@ describe("owner updates without an extension", () => {
     const c = await confirm(env.boss, orgA, p);
     expect(c.statusCode, c.body).toBe(201);
     expect((c.json() as { outcome: string }).outcome).toBe("updated");
-    // the update's own sync installs 2.0.0 in org A
     await waitFor(
       async () =>
         (
           await env.db
-            .selectFrom("plugin_installs")
-            .select("version")
+            .selectFrom("plugin_effect_work")
+            .select("state")
             .where("item_id", "=", itemId)
             .where("org_id", "=", orgA)
-            .where("status", "=", "installed")
             .executeTakeFirst()
-        )?.version === "2.0.0",
+        )?.state === "settled",
       30_000,
-      "own-race 2.0.0 installed in org A",
+      "updated content work settled",
     );
+    const item = await env.db
+      .selectFrom("catalog_items")
+      .select("latest_version")
+      .where("id", "=", itemId)
+      .executeTakeFirstOrThrow();
+    expect(item.latest_version).toBe("2.0.0");
+    expect(
+      await env.db
+        .selectFrom("plugin_installs")
+        .select("id")
+        .where("item_id", "=", itemId)
+        .where("org_id", "=", orgA)
+        .execute(),
+    ).toEqual([]);
   });
 
   it("the owner's preview names the other orgs it mentions (orgNames)", async () => {
@@ -345,13 +356,6 @@ describe("owner updates without an extension", () => {
       .where("id", "=", itemId)
       .execute();
     await setScope(env, itemId, "named", [orgA, orgB]);
-    // a new scope version, so this sync is not deduplicated against the import's own sync job
-    // (`scope-item-<id>-<v>`) still running; then the full convergence: live installs in A and B
-    await env.db
-      .updateTable("catalog_items")
-      .set({ scope_version: sql<number>`scope_version + 1` })
-      .where("id", "=", itemId)
-      .execute();
     await env.k.app
       .get(TransactionHost)
       .run(() => env.k.app.get(CatalogScopeService).enqueueSync(itemId));
@@ -359,14 +363,14 @@ describe("owner updates without an extension", () => {
       async () =>
         (
           await env.db
-            .selectFrom("plugin_installs")
+            .selectFrom("plugin_effect_work")
             .select("org_id")
             .where("item_id", "=", itemId)
-            .where("status", "=", "installed")
+            .where("state", "=", "settled")
             .execute()
         ).length === 2,
       30_000,
-      "own-names installed in orgs A and B",
+      "both orgs settled the content plugin",
     );
     const v2 = await pluginTgz({
       manifest: { name: "own-names", version: "2.0.0", skills: [{ path: "./skills/names-notes" }] },

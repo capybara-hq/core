@@ -28,18 +28,58 @@ the admin console or with `capybara extensions install`. See
 
 ### Organization extension switches
 
-An upgrade that applies `0228_extension_org_switches.sql` and `0229_catalog_dependency_edges.sql` requires a maintenance window.
+An upgrade that applies `0228_extension_org_switches.sql` and
+`0229_catalog_dependency_edges.sql` requires a maintenance window.
 Pull the new images, stop the API, worker and gateway and any other kernel writers, and
-take a full PostgreSQL dump. With all old roles stopped, run migration and bootstrap using
-the new image, then start the new roles together. Keep the existing PostgreSQL database,
+take a full PostgreSQL dump using the [RLS backup instructions](README.md#upgrade-to-migration-0226).
+With all old roles stopped, run migration and bootstrap using the new image, then start the new
+roles together. Keep the existing PostgreSQL database,
 Redis and object storage. The migration copies eligible extension switches into the component
 switch table. Migration also backfills the resolved dependency edges before startup. The new
 roles use these records immediately. The unused legacy column remains until the contract
 migration.
 
+Split-role deployments keep `db.rls=enforce`, `CAPYBARA_DB__URL` on `capybara_runtime`, and
+the existing `cap_ext_*` extension logins. Set `CAPYBARA_DB__MIGRATION_URL` to the
+`capybara_owner` connection for `capybara migrate`. The command applies the kernel migrations
+and backfills the dependency projection before returning. Follow the
+[split-role deployment instructions](README.md#row-level-security-dbrls) for bootstrap and startup.
+Single-login deployments with `db.rls=off` use their existing login for these commands.
+
 For rollback, stop the new roles and other writers, restore the pre-upgrade dump, and
 start the previous images. The retained column contains the pre-upgrade snapshot and
 does not track changes after the upgrade.
+
+### Plugin effect delivery
+
+`0231_plugin_effect_work.sql` requires the same maintenance window and database identities as
+the organization extension switch migration. Pull the new images and stop all kernel roles and
+other writers. Before starting `init`, take a full PostgreSQL dump. Follow the
+[RLS backup and restore instructions](README.md#upgrade-to-migration-0226) for
+`pg_dump --enable-row-security` or a backup role with `BYPASSRLS`, and verify that the dump
+includes all rows.
+
+For Compose, run the first command before taking the dump, then run the last two commands in
+order. Wait for `init` to succeed before starting the services.
+
+```sh
+docker compose stop api worker gateway
+# Take the full PostgreSQL dump here.
+docker compose up --no-deps --force-recreate --exit-code-from init init
+docker compose up -d
+```
+
+For a direct deployment, run `capybara migrate` and `capybara bootstrap` with the new image
+while the old roles are stopped, then start the new roles together. Split-role deployments use
+`capybara_owner` for migration and retain `capybara_runtime`, `cap_ext_*` and
+`db.rls=enforce` for serving. Single-login deployments use their existing login.
+
+The migration consolidates install ownership and records the latest setup failure.
+It re-owes affected pairs from PostgreSQL intent and ownership, including work
+previously sent to the old Redis queue, and removes the old queue's outbox entries, including dead ones.
+Keep the existing Redis service and object storage. The new worker consumes the
+plugin effect queue. For rollback, stop the new roles, restore the pre-upgrade
+database dump, and start the previous images.
 
 ### PostgreSQL runtime connections
 

@@ -118,7 +118,7 @@ describe("0053_subagents", () => {
         '1.0.0', 'a1')`.execute(db);
     await sql`insert into capybara.plugin_installs (id, org_id, item_id, version, status)
       values ('00000000-0000-4000-8000-000000000002', 'o1', '00000000-0000-4000-8000-000000000001',
-        '1.0.0', 'installed')`.execute(db);
+        '1.0.0', 'on')`.execute(db);
     await sql`insert into capybara.plugin_install_components (install_id, kind, ref, created)
       values ('00000000-0000-4000-8000-000000000002', 'agent_template', 't2', true)`.execute(db);
     await expect(

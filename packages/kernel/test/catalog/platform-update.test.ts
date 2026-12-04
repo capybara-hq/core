@@ -28,6 +28,7 @@ import { SKILL_MD } from "../skills/zip.js";
 import {
   auditActions,
   configureConnector,
+  effectFailure,
   importPlugin,
   legacyCopies,
   MCP_TOKEN,
@@ -652,68 +653,45 @@ describe("platform plugin update (spec §7)", () => {
     expect(await read()).toMatchObject({ platformVersion: "1.1.0" });
   });
 
-  it("installs still installing move with the update; an install finishing after an update records the platform version", async () => {
+  it("moves the applied version without giving a failed setup an applied version", async () => {
     const item = await seedPlugin(env, { name: "memo", skills: ["memo"], templates: false });
-    for (const v of ["1.1.0", "1.2.0"]) {
-      await seedPlugin(env, {
-        name: "memo",
-        addTo: item,
-        version: v,
-        skills: ["memo"],
-        templates: false,
-      });
-    }
-    const versions = async () =>
-      (
-        await env.db
-          .selectFrom("plugin_installs")
-          .select(["org_id", "version", "status"])
-          .where("item_id", "=", item)
-          .orderBy("status")
-          .execute()
-      ).map((r) => `${r.org_id === env.orgId ? "org1" : "org2"}:${r.version}:${r.status}`);
+    await seedPlugin(env, {
+      name: "memo",
+      addTo: item,
+      version: "1.1.0",
+      skills: ["memo"],
+      templates: false,
+    });
     await env.db
       .insertInto("plugin_installs")
       .values([
-        {
-          id: randomUUID(),
-          org_id: env.orgId,
-          item_id: item,
-          version: "1.0.0",
-          status: "installing",
-        },
+        { id: randomUUID(), org_id: env.orgId, item_id: item, version: "1.0.0", status: "on" },
         {
           id: randomUUID(),
           org_id: org2,
           item_id: item,
-          version: "1.0.0",
-          status: "installed",
+          version: null,
+          status: "install_failed",
+          error: effectFailure("install", "internal", "prior failure"),
         },
       ])
       .execute();
     await updateTo(item, "1.1.0");
-    expect(await versions()).toEqual(["org2:1.1.0:installed", "org1:1.1.0:installing"]);
-
-    // an install planned at 1.1.0 while the platform moves to 1.2.0 before it is marked installed
-    await env.db.deleteFrom("plugin_installs").where("item_id", "=", item).execute();
-    const installer = env.k.app.get(PluginInstaller) as unknown as {
-      markInstalled: (...a: unknown[]) => Promise<void>;
-    };
-    const mark = installer.markInstalled;
-    const spy = vi.spyOn(installer, "markInstalled").mockImplementation(async (...a) => {
-      await env.db
-        .updateTable("catalog_items")
-        .set({ platform_synced_version: "1.2.0" })
-        .where("id", "=", item)
-        .execute();
-      return mark.apply(installer, a);
-    });
-    try {
-      await installIn(env.orgId, item);
-    } finally {
-      spy.mockRestore();
-    }
-    expect(await versions()).toEqual(["org1:1.2.0:installed"]);
+    const rows = await env.db
+      .selectFrom("plugin_installs")
+      .select(["org_id", "version", "status", "error"])
+      .where("item_id", "=", item)
+      .orderBy("version")
+      .execute();
+    expect(rows).toMatchObject([
+      { org_id: env.orgId, version: "1.1.0" },
+      {
+        org_id: org2,
+        version: null,
+        status: "install_failed",
+        error: { message: "prior failure" },
+      },
+    ]);
   });
 
   it("a stale diffHash is 409 plugin.upgrade_stale and nothing changes", async () => {
@@ -756,13 +734,19 @@ describe("platform plugin update (spec §7)", () => {
   });
 
   it("only super admins; a disabled item is refused; the org upgrade routes are gone (ruling F2)", async () => {
-    const item = await seedPlugin(env, { name: "notes", skills: ["notes"], templates: false });
+    const item = await seedPlugin(env, {
+      name: "notes",
+      skills: ["notes"],
+      templates: { optional: {} },
+      defaultOff: ["optional"],
+    });
     await seedPlugin(env, {
       name: "notes",
       addTo: item,
       version: "1.1.0",
       skills: ["notes", "more"],
-      templates: false,
+      templates: { optional: {} },
+      defaultOff: ["optional"],
     });
     const installId = await installIn(env.orgId, item);
     expect((await previewReq(item, "1.1.0", env.boss)).statusCode).toBe(403);
@@ -792,13 +776,19 @@ describe("platform plugin update (spec §7)", () => {
   });
 
   it("an added skill whose name an org already uses where the plugin is on: 409 plugin.skill_conflict (rule 10)", async () => {
-    const item = await seedPlugin(env, { name: "notes", skills: ["notes"], templates: false });
+    const item = await seedPlugin(env, {
+      name: "notes",
+      skills: ["notes"],
+      templates: { optional: {} },
+      defaultOff: ["optional"],
+    });
     await seedPlugin(env, {
       name: "notes",
       addTo: item,
       version: "1.1.0",
       skills: ["notes", "journal"],
-      templates: false,
+      templates: { optional: {} },
+      defaultOff: ["optional"],
     });
     await installIn(env.orgId, item);
     const md = new TextEncoder().encode(SKILL_MD("journal"));
@@ -818,19 +808,26 @@ describe("platform plugin update (spec §7)", () => {
   });
 
   it("a plugin another plugin depends on cannot move outside that dependency's range", async () => {
-    const lib = await seedPlugin(env, { name: "lib", skills: ["lib"], templates: false });
+    const lib = await seedPlugin(env, {
+      name: "lib",
+      skills: ["lib"],
+      templates: { optional: {} },
+      defaultOff: ["optional"],
+    });
     await seedPlugin(env, {
       name: "lib",
       addTo: lib,
       version: "2.0.0",
       skills: ["lib"],
-      templates: false,
+      templates: { optional: {} },
+      defaultOff: ["optional"],
       skillScripts: { lib: "x\n" },
     });
     await seedPlugin(env, {
       name: "app",
       skills: ["app"],
-      templates: false,
+      templates: { optional: {} },
+      defaultOff: ["optional"],
       dependencies: [{ name: "lib", version: "^1.0.0" }],
     });
     const r = await previewReq(lib, "2.0.0");
@@ -891,7 +888,7 @@ describe("platform plugin update: concurrency and the extension", () => {
 
 describe("uninstall and dependencies (Task 7 carry-over)", () => {
   it("the uninstall preview lists agents using components of the dependency installs it removes", async () => {
-    await seedPlugin(env, { name: "dep-a", skills: ["dep-skill"], templates: false });
+    await seedPlugin(env, { name: "dep-a", skills: ["dep-skill"], templates: { dep: {} } });
     const app = await seedPlugin(env, {
       name: "app",
       skills: ["app-skill"],
@@ -904,8 +901,12 @@ describe("uninstall and dependencies (Task 7 carry-over)", () => {
     const p = await withOrgScope(env.orgId, () =>
       env.k.app.get(PluginInstaller).previewUninstall(env.orgId, installId),
     );
-    expect(p.agents).toEqual([
-      { id: agent, name: "Skilled", uses: [{ kind: "skill", ref: dep.id }] },
+    expect(p.agents).toMatchObject([
+      {
+        id: agent,
+        name: "Skilled",
+        uses: expect.arrayContaining([{ kind: "skill", ref: dep.id }]),
+      },
     ]);
   });
 });
@@ -999,7 +1000,7 @@ describe("platform plugin update: the extension (fix round 1)", () => {
         .select(["id", "version", "status"])
         .where("item_id", "=", item)
         .execute(),
-    ).toEqual([{ id: installId, version: "2.0.0", status: "installed" }]);
+    ).toEqual([{ id: installId, version: "2.0.0", status: "on" }]);
   });
 
   it("adds an extension the deployment does not run (installed and enabled; approval flagged); a failure afterwards disables and uninstalls it again", async () => {
@@ -1103,14 +1104,24 @@ describe("platform plugin update: storage, dependencies, missing connectors (fix
   });
 
   it("a target that adds a dependency: the scope sync installs it where the plugin is on (rule 9)", async () => {
-    const dep = await seedPlugin(env, { name: "dep-a", skills: ["dep-skill"], templates: false });
-    const app = await seedPlugin(env, { name: "app", skills: ["app-skill"], templates: false });
+    const dep = await seedPlugin(env, {
+      name: "dep-a",
+      skills: ["dep-skill"],
+      templates: { dep: {} },
+    });
+    const app = await seedPlugin(env, {
+      name: "app",
+      skills: ["app-skill"],
+      templates: { optional: {} },
+      defaultOff: ["optional"],
+    });
     await seedPlugin(env, {
       name: "app",
       addTo: app,
       version: "2.0.0",
       skills: ["app-skill"],
-      templates: false,
+      templates: { optional: {} },
+      defaultOff: ["optional"],
       dependencies: [{ name: "dep-a", version: "^1.0.0" }],
     });
     const installId = await installIn(env.orgId, app);
@@ -1125,8 +1136,7 @@ describe("platform plugin update: storage, dependencies, missing connectors (fix
     expect(await dependencyEdges()).toEqual([
       { item_version: "2.0.0", dependency_item_id: dep, dependency_version: "1.0.0" },
     ]);
-    // The sync commits the child install and the parent's ledger row in two steps: wait for both
-    // (the installed dep-a recorded on app's install), not for the child alone
+    // The worker commits the child and its ownership row together.
     const depInstall = await waitFor(
       async () =>
         env.db
@@ -1138,7 +1148,7 @@ describe("platform plugin update: storage, dependencies, missing connectors (fix
           .where("c.kind", "=", "plugin")
           .where("d.item_id", "=", dep)
           .where("d.org_id", "=", env.orgId)
-          .where("d.status", "=", "installed")
+          .where("d.version", "is not", null)
           .executeTakeFirst(),
       20_000,
       "dep-a installed by the scope sync and recorded on app's install",
@@ -1432,14 +1442,14 @@ describe("platform plugin update: template connectors (plugin pages spec §5.2.3
     expect(first.scopeInstalls).toEqual([{ orgId: org2, orgName: "Beta" }]);
     // the scope sync's last attempt there failed: listed as failing, with its message
     await env.db
-      .insertInto("plugin_scope_sync_failures")
+      .insertInto("plugin_installs")
       .values({
         item_id: item,
         org_id: org2,
-        op: "install",
-        code: "internal",
-        message: "boom",
-        failed_at: new Date(),
+        id: randomUUID(),
+        version: null,
+        status: "install_failed",
+        error: effectFailure("install", "internal", "boom"),
       })
       .execute();
     const p = await previewOk(item, "1.1.0");
@@ -1449,8 +1459,9 @@ describe("platform plugin update: template connectors (plugin pages spec §5.2.3
     expect(p.diffHash).not.toBe(first.diffHash);
     // the message is shown only: another one leaves the hash as it was
     await env.db
-      .updateTable("plugin_scope_sync_failures")
-      .set({ message: "bang" })
+      .updateTable("plugin_installs")
+      .set({ error: effectFailure("install", "internal", "bang") })
+      .where("org_id", "=", org2)
       .where("item_id", "=", item)
       .execute();
     expect((await previewOk(item, "1.1.0")).diffHash).toBe(p.diffHash);
@@ -1466,15 +1477,21 @@ describe("platform plugin update: template connectors (plugin pages spec §5.2.3
     expect(await setupOf(org2, c?.id as string)).toBe("needs_config");
   });
 
-  /** crm 1.0.0 without templates; 1.1.0 adds template docs (bearer org). Returns the item. */
+  /** crm 1.0.0 ships an optional template. Version 1.1.0 adds the docs connector. */
   async function seedAddingDocs(): Promise<string> {
-    const item = await seedPlugin(env, { name: "crm", skills: ["a"], templates: false });
+    const item = await seedPlugin(env, {
+      name: "crm",
+      skills: ["a"],
+      templates: { optional: {} },
+      defaultOff: ["optional"],
+    });
     await seedPlugin(env, {
       name: "crm",
       addTo: item,
       version: "1.1.0",
       skills: ["a"],
-      templates: { docs: {} },
+      templates: { optional: {}, docs: {} },
+      defaultOff: ["optional"],
     });
     return item;
   }
@@ -1583,7 +1600,12 @@ describe("platform plugin update: template connectors (plugin pages spec §5.2.3
   });
 
   it("an owner's preview names another org the scope sync will install in, never its failure", async () => {
-    const item = await seedPlugin(env, { name: "crm", skills: ["a"], templates: false });
+    const item = await seedPlugin(env, {
+      name: "crm",
+      skills: ["a"],
+      templates: { optional: {} },
+      defaultOff: ["optional"],
+    });
     await seedPlugin(env, { name: "crm", addTo: item, version: "1.1.0", skills: ["a", "b"] });
     await installIn(env.orgId, item);
     // org1's own shareable plugin, scoped to org2 too, whose install there keeps failing
@@ -1594,14 +1616,14 @@ describe("platform plugin update: template connectors (plugin pages spec §5.2.3
       .execute();
     await setScope(env, item, "named", [env.orgId, org2]);
     await env.db
-      .insertInto("plugin_scope_sync_failures")
+      .insertInto("plugin_installs")
       .values({
         item_id: item,
         org_id: org2,
-        op: "install",
-        code: "internal",
-        message: "secret detail of Beta",
-        failed_at: new Date(),
+        id: randomUUID(),
+        version: null,
+        status: "install_failed",
+        error: effectFailure("install", "internal", "secret detail of Beta"),
       })
       .execute();
     const updater = env.k.app.get(PlatformPluginUpdater);

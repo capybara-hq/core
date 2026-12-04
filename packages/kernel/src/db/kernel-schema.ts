@@ -2515,6 +2515,7 @@ export interface KernelDatabase {
   org_notices: OrgNoticesTable;
   platform_notices: PlatformNoticesTable;
   plugin_scope_sync_failures: PluginScopeSyncFailuresTable;
+  plugin_effect_work: PluginEffectWorkTable;
   extension_client_builds: ExtensionClientBuildsTable;
   extension_client_reports: ExtensionClientReportsTable;
   outbox: OutboxTable;
@@ -2611,7 +2612,7 @@ export interface PlatformNoticesTable {
  * 0083: what a failed scope sync attempt was doing: turning the plugin on, off, or installing the
  * dependencies a platform update added to a live install.
  */
-export type ScopeSyncOp = "install" | "uninstall" | "dependencies";
+export type ScopeSyncOp = "install" | "update" | "uninstall" | "dependencies";
 
 /**
  * 0083: an open failure of the plugin scope sync for one (item, org): its last attempt failed; the
@@ -2625,6 +2626,16 @@ export interface PluginScopeSyncFailuresTable {
   code: string;
   message: string;
   failed_at: Ts;
+}
+
+/** The latest owed or settled generation of a plugin's effects in one org. */
+export interface PluginEffectWorkTable {
+  item_id: string;
+  org_id: string;
+  generation: string;
+  state: "pending" | "settled";
+  generation_started_at: Ts;
+  updated_at: Ts;
 }
 
 /** 0050: one row per bootstrap manifest the bootstrap step completed. */
@@ -3098,19 +3109,26 @@ export interface CatalogOrgGrantsTable {
 }
 
 /** 0049 / 0138: the states of a plugin install (`LIVE_INSTALL_STATUSES` are the live ones). */
-export type PluginInstallStatus = "installing" | "installed" | "failed" | "uninstalling";
+export type PluginInstallStatus = "on" | "install_failed";
+
+export interface PluginEffectError {
+  generation: string;
+  operation: ScopeSyncOp;
+  code: string;
+  message: string;
+  attemptedAt: string;
+}
 
 /** 0037: a plugin's install in an org. */
 export interface PluginInstallsTable {
   id: string;
   org_id: string;
   item_id: string;
-  version: string;
-  /** 0138 dropped 0049's `upgrading` (no per-org upgrade since ruling F2). */
+  version: string | null;
   status: PluginInstallStatus;
   installed_by: string | null;
   installed_at: Generated<Date>;
-  error: ColumnType<unknown, string | null | undefined, string | null>;
+  error: ColumnType<PluginEffectError | null, string | null | undefined, string | null>;
   /**
    * 0049: the journal of a per-org upgrade. Unused since 0138 (no code reads or writes it, every
    * row null); kept for the replicas of the previous release, dropped by a later migration.

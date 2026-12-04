@@ -3,6 +3,8 @@ import { z } from "zod";
 import {
   AdminExtensionConfigBody,
   AdminExtensionNamePathParams,
+  AdminExtensionOrgCountsQuery,
+  EXTENSION_ORG_COUNT_PAGE_SIZE,
 } from "../../admin/extensions.schemas.js";
 import { type CatalogItemView, CatalogService } from "../../catalog/catalog.service.js";
 import { ApiError } from "../../errors.js";
@@ -268,7 +270,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.platform-list",
         description:
-          "List the extensions on the platform (super admin), one compact row each: the deployment status (enabled, disabled, pending_approval, pending_config, pending_migration, converging, failed, dependency, conflict), why one does not run (reason) and your next step (next), its version, how many orgs have it on and whether it is required. Extensions only other orgs' own plugins bring are counted (otherOrgExtensions), never listed. Details come from extensions.platform-get. Pages by 50: pass the returned next as params.cursor.",
+          "List the extensions on the platform (super admin), one compact row each: the deployment status (enabled, disabled, pending_approval, pending_config, pending_migration, converging, failed, dependency, conflict), why one does not run (reason) and your next step (next), its version, how many orgs have it on and whether it is required. Extensions only other orgs' own plugins bring are counted (otherOrgExtensions), never listed. Details come from extensions.platform-get. Pass the returned next as params.cursor.",
         input: z.object({ cursor: Cursor.optional() }).strict(),
         example: {},
         authz: { superAdmin: true },
@@ -278,11 +280,31 @@ export class ExtensionsAdminOperations implements OnModuleInit {
         run: async (input, ctx) => {
           const theirs = await otherOrgExtensions(this.kdb.db, ctx.orgId);
           const all = (await this.admin.list()).filter((v) => !theirs.has(v.name));
+          const page = pageOf(all, startOf(input.cursor), EXTENSION_ORG_COUNT_PAGE_SIZE);
+          const counts = new Map(
+            (await this.admin.orgCounts(page.items.map((v) => v.name))).map((v) => [v.name, v]),
+          );
           return {
-            ...pageOf(all.map(row), startOf(input.cursor), 50),
+            ...page,
+            items: page.items.map((v) => row({ ...v, ...counts.get(v.name) })),
             otherOrgExtensions: theirs.size,
             drainSeconds: this.config.get().extensionHost.drainSeconds,
           };
+        },
+      }),
+      defineOperation({
+        id: "extensions.org-counts",
+        description:
+          "Count the organizations where each of up to 20 platform extensions is enabled or needs configuration (super admin). Pass comma-separated extension names.",
+        input: AdminExtensionOrgCountsQuery,
+        example: { names: "model-openai,device-local" },
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/extensions/counts/orgs"],
+        confirm: "read",
+        run: async (input, ctx) => {
+          const theirs = await otherOrgExtensions(this.kdb.db, ctx.orgId);
+          const names = input.names.split(",").filter((name) => !theirs.has(name));
+          return { counts: await this.admin.orgCounts(names) };
         },
       }),
       defineOperation({

@@ -2,26 +2,17 @@ import { createHash } from "node:crypto";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CatalogScopeService } from "../../src/catalog/catalog-scope.service.js";
-import { LIVE_INSTALL_STATUSES } from "../../src/catalog/install-status.js";
+import { PLUGIN_EFFECT_JOB, PLUGIN_EFFECT_QUEUE } from "../../src/catalog/effect-work.js";
 import { PlatformComponents } from "../../src/catalog/platform-components.js";
 import type { PlatformUpdatePreview } from "../../src/catalog/plugin-upgrade.js";
-import {
-  PLUGIN_SCOPE_QUEUE,
-  PluginScopeSync,
-  SCOPE_CHUNK_JOB,
-  SCOPE_ITEM_JOB,
-  SCOPE_ORG_JOB,
-  scopeOrgJobId,
-} from "../../src/catalog/scope-sync.js";
+import { PluginScopeSync } from "../../src/catalog/scope-sync.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
-import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
-import { outboxJobOptions } from "../../src/infra/outbox/registry.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { drainOutbox } from "../helpers/outbox.js";
 import { lifePkg, pluginTgz } from "../helpers/plugin-packages.js";
-import { createOrg, type Req, waitFor } from "../helpers/runs.js";
+import { createOrg, enableConnectorExtensions, type Req, waitFor } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
 import {
   importPlugin,
@@ -66,7 +57,7 @@ beforeAll(async () => {
     kernelOverrides: [
       {
         provide: OUTBOX_DISPATCH_FAILS,
-        useValue: (queue: string) => failing && queue === PLUGIN_SCOPE_QUEUE,
+        useValue: (queue: string) => failing && queue === PLUGIN_EFFECT_QUEUE,
       },
     ],
   });
@@ -201,9 +192,9 @@ const owed = () =>
   env.db
     .selectFrom("outbox")
     .select(["job_name", "job_id", "data", "org_id"])
-    .where("queue", "=", PLUGIN_SCOPE_QUEUE)
+    .where("queue", "=", PLUGIN_EFFECT_QUEUE)
     .where("dead_at", "is", null)
-    .orderBy("id")
+    .orderBy("org_id")
     .execute();
 
 /**
@@ -215,9 +206,9 @@ async function relay(): Promise<void> {
   await env.db
     .updateTable("outbox")
     .set({ next_attempt_at: sql<Date>`now()` as unknown as Date, run_at: null })
-    .where("queue", "=", PLUGIN_SCOPE_QUEUE)
+    .where("queue", "=", PLUGIN_EFFECT_QUEUE)
     .execute();
-  await drainOutbox(env.k.app, { queue: PLUGIN_SCOPE_QUEUE });
+  await drainOutbox(env.k.app, { queue: PLUGIN_EFFECT_QUEUE });
 }
 
 /** The live installs of an item, as the orgs they are in. */
@@ -226,9 +217,20 @@ async function liveOrgs(itemId: string): Promise<string[]> {
     .selectFrom("plugin_installs")
     .select("org_id")
     .where("item_id", "=", itemId)
-    .where("status", "in", [...LIVE_INSTALL_STATUSES])
+    .where("version", "is not", null)
     .execute();
   return rows.map((r) => r.org_id).sort();
+}
+
+async function settledOrgs(itemId: string): Promise<string[]> {
+  const rows = await env.db
+    .selectFrom("plugin_effect_work")
+    .select("org_id")
+    .where("item_id", "=", itemId)
+    .where("state", "=", "settled")
+    .orderBy("org_id")
+    .execute();
+  return rows.map((row) => row.org_id);
 }
 
 async function liveOrgIds(): Promise<string[]> {
@@ -240,9 +242,14 @@ async function liveOrgIds(): Promise<string[]> {
   return rows.map((r) => r.id).sort();
 }
 
-/** An item job id of `itemId` (one per owing transaction: its id is not known here). */
-const itemJobId = (itemId: string) =>
-  expect.stringMatching(new RegExp(`^scope-item-${itemId}-x\\d+$`));
+function pairJobs(itemId: string, orgIds: readonly string[]) {
+  return [...orgIds].sort().map((orgId) => ({
+    job_name: PLUGIN_EFFECT_JOB,
+    job_id: expect.stringMatching(new RegExp(`^${itemId}-${orgId}-[1-9][0-9]*$`)),
+    data: { kind: "chunk", itemId, orgIds: [orgId] },
+    org_id: orgId,
+  }));
+}
 
 /** Uploads and confirms a skills-only package in the org (installed at once); returns its id. */
 async function uploaded(req: Req, orgId: string, bytes: Uint8Array): Promise<string> {
@@ -542,21 +549,14 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
       payload: { scope: "all", scopeHash: (p.json() as { scopeHash: string }).scopeHash },
     });
     expect(r.statusCode, r.body).toBe(200);
-    // committed with the scope: one owed item job for that transaction, nothing installed
-    expect(await owed()).toEqual([
-      {
-        job_name: SCOPE_ITEM_JOB,
-        job_id: itemJobId(itemId),
-        data: { kind: "item", itemId },
-        org_id: null,
-      },
-    ]);
+    // committed with the scope: one job per affected pair in the transaction, nothing installed
+    expect(await owed()).toEqual(pairJobs(itemId, await liveOrgIds()));
     expect(await liveOrgs(itemId)).toEqual([]);
     await relay();
     const all = await liveOrgIds();
     expect(all).toContain(orgB);
     await waitFor(
-      async () => (await liveOrgs(itemId)).join() === all.join(),
+      async () => (await settledOrgs(itemId)).join() === all.join(),
       30_000,
       "installed in every org",
     );
@@ -573,18 +573,11 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
     await setScope(env, itemId, "all");
     failing = true;
     const orgC = await createOrg(env.root, `Owed C ${Date.now()}`);
-    expect(await owed()).toEqual([
-      {
-        job_name: SCOPE_ORG_JOB,
-        job_id: scopeOrgJobId(orgC),
-        data: { kind: "org", orgId: orgC },
-        org_id: orgC,
-      },
-    ]);
+    expect(await owed()).toEqual(pairJobs(itemId, [orgC]));
     expect(await liveOrgs(itemId)).toEqual([]);
     await relay();
     await waitFor(
-      async () => (await liveOrgs(itemId)).includes(orgC),
+      async () => (await settledOrgs(itemId)).includes(orgC),
       30_000,
       "installed in the new org",
     );
@@ -593,7 +586,16 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
 
   it("transferring an owned item with the fast path disabled cleans the old install up", async () => {
     const orgA = env.orgId;
-    const itemId = await uploaded(env.boss, orgA, await skillPlugin("owed-tx"));
+    const itemId = await uploaded(
+      env.boss,
+      orgA,
+      await bundlePlugin({
+        name: "owed-tx",
+        skills: ["owed-tx"],
+        templates: { gh: mcpTemplate({ endpoint: { url: env.mcp.url } }) },
+      }),
+    );
+    await enableConnectorExtensions(env.k, orgB);
     await waitFor(
       async () => (await liveOrgs(itemId)).includes(orgA),
       30_000,
@@ -616,7 +618,7 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
       "installed in B",
     );
     // the syncs owed so far are delivered (their passes committed) before adds start failing
-    await drainOutbox(env.k.app, { queue: PLUGIN_SCOPE_QUEUE, jobName: SCOPE_ITEM_JOB });
+    await drainOutbox(env.k.app, { queue: PLUGIN_EFFECT_QUEUE, jobName: PLUGIN_EFFECT_JOB });
     // the owner deletes it: B uses it, so it is transferred and A leaves its list
     failing = true;
     const owned = `/api/v1/orgs/${orgA}/owned-plugins/${itemId}/delete`;
@@ -629,14 +631,7 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
       payload: { previewHash: (p.json() as { previewHash: string }).previewHash },
     });
     expect(d.statusCode, d.body).toBe(204);
-    expect((await owed()).filter((r) => r.job_name === SCOPE_ITEM_JOB)).toEqual([
-      {
-        job_name: SCOPE_ITEM_JOB,
-        job_id: itemJobId(itemId),
-        data: { kind: "item", itemId },
-        org_id: null,
-      },
-    ]);
+    expect(await owed()).toEqual(pairJobs(itemId, [orgA, orgB]));
     // the former owner's install is still there until the owed sync runs
     expect(await liveOrgs(itemId)).toContain(orgA);
     await relay();
@@ -665,26 +660,19 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
     expect(c.statusCode, c.body).toBe(201);
     const itemId = (c.json() as { item: { id: string } }).item.id;
     // owed by the confirm's commit, due now; nothing installed while adds fail
-    expect(await owed()).toEqual([
-      {
-        job_name: SCOPE_ITEM_JOB,
-        job_id: itemJobId(itemId),
-        data: { kind: "item", itemId },
-        org_id: null,
-      },
-    ]);
+    expect(await owed()).toEqual(pairJobs(itemId, await liveOrgIds()));
     expect(await liveOrgs(itemId)).toEqual([]);
     await relay();
     const all = await liveOrgIds();
     await waitFor(
-      async () => (await liveOrgs(itemId)).join() === all.join(),
+      async () => (await settledOrgs(itemId)).join() === all.join(),
       30_000,
       "installed in every org",
     );
     expect(await owed()).toEqual([]);
   });
 
-  it("an extension's enable owes its plugin's sync, not the import's commit: one job, the orgs converge", async () => {
+  it("an extension's enable owes its plugin's sync after the import commits: the orgs converge", async () => {
     failing = true;
     const p = await env.root({
       method: "POST",
@@ -703,7 +691,7 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
     expect(c.statusCode, c.body).toBe(201);
     expect((c.json() as { deploy: { result: string } }).deploy.result).toBe("enabled");
     const itemId = (c.json() as { item: { id: string } }).item.id;
-    // the commit (before the deploy) owed nothing; the enable's transaction owed the one job
+    // the commit (before the deploy) owed nothing; the enable transaction owed jobs for each affected pair
     const enabled = await env.db
       .selectFrom("audit_events")
       .select("id")
@@ -711,14 +699,12 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
       .where("target", "=", "owed-ext")
       .execute();
     expect(enabled).toHaveLength(1);
-    expect(await owed()).toEqual([
-      {
-        job_name: SCOPE_ITEM_JOB,
-        job_id: itemJobId(itemId),
-        data: { kind: "item", itemId },
-        org_id: null,
-      },
-    ]);
+    expect(await owed()).toEqual(pairJobs(itemId, await liveOrgIds()));
+    await waitFor(
+      async () => loaded("owed-ext") === "1.0.0",
+      15_000,
+      "extension loaded on the worker",
+    );
     await relay();
     const all = await liveOrgIds();
     await waitFor(
@@ -729,52 +715,102 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
     expect(await owed()).toEqual([]);
   });
 
-  it("an item job fans out one chunk job per chunk of orgs, all owed in one transaction", async () => {
-    const itemId = await seedPlugin(env, {
-      name: "owed-chunks",
-      skills: ["owed-chunks-skill"],
-      templates: false,
-    });
-    await setScope(env, itemId, "all");
-    failing = true;
-    // the item job (as the worker runs it): its chunk rows wait while adds fail
-    const jobId = `scope-item-${itemId}-x1`;
+  it("owes no work for an unrelated optional item and rolls effect work back with the intent", async () => {
+    const itemId = await seedPlugin(env, { name: "owed-optional", skills: [] });
     const sync = env.k.app.get(PluginScopeSync);
-    await asPlatform("Run the deployment-wide plugin scope job", () =>
-      sync.process({ kind: "item", itemId }, { jobId, finalAttempt: false }),
-    );
-    // redelivered: the same chunk ids, deduped
-    await asPlatform("Run the deployment-wide plugin scope job", () =>
-      sync.process({ kind: "item", itemId }, { jobId, finalAttempt: false }),
-    );
-    const all = await liveOrgIds();
-    const chunks = await owed();
-    // two orgs per chunk in these tests, every live org in exactly one chunk, ids after the item's
-    expect(chunks.length).toBe(Math.ceil(all.length / 2));
-    expect(all.length).toBeGreaterThan(2);
-    expect(chunks.flatMap((r) => (r.data as { orgIds: string[] }).orgIds).sort()).toEqual(all);
-    chunks.forEach((r, n) => {
-      expect(r.job_name).toBe(SCOPE_CHUNK_JOB);
-      expect(r.job_id).toBe(`${jobId}-c${n}`);
-      expect(r.data).toMatchObject({ kind: "chunk", itemId });
-    });
-    expect(await liveOrgs(itemId)).toEqual([]);
-    await relay();
-    await waitFor(
-      async () => (await liveOrgs(itemId)).join() === all.join(),
-      30_000,
-      "installed in every org by the chunks",
-    );
+    const tx = env.k.app.get(TransactionHost);
+    failing = true;
+    await tx.run(() => sync.enqueueItem(itemId));
+    expect(await owed()).toEqual([]);
+    await expect(
+      tx.run(async () => {
+        await sync.enqueueItem(itemId, [env.orgId]);
+        throw new Error("roll back effect generation");
+      }),
+    ).rejects.toThrow("roll back effect generation");
+    expect(await owed()).toEqual([]);
+    expect(
+      await env.db
+        .selectFrom("plugin_effect_work")
+        .select("generation")
+        .where("item_id", "=", itemId)
+        .execute(),
+    ).toEqual([]);
   });
 
-  it("the scope jobs share one BullMQ retry policy", () => {
-    for (const name of [SCOPE_ITEM_JOB, SCOPE_CHUNK_JOB, SCOPE_ORG_JOB]) {
-      expect(outboxJobOptions(name)).toMatchObject({
-        attempts: 7,
-        backoff: { type: "exponential", delay: 5_000 },
-        removeOnComplete: true,
-        removeOnFail: true,
-      });
-    }
+  it("fences a stale generation and owes both previous and current named members", async () => {
+    const itemId = await seedPlugin(env, { name: "owed-generation", skills: [] });
+    const sync = env.k.app.get(PluginScopeSync);
+    const tx = env.k.app.get(TransactionHost);
+    failing = true;
+    await setScope(env, itemId, "named", [env.orgId]);
+    await tx.run(() => sync.enqueueItem(itemId));
+    const [first] = await owed();
+    if (!first) throw new Error("fixture owed no effect");
+    await setScope(env, itemId, "named", [orgB]);
+    await tx.run(() => sync.enqueueItem(itemId, [env.orgId]));
+    const jobs = (await owed()).filter((row) => row.job_id !== first.job_id);
+    expect(jobs).toEqual(pairJobs(itemId, [env.orgId, orgB]));
+    await sync.process({ kind: "chunk", itemId, orgIds: [env.orgId] }, first.job_id);
+    expect(await liveOrgs(itemId)).toEqual([]);
+    const pending = await env.db
+      .selectFrom("plugin_effect_work")
+      .select(["state", "generation"])
+      .where("item_id", "=", itemId)
+      .where("org_id", "=", env.orgId)
+      .executeTakeFirstOrThrow();
+    expect(pending).toEqual({ state: "pending", generation: "2" });
+  });
+
+  it("re-owes a stale pending generation without writing a second outbox row", async () => {
+    const itemId = await seedPlugin(env, {
+      name: "owed-recovery",
+      skills: ["owed-recovery-skill"],
+      templates: false,
+    });
+    await setScope(env, itemId, "named", [env.orgId]);
+    failing = true;
+    const sync = env.k.app.get(PluginScopeSync);
+    await env.k.app.get(TransactionHost).run(async () => {
+      await sync.enqueueItem(itemId);
+      await sync.enqueueItem(itemId);
+    });
+    const originalRows = await owed();
+    expect(originalRows).toEqual(pairJobs(itemId, [env.orgId]));
+    const [original] = originalRows;
+    if (!original) throw new Error("fixture owed no effect");
+    const processor = sync as unknown as { settleGeneration: () => Promise<boolean> };
+    vi.spyOn(processor, "settleGeneration").mockRejectedValueOnce(
+      new Error("worker lost before settlement"),
+    );
+    await expect(
+      sync.process({ kind: "chunk", itemId, orgIds: [env.orgId] }, original.job_id),
+    ).rejects.toThrow("worker lost before settlement");
+    expect(await settledOrgs(itemId)).toEqual([]);
+    const pair = env.db
+      .selectFrom("plugin_effect_work")
+      .select(["updated_at", "generation_started_at"])
+      .where("item_id", "=", itemId)
+      .where("org_id", "=", env.orgId);
+    const fresh = await pair.executeTakeFirstOrThrow();
+    await sync.recover();
+    expect(await pair.executeTakeFirstOrThrow()).toEqual(fresh);
+    await env.db
+      .updateTable("plugin_effect_work")
+      .set({ updated_at: new Date(0) })
+      .where("item_id", "=", itemId)
+      .where("org_id", "=", env.orgId)
+      .execute();
+    await sync.recover();
+    const recovered = await pair.executeTakeFirstOrThrow();
+    expect(recovered.generation_started_at).toEqual(fresh.generation_started_at);
+    expect(recovered.updated_at.getTime()).toBeGreaterThan(0);
+    expect(await owed()).toEqual([original]);
+    await relay();
+    await waitFor(
+      async () => (await settledOrgs(itemId)).includes(env.orgId),
+      30_000,
+      "pair installed",
+    );
   });
 });

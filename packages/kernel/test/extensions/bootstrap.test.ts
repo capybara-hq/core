@@ -636,7 +636,7 @@ describe("a required entry that becomes optional (core#720)", () => {
           .select("p.status")
           .where("p.org_id", "=", orgId)
           .where("i.name", "=", "alpha")
-          .where("p.status", "=", "installed")
+          .where("p.version", "is not", null)
           .executeTakeFirst()) ?? false,
       20_000,
       "the scope sync's install of alpha",

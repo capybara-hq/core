@@ -36,10 +36,24 @@ export const AdminExtensionConfigBody = z.object({
   secretEntries: z.array(AdminExtensionSecretEntry).max(200).optional(),
 });
 
+export const EXTENSION_ORG_COUNT_PAGE_SIZE = 20;
+
+export const AdminExtensionOrgCountsQuery = z
+  .object({
+    names: z
+      .string()
+      .regex(
+        /^[a-z0-9][a-z0-9_-]{0,63}(,[a-z0-9][a-z0-9_-]{0,63}){0,19}$/,
+        "Pass one to 20 comma-separated extension names",
+      ),
+  })
+  .strict();
+
 export const ADMIN_EXTENSION_ROUTES: readonly RouteSchemas[] = [
   // the extension package is the raw body (no schema)
   { route: "POST /api/v1/admin/extensions/packages/file" },
   { route: "GET /api/v1/admin/extensions" },
+  { route: "GET /api/v1/admin/extensions/counts/orgs", query: AdminExtensionOrgCountsQuery },
   { route: "GET /api/v1/admin/extensions/:name", params: AdminExtensionNamePathParams },
   { route: "POST /api/v1/admin/extensions/:name/enable", params: AdminExtensionNamePathParams },
   { route: "POST /api/v1/admin/extensions/:name/disable", params: AdminExtensionNamePathParams },

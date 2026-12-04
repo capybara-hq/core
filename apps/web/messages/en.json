@@ -4738,15 +4738,17 @@
         "label": "Scope sync failed",
         "op": {
           "install": "Not turned on",
+          "update": "Setup update failed",
           "uninstall": "Not turned off",
           "dependencies": "Dependencies not installed"
         },
         "code": "Error code",
         "message": "Message",
         "hint": {
-          "install": "The plugin's scope turns it on in {org}, but the sync failed. It is tried again the next time this plugin and organization sync: once the cause is fixed, changing the plugin's scope on its page or a worker restart syncs it again (saving an unchanged scope does not).",
-          "uninstall": "The plugin's scope turns it off in {org}, but the sync failed. It is tried again the next time this plugin and organization sync: once the cause is fixed, changing the plugin's scope on its page or a worker restart syncs it again (saving an unchanged scope does not).",
-          "dependencies": "The plugin is on in {org}, but a dependency a platform update added could not be installed. It is tried again the next time this plugin and organization sync: once the cause is fixed (install a version the dependency range accepts, for example), changing the plugin's scope on its page or a worker restart syncs it again (saving an unchanged scope does not)."
+          "update": "The setup update failed in {org}. Check the error and make a deployment or scope change to schedule setup again.",
+          "install": "The plugin's scope turns it on in {org}, but the sync failed. It is tried again the next time this plugin and organization sync: once the cause is fixed, changing the plugin's scope on its page syncs it again (saving an unchanged scope does not).",
+          "uninstall": "The plugin's scope turns it off in {org}, but the sync failed. It is tried again the next time this plugin and organization sync: once the cause is fixed, changing the plugin's scope on its page syncs it again (saving an unchanged scope does not).",
+          "dependencies": "The plugin is on in {org}, but a dependency a platform update added could not be installed. It is tried again the next time this plugin and organization sync: once the cause is fixed (install a version the dependency range accepts, for example), changing the plugin's scope on its page syncs it again (saving an unchanged scope does not)."
         }
       },
       "extensionDisabled": {
@@ -6216,7 +6218,9 @@
         "tabs": {
           "overview": "Overview"
         },
+        "setup": { "pending": "Pending", "install_failed": "Failed" },
         "fields": {
+          "setup": "Setup",
           "publisher": "Publisher",
           "version": "Version",
           "status": "Status",
@@ -6269,10 +6273,8 @@
     },
     "plugins": {
       "status": {
-        "installing": "Installing",
-        "installed": "Installed",
-        "failed": "Install failed (rolled back)",
-        "uninstalling": "Uninstalling"
+        "on": "Installed",
+        "install_failed": "Setup failed"
       },
       "failedAt": "Failed at “{step}”: {code}",
       "components": "Components",

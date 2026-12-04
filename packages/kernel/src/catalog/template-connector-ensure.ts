@@ -265,7 +265,7 @@ export class TemplateConnectorEnsurer {
       .innerJoin("orgs as o", "o.id", "a.org_id")
       .innerJoin("platform_connector_templates as t", "t.catalog_item_id", "a.item_id")
       .select(["a.org_id", "a.item_id", "t.id as platform_template_id", "t.template_id", "t.file"])
-      .where("a.status", "=", "installed")
+      .where("a.version", "is not", null)
       .where("o.deleted_at", "is", null)
       .where("t.deleted_at", "is", null)
       .where(({ not, exists, selectFrom }) =>

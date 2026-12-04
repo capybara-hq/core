@@ -1,5 +1,11 @@
 import type { QueryClient, UseQueryOptions } from "@tanstack/react-query";
-import type { AdminExtension } from "../admin-extensions";
+import {
+  type AdminExtension,
+  adminExtensionCountNames,
+  EXTENSION_ORG_COUNT_PAGE_SIZE,
+  filterAdminExtensions,
+  sortedAdminExtensions,
+} from "../admin-extensions";
 import { connectorStatusOf } from "../admin-items";
 import { type Agent, type AgentTemplateView, setupReady } from "../agents";
 import type { ApiClientError } from "../api";
@@ -28,7 +34,7 @@ import type { Conversation } from "../conversations";
 import { codeParam, defaultDeviceOrg } from "../device-sign-in";
 import { chosenDeviceId, type DeviceList } from "../devices";
 import type { EvalSetDetail } from "../evals";
-import { pointsOf } from "../extension-capabilities";
+import { parseExtensionTab, pointsOf } from "../extension-capabilities";
 import { labelLocale } from "../extension-label";
 import { filesUrlOf, libraryFilterOf } from "../files-url";
 import type { InboxItem } from "../inbox";
@@ -49,6 +55,7 @@ import { identitiesQuery, preferencesQuery, toolGrantsQuery } from "./account";
 import {
   accountErasureQuery,
   adminAccountsQuery,
+  adminExtensionOrgCountsQuery,
   adminExtensionsQuery,
   adminInboxQuery,
   adminModelsQuery,
@@ -387,6 +394,23 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/admin/extensions",
     queries: ({ me }) => (superAdmin(me) ? [q(adminExtensionsQuery())] : []),
+    // biome-ignore lint/suspicious/noThenProperty: dependent route prefetch
+    then: async ({ me, locale, search }, qc) => {
+      if (!superAdmin(me)) return;
+      const list = qc.getQueryData<{ extensions: AdminExtension[] }>(
+        adminExtensionsQuery().queryKey,
+      );
+      if (!list) return;
+      const rows = filterAdminExtensions(
+        sortedAdminExtensions(list.extensions, locale),
+        parseExtensionTab(search.get("tab") ?? undefined),
+        locale,
+        "",
+      );
+      const names = adminExtensionCountNames(rows.slice(0, EXTENSION_ORG_COUNT_PAGE_SIZE));
+      if (names.length > 0)
+        await qc.prefetchQuery({ ...adminExtensionOrgCountsQuery(names), retry: false });
+    },
   },
   {
     pattern: "/admin/extensions/[name]",

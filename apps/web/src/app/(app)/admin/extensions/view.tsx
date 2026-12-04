@@ -12,7 +12,7 @@ import {
   Stack,
   Subsection,
 } from "@capybara-hq/design";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import {
@@ -34,30 +34,29 @@ import { PermissionSummary } from "../../../../components/PermissionSummary";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import {
   type AdminExtension,
+  adminExtensionCountNames,
+  adminExtensionNeedsAttention,
   displaySource,
+  EXTENSION_ORG_COUNT_PAGE_SIZE,
+  filterAdminExtensions,
   replicaSummary,
+  sortedAdminExtensions,
 } from "../../../../lib/admin-extensions";
 import {
   capabilitiesIn,
   capabilityOfPoint,
   type ExtensionTab,
-  inTab,
-  matchesSearch,
-  sortExtensions,
   tabCounts,
 } from "../../../../lib/extension-capabilities";
 import { extensionLabel, labelLocale } from "../../../../lib/extension-label";
-import { adminExtensionsQuery, extensionChangeKeys } from "../../../../lib/query/admin";
+import {
+  adminExtensionOrgCountsQuery,
+  adminExtensionsQuery,
+  extensionChangeKeys,
+} from "../../../../lib/query/admin";
 import { usePageQuery } from "../../../../lib/query/page-query";
 import { useAdmin } from "../../../../lib/query/workspace";
 import NotFound from "../../not-found";
-
-/** An extension that is neither running nor deliberately off needs an admin. */
-const needsAttention = (p: AdminExtension) => p.status !== "enabled" && p.status !== "disabled";
-
-/** 0 needs attention, 1 enabled, 2 disabled. */
-const rankOf = (p: AdminExtension): 0 | 1 | 2 =>
-  needsAttention(p) ? 0 : p.status === "enabled" ? 1 : 2;
 
 /**
  * `/admin/extensions`: every extension on the deployment (super admins), the same structure as the
@@ -126,6 +125,7 @@ function AdminExtensionsRead({
     );
   return (
     <AdminExtensions
+      key={JSON.stringify([tab, search])}
       all={all}
       data={read.data}
       header={header}
@@ -266,12 +266,18 @@ function AdminExtensions({
   const lang = labelLocale(locale);
   const capabilityLabel = useCapabilityLabel();
   const [open, setOpen] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
   const columns = useColumns(tab, setOpen);
-  const sorted = sortExtensions(all, rankOf, (p) => extensionLabel(p, lang), locale);
-  const rows = inTab(sorted, tab, (p) => p.permissions).filter((p) =>
-    matchesSearch(search, extensionLabel(p, lang), p.name),
-  );
-  const attention = sorted.filter(needsAttention);
+  const sorted = sortedAdminExtensions(all, locale);
+  const rows = filterAdminExtensions(sorted, tab, locale, search);
+  const pageSize = EXTENSION_ORG_COUNT_PAGE_SIZE;
+  const activePage = Math.min(page, Math.max(1, Math.ceil(rows.length / pageSize)));
+  const pageRows = rows.slice((activePage - 1) * pageSize, activePage * pageSize);
+  const names = adminExtensionCountNames(pageRows);
+  const counts = useQuery({ ...adminExtensionOrgCountsQuery(names), enabled: names.length > 0 });
+  const byName = new Map(counts.data?.counts.map((count) => [count.name, count]));
+  const paged = pageRows.map((p) => ({ ...p, ...byName.get(p.name) }));
+  const attention = sorted.filter(adminExtensionNeedsAttention);
   // A single-provider point whose elected provider is not running has no provider at all
   const unprovided = [
     ...new Set(
@@ -314,13 +320,17 @@ function AdminExtensions({
           },
         }
       : undefined;
-  const current = open === null ? undefined : all.find((p) => p.name === open);
+  const selected = open === null ? undefined : all.find((p) => p.name === open);
+  const current = selected && { ...selected, ...byName.get(selected.name) };
   return (
     <ListPage header={header} {...(callout ? { callout } : {})} {...(empty ? { empty } : {})}>
       <DataTable<AdminExtension>
         label={t("title")}
         columns={columns}
-        rows={rows}
+        rows={paged}
+        {...(rows.length > pageSize && {
+          pagination: { page: activePage, pageSize, total: rows.length, onPage: setPage },
+        })}
         rowKey={(p) => p.name}
         rowLabel={(p) => extensionLabel(p, lang)}
         rowHeight="roomy"

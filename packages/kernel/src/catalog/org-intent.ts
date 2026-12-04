@@ -82,6 +82,7 @@ export function orgPluginDirectIntent(
   db: KernelSchemaDb,
   orgId: Key,
   proposal?: ProposedPluginScope,
+  offItemId?: string,
 ) {
   const scope = proposed(
     "item",
@@ -106,7 +107,7 @@ export function orgPluginDirectIntent(
       join.onRef("org_switch.item_id", "=", "item.id").on("org_switch.org_id", "=", orgId),
     )
     .select(
-      sql<boolean>`(${enabled} AND (
+      sql<boolean>`(${enabled} AND ${offItemId === undefined ? sql`true` : sql`item.id <> ${offItemId}`} AND (
       (item.builtin AND item.owner_org_id IS NULL) OR
       (${scope} = 'optional' AND org_switch.enabled IS TRUE) OR
       ((${scope} = 'all' OR (${scope} = 'named' AND ${listed})) AND org_switch.enabled IS NOT FALSE)
@@ -205,8 +206,9 @@ export function orgUsable(
   orgId: Key,
   itemId: string | Expression<string | null>,
   proposal?: ProposedPluginScope,
+  offItemId?: string,
 ) {
-  const direct = orgPluginDirectIntent(db, orgId, proposal)
+  const direct = orgPluginDirectIntent(db, orgId, proposal, offItemId)
     .where("item.id", "=", sql<string>`reach.id`)
     .limit(1);
   return sql<boolean>`exists (
@@ -255,6 +257,32 @@ export function orgUsable(
       SELECT 1 FROM requirements WHERE requirements.root_id = roots.id AND requirements.blocked
     )
   )`;
+}
+
+/** Content lost when the org stops following one root, while other roots remain available. */
+export async function contentLostWhenOff(
+  db: KernelSchemaDb,
+  orgId: string,
+  itemId: string,
+): Promise<string[]> {
+  const candidateId = sql.ref<string>("affected.id");
+  const { rows } = await sql<{ id: string }>`
+    WITH RECURSIVE affected(id) AS (
+      SELECT id FROM capybara.catalog_items WHERE id = ${itemId}
+      UNION
+      SELECT edge.dependency_item_id
+      FROM affected
+      JOIN capybara.catalog_items AS parent ON parent.id = affected.id
+      JOIN capybara.catalog_dependency_edges AS edge ON edge.item_id = parent.id
+        AND edge.item_version = coalesce(parent.platform_synced_version, parent.latest_version)
+      WHERE edge.dependency_item_id IS NOT NULL
+    )
+    SELECT id FROM affected
+    WHERE ${orgUsable(db, orgId, candidateId)}
+      AND NOT ${orgUsable(db, orgId, candidateId, undefined, itemId)}
+    ORDER BY id
+  `.execute(db);
+  return rows.map((row) => row.id);
 }
 
 /** Setup attempts also surface failures for an authorized direct choice with a blocked dependency. */

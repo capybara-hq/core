@@ -303,7 +303,9 @@ test("git marketplace: add a repository in the admin console -> refresh -> insta
   await row.getByRole("link", { name: "笔记", exact: true }).click();
   await expect(page).toHaveURL(/\/plugins\/[0-9a-f-]{36}$/);
   const detail = page.url();
-  await expect(page.getByRole("region", { name: "notes v1.0.0", exact: true })).toBeVisible();
+  await expect(page.getByText("v1.0.0", { exact: true })).toBeVisible();
+  const orgSkills = page.getByRole("region", { name: D.components.skills });
+  await expect(orgSkills.getByText("notes", { exact: true })).toBeVisible();
 
   // 3. Update to 1.1.0 from the marketplace on one review page: the package's rows carry each
   // component's change, the update's impact under them, one confirm (maintainer decision
@@ -339,14 +341,16 @@ test("git marketplace: add a repository in the admin console -> refresh -> insta
     page.getByText(fill(D.update.done, { name: "笔记", version: "v1.1.0" })),
   ).toBeVisible({ timeout: 60_000 });
   await expect(page).toHaveURL(/\/admin\/plugins\/[0-9a-f-]{36}$/, { timeout: 60_000 });
-  // The org's install moved with the platform
+  // The org's enabled plugin follows the platform version.
   await page.goto(detail);
-  const upgraded = page.getByRole("region", { name: "notes v1.1.0", exact: true });
-  await expect(upgraded).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText("v1.1.0", { exact: true })).toBeVisible();
+  const facts = page.getByRole("definition");
+  await expect(facts.filter({ hasText: P.state.on })).toBeVisible();
+  await expect(orgSkills.getByText("notes-extra", { exact: true })).toBeVisible();
 
-  // 4. Clean up: turn it off from the head's ⋯ menu (the skills it created go with it)
+  // Turn the unused skills-only plugin off from the detail menu.
   await page.getByRole("button", { name: OBJECT_ROW_MENU }).first().click();
   await page.getByRole("menuitem", { name: P.action.disable, exact: true }).click();
   await page.getByRole("dialog").getByRole("button", { name: P.switchOff.confirm }).click();
-  await expect(upgraded).toHaveCount(0, { timeout: 60_000 });
+  await expect(facts.filter({ hasText: P.state.off })).toBeVisible();
 });

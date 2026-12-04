@@ -448,7 +448,7 @@ export interface AdminExtensionView {
   /** The scope of the catalog plugin the extension ships in (builtin: `all`); null without one. */
   scope: PluginScope | null;
   /** Orgs where the extension is enabled (a required plugin: every org). */
-  enabledOrgs: number;
+  enabledOrgs?: number;
   /** Shipped with the deployment (a builtin plugin or a required bootstrap plugin). */
   builtin: boolean;
   /** Where the install record came from (`bootstrap` for the bootstrap step); null for config-declared. */
@@ -673,4 +673,10 @@ export interface PackageWarning {
   line: number;
   /** 语句（压成一行，字符串字面量已抹掉）。 */
   statement: string;
+}
+
+export interface ExtensionOrgCounts {
+  name: string;
+  enabledOrgs: number;
+  orgsNeedingConfig?: number;
 }

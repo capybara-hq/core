@@ -232,11 +232,12 @@ describe("agent templates in plugins", () => {
       origin: "platform",
     });
     expect(await allTemplateRows()).toEqual([]);
-    const view = (
-      await env.boss({ method: "GET", url: `/api/v1/orgs/${env.orgId}/plugin-installs` })
-    ).json().installs[0];
-    expect(view.id).toBe(installId);
-    expect(view.components).toEqual([]);
+    const view = await env.boss({
+      method: "GET",
+      url: `/api/v1/orgs/${env.orgId}/plugin-installs`,
+    });
+    expect(installId).toBeNull();
+    expect(view.json().installs).toEqual([]);
     const { definition } = await lead([t?.id as string]);
     const roster = await resolveRoster(env.db, env.orgId, definition);
     expect(roster.map((e) => e.type)).toEqual(["general-purpose", "crm:reviewer"]);

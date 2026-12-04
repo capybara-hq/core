@@ -154,11 +154,6 @@ describe("installs of platform plugins", () => {
   it("uninstall previews the agents using a platform skill and removes no skill rows", async () => {
     const { skillId } = await crmInBoth();
     const agentId = await agentUsing(skillId);
-    const install = await env.db
-      .selectFrom("plugin_installs")
-      .select("id")
-      .where("org_id", "=", env.orgId)
-      .executeTakeFirstOrThrow();
     const r = await env.boss({
       method: "PUT",
       url: `/api/v1/orgs/${env.orgId}/catalog/${(await env.db.selectFrom("catalog_items").select("id").executeTakeFirstOrThrow()).id}/switch`,
@@ -168,7 +163,7 @@ describe("installs of platform plugins", () => {
     expect(r.json().preview.agents).toEqual([
       { id: agentId, name: "Skilled", uses: [{ kind: "skill", ref: skillId }] },
     ]);
-    expect(install.id).toBe(r.json().preview.installId);
+    expect(r.json().preview.installId).toBeNull();
   });
 });
 

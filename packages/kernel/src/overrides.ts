@@ -2,7 +2,6 @@ import type { NestInterceptor } from "@nestjs/common";
 import { APP_INTERCEPTOR } from "@nestjs/core";
 import { ADMIN_USAGE_TIMINGS, type AdminUsageTimings } from "./admin/usage.service.js";
 import { BACKGROUND_STOP_ATTEMPT_MS } from "./background/stop.js";
-import { SCOPE_ORG_CHUNK_SIZE } from "./catalog/scope-jobs.js";
 import { CHANNEL_WEBHOOK_TIMINGS, type ChannelWebhookTimings } from "./channels/webhook.js";
 import { PROMPT_SUGGESTION_TIMEOUT } from "./conversations/prompt-suggestions.js";
 import { EXTENSION_NET_SEAMS, type ExtensionNetSeams } from "./ctx/net.js";
@@ -77,7 +76,6 @@ import { EMBED_TOKEN_CLOCK } from "./ui/embed-token.js";
  * - `PROMPT_SUGGESTION_TIMEOUT`: the prompt suggestion call's time limit, read at every call (a test
  *   shortens it for one call);
  * - `PLUGIN_PUBLIC_WRITE_LIMIT`: a lower limit for unsafe methods on `public` extension routes;
- * - `SCOPE_ORG_CHUNK_SIZE`: fewer orgs per plugin scope sync chunk job (several chunks in a test);
  * - `EXTENSION_NET_SEAMS`: `ctx.net`'s DNS and dispatcher (a hostname resolving to a private address
  *   served by a loopback fake);
  * - `APP_INTERCEPTOR`: one more global interceptor (a probe of the matched routes);
@@ -108,7 +106,6 @@ interface KernelSeams {
   [USAGE_SUBSCRIBERS_CLOCK]: () => number;
   [OUTBOX_FAST_PATH_SETTLED]: (pass: Promise<void>) => void;
   [ENSURE_RUN_FAILS]: () => boolean;
-  [SCOPE_ORG_CHUNK_SIZE]: number;
   [PROJECT_KNOWLEDGE_TIMEOUT]: () => ProjectKnowledgeTimeouts;
   [PROMPT_SUGGESTION_TIMEOUT]: () => number;
   [PUSH_SEND_TIMEOUT_MS]: () => number;
@@ -153,7 +150,6 @@ const SEAM_TOKENS = [
   OUTBOX_DISPATCH_FAILS,
   OUTBOX_FAST_PATH_SETTLED,
   ENSURE_RUN_FAILS,
-  SCOPE_ORG_CHUNK_SIZE,
   PROJECT_KNOWLEDGE_TIMEOUT,
   PROMPT_SUGGESTION_TIMEOUT,
   PUSH_SEND_TIMEOUT_MS,

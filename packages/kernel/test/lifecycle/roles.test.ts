@@ -15,7 +15,7 @@ import {
 } from "../../src/app.js";
 import { BACKGROUND_PRUNE_JOB, BackgroundTaskPollJob } from "../../src/background/poll.job.js";
 import { BackgroundTaskStore } from "../../src/background/store.js";
-import { PLUGIN_SCOPE_QUEUE } from "../../src/catalog/scope-sync.js";
+import { PLUGIN_EFFECT_QUEUE } from "../../src/catalog/scope-sync.js";
 import { TEMPLATE_CONNECTORS_QUEUE } from "../../src/catalog/template-connector-jobs.js";
 import { GATEWAY_CHECK_JOB } from "../../src/channels/job-ids.js";
 import { CHANNEL_QUEUE_NAME } from "../../src/channels/jobs.js";
@@ -69,7 +69,7 @@ const KERNEL_QUEUES = [
   EVAL_QUEUE_NAME,
   MAINTENANCE_QUEUE_NAME,
   CHANNEL_QUEUE_NAME,
-  PLUGIN_SCOPE_QUEUE,
+  PLUGIN_EFFECT_QUEUE,
   LIFECYCLE_QUEUE,
   PUSH_QUEUE,
   CONNECTOR_TOOLS_QUEUE,

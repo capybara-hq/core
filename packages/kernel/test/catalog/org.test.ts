@@ -116,21 +116,18 @@ const skillOfItem = (itemId: string) =>
     .executeTakeFirstOrThrow();
 
 describe("组织从目录安装：三档策略", () => {
-  it("技能：optional 直接装；disabled 拒绝（409 plugin.disabled）、成员看不到、显示 unavailable", async () => {
+  it("optional content turns on without owned resources; disabling it hides it from members", async () => {
     const itemId = await importSkill(env);
     const ok = await install(env.boss, env, itemId);
     expect(ok.statusCode, ok.body).toBe(201);
-    const pluginInstallId = (ok.json() as { installed: { pluginInstallId: string } }).installed
-      .pluginInstallId;
     // phase 2: the skill is the platform's, on in the org while the plugin is (no org row)
     expect((await usableSkills(env.db, env.orgId)).map((x) => [x.origin, x.name])).toEqual([
       ["platform", "pdf-tools"],
     ]);
-    expect(await auditActions(env)).toContain("plugin.org_installed");
-    expect((await orgList(env.boss)).find((i) => i.id === itemId)?.installed).toEqual({
-      pluginInstallId,
-      version: "1.0.0",
-      upgradeAvailable: null,
+    expect(await auditActions(env)).toContain("catalog.scope_changed");
+    expect((await orgList(env.boss)).find((i) => i.id === itemId)).toMatchObject({
+      installed: null,
+      state: "on",
     });
     // 已装的不受 disabled 影响，但不能新装
     await setPolicy(env, itemId, "disabled");
@@ -142,12 +139,13 @@ describe("组织从目录安装：三档策略", () => {
     expect(
       await env.db.selectFrom("skills").select("id").where("deleted_at", "is", null).execute(),
     ).toHaveLength(0);
-    // Installed already: uninstall, then install again once enabled
     await setPolicy(env, itemId, "allow");
-    expect((await install(env.boss, env, itemId)).json().error.code).toBe(
-      "plugin.already_installed",
-    );
-    await uninstall(itemId);
+    const switchedOff = await env.boss({
+      method: "PUT",
+      url: `/api/v1/orgs/${env.orgId}/catalog/${itemId}/switch`,
+      payload: { enabled: false },
+    });
+    expect(switchedOff.json().item.state).toBe("off");
     const again = await install(env.boss, env, itemId);
     expect(again.statusCode, again.body).toBe(201);
   });
@@ -459,10 +457,7 @@ describe("组织从目录安装：三档策略", () => {
       .select(["kind", "created"])
       .orderBy("kind")
       .execute();
-    expect(comps).toEqual([
-      { kind: "connector", created: true },
-      { kind: "extension", created: true },
-    ]);
+    expect(comps).toEqual([{ kind: "connector", created: true }]);
     // The plugin's extension not on the deployment
     const ghostApp = await seedPlugin(env, { name: "ghost", extension: true, templates: false });
     expect((await orgList(env.boss)).find((i) => i.id === ghostApp)?.notDeployed).toBe(true);
@@ -727,7 +722,7 @@ describe("skill provenance follows the latest version (a skill of the same name 
     const first = await install(env.boss, env, itemId);
     expect(first.statusCode, first.body).toBe(201);
     await importSkill(env, { version: "2.0.0" });
-    await uninstall(itemId);
+
     // an import does not move the platform version (ruling P2-17); an update does
     await env.db
       .updateTable("catalog_items")
@@ -736,9 +731,7 @@ describe("skill provenance follows the latest version (a skill of the same name 
       .execute();
     const up = await install(env.boss, env, itemId);
     expect(up.statusCode, up.body).toBe(201);
-    expect((await orgList(env.boss)).find((i) => i.id === itemId)?.installed).toMatchObject({
-      version: "2.0.0",
-    });
+    expect(up.json()).toMatchObject({ installed: { version: "2.0.0", pluginInstallId: null } });
   });
 
   it("目录技能上再自建上传：清掉目录来源（内容已是自定义的）", async () => {
@@ -838,7 +831,7 @@ describe("自建开关与权限", () => {
     expect(allowed.statusCode, allowed.body).toBe(201);
   });
 
-  it("成员不能安装（锁内按种类复核）；访客不能浏览；超级管理员看到安装数", async () => {
+  it("members cannot install, guests cannot browse, and super admins see intent and effect counts", async () => {
     const itemId = await importSkill(env);
     const r = await install(env.mem, env, itemId);
     expect(r.statusCode).toBe(403);
@@ -867,10 +860,10 @@ describe("自建开关与权限", () => {
     }
     expect((await install(env.boss, env, itemId)).statusCode).toBe(201);
     const admin = await env.root({ method: "GET", url: "/api/v1/admin/catalog/items" });
-    const item = (admin.json() as { items: { id: string; installs: number }[] }).items.find(
-      (i) => i.id === itemId,
-    );
-    expect(item?.installs).toBe(1);
+    const item = (
+      admin.json() as { items: { id: string; installs: number; enabledOrgs: number }[] }
+    ).items.find((i) => i.id === itemId);
+    expect(item).toMatchObject({ installs: 0, enabledOrgs: 1 });
   });
 
   it("组织管理员被降级后再安装：锁内复核拒绝", async () => {
@@ -1582,7 +1575,7 @@ describe("the org switch (plugin scope)", () => {
       .where("org_id", "=", env.orgId)
       .executeTakeFirst();
 
-  it("optional: listed off and switchable; switching on installs and records the switch", async () => {
+  it("optional: listed off and switchable; switching on records content intent", async () => {
     const itemId = await importSkill(env);
     const item = (await orgList(env.mem)).find((i) => i.id === itemId);
     expect(item).toMatchObject({
@@ -1596,15 +1589,15 @@ describe("the org switch (plugin scope)", () => {
     expect(r.json().item).toMatchObject({
       id: itemId,
       state: "on",
-      installed: { version: "1.0.0" },
+      installed: null,
     });
-    expect(await env.db.selectFrom("plugin_installs").select("id").execute()).toHaveLength(1);
+    expect(await env.db.selectFrom("plugin_installs").select("id").execute()).toHaveLength(0);
     expect(await switchRow(itemId)).toEqual({ enabled: true });
     // Switching on again is idempotent
     expect((await put(env.boss, itemId, { enabled: true })).statusCode).toBe(200);
   });
 
-  it("switching off: a preview naming the agents using its skill, then the hash uninstalls and stores false", async () => {
+  it("switching off: a preview naming the agents using its skill, then the hash stores off intent", async () => {
     const itemId = await importSkill(env);
     expect((await put(env.boss, itemId, { enabled: true })).statusCode).toBe(200);
     const skill = await env.db
@@ -1650,7 +1643,7 @@ describe("the org switch (plugin scope)", () => {
     ]);
     // the platform skill goes off with the plugin (spec §5 rule 8): nothing is kept for it
     expect(preview.kept).toEqual([]);
-    expect(await env.db.selectFrom("plugin_installs").select("id").execute()).toHaveLength(1);
+    expect(await env.db.selectFrom("plugin_installs").select("id").execute()).toHaveLength(0);
     const stale = await put(env.boss, itemId, { enabled: false, confirm: "0".repeat(64) });
     expect(stale.statusCode).toBe(409);
     expect(stale.json().error.code).toBe("plugin.switch_stale");
@@ -2100,7 +2093,7 @@ describe("the org switch (plugin scope)", () => {
     expect(preview.statusCode, preview.body).toBe(200);
     const done = await put(env.boss, depId, { enabled: false, confirm: preview.json().confirm });
     expect(done.statusCode, done.body).toBe(200);
-    // the installer keeps an install another live install depends on (used_by_other_install)
+    // The dependent keeps the content usable without creating an ownership row.
     expect(done.json().item).toMatchObject({ id: depId, state: "on", switchable: true });
     expect(
       await env.db
@@ -2108,7 +2101,7 @@ describe("the org switch (plugin scope)", () => {
         .select("item_id")
         .where("item_id", "=", depId)
         .execute(),
-    ).toHaveLength(1);
+    ).toHaveLength(0);
   });
 
   it("an all-scoped plugin is on before install; its connector separately needs configuration", async () => {
@@ -2138,7 +2131,11 @@ describe("the org switch (plugin scope)", () => {
   });
 
   it("DELETE plugin-installs follows switch-off semantics: optional and all write switch false", async () => {
-    const itemId = await importSkill(env);
+    const itemId = await seedPlugin(env, {
+      name: "own-connectors",
+      skills: [],
+      templates: { own: {} },
+    });
     expect((await put(env.boss, itemId, { enabled: true })).statusCode).toBe(200);
     expect(await switchRow(itemId)).toEqual({ enabled: true });
     await uninstall(itemId);
@@ -2148,7 +2145,11 @@ describe("the org switch (plugin scope)", () => {
       installed: null,
     });
     // all: installed through the alias, removable here like an optional one (layering §4)
-    const allId = await importSkill(env, { name: "all-skill", skillName: "all-skill" });
+    const allId = await seedPlugin(env, {
+      name: "all-connectors",
+      skills: [],
+      templates: { other: {} },
+    });
     expect((await install(env.boss, env, allId)).statusCode).toBe(201);
     await setScope(env, allId, "all");
     await uninstall(allId);

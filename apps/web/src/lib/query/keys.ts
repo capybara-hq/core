@@ -827,6 +827,12 @@ export const keys = {
       adminPurposes: (): readonly unknown[] => [...all, "adminPurposes"],
       /** The deployment's extensions (with the drain time limit). */
       extensions: (): readonly unknown[] => [...all, "extensions"],
+      extensionOrgCounts: (names: string[]): readonly unknown[] => [
+        ...all,
+        "extensions",
+        "org-counts",
+        names,
+      ],
       /** The platform's UI contributions (`platform.page`; the admin console's 扩展 pages). */
       uiContributions: (): readonly unknown[] => [...all, "uiContributions"],
       /** The platform default UI arrangement listing. */

@@ -18,7 +18,7 @@ const ALL: Record<KernelQueueName, true> = {
   "cap-kernel-channels": true,
   "cap-kernel-maintenance": true,
   "cap-kernel-tool-watch": true,
-  "cap-kernel-plugin-scope": true,
+  "cap-kernel-plugin-effects": true,
   "cap-kernel-titles": true,
   "cap-kernel-suggestions": true,
   "cap-kernel-usage-report": true,

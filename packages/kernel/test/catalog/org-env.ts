@@ -23,11 +23,8 @@ import {
   readCatalogFiles,
   skillOf,
 } from "../../src/catalog/catalog-content.js";
-import {
-  PLUGIN_SCOPE_QUEUE,
-  PluginScopeSync,
-  SCOPE_ORG_CHUNK_SIZE,
-} from "../../src/catalog/scope-sync.js";
+import { PLUGIN_EFFECT_QUEUE, PluginScopeSync } from "../../src/catalog/scope-sync.js";
+import type { ScopeSyncOp } from "../../src/db/kernel-schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
@@ -71,7 +68,6 @@ const fixture = (name: string) =>
   fileURLToPath(new URL(`../fixtures/plugins/${name}/index.ts`, import.meta.url));
 
 /** Orgs per scope sync chunk job in these tests: a few orgs already fan out to several chunks. */
-export const TEST_SCOPE_ORG_CHUNK = 2;
 
 /** The bearer the fake MCP server requires. */
 export const MCP_TOKEN = "tok-123";
@@ -174,7 +170,6 @@ export async function startOrgEnv(
     ...(overrides.logger !== undefined && { logger: overrides.logger }),
     overrides: [
       // an item's scope sync fans out to several chunk jobs
-      { provide: SCOPE_ORG_CHUNK_SIZE, useValue: TEST_SCOPE_ORG_CHUNK },
       ...(overrides.kernelOverrides ?? []),
     ],
   });
@@ -231,11 +226,11 @@ export async function scopeQueueIdle(env: OrgEnv): Promise<boolean> {
   const owed = await env.db
     .selectFrom("outbox")
     .select("id")
-    .where("queue", "=", PLUGIN_SCOPE_QUEUE)
+    .where("queue", "=", PLUGIN_EFFECT_QUEUE)
     .where("dead_at", "is", null)
     .execute();
   if (owed.length > 0) return false;
-  const queue = env.k.app.get<Queue>(getQueueToken(PLUGIN_SCOPE_QUEUE));
+  const queue = env.k.app.get<Queue>(getQueueToken(PLUGIN_EFFECT_QUEUE));
   const c = await queue.getJobCounts("waiting", "active", "prioritized", "delayed");
   return Object.values(c).every((n) => n === 0);
 }
@@ -251,12 +246,8 @@ export async function syncItemNow(env: OrgEnv, itemId: string): Promise<void> {
     .where("deleted_at", "is", null)
     .orderBy("id")
     .execute();
-  await env.k.app
-    .get(PluginScopeSync)
-    .process(
-      { kind: "chunk", itemId, orgIds: orgs.map((o) => o.id) },
-      { jobId: `test-${itemId}`, finalAttempt: true },
-    );
+  const sync = env.k.app.get(PluginScopeSync);
+  for (const { id: orgId } of orgs) await sync.syncPair(itemId, orgId);
 }
 
 /**
@@ -283,14 +274,24 @@ export async function settleScope(
 }
 
 /** Clears the catalog, installs, requests, org skills / connectors / extension enabling and audits (accounts and orgs stay). */
+export function effectFailure(operation: ScopeSyncOp, code = "internal", message = code): string {
+  return JSON.stringify({
+    operation,
+    code,
+    message,
+    generation: "1",
+    attemptedAt: new Date().toISOString(),
+  });
+}
+
 export async function resetOrgCatalog(env: OrgEnv): Promise<void> {
   // A scope change of the previous test (a share switch, an update) owed a scope sync with its
   // commit. Left running, it holds catalog_items FOR SHARE and then reads the switches while
   // the TRUNCATE below holds the switches and waits for catalog_items: a deadlock PostgreSQL only
   // breaks after deadlock_timeout (1 s), and a sync still queued would run into the next test.
   // A sync still owed (an outbox row not delivered yet) would run into the next test too
-  await env.db.deleteFrom("outbox").where("queue", "=", PLUGIN_SCOPE_QUEUE).execute();
-  const scope = env.k.app.get<Queue>(getQueueToken(PLUGIN_SCOPE_QUEUE));
+  await env.db.deleteFrom("outbox").where("queue", "=", PLUGIN_EFFECT_QUEUE).execute();
+  const scope = env.k.app.get<Queue>(getQueueToken(PLUGIN_EFFECT_QUEUE));
   await scope.drain(true);
   await waitFor(async () => (await scope.getActiveCount()) === 0, 30_000, "idle scope syncs");
   // Install records, package bytes and the per-install components go with the catalog, so a test
@@ -597,19 +598,38 @@ export async function legacyCopies(
   itemId: string,
   actor: string | null = env.rootId,
 ): Promise<void> {
+  const selected = await env.db
+    .selectFrom("catalog_items")
+    .select(["latest_version", "platform_synced_version"])
+    .where("id", "=", itemId)
+    .executeTakeFirstOrThrow();
+  await env.db
+    .insertInto("plugin_installs")
+    .values({
+      id: randomUUID(),
+      org_id: orgId,
+      item_id: itemId,
+      version: selected.platform_synced_version ?? selected.latest_version,
+      status: "on",
+      installed_by: actor,
+    })
+    .onConflict((oc) => oc.columns(["org_id", "item_id"]).doNothing())
+    .execute();
   const a = await env.db
     .selectFrom("plugin_installs as a")
     .innerJoin("catalog_items as i", "i.id", "a.item_id")
     .select(["a.id", "a.version", "i.name"])
     .where("a.org_id", "=", orgId)
     .where("a.item_id", "=", itemId)
-    .where("a.status", "=", "installed")
+    .where("a.version", "is not", null)
     .executeTakeFirstOrThrow();
+  if (a.version === null) throw new Error("Fixture install has no applied version");
+  const version = a.version;
   const v = await env.db
     .selectFrom("catalog_item_versions")
     .select(["manifest", "object_prefix", "files", "version", "source_format"])
     .where("item_id", "=", itemId)
-    .where("version", "=", a.version)
+    .where("version", "=", version)
     .executeTakeFirstOrThrow();
   const storage = env.k.app.get(StorageService);
   const record = (c: {
@@ -636,7 +656,7 @@ export async function legacyCopies(
         orgId,
         plugin: a.name,
         catalogItemId: itemId,
-        catalogVersion: a.version,
+        catalogVersion: version,
         sourceFormat: v.source_format,
       },
       t.template,
@@ -658,7 +678,7 @@ export async function legacyCopies(
           orgId,
           actor,
           { ...skillOf(files), files },
-          { catalog: { itemId, version: a.version, format: v.source_format } },
+          { catalog: { itemId, version: version, format: v.source_format } },
         ),
     );
     await record({ kind: "skill", ref: r.skill.id, created: r.created, version: r.version });

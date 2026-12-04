@@ -58,6 +58,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { XactLock } from "../infra/database/xact-lock.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
@@ -106,6 +107,7 @@ import {
 } from "./claude/report.js";
 import { isClaudePluginTree, translateClaudePlugin } from "./claude/translate.js";
 import { refreshCatalogDependencyEdges } from "./dependency-edges.js";
+import { EFFECT_CANDIDATES_LOCK, oweEffectWork } from "./effect-work.js";
 import { CatalogItemLock } from "./locks.js";
 import { requireMarketplacePublisher } from "./marketplace-fetch.js";
 import {
@@ -129,7 +131,6 @@ import { OFFICIAL_MARKETPLACE_ID, officialPublisherProofMode } from "./publisher
 import { hasImportRequests, importRequestOf, resolveImportRequests } from "./request-rules.js";
 import { assertNameNotReserved } from "./reserved-names.js";
 import type { PluginScope } from "./scope.js";
-import { oweScopeItem } from "./scope-jobs.js";
 import { addScopeOrg } from "./scope-orgs.js";
 import { writeScope } from "./scope-writer.js";
 import { templateDescriptionText } from "./template-description.js";
@@ -636,10 +637,11 @@ export class PluginImport {
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(XactLock) private readonly xactLock: XactLock,
     /** The platform rows of a new item's components, written in the confirm's transaction. */
     @Inject(PlatformComponents) private readonly platform: PlatformComponents,
     /** The item's scope sync, owed by the confirm's commit when it deploys no extension. */
-    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
+    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
   ) {
     this.files = storage;
   }
@@ -1504,6 +1506,7 @@ export class PluginImport {
     const reviewed = review.extension;
     const stale = () => reviewStale(review);
     const { owner } = scope;
+    await this.xactLock.lock(EFFECT_CANDIDATES_LOCK);
     await this.authorizeActor(actor, owner);
     const t = this.db;
     // The settings writer takes the same super-admin lock. A staged pin-only import
@@ -1733,7 +1736,7 @@ export class PluginImport {
         .where("id", "=", itemId)
         .executeTakeFirstOrThrow();
       if (item.scope !== "optional" || owner !== undefined) {
-        await oweScopeItem(this.outbox, t, itemId);
+        await oweEffectWork(this.outbox, t, { itemIds: [itemId] });
       }
     }
     if (selectedVersionChanged) await refreshCatalogDependencyEdges(t);

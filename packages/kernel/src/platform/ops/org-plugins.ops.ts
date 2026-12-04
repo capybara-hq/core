@@ -50,7 +50,7 @@ const installRow = (i: PluginInstallView) => ({
   id: i.id,
   name: i.name,
   state: i.status,
-  ...(i.error !== null && { reason: `${i.error.step}: ${i.error.code}` }),
+  ...(i.error !== null && { reason: `${i.error.operation}: ${i.error.code}` }),
   itemId: i.itemId,
   version: i.version,
   components: i.components.length,
@@ -525,7 +525,10 @@ export class OrgPluginsOperations implements OnModuleInit {
             undefined,
             viaAgent("plugins.install", ctx),
           );
-          return { installed: r.installed, install: installRow(r.install) };
+          return {
+            installed: r.installed,
+            install: r.install === null ? null : installRow(r.install),
+          };
         },
       }),
     ]);
