@@ -135,3 +135,23 @@ it("fences an older catalog check and leaves other orgs and deployment grants cu
   expect(otherOrg?.signal.aborted).toBe(false);
   expect(deployment?.signal.aborted).toBe(false);
 });
+
+it("keeps an eligible org callback running while its catalog intent is refreshed", async () => {
+  const grants = new IsolatedInvocationGrants();
+  const generation = instance().signal;
+  const check = vi.fn(async () => true);
+  const onRevoked = vi.fn();
+  const issue = () =>
+    grants.issue({ plugin: "first", orgId: "org-a" }, check, onRevoked, generation);
+  const active = await issue();
+
+  await grants.refreshOrgIntent("org-a");
+  const next = await issue();
+
+  expect(active?.signal.aborted).toBe(false);
+  expect(next?.signal.aborted).toBe(false);
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(onRevoked).not.toHaveBeenCalled();
+  active?.release();
+  next?.release();
+});
