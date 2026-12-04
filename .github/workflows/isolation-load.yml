@@ -1,0 +1,174 @@
+name: Isolation load
+
+# The isolated extension host for real: a dedicated user-namespaced Docker Engine, the runtime image
+# from this checkout, the Engine guard behind HAProxy, the isolation-load `ci` profile (both arms)
+# and the harness self-test. Advisory: not part of ci-ok and not required; budget misses never fail
+# it, a broken harness or a failing self-test does. Described in tools/ci/README.md.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/isolation-load.yml'
+      - 'packages/kernel/src/extensions/isolated/**'
+      - 'packages/testing/src/isolation-load/**'
+      - 'packages/testing/fixtures/extensions/isolation-load-*/**'
+      - 'packages/testing/test/isolation-load*.ts'
+      - 'docker/extension-engine-proxy/**'
+      - 'docker/compose.extension-isolation.yaml'
+      - 'docker/extension-sandbox-entry.mjs'
+      - 'docker/kernel.Dockerfile'
+
+concurrency:
+  group: isolation-load-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  isolation-load:
+    # Drafts run nothing, as in ci.yml.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ENGINE_SOCKET: /run/cil-docker/docker.sock
+      STATE_DIRECTORY: /srv/cil-state
+      OUT: /tmp/isolation-load
+      CACHE_TO: ${{ github.event_name == 'push' && 'type=gha,mode=max' || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the extension runtime image
+        shell: bash
+        run: |
+          cache=()
+          [ -n "${CACHE_TO:-}" ] && cache=(--cache-to "$CACHE_TO,scope=extension-runtime-amd64")
+          docker buildx build --platform linux/amd64 --load --provenance=false \
+            --target extension-runtime -f docker/kernel.Dockerfile \
+            -t capybara-extension-runtime:ci \
+            --cache-from type=gha,scope=extension-runtime-amd64 \
+            --cache-from type=gha,scope=kernel-amd64 "${cache[@]}" .
+
+      # A second dockerd next to the runner's: user namespace remapping (the kernel and the probe
+      # accept `name=userns`), cgroup v2 and the built-in seccomp profile come with ubuntu-24.04.
+      # Its own socket, data root, exec root, containerd namespaces and bridge `cil0` (sandboxes
+      # run with NetworkMode none, but `"bridge": "none"` would make dockerd delete the host's
+      # docker0, which the runner's Engine and testcontainers use). The socket's group is
+      # `docker`, which the runner user is in; the guard and the harness run as that user.
+      - name: Start the dedicated user-namespaced Engine
+        shell: bash
+        run: |
+          sudo mkdir -p /etc/cil-docker /var/lib/cil-docker /run/cil-docker
+          sudo chmod 755 /run/cil-docker
+          sudo ip link add cil0 type bridge
+          sudo ip addr add 10.213.0.1/24 dev cil0
+          sudo ip link set cil0 up
+          sudo tee /etc/cil-docker/daemon.json >/dev/null <<'JSON'
+          {
+            "userns-remap": "default",
+            "hosts": ["unix:///run/cil-docker/docker.sock"],
+            "group": "docker",
+            "data-root": "/var/lib/cil-docker",
+            "exec-root": "/run/cil-docker/exec",
+            "pidfile": "/run/cil-docker/docker.pid",
+            "containerd-namespace": "cil",
+            "containerd-plugins-namespace": "cil-plugins",
+            "bridge": "cil0",
+            "iptables": false,
+            "ip6tables": false,
+            "ip-masq": false,
+            "features": { "containerd-snapshotter": false }
+          }
+          JSON
+          sudo sh -c 'dockerd --config-file /etc/cil-docker/daemon.json \
+            >"$1" 2>&1 &' sh /tmp/cil-dockerd.log
+          for _ in $(seq 1 60); do
+            docker -H "unix://$ENGINE_SOCKET" info >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker -H "unix://$ENGINE_SOCKET" info \
+            --format 'cgroup {{.CgroupVersion}} ({{.CgroupDriver}}), security {{json .SecurityOptions}}'
+          ls -l "$ENGINE_SOCKET"
+
+      - name: Load the runtime image on the dedicated Engine
+        shell: bash
+        run: |
+          docker save capybara-extension-runtime:ci | docker -H "unix://$ENGINE_SOCKET" load
+          image=$(docker -H "unix://$ENGINE_SOCKET" image inspect -f '{{.Id}}' capybara-extension-runtime:ci)
+          echo "Runtime image on the dedicated Engine: $image"
+          echo "CAPYBARA_ISOLATION_LOAD_IMAGE=$image" >> "$GITHUB_ENV"
+
+      # The guard state directory as the deploy guide prepares it: owned by the guard's user (the
+      # runner), no group or other write, `stage` and `binds` on one filesystem, traversable by the
+      # Engine's remapped sandbox user.
+      - name: Prepare the guard state directory
+        shell: bash
+        run: |
+          sudo mkdir -p "$STATE_DIRECTORY/stage" "$STATE_DIRECTORY/binds"
+          sudo chown -R "$(id -u):$(id -g)" "$STATE_DIRECTORY"
+          chmod 755 "$STATE_DIRECTORY" "$STATE_DIRECTORY/stage" "$STATE_DIRECTORY/binds"
+          {
+            echo "CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET=$ENGINE_SOCKET"
+            echo "CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=$STATE_DIRECTORY"
+          } >> "$GITHUB_ENV"
+
+      # CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD turns the self-test's skip into a failure with the
+      # probe's reason, so a broken setup here cannot pass as skipped.
+      - name: Isolated host self-tests
+        env:
+          CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD: '1'
+        run: >-
+          pnpm exec vitest run --project testing-container
+          packages/testing/test/isolation-load.container.test.ts
+          packages/testing/test/extension-engine-proxy.container.test.ts
+
+      # Exit 0 on a completed run whatever the budgets say, 1 when the harness produced no data.
+      - name: Run the isolation-load ci profile
+        id: harness
+        if: success() || failure()
+        run: pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$OUT"
+
+      - name: Require both arms
+        if: steps.harness.outcome != 'skipped' && (success() || failure())
+        shell: bash
+        run: |
+          test -f "$OUT/report.json" || { echo "::error::No report.json"; exit 1; }
+          cat "$OUT/report.md" >> "$GITHUB_STEP_SUMMARY"
+          node -e '
+            const r = require(process.argv[1]);
+            const fail = (m) => { console.log(`::error::${m}`); process.exit(1); };
+            if (r.status !== "completed") fail(`The run did not complete: ${r.skipReason ?? r.status}`);
+            if (!r.arms?.control || !r.arms?.isolated) fail("Both arms must run");
+            if (r.revocation?.status === "skipped") fail(`Revocation skipped: ${r.revocation.reason}`);
+          ' "$OUT/report.json"
+
+      - name: Collect the Engine log
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "$OUT/logs"
+          sudo cp /tmp/cil-dockerd.log "$OUT/logs/dedicated-dockerd.log" || true
+          sudo chown -R "$(id -u):$(id -g)" "$OUT" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolation-load
+          path: |
+            /tmp/isolation-load/report.*
+            /tmp/isolation-load/samples-*.jsonl
+            /tmp/isolation-load/logs
+          if-no-files-found: warn

@@ -30,7 +30,9 @@ then the isolated arm runs on fresh replicas with the same schedule.
 Exit status: `0` when the run completed (whatever the budgets say) or was skipped, `1` when the
 harness failed to produce data (setup failure, crash, or an arm with no successful call), `2` on a
 usage error. Budget misses are advisory (ruled 2026-12-04). The self-test is
-`packages/testing/test/isolation-load.container.test.ts` (testing-container project).
+`packages/testing/test/isolation-load.container.test.ts` (testing-container project); with
+`CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1` (set in CI) a missing isolation profile fails it with the
+probe's reason instead of skipping.
 
 ## Requirements
 
@@ -103,11 +105,15 @@ first delta ≤ 10 ms added and throughput loss ≤ 5%. Each gets PASS, MISS or 
 
 ### Sibling-replica revocation
 
-After the isolated arm's load, the harness drops the catalog hints on replica 1, warms its grant,
-switches the connector off on replica 0 and calls on replica 1 until it is refused. The 5 s bound
-depends on the grant epoch (plan task 1.1a). The check probes for its table
-(`capybara.extension_grant_epoch`) and reports SKIPPED with "needs 1.1a (grant epoch)" until it
-exists. Once 1.1a merges, the check turns on without changes.
+After the isolated arm's load, the harness drops the catalog hints and the periodic grant
+revalidation on replica 1, warms its grant, switches the connector off in the org on replica 0 and
+calls on replica 1 until it is refused (`refused`, the isolated RPC code of a refused grant). Only
+the grant epoch (plan task 1.1a, `packages/kernel/src/extensions/grant-epoch.ts`) can act on
+replica 1: the switch-off advances `capybara.extension_grant_epoch` in its transaction and the
+sibling, polling it every second, stops trusting its cached grant. The harness reads the epoch
+before and after the switch-off and reports both. Other errors while polling are not a refusal;
+the check waits up to three times the bound and reports the last one if no refusal came. A failed
+warm call or an epoch that did not move is a broken harness (exit 1), not a miss.
 
 ## Profiles
 
@@ -115,7 +121,9 @@ Profiles are data (`profile.ts` validates them with zod), in `profiles/`:
 
 - **`ci`**: 2 replicas, one 1k-member org plus one heavy principal (concurrency 8), 5 minutes
   steady per arm, 40 cold bursts of 8 (today's limit is 8 preflights per org and extension).
-  It runs on Linux runners with the isolation profile. The CI wiring is task 1.4g.
+  It runs on Linux runners with the isolation profile: the advisory `isolation-load` workflow
+  (`.github/workflows/isolation-load.yml`, plan task 1.4g) runs it on ubuntu-24.04 with a dedicated
+  user-namespaced Engine, see [tools/ci/README.md](../../../../tools/ci/README.md).
 - **`full`**: the 10k and 100k orgs and the reference large deployment (one 100k org plus four
   5k orgs) on 2, 4, 8 and 16 replicas, 30 minutes steady plus a 5 minute burst, with a rolling
   upgrade and a revision cutover. Its shape is validated, but running it throws "not implemented

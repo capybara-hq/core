@@ -5,7 +5,6 @@ import { afterAll, describe, expect, it } from "vitest";
 import { dockerUnavailable, probeIsolationProfile } from "../src/isolation-load/environment.js";
 import { ciProfile } from "../src/isolation-load/profiles/index.js";
 import type { IsolationLoadReport } from "../src/isolation-load/report.js";
-import { GRANT_EPOCH_SKIP_REASON } from "../src/isolation-load/revocation.js";
 import { runIsolationLoad } from "../src/isolation-load/run.js";
 
 // Self-test of the isolation-load harness (isolation capacity spec §8): a very short smoke of the
@@ -17,6 +16,15 @@ import { runIsolationLoad } from "../src/isolation-load/run.js";
 const docker = dockerUnavailable();
 const probe = await probeIsolationProfile();
 const isolationSkip = docker ?? (probe.ok ? null : probe.reason);
+// CI evidence mode (.github/workflows/isolation-load.yml): a missing isolation profile fails with
+// the probe's reason instead of skipping.
+const required = process.env.CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD === "1";
+
+describe.runIf(required && isolationSkip !== null)("the isolation profile is required", () => {
+  it("is configured", () => {
+    throw new Error(`CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1 but: ${isolationSkip}`);
+  });
+});
 
 const SMOKE = { durationMs: 6_000, warmupMs: 1_500, coldBursts: 2 } as const;
 const BUDGET_IDS = [
@@ -80,13 +88,10 @@ describe.skipIf(isolationSkip !== null)(
       expect(isolated?.resources.sandboxes?.peakCount).toBeGreaterThan(0);
       expect(report.overhead?.warm.p95).toEqual(expect.any(Number));
       expect(report.overhead?.cold.p95).toEqual(expect.any(Number));
+      // The grant epoch (1.1a) bounds the sibling's revocation: measured, PASS or MISS.
+      expect(report.revocation.status).toBe("measured");
       const revocation = report.budgets.find((b) => b.id === "revocation");
-      if (report.revocation.status === "skipped") {
-        expect(report.revocation.reason).toBe(GRANT_EPOCH_SKIP_REASON);
-        expect(revocation).toMatchObject({ status: "SKIPPED", note: GRANT_EPOCH_SKIP_REASON });
-      } else {
-        expect(revocation?.status).not.toBe("SKIPPED");
-      }
+      expect(["PASS", "MISS"]).toContain(revocation?.status);
       await access(join(dir, "report.json"));
       await access(join(dir, "report.md"));
     });

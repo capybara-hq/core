@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { Arm } from "../src/isolation-load/arm.js";
 import { parseCli } from "../src/isolation-load/cli.js";
 import { classify, type DriverResult, type Sample } from "../src/isolation-load/driver.js";
 import { probeIsolationProfile } from "../src/isolation-load/environment.js";
@@ -21,7 +22,7 @@ import {
   overheadOf,
   renderMarkdown,
 } from "../src/isolation-load/report.js";
-import { GRANT_EPOCH_SKIP_REASON } from "../src/isolation-load/revocation.js";
+import { checkSiblingRevocation } from "../src/isolation-load/revocation.js";
 import { assertRunnable, runIsolationLoad } from "../src/isolation-load/run.js";
 import { added, percentile, summarize } from "../src/isolation-load/stats.js";
 
@@ -269,7 +270,7 @@ describe("report", () => {
     const control = arm("control", 0);
     const fast = arm("isolated", 1);
     const slow = arm("isolated", 30, 3);
-    const revocation = { status: "skipped" as const, reason: GRANT_EPOCH_SKIP_REASON };
+    const revocation = { status: "skipped" as const, reason: "needs two replicas" };
     const passing = evaluateBudgets({
       budgets: D3_BUDGETS,
       isolated: fast,
@@ -285,13 +286,19 @@ describe("report", () => {
       revocation: "SKIPPED",
       "model-first-delta": "PASS",
     });
-    expect(passing.find((b) => b.id === "revocation")?.note).toBe("needs 1.1a (grant epoch)");
+    expect(passing.find((b) => b.id === "revocation")?.note).toBe("needs two replicas");
     expect(passing.find((b) => b.id === "warm-p95")?.value).toBeCloseTo(1);
     const missing = evaluateBudgets({
       budgets: D3_BUDGETS,
       isolated: slow,
       overhead: overheadOf(slow, control),
-      revocation: { status: "measured", latencyMs: 7_000, waitedMs: 7_000, reason: "refused" },
+      revocation: {
+        status: "measured",
+        latencyMs: 7_000,
+        waitedMs: 7_000,
+        reason: "refused",
+        epoch: { before: "1", after: "2" },
+      },
     });
     const missed = Object.fromEntries(missing.map((b) => [b.id, b]));
     expect(missed["warm-p95"]?.status).toBe("MISS");
@@ -307,7 +314,13 @@ describe("report", () => {
     const control = arm("control", 0);
     const isolated = arm("isolated", 2, 1);
     const overhead = overheadOf(isolated, control);
-    const revocation = { status: "skipped" as const, reason: GRANT_EPOCH_SKIP_REASON };
+    const revocation = {
+      status: "measured" as const,
+      latencyMs: 1_250,
+      waitedMs: 1_250,
+      reason: "refused",
+      epoch: { before: "4", after: "5" },
+    };
     const report: IsolationLoadReport = {
       harness: "isolation-load",
       version: 1,
@@ -332,7 +345,9 @@ describe("report", () => {
     expect(markdown).toMatch(
       /\| Rejected isolated calls at target load \| <= 0 \| 1 \| MISS \| overloaded: 1 \|/,
     );
-    expect(markdown).toContain("SKIPPED (needs 1.1a (grant epoch))");
+    expect(markdown).toContain(
+      "Sibling-replica revocation: 1250.00 ms (refused), grant epoch 4 -> 5.",
+    );
     expect(markdown).toContain("- Measured by the harness.");
     expect(brokenReason(report)).toBeUndefined();
     expect(
@@ -346,5 +361,87 @@ describe("report", () => {
       "**SKIPPED:** no Linux",
     );
     expect(brokenReason({ ...report, status: "skipped", arms: {} })).toBeUndefined();
+  });
+});
+
+describe("sibling-replica revocation check", () => {
+  function fakeArm(refuseAfter: number, steps: string[]) {
+    let calls = 0;
+    let disabled = false;
+    const arm = {
+      replicas: [{}, {}],
+      dropHints: (replica: number) => steps.push(`drop hints ${replica}`),
+      disable: async (replica: number, workload: string) => {
+        disabled = true;
+        steps.push(`disable ${workload} on ${replica}`);
+      },
+    } as unknown as Arm;
+    const probe = async (replica: number) => {
+      steps.push(`call ${replica}`);
+      if (!disabled) return;
+      calls += 1;
+      if (calls === 1) throw Object.assign(new Error("busy"), { code: "overloaded" });
+      if (calls > refuseAfter) throw Object.assign(new Error("refused"), { code: "refused" });
+    };
+    return { arm, probe };
+  }
+
+  it("drops the sibling's hints, switches off on replica 0 and waits for a refusal on replica 1", async () => {
+    const steps: string[] = [];
+    const { arm, probe } = fakeArm(2, steps);
+    const epochs = ["7", "8"];
+    const result = await checkSiblingRevocation({
+      arm,
+      databaseUrl: "postgres://unused",
+      probe,
+      deadlineMs: 5_000,
+      readEpoch: async () => epochs.shift() ?? "8",
+    });
+    expect(steps.slice(0, 3)).toEqual(["drop hints 1", "call 1", "disable connector on 0"]);
+    expect(steps.slice(3).every((step) => step === "call 1")).toBe(true);
+    expect(result).toMatchObject({
+      status: "measured",
+      reason: "refused",
+      epoch: { before: "7", after: "8" },
+    });
+    expect(result.status === "measured" && result.latencyMs).toEqual(expect.any(Number));
+  });
+
+  it("reports no refusal with the last other error when the deadline passes", async () => {
+    const { arm, probe } = fakeArm(Number.POSITIVE_INFINITY, []);
+    const epochs = ["1", "2"];
+    const result = await checkSiblingRevocation({
+      arm,
+      databaseUrl: "postgres://unused",
+      probe,
+      deadlineMs: 60,
+      readEpoch: async () => epochs.shift() ?? "2",
+    });
+    expect(result).toMatchObject({ status: "measured", latencyMs: null, reason: "overloaded" });
+  });
+
+  it("fails as a broken harness when the switch-off leaves the epoch unchanged", async () => {
+    const { arm, probe } = fakeArm(0, []);
+    await expect(
+      checkSiblingRevocation({
+        arm,
+        databaseUrl: "postgres://unused",
+        probe,
+        deadlineMs: 5_000,
+        readEpoch: async () => "3",
+      }),
+    ).rejects.toThrow("did not advance the grant epoch (still 3)");
+  });
+
+  it("skips with one replica", async () => {
+    const arm = { replicas: [{}] } as unknown as Arm;
+    await expect(
+      checkSiblingRevocation({
+        arm,
+        databaseUrl: "postgres://unused",
+        probe: async () => {},
+        deadlineMs: 5_000,
+      }),
+    ).resolves.toEqual({ status: "skipped", reason: "needs two replicas" });
   });
 });
