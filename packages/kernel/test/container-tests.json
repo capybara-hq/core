@@ -44,6 +44,7 @@
   "identity/sso-link.dual.test.ts",
   "infra/principal-throttle.dual.test.ts",
   "infra/rls-enforce.dual.test.ts",
+  "invalidation/me-stream.dual.test.ts",
   "migrations/0123.test.ts",
   "models/budget-admission.dual.test.ts",
   "orgs/directory-sync.dual.test.ts",

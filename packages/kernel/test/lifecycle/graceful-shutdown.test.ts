@@ -258,6 +258,9 @@ describe("startKernelApp signal handling", () => {
     expect(before.status).toBe(200);
     const beforeBody = before.body?.getReader();
     await beforeBody?.read();
+    const meBefore = await fetch(`${base}/api/v1/orgs/${orgId}/me/stream`, { headers });
+    expect(meBefore.status).toBe(200);
+    const meBody = meBefore.body?.getReader();
 
     // Only the shutdown state: the stop phases have not run, HTTP still serves
     app.get(GracefulShutdown).begin();
@@ -266,6 +269,11 @@ describe("startKernelApp signal handling", () => {
     const t0 = Date.now();
     for (;;) {
       const r = await beforeBody?.read();
+      if (r === undefined || r.done) break;
+    }
+    // so was the account invalidation stream
+    for (;;) {
+      const r = await meBody?.read();
       if (r === undefined || r.done) break;
     }
     // A stream opened now ends right after its headers
@@ -277,6 +285,9 @@ describe("startKernelApp signal handling", () => {
     const ui = await fetch(`${base}/api/v1/orgs/${orgId}/ui/stream`, { headers });
     expect(ui.status).toBe(200);
     expect(await ui.text()).toBe("");
+    const me = await fetch(`${base}/api/v1/orgs/${orgId}/me/stream`, { headers });
+    expect(me.status).toBe(200);
+    expect(await me.text()).toBe("");
     expect(Date.now() - t0).toBeLessThan(2_000);
   });
 

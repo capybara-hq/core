@@ -27,6 +27,7 @@ describe("configFields", () => {
       "platform.name",
       "runtime.memberRunConcurrency",
       "runtime.orgConcurrency",
+      "runtime.meStreamMaxPerAccount",
       "tools.git.enabled",
       "attachments.readImagesPerRequest",
       "attachments.readMaxBytesPerConversation",
