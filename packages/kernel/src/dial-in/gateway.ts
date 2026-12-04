@@ -81,7 +81,8 @@ const MAX_PUBLISH_FAILURES = 3;
 /**
  * The most `event` frames a connection may have waiting for the provider (received, not yet
  * handled): a machine sending faster than its provider handles them is closed (4400) instead of
- * growing the gateway's memory.
+ * growing the gateway's memory. capybara-device keeps its host service events in flight below it
+ * (`SERVICE_EVENT_WINDOW`, `packages/device/src/services/host-events.ts`); change both together.
  */
 export const MAX_EVENTS_IN_FLIGHT = 32;
 /** How often a held connection re-checks its credential (membership, org, device). */
