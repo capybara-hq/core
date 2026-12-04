@@ -1,0 +1,102 @@
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { parseDuration } from "./profile.js";
+import { profileNamed } from "./profiles/index.js";
+import { renderMarkdown } from "./report.js";
+import { runIsolationLoad } from "./run.js";
+
+const USAGE = `Usage: pnpm --filter @capybara-hq/testing isolation-load [options]
+
+  --profile <name>    ci (default) or full
+  --duration <time>   steady duration per arm, e.g. 60s or 5m (default: the profile's)
+  --warmup <time>     warm-up per arm (default: the profile's)
+  --cold-bursts <n>   cold-grant bursts per arm (default: the profile's)
+  --out <dir>         report directory (default: a new directory under the system temp dir)
+  --seed <n>          schedule seed (default 1)
+  --control-only      run only the in-process arm (hosts without the isolation profile)
+
+Exit status: 0 when the run completed or was skipped (budget misses are advisory), 1 when the
+harness failed to produce data, 2 on a usage error. See src/isolation-load/README.md.`;
+
+interface CliOptions {
+  profile: ReturnType<typeof profileNamed>;
+  out?: string;
+  durationMs?: number;
+  warmupMs?: number;
+  coldBursts?: number;
+  seed?: number;
+  controlOnly: boolean;
+}
+
+/** Parses the arguments; throws on a usage error, returns undefined for --help. */
+export function parseCli(argv: string[]): CliOptions | undefined {
+  const { values } = parseArgs({
+    args: argv[0] === "--" ? argv.slice(1) : argv,
+    options: {
+      profile: { type: "string", default: "ci" },
+      duration: { type: "string" },
+      warmup: { type: "string" },
+      "cold-bursts": { type: "string" },
+      out: { type: "string" },
+      seed: { type: "string" },
+      "control-only": { type: "boolean", default: false },
+      help: { type: "boolean", default: false },
+    },
+  });
+  if (values.help) return undefined;
+  const coldBursts =
+    values["cold-bursts"] === undefined ? undefined : Number(values["cold-bursts"]);
+  if (coldBursts !== undefined && (!Number.isInteger(coldBursts) || coldBursts < 1)) {
+    throw new Error("--cold-bursts must be a positive integer");
+  }
+  const seed = values.seed === undefined ? undefined : Number(values.seed);
+  if (seed !== undefined && !Number.isInteger(seed)) throw new Error("--seed must be an integer");
+  return {
+    profile: profileNamed(values.profile),
+    controlOnly: values["control-only"],
+    ...(values.out !== undefined && { out: values.out }),
+    ...(values.duration !== undefined && { durationMs: parseDuration(values.duration) }),
+    ...(values.warmup !== undefined && { warmupMs: parseDuration(values.warmup) }),
+    ...(coldBursts !== undefined && { coldBursts }),
+    ...(seed !== undefined && { seed }),
+  };
+}
+
+/** Runs the CLI and returns its exit status. */
+export async function main(argv: string[]): Promise<number> {
+  let cli: CliOptions | undefined;
+  try {
+    cli = parseCli(argv);
+  } catch (error) {
+    console.error(`${error instanceof Error ? error.message : String(error)}\n\n${USAGE}`);
+    return 2;
+  }
+  if (!cli) {
+    console.log(USAGE);
+    return 0;
+  }
+  const { profile, out, ...run } = cli;
+  const outDir = resolve(out ?? join(tmpdir(), `isolation-load-${profile.name}-${Date.now()}`));
+  try {
+    const { report, broken } = await runIsolationLoad({
+      profile,
+      outDir,
+      ...run,
+      log: (line) => console.error(`[isolation-load] ${line}`),
+    });
+    console.log(renderMarkdown(report));
+    console.error(`[isolation-load] Report written to ${outDir}`);
+    if (broken) {
+      console.error(`[isolation-load] The harness produced no usable data: ${broken}`);
+      return 1;
+    }
+    return 0;
+  } catch (error) {
+    console.error(
+      `[isolation-load] The harness failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
+    );
+    console.error(`[isolation-load] Logs and partial output: ${outDir}`);
+    return 1;
+  }
+}

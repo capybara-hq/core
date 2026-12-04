@@ -1,0 +1,123 @@
+import { access, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { dockerUnavailable, probeIsolationProfile } from "../src/isolation-load/environment.js";
+import { ciProfile } from "../src/isolation-load/profiles/index.js";
+import type { IsolationLoadReport } from "../src/isolation-load/report.js";
+import { GRANT_EPOCH_SKIP_REASON } from "../src/isolation-load/revocation.js";
+import { runIsolationLoad } from "../src/isolation-load/run.js";
+
+// Self-test of the isolation-load harness (isolation capacity spec §8): a very short smoke of the
+// ci profile that checks the report's shape and that both arms produced data. The full smoke needs
+// the isolation profile (Linux, a dedicated user-namespaced Engine, the runtime image: see
+// src/isolation-load/README.md) and skips with the probe's reason without it. The control-arm smoke
+// needs only Docker, so the driver, fixtures and report keep working on every host.
+
+const docker = dockerUnavailable();
+const probe = await probeIsolationProfile();
+const isolationSkip = docker ?? (probe.ok ? null : probe.reason);
+
+const SMOKE = { durationMs: 6_000, warmupMs: 1_500, coldBursts: 2 } as const;
+const BUDGET_IDS = [
+  "warm-p95",
+  "warm-p99",
+  "cold-p95",
+  "cold-p99",
+  "rejections",
+  "heavy-principal",
+  "revocation",
+  "cold-wait",
+  "lane-start-p95",
+  "lane-start-p99",
+  "model-first-delta",
+  "model-throughput",
+];
+
+const dirs: string[] = [];
+afterAll(async () => {
+  await Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function outDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "isolation-load-smoke-"));
+  dirs.push(dir);
+  return dir;
+}
+
+function expectShape(report: IsolationLoadReport) {
+  expect(report).toMatchObject({ harness: "isolation-load", version: 1, profile: "ci" });
+  expect(report.status).toBe("completed");
+  expect(report.budgets.map((b) => b.id)).toEqual(BUDGET_IDS);
+  for (const budget of report.budgets) expect(["PASS", "MISS", "SKIPPED"]).toContain(budget.status);
+  const control = report.arms.control;
+  expect(control?.samples.ok).toBeGreaterThan(0);
+  for (const workload of ["model", "channel", "connector"] as const) {
+    expect(control?.workloads[workload].warm.count).toBeGreaterThan(0);
+  }
+  expect(control?.workloads.connector.cold.count).toBeGreaterThan(0);
+  expect(control?.heavy.calls).toBeGreaterThan(0);
+  expect(control?.resources.postgres.peakBackends).toBeGreaterThan(0);
+}
+
+describe.skipIf(isolationSkip !== null)(
+  `isolation-load ci profile smoke${isolationSkip ? ` (skipped: ${isolationSkip})` : ""}`,
+  () => {
+    it("measures both arms and compares every budget", async () => {
+      const dir = await outDir();
+      const { report, broken } = await runIsolationLoad({
+        profile: ciProfile,
+        outDir: dir,
+        ...SMOKE,
+      });
+      expect(broken).toBeUndefined();
+      expectShape(report);
+      expect(report.isolation.available).toBe(true);
+      const isolated = report.arms.isolated;
+      expect(isolated?.samples.total).toBeGreaterThan(0);
+      expect(isolated?.workloads.connector.warm.count).toBeGreaterThan(0);
+      expect(isolated?.workloads.connector.cold.count).toBeGreaterThan(0);
+      expect(isolated?.resources.sandboxes?.peakCount).toBeGreaterThan(0);
+      expect(report.overhead?.warm.p95).toEqual(expect.any(Number));
+      expect(report.overhead?.cold.p95).toEqual(expect.any(Number));
+      const revocation = report.budgets.find((b) => b.id === "revocation");
+      if (report.revocation.status === "skipped") {
+        expect(report.revocation.reason).toBe(GRANT_EPOCH_SKIP_REASON);
+        expect(revocation).toMatchObject({ status: "SKIPPED", note: GRANT_EPOCH_SKIP_REASON });
+      } else {
+        expect(revocation?.status).not.toBe("SKIPPED");
+      }
+      await access(join(dir, "report.json"));
+      await access(join(dir, "report.md"));
+    });
+  },
+);
+
+describe.skipIf(docker !== null)(
+  `isolation-load control arm smoke${docker ? ` (skipped: ${docker})` : ""}`,
+  () => {
+    it("drives the in-process arm and skips the isolated budgets with the reason", async () => {
+      const dir = await outDir();
+      const { report, broken } = await runIsolationLoad({
+        profile: ciProfile,
+        outDir: dir,
+        controlOnly: true,
+        ...SMOKE,
+      });
+      expect(broken).toBeUndefined();
+      expectShape(report);
+      expect(report.arms.isolated).toBeUndefined();
+      expect(report.isolation).toEqual({
+        available: false,
+        reason: "control arm only (--control-only)",
+      });
+      for (const budget of report.budgets) {
+        expect(budget).toMatchObject({
+          status: "SKIPPED",
+          note: "control arm only (--control-only)",
+        });
+      }
+      await access(join(dir, "report.md"));
+    });
+  },
+);

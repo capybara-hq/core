@@ -1,0 +1,101 @@
+import { defineExtension, ToolError, type ToolSpec } from "@capybara-hq/plugin-sdk";
+import { z } from "zod";
+
+/**
+ * Load fixture for the isolation-load harness: the I/O shape of a connector call. Tool `lookup`
+ * reads a cached value from `ctx.kv`, counts the key in its own table through `ctx.db` (the
+ * per-lane PostgreSQL gate when isolated), calls tool `lookup` of a `startFakeMcpServer` with one
+ * JSON-RPC `tools/call` through `ctx.net`, and caches the answer in `ctx.kv`. It returns the
+ * timings as JSON text: `startedAt`, `finishedAt` (wall-clock milliseconds), `hits` (the key's
+ * count in this org) and `cached` (a cached value was present). Both arms run this same code.
+ */
+
+const Input = z.object({
+  url: z.string().min(1).max(512),
+  key: z.string().min(1).max(128),
+});
+
+const LOOKUP: ToolSpec = {
+  name: "lookup",
+  description: "Look a key up on a fake MCP server, with a cache and a counter. Test fixture only.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      url: { type: "string", maxLength: 512, description: "The fake MCP endpoint." },
+      key: { type: "string", maxLength: 128, description: "The key to look up." },
+    },
+    required: ["url", "key"],
+    additionalProperties: false,
+  },
+};
+
+const McpAnswer = z.object({
+  result: z.object({ content: z.array(z.object({ type: z.string(), text: z.string() })) }),
+});
+
+const now = () => performance.timeOrigin + performance.now();
+
+export default defineExtension({
+  name: "isolation-load-connector",
+  version: "0.1.0",
+  sdk: "^0.1.0-rc.0",
+  provides: [],
+  migrations: "../migrations",
+  permissions: { tools: ["lookup"] },
+  setup(ctx) {
+    ctx.tools.register(LOOKUP, async (input, call) => {
+      const startedAt = now();
+      const parsed = Input.safeParse(input);
+      if (!parsed.success) throw new ToolError("Pass { url, key }.");
+      const { url, key } = parsed.data;
+      const cached = await ctx.kv.get(`lookup:${key}`);
+      const row = (await ctx.db
+        .selectFrom("lookups")
+        .select("hits")
+        .where("org_id", "=", call.orgId)
+        .where("key", "=", key)
+        .executeTakeFirst()) as { hits: number } | undefined;
+      const hits = (row?.hits ?? 0) + 1;
+      await ctx.db
+        .insertInto("lookups")
+        .values({ org_id: call.orgId, key, hits })
+        .onConflict((conflict) => conflict.columns(["org_id", "key"]).doUpdateSet({ hits }))
+        .execute();
+      const response = await ctx.net.fetch(url, {
+        method: "POST",
+        headers: {
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json",
+          "mcp-protocol-version": "2025-06-18",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "lookup", arguments: { key } },
+        }),
+        signal: call.signal,
+      });
+      if (!response.ok)
+        throw new ToolError(
+          `The fake MCP server answered HTTP ${response.status}; check its URL and retry.`,
+        );
+      const answer = McpAnswer.safeParse(await response.json());
+      const text = answer.success ? answer.data.result.content[0]?.text : undefined;
+      if (text === undefined)
+        throw new ToolError(
+          "The fake MCP server returned no text; check its lookup tool and retry.",
+        );
+      await ctx.kv.set(`lookup:${key}`, text, { ttlSeconds: 60 });
+      const finishedAt = now();
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ startedAt, finishedAt, hits, cached: cached !== null }),
+          },
+        ],
+      };
+    });
+  },
+});
