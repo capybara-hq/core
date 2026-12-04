@@ -47,10 +47,13 @@ moves over through an operator runbook and ordinary intent rows (below).
   holds `ADMIN OPTION` on it and can alter, grant or drop only roles it has `ADMIN OPTION` on. So
   the provisioner cannot touch `capybara_owner`, `capybara_runtime`, other extensions' adopted
   roles before adoption, or any superuser. PG15 grants `CREATEROLE` power over every
-  non-superuser role, which is too wide. Split-role deployments therefore require PG16+, and
-  startup refuses split roles on PG15 with an actionable message. The single-login mode keeps
-  the documented PG15 floor. Compose ships 17. The PG16 floor for split roles is the one
-  decision this note asks the maintainer to confirm.
+  non-superuser role, which is too wide. Split-role deployments therefore require PG16+ (maintainer decision
+  2026-12-05; prod runs PG17). A kernel preflight refuses split mode on a server below 16 before
+  anything connects as an extension: `capybara migrate`, `init` and serving startup fail with
+  "Split database roles need PostgreSQL 16 or newer (server is <version>); upgrade PostgreSQL or
+  unset db.extensionsUrl and db.provisionerUrl to run with one login". The deploy guide's
+  requirements table documents the PG16 requirement for split roles next to the PG15 floor. The single-login mode keeps
+  the documented PG15 floor. Compose ships 17. 
 - **`createrole_self_grant` stays empty.** The provisioner never inherits an extension login's
   privileges. It grants itself `SET` (not `INHERIT`) on each login it created, because
   `CREATE SCHEMA plugin_<name> AUTHORIZATION <login>` and `DROP OWNED` need that. `SET` lets it

@@ -37,7 +37,13 @@ Testcontainers.
 - [ ] Kernel migration: `extension_db_logins(name pk, login, state, revision, password_sealed,
   error_code, provisioned_at, updated_at)`. Deployment-wide, no `org_id`, so no RLS policy. Add it to
   `db/kernel-schema.ts` (the schema drift test checks it) and to the rewrap targets.
-- [ ] Test: the db-roles container test proves the provisioner's attributes and the PG15 refusal.
+- [ ] Kernel preflight: in split mode (`db.extensionsUrl` or `db.provisionerUrl` set), `capybara
+  migrate`, `init` and serving startup read `server_version_num` and refuse below 160000 with the
+  design's actionable message. Document the PG16 requirement for split roles in the deploy guide's
+  requirements table.
+- [ ] Tests: the db-roles container test proves the provisioner's attributes and the PG15 refusal;
+  a container test on `postgres:15` proves the kernel preflight refuses split mode and the
+  single-login mode still starts.
 
 ### 2. Provisioner service (trust boundary)
 
