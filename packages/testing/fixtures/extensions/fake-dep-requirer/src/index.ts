@@ -10,8 +10,26 @@ export default defineExtension({
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
   provides: [],
-  requires: ["counter@1"],
-  permissions: { http: [{ method: "GET", path: "/ping", access: "public" }] },
+  requires: [
+    {
+      value: "counter@1",
+      purpose: {
+        en: "Check that the fixture counter is available before this dependency test runs.",
+        zh: "在运行依赖测试前确认测试计数器可用。",
+      },
+    },
+  ],
+  permissions: {
+    http: [
+      {
+        value: { method: "GET", path: "/ping", access: "public" },
+        purpose: {
+          en: "Expose a public ping route to verify the dependent loaded.",
+          zh: "公开探测路由以确认依赖方已加载。",
+        },
+      },
+    ],
+  },
   setup(ctx) {
     ctx.http.route("GET", "/ping", async () => {
       const impl = ctx.extensionPoints.list<{ ping(): string }>("counter@1")[0]?.impl;

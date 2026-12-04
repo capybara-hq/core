@@ -114,14 +114,63 @@ export default defineExtension({
   name: "fake-trigger-source",
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
-  provides: ["trigger-source@1"],
+  provides: [
+    {
+      value: "trigger-source@1",
+      purpose: {
+        en: "Declare fixture events and resolve their subjects for automation tests.",
+        zh: "声明测试事件并解析其主题以测试自动化。",
+      },
+    },
+  ],
   ui: [{ id: "requests", title: { zh: "请求", en: "Requests" }, slot: "org.page", kind: "view" }],
   permissions: {
-    tools: ["emit_item_event"],
-    hooks: ["run.lifecycle"],
-    triggers: { emit: [...FAKE_TRIGGER_TYPES] },
-    inbox: true,
-    ui: { views: ["requests"] },
+    tools: [
+      {
+        value: "emit_item_event",
+        purpose: {
+          en: "Emit a fixture item event on demand during automation tests.",
+          zh: "在自动化测试中按需发出测试条目事件。",
+        },
+      },
+    ],
+    hooks: [
+      {
+        value: "run.lifecycle",
+        purpose: {
+          en: "Observe run lifecycle metadata during trigger delivery tests.",
+          zh: "在触发器投递测试中观察运行生命周期元数据。",
+        },
+      },
+    ],
+    triggers: {
+      emit: [
+        {
+          covers: ["item.created", "item.updated", "item.assigned"],
+          purpose: {
+            en: "Publish item creation, update and assignment events for tests.",
+            zh: "发布条目创建、更新和分配事件以供测试。",
+          },
+        },
+      ],
+    },
+    inbox: {
+      purpose: {
+        en: "Post test requests to personal inboxes for directed-event tests.",
+        zh: "将测试请求发送到个人收件箱以测试定向事件。",
+      },
+    },
+    ui: {
+      views: [
+        {
+          value: "requests",
+          purpose: {
+            en: "Render the test request view linked from inbox items.",
+            zh: "渲染收件箱条目链接的测试请求视图。",
+          },
+        },
+      ],
+    },
   },
   setup(ctx) {
     ctx.provide("trigger-source@1", source);

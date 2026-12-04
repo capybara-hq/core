@@ -146,15 +146,32 @@ export interface ToolRegistration {
   allowed: boolean;
 }
 
-const strings = (n: Node | undefined, decls: Map<string, Node>): string[] => {
+function arrayMembers(n: Node | undefined, decls: Map<string, Node>): Node[] {
   if (!n) return [];
   const e = resolve(n, decls);
   if (e.type !== "ArrayExpression") return [];
-  return (e.elements as (Node | null)[]).flatMap((x) => {
-    const v = x ? stringValue(resolve(x, decls)) : undefined;
-    return v === undefined ? [] : [v];
+  return (e.elements as (Node | null)[]).flatMap((element) =>
+    element ? [resolve(element, decls)] : [],
+  );
+}
+
+/** Read bare declarations and the exact members of inline purpose rows. */
+function declarations(n: Node | undefined, decls: Map<string, Node>): Node[] {
+  return arrayMembers(n, decls).flatMap((row) => {
+    if (row.type !== "ObjectExpression") return [row];
+    const covers = prop(row, "covers");
+    const value = prop(row, "value");
+    if (covers) return arrayMembers(covers.value as Node, decls);
+    if (value) return [resolve(value.value as Node, decls)];
+    return [row];
   });
-};
+}
+
+const strings = (n: Node | undefined, decls: Map<string, Node>): string[] =>
+  declarations(n, decls).flatMap((row) => {
+    const value = stringValue(row);
+    return value === undefined ? [] : [value];
+  });
 
 /** Whether hook options are statically `{ mode: "policy" }` (object literal or same-file const). */
 function policyMode(opts: Node | undefined, decls: Map<string, Node>): boolean {
@@ -194,10 +211,17 @@ function readManifest(obj: Node, decls: Map<string, Node>): Manifest {
   const perm = prop(obj, "permissions");
   const pe = perm ? resolve(perm.value as Node, decls) : undefined;
   if (pe?.type === "ObjectExpression") {
-    const secrets = prop(pe, "secrets");
-    m.secrets = !!secrets && (resolve(secrets.value as Node, decls) as Node).value === true;
-    const storage = prop(pe, "storage");
-    m.storage = !!storage && (resolve(storage.value as Node, decls) as Node).value === true;
+    const flag = (name: string): boolean => {
+      const value = prop(pe, name)?.value as Node | undefined;
+      if (!value) return false;
+      const flag = resolve(value, decls);
+      return (
+        flag.value === true ||
+        (flag.type === "ObjectExpression" && prop(flag, "purpose") !== undefined)
+      );
+    };
+    m.secrets = flag("secrets");
+    m.storage = flag("storage");
     // an empty list declares nothing (ctx.models is gated on at least one purpose)
     const models = prop(pe, "models");
     const me = models ? resolve(models.value as Node, decls) : undefined;
@@ -205,8 +229,7 @@ function readManifest(obj: Node, decls: Map<string, Node>): Manifest {
       me !== undefined && !(me.type === "ArrayExpression" && (me.elements as Node[]).length === 0);
     m.deviceAccess = prop(pe, "deviceAccess") !== undefined;
     m.triggers = prop(pe, "triggers") !== undefined;
-    const inbox = prop(pe, "inbox");
-    m.inbox = !!inbox && (resolve(inbox.value as Node, decls) as Node).value === true;
+    m.inbox = flag("inbox");
     const flagged = (key: string, flag: string): boolean => {
       const v = prop(pe, key);
       if (!v) return false;
@@ -235,16 +258,11 @@ function readManifest(obj: Node, decls: Map<string, Node>): Manifest {
         }
       }
     }
-    const http = prop(pe, "http");
-    const arr = http ? resolve(http.value as Node, decls) : undefined;
-    if (arr?.type === "ArrayExpression") {
-      for (const el of arr.elements as (Node | null)[]) {
-        const o = el ? resolve(el, decls) : undefined;
-        if (o?.type !== "ObjectExpression") continue;
-        const method = stringValue(prop(o, "method")?.value);
-        const path = stringValue(prop(o, "path")?.value);
-        if (method !== undefined && path !== undefined) m.http.add(`${method} ${path}`);
-      }
+    for (const route of declarations(prop(pe, "http")?.value as Node | undefined, decls)) {
+      if (route.type !== "ObjectExpression") continue;
+      const method = stringValue(prop(route, "method")?.value);
+      const path = stringValue(prop(route, "path")?.value);
+      if (method !== undefined && path !== undefined) m.http.add(`${method} ${path}`);
     }
   }
   const setup = prop(obj, "setup");

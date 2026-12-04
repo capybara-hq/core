@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type ExtensionManifest,
+  extensionPointRefs,
   OBJECT_STORE_EXTENSION_POINT,
   type ObjectStore,
 } from "@capybara-hq/plugin-sdk";
@@ -76,7 +77,7 @@ export async function loadCliObjectStore(
   const installed = (await cli.installs.desired()).filter(
     (d) =>
       !declared.has(d.name) &&
-      (d.section.manifest?.provides ?? []).includes(OBJECT_STORE_EXTENSION_POINT),
+      extensionPointRefs(d.section.manifest?.provides ?? []).includes(OBJECT_STORE_EXTENSION_POINT),
   );
   if (providers.length === 0 && installed.length === 0) {
     return { store: undefined, reason: "no object-store extension is declared or installed" };

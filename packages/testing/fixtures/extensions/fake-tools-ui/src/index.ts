@@ -115,7 +115,18 @@ export default defineExtension({
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
   provides: [],
-  migrations: "../migrations",
+  migrations: {
+    path: "../migrations",
+    tables: [
+      {
+        covers: ["items"],
+        purpose: {
+          en: "Persist fixture data for the tools and their schema views.",
+          zh: "保存工具与结构化视图使用的测试数据。",
+        },
+      },
+    ],
+  },
   ui: [
     { id: "tasks", title: { zh: "条目", en: "Items" }, slot: "conversation.panel", kind: "view" },
     {
@@ -138,8 +149,26 @@ export default defineExtension({
     },
   ],
   permissions: {
-    tools: ["write", "web-only"],
-    ui: { views: ["tasks", "agent-notes", "org-admin", "platform-home"] },
+    tools: [
+      {
+        covers: ["write", "web-only"],
+        purpose: {
+          en: "Expose fixture tools that read and update test tasks and notes.",
+          zh: "公开读取和更新测试任务与笔记的工具。",
+        },
+      },
+    ],
+    ui: {
+      views: [
+        {
+          covers: ["tasks", "agent-notes", "org-admin", "platform-home"],
+          purpose: {
+            en: "Render fixture schema views for agents, tasks and admin pages.",
+            zh: "为智能体、任务和管理页面渲染测试结构化视图。",
+          },
+        },
+      ],
+    },
   },
   setup(ctx) {
     ctx.tools.register(WRITE, async (input, tctx) => {

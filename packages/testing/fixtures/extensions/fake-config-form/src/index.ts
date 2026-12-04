@@ -158,8 +158,20 @@ export const FakeConfigFormSchema = platformOnly(
               params: { ui: "duplicateEndpoint" },
             }),
           ENDPOINTS,
-        ),
-        apiKeys: secret(z.record(z.string(), z.string().min(1))).default({}),
+        ).meta({
+          purpose: {
+            en: "Supply endpoint values for configuration form tests.",
+            zh: "为配置表单测试提供端点值。",
+          },
+        }),
+        apiKeys: secret(z.record(z.string(), z.string().min(1)))
+          .default({})
+          .meta({
+            purpose: {
+              en: "Supply test API keys to verify masked configuration fields.",
+              zh: "提供测试 API 密钥以验证配置字段的遮蔽。",
+            },
+          }),
       })
       .superRefine((cfg, ctx) => {
         cfg.endpoints.forEach((e, i) => {

@@ -26,7 +26,17 @@ export default defineExtension({
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
   provides: [],
-  permissions: { hooks: ["run.lifecycle"] },
+  permissions: {
+    hooks: [
+      {
+        value: "run.lifecycle",
+        purpose: {
+          en: "Observe run lifecycle events so tests can assert delivery.",
+          zh: "观察运行生命周期事件以供测试验证投递。",
+        },
+      },
+    ],
+  },
   setup(ctx) {
     ctx.hooks.on(
       "run.lifecycle",

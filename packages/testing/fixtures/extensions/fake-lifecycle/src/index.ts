@@ -19,9 +19,23 @@ import { z } from "zod";
 
 const DeploymentConfig = z.object({
   /** How many calls of each (mount, payload) throw before one succeeds. */
-  failTimes: platformOnly(z.number().int().min(0).default(0)),
+  failTimes: platformOnly(z.number().int().min(0).default(0)).meta({
+    purpose: {
+      en: "Set fixture labels and inject a configured number of test delivery failures.",
+      zh: "设置测试标签并注入指定次数的投递故障。",
+    },
+  }),
   /** Overridable per org; an org copy with a longer label makes that org's config invalid. */
-  label: z.string().max(10).optional(),
+  label: z
+    .string()
+    .max(10)
+    .optional()
+    .meta({
+      purpose: {
+        en: "Set fixture labels and inject a configured number of test delivery failures.",
+        zh: "设置测试标签并注入指定次数的投递故障。",
+      },
+    }),
 });
 
 type Db = ExtensionContext["db"];
@@ -53,9 +67,30 @@ export default defineExtension({
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
   provides: [],
-  migrations: "../migrations",
+  migrations: {
+    path: "../migrations",
+    tables: [
+      {
+        covers: ["calls", "deliveries"],
+        purpose: {
+          en: "Record fixture callback calls and deliveries for test assertions.",
+          zh: "记录测试回调调用和投递以供断言。",
+        },
+      },
+    ],
+  },
   config: { deployment: DeploymentConfig },
-  permissions: { hooks: ["org.member_removed", "agent.deleted", "org.deleted"] },
+  permissions: {
+    hooks: [
+      {
+        covers: ["org.member_removed", "agent.deleted", "org.deleted"],
+        purpose: {
+          en: "Observe deletion and membership lifecycle events to verify callback delivery.",
+          zh: "观察删除和成员生命周期事件以验证回调投递。",
+        },
+      },
+    ],
+  },
   setup(ctx) {
     ctx.hooks.on(
       "org.member_removed",

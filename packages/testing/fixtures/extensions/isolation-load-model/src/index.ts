@@ -45,7 +45,17 @@ export default defineExtension({
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
   provides: [],
-  permissions: { tools: ["stream"] },
+  permissions: {
+    tools: [
+      {
+        value: "stream",
+        purpose: {
+          en: "Read server-sent events from the fake model endpoint to measure stream timings.",
+          zh: "从模拟模型端点读取服务器推送事件，以测量流式响应耗时。",
+        },
+      },
+    ],
+  },
   setup(ctx) {
     ctx.tools.register(STREAM, async (input, call) => {
       const startedAt = now();

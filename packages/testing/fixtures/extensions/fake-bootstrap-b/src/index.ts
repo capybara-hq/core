@@ -21,8 +21,16 @@ import { z } from "zod";
 /** Platform-only (object-store@1 is infrastructure, unified config spec §5.3). */
 const DeploymentConfig = platformOnly(
   z.object({
-    bucket: z.string().min(1),
-    secretKey: secret(z.string().min(1)),
+    bucket: z
+      .string()
+      .min(1)
+      .meta({ purpose: { en: "Select the test storage bucket.", zh: "选择测试存储桶。" } }),
+    secretKey: secret(z.string().min(1)).meta({
+      purpose: {
+        en: "Read the test credential used in bootstrap storage checks.",
+        zh: "读取引导存储检查使用的测试凭据。",
+      },
+    }),
   }),
 );
 
@@ -117,8 +125,27 @@ export default defineExtension({
   name: "fake-bootstrap-b",
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
-  provides: [OBJECT_STORE_EXTENSION_POINT],
-  migrations: "../migrations",
+  provides: [
+    {
+      value: OBJECT_STORE_EXTENSION_POINT,
+      purpose: {
+        en: "Serve test object storage while verifying bootstrap installation.",
+        zh: "验证引导安装时提供测试对象存储。",
+      },
+    },
+  ],
+  migrations: {
+    path: "../migrations",
+    tables: [
+      {
+        covers: ["objects"],
+        purpose: {
+          en: "Persist fixture objects so storage operations can read and delete them.",
+          zh: "保存测试对象，以便存储操作读取和删除。",
+        },
+      },
+    ],
+  },
   config: { deployment: DeploymentConfig },
   setup(ctx) {
     const { bucket } = DeploymentConfig.parse(ctx.config);

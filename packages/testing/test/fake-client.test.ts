@@ -3,18 +3,13 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type PluginManifest, staticPermissionDeclarations } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import { fakeExtensionDir, packFixture } from "../src/index.js";
 
 interface Packed {
   list: string[];
-  manifest: {
-    suggestedAppearance?: { theme?: string; replacements?: Record<string, string> };
-    extension?: {
-      client?: { entry?: string; styles?: string[]; integrity: Record<string, string> };
-      manifest: { permissions: { client?: boolean; ui?: { components?: string[] } } };
-    };
-  };
+  manifest: PluginManifest;
   read(path: string): string;
   /** The raw bytes of a file of the tgz. */
   bytes(path: string): Buffer;
@@ -70,14 +65,15 @@ describe("client fixtures", () => {
       expect.arrayContaining(["dist/client/client.mjs", "dist/client/styles/fake.css"]),
     );
     expect(p.list).toContain("themes/fake.json");
-    expect(p.manifest.extension?.manifest.permissions.client).toBe(true);
-    expect(p.manifest.extension?.manifest.permissions.ui?.components?.sort()).toEqual([
-      "brand",
-      "empty",
-      "frame",
-      "fx",
-      "hud",
-    ]);
+    const manifest = p.manifest.extension?.manifest;
+    if (!manifest) throw new Error("fake-client did not pack an extension");
+    const { permissions, purposes } = staticPermissionDeclarations(manifest);
+    expect(permissions.client).toBe(true);
+    expect(purposes.get("permissions.client")).toEqual({
+      en: expect.any(String),
+      zh: expect.any(String),
+    });
+    expect(permissions.ui?.components?.sort()).toEqual(["brand", "empty", "frame", "fx", "hud"]);
     expect(p.manifest.suggestedAppearance).toEqual({
       theme: "fake",
       replacements: { "shell.brand": "brand" },
@@ -94,10 +90,10 @@ describe("client fixtures", () => {
   it("fake-client-broken packs", async () => {
     const p = await pack("fake-client-broken");
     expect(p.manifest.extension?.client?.entry).toBe("./dist/client/client.mjs");
-    expect(p.manifest.extension?.manifest.permissions.ui?.components?.sort()).toEqual([
-      "boom",
-      "empty",
-    ]);
+    const manifest = p.manifest.extension?.manifest;
+    if (!manifest) throw new Error("fake-client-broken did not pack an extension");
+    const { permissions } = staticPermissionDeclarations(manifest);
+    expect(permissions.ui?.components?.sort()).toEqual(["boom", "empty"]);
     expectIntegrity(p);
   });
 

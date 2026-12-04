@@ -1,10 +1,22 @@
 import semver from "semver";
 import type { z } from "zod";
 import { ConnectorAuthSchema } from "./connector-auth.js";
-import { EXTENSION_NAME_RE, type ExtensionManifest } from "./define-extension.js";
+import {
+  EXTENSION_NAME_RE,
+  type ExtensionManifest,
+  extensionDefinitionOf,
+} from "./define-extension.js";
 import { chainMeta, wrapperChain } from "./field-meta.js";
 import { type GitSource, validateGitSource } from "./git-hosts.js";
-import type { ExtensionPermissions } from "./permissions.js";
+import { permissionKeys } from "./permission-catalog.js";
+import {
+  type ExtensionPermissionDeclarations,
+  expandPermissionList,
+  normalizePermissionDeclarations,
+  type PermissionDeclaration,
+  validPermissionPurpose,
+} from "./permission-declarations.js";
+import type { ExtensionPermissions, PermissionPurpose } from "./permissions.js";
 import type { PluginManifest } from "./plugin-manifest.js";
 
 /**
@@ -52,6 +64,7 @@ export interface StaticConfigField {
   path: string;
   secret: boolean;
   hot: boolean;
+  purpose?: PermissionPurpose;
 }
 
 /**
@@ -62,10 +75,11 @@ export interface StaticExtensionManifest {
   name: string;
   version: string;
   sdk: string;
-  provides: string[];
-  requires: string[];
-  optional: string[];
-  permissions: ExtensionPermissions;
+  provides: PermissionDeclaration<string>[];
+  requires: PermissionDeclaration<string>[];
+  optional: PermissionDeclaration<string>[];
+  permissions: ExtensionPermissionDeclarations;
+  tables?: PermissionDeclaration<string>[];
   ui?: ExtensionManifest["ui"];
   config: { deployment: StaticConfigField[] };
 }
@@ -159,7 +173,13 @@ function configFieldsOf(
       configFieldsOf(v, prefix ? `${prefix}.${k}` : k, secret),
     );
   }
-  return [{ path: prefix, secret, hot: meta.hot === true }];
+  const purpose = meta.purpose;
+  if (purpose !== undefined && !validPermissionPurpose(purpose)) {
+    throw new Error(`config field ${prefix || "<root>"} needs nonempty zh/en purpose text`);
+  }
+  return [
+    { path: prefix, secret, hot: meta.hot === true, ...(purpose !== undefined && { purpose }) },
+  ];
 }
 
 const byPath = (a: StaticConfigField, b: StaticConfigField) =>
@@ -174,20 +194,52 @@ const jsonClone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
  * path.
  */
 export function staticManifestOf(m: ExtensionManifest): StaticExtensionManifest {
+  const authored = extensionDefinitionOf(m);
   const out: StaticExtensionManifest = {
     name: m.name,
     version: m.version,
     sdk: m.sdk,
-    provides: [...m.provides],
-    requires: [...(m.requires ?? [])],
-    optional: [...(m.optional ?? [])],
-    permissions: jsonClone(m.permissions ?? {}),
+    provides: jsonClone(authored.provides),
+    requires: jsonClone(authored.requires ?? []),
+    optional: jsonClone(authored.optional ?? []),
+    permissions: jsonClone(authored.permissions ?? {}),
+    ...(typeof authored.migrations === "object" && {
+      tables: jsonClone(authored.migrations.tables),
+    }),
     config: {
       deployment: configFieldsOf(m.config?.deployment).sort(byPath),
     },
   };
   if (m.ui !== undefined) out.ui = jsonClone(m.ui);
   return out;
+}
+
+/** Read the normalized view and exact purpose bindings of a validated static manifest. */
+export function staticPermissionDeclarations(m: StaticExtensionManifest) {
+  const { permissions, errors, purposes } = normalizePermissionDeclarations(m.permissions);
+  const byKey = purposes();
+  const refs = (family: "provides" | "requires" | "optional" | "tables") =>
+    expandPermissionList(m[family] ?? [], family, errors, (member, purpose) => {
+      for (const key of permissionKeys({ [family]: [member] })) byKey.set(key, purpose);
+    }) as string[];
+  const provides = refs("provides");
+  const requires = refs("requires");
+  const optional = refs("optional");
+  const tables = refs("tables");
+  for (const field of m.config.deployment) {
+    if (field.purpose === undefined) continue;
+    for (const key of permissionKeys({ config: { deployment: [field] } })) {
+      byKey.set(key, field.purpose);
+    }
+  }
+  return {
+    provides,
+    requires,
+    optional,
+    tables,
+    permissions: permissions as ExtensionPermissions,
+    purposes: byKey,
+  };
 }
 
 /**

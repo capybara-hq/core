@@ -1,10 +1,39 @@
 import { readdir, readFile } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
-import type { ExtensionManifest, ExtensionPermissions, HttpAccess } from "@capybara-hq/plugin-sdk";
+import {
+  permissionKeys as catalogPermissionKeys,
+  type ExtensionManifest,
+  type ExtensionPermissions,
+  type HttpAccess,
+  type PermissionPurpose,
+  SETUP_CHECK_KEY_PREFIX,
+  staticManifestOf,
+  staticPermissionDeclarations,
+  UI_VIEW_KEY_PREFIX,
+} from "@capybara-hq/plugin-sdk";
 import type { core } from "zod";
 import { configFields } from "../config/fields.js";
 import { pluginSchemaName } from "../ctx/create-ctx.js";
 import { MIGRATION_FILE_RE } from "../db/migrator.js";
+
+export {
+  AGENTS_KEY,
+  CLIENT_KEY,
+  CONVERSATIONS_KEY,
+  DEVICE_ACCESS_KEY_PREFIX,
+  DEVICE_HOST_KEY_PREFIX,
+  DEVICE_LOOPBACK_PORTS_KEY,
+  DEVICE_SITE_ACCESS_KEY,
+  DIAL_IN_KEY_PREFIX,
+  INBOX_KEY,
+  PEOPLE_KEY,
+  POLICY_HOOK_KEY_PREFIX,
+  SETUP_CHECK_KEY_PREFIX,
+  TRIGGERS_KEY_PREFIX,
+  UI_COMPONENT_KEY_PREFIX,
+  UI_VIEW_KEY_PREFIX,
+  WARNINGS_KEY_PREFIX,
+} from "@capybara-hq/plugin-sdk";
 
 /** 一个配置字段：点路径（根即叶子时为空串）与是否密钥。 */
 export interface PermissionConfigField {
@@ -24,9 +53,15 @@ export interface PermissionSet {
   config: { deployment: PermissionConfigField[] };
   /** 插件迁移里 `CREATE TABLE` 的表名（插件自己 schema 下的不带前缀）。 */
   tables: string[];
+  purposes?: Record<string, PermissionPurpose>;
   permissions: {
     secrets: boolean;
     storage: boolean;
+    kv?: true;
+    lock?: true;
+    bus?: true;
+    queue?: true;
+    outbox?: true;
     http: { method: string; path: string; access: HttpAccess }[];
     tools: string[];
     hooks: string[];
@@ -50,7 +85,13 @@ export interface PermissionSet {
      * load (added to the snapshot automatically on upgrade); `embeds` and `components` block the
      * load like any other permission. Older snapshots lack `ui` or `components` (read as empty).
      */
-    ui: { views: string[]; embeds: string[]; components: string[] };
+    ui: {
+      views: string[];
+      embeds: string[];
+      components: string[];
+      queries?: string[];
+      actions?: string[];
+    };
     /**
      * Setup check ids (`permissions.setupChecks`, setup guides v2 §10.2): recorded and shown at
      * review but never blocking loading, like `ui.views` (a check gets only data the extension
@@ -102,9 +143,6 @@ export interface PermissionSet {
    */
   warningsDigest?: string;
 }
-
-/** 迁移警告摘要的权限键前缀（`migration.warnings:<摘要>`）。 */
-export const WARNINGS_KEY_PREFIX = "migration.warnings:";
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const sortedUnique = (xs: readonly string[] | undefined) => [...new Set(xs ?? [])].sort(cmp);
@@ -186,6 +224,7 @@ export async function computePermissionSet(
     },
     tables,
     permissions: manifest.permissions,
+    purposes: staticPermissionDeclarations(staticManifestOf(manifest)).purposes,
   });
 }
 
@@ -201,8 +240,10 @@ export function buildPermissionSet(input: {
   tables: readonly string[];
   permissions?: ExtensionPermissions | undefined;
   warningsDigest?: string | undefined;
+  purposes?: ReadonlyMap<string, PermissionPurpose>;
 }): PermissionSet {
   const p = input.permissions ?? {};
+  if (p.fullAccess !== undefined) throw new Error(FULL_ACCESS_UNSUPPORTED);
   const byPath = (a: PermissionConfigField, b: PermissionConfigField) => cmp(a.path, b.path);
   return {
     provides: sortedUnique(input.provides),
@@ -212,9 +253,15 @@ export function buildPermissionSet(input: {
       deployment: [...input.config.deployment].sort(byPath),
     },
     tables: sortedUnique(input.tables),
+    ...(input.purposes?.size && { purposes: Object.fromEntries(input.purposes) }),
     permissions: {
       secrets: p.secrets === true,
       storage: p.storage === true,
+      ...(p.kv && { kv: true as const }),
+      ...(p.lock && { lock: true as const }),
+      ...(p.bus && { bus: true as const }),
+      ...(p.queue && { queue: true as const }),
+      ...(p.outbox && { outbox: true as const }),
       http: (p.http ?? [])
         .map((r) => ({ method: r.method, path: r.path, access: r.access }))
         .sort((a, b) => cmp(`${a.method} ${a.path}`, `${b.method} ${b.path}`)),
@@ -233,6 +280,8 @@ export function buildPermissionSet(input: {
         views: sortedUnique(p.ui?.views),
         embeds: sortedUnique(p.ui?.embeds),
         components: sortedUnique(p.ui?.components),
+        ...(p.ui?.queries?.length && { queries: sortedUnique(p.ui.queries) }),
+        ...(p.ui?.actions?.length && { actions: sortedUnique(p.ui.actions) }),
       },
       // only when declared: sets (and snapshots) of plugins without setup checks stay as they were
       ...(p.setupChecks && p.setupChecks.length > 0
@@ -265,136 +314,14 @@ export function buildPermissionSet(input: {
   };
 }
 
-/**
- * The stable string keys of a permission set (sorted), such as `provides:channel@1`,
- * `config.deployment.secret:apiKey`, `table:todos`, `permissions.tools:write`,
- * `permissions.http.<access>:<METHOD> <path>` (`permissions.http.public:POST /events`),
- * `ui.view:tasks`, `ui.embed:board`, `permissions.client`, `ui.component:hud`,
- * `permissions.dialin:capybara-device/6`, `permissions.deviceaccess:browser`,
- * `permissions.deviceaccess.loopbackports`,
- * `permissions.triggers:item.created`, `permissions.inbox`.
- * Tolerates old snapshots missing fields (read as empty), so format changes never throw.
- */
+/** Legacy approval cannot authorize a privileged execution realm. */
+export const FULL_ACCESS_UNSUPPORTED =
+  "permissions.fullAccess is not yet supported by extension approval";
+
+/** Expand the kernel snapshot's declarations using the SDK's canonical catalog. */
 export function permissionKeys(set: PermissionSet): string[] {
-  const s = (set ?? {}) as Partial<PermissionSet>;
-  const p = (s.permissions ?? {}) as Partial<PermissionSet["permissions"]>;
-  const keys: string[] = [];
-  for (const r of s.provides ?? []) keys.push(`provides:${r}`);
-  for (const r of s.requires ?? []) keys.push(`requires:${r}`);
-  for (const r of s.optional ?? []) keys.push(`optional:${r}`);
-  for (const f of s.config?.deployment ?? []) {
-    keys.push(`config.deployment${f.secret ? ".secret" : ""}:${f.path || "<root>"}`);
-  }
-  for (const t of s.tables ?? []) keys.push(`table:${t}`);
-  if (p.secrets) keys.push("permissions.secrets");
-  if (p.storage) keys.push("permissions.storage");
-  for (const r of p.http ?? []) {
-    // a snapshot from before route access has no `access`: its key matches no current key, so the
-    // extension waits for re-approval
-    keys.push(`permissions.http${r.access ? `.${r.access}` : ""}:${r.method} ${r.path}`);
-  }
-  for (const t of p.tools ?? []) keys.push(`permissions.tools:${t}`);
-  for (const h of p.hooks ?? []) keys.push(`permissions.hooks:${h}`);
-  for (const h of p.policyHooks ?? []) keys.push(`${POLICY_HOOK_KEY_PREFIX}${h}`);
-  for (const m of p.models ?? []) keys.push(`permissions.models:${m.purpose} (${m.kind})`);
-  for (const d of p.network ?? []) keys.push(`permissions.network:${d}`);
-  if (p.client) keys.push(CLIENT_KEY);
-  for (const v of p.ui?.views ?? []) keys.push(`${UI_VIEW_KEY_PREFIX}${v}`);
-  for (const e of p.ui?.embeds ?? []) keys.push(`ui.embed:${e}`);
-  for (const c of p.ui?.components ?? []) keys.push(`${UI_COMPONENT_KEY_PREFIX}${c}`);
-  for (const c of p.setupChecks ?? []) keys.push(`${SETUP_CHECK_KEY_PREFIX}${c}`);
-  if (p.dialIn?.protocol) keys.push(`${DIAL_IN_KEY_PREFIX}${p.dialIn.protocol}`);
-  for (const svc of p.deviceAccess?.services ?? []) keys.push(`${DEVICE_ACCESS_KEY_PREFIX}${svc}`);
-  if (p.deviceAccess?.loopbackPorts === true) keys.push(DEVICE_LOOPBACK_PORTS_KEY);
-  if (p.deviceAccess?.siteAccess === true) keys.push(DEVICE_SITE_ACCESS_KEY);
-  for (const svc of p.deviceAccess?.hostServices ?? [])
-    keys.push(`${DEVICE_HOST_KEY_PREFIX}${svc}`);
-  for (const t of p.triggers?.emit ?? []) keys.push(`${TRIGGERS_KEY_PREFIX}${t}`);
-  if (p.inbox === true) keys.push(INBOX_KEY);
-  if (p.agents?.read === true) keys.push(AGENTS_KEY);
-  if (p.conversations?.subjects === true) keys.push(CONVERSATIONS_KEY);
-  if (p.people?.read === true) keys.push(PEOPLE_KEY);
-  if (s.warningsDigest) keys.push(`${WARNINGS_KEY_PREFIX}${s.warningsDigest}`);
-  return sortedUnique(keys);
+  return catalogPermissionKeys(set);
 }
-
-/**
- * Key prefix of a policy hook mount (manifest `permissions.policyHooks`): needs approval like any hook.
- * Lower-case letters and dots only, as catalog permission keys require (`PERMISSION_KEY_RE`).
- */
-export const POLICY_HOOK_KEY_PREFIX = "permissions.hooks.policy:";
-
-/**
- * Permission key of client code (`permissions.client`): sensitive and blocking. The key, not the
- * bundle's bytes, is reviewed: an upgrade that only changes the bundle adds no key.
- */
-export const CLIENT_KEY = "permissions.client";
-
-/**
- * Key prefix of a dial-in protocol (`permissions.dialIn`): blocking. Lower-case letters and dots
- * before the colon, as catalog permission keys require (`PERMISSION_KEY_RE`).
- */
-export const DIAL_IN_KEY_PREFIX = "permissions.dialin:";
-
-/**
- * Key prefix of a device service (`permissions.deviceAccess.services`): sensitive and blocking, so
- * an upgrade adding a service waits for approval. Lower-case letters and dots before the colon, as
- * catalog permission keys require (`PERMISSION_KEY_RE`).
- */
-export const DEVICE_ACCESS_KEY_PREFIX = "permissions.deviceaccess:";
-
-/**
- * Permission key of loopback port grants (`permissions.deviceAccess.loopbackPorts: true`, browser
- * loopback port grants design): sensitive and blocking, so an approved extension never gains it on
- * upgrade without approval again. Recorded only when declared.
- */
-export const DEVICE_LOOPBACK_PORTS_KEY = "permissions.deviceaccess.loopbackports";
-
-/**
- * Key prefix of a host service (`permissions.deviceAccess.hostServices`): the service runs on the
- * owner's machine outside the sandbox; sensitive and blocking like any device service key.
- */
-export const DEVICE_HOST_KEY_PREFIX = "permissions.deviceaccess.host:";
-
-/** Blocking permission for profile decisions on non-loopback site actions. */
-export const DEVICE_SITE_ACCESS_KEY = "permissions.deviceaccess.siteaccess";
-
-/**
- * Key prefix of an event type the extension emits (`permissions.triggers.emit`): blocking, not
- * sensitive (an event only reaches automations an org built on it, collaboration spec §4.2).
- * Lower-case letters and dots before the colon, as catalog permission keys require
- * (`PERMISSION_KEY_RE`).
- */
-export const TRIGGERS_KEY_PREFIX = "permissions.triggers:";
-
-/**
- * Permission key of personal inbox items (`permissions.inbox`): blocking, not sensitive (an item
- * reaches only members of orgs that enabled the extension, links only to its own pages, and its
- * buttons call its UI actions as the person who clicks).
- */
-export const INBOX_KEY = "permissions.inbox";
-
-/**
- * Permission keys of the read-only org facts: blocking, not sensitive (`ctx.agents` lists the
- * agents a member may use, `ctx.conversations` the metadata of the extension's own subjects'
- * conversations, `ctx.people` the members' names and avatars: no content, no email).
- */
-export const AGENTS_KEY = "permissions.agents";
-export const CONVERSATIONS_KEY = "permissions.conversations";
-export const PEOPLE_KEY = "permissions.people";
-
-/** Key prefix of a client component (`ui.component:<id>`): sensitive and blocking. */
-export const UI_COMPONENT_KEY_PREFIX = "ui.component:";
-
-/** 渲染 schema 视图的权限键前缀：记入快照但不卡加载（见 {@link blockingKeys}）。 */
-export const UI_VIEW_KEY_PREFIX = "ui.view:";
-
-/**
- * Key prefix of a setup check id (`permissions.setupChecks`): recorded but never blocking
- * ({@link blockingKeys}). Lower-case letters and dots before the colon, as catalog permission keys
- * require (`PERMISSION_KEY_RE` of the marketplace format).
- */
-export const SETUP_CHECK_KEY_PREFIX = "setup.check:";
 
 /**
  * 新增项里需要批准（卡加载）的部分：除 `ui.view:*` 与 `setup.check:*` 之外的全部。视图只是把插件已有的数据交给

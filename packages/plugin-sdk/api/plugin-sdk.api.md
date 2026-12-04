@@ -61,6 +61,9 @@ export interface AgentDeletedPayload {
 }
 
 // @public
+export const AGENTS_KEY = "permissions.agents";
+
+// @public
 export interface AgentsCtx {
     usableBy(args: {
         orgId: string;
@@ -576,6 +579,9 @@ export const CLIENT_ASSET_TYPES: Readonly<Record<string, string>>;
 export const CLIENT_ENTRY_PATH = "./dist/client/client.mjs";
 
 // @public
+export const CLIENT_KEY = "permissions.client";
+
+// @public
 export const CLIENT_LIMITS: {
     readonly entryBytes: 1048576;
     readonly styleFiles: 8;
@@ -964,6 +970,9 @@ export const CONVERSATION_TARGET_EXTENSION_POINT = "conversation-target@1";
 export const CONVERSATIONS_BY_SUBJECT_MAX = 200;
 
 // @public
+export const CONVERSATIONS_KEY = "permissions.conversations";
+
+// @public
 export interface ConversationsCtx {
     appendExternal(args: {
         orgId: string;
@@ -1072,7 +1081,10 @@ export function decodeDialInStreamData(message: Uint8Array): {
 export const DEFAULT_SANDBOX_ROOTS: Readonly<SandboxRoots>;
 
 // @public
-export function defineExtension(m: ExtensionManifest): ExtensionManifest;
+export function defineExtension(input: ExtensionDefinition): ExtensionManifest;
+
+// @public
+export const DEVICE_ACCESS_KEY_PREFIX = "permissions.deviceaccess:";
 
 // @public
 export const DEVICE_ACCESS_MAX_SERVICES = 4;
@@ -1082,6 +1094,12 @@ export const DEVICE_DEFAULT_STATE_PATH = "~/.config/capybara-device";
 
 // @public
 export const DEVICE_DENIED_SECRET_PATHS: readonly string[];
+
+// @public
+export const DEVICE_HOST_KEY_PREFIX = "permissions.deviceaccess.host:";
+
+// @public
+export const DEVICE_LOOPBACK_PORTS_KEY = "permissions.deviceaccess.loopbackports";
 
 // @public
 export const DEVICE_PROVIDER_EXTENSION_POINT = "device-provider@1";
@@ -1156,6 +1174,9 @@ export const DEVICE_SERVICE_STATE_ENV = "CAPYBARA_SERVICE_STATE";
 
 // @public
 export const DEVICE_SERVICE_WORKSPACE_ENV = "CAPYBARA_SERVICE_WORKSPACE";
+
+// @public
+export const DEVICE_SITE_ACCESS_KEY = "permissions.deviceaccess.siteaccess";
 
 // @public
 export interface DeviceAccessCtx {
@@ -1500,6 +1521,9 @@ export interface DeviceToolScope {
     call: ToolCallContext;
     deviceId: string;
 }
+
+// @public
+export const DIAL_IN_KEY_PREFIX = "permissions.dialin:";
 
 // @public
 export const DIAL_IN_PROTOCOL_RE: RegExp;
@@ -2037,6 +2061,21 @@ export interface ExtensionContext {
 }
 
 // @public
+export interface ExtensionDefinition extends Omit<ExtensionManifest, "provides" | "requires" | "optional" | "permissions" | "migrations"> {
+    migrations?: string | {
+        path: string;
+        tables: PermissionDeclaration<string>[];
+    };
+    optional?: ExtensionPointDeclarations;
+    permissions?: ExtensionPermissionDeclarations;
+    provides: ExtensionPointDeclarations;
+    requires?: ExtensionPointDeclarations;
+}
+
+// @public
+export function extensionDefinitionOf(manifest: ExtensionManifest): ExtensionDefinition;
+
+// @public
 export interface ExtensionEmbedRequest {
     dimensions?: number;
     input: string[];
@@ -2154,6 +2193,43 @@ export type ExtensionOutboxEffect = {
     postKey: string;
 };
 
+// Warning: (ae-forgotten-export) The symbol "DeclaredLists" needs to be exported by the entry point index.d.ts
+// Warning: (ae-forgotten-export) The symbol "DeclaredFlags" needs to be exported by the entry point index.d.ts
+//
+// @public
+export interface ExtensionPermissionDeclarations extends Omit<ExtensionPermissions, keyof DeclaredLists | keyof DeclaredFlags | "ui" | "deviceAccess" | "triggers" | "dialIn" | "agents" | "people" | "conversations">, DeclaredLists, DeclaredFlags {
+    agents?: WithPurpose<{
+        read: true;
+    }>;
+    conversations?: WithPurpose<{
+        subjects: true;
+    }>;
+    deviceAccess?: {
+        services: PermissionDeclaration<string>[];
+        hostServices?: PermissionDeclaration<string>[];
+        loopbackPorts?: PermissionFlagDeclaration;
+        siteAccess?: PermissionFlagDeclaration;
+    };
+    // Warning: (ae-forgotten-export) The symbol "WithPurpose" needs to be exported by the entry point index.d.ts
+    //
+    dialIn?: WithPurpose<{
+        protocol: string;
+    }>;
+    people?: WithPurpose<{
+        read: true;
+    }>;
+    triggers?: {
+        emit: PermissionDeclaration<string>[];
+    };
+    ui?: {
+        views?: PermissionDeclaration<string>[];
+        embeds?: PermissionDeclaration<string>[];
+        components?: PermissionDeclaration<string>[];
+        queries?: PermissionDeclaration<string>[];
+        actions?: PermissionDeclaration<string>[];
+    };
+}
+
 // @public
 export class ExtensionPermissionError extends Error {
     constructor(plugin: string, what: string);
@@ -2164,6 +2240,7 @@ export interface ExtensionPermissions {
     agents?: {
         read: true;
     };
+    bus?: boolean;
     client?: boolean;
     conversations?: {
         subjects: true;
@@ -2177,9 +2254,16 @@ export interface ExtensionPermissions {
     dialIn?: {
         protocol: string;
     };
+    fullAccess?: {
+        rawEgress?: {
+            purpose: PermissionPurpose;
+        };
+    };
     hooks?: HookMountPoint[];
     http?: HttpPermission[];
     inbox?: boolean;
+    kv?: boolean;
+    lock?: boolean;
     models?: {
         purpose: string;
         kind: "chat" | "embedding" | "image_generation";
@@ -2193,10 +2277,12 @@ export interface ExtensionPermissions {
         };
     }[];
     network?: string[];
+    outbox?: boolean;
     people?: {
         read: true;
     };
     policyHooks?: PolicyHook[];
+    queue?: boolean;
     secrets?: boolean;
     setupChecks?: string[];
     storage?: boolean;
@@ -2208,8 +2294,13 @@ export interface ExtensionPermissions {
         views?: string[];
         embeds?: string[];
         components?: string[];
+        queries?: string[];
+        actions?: string[];
     };
 }
+
+// @public
+export type ExtensionPointDeclarations = PermissionDeclaration<ExtensionPointRef>[];
 
 // @public
 export interface ExtensionPointInfo {
@@ -2223,6 +2314,9 @@ export interface ExtensionPointInfo {
 
 // @public
 export type ExtensionPointRef = `${string}@${number}`;
+
+// @public
+export function extensionPointRefs(declarations: readonly PermissionDeclaration<string>[]): string[];
 
 // @public
 export class ExtensionPointUnavailableError extends Error {
@@ -2769,6 +2863,9 @@ export const INBOX_ACTIONS_MAX = 3;
 export const INBOX_ID_RE: RegExp;
 
 // @public
+export const INBOX_KEY = "permissions.inbox";
+
+// @public
 export const INBOX_KIND_RE: RegExp;
 
 // @public
@@ -3004,6 +3101,13 @@ export interface Lease {
 
 // @public
 export const LIFECYCLE_HOOKS: readonly ["org.member_removed", "agent.deleted", "org.deleted"];
+
+// @public
+export function lintPermissionPurposes(input: PermissionKeyInput, inline?: ReadonlyMap<string, PermissionPurpose>): {
+    purposes: Map<string, PermissionPurpose>;
+    errors: string[];
+    warnings: string[];
+};
 
 // @public
 export type Locale = "zh" | "en";
@@ -3843,6 +3947,9 @@ export function parseViewerContext(body: Uint8Array | string): DeviceServiceView
 export const PEOPLE_GET_MAX = 200;
 
 // @public
+export const PEOPLE_KEY = "permissions.people";
+
+// @public
 export const PEOPLE_SEARCH_MAX = 50;
 
 // @public
@@ -3859,7 +3966,313 @@ export interface PeopleCtx {
 }
 
 // @public
+export const PERMISSION_CATALOG: {
+    readonly provides: {
+        readonly pattern: RegExp;
+        readonly risk: "custodian";
+        readonly reason: "Implements a kernel capability and sees the resource it serves.";
+    };
+    readonly "provides.standard": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Implements this kernel capability.";
+    };
+    readonly requires: {
+        readonly pattern: RegExp;
+        readonly risk: "informational";
+        readonly reason: "Requires this extension point at startup.";
+    };
+    readonly optional: {
+        readonly pattern: RegExp;
+        readonly risk: "informational";
+        readonly reason: "Orders startup after this extension point when present.";
+    };
+    readonly "requires.custodian": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Depends on a provider that handles a protected resource.";
+    };
+    readonly "optional.custodian": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Depends on a provider that handles a protected resource.";
+    };
+    readonly "config.deployment": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Receives this field from effective configuration.";
+    };
+    readonly "config.deployment.secret": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Uses this confidential configuration field.";
+    };
+    readonly table: {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Creates a table in the extension database schema.";
+    };
+    readonly "permissions.secrets": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Reads or stores secrets in its approved namespace.";
+    };
+    readonly "permissions.storage": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Reads or writes objects in its scoped storage prefix.";
+    };
+    readonly "permissions.kv": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Reads and writes keys in the extension namespace.";
+    };
+    readonly "permissions.lock": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Coordinates work using locks in the extension namespace.";
+    };
+    readonly "permissions.bus": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Publishes and receives events in the extension namespace.";
+    };
+    readonly "permissions.queue": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Schedules work in the extension namespace.";
+    };
+    readonly "permissions.outbox": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Stages durable effects in the extension namespace.";
+    };
+    readonly "permissions.http": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Receives requests and data for this route and audience.";
+    };
+    readonly "permissions.tools": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Runs this named tool with its input and scoped call context.";
+    };
+    readonly "permissions.hooks.observe": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Observes bounded metadata at this mount.";
+    };
+    readonly "permissions.hooks.sensitive": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Observes model or tool data at this mount.";
+    };
+    readonly "permissions.hooks.policy": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Can deny the protected action at this mount.";
+    };
+    readonly "permissions.models": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Calls the model mapped to this declared purpose.";
+    };
+    readonly "permissions.network": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Sends requests and data to this destination.";
+    };
+    readonly "permissions.client": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Supplies client code for the app.";
+    };
+    readonly "ui.view": {
+        readonly pattern: RegExp;
+        readonly risk: "informational";
+        readonly reason: "Renders this named view through the kernel.";
+    };
+    readonly "ui.embed": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Serves an embedded page for this view.";
+    };
+    readonly "ui.component": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Renders this named component in the app.";
+    };
+    readonly "ui.query": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Handles this named query for its extension UI.";
+    };
+    readonly "ui.action": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Handles this named action for its extension UI.";
+    };
+    readonly "setup.check": {
+        readonly pattern: RegExp;
+        readonly risk: "informational";
+        readonly reason: "Runs this read-only setup check.";
+    };
+    readonly "permissions.dialin": {
+        readonly pattern: RegExp;
+        readonly risk: "custodian";
+        readonly reason: "Accepts connections from devices that use this protocol.";
+    };
+    readonly "permissions.deviceaccess": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Uses this service on a person's device.";
+    };
+    readonly "permissions.deviceaccess.loopbackports": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Can request a grant for a device loopback port.";
+    };
+    readonly "permissions.deviceaccess.siteaccess": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Can request approved actions on websites from the person's device.";
+    };
+    readonly "permissions.deviceaccess.host": {
+        readonly pattern: RegExp;
+        readonly risk: "fullAccess";
+        readonly reason: "Runs this service outside the device sandbox.";
+    };
+    readonly "permissions.triggers": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Emits durable events of this type.";
+    };
+    readonly "permissions.inbox": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Posts to the inbox of members of enabled orgs.";
+    };
+    readonly "permissions.agents": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Reads which agents a member can use.";
+    };
+    readonly "permissions.conversations": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Reads metadata for conversations about its own subjects.";
+    };
+    readonly "permissions.people": {
+        readonly pattern: RegExp;
+        readonly risk: "standard";
+        readonly reason: "Reads the names and avatars of org members.";
+    };
+    readonly "migration.warnings": {
+        readonly pattern: RegExp;
+        readonly risk: "sensitive";
+        readonly reason: "Contains migration statements that require review.";
+    };
+    readonly "execution.full-access": {
+        readonly pattern: RegExp;
+        readonly risk: "fullAccess";
+        readonly reason: "Runs with the privileges of the approved execution realm.";
+    };
+    readonly "host.no-isolation": {
+        readonly pattern: RegExp;
+        readonly risk: "fullAccess";
+        readonly reason: "Runs without a host isolation supervisor.";
+    };
+    readonly "execution.provider.unsupported": {
+        readonly pattern: RegExp;
+        readonly risk: "fullAccess";
+        readonly reason: "This provider contract does not yet have an isolated execution form.";
+    };
+    readonly "permissions.fullaccess.rawegress": {
+        readonly pattern: RegExp;
+        readonly risk: "fullAccess";
+        readonly reason: "Makes network requests outside the kernel egress broker.";
+    };
+};
+
+// @public
+export const PERMISSION_CATALOG_VERSION = 1;
+
+// @public
+export const PERMISSION_DECLARATION_KEYS: readonly ["fullAccess", "kv", "lock", "bus", "queue", "outbox", "secrets", "http", "tools", "hooks", "policyHooks", "models", "storage", "network", "ui", "client", "setupChecks", "dialIn", "deviceAccess", "triggers", "inbox", "agents", "conversations", "people"];
+
+// @public
+export const PERMISSION_FAMILIES: PermissionFamily[];
+
+// @public
+export const PERMISSION_PURPOSE_MAX_CHARS = 1024;
+
+// @public
+export function permissionCatalogMatches(key: string): {
+    family: "config.deployment" | "config.deployment.secret" | "execution.full-access" | "execution.provider.unsupported" | "host.no-isolation" | "migration.warnings" | "optional" | "optional.custodian" | "permissions.agents" | "permissions.bus" | "permissions.client" | "permissions.conversations" | "permissions.deviceaccess" | "permissions.deviceaccess.host" | "permissions.deviceaccess.loopbackports" | "permissions.deviceaccess.siteaccess" | "permissions.dialin" | "permissions.fullaccess.rawegress" | "permissions.hooks.observe" | "permissions.hooks.policy" | "permissions.hooks.sensitive" | "permissions.http" | "permissions.inbox" | "permissions.kv" | "permissions.lock" | "permissions.models" | "permissions.network" | "permissions.outbox" | "permissions.people" | "permissions.queue" | "permissions.secrets" | "permissions.storage" | "permissions.tools" | "permissions.triggers" | "provides" | "provides.standard" | "requires" | "requires.custodian" | "setup.check" | "table" | "ui.action" | "ui.component" | "ui.embed" | "ui.query" | "ui.view";
+    risk: "custodian" | "fullAccess" | "informational" | "sensitive" | "standard";
+    reason: "Accepts connections from devices that use this protocol." | "Calls the model mapped to this declared purpose." | "Can deny the protected action at this mount." | "Can request a grant for a device loopback port." | "Can request approved actions on websites from the person's device." | "Contains migration statements that require review." | "Coordinates work using locks in the extension namespace." | "Creates a table in the extension database schema." | "Depends on a provider that handles a protected resource." | "Emits durable events of this type." | "Handles this named action for its extension UI." | "Handles this named query for its extension UI." | "Implements a kernel capability and sees the resource it serves." | "Implements this kernel capability." | "Makes network requests outside the kernel egress broker." | "Observes bounded metadata at this mount." | "Observes model or tool data at this mount." | "Orders startup after this extension point when present." | "Posts to the inbox of members of enabled orgs." | "Publishes and receives events in the extension namespace." | "Reads and writes keys in the extension namespace." | "Reads metadata for conversations about its own subjects." | "Reads or stores secrets in its approved namespace." | "Reads or writes objects in its scoped storage prefix." | "Reads the names and avatars of org members." | "Reads which agents a member can use." | "Receives requests and data for this route and audience." | "Receives this field from effective configuration." | "Renders this named component in the app." | "Renders this named view through the kernel." | "Requires this extension point at startup." | "Runs this named tool with its input and scoped call context." | "Runs this read-only setup check." | "Runs this service outside the device sandbox." | "Runs with the privileges of the approved execution realm." | "Runs without a host isolation supervisor." | "Schedules work in the extension namespace." | "Sends requests and data to this destination." | "Serves an embedded page for this view." | "Stages durable effects in the extension namespace." | "Supplies client code for the app." | "This provider contract does not yet have an isolated execution form." | "Uses this confidential configuration field." | "Uses this service on a person's device.";
+    declaration: string;
+}[];
+
+// @public
+export type PermissionDeclaration<T> = T | {
+    value: T;
+    purpose: PermissionPurpose;
+} | {
+    covers: T[];
+    purpose: PermissionPurpose;
+};
+
+// @public
+export type PermissionFamily = keyof typeof PERMISSION_CATALOG;
+
+// @public
+export type PermissionFlagDeclaration = boolean | {
+    purpose: PermissionPurpose;
+};
+
+// @public
+export interface PermissionKeyInput {
+    config?: {
+        deployment?: readonly {
+            path: string;
+            secret: boolean;
+        }[];
+    };
+    optional?: readonly string[];
+    permissions?: Omit<ExtensionPermissions, "models" | "http" | "hooks" | "policyHooks"> & {
+        models?: readonly {
+            purpose: string;
+            kind: string;
+        }[];
+        http?: readonly {
+            method: string;
+            path: string;
+            access?: string;
+        }[];
+        hooks?: readonly string[];
+        policyHooks?: readonly string[];
+    };
+    provides?: readonly string[];
+    requires?: readonly string[];
+    tables?: readonly string[];
+    warningsDigest?: string;
+}
+
+// @public
+export function permissionKeys(set: PermissionKeyInput): string[];
+
+// @public
 export type PermissionProfile = "request-approval" | "approve-for-me" | "full-access";
+
+// @public
+export interface PermissionPurpose {
+    en: string;
+    zh: string;
+}
+
+// @public
+export type PermissionRisk = "informational" | "standard" | "sensitive" | "custodian" | "fullAccess";
 
 // @public
 export interface PersonalDeviceView {
@@ -4018,6 +4431,9 @@ export interface PluginThemeRef {
 }
 
 // @public
+export const POLICY_HOOK_KEY_PREFIX = "permissions.hooks.policy:";
+
+// @public
 export const POLICY_HOOKS: readonly ["model.request", "tool.preExecute"];
 
 // @public
@@ -4077,6 +4493,11 @@ export interface PromptInfo {
     name: string;
     title?: string;
 }
+
+// @public
+export const PROVIDER_CONTRACTS: Readonly<Record<string, {
+    forcingKey: string;
+}>>;
 
 // @public
 export const PROVIDER_MEDIA_NAME_MAX = 200;
@@ -4216,6 +4637,9 @@ export function questionStateLabel(state: string, locale: Locale): string;
 
 // @public
 export function questionTextReplyHint(mode: "plain" | "mention", locale: Locale): string;
+
+// @public
+export const RAW_EGRESS_PERMISSION_KEY = "permissions.fullaccess.rawegress";
 
 // @public
 export type ReadabilityIssue = {
@@ -4758,6 +5182,9 @@ export class ServiceMessageDecoder {
 export const SETUP_CHECK_ID_RE: RegExp;
 
 // @public
+export const SETUP_CHECK_KEY_PREFIX = "setup.check:";
+
+// @public
 export const SETUP_CHECK_LIMITS: Readonly<{
     readonly timeoutMs: 10000;
     readonly reasonChars: 300;
@@ -5106,6 +5533,7 @@ export type StandardKnob = "effort" | "thinking" | "temperature" | "maxOutputTok
 export interface StaticConfigField {
     hot: boolean;
     path: string;
+    purpose?: PermissionPurpose;
     secret: boolean;
 }
 
@@ -5115,17 +5543,28 @@ export interface StaticExtensionManifest {
         deployment: StaticConfigField[];
     };
     name: string;
-    optional: string[];
-    permissions: ExtensionPermissions;
-    provides: string[];
-    requires: string[];
+    optional: PermissionDeclaration<string>[];
+    permissions: ExtensionPermissionDeclarations;
+    provides: PermissionDeclaration<string>[];
+    requires: PermissionDeclaration<string>[];
     sdk: string;
+    tables?: PermissionDeclaration<string>[];
     ui?: ExtensionManifest["ui"];
     version: string;
 }
 
 // @public
 export function staticManifestOf(m: ExtensionManifest): StaticExtensionManifest;
+
+// @public
+export function staticPermissionDeclarations(m: StaticExtensionManifest): {
+    provides: string[];
+    requires: string[];
+    optional: string[];
+    tables: string[];
+    permissions: ExtensionPermissions;
+    purposes: Map<string, PermissionPurpose>;
+};
 
 // @public
 export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "refusal" | "other";
@@ -5805,6 +6244,9 @@ export interface TriggerFactDeclaration {
 export type TriggerFactValue = string | number | boolean | string[];
 
 // @public
+export const TRIGGERS_KEY_PREFIX = "permissions.triggers:";
+
+// @public
 export interface TriggersCtx {
     causeOf(call: ToolCallContext): Promise<string>;
     emit(event: TriggerEvent, options: StagedEffectOptions): Promise<StagedExtensionEffect>;
@@ -5849,6 +6291,9 @@ export function ui<T extends z.ZodTypeAny>(schema: T, hints: ConfigUiHints): T;
 export const UI_ARRANGEABLE_SLOTS: readonly UiSlotId[];
 
 // @public
+export const UI_COMPONENT_KEY_PREFIX = "ui.component:";
+
+// @public
 export const UI_COMPONENT_SLOTS: readonly UiSlotId[];
 
 // @public
@@ -5891,6 +6336,9 @@ export const UI_SLOT_IDS: readonly ["conversation.panel", "conversation.properti
 
 // @public
 export const UI_SLOTS: readonly UiSlotSpec[];
+
+// @public
+export const UI_VIEW_KEY_PREFIX = "ui.view:";
 
 // @public
 export type UiActionArgs = UiOrgActionArgs | UiPlatformActionArgs;
@@ -6318,6 +6766,9 @@ export function validateUiContributions(ui: unknown, permissions: unknown): stri
 export function validateUiView(v: unknown, opts?: {
     component?: boolean;
 }): string[];
+
+// @public
+export const WARNINGS_KEY_PREFIX = "migration.warnings:";
 
 // @public
 export const WEB_FETCH_EXTENSION_POINT = "web-fetch@1";

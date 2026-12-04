@@ -31,10 +31,30 @@ export { fakeImIdentitySource } from "./identity.js";
  * secret store), platform-only; and the org-overridable `directoryUrl` of the directory.
  */
 const Deployment = z.object({
-  platformUrl: platformOnly(z.string().url()),
-  tenant: platformOnly(z.string().min(1).default("t1")),
-  clientId: platformOnly(z.string().min(1)),
-  clientSecret: platformOnly(secret(z.string().min(1))),
+  platformUrl: platformOnly(z.string().url()).meta({
+    purpose: {
+      en: "Select the test tenant, OAuth client and messaging and directory endpoints.",
+      zh: "选择测试租户、OAuth 客户端以及消息与目录端点。",
+    },
+  }),
+  tenant: platformOnly(z.string().min(1).default("t1")).meta({
+    purpose: {
+      en: "Select the test tenant, OAuth client and messaging and directory endpoints.",
+      zh: "选择测试租户、OAuth 客户端以及消息与目录端点。",
+    },
+  }),
+  clientId: platformOnly(z.string().min(1)).meta({
+    purpose: {
+      en: "Select the test tenant, OAuth client and messaging and directory endpoints.",
+      zh: "选择测试租户、OAuth 客户端以及消息与目录端点。",
+    },
+  }),
+  clientSecret: platformOnly(secret(z.string().min(1))).meta({
+    purpose: {
+      en: "Authenticate the test OAuth client during sign-in exchange tests.",
+      zh: "在登录交换测试期间验证测试 OAuth 客户端身份。",
+    },
+  }),
   ...FakeImDirectoryConfig.shape,
 });
 export type FakeImDeployment = z.infer<typeof Deployment>;
@@ -92,19 +112,43 @@ export default defineExtension({
   name: "fake-im",
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
-  provides: ["channel@1", "identity-source@1", "directory@1"],
+  provides: [
+    {
+      covers: ["channel@1", "identity-source@1", "directory@1"],
+      purpose: {
+        en: "Simulate messaging, sign-in and directory callbacks in integration tests.",
+        zh: "在集成测试中模拟消息、登录和目录回调。",
+      },
+    },
+  ],
   permissions: {
-    tools: ["post_announcement"],
+    tools: [
+      {
+        value: "post_announcement",
+        purpose: {
+          en: "Send scripted announcements through the fake messaging channel.",
+          zh: "通过模拟消息渠道发送脚本化公告。",
+        },
+      },
+    ],
     setupChecks: [
-      "pass",
-      "fail",
-      "proxy",
-      "throw",
-      "hang",
-      "ignore-signal",
-      "long",
-      "echo-secret",
-      "pad-to-limit",
+      {
+        covers: [
+          "pass",
+          "fail",
+          "proxy",
+          "throw",
+          "hang",
+          "ignore-signal",
+          "long",
+          "echo-secret",
+          "pad-to-limit",
+        ],
+        purpose: {
+          en: "Verify setup probe output, cancellation, limits and credential handling.",
+          zh: "验证设置探测的输出、取消、限制和凭据处理。",
+        },
+      },
     ],
   },
   config: { deployment: Deployment },

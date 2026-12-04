@@ -36,7 +36,23 @@ export default defineExtension({
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
   provides: [],
-  permissions: { tools: ["note", "read_note"], storage: true },
+  permissions: {
+    tools: [
+      {
+        covers: ["note", "read_note"],
+        purpose: {
+          en: "Expose test tools to write and retrieve an org-scoped note.",
+          zh: "公开测试工具，用于写入和读取组织范围的笔记。",
+        },
+      },
+    ],
+    storage: {
+      purpose: {
+        en: "Store fixture notes under the extension’s scoped object prefix.",
+        zh: "在扩展限定的对象前缀下保存测试笔记。",
+      },
+    },
+  },
   setup(ctx) {
     ctx.tools.register(NOTE, async (input, tctx) => {
       const parsed = NoteInput.safeParse(input);

@@ -259,7 +259,11 @@ function clientUndeclared(text: string): string | undefined {
   const ext = isObj(raw) ? raw.extension : undefined;
   if (!isObj(ext) || ext.client === undefined) return undefined;
   const perms = isObj(ext.manifest) ? ext.manifest.permissions : undefined;
-  if (isObj(perms) && perms.client === true) return undefined;
+  if (
+    isObj(perms) &&
+    (perms.client === true || (isObj(perms.client) && Object.hasOwn(perms.client, "purpose")))
+  )
+    return undefined;
   return `${PLUGIN_MANIFEST_FILE}: extension.client ships client code, but the extension manifest does not declare permissions.client: true; client code must be declared so it is reviewed (capybara-plugin pack writes both)`;
 }
 

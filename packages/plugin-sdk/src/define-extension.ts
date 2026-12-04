@@ -7,6 +7,13 @@ import {
   parseExtensionPoint,
 } from "./extension-point.js";
 import {
+  type ExtensionPermissionDeclarations,
+  type ExtensionPointDeclarations,
+  expandPermissionList,
+  normalizePermissionDeclarations,
+  type PermissionDeclaration,
+} from "./permission-declarations.js";
+import {
   type ExtensionPermissions,
   validatePermissions,
   validateUiContributions,
@@ -48,6 +55,30 @@ export interface ExtensionManifest {
    * Not called when setup throws (the kernel revokes what was already registered).
    */
   dispose?(ctx: ExtensionContext): void | Promise<void>;
+}
+
+/** Author-facing manifest. Plain declarations remain valid while purposes are optional. */
+export interface ExtensionDefinition
+  extends Omit<
+    ExtensionManifest,
+    "provides" | "requires" | "optional" | "permissions" | "migrations"
+  > {
+  provides: ExtensionPointDeclarations;
+  requires?: ExtensionPointDeclarations;
+  optional?: ExtensionPointDeclarations;
+  permissions?: ExtensionPermissionDeclarations;
+  migrations?: string | { path: string; tables: PermissionDeclaration<string>[] };
+}
+
+const declarationsKey = Symbol.for("@capybara-hq/plugin-sdk/extension-definition");
+
+/** Read the authoring form of a normalized extension manifest for packaging. */
+export function extensionDefinitionOf(manifest: ExtensionManifest): ExtensionDefinition {
+  return (
+    (manifest as ExtensionManifest & { [declarationsKey]?: ExtensionDefinition })[
+      declarationsKey
+    ] ?? manifest
+  );
 }
 
 /** The plugin manifest is invalid. */
@@ -92,8 +123,10 @@ function checkRefs(
   }
 }
 
-/** Validates the plugin manifest and returns it unchanged; throws ExtensionManifestError when invalid. */
-export function defineExtension(m: ExtensionManifest): ExtensionManifest {
+/** Validate the authoring manifest and supply the runtime with normalized declarations. */
+export function defineExtension(input: ExtensionDefinition): ExtensionManifest {
+  const authored = extensionDefinitionOf(input as ExtensionManifest);
+  const m = authored;
   const plugin = typeof m?.name === "string" && m.name !== "" ? m.name : "<unnamed>";
   const fail = (msg: string): never => {
     throw new ExtensionManifestError(plugin, msg);
@@ -112,24 +145,29 @@ export function defineExtension(m: ExtensionManifest): ExtensionManifest {
   if (m.dispose !== undefined && typeof m.dispose !== "function") {
     fail(`field "dispose" must be a function when present`);
   }
-  if (!Array.isArray(m.provides)) fail(`field "provides" must be an array`);
-  checkRefs("provides", m.provides, fail);
-  if (new Set(m.provides).size !== m.provides.length) {
-    fail(`field "provides" has duplicate entries`);
-  }
-  const requires = m.requires ?? [];
+  const listErrors: string[] = [];
+  const refs = (label: string, value: unknown): ExtensionPointRef[] => {
+    const expanded = expandPermissionList(value, label, listErrors);
+    if (!Array.isArray(expanded) || expanded.some((ref) => typeof ref !== "string"))
+      return fail(`field "${label}" must be an array of extension point declarations`);
+    if (listErrors.length > 0) return fail(listErrors.join("; "));
+    if (new Set(expanded).size !== expanded.length)
+      return fail(`field "${label}" has duplicate entries`);
+    return expanded as ExtensionPointRef[];
+  };
+  const provides = refs("provides", m.provides);
+  const requires = refs("requires", m.requires ?? []);
+  const optional = refs("optional", m.optional ?? []);
+  checkRefs("provides", provides, fail);
   checkRefs("requires", requires, fail, true);
+  checkRefs("optional", optional, fail, true);
   for (const r of requires) {
-    if (m.provides.includes(r))
+    if (provides.includes(r))
       fail(`field "requires" entry "${r}" is also provided by the same plugin`);
   }
-  const optional = m.optional ?? [];
-  if (!Array.isArray(optional)) fail(`field "optional" must be an array`);
-  checkRefs("optional", optional, fail, true);
   for (const r of optional) {
-    if (m.provides.includes(r) || requires.includes(r)) {
+    if (provides.includes(r) || requires.includes(r))
       fail(`field "optional" entry "${r}" overlaps with "provides" or "requires"`);
-    }
   }
   if (m.config !== undefined) {
     if (typeof m.config !== "object" || m.config === null || Array.isArray(m.config)) {
@@ -141,11 +179,53 @@ export function defineExtension(m: ExtensionManifest): ExtensionManifest {
     }
   }
   if (m.permissions !== undefined) {
-    const errs = validatePermissions(plugin, m.permissions, m.provides);
+    const errs = validatePermissions(plugin, m.permissions, provides);
     if (errs.length > 0) fail(`invalid permissions: ${errs.join("; ")}`);
   }
   // structural ui problems only; slot resolution never fails the extension (UI slots spec §3.2)
-  const uiErrs = validateUiContributions(m.ui, m.permissions);
+  const normalized = normalizePermissionDeclarations(m.permissions);
+  const permissions = normalized.permissions as ExtensionPermissions | undefined;
+  const uiErrs = validateUiContributions(m.ui, permissions);
   if (uiErrs.length > 0) fail(`invalid ui: ${uiErrs.join("; ")}`);
-  return m;
+  const migrations = typeof m.migrations === "string" ? m.migrations : m.migrations?.path;
+  if (m.migrations !== undefined && typeof m.migrations !== "string") {
+    const errors: string[] = [];
+    const tables = expandPermissionList(m.migrations?.tables, "migrations.tables", errors);
+    if (
+      typeof migrations !== "string" ||
+      !Array.isArray(tables) ||
+      tables.some((table) => typeof table !== "string" || !table) ||
+      new Set(tables).size !== tables.length ||
+      errors.length > 0
+    ) {
+      fail(
+        `invalid migration declarations: ${errors.join("; ") || "expected path and unique table names"}`,
+      );
+    }
+  }
+  if (
+    !normalized.annotated &&
+    typeof m.migrations !== "object" &&
+    [m.provides, m.requires, m.optional].every(
+      (list) => list?.every((ref) => typeof ref === "string") ?? true,
+    )
+  )
+    return m as ExtensionManifest;
+  const {
+    requires: _requires,
+    optional: _optional,
+    permissions: _permissions,
+    migrations: _migrations,
+    ...rest
+  } = m;
+  const runtime: ExtensionManifest = {
+    ...rest,
+    provides,
+    ...(m.requires !== undefined && { requires }),
+    ...(m.optional !== undefined && { optional }),
+    ...(permissions !== undefined && { permissions }),
+    ...(migrations !== undefined && { migrations }),
+  };
+  Object.defineProperty(runtime, declarationsKey, { value: authored });
+  return runtime;
 }

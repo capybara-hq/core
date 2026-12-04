@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import type { LocalizedName, UiDropReason } from "@capybara-hq/plugin-sdk";
+import {
+  type LocalizedName,
+  lintPermissionPurposes,
+  permissionCatalogMatches,
+  type UiDropReason,
+} from "@capybara-hq/plugin-sdk";
 import type { PluginScope } from "../catalog/scope.js";
 import type { ReportBodyInput } from "../client/client.schemas.js";
 import { pluginSchemaName } from "../ctx/create-ctx.js";
@@ -23,6 +28,28 @@ import {
   WARNINGS_KEY_PREFIX,
 } from "./permission-set.js";
 import type { ExtensionSource } from "./sources.js";
+
+/** Review data contains plain purpose text. Renderers escape it as text on output. */
+export function reviewPermissionRows(set: PermissionSet) {
+  const { purposes, errors, warnings } = lintPermissionPurposes(
+    set,
+    new Map(Object.entries(set.purposes ?? {})),
+  );
+  const rows = permissionKeys(set).flatMap((key) => {
+    const [entry, ...otherMatches] = permissionCatalogMatches(key);
+    if (!entry || otherMatches.length > 0) return [];
+    return [
+      {
+        key,
+        family: entry.family,
+        risk: entry.risk,
+        reason: entry.reason,
+        purpose: purposes.get(key),
+      },
+    ];
+  });
+  return { rows, errors, warnings };
+}
 
 /**
  * Review digest: the first 16 hex digits of `sha256(permissionKeys(set).join("\n"))`; with migration

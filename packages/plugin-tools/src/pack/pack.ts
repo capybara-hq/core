@@ -40,6 +40,7 @@ import {
   setupGuideDocPath,
   setupGuideDocProblem,
   staticManifestOf,
+  staticPermissionDeclarations,
   THEME_LIMITS,
   themeAssetRefs,
   themeIdOf,
@@ -878,9 +879,8 @@ function checkSetupGuides(
   extension: StaticExtensionManifest | undefined,
 ): string[] {
   const warnings: string[] = [];
-  const declared = (extension?.permissions as { setupChecks?: unknown } | undefined)?.setupChecks;
-  const pluginChecks = Array.isArray(declared)
-    ? declared.filter((c): c is string => typeof c === "string")
+  const pluginChecks = extension
+    ? (staticPermissionDeclarations(extension).permissions.setupChecks ?? [])
     : [];
   for (const g of m.setupGuides ?? []) {
     const at = `${label}: setupGuides ${g.id}`;

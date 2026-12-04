@@ -13,7 +13,15 @@ export default defineExtension({
   name: "fake-web",
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
-  provides: ["web-search@1", "web-fetch@1"],
+  provides: [
+    {
+      covers: ["web-search@1", "web-fetch@1"],
+      purpose: {
+        en: "Return scripted search and web-fetch responses for provider tests.",
+        zh: "为提供方测试返回脚本化的搜索与网页抓取响应。",
+      },
+    },
+  ],
   config: { deployment: FakeWebConfig },
   setup(ctx) {
     const { search, fetch } = makeFakeWeb("fake-web");

@@ -11,7 +11,18 @@ import { z } from "zod";
  * platform (startFakeChannelServer().book(key).url). Org-overridable: each org sets its own book
  * in its copy. Unset means the directory is not configured (`configured()` false).
  */
-export const FakeImDirectoryConfig = z.object({ directoryUrl: z.string().url().optional() });
+export const FakeImDirectoryConfig = z.object({
+  directoryUrl: z
+    .string()
+    .url()
+    .optional()
+    .meta({
+      purpose: {
+        en: "Select the test tenant, OAuth client and messaging and directory endpoints.",
+        zh: "选择测试租户、OAuth 客户端以及消息与目录端点。",
+      },
+    }),
+});
 
 /**
  * `directory@1` of the fake IM platform, built in setup from the extension's `ctx.net` and its

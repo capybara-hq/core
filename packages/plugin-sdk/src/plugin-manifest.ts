@@ -3,8 +3,14 @@ import { z } from "zod";
 import { AGENT_TEMPLATE_LIMITS } from "./agent-template.js";
 import { type PluginClientSection, validateClientSection } from "./client-section.js";
 import { CONFIG_UI_LIMITS, type JsonSchema } from "./config-ui.js";
-import { defineExtension, EXTENSION_NAME_RE, type ExtensionManifest } from "./define-extension.js";
+import {
+  defineExtension,
+  EXTENSION_NAME_RE,
+  type ExtensionDefinition,
+} from "./define-extension.js";
 import { GitSourceSchema } from "./git-hosts.js";
+import { extensionPointRefs } from "./permission-declarations.js";
+import { PERMISSION_PURPOSE_MAX_CHARS } from "./permissions.js";
 import {
   CATALOG_ITEM_NAME_RE,
   CONNECTOR_TEMPLATE_LIMITS,
@@ -230,9 +236,27 @@ const stripDot = (p: string) => p.replace(/^\.\//, "");
 /** `connectors/crm.json` → `crm`. */
 const baseId = (p: string) => (p.split("/").pop() ?? "").replace(/\.json$/, "");
 
+const permissionPurpose = z.strictObject({
+  zh: text(PERMISSION_PURPOSE_MAX_CHARS, "permission purpose zh"),
+  en: text(PERMISSION_PURPOSE_MAX_CHARS, "permission purpose en"),
+});
+
 const configFields = z
-  .array(z.strictObject({ path: z.string().max(1000), secret: z.boolean(), hot: z.boolean() }))
+  .array(
+    z.strictObject({
+      path: z.string().max(1000),
+      secret: z.boolean(),
+      hot: z.boolean(),
+      purpose: permissionPurpose.optional(),
+    }),
+  )
   .max(1000);
+
+const inlineString = z.union([
+  z.string(),
+  z.strictObject({ value: z.string(), purpose: permissionPurpose }),
+  z.strictObject({ covers: z.array(z.string()).min(1), purpose: permissionPurpose }),
+]);
 
 const configSchemaJson = z
   .record(z.string(), z.unknown())
@@ -247,10 +271,15 @@ const staticExtensionManifest = z.strictObject({
   name: z.string(),
   version: z.string(),
   sdk: z.string().max(256),
-  provides: z.array(z.string()),
-  requires: z.array(z.string()),
-  optional: z.array(z.string()),
-  permissions: z.record(z.string(), z.unknown()),
+  provides: z.array(inlineString),
+  requires: z.array(inlineString),
+  optional: z.array(inlineString),
+  permissions: z.looseObject({
+    fullAccess: z
+      .strictObject({ rawEgress: z.strictObject({ purpose: permissionPurpose }).optional() })
+      .optional(),
+  }),
+  tables: z.array(inlineString).optional(),
   ui: z.array(z.record(z.string(), z.unknown())).optional(),
   config: z.strictObject({ deployment: configFields }),
 });
@@ -472,7 +501,7 @@ const schema = z
       if (
         g.place === "channel-connection" &&
         m.extension !== undefined &&
-        !m.extension.manifest.provides.some((p) => p.startsWith("channel@"))
+        !extensionPointRefs(m.extension.manifest.provides).some((p) => p.startsWith("channel@"))
       ) {
         issue(
           ["setupGuides", i, "place"],
@@ -565,7 +594,9 @@ const schema = z
     const ext = m.extension;
     if (ext === undefined) return;
     const em = ext.manifest;
-    const hasClientPermission = em.permissions.client === true;
+    const hasClientPermission =
+      em.permissions.client === true ||
+      (typeof em.permissions.client === "object" && em.permissions.client !== null);
     if (ext.client !== undefined && !hasClientPermission) {
       issue(["extension", "client"], "extension.client needs permissions.client: true");
     }
@@ -610,11 +641,14 @@ const schema = z
     // rules as defineExtension (with a placeholder setup).
     try {
       defineExtension({
-        ...(em as unknown as ExtensionManifest),
+        ...(em as unknown as ExtensionDefinition),
         config: undefined,
-        migrations: undefined,
+        migrations:
+          em.tables === undefined
+            ? undefined
+            : { path: m.extension?.migrations ?? "", tables: em.tables },
         setup() {},
-      } as unknown as ExtensionManifest);
+      } as unknown as ExtensionDefinition);
     } catch (e) {
       issue(["extension", "manifest"], e instanceof Error ? e.message : String(e));
     }

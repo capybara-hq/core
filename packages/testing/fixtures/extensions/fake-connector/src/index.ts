@@ -73,7 +73,15 @@ const REQUEST_TIMEOUT_MS = 3_600_000;
 const DeploymentConfig = platformOnly(
   z.object({
     /** The auth hint `inspect` reports behind a 401. */
-    inspectAuth: z.enum(["bearer", "api_key"]).default("bearer"),
+    inspectAuth: z
+      .enum(["bearer", "api_key"])
+      .default("bearer")
+      .meta({
+        purpose: {
+          en: "Select the test protocol mode and optional auth inspection behavior.",
+          zh: "选择测试协议模式和可选的身份验证检查行为。",
+        },
+      }),
     /**
      * The connector kind it provides (default `fake`). A deployment that loads no other connector
      * extension can name it `mcp`, so clients that know only the official kinds (the web install
@@ -82,7 +90,13 @@ const DeploymentConfig = platformOnly(
     kind: z
       .string()
       .regex(/^[a-z][a-z0-9-]{0,31}$/)
-      .default("fake"),
+      .default("fake")
+      .meta({
+        purpose: {
+          en: "Select the test protocol mode and optional auth inspection behavior.",
+          zh: "选择测试协议模式和可选的身份验证检查行为。",
+        },
+      }),
   }),
 );
 
@@ -500,7 +514,15 @@ export default defineExtension({
   name: "fake-connector",
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
-  provides: [CONNECTOR_EXTENSION_POINT],
+  provides: [
+    {
+      value: CONNECTOR_EXTENSION_POINT,
+      purpose: {
+        en: "Exercise connector discovery and tool calls against a scripted protocol.",
+        zh: "通过脚本化协议验证连接器发现和工具调用。",
+      },
+    },
+  ],
   config: { deployment: DeploymentConfig },
   setup(ctx) {
     const { inspectAuth, kind } = DeploymentConfig.parse(ctx.config ?? {});

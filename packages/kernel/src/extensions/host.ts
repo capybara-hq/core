@@ -7,11 +7,13 @@ import {
   EXTENSION_POINT_CARDINALITY,
   type ExtensionManifest,
   type ExtensionPointRef,
+  extensionPointRefs,
   type LocalizedName,
   type PluginExtensionSection,
   parseExtensionPoint,
   SDK_VERSION,
   type StaticExtensionManifest,
+  staticPermissionDeclarations,
   type ToolHandler,
   type ToolSpec,
   type ToolWatcher,
@@ -555,14 +557,15 @@ interface InstallCandidate {
  * 闸门放行后导入的真实模块必须与静态清单一致（{@link matchesSection}），两者在依赖解析上等价。
  */
 function manifestOfSection(m: StaticExtensionManifest): ExtensionManifest {
+  const declaration = staticPermissionDeclarations(m);
   return {
     name: m.name,
     version: m.version,
     sdk: m.sdk,
-    provides: m.provides,
-    requires: m.requires,
-    optional: m.optional,
-    permissions: m.permissions,
+    provides: declaration.provides,
+    requires: declaration.requires,
+    optional: declaration.optional,
+    permissions: declaration.permissions,
     ...(m.ui !== undefined && { ui: m.ui }),
     setup() {
       throw new Error(`plugin ${m.name}: static manifest cannot be set up`);
@@ -1417,7 +1420,7 @@ export class ExtensionHost {
       if (losers.has(d.name) || !tiers.has(d.name)) continue;
       wanted.set(d.name, d);
       // 按审阅过的静态清单（不论随后加载成败）
-      for (const cap of d.section.manifest.provides as ExtensionPointRef[]) {
+      for (const cap of extensionPointRefs(d.section.manifest.provides) as ExtensionPointRef[]) {
         installProviders.set(cap, [...(installProviders.get(cap) ?? []), d.name]);
       }
     }

@@ -190,6 +190,34 @@ export class ClientAccess {
   private served(db: KernelSchemaDb) {
     const staleSeconds =
       STALE_RECONCILE_PERIODS * this.config.get().extensionHost.reconcileIntervalSeconds;
+    const declaredComponents = sql`p.section -> 'manifest' -> 'permissions' -> 'ui' -> 'components'`;
+    const approvedComponents = sql`coalesce(s.permissions -> 'permissions' -> 'ui' -> 'components', '[]'::jsonb)`;
+    // The package retains authored declarations. The snapshot approves the component IDs.
+    const componentApproval = sql<boolean>`
+        not exists (
+          select 1 from jsonb_array_elements(
+            case
+              when ${declaredComponents} is null then '[]'::jsonb
+              when jsonb_typeof(${declaredComponents}) = 'array' then ${declaredComponents}
+              else '[null]'::jsonb
+            end
+          ) as declared(entry)
+          where not coalesce(
+            ${approvedComponents} @> case
+              when jsonb_typeof(declared.entry) = 'string'
+                then jsonb_build_array(declared.entry)
+              when jsonb_typeof(declared.entry -> 'value') = 'string'
+                and not (declared.entry ? 'covers')
+                then jsonb_build_array(declared.entry -> 'value')
+              when jsonb_typeof(declared.entry -> 'covers') = 'array'
+                and not (declared.entry ? 'value')
+                and declared.entry -> 'covers' <> '[]'::jsonb
+                then declared.entry -> 'covers'
+            end,
+            false
+          )
+        )
+      `;
     return db
       .selectFrom("extension_installs as i")
       .innerJoin("extension_client_builds as b", "b.plugin", "i.name")
@@ -197,9 +225,7 @@ export class ClientAccess {
       .innerJoin("extension_permission_snapshots as s", "s.plugin", "i.name")
       .where("i.desired_state", "=", "enabled")
       .where(sql<boolean>`s.permissions -> 'permissions' -> 'client' = 'true'::jsonb`)
-      .where(
-        sql<boolean>`coalesce(s.permissions -> 'permissions' -> 'ui' -> 'components', '[]'::jsonb) @> coalesce(p.section -> 'manifest' -> 'permissions' -> 'ui' -> 'components', '[]'::jsonb)`,
-      )
+      .where(componentApproval)
       .where((eb) =>
         eb.exists(
           eb

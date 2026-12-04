@@ -1,4 +1,9 @@
-import { type PluginExtensionSection, SDK_VERSION } from "@capybara-hq/plugin-sdk";
+import {
+  extensionPointRefs,
+  type PluginExtensionSection,
+  SDK_VERSION,
+  staticPermissionDeclarations,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import semver from "semver";
@@ -420,7 +425,8 @@ export class ExtensionAdminOps {
     if (sourceIntent) await restoreSourceIntent(db, name, sourceIntent, actor);
     if (
       leftDisabled !== undefined ||
-      target.section.manifest.permissions?.deviceAccess?.siteAccess !== true
+      staticPermissionDeclarations(target.section.manifest).permissions.deviceAccess?.siteAccess !==
+        true
     ) {
       await revokeSiteGrantsOfExtensionEverywhere(db, name);
     }
@@ -834,7 +840,7 @@ const isDowngrade = (to: string, from: string): boolean =>
 
 /** The extension points a stored package's reviewed manifest provides. */
 function providesOf(section: unknown): string[] {
-  return (section as PluginExtensionSection | null)?.manifest?.provides ?? [];
+  return extensionPointRefs((section as PluginExtensionSection | null)?.manifest?.provides ?? []);
 }
 
 /** The audit detail of an owner's operation. */

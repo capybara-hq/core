@@ -263,7 +263,15 @@ export default defineExtension({
   name: "fake-openapi",
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
-  provides: [CONNECTOR_EXTENSION_POINT],
+  provides: [
+    {
+      value: CONNECTOR_EXTENSION_POINT,
+      purpose: {
+        en: "Exercise OpenAPI connector registration and request handling.",
+        zh: "验证 OpenAPI 连接器注册和请求处理。",
+      },
+    },
+  ],
   setup(ctx) {
     ctx.provide(CONNECTOR_EXTENSION_POINT, createFakeOpenApiConnector(ctx.net));
   },

@@ -166,6 +166,32 @@ async function pluginRejects(entries: Entry[], re: RegExp): Promise<PluginPackag
 }
 
 describe("readExtensionPackage: valid packages", () => {
+  it("preserves inline purposes in the packed manifest and resolves them against canonical keys", async () => {
+    const purpose = { en: "Receive test channel events", zh: "接收测试渠道事件" };
+    const runtime = defineExtension({
+      name: "demo",
+      version: "1.0.0",
+      sdk: "^0.1.0-rc.0",
+      provides: [{ value: "channel@1", purpose }],
+      permissions: { http: [{ method: "POST", path: "/events", access: "public", purpose }] },
+      setup() {},
+    });
+    const extension = section({ manifest: staticManifestOf(runtime) });
+    const pkg = await readExtensionPackage(
+      await tgz(base({ plugin: pluginJson({ extension }) })),
+      OPTS,
+    );
+    const set = permissionSetOfPackage(pkg);
+    expect(pkg.section.manifest.provides).toEqual([{ value: "channel@1", purpose }]);
+    expect(set.purposes).toEqual({
+      "permissions.http.public:POST /events": purpose,
+      "provides:channel@1": purpose,
+    });
+    expect(runtime.permissions?.http).toEqual([
+      { method: "POST", path: "/events", access: "public" },
+    ]);
+  });
+
   it("returns sha256, size, package.json, the file list and the migration SQL", async () => {
     const bytes = await tgz(
       base({
@@ -514,6 +540,17 @@ describe("readPluginPackage", () => {
 });
 
 describe("readExtensionPackage: invalid packages", () => {
+  it("refuses full access before legacy approval can accept the package", async () => {
+    const fullAccess = {
+      rawEgress: { purpose: { en: "Test raw egress", zh: "测试原始网络访问" } },
+    };
+    const extension = section({ manifest: manifest({ permissions: { fullAccess } }) });
+    await rejects(
+      await tgz(base({ plugin: pluginJson({ extension }) })),
+      /permissions\.fullAccess is not yet supported by extension approval/,
+    );
+  });
+
   it("有 postinstall", async () => {
     await rejects(
       await tgz(base({ pkg: pkgJson({ scripts: { postinstall: "node x.js" } }) })),
