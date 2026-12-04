@@ -1,6 +1,7 @@
 # Isolation capacity
 
-**Status:** Draft for design review. Companion to the
+**Status:** Approved. Maintainer decisions of 2026-12-04 recorded under "Maintainer decisions".
+The four recommendations were accepted. Companion to the
 [extension permission model](2026-12-04-extension-permission-model-design.md) (draft PR #1373),
 which makes the isolated tier the default execution realm for every plugin with an isolated
 contract. The [isolation design](2026-12-03-extension-isolation-design.md) keeps the process,
@@ -95,8 +96,8 @@ qualification, which the isolation design already gates separately.
 
 ### Load model
 
-The load model is an explicit assumption so the numbers can be challenged. It is maintainer
-question Q3.
+The load model is an explicit assumption so the numbers can be challenged. The maintainer
+accepted it on 2026-12-04 (D3).
 
 | Quantity | Rule | 1k org | 10k org | 100k org |
 | --- | --- | ---: | ---: | ---: |
@@ -131,7 +132,7 @@ plus four 5k orgs**: 3,600 concurrent streams, 720 tool invocations/s and 240 in
 The reference large deployment then needs about 8 worker replicas for streams (3,600 / 500,
 with 10% headroom), 3 API replicas and 2 gateway replicas.
 
-## 2. Lane model (maintainer decision Q1)
+## 2. Lane model (maintainer decision D1)
 
 A **lane** is one sandboxed process (one container) serving one extension revision. A **lane
 group** is the set of lanes on one replica that may serve a given invocation. The question is
@@ -553,21 +554,24 @@ A SaaS deployment also needs separate storage principals for tenant data written
 org-owned code. The isolation design leaves that out of scope, and it remains a prerequisite
 for any SaaS work.
 
-## Open questions for the maintainer
+## Maintainer decisions, 2026-12-04
 
-1. **Q1 lane model:** hybrid with `auto` (dedicated per org by default, pooled only for
-   platform-scope custodian revisions serving small orgs). Recommended over pure dedicated,
-   which pays a warm floor per org when a deployment has many small orgs, and over pure pooled,
-   which shares process memory by default.
-2. **Q2 placement:** replica-local lane groups with one Engine and guard per node (recommended)
-   versus a separate kernel role that hosts all lanes. The separate role would decouple lane
-   count from replica count, but it adds a network hop, a new internal transport and a change to
-   the gateway's long-connection rule, which the self-hosted shape does not need.
-3. **Q3 targets:** confirm the §1 load model (2% steady and 3% burst concurrent runs, 0.2
-   isolated tool calls per run per second) and the new p99, lane cold-start and cold-wait
-   budgets.
-4. **Q4 gate:** a passing `full` run as a hard gate for #1373 step 4, with `ci` misses staying
-   advisory as ruled.
+All four open questions were resolved by accepting the recommendations.
+
+1. **D1 lane model:** hybrid with `lanes.mode: auto`. Dedicated per-org lane groups by default;
+   pooled groups only for kernel-computed eligible revisions (platform-owned, platform-scope
+   approval, no raw-secret read, no full access) serving orgs whose traffic would not keep a
+   warm lane busy. Org-owned revisions are never pooled (§2).
+2. **D2 placement:** replica-local lane groups with one dedicated Engine and guard per node,
+   shared by the kernel pods on that node (a DaemonSet in Kubernetes). No separate lane-hosting
+   kernel role (§4, §5).
+3. **D3 targets:** the §1 load model (2% steady and 3% burst concurrent runs of members, 0.2
+   isolated tool calls per run per second) and the budgets: added warm p95 ≤ 5 ms and cold-grant
+   p95 ≤ 20 ms, p99 ≤ 10 ms warm and ≤ 40 ms cold, lane cold start p95 ≤ 1.5 s (p99 ≤ 3 s), and
+   at most 0.1% of a hot extension's invocations waiting on a lane cold start (§1).
+4. **D4 gate:** a passing `full` harness run of the reference large deployment (one 100k org plus
+   four 5k orgs) on the release candidate is a hard gate for #1373 step 4. Misses in the `ci`
+   profile stay advisory benchmark alerts, as ruled earlier on 2026-12-04 (§8).
 
 ## AGENTS.md rules touched
 
