@@ -438,6 +438,59 @@ describe("grants as recorded through the catalog", () => {
     expect(orgs.map((r) => r.org_id)).toEqual([orgId]);
   });
 
+  it("binds the orgs of the import requests a confirm answers", async () => {
+    const [orgA, orgB] = [
+      await createOrg(admin, "Requests A"),
+      await createOrg(admin, "Requests B"),
+    ];
+    const v1 = await prepare(await tgz("rr-req", "1.0.0"));
+    const first = await confirm(v1.stagingId, {
+      reviewHash: v1.review.reviewHash,
+      scope: "named",
+      orgs: [orgA],
+      fullAccessAcknowledgement: {
+        reviewHash: v1.permission.hash,
+        realms: v1.permission.acknowledge,
+      },
+    });
+    expect(first.json()).toMatchObject({ grant: { status: "granted" } });
+    // org B's pending import request answered by the next version's staging
+    const v2 = await prepare(await tgz("rr-req", "1.1.0"));
+    await asPlatform("file org B's import request", () =>
+      db
+        .insertInto("catalog_requests")
+        .values({
+          id: crypto.randomUUID(),
+          org_id: orgB,
+          kind: "import",
+          entry_name: "rr-req",
+          entry_version: "1.1.0",
+          stage: "deployment",
+          staging_id: v2.stagingId,
+          requested_by: adminId,
+        })
+        .execute(),
+    );
+    const second = await confirm(v2.stagingId, {
+      reviewHash: v2.review.reviewHash,
+      fullAccessAcknowledgement: {
+        reviewHash: v2.permission.hash,
+        realms: v2.permission.acknowledge,
+      },
+    });
+    expect(second.statusCode, second.body).toBe(201);
+    expect(second.json()).toMatchObject({ grant: { status: "granted" } });
+    const orgs = await asPlatform("read the grant's named orgs", () =>
+      db
+        .selectFrom("extension_revision_grant_orgs")
+        .select("org_id")
+        .where("plugin", "=", "rr-req")
+        .where("version", "=", "1.1.0")
+        .execute(),
+    );
+    expect(orgs.map((r) => r.org_id).sort()).toEqual([orgA, orgB].sort());
+  });
+
   it("reports an item scope widened beyond its grant", async () => {
     await prepareAndGrant("rr-scope", "1.0.0");
     const approvals = k.app.get(ExtensionRevisionApprovals);
