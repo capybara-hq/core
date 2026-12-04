@@ -1,0 +1,466 @@
+// @vitest-environment jsdom
+import type { QueryClient } from "@tanstack/react-query";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { usePendingApprovals } from "../src/components/shell/nav";
+import {
+  HINT_COALESCE_MS,
+  hintKeys,
+  useInvalidationStream,
+} from "../src/components/shell/use-invalidation-stream";
+import { type HintKind, openMeStream, parseHint } from "../src/lib/me-stream";
+import { keys } from "../src/lib/query/keys";
+import { useShellNotifications } from "../src/lib/use-shell-notifications";
+import { json, stubApi } from "./support/api";
+import { pageElement, testQueryClient } from "./support/render";
+
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  readyState = 0;
+  closed = false;
+  private listeners = new Map<string, Set<(e: Event) => void>>();
+
+  constructor(public readonly url: string) {
+    FakeEventSource.instances.push(this);
+  }
+
+  addEventListener(type: string, fn: (e: Event) => void) {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+
+  emit(type: string, data?: unknown) {
+    if (type === "open") this.readyState = 1;
+    const ev =
+      data === undefined
+        ? new Event(type)
+        : new MessageEvent(type, { data: typeof data === "string" ? data : JSON.stringify(data) });
+    for (const fn of this.listeners.get(type) ?? []) fn(ev);
+  }
+
+  /** A transport drop the browser retries (`readyState` CONNECTING). */
+  drop() {
+    this.readyState = 0;
+    this.emit("error");
+  }
+
+  /** The browser gave up (`readyState` CLOSED). */
+  fail() {
+    this.readyState = 2;
+    this.emit("error");
+  }
+
+  close() {
+    this.closed = true;
+    this.readyState = 2;
+  }
+}
+
+const live = () => FakeEventSource.instances.filter((e) => !e.closed);
+const last = () => FakeEventSource.instances.at(-1) as FakeEventSource;
+
+/** Web Locks with exclusive locks granted in request order. */
+class FakeLocks {
+  private held = new Set<string>();
+  private queue: { name: string; grant: () => void }[] = [];
+  request(name: string, opts: { signal?: AbortSignal }, cb: () => Promise<void>): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const entry = {
+        name,
+        grant: () => {
+          void cb().then(() => {
+            this.held.delete(name);
+            resolve();
+            this.next(name);
+          });
+        },
+      };
+      opts.signal?.addEventListener("abort", () => {
+        const i = this.queue.indexOf(entry);
+        if (i < 0) return;
+        this.queue.splice(i, 1);
+        reject(new DOMException("aborted", "AbortError"));
+      });
+      if (this.held.has(name)) this.queue.push(entry);
+      else {
+        this.held.add(name);
+        queueMicrotask(entry.grant);
+      }
+    });
+  }
+  private next(name: string) {
+    const i = this.queue.findIndex((q) => q.name === name);
+    if (i < 0) return;
+    const [entry] = this.queue.splice(i, 1);
+    this.held.add(name);
+    entry?.grant();
+  }
+}
+
+/** BroadcastChannel delivering to the other channels of the same name, never to the sender. */
+class FakeChannel {
+  static all = new Set<FakeChannel>();
+  onmessage: ((e: MessageEvent) => void) | null = null;
+  constructor(public readonly name: string) {
+    FakeChannel.all.add(this);
+  }
+  postMessage(data: unknown) {
+    for (const c of FakeChannel.all)
+      if (c !== this && c.name === this.name)
+        queueMicrotask(() => c.onmessage?.(new MessageEvent("message", { data })));
+  }
+  close() {
+    FakeChannel.all.delete(this);
+  }
+}
+
+function installSharing() {
+  Object.defineProperty(navigator, "locks", { value: new FakeLocks(), configurable: true });
+  vi.stubGlobal("BroadcastChannel", FakeChannel);
+}
+
+/** Lets microtasks (lock grants, channel messages) run. */
+const settle = () =>
+  act(async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  });
+
+const foreground = () => act(() => void window.dispatchEvent(new Event("pageshow")));
+
+const closers: (() => void)[] = [];
+function tab() {
+  const hints: HintKind[] = [];
+  const states: boolean[] = [];
+  const close = openMeStream("o1", {
+    onHint: (k) => hints.push(k),
+    onState: (s) => states.push(s),
+  });
+  closers.push(close);
+  return { hints, states, close };
+}
+
+beforeEach(() => {
+  FakeEventSource.instances = [];
+  FakeChannel.all.clear();
+  vi.stubGlobal("EventSource", FakeEventSource);
+  stubApi({
+    "GET /api/v1/orgs/o1/inbox/count": () => json(200, { count: 0, more: false }),
+    "GET /api/v1/orgs/o1/inbox": () => json(200, { items: [], truncated: false }),
+  });
+});
+
+afterEach(() => {
+  while (closers.length > 0) closers.pop()?.();
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  Reflect.deleteProperty(navigator, "locks");
+});
+
+describe("parseHint", () => {
+  it("accepts exactly a kind-only hint", () => {
+    for (const kind of ["inbox", "requests", "capabilities", "platform-inbox"])
+      expect(parseHint(JSON.stringify({ kind }))).toBe(kind);
+  });
+
+  it("drops a frame with an extra field, a wrong kind or no JSON", () => {
+    expect(parseHint(JSON.stringify({ kind: "inbox", orgId: "o2" }))).toBeUndefined();
+    expect(parseHint(JSON.stringify({ kind: "inbox", count: 3 }))).toBeUndefined();
+    expect(parseHint(JSON.stringify({ kind: "everything" }))).toBeUndefined();
+    expect(parseHint(JSON.stringify({}))).toBeUndefined();
+    expect(parseHint(JSON.stringify([{ kind: "inbox" }]))).toBeUndefined();
+    expect(parseHint("inbox")).toBeUndefined();
+    expect(parseHint(undefined)).toBeUndefined();
+  });
+});
+
+describe("hintKeys", () => {
+  const k = keys.org("o1");
+  const d = keys.deployment();
+  it("maps each kind to the spec §3 key set", () => {
+    expect(hintKeys("o1", "inbox")).toEqual([k.inbox(), k.inboxCount()]);
+    expect(new Set(hintKeys("o1", "requests"))).toEqual(
+      new Set([
+        k.inbox(),
+        k.inboxCount(),
+        k.catalog(),
+        k.componentsAll(),
+        k.connectors(),
+        k.models(),
+        k.modelsCatalog(),
+        k.agentTemplates(),
+      ]),
+    );
+    expect(new Set(hintKeys("o1", "capabilities"))).toEqual(
+      new Set([
+        k.catalog(),
+        k.componentsAll(),
+        k.connectors(),
+        k.models(),
+        k.modelsCatalog(),
+        k.agentTemplates(),
+        k.orgExtensions(),
+      ]),
+    );
+    expect(hintKeys("o1", "platform-inbox")).toEqual([
+      d.adminInbox(),
+      d.adminInboxCount(),
+      d.catalogRequests(),
+    ]);
+  });
+});
+
+/** Renders `hook` under a fresh query client (per-tab fallback: no Web Locks in jsdom). */
+function mount<T>(hook: () => T) {
+  const qc = testQueryClient();
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    pageElement(createElement("div", null, children), { client: qc });
+  const r = renderHook(hook, { wrapper });
+  return { qc, ...r };
+}
+
+/** The query keys `invalidateQueries` was called with, as JSON, sorted. */
+function invalidated(spy: { mock: { calls: unknown[][] } }): string[] {
+  return spy.mock.calls.map((c) => JSON.stringify((c[0] as { queryKey: unknown }).queryKey)).sort();
+}
+const keysJson = (kinds: HintKind[]) =>
+  [...new Set(kinds.flatMap((kind) => hintKeys("o1", kind).map((x) => JSON.stringify(x))))].sort();
+
+function spyInvalidate(qc: QueryClient) {
+  return vi.spyOn(qc, "invalidateQueries");
+}
+
+describe("useInvalidationStream", () => {
+  it("opens the org's stream through the proxy and reports connected", () => {
+    const { result } = mount(() => useInvalidationStream("o1"));
+    expect(live()).toHaveLength(1);
+    expect(last().url).toBe("/api/v1/orgs/o1/me/stream");
+    expect(result.current.connected).toBe(false);
+    act(() => last().emit("open"));
+    expect(result.current.connected).toBe(true);
+  });
+
+  it("coalesces a burst of hints into one invalidation of their keys", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { qc } = mount(() => useInvalidationStream("o1"));
+    act(() => last().emit("open"));
+    const spy = spyInvalidate(qc);
+    act(() => {
+      last().emit("hint", { kind: "inbox" });
+      last().emit("hint", { kind: "inbox" });
+      last().emit("hint", { kind: "capabilities" });
+    });
+    expect(spy).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(HINT_COALESCE_MS));
+    expect(invalidated(spy)).toEqual(keysJson(["inbox", "capabilities"]));
+    // each key once
+    expect(spy).toHaveBeenCalledTimes(keysJson(["inbox", "capabilities"]).length);
+  });
+
+  it("each kind invalidates exactly its keys", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { qc } = mount(() => useInvalidationStream("o1"));
+    act(() => last().emit("open"));
+    for (const kind of ["inbox", "requests", "capabilities", "platform-inbox"] as const) {
+      const spy = spyInvalidate(qc);
+      act(() => last().emit("hint", { kind }));
+      act(() => vi.advanceTimersByTime(HINT_COALESCE_MS));
+      expect(invalidated(spy), kind).toEqual(keysJson([kind]));
+      spy.mockRestore();
+    }
+  });
+
+  it("drops a hint frame with an extra field", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { qc } = mount(() => useInvalidationStream("o1"));
+    act(() => last().emit("open"));
+    const spy = spyInvalidate(qc);
+    act(() => last().emit("hint", { kind: "inbox", orgId: "o2" }));
+    act(() => vi.advanceTimersByTime(HINT_COALESCE_MS * 2));
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("refetches only the stale live keys on the first open, every live key on a reconnect", () => {
+    const { qc, result } = mount(() => useInvalidationStream("o1"));
+    const spy = spyInvalidate(qc);
+    const refetch = vi.spyOn(qc, "refetchQueries");
+    act(() => last().emit("open"));
+    expect(spy).not.toHaveBeenCalled();
+    expect(refetch.mock.calls.every((c) => (c[0] as { stale?: boolean }).stale === true)).toBe(
+      true,
+    );
+    // a transport drop: the browser retries, polling resumes meanwhile
+    act(() => last().drop());
+    expect(result.current.connected).toBe(false);
+    expect(live()).toHaveLength(1);
+    act(() => last().emit("open"));
+    expect(result.current.connected).toBe(true);
+    expect(invalidated(spy)).toEqual(
+      keysJson(["inbox", "requests", "capabilities", "platform-inbox"]),
+    );
+  });
+
+  it("a superseded stream stays down until the next foreground, then reopens and refetches", () => {
+    const { qc, result } = mount(() => useInvalidationStream("o1"));
+    act(() => last().emit("open"));
+    const first = last();
+    act(() => first.emit("closed", { reason: "superseded" }));
+    expect(first.closed).toBe(true);
+    expect(result.current.connected).toBe(false);
+    expect(live()).toHaveLength(0);
+    const spy = spyInvalidate(qc);
+    foreground();
+    expect(live()).toHaveLength(1);
+    expect(last()).not.toBe(first);
+    act(() => last().emit("open"));
+    expect(result.current.connected).toBe(true);
+    expect(invalidated(spy)).toEqual(
+      keysJson(["inbox", "requests", "capabilities", "platform-inbox"]),
+    );
+  });
+
+  it("a foreground leaves an open stream as it is", () => {
+    mount(() => useInvalidationStream("o1"));
+    act(() => last().emit("open"));
+    foreground();
+    expect(FakeEventSource.instances).toHaveLength(1);
+  });
+
+  // any error frame is terminal, whatever its code (a removed member's is auth.session_revoked)
+  it.each(["auth.session_revoked", "org.not_found", "internal", undefined])(
+    "an error frame (%s) ends the stream with no reconnect",
+    (code) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { result } = mount(() => useInvalidationStream("o1"));
+      act(() => last().emit("open"));
+      act(() => last().emit("error", code === undefined ? "not json" : { code }));
+      expect(last().closed).toBe(true);
+      expect(result.current.connected).toBe(false);
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(live()).toHaveLength(0);
+      expect(FakeEventSource.instances).toHaveLength(1);
+    },
+  );
+
+  it("closes the stream on unmount", () => {
+    const { unmount } = mount(() => useInvalidationStream("o1"));
+    unmount();
+    expect(live()).toHaveLength(0);
+  });
+});
+
+describe("polling while connected", () => {
+  const intervalOf = (qc: QueryClient, queryKey: readonly unknown[]) =>
+    qc.getQueryCache().find({ queryKey })?.observers[0]?.options.refetchInterval;
+
+  it("the nav's inbox count and the desktop inbox poll pause while connected and resume on a drop", () => {
+    const { qc } = mount(() => {
+      const { connected } = useInvalidationStream("o1");
+      usePendingApprovals("o1", connected);
+      useShellNotifications("o1", connected);
+      return connected;
+    });
+    const count = keys.org("o1").inboxCount();
+    const inbox = keys.org("o1").inbox();
+    expect(intervalOf(qc, count)).toBe(30_000);
+    expect(intervalOf(qc, inbox)).toBe(30_000);
+    act(() => last().emit("open"));
+    expect(intervalOf(qc, count)).toBe(false);
+    expect(intervalOf(qc, inbox)).toBe(false);
+    act(() => last().fail());
+    expect(intervalOf(qc, count)).toBe(30_000);
+    expect(intervalOf(qc, inbox)).toBe(30_000);
+  });
+});
+
+describe("one stream per browser per org", () => {
+  it("the lock holder opens the stream and relays its state and hints to the other tab", async () => {
+    installSharing();
+    const a = tab();
+    const b = tab();
+    await settle();
+    expect(FakeEventSource.instances).toHaveLength(1);
+    act(() => last().emit("open"));
+    await settle();
+    expect(a.states.at(-1)).toBe(true);
+    expect(b.states.at(-1)).toBe(true);
+    act(() => last().emit("hint", { kind: "requests" }));
+    await settle();
+    expect(a.hints).toEqual(["requests"]);
+    expect(b.hints).toEqual(["requests"]);
+  });
+
+  it("another tab takes over when the holder goes away", async () => {
+    installSharing();
+    const a = tab();
+    const b = tab();
+    await settle();
+    const first = last();
+    act(() => first.emit("open"));
+    await settle();
+    a.close();
+    await settle();
+    expect(first.closed).toBe(true);
+    expect(live()).toHaveLength(1);
+    expect(last()).not.toBe(first);
+    // the follower saw the holder go down, then opens its own
+    expect(b.states.at(-1)).toBe(false);
+    act(() => last().emit("open"));
+    await settle();
+    expect(b.states.at(-1)).toBe(true);
+    act(() => last().emit("hint", { kind: "inbox" }));
+    expect(b.hints).toEqual(["inbox"]);
+  });
+
+  it("a follower's foreground reopens the holder's superseded stream", async () => {
+    installSharing();
+    tab();
+    tab();
+    await settle();
+    act(() => last().emit("closed", { reason: "superseded" }));
+    await settle();
+    expect(live()).toHaveLength(0);
+    // a follower in another window sends its foreground over the channel (here both tabs share
+    // one window, so the message is posted as that follower would)
+    const follower = new FakeChannel("cap-me-stream-o1");
+    follower.postMessage({ t: "foreground" });
+    await settle();
+    expect(live()).toHaveLength(1);
+    follower.close();
+  });
+
+  it("a relayed message that is not a known hint is dropped", async () => {
+    installSharing();
+    tab();
+    const follower = tab();
+    await settle();
+    const other = new FakeChannel("cap-me-stream-o1");
+    other.postMessage({ t: "hint", kind: "everything" });
+    other.postMessage({ t: "hint", kind: "inbox", orgId: "o2" });
+    other.postMessage({ t: "state", open: "yes" });
+    await settle();
+    expect(follower.hints).toEqual(["inbox"]);
+    expect(follower.states.includes("yes" as unknown as boolean)).toBe(false);
+    other.close();
+  });
+
+  it("falls back to a stream per tab without Web Locks", () => {
+    vi.stubGlobal("BroadcastChannel", FakeChannel);
+    tab();
+    tab();
+    expect(live()).toHaveLength(2);
+  });
+
+  it("falls back to a stream per tab without BroadcastChannel", () => {
+    Object.defineProperty(navigator, "locks", { value: new FakeLocks(), configurable: true });
+    vi.stubGlobal("BroadcastChannel", undefined);
+    tab();
+    tab();
+    expect(live()).toHaveLength(2);
+  });
+});

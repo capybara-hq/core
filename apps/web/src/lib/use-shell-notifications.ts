@@ -7,7 +7,10 @@ import { type InboxItem, isShowable } from "./inbox";
 import { inboxQuery } from "./query/inbox";
 import { useNotifyCapability } from "./shell";
 
-/** How often the inbox is read while the shell can notify (also while the window is hidden). */
+/**
+ * How often the inbox is read while the shell can notify (also while the window is hidden) and the
+ * account invalidation stream is down.
+ */
 const INBOX_POLL_MS = 30_000;
 const SEEN_KEY = "capybara.shell.notified";
 /** More fresh items than this in one read collapse into a single notification. */
@@ -47,15 +50,16 @@ function writeSeen(orgId: string, seen: Set<string>): void {
  * once per item id, only while the window is hidden (a visible window shows it itself). The first
  * read only records what already waits. Without `notify@1` nothing is read or called. Mounted once
  * in the workspace frame; `notify` runs from an effect, which is fine because it asks for no
- * confirmation.
+ * confirmation. While `live` (the account invalidation stream is open) the poll pauses: the
+ * stream's `inbox` hints invalidate the inbox, which this active query then reads again.
  */
-export function useShellNotifications(orgId: string): void {
+export function useShellNotifications(orgId: string, live = false): void {
   const cap = useNotifyCapability();
   const t = useTranslations("shellNotify");
   const q = useQuery({
     ...inboxQuery(orgId),
     enabled: cap !== undefined,
-    refetchInterval: INBOX_POLL_MS,
+    refetchInterval: live ? false : INBOX_POLL_MS,
     refetchIntervalInBackground: true,
   });
   const items = q.data?.items;

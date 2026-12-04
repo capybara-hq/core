@@ -94,6 +94,7 @@ import {
   setupRouteOf,
   useSetupSteps,
 } from "./setup";
+import { useInvalidationStream } from "./use-invalidation-stream";
 import { useOnboardingAssist } from "./use-onboarding-assist";
 
 /** The local time zone, e.g. `UTC+8`, `UTC-3:30` (the account menu's foot, layered shell §6). */
@@ -293,6 +294,8 @@ type Sections = {
   recent: DrawerRecent;
   pending: { count: number; more: boolean; refresh(): void };
   extensions: ExtensionNavItem[];
+  /** The account invalidation stream is open: the inbox counts' 30 s polls pause. */
+  live: boolean;
 };
 
 /** The frame of an account with a current org: readiness and the sidebar sections. */
@@ -322,10 +325,12 @@ function OrgFrame({
     toast.error(e instanceof NoCurrentOrgError ? t("shell.noCurrentOrg") : errorMessage(e));
   const conversations = useConversationGroups(orgId, pathname, { onError: onSectionError });
   const recent = useDrawerRecent(orgId, pathname, { onError: onSectionError });
-  const pending = usePendingApprovals(orgId);
+  // inbox, request and capability hints of the account (one stream per browser per org)
+  const { connected: live } = useInvalidationStream(orgId);
+  const pending = usePendingApprovals(orgId, live);
   const extensions = useExtensions(orgId, locale);
   // native notifications for new inbox items, in the desktop shell only
-  useShellNotifications(orgId);
+  useShellNotifications(orgId, live);
   // Persistent sections never remount, so `refetchOnMount` never fires for them: each path change
   // refetches their stale queries (fresh ones stay as they are). A read already in flight (the
   // poll's) is reused, not cancelled and sent again.
@@ -341,7 +346,7 @@ function OrgFrame({
       me={me}
       org={org}
       readiness={readiness}
-      sections={{ conversations, recent, pending, extensions }}
+      sections={{ conversations, recent, pending, extensions, live }}
       version={version}
     >
       {children}
@@ -430,7 +435,7 @@ function ShellFrame({
   const adminPages = useAdminExtensionPages(adminContext);
   const adminGroups = useAdminGroups(
     {
-      inbox: useAdminInboxCount(adminContext),
+      inbox: useAdminInboxCount(adminContext, sections?.live ?? false),
       plugins: usePluginPendingCount(adminContext),
     },
     adminPages,

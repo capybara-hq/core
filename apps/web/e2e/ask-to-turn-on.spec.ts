@@ -7,7 +7,9 @@ import { signIn } from "./support/sign-in";
 /**
  * "Ask to turn on" from the model picker (org-usable spec "Members and guests"): a member sees a
  * model the org turned off as an unavailable row, asks for it, sees the pending state; an org admin
- * approves it in the inbox; the member's picker, read again as it opens, offers the model.
+ * approves it in the inbox in another browser context; the member's picker, still open, offers the
+ * model without a reopen or a reload (the account invalidation stream's `requests` and
+ * `capabilities` hints, spec 2026-12-04 §8).
  */
 
 const zh = JSON.parse(
@@ -80,12 +82,11 @@ test("member asks to turn on an off model -> the admin approves in the inbox -> 
       await row.click();
       await expect(member.getByText(zh.enableAsk.pending).first()).toBeVisible();
 
-      // 2. opened again: the request is with the admins, the row has no ask
+      // 2. opened again: the request is with the admins, the row has no ask; the picker stays open
       menu = await openModelPicker(member);
       const sent = menu.getByRole("menuitem", { name: `${MODEL} · ${zh.enableAsk.pending}` });
       await expect(sent).toContainText(zh.enableAsk.pending);
       await expect(sent).toHaveAttribute("data-disabled", "");
-      await member.keyboard.press("Escape");
 
       // 3. the admin approves the request from the inbox
       await page.goto("/inbox");
@@ -94,8 +95,8 @@ test("member asks to turn on an off model -> the admin approves in the inbox -> 
       await page.getByRole("button", { name: zh.catalog.inbox.approve, exact: true }).click();
       await expect(list.getByText(MODEL)).toHaveCount(0);
 
-      // 4. the member's picker reads the list again as it opens: the model is a choice now
-      menu = await openModelPicker(member);
+      // 4. the member's open picker updates live: the model is a choice now, with no reopen and no
+      // reload (the models read has no poll, so only the stream's hint refreshes it in time)
       await expect(menu.getByRole("menuitemradio", { name: MODEL })).toBeVisible();
       await expect(menu.getByRole("menuitem", { name: new RegExp(MODEL) })).toHaveCount(0);
     } finally {
