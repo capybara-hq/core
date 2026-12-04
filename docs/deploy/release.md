@@ -310,10 +310,6 @@ when the enforcing release ships.
   Use `capybara bootstrap review --print-review` for the deployment's exact
   `bootstrap.approvedReviews` entry. An operator who deliberately configures that hash records
   consent as **operator (config)** in audit. Shipped pins provide content and review inputs.
-- Set the same platform-only `deployment.profile` on every serving role and in preflight.
-  Before accepting executable org plugins in SaaS, verify the supervisor and dedicated per-org
-  lanes. Org code cannot get full access or fall back if isolation is unavailable. Only the
-  super admin can approve full access at platform scope in SaaS.
 - Verify the supervisor before moving traffic to isolated revisions. A deliberately
   non-isolated host needs a grant covering `host.no-isolation` for each in-process revision.
   A configured but failing supervisor fails closed. Drain to isolation and retire the host

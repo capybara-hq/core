@@ -65,9 +65,7 @@ source-based execution selection. Every revision follows the same purpose-backed
 review. An isolation-compatible capability always runs through isolation. A server or browser
 capability beyond that contract requires explicit, audited full access for the applicable realm
 and exact revision. A host configured without isolation needs explicit approval of the kernel's
-`host.no-isolation` reason. The target SaaS profile allows that grant only for platform
-revisions explicitly approved by the super admin. SaaS org-provided code requires working
-isolation and dedicated per-org processes. A configured but failing supervisor fails closed. Once the supervisor
+`host.no-isolation` reason. A configured but failing supervisor fails closed. Once the supervisor
 can serve the revision, drain to isolation and retire the host exception. Publisher proof is
 review evidence. It can substantiate grant continuity for the same publisher, with additional
 realm and forcing-key checks for full access. The operator confirms the exact bootstrap batch

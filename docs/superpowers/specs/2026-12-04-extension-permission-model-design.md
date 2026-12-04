@@ -6,10 +6,11 @@ including the removal of runtime plugin consent prompts.
 
 ## Purpose and boundary
 
-Every plugin, including official packages and bootstrap pins, declares the kernel capabilities
-it uses and the purpose of each permission. An admin approves the declarations in the existing
-import or upgrade review. The kernel owns the protected resource, supplies its verified context
-and enforces the reviewed grant. A plugin implements the behavior behind that boundary.
+The rollout targets private, self-hosted enterprise deployments. Every plugin, including
+official packages and bootstrap pins, declares the kernel capabilities it uses and the purpose
+of each permission. An admin approves the declarations in the existing import or upgrade review.
+The kernel owns the protected resource, supplies its verified context and enforces the reviewed
+grant. A plugin implements the behavior behind that boundary.
 
 Use the Linux supervisor whenever the kernel has an isolated contract for the declared server
 capabilities. Run an unsupported capability in the applicable privileged realm only after
@@ -55,45 +56,14 @@ When the supervisor becomes available, fence and drain an in-process generation 
 If another forcing key still applies, remove the host reason and keep only the reviewed exception
 needed for that capability. A later loss of isolation does not restore a retired approval.
 
-## Deployment profiles
+## Future profile: SaaS
 
-Set the platform-only kernel setting `deployment.profile` to `self-hosted` (default) or
-`saas` (`CAPYBARA_DEPLOYMENT__PROFILE`). All serving roles use the same profile. This is a
-restart-bound setting. The release preflight compares it with the active deployment profile
-and reports incompatible grants. Fence and drain the old generation before switching profiles.
-Bind approvals to the profile and recheck realm and lane eligibility before activating any
-revision in the new profile. Mixed-profile replicas fail closed.
-
-| Profile | Full access | Isolated execution |
-| --- | --- | --- |
-| `self-hosted` | The super admin can approve an exact platform revision for a realm and its forcing keys, including `host.no-isolation`. | Use the supervisor where the isolated contract fits. Keep the selected lane model and org fences. Org uploads remain declarative-only. |
-| `saas` | Only a revision owned by the platform and explicitly approved at platform scope by the super admin may run with full access. Org-provided or org-owned code is ineligible in every realm, including in-page UI and unsandboxed device code. | Executable org-provided or org-owned plugins require a working supervisor and isolated forms for all executable capabilities. The kernel refuses activation or execution when either is missing. Only platform-owned, platform-approved code is eligible for a shared process pool. |
-
-In SaaS, treat a plugin as org-provided or org-owned if the kernel's catalog ownership or
-artifact registration says so, including an org upload or an org-owned registration that points
-to identical platform bytes. The manifest, publisher, package digest, org sharing and a super
-admin's action on an org record cannot change its classification. An org admin may approve the
-isolated artifact for the owning org. Keep its grant and executable registration within that
-org. An org approval or switch cannot consume another org's grant or confer platform authority.
-
-A SaaS org-provided revision runs in dedicated per-org lanes. Key process admission by the
-trusted org, revision, role and mode. A process and its handles never move to a second org,
-including for registration, setup and migration. Scope database access to that org's data
-even when another org approved the same artifact. Use static validation or an org-bound lane for
-those operations. A method table's deployment lane applies to platform revisions only. An
-org-provided plugin can use that method only with an org-bound adapter. If the method
-intrinsically holds deployment-wide authority, its registration stays platform-only. A shared
-pool for eligible platform code still binds every call, credential, data handle and limit to
-its verified scope. The capacity design owns pool sizing, the idle policy and per-org
-resource budgets, while this profile determines eligibility for pooling.
-
-For a SaaS org review, show the owning org, isolated profile, dedicated process boundary and
-any supervisor or unsupported capability blocker. Offer no full-access control. Enforce the
-same decision in review, activation, registration and dispatch, including on upgrades and
-rollback. Treat loss of the required supervisor as an isolation health fault and refuse those
-calls, including calls with a previously warm grant. `host.no-isolation` is never an exception
-for SaaS org code. Continue to fail required policy closed and keep unrelated serving paths
-available.
+A future SaaS deployment would limit full access to exact revisions approved at platform scope
+by the super admin. Org-provided and org-owned code would always require a working isolation
+supervisor and dedicated per-org processes, including during registration and setup. Only
+platform-approved code could be eligible for pooling. Keep approval scope and approver authority
+on each revision grant so a future admission policy can distinguish platform authority from an
+org grant.
 
 ## Permission vocabulary and purpose
 
@@ -132,9 +102,8 @@ ceilings apply to narrower grants.
    artifact digest. Derive the canonical permission surface, risk and inherent access, target
    org scope, and the execution decision from the versioned capability catalog. Bind `reviewHash`
    to the artifact identity, complete permission and purpose display, previous approval and diff,
-   chosen org scope, approval authority and owner, deployment profile, risk contract version,
-   provenance evidence and execution realms. If these inputs change before confirmation,
-   generate a new review.
+   chosen org scope, required approver authority, risk contract version, provenance evidence
+   and execution realms. If these inputs change before confirmation, generate a new review.
 2. **Confirm.** Show package identity, version, digest, source and publisher evidence at the top.
    For isolated code explain the process, DB namespace and allowed destinations. For full access
    show a prominent warning before the permissions list and above the confirm action. Name the
@@ -146,9 +115,8 @@ ceilings apply to narrower grants.
    prepare/confirm and requires an explicit full-access acknowledgement.
 3. **Bind.** A super admin approves platform revisions and their maximum org scope, including
    full access. Org admins control enablement within that ceiling through the existing org
-   workflow. SaaS org-owned executable registrations follow the isolated org review above.
-   Bind package name, version, SHA-512, profile and approval scope to each approval and each
-   normalized permission row, regardless of import source. The org page shows a read-only disclosure when
+   workflow. Org uploads remain declarative-only. Bind package name, version and SHA-512 to
+   the approval regardless of import source. The org page shows a read-only disclosure when
    an org admin enables an optional full-access plugin, with its realm, reason, approved revision
    and audit history. Enablement adds no confirmation. Register routes, callbacks and providers
    only after the committed revision grant is visible to the replica.
@@ -157,7 +125,7 @@ ceilings apply to narrower grants.
    revision can serve while the candidate waits, subject to existing revocation and policy
    rules. Ordinary continuity requires the same verified publisher as the live prior approval
    and a subset of the approved scope and keys with identical purposes for the retained keys.
-   Continuity requires the same profile, catalog ownership and approval authority.
+   Continuity carries forward the prior grant's approver authority and cannot widen its scope.
    Full access can continue under the ordinary continuity checks when the realm is unchanged
    and every forcing key was covered by the prior approval for that realm. Persist a new
    digest-bound grant for the candidate and record `extension.full_access_continued` when
@@ -173,24 +141,23 @@ ceilings apply to narrower grants.
    An actual byte-integrity mismatch always refuses the artifact.
 
 Publisher evidence can verify update continuity for a grant an admin already gave. Publisher
-identity by itself confers no permission or execution authority. In self-hosted development
-only, `extensionPermissions.autoApprove` may grant declared full access. SaaS full-access
-grants require a platform super admin approval. Show a prominent startup
+identity by itself confers no permission or execution authority. Outside production,
+`extensionPermissions.autoApprove` may grant declared full access. Show a prominent startup
 banner naming the approved revisions and realms, and audit each grant with source `auto`.
 Refuse the setting in official images, identified by a build-time marker, and with
 `NODE_ENV=production`. Changing the environment cannot remove an official image's restriction.
 
 ### Revision grants and enforcement cutover
 
-Store approval and revocation in `extension_revision_grants`. Scope the revision identity
-`(plugin, version, sha512)` by `deployment_profile` and `approval_scope`. The latter identifies
-platform authority or the owning org. Include that scope on each normalized permission row
-and make it part of the unique grant key, so the same bytes can have independent grants.
-Other columns include `keys`, `purposes_digest`, `realms`, `review_hash`, `state`,
-`approved_by` and `approved_at`. Persist the canonical bilingual purpose rows and
-scope on the grant, together with the verified publisher identity, forcing keys for each
-realm and source needed for continuity and audit. Canonically encode keys and retained
-strings for hashing. The digest binds the reviewed display. The stored per-key rows support
+Store approval and revocation in `extension_revision_grants`. Its key is
+`(plugin, version, sha512)`. Columns include `keys`, `purposes_digest`, `realms`, `review_hash`,
+`state`, `approved_by`, `approved_at`, `approval_scope` and `approver_authority`. Record the
+maximum approved org scope, the actor and the authority exercised at approval. For example,
+a super admin grant records platform authority and an operator preseed or development
+auto-approval records its own source and authority. Persist the canonical bilingual purpose
+rows, verified publisher identity and forcing keys for each realm for continuity and audit.
+Canonically encode keys and retained strings for hashing. The digest binds the reviewed display.
+The stored per-key rows support
 subset comparisons when a revision removes keys. Grant states are approved, partially revoked,
 revoked and retired. Partial revocation records disabled keys without changing the historical
 reviewed rows.
@@ -199,7 +166,7 @@ On `extension_installs`, keep `approved_revision` and `candidate_revision` refer
 package identities. A candidate can exist without a grant. `planApprovals` resolves each
 revision against its own live grant and removes `isOlder`. Continuity creates a new grant
 and audit event transactionally before promotion. On permitted rollback, recheck the selected
-revision's own grant, enablement, deployment profile and current host boundary.
+revision's own grant, enablement and current host boundary.
 
 The enforcing migration marks legacy snapshot rows unusable. Archive their audit history
 and remove them from the approval relation visible to old binaries. Fence the old write path
@@ -221,16 +188,13 @@ Inventory reports their installed source, digest and affected provider or policy
 
 Approval exchanges the exact batch review hash for the individual revision grants in one
 transaction. The hash covers the exact ordered batch and per-revision review inputs,
-including extra-manifest pins, deployment profile, host reasons, permission/purpose rows and realms. Reject stale
+including extra-manifest pins, host reasons, permission/purpose rows and realms. Reject stale
 hashes. `capybara bootstrap review --print-review` prints the hash and a
 `bootstrap.approvedReviews` entry an operator can explicitly preseed. Release notes publish
 the hashes and config entries for the reviewed shipped batches and matching host profiles.
 Recompute for a local deployment with differing inputs. Using a preseeded hash is audited as
 **operator (config)** with the same per-revision decisions. A hash printed in release notes
-only becomes consent after the operator records it in deployment config. SaaS preseeded
-hashes can grant isolated or declarative permissions. The platform super admin must explicitly
-approve a SaaS bootstrap batch granting full access, including during first-start CLI init.
-A snapshot source of
+only becomes consent after the operator records it in deployment config. A snapshot source of
 `bootstrap` identifies the approval path and carries no built-in endorsement.
 
 The start gate refuses a missing required approval before serving. Show the exact batch hash
@@ -725,7 +689,6 @@ This is dependency order for design review. Implementation planning follows appr
 | 3 | Brokered egress upgrades and secret references, declared HTTP routes and embeds. | Validate long-lived Slack/Lark connections with gateway ownership. Move HTTP and embed surfaces in Browser, board/counter and file preview. Move connector MCP/OpenAPI and search providers as their egress paths qualify. |
 | 4 | Device controls and dial-in, fail-closed policy RPC, model and channel streams. | Move Device Local controls and channel gateways, migrate model SDK transports off global fetch including platform endpoints, and compare matched deadlines, first delta, throughput and cancellation. |
 | 5 | Remote client rendering, full device-provider streams and storage provider startup. | Move Collab, Memory and Local Agents client bundles where the bridge fits, then Docker/E2B engine operations. Move Object Store S3 with a startup and recovery proof before switching the required pin. |
-| Profile gate | Stage profile-aware grants and review first. Enable SaaS org code only after dedicated org process admission, scope enforcement and tenant resource budgets pass. | Test two unrelated orgs with identical artifact bytes and separate processes, grants and teardown, including registration and setup. Verify that a SaaS org revision cannot get full access or run without the supervisor, and that only a platform-approved platform revision can enter a shared pool. |
 | Parallel | Supervisor availability and release gates. | Use the released runtime and restricted Engine proxy, improve supported host coverage, and keep unsupported deployments and affected providers visible in rollout inventory. [Host coverage](https://github.com/capybara-hq/core/issues/1347) |
 
 Make the vocabulary, generated schemas and guards available from core's SDK and tooling first.
@@ -782,18 +745,14 @@ roadmap.
   sandbox” rule with purpose-backed revision enforcement. Require isolation or a reviewed
   full-access realm and reason. Replace builtin trust inherited from core with an explicit
   bootstrap grant, and state the required/builtin and optional failure rules. Keep reviewed
-  migration contracts, dedicated DB boundaries and fail-closed policy. In SaaS only super-admin
-  platform grants may authorize full access. Isolate SaaS org-provided code in dedicated per-org
-  processes and reserve pool eligibility for platform-approved platform revisions.
+  migration contracts, dedicated DB boundaries and fail-closed policy.
 - **Multi-replica discipline**, require post-commit local fencing, replica notification and a
-  five-second bound for stale kernel authority with a missed notification. Fence replicas
-  using a different deployment profile.
+  five-second bound for stale kernel authority with a missed notification.
 - **Config**, keep invalid extension values in config health and require static declarative schemas
-  for isolated admission. Add restart-bound, platform-only `deployment.profile` with
-  `self-hosted` and `saas` profiles. Keep configuration and credential custody in the kernel.
+  for isolated admission. Keep configuration and credential custody as kernel responsibilities.
 - **Plugins and the catalog**, bind import/upgrade review to canonical purposes, provenance, scope
-  and execution. Keep self-hosted org uploads declarative-only. Before SaaS enables executable
-  org uploads, bind each review and permission to the owning org and isolated execution.
+  and execution. Record approval scope and approver authority on revision grants. Keep org
+  uploads declarative-only.
 - **Platform tool**, apply parity to new kernel inventory, review, approval and revocation routes.
   Return the review handoff card and record the human security consent exclusion for approval.
   Plugin-defined routes are outside this parity surface.
