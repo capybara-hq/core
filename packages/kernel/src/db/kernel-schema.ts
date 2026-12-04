@@ -1796,6 +1796,14 @@ export interface ExtensionDeploymentConfigsTable {
   updated_at: Ts;
 }
 
+/** The deployment grant epoch (migration 0234): one row, advanced by triggers at commit. */
+export interface ExtensionGrantEpochTable {
+  id: Generated<number>;
+  /** bigint; pg returns it as a string. */
+  epoch: Generated<string>;
+  changed_at: Generated<Date>;
+}
+
 export interface ExtensionReplicaStatusTable {
   replica_id: string;
   plugin: string;
@@ -2482,6 +2490,7 @@ export interface KernelDatabase {
   extension_blobs: ExtensionBlobsTable;
   extension_installs: ExtensionInstallsTable;
   extension_replica_status: ExtensionReplicaStatusTable;
+  extension_grant_epoch: ExtensionGrantEpochTable;
   extension_name_owners: ExtensionNameOwnersTable;
   extension_deployment_configs: ExtensionDeploymentConfigsTable;
   catalog_items: CatalogItemsTable;

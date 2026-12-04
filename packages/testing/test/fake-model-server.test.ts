@@ -26,6 +26,30 @@ describe("startFakeModelServer", () => {
     expect(s.requests[0]?.body).toEqual({ hello: "world" });
     expect(s.requests[0]?.headers["x-test"]).toBe("y");
   });
+  it("paces events one per intervalMs and ends after the last one", async () => {
+    const s = await startFakeModelServer(() => ({
+      status: 200,
+      sse: [{ data: "1" }, { data: "2" }, { data: "3" }],
+      intervalMs: 20,
+    }));
+    stop = s.stop;
+    const res = await fetch(`${s.url}/stream`, { method: "POST", body: "{}" });
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error("no body");
+    const decoder = new TextDecoder();
+    const arrivals: number[] = [];
+    let text = "";
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      text += decoder.decode(next.value);
+      arrivals.push(performance.now());
+    }
+    expect(text).toBe("data: 1\n\ndata: 2\n\ndata: 3\n\n");
+    // Paced writes arrive as separate chunks spread over at least two intervals.
+    expect(arrivals.length).toBe(3);
+    expect((arrivals.at(-1) ?? 0) - (arrivals[0] ?? 0)).toBeGreaterThanOrEqual(30);
+  });
   it("answers 500 when routes throws", async () => {
     const s = await startFakeModelServer(() => {
       throw new Error("boom");

@@ -1,5 +1,13 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.171
+
+### Patch Changes
+
+- 2055338: The web app refreshes the inbox, requests and capability pickers from the account invalidation
+  stream (one stream per browser per org, shared between tabs through Web Locks and a
+  BroadcastChannel), and pauses the 30 s inbox polls while it is connected.
+
 ## 0.1.0-rc.170
 
 No changes in this release.

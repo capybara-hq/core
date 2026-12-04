@@ -1,0 +1,606 @@
+# Isolation capacity
+
+**Status:** Approved. Maintainer decisions of 2026-12-04 recorded under "Maintainer decisions".
+The four recommendations were accepted. Companion to the
+[extension permission model](2026-12-04-extension-permission-model-design.md) (draft PR #1373),
+which makes the isolated tier the default execution realm for every plugin with an isolated
+contract. The [isolation design](2026-12-03-extension-isolation-design.md) keeps the process,
+database, RPC and durable-effect mechanics. This spec sizes that tier for self-hosted enterprise
+scale and changes the lane model, admission, transport and database access so it holds up there.
+
+Baseline: core `14ba88b14` (origin/main, 2026-12-04). Line references below are at that commit.
+
+## Problem
+
+The isolated host merged in #1302 (and the Engine guard from #1320 / #1324) was sized for a few
+third-party plugins. Once model providers, channels and connectors run isolated by default, every
+agent run goes through it. With today's limits a large org's whole load lands in one process per
+replica, and a replica can serve at most 32 concurrent isolated calls per extension.
+
+| Current limit | Value | Where |
+| --- | --- | --- |
+| Serving lanes per extension per replica | 4 | `packages/kernel/src/extensions/isolated/lanes.ts:18`, `:62` |
+| Lane key | one lane per `(role, mode, org)` | `lanes.ts:413` |
+| Calls per lane / per extension per replica | 8 / 32 | `lanes.ts:69-70` |
+| Waiters per extension / per lane key | 32 / 4 | `lanes.ts:67-68`, checked at `:418-423` |
+| Admission wait | 15 s | `lanes.ts:20`, `:431` |
+| Control (registration and setup check) lanes | 1, with 4 waiters for 2 s | `lanes.ts:21-22`, `:62` |
+| Process starts | 4/s serving, 2/s control | `lanes.ts:63` |
+| Per-lane ingress budget | 512 frames/s and 4 MiB/s divided by 5 lanes: about 102 frames/s and 838 KB/s per lane | `lanes.ts:64-66` |
+| Idle eviction | 60 s | `lanes.ts:19` |
+| Fairness | round robin by org group only, one admission per turn | `lanes.ts:96-98`, `:482-492` |
+| RPC peer defaults | 256 KiB frame, 32 in flight, 60 s deadline | `rpc.ts:69-74` |
+| RPC transport | Docker attach stdio through the Engine proxy | `sandbox.ts:173-181`, `:350`, `:430` |
+| PostgreSQL gate | 2 sessions per org lane, 15 s idle, 60 s max age | `postgres-gate.ts:8-11` |
+| Sandbox resources | 192 MiB, 0.5 CPU, 32 PIDs, 128 FDs | `engine-policy.ts:25-28` |
+| Engine guard | 2 concurrent launches, 256 vaults | `engine-proxy.ts:29`, `:386-388`; `engine-vaults.ts:12` |
+| Grant cache | 128 orgs per instance, 60 s TTL, revalidation batch 8 | `authorization.ts:79-81` |
+| Quota scope | one `IsolatedExtensionQuota` per extension per replica, all constants | `packages/kernel/src/extensions/host.ts:2516-2520` |
+| Trusted extension pool | 2 connections per extension login | `packages/kernel/src/config/schema.ts:464` |
+
+### Required change: grant epoch
+
+This one is a correctness defect, not a capacity tuning. The isolated grant cache trusts a
+successful check for `GRANT_TTL_MS` = 60 s (`authorization.ts:80`, applied at `:218`). Only a
+received catalog hint shortens that. A replica that misses the hint keeps admitting calls for
+up to 60 s after a revocation, which breaks #1373's bound of 5 seconds after commit with a missed
+notification.
+
+Required change to `packages/kernel/src/extensions/isolated/authorization.ts`:
+
+- Add a deployment **grant epoch**: one row in a kernel table (`extension_grant_epoch`, no
+  `org_id`). Deferred constraint triggers advance it at commit, once per transaction, on every
+  committed change to a table the grant check reads, so every revocation, partial revocation,
+  revision retirement and org disable bumps it in its own transaction without code of its own.
+  Updates that change only audit columns do not bump; TRUNCATE bumps through a statement
+  trigger. A guard test compiles the check and fails on a read table without the trigger.
+- Each replica reads the epoch from PostgreSQL once per second, on a one-connection pool of its
+  own with `statement_timeout`, `lock_timeout` and a client timeout equal to the read timeout
+  (`grantEpochMaxAgeMs` minus the poll interval). The row has no `org_id`, so the read is
+  unscoped. Reading PostgreSQL, not a Redis mirror, means a lost hint or a lost Redis write
+  cannot hide a revocation. When the epoch changes, every cached grant is stale for admission;
+  grants with calls in flight are rechecked at once, and calls not confirmed at the new epoch are
+  aborted at the revocation bound counted from the last read that saw the old epoch. Idle
+  grants are rechecked by their next admission.
+- A cached grant is valid only while the replica's last successful epoch read is younger than
+  `grantEpochMaxAgeMs` (default 3 s). If epoch reads fail, the replica refuses admissions (fail
+  closed) until it reads the epoch again, and fences in-flight grants 5 s after the last
+  successful read started. A failed grant check fences that grant without retiring its lanes;
+  only a denying decision retires them.
+- `GRANT_TTL_MS` goes away. A periodic full revalidation (default every 5 min) stays as a
+  backstop against epoch bookkeeping bugs, not as the revocation path.
+- Test: a dual-replica container test drops the hint on the sibling, revokes, and asserts
+  refusal and the abort of an in-flight call there within 5 s, while an unaffected org keeps
+  serving; an epoch outage refuses and fences within 5 s.
+
+This lands in roadmap step C1, independent of the capacity work, and before #1373's enforcement
+cutover relies on the 5 s bound.
+
+### Configuration and measured overhead
+
+None of these limits is configurable (`extensionHost.isolation` at `schema.ts:554` carries only
+the Engine URL, image, socket directory and PostgreSQL socket).
+
+Measured overhead at 32 concurrent unary calls on four running lanes (isolation design,
+"Callback follow-up"): **+7.2 to 8.5 ms added warm p95** for platform-following config, which
+misses the ruled ≤5 ms, and **+12.5 to 13.8 ms added cold-grant p95**, within the ruled ≤20 ms.
+The transport floor measured on a plain Unix socket is about 0.01 to 0.03 ms. The gap is
+therefore not the IPC itself. The likely contributors are the per-lane frame budget (four
+frames per callback against 102 frames/s), the attach path through the proxy and `dockerd`, and
+queueing on 4 × 8 slots. §6 makes these measurable and removes them.
+
+## Scope
+
+In scope: self-hosted enterprise deployments with one or a few large orgs (3,000 to 100,000
+members each) on a multi-replica deployment under high concurrency. That includes fairness and
+noisy-neighbour protection inside one org (large departments, heavy users, automations) and
+across the few orgs of a deployment.
+
+Out of scope: billing, SaaS sizing and quotas (see "Future SaaS profile"), and policy-hook RPC
+qualification, which the isolation design already gates separately.
+
+## 1. Targets
+
+### Load model
+
+The load model is an explicit assumption so the numbers can be challenged. The maintainer
+accepted it on 2026-12-04 (D3).
+
+| Quantity | Rule | 1k org | 10k org | 100k org |
+| --- | --- | ---: | ---: | ---: |
+| Concurrent active members at peak | 10% of members | 100 | 1,000 | 10,000 |
+| Concurrent agent runs, steady peak | 2% of members | 20 | 200 | 2,000 |
+| Concurrent agent runs, burst (automations at the top of the hour) | 3% of members | 30 | 300 | 3,000 |
+| Concurrent model streams | 1 per burst run (upper bound) | 30 | 300 | 3,000 |
+| Model delta frames/s after coalescing (§6) | 20 per stream on average, 50 peak | 600 | 6,000 | 60,000 |
+| Isolated tool invocations/s (connectors, plugin tools) | 0.2 per run per s | 6 | 60 | 600 |
+| Broker callbacks/s (child to kernel: kv, net, db lease, storage) | 3 per invocation | 18 | 180 | 1,800 |
+| Open connector sessions | 0.2 per run | 6 | 60 | 600 |
+| Channel inbound events/s | 0.002 per member | 2 | 20 | 200 |
+| Channel sends and updates/s (streaming cards) | 3 per inbound | 6 | 60 | 600 |
+
+A deployment target is the sum over its orgs. The reference large deployment is **one 100k org
+plus four 5k orgs**: 3,600 concurrent streams, 720 tool invocations/s and 240 inbound events/s.
+
+### Budgets
+
+| Target | Value | Note |
+| --- | --- | --- |
+| Added warm p95 / p99, unary, cached grant | **≤ 5 ms / ≤ 10 ms** | The ruled p95 is kept. p99 is new. Both are measured at the per-replica target load below, not only at 32 concurrency. |
+| Added cold-grant p95 / p99 | **≤ 20 ms / ≤ 40 ms** | The ruled p95 is kept. Includes the grant read and config resolution, as ruled. |
+| Model stream | ≤ 10 ms added p95 time to first delta, ≤ 5% throughput loss | Unchanged from the isolation design. Measured at target stream count. |
+| Lane cold start (no warm process) | p95 ≤ 1.5 s, p99 ≤ 3 s from admission to `initialize` returning | New. Lane starts sit outside the per-call budget, so prewarming (§3) must keep them off the hot path. |
+| Calls that wait on a lane cold start | ≤ 0.1% of invocations of a hot extension over 10 min at steady load | New. This is what keeps lane starts out of the p99. |
+| Rejections (`overloaded`) at target load | 0 | Backpressure queues within the deadline. Rejection is for overload beyond the configured capacity. |
+| Per-replica throughput (4 vCPU / 8 GiB kernel container, sandboxes on the same node) | 500 concurrent isolated streams, 25,000 delta frames/s, 300 unary invocations/s, 900 broker callbacks/s | Kernel-side isolation cost ≤ 1 vCPU at that load. |
+| Horizontal scale | Throughput linear within 15% from 2 to 16 replicas | No cross-replica coordination on the call path (§5). |
+| Revocation | ≤ 5 s after commit on every replica | The #1373 bound, unchanged. |
+
+The reference large deployment then needs about 8 worker replicas for streams (3,600 / 500,
+with 10% headroom), 3 API replicas and 2 gateway replicas.
+
+## 2. Lane model (maintainer decision D1)
+
+A **lane** is one sandboxed process (one container) serving one extension revision. A **lane
+group** is the set of lanes on one replica that may serve a given invocation. The question is
+how lane groups are keyed.
+
+### Options
+
+**(a) Dedicated per-org lane groups that autoscale.** Key `(revision, mode, org)`. The group
+grows to many lanes under load and shrinks to zero when idle. A process only ever holds one
+org's decrypted config and data, which is today's isolation property. The cost is a warm floor
+per org × extension × replica. With one to five orgs per deployment that floor is small, and
+total lanes track demand.
+
+**(b) A shared per-extension pool.** Key `(revision, mode)`. Any lane serves any org, and the
+kernel binds org, principal, role and effective config per invocation. Data isolation still
+comes from the broker, RLS and per-invocation grants. Process memory is shared, so analysis is
+needed:
+
+- *What the kernel still guarantees.* Authority comes from the kernel-issued invocation, never
+  from the child (`lanes.ts:731-743` refuses frames without a live invocation on that lane). A
+  child can only act as an org that currently has a live invocation on its own lane, and only
+  until that invocation ends. Broker resources (kv, bus, queue, storage, net, inbox, triggers)
+  stay namespaced by the invocation's org. Secret references (#1373) keep vendor credentials
+  out of the child, because the broker injects them at egress. Database rows go through the
+  multiplexer (§4), which sets the invocation's org scope on each backend transaction.
+- *What it cannot guarantee.* The plugin's own memory: module-level caches, globals, or a
+  dependency that keys state wrongly can carry one org's prompt, config or result into
+  another org's call. A malicious or compromised revision can deliberately correlate
+  concurrent invocations. Non-secret effective config of every served org is visible to the
+  process.
+- *When that is reasonable.* Only for platform-owned revisions approved at platform scope that
+  read no raw secrets. A platform model provider or channel is already the custodian of every
+  eligible org's prompts or messages (#1373 "Custodian" risk), so pooling widens no exposure
+  the review did not show. For anything else, it is not reasonable.
+
+**(c) Hybrid.** Dedicated lane groups by default, a pool for eligible revisions where per-org
+groups would be wasteful, configurable per extension and per org.
+
+### Recommendation
+
+**(c), with dedicated as the default (`lanes.mode: auto`).** In the expected self-hosted shape
+(one to five large orgs) `auto` resolves to dedicated groups for every org, which keeps the
+strongest isolation at a small cost (see §4: about 10 more lanes, roughly 1.2 GiB, than a
+pool for the reference deployment). `auto` uses the pool only for eligible revisions and only for orgs
+whose traffic would not keep one warm lane busy. In practice those are small subsidiaries and
+test orgs, so a deployment with many small orgs does not pay a warm floor per org.
+
+| Setting | Values | Default | Scope |
+| --- | --- | --- | --- |
+| `extensionHost.capacity.lanes.mode` | `dedicated`, `pooled`, `auto` | `auto` | Platform-only, per extension override by the super admin |
+| Per-org lane override | `dedicated`, `inherit` | `inherit` | Super admin, per org |
+
+Eligibility for pooling is computed by the kernel, never declared by the plugin. The revision
+must be platform-owned, approved at platform scope, have no raw-secret-read permission and no
+`execution.full-access`. An ineligible revision always gets dedicated groups, whatever the
+setting. Org-owned revisions are never pooled.
+
+Tenancy stays correct in each option:
+
+| Option | Org binding | Database scope | Config exposure |
+| --- | --- | --- | --- |
+| (a) | Lane bound at `initialize`; the kernel refuses an invocation for another org | Per-lane fixed scope (today's gate) or a multiplexer lease with a fixed org | One org per process |
+| (b) | Per invocation, refused if the invocation is not live on that lane | Multiplexer sets scope per backend transaction from the client connection's invocation (§4) | Every served org's non-secret config, platform-scope custodians only |
+| (c) | Per group type | Per group type | Per group type |
+
+### Lane key changes common to every option
+
+- **Role moves from the lane key to the invocation.** Today a combined-role replica runs one
+  lane per role (`lanes.ts:413`). Authority already comes from the invocation, which carries
+  the role, and the code and config are the same across roles, so a per-role process adds
+  lanes without adding isolation. Role-specific capability (queue handlers on workers,
+  connection leases on gateways) stays a broker check on the invocation's role.
+- **`mode` stays in the key.** Deployment-mode lanes receive deployment-only config, which an
+  org lane must not see.
+- **Control lanes scale too.** Registration stays one process per revision per replica. Setup
+  checks get their own small group (default max 2) with a 10 s wait instead of one shared slot
+  with a 2 s wait (`lanes.ts:21`). A setup check is a read-only ephemeral process and is never
+  reused for serving, as today.
+
+## 3. Autoscaling and admission
+
+### Per-lane concurrency
+
+A lane admits two kinds of work with separate limits, because a Node event loop multiplexes
+I/O-bound streams far more cheaply than CPU-bound unary calls.
+
+| Lane class | Unary in flight | Streams | Memory | CPU | Typical extensions |
+| --- | ---: | ---: | --- | --- | --- |
+| `standard` | 16 | 16 | 256 MiB | 0.5 | Tools, connectors, trigger sources, previews |
+| `stream` | 32 | 200 | 512 MiB | 1 | Model providers, channels |
+
+The class is chosen from the provided points (model-provider and channel → `stream`) and can be
+overridden per extension by the super admin. Today's 8 calls per lane (`lanes.ts:69`) and
+192 MiB / 0.5 CPU (`engine-policy.ts:25-26`) become the `standard` floor, not a ceiling.
+
+### Scaling a lane group
+
+Each replica scales each lane group on its own. There is no cross-replica coordination, so
+scaling stays linear in replicas.
+
+- **Scale up** when queued work has waited longer than `scaleUpQueueMs` (default 50 ms), or
+  when utilization `in-flight / (lanes × per-lane limit)` exceeds 0.7, provided the group is
+  below `maxLanesPerGroup` (default 16) and the node budget (§4) allows it. Starts are limited
+  by `startsPerSecond` (default 8, up from 4 at `lanes.ts:63`) and by the guard's launch
+  concurrency.
+- **Scale down** a lane that has been idle for `idleReapMs` (default 120 s, up from 60 s at
+  `lanes.ts:19`), or when utilization stays below 0.3 for 60 s. Draining a lane stops new
+  admissions and lets in-flight work finish.
+- **Never evict a busy lane to make room.** Today `makeRoomFor` reserves the least recently used
+  lane of another org (`lanes.ts:525-536`). With groups and a node budget, starvation is
+  handled by fair queuing instead.
+
+### Fair queuing
+
+Admission uses hierarchical deficit round robin per lane group:
+
+1. **Org level.** Weight per org (default 1, settable by the super admin). An org's queue holds
+   at most `maxQueuedPerOrg` (default 256) and its share of in-flight slots is capped at
+   `maxShare` (default 1.0 with one org; with several orgs, default 0.6, so one org can take
+   the spare capacity but never all of it).
+2. **Principal level, inside an org.** The fairness key is the acting account, or for
+   unattended work the automation or schedule owner, or the channel connection for inbound
+   events. Each principal is capped at `maxInFlightPerPrincipal` (default 8 unary, 16 streams)
+   and `maxQueuedPerPrincipal` (default 32). One heavy user or one runaway automation queues
+   behind its own cap while other members keep flowing.
+3. **Conversation level.** Round robin across a principal's conversations, so one
+   conversation with parallel sub-agents cannot starve that person's other conversations.
+
+Departments have no kernel entity today. The hierarchy admits an extra level between org and
+principal, so a department share can be added once a directory group attribute exists. That is
+a later feature, not part of capacity.
+
+Deadlines replace fixed waits. An admission waits up to the smaller of the caller's remaining
+deadline and `maxQueueWaitMs` (default 10 s; today a fixed 15 s at `lanes.ts:20`). A rejection
+returns a typed `overloaded` error with `retryAfterMs`. The overall cap on waiters per extension
+per replica, `maxQueued` (default 2,048, up from 32 at `lanes.ts:67`), bounds memory.
+
+### Prewarming
+
+- **Hot extensions** keep `minWarm` lanes per group, computed each minute as
+  `ceil(p95 concurrent demand over the last 15 min / (per-lane limit × 0.7))`, floored by the
+  configured `minWarmLanes` (default 0, or 1 for stream-class extensions) and capped by
+  `maxLanesPerGroup`.
+- **Revision cutover:** a new revision's groups prewarm to the old revision's current lane
+  count before admissions move. Today the replacement starts cold.
+- **Replica start:** prewarm from the deployment-wide demand record (`extension_lane_demand`,
+  one row per revision, mode and org, updated each minute by every replica with `GREATEST`).
+  A new replica starts with its share of the floor instead of cold-starting under traffic.
+  The demand record is advisory; losing a write only means a slower warm-up.
+
+### Configuration
+
+All limits live under a new platform-only `extensionHost.capacity` object in
+`KernelConfigSchema`, following [adding-config](../../../.agents/skills/adding-config/SKILL.md)
+(env `CAPYBARA_EXTENSION_HOST__CAPACITY__…`, `hot` where the value only affects new
+admissions, regenerated `docs/config.md`). Each field has a description and a default taken
+from a **preset**:
+
+| Preset | For | Max lanes per group | Node sandbox budget | Queue cap |
+| --- | --- | ---: | --- | ---: |
+| `dev` | Laptops, CI | 2 | 2 GiB | 64 |
+| `standard` (default) | Up to 10k members | 8 | 50% of node memory | 1,024 |
+| `large` | 10k to 100k members | 16 | 60% of node memory | 2,048 |
+
+`extensionHost.capacity.preset` selects the defaults, and any field set explicitly wins. Per
+extension overrides (lane class, mode, max lanes, min warm) and per org overrides (weight,
+dedicated, share) are super-admin settings stored in PostgreSQL. They are read through the
+config cache and invalidated by a hint after commit. `extension_capacity_overrides` carries
+`org_id` (nullable for per-extension rows) and ships its `org_scope` RLS policy in the same
+migration. Reads run inside `asPlatform("capacity overrides")`. The admin routes get Platform
+operations built from their exported schemas.
+
+## 4. Resource math
+
+### Lanes and memory
+
+Per-lane resident memory is planned at 120 MiB for `standard` lanes (Node runtime plus a
+typical connector SDK) and 300 MiB for `stream` lanes at 200 streams. A `stream` lane serves 200
+concurrent model streams at about 0.5 CPU (about 4,000 coalesced frames/s, vendor SSE parsing
+included). A `standard` lane serves about 40 unary invocations/s at about 0.4 CPU.
+
+| Org size | Model lanes (`stream`) | Channel lanes (`stream`) | Connector and tool lanes (`standard`) | Other plugins (`standard`, warm floor) | Total lanes | Sandbox memory | Sandbox CPU at peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1k (2 replicas) | 2 | 2 | 2 | 6 | 12 | 2.1 GiB | 0.5 |
+| 10k (4 replicas) | 4 | 2 | 4 | 12 | 22 | 3.6 GiB | 2 |
+| 100k (8 workers, 3 API, 2 gateway) | 16 | 2 | 15 | 26 | 59 | 10.1 GiB | 15 |
+
+Assumptions: model lanes = `ceil(3,000 streams / 200)`, spread as whole lanes per worker
+replica (2 each on 8 workers). CPU is demand at peak (0.5 per full `stream` lane, 0.4 per full
+`standard` lane, 0.05 per idle warm lane), not the sum of limits. Connector lanes = `ceil(600 invocations/s / 40)`. The warm floor is one lane per
+replica for each of the about five other active plugins on the replicas that serve them, and
+zero otherwise. For the reference large deployment (100k plus four 5k orgs) under `auto`, the
+small orgs add about 12 dedicated lanes. A pure pool would need about 10 fewer lanes: about 1.2 GiB,
+roughly 10% of the sandbox total. That saving does not justify sharing process memory by
+default.
+
+Option (a) without pooling in a hypothetical 40-org deployment adds `orgs × hot extensions ×
+replicas × minWarm`. That is the case `auto` covers, and the reason the hybrid exists.
+
+### PostgreSQL
+
+Lanes must not hold PostgreSQL sessions each. Today every org lane starts its own gate with up
+to 2 sessions (`postgres-gate.ts:8`), so 59 lanes would hold up to 118 extension sessions.
+
+**Per-replica multiplexer.** Replace the per-lane gate with one kernel-side multiplexer per
+replica and extension login, a transaction-mode pool in the style of PgBouncer:
+
+- Each lane gets its own Unix socket from the multiplexer in the stage directory, exactly like
+  today's gate socket. The guard binds it into the container, and the multiplexer knows which
+  lane a client connection comes from.
+- A client connection authenticates with a short-lived lease token issued for one invocation
+  (dedicated lanes may hold a lane-lifetime lease with a fixed org). The multiplexer binds the
+  client connection to that invocation's org, principal and deadline and closes it when the
+  invocation ends.
+- Each client transaction borrows a backend from the login's pool. The multiplexer starts the
+  backend transaction with `set_config('capybara.org_id', $org, true)` (the existing `db.rls`
+  scope), or runs a single statement inside such a transaction, and returns the backend after
+  `ReadyForQuery` idle with `DISCARD ALL`.
+- The SDK's child-side Kysely driver uses unnamed statements only. The multiplexer refuses
+  named `Parse`, `LISTEN`, session-level `SET` and advisory session locks; locks go through
+  `ctx.lock`. That keeps transaction pooling sound.
+- The pool size per login per replica is `backendsPerLogin` (default 4, preset `large`: 8),
+  with idle close after 10 s. A transaction held beyond `statementTimeout` or idle in
+  transaction beyond `idleInTransactionMs` is cancelled by the multiplexer, which keeps the
+  watchdog outside the child as the isolation design requires.
+
+Connection budget for the reference large deployment, assuming 8 plugins with database access:
+13 replicas × 8 logins × 8 = 832 backends at the ceiling. Most logins idle to 0 to 2 backends,
+so the steady state is about 150. Set each login's `CONNECTION LIMIT` to
+`replicas × backendsPerLogin + 2` (migration and relay). The deployment's `max_connections` is
+then sized as the kernel pools (`db.poolMax` 10 per replica at `schema.ts:475`, plus role pools)
+plus that sum. A PgBouncer in front of PostgreSQL stays optional and transparent. Model
+providers and channels usually declare no database access and consume no backends.
+
+The isolation design's caveat holds in both modes: an extension login owns its schema and can
+change its own policies, so same-extension tenant rows get a backstop against mistakes, not
+against a malicious schema owner. Pooling (option b) adds nothing to that caveat, because
+eligibility already limits pooling to platform-scope custodians.
+
+### Redis
+
+Isolation adds very little per call: lane demand records (in PostgreSQL, not Redis), a pub/sub channel for capacity and grant hints,
+and per-replica metering flushes (§7). Broker `kv`, `bus`, `queue` and `lock` calls make the
+same Redis calls as in process. At the reference load that is roughly 1,800 broker callbacks/s,
+of which about half touch Redis, well within one Valkey primary.
+
+### Engine and nodes
+
+**One dedicated Engine and one guard per node**, shared by the kernel pods on that node. In
+Kubernetes that is a DaemonSet (rootless Docker or user-namespace-remapped Docker with cgroup v2)
+on nodes labelled for kernel workloads, and the kernel pods mount only the guard's socket and
+their own stage directory. In Compose it is today's `extension-engine-proxy` profile.
+
+Guard changes:
+
+| Limit | Today | Change |
+| --- | --- | --- |
+| Concurrent launches | 2 (`engine-proxy.ts:29`) | `maxConcurrentLaunches`, default 8, plus a fair share per owner (supervisor incarnation) so one pod's prewarm cannot block another pod's cold start |
+| Vaults (live sandboxes) | 256 (`engine-vaults.ts:12`) | `maxSandboxes`, default `floor(node sandbox budget / 192 MiB)`, enforced per node. Each owner has a guaranteed floor of `maxSandboxes / owners`, and the rest is first come |
+| Resources per sandbox | Fixed 192 MiB / 0.5 CPU (`engine-policy.ts:25-26`) | From the lane class within a guard-configured ceiling. The guard still builds the create request itself; the kernel only names the class |
+| Node budget | None | The guard reports used and free sandbox memory. The kernel's scale-up checks it and refuses to start beyond it |
+
+Sharding is by node: a pod only talks to its node's guard, so there is no cross-node Engine
+state. A node failure loses its pods' lanes together with the pods, and the remaining replicas
+take the traffic through ordinary load balancing.
+
+## 5. Multi-replica behaviour
+
+- **Load spreading.** Load balancing stays as it is: requests reach API replicas through the
+  ingress, runs reach workers through BullMQ, and inbound events reach gateways through their
+  leases. Lane groups are replica-local and scale with what each replica receives. No
+  invocation is forwarded between replicas.
+- **Stickiness.** Unary calls are not sticky. A stream (model delta stream, channel connection,
+  credit-framed body) is pinned to its lane for its lifetime. A connector session handle
+  (`open` → `callTool` → `close`) encodes its lane and is pinned to it. A channel connection
+  stays with the gateway replica holding its lease, and its lane runs on that replica. Losing
+  a lane ends its pinned work with a typed error. Connectors then reopen under the existing
+  single `onUnauthorized`-style retry rules, channels reconnect under the lease, and a model
+  stream is a provider failure with no RPC-level replay.
+- **Grant cache: required change to `authorization.ts`.** See "Required change: grant epoch"
+  above. In addition, the cache becomes a per-replica LRU keyed by extension instance and org with
+  capacity `grantCacheEntries` (default 10,000, about 2 MiB), replacing the 128-org cap per
+  instance. Cold reads stay coalesced per key, as today.
+- **Revocation fan-out.** One hint per revocation. Each replica scans only its own lane groups
+  (tens of lanes) and fences the affected invocations and multiplexer leases. In a pooled group
+  a revoked org is fenced while the process keeps serving others. Revoking or replacing the
+  revision drains and recycles the whole group, because process memory may hold that org's data.
+  The cost is O(replicas) messages and O(local lanes) work, independent of member count.
+- **Rolling upgrades.** A draining replica stops admissions, lets unary calls and streams finish
+  within `extensionHost.drainSeconds` (default 30, `schema.ts:597`), then cancels the rest with a
+  typed `draining` error. Upgrades add a replica before removing one, and the new replica
+  prewarms from the demand record before it reports ready, so capacity never dips.
+  Kernel-to-child protocol versions are pinned per image, so no version mix exists inside a
+  replica.
+- **Revision drains.** Covered in §3: the new revision prewarms to the old revision's lane count,
+  admissions switch on the generation fence, and old lanes drain with the same budget.
+
+## 6. Hot paths
+
+Today's measured warm overhead (+7 to 8.5 ms) is roughly 300 times the transport floor, so the
+fixes target what surrounds the IPC:
+
+1. **A private Unix socket per lane instead of Docker attach.** RPC frames currently travel
+   kernel → HAProxy → guard → `dockerd` → container stdio (`sandbox.ts:173-181`, `:430`). Bind a
+   per-lane socket from the stage directory, as the PostgreSQL gate socket already is, and keep
+   attach only for start, stderr and exit. The guard's bind rules do not change.
+2. **Remove the per-lane frame budget as a throttle.** The 102 frames/s per lane
+   (`lanes.ts:65-66`) caps a lane at about 25 unary calls/s, and at about 5 model streams. Keep
+   the abuse bound, but size it by lane class (`standard`: 5,000 frames/s and 16 MiB/s;
+   `stream`: 20,000 frames/s and 64 MiB/s) and charge it per extension per replica, not as a
+   split of a fixed total.
+3. **Config by version.** The caller already resolves effective config once. Send it to a lane
+   once per `(org, configVersion)`, then pass only the version in each invocation. The child
+   keeps a bounded map, and a dedicated lane holds one org's entries. Callbacks reuse the
+   invocation's resolved config; nothing re-resolves on the callback path (today the adapter
+   still does when a callback arrives without config). Config changes bump the version through
+   the existing invalidation hint.
+4. **Grant check stays cached** (§5). A warm call makes zero PostgreSQL reads, as measured.
+5. **Model streaming.** Coalesce deltas in the child into one frame per 16 ms or 8 KiB,
+   flushing early at tool-call boundaries and on the terminal frame. Grant credit in batches
+   (64 KiB and 64 events, renewed at half use) rather than per frame. Keep ordering, usage and
+   the terminal status lossless, as the isolation design requires.
+6. **High-QPS tools.** Pipeline up to the per-lane unary limit. Parse each frame once on the
+   kernel side (header plus body, no second canonicalization on the hot path). Send bytes in
+   binary frames.
+7. **Payload limits** stay as #1373 states: Control frames up to 256 KiB (`rpc.ts:70`), larger
+   payloads as credit streams or kernel handles. The RPC in-flight limit (`rpc.ts:71`, 32)
+   becomes the lane class's unary plus stream limits.
+
+If after these changes the platform-following warm path still misses 5 ms at the target load,
+the profile from the acceptance harness decides the next step. The budget itself is not raised
+without a maintainer ruling.
+
+## 7. Observability
+
+Metrics are labelled by `plugin`, `revision`, `lane_class`, `mode` and `role`. Per-org labels are
+emitted only for orgs above `metrics.orgLabelMinMembers` (default 1,000), which bounds
+cardinality to the few large orgs, and the rest roll up into `org="other"`.
+
+| Metric | Type |
+| --- | --- |
+| `capybara_isolation_queue_seconds` | Histogram, per fairness level |
+| `capybara_isolation_call_overhead_seconds` | Histogram: isolated minus handler time, warm or cold |
+| `capybara_isolation_lanes` | Gauge: starting, warm, busy, draining |
+| `capybara_isolation_lane_utilization` | Gauge per group |
+| `capybara_isolation_lane_starts_total`, `_start_seconds` | Counter and histogram, by reason (demand, prewarm, cutover, crash) |
+| `capybara_isolation_cold_wait_total` | Counter: calls that waited on a lane start |
+| `capybara_isolation_rejections_total` | Counter by reason (overloaded, principal cap, org share, node budget, deadline) |
+| `capybara_isolation_streams`, `_stream_frames_total`, `_credit_wait_seconds` | Gauges and counters |
+| `capybara_isolation_pg_backends`, `_pg_wait_seconds`, `_pg_cancelled_total` | Multiplexer |
+| `capybara_isolation_node_sandbox_bytes` | Gauge: used and budget, from the guard |
+| `capybara_isolation_grant_epoch_lag_seconds` | Gauge |
+
+Alerts, shipped as examples in `docs/deploy`: added warm p95 above 5 ms for 10 min; cold-wait
+ratio above 0.1% for 10 min; any rejection with reason `overloaded` or `node budget` sustained
+for 5 min; a group at `maxLanesPerGroup` with queue time above 1 s; a node above 90% of its
+sandbox budget; grant epoch lag above 3 s.
+
+**Usage counters.** The scheduler already measures invocations, busy lane-seconds, stream
+frames, broker callbacks by family and egress bytes per `(org, plugin)`. Each replica flushes
+these counts every 10 s into `extension_usage` (hourly buckets, upserted with increments). They
+feed per-org saturation views in the admin console, and they are the hook a later chargeback or
+billing feature consumes. Model and storage usage already have their own records
+(`model_usage`, storage accounting) and are not duplicated. A crash loses at most one replica's
+unflushed 10 s, which is acceptable because these are capacity and usage-trend counters, not a
+ledger. Anything that needs exactness reads the per-call records.
+
+## 8. Acceptance: load harness
+
+A harness in `packages/testing` (`isolation-load`) drives real kernel replicas with the real
+supervisor, guard and multiplexer and three fixture plugins:
+
+- a **model provider**: `model-fake` against `startFakeModelServer`, with configurable token
+  rate and stream length;
+- a **channel**: a fixture channel against `startFakeChannelServer`, inbound events at the
+  model rate plus streaming card updates;
+- a **connector**: a fixture connector against `startFakeMcpServer`, with database use through
+  the multiplexer and broker kv and net callbacks.
+
+Synthetic orgs follow the §1 load model, with a Zipf distribution of activity over members (a
+few heavy users and automations). Every run reports p50, p95 and p99 added overhead against an
+in-process control arm with identical config work, cold-wait ratio, rejections, lane counts,
+memory, CPU and PostgreSQL backends.
+
+| Profile | Where | Scale | Pass |
+| --- | --- | --- | --- |
+| `ci` | Linux runners with the isolation profile, on PRs touching `extensions/isolated` and nightly on `main` | 2 replicas, 1k-member org plus one heavy principal, 5 min | Warm p95 ≤ 5 ms, cold p95 ≤ 20 ms, zero rejections, the heavy principal's queue time does not raise other members' p95 by more than 20%, revocation within 5 s on the sibling replica. Misses are advisory benchmark alerts, as ruled 2026-12-04 |
+| `full` | Manual workflow on reference hardware (documented node sizes) | The 10k and 100k orgs of §1 and the reference large deployment; 2, 4, 8 and 16 replicas; 30 min steady plus a burst; a rolling upgrade and a revision cutover during the run | All §1 budgets, linear scaling within 15%, lane counts and memory within 20% of §4, no `overloaded` rejections at target load |
+
+**Gate:** #1373 step 4 (moving model and channel providers to isolation) requires a passing
+`full` run of the reference large deployment on the release candidate, attached to the release
+PR. The `ci` profile protects against regressions afterwards.
+
+## 9. Roadmap
+
+This slots into #1373's roadmap. Capacity work lands before or with step 4.
+
+| Order | Capacity deliverable | #1373 step |
+| --- | --- | --- |
+| C1 | **Required:** the grant epoch in `authorization.ts`, replacing the 60 s TTL so revocation meets #1373's 5 s bound, with its dual-replica test. Also `extensionHost.capacity` config and presets, metrics, usage counters, and the `ci` harness profile with today's limits as its baseline | With step 1 |
+| C2 | Lane groups with role per invocation, lane classes, hierarchical fair queuing, scale up and down, prewarm and demand record, per-lane Unix socket transport, class-sized frame budgets, config by version | Before step 2 (codecs make more traffic isolated) |
+| C3 | PostgreSQL multiplexer replacing per-lane gates, guard per node with configurable launches, sandboxes and node budget, Kubernetes DaemonSet and Compose docs | Before step 3 (connectors and HTTP surfaces) |
+| C4 | Stream coalescing and batched credit, pooled groups for eligible revisions (`auto`), the `full` harness profile and its passing run | Gate for step 4 |
+
+## Future SaaS profile
+
+Capybara targets self-hosted enterprise deployments, and #1373 has no deployment profile setting.
+A multi-tenant SaaS offering is a future possibility only. This spec does no SaaS sizing and
+schedules no SaaS work, but it must not preclude:
+
+- dedicated per-org processes for org-provided or org-owned code, with no shared
+  deployment or registration lane across tenants (§2 already never pools org-owned revisions
+  and keys groups by org);
+- per-org quotas on call rate, concurrency, lanes, memory and CPU share and queue share (the
+  §3 fair-queue weights, caps and super-admin per-org overrides are the extension points);
+- metering hooks (the §7 usage counters).
+
+A SaaS deployment also needs separate storage principals for tenant data written by shared
+org-owned code. The isolation design leaves that out of scope, and it remains a prerequisite
+for any SaaS work.
+
+## Maintainer decisions, 2026-12-04
+
+All four open questions were resolved by accepting the recommendations.
+
+1. **D1 lane model:** hybrid with `lanes.mode: auto`. Dedicated per-org lane groups by default;
+   pooled groups only for kernel-computed eligible revisions (platform-owned, platform-scope
+   approval, no raw-secret read, no full access) serving orgs whose traffic would not keep a
+   warm lane busy. Org-owned revisions are never pooled (§2).
+2. **D2 placement:** replica-local lane groups with one dedicated Engine and guard per node,
+   shared by the kernel pods on that node (a DaemonSet in Kubernetes). No separate lane-hosting
+   kernel role (§4, §5).
+3. **D3 targets:** the §1 load model (2% steady and 3% burst concurrent runs of members, 0.2
+   isolated tool calls per run per second) and the budgets: added warm p95 ≤ 5 ms and cold-grant
+   p95 ≤ 20 ms, p99 ≤ 10 ms warm and ≤ 40 ms cold, lane cold start p95 ≤ 1.5 s (p99 ≤ 3 s), and
+   at most 0.1% of a hot extension's invocations waiting on a lane cold start (§1).
+4. **D4 gate:** a passing `full` harness run of the reference large deployment (one 100k org plus
+   four 5k orgs) on the release candidate is a hard gate for #1373 step 4. Misses in the `ci`
+   profile stay advisory benchmark alerts, as ruled earlier on 2026-12-04 (§8).
+
+## AGENTS.md rules touched
+
+- **Multi-replica discipline:** lane groups, fair-queue state and the grant cache are
+  replica-local caches of authority and capacity, never the source of truth. The grant epoch,
+  read from PostgreSQL every second and failing closed when stale, replaces the 60 s grant TTL
+  in `authorization.ts`, so the five-second revocation bound holds with a missed notification. The lane demand record
+  and capacity overrides live in PostgreSQL. The demand record is written with `GREATEST`
+  upserts and is advisory.
+- **Config:** a new platform-only `extensionHost.capacity` object with presets, plus super-admin
+  per-extension and per-org overrides in PostgreSQL. Invalid capacity overrides fall back to the
+  preset and never fail startup.
+- **Migrations:** `extension_grant_epoch` (deployment-wide, no `org_id`), `extension_capacity_overrides`,
+  `extension_lane_demand` and `extension_usage`.
+  The tables with `org_id` ship their `org_scope` RLS policy in the same migration.
+- **Extensions:** isolated revisions run in lane groups keyed by revision, mode and org (or
+  pooled for eligible platform-scope custodians). Extension database access goes through the
+  kernel multiplexer with unnamed statements and no session state.
+- **Platform tool:** the capacity override routes get Platform operations built from their
+  shared schemas.
+- **Tests:** the `isolation-load` harness joins the container portfolio list in the same change
+  (`ci` profile); the `full` profile is a manual workflow.
+- **Before 0.1.0:** the per-lane gate, the fixed constants and the attach transport are replaced
+  directly, with no compatibility path.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.

@@ -33,7 +33,7 @@ import {
   secretValues,
   unreachableSecrets,
 } from "../config/fields.js";
-import type { KernelConfig } from "../config/schema.js";
+import { EXTENSION_CAPACITY_DEFAULTS, type KernelConfig } from "../config/schema.js";
 import type { ExternalConversationsBackend } from "../conversations/external/external-conversations.service.js";
 import { EXTERNAL_CONVERSATIONS_BACKEND } from "../conversations/external/token.js";
 import type { BusSubscriber } from "../ctx/bus.js";
@@ -106,6 +106,7 @@ import { deploymentConfigHash } from "./config-hash.js";
 import { type ConfigIssue, toIssues } from "./config-issues.js";
 import { configFormSchema, describeConfigUiProblems } from "./config-json-schema.js";
 import { EffectiveConfigs } from "./effective-config.js";
+import { GrantEpoch, grantEpochReader, grantEpochReadTimeoutMs } from "./grant-epoch.js";
 import { HookRegistry } from "./hooks.js";
 import type { InflightTracker } from "./inflight.js";
 import { type DesiredExtension, ExtensionInstalls } from "./installs.js";
@@ -752,7 +753,10 @@ export class ExtensionHost {
   private readonly quota = new Map<string, IsolatedExtensionQuota>();
   private readonly isolatedAuthority = new WeakMap<ExtensionInstance, AbortController>();
   private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
-  private readonly isolatedGrants = new IsolatedInvocationGrants();
+  private readonly isolatedGrants: IsolatedInvocationGrants;
+  /** This replica's view of the deployment grant epoch; polls only once an isolated grant was issued. */
+  private readonly grantEpoch: GrantEpoch;
+  private readonly epochReader: ReturnType<typeof grantEpochReader>;
   private readonly executionTier = new Map<string, ExtensionTier>();
   private policyExpected = new Map<string, readonly string[]>();
   /**
@@ -929,6 +933,32 @@ export class ExtensionHost {
       config: () => ({ hooks: { timeoutMs: this.config.get().hooks.timeoutMs } }),
       log,
     });
+    // Hand-built configs (tests, embedders) may leave the capacity object out.
+    const capacity = { ...EXTENSION_CAPACITY_DEFAULTS, ...c.extensionHost.capacity };
+    this.epochReader = grantEpochReader({
+      url: c.db.url,
+      readTimeoutMs: grantEpochReadTimeoutMs(capacity.grantEpochMaxAgeMs),
+      connectTimeoutMs: c.db.connectTimeoutMs,
+      onError: (err) => this.log.warn("grant epoch connection error", { err }),
+    });
+    this.grantEpoch = new GrantEpoch({
+      read: this.epochReader.read,
+      maxAgeMs: capacity.grantEpochMaxAgeMs,
+      onChange: () => {
+        void this.isolatedGrants
+          .epochChanged()
+          .catch((err: unknown) =>
+            this.log.warn("isolated extension grant revalidation failed", { err }),
+          );
+      },
+      onSettleDeadline: () => this.isolatedGrants.fenceStale(),
+      onExpired: () => {
+        this.log.warn("isolated extension grants fenced: the grant epoch could not be read");
+        this.isolatedGrants.fenceAll();
+      },
+      onFault: (err) => this.log.warn("reading the extension grant epoch failed", { err }),
+    });
+    this.isolatedGrants = new IsolatedInvocationGrants(this.grantEpoch, capacity.grantCacheEntries);
     this.deps = {
       db: kdb.pool,
       dbUrl: c.db.url,
@@ -3336,6 +3366,10 @@ export class ExtensionHost {
    */
   async close(opts: { lifecycleWaitMs?: number } = {}): Promise<void> {
     this.closed = true;
+    this.grantEpoch.stop();
+    await this.epochReader
+      .close()
+      .catch((err: unknown) => this.log.warn("closing the grant epoch connection failed", { err }));
     this.abort.abort();
     this.revokeIsolatedInvocations({});
     await this.migrating?.catch(() => {});

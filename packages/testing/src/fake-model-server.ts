@@ -13,6 +13,11 @@ export type FakeResponse =
       status: 200;
       sse: { event?: string; data: string }[];
       delayMs?: number;
+      /**
+       * Write one event every `intervalMs` (after `delayMs`) instead of all at once, so a test can
+       * set a token rate. The response ends after the last event unless `keepOpen`.
+       */
+      intervalMs?: number;
       /** 写完全部事件后不结束响应（连接保持打开），用于验证客户端在终止事件后自行停止读取。 */
       keepOpen?: boolean;
     }
@@ -65,9 +70,28 @@ export async function startFakeModelServer(
         return;
       }
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-      const payload = out.sse
-        .map((e) => `${e.event !== undefined ? `event: ${e.event}\n` : ""}data: ${e.data}\n\n`)
-        .join("");
+      const frames = out.sse.map(
+        (e) => `${e.event !== undefined ? `event: ${e.event}\n` : ""}data: ${e.data}\n\n`,
+      );
+      if (out.intervalMs !== undefined && out.intervalMs > 0) {
+        res.flushHeaders();
+        const interval = out.intervalMs;
+        let next = 0;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const tick = () => {
+          const frame = frames[next++];
+          if (frame === undefined) {
+            if (!out.keepOpen) res.end();
+            return;
+          }
+          res.write(frame);
+          timer = setTimeout(tick, interval);
+        };
+        timer = setTimeout(tick, out.delayMs ?? 0);
+        res.on("close", () => clearTimeout(timer));
+        return;
+      }
+      const payload = frames.join("");
       const finish = out.keepOpen ? () => res.write(payload) : () => res.end(payload);
       if (out.delayMs) {
         const t = setTimeout(finish, out.delayMs);

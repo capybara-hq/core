@@ -1,0 +1,361 @@
+import { randomUUID } from "node:crypto";
+import {
+  fakeExtensionEntry,
+  startTestPostgres,
+  startTestRedis,
+  type TestContainer,
+} from "@capybara-hq/testing";
+import {
+  DummyDriver,
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+  sql,
+} from "kysely";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ScopeWriter } from "../../src/catalog/scope-writer.js";
+import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
+import { createDb } from "../../src/db/pool.js";
+import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
+import { ExtensionApprovals, writeSnapshot } from "../../src/extensions/approvals.js";
+import { ExtensionInstalls } from "../../src/extensions/installs.js";
+import { readIsolatedGrant } from "../../src/extensions/isolated/authorization.js";
+import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
+import type { PermissionSet } from "../../src/extensions/permission-set.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { createLogger } from "../../src/log.js";
+import { OrgsService } from "../../src/orgs/orgs.service.js";
+import { accountsFor } from "../helpers/identity.js";
+import { pluginTgz } from "../helpers/plugin-packages.js";
+import {
+  createOrgWithProviders,
+  PW,
+  runConfig,
+  session,
+  startKernel,
+  type TestKernel,
+} from "../helpers/runs.js";
+
+/**
+ * The grant epoch (isolation capacity spec 2026-12-04, plan task 1.1a) advances in the transaction
+ * of every committed change to a table the isolated grant check reads. Migration 0234 does that
+ * with deferred triggers, so the existing revoking writers bump the epoch without code of their
+ * own; these tests pin that for each of them, plus the guard that keeps the trigger set equal to
+ * the tables the check reads.
+ */
+
+let pgc: TestContainer;
+let rd: TestContainer;
+let raw: ReturnType<typeof createDb>;
+let db: KernelSchemaDb;
+let k: TestKernel;
+let owner: Awaited<ReturnType<ReturnType<typeof accountsFor>["createLocal"]>>;
+let ownerId: string;
+let orgId: string;
+
+const epoch = async () =>
+  BigInt(
+    (
+      await db
+        .selectFrom("extension_grant_epoch")
+        .select("epoch")
+        .where("id", "=", 1)
+        .executeTakeFirstOrThrow()
+    ).epoch,
+  );
+
+/** Runs `write` and returns how far the epoch moved. */
+const moved = async (write: () => Promise<unknown>) => {
+  const before = await epoch();
+  await write();
+  return (await epoch()) - before;
+};
+
+/** Inserts through the kernel handle, so the insert joins an open `TransactionHost` transaction. */
+const catalogItem = async (name: string) => {
+  const id = randomUUID();
+  await k.app
+    .get(KernelDb)
+    .db.insertInto("catalog_items")
+    .values({
+      id,
+      name,
+      package_name: `@acme/plugin-${name}`,
+      publisher: "Acme",
+      description: "Grant epoch fixture",
+      latest_version: "1.0.0",
+      policy: "allow",
+      scope: "all",
+      scope_version: 1,
+    })
+    .execute();
+  return id;
+};
+
+beforeAll(async () => {
+  [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  raw = createDb(pgc.url, 3);
+  db = kernelDb(raw);
+  k = await startKernel(
+    runConfig(
+      { pg: pgc.url, redis: rd.url },
+      { roles: ["api"], extensions: [fakeExtensionEntry("fake-web")] },
+    ),
+    { logger: createLogger("error") },
+  );
+  owner = await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" });
+  ownerId = owner.id;
+  orgId = await createOrgWithProviders(k, await session(k, "owner"));
+});
+afterAll(async () => {
+  await k?.close();
+  await raw?.destroy();
+  await Promise.all([pgc?.stop(), rd?.stop()]);
+});
+
+describe("trigger coverage", () => {
+  it("puts the trigger on every table the isolated grant check reads", async () => {
+    const queries: string[] = [];
+    const compiler = new Kysely<never>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createIntrospector: (d) => new PostgresIntrospector(d),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+      log: (event) => {
+        queries.push(event.query.sql);
+      },
+    });
+    for (const scope of [undefined, "org"])
+      for (const installedSha of [undefined, "sha"])
+        await readIsolatedGrant(compiler as unknown as KernelSchemaDb, {
+          plugin: "p",
+          installedSha,
+          permissions: [] as unknown as PermissionSet,
+          orgId: scope,
+        });
+    const named = new Set<string>();
+    for (const query of queries)
+      for (const match of query.matchAll(
+        /\b(?:from|join)\s+(?:"?capybara"?\.)?"?([a-z_]+)"?|,\s*(?:"?capybara"?\.)?"([a-z_]+)"/gi,
+      )) {
+        const name = match[1] ?? match[2];
+        if (name) named.add(name.toLowerCase());
+      }
+    const relations = (
+      await sql<{ name: string; kind: string }>`
+        SELECT c.relname AS name, c.relkind AS kind FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'capybara'`.execute(raw)
+    ).rows;
+    const kindOf = new Map(relations.map((row) => [row.name, row.kind]));
+    // A view would hide the tables behind it from this guard: the check must read tables only.
+    expect([...named].filter((name) => ["v", "m"].includes(kindOf.get(name) ?? ""))).toEqual([]);
+    // Common table expressions and keywords are not relations: keep the tables the schema has.
+    const read = [...named].filter((name) => ["r", "p"].includes(kindOf.get(name) ?? "")).sort();
+    const triggers = (
+      await sql<{ name: string; type: number; args: string; columns: string[] }>`
+        SELECT c.relname AS name, t.tgtype AS type,
+          coalesce((SELECT array_agg(a.attname::text) FROM pg_attribute a
+            WHERE a.attrelid = t.tgrelid AND a.attnum = ANY(t.tgattr)), '{}'::text[]) AS columns,
+          encode(t.tgargs, 'escape') AS args
+        FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+        WHERE t.tgname = 'grant_epoch'`.execute(raw)
+    ).rows.map((row) => ({
+      ...row,
+      // pg's escape encoding writes each argument followed by a NUL as the four characters \000.
+      args: row.args.split("\\000").filter((arg) => arg !== ""),
+    }));
+    const byTable = new Map(triggers.map((row) => [row.name, row]));
+    expect(read).toContain("orgs");
+    expect(read).toContain("extension_permission_snapshots");
+    expect(read.filter((name) => !byTable.has(name))).toEqual([]);
+    const text = queries.join("\n");
+    for (const table of read) {
+      const trigger = byTable.get(table);
+      if (!trigger) continue;
+      // tgtype bits: 4 INSERT, 8 DELETE, 16 UPDATE (row-level AFTER triggers).
+      expect({
+        table,
+        update: (trigger.type & 16) !== 0,
+        delete: (trigger.type & 8) !== 0,
+      }).toEqual({
+        table,
+        update: true,
+        delete: true,
+      });
+      if (table !== "orgs")
+        expect({ table, insert: (trigger.type & 4) !== 0 }).toEqual({ table, insert: true });
+      // A column the trigger ignores, or a column list restricting UPDATE, is never read.
+      for (const column of [...trigger.args, ...(table === "orgs" ? [] : trigger.columns)])
+        expect({ table, column, read: new RegExp(`"?${column}"?\\b`).test(text) }).toEqual({
+          table,
+          column,
+          read: false,
+        });
+    }
+    const truncating = (
+      await sql<{ name: string }>`
+        SELECT c.relname AS name FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+        WHERE t.tgname = 'grant_epoch_truncate'`.execute(raw)
+    ).rows.map((row) => row.name);
+    expect(read.filter((name) => !truncating.includes(name))).toEqual([]);
+    // orgs fires on UPDATE OF exactly the columns the check reads.
+    expect(byTable.get("orgs")?.columns).toEqual(["deleted_at"]);
+  });
+});
+
+describe("table semantics", () => {
+  it("bumps once per committed transaction, however many rows it writes", async () => {
+    expect(
+      await moved(() =>
+        k.app.get(TransactionHost).run(async () => {
+          await catalogItem(`bulk-${randomUUID().slice(0, 8)}`);
+          await catalogItem(`bulk-${randomUUID().slice(0, 8)}`);
+        }),
+      ),
+    ).toBe(1n);
+  });
+
+  it("bumps for a TRUNCATE, which fires no row triggers", async () => {
+    expect(await moved(() => sql`TRUNCATE capybara.catalog_dependency_edges`.execute(raw))).toBe(
+      1n,
+    );
+  });
+
+  it("is not suppressed by a bump flag left on a pooled session", async () => {
+    const itemId = await catalogItem(`stale-${randomUUID().slice(0, 8)}`);
+    await raw.connection().execute(async (conn) => {
+      // A session-level value (an earlier transaction id, or the old marker) survives on the
+      // connection; it must never match the transaction that writes next.
+      await sql`SELECT set_config('capybara.grant_epoch_bumped', txid_current()::text, false)`.execute(
+        conn,
+      );
+      const before = await epoch();
+      await sql`INSERT INTO capybara.catalog_item_scope_orgs (item_id, org_id) VALUES (${itemId}, ${orgId})`.execute(
+        conn,
+      );
+      expect((await epoch()) - before).toBe(1n);
+    });
+  });
+
+  it("does not bump for a rolled-back transaction or an org rename", async () => {
+    const rollback = new Error("roll back");
+    expect(
+      await moved(() =>
+        k.app
+          .get(TransactionHost)
+          .run(async () => {
+            await catalogItem(`rolled-${randomUUID().slice(0, 8)}`);
+            throw rollback;
+          })
+          .catch((err: unknown) => {
+            if (err !== rollback) throw err;
+          }),
+      ),
+    ).toBe(0n);
+    expect(
+      await moved(() =>
+        db.updateTable("orgs").set({ name: "Renamed" }).where("id", "=", orgId).execute(),
+      ),
+    ).toBe(0n);
+  });
+});
+
+describe("audit columns", () => {
+  it("does not bump when only audit columns change, as in an account erasure cascade", async () => {
+    const itemId = await catalogItem(`audit-${randomUUID().slice(0, 8)}`);
+    await withOrgScope(orgId, () =>
+      k.app
+        .get(TransactionHost)
+        .run(() =>
+          k.app.get(ScopeWriter).setOrgSwitch({ kind: "plugin", id: itemId }, orgId, true, ownerId),
+        ),
+    );
+    expect(
+      await moved(() =>
+        db
+          .updateTable("catalog_item_org_switches")
+          .set({ updated_by: null, updated_at: new Date() })
+          .where("item_id", "=", itemId)
+          .execute(),
+      ),
+    ).toBe(0n);
+    expect(
+      await moved(() =>
+        db
+          .updateTable("catalog_item_org_switches")
+          .set({ enabled: false })
+          .where("item_id", "=", itemId)
+          .execute(),
+      ),
+    ).toBe(1n);
+  });
+});
+
+describe("existing revoking writers", () => {
+  it("org extension disable (extension.org-disabled)", async () => {
+    const configs = k.app.get(OrgExtensionConfigs);
+    await withOrgScope(orgId, () => configs.put(orgId, "fake-web", { enabled: true }, ownerId));
+    expect(
+      await moved(() =>
+        withOrgScope(orgId, () => configs.put(orgId, "fake-web", { enabled: false }, ownerId)),
+      ),
+    ).toBe(1n);
+  });
+
+  it("catalog org switch and platform disable (catalog.org-intent-changed)", async () => {
+    const itemId = await catalogItem(`switch-${randomUUID().slice(0, 8)}`);
+    const writer = k.app.get(ScopeWriter);
+    const tx = k.app.get(TransactionHost);
+    expect(
+      await moved(() =>
+        withOrgScope(orgId, () =>
+          tx.run(() => writer.setOrgSwitch({ kind: "plugin", id: itemId }, orgId, false, null)),
+        ),
+      ),
+    ).toBe(1n);
+    expect(
+      await moved(() =>
+        asPlatform("disable the fixture plugin", () =>
+          tx.run(() => writer.setDisabled({ kind: "plugin", id: itemId }, true)),
+        ),
+      ),
+    ).toBe(1n);
+  });
+
+  it("permission snapshot narrowing and extension uninstall", async () => {
+    const name = `epoch-${randomUUID().slice(0, 8)}`;
+    const installs = k.app.get(ExtensionInstalls);
+    const ops = k.app.get(ExtensionAdminOps);
+    await asPlatform("stage the fixture extension", async () => {
+      const bytes = await pluginTgz({
+        manifest: { name, version: "1.0.0" },
+        extension: { entry: "export default {}" },
+      });
+      const review = await installs.ingest(null, bytes, { source: "file", ref: "epoch" });
+      await ops.install(name, review.sha256, null);
+      await writeSnapshot(db, name, "1.0.0", ["kv"] as unknown as PermissionSet, {
+        source: "auto",
+      });
+    });
+    expect(
+      await moved(() =>
+        k.app.get(ExtensionApprovals).refresh(name, "1.0.0", [] as unknown as PermissionSet),
+      ),
+    ).toBe(1n);
+    expect(
+      await moved(() => asPlatform("uninstall the fixture", () => ops.uninstall(name, null))),
+    ).toBe(1n);
+  });
+
+  it("org deletion (org.deleted)", async () => {
+    // Last: the fixture org goes away.
+    expect(
+      await moved(() => withOrgScope(orgId, () => k.app.get(OrgsService).softDelete(orgId, owner))),
+    ).toBe(1n);
+  });
+});
