@@ -1062,7 +1062,6 @@ export class ExtensionHost {
         maxOrgs: this.config.get().metrics?.orgLabelMaxOrgs ?? 20,
       }),
       read: (minMembers, maxOrgs) =>
-        // org-filter: deployment-wide member counts pick the few orgs large enough for a metric label
         asPlatform("pick the org labels of the isolation metrics", async () => {
           const rows = await kernelDb(this.deps.db)
             .selectFrom("memberships")
