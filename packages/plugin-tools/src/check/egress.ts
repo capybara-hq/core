@@ -7,10 +7,12 @@ import { parseSync } from "oxc-parser";
 import { serverBuildOptions } from "../pack/pack.js";
 import {
   type OwnModule,
+  PURE_NODE_MEMBERS,
   packageOf,
   routableSdk,
   type SdkImport,
   SdkRouting,
+  usesOnlyMembers,
 } from "./egress-routing.js";
 import { propName, unwrap } from "./plugin-permissions.js";
 import {
@@ -434,7 +436,10 @@ async function scanServerBundle(dir: string): Promise<Finding[]> {
       }
       const what = forbiddenModule(spec) ?? forbiddenModule(resolvedPackage(dep.path));
       if (what) {
-        findings.push(finding(parsed.file, lineOfSpec(spec), what));
+        const pure = PURE_NODE_MEMBERS[what];
+        if (!pure || !usesOnlyMembers(parsed.program, spec, pure)) {
+          findings.push(finding(parsed.file, lineOfSpec(spec), what));
+        }
         continue;
       }
       const reached = target === undefined ? undefined : await closureEgress(target);

@@ -15,7 +15,14 @@ import { stringValue } from "./source.js";
 
 type Role =
   /** A client whose transport is the `option` property of its `arg`-th constructor argument. */
-  | { kind: "client"; option: string; arg: number }
+  | {
+      kind: "client";
+      /** The option's key; `[name]` is a computed key of the symbol `name` exported by the SDK. */
+      option: string;
+      arg: number;
+      /** A function called directly (`createRemoteJWKSet(…)`) rather than a class constructed with `new`. */
+      call?: true;
+    }
   /** Opens its own connection; only `permissions.fullAccess.rawEgress` covers it. */
   | { kind: "raw"; why: string }
   /** Values without a transport of their own (errors, commands, helpers). */
@@ -30,6 +37,46 @@ interface RoutableSdk {
 const fetchClient = (arg = 0): Role => ({ kind: "client", option: "fetch", arg });
 const INERT: Role = { kind: "inert" };
 const vendorErrors = /(?:Error|Exception)$/;
+
+/** jose exports that work on keys and tokens the plugin passes them and fetch nothing. */
+const JOSE_LOCAL = new Set([
+  "customFetch",
+  "jwksCache",
+  "errors",
+  "base64url",
+  "jwtVerify",
+  "jwtDecrypt",
+  "compactVerify",
+  "flattenedVerify",
+  "generalVerify",
+  "compactDecrypt",
+  "flattenedDecrypt",
+  "generalDecrypt",
+  "createLocalJWKSet",
+  "importJWK",
+  "importSPKI",
+  "importPKCS8",
+  "importX509",
+  "exportJWK",
+  "exportSPKI",
+  "exportPKCS8",
+  "decodeJwt",
+  "decodeProtectedHeader",
+  "calculateJwkThumbprint",
+  "calculateJwkThumbprintUri",
+  "generateKeyPair",
+  "generateSecret",
+  "SignJWT",
+  "EncryptJWT",
+  "UnsecuredJWT",
+  "CompactSign",
+  "FlattenedSign",
+  "GeneralSign",
+  "CompactEncrypt",
+  "FlattenedEncrypt",
+  "GeneralEncrypt",
+  "EmbeddedJWK",
+]);
 
 /** The SDKs with a supported route (the P1.2b route table). */
 export const ROUTABLE_SDKS: readonly RoutableSdk[] = [
@@ -87,6 +134,16 @@ export const ROUTABLE_SDKS: readonly RoutableSdk[] = [
           : name === "StdioClientTransport"
             ? { kind: "raw", why: "spawns a local process" }
             : undefined,
+  },
+  {
+    // jose's remote key set: `createRemoteJWKSet(url, { [customFetch]: fn })`
+    matches: (pkg) => pkg === "jose",
+    role: (name) =>
+      name === "createRemoteJWKSet"
+        ? { kind: "client", option: "[customFetch]", arg: 1, call: true }
+        : JOSE_LOCAL.has(name) || vendorErrors.test(name)
+          ? INERT
+          : undefined,
   },
   {
     // the SDK's `httpInstance` → an adapter over ctx.net.fetch
@@ -429,6 +486,12 @@ export class SdkRouting {
     }
     const role = i.sdk.role(exported);
     const parent = at.path.at(-1);
+    const called = parent?.type === "CallExpression" && at.key === "callee";
+    if (called && role?.kind === "client" && role.call) {
+      const args = parent.arguments as Node[];
+      this.checkOptions(i.module, args[role.arg], at.path, role.option, `${label}(…)`, i.pkg, 0);
+      return;
+    }
     const constructed = parent?.type === "NewExpression" && at.key === "callee";
     if (constructed) {
       if (!role) {
@@ -494,14 +557,17 @@ export class SdkRouting {
         this.rawClient(i.module, parent, `${label}.${member}`, i.pkg, sub.why);
         return;
       }
-      if (grand?.type === "NewExpression" && sub?.kind === "client") {
+      if (
+        sub?.kind === "client" &&
+        (sub.call ? grand?.type === "CallExpression" : grand?.type === "NewExpression")
+      ) {
         const args = grand.arguments as Node[];
         this.checkOptions(
           i.module,
           args[sub.arg],
           at.path.slice(0, -1),
           sub.option,
-          `new ${label}.${member}(…)`,
+          `${sub.call ? "" : "new "}${label}.${member}(…)`,
           i.pkg,
           0,
         );
@@ -626,7 +692,7 @@ export class SdkRouting {
       this.add(
         module,
         node,
-        `\`${site}\` (${pkg}) is constructed without a \`${option}\` option, so it uses the SDK's own transport, which bypasses ctx.net. Pass \`${option}\` backed by ctx.net.fetch (for example \`${option === "fetch" ? "fetch: ctx.net.fetch" : `${option}: <an adapter over ctx.net.fetch>`}\`), or declare permissions.fullAccess.rawEgress with a purpose.`,
+        `\`${site}\` (${pkg}) is ${site.startsWith("new ") || site.startsWith("super(") ? "constructed" : "called"} without a \`${option}\` option, so it uses the SDK's own transport, which bypasses ctx.net. Pass \`${option}\` backed by ctx.net.fetch (for example \`${option === "fetch" ? "fetch: ctx.net.fetch" : `${option}: <an adapter over ctx.net.fetch>`}\`), or declare permissions.fullAccess.rawEgress with a purpose.`,
       );
     if (depth > MAX_DEPTH) {
       if (arg) this.cannotTell(module, arg, site, "the options pass through too many functions");
@@ -641,8 +707,9 @@ export class SdkRouting {
     if (node.type === "ObjectExpression") {
       const props = node.properties as Node[];
       let index = -1;
+      const isKey = (p: Node) => optionKey(module, p, option, pkg);
       props.forEach((p, n) => {
-        if (propName(p) === option) index = n;
+        if (isKey(p)) index = n;
       });
       const spreadsAfter = props.slice(index + 1).filter((p) => p.type === "SpreadElement");
       if (index >= 0 && spreadsAfter.length === 0) {
@@ -651,7 +718,7 @@ export class SdkRouting {
       }
       if (
         props.some((p) => p.type !== "Property" && p.type !== "SpreadElement") ||
-        props.some((p) => p.type === "Property" && p.computed)
+        props.some((p) => p.type === "Property" && p.computed && !isKey(p))
       ) {
         this.cannotTell(
           module,
@@ -1106,6 +1173,24 @@ function literalWithout(spread: Node, option: string): boolean {
   }
 }
 
+/** Whether property `p` sets `option`: its static name, or `[symbol]` for a symbol the SDK exports. */
+function optionKey(module: OwnModule, p: Node, option: string, pkg: string): boolean {
+  if (!option.startsWith("[")) return propName(p) === option;
+  if (p.type !== "Property" || !p.computed) return false;
+  const symbol = option.slice(1, -1);
+  const key = unwrap(p.key as Node);
+  const program = module.parsed.program;
+  const name = ident(key);
+  if (name !== undefined) {
+    const decl = declarationOf(program, name);
+    return decl?.kind === "import" && packageOf(decl.source) === pkg && decl.imported === symbol;
+  }
+  const chain = key.type === "MemberExpression" ? memberChain(key) : undefined;
+  if (chain?.props.length !== 1 || chain.props[0] !== symbol) return false;
+  const decl = declarationOf(program, chain.root);
+  return decl?.kind === "import" && packageOf(decl.source) === pkg && decl.imported === "*";
+}
+
 function keyOf(parent: Node, child: Node): string {
   for (const [k, v] of Object.entries(parent)) {
     if (v === child) return k;
@@ -1187,4 +1272,76 @@ function exportsDefault(program: Node, name: string): boolean {
     if (ident(decl) === name || ident(decl.id) === name) return true;
   }
   return false;
+}
+
+/**
+ * Pure members of node's network modules: helpers that open no connection. Anything else of these
+ * modules (`connect`, `createConnection`, `Socket`, `request`, `get`, `Agent`, `createSocket`, …)
+ * or a use the lint cannot follow counts as raw egress.
+ */
+export const PURE_NODE_MEMBERS: Readonly<Record<string, ReadonlySet<string>>> = {
+  "node:net": new Set(["isIP", "isIPv4", "isIPv6", "BlockList", "SocketAddress"]),
+  "node:http": new Set(["STATUS_CODES", "METHODS", "validateHeaderName", "validateHeaderValue"]),
+  "node:https": new Set([]),
+  "node:tls": new Set(["checkServerIdentity", "rootCertificates", "getCiphers"]),
+  "node:http2": new Set(["constants"]),
+  "node:dgram": new Set([]),
+};
+
+/**
+ * Whether every reference to `spec` in the module uses only `allowed` members: named imports of
+ * them, or a default / namespace binding read only as `x.member` with a static name. Any other form
+ * (a dynamic member, the binding as a value, `require()`, `import()`, a re-export) is not.
+ */
+export function usesOnlyMembers(
+  program: Node,
+  spec: string,
+  allowed: ReadonlySet<string>,
+): boolean {
+  const bare = (m: string) => m.replace(/^node:/, "");
+  let pure = true;
+  let found = false;
+  walkValues(program, ({ node }) => {
+    if (!pure) return;
+    const source =
+      node.type === "ImportDeclaration" ||
+      node.type === "ExportNamedDeclaration" ||
+      node.type === "ExportAllDeclaration" ||
+      node.type === "ImportExpression"
+        ? stringValue(node.source)
+        : node.type === "CallExpression" && ident(node.callee) === "require"
+          ? stringValue((node.arguments as Node[])[0])
+          : undefined;
+    if (source === undefined || bare(source) !== bare(spec)) return;
+    found = true;
+    if (node.type !== "ImportDeclaration") {
+      pure = false;
+      return;
+    }
+    for (const s of node.specifiers as Node[]) {
+      if (s.importKind === "type") continue;
+      if (s.type === "ImportSpecifier") {
+        const name = ident(s.imported) ?? stringValue(s.imported);
+        if (name === undefined || !allowed.has(name)) pure = false;
+        continue;
+      }
+      const local = ident(s.local);
+      if (!local) {
+        pure = false;
+        continue;
+      }
+      for (const ref of references(program, local)) {
+        const parent = ref.path.at(-1);
+        const member =
+          parent?.type === "MemberExpression" && ref.key === "object"
+            ? parent.computed
+              ? stringValue(parent.property)
+              : ident(parent.property)
+            : undefined;
+        if (member === undefined || !allowed.has(member)) pure = false;
+      }
+    }
+  });
+  // An import the lint cannot locate in the source is not known to be pure.
+  return pure && found;
 }

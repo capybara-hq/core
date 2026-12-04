@@ -552,3 +552,161 @@ export default build();
     );
   });
 });
+
+describe("extension egress: pure helpers of node's network modules", () => {
+  it.each([
+    [
+      "a named pure import (the loopback helper shape)",
+      'import { isIP } from "node:net";',
+      "void isIP(String(ctx));",
+    ],
+    [
+      "pure members of a namespace import",
+      'import * as net from "node:net";\nimport http from "node:http";',
+      "void net.isIPv6(String(ctx));\n    void new net.BlockList();\n    void http.STATUS_CODES[404];",
+    ],
+    [
+      "pure tls helpers",
+      'import { checkServerIdentity } from "node:tls";',
+      "void checkServerIdentity;",
+    ],
+  ])("accepts %s", async (label, imports, body) => {
+    expect(
+      await routing(label, { "src/index.ts": `${SDK}${imports}\n${extension(body)}` }),
+    ).toEqual([]);
+  });
+
+  it.each([
+    [
+      "a connection-capable member next to a pure one",
+      'import { connect, isIP } from "node:net";',
+      "void isIP; void connect;",
+      "node:net",
+    ],
+    [
+      "a connection-capable namespace member",
+      'import * as net from "node:net";',
+      "void net.createConnection;",
+      "node:net",
+    ],
+    [
+      "a dynamic namespace member",
+      'import * as net from "node:net";',
+      'void net[String(ctx) as "isIP"];',
+      "node:net",
+    ],
+    [
+      "the namespace used as a value",
+      'import * as net from "node:net";',
+      "void [net];",
+      "node:net",
+    ],
+    ["https.request", 'import { request } from "node:https";', "void request;", "node:https"],
+    [
+      "dgram.createSocket",
+      'import { createSocket } from "node:dgram";',
+      "void createSocket;",
+      "node:dgram",
+    ],
+    [
+      "a dynamic import of node:net",
+      "",
+      'void import("node:net").then((net) => net.isIP("x"));',
+      "node:net",
+    ],
+  ])("reports %s", async (label, imports, body, module) => {
+    expect(
+      await routing(label, { "src/index.ts": `${SDK}${imports}\n${extension(body)}` }),
+    ).toContainEqual(
+      expect.objectContaining({
+        rule: "extension-raw-egress",
+        message: expect.stringContaining(`\`${module}\``),
+      }),
+    );
+  });
+});
+
+describe("extension egress: jose's remote key set", () => {
+  const JOSE = {
+    "package.json": JSON.stringify({ main: "index.mjs" }),
+    "index.mjs": `export const customFetch = Symbol("customFetch");
+export const createRemoteJWKSet = (url, o = {}) => () => (o[customFetch] ?? fetch)(url);
+export const jwtVerify = async () => ({});
+export const createLocalJWKSet = () => () => ({});`,
+  };
+  async function jose(name: string, imports: string, body: string) {
+    const dir = await routedPlugin(name, {
+      "src/index.ts": `${SDK}${imports}\n${extension(body)}`,
+    });
+    for (const [file, code] of Object.entries(JOSE)) {
+      await mkdir(join(dir, "node_modules/jose"), { recursive: true });
+      await writeFile(join(dir, "node_modules/jose", file), code);
+    }
+    const check = pluginChecks({ root, plugins: [dir], egressDirs: [dir] }).find(
+      (entry) => entry.name === "Extension egress",
+    );
+    return (await check?.run()) ?? [];
+  }
+  const URL_ARG = 'new URL("https://slack.example.invalid/openid/connect/keys")';
+
+  it.each([
+    [
+      "customFetch over a fetch parameter (the slack shape)",
+      'import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";',
+      `const keys = (fetch: typeof ctx.net.fetch) => createRemoteJWKSet(${URL_ARG}, { timeoutDuration: 1, [customFetch]: (url, init) => fetch(url, init) });
+    void jwtVerify("t", keys(ctx.net.fetch));`,
+    ],
+    [
+      "customFetch set to ctx.net.fetch through a namespace import",
+      'import * as jose from "jose";',
+      `void jose.createRemoteJWKSet(${URL_ARG}, { [jose.customFetch]: ctx.net.fetch });`,
+    ],
+    [
+      "only local key sets",
+      'import { createLocalJWKSet, jwtVerify } from "jose";',
+      "void jwtVerify('t', createLocalJWKSet({ keys: [] }));",
+    ],
+  ])("accepts %s", async (label, imports, body) => {
+    expect(await jose(label, imports, body)).toEqual([]);
+  });
+
+  it.each([
+    [
+      "createRemoteJWKSet without options",
+      'import { createRemoteJWKSet } from "jose";',
+      `void createRemoteJWKSet(${URL_ARG});`,
+      "`createRemoteJWKSet(…)` (jose) is called without a `[customFetch]` option",
+    ],
+    [
+      "createRemoteJWKSet with other options only",
+      'import { createRemoteJWKSet } from "jose";',
+      `void createRemoteJWKSet(${URL_ARG}, { timeoutDuration: 1 });`,
+      "called without a `[customFetch]` option",
+    ],
+    [
+      "a customFetch key that is not jose's symbol",
+      'import { createRemoteJWKSet } from "jose";',
+      `const customFetch = Symbol("x");\n    void createRemoteJWKSet(${URL_ARG}, { [customFetch]: ctx.net.fetch });`,
+      "computed keys",
+    ],
+    [
+      "customFetch set to the global fetch",
+      'import { createRemoteJWKSet, customFetch } from "jose";',
+      `void createRemoteJWKSet(${URL_ARG}, { [customFetch]: fetch });`,
+      "global `fetch`",
+    ],
+    [
+      "createRemoteJWKSet passed as a value",
+      'import { createRemoteJWKSet } from "jose";',
+      "void [createRemoteJWKSet];",
+      "is used as a value",
+    ],
+  ])("reports %s", async (label, imports, body, message) => {
+    expect(await jose(label, imports, body)).toContainEqual(
+      expect.objectContaining({
+        rule: "extension-raw-egress",
+        message: expect.stringContaining(message),
+      }),
+    );
+  });
+});
