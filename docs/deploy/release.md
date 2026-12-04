@@ -240,8 +240,10 @@ Rehearse existing imports and approvals against the new host before fencing serv
 
 The promotion release includes `capybara-extension-runtime` for amd64 and arm64, at the same
 version as the serving images. The first publish of the new GHCR package uses the manual
-Release workflow on main. Verify the release and attestations, make the package public, and
-grant the core repository Actions write access. Later releases publish it automatically.
+Release workflow on `main` after the promotion version bump merges. Run
+`gh workflow run release.yml --repo capybara-hq/core --ref main -f dry_run=false`. Verify the
+release and attestations, make the package public, and grant the core repository Actions
+write access. Later releases publish it automatically.
 
 Use the release's `compose.extension-isolation.yaml` overlay and `extension-isolation`
 profile on a host with a dedicated Linux Engine, cgroup v2, the built-in seccomp profile and user namespace remapping or rootless
