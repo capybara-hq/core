@@ -117,29 +117,37 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
 
 ## B. Plugins management and requests where members use capabilities
 
-- [ ] Implement layout A with the existing detail nameplate, tabs, `FormSection` and design
+Done 2026-12-04, tracked in [#1342](https://github.com/capybara-hq/core/issues/1342).
+
+- [x] Implement layout A with the existing detail nameplate, tabs, `FormSection` and design
   `Switch`. Use the shell's compact back affordance. Implement the Plugins lists with locked
   builtin and failed setup rows, org config and Platform config on the Extension tab.
   Preserve setup, permissions, directory actions and appearance. Retire standalone Extensions
   management routes and update Models, inbox, setup and Platform handoffs.
-- [ ] Group the platform nav into four groups. Gate admin routes and prefetch through the
+  (org admin [#1341](https://github.com/capybara-hq/core/pull/1341), Platform [#1352](https://github.com/capybara-hq/core/pull/1352))
+- [x] Group the platform nav into four groups. Gate admin routes and prefetch through the
   existing server role checks. Keep normal capability access and contribution pages. Add
   coordinated en/zh messages, with capability language and actionable failure details.
-- [ ] Add Ask to turn on to eligible off entries in connector, agent-template and model
+  ([#1352](https://github.com/capybara-hq/core/pull/1352))
+- [x] Add Ask to turn on to eligible off entries in connector, agent-template and model
   pickers. Use the point-of-use request DTO, `catalog_requests.detail.target` and pending
   uniqueness from the spec. Convert existing enable requests in the migration for B with
   the next free number. Reuse the org-admin inbox and requester notices. Approval keeps
   the requested target, checks eligibility again and calls the ordinary switch path.
-- [ ] Add the picker request HTTP route and `plugins.request-enable` Platform operation over
+  (migration 0233 [#1335](https://github.com/capybara-hq/core/pull/1335), pickers [#1353](https://github.com/capybara-hq/core/pull/1353))
+- [x] Add the picker request HTTP route and `plugins.request-enable` Platform operation over
   the same schema and service. Test normal approval, duplicate requests, stale targets,
   authorization, hidden capability refusal, and exact scope of the switch. Verify request
   visibility for members without management prefetch and test no cross-org access.
-- [ ] Extend current catalog, Models, nav and extension switch tests. Check expanded, medium
+  ([#1335](https://github.com/capybara-hq/core/pull/1335))
+- [x] Extend current catalog, Models, nav and extension switch tests. Check expanded, medium
   and compact for both admin roles and member picker flow, light/dark and en/zh. Verify
   tab access, stacked rows, compact shell back, keyboard/touch and no horizontal overflow.
   Use the existing visual workflow for baseline changes. Run `pnpm check:web-ui`,
   `pnpm check:i18n`, `pnpm check:web-api-parity`, `pnpm check:platform-ops` and Platform
   parity tests. Update the named AGENTS.md lines and area skills with implementation.
+  (all four PRs; visual baselines are zh-only like every responsive page,
+  en/zh is covered by the jsdom tests)
 
 ## Scheduled right after Part B
 
