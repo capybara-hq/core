@@ -254,7 +254,7 @@ type IsolatedSource = {
 };
 
 interface ImportedEntry {
-  isolated?: IsolatedSource;
+  isolated?: IsolatedSource & { digest: string };
   manifest: ExtensionManifest;
   dir: string;
   url: string;
