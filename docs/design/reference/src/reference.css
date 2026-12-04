@@ -3186,6 +3186,20 @@ textarea {
 .r-menu-item[data-disabled] {
   color: var(--cb-disabled);
 }
+/* An unavailable row's action (§6.16.3): a dense default button drawn in the row. */
+.r-menu-trail {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: var(--cb-control-dense);
+  padding: 0 var(--cb-pad-dense-x);
+  border: 1px solid var(--cb-line);
+  border-radius: var(--cb-radius-sm);
+  color: var(--cb-ink);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+  white-space: nowrap;
+}
 .r-menu-body {
   display: flex;
   flex: 1 1 auto;
@@ -8591,6 +8605,70 @@ span.r-scal-daynum {
   margin: 0;
   font-size: var(--cb-touch-sheet-title);
   font-weight: 600;
+}
+/* The drilled-in model page's back (§6.59), at the head's start. */
+.r-cmm-sheet-back {
+  position: absolute;
+  left: var(--cb-touch-sheet-inset);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--cb-touch-sheet-close);
+  height: var(--cb-touch-sheet-close);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--cb-hover);
+  color: var(--cb-muted);
+}
+.r-model-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cb-space-1);
+}
+.r-model-page .r-sheet-group + .r-sheet-heading {
+  margin-top: var(--cb-space-3);
+}
+/* A picker's unavailable rows in the sheet (§6.16.3): name and status, a real dense button. */
+.r-options-unavailable {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.r-options-unavailable:not(:first-child) {
+  border-top: 1px solid var(--cb-line);
+}
+.r-options-unavailable-row {
+  display: flex;
+  align-items: center;
+  gap: var(--cb-space-3);
+  min-height: var(--cb-row-default);
+  padding: var(--cb-space-2);
+}
+.r-options-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--cb-space-1);
+  min-width: 0;
+}
+.r-options-desc {
+  color: var(--cb-muted);
+  font-family: var(--cb-font-prose);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+}
+.r-options-unavailable-row > .r-btn {
+  flex: none;
+}
+.r-options-sheet-note {
+  margin: var(--cb-space-3) 0 0;
+  padding: 0 var(--cb-space-2);
+  color: var(--cb-muted);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
 }
 .r-cmm-sheet-close {
   position: absolute;

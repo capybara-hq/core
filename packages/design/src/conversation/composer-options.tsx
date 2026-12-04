@@ -2,6 +2,7 @@ import * as RD from "@radix-ui/react-dialog";
 import {
   type JSX,
   type KeyboardEvent,
+  type ReactNode,
   type RefObject,
   useEffect,
   useId,
@@ -12,7 +13,7 @@ import { Button } from "../controls/button";
 import { Badge } from "../display/basic";
 import { Segmented } from "../display/tabs";
 import { Icon } from "../icons/icon";
-import { BottomSheetContent, SheetOptionList } from "../overlays/bottom-sheet";
+import { BottomSheetContent, BottomSheetFrame, SheetOptionList } from "../overlays/bottom-sheet";
 import { focusOnOpen, lastInputWasKey } from "../overlays/quiet-focus";
 import { SheetGroup, SheetRow } from "../overlays/sheet-parts";
 import { useOverlayHistory } from "../overlays/use-overlay-history";
@@ -58,6 +59,11 @@ export type ComposerOptionsProps = {
    * effort is chosen in the sheet only.
    */
   nameOnly?: boolean;
+  /**
+   * The reference set and the catalog only: the model page drawn open in place over `page`, as
+   * the sheet shows it after the model row was opened.
+   */
+  referenceSheet?: { page?: ReactNode };
 };
 
 /**
@@ -77,6 +83,7 @@ export function ComposerOptions({
   model,
   effort,
   nameOnly,
+  referenceSheet,
 }: ComposerOptionsProps): JSX.Element {
   const t = useDesignT();
   const [open, setOpenState] = useState(false);
@@ -141,6 +148,25 @@ export function ComposerOptions({
     setOpen(false);
     action?.onSelect();
   };
+  if (referenceSheet) {
+    return (
+      <BottomSheetFrame
+        title={t("composer.options.model")}
+        state="idle"
+        share={0}
+        backLabel={t("composer.options.back")}
+        page={referenceSheet.page}
+      >
+        <ModelPage
+          picker={model}
+          pageRef={modelPage}
+          searchRef={search}
+          onPicked={() => {}}
+          onAction={runAction}
+        />
+      </BottomSheetFrame>
+    );
+  }
   const body = (
     <>
       {groups.map((g) =>
