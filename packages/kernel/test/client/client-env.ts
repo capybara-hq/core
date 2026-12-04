@@ -34,6 +34,7 @@ export async function clientPlugin(o: {
   components: TestComponent[];
   /** Adds `styles/a.css` (which uses the svg) and `assets/logo.svg`. */
   decorated?: boolean;
+  inlinePurposes?: boolean;
   /** The extension's setup throws (its load fails after approval). */
   setupThrows?: boolean;
 }): Promise<Uint8Array> {
@@ -64,7 +65,21 @@ export async function clientPlugin(o: {
     slot: c.slot,
     kind: "component",
   }));
-  const permissions = { client: true, ui: { components: o.components.map((c) => c.id) } };
+  const ids = o.components.map((c) => c.id);
+  const purpose = { en: "Render test components", zh: "渲染测试组件" };
+  const [first, ...rest] = ids;
+  const permissions =
+    o.inlinePurposes && first !== undefined
+      ? {
+          client: { purpose },
+          ui: {
+            components: [
+              { value: first, purpose },
+              ...(rest.length > 0 ? [{ covers: rest, purpose }] : []),
+            ],
+          },
+        }
+      : { client: true, ui: { components: ids } };
   const base = { name: o.name, version, sdk: "^0.1.0-rc.0", provides: [], permissions, ui };
   return pluginTgz({
     manifest: { name: o.name, version },

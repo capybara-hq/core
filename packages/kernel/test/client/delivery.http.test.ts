@@ -80,6 +80,7 @@ beforeAll(async () => {
       { id: "hud", slot: "conversation.properties.section" },
     ],
     decorated: true,
+    inlinePurposes: true,
   });
   plainBytes = await clientPlugin({
     name: PLAIN,
@@ -249,12 +250,12 @@ describe("client delivery", () => {
     }
   });
 
-  it("an unapproved snapshot is 404", async () => {
+  it("serves annotated components only while every component is approved", async () => {
     const snapshot = () =>
       env.db
         .selectFrom("extension_permission_snapshots")
         .select("permissions")
-        .where("plugin", "=", PLAIN)
+        .where("plugin", "=", PAGE)
         .executeTakeFirstOrThrow();
     const before = (await snapshot()).permissions as {
       permissions: { client: boolean; ui: { components: string[] } };
@@ -263,24 +264,27 @@ describe("client delivery", () => {
       env.db
         .updateTable("extension_permission_snapshots")
         .set({ permissions: JSON.stringify(permissions) })
-        .where("plugin", "=", PLAIN)
+        .where("plugin", "=", PAGE)
         .execute();
     try {
       // the client key is not approved
       await write({ ...before, permissions: { ...before.permissions, client: false } });
-      const noClient = await rawGet(env, url(PLAIN, plainSha, "client.mjs"), mem.cookie());
+      const noClient = await rawGet(env, url(PAGE, pageSha, "client.mjs"), mem.cookie());
       expectNotFound(noClient, rawCode(noClient));
       // a component key is not approved
       await write({
         ...before,
-        permissions: { ...before.permissions, ui: { ...before.permissions.ui, components: [] } },
+        permissions: {
+          ...before.permissions,
+          ui: { ...before.permissions.ui, components: ["page"] },
+        },
       });
-      const noComponent = await rawGet(env, url(PLAIN, plainSha, "client.mjs"), mem.cookie());
+      const noComponent = await rawGet(env, url(PAGE, pageSha, "client.mjs"), mem.cookie());
       expectNotFound(noComponent, rawCode(noComponent));
     } finally {
       await write(before);
     }
-    expect((await rawGet(env, url(PLAIN, plainSha, "client.mjs"), mem.cookie())).status).toBe(200);
+    expect((await rawGet(env, url(PAGE, pageSha, "client.mjs"), mem.cookie())).status).toBe(200);
   });
 
   it("an old build is 404 after the upgrade", async () => {
