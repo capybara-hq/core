@@ -410,6 +410,8 @@ ENV
 
 say 'Start PostgreSQL, Valkey, object storage, the Engine guard and HAProxy'
 isolation_compose config --quiet
+# HAProxy is stateless; recreate it so a rerun never keeps a container built from an older config.
+isolation_compose rm -sf extension-engine-proxy >/dev/null
 isolation_compose up -d --wait --wait-timeout 120 postgres valkey seaweedfs \
   extension-engine-proxy
 isolation_compose run --rm -T createbuckets
@@ -419,8 +421,9 @@ proxy_id=$(isolation_compose ps -q extension-engine-proxy)
 proxy_ip=$(docker_default inspect "$proxy_id" --format '{{json .NetworkSettings.Networks}}' |
   jq -er --arg network "${project}_extension-engine" '.[$network].IPAddress | select(. != "")')
 engine_url="http://$proxy_ip:2375"
+# The guard refuses requests without an owner header (64 hex characters, like the kernel's).
 curl --noproxy '*' -fsS --max-time 15 --retry 5 --retry-all-errors \
-  "$engine_url/v1.44/info" >/dev/null || die 'The Compose HAProxy cannot reach the guard.'
+  -H "x-capybara-extension-owner: $(openssl rand -hex 32)" "$engine_url/v1.44/info" >/dev/null || die 'The Compose HAProxy cannot reach the guard.'
 pg_socket="$pg_socket_dir/.s.PGSQL.5432"
 [[ -S $pg_socket ]] || die 'PostgreSQL did not publish the upstream Unix socket.'
 
