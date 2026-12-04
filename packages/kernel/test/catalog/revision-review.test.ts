@@ -734,7 +734,7 @@ describe("continuity and pin-only evidence", () => {
       purposes: grantPurposeRows(r.set, decision).rows,
       realms: decision.fullAccess,
       reviewHash: "review:v1:operator",
-      approvalScope: { mode: "all" },
+      approvalScope: { mode: "optional" },
       source: "operator_cli",
       publisher: { evidence: "none" },
       approvedBy: null,
@@ -762,6 +762,26 @@ describe("continuity and pin-only evidence", () => {
         ),
       ),
     ).toEqual({ status: "kept", generation: 1 });
+
+    // confirmed for a wider scope than the kept grant: a review no acknowledgement covered,
+    // skipped (not stale), and the live grant stays
+    expect(
+      await asPlatform("confirm the kept grant for a wider scope", () =>
+        k.app.get(TransactionHost).run(() =>
+          reviews.confirm({
+            actor: adminId,
+            prepared: kept,
+            pkg: r.pkg,
+            set: r.set,
+            approvalScope: { mode: "all" },
+            ack: undefined,
+          }),
+        ),
+      ),
+    ).toMatchObject({ status: "skipped" });
+    expect(await k.app.get(ExtensionRevisionGrants).live(r.revision)).toMatchObject({
+      generation: 1,
+    });
 
     // the kept grant revoked before confirm: the review the person saw no longer holds
     await k.app.get(ExtensionRevisionGrants).revoke(r.revision, null);

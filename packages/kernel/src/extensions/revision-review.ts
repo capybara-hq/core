@@ -290,7 +290,9 @@ export class RevisionReviews {
     if (again.hash !== prepared.hash) return "stale";
     const chosen = buildRevisionReview({ ...base, approvalScope: input.approvalScope });
     // A kept grant the person saw must still be there: revoked since prepare, the review is stale
-    if (prepared.consent.kind === "granted" && chosen.consent.kind !== "granted") return "stale";
+    // (checked at the prepared scope: a scope widened at confirm is a review its acknowledgement
+    // does not cover, skipped below, not a stale review)
+    if (prepared.consent.kind === "granted" && again.consent.kind !== "granted") return "stale";
     if (chosen.consent.kind === "granted") {
       return { status: "kept", generation: chosen.consent.generation };
     }

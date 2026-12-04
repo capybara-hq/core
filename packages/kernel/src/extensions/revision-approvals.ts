@@ -57,7 +57,9 @@ export type ShadowGrantStatus =
   | "missing_grant"
   /**
    * No live grant of its own, and its review needs full access acknowledged per realm: a
-   * confirmation without the acknowledgement (plan task 1.3d) records none.
+   * confirmation without the acknowledgement (plan task 1.3d) records none. A prediction: a
+   * revision that continues its approved grant at promotion (verified publisher evidence, which
+   * this report does not have) needs no acknowledgement; `continuity` says why it would not.
    */
   | "awaiting_acknowledgement"
   /**
