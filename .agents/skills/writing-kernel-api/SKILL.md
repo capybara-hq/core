@@ -9,6 +9,46 @@ The kernel is **one standard NestJS application on Fastify** (spec `docs/superpo
 
 Reference implementation: `packages/kernel/src/orgs/` (`orgs.module.ts`, `orgs.controller.ts`, `members.service.ts`, `org.guard.ts`, `org-lock.ts`).
 
+## Rules from AGENTS.md
+
+AGENTS.md keeps one line per rule below and points here; this is the full text a change in this area must keep and a reviewer applies.
+
+- **Multi-replica discipline (production runs multiple replicas):**
+  - `ctx` provides no timers and no in-process shared objects; periodic and delayed work goes through
+    queues. Every `ctx.kv` write has a TTL.
+  - Every query on a kernel table with `org_id` runs under an org scope, set only at entry points (org
+    guard, `runJob`, run claims, gateway events), or inside `asPlatform(reason)` for deployment-wide work
+    (a `// org-filter: deployment-wide …` marker sits in one: `check:org-filter`); the kernel pool puts
+    the scope on each connection for the RLS policies (`db.rls`), and split extension pools use the
+    same scoped dialect.
+  - State whose writer and reader may be in different requests or processes never lives in process
+    memory (no in-process Maps, timers, local events); use Redis / PG.
+  - BullMQ queue names and job ids contain no `:`. One-off and delayed work is a BullMQ job with a
+    deterministic id.
+  - Periodic kernel jobs are `@LockedCron` / `@LockedInterval` (once per tick across replicas), and
+    they and every queue consumer are provided only under `WorkerModule`.
+  - Writes run in `@Transactional()` methods. Work that must follow the commit is an outbox row
+    written in the same transaction (`OutboxService.add`); `afterCommit` is only for hints whose loss
+    is harmless (bus publishes for SSE, cache evictions). An external call whose effect must match a
+    record writes its intent first. Distributed locks are `LockService` / `@WithLock`, never taken
+    inside a transaction.
+  - Extension writes owe kernel effects through the extension's own `ctx.db` transaction:
+    `ctx.outbox.add`, `ctx.triggers.emit` and `ctx.inbox.post` take an idempotency key and
+    accept that transaction. The kernel relay consumes the committed handoff using separate
+    kernel transactions.
+- **Platform tool:** add a route = a Platform operation built from the route's exported schemas, or
+  an exclusion with a reason (never `later`); change a route's input = change the shared schema (the
+  parity test fails on drift); remove a route = its operation and exclusion go with it. Operations
+  call the controllers' services, never new logic (`pnpm check:platform-ops`, `platform-parity.test.ts`).
+  A secret an operation needs is a person field entered in a secure input request, never a param
+  (`platform-op-secret-param`); "it is an upload" is no reason to exclude a route, a file reaches an
+  operation as a file reference (`platform-op-upload`), and an operation that sends the person to
+  confirm, review or decide on the web returns a handoff link card or states `noHandoff`
+  (`platform-op-handoff`); an operation that changes a person's own consent declares `personOnly`
+  (always the person's ask, refused unattended).
+  Platform and token writes may only narrow org tool policy, profile availability and project
+  reach. Widening requires the interactive web route and a handoff to its settings page.
+
 ## Modules and providers
 
 ```
