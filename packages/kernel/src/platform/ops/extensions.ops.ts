@@ -23,6 +23,8 @@ import {
   ExtensionPointParams,
 } from "../../extensions/point-defaults.schemas.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
+import { OrgDirectoryParams } from "../../orgs/directory-sync.schemas.js";
+import { DirectorySyncStates } from "../../orgs/directory-sync-state.js";
 import { can } from "../../orgs/roles.js";
 import { resolveNext } from "../errors.js";
 import { defineOperation } from "../operation.js";
@@ -111,6 +113,8 @@ export class ExtensionsOperations implements OnModuleInit {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(ExtensionPointDefaults) private readonly pointDefaults: ExtensionPointDefaults,
     @Inject(OrgOverrides) private readonly overrides: OrgOverrides,
+    @Inject(DirectorySyncStates)
+    private readonly directoryStates: Pick<DirectorySyncStates, "get">,
   ) {}
 
   /**
@@ -323,6 +327,18 @@ export class ExtensionsOperations implements OnModuleInit {
               : null,
           };
         },
+      }),
+      defineOperation({
+        id: "extensions.directory-status",
+        description:
+          "Read this org's directory sync of one extension that provides directory@1 (org admins): whether a run holds the sync now (running, runningSince), the last run (when it started and finished, its trigger: schedule, changed or manual, its outcome: synced, partial, removal_blocked or failed, its counts), the kernel's reason code (list_failed, page_limit, cursor_loop, timeout, member_failures, changed_during_sync, no_longer_eligible) with the extension's message (secrets masked), the last successful run, the failed runs in a row and how many members the directory added (people). { state: null } before the first recorded run, also while the directory is not configured. Read only: a sync adds and removes members, so only an org admin starts one by hand.",
+        input: OrgDirectoryParams.strict(),
+        example: { extension: "slack" },
+        authz: { orgAction: "org.members.manage" },
+        mirrors: ["GET /api/v1/orgs/:orgId/extensions/:extension/directory"],
+        confirm: "read",
+        run: async (input, ctx) =>
+          (await this.directoryStates.get(ctx.orgId, input.extension)) ?? { state: null },
       }),
       defineOperation({
         id: "extensions.save-org-config",

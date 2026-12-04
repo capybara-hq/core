@@ -22,6 +22,11 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { Throttled } from "../infra/throttler/throttler.guard.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
+import {
+  AdminDirectoryOrgsParams,
+  AdminDirectoryOrgsQuery,
+} from "../orgs/directory-sync.schemas.js";
+import { type DirectorySyncOrgRow, DirectorySyncStates } from "../orgs/directory-sync-state.js";
 import type { SetupCheckState } from "../setup/setup-check-registry.js";
 import {
   DeploymentCheckPathParams,
@@ -53,6 +58,14 @@ class ExtensionNpmImportBody extends createZodDto(NpmSchema, "ExtensionNpmImport
 /** The `:name` route parameter of the org-overrides list (decision R20). */
 const NameParams = z.object({ name: z.string().min(1).max(64) });
 class AdminExtensionNameParamsDto extends createZodDto(NameParams, "AdminExtensionNameParams") {}
+class AdminDirectoryOrgsParamsDto extends createZodDto(
+  AdminDirectoryOrgsParams,
+  "AdminDirectoryOrgsParams",
+) {}
+class AdminDirectoryOrgsQueryDto extends createZodDto(
+  AdminDirectoryOrgsQuery,
+  "AdminDirectoryOrgsQuery",
+) {}
 class DeploymentGuidesParamsDto extends createZodDto(
   DeploymentGuidesPathParams,
   "DeploymentGuidesPathParams",
@@ -95,6 +108,7 @@ export class AdminExtensionsController {
     @Inject(OrgOverrides) private readonly orgOverrides: OrgOverrides,
     @Inject(PluginGuides) private readonly pluginGuides: PluginGuides,
     @Inject(SetupChecksService) private readonly setupChecks: SetupChecksService,
+    @Inject(DirectorySyncStates) private readonly directoryStates: DirectorySyncStates,
   ) {}
 
   /**
@@ -142,6 +156,24 @@ export class AdminExtensionsController {
     @ZParam(AdminExtensionNameParamsDto) { name }: z.infer<typeof NameParams>,
   ): Promise<{ overrides: OrgOverrideSummary[] }> {
     return { overrides: await this.orgOverrides.listForPlugin(name) };
+  }
+
+  /**
+   * The orgs where the extension is enabled, with their directory sync state (multi-capability
+   * extension pages spec §3), by org name: whether each follows the platform's config or keeps its
+   * own copy, its directory members, the last run's outcome and reason. `attention=1` keeps the
+   * orgs whose last run failed, was partial or was removal-blocked. Paged by `cursor` (the
+   * previous page's `next`). Read only: the super admin cannot start an org's sync (decision 2).
+   */
+  @Get(":name/directory/orgs")
+  async directoryOrgs(
+    @ZParam(AdminDirectoryOrgsParamsDto) { name }: z.infer<typeof AdminDirectoryOrgsParams>,
+    @ZQuery(AdminDirectoryOrgsQueryDto) q: z.infer<typeof AdminDirectoryOrgsQuery>,
+  ): Promise<{ items: DirectorySyncOrgRow[]; next: string | null }> {
+    return this.directoryStates.listForPlugin(name, {
+      cursor: q.cursor,
+      attention: q.attention === "1",
+    });
   }
 
   /**

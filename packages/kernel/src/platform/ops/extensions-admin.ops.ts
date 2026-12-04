@@ -27,6 +27,11 @@ import { LoginSourcesService } from "../../identity/login-sources.js";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import {
+  AdminDirectoryOrgsParams,
+  AdminDirectoryOrgsQuery,
+} from "../../orgs/directory-sync.schemas.js";
+import { DirectorySyncStates } from "../../orgs/directory-sync-state.js";
+import {
   DeploymentCheckPathParams,
   DeploymentCheckRunBody,
   DeploymentGuidePathParams,
@@ -241,6 +246,8 @@ export class ExtensionsAdminOperations implements OnModuleInit {
     private readonly checks: Pick<SetupChecksService, "deploymentStates" | "deploymentRun">,
     @Inject(LoginSourcesService)
     private readonly loginSources: Pick<LoginSourcesService, "providesIdentitySource">,
+    @Inject(DirectorySyncStates)
+    private readonly directoryStates: Pick<DirectorySyncStates, "listForPlugin">,
   ) {}
 
   /** The view of `name` for a precheck, or the refusal (unknown, startup-declared). */
@@ -783,6 +790,23 @@ export class ExtensionsAdminOperations implements OnModuleInit {
             viaAgent("extensions.platform-clear-config", ctx),
           );
           return { config: view };
+        },
+      }),
+      defineOperation({
+        id: "extensions.platform-directory-status",
+        description:
+          "List the orgs where an extension that provides directory@1 is enabled, with their directory sync (super admin), by org name: whether the org follows the platform's config (config.kind platform) or keeps its own copy (own, since when), how many members the directory added (people), when the last run finished, its outcome (synced, partial, removal_blocked, failed, null before any run) and the kernel's reason code with the extension's message (secrets masked). attention: \"1\" keeps the orgs whose last run failed, was partial or was removal_blocked. Read only: a sync adds and removes an org's members, so only that org's admins start one; the super admin cannot. Pass the returned next as params.cursor.",
+        input: AdminDirectoryOrgsParams.extend(AdminDirectoryOrgsQuery.shape).strict(),
+        example: { name: "slack", attention: "1" },
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/extensions/:name/directory/orgs"],
+        confirm: "read",
+        run: async (input, ctx) => {
+          await assertExtensionNotOtherOrgs(this.kdb.db, input.name, ctx.orgId);
+          return this.directoryStates.listForPlugin(input.name, {
+            cursor: input.cursor,
+            attention: input.attention === "1",
+          });
         },
       }),
       defineOperation({

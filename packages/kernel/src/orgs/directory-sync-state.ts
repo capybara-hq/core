@@ -9,6 +9,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { prefixed } from "../infra/lock/lock.service.js";
 import { REDIS } from "../infra/tokens.js";
+import { decodeDirectoryOrgCursor, encodeDirectoryOrgCursor } from "./directory-sync.schemas.js";
 
 /** The run lock's TTL (renewed while held); a crashed holder's lock expires within it. */
 export const DIRECTORY_SYNC_LOCK_TTL_MS = 30_000;
@@ -108,29 +109,6 @@ export function redactSyncError(message: string, secrets: readonly string[]): st
 
 const iso = (v: Date | string | null): string | null =>
   v === null ? null : new Date(v).toISOString();
-
-/** A page cursor of the platform list: the last row's org name and id. */
-function encodeCursor(name: string, id: string): string {
-  return Buffer.from(JSON.stringify([name, id]), "utf8").toString("base64url");
-}
-
-/** The cursor's (name, id), or null when it is not one {@link encodeCursor} made. */
-export function decodeDirectoryOrgCursor(token: string): [string, string] | null {
-  try {
-    const v = JSON.parse(Buffer.from(token, "base64url").toString("utf8")) as unknown;
-    if (
-      Array.isArray(v) &&
-      v.length === 2 &&
-      typeof v[0] === "string" &&
-      typeof v[1] === "string"
-    ) {
-      return [v[0], v[1]];
-    }
-  } catch {
-    // not a cursor
-  }
-  return null;
-}
 
 /**
  * Directory sync state per (org, directory extension) (`capybara.directory_sync_state`, RLS):
@@ -351,7 +329,9 @@ export class DirectorySyncStates {
         lastError: r.lastError,
       })),
       next:
-        rows.length > limit && last !== undefined ? encodeCursor(last.orgName, last.orgId) : null,
+        rows.length > limit && last !== undefined
+          ? encodeDirectoryOrgCursor(last.orgName, last.orgId)
+          : null,
     };
   }
 }
