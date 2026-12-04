@@ -504,7 +504,7 @@ describe("org plugin upload without an extension", () => {
     await importPlugin(env, bytes);
   });
 
-  it("refuses a package with browser client code before staging it", async () => {
+  it("refuses server and browser client entries in an org upload and at confirmation", async () => {
     const entry = "./dist/client/client.mjs";
     const code = "export default {};";
     const sri = `sha384-${createHash("sha384").update(code).digest("base64")}`;
@@ -516,7 +516,13 @@ describe("org plugin upload without an extension", () => {
       },
       files: { [entry.slice(2)]: code },
     });
-    expect(errorOf(await upload(env.boss, orgA, bytes))).toEqual([403, "catalog.org_upload_code"]);
+    const { manifest } = await readPluginPackage(bytes, {
+      hostSdkVersion: SDK_VERSION,
+      maxBytes: bytes.byteLength,
+    });
+    expect(manifest.extension).toMatchObject({ entry: "./dist/index.mjs", client: { entry } });
+    const codeRefused = [403, "catalog.org_upload_code"];
+    expect(errorOf(await upload(env.boss, orgA, bytes))).toEqual(codeRefused);
     await expectNoCodeUploadWrites("with-client", bytes);
     const staged = await env.root({
       method: "POST",
@@ -525,7 +531,21 @@ describe("org plugin upload without an extension", () => {
       payload: Buffer.from(bytes),
     });
     expect(staged.statusCode, staged.body).toBe(200);
-    expect(staged.json().review.extension.name).toBe("with-client");
+    const stagedUpload = staged.json() as {
+      stagingId: string;
+      review: { reviewHash: string; extension: { name: string } };
+    };
+    expect(stagedUpload.review.extension.name).toBe("with-client");
+
+    // Exercise confirmation with a preexisting org staging record. The declarative-only check
+    // runs before the package reaches extension approval in either rollout phase.
+    await env.db
+      .updateTable("plugin_import_staging")
+      .set({ org_id: orgA })
+      .where("id", "=", stagedUpload.stagingId)
+      .executeTakeFirstOrThrow();
+    expect(errorOf(await confirm(env.boss, orgA, stagedUpload))).toEqual(codeRefused);
+    expect(await liveItem("with-client")).toBeUndefined();
   });
 
   it("refuses a version that adds an extension to an existing declarative org plugin", async () => {
