@@ -160,7 +160,7 @@ describe("M1 双副本端到端验收", () => {
     // 5. member 可读成员（2 人），不能改别人角色
     const members = await call(h, alice, "GET", `/api/v1/orgs/${orgId}/members`);
     expect(members.status).toBe(200);
-    expect(members.json.members).toHaveLength(2);
+    expect(members.json.items).toHaveLength(2);
     const denied = await call(h, alice, "PATCH", `/api/v1/orgs/${orgId}/members/${rootId}`, {
       role: "member",
     });
