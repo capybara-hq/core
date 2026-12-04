@@ -1,0 +1,31 @@
+# Host settings for the isolated extension tier, loaded after compose.extension-isolation.yaml.
+# docker/isolation-host/setup.sh (compose) copies this file next to compose.yaml and writes every
+# value below into the deployment's .env.
+#
+# The serving roles get the isolation config and read-only access to the directory of the
+# upstream PostgreSQL Unix socket. The kernel opens a per-lane gate socket in the staging
+# directory for each sandbox; sandboxes never see the upstream socket.
+x-isolation-env: &isolation-env
+  CAPYBARA_EXTENSION_HOST__ISOLATION__ENGINE_URL: http://extension-engine-proxy:2375
+  CAPYBARA_EXTENSION_HOST__ISOLATION__IMAGE: ${CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID:?Set the preloaded immutable runtime image ID}
+  CAPYBARA_EXTENSION_HOST__ISOLATION__SOCKET_DIR: ${CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY:?Set the dedicated Engine state directory}/stage
+  CAPYBARA_EXTENSION_HOST__ISOLATION__POSTGRES_SOCKET: ${CAPYBARA_EXTENSION_POSTGRES_SOCKET:?Set the upstream PostgreSQL Unix socket}
+
+x-postgres-socket: &postgres-socket
+  type: bind
+  source: ${CAPYBARA_EXTENSION_POSTGRES_SOCKET_DIR:?Set the directory of the upstream PostgreSQL socket}
+  target: ${CAPYBARA_EXTENSION_POSTGRES_SOCKET_DIR:?Set the directory of the upstream PostgreSQL socket}
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  api:
+    environment: *isolation-env
+    volumes: [*postgres-socket]
+  worker:
+    environment: *isolation-env
+    volumes: [*postgres-socket]
+  gateway:
+    environment: *isolation-env
+    volumes: [*postgres-socket]

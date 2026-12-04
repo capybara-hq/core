@@ -9,7 +9,8 @@ CI checks Bash syntax, ShellCheck, the Compose configuration, and a digest pull 
 loopback registry. It runs the dry-run plan inside Ubuntu 24.04 and 26.04 containers on amd64
 and arm64. CI also starts and restarts the dedicated Engine on Linux and validates the read-only
 HAProxy container with Compose 5.8.1. The dry runs alone do not start daemons or create containers.
-The end-to-end VM target is Ubuntu 26.04.1 arm64 in Parallels with Linux 7.0.
+The end-to-end VM target is Ubuntu 26.04.1 arm64 in Parallels with Linux 7.0. To prepare a
+production RHEL 8 or Anolis OS 8 host, use [docker/isolation-host](../../../docker/isolation-host/README.md).
 
 ## Set up the host
 
