@@ -259,10 +259,16 @@ export class OutboxDispatcher {
       const deadline = now + OUTBOX_REDIS_TIMEOUT_MS;
       const delivered: string[] = [];
       const failed: FailedGroup[] = [];
-      // after the first failure the queues left are failed without a try: Redis is likely down
+      // after the first real Redis failure the queues left are failed without a try: Redis is
+      // likely down. A selective `OUTBOX_DISPATCH_FAILS` test seam only holds its matching queues
+      // so other queues in the same relay pass are not poisoned into backoff alongside them.
       let firstError: string | undefined;
       for (const [name, group] of byQueue) {
         const ids = group.map((r) => r.id);
+        if (this.dispatchFails(name as KernelQueueName)) {
+          failed.push({ ids, error: "outbox dispatch failure (test seam)" });
+          continue;
+        }
         if (firstError !== undefined) {
           failed.push({
             ids,
@@ -274,8 +280,6 @@ export class OutboxDispatcher {
           continue;
         }
         try {
-          if (this.dispatchFails(name as KernelQueueName))
-            throw new Error("outbox dispatch failure (test seam)");
           const queue = queues.get(name as KernelQueueName);
           if (!queue) throw new Error(`"${name}" is not a kernel queue`);
           const left = deadline - Date.now();
