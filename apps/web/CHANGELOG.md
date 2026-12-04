@@ -1,5 +1,29 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.169
+
+### Patch Changes
+
+- 702f7e1: Give org admins one Plugins surface: a plugin table with locked builtin and failed setup rows,
+  deployment extensions, and plugin detail tabs where the Extension tab holds the extension switch and
+  organization configuration. Members no longer get plugin management routes, and `/extensions`
+  redirects permanently to `/plugins`.
+- 3fb0697: Members can ask to turn on a model, connector or agent template that is off in their organization,
+  right where they pick it: the composer's model picker, the agent's model and tools settings and
+  the template cards show it as unavailable with "Ask to turn on", then "Request sent to organization
+  admins". Org admins see the status without an ask, and guests see no such entries. The picker
+  lists refresh as a picker opens, and a decision notice links back to where the item is used.
+- 2485066: Give super admins the Extension tab on the platform Plugins surface: a plugin's detail holds the
+  extension's deployment status, permission review and deployment configuration, and extensions
+  without one plugin get their own page under Plugins. The Plugins list is a table with locked
+  builtin rows and a Deployment extensions section. The platform nav has four groups (Operations,
+  Access, Capabilities, Settings), `/admin/extensions` redirects permanently to `/admin/plugins`, and
+  Platform operation handoffs link to the new pages.
+- Updated dependencies [89683d1]
+- Updated dependencies [62e086a]
+- Updated dependencies [7098813]
+  - @capybara-hq/design@0.2.0-rc.63
+
 ## 0.1.0-rc.168
 
 No changes in this release.
