@@ -20,8 +20,8 @@ import { z } from "zod";
 export const FakeWebConfig = z.object({
   token: secret(z.string().min(1)).meta({
     purpose: {
-      en: "Read the alternate provider’s test token for configuration checks.",
-      zh: "读取备用提供方的测试令牌以检查配置。",
+      en: "Read a test token to verify configuration and setup gating.",
+      zh: "读取测试令牌以验证配置与设置门控。",
     },
   }),
 });

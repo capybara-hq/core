@@ -27,6 +27,7 @@ import {
   type ModelProvider,
   type ObjectStore,
   SDK_VERSION,
+  staticPermissionDeclarations,
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
 import { pluginChecks } from "@capybara-hq/plugin-tools";
@@ -119,8 +120,16 @@ describe("packing", () => {
       expect(plugin.manifest).toMatchObject({ name, version: "0.1.0" });
       const ext = plugin.manifest.extension;
       expect(ext?.entry).toBe("./dist/index.mjs");
-      expect(ext?.manifest.provides).toEqual(EXPECTED[name].provides);
-      expect(ext?.manifest.requires ?? []).toEqual(EXPECTED[name].requires ?? []);
+      if (!ext) throw new Error(`${name} did not pack an extension`);
+      const declared = staticPermissionDeclarations(ext.manifest);
+      expect(declared.provides).toEqual(EXPECTED[name].provides);
+      expect(declared.requires).toEqual(EXPECTED[name].requires ?? []);
+      for (const point of declared.provides) {
+        expect(declared.purposes.get(`provides:${point}`)).toEqual({
+          en: expect.any(String),
+          zh: expect.any(String),
+        });
+      }
       const pkg = await readExtensionPackage(bytes, {
         maxBytes: MAX_BYTES,
         hostSdkVersion: SDK_VERSION,
@@ -156,7 +165,9 @@ describe("packing", () => {
       ]),
     ).toEqual([["fake-notes", "fake-connector", "fake"]]);
     // Like todo: no storage permission, so it runs without an object store
-    expect(plugin.manifest.extension?.manifest.permissions).toEqual({
+    const toolsManifest = plugin.manifest.extension?.manifest;
+    if (!toolsManifest) throw new Error("fake-tools-ui did not pack an extension");
+    expect(staticPermissionDeclarations(toolsManifest).permissions).toEqual({
       tools: ["write", "web-only"],
       ui: { views: ["tasks", "agent-notes", "org-admin", "platform-home"] },
     });
@@ -164,7 +175,9 @@ describe("packing", () => {
       maxBytes: MAX_BYTES,
       hostSdkVersion: SDK_VERSION,
     });
-    expect(storageUser.manifest.extension?.manifest.permissions).toEqual({
+    const storageManifest = storageUser.manifest.extension?.manifest;
+    if (!storageManifest) throw new Error("fake-storage-user did not pack an extension");
+    expect(staticPermissionDeclarations(storageManifest).permissions).toEqual({
       tools: ["note", "read_note"],
       storage: true,
     });
