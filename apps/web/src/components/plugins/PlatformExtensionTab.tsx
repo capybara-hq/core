@@ -161,6 +161,7 @@ export function PlatformExtensionTab({
       />
       {approval && (
         <ExtensionConfigSection
+          id="extension-permissions"
           title={tt("permissions.title")}
           description={tt("permissions.description")}
         >
@@ -168,7 +169,11 @@ export function PlatformExtensionTab({
         </ExtensionConfigSection>
       )}
       {p.configurable && (
-        <ExtensionConfigSection title={tt("config.title")} description={tt("config.description")}>
+        <ExtensionConfigSection
+          id="extension-config"
+          title={tt("config.title")}
+          description={tt("config.description")}
+        >
           <PlatformConfig
             extension={p}
             drainSeconds={drainSeconds}
@@ -305,8 +310,9 @@ function DeploymentStatus({
   const lines: StatusLine[] = [];
   if (p.error !== undefined)
     lines.push({ text: t("detail.packageError", { error: p.error }), tone: "fail" });
-  if (p.builtin === true) lines.push({ text: tt("locked.builtin") });
-  else if (p.required) lines.push({ text: tt("locked.required") });
+  // only a required extension is locked (the kernel refuses to disable only those); a built-in one
+  // that is not required says "Built in" among its facts and switches like any install
+  if (p.required) lines.push({ text: tt("locked.required") });
   if (p.source === "config") lines.push({ text: tt("locked.config") });
   if (p.status === "conflict" && p.conflict !== undefined && p.conflict.providers.length > 0)
     lines.push({
@@ -723,7 +729,12 @@ function DeploymentGuides({ name }: { name: string }) {
   return (
     <>
       {guides.map((g) => (
-        <ExtensionConfigSection key={g.id} title={t("title")} description={t("deploymentHint")}>
+        <ExtensionConfigSection
+          key={g.id}
+          id={`extension-guide-${g.id}`}
+          title={t("title")}
+          description={t("deploymentHint")}
+        >
           <SetupGuideSection
             guide={{ itemId: g.itemId, guideId: g.id, version: g.version }}
             query={{}}

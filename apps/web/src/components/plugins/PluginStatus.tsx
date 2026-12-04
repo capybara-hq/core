@@ -75,8 +75,8 @@ const ATTENTION = new Set([
 /**
  * A plugin's status on the super admin's Plugins list: what needs the super admin first (permissions
  * to confirm, its extension waiting for approval or configuration, failed, missing a dependency or
- * in conflict), each linking to where it is fixed (the Pending tab, the Extension tab), then built
- * in and locked, off, its extension turned off on the deployment, an update available, or running.
+ * in conflict), each linking to where it is fixed (the Pending tab, the Extension tab), then its
+ * extension turned off on the deployment, built in and locked, off, an update available, or running.
  */
 export function usePlatformPluginStatus(): (
   item: CatalogItem,
@@ -98,10 +98,12 @@ export function usePlatformPluginStatus(): (
         href: tab,
         rank: 0,
       };
-    if (item.builtin) return { label: tp("locked"), tone: "muted", locked: true, rank: 1 };
-    if (item.disabled) return { label: t("state.disabled"), tone: "muted", rank: 2 };
+    // turned off on the deployment wins over built in: a built-in extension that is not required
+    // can be turned off, and the row must not read "locked on"
     if (ext !== undefined && ext.desired?.state === "disabled")
       return { label: tp("extensionOff"), tone: "muted", href: tab, rank: 2 };
+    if (item.builtin) return { label: tp("locked"), tone: "muted", locked: true, rank: 1 };
+    if (item.disabled) return { label: t("state.disabled"), tone: "muted", rank: 2 };
     const s = pluginState(item, t);
     return { label: s.label, tone: s.tone, rank: 1 };
   };

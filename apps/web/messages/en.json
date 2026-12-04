@@ -300,7 +300,7 @@
     },
     "extension": {
       "not_found": "The extension is not installed.",
-      "not_enabled": "The extension is not enabled for this organization. Enable it under Settings → Extensions.",
+      "not_enabled": "The extension is not on in this organization. An org admin turns it on in Plugins, on the plugin's Extension tab.",
       "plugin_not_installed": "Its plugin is off in this organization. Turn it on from the Plugins page first.",
       "config_invalid": "The config is invalid:",
       "dependency_missing": "Enable the extensions it depends on first.",
@@ -3501,7 +3501,7 @@
       "deployment_disabled": "disabled on the platform"
     },
     "unavailableNext": {
-      "superAdmin": "Fix it on the admin console's Extensions page and it becomes usable.",
+      "superAdmin": "Fix it on the plugin's Extension tab in the admin console's Plugins and it becomes usable.",
       "orgAdmin": "Only the super admin can fix this; contact them.",
       "member": "Contact an org admin; the super admin fixes it on the platform.",
       "wait": "The platform is loading it; check again in a moment."
@@ -3772,7 +3772,7 @@
     },
     "methods": {
       "title": "Login methods",
-      "description": "The login page offers third-party sign-ins in this order. Drag them or move them up and down; each method's settings are on its extension page.",
+      "description": "The login page offers third-party sign-ins in this order. Drag them or move them up and down; each method's settings are on its Extension tab in Plugins.",
       "orderLabel": "Order on the login page",
       "others": "Not on the login page",
       "off": "Off",
@@ -5546,9 +5546,8 @@
         },
         "state": "Running state",
         "locked": {
-          "builtin": "Built in: ships with the deployment and always runs; it cannot be turned off or uninstalled.",
           "required": "Required by the deployment: always runs in every organization; it cannot be turned off or uninstalled.",
-          "config": "Declared in the deployment configuration: enable or remove it in the deployment's startup configuration; it cannot be turned off, upgraded or uninstalled here."
+          "config": "Declared in the startup configuration: enable or remove it there; it cannot be turned off, upgraded or uninstalled here."
         },
         "permissions": {
           "title": "Permission review",
@@ -5824,7 +5823,7 @@
         "confirm": "Install",
         "done": "Installed plugin \"{name}\".",
         "deployResult": "Install result",
-        "deployFailed": "{name} {version} was not installed, error code {code}. The plugin is on the platform; retry on the Extensions page.",
+        "deployFailed": "{name} {version} was not installed, error code {code}. The plugin is on the platform; retry on its Extension tab in Plugins.",
         "deployLeftDisabled": "{name} {version} is installed but not enabled, since only one {point} provider can be enabled. Disable {other} first, then enable it.",
         "deployLeftDisabledRequired": "{name} {version} is installed but not enabled, since {point} comes from \"{other}\", a plugin the platform requires, and cannot be replaced.",
         "openEnabled": "Open {name}",
@@ -5951,7 +5950,7 @@
         "unverified": "not verified",
         "noneOf": "No {kinds}.",
         "newMark": "New",
-        "configAfterInstall": "Set up on the Extensions page after installing",
+        "configAfterInstall": "Set up on the plugin's Extension tab after installing",
         "needsOAuthClient": "Needs an OAuth client",
         "needsOrgCredential": "Needs an organization credential",
         "endpointUnchecked": "Address not checked",
@@ -6203,9 +6202,8 @@
         "shared": "Supplied by {n} plugins",
         "lockedLabel": "{name} always runs",
         "locked": {
-          "builtin": "Built in · always runs",
           "required": "Required · always runs",
-          "config": "Managed in deployment settings"
+          "config": "Managed in the startup configuration"
         }
       }
     },

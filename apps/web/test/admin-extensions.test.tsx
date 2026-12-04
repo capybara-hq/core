@@ -276,8 +276,15 @@ describe("/admin/plugins: deployment extensions, the attention callout and the c
         desired: { version: "1.0.0", sha256: SHA, state: "disabled" },
       });
       const core = plugin({ name: "core-ext", builtin: true, required: true, scope: "all" });
+      // built in but not required: the kernel lets it be turned off, so no lock
+      const preview = plugin({
+        name: "preview-ext",
+        builtin: true,
+        required: false,
+        installSource: "bootstrap",
+      });
       const cfg = plugin({ name: "cfg", source: "config", installSource: null });
-      listRoutes([plugin(), diverged, S3, off, core, cfg]);
+      listRoutes([plugin(), diverged, S3, off, core, preview, cfg]);
       await renderRouteWithCache("/admin/plugins", lastStubRoutes(), { locale });
       expect(template("ListPage")).not.toBeNull();
       // The callout names the two extensions that need attention, above the tabs
@@ -293,6 +300,7 @@ describe("/admin/plugins: deployment extensions, the attention callout and the c
         "cfg",
         "core-ext",
         "demo",
+        "preview-ext",
         "quiet",
       ]);
       const s3 = tableRow("object-store-s3");
@@ -301,9 +309,9 @@ describe("/admin/plugins: deployment extensions, the attention callout and the c
       expect(within(tableRow("demo")).getByText(p.status.enabled)).toBeTruthy();
       expect(tableRow("demo").textContent).toContain(p.source.install);
       expect(within(tableRow("quiet")).getByText(p.status.disabled)).toBeTruthy();
-      // Built-in and config-declared rows: a disabled switch and why it is locked
+      // Required and config-declared rows: a disabled switch and why it is locked
       for (const [name, why] of [
-        ["core-ext", d.locked.builtin],
+        ["core-ext", d.locked.required],
         ["cfg", d.locked.config],
       ] as const) {
         const row = tableRow(name);
@@ -311,6 +319,11 @@ describe("/admin/plugins: deployment extensions, the attention callout and the c
         expect(lock).toHaveProperty("disabled", true);
         expect(within(row).getByText(why)).toBeTruthy();
       }
+      // a built-in extension that is not required: its state, no lock
+      const builtin = tableRow("preview-ext");
+      expect(within(builtin).queryByRole("switch")).toBeNull();
+      expect(within(builtin).getByText(p.status.enabled)).toBeTruthy();
+      expect(builtin.textContent).toContain(p.builtin);
       expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     },
   );
@@ -338,6 +351,44 @@ describe("/admin/plugins: deployment extensions, the attention callout and the c
     expect(screen.queryByText("crm", { selector: ".cb-cell-title-name" })).toBeNull();
     await pickOption(filter, m.tabs.tools, user);
     expect(screen.getByText("crm", { selector: ".cb-cell-title-name" })).toBeTruthy();
+  });
+
+  it("the capability filter lives in the address: ?tab=<capability> opens filtered, a pick writes it", async () => {
+    const m = en.extensions;
+    window.history.replaceState(null, "", "/admin/plugins?tab=storage");
+    try {
+      listRoutes([plugin(), S3]);
+      await renderRouteWithCache("/admin/plugins?tab=storage", lastStubRoutes());
+      expect(rowNames(deploymentTable())).toEqual(["object-store-s3"]);
+      const filter = screen.getAllByRole("combobox", {
+        name: m.capabilityFilter,
+      })[0] as HTMLElement;
+      await pickOption(filter, m.tabs.all, userEvent.setup());
+      expect(rowNames(deploymentTable())).toEqual(["object-store-s3", "demo"]);
+      expect(window.location.search).toBe("");
+      await pickOption(filter, m.tabs.tools, userEvent.setup());
+      expect(window.location.search).toBe("?tab=tools");
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("a built-in plugin whose extension is off on the platform reads Off, not locked on", async () => {
+    const own = plugin({
+      name: "preview-ext",
+      canonicalItemId: "b1",
+      builtin: true,
+      required: false,
+      status: "disabled",
+      desired: { version: "1.0.0", sha256: SHA, state: "disabled" },
+    });
+    listRoutes([own], [catalogItem({ id: "b1", name: "base", builtin: true })]);
+    await renderRouteWithCache("/admin/plugins", lastStubRoutes());
+    const base = tableRow("base");
+    expect(within(base).queryByRole("switch")).toBeNull();
+    expect(
+      within(base).getByRole("link", { name: en.plugins.status.extensionOff }).getAttribute("href"),
+    ).toBe("/admin/plugins/b1?tab=extension");
   });
 
   it("a plugin whose extension waits on the super admin links its status to the Extension tab", async () => {
@@ -1207,6 +1258,46 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     expect(toggle).toHaveProperty("disabled", false);
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(screen.getByRole("button", { name: p.detail.actions.uninstall })).toBeTruthy();
+  });
+
+  it("a built-in extension that is not required: built in is a fact, the switch works and turning it off asks first", async () => {
+    let current = plugin({ builtin: true, required: false, installSource: "bootstrap" });
+    const calls = detailRoutes(current, {
+      "GET /api/v1/admin/extensions": () => json(200, { extensions: [current], drainSeconds: 45 }),
+      "POST /api/v1/admin/extensions/demo/disable": () => {
+        current = plugin({
+          builtin: true,
+          required: false,
+          installSource: "bootstrap",
+          status: "converging",
+          desired: { version: "1.0.0", sha256: SHA, state: "disabled" },
+        });
+        return json(200, current);
+      },
+    });
+    await renderRouteWithCache(detailPage(), lastStubRoutes());
+    const p = en.admin.extensions;
+    const toggle = await screen.findByRole("switch", {
+      name: fill(p.tab.status.switchLabel, { name: "demo" }),
+    });
+    expect(toggle).toHaveProperty("disabled", false);
+    expect(screen.queryByText(p.tab.locked.required)).toBeNull();
+    expect(screen.getByText(p.builtin)).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(toggle);
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: p.detail.disableConfirm.confirm }));
+    await vi.waitFor(() =>
+      expect(calls.some((c) => c.url.endsWith("/demo/disable") && c.method === "POST")).toBe(true),
+    );
+  });
+
+  it("the page's sections have unique ids", async () => {
+    detailRoutes(plugin({ status: "pending_approval", added: ["tools:x"] }));
+    await renderRouteWithCache(detailPage(), lastStubRoutes());
+    await screen.findByRole("switch");
+    const ids = [...document.querySelectorAll("[id]")].map((e) => e.id);
+    expect(ids.length).toBe(new Set(ids).size);
   });
 
   it("a config-declared extension: a locked switch that says to change the startup config; no upgrade or uninstall", async () => {

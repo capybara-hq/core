@@ -112,10 +112,13 @@ export function ExtensionStatusSection({
 
 /** The configuration form's section (the org's copy, or the deployment config on the platform). */
 export function ExtensionConfigSection({
+  id = "extension-config",
   title,
   description,
   children,
 }: {
+  /** The section's id, unique on the page (several sections use this frame on the platform). */
+  id?: string;
   /** The section's heading (the org's "Organization configuration" by default). */
   title?: string;
   description: string;
@@ -123,7 +126,7 @@ export function ExtensionConfigSection({
 }) {
   const t = useTranslations("plugins.extensionTab");
   return (
-    <FormSection id="extension-config" title={title ?? t("config.title")} description={description}>
+    <FormSection id={id} title={title ?? t("config.title")} description={description}>
       {children}
     </FormSection>
   );

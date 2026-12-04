@@ -51,6 +51,7 @@ import {
   type ExtensionTab,
   inTab,
   matchesSearch,
+  parseExtensionTab,
 } from "../../../../lib/extension-capabilities";
 import { extensionLabel, labelLocale } from "../../../../lib/extension-label";
 import { adminDeploymentExtensionHref, adminExtensionHref } from "../../../../lib/plugin-surface";
@@ -64,6 +65,7 @@ import { retryOnMountOf } from "../../../../lib/query/client";
 import { useAppMutation } from "../../../../lib/query/mutation";
 import { usePageQuery } from "../../../../lib/query/page-query";
 import { useAdmin } from "../../../../lib/query/workspace";
+import { useUrlTab } from "../../../../lib/url-tab";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 import NotFound from "../../not-found";
 
@@ -86,14 +88,14 @@ import NotFound from "../../not-found";
  * and the head's counts on a first load); the marketplaces (source labels) and the orgs (named
  * scope) are sections.
  */
-export default function AdminPluginsView() {
+export default function AdminPluginsView({ capability = "all" }: { capability?: ExtensionTab }) {
   const gate = useAdmin();
   if (gate.kind === "pending") return null;
   if (gate.kind === "noAccess") return <NoAccess need={gate.need} />;
-  return <AdminPluginsRead />;
+  return <AdminPluginsRead capability={capability} />;
 }
 
-function AdminPluginsRead() {
+function AdminPluginsRead({ capability }: { capability: ExtensionTab }) {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
   const head = usePluginsHead("installed");
@@ -109,7 +111,7 @@ function AdminPluginsRead() {
       />
     );
   }
-  return <AdminPlugins all={read.data.items} />;
+  return <AdminPlugins all={read.data.items} initialCapability={capability} />;
 }
 
 /** The plugin table's column headers (the loading shape draws the same ones). */
@@ -122,7 +124,13 @@ function useColumnHeaders(): Column<never>[] {
   ];
 }
 
-function AdminPlugins({ all }: { all: CatalogItem[] }) {
+function AdminPlugins({
+  all,
+  initialCapability,
+}: {
+  all: CatalogItem[];
+  initialCapability: ExtensionTab;
+}) {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
   const head = usePluginsHead("installed");
@@ -144,7 +152,12 @@ function AdminPlugins({ all }: { all: CatalogItem[] }) {
   const capabilityLabel = useCapabilityLabel();
   const statusOf = usePlatformPluginStatus();
   const [q, setQ] = useState("");
-  const [capability, setCapability] = useState<ExtensionTab>("all");
+  // the capability filter stays in the address (`?tab=<capability>`, none for all)
+  const [capability, setCapability] = useUrlTab<ExtensionTab>(
+    initialCapability,
+    parseExtensionTab,
+    "all",
+  );
   const router = useRouter();
   const qc = useQueryClient();
   const errorMessage = useErrorMessage();
@@ -383,8 +396,8 @@ function AdminPlugins({ all }: { all: CatalogItem[] }) {
 
 /**
  * Deployment extensions (a subordinate block: its heading and one DataTable): the extensions
- * without a single canonical plugin, with where they come from and their state. A built-in,
- * required or config-declared one that runs shows its disabled switch with why it is locked; one
+ * without a single canonical plugin, with where they come from and their state. A required or
+ * config-declared one that runs shows its disabled switch with why it is locked; one
  * that needs the super admin shows its state. A row opens the extension's own page.
  */
 function DeploymentExtensions({ extensions }: { extensions: AdminExtension[] }) {
@@ -470,9 +483,11 @@ function DeploymentExtensions({ extensions }: { extensions: AdminExtension[] }) 
   );
 }
 
-/** Why the platform cannot switch an extension: built in, required, or declared in the config. */
-function lockedWhy(e: AdminExtension): "builtin" | "required" | "config" | null {
-  if (e.builtin === true) return "builtin";
+/**
+ * Why the platform cannot switch an extension: required by the deployment, or declared in the
+ * startup config. A built-in extension that is not required can be turned off like any install.
+ */
+function lockedWhy(e: AdminExtension): "required" | "config" | null {
   if (e.required) return "required";
   if (e.source === "config") return "config";
   return null;

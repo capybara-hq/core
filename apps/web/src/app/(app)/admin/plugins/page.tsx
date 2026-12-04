@@ -1,10 +1,17 @@
+import { parseExtensionTab } from "../../../../lib/extension-capabilities";
 import AdminPluginsView from "./view";
 
 /**
- * `/admin/plugins` (super admins, tab 已安装): the plugins, the head's counts, and the
- * marketplaces and orgs that name their sources and scopes. It reads nothing: the layout
- * prefetches them on a first load (`lib/query/routes.ts`).
+ * `/admin/plugins` (super admins, tab 已安装): the plugins, the deployment's extensions, the head's
+ * counts, and the marketplaces and orgs that name their sources and scopes; `?tab=<capability>`
+ * narrows the list to one capability (the retired `/admin/extensions?tab=` lands here filtered). It
+ * reads nothing: the layout prefetches them on a first load (`lib/query/routes.ts`).
  */
-export default function AdminPluginsPage() {
-  return <AdminPluginsView />;
+export default async function AdminPluginsPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ tab?: string | string[] }>;
+}) {
+  const raw = (await searchParams)?.tab;
+  return <AdminPluginsView capability={parseExtensionTab(Array.isArray(raw) ? raw[0] : raw)} />;
 }

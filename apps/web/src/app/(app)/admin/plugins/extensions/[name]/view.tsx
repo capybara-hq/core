@@ -8,7 +8,7 @@ import { useLeaveGuard } from "../../../../../../components/LeaveGuard";
 import { NoAccess } from "../../../../../../components/NoAccess";
 import { PlatformExtensionTab } from "../../../../../../components/plugins/PlatformExtensionTab";
 import { usePagePath, usePathWord } from "../../../../../../components/shell/path";
-import { useRouter } from "../../../../../../i18n/navigation";
+import { useRouter, useSearchParams } from "../../../../../../i18n/navigation";
 import { extensionLabel, labelLocale } from "../../../../../../lib/extension-label";
 import { adminExtensionHref } from "../../../../../../lib/plugin-surface";
 import { adminExtensionsQuery } from "../../../../../../lib/query/admin";
@@ -31,7 +31,8 @@ const LOADING = {
  * deployment switch, the permissions, the deployment configuration and the facts), with no
  * package, install or plugin switch of its own; a built-in, required or config-declared
  * extension's switch is disabled and says why. An extension that has a canonical plugin goes on to
- * that plugin's Extension tab (old links to the retired extension page land right). From the
+ * that plugin's Extension tab, its query and hash kept (old links to the retired extension page land
+ * right). From the
  * deployment's extensions in the query cache.
  */
 export default function AdminDeploymentExtensionView({ name }: { name: string }) {
@@ -53,9 +54,15 @@ function DeploymentExtension({ name, orgId }: { name: string; orgId: string | nu
   const ext = read.kind === "ready" ? read.data.extensions.find((e) => e.name === name) : undefined;
   const forward =
     ext !== undefined && (ext.canonicalItemId ?? null) !== null ? adminExtensionHref(ext) : null;
+  // the incoming query and hash go along (the tab param is the Extension tab's own)
+  const search = useSearchParams().toString();
   useEffect(() => {
-    if (forward !== null) router.replace(forward);
-  }, [forward, router]);
+    if (forward === null) return;
+    const url = new URL(forward, window.location.origin);
+    for (const [k, v] of new URLSearchParams(search))
+      if (k !== "tab") url.searchParams.append(k, v);
+    router.replace(`${url.pathname}${url.search}${window.location.hash}`);
+  }, [forward, router, search]);
   const path = [...scope, pw("plugins", "/admin/plugins")];
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
