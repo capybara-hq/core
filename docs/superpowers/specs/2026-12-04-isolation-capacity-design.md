@@ -313,6 +313,29 @@ config cache and invalidated by a hint after commit. `extension_capacity_overrid
 migration. Reads run inside `asPlatform("capacity overrides")`. The admin routes get Platform
 operations built from their exported schemas.
 
+**C1 note (plan task 1.2c, #1426).** C1 ships `extensionHost.capacity` with the presets below.
+By coordinator ruling, `standard` is exactly the isolated host's limits before presets existed,
+so a deployment that sets nothing keeps today's behaviour. The lane and queue values of the
+preset table above (max lanes per group, node budget, queue cap) arrive with C2's lane groups
+and fair queuing, which revise the presets then.
+
+| Field (C1) | `dev` | `standard` (= today) | `large` |
+| --- | ---: | ---: | ---: |
+| `servingLanes` per extension per replica | 2 | 4 | 8 |
+| `callsPerLane` | 8 | 8 | 16 |
+| `maxQueued` / `maxQueuedPerLane` | 32 / 4 | 32 / 4 | 128 / 8 |
+| `maxQueueWaitMs` | 15,000 | 15,000 | 15,000 |
+| `preflightsPerOrg` | 8 | 8 | 16 |
+| `controlLanes` / `controlWaiters` / `controlWaitMs` | 1 / 4 / 2,000 | 1 / 4 / 2,000 | 2 / 8 / 2,000 |
+| `startsPerSecond` / `controlStartsPerSecond` | 4 / 2 | 4 / 2 | 8 / 4 |
+| `ingressFramesPerSecond` / `ingressBytesPerSecond` | 512 / 4 MiB | 512 / 4 MiB | 5,000 / 16 MiB |
+| `idleReapMs` | 30,000 | 60,000 | 60,000 |
+| `grantEpochMaxAgeMs` / `grantCacheEntries` / `grantFullRevalidationMs` | 3,000 / 1,000 / 300,000 | 3,000 / 10,000 / 300,000 | 3,000 / 50,000 / 300,000 |
+
+`large`'s ingress total is §6.2's abuse bound for the `standard` lane class, and no higher. Until
+C2 stops splitting it, that total is still divided across the extension's lanes (10 at `large`:
+about 500 frames/s and 1.6 MiB/s each, against about 102 frames/s and 838 KB/s at `standard`).
+
 ## 4. Resource math
 
 ### Lanes and memory
@@ -493,6 +516,14 @@ cardinality to the few large orgs, and the rest roll up into `org="other"`.
 | `capybara_isolation_pg_backends`, `_pg_wait_seconds`, `_pg_cancelled_total` | Multiplexer |
 | `capybara_isolation_node_sandbox_bytes` | Gauge: used and budget, from the guard |
 | `capybara_isolation_grant_epoch_lag_seconds` | Gauge |
+
+C1 note: until C2's child protocol change lets the child report its handler time,
+`capybara_isolation_call_overhead_seconds` measures the kernel-side time of a call before its
+frame reaches the lane (config, grant check, admission and lane start), not the full isolated
+minus handler time. The load harness keeps measuring the full added overhead across its arms. C1
+also counts lane exits by reason (`capybara_isolation_lane_exits_total`: normal, idle reap,
+crash, killed) and failed lane starts (`capybara_isolation_lane_start_failures_total`, with a
+guard capacity refusal as its own reason that is not a crash).
 
 Alerts, shipped as examples in `docs/deploy`: added warm p95 above 5 ms for 10 min; cold-wait
 ratio above 0.1% for 10 min; any rejection with reason `overloaded` or `node budget` sustained

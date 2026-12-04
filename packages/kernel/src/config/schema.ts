@@ -23,6 +23,15 @@ import {
   normalizeHost,
   privateHostEntryProblem,
 } from "../net/public-address.js";
+import {
+  CAPACITY_FIELD_NAMES,
+  CAPACITY_FIELDS,
+  CAPACITY_PRESETS,
+  type CapacityField,
+  capacityDescription,
+  DEFAULT_CAPACITY_PRESET,
+  noteConfigFallback,
+} from "./capacity-presets.js";
 
 /** 配置字段的元信息：是否可热更新、是否敏感、说明。 */
 export interface FieldMeta {
@@ -36,15 +45,64 @@ export interface FieldMeta {
  * 构造给 Zod 4 `.meta()` 使用的字段元信息。
  * 用法：`z.string().meta(meta({ secret: true, description: "..." }))`。
  */
-/** Defaults of `extensionHost.capacity`, also used where a hand-built config leaves it out. */
-export const EXTENSION_CAPACITY_DEFAULTS = {
-  grantEpochMaxAgeMs: 3000,
-  grantCacheEntries: 10_000,
-} as const;
-
 export function meta(opts: FieldMeta): FieldMeta {
   return { ...opts };
 }
+
+/**
+ * `extensionHost.capacity` (platform-only: kernel config is never org-overridable). Every field is
+ * optional: unset means the preset's value (`resolveCapacity`). An invalid value never fails
+ * startup or a hot reload: it is caught per field, noted for the config service's warning and
+ * resolved from the preset. An unknown key is dropped with a warning and the valid explicit fields
+ * stay; only a section that is not an object at all falls back whole.
+ */
+const capacityShape = {
+  preset: z
+    .enum(CAPACITY_PRESETS)
+    .optional()
+    .catch(() => {
+      noteConfigFallback("extensionHost.capacity.preset");
+      return undefined;
+    })
+    .meta(
+      meta({
+        description: `Capacity preset that sets every default under extensionHost.capacity: dev (laptops and CI), standard (up to 10k members; exactly the isolated host's limits before presets existed) or large (10k to 100k members). Unset or invalid means ${DEFAULT_CAPACITY_PRESET}; a field set explicitly wins over its preset value. Changing it needs a restart`,
+      }),
+    ),
+  ...(Object.fromEntries(
+    CAPACITY_FIELD_NAMES.map((field) => [
+      field,
+      z
+        .number()
+        .int()
+        .min(CAPACITY_FIELDS[field].min)
+        .max(CAPACITY_FIELDS[field].max)
+        .optional()
+        .catch(() => {
+          noteConfigFallback(`extensionHost.capacity.${field}`);
+          return undefined;
+        })
+        .meta(meta({ hot: CAPACITY_FIELDS[field].hot, description: capacityDescription(field) })),
+    ]),
+  ) as {
+    [K in CapacityField]: z.ZodCatch<z.ZodOptional<z.ZodNumber>>;
+  }),
+};
+const capacityLenient = z.object(capacityShape);
+const capacitySchema = z
+  .strictObject(capacityShape)
+  .catch((ctx) => {
+    const input = ctx.value;
+    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+      noteConfigFallback("extensionHost.capacity");
+      return {} as never;
+    }
+    for (const key of Object.keys(input)) {
+      if (!Object.hasOwn(capacityShape, key)) noteConfigFallback(`extensionHost.capacity.${key}`);
+    }
+    return capacityLenient.parse(input) as never;
+  })
+  .prefault({} as never);
 
 /** 校验 base64 主密钥解码后恰为 32 字节。 */
 function isValidMasterKey(value: string): boolean {
@@ -611,33 +669,7 @@ export const KernelConfigSchema = z.strictObject({
             ),
         })
         .optional(),
-      capacity: z
-        .strictObject({
-          grantEpochMaxAgeMs: z
-            .number()
-            .int()
-            .min(1500)
-            .max(3500)
-            .default(EXTENSION_CAPACITY_DEFAULTS.grantEpochMaxAgeMs)
-            .meta(
-              meta({
-                description:
-                  "Milliseconds a replica trusts its cached isolated extension grants after its last successful read of the grant epoch (read every second); when the epoch is older, new isolated calls wait for a fresh read and are refused if it fails. Kept below the 4 s fence deadline, which leaves 1 s of slack under the 5 s revocation bound",
-              }),
-            ),
-          grantCacheEntries: z
-            .number()
-            .int()
-            .positive()
-            .default(EXTENSION_CAPACITY_DEFAULTS.grantCacheEntries)
-            .meta(
-              meta({
-                description:
-                  "Maximum isolated extension grants (one per running extension instance and org) each replica caches; the least recently used idle grant is evicted first, and a call is refused when every cached grant is in use",
-              }),
-            ),
-        })
-        .prefault({} as never),
+      capacity: capacitySchema,
       drainSeconds: z
         .number()
         .int()
@@ -691,6 +723,43 @@ export const KernelConfigSchema = z.strictObject({
           meta({
             description:
               "Seconds between periodic reconciles of each replica's loaded extensions against the installed state in PostgreSQL",
+          }),
+        ),
+    })
+    .prefault({} as never),
+  metrics: z
+    .strictObject({
+      orgLabelMinMembers: z
+        .number()
+        .int()
+        .positive()
+        .default(1000)
+        .catch(() => {
+          noteConfigFallback("metrics.orgLabelMinMembers");
+          return 1000;
+        })
+        .meta(
+          meta({
+            hot: true,
+            description:
+              'Members an org needs before kernel metrics that carry an org label (the isolated extension host\'s) name it; smaller orgs report as org="other". Read at the next label refresh (every 5 minutes per replica)',
+          }),
+        ),
+      orgLabelMaxOrgs: z
+        .number()
+        .int()
+        .min(0)
+        .max(200)
+        .default(20)
+        .catch(() => {
+          noteConfigFallback("metrics.orgLabelMaxOrgs");
+          return 20;
+        })
+        .meta(
+          meta({
+            hot: true,
+            description:
+              'At most this many orgs, the largest by member count among those at or above orgLabelMinMembers, get their own org label; every other org reports as org="other", which bounds the label set at orgLabelMaxOrgs + 2 values (with "other" and "none" for deployment work). 0 labels no org',
           }),
         ),
     })

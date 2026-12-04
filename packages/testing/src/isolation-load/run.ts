@@ -1,17 +1,18 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { arch, cpus, platform, totalmem } from "node:os";
 import { join } from "node:path";
+import { type CapacityConfig, resolveCapacity } from "@capybara-hq/kernel";
 import { withRedis } from "../containers.js";
 import { type Arm, type ArmKind, startArm } from "./arm.js";
-import { classify, drive, InFlight } from "./driver.js";
+import { classify, drive } from "./driver.js";
 import { dockerUnavailable, type IsolationProfile, probeIsolationProfile } from "./environment.js";
+import { installHostMetrics } from "./host-metrics.js";
 import { type Infra, startInfra } from "./infra.js";
 import { startMonitor } from "./monitor.js";
 import { defineProfile, type IsolationLoadProfile } from "./profile.js";
 import {
   type ArmReport,
   armReport,
-  BASELINE_LIMITS,
   brokenReason,
   evaluateBudgets,
   type IsolationLoadReport,
@@ -31,6 +32,8 @@ export interface RunOptions {
   /** Runs only the in-process arm, for harness development on hosts without the isolation profile. */
   controlOnly?: boolean;
   seed?: number;
+  /** `extensionHost.capacity` of the isolated arm (default: none, the `standard` preset). */
+  capacity?: CapacityConfig;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   /** Progress lines. */
@@ -61,8 +64,9 @@ export function assertRunnable(profile: IsolationLoadProfile): void {
 }
 
 const NOTES = [
-  "Metrics come from the harness, not the isolated host: its §7 metrics land with plan task 1.2c. Latency is timed around each tool handler invocation on the replica. Queue time is issue to the fixture handler's first line, both stamped with the host's wall clock (the sandbox shares it), so it holds grant check, admission wait, lane start and transport.",
-  "Saturation is estimated from the harness's in-flight counts per replica and workload against today's lane key (one serving lane per role, mode and org per replica) and 8 calls per lane. Lane starts and cold waits come from the dedicated Engine's container create and start events.",
+  "Queue time, saturation (lanes by state, lane utilization), lane starts, cold waits and rejections by reason come from the isolated host's own §7 metrics (`capybara.isolation.*`, plan task 1.2c), read in process through an in-memory OpenTelemetry reader over the steady window and summed over the arm's replicas. Histogram percentiles are bucket upper bounds.",
+  "Added overhead stays a harness measurement, because it compares the two arms: latency is timed around each tool handler invocation on the replica, and dispatch is issue to the fixture handler's first line, both stamped with the host's wall clock (the sandbox shares it), so it holds grant check, admission wait, lane start and transport.",
+  "The capacity line names the isolated arm's `extensionHost.capacity`; with none set it is the `standard` preset, which equals the isolated host's limits before presets existed.",
   "Isolation is forced through test config only: the isolated arm declares the packed fixture archives in `extensions` without fixture trust and with `extensionHost.isolation` set; the control arm loads the same fixture sources in process. The capability catalog is untouched.",
   "Model providers and channels cannot run isolated on this base (their contracts have no codec yet), so those workloads are fixture tools with the same I/O shape: paced server-sent deltas from startFakeModelServer, and a card plus updates on startFakeChannelServer.",
   "Both arms receive the caller's effective config, as the tool pipeline passes it (none for these fixtures); neither resolves config in the adapter, so the config work is equal and cancels out of the added overhead.",
@@ -102,7 +106,6 @@ function skippedReport(
     finishedAt: new Date().toISOString(),
     host: hostInfo(),
     isolation: { available: false, reason },
-    baseline: BASELINE_LIMITS,
     arms: {},
     revocation: { status: "skipped", reason },
     budgets: evaluateBudgets({
@@ -139,6 +142,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
   const replicas = profile.replicas[0];
   if (!org || replicas === undefined) throw new Error("The profile names no org or replica count");
   const seed = options.seed ?? 1;
+  const capacity = options.capacity ?? {};
 
   let isolation: IsolationProfile | undefined;
   let isolationReason: string | undefined;
@@ -163,6 +167,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
   log(
     `Starting PostgreSQL, Valkey and the fake servers${isolation ? ", the guard and HAProxy" : ""}`,
   );
+  // Before any kernel starts, so the isolated host's instruments land on the in-memory reader.
+  const hostMetrics = installHostMetrics();
   const infra: Infra = await startInfra({ workDir: options.outDir, isolation });
   const arms: Partial<Record<ArmKind, ArmReport>> = {};
   let revocation: RevocationResult = {
@@ -172,14 +178,19 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
   try {
     const runArm = async (kind: ArmKind) => {
       log(`Starting the ${kind} arm (${replicas} replicas)`);
-      const arm: Arm = await startArm({ kind, replicas, infra, workDir: options.outDir });
+      const arm: Arm = await startArm({
+        kind,
+        replicas,
+        infra,
+        workDir: options.outDir,
+        capacity,
+      });
       try {
-        const inFlight = new InFlight();
         const monitor = startMonitor({
           adminUrl: infra.pgAdminUrl,
           database: arm.database,
-          inFlight,
           engineSocket: kind === "isolated" ? isolation?.engineSocket : undefined,
+          hostMetrics: kind === "isolated" ? hostMetrics : undefined,
         });
         log(`Driving the ${kind} arm for ${(profile.warmupMs + profile.durationMs) / 1000} s`);
         const driven = await drive({
@@ -189,7 +200,6 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           members: org.members,
           heavyPrincipals: org.heavyPrincipals,
           seed,
-          inFlight,
         });
         const measured = await monitor.stop();
         const samples = classify(driven);
@@ -252,7 +262,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         cold: profile.load.cold,
         seed,
       },
-      baseline: BASELINE_LIMITS,
+      capacity: { config: capacity, resolved: resolveCapacity(capacity) },
       arms,
       ...(overhead && { overhead }),
       revocation,

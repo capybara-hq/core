@@ -88,6 +88,7 @@
   "devDependencies": {
     "@capybara-hq/testing": "workspace:*",
     "@langchain/langgraph-checkpoint-validation": "^1.2.0",
+    "@opentelemetry/exporter-prometheus": "0.223.0",
     "@opentelemetry/sdk-metrics": "2.12.0",
     "@types/pg": "^8.23.1",
     "@types/pg-cursor": "^2.7.2",
