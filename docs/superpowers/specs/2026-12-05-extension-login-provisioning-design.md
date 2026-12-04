@@ -8,6 +8,13 @@ decisions 2026-12-05:
 - Split roles require PostgreSQL 16 or newer.
 - Prod moves over through a one-time operator run.
 
+Amended during implementation (2026-12-05, accepted by the coordinator):
+- the provisioner's two extra grants for PostgreSQL 17;
+- the lock order for `disabled` and `purged`;
+- the PG16+ `CREATEROLE` child case;
+- the conversion revoking foreign `CONNECT` grants;
+- the PG16 preflight message, which names `db.mode`.
+
 This work unblocks split database roles and `db.rls: enforce` as the Compose default, which
 closes [#1175](https://github.com/capybara-hq/core/issues/1175). Core baseline `d9b7d9027`.
 
@@ -66,6 +73,11 @@ the shared `capybara_extensions` login and its password are removed. That is one
 - Attributes: `LOGIN NOSUPERUSER CREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS NOINHERIT`.
 - Grants: `CONNECT` on the Capybara database, and `CREATE` there (for `CREATE SCHEMA`). Nothing on
   the `capybara` schema or any kernel table, and no membership in another role.
+- Two more grants, because PostgreSQL 17 requires them (amended during implementation, task 2):
+  - `CONNECT … WITH GRANT OPTION` on the Capybara database, so it can grant each login its own
+    `CONNECT` after PUBLIC's is revoked;
+  - `SET` on the parameter `temp_file_limit`, so it can set that role default (the parameter is
+    superuser-only otherwise).
 - `docker/db-roles.sql` creates it once, run as the bootstrap administrator, with its own
   validator. The existing validator, which rejects `CREATEROLE` and any membership, stays for the
   other roles. The provisioner validator requires and refuses as follows:
@@ -75,16 +87,18 @@ the shared `capybara_extensions` login and its password are removed. That is one
     memberships of `cap_ext_*` logins, and only those);
   - refuses ownership of any object outside the `plugin_*` handoff tables;
   - refuses privileges on `capybara.*`;
-  - checks `CONNECT` and `CREATE` on the Capybara database, and that PUBLIC has no `CONNECT` on
-    it.
+  - checks `CONNECT` (with grant option) and `CREATE` on the Capybara database, `SET` on
+    `temp_file_limit`, and that PUBLIC has no `CONNECT` on it.
 
 **PostgreSQL 16 or newer.** Under PG16 `CREATEROLE` semantics, a role can alter, grant, drop or
 `SET ROLE` to only the roles it holds `ADMIN OPTION` on, which means the roles it created or was
 granted with ADMIN. PG15's `CREATEROLE` reaches every non-superuser role.
 - A kernel preflight refuses split mode on a server below 16 before anything connects as an
   extension. `capybara migrate`, `init` and serving startup fail with "Split database roles need
-  PostgreSQL 16 or newer (server is <version>); upgrade PostgreSQL or unset db.provisionerUrl to
-  run with one login".
+  PostgreSQL 16 or newer (server is <version>); upgrade PostgreSQL or set db.mode to single to run
+  with one login".
+- `db-roles.sql` on PostgreSQL 15 still prepares the owner and runtime logins, and refuses only the
+  provisioner.
 - The deploy guide's requirements table states PG16 for split roles next to the PG15 floor.
 
 **What the provisioner can still do, and the guards on it.**
@@ -95,6 +109,10 @@ granted with ADMIN. PG15's `CREATEROLE` reaches every non-superuser role.
   - The deploy guide tells operators of a shared cluster to do the same on their other databases.
 - Every role the provisioner creates is created and re-asserted with `NOSUPERUSER NOCREATEDB
   NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT` and a connection limit.
+- PG16+ `CREATEROLE` can still create a child role that has `CREATEROLE` itself. Such a child
+  holds ADMIN only on roles it creates, so it reaches neither the kernel roles nor the
+  provisioner's logins, and `db-roles.sql` refuses the provisioner's membership in it. The tests
+  prove that the child cannot reach anything, rather than that it cannot be created.
 - The provisioner never grants a `pg_*` predefined role or any role it did not create.
 - Reconcile verifies these attributes on every run and refuses (`failed: role_attributes`) when
   they differ.
@@ -169,6 +187,13 @@ cannot redirect provisioning to another role.
   - `LockService` lock `extension-db-login:<name>`, then
   - the schema migration lock `lockMigrationSchema(plugin_<name>)` on the provisioner session, as
     the existing provisioning and handoff code does.
+  - Exception for `disabled` and `purged`: the advisory lock has no privilege check, and the
+    extension login itself takes it for its migrations, so an extension could hold it to block its
+    own revocation. These steps therefore set `NOLOGIN` and terminate the login's sessions first,
+    which releases any lock the login held. Only then do they take `lockMigrationSchema` for the
+    schema work (purge only; disable needs no schema lock). On a lock timeout, sessions of other
+    administered extension logins that hold the key are terminated and the lock is retried once.
+    Any other holder gives the retryable outcome `schema_lock_busy`.
 - It re-reads the row and brings the role, schema and handoff to the row's **current** `desired`,
   whatever event fired it. So out-of-order jobs converge: a revoke followed by a re-approve, or an
   approve followed by an uninstall, ends in the latest desired state. A job whose generation is
@@ -296,6 +321,10 @@ conversion stays: `transferKnownExtensionSchemas`, under the schema migration lo
 with the bootstrap administrator URL. It changes in three ways:
 - It creates (or, for existing `cap_ext_*` roles with the right marker, adopts) each extension's
   login and grants it to `capybara_provisioner` `WITH ADMIN OPTION, SET TRUE, INHERIT FALSE`.
+  For an adopted login it revokes the `CONNECT` grants made by any grantor other than the
+  provisioner, such as the bootstrap administrator's, and the provisioner grants `CONNECT` again
+  itself. Otherwise provisioning refuses the login (`connect_foreign`), because a foreign grant
+  would block its purge.
 - It transfers each existing plugin schema to its login and hands the handoff table to the
   provisioner, as today.
 - It writes `extension_db_logins` rows with `desired = active` and owes a reconcile. The
@@ -332,8 +361,10 @@ change its own session settings.
 - A provisioned login cannot `UPDATE` or `DELETE` handoff rows, and the relay login can.
 - Terminating sessions works through `SET ROLE`.
 - Negative cases: the provisioner cannot alter `capybara_runtime`, `capybara_owner` or an
-  unadopted role; cannot read `capybara.*`; cannot create a child role with `CREATEROLE`,
-  `BYPASSRLS`, `REPLICATION` or `SUPERUSER`; cannot `GRANT pg_*`.
+  unadopted role; cannot read `capybara.*`; cannot create a child role with `BYPASSRLS`,
+  `REPLICATION` or `SUPERUSER`; a child it creates with `CREATEROLE` (PG16+ allows it) reaches no
+  kernel role and none of its logins; cannot `GRANT pg_*`.
+- An extension login that holds the schema advisory lock cannot block its own disable or purge.
 - On `postgres:15`, the kernel preflight refuses split mode and single-login mode starts.
 
 **Crash and order.**

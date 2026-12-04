@@ -28,11 +28,17 @@ Testcontainers.
 ## Waves
 
 - **Wave 1:** task 1.
-- **Wave 2:** tasks 2, 3 and 3b in parallel; their files are disjoint. Task 3b gets its own
-  review.
-- **Wave 3:** task 4.
+- **Wave 2:** tasks 2 and 3 in parallel.
+- **Wave 3:** task 4 and task 3b in parallel. Task 3b moved here because it and task 3 both edit
+  the isolated tier. It depends on task 3's async identity, and it gets its own review. Until it
+  lands, split mode refuses isolated extensions (`isolated_auth`).
 - **Wave 4:** task 5, then task 6. Both touch `init` and migrate, so they run in sequence.
 - **Wave 5:** task 7, the Compose default PR that closes #1175.
+
+**Merge order (coordinator rule, 2026-12-05).** Every merge to `main` stays deployable on today's
+prod. Tasks 1–6 merge into the integration branch `feat/extension-login-provisioning`. Its merge
+to `main` is the conversion release, titled `[CONVERSION RELEASE]`, with the prod runbook on top.
+Task 7 follows on `main`.
 
 ## Tasks
 
