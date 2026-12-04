@@ -430,15 +430,14 @@ pg_socket="$pg_socket_dir/.s.PGSQL.5432"
 say 'Provision dedicated PostgreSQL credentials and migrate'
 owner_password=$(secret db-owner -hex)
 runtime_password=$(secret db-runtime -hex)
-extensions_password=$(secret db-extensions -hex)
 provisioner_password=$(secret db-provisioner -hex)
 master_key=$(secret master-key -base64)
 [[ $master_key =~ ^[A-Za-z0-9+/]{43}=$ ]] || die 'Invalid persisted master key.'
-for value in "$owner_password" "$runtime_password" "$extensions_password" "$provisioner_password"; do
+for value in "$owner_password" "$runtime_password" "$provisioner_password"; do
   [[ $value =~ ^[0-9a-f]{64}$ ]] || die 'Invalid persisted PostgreSQL role credential.'
 done
 {
-  for role in owner runtime extensions provisioner; do
+  for role in owner runtime provisioner; do
     key="${role}_password"
     printf "SELECT set_config('capybara.bootstrap_%s_password', '%s', true) IS NOT NULL AS configured \\\\gset\n" \
       "$role" "${!key}"
@@ -448,16 +447,12 @@ done
   --set=ON_ERROR_STOP=1 --set=VERBOSITY=terse --single-transaction --file=- \
   >"$work_dir/db-roles.log" 2>&1 || die "Database bootstrap failed. Inspect $work_dir/db-roles.log privately."
 
-credentials="$work_dir/credentials"
-mkdir -p "$credentials" "$work_dir/archives"
+# Extension logins and their sealed passwords are the kernel's (extension_db_logins); the
+# reconcile that provisions them follows in the extension login provisioning plan. Until the
+# isolated gate authenticates for the child, split mode refuses isolated extensions
+# (isolated_auth).
+mkdir -p "$work_dir/archives"
 fixture=isolation-load-connector
-# Provision every pinned name because bootstrap can install it on first start.
-names=$(jq -er '.plugins[].name' packages/kernel/bootstrap.json)
-for name in $names "$fixture"; do
-  [[ $name =~ ^[a-z][a-z0-9-]*$ ]] || die 'Invalid extension name in bootstrap manifest.'
-  [[ -e $credentials/$name.password ]] ||
-    openssl rand -hex 32 >"$credentials/$name.password"
-done
 pnpm exec tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source \
   packages/plugin-tools/src/cli.ts pack "packages/testing/fixtures/extensions/$fixture" --out "$work_dir/archives"
 archive_name=$(jq -er '(.name | ltrimstr("@") | sub("/"; "-")) + "-" + .version + ".tgz"' \
@@ -468,8 +463,6 @@ kernel_env="$work_dir/kernel.env"
 cat >"$kernel_env" <<ENV
 CAPYBARA_DB__URL=postgres://capybara_runtime:$runtime_password@127.0.0.1:$pg_port/capybara
 CAPYBARA_DB__MODE=split
-CAPYBARA_DB__EXTENSIONS_URL=postgres://capybara_extensions@127.0.0.1:$pg_port/capybara
-CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR="$credentials"
 CAPYBARA_DB__RLS=enforce
 CAPYBARA_REDIS__URL=redis://127.0.0.1:$redis_port
 CAPYBARA_MASTER_KEY=$master_key

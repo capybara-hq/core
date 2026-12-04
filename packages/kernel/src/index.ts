@@ -72,18 +72,32 @@ export {
   createKeyring,
   createSecrets,
   type DerivedKeys,
+  type ExtensionDbPasswordSlot,
+  generateExtensionDbPassword,
   type Keyring,
   REWRAP_BATCH_SIZE,
   type RewrapResult,
   rewrapToCurrentMasterKey,
+  type SealedExtensionDbPassword,
+  sealExtensionDbPassword,
+  unsealExtensionDbPassword,
 } from "./ctx/secrets.js";
 export {
   type DatabaseMode,
   MIN_SPLIT_PG_VERSION_NUM,
   splitRolesVersionMessage,
 } from "./db/database-mode.js";
-export { extensionDbIdentity } from "./db/extension-db.js";
+export {
+  EXTENSION_DB_LOGIN_CHANGED_TOPIC,
+  type ExtensionDbConnection,
+  type ExtensionDbIdentity,
+  extensionConnectionUrl,
+  extensionDbIdentity,
+  extensionDbLoginReader,
+  publishExtensionDbLoginChanged,
+} from "./db/extension-db.js";
 export { provisionExtensionHandoff } from "./db/extension-handoff-schema.js";
+export { extensionLoginName } from "./db/extension-login-name.js";
 export {
   createProvisionedExtensionSchema,
   provisionExtensionRole,

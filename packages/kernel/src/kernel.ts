@@ -2,12 +2,13 @@ import { fileURLToPath } from "node:url";
 import type { QueryExecutorProvider } from "kysely";
 import { initializeCatalogDependencyEdges } from "./catalog/dependency-edges.js";
 import type { KernelConfig } from "./config/schema.js";
+import { createKeyring } from "./ctx/secrets.js";
 import {
   assertDatabaseMode,
   assertPersistedMode,
   assertSplitRolesServer,
 } from "./db/database-mode.js";
-import { extensionDbIdentity, validateExtensionCredentials } from "./db/extension-db.js";
+import { extensionDbIdentity, extensionDbLoginReader } from "./db/extension-db.js";
 import { canMigrateKernel, migrate, verifyMigrations } from "./db/migrator.js";
 import { createDb } from "./db/pool.js";
 import type { PendingExtension } from "./extensions/approvals.js";
@@ -49,7 +50,6 @@ export async function prepareKernelDatabase(
     throw new Error("db.migrationUrl may only be set for capybara migrate");
   if (db.extensionProvisioningUrl !== undefined)
     throw new Error("db.extensionProvisioningUrl may only be set for capybara migrate");
-  validateExtensionCredentials(db);
   const prepare = async (pool: QueryExecutorProvider) => {
     // Split mode needs PostgreSQL 16 before anything else; then the persisted mode, checked
     // before migrating like migrateAll (a database without the marker counts as single).
@@ -88,9 +88,8 @@ export async function migrateAll(
   } = {},
 ): Promise<{ schema: string; plugin?: string; applied: string[] }[]> {
   const connectTimeoutMs = config.db.connectTimeoutMs;
-  if (config.db.extensionProvisioningUrl !== undefined && config.db.extensionsUrl === undefined)
-    throw new Error("db.extensionProvisioningUrl requires db.extensionsUrl");
-  validateExtensionCredentials(config.db);
+  if (config.db.extensionProvisioningUrl !== undefined && config.db.mode !== "split")
+    throw new Error("db.extensionProvisioningUrl requires db.mode split");
   const migrationUrl = config.db.migrationUrl ?? config.db.url;
   const pool = createDb(migrationUrl, 1, undefined, { connectTimeoutMs });
   let kernel: { applied: string[] };
@@ -106,21 +105,37 @@ export async function migrateAll(
   } finally {
     await pool.destroy();
   }
-  const plugins = await ExtensionHost.migrateOnly(config.extensions, {
-    ...(opts[KERNEL_FIXTURE_TRUST] && { [KERNEL_FIXTURE_TRUST]: true }),
-    dbUrl: config.db.url,
-    ...(config.db.extensionsUrl !== undefined && {
-      extensionIdentity: extensionDbIdentity(config.db),
-      extensionProvisioning: config.db,
-    }),
-    connectTimeoutMs,
-    migrationTimeoutMs: config.extensionHost.migrationTimeoutSeconds * 1000,
-    packageCacheDir: config.extensionHost.dir,
-    maxPackageBytes: config.packages.maxBytes,
-    autoApprove: config.extensionPermissions.autoApprove,
-    ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
-    ...(opts.onPending !== undefined && { onPending: opts.onPending }),
-  });
+  // Split mode reads each extension's sealed login on a runtime connection of its own.
+  const logins =
+    config.db.mode === "split"
+      ? createDb(config.db.url, 1, undefined, { connectTimeoutMs })
+      : undefined;
+  let plugins: { plugin: string; schema: string; applied: string[] }[];
+  try {
+    plugins = await ExtensionHost.migrateOnly(config.extensions, {
+      ...(opts[KERNEL_FIXTURE_TRUST] && { [KERNEL_FIXTURE_TRUST]: true }),
+      dbUrl: config.db.url,
+      ...(logins !== undefined && {
+        extensionIdentity: extensionDbIdentity(config.db, {
+          rows: extensionDbLoginReader(logins),
+          keyring: createKeyring(
+            Buffer.from(config.masterKey, "base64"),
+            config.masterKeyPrevious.map((key) => Buffer.from(key, "base64")),
+          ),
+        }),
+        extensionProvisioning: config.db,
+      }),
+      connectTimeoutMs,
+      migrationTimeoutMs: config.extensionHost.migrationTimeoutSeconds * 1000,
+      packageCacheDir: config.extensionHost.dir,
+      maxPackageBytes: config.packages.maxBytes,
+      autoApprove: config.extensionPermissions.autoApprove,
+      ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
+      ...(opts.onPending !== undefined && { onPending: opts.onPending }),
+    });
+  } finally {
+    await logins?.destroy();
+  }
   const check = createDb(migrationUrl, 1, undefined, { connectTimeoutMs });
   try {
     await assertDatabaseMode(check, config.db);

@@ -1,70 +1,64 @@
-import { randomBytes } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import {
+  createKeyring,
   createProvisionedExtensionSchema,
-  extensionDbIdentity,
+  extensionConnectionUrl,
+  extensionLoginName,
+  generateExtensionDbPassword,
   KERNEL_MIGRATIONS_DIR,
   type KernelConfig,
-  KernelConfigSchema,
   migrate,
   pluginSchemaName,
   provisionExtensionHandoff,
   provisionExtensionRole,
+  sealExtensionDbPassword,
 } from "@capybara-hq/kernel";
 import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
 import { isDisposableTestDatabase, sharedPgAdminUrl } from "./containers.js";
 
 const PASSWORD = "disposable-db-role-test";
-type RuntimeDb = Pick<
-  KernelConfig["db"],
-  "url" | "mode" | "extensionsUrl" | "extensionCredentialsDir" | "rls"
->;
+/**
+ * The master key extension passwords are sealed with unless a caller names its own: the key of
+ * `testKernelConfig`. A kernel started on a prepared database must use the sealing key.
+ */
+export const TEST_MASTER_KEY = Buffer.alloc(32, 7).toString("base64");
+type RuntimeDb = Pick<KernelConfig["db"], "url" | "mode" | "rls">;
 
-const setupByUrl = new Map<string, Promise<RuntimeDb>>();
+/** One prepared database: its runtime config, extension passwords and sealing key. */
+interface PreparedDb {
+  runtime: RuntimeDb;
+  /** Plaintext passwords of the provisioned extension logins, by extension name. */
+  passwords: Map<string, string>;
+  provision(names: Iterable<string>): Promise<void>;
+  /** Re-seals every row with `masterKey` when it differs from the current sealing key. */
+  useMasterKey(masterKey: string): Promise<void>;
+}
+
+const setupByUrl = new Map<string, Promise<PreparedDb>>();
 /** Prepared databases by admin URL and by runtime URL: these run split roles. */
 const preparedByUrl = new Map<string, RuntimeDb>();
 
 /**
- * The split-mode db fields (`mode`, `extensionsUrl`, `extensionCredentialsDir`) of a database
- * {@link prepareRlsTestDb} prepared, addressed by its admin or runtime URL; `{}` for any other
- * database, which stays in single mode. A process configured for a prepared database without
- * them is refused (there is no downgrade from split to single roles).
+ * The split-mode db fields (`mode`) of a database {@link prepareRlsTestDb} prepared, addressed by
+ * its admin or runtime URL; `{}` for any other database, which stays in single mode. A process
+ * configured for a prepared database without them is refused (there is no downgrade from split
+ * to single roles). Its master key must be the database's sealing key ({@link TEST_MASTER_KEY}
+ * unless the preparation named another) to unseal the extension logins.
  */
-export function testDbModeConfig(
-  url: string,
-): Partial<Pick<KernelConfig["db"], "mode" | "extensionsUrl" | "extensionCredentialsDir">> {
+export function testDbModeConfig(url: string): Partial<Pick<KernelConfig["db"], "mode">> {
   const prepared = preparedByUrl.get(url);
-  if (!prepared) return {};
-  return {
-    mode: prepared.mode,
-    ...(prepared.extensionsUrl !== undefined && { extensionsUrl: prepared.extensionsUrl }),
-    ...(prepared.extensionCredentialsDir !== undefined && {
-      extensionCredentialsDir: prepared.extensionCredentialsDir,
-    }),
-  };
+  return prepared ? { mode: prepared.mode } : {};
 }
 
 /** {@link testDbModeConfig} as `CAPYBARA_DB__*` variables, for a spawned `capybara` command. */
 export function testDbModeEnv(url: string): Record<string, string> {
   const db = testDbModeConfig(url);
-  return {
-    ...(db.mode !== undefined && { CAPYBARA_DB__MODE: db.mode }),
-    ...(db.extensionsUrl !== undefined && { CAPYBARA_DB__EXTENSIONS_URL: db.extensionsUrl }),
-    ...(db.extensionCredentialsDir !== undefined && {
-      CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR: db.extensionCredentialsDir,
-    }),
-  };
+  return db.mode !== undefined ? { CAPYBARA_DB__MODE: db.mode } : {};
 }
 
 const fixtureNames = new Set<string>();
-const credentialDirectories = new Set<string>();
-process.once("exit", () => {
-  for (const dir of credentialDirectories) rmSync(dir, { force: true, recursive: true });
-});
 const fixtureDatabases = new Map<string, (names: Iterable<string>) => Promise<void>>();
 
 /** Register a fixture login and handoff for disposable databases prepared with RLS. */
@@ -92,7 +86,13 @@ function asLogin(url: string, login: string): string {
 
 type AfterMigrate = (runtime: RuntimeDb) => Promise<void>;
 
-async function prepare(adminUrl: string, inspect?: AfterMigrate): Promise<RuntimeDb> {
+const keyringOf = (masterKey: string) => createKeyring(Buffer.from(masterKey, "base64"), []);
+
+async function prepare(
+  adminUrl: string,
+  masterKey: string,
+  inspect?: AfterMigrate,
+): Promise<PreparedDb> {
   const packagedBootstrap = new URL("./db-roles.sql", import.meta.url);
   const bootstrap = await readFile(
     existsSync(packagedBootstrap)
@@ -106,16 +106,7 @@ async function prepare(adminUrl: string, inspect?: AfterMigrate): Promise<Runtim
   const admin = new pg.Client({ connectionString: adminUrl });
   const ownerUrl = asLogin(adminUrl, "capybara_owner");
   const runtimeUrl = asLogin(adminUrl, "capybara_runtime");
-  const extensionsUrl = asLogin(adminUrl, "capybara_extensions");
-  const extensionCredentialsDir = await mkdtemp(join(tmpdir(), "capybara-test-db-identities-"));
-  credentialDirectories.add(extensionCredentialsDir);
-  const runtime: RuntimeDb = {
-    url: runtimeUrl,
-    mode: "split",
-    extensionsUrl,
-    extensionCredentialsDir,
-    rls: "enforce",
-  };
+  const runtime: RuntimeDb = { url: runtimeUrl, mode: "split", rls: "enforce" };
   await lock.connect();
   try {
     try {
@@ -125,7 +116,6 @@ async function prepare(adminUrl: string, inspect?: AfterMigrate): Promise<Runtim
       await admin.query(
         `SELECT set_config('capybara.bootstrap_owner_password', $1, true),
           set_config('capybara.bootstrap_runtime_password', $1, true),
-          set_config('capybara.bootstrap_extensions_password', $1, true),
           set_config('capybara.bootstrap_provisioner_password', $1, true),
           set_config('capybara.bootstrap_legacy_role', current_user, true)`,
         [PASSWORD],
@@ -141,31 +131,58 @@ async function prepare(adminUrl: string, inspect?: AfterMigrate): Promise<Runtim
     // conversion, so it persists the split mode the conversion would have written.
     await admin.query("UPDATE capybara.database_mode SET mode = 'split', changed_at = now()");
     await inspect?.(runtime);
-    const config = KernelConfigSchema.shape.db.parse(runtime);
-    const identity = extensionDbIdentity(config);
+    const {
+      rows: [current],
+    } = await admin.query<{ database: string }>("SELECT current_database() AS database");
+    if (!current) throw new Error("Cannot read the test database name");
+    const { database } = current;
+    const limits = {
+      extensionConnectionLimit: 32,
+      extensionStatementTimeoutMs: 60_000,
+      extensionIdleTransactionTimeoutMs: 30_000,
+      extensionTempFileLimitKb: 65_536,
+    };
+    let sealingKey = masterKey;
+    const passwords = new Map<string, string>();
+    const seal = (name: string, password: string) =>
+      sealExtensionDbPassword(keyringOf(sealingKey), { database, name, revision: 1 }, password);
     const pending = new Map<string, Promise<void>>();
     const provision = async (names: Iterable<string>) => {
       for (const name of names) {
         let ready = pending.get(name);
         if (!ready) {
           ready = (async () => {
-            await writeFile(
-              join(extensionCredentialsDir, `${name}.password`),
-              randomBytes(24).toString("base64url"),
-              {
-                mode: 0o600,
-              },
-            );
+            const password = generateExtensionDbPassword();
+            const login = extensionLoginName(database, name);
             const connection = new pg.Client({ connectionString: adminUrl });
             try {
               await connection.connect();
               await connection.query("BEGIN");
-              const owner = identity.resolve(name);
-              await provisionExtensionRole(connection, name, owner, config);
+              // The superuser creates the restricted, marked login with a client-side SCRAM
+              // verifier, its CONNECT grant and session defaults, then its schema and handoff.
+              await provisionExtensionRole(
+                connection,
+                name,
+                {
+                  login,
+                  url: extensionConnectionUrl(runtimeUrl, login, password),
+                  separate: true,
+                  dedicated: true,
+                },
+                limits,
+              );
               const schema = pluginSchemaName(name);
-              await createProvisionedExtensionSchema(connection, schema, owner.login);
-              await provisionExtensionHandoff(connection, schema, owner.login, "capybara_runtime");
+              await createProvisionedExtensionSchema(connection, schema, login);
+              await provisionExtensionHandoff(connection, schema, login, "capybara_runtime");
+              const { sealed, masterKeyId } = seal(name, password);
+              await connection.query(
+                `INSERT INTO capybara.extension_db_logins (name, desired, generation,
+                   password_revision, password_master_key_id, password_sealed, state, provisioned_at)
+                 VALUES ($1, 'active', 1, 1, $2, $3, 'ready', now())`,
+                [name, masterKeyId, sealed],
+              );
               await connection.query("COMMIT");
+              passwords.set(name, password);
             } finally {
               await connection.end();
             }
@@ -175,36 +192,65 @@ async function prepare(adminUrl: string, inspect?: AfterMigrate): Promise<Runtim
         await ready;
       }
     };
+    const useMasterKey = async (next: string) => {
+      if (next === sealingKey) return;
+      sealingKey = next;
+      await Promise.allSettled(pending.values());
+      const connection = new pg.Client({ connectionString: adminUrl });
+      try {
+        await connection.connect();
+        for (const [name, password] of passwords) {
+          const { sealed, masterKeyId } = seal(name, password);
+          await connection.query(
+            `UPDATE capybara.extension_db_logins
+             SET password_master_key_id = $2, password_sealed = $3, updated_at = now()
+             WHERE name = $1 AND password_revision = 1`,
+            [name, masterKeyId, sealed],
+          );
+        }
+      } finally {
+        await connection.end();
+      }
+    };
     await provision(fixtureNames);
     fixtureDatabases.set(adminUrl, provision);
-    return runtime;
+    return { runtime, passwords, provision, useMasterKey };
   } finally {
     await admin.end();
   }
 }
 
-/** Prepare a disposable test database once. Its admin URL remains available to seed and inspect fixtures. */
+/**
+ * Prepare a disposable test database once. Its admin URL remains available to seed and inspect
+ * fixtures. Extension logins are provisioned as the container superuser, each with a `ready`
+ * row in `extension_db_logins` whose password is sealed with `opts.masterKey` (default
+ * {@link TEST_MASTER_KEY}): pass the master key of the kernel that will run on the database.
+ */
 export async function prepareRlsTestDb(
   db: KernelConfig["db"],
   inspect?: AfterMigrate,
+  opts: { masterKey?: string } = {},
 ): Promise<KernelConfig["db"]> {
   if (!inspect && db.rls !== "enforce" && !enforceTestRls()) return db;
+  const masterKey = opts.masterKey ?? TEST_MASTER_KEY;
   let ready = setupByUrl.get(db.url);
   if (ready === undefined) {
     if (!isDisposableTestDatabase(db.url)) {
       throw new Error("RLS fixtures require a disposable database allocated by the test harness");
     }
     const adminUrl = db.url;
-    ready = prepare(adminUrl, inspect).then((runtime) => {
-      setupByUrl.set(runtime.url, Promise.resolve(runtime));
-      preparedByUrl.set(adminUrl, runtime);
-      preparedByUrl.set(runtime.url, runtime);
-      return runtime;
+    ready = prepare(adminUrl, masterKey, inspect).then((prepared) => {
+      setupByUrl.set(prepared.runtime.url, Promise.resolve(prepared));
+      preparedByUrl.set(adminUrl, prepared.runtime);
+      preparedByUrl.set(prepared.runtime.url, prepared.runtime);
+      return prepared;
     });
     setupByUrl.set(db.url, ready);
   }
+  const prepared = await ready;
+  await prepared.useMasterKey(masterKey);
   const { migrationUrl: _, ...options } = db;
-  return { ...options, ...(await ready) };
+  return { ...options, ...prepared.runtime };
 }
 
 /** The dedicated extension login for direct probes against a prepared disposable database. */
@@ -217,8 +263,13 @@ export async function testExtensionDbUrl(adminUrl: string, name: string): Promis
   const prepared = setupByUrl.get(adminUrl);
   if (!prepared)
     throw new Error("Prepare the RLS test database before resolving an extension login");
-  const config = KernelConfigSchema.shape.db.parse(await prepared);
-  return extensionDbIdentity(config).resolve(name).url;
+  const { runtime, passwords } = await prepared;
+  const password = passwords.get(name);
+  const database = new pg.Client({ connectionString: runtime.url }).database;
+  if (password === undefined || !database) {
+    throw new Error(`Register extension ${name} before resolving its test login`);
+  }
+  return extensionConnectionUrl(runtime.url, extensionLoginName(database, name), password);
 }
 
 /** The schema owner login for an explicitly rerun migration on a disposable test database. */

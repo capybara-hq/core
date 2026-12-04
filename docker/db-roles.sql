@@ -26,8 +26,7 @@ BEGIN
   END IF;
   FOR identity IN SELECT * FROM (VALUES
     ('capybara_owner', current_setting('capybara.bootstrap_owner_password', true)),
-    ('capybara_runtime', current_setting('capybara.bootstrap_runtime_password', true)),
-    ('capybara_extensions', current_setting('capybara.bootstrap_extensions_password', true))
+    ('capybara_runtime', current_setting('capybara.bootstrap_runtime_password', true))
   ) AS roles(name, password)
   LOOP
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = identity.name) THEN
@@ -79,7 +78,6 @@ BEGIN
   EXECUTE format('REVOKE CONNECT, CREATE, TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
   EXECUTE format('GRANT CONNECT, CREATE, TEMPORARY ON DATABASE %I TO capybara_owner', current_database());
   EXECUTE format('GRANT CONNECT ON DATABASE %I TO capybara_runtime', current_database());
-  EXECUTE format('GRANT CONNECT, CREATE ON DATABASE %I TO capybara_extensions', current_database());
   IF split_capable THEN
     EXECUTE format('GRANT CONNECT, CREATE ON DATABASE %I TO capybara_provisioner', current_database());
     -- Nothing an extension creates in its schema can capture a provisioner call.
@@ -107,10 +105,8 @@ $roles$;
 
 ALTER ROLE capybara_owner SET search_path TO capybara, public;
 ALTER ROLE capybara_runtime SET search_path TO capybara, public;
-ALTER ROLE capybara_extensions SET search_path TO public;
 
 REVOKE CREATE ON SCHEMA public FROM PUBLIC, capybara_runtime;
-GRANT USAGE ON SCHEMA public TO capybara_extensions;
 
 DO $vector$
 BEGIN
@@ -126,8 +122,9 @@ BEGIN
 END
 $vector$;
 
--- Require an extension member for each independent object in public. Internal objects, such
--- as the array type generated for vector, follow their owning object's catalog dependency.
+-- Require an extension member for each independent object in public that extension logins
+-- reach through PUBLIC. Internal objects, such as the array type generated for vector, follow
+-- their owning object's catalog dependency.
 DO $inventory$
 DECLARE
   unexpected text;
@@ -147,23 +144,23 @@ BEGIN
         extension.extname <> 'vector' AND CASE namespace.classid
           WHEN 'pg_class'::regclass THEN
             CASE (SELECT relkind FROM pg_class WHERE oid = namespace.objid)
-              WHEN 'S' THEN has_sequence_privilege('capybara_extensions', namespace.objid, 'USAGE,SELECT,UPDATE')
-              ELSE has_table_privilege('capybara_extensions', namespace.objid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-                OR has_any_column_privilege('capybara_extensions', namespace.objid, 'SELECT,INSERT,UPDATE,REFERENCES')
+              WHEN 'S' THEN has_sequence_privilege('public', namespace.objid, 'USAGE,SELECT,UPDATE')
+              ELSE has_table_privilege('public', namespace.objid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                OR has_any_column_privilege('public', namespace.objid, 'SELECT,INSERT,UPDATE,REFERENCES')
             END
-          WHEN 'pg_proc'::regclass THEN has_function_privilege('capybara_extensions', namespace.objid, 'EXECUTE')
-          WHEN 'pg_type'::regclass THEN has_type_privilege('capybara_extensions', namespace.objid, 'USAGE')
+          WHEN 'pg_proc'::regclass THEN has_function_privilege('public', namespace.objid, 'EXECUTE')
+          WHEN 'pg_type'::regclass THEN has_type_privilege('public', namespace.objid, 'USAGE')
           WHEN 'pg_operator'::regclass THEN has_function_privilege(
-            'capybara_extensions', (SELECT oprcode::oid FROM pg_operator WHERE oid = namespace.objid), 'EXECUTE'
+            'public', (SELECT oprcode::oid FROM pg_operator WHERE oid = namespace.objid), 'EXECUTE'
           )
           ELSE true
         END
       )
     );
   IF unexpected IS NOT NULL THEN
-    RAISE EXCEPTION 'Unexpected public objects for the extension login: %', unexpected;
+    RAISE EXCEPTION 'Unexpected public objects for extension logins: %', unexpected;
   END IF;
-  IF has_schema_privilege('capybara_extensions', 'public', 'CREATE')
+  IF has_schema_privilege('public', 'public', 'CREATE')
     OR has_schema_privilege('capybara_runtime', 'public', 'CREATE') THEN
     RAISE EXCEPTION 'Serving logins must not have CREATE on public';
   END IF;
@@ -289,10 +286,10 @@ CREATE TABLE IF NOT EXISTS capybara.database_mode (
 ALTER TABLE capybara.database_mode OWNER TO capybara_owner;
 
 
-REVOKE ALL ON SCHEMA capybara FROM PUBLIC, capybara_extensions, capybara_runtime;
-REVOKE ALL ON ALL TABLES IN SCHEMA capybara FROM PUBLIC, capybara_extensions, capybara_runtime;
-REVOKE ALL ON ALL SEQUENCES IN SCHEMA capybara FROM PUBLIC, capybara_extensions, capybara_runtime;
-REVOKE ALL ON ALL ROUTINES IN SCHEMA capybara FROM PUBLIC, capybara_extensions, capybara_runtime;
+REVOKE ALL ON SCHEMA capybara FROM PUBLIC, capybara_runtime;
+REVOKE ALL ON ALL TABLES IN SCHEMA capybara FROM PUBLIC, capybara_runtime;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA capybara FROM PUBLIC, capybara_runtime;
+REVOKE ALL ON ALL ROUTINES IN SCHEMA capybara FROM PUBLIC, capybara_runtime;
 DO $provisioner_revoke$
 BEGIN
   IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'capybara_provisioner') THEN
@@ -310,7 +307,7 @@ GRANT USAGE ON ALL SEQUENCES IN SCHEMA capybara TO capybara_runtime;
 GRANT EXECUTE ON ALL ROUTINES IN SCHEMA capybara TO capybara_runtime;
 REVOKE ALL ON capybara._migrations FROM capybara_runtime;
 REVOKE ALL (name, checksum, applied_at) ON capybara._migrations
-  FROM PUBLIC, capybara_extensions, capybara_runtime;
+  FROM PUBLIC, capybara_runtime;
 GRANT SELECT ON capybara._migrations TO capybara_runtime;
 REVOKE ALL ON capybara.database_mode FROM capybara_runtime;
 GRANT SELECT ON capybara.database_mode TO capybara_runtime;

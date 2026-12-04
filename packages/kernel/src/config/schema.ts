@@ -384,7 +384,7 @@ export const KernelConfigSchema = z.strictObject({
         .meta(
           meta({
             description:
-              "Database role mode, read by every process: single runs extensions on the runtime login, split gives each extension a dedicated login. Startup refuses a mode that differs from the one persisted in the database, and split needs PostgreSQL 16 or newer.",
+              "Database role mode, read by every process: single runs extensions on the runtime login, split gives each extension a dedicated login on the endpoint of db.url, with a kernel-generated password sealed in PostgreSQL. Startup refuses a mode that differs from the one persisted in the database, and split needs PostgreSQL 16 or newer.",
           }),
         ),
       provisionerUrl: z
@@ -396,26 +396,6 @@ export const KernelConfigSchema = z.strictObject({
             secret: true,
             description:
               "PostgreSQL connection URL of the capybara_provisioner login that manages extension logins in split mode, for init and the worker role only",
-          }),
-        ),
-      extensionsUrl: z
-        .string()
-        .min(1)
-        .optional()
-        .meta(
-          meta({
-            secret: true,
-            description:
-              "PostgreSQL endpoint and former shared login name for dedicated extension database identities, set exactly when db.mode is split",
-          }),
-        ),
-      extensionCredentialsDir: z
-        .string()
-        .min(1)
-        .optional()
-        .meta(
-          meta({
-            description: "Directory of operator-managed per-extension PostgreSQL password files",
           }),
         ),
       extensionProvisioningUrl: z
@@ -548,20 +528,14 @@ export const KernelConfigSchema = z.strictObject({
           path: ["provisionerUrl"],
           message: "db.provisionerUrl is only used when db.mode is split",
         });
-      // Until the shared extension login goes away, split mode is exactly a configured
-      // db.extensionsUrl. db.provisionerUrl becomes required in init and the worker in split
-      // mode together with its first consumer (the extension login reconcile).
-      if (db.mode === "split" && db.extensionsUrl === undefined)
+      // db.provisionerUrl becomes required in init and the worker in split mode together with
+      // its first consumer (the extension login reconcile).
+      if (db.mode === "split" && !URL.canParse(db.url))
         ctx.addIssue({
           code: "custom",
-          path: ["extensionsUrl"],
-          message: "db.mode split requires db.extensionsUrl",
-        });
-      if (db.mode === "single" && db.extensionsUrl !== undefined)
-        ctx.addIssue({
-          code: "custom",
-          path: ["mode"],
-          message: "db.extensionsUrl requires db.mode split",
+          path: ["url"],
+          message:
+            "db.url must be a postgres:// URL in split mode: extension logins connect to its endpoint",
         });
     })
     .prefault({} as never),

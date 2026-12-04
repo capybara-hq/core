@@ -1,13 +1,16 @@
-import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import type { Kysely, Selectable } from "kysely";
 import pg from "pg";
 import type { KernelConfig } from "../config/schema.js";
+import { type Keyring, unsealExtensionDbPassword } from "../ctx/secrets.js";
+import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { KERNEL_LOGGER, KERNEL_POOL, KEYRING } from "../infra/tokens.js";
+import { type ExtensionDbCredentials, RotatingExtensionPool } from "./extension-db-pool.js";
 import { extensionLoginName } from "./extension-login-name.js";
-import { createDb } from "./pool.js";
+import { type ExtensionDbLoginsTable, kernelDb } from "./kernel-schema.js";
+import { createDbOnPool } from "./pool.js";
 
 export type ExtensionDbConnection = {
   login: string;
@@ -15,133 +18,284 @@ export type ExtensionDbConnection = {
   separate: boolean;
   /** Only dedicated identities can be handed to an isolated extension. */
   dedicated?: true;
+  /** Split mode: the revision of the sealed password in `url`. */
+  revision?: number;
 };
 
-/** Kernel-owned credentials, resolved from the canonical extension name. */
+/**
+ * Kernel-owned credentials, resolved from the canonical extension name.
+ * - Single mode: every extension connects with `db.url`.
+ * - Split mode: each extension connects as its derived `cap_ext_…` login, on the host, port,
+ *   database and parameters of `db.url`, with the password sealed in `extension_db_logins`.
+ */
 export interface ExtensionDbIdentity {
-  resolve(name: string): ExtensionDbConnection;
-  readonly sharedLogin?: string | undefined;
-  /** Used only by the one-shot operator to provision staged extensions. */
-  provisionedNames?(): string[];
+  readonly mode: KernelConfig["db"]["mode"];
+  /** The login without reading a row or a password (derived in split mode, never read from a row). */
+  login(name: string): { login: string; separate: boolean };
+  /**
+   * The connection with the current password. Split mode refuses with
+   * `extension.db_login_not_ready` unless the row is `ready`.
+   */
+  resolve(name: string): Promise<ExtensionDbConnection>;
+  /**
+   * Re-reads the row: the current password, then the pending one while a rotation is under way
+   * (the `28P01` path tries them in this order). Single mode: the one connection.
+   */
+  candidates(name: string): Promise<ExtensionDbConnection[]>;
 }
 
-@Injectable()
-export class ConfiguredExtensionDbIdentity implements ExtensionDbIdentity {
-  private readonly identity: ExtensionDbIdentity;
+/** The columns of an `extension_db_logins` row the identity reads (never the login name). */
+export type ExtensionDbLoginRow = Pick<
+  Selectable<ExtensionDbLoginsTable>,
+  | "state"
+  | "password_revision"
+  | "password_master_key_id"
+  | "password_sealed"
+  | "pending_revision"
+  | "pending_master_key_id"
+  | "pending_password_sealed"
+>;
 
-  constructor(@Inject(KernelConfigService) config: KernelConfigService) {
-    this.identity = extensionDbIdentity(config.get().db);
-  }
+/** Reads one extension's login row (deployment-wide table, no `org_id`). */
+export type ExtensionDbLoginReader = (name: string) => Promise<ExtensionDbLoginRow | undefined>;
 
-  get sharedLogin(): string | undefined {
-    return this.identity.sharedLogin;
-  }
-
-  resolve(name: string): ExtensionDbConnection {
-    return this.identity.resolve(name);
-  }
+/** An {@link ExtensionDbLoginReader} on a kernel connection (the runtime login reads the table). */
+// biome-ignore lint/suspicious/noExplicitAny: the pool carries no schema types
+export function extensionDbLoginReader(db: Kysely<any>): ExtensionDbLoginReader {
+  return (name) =>
+    kernelDb(db)
+      .selectFrom("extension_db_logins")
+      .select([
+        "state",
+        "password_revision",
+        "password_master_key_id",
+        "password_sealed",
+        "pending_revision",
+        "pending_master_key_id",
+        "pending_password_sealed",
+      ])
+      .where("name", "=", name)
+      .executeTakeFirst();
 }
 
-function readExtensionPassword(directory: string, name: string): string {
-  if (!EXTENSION_NAME_RE.test(name)) throw new Error(`Invalid extension name: ${name}`);
-  let fd: number;
-  try {
-    fd = openSync(
-      join(directory, `${name}.password`),
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
-  } catch {
-    throw new Error(
-      `Cannot open database credential for extension ${name} in db.extensionCredentialsDir`,
-    );
-  }
-  try {
-    const info = fstatSync(fd);
-    if (!info.isFile() || (info.mode & 0o7777) !== 0o600)
-      throw new Error(
-        `Database credential for extension ${name} must be a regular file with mode 0600`,
+/** The current and pending plaintext passwords of a row, by revision. */
+export interface ExtensionDbPasswords {
+  current?: { revision: number; password: string };
+  pending?: { revision: number; password: string };
+}
+
+/**
+ * Unseals the current and pending passwords of a login row for `(database, name)`. The AAD binds
+ * each to the derived login and its revision, so a row moved or edited fails to unseal.
+ */
+export function unsealExtensionDbPasswords(
+  keyring: Keyring,
+  database: string,
+  name: string,
+  row: ExtensionDbLoginRow,
+): ExtensionDbPasswords {
+  const unseal = (revision: number, masterKeyId: string, sealed: Uint8Array) => {
+    try {
+      return unsealExtensionDbPassword(
+        keyring,
+        { database, name, revision },
+        { sealed, masterKeyId },
       );
-    const password = readFileSync(fd, "utf8").replace(/\r?\n$/, "");
-    if (
-      !password ||
-      [...password].some((character) => {
-        const code = character.charCodeAt(0);
-        return code < 32 || code > 126;
-      })
-    ) {
-      throw new Error(
-        `Database credential for extension ${name} must contain a printable ASCII password`,
-      );
+    } catch {
+      throw new Error(`Cannot unseal the database password of extension ${name}`);
     }
-    return password;
-  } finally {
-    closeSync(fd);
+  };
+  const out: ExtensionDbPasswords = {};
+  if (row.password_sealed && row.password_master_key_id) {
+    out.current = {
+      revision: row.password_revision,
+      password: unseal(row.password_revision, row.password_master_key_id, row.password_sealed),
+    };
   }
+  if (row.pending_password_sealed && row.pending_master_key_id && row.pending_revision !== null) {
+    out.pending = {
+      revision: row.pending_revision,
+      password: unseal(
+        row.pending_revision,
+        row.pending_master_key_id,
+        row.pending_password_sealed,
+      ),
+    };
+  }
+  return out;
 }
 
-function credentialNames(directory: string): string[] {
+/**
+ * The connection URL of an extension login: `base` (`db.url`) with its user and password
+ * replaced, keeping the host, port, database and parameters (TLS included).
+ */
+export function extensionConnectionUrl(base: string, login: string, password: string): string {
+  const target = new URL(base);
+  target.searchParams.delete("user");
+  target.searchParams.delete("password");
+  target.username = login;
+  target.password = encodeURIComponent(password);
+  return target.toString();
+}
+
+/** The PostgreSQL database `url` names (the same parsing node-postgres uses). */
+export function databaseOf(url: string): string {
+  let database: string | undefined;
   try {
-    return readdirSync(directory)
-      .filter((file) => file.endsWith(".password"))
-      .map((file) => file.slice(0, -".password".length))
-      .sort();
+    database = new pg.Client({ connectionString: url }).database;
   } catch {
-    throw new Error("Cannot read db.extensionCredentialsDir");
+    throw new Error("Invalid PostgreSQL connection URL");
   }
+  if (!database) throw new Error("Dedicated extension connections need a PostgreSQL database");
+  return database;
 }
 
-export function validateExtensionCredentials(
-  db: Pick<KernelConfig["db"], "extensionsUrl" | "extensionCredentialsDir">,
-): void {
-  if (db.extensionsUrl === undefined) return;
-  const directory = db.extensionCredentialsDir;
-  if (!directory) throw new Error("db.extensionsUrl requires db.extensionCredentialsDir");
-  const seen = new Map<string, string>();
-  for (const name of credentialNames(directory)) {
-    const fingerprint = createHash("sha256")
-      .update(readExtensionPassword(directory, name))
-      .digest("hex");
-    const other = seen.get(fingerprint);
-    if (other)
-      throw new Error(
-        `Database credentials for extensions ${other} and ${name} must use distinct passwords`,
-      );
-    seen.set(fingerprint, name);
-  }
+function notReady(name: string): ApiError {
+  return new ApiError(
+    "extension.db_login_not_ready",
+    `The database login of extension ${name} is not ready`,
+  );
+}
+
+/** What split mode needs to resolve a login: its rows, the keyring, and where to report passwords. */
+export interface SealedExtensionLogins {
+  rows: ExtensionDbLoginReader;
+  keyring: Keyring;
+  /** Each unsealed password and URL, for log redaction (`KernelLogger.addSecrets`). */
+  onSecrets?: (values: string[]) => void;
 }
 
 export function extensionDbIdentity(
-  db: Pick<KernelConfig["db"], "url" | "extensionsUrl" | "extensionCredentialsDir">,
+  db: Pick<KernelConfig["db"], "url"> & Partial<Pick<KernelConfig["db"], "mode">>,
+  sealed?: SealedExtensionLogins,
 ): ExtensionDbIdentity {
-  const url = db.extensionsUrl ?? db.url;
-  const separate = db.extensionsUrl !== undefined;
+  const url = db.url;
   let endpoint: pg.Client;
   try {
     endpoint = new pg.Client({ connectionString: url });
   } catch {
     throw new Error("Invalid PostgreSQL connection URL for extensions");
   }
-  const { user: login, database } = endpoint;
-  if (!login) throw new Error("PostgreSQL connection needs a login");
-  const directory = db.extensionCredentialsDir;
-  if (!separate) return { resolve: () => ({ login, url, separate: false }) };
-  if (!directory) throw new Error("db.extensionsUrl requires db.extensionCredentialsDir");
-  if (!database) throw new Error("Dedicated extension connections need a PostgreSQL database");
-  if (!URL.canParse(url)) throw new Error("db.extensionsUrl must be a PostgreSQL URL");
+  if ((db.mode ?? "single") === "single") {
+    const login = endpoint.user;
+    if (!login) throw new Error("PostgreSQL connection needs a login");
+    const connection = (): ExtensionDbConnection => ({ login, url, separate: false });
+    return {
+      mode: "single",
+      login: () => ({ login, separate: false }),
+      resolve: async () => connection(),
+      candidates: async () => [connection()],
+    };
+  }
+  const database = databaseOf(url);
+  if (!URL.canParse(url)) throw new Error("db.url must be a PostgreSQL URL in split mode");
+  const loginOf = (name: string) => {
+    if (!EXTENSION_NAME_RE.test(name)) throw new Error(`Invalid extension name: ${name}`);
+    return extensionLoginName(database, name);
+  };
+  const connection = (name: string, revision: number, password: string) => {
+    const login = loginOf(name);
+    const target = extensionConnectionUrl(url, login, password);
+    sealed?.onSecrets?.([password, target]);
+    return { login, url: target, separate: true, dedicated: true, revision } as const;
+  };
+  const passwords = async (name: string) => {
+    loginOf(name);
+    if (!sealed) {
+      throw new Error("Split database mode resolves extension logins only inside the kernel");
+    }
+    const row = await sealed.rows(name);
+    if (row?.state !== "ready") throw notReady(name);
+    const unsealed = unsealExtensionDbPasswords(sealed.keyring, database, name, row);
+    if (!unsealed.current) throw notReady(name);
+    return unsealed as Required<Pick<ExtensionDbPasswords, "current">> & ExtensionDbPasswords;
+  };
   return {
-    sharedLogin: login,
-    provisionedNames: () => credentialNames(directory),
-    resolve(name) {
-      const password = readExtensionPassword(directory, name);
-      const username = extensionLoginName(database, name);
-      const target = new URL(url);
-      target.searchParams.delete("user");
-      target.searchParams.delete("password");
-      target.username = username;
-      target.password = encodeURIComponent(password);
-      return { login: username, url: target.toString(), separate: true, dedicated: true };
+    mode: "split",
+    login: (name) => ({ login: loginOf(name), separate: true }),
+    async resolve(name) {
+      const { current } = await passwords(name);
+      return connection(name, current.revision, current.password);
+    },
+    async candidates(name) {
+      const { current, pending } = await passwords(name);
+      return [
+        connection(name, current.revision, current.password),
+        ...(pending ? [connection(name, pending.revision, pending.password)] : []),
+      ];
     },
   };
+}
+
+/** The kernel's identity: rows read on the kernel pool (outside any caller transaction). */
+@Injectable()
+export class ConfiguredExtensionDbIdentity implements ExtensionDbIdentity {
+  private readonly identity: ExtensionDbIdentity;
+
+  constructor(
+    @Inject(KernelConfigService) config: KernelConfigService,
+    // biome-ignore lint/suspicious/noExplicitAny: the pool carries no schema types
+    @Inject(KERNEL_POOL) pool: Kysely<any>,
+    @Inject(KEYRING) keyring: Keyring,
+    @Inject(KERNEL_LOGGER) log: { addSecrets(values: readonly unknown[]): void },
+  ) {
+    this.identity = extensionDbIdentity(config.get().db, {
+      rows: extensionDbLoginReader(pool),
+      keyring,
+      onSecrets: (values) => log.addSecrets(values),
+    });
+  }
+
+  get mode(): ExtensionDbIdentity["mode"] {
+    return this.identity.mode;
+  }
+
+  login(name: string): { login: string; separate: boolean } {
+    return this.identity.login(name);
+  }
+
+  resolve(name: string): Promise<ExtensionDbConnection> {
+    return this.identity.resolve(name);
+  }
+
+  candidates(name: string): Promise<ExtensionDbConnection[]> {
+    return this.identity.candidates(name);
+  }
+}
+
+/** Bus topic of the hint a promotion publishes after commit (channel `cap:kernel:<topic>`). */
+export const EXTENSION_DB_LOGIN_CHANGED_TOPIC = "extension-db-login-changed";
+
+/** The hint's payload: the extension and the revision now current. Never a password. */
+export interface ExtensionDbLoginChanged {
+  name: string;
+  revision: number;
+}
+
+/**
+ * Publishes {@link EXTENSION_DB_LOGIN_CHANGED_TOPIC} after the promotion commits (`afterCommit`):
+ * every replica rebuilds that extension's pools on the new password and drains the old ones. A
+ * lost hint is covered by the `28P01` path.
+ */
+export function publishExtensionDbLoginChanged(
+  bus: { publish(topic: string, payload: unknown): Promise<void> },
+  change: ExtensionDbLoginChanged,
+): Promise<void> {
+  return bus.publish(EXTENSION_DB_LOGIN_CHANGED_TOPIC, {
+    name: change.name,
+    revision: change.revision,
+  });
+}
+
+/** Parses a hint payload; anything else is ignored. */
+export function parseExtensionDbLoginChanged(
+  payload: unknown,
+): ExtensionDbLoginChanged | undefined {
+  const { name, revision } = (payload ?? {}) as Partial<ExtensionDbLoginChanged>;
+  if (typeof name !== "string" || !EXTENSION_NAME_RE.test(name)) return undefined;
+  if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1)
+    return undefined;
+  return { name, revision };
 }
 
 export function pluginSchemaName(name: string): string {
@@ -175,7 +329,7 @@ export async function assertExtensionSession(
   } = await client.query<{ isolated: boolean }>(extensionLoginCheck, [login]);
   if (actual?.login !== login || !role?.isolated) {
     throw new Error(
-      "db.extensionsUrl must authenticate as a restricted extension login with no access to capybara",
+      "The extension database connection must authenticate as a restricted extension login with no access to capybara",
     );
   }
   if (dedicatedSchema !== undefined) {
@@ -226,7 +380,10 @@ export async function assertExtensionSchemaOwner(
   }
 }
 
-/** One small, scope-aware pool per active extension instance. The host owns its lifetime. */
+/**
+ * One small, scope-aware pool per active extension instance. The host owns its lifetime and may
+ * pass `credentials` so the pool moves to a rotated password (the hint and the `28P01` path).
+ */
 export function extensionDbPool(
   identity: ExtensionDbConnection,
   name: string,
@@ -235,20 +392,30 @@ export function extensionDbPool(
     rls: KernelConfig["db"]["rls"];
     extensionPoolMax: number;
   },
-  onError?: (error: Error) => void,
+  onError: (error: Error) => void = (err) => console.error("[db] idle client error:", err),
+  credentials?: ExtensionDbCredentials,
 ) {
   // Names come from validated manifests. Quote regardless so review and maintenance paths are safe too.
   const schema = pluginSchemaName(name);
   const searchPath = `"${schema.replaceAll('"', '""')}", public`;
-  return createDb(identity.url, config.extensionPoolMax, onError, {
-    connectTimeoutMs: config.connectTimeoutMs,
-    rls: config.rls,
-    closeActiveOnDestroy: true,
-    onConnect: async (client) => {
-      if (!identity.separate) return;
-      await assertExtensionSession(client, identity.login, identity.dedicated ? schema : undefined);
-      await assertExtensionSchemaOwner(client, schema, identity.login, identity.dedicated);
-      await client.query("select pg_catalog.set_config('search_path', $1, false)", [searchPath]);
+  const pool = new RotatingExtensionPool(
+    identity,
+    config.extensionPoolMax,
+    onError,
+    {
+      connectTimeoutMs: config.connectTimeoutMs,
+      onConnect: async (client) => {
+        if (!identity.separate) return;
+        await assertExtensionSession(
+          client,
+          identity.login,
+          identity.dedicated ? schema : undefined,
+        );
+        await assertExtensionSchemaOwner(client, schema, identity.login, identity.dedicated);
+        await client.query("select pg_catalog.set_config('search_path', $1, false)", [searchPath]);
+      },
     },
-  });
+    credentials,
+  );
+  return createDbOnPool(pool, config.rls);
 }

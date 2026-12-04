@@ -1,10 +1,15 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFile } from "node:fs/promises";
 import { createFreshDatabase, startPostgresContainer, startTestRedis } from "@capybara-hq/testing";
 import { sql } from "kysely";
+import postgres from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
+import { extensionConnectionUrl } from "../../src/db/extension-db.js";
+import { extensionLoginName } from "../../src/db/extension-login-name.js";
+import {
+  createProvisionedExtensionSchema,
+  provisionExtensionRole,
+} from "../../src/db/extension-role-provision.js";
 import { createDb } from "../../src/db/pool.js";
 import { AccountsModule, AccountsService } from "../../src/identity/accounts.js";
 import { openKernelCli } from "../../src/infra/cli/kernel-cli.module.js";
@@ -33,7 +38,6 @@ function configure(admin: Database, legacyRole: string, provisioner = true) {
   return admin.transaction().execute(async (tx) => {
     await sql`select set_config('capybara.bootstrap_owner_password', ${password}, true),
       set_config('capybara.bootstrap_runtime_password', ${password}, true),
-      set_config('capybara.bootstrap_extensions_password', ${password}, true),
       set_config('capybara.bootstrap_provisioner_password', ${provisioner ? password : ""}, true),
       set_config('capybara.bootstrap_legacy_role', ${legacyRole}, true)`.execute(tx);
     await sql.raw(bootstrap).execute(tx);
@@ -54,10 +58,8 @@ describe.each([
     let admin: Database;
     let owner: Database;
     let runtime: Database;
-    let extension: Database;
     let ownerUrl: string;
     let runtimeUrl: string;
-    let extensionsUrl: string;
     let legacyRole: string;
     const config = (db: object) =>
       KernelConfigSchema.parse({
@@ -71,11 +73,9 @@ describe.each([
       legacyRole = decodeURIComponent(new URL(pg.url).username);
       ownerUrl = identity(pg.url, "capybara_owner");
       runtimeUrl = identity(pg.url, "capybara_runtime");
-      extensionsUrl = identity(pg.url, "capybara_extensions");
       admin = createDb(pg.url, 2);
       owner = createDb(ownerUrl, 2);
       runtime = createDb(runtimeUrl, 2);
-      extension = createDb(extensionsUrl, 2);
       if (populated) {
         await migrateAll(config({ url: pg.url }));
         await sql`INSERT INTO capybara.orgs (id, slug, name) VALUES ('old', 'old', 'Old')`.execute(
@@ -111,67 +111,52 @@ describe.each([
     });
 
     afterAll(async () => {
-      await Promise.all([
-        admin?.destroy(),
-        owner?.destroy(),
-        runtime?.destroy(),
-        extension?.destroy(),
-      ]);
+      await Promise.all([admin?.destroy(), owner?.destroy(), runtime?.destroy()]);
       await pg?.stop();
     });
 
     it("checks readiness with the runtime login, holds db.mode to the persisted mode and rejects owner configuration in a serving process", async () => {
-      const extensionCredentialsDir = await mkdtemp(join(tmpdir(), "capybara-role-bootstrap-"));
-      const split = config({
-        url: runtimeUrl,
-        mode: "split",
-        extensionsUrl,
-        extensionCredentialsDir,
-      });
+      const split = config({ url: runtimeUrl, mode: "split" });
       const quiet = createLogger("error", { write: () => {} });
       await expect(
         prepareKernelDatabase(config({ url: runtimeUrl, migrationUrl: ownerUrl }).db),
       ).rejects.toThrow("only be set for capybara migrate");
-      try {
-        if (!provisioned) {
-          await expect(prepareKernelDatabase(split.db)).rejects.toThrow(
-            "Split database roles need PostgreSQL 16 or newer",
-          );
-          return;
-        }
-        // the database was never converted, so split mode is refused by every process
+      if (!provisioned) {
         await expect(prepareKernelDatabase(split.db)).rejects.toThrow(
-          "db.mode is split but the database still uses one login",
+          "Split database roles need PostgreSQL 16 or newer",
+        );
+        return;
+      }
+      // the database was never converted, so split mode is refused by every process
+      await expect(prepareKernelDatabase(split.db)).rejects.toThrow(
+        "db.mode is split but the database still uses one login",
+      );
+      await expect(
+        openKernelCli(split, { logger: quiet, modules: [], redis: false }),
+      ).rejects.toThrow("db.mode is split but the database still uses one login");
+      await expect(migrateAll(config({ ...split.db, migrationUrl: ownerUrl }))).rejects.toThrow(
+        "db.mode is split but the database still uses one login",
+      );
+      await sql`UPDATE capybara.database_mode SET mode = 'split'`.execute(admin);
+      try {
+        await expect(prepareKernelDatabase(split.db)).resolves.toBeUndefined();
+        // there is no downgrade from split to single roles
+        const downgrade = "no downgrade from split to single roles";
+        await expect(prepareKernelDatabase(config({ url: runtimeUrl }).db)).rejects.toThrow(
+          downgrade,
         );
         await expect(
-          openKernelCli(split, { logger: quiet, modules: [], redis: false }),
-        ).rejects.toThrow("db.mode is split but the database still uses one login");
-        await expect(migrateAll(config({ ...split.db, migrationUrl: ownerUrl }))).rejects.toThrow(
-          "db.mode is split but the database still uses one login",
-        );
-        await sql`UPDATE capybara.database_mode SET mode = 'split'`.execute(admin);
-        try {
-          await expect(prepareKernelDatabase(split.db)).resolves.toBeUndefined();
-          // there is no downgrade from split to single roles
-          const downgrade = "no downgrade from split to single roles";
-          await expect(prepareKernelDatabase(config({ url: runtimeUrl }).db)).rejects.toThrow(
-            downgrade,
-          );
-          await expect(
-            openKernelCli(config({ url: runtimeUrl }), {
-              logger: quiet,
-              modules: [],
-              redis: false,
-            }),
-          ).rejects.toThrow(downgrade);
-          await expect(
-            migrateAll(config({ url: runtimeUrl, migrationUrl: ownerUrl })),
-          ).rejects.toThrow(downgrade);
-        } finally {
-          await sql`UPDATE capybara.database_mode SET mode = 'single'`.execute(admin);
-        }
+          openKernelCli(config({ url: runtimeUrl }), {
+            logger: quiet,
+            modules: [],
+            redis: false,
+          }),
+        ).rejects.toThrow(downgrade);
+        await expect(
+          migrateAll(config({ url: runtimeUrl, migrationUrl: ownerUrl })),
+        ).rejects.toThrow(downgrade);
       } finally {
-        await rm(extensionCredentialsDir, { recursive: true, force: true });
+        await sql`UPDATE capybara.database_mode SET mode = 'single'`.execute(admin);
       }
     });
 
@@ -203,13 +188,15 @@ describe.each([
           await sql`ALTER ROLE capybara_runtime NOBYPASSRLS`.execute(admin);
         }
 
-        await sql`ALTER SCHEMA capybara OWNER TO capybara_extensions`.execute(admin);
+        await sql`CREATE ROLE foreign_schema_owner NOLOGIN;
+          ALTER SCHEMA capybara OWNER TO foreign_schema_owner`.execute(admin);
         try {
           expect(await rlsEnforceProblem(runtime, "capybara_owner")).toMatch(
-            /unexpected owner capybara_extensions/,
+            /unexpected owner foreign_schema_owner/,
           );
         } finally {
-          await sql`ALTER SCHEMA capybara OWNER TO capybara_owner`.execute(admin);
+          await sql`ALTER SCHEMA capybara OWNER TO capybara_owner;
+            DROP ROLE foreign_schema_owner`.execute(admin);
         }
 
         const redis = await startTestRedis();
@@ -522,7 +509,6 @@ describe.each([
         expect.arrayContaining([
           "capybara_owner",
           "capybara_runtime",
-          "capybara_extensions",
           ...(provisioned ? ["capybara_provisioner"] : []),
           legacyRole,
         ]),
@@ -568,40 +554,70 @@ describe.each([
         ).toEqual([{ distance: 0 }]);
     });
 
-    it("lets the extension login create its own schema and store embeddings", async () => {
-      for (const statement of [
-        "SELECT * FROM capybara.orgs",
-        "SELECT capybara.rls_admits('old')",
-        "SELECT nextval('capybara.org_tool_policy_row_revision_seq')",
-        "SELECT * FROM capybara._migrations",
-      ]) {
-        await expect(sql.raw(statement).execute(extension)).rejects.toThrow("permission denied");
+    it("lets a dedicated extension login use its own schema and store embeddings", async () => {
+      const {
+        rows: [current],
+      } = await sql<{ database: string }>`SELECT current_database() AS database`.execute(admin);
+      if (!current) throw new Error("No fixture database");
+      const name = "db-future";
+      const login = extensionLoginName(current.database, name);
+      const loginUrl = extensionConnectionUrl(runtimeUrl, login, `${password}-${name}`);
+      const provisioner = new postgres.Client({ connectionString: pg.url });
+      try {
+        await provisioner.connect();
+        await provisioner.query("BEGIN");
+        await provisionExtensionRole(
+          provisioner,
+          name,
+          { login, url: loginUrl, separate: true, dedicated: true },
+          config({ url: runtimeUrl }).db,
+        );
+        await createProvisionedExtensionSchema(provisioner, "plugin_future", login);
+        await provisioner.query("COMMIT");
+      } finally {
+        await provisioner.end();
       }
-      expect((await sql`SHOW search_path`.execute(extension)).rows).toEqual([
-        { search_path: "public" },
-      ]);
-      expect((await sql`SHOW search_path`.execute(runtime)).rows).toEqual([
-        { search_path: "capybara, public" },
-      ]);
-      await expect(sql`CREATE TABLE public.forbidden (x int)`.execute(extension)).rejects.toThrow(
-        "permission denied",
-      );
-      await sql`CREATE SCHEMA plugin_future;
-      CREATE TABLE plugin_future.embeddings (embedding real[]);
-      INSERT INTO plugin_future.embeddings VALUES (ARRAY[1, 2, 3]::real[])`.execute(extension);
-      expect(
-        (await sql`SELECT embedding FROM plugin_future.embeddings`.execute(extension)).rows,
-      ).toEqual([{ embedding: [1, 2, 3] }]);
-      if (vector) {
-        await sql`ALTER TABLE plugin_future.embeddings ADD COLUMN indexed public.vector(3);
-        UPDATE plugin_future.embeddings SET indexed = '[1,2,3]'`.execute(extension);
+      const extension = createDb(loginUrl, 1);
+      try {
+        for (const statement of [
+          "SELECT * FROM capybara.orgs",
+          "SELECT capybara.rls_admits('old')",
+          "SELECT nextval('capybara.org_tool_policy_row_revision_seq')",
+          "SELECT * FROM capybara._migrations",
+          "CREATE SCHEMA plugin_other",
+        ]) {
+          await expect(sql.raw(statement).execute(extension)).rejects.toThrow("permission denied");
+        }
+        expect((await sql`SHOW search_path`.execute(extension)).rows).toEqual([
+          { search_path: "public" },
+        ]);
+        expect((await sql`SHOW search_path`.execute(runtime)).rows).toEqual([
+          { search_path: "capybara, public" },
+        ]);
+        await expect(sql`CREATE TABLE public.forbidden (x int)`.execute(extension)).rejects.toThrow(
+          "permission denied",
+        );
+        await sql`CREATE TABLE plugin_future.embeddings (embedding real[]);
+        INSERT INTO plugin_future.embeddings VALUES (ARRAY[1, 2, 3]::real[])`.execute(extension);
         expect(
-          (
-            await sql`SELECT indexed <=> '[1,2,3]' AS distance FROM plugin_future.embeddings`.execute(
-              extension,
-            )
-          ).rows,
-        ).toEqual([{ distance: 0 }]);
+          (await sql`SELECT embedding FROM plugin_future.embeddings`.execute(extension)).rows,
+        ).toEqual([{ embedding: [1, 2, 3] }]);
+        if (vector) {
+          await sql`ALTER TABLE plugin_future.embeddings ADD COLUMN indexed public.vector(3);
+          UPDATE plugin_future.embeddings SET indexed = '[1,2,3]'`.execute(extension);
+          expect(
+            (
+              await sql`SELECT indexed <=> '[1,2,3]' AS distance FROM plugin_future.embeddings`.execute(
+                extension,
+              )
+            ).rows,
+          ).toEqual([{ distance: 0 }]);
+        }
+      } finally {
+        await extension.destroy();
+        await sql`DROP SCHEMA plugin_future CASCADE;
+          DROP OWNED BY ${sql.id(login)};
+          DROP ROLE ${sql.id(login)}`.execute(admin);
       }
     });
 
@@ -697,18 +713,13 @@ describe("split roles on postgres:15", () => {
     );
     expect(await roles()).toEqual([]);
     await configure(admin, legacyRole, false);
-    expect(await roles()).toEqual(["capybara_extensions", "capybara_owner", "capybara_runtime"]);
+    // the shared extension login is gone: extensions get dedicated logins in split mode only
+    expect(await roles()).toEqual(["capybara_owner", "capybara_runtime"]);
 
     const runtimeUrl = identity(pg.url, "capybara_runtime");
     const ownerUrl = identity(pg.url, "capybara_owner");
-    const extensionCredentialsDir = await mkdtemp(join(tmpdir(), "capybara-role-bootstrap-pg15-"));
-    try {
-      const split = config({
-        url: runtimeUrl,
-        mode: "split",
-        extensionsUrl: identity(pg.url, "capybara_extensions"),
-        extensionCredentialsDir,
-      });
+    {
+      const split = config({ url: runtimeUrl, mode: "split" });
       const refusal =
         /^Split database roles need PostgreSQL 16 or newer \(server is 15\..*\); upgrade PostgreSQL or set db\.mode to single to run with one login$/;
       await expect(migrateAll(config({ ...split.db, migrationUrl: ownerUrl }))).rejects.toThrow(
@@ -726,8 +737,6 @@ describe("split roles on postgres:15", () => {
       expect(
         (await sql`SELECT count(*)::int AS applied FROM capybara._migrations`.execute(admin)).rows,
       ).toEqual([{ applied: 0 }]);
-    } finally {
-      await rm(extensionCredentialsDir, { recursive: true, force: true });
     }
 
     // one login for extensions, with the owner and runtime logins

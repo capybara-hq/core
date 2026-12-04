@@ -161,7 +161,7 @@ async function confirmTargetDatabase(
     await assertSameMigrationDatabase(owner, client);
   } catch (cause) {
     throw new Error(
-      `Cannot verify extension database login ${target.login}. Check db.extensionsUrl and use the same database as db.url.`,
+      `Cannot verify extension database login ${target.login}. Check its sealed login row and that it uses the database of db.url.`,
       { cause },
     );
   } finally {
@@ -213,18 +213,29 @@ export async function transferKnownExtensionSchemas(
         `select name from capybara.extension_name_owners
          union select name from capybara.extension_installs`,
       );
+      // Until the reconcile provisions logins, the ready rows name the logins to provision, and
+      // each password comes from its sealed row.
+      const { rows: staged } = provisioning
+        ? await owner.query<{ name: string }>(
+            "select name from capybara.extension_db_logins where state = 'ready'",
+          )
+        : { rows: [] };
       const names = new Set([
         ...declaredNames,
         ...registered.map((row) => row.name),
-        ...(provisioning ? (identity.provisionedNames?.() ?? []) : []),
+        ...staged.map((row) => row.name),
       ]);
-      const resolved = [...names].sort().map((name) => {
+      const resolved: { name: string; schema: string; target: ExtensionDbConnection }[] = [];
+      for (const name of [...names].sort()) {
         if (!EXTENSION_NAME_RE.test(name)) throw new Error(`Invalid extension name: ${name}`);
-        return { name, schema: pluginSchemaName(name), target: identity.resolve(name) };
-      });
+        resolved.push({
+          name,
+          schema: pluginSchemaName(name),
+          target: await identity.resolve(name),
+        });
+      }
       const legacySources = new Set([legacy.login, legacy.kernel_owner]);
       if (provisioning) legacySources.add(legacy.single_login);
-      if (identity.sharedLogin !== undefined) legacySources.add(identity.sharedLogin);
       const sources = new Set([...legacySources, ...resolved.map(({ target }) => target.login)]);
       const targets = resolved.filter(({ target }) => target.separate);
       const unchanged = new Set<string>();
@@ -236,17 +247,6 @@ export async function transferKnownExtensionSchemas(
           [targets.map(({ schema }) => schema)],
         );
         const owners = new Map(owned.map(({ schema, login }) => [schema, login]));
-        if (identity.sharedLogin && owned.some(({ login }) => login === identity.sharedLogin)) {
-          const stale = await owner.query(
-            `select 1 from pg_catalog.pg_stat_activity where usename = $1 and datname = current_database()`,
-            [identity.sharedLogin],
-          );
-          if (stale.rows.length) {
-            throw new Error(
-              "Drain shared extension database sessions before transferring ownership",
-            );
-          }
-        }
         const runtime = new pg.Client({ connectionString: provisioning.url });
         runtime.on("error", () => {});
         try {
@@ -295,33 +295,6 @@ export async function transferKnownExtensionSchemas(
             legacy.single_login,
           );
           revoked.push(...(await revokeForeignSchemaGrants(owner, schema, relayLogin)));
-        }
-        if (target.dedicated && identity.sharedLogin) {
-          const namespace = pg.escapeIdentifier(schema);
-          const old = pg.escapeIdentifier(identity.sharedLogin);
-          const { rows } = await owner.query(
-            "select 1 from pg_catalog.pg_roles where rolname = $1",
-            [identity.sharedLogin],
-          );
-          if (rows.length) {
-            await owner.query(`revoke all on schema ${namespace} from ${old}`);
-            await owner.query(`revoke all on all tables in schema ${namespace} from ${old}`);
-            await owner.query(`revoke all on all sequences in schema ${namespace} from ${old}`);
-            await owner.query(`revoke all on all routines in schema ${namespace} from ${old}`);
-          }
-        }
-      }
-      if (provisioning && identity.sharedLogin) {
-        const {
-          rows: [old],
-        } = await owner.query<{ db: string }>(
-          `select current_database() as db from pg_catalog.pg_roles where rolname = $1`,
-          [identity.sharedLogin],
-        );
-        if (old) {
-          await owner.query(
-            `revoke create on database ${pg.escapeIdentifier(old.db)} from ${pg.escapeIdentifier(identity.sharedLogin)}`,
-          );
         }
       }
       if (provisioning) {

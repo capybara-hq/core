@@ -18,7 +18,7 @@ describe("configFields", () => {
     expect(byPath.get("log.level")?.hot).toBe(true);
     expect(byPath.get("http.port")?.hot).toBeFalsy();
     expect(byPath.get("db.url")?.secret).toBe(true);
-    for (const path of ["db.migrationUrl", "db.extensionsUrl", "db.provisionerUrl"]) {
+    for (const path of ["db.migrationUrl", "db.provisionerUrl"]) {
       expect(byPath.get(path)?.secret).toBe(true);
       expect(byPath.get(path)?.hot).toBeFalsy();
     }

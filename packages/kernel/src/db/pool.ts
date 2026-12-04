@@ -1,4 +1,4 @@
-import { Kysely } from "kysely";
+import { Kysely, type PostgresPool } from "kysely";
 import pg from "pg";
 import { unscopedQueryCheck } from "../infra/database/org-scope.js";
 import {
@@ -56,7 +56,25 @@ export function createDb(
   } = {},
   // biome-ignore lint/suspicious/noExplicitAny: 内核不持有表结构类型，由调用方自行收窄
 ): Kysely<any> {
-  const rls = opts.rls ?? "off";
+  const pool = createPgPool(url, poolMax, onError, opts);
+  return createDbOnPool(opts.closeActiveOnDestroy ? disposablePool(pool) : pool, opts.rls);
+}
+
+/** Options of a node-postgres pool made by {@link createPgPool}. */
+export type PgPoolOptions = {
+  connectTimeoutMs?: number | undefined;
+  idleTimeoutMs?: number | undefined;
+  onClientError?: ((err: Error) => void) | undefined;
+  onConnect?: (client: pg.ClientBase) => Promise<void>;
+};
+
+/** A node-postgres pool with the kernel's connect options and error listeners (see {@link createDb}). */
+export function createPgPool(
+  url: string,
+  poolMax: number,
+  onError: (err: Error) => void,
+  opts: PgPoolOptions = {},
+): pg.Pool {
   const pool = new pg.Pool({
     connectionString: url,
     max: poolMax,
@@ -68,14 +86,17 @@ export function createDb(
   });
   pool.on("error", onError);
   pool.on("connect", (client) => client.on("error", opts.onClientError ?? onError));
+  return pool;
+}
+
+/** A Kysely instance over a Kysely-compatible pool, carrying the `db.rls` scope like {@link createDb}. */
+export function createDbOnPool(
+  pool: PostgresPool,
+  rls: RlsMode = "off",
+  // biome-ignore lint/suspicious/noExplicitAny: the kernel holds no table types; callers narrow it
+): Kysely<any> {
   return new Kysely({
-    dialect: new ScopedPostgresDialect(
-      {
-        pool: opts.closeActiveOnDestroy ? disposablePool(pool) : pool,
-      },
-      rls,
-      rls !== "off",
-    ),
+    dialect: new ScopedPostgresDialect({ pool }, rls, rls !== "off"),
     plugins: rls !== "off" && unscopedQueryCheck() ? [captureUnscopedQueryOrigins] : [],
   });
 }

@@ -21,7 +21,7 @@ import {
   startKernelApp,
 } from "@capybara-hq/kernel";
 import { type Kysely, sql } from "kysely";
-import { testDbModeConfig } from "./rls-test-db.js";
+import { TEST_MASTER_KEY, testDbModeConfig } from "./rls-test-db.js";
 
 /**
  * Helpers for extension tests that run a real kernel: in process (`startTestKernel` +
@@ -71,7 +71,7 @@ export function testKernelConfig(
     // a database prepared for split roles needs the matching db.mode
     db: { url: urls.pg, poolMax: 5, ...testDbModeConfig(urls.pg) },
     redis: { url: urls.redis },
-    masterKey: Buffer.alloc(32, 7).toString("base64"),
+    masterKey: TEST_MASTER_KEY,
     http: { port: 0 },
     extensionPermissions: { autoApprove: true },
     runtime: { jobLockMs: 2000, stalledIntervalMs: 1000, ...runtime },

@@ -259,6 +259,7 @@ export {
 export {
   prepareRlsTestDb,
   registerTestExtensionNames,
+  TEST_MASTER_KEY,
   testDbModeConfig,
   testDbModeEnv,
   testExtensionDbUrl,

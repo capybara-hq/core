@@ -314,7 +314,9 @@ Run the [host preflight](README.md#host-preflight) before scheduling the isolati
 - Stop ingress and fence old serving replicas before running init on the released image. Store
   `CAPYBARA_DB__MIGRATION_URL` and `CAPYBARA_DB__EXTENSION_PROVISIONING_URL` in the protected,
   root-owned Compose `.env` with mode `0600`. Keep both URLs out of `compose.override.yaml` and
-  the shared `x-kernel-env` block. The base file passes them only to init. Keep real Collab
+  the shared `x-kernel-env` block. The base file passes them only to init. Split-mode extension
+  logins have no password files or shared login: their passwords are sealed in
+  `extension_db_logins`, and `CAPYBARA_DB__MODE=split` alone selects split mode. Keep real Collab
   reminder, escalation and expiry jobs. Ensure any deployment moving to the Collab contract
   has already verified its legacy drain and fenced old writers. Start the new replicas, then
   check readiness, trusted providers and an isolated tool in two orgs.

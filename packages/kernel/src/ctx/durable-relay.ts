@@ -127,7 +127,7 @@ export class ExtensionEffectRelay {
             "handoff_missing",
             "The extension handoff table is missing",
           );
-        const identity = this.identity.resolve(plugin);
+        const identity = this.identity.login(plugin);
         const login = identity.separate ? identity.login : null;
         await asPlatform("Relay extension handoffs and their outbox references", async () => {
           await this.redrive(plugin, login, ring, active);

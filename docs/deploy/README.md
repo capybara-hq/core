@@ -315,20 +315,21 @@ The `db-roles` Compose profile prepares separate database identities.
 The default Compose services do not start this profile or switch serving credentials.
 
 For the bundled PostgreSQL, place `db-roles.sql` beside `compose.yaml`, put independent
-hexadecimal passwords in `.env` (`CAPYBARA_DB_OWNER_PASSWORD`, `CAPYBARA_DB_RUNTIME_PASSWORD`,
-`CAPYBARA_DB_EXTENSIONS_PASSWORD` and, on PostgreSQL 16 or newer, `CAPYBARA_DB_PROVISIONER_PASSWORD`),
-and run:
+hexadecimal passwords in `.env` (`CAPYBARA_DB_OWNER_PASSWORD`, `CAPYBARA_DB_RUNTIME_PASSWORD`
+and, on PostgreSQL 16 or newer, `CAPYBARA_DB_PROVISIONER_PASSWORD`), and run:
 
 ```sh
 docker compose --profile db-roles run --rm db-roles
 ```
 
 Use this on a dedicated Capybara database. The bootstrap administrator creates
-`capybara_owner`, `capybara_runtime`, `capybara_extensions` and `capybara_provisioner`. Reruns
-validate existing roles and leave their passwords in place.
+`capybara_owner`, `capybara_runtime` and `capybara_provisioner`. Reruns validate existing roles
+and leave their passwords in place. There is no shared extension login: in split mode each
+extension gets a dedicated login (below). An existing `capybara_extensions` role from an earlier
+release is no longer used; drop it with the database administrator once nothing uses it.
 
 `capybara_provisioner` is the login that manages extension logins, and exists only on
-PostgreSQL 16 or newer. On PostgreSQL 15 the script prepares the owner, runtime and extension logins
+PostgreSQL 16 or newer. On PostgreSQL 15 the script prepares the owner and runtime logins
 without it, and refuses when a provisioner password is supplied or the role already exists. The
 provisioner is `LOGIN CREATEROLE NOINHERIT` with no superuser, database creation, replication or RLS
 bypass, and a connection limit (`capybara.bootstrap_provisioner_connection_limit`, Compose
@@ -345,15 +346,13 @@ schema other than relations, sequences, routines and installed extension members
 refuses objects owned by a role other than `capybara_owner` or the previous application login
 (`CAPYBARA_DB_LEGACY_ROLE`, default `capybara`). The owner owns `capybara` and the journal.
 Runtime can read the journal and use core application data, sequences and routines. Runtime
-cannot create objects or access plugin schemas. The extension role can create new schemas and use pgvector in
-`public`. The script rejects application objects there and objects from another extension that
-are accessible to the shared login. Existing plugin objects keep their owners until the
-extension host rollout.
+cannot create objects or access plugin schemas. Extension logins use pgvector in `public`. The
+script rejects application objects there and objects that any login reaches through PUBLIC.
 
 On an external dedicated database, a bootstrap administrator can run the same SQL in one
 transaction. Set the transaction-local settings `capybara.bootstrap_owner_password`,
-`capybara.bootstrap_runtime_password`, `capybara.bootstrap_extensions_password` and (PostgreSQL
-16 or newer) `capybara.bootstrap_provisioner_password` securely on that connection before executing
+`capybara.bootstrap_runtime_password` and (PostgreSQL 16 or newer)
+`capybara.bootstrap_provisioner_password` securely on that connection before executing
 the file. If the previous login was renamed, set
 `capybara.bootstrap_legacy_role` on that transaction as well.
 
@@ -371,62 +370,63 @@ Compose interpolation and keep the shared service environment restricted to serv
 The base file passes neither URL to `api`, `worker`, `gateway` or `web`. Use
 `docker compose config --quiet` to validate interpolation without printing the URLs.
 
-With split roles, `CAPYBARA_DB__URL` is the runtime URL,
-`CAPYBARA_DB__MODE=split` is set for every process (`init`, `api`, `worker`, `gateway` and the
-CLI), and `CAPYBARA_DB__EXTENSIONS_URL` identifies the PostgreSQL endpoint and former shared login
-for transfer. Split mode and the extensions URL go together. The database persists its mode:
-the one-shot transfer below records split mode, and every process refuses to start when
-`CAPYBARA_DB__MODE` differs from it. A converted database never goes back to one login. A database
-that already runs dedicated extension logins from before this marker existed is recorded as one
-login: after upgrading, set `CAPYBARA_DB__MODE=split` and run the first `capybara migrate` (or
-`init`) with `CAPYBARA_DB__EXTENSION_PROVISIONING_URL`, which writes the marker, before starting
-serving replicas. Serving replicas do not use its password. Serving and administrative commands whose
-login lacks database `CREATE` or does not own the kernel schema verify the migration journal
-read-only. A stale schema stops startup with instructions to migrate as the schema owner.
+With split roles, `CAPYBARA_DB__URL` is the runtime URL and `CAPYBARA_DB__MODE=split` is set for
+every process (`init`, `api`, `worker`, `gateway` and the CLI). `CAPYBARA_DB__MODE` alone declares
+split mode. Each extension then connects as its dedicated `cap_ext_…` login, derived from the
+database and extension names, on the host, port, database and parameters (TLS included) of
+`CAPYBARA_DB__URL`. Its password is generated by the kernel and kept sealed in
+`capybara.extension_db_logins` under the master key (`capybara secrets rewrap` covers it); no
+password file and no shared login exist. The kernel creating these logins and rotating their
+passwords follows in a later change of this release line. An extension whose login is not ready
+stays unavailable (`extension.db_login_not_ready`) and never falls back to another login. A replica
+follows a rotated password on the next connection: through a bus hint, or by retrying once with
+the current and then the pending password when PostgreSQL refuses the old one.
+
+The database persists its mode: the one-shot transfer below records split mode, and every process
+refuses to start when `CAPYBARA_DB__MODE` differs from it. A converted database never goes back to
+one login. A database that already runs dedicated extension logins from before this marker
+existed is recorded as one login: after upgrading, set `CAPYBARA_DB__MODE=split` and run the
+first `capybara migrate` (or `init`) with `CAPYBARA_DB__EXTENSION_PROVISIONING_URL`, which writes
+the marker, before starting serving replicas. Serving replicas do not use its password. Serving
+and administrative commands whose login lacks database `CREATE` or does not own the kernel schema
+verify the migration journal read-only. A stale schema stops startup with instructions to migrate
+as the schema owner.
 
 ### Provision and transfer dedicated extension logins
 
-1. For the first transfer, keep plugin RLS policies dark and drain serving replicas and their extension
-   sessions. Prepare an
-   operator-managed credential directory. Each enabled, installed, config-declared or staged
-   extension and each retained plugin schema needs its own regular `<extension-name>.password`
-   file with mode `0600` and a distinct, generated printable ASCII password. Mount the directory
-   read-only and pass its path as `CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR`. Startup checks the
-   file modes and password uniqueness.
+1. For the first transfer, keep plugin RLS policies dark and drain serving replicas and their
+   extension sessions.
 2. Run the one-shot migrator with the restricted runtime URL, the kernel schema owner URL in
    `CAPYBARA_DB__MIGRATION_URL`, and the PostgreSQL operator URL in
    `CAPYBARA_DB__EXTENSION_PROVISIONING_URL`. This URL must authenticate as a PostgreSQL
-   superuser to manage SCRAM verifiers, set `temp_file_limit`, and transfer schema ownership.
-   All connections target the same database. The migrator checks ownership under each schema's
-   migration lock, transfers the known schema, objects and journal, and reports any foreign
-   schema grants it revokes. The transfer preserves rows in an existing plain handoff table
-   from the legacy login and makes the provisioner its owner. For a renamed legacy login, set
-   `capybara.bootstrap_legacy_role` on the provisioning connection too. The durable effects relay keeps
-   its schema USAGE and the narrow
-   handoff table grants for `CAPYBARA_DB__EXTENSION_EFFECT_RELAY_LOGIN` (default `capybara_runtime`). A repeat migrate leaves already-provisioned logins in place during
-   rolling deploys. Drain the affected login before rotating its password or changing its role
-   limits. It creates missing schemas for staged extensions. If a
-   role, schema or object has an unexpected owner, review the named object before proceeding.
+   superuser to set SCRAM verifiers, set `temp_file_limit`, and transfer schema ownership. All
+   connections target the same database. For every extension whose login row is ready, the
+   migrator sets the login's verifier from its sealed password, checks ownership under each
+   schema's migration lock, transfers the known schema, objects and journal, and reports any
+   foreign schema grants it revokes. The transfer preserves rows in an existing plain handoff
+   table from the legacy login and makes the provisioner its owner. For a renamed legacy login,
+   set `capybara.bootstrap_legacy_role` on the provisioning connection too. The durable effects
+   relay keeps its schema USAGE and the narrow handoff table grants for
+   `CAPYBARA_DB__EXTENSION_EFFECT_RELAY_LOGIN` (default `capybara_runtime`). A repeat migrate leaves
+   already-provisioned logins in place during rolling deploys. Drain the affected login before
+   changing its role limits. If a role, schema or object has an unexpected owner, review the
+   named object before proceeding.
 3. Restart serving replicas without the operator or migrator URL. A dedicated login owns its
    plugin schema, can resolve pgvector in `public`, and cannot create extra schemas or access
    kernel data. Other plugin schemas grant it no access by default. A plugin schema owner can
    share its own data until the provisioner revokes the foreign schema grants. The connection
-   limit covers all sessions for one extension across
-   replicas, including lanes and migration activity. Size the per-instance pools below that
-   aggregate budget. Provision newly approved extensions before starting or enabling them.
-   When no other database uses the old shared login, disable its login with the database
-   administrator. The hostname, database name and former login still identify the transfer
-   source in the extension endpoint URL, which can omit the retired password.
+   limit covers all sessions for one extension across replicas, including lanes and migration
+   activity. Size the per-instance pools below that aggregate budget.
 4. Schedule `docker/extension-db-watchdog.sql` on the target database using a database operator
    with permission to inspect and terminate extension sessions. Run it independently of the
    kernel and child processes. It uses the 60-second statement and 30-second idle transaction
    limits by default. When changing those budgets, configure the watchdog session's
    `capybara.extension_watchdog.statement_ms` and `capybara.extension_watchdog.idle_transaction_ms`
    settings to match. An extension login can change its own `statement_timeout` and password.
-   The watchdog enforces the query budget independently. A password change can disrupt the
-   extension's future connections until the operator reconciles its credential.
+   The watchdog enforces the query budget independently. A password the extension changes itself
+   blocks its future connections until its verifier is set again from the sealed password.
 
-With `CAPYBARA_DB__EXTENSIONS_URL` unset, the extension host uses the existing single URL.
+In single mode (`CAPYBARA_DB__MODE=single`, the default) every extension uses `CAPYBARA_DB__URL`.
 
 
 ## Roles and scaling
@@ -966,9 +966,10 @@ Set these fields on the serving roles through the deployment override.
 For a local declaration, set `extensions` to the intentionally packaged `.tgz` paths or file URLs.
 The kernel captures the archive bytes and stages reviewed files in its digest-addressed package cache.
 
-Provision each dedicated login and schema with the tenancy operator procedure before activation.
-Without a healthy supervisor or a verified dedicated database identity, third-party code remains
-unavailable. The bundled bootstrap pins and verified official marketplace packages run through
+Isolated extensions need a dedicated database login, which only split mode gives. Until the
+isolated gate authenticates to PostgreSQL for the child, split mode refuses them (`isolated_auth`),
+so third-party code remains unavailable. Without a healthy supervisor or a verified dedicated
+database identity it remains unavailable too. The bundled bootstrap pins and verified official marketplace packages run through
 the existing trusted path. An approved policy remains required even when its extension cannot
 activate. A newly enabled policy denies protected calls during the extension's cold isolated
 start and continues denying if admission refuses the isolated revision. An Engine outage, missing

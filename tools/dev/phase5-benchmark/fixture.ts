@@ -1,9 +1,6 @@
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import pg from "pg";
 import {
   closeKernelApp,
@@ -12,11 +9,20 @@ import {
   startKernelApp,
 } from "../../../packages/kernel/src/app.ts";
 import { KernelConfigSchema } from "../../../packages/kernel/src/config/schema.ts";
-import { extensionDbIdentity } from "../../../packages/kernel/src/db/extension-db.ts";
+import {
+  createKeyring,
+  generateExtensionDbPassword,
+  sealExtensionDbPassword,
+} from "../../../packages/kernel/src/ctx/secrets.ts";
+import {
+  extensionConnectionUrl,
+  extensionDbIdentity,
+} from "../../../packages/kernel/src/db/extension-db.ts";
+import { migrate } from "../../../packages/kernel/src/db/migrator.ts";
 import { AccountsService } from "../../../packages/kernel/src/identity/accounts.ts";
 import { ApiTokenService } from "../../../packages/kernel/src/identity/api-tokens.ts";
 import { LockedIntervalScheduler } from "../../../packages/kernel/src/infra/schedule/locked-interval.ts";
-import { migrateAll } from "../../../packages/kernel/src/kernel.ts";
+import { KERNEL_MIGRATIONS_DIR, migrateAll } from "../../../packages/kernel/src/kernel.ts";
 import { createLogger } from "../../../packages/kernel/src/log.ts";
 import { toolsCountState } from "../../../packages/kernel/test/fixtures/plugins/tools-count/index.ts";
 import { builtinsOff } from "../../../packages/kernel/test/helpers/disabled-tools.ts";
@@ -45,36 +51,23 @@ await probe.query(
   "CREATE SCHEMA benchmark_stats; CREATE EXTENSION pg_stat_statements WITH SCHEMA benchmark_stats; SET search_path TO benchmark_stats, public",
 );
 await probe.query(
-  "BEGIN; SET LOCAL capybara.bootstrap_owner_password='bench'; SET LOCAL capybara.bootstrap_runtime_password='bench'; SET LOCAL capybara.bootstrap_extensions_password='bench'; SET LOCAL capybara.bootstrap_provisioner_password='bench'; " +
+  "BEGIN; SET LOCAL capybara.bootstrap_owner_password='bench'; SET LOCAL capybara.bootstrap_runtime_password='bench'; SET LOCAL capybara.bootstrap_provisioner_password='bench'; " +
     readFileSync("docker/db-roles.sql", "utf8") +
     " COMMIT;",
 );
 const runtimeUrl = conn("capybara_runtime");
-const extensionsUrl = conn("capybara_extensions");
-const extensionCredentialsDir = mkdtempSync(join(tmpdir(), "capybara-rls-benchmark-"));
-process.on("exit", () => rmSync(extensionCredentialsDir, { recursive: true, force: true }));
-for (const name of ["model-fake", "tools-count"]) {
-  writeFileSync(
-    join(extensionCredentialsDir, `${name}.password`),
-    randomBytes(24).toString("base64url"),
-    {
-      mode: 0o600,
-    },
-  );
-}
+const masterKey = Buffer.alloc(32, 7).toString("base64");
 const config = KernelConfigSchema.parse({
   db: {
     url: runtimeUrl,
     mode: "split",
-    extensionsUrl,
-    extensionCredentialsDir,
     rls: mode === "enforce" ? "enforce" : "off",
     poolMax: 10,
   },
   redis: { url: `redis://127.0.0.1:${BENCH_REDIS_PORT}/${BENCH_REDIS_DB}` },
   roles: ["api", "worker"],
   log: { level: "error" },
-  masterKey: Buffer.alloc(32, 7).toString("base64"),
+  masterKey,
   http: { port: 0, principalRequestsPerMinute: 1000000 },
   extensions: [
     "plugins/model-fake/src/index.ts",
@@ -85,6 +78,25 @@ const config = KernelConfigSchema.parse({
 });
 // Use the test harness trust path for the two repository source fixtures.
 const fixtureTrust = { [KERNEL_FIXTURE_TRUST]: true } as const;
+// Stage a sealed login row per extension; the one-shot conversion below provisions the roles.
+await migrate(conn("capybara_owner"), { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+const keyring = createKeyring(Buffer.from(masterKey, "base64"), []);
+const passwords = new Map<string, string>();
+for (const extension of ["model-fake", "tools-count"]) {
+  const password = generateExtensionDbPassword();
+  passwords.set(extension, password);
+  const { sealed, masterKeyId } = sealExtensionDbPassword(
+    keyring,
+    { database: name, name: extension, revision: 1 },
+    password,
+  );
+  await probe.query(
+    `INSERT INTO capybara.extension_db_logins (name, desired, password_revision,
+       password_master_key_id, password_sealed, state)
+     VALUES ($1, 'active', 1, $2, $3, 'ready')`,
+    [extension, masterKeyId, sealed],
+  );
+}
 await migrateAll(
   {
     ...config,
@@ -119,7 +131,11 @@ if (mode === "off") {
 }
 const runtimeProbe = new pg.Client({ connectionString: runtimeUrl });
 const extensionProbe = new pg.Client({
-  connectionString: extensionDbIdentity(config.db).resolve("model-fake").url,
+  connectionString: extensionConnectionUrl(
+    runtimeUrl,
+    extensionDbIdentity(config.db).login("model-fake").login,
+    passwords.get("model-fake") as string,
+  ),
 });
 for (const client of [runtimeProbe, extensionProbe]) {
   await client.connect();

@@ -321,6 +321,7 @@
       "name_mismatch": "The extension name in the package does not match.",
       "downgrade_unsupported": "Cannot downgrade to this version: it has migrations that were never run.",
       "not_disabled": "Disable the extension before uninstalling it.",
+      "db_login_not_ready": "The extension's database login is not ready yet.",
       "single_provider_enabled": "Only one extension may provide this; disable the enabled one first, then enable this one.",
       "single_provider_required": "A plugin this deployment requires provides this; it can't be replaced.",
       "package_invalid": "The extension package is invalid:",

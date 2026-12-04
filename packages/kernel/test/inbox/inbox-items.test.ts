@@ -87,7 +87,7 @@ beforeAll(async () => {
       },
     ),
   );
-  if (config.db.extensionsUrl !== undefined) {
+  if (config.db.mode === "split") {
     const admin = new pg.Client({ connectionString: pgc.url });
     try {
       await admin.connect();
@@ -95,7 +95,7 @@ beforeAll(async () => {
       await provisionExtensionHandoff(
         admin,
         "plugin_fake_trigger_source",
-        extensionDbIdentity(config.db).resolve(PLUGIN).login,
+        extensionDbIdentity(config.db).login(PLUGIN).login,
         "capybara_runtime",
       );
       await admin.query("commit");

@@ -56,11 +56,11 @@ it("bounds a missed revocation and an epoch outage to 5 s on the sibling, and ke
   const callbacks: ((org: string) => Promise<string>)[] = [];
   const authorizers: ((org: string) => Promise<IsolatedInvocationGrant | undefined>)[] = [];
   const resolve = ConfiguredExtensionDbIdentity.prototype.resolve;
-  vi.spyOn(ConfiguredExtensionDbIdentity.prototype, "resolve").mockImplementation(function (
+  vi.spyOn(ConfiguredExtensionDbIdentity.prototype, "resolve").mockImplementation(async function (
     this: ConfiguredExtensionDbIdentity,
     plugin,
   ) {
-    const resolved = resolve.call(this, plugin);
+    const resolved = await resolve.call(this, plugin);
     return plugin === name ? { ...resolved, dedicated: true } : resolved;
   });
   // Substitute the sandbox adapter, keeping the real host's grant cache and scoped SQL.

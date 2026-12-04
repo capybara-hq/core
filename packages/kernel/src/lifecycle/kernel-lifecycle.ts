@@ -325,7 +325,7 @@ export class KernelLifecycle
                 {
                   db: this.kdb.db,
                   dbUrl: config.db.url,
-                  extensionDb: this.extensionDbIdentity.resolve(d.name),
+                  extensionDb: () => this.extensionDbIdentity.resolve(d.name),
                   connectTimeoutMs: config.db.connectTimeoutMs,
                   bus: this.bus,
                   log: this.log,

@@ -13,18 +13,17 @@ const messages = (result: ReturnType<typeof parse>) =>
   result.success ? [] : result.error.issues.map((issue) => issue.message);
 
 describe("db.mode config", () => {
-  it("defaults to single and keeps split exactly where the extension endpoint is configured", () => {
+  it("defaults to single, declares split alone and refuses the removed extension settings", () => {
     const single = parse({});
     expect(single.success && single.data.db.mode).toBe("single");
-    const split = parse({
-      mode: "split",
-      extensionsUrl: "postgres://capybara_extensions@db/capybara",
-    });
+    const split = parse({ mode: "split" });
     expect(split.success && split.data.db.mode).toBe("split");
-    expect(messages(parse({ mode: "split" }))).toEqual(["db.mode split requires db.extensionsUrl"]);
-    expect(
-      messages(parse({ extensionsUrl: "postgres://capybara_extensions@db/capybara" })),
-    ).toEqual(["db.extensionsUrl requires db.mode split"]);
+    for (const removed of ["extensionsUrl", "extensionCredentialsDir"]) {
+      expect(parse({ mode: "split", [removed]: "postgres://x@db/capybara" }).success).toBe(false);
+    }
+    expect(messages(parse({ mode: "split", url: "host=db dbname=capybara" }))).toEqual([
+      "db.url must be a postgres:// URL in split mode: extension logins connect to its endpoint",
+    ]);
   });
 
   it("refuses the provisioner URL in single mode and accepts it in split mode", () => {
@@ -32,13 +31,7 @@ describe("db.mode config", () => {
     const refused = parse({ provisionerUrl });
     expect(messages(refused)).toEqual(["db.provisionerUrl is only used when db.mode is split"]);
     expect(JSON.stringify(refused.error?.issues)).not.toContain("secret@");
-    expect(
-      parse({
-        mode: "split",
-        extensionsUrl: "postgres://capybara_extensions@db/capybara",
-        provisionerUrl,
-      }).success,
-    ).toBe(true);
+    expect(parse({ mode: "split", provisionerUrl }).success).toBe(true);
   });
 });
 
