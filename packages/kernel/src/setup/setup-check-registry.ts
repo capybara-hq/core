@@ -49,9 +49,13 @@ export interface KernelCheckArgs {
 /** A kernel check's implementation. */
 export type KernelCheckRun = (args: KernelCheckArgs) => Promise<SetupCheckResult>;
 
+type KernelCheck =
+  | { scope: "org"; place: SetupGuidePlace | "any"; run: KernelCheckRun }
+  | { scope: "deployment"; place: "any"; run: () => Promise<SetupCheckResult> };
+
 /** A check found for a guide's `::check` line. */
 export type ResolvedSetupCheck =
-  | { source: "kernel"; id: string; place: SetupGuidePlace | "any"; run: KernelCheckRun }
+  | ({ source: "kernel"; id: string } & KernelCheck)
   | {
       source: "plugin";
       id: string;
@@ -76,24 +80,31 @@ const KERNEL_ID_RE = new RegExp(`^capybara:${SETUP_CHECK_ID_RE.source.slice(1)}`
  */
 @Injectable()
 export class SetupCheckRegistry {
-  private readonly kernel = new Map<
-    string,
-    Readonly<{ place: SetupGuidePlace | "any"; run: KernelCheckRun }>
-  >();
+  private readonly kernel = new Map<string, Readonly<KernelCheck>>();
 
   constructor(
     @Inject(ExtensionRegistry) private readonly extensions: Pick<ExtensionRegistry, "current">,
   ) {}
 
-  /** Registers a kernel check; an id twice, a malformed id or an unknown place throws. */
+  /** Registers a kernel check that needs an org target. */
   registerKernel(id: `capybara:${string}`, place: SetupGuidePlace | "any", run: KernelCheckRun) {
+    this.addKernelCheck(id, { scope: "org", place, run });
+  }
+
+  /** Registers a target-independent kernel check available on platform and org guides. */
+  registerDeploymentKernel(id: `capybara:${string}`, run: () => Promise<SetupCheckResult>) {
+    this.addKernelCheck(id, { scope: "deployment", place: "any", run });
+  }
+
+  private addKernelCheck(id: `capybara:${string}`, check: KernelCheck) {
+    const { place, run } = check;
     if (!KERNEL_ID_RE.test(id)) throw new Error(`setup check id "${id}" is not capybara:<id>`);
     if (place !== "any" && !(SETUP_GUIDE_PLACES as readonly string[]).includes(place)) {
       throw new Error(`setup check "${id}": unknown place "${place}"`);
     }
     if (typeof run !== "function") throw new Error(`setup check "${id}": run must be a function`);
     if (this.kernel.has(id)) throw new Error(`duplicate kernel setup check "${id}"`);
-    this.kernel.set(id, Object.freeze({ place, run }));
+    this.kernel.set(id, Object.freeze(check));
   }
 
   /**
@@ -104,7 +115,7 @@ export class SetupCheckRegistry {
   resolve(plugin: string, id: string): ResolvedSetupCheck | null {
     if (id.startsWith("capybara:")) {
       const k = this.kernel.get(id);
-      return k ? { source: "kernel", id, place: k.place, run: k.run } : null;
+      return k ? { source: "kernel", id, ...k } : null;
     }
     const inst = this.extensions.current(plugin);
     const c = inst?.setupChecks.get(id);

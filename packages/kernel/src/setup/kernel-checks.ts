@@ -200,9 +200,9 @@ export function connectionActiveResult(
 }
 
 /**
- * Registers the kernel checks on module init (static code, the same on every replica). Each reads
- * only the target the service resolved (ids of the caller's org, after authorization) and never
- * writes; `capybara:oauth-token-endpoint` is the only one that leaves the kernel (§10.6).
+ * Registers read-only kernel checks on every replica. Deployment checks need no org target.
+ * Org checks receive the authorized target resolved by the service.
+ * `capybara:oauth-token-endpoint` is the only one that leaves the kernel (§10.6).
  */
 @Injectable()
 export class KernelChecks implements OnModuleInit {
@@ -217,7 +217,9 @@ export class KernelChecks implements OnModuleInit {
 
   onModuleInit(): void {
     const r = this.registry;
-    r.registerKernel("capybara:public-url", "any", async () => publicUrlCheck(this.config.get()));
+    r.registerDeploymentKernel("capybara:public-url", async () =>
+      publicUrlCheck(this.config.get()),
+    );
     r.registerKernel("capybara:webhook-public", "channel-connection", async () =>
       webhookPublicCheck(this.config.get()),
     );
