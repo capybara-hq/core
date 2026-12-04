@@ -84,45 +84,6 @@ export async function canMigrateKernel(db: QueryExecutorProvider): Promise<boole
 const migrateHint =
   "Run capybara migrate with CAPYBARA_DB__MIGRATION_URL set to the schema owner URL for split roles.";
 
-const eventOrgContract = "0219_event_org_constraint_check.sql";
-
-/** The rc.159 worker is the last release that can backfill events before 0219. */
-async function checkEventOrgBackfill(client: pg.ClientBase): Promise<void> {
-  await client.query("begin read only");
-  try {
-    await client.query("set local row_security = off");
-    const {
-      rows: [table],
-    } = await client.query<{ has_org_id: boolean }>(`
-      select exists (
-        select from pg_catalog.pg_attribute
-        where attrelid = relation and attname = 'org_id' and attnum > 0 and not attisdropped
-      ) as has_org_id
-      from (select pg_catalog.to_regclass('capybara.conversation_events') as relation) events
-      where relation is not null
-    `);
-    if (!table) return;
-    // Before 0215, every existing event would receive a null org_id from the expansion.
-    const filter = table.has_org_id ? "where org_id is null" : "";
-    const {
-      rows: [state],
-    } = await client.query<{ incomplete: boolean }>(
-      `select exists (select from capybara.conversation_events ${filter}) as incomplete`,
-    );
-    if (state?.incomplete) {
-      throw new Error(
-        "Migration 0219 requires the conversation event organization backfill. " +
-          "Upgrade to Capybara 0.1.0-rc.159 and run its worker after older writers have drained. " +
-          "Wait for EventOrgBackfillJob to finish, then verify " +
-          "SELECT count(*) FROM capybara.conversation_events WHERE org_id IS NULL returns 0 " +
-          "before rerunning capybara migrate.",
-      );
-    }
-  } finally {
-    await client.query("rollback");
-  }
-}
-
 /** Verify the files expected by this binary without taking a migration lock or writing the journal.
  * Extra entries are valid when a newer release has already migrated a shared database.
  */
@@ -295,14 +256,6 @@ export async function migrate(
           `Migration ${schema}/${f.name} is out of order: a higher-numbered migration (${String(highest).padStart(4, "0")}) is already applied`,
         );
       }
-    }
-
-    if (
-      schema === "capybara" &&
-      !done.has(eventOrgContract) &&
-      files.some((f) => f.name === eventOrgContract)
-    ) {
-      await checkEventOrgBackfill(client);
     }
 
     const applied: string[] = [];

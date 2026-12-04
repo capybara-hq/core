@@ -82,7 +82,7 @@ selected history owns unsettled sandbox operations or pending conversation delet
 Before stopping writers, soft-delete eligible candidate chats through the ordinary deletion
 path and wait for their device notices to drain. For a child-only deletion, preserve its parent
 and clear the affected device service state as described in the
-[release notes](../../releases/pre-release-cleanup.md#conversation-history-cutover-0210). Take a full
+release notes (`docs/releases/pre-release-cleanup.md`, removed once every deployment passed it). Take a full
 PostgreSQL dump after stopping writers and before applying 0210. Rollback restores that dump and the
 previous images, since 0210 also rewrites retained history. Confirm operators can retrieve the
 export and publish the criteria and actual export locations in the release notes.
@@ -131,7 +131,8 @@ conversation history outside the deletion set.
 6. In each environment, verify one existing managed device and one existing connected local
    device through their normal entry points, then resume use.
 
-Follow the [release notes accompanying slice 6](../../releases/pre-release-cleanup.md).
+Follow the release notes accompanying slice 6 (`docs/releases/pre-release-cleanup.md`, removed once
+every deployment passed it).
 
 ## PR order
 

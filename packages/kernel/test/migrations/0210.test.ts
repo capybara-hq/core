@@ -7,14 +7,6 @@ import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import {
-  HISTORY_EVENT_TYPES,
-  type HistoryEventRow,
-  loadHistoryReader,
-  reasonsFor,
-  recordHistoryExport,
-  selectHistoryCandidates,
-} from "../../scripts/export-0210-history.js";
 import { AgentDefinitionSchema } from "../../src/agents/definition.js";
 import {
   ConversationEventSchema,
@@ -42,6 +34,7 @@ import {
 import fixture from "./fixtures/0210-history.json" with { type: "json" };
 import { selectionFixtures, unaffectedHistoryId as unaffected } from "./fixtures/0210-selection.js";
 import { backfillHistoricalEventOwners } from "./fixtures/event-ownership.js";
+import { recordHistoryExport } from "./fixtures/history-export-receipt.js";
 
 const migration = "0210_normalize_conversation_history.sql";
 const dir = mkdtempSync(join(tmpdir(), "cap-history-"));
@@ -299,31 +292,20 @@ const manifest = "/operator-backups/0210-history/manifest.json";
 const recordExport = (ids: readonly string[]) =>
   usingClient((client) => recordHistoryExport(client, ids, manifest));
 
-const candidateRows = [
-  ...snapshot.events.map((event) => ({ id: conversationId, event })),
-  ...selection.additional,
-  ...selection.removable,
-].filter(({ event }) => HISTORY_EVENT_TYPES.includes(event.type));
+// The conversations 0210 keeps; every other fixture conversation is in its deletion set.
+const kept = [
+  conversationId,
+  unaffected,
+  "keep-convertible-child",
+  "keep-parent",
+  "keep-recorded-depth",
+  "remove-child-similar",
+];
 
 async function exportedIds(): Promise<string[]> {
-  const baseline = process.env.CAPYBARA_0210_BASELINE_WORKTREE;
-  const reader = baseline ? await loadHistoryReader(baseline) : undefined;
-  // CI reuses the pinned reader's verdicts on these exact synthetic inputs.
-  const classify = (row: HistoryEventRow): string[] => {
-    const key = `${row.conversation_id}:${row.seq}`;
-    const expected = candidateRows.find(({ id, event }) => `${id}:${event.seq}` === key)?.event;
-    expect({ type: row.type, payload: row.payload }).toEqual({
-      type: expected?.type,
-      payload: expected?.payload,
-    });
-    const verdict = fixture.selection[key as keyof typeof fixture.selection];
-    ok(verdict, `Missing baseline verdict for ${key}`);
-    if (reader) expect(reasonsFor(row, reader)).toEqual(verdict);
-    return verdict;
-  };
-  return (await usingClient((client) => selectHistoryCandidates(client, classify))).map(
-    ({ id }) => id,
-  );
+  const rows = await sql<{ id: string }>`SELECT id FROM capybara.conversations
+    WHERE NOT (id = ANY(${kept}::text[])) ORDER BY id`.execute(db);
+  return rows.rows.map(({ id }) => id);
 }
 
 async function expectPreserved() {
@@ -386,7 +368,7 @@ describe("with a verified export", () => {
     await applyMigration();
   });
 
-  it("deletes exactly the set selected by the legacy exporter on the same rows", async () => {
+  it("deletes exactly the recorded export set", async () => {
     const remaining = new Set(await conversationIds());
     expect(existingIds.filter((id) => !remaining.has(id))).toEqual(exported);
   });

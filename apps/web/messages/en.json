@@ -7635,6 +7635,11 @@
         "subject_rate": "The item's hourly run limit was reached"
       },
       "missing": "Refused: {tools}",
+      "held": {
+        "command": "A command needed a person's approval and no one was there, so it did not run.",
+        "write": "A file write needed a person's approval and no one was there, so it did not run.",
+        "read": "A file read needed a person's approval and no one was there, so it did not run."
+      },
       "open": "Open conversation",
       "failed": "The run failed."
     },

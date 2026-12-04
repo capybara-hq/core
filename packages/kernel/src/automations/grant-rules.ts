@@ -4,7 +4,7 @@ import { type OrgRole, roleAtLeast } from "../orgs/roles.js";
 import { orgAllows } from "../sandbox/network-grants.js";
 import { isFixedAsk } from "../tools/fixed-ask.js";
 import type { ResolvedTool } from "../tools/registry.js";
-import { changesAgentSkills } from "./unattended.js";
+import { changesAgentSkills, isReviewHoldKey } from "./unattended.js";
 
 /**
  * The one rule for what can be an automation's grant (spec §7): the task form and
@@ -22,7 +22,8 @@ export interface GrantContext {
 /**
  * Why a tool can't be a task's grant, as a code the UI words: `forbidden` (the org's
  * tool ceiling), `not_grantable` (by design: a Platform call that changes the agent's
- * skills, or any other per-call key such as `Platform:<operation>`), `not_available` (not one of the agent's tools now), `needs_role` (a
+ * skills, a call the command review held (`review:<class>`), or any other per-call key such as
+ * `Platform:<operation>`), `not_available` (not one of the agent's tools now), `needs_role` (a
  * `requiredRole` above the creator's), `fixed_ask` (always asks a person). A network grant
  * (`network:<host>`, {@link networkGrantRefusal}) adds `needs_admin` (outside the org's network
  * allowlist: only an org admin can add the host) and `device_refuses` (the task's device cannot
@@ -51,6 +52,13 @@ export function grantRefusalOf(
   tool: ResolvedTool | undefined,
   ctx: GrantContext,
 ): { code: GrantRefusalCode; message: string } | null {
+  // a call the command review held is decided per call by a person, never in advance (P-D3)
+  if (isReviewHoldKey(toolKey)) {
+    return {
+      code: "not_grantable",
+      message: `${toolKey} cannot be approved for an automation: a call the command review holds always needs a person's approval`,
+    };
+  }
   // a git push grant belongs to no tool (sandbox git credentials spec §7)
   if (isGitGrantKey(toolKey)) return gitGrantRefusal(toolKey, ctx);
   if (ctx.orgPolicy === "deny") {
