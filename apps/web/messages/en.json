@@ -4909,7 +4909,6 @@
         "extensionPermissionsApproved": "Confirmed an extension's permissions",
         "extensionGrantRevoked": "Revoked an extension revision's grant",
         "extensionPermissionsRestored": "Restored an extension's permissions",
-        "extensionGrantRevoked": "Revoked permissions of an extension revision",
         "extensionPermissionDenied": "An extension call was denied a permission",
         "extensionDeploymentConfigUpdated": "Changed an extension's deployment config",
         "extensionConfigCleared": "Cleared an extension's deployment config",
