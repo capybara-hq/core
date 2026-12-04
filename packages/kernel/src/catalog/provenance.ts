@@ -122,13 +122,15 @@ export function classifyPublisherEvidence(input: {
   if (input.attestation?.ok) {
     const { certificate, evidenceDigest } = input.attestation.verified;
     const identity = normalizePublisherIdentity(certificate);
-    if (input.official && officialPublisherProblem(input.attestation.verified) !== undefined) {
+    const problem = input.official
+      ? officialPublisherProblem(input.attestation.verified)
+      : undefined;
+    if (input.official && problem !== undefined) {
       // an official revision signed by anyone else never anchors continuity
       if (input.official.policy === "require") {
         return {
           outcome: "refused",
-          reason:
-            "an official marketplace revision must be signed by the official release workflow",
+          reason: `an official marketplace revision needs official proof: ${problem}`,
         };
       }
       return {

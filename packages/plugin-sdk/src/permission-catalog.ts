@@ -392,6 +392,11 @@ export const PERMISSION_CATALOG = {
     risk: "fullAccess",
     reason: "Runs without a host isolation supervisor.",
   },
+  "execution.config.unsupported": {
+    pattern: /^execution\.config\.unsupported$/,
+    risk: "fullAccess",
+    reason: "The deployment config schema is outside the isolated tier's declarative subset.",
+  },
   "execution.provider.unsupported": {
     pattern: /^execution\.provider\.unsupported:(.+)$/,
     risk: "fullAccess",
@@ -467,6 +472,7 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "migration.warnings": "kernel",
     "execution.full-access": "kernel",
     "host.no-isolation": "kernel",
+    "execution.config.unsupported": "kernel",
     "execution.provider.unsupported": "kernel",
     "permissions.fullaccess.rawegress": "server",
   });

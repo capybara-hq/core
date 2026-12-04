@@ -151,7 +151,7 @@ export {
   type SecretEntry,
 } from "./extensions/deployment-config.js";
 export {
-  CONFIG_SCHEMA_ROOT_KEY,
+  CONFIG_SCHEMA_UNSUPPORTED_KEY,
   describeExecution,
   type ExecutionDecision,
   type ExecutionInput,

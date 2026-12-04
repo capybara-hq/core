@@ -296,6 +296,11 @@ describe("planFromFiles: by diff", () => {
       "packages/kernel/src/extensions/execution-realm.ts",
       "packages/kernel/src/extensions/permission-set.ts",
       "packages/kernel/src/extensions/isolated/admission.ts",
+      // and the kernel readers it unpacks and reads a pin with
+      "packages/kernel/src/extensions/package.ts",
+      "packages/kernel/src/extensions/bootstrap-packages.ts",
+      "packages/kernel/src/catalog/plugin-package.ts",
+      "packages/kernel/src/packages/tgz.ts",
     ]) {
       expect(planFromFiles([f], kernel).bootstrapNetwork, f).toBe(true);
     }

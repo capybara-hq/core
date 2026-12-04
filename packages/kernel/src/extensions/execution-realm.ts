@@ -27,7 +27,8 @@ import { type ExecutionRealm, fullAccessKey } from "./revision-grants.js";
  *   provides that realm (`ISOLATED_CLIENT_REALM_AVAILABLE`); otherwise it needs browser full
  *   access, forced by its client declarations.
  * - A deployment config schema outside the isolated tier's declarative subset forces server full
- *   access through the config keys, or `config.deployment:<root>` when it declares no field.
+ *   access through the kernel's `execution.config.unsupported` key, whether or not it declares a
+ *   field.
  * - A service declared to run outside the device sandbox forces device full access.
  *
  * A key no catalog row matches exactly once is unknown: it is reported, and treated as forcing
@@ -51,8 +52,8 @@ export interface ExecutionInput {
   host: HostIsolation;
   /**
    * Whether the deployment config schema fits the isolated tier's declarative subset
-   * (`isolatedDeploymentSchema`); a schema outside it forces server full access through the
-   * config keys. Defaults to true (no config, or a supported schema).
+   * (`deploymentConfigIsolatable`); a schema outside it forces server full access through
+   * {@link CONFIG_SCHEMA_UNSUPPORTED_KEY}. Defaults to true (no config, or a supported schema).
    */
   configSchemaIsolatable?: boolean;
 }
@@ -117,22 +118,18 @@ function forcedRealm(
   }
 }
 
-/** The forcing key of a config schema outside the isolated subset that declares no field. */
-export const CONFIG_SCHEMA_ROOT_KEY = "config.deployment:<root>";
+/**
+ * The kernel's forcing key of a deployment config schema outside the isolated subset. The config
+ * field keys stay what they are (each fits isolation); the schema itself is what forces.
+ */
+export const CONFIG_SCHEMA_UNSUPPORTED_KEY = "execution.config.unsupported";
 
 export function executionDecision(input: ExecutionInput): ExecutionDecision {
   const forcing: Record<ExecutionRealm, string[]> = { server: [], browser: [], device: [] };
   const unknownKeys: string[] = [];
-  const configOutside = input.configSchemaIsolatable === false;
-  // a schema outside the subset forces full access even when it declares no field
-  if (configOutside && !input.keys.some((key) => key.startsWith("config.deployment"))) {
-    forcing.server.push(CONFIG_SCHEMA_ROOT_KEY);
-  }
+  // a schema outside the subset forces full access, whether or not it declares a field
+  if (input.configSchemaIsolatable === false) forcing.server.push(CONFIG_SCHEMA_UNSUPPORTED_KEY);
   for (const key of input.keys) {
-    if (configOutside && key.startsWith("config.deployment")) {
-      forcing.server.push(key);
-      continue;
-    }
     const forced = forcedRealm(key);
     if (forced === "unknown") {
       unknownKeys.push(key);

@@ -214,6 +214,18 @@ describe("reviewDisplay", () => {
       expect(changeOf("available", previousFor())).toBe("retained");
     });
 
+    it("keeps the row retained when the forcing keys shrink", () => {
+      expect(
+        changeOf("available", previousFor({ realms: { server: [provider, "host.no-isolation"] } })),
+      ).toBe("retained");
+    });
+
+    it("marks a revoked full-access key coming back as regranted, not broadened", () => {
+      const previous = previousFor({ state: "partially_revoked", disabledKeys: [server] });
+      expect(changeOf("not_configured", previous)).toBe("regranted");
+      expect(changeOf("available", previous)).toBe("regranted");
+    });
+
     it("marks the row broadened when a new forcing key joins (host.no-isolation)", () => {
       expect(changeOf("not_configured", previousFor())).toBe("broadened");
     });

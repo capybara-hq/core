@@ -99,7 +99,14 @@ export async function pinReviewFindings(
   name: string,
   bytes: Uint8Array,
 ): Promise<Finding[]> {
-  const opts = { maxBytes: PACKAGES_MAX_BYTES_DEFAULT, hostSdkVersion: SDK_VERSION };
+  // size limits are the deployment's (`packages.maxBytes`), not a permission question: a pin the
+  // deployment admits is linted whatever its size
+  const opts = {
+    maxBytes: Math.max(PACKAGES_MAX_BYTES_DEFAULT, bytes.byteLength),
+    maxUnpackedBytes: Number.MAX_SAFE_INTEGER,
+    maxEntries: Number.MAX_SAFE_INTEGER,
+    hostSdkVersion: SDK_VERSION,
+  };
   const failed = (what: string, err: unknown): Finding[] => [
     {
       file,

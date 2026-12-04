@@ -5,12 +5,13 @@ import {
   PERMISSION_FAMILIES,
   PERMISSION_REALM_FIT,
   type PluginExtensionSection,
+  permissionCatalogMatches,
   type StaticConfigField,
   staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import {
-  CONFIG_SCHEMA_ROOT_KEY,
+  CONFIG_SCHEMA_UNSUPPORTED_KEY,
   describeExecution,
   executionDecision,
   fullAccessKeys,
@@ -137,7 +138,7 @@ describe("executionDecision: spec rows", () => {
     });
   });
 
-  it("a config schema outside the isolated subset forces server full access through its keys", () => {
+  it("a config schema outside the isolated subset forces server full access through the kernel key", () => {
     const keys = ["config.deployment:apiKey", "permissions.kv"];
     expect(executionDecision({ keys, server: true, host: "available" }).server).toEqual({
       mode: "isolated",
@@ -145,7 +146,7 @@ describe("executionDecision: spec rows", () => {
     expect(
       executionDecision({ keys, server: true, host: "available", configSchemaIsolatable: false })
         .server,
-    ).toEqual({ mode: "full-access", forcingKeys: ["config.deployment:apiKey"] });
+    ).toEqual({ mode: "full-access", forcingKeys: [CONFIG_SCHEMA_UNSUPPORTED_KEY] });
   });
 
   it("a config schema outside the subset with no declared field still forces full access", () => {
@@ -155,7 +156,23 @@ describe("executionDecision: spec rows", () => {
       host: "available",
       configSchemaIsolatable: false,
     });
-    expect(d.server).toEqual({ mode: "full-access", forcingKeys: [CONFIG_SCHEMA_ROOT_KEY] });
+    expect(d.server).toEqual({
+      mode: "full-access",
+      forcingKeys: [CONFIG_SCHEMA_UNSUPPORTED_KEY],
+    });
+    // the kernel key is its own full-access family, never a declared field's
+    const [match] = permissionCatalogMatches(CONFIG_SCHEMA_UNSUPPORTED_KEY);
+    expect(match).toMatchObject({ family: "execution.config.unsupported", risk: "fullAccess" });
+  });
+
+  it.each([
+    ["permissions.deviceaccess.loopbackports", "server"],
+    ["permissions.deviceaccess.siteaccess", "server"],
+    ["permissions.deviceaccess.host:proxy", "device"],
+    ["permissions.deviceaccess:proxy", "server"],
+  ] as const)("%s alone forces the %s realm", (key, realm) => {
+    const d = executionDecision({ keys: [key], server: true, host: "available" });
+    expect(d.fullAccess).toEqual({ [realm]: [key] });
   });
 
   it("a service outside the device sandbox forces device full access", () => {

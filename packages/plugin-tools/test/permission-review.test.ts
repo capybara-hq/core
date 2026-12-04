@@ -164,6 +164,38 @@ describe("pinReviewFindings", () => {
     expect(await pinReviewFindings("bootstrap.json", "skills", bytes)).toEqual([]);
   });
 
+  it("skips a Claude Code plugin tree", async () => {
+    const bytes = await tgz({
+      ".claude-plugin/plugin.json": JSON.stringify({ name: "cc", version: "1.0.0" }),
+      "skills/a/SKILL.md": "---\nname: a\ndescription: d\n---\nbody\n",
+    });
+    expect(await pinReviewFindings("bootstrap.json", "cc", bytes)).toEqual([]);
+  });
+
+  it("reports a pinned file that is not a package", async () => {
+    const findings = await pinReviewFindings("bootstrap.json", "x", new Uint8Array([1, 2, 3]));
+    expect(findings).toEqual([expect.objectContaining({ rule: "perm-review" })]);
+  });
+
+  it("reports an extension tree without package.json, as the kernel's import refuses it", async () => {
+    const bytes = await tgz({
+      ".capybara-plugin/plugin.json": JSON.stringify({
+        schemaVersion: 1,
+        name: "ext",
+        version: "1.0.0",
+        publisher: "T",
+        description: "Ext",
+        extension: { entry: "./dist/index.mjs" },
+      }),
+    });
+    expect(await pinReviewFindings("bootstrap.json", "ext", bytes)).toEqual([
+      expect.objectContaining({
+        rule: "perm-review",
+        message: expect.stringContaining("ext: the kernel cannot read"),
+      }),
+    ]);
+  });
+
   it("reports a Capybara package the kernel cannot read, never skipping it", async () => {
     const bytes = await tgz({
       "package.json": JSON.stringify({ name: "broken", version: "1.0.0" }),

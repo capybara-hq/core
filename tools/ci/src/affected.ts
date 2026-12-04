@@ -184,7 +184,9 @@ const BOOTSTRAP_MANIFEST = "packages/kernel/bootstrap.json";
  * digests the image's SHA256SUMS must list: bootstrap-sandbox-runtime), and the permission lint
  * each npm pin passes (bootstrap-permissions: plugin-tools' permission-review.ts and pin reading in
  * bootstrap/check.ts, the SDK permission catalog and parser, the kernel's permission set,
- * execution decision and isolated config rule). Its other inputs are
+ * execution decision and isolated config rule, and the kernel readers it unpacks and reads a pin
+ * with: packages/tgz.ts, catalog/plugin-package.ts, extensions/package.ts and
+ * extensions/bootstrap-packages.ts). Its other inputs are
  * core's socket proxy config (docker/sandbox-proxy/**, compared with the device-docker plugin's
  * copy, bootstrap-haproxy) and the compose files (their git build contexts, bootstrap-compose-ref):
  * docker/ belongs to no package, so those already run everything (planAll), the network check
@@ -206,9 +208,12 @@ const BOOTSTRAP_NETWORK_INPUTS: ((f: string) => boolean)[] = [
     f === "packages/plugin-tools/src/bootstrap/check.ts",
   (f) => /^packages\/plugin-sdk\/src\/(permission-catalog|permissions)\.ts$/.test(f),
   (f) =>
-    /^packages\/kernel\/src\/extensions\/(execution-realm|permission-set|isolated\/admission)\.ts$/.test(
+    /^packages\/kernel\/src\/extensions\/(execution-realm|permission-set|isolated\/admission|package|bootstrap-packages)\.ts$/.test(
       f,
     ),
+  (f) =>
+    f === "packages/kernel/src/packages/tgz.ts" ||
+    f === "packages/kernel/src/catalog/plugin-package.ts",
 ];
 const isBootstrapNetworkInput = (f: string) => BOOTSTRAP_NETWORK_INPUTS.some((m) => m(f.trim()));
 

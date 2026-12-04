@@ -195,7 +195,7 @@ describe("classifyPublisherEvidence", () => {
         attestation: { ok: true, verified: { ...official, buildType: "https://example.com/b" } },
         official: { policy: "require" },
       }),
-    ).toMatchObject({ outcome: "refused" });
+    ).toMatchObject({ outcome: "refused", reason: expect.stringContaining("workflow build") });
   });
 
   it("requires the official identity for the official marketplace under require", () => {
