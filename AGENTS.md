@@ -61,35 +61,23 @@ boundary and the `device` edge are checked automatically (`pnpm check:deps`); th
 
 ## Multi-replica discipline (production runs multiple replicas)
 
-- `ctx` provides no timers and no in-process shared objects; periodic and delayed work goes through
-  queues. Every `ctx.kv` write has a TTL.
+- No state in process memory: `ctx` gives no timers or shared objects, every `ctx.kv` write has a
+  TTL, and state read in another request or process lives in Redis / PG.
 - Every query on a kernel table with `org_id` runs under an org scope, set only at entry points (org
-  guard, `runJob`, run claims, gateway events), or inside `asPlatform(reason)` for deployment-wide work
-  (a `// org-filter: deployment-wide …` marker sits in one: `check:org-filter`); the kernel pool puts
-  the scope on each connection for the RLS policies (`db.rls`), and split extension pools use the
-  same scoped dialect.
-- State whose writer and reader may be in different requests or processes never lives in process
-  memory (no in-process Maps, timers, local events); use Redis / PG.
-- BullMQ queue names and job ids contain no `:`. One-off and delayed work is a BullMQ job with a
-  deterministic id.
-- Periodic kernel jobs are `@LockedCron` / `@LockedInterval` (once per tick across replicas), and
-  they and every queue consumer are provided only under `WorkerModule`.
-- Writes run in `@Transactional()` methods. Work that must follow the commit is an outbox row
-  written in the same transaction (`OutboxService.add`); `afterCommit` is only for hints whose loss
-  is harmless (bus publishes for SSE, cache evictions). An external call whose effect must match a
-  record writes its intent first. Distributed locks are `LockService` / `@WithLock`, never taken
-  inside a transaction.
-- Extension writes owe kernel effects through the extension's own `ctx.db` transaction:
-  `ctx.outbox.add`, `ctx.triggers.emit` and `ctx.inbox.post` take an idempotency key and
-  accept that transaction. The kernel relay consumes the committed handoff using separate
-  kernel transactions.
+  guard, `runJob`, run claims, gateway events), or inside `asPlatform(reason)` with a
+  `// org-filter: deployment-wide …` marker (`check:org-filter`).
+- Delayed and one-off work is a BullMQ job with a deterministic id (no `:` in queue names or ids);
+  periodic jobs are `@LockedCron` / `@LockedInterval`; both are provided only under `WorkerModule`.
+- Writes run in `@Transactional()`; work owed after the commit is an outbox row in the same
+  transaction (`afterCommit` only for harmless hints); external calls write their intent first;
+  locks are `LockService` / `@WithLock`, never inside a transaction; extension writes owe kernel
+  effects through their own `ctx.db` transaction with an idempotency key.
 
-Details (the outbox, tick gates, lock loss, `XactLock`, sub-agent waits, sandbox leases): the
-[writing-kernel-api](.agents/skills/writing-kernel-api/SKILL.md) skill and the area skills.
+Full rules and details (outbox, tick gates, lock loss, `XactLock`, sub-agent waits, sandbox leases): [writing-kernel-api](.agents/skills/writing-kernel-api/SKILL.md#rules-from-agentsmd).
 
 ## Rules by area
 
-Each line is the rule you must not miss; the skill has the rest.
+Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill section is its full text.
 
 - **Language:** English for docs, code comments, identifiers and commit messages. When you touch a
   file, write new comments in English and translate the comments and test titles you edit (no bulk
@@ -98,225 +86,70 @@ Each line is the rule you must not miss; the skill has the rest.
   超级管理员 / 智能体, never 企业 or the Latin word `agent` (`pnpm check:i18n`).
 - **Tests:** unit tests need no database or app; integration tests use one app per file;
   dual-replica tests live in the `container` project; no fixed sleeps, no per-test timeouts; a new
-  unit or container test joins its checked-in list in the same change (integration is the default).
-  [test-portfolio](docs/superpowers/specs/2026-11-14-test-portfolio-design.md)
-- **Migrations:** plain SQL `NNNN_<snake_desc>.sql`, `IF [NOT] EXISTS`, applied files are immutable,
-  kernel schema `capybara`, extension schema `plugin_<name>`; a kernel table with `org_id` ships its
-  RLS policy (`org_scope` through `rls_admits(org_id)`) and enables and forces RLS in the same
-  migration (`check:org-filter` and the schema drift test). Plugin RLS activation follows the
-  two-org enforce tests. With `db.extensionsUrl` set, each plugin schema and its journal belong
-  to its dedicated extension login. Only the one-shot operator provisions roles and transfers
-  schema ownership. The one-shot migrator validates and transfers existing schema ownership
-  under the schema migration lock. Split extension migrations provide a schema-local `rls_admits`.
-  [writing-migrations](.agents/skills/writing-migrations/SKILL.md)
-- **Config:** env prefix `CAPYBARA_`, nesting with `__`, env wins. Database URLs are secret and
-  non-hot. `db.url` is the runtime connection, `db.migrationUrl` is passed only to the one-shot
-  core migrator, and `db.extensionsUrl` is the shared extension login. Serving and administrative
-  processes with split roles verify the migration journal read-only before using the runtime URL.
-  Extension deployment config may
-  also live in PG (env > file / Nacos > PG > default); invalid extension config never fails startup.
-  Deployment fields are org-overridable by default; `platformOnly(schema)` (`x-platform-only`) marks
-  a field or the whole schema platform-only (hidden from orgs); there is no `config.org`: orgs
-  follow the platform until they save a copy of the overridable fields, and every org-bound
-  extension call carries the effective config for the org.
-  [adding-config](.agents/skills/adding-config/SKILL.md)
+  unit or container test joins its checked-in list in the same change (integration is the default). [test-portfolio](docs/superpowers/specs/2026-11-14-test-portfolio-design.md)
+- **Migrations:** plain SQL `NNNN_<snake_desc>.sql`, `IF [NOT] EXISTS`, applied files are immutable;
+  a kernel table with `org_id` ships, enables and forces its RLS policy in the same migration
+  (`check:org-filter`); split extension logins own their schemas. [writing-migrations](.agents/skills/writing-migrations/SKILL.md#rules-from-agentsmd)
+- **Config:** env prefix `CAPYBARA_`, nesting with `__`, env wins; database URLs are secret and
+  non-hot; `db.migrationUrl` is passed only to the one-shot core migrator; fields are
+  org-overridable unless `platformOnly`; every org-bound extension call carries the effective config
+  for the org. [adding-config](.agents/skills/adding-config/SKILL.md#rules-from-agentsmd)
 - **Kernel:** standard Nest: `@Injectable` providers, one module each, explicit `@Inject` on every
   constructor parameter, config through `KernelConfigService`, DTOs via `createZodDto`
   (`pnpm check:kernel-conventions`). [writing-kernel-api](.agents/skills/writing-kernel-api/SKILL.md)
-- **Web UI:** page = template + design components; apps/web writes no styles; every read is a
-  TanStack Query `defineQuery`, every write `useAppMutation`; thin server `page.tsx` + client
-  `view.tsx`; pages never read the size class (`web-ui-size-branch`); a structure that differs per
-  class lives in a design template or component through `ClassForms`; one box is enough: never a
-  box inside a box (`web-ui-box-in-box` and the jsdom guard `findNestedBoxes`, both in
-  [tools/checks/README.md](tools/checks/README.md)); form sections stand in two columns only
-  when the page has three or more, which the template decides from its count (no page prop;
-  sections are siblings, `assertSectionGroups` throws in dev and tests otherwise)
-  (`pnpm check:web-ui`); a DataTable that reads more than one page passes `paging` (Pagination
-  from 600 up, infinite scroll below), never load-more, and its page and filters live in the URL;
-  object lists and feeds keep load-more (`web-ui-load-more`, `web-ui-table-load-more`); inbox,
-  request and capability queries also refresh from the account invalidation stream
-  (`useInvalidationStream`, one per browser per org); they stay `live` as the fallback; the new
-  conversation is the workspace home at `/` (the setup layout while the org is not ready; `/chat`
-  redirects there permanently with its query, maintainer decision 2026-11-07), a conversation is
-  `/chat/<id>`; Plugins management (`/plugins/**`) is org admin only, gated in the view and in the
-  route-table prefetch, and `/admin/plugins/**` (the Extension tab holds an extension's deployment
-  state, permissions and config) super admin only the same way; the platform nav has four groups.
-  [writing-web-ui](.agents/skills/writing-web-ui/SKILL.md)
-- **Mobile and shells:** layout follows size classes by window width only (compact < 600, medium
-  600–840, expanded ≥ 841), adapted in design templates and the shell, never in pages
-  (`design-breakpoint`); control sizes take the mobile sizes at compact whatever the pointer, or
-  on a touch device at any width (one `MOBILE_SIZE_QUERY` in the design tokens, no separate mobile
-  components); a control with text pads wider than it is tall; native shells are detected only
-  through `window.capybaraShell` capabilities, never the user agent (`web-shell-access`);
-  dangerous shell capabilities are confirmed by the shell in UI the page cannot draw or click
-  (desktop: a shell-owned window); pages never call `useNative()`; overlays are design
-  primitives (`web-ui-overlay-primitive`).
-  [mobile layout](docs/superpowers/specs/2026-11-19-mobile-layout-design.md)
+- **Web UI:** page = template + design components, apps/web writes no styles; reads are
+  `defineQuery`, writes `useAppMutation`; no size-class branches or box in a box in pages;
+  multi-page tables page in the URL (`pnpm check:web-ui`); `/plugins/**` is org admin only, gated in
+  the view and in the route-table prefetch, `/admin/plugins/**` super admin only the same way. [writing-web-ui](.agents/skills/writing-web-ui/SKILL.md#rules-from-agentsmd)
+- **Mobile and shells:** size classes by window width, adapted only in design templates and the
+  shell (`design-breakpoint`); shells detected only through `window.capybaraShell`
+  (`web-shell-access`); dangerous shell capabilities are confirmed by the shell in UI the page
+  cannot draw or click; overlays are design primitives. [writing-web-ui](.agents/skills/writing-web-ui/SKILL.md#rules-from-agentsmd)
 - **Runtime and replay:** the conversation event log is the single source of truth; everything the
   model sees goes into the log, and history sent to the model is append-only; new model-visible
   input needs a `DriftReason`. Run the zero-drift fixture tests before and after changing request
   building. [replay-evals](.agents/skills/replay-evals/SKILL.md)
-- **Extensions:** exact SHA-512 bootstrap pins and verified official marketplace revisions run
-  in-process. Third-party code runs in the supervised Linux isolation tier with a dedicated database
-  login and private RPC. Approval is governance. Only the trusted tier can register policy hooks or
-  model providers. Failed isolation refuses activation. Lifecycle changes never restart. Migrations
-  expand during replica overlap and contract in a later release after old readers and writers are
-  fenced and queued work is drained or transferred. Split `ctx.db` pools authenticate directly as
-  the resolved extension login and are bounded per active instance, with its schema followed by
-  `public` in `search_path`. The host closes them with the instance. Never change roles on a shared
-  connection.
-  Bootstrap plugins are pinned in `packages/kernel/bootstrap.json`
-  (required ones are `builtin`; `builtin: true` entries are builtin but imported after the
-  extensions load and may fail without stopping the start; the required / builtin set is exactly
-  object-store-s3, skills-core and file-preview (`check:bootstrap`); the rest optional preinstalls,
-  off in every org until switched on unless the entry sets `scope: "all"`; a deployment may add
-  pinned entries through `bootstrap.extraManifest`, merged, never overriding);
-  `device-provider@1` is a `multi`, brokered, org-scoped point (several providers side by side; the
-  resolver refuses unknown point names); the dial-in channel is a kernel service on `ctx`
-  (`ctx.dialIn`, `ctx.devices`) for providers that declare `permissions.dialIn` and implement
-  `DeviceProvider.dialIn` (the kernel has no device location of its own; local devices are the
-  `device-local` plugin's), its long connections held only by the `gateway` role;
-  `ctx.triggers` emits events about an extension's subjects: an emitted event's cause and chain
-  depth are the kernel's, and an emit from a queue job carries a `causeOf` handle made in the tool
-  call; `trigger-source@1` is a `multi`, brokered, org-scoped point; `ctx.inbox` items are personal
-  and a plugin's links stay under `/p/<plugin>/`; a directed event runs only through the person's
-  acceptance rule (`auto`, `confirm`, `off`), never a person-made automation;
-  hooks observe or deny, never rewrite; every kernel model call fires `model.request`, an
-  extension's `ctx.models.embed` too (`purpose: "embedding"`, no conversation fields) and
-  `ctx.models.generateImage` (`purpose: "image"`), and policy hooks fail closed. An extension
-  call made for an org carries `config`, the effective config (platform deployment config plus
-  the org's copy of overridable fields: never an overridable platform secret, hidden secrets
-  stay); an overridable URL is fetched through `configUrlFetch` / `ctx.net` (`plugin-org-url-net`),
-  and an extension whose entries are not org-bound marks its config platform-only
-  (`plugin-config-unbound`); an org whose effective config is invalid gets no call
-  (`needsConfig`); the org tool policy applies to builtin, connector and extension tools and sub-agent dispatch. A setup check
-  (`ctx.setup.check`, declared in `permissions.setupChecks`) never writes and never returns a secret; it never gets an OAuth
-  client secret or a member's token.
-  [writing-extensions](.agents/skills/writing-extensions/SKILL.md)
+- **Extensions:** pinned or verified official code runs in-process, third-party code in supervised
+  isolation. Only the trusted tier can register policy hooks or model providers. Failed isolation
+  refuses activation. Lifecycle changes never restart; migrations expand, then contract; hooks
+  observe or deny, policy hooks fail closed; an org call carries its effective config. [writing-extensions](.agents/skills/writing-extensions/SKILL.md#rules-from-agentsmd)
 - **Device access (`ctx.deviceAccess`):** only the conversation's owner on their own personal
-  device; a device service launch passes the command review as it runs and fails closed; a loopback
-  grant is per conversation and per port, owner-only, and expires with the conversation or after 24
-  hours. Viewer tickets are single use. Remote site actions use the owner's device and a declared
-  `permissions.deviceAccess.siteAccess` capability. The kernel binds a one-time approval to the
-  exact action, canonical origin and tool call. Explicit web approval may remember one action for
-  that origin and root conversation for up to 24 hours. Unattended runs never use these approvals
-  or grants. A viewer stream starts with the kernel's viewer context message (the
-  ticket's conversation and its root), never one from the panel; stream frames never pass through
-  Redis or PG; a deleted conversation is refused, and only the kernel's conversation-deleted
-  notice (owed in the deleting transaction, kept owed until the device's services ack it or the
-  restore window passes) reaches its device. Host services (`DeviceServiceSpec.host`, listed in
-  `permissions.deviceAccess.hostServices`) run unsandboxed, only for platform plugins (an
-  org-owned one is refused at import and at admission), only on the owner's own personal machine,
-  under the host gate (outside-sandbox work allowed for the device and project reach `machine`
-  under the platform and org caps: `host_gate_closed` otherwise) and
-  after the owner's on-machine consent to the exact files digest
-  (`capybara-device services allow <ext>.<service>`), never the command review; each new process
-  is audited `device.host_service.started`; only the host methods reach them (the ordinary
-  service path refuses host specs and names); a tool handler passes `{ call, deviceId }` and acts
-  for the conversation's owner (`not_owner` for anyone else), unattended runs included (they rest
-  on the consent); before a conversation exists a page action or query passes the kernel-issued
-  person handle (`DevicePersonScope`), never one built by the extension; where one runs is state
-  (`device_host_services`, intent first); switching the plugin off, the gate closing (a reach
-  cap below `machine`, outside-sandbox work off), the device's deletion, its person's removal
-  and their account's disabling owe its stop in the same transaction until the machine confirms
-  it, also after a reconnect (a sweep owes it again while the machine stays connected); only a
-  deleted device's stop is settled unconfirmed, because `capybara-device` stops every host
-  service on each terminal end (4003, 401, replaced, a new login, stop, drain, SIGTERM / SIGINT)
-  and keeps them only across a network loss; host services never get the conversation-deleted
-  notice.
-  [browser use spec](docs/superpowers/specs/2026-11-23-browser-use-design.md),
-  [local agents spec](docs/superpowers/specs/2026-12-01-local-agents-design.md)
-- **Plugins and the catalog:** plugin tgz with `.capybara-plugin/plugin.json`; downloads always
-  verified against recorded integrity. Official bootstrap pins and marketplace imports and upgrades
-  require verified npm publish and workflow attestations against the bundled trust root by default. Only
-  a super admin can choose audited pin-only admission for the official marketplace. Bootstrap
-  startup checks the reviewed SHA-512; every admin-supplied URL goes through
-  `packages/kernel/src/net` (and a URL a person supplies to a plugin, an overridable config URL included, through `ctx.net`). A
-  platform item's scope (`all` / `optional` / `named`; an org admin may switch `all` off too,
-  only built-in items are fixed) decides where it
-  is on. Org uploads accept declarative packages only. A super admin imports packages with
-  extensions or browser client code as platform plugins. Install, upgrade and enable collect no input: every connector template that is on becomes a
-  connector in the org, one that needs an org credential or OAuth client waits as `needs_config`
-  (待配置) until an admin configures it on the connectors page; a `needs_config` connector is never
-  called. An org's plugin switch installs and uninstalls (the only org switch that uninstalls); a
-  component's switch, the extension's included, starts or stops that component only and keeps the
-  plugin installed. A platform item's skills, agent templates and connector templates are platform components, one version per
-  deployment, never copied into orgs; an org-owned item reaches another org only through the share
-  gate (`owner_org_id IS NULL OR shareable`). An agent template describes a whole agent: any member
-  creates a private copy from it (a missing connector becomes a pending entry, a setup request goes
-  to the org admins), org admins save agents as org templates; spec §15 of
-  `docs/superpowers/specs/2026-11-05-plugin-component-management-design.md`. [writing-plugins](.agents/skills/writing-plugins/SKILL.md)
-- **Platform tool:** add a route = a Platform operation built from the route's exported schemas, or
-  an exclusion with a reason (never `later`); change a route's input = change the shared schema (the
-  parity test fails on drift); remove a route = its operation and exclusion go with it. Operations
-  call the controllers' services, never new logic (`pnpm check:platform-ops`, `platform-parity.test.ts`).
-  A secret an operation needs is a person field entered in a secure input request, never a param
-  (`platform-op-secret-param`); "it is an upload" is no reason to exclude a route, a file reaches an
-  operation as a file reference (`platform-op-upload`), and an operation that sends the person to
-  confirm, review or decide on the web returns a handoff link card or states `noHandoff`
-  (`platform-op-handoff`); an operation that changes a person's own consent declares `personOnly`
-  (always the person's ask, refused unattended).
-  Platform and token writes may only narrow org tool policy, profile availability and project
-  reach. Widening requires the interactive web route and a handoff to its settings page.
-  [writing-kernel-api](.agents/skills/writing-kernel-api/SKILL.md)
+  device; approvals and grants are bound and short-lived, never for unattended runs; host services
+  only for platform plugins, after on-machine consent, their stop owed transactionally. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md#rules-from-agentsmd)
+- **Plugins and the catalog:** downloads verified against recorded integrity and attestations; URLs
+  through `packages/kernel/src/net` or `ctx.net`; org uploads declarative only; install collects no
+  input (`needs_config`); platform components never copied into orgs. [writing-plugins](.agents/skills/writing-plugins/SKILL.md#rules-from-agentsmd)
+- **Platform tool:** every route is an operation built from its exported schemas or an exclusion
+  with a reason (`pnpm check:platform-ops`, `platform-parity.test.ts`); secrets are secure input,
+  uploads file references, web decisions handoffs. Platform and token writes may only narrow org
+  tool policy, profile availability and project reach; widening requires the interactive web route
+  and a handoff. [writing-kernel-api](.agents/skills/writing-kernel-api/SKILL.md#rules-from-agentsmd)
 - **Tools, sub-agents, web tools, skills:** English descriptions and actionable errors; tool keys
   contain no dots. [writing-tools](.agents/skills/writing-tools/SKILL.md)
-- **Model providers:** no retries inside the extension; media limits and placeholders are the
-  kernel's. A model has a kind (`ModelInfo.kind`, absent = `chat`); only `chat` (`stream`),
-  `embedding` (`embed`) and `image_generation` (`generateImage`) are callable, other kinds are
-  list-only. Models are enabled by default and disabled on demand by the platform and per org (the
-  kernel refuses a disabled model for agents, purposes and `ctx.models`); calls made for an org
-  carry `{ orgId, config }`. Extensions embed through `ctx.models.embed` (needs
-  `permissions.models`, an org where the extension is enabled; recorded in `model_usage`,
-  delivered by `usage.report` with purpose `embedding`; `generateImage` likewise, purpose
-  `image`). Capture the price and currency when writing `model_usage` or a conversation
-  `usage` event. Historical reports use these snapshots. Missing snapshots mean unknown cost.
-  [writing-model-providers](.agents/skills/writing-model-providers/SKILL.md)
-- **Sandboxes:** work happens in devices (one instance + a file system kept until the device is
-  deleted); a device is made on a chosen device provider (`device-provider@1`) and stays bound to
-  it for life, with no demotion: a provider that is not loaded or not on in the org makes the device
-  unavailable and changes nothing. The provider decides how operations are confined and reports it
-  (`report`); writes stay in the project and workspace (an operation scope names the project root
-  and write roots, reads are the provider's rule); the network (the open public internet, or an
-  allowlist) is one kernel setting per device under the org and platform ceilings, and every
-  provider enforces allowlists; private ranges, metadata and host services stay closed, except a loopback port granted to a device
-  service for one conversation (`loopback-port`, decided like an outside-sandbox escalation and
-  bounded by the device's outside-sandbox setting); minimal
-  environment. The org can narrow the platform's allowed permission profiles and project reach.
-  Restricted project reach also closes outside-sandbox and dependent loopback access. A profile
-  chooses who approves ordinary approvals addressed to the person (person, review model, nobody).
-  Fixed org asks require one-time human approval, and the profile never decides another role's
-  approval or secure input;
-  running outside the sandbox is a per-call escalation bounded by the device's outside-sandbox
-  setting; every command and every write outside the workspace passes the command review, a kernel
-  step that fails closed (a host service launch is admitted by the gate and the consent digest
-  instead, audited; a local agent's own commands are its own permission mode's); abort must kill
-  the command; locking, suspension, destruction and the per-provider sweeps are the kernel's;
-  suspension covers sandboxed work, not host services; never publish the socket proxy on a host
-  address.
-  [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md)
+- **Model providers:** no retries inside the extension; only `chat`, `embedding` and
+  `image_generation` are callable; disabled models are refused; usage captures price and currency. [writing-model-providers](.agents/skills/writing-model-providers/SKILL.md#rules-from-agentsmd)
+- **Sandboxes:** a device stays bound to its provider for life; writes stay in the project and
+  workspace; the network is one kernel setting under org and platform ceilings; private ranges,
+  metadata and host services stay closed (only a granted loopback port opens); every command and
+  outside write passes the command review, failing closed; abort kills; never publish the socket
+  proxy on a host address. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md#rules-from-agentsmd)
 - **Push:** channels are `push-provider@1` plugins; delivery is the kernel's (an outbox row in the
   event's transaction, one `cap-push-deliver` job per registration, retries only there); a push
   token is sealed at rest and never logged, audited or returned; payloads carry no conversation
   content unless `push.previews` is `titles`, never message text. [mobile app spec §9]
-- **Object storage:** key prefixes are added by the kernel; presigned upload size enforced by the
-  store. [writing-object-store-providers](.agents/skills/writing-object-store-providers/SKILL.md)
-- **Connectors:** protocols are connector extensions (`connector@1`); no stdio MCP.
-  [writing-connectors](.agents/skills/writing-connectors/SKILL.md)
+- **Object storage:** key prefixes are added by the kernel; presigned upload size enforced by the store. [writing-object-store-providers](.agents/skills/writing-object-store-providers/SKILL.md)
+- **Connectors:** protocols are connector extensions (`connector@1`); no stdio MCP. [writing-connectors](.agents/skills/writing-connectors/SKILL.md)
 - **Channels, login, directory:** ack only after `onEvent` resolves; long connections held only by
   the `gateway` role. [writing-channels](.agents/skills/writing-channels/SKILL.md)
-- **Extension UI:** schema views or approved embeds; embed tokens never valid for `/api`. Plugin full
-  pages are forwarded design templates plus component queries (`ctx.ui.query`), never embeds.
-  [writing-extension-ui](.agents/skills/writing-extension-ui/SKILL.md)
-- **File sharing:** a share is a snapshot; external links need the platform and org switches;
-  shared and rendered HTML is served only with the sandbox CSP and the CDN allowlist, never from a
-  presigned URL on the app origin.
-  [file-sharing](docs/superpowers/specs/2026-11-18-file-sharing-design.md)
+- **Extension UI:** schema views or approved embeds; embed tokens never valid for `/api`. Plugin
+  full pages are forwarded design templates plus component queries (`ctx.ui.query`), never embeds. [writing-extension-ui](.agents/skills/writing-extension-ui/SKILL.md)
+- **File sharing:** a share is a snapshot; external links need the platform and org switches; shared
+  and rendered HTML is served only with the sandbox CSP and the CDN allowlist, never from a
+  presigned URL on the app origin. [file-sharing](docs/superpowers/specs/2026-11-18-file-sharing-design.md)
 - **Files:** a file belongs to one account and reaches a conversation only by reference; bytes are
   per-org blobs keyed by sha256, shared by files and shares, deleted only by the blob sweep when
   nothing refers to them; a presigned upload only writes a staging key, and finalize copies the
-  verified bytes to a kernel-owned blob key.
-  [file library](docs/superpowers/specs/2026-11-27-file-library-design.md)
+  verified bytes to a kernel-owned blob key. [file library](docs/superpowers/specs/2026-11-27-file-library-design.md)
 - **Public API reports:** changing the SDK's public API means `pnpm gen:sdk-api` plus a changeset
   bumping `@capybara-hq/plugin-sdk` (`check:sdk-api`); changing the client package's public API means
   `pnpm gen:plugin-client` plus a changeset bumping `@capybara-hq/plugin-client`
@@ -326,8 +159,8 @@ Each line is the rule you must not miss; the skill has the rest.
 - **Before 0.1.0:** no real users yet, so change formats, names and APIs directly; don't add
   compatibility layers for pre-release state. Applied migrations still stay immutable.
 - **When a rule can be checked automatically, the check is the authority.** Every check has a test
-  where a violating fixture makes it fail; a new check is proven red first.
-  [tools/checks/README.md](tools/checks/README.md)
+  where a violating fixture makes it fail; a new check is proven red first, and its PR names the
+  rule or incident it guards. AGENTS.md's line budget only goes down (`check:agent-docs-budget`). [tools/checks/README.md](tools/checks/README.md)
 
 ## Common commands
 

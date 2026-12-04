@@ -13,6 +13,31 @@ This skill covers what core owns: the plugin format as the SDK parsers and the k
 
 **The official marketplace** is a git marketplace, on by default (`marketplaces.official.enabled`; `marketplaces.official.url` defaults to `https://github.com/capybara-hq/plugins.git`). Offline deployments set it to `false`, and every test kernel config, the e2e stack and the docker smoke tests turn it off unless the test is about it (checked by `packages/kernel/test/offline-configs.test.ts`).
 
+## Rules from AGENTS.md
+
+AGENTS.md keeps one line per rule below and points here; this is the full text a change in this area must keep and a reviewer applies.
+
+- **Plugins and the catalog:** plugin tgz with `.capybara-plugin/plugin.json`; downloads always
+  verified against recorded integrity. Official bootstrap pins and marketplace imports and upgrades
+  require verified npm publish and workflow attestations against the bundled trust root by default. Only
+  a super admin can choose audited pin-only admission for the official marketplace. Bootstrap
+  startup checks the reviewed SHA-512; every admin-supplied URL goes through
+  `packages/kernel/src/net` (and a URL a person supplies to a plugin, an overridable config URL included, through `ctx.net`). A
+  platform item's scope (`all` / `optional` / `named`; an org admin may switch `all` off too,
+  only built-in items are fixed) decides where it
+  is on. Org uploads accept declarative packages only. A super admin imports packages with
+  extensions or browser client code as platform plugins. Install, upgrade and enable collect no input: every connector template that is on becomes a
+  connector in the org, one that needs an org credential or OAuth client waits as `needs_config`
+  (待配置) until an admin configures it on the connectors page; a `needs_config` connector is never
+  called. An org's plugin switch installs and uninstalls (the only org switch that uninstalls); a
+  component's switch, the extension's included, starts or stops that component only and keeps the
+  plugin installed. A platform item's skills, agent templates and connector templates are platform components, one version per
+  deployment, never copied into orgs; an org-owned item reaches another org only through the share
+  gate (`owner_org_id IS NULL OR shareable`). An agent template describes a whole agent: any member
+  creates a private copy from it (a missing connector becomes a pending entry, a setup request goes
+  to the org admins), org admins save agents as org templates; spec §15 of
+  `docs/superpowers/specs/2026-11-05-plugin-component-management-design.md`.
+
 ## Layout
 
 A plugin is a directory, packed into an npm-pack tgz:

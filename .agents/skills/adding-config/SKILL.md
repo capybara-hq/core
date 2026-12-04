@@ -7,6 +7,21 @@ description: 'Use when adding or changing a kernel config option (KernelConfigSc
 
 Kernel config has a single source of definition: `KernelConfigSchema` (Zod 4) in `packages/kernel/src/config/schema.ts`. An extension's deployment-level config is not added here; it goes in the extension manifest's `config.deployment` (see `.agents/skills/writing-extensions`): its fields are org-overridable by default, `platformOnly(schema)` (`x-platform-only`) marks a field or the whole schema platform-only, and there is no `config.org`.
 
+## Rules from AGENTS.md
+
+AGENTS.md keeps one line per rule below and points here; this is the full text a change in this area must keep and a reviewer applies.
+
+- **Config:** env prefix `CAPYBARA_`, nesting with `__`, env wins. Database URLs are secret and
+  non-hot. `db.url` is the runtime connection, `db.migrationUrl` is passed only to the one-shot
+  core migrator, and `db.extensionsUrl` is the shared extension login. Serving and administrative
+  processes with split roles verify the migration journal read-only before using the runtime URL.
+  Extension deployment config may
+  also live in PG (env > file / Nacos > PG > default); invalid extension config never fails startup.
+  Deployment fields are org-overridable by default; `platformOnly(schema)` (`x-platform-only`) marks
+  a field or the whole schema platform-only (hidden from orgs); there is no `config.org`: orgs
+  follow the platform until they save a copy of the overridable fields, and every org-bound
+  extension call carries the effective config for the org.
+
 ## Steps
 
 1. Add the field to `KernelConfigSchema`, **and give every field a `meta`**:

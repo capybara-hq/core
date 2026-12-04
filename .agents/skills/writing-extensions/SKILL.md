@@ -13,6 +13,47 @@ In core, extensions are exercised by `plugins/model-fake` and by the fake extens
 
 **The host inside the kernel's Nest application**: `ExtensionHost` (`packages/kernel/src/extensions/host.ts`) is an `@Injectable` provider of `ExtensionsModule`, one per application, like the other extension services (`ExtensionInstalls`, `ExtensionApprovals`, `ExtensionLifecycle`, `OrgExtensionConfigs`, `BootstrapService`, …; conventions in `.agents/skills/writing-kernel-api`). It builds each extension's `ctx` from injected kernel services: `KernelConfigService` for `ctx.config` and the time limits, the resolved extension identity for `ctx.db` on the extension's own schema, Redis for `kv` / `bus` / `queue`, `LockService` for `ctx.lock` (same keys), storage, secrets, `EmbedTokens`. What extensions provide is recorded in `ExtensionRegistry`, the shared provider other services (models, storage, sandbox, channels) read extension points from, so they never depend on the host. `KernelLifecycle` loads the extensions after the bootstrap step and before the role parts start, and stops them in the last stop phase (drain within `extensionHost.drainSeconds`). **Nothing Nest crosses into `ctx`**: no decorator, provider, `@Transactional` or `KernelDb` reaches an extension (it writes `ctx.db.transaction()` itself). Extension queues behind `ctx.queue` stay plain BullMQ queues on the extension's own names (the one exception to the kernel's `kc-queue` rule); like the kernel's own consumers, their workers run only on processes with the `worker` role (`define` only registers the queue elsewhere).
 
+## Rules from AGENTS.md
+
+AGENTS.md keeps one line per rule below and points here; this is the full text a change in this area must keep and a reviewer applies.
+
+- **Extensions:** exact SHA-512 bootstrap pins and verified official marketplace revisions run
+  in-process. Third-party code runs in the supervised Linux isolation tier with a dedicated database
+  login and private RPC. Approval is governance. Only the trusted tier can register policy hooks or
+  model providers. Failed isolation refuses activation. Lifecycle changes never restart. Migrations
+  expand during replica overlap and contract in a later release after old readers and writers are
+  fenced and queued work is drained or transferred. Split `ctx.db` pools authenticate directly as
+  the resolved extension login and are bounded per active instance, with its schema followed by
+  `public` in `search_path`. The host closes them with the instance. Never change roles on a shared
+  connection.
+  Bootstrap plugins are pinned in `packages/kernel/bootstrap.json`
+  (required ones are `builtin`; `builtin: true` entries are builtin but imported after the
+  extensions load and may fail without stopping the start; the required / builtin set is exactly
+  object-store-s3, skills-core and file-preview (`check:bootstrap`); the rest optional preinstalls,
+  off in every org until switched on unless the entry sets `scope: "all"`; a deployment may add
+  pinned entries through `bootstrap.extraManifest`, merged, never overriding);
+  `device-provider@1` is a `multi`, brokered, org-scoped point (several providers side by side; the
+  resolver refuses unknown point names); the dial-in channel is a kernel service on `ctx`
+  (`ctx.dialIn`, `ctx.devices`) for providers that declare `permissions.dialIn` and implement
+  `DeviceProvider.dialIn` (the kernel has no device location of its own; local devices are the
+  `device-local` plugin's), its long connections held only by the `gateway` role;
+  `ctx.triggers` emits events about an extension's subjects: an emitted event's cause and chain
+  depth are the kernel's, and an emit from a queue job carries a `causeOf` handle made in the tool
+  call; `trigger-source@1` is a `multi`, brokered, org-scoped point; `ctx.inbox` items are personal
+  and a plugin's links stay under `/p/<plugin>/`; a directed event runs only through the person's
+  acceptance rule (`auto`, `confirm`, `off`), never a person-made automation;
+  hooks observe or deny, never rewrite; every kernel model call fires `model.request`, an
+  extension's `ctx.models.embed` too (`purpose: "embedding"`, no conversation fields) and
+  `ctx.models.generateImage` (`purpose: "image"`), and policy hooks fail closed. An extension
+  call made for an org carries `config`, the effective config (platform deployment config plus
+  the org's copy of overridable fields: never an overridable platform secret, hidden secrets
+  stay); an overridable URL is fetched through `configUrlFetch` / `ctx.net` (`plugin-org-url-net`),
+  and an extension whose entries are not org-bound marks its config platform-only
+  (`plugin-config-unbound`); an org whose effective config is invalid gets no call
+  (`needsConfig`); the org tool policy applies to builtin, connector and extension tools and sub-agent dispatch. A setup check
+  (`ctx.setup.check`, declared in `permissions.setupChecks`) never writes and never returns a secret; it never gets an OAuth
+  client secret or a member's token.
+
 ## Hard constraints (read this first)
 
 | Rule | Check | Rule id |

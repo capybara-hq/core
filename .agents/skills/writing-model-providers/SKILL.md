@@ -9,6 +9,21 @@ This skill covers what core owns: the contract as the kernel calls it, capabilit
 
 **Writing a provider extension** (native SDKs, request / stream / error mapping, dialect presets, fixtures, live-API keys, model patches, the new-provider checklist) is in [writing-model-providers in capybara-hq/plugins](https://github.com/capybara-hq/plugins/tree/main/.agents/skills/writing-model-providers). The official providers are [`anthropic`](https://github.com/capybara-hq/plugins/tree/main/plugins/anthropic) (Messages API), [`openai`](https://github.com/capybara-hq/plugins/tree/main/plugins/openai) (Responses API) and [`openai-compatible`](https://github.com/capybara-hq/plugins/tree/main/plugins/openai-compatible) (Chat Completions + dialect presets; a bootstrap plugin every deployment installs). A change to the contract or to what the kernel sends them must keep them working: run their tests in capybara-hq/plugins against the changed SDK / testing packages.
 
+## Rules from AGENTS.md
+
+AGENTS.md keeps one line per rule below and points here; this is the full text a change in this area must keep and a reviewer applies.
+
+- **Model providers:** no retries inside the extension; media limits and placeholders are the
+  kernel's. A model has a kind (`ModelInfo.kind`, absent = `chat`); only `chat` (`stream`),
+  `embedding` (`embed`) and `image_generation` (`generateImage`) are callable, other kinds are
+  list-only. Models are enabled by default and disabled on demand by the platform and per org (the
+  kernel refuses a disabled model for agents, purposes and `ctx.models`); calls made for an org
+  carry `{ orgId, config }`. Extensions embed through `ctx.models.embed` (needs
+  `permissions.models`, an org where the extension is enabled; recorded in `model_usage`,
+  delivered by `usage.report` with purpose `embedding`; `generateImage` likewise, purpose
+  `image`). Capture the price and currency when writing `model_usage` or a conversation
+  `usage` event. Historical reports use these snapshots. Missing snapshots mean unknown cost.
+
 ## Contract: `model-provider@2`
 
 The types are in `@capybara-hq/plugin-sdk` (`packages/plugin-sdk/src/model.ts`). The extension manifest has `provides: [MODEL_PROVIDER_EXTENSION_POINT_V2]` (that is, `model-provider@2`), and `setup` calls `ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, provider)`:

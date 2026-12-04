@@ -88,6 +88,8 @@ Writing requirements beyond the checks:
 
 ## Annotations and default policy
 
+**Org tool policy scope** (AGENTS.md, Extensions rule): the org tool policy applies to builtin, connector and extension tools and sub-agent dispatch.
+
 `ToolSpec.annotations` (aligned with MCP): `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`, `requiresUserInteraction`.
 
 - Default policy: an extension / builtin tool that declares `defaultPolicy` uses it; otherwise it is derived from the annotations: `readOnlyHint: true` -> `allow`, everything else (including no annotations, and destructive) -> `ask` (`policyFromAnnotations`). A connector tool baseline comes from annotations or the connector template and is stored in `connector_tools.default_policy`. Admins set a separate organization ceiling per canonical tool key on Settings → Security.

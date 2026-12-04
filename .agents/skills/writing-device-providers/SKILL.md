@@ -21,6 +21,66 @@ Implementations:
   a socket proxy, an egress proxy container per instance) and [`device-e2b`](https://github.com/capybara-hq/plugins/tree/main/plugins/device-e2b) (E2B cloud or self-hosted)
   plugins in capybara-hq/plugins; their READMEs list every platform trade-off.
 
+## Rules from AGENTS.md
+
+AGENTS.md keeps one line per rule below and points here; this is the full text a change in this area must keep and a reviewer applies.
+
+- **Device access (`ctx.deviceAccess`):** only the conversation's owner on their own personal
+  device; a device service launch passes the command review as it runs and fails closed; a loopback
+  grant is per conversation and per port, owner-only, and expires with the conversation or after 24
+  hours. Viewer tickets are single use. Remote site actions use the owner's device and a declared
+  `permissions.deviceAccess.siteAccess` capability. The kernel binds a one-time approval to the
+  exact action, canonical origin and tool call. Explicit web approval may remember one action for
+  that origin and root conversation for up to 24 hours. Unattended runs never use these approvals
+  or grants. A viewer stream starts with the kernel's viewer context message (the
+  ticket's conversation and its root), never one from the panel; stream frames never pass through
+  Redis or PG; a deleted conversation is refused, and only the kernel's conversation-deleted
+  notice (owed in the deleting transaction, kept owed until the device's services ack it or the
+  restore window passes) reaches its device. Host services (`DeviceServiceSpec.host`, listed in
+  `permissions.deviceAccess.hostServices`) run unsandboxed, only for platform plugins (an
+  org-owned one is refused at import and at admission), only on the owner's own personal machine,
+  under the host gate (outside-sandbox work allowed for the device and project reach `machine`
+  under the platform and org caps: `host_gate_closed` otherwise) and
+  after the owner's on-machine consent to the exact files digest
+  (`capybara-device services allow <ext>.<service>`), never the command review; each new process
+  is audited `device.host_service.started`; only the host methods reach them (the ordinary
+  service path refuses host specs and names); a tool handler passes `{ call, deviceId }` and acts
+  for the conversation's owner (`not_owner` for anyone else), unattended runs included (they rest
+  on the consent); before a conversation exists a page action or query passes the kernel-issued
+  person handle (`DevicePersonScope`), never one built by the extension; where one runs is state
+  (`device_host_services`, intent first); switching the plugin off, the gate closing (a reach
+  cap below `machine`, outside-sandbox work off), the device's deletion, its person's removal
+  and their account's disabling owe its stop in the same transaction until the machine confirms
+  it, also after a reconnect (a sweep owes it again while the machine stays connected); only a
+  deleted device's stop is settled unconfirmed, because `capybara-device` stops every host
+  service on each terminal end (4003, 401, replaced, a new login, stop, drain, SIGTERM / SIGINT)
+  and keeps them only across a network loss; host services never get the conversation-deleted
+  notice.
+  [browser use spec](../../../docs/superpowers/specs/2026-11-23-browser-use-design.md),
+  [local agents spec](../../../docs/superpowers/specs/2026-12-01-local-agents-design.md)
+- **Sandboxes:** work happens in devices (one instance + a file system kept until the device is
+  deleted); a device is made on a chosen device provider (`device-provider@1`) and stays bound to
+  it for life, with no demotion: a provider that is not loaded or not on in the org makes the device
+  unavailable and changes nothing. The provider decides how operations are confined and reports it
+  (`report`); writes stay in the project and workspace (an operation scope names the project root
+  and write roots, reads are the provider's rule); the network (the open public internet, or an
+  allowlist) is one kernel setting per device under the org and platform ceilings, and every
+  provider enforces allowlists; private ranges, metadata and host services stay closed, except a loopback port granted to a device
+  service for one conversation (`loopback-port`, decided like an outside-sandbox escalation and
+  bounded by the device's outside-sandbox setting); minimal
+  environment. The org can narrow the platform's allowed permission profiles and project reach.
+  Restricted project reach also closes outside-sandbox and dependent loopback access. A profile
+  chooses who approves ordinary approvals addressed to the person (person, review model, nobody).
+  Fixed org asks require one-time human approval, and the profile never decides another role's
+  approval or secure input;
+  running outside the sandbox is a per-call escalation bounded by the device's outside-sandbox
+  setting; every command and every write outside the workspace passes the command review, a kernel
+  step that fails closed (a host service launch is admitted by the gate and the consent digest
+  instead, audited; a local agent's own commands are its own permission mode's); abort must kill
+  the command; locking, suspension, destruction and the per-provider sweeps are the kernel's;
+  suspension covers sandboxed work, not host services; never publish the socket proxy on a host
+  address.
+
 ## Contract: `device-provider@1` (`packages/plugin-sdk/src/device-provider.ts`)
 
 `device-provider@1` replaces `sandbox@2` with no overlap (no compatibility before 0.1.0): the extension-point resolver
