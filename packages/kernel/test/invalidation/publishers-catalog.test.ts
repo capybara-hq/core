@@ -14,6 +14,7 @@ import {
   importDeployedPlugin,
   MCP_TOKEN,
   type OrgEnv,
+  scopeQueueIdle,
   seedPlugin,
   settleScope,
   startOrgEnv,
@@ -23,12 +24,13 @@ import {
 import { accountsFor, kernelTransaction, orgKernelTransaction } from "../helpers/identity.js";
 import {
   expectHints,
+  expectHintsWithSentinel,
   expectNoHints,
   type HintWatch,
   mark,
   watchHints,
 } from "../helpers/me-stream.js";
-import { createOrg, PW, type Req, session } from "../helpers/runs.js";
+import { createOrg, PW, type Req, session, waitFor } from "../helpers/runs.js";
 import { makeZip } from "../skills/zip.js";
 
 /**
@@ -423,11 +425,17 @@ describe("org overrides and platform capability hints", () => {
       .values({ org_id: env.orgId, account_id: guestId, role: "guest" })
       .execute();
     const otherOrg = await createOrg(env.root, `Other ${randomUUID().slice(0, 6)}`);
+    await waitFor(() => scopeQueueIdle(env), 30_000, "scope sync from setup to settle");
     const mem = await watchHints(env.k, "mem", env.memId, env.orgId);
     const elsewhere = await watchHints(env.k, "root", env.rootId, otherOrg);
     const guest = await watchHints(env.k, guestLogin, guestId, env.orgId);
     open.push(mem, elsewhere, guest);
-    const steps: { method: "PATCH" | "PUT" | "POST"; url: string; payload: unknown }[] = [
+    const steps: {
+      method: "PATCH" | "PUT" | "POST";
+      url: string;
+      payload: unknown;
+      syncsOrg?: true;
+    }[] = [
       // a platform model disable, and back
       {
         method: "PATCH",
@@ -447,13 +455,27 @@ describe("org overrides and platform capability hints", () => {
       },
       // a platform extension disable, and back
       { method: "POST", url: `/api/v1/admin/extensions/${name}/disable`, payload: {} },
-      { method: "POST", url: `/api/v1/admin/extensions/${name}/enable`, payload: {} },
+      {
+        method: "POST",
+        url: `/api/v1/admin/extensions/${name}/enable`,
+        payload: {},
+        syncsOrg: true,
+      },
     ];
-    for (const step of steps) {
+    for (const { syncsOrg, ...step } of steps) {
       const r = await env.root(step as Parameters<Req>[0]);
       expect(r.statusCode, `${step.url}: ${r.body}`).toBe(200);
-      await expectHints(mem, ["capabilities"]);
-      await expectHints(elsewhere, ["capabilities"]);
+      // Re-enabling also settles the installed plugin's scope in the original org, which sends
+      // its own org-caps hint. Wait for the worker to publish it before sending the sentinel.
+      if (syncsOrg)
+        await waitFor(() => scopeQueueIdle(env), 30_000, "re-enable scope sync to settle");
+      await expectHintsWithSentinel(
+        env.k,
+        mem,
+        syncsOrg ? ["capabilities", "capabilities"] : ["capabilities"],
+        "inbox",
+      );
+      await expectHintsWithSentinel(env.k, elsewhere, ["capabilities"], "inbox");
     }
     await expectNoHints(env.k, guest, "inbox");
   });
