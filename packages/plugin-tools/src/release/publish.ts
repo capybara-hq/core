@@ -306,6 +306,7 @@ export async function runPublish(
   await mkdir(pluginsOut, { recursive: true });
   await mkdir(packagesOut, { recursive: true });
   const done: string[] = [];
+  const failures: string[] = [];
   const sums: string[] = [];
   const integrity: { name: string; version: string; file: string; integrity: string }[] = [];
   // Every plugin is packed and checked against the marketplace before anything is published, so a
@@ -348,8 +349,18 @@ export async function runPublish(
     const args = ["publish", file, "--access", "public", "--tag", step.tag];
     if (opts.provenance) args.push("--provenance");
     if (opts.dryRun) args.push("--dry-run");
-    await exec("npm", args, root);
-    done.push(`${step.name}@${step.version}`);
+    const release = `${step.name}@${step.version}`;
+    try {
+      await exec("npm", args, root);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      const firstPublish =
+        opts.provenance && !opts.dryRun && published.get(step.name)?.length === 0;
+      const hint = firstPublish ? "first publish must be bootstrapped manually (see docs). " : "";
+      failures.push(`${release}: ${hint}${reason}`);
+      continue;
+    }
+    done.push(release);
     opts.onPublished?.(done.length);
     if (step.kind === "plugin-tgz") {
       const bytes = await readFile(file);
@@ -366,6 +377,13 @@ export async function runPublish(
         `${JSON.stringify(integrity, null, 2)}\n`,
       );
     }
+  }
+  if (failures.length > 0) {
+    const verb = opts.dryRun ? "would publish" : "published";
+    throw new Error(
+      `${verb} ${done.length}, failed ${failures.length}, skipped ${skipped.length} (already published)\n` +
+        failures.map((failure) => `- ${failure}`).join("\n"),
+    );
   }
   return { published: done, skipped };
 }

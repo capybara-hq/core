@@ -33,6 +33,25 @@ The 2026-12-03 decision keeps npm releases automatic on protected `main`, with G
 and provenance on every official package. When a second maintainer exists, require two reviewers
 on official code and Version Packages PRs in both repositories.
 
+## Bootstrap a new npm package
+
+A brand-new package needs an interactive first publish before npm can authorize the Release
+workflow as its trusted publisher. From a maintainer's authenticated npm session, publish a
+minimal public `0.0.1-stage` placeholder under the `stage` dist-tag. The placeholder must use
+the new package's exact name and the publishing repository in its package metadata. Keep
+`latest` and `next` for real releases. Maintainers with the operations checkout can run
+`~/capybara-ops/npm-bootstrap-package.sh <package-suffix> core` for a core package or pass
+`plugins` for an official plugin.
+
+Enable npm publish on the trusted publisher binding for the repository's `release.yml`.
+Run Release on `main` with `dry_run: false` to publish the reviewed package. Verify the
+new version's provenance and publish attestations. The [npm trusted publishing
+docs](https://docs.npmjs.com/trusted-publishers/) describe the enrollment settings.
+
+If an individual npm publish fails, Release continues through the other planned package
+publishes and fails with a summary at the end. Re-running Release skips versions already
+published. The marketplace integrity check still runs before any plugin publishes.
+
 ## Prerequisites (once, before the first release)
 
 npm:
