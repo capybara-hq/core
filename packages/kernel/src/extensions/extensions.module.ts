@@ -17,6 +17,7 @@ import { EmbedTokensModule } from "../ui/embed-token.js";
 import { ExtensionAdminOps } from "./admin-ops.js";
 import { ExtensionAdmin } from "./admin-view.js";
 import { BootstrapService } from "./bootstrap.js";
+import { BootstrapReviewService } from "./bootstrap-review.js";
 import { ExtensionDeploymentConfigService } from "./deployment-config.js";
 import { ExtensionDisplayNames } from "./display-name.js";
 import { ExtensionHost } from "./host.js";
@@ -100,6 +101,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     OrgOverrides,
     ExtensionPointDefaults,
     BootstrapService,
+    BootstrapReviewService,
     ExtensionAvailability,
   ],
   exports: [
@@ -125,6 +127,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     OrgOverrides,
     ExtensionPointDefaults,
     BootstrapService,
+    BootstrapReviewService,
     ExtensionAvailability,
     SingleProviderGuard,
   ],

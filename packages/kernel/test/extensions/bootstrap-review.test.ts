@@ -1,0 +1,413 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
+import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { KernelConfig } from "../../src/config/schema.js";
+import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
+import { migrate } from "../../src/db/migrator.js";
+import { createDb } from "../../src/db/pool.js";
+import { ExtensionBlobs } from "../../src/extensions/blobs.js";
+import {
+  BootstrapReviewError,
+  BootstrapReviewService,
+} from "../../src/extensions/bootstrap-review.js";
+import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
+import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { XactLock } from "../../src/infra/database/xact-lock.js";
+import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { createLogger } from "../../src/log.js";
+import { truncateTables } from "../helpers/db.js";
+import { bootstrapFixture, pluginTgz } from "../helpers/plugin-packages.js";
+import { buildKernel, runConfig, type TestKernel } from "../helpers/runs.js";
+
+/**
+ * `capybara bootstrap review | approve` and the shadow start gate (plan task 1.3c): offline
+ * approval from the bootstrap directory, a stale hash refused, the `bootstrap.approvedReviews`
+ * preseed audited as operator (config), `autoApprove` granting with source auto, and a start gate
+ * that reports a missing required approval without ever refusing the start.
+ */
+
+let pgc: TestContainer;
+let rd: TestContainer;
+let db: KernelSchemaDb;
+let destroyDb: () => Promise<void>;
+let extensionsDir: string;
+let fx: { dir: string; manifest: BootstrapManifest; cleanup(): Promise<void> };
+const kernels: TestKernel[] = [];
+
+async function boot(
+  overrides: Record<string, unknown> = {},
+): Promise<{ k: TestKernel; logs: Record<string, unknown>[] }> {
+  const logs: Record<string, unknown>[] = [];
+  const config: KernelConfig = runConfig(
+    { pg: pgc.url, redis: rd.url },
+    {
+      roles: ["api", "worker"],
+      extensionHost: { dir: extensionsDir },
+      extensionPermissions: { autoApprove: false },
+      log: { level: "info" },
+      ...overrides,
+    },
+  );
+  const k = await buildKernel(config, {
+    env: {},
+    logger: createLogger("info", { write: (line) => logs.push(JSON.parse(line)) }),
+    bootstrap: { dir: fx.dir },
+    bootstrapManifest: fx.manifest,
+  });
+  kernels.push(k);
+  // The shadow gate never refuses: a required pin without a grant still starts
+  await k.start();
+  return { k, logs };
+}
+
+const review = (k: TestKernel) => {
+  const service = k.app.get(BootstrapReviewService);
+  return asPlatform("test reviews the bootstrap batch", async () => {
+    // No network: the package store and the offline directory only
+    const inputs = await service.collect({
+      manifest: fx.manifest,
+      dir: fx.dir,
+      network: false,
+      declared: false,
+    });
+    return { service, inputs, review: await service.review(inputs) };
+  });
+};
+
+const grants = () =>
+  db
+    .selectFrom("extension_revision_grants")
+    .select(["plugin", "version", "source", "authority", "state", "approval_scope"])
+    .orderBy("plugin")
+    .execute();
+const approvals = () =>
+  db
+    .selectFrom("audit_events")
+    .select(["target", "detail"])
+    .where("action", "=", "extension.permissions_approved")
+    .where(({ eb, ref }) => eb(ref("detail", "->>").key("batchHash" as never), "is not", null))
+    .orderBy("id")
+    .execute();
+const gateLogs = (logs: Record<string, unknown>[]) =>
+  logs.filter((l) => String(l.msg).startsWith("missing required approval"));
+
+beforeAll(async () => {
+  [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  await migrate(pgc.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+  const raw = createDb(pgc.url, 3);
+  db = kernelDb(raw);
+  destroyDb = () => raw.destroy();
+  extensionsDir = await mkdtemp(join(tmpdir(), "kernel-bootstrap-review-ext-"));
+  fx = await bootstrapFixture([
+    {
+      bytes: await pluginTgz({ manifest: { name: "rv-alpha", version: "1.0.0" }, extension: {} }),
+      required: true,
+    },
+    {
+      bytes: await pluginTgz({ manifest: { name: "rv-beta", version: "1.0.0" }, extension: {} }),
+      required: false,
+    },
+  ]);
+});
+afterAll(async () => {
+  while (kernels.length > 0) await kernels.pop()?.close();
+  await fx?.cleanup();
+  await destroyDb?.();
+  await rm(extensionsDir, { recursive: true, force: true });
+  await Promise.all([pgc?.stop(), rd?.stop()]);
+});
+beforeEach(async () => {
+  while (kernels.length > 0) await kernels.pop()?.close();
+  await truncateTables(
+    db,
+    "capybara.extension_revision_grant_orgs, capybara.extension_revision_grants, capybara.bootstrap_runs, capybara.bootstrap_run_started, capybara.catalog_files, capybara.extension_replica_status, capybara.extension_installs, capybara.extension_blobs, capybara.extension_packages, capybara.extension_permission_snapshots, capybara.extension_name_owners, capybara.component_org_switches, capybara.extension_catalog_sources, capybara.catalog_item_versions, capybara.catalog_items, capybara.plugin_import_staging, capybara.audit_events",
+  );
+});
+
+describe("bootstrap review and approve", () => {
+  it("starts with a missing required approval, logged with the hash and the command (shadow)", async () => {
+    const { k, logs } = await boot();
+    const { review: r } = await review(k);
+    expect(r.complete).toBe(true);
+    expect(r.entries.map((e) => [e.name, e.status, e.required])).toEqual([
+      ["rv-alpha", "approvable", true],
+      ["rv-beta", "approvable", false],
+    ]);
+    const [gate] = gateLogs(logs);
+    expect(gate).toMatchObject({
+      level: "warn",
+      missingRequired: ["rv-alpha@1.0.0"],
+      hash: r.hash,
+      command: `capybara bootstrap approve --review-hash ${r.hash}`,
+    });
+    expect(k.port).toBeDefined();
+    expect(await grants()).toEqual([]);
+  });
+
+  it("refuses a stale hash and grants nothing", async () => {
+    const { k } = await boot();
+    const { service, inputs } = await review(k);
+    const stale = `bootstrap:v1:${"0".repeat(64)}`;
+    await expect(
+      asPlatform("test approves", () => service.approve(inputs, stale, "cli")),
+    ).rejects.toSatisfy((e) => e instanceof BootstrapReviewError && e.code === "stale");
+    expect(await grants()).toEqual([]);
+    expect(await approvals()).toEqual([]);
+  });
+
+  it("approves offline from the bootstrap directory in one batch, audited as operator", async () => {
+    const { k } = await boot();
+    const { service, inputs, review: r } = await review(k);
+    const done = await asPlatform("test approves", () => service.approve(inputs, r.hash, "cli"));
+    expect(done.granted.map((g) => g.name)).toEqual(["rv-alpha", "rv-beta"]);
+    expect(await grants()).toEqual([
+      {
+        plugin: "rv-alpha",
+        version: "1.0.0",
+        source: "operator_cli",
+        authority: "operator",
+        state: "approved",
+        approval_scope: "all",
+      },
+      {
+        plugin: "rv-beta",
+        version: "1.0.0",
+        source: "operator_cli",
+        authority: "operator",
+        state: "approved",
+        approval_scope: "optional",
+      },
+    ]);
+    const audited = await approvals();
+    expect(audited.map((a) => [a.target, (a.detail as Record<string, unknown>).actor])).toEqual([
+      ["rv-alpha", "operator (cli)"],
+      ["rv-beta", "operator (cli)"],
+    ]);
+    // Granting does not change the batch: the same hash approves again, granting nothing new
+    const again = await review(k);
+    expect(again.review.hash).toBe(r.hash);
+    expect(again.review.entries.every((e) => e.status === "granted")).toBe(true);
+    const twice = await asPlatform("test approves", () =>
+      service.approve(again.inputs, r.hash, "cli"),
+    );
+    expect(twice.granted).toEqual([]);
+    expect(await approvals()).toHaveLength(2);
+    // ... and the start gate is clear
+    expect((await service.gate(again.review)).missingRequired).toEqual([]);
+  });
+
+  it("applies a matching preseed at start, audited as operator (config)", async () => {
+    const first = await boot();
+    const { review: r } = await review(first.k);
+    await first.k.close();
+    const { logs } = await boot({ bootstrap: { approvedReviews: [r.hash] } });
+    expect((await grants()).map((g) => [g.plugin, g.source, g.authority])).toEqual([
+      ["rv-alpha", "operator_config", "operator"],
+      ["rv-beta", "operator_config", "operator"],
+    ]);
+    const audited = await approvals();
+    expect(audited).toHaveLength(2);
+    expect(audited[0]?.detail).toMatchObject({
+      actor: "operator (config)",
+      source: "operator_config",
+      batchHash: r.hash,
+    });
+    expect(gateLogs(logs)).toEqual([]);
+  });
+
+  it("ignores a stale preseed: nothing is granted and the gate names the command", async () => {
+    const stale = `bootstrap:v1:${"f".repeat(64)}`;
+    const { k, logs } = await boot({ bootstrap: { approvedReviews: [stale] } });
+    expect(await grants()).toEqual([]);
+    const { review: r } = await review(k);
+    expect(gateLogs(logs)[0]).toMatchObject({
+      command: `capybara bootstrap approve --review-hash ${r.hash}`,
+    });
+    // a dedicated warning names the current hash and the command
+    expect(logs.find((l) => String(l.msg).includes("the preseed is stale"))).toMatchObject({
+      level: "warn",
+      preseeded: [stale],
+      hash: r.hash,
+      command: `capybara bootstrap approve --review-hash ${r.hash}`,
+    });
+  });
+
+  it("never trusts the package store's sha512 column: the bytes must hash to the pin", async () => {
+    const { k } = await boot();
+    const { review: r } = await review(k);
+    const alpha = r.entries.find((e) => e.name === "rv-alpha");
+    const beta = r.entries.find((e) => e.name === "rv-beta");
+    // rv-beta's stored package now claims rv-alpha's digest; rv-alpha's own row no longer does
+    await db
+      .updateTable("extension_packages")
+      .set({ sha512: "0".repeat(128) })
+      .where("name", "=", "rv-alpha")
+      .execute();
+    await db
+      .updateTable("extension_packages")
+      .set({ sha512: alpha?.sha512 as string })
+      .where("name", "=", "rv-beta")
+      .execute();
+    const service = k.app.get(BootstrapReviewService);
+    const inputs = await asPlatform("test reviews", () =>
+      service.collect({ manifest: fx.manifest, network: false, declared: false }),
+    );
+    expect(inputs.find((i) => i.name === "rv-alpha")?.artifact.kind).toBe("unavailable");
+    expect(beta).toBeDefined();
+  });
+
+  it("autoApprove grants the batch at start with source auto and a banner", async () => {
+    const { logs } = await boot({ extensionPermissions: { autoApprove: true } });
+    expect((await grants()).map((g) => [g.plugin, g.source, g.authority])).toEqual([
+      ["rv-alpha", "auto", "auto"],
+      ["rv-beta", "auto", "auto"],
+    ]);
+    const banner = logs.find((l) => String(l.msg).includes("autoApprove is ON: these revisions"));
+    expect(banner).toMatchObject({ level: "warn" });
+    expect(String((banner?.granted as string[] | undefined)?.[0])).toMatch(/^rv-alpha@1\.0\.0/);
+    expect(gateLogs(logs)).toEqual([]);
+  });
+});
+
+describe("revocation, offline archives and config-declared extensions", () => {
+  it("makes a hash taken before a revocation stale; only a new CLI review reopens it", async () => {
+    const { k } = await boot();
+    const { service, inputs, review: r } = await review(k);
+    await asPlatform("test approves", () => service.approve(inputs, r.hash, "cli"));
+    const alpha = (await review(k)).review.entries.find((e) => e.name === "rv-alpha");
+    await asPlatform("test revokes", () =>
+      k.app
+        .get(ExtensionRevisionGrants)
+        .revoke({ plugin: "rv-alpha", version: "1.0.0", sha512: alpha?.sha512 as string }, null),
+    );
+    await expect(
+      asPlatform("test approves", () => service.approve(inputs, r.hash, "cli")),
+    ).rejects.toSatisfy((e) => e instanceof BootstrapReviewError && e.code === "stale");
+    const after = await review(k);
+    expect(after.review.entries.find((e) => e.name === "rv-alpha")?.status).toBe("revoked");
+    // a preseed of the new hash never revives it
+    const preseed = await asPlatform("test approves", () =>
+      service.approve(after.inputs, after.review.hash, "config"),
+    );
+    expect(preseed.granted).toEqual([]);
+    expect(preseed.skipped.map((x) => [x.name, x.reason])).toEqual([
+      ["rv-alpha", expect.stringMatching(/only `capybara bootstrap approve --review-hash`/)],
+    ]);
+    // the operator's review of the new hash does: a new generation
+    const cli = await asPlatform("test approves", () =>
+      service.approve(after.inputs, after.review.hash, "cli"),
+    );
+    expect(cli.granted).toEqual([{ name: "rv-alpha", version: "1.0.0", generation: 2 }]);
+  });
+
+  it("reads a pin from the offline directory, and refuses to approve an incomplete review", async () => {
+    const { k } = await boot();
+    const other = await bootstrapFixture([
+      {
+        bytes: await pluginTgz({ manifest: { name: "rv-gamma", version: "1.0.0" }, extension: {} }),
+        required: true,
+      },
+    ]);
+    try {
+      const service = k.app.get(BootstrapReviewService);
+      const offline = await asPlatform("test reviews", async () => {
+        const inputs = await service.collect({
+          manifest: other.manifest,
+          dir: other.dir,
+          network: false,
+          declared: false,
+        });
+        return { inputs, review: await service.review(inputs) };
+      });
+      expect(offline.review.entries.map((e) => [e.name, e.status])).toEqual([
+        ["rv-gamma", "approvable"],
+      ]);
+      const missing = await asPlatform("test reviews", async () => {
+        const inputs = await service.collect({
+          manifest: other.manifest,
+          network: false,
+          declared: false,
+        });
+        return { inputs, review: await service.review(inputs) };
+      });
+      expect(missing.review.complete).toBe(false);
+      expect(missing.review.hash).not.toBe(offline.review.hash);
+      expect((await service.gate(missing.review)).command).toBe("capybara bootstrap review");
+      await expect(
+        asPlatform("test approves", () =>
+          service.approve(missing.inputs, missing.review.hash, "cli"),
+        ),
+      ).rejects.toSatisfy((e) => e instanceof BootstrapReviewError && e.code === "incomplete");
+    } finally {
+      await other.cleanup();
+    }
+  });
+
+  it("reviews a config-declared archive by its sha512 and gates it like a required revision", async () => {
+    const { k } = await boot();
+    const tgz = await pluginTgz({
+      manifest: { name: "rv-declared", version: "2.0.0" },
+      extension: {},
+    });
+    const archive = join(extensionsDir, "rv-declared-2.0.0.tgz");
+    await writeFile(archive, tgz);
+    const real = k.app.get(KernelConfigService);
+    let extraSpecs: string[] = [];
+    const service = new BootstrapReviewService(
+      k.app.get(KernelDb),
+      k.app.get(TransactionHost),
+      k.app.get(XactLock),
+      k.app.get(ExtensionRevisionGrants),
+      k.app.get(ExtensionRevisionApprovals),
+      k.app.get(ExtensionBlobs),
+      {
+        get: () => ({ ...real.get(), extensions: [archive, ...extraSpecs] }),
+      } as unknown as KernelConfigService,
+      createLogger("error"),
+    );
+    const run = () =>
+      asPlatform("test reviews", async () => {
+        const inputs = await service.collect({ network: false, declared: true });
+        return { inputs, review: await service.review(inputs) };
+      });
+    const before = await run();
+    expect(before.review.entries).toMatchObject([
+      {
+        name: "rv-declared",
+        version: "2.0.0",
+        origin: "config",
+        scope: "all",
+        status: "approvable",
+        sha512: createHash("sha512").update(tgz).digest("hex"),
+      },
+    ]);
+    expect((await service.gate(before.review)).missingRequired).toContain("rv-declared@2.0.0");
+    await asPlatform("test approves", () =>
+      service.approve(before.inputs, before.review.hash, "cli"),
+    );
+    const after = await run();
+    expect(after.review.entries[0]?.status).toBe("granted");
+    expect((await service.gate(after.review)).missingRequired).not.toContain("rv-declared@2.0.0");
+    // an archive that cannot be read stays in the batch: the review is incomplete and gated
+    const missing = join(extensionsDir, "missing-1.0.0.tgz");
+    extraSpecs = [missing];
+    const broken = await run();
+    expect(broken.review.complete).toBe(false);
+    expect(broken.review.entries[1]).toMatchObject({
+      name: missing,
+      origin: "config",
+      status: "unavailable",
+    });
+    const gate = await service.gate(broken.review);
+    expect(gate.missingRequired).toContain(`${missing}@?`);
+    expect(gate.command).toBe("capybara bootstrap review");
+  });
+});

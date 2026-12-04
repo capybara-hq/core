@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
@@ -12,6 +13,11 @@ export interface ConfiguredExtensionPackage {
   readonly archiveUrl: string;
   readonly review: ExtensionPackage;
   readonly maxBytes: number;
+  /**
+   * The lowercase hex sha512 of the captured archive: the digest its revision grants are keyed by
+   * (the bootstrap review and start gate resolve them, plan task 1.3c).
+   */
+  readonly sha512: string;
   /** A copy of the captured archive. Writes to the copy cannot change the reviewed package. */
   bytes(): Uint8Array;
 }
@@ -73,6 +79,7 @@ export async function readConfiguredExtensionPackage(
     archiveUrl: pathToFileURL(path).href,
     review,
     maxBytes,
+    sha512: createHash("sha512").update(bytes).digest("hex"),
     bytes: () => Uint8Array.from(bytes),
   });
 }

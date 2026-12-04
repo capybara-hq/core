@@ -204,6 +204,7 @@ export {
   packFixture,
 } from "./fixtures.js";
 export {
+  approveBootstrapReview,
   cardRecorded,
   cookieRequest,
   createAgent,
@@ -213,6 +214,7 @@ export {
   enableModelProviders,
   enableOrgExtension,
   eventsOf,
+  grantPackageRevision,
   joinOrg,
   type KernelApp,
   type KernelRequest,

@@ -169,9 +169,53 @@ async function pinOnlyTier(
 }
 
 /**
+ * An extra-manifest npm pin (#1371, a distribution's Google sign-in) follows the marketplace
+ * activation path: reviewed under the same contract (`capybara bootstrap review`), it runs in
+ * process only under the live human-reviewed grant of its exact revision covering server full
+ * access (`capybara bootstrap approve`, a preseed), its bytes checked against the pinned sha512;
+ * otherwise it stays isolated. The grant is read from PostgreSQL, so activation stays offline. A
+ * failed read is a {@link GrantReadError}, never a refusal. Placed at admission only: a serving
+ * pin keeps its tier until task 1.5a enforces moves ({@link keepsServingAdmission}); a host reason
+ * retired by task 1.3b's retirement is gone from {@link effectiveRealms}.
+ */
+async function extraPinTier(
+  extension: DesiredExtension,
+  pin: { name: string; version: string; integrity: string },
+  grants: ReviewedGrants,
+  blobs: Pick<ExtensionBlobs, "get">,
+  verifyBytes: boolean,
+): Promise<ExtensionTier> {
+  const sha512 = sha512HexOfIntegrity(pin.integrity);
+  if (sha512 === undefined) return "refused";
+  const revision = { plugin: pin.name, version: pin.version, sha512 };
+  let grant: RevisionGrant | undefined;
+  try {
+    grant = await grants.reviewedGrant(revision);
+  } catch (err) {
+    throw new GrantReadError(err);
+  }
+  if (
+    !grant ||
+    !isLive(grant.state) ||
+    grant.revision.plugin !== revision.plugin ||
+    grant.revision.version !== revision.version ||
+    grant.revision.sha512 !== revision.sha512 ||
+    !HUMAN_SOURCES.has(grant.source) ||
+    !effectiveRealms(grant).server
+  ) {
+    return "isolated";
+  }
+  if (verifyBytes && integrityOf(await blobs.get(extension.sha256)) !== pin.integrity) {
+    return "refused";
+  }
+  return "trusted";
+}
+
+/**
  * Source, reviewed package revision and integrity jointly determine admission, never the plugin
  * name. `pinOnly` (absent in the CLI) admits a proofless official revision a human reviewed under
- * pin-only (see {@link PinOnlyAdmission}).
+ * pin-only (see {@link PinOnlyAdmission}); `extraPins` places an extra-manifest npm pin under its
+ * reviewed full-access grant ({@link extraPinTier}).
  */
 export async function installedExtensionTier(
   extension: DesiredExtension,
@@ -179,6 +223,8 @@ export async function installedExtensionTier(
   blobs: Pick<ExtensionBlobs, "get">,
   verifyBytes: boolean,
   pinOnly?: PinOnlyAdmission,
+  /** The grant lookup an extra-manifest npm pin is placed by (#1371); absent: it stays isolated. */
+  extraPins?: ReviewedGrants,
 ): Promise<ExtensionTier> {
   if (extension.source === "bootstrap") {
     const manifest = await builtin();
@@ -192,6 +238,10 @@ export async function installedExtensionTier(
       return integrityOf(await blobs.get(extension.sha256)) === pin.integrity
         ? "trusted"
         : "refused";
+    }
+    const extraPin = manifest.plugins.find((entry) => entry.name === extension.name);
+    if (extraPins && extraPin?.source === "npm" && extraPin.version === extension.version) {
+      return extraPinTier(extension, extraPin, extraPins, blobs, verifyBytes);
     }
     return "isolated";
   }
@@ -407,13 +457,16 @@ export function isolatedSectionGrant(
  *   grant); kept until enforcing, when 1.3e's afterRevocation moves or refuses it.
  * - `browser_grant`: the browser realm beside an isolated server is no longer covered; kept in the
  *   same tier until enforcing.
+ * - `extra_pin_grant`: a bootstrap-source revision (an extra-manifest pin placed by its grant,
+ *   #1371) whose grant changed (revoked, a host reason retired); kept until enforcing. A built-in
+ *   pin's placement depends only on its exact revision, so keeping it changes nothing.
  * - `grant_read_failed`: the grant could not be read; always kept (a read error is no refusal).
  */
 export function keepsServingAdmission(input: {
   serving: ExtensionTier | undefined;
   tier?: ExtensionTier;
   enforced: boolean;
-  cause: "pin_only_grant" | "browser_grant" | "grant_read_failed";
+  cause: "pin_only_grant" | "extra_pin_grant" | "browser_grant" | "grant_read_failed";
 }): boolean {
   const { serving, enforced } = input;
   if (serving === undefined || serving === "refused") return false;
@@ -421,6 +474,7 @@ export function keepsServingAdmission(input: {
     case "grant_read_failed":
       return true;
     case "pin_only_grant":
+    case "extra_pin_grant":
       return !enforced;
     case "browser_grant":
       return !enforced && serving === input.tier;

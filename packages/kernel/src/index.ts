@@ -32,6 +32,11 @@ export {
 } from "./catalog/provenance.js";
 export { gatewayReplicasKey } from "./channels/supervisor.js";
 export {
+  autoApproveRefusal,
+  isOfficialImage,
+  OFFICIAL_IMAGE_MARKER,
+} from "./config/auto-approve.js";
+export {
   CAPACITY_PRESETS,
   type CapacityConfig,
   type CapacityPreset,
@@ -146,6 +151,20 @@ export {
   readBootstrapGitPlugin,
   resolveBootstrapPackages,
 } from "./extensions/bootstrap-packages.js";
+export {
+  type ApprovalVia,
+  type BootstrapApproval,
+  type BootstrapEntryStatus,
+  type BootstrapReview,
+  type BootstrapReviewEntry,
+  BootstrapReviewError,
+  BootstrapReviewService,
+  type BootstrapRevisionInput,
+  type BootstrapStartGate,
+  bootstrapBatchHash,
+  bootstrapRevisionDisplay,
+  integrityHex,
+} from "./extensions/bootstrap-review.js";
 export { type ExtensionCli, openExtensionCli } from "./extensions/cli.js";
 export {
   DEPLOYMENT_SECRETS_ORG,
@@ -263,6 +282,14 @@ export {
   reviewDisplay,
   revisionReviewHash,
 } from "./extensions/review-hash.js";
+export {
+  type ApprovalScope,
+  ExtensionRevisionGrants,
+  type NewRevisionGrant,
+  type PurposeRow,
+  type RevisionGrant,
+  type RevisionIdentity,
+} from "./extensions/revision-grants.js";
 export {
   type ExtensionLoadStatus,
   type ExtensionSource,
