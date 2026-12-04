@@ -9,11 +9,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
  * A changed epoch makes every cached grant stale; a replica that cannot read the epoch stops
  * trusting its cache after `maxAgeMs` and fences in-flight isolated work at the revocation bound.
  *
- * Worst case for a revocation committed just after a read started at `t`: the next read starts at
- * `t + pollMs` and settles within `maxAgeMs - pollMs` (the read timeout), so the change is seen by
- * `t + maxAgeMs`; in-flight work not revalidated at the new epoch is fenced
- * `REVOCATION_BOUND_MS - maxAgeMs` later ({@link GrantEpochOptions.onSettleDeadline}), which is
- * `t + 5 s`. If no read succeeds, the expiry timer fences everything at `t + 5 s` too.
+ * Bounds for a revocation that commits after the start `t` of the last read that saw the old epoch
+ * (that read's snapshot predates the commit):
+ * - admissions: a cached grant is trusted only until `t + maxAgeMs`, below the 5 s bound;
+ * - in-flight work: when a later read sees the change, work not revalidated at the new epoch is
+ *   fenced at `t + 5 s` ({@link GrantEpochOptions.onSettleDeadline}), at once if that time has
+ *   passed, however slow the reads in between were;
+ * - no successful read: the expiry timer fences everything at `t + 5 s` as well.
  *
  * Why a plain per-replica timer and not `@LockedInterval`: a locked interval runs once per tick
  * across all replicas, on a worker, but the epoch guards each replica's own in-memory cache, so
@@ -35,8 +37,8 @@ export interface GrantEpochOptions {
   /** Called after a read that observed a different epoch than the previous successful read. */
   onChange: (epoch: string) => void;
   /**
-   * Called `REVOCATION_BOUND_MS - maxAgeMs` after a change was observed: in-flight work that has
-   * not been revalidated at the new epoch by then must be fenced.
+   * Called after a change was observed, at the revocation bound counted from the start of the last
+   * read that saw the old epoch: in-flight work not revalidated at the new epoch must be fenced.
    */
   onSettleDeadline: () => void;
   /** Called once when no read has succeeded for {@link REVOCATION_BOUND_MS}. */
@@ -124,6 +126,7 @@ export class GrantEpoch {
       return undefined;
     }
     const previous = this.epoch;
+    const previousReadAt = this.readAt;
     this.epoch = epoch;
     if (startedAt > this.readAt) {
       this.readAt = startedAt;
@@ -131,7 +134,7 @@ export class GrantEpoch {
     }
     if (previous !== undefined && previous !== epoch) {
       this.options.onChange(epoch);
-      this.armSettleDeadline();
+      this.armSettleDeadline(previousReadAt);
     }
     return this.fresh();
   }
@@ -155,12 +158,14 @@ export class GrantEpoch {
     }, delay);
   }
 
-  private armSettleDeadline(): void {
+  /** `oldEpochReadAt`: start of the last read that saw the old epoch, before the commit. */
+  private armSettleDeadline(oldEpochReadAt: number): void {
     if (!this.running) return;
+    const delay = Math.max(0, oldEpochReadAt + REVOCATION_BOUND_MS - this.now());
     const timer = this.timer(() => {
       this.settleTimers.delete(timer);
       this.options.onSettleDeadline();
-    }, REVOCATION_BOUND_MS - this.options.maxAgeMs);
+    }, delay);
     this.settleTimers.add(timer);
   }
 

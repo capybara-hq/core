@@ -71,7 +71,7 @@ it("gives up on a read that never settles after maxAge minus the poll interval",
   expect(onFault).toHaveBeenCalledOnce();
 });
 
-it("reports a changed epoch and arms the settle deadline at the bound minus maxAge", async () => {
+it("reports a changed epoch and arms the settle deadline 5 s after the last old-epoch read", async () => {
   const { epoch, onChange, onSettleDeadline } = epochOf(["7", "7", "8"]);
   epoch.start();
   await vi.advanceTimersByTimeAsync(0);
@@ -79,10 +79,43 @@ it("reports a changed epoch and arms the settle deadline at the bound minus maxA
   expect(onChange).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1_000);
   expect(onChange).toHaveBeenCalledExactlyOnceWith("8");
-  await vi.advanceTimersByTimeAsync(REVOCATION_BOUND_MS - 3_000 - 1);
+  // The last read that saw "7" started at 1 s: the deadline is 6 s.
+  await vi.advanceTimersByTimeAsync(3_999);
   expect(onSettleDeadline).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   expect(onSettleDeadline).toHaveBeenCalledOnce();
+  epoch.stop();
+});
+
+it("keeps the settle deadline within 5 s of the commit when reads are slow", async () => {
+  // Each read takes just under the 2 s timeout: ticks in between reuse the read in flight.
+  const values = ["7", "7", "8"];
+  const read = vi.fn(
+    () =>
+      new Promise<string>((resolve) => {
+        const value = values.length > 1 ? values.shift() : values[0];
+        setTimeout(() => resolve(value ?? "8"), 1_999);
+      }),
+  );
+  const onSettleDeadline = vi.fn();
+  const onChange = vi.fn();
+  const epoch = new GrantEpoch({
+    read,
+    maxAgeMs: 3_000,
+    onChange,
+    onSettleDeadline,
+    onExpired: () => {},
+    now: () => Date.now(),
+  });
+  const start = Date.now();
+  epoch.start();
+  // Reads start at 0 s ("7"), 2 s ("7", the revocation commits just after it starts) and 4 s.
+  await vi.advanceTimersByTimeAsync(5_999);
+  expect(onChange).toHaveBeenCalledExactlyOnceWith("8");
+  const commitAfter = start + 2_000;
+  await vi.advanceTimersByTimeAsync(Math.max(0, commitAfter + 5_000 - Date.now()));
+  expect(onSettleDeadline).toHaveBeenCalledOnce();
+  expect(Date.now()).toBeLessThanOrEqual(commitAfter + 5_000);
   epoch.stop();
 });
 
