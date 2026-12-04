@@ -541,7 +541,7 @@ export class AutomationsOperations implements OnModuleInit {
       defineOperation({
         id: "automations.runs",
         description:
-          "A task's run history, latest first (default 50, at most 200): each tick with its status, skip reason, error, conversation and the tools refused for lack of an approval. Takes the id from automations.list.",
+          "A task's run history, latest first (default 50, at most 200): each tick with its status, skip reason, error, conversation and the tools refused for lack of an approval (automations.grants-add can approve those). An entry `review:<command|write|read>` is a call the command review held: it always needs a person and is never grantable. Takes the id from automations.list.",
         input: RunsQuery.extend({ automationId: Id }).strict(),
         example: { automationId: EXAMPLE_ID },
         authz: { orgAction: "automations.use" },

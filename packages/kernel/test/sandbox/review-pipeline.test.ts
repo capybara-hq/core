@@ -812,7 +812,7 @@ describe("the command review in the pipeline", () => {
           fromSession: true,
         }),
       ),
-    ).rejects.toThrow(/review:command/);
+    ).rejects.toThrow(/command review holds always needs a person's approval/);
   });
 
   it("an automation hitting sudo gets no approval and no wait: the ask is a deny, the run continues", async () => {

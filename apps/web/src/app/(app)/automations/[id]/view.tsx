@@ -16,7 +16,7 @@ import {
   useToast,
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import {
   ApprovedToolsSection,
@@ -400,6 +400,7 @@ function AutomationForm({
 /** The latest runs (a flush section holding the table): time, kind, status and what happened. */
 function RunHistory({ runs }: { runs: TaskRun[] | null }) {
   const t = useTranslations("automations.runs");
+  const locale = useLocale();
   const router = useRouter();
   const paged = useClientPaging(runs ?? []);
   const skipOrMissing = (r: TaskRun) => {
@@ -413,7 +414,8 @@ function RunHistory({ runs }: { runs: TaskRun[] | null }) {
       ...(refused.length > 0 ? [t("missing", { tools: refused.join(", ") })] : []),
       ...held,
     ];
-    return parts.length > 0 ? parts.join(" ") : null;
+    // Chinese sentences run on without a space
+    return parts.length > 0 ? parts.join(locale.startsWith("zh") ? "" : " ") : null;
   };
   const columns: Column<TaskRun>[] = [
     {
