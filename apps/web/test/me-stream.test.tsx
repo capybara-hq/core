@@ -275,6 +275,31 @@ describe("useInvalidationStream", () => {
     }
   });
 
+  // `org-caps.<org>` and `platform-caps` (a deployment-wide change) both deliver this same frame:
+  // the topic is never in it, so either one refreshes the pickers and the org's extension list
+  it("a capabilities hint, from either caps topic, invalidates the pickers and the org extensions", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { qc } = mount(() => useInvalidationStream("o1"));
+    act(() => last().emit("open"));
+    const spy = spyInvalidate(qc);
+    act(() => last().emit("hint", '{"kind":"capabilities"}'));
+    act(() => vi.advanceTimersByTime(HINT_COALESCE_MS));
+    const k = keys.org("o1");
+    expect(invalidated(spy)).toEqual(
+      [
+        k.catalog(),
+        k.componentsAll(),
+        k.connectors(),
+        k.models(),
+        k.modelsCatalog(),
+        k.agentTemplates(),
+        k.orgExtensions(),
+      ]
+        .map((x) => JSON.stringify(x))
+        .sort(),
+    );
+  });
+
   it("drops a hint frame with an extra field", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { qc } = mount(() => useInvalidationStream("o1"));
