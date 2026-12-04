@@ -7,7 +7,8 @@ import { ApiError } from "../../errors.js";
  * Page-number reads on a snapshot (table pagination spec §2.3): a paged route takes `page`,
  * `size`, its filters and an optional `asOf`, and answers {@link Paged}. Shared by every route a
  * DataTable pages on the server; the snapshot key (`asOf`) is the route's own (an append-only
- * table uses its id, a sortable table its `(sort column, id)`).
+ * table uses its id, a sortable table its `(sort column, id)`). A table whose rows are edited or
+ * deleted in place reads without a snapshot and answers {@link Page} (no `asOf`, no `newer`).
  */
 
 /** The page sizes a table offers (the Pagination select). */
@@ -19,21 +20,45 @@ export const PAGED_TOTAL_CAP = 10_000;
 /** `newer` stops counting here. */
 export const PAGED_NEWER_CAP = 1_000;
 
-/** One page of a paged route (spec §2.3). */
-export interface Paged<T> {
+/**
+ * One page of a paged route without a snapshot (spec §2.3): a table whose rows are edited or
+ * deleted in place (accounts, agents, connectors, an eval run's results) reads by offset alone,
+ * and a removed row shifts later pages by one. Such a route has no `asOf` query field and its
+ * answer no `asOf` / `newer`: a client reads them as optional.
+ */
+export interface Page<T> {
   items: T[];
   /** The page read, 1-based. */
   page: number;
   /** Rows per page: 20, 50 or 100. */
   size: number;
-  /** The matching rows under the snapshot, at most {@link PAGED_TOTAL_CAP}. */
+  /** The matching rows (under the snapshot, when there is one), at most {@link PAGED_TOTAL_CAP}. */
   total: number;
   /** More rows match than `total` says. */
   totalCapped: boolean;
+}
+
+/** One page of a paged route on a snapshot (spec §2.3). */
+export interface Paged<T> extends Page<T> {
   /** The snapshot key: pass it back to read the other pages of the same snapshot. */
   asOf: string;
   /** Rows above `asOf` matching the filters, at most {@link PAGED_NEWER_CAP}; 0 without `asOf`. */
   newer: number;
+}
+
+/** A {@link Page} from its rows, the query's `page` / `size` and a {@link cappedCount}. */
+export function pageOf<T>(
+  items: T[],
+  q: { page: number; size: number },
+  counted: { count: number; capped: boolean },
+): Page<T> {
+  return {
+    items,
+    page: q.page,
+    size: q.size,
+    total: counted.count,
+    totalCapped: counted.capped,
+  };
 }
 
 /**
@@ -72,6 +97,35 @@ export function bigserialAsOf(what: string) {
         `The snapshot: the asOf an earlier page returned (${what}); absent: a new snapshot of the newest rows.`,
       )
   );
+}
+
+/**
+ * An `asOf` that is a point in time (ISO 8601), for tables whose snapshot is not a row: rows that
+ * move up when used (conversations by last activity), or rows keyed by a time and a random id
+ * (eval runs). The first read takes it from {@link snapshotNow}; a page then lists the rows whose
+ * sort time is at or before it.
+ */
+export function timeAsOf() {
+  return z.iso
+    .datetime({ offset: true })
+    .optional()
+    .describe(
+      "The snapshot: the asOf an earlier page returned (an ISO 8601 time); absent: a new snapshot.",
+    );
+}
+
+/**
+ * The database's time now as a {@link timeAsOf} snapshot key: ISO 8601 in UTC with microseconds,
+ * as precise as a `timestamptz`, so a key compared back in SQL (`<= $1::timestamptz`) loses
+ * nothing. The database's clock, as the `now()` the rows were written with.
+ */
+export async function snapshotNow(db: KernelSchemaDb): Promise<string> {
+  const r = await sql<{ now: string }>`
+    SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS now
+  `.execute(db);
+  const now = r.rows[0]?.now;
+  if (now === undefined) throw new Error("SELECT now() returned no row");
+  return now;
 }
 
 /** The last page a size may read: pages past the counting cap are refused. */

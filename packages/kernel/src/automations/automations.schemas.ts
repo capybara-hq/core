@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ModelRef } from "../agents/definition.js";
+import { PageQueryFields } from "../infra/paging/paged-read.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import type { RouteSchemas } from "../platform/route-schemas.js";
 import { IanaTimeZone } from "../time-zone.js";
@@ -133,6 +134,8 @@ export const AutomationListQuery = z
     all: z.enum(["true", "false"]).optional(),
     /** Only the tasks that post into this conversation (the conversation's side panel). */
     conversationId: Id.optional(),
+    // page numbers without a snapshot (table pagination spec §2.3: tasks are edited in place)
+    ...PageQueryFields,
   })
   .strict();
 /** An instant with an offset (`2026-11-09T00:00:00+08:00`). */

@@ -1,5 +1,6 @@
 import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
 import { z } from "zod";
+import { AdminOrgListQuery } from "../../admin/admin.schemas.js";
 import { OrgAuditActorsQuery, OrgAuditListQuery } from "../../admin/audit.schemas.js";
 import { AuditLogService } from "../../admin/audit-log.service.js";
 import { limitDefaults } from "../../admin/limit-defaults.js";
@@ -17,6 +18,8 @@ import { OrgNetworkAllowances } from "../../orgs/network-allowances.service.js";
 import {
   InvitationCreateBody,
   InvitationIdParams,
+  InvitationListQuery,
+  MemberListQuery,
   MemberParams,
   MemberRoleBody,
   networkAllowanceView,
@@ -28,11 +31,8 @@ import { defineOperation, type OperationContext, type PrecheckResult } from "../
 import { PlatformOperations } from "../registry.js";
 import { SEALED_REVEAL_TTL_MS, SealedReveals } from "../sealed-reveals.js";
 import { precheckBy, viaAgent } from "./errors.js";
-import { Cursor, pageOf, startOf } from "./paging.js";
 import { roleOf } from "./role.js";
 import { named, orElse } from "./summary.js";
-
-const PAGE = 50;
 
 const OrgId = z.string().min(1).max(100).describe("The org id (orgs.list).");
 
@@ -220,31 +220,34 @@ export class OrgsOperations implements OnModuleInit {
       defineOperation({
         id: "orgs.list",
         description:
-          "List every org on the platform (super admin), one compact row each: id, name, slug, member count and whether it has limits of its own. Also returns the deployment's default limits. Pages by 50: pass the returned next as params.cursor. Details and limits of one org come from orgs.get.",
-        input: z.object({ cursor: Cursor.optional() }).strict(),
-        example: {},
+          "List the orgs on the platform (super admin), one compact row each: id, name, slug, member count and whether it has limits of its own; newest first. q keeps the orgs whose name or slug contains it. Also returns the deployment's default limits. Paged by page number: page (1-based) and size (20, 50 or 100); the answer has items, page, size and total (capped at 10000, totalCapped true above). Details and limits of one org come from orgs.get.",
+        input: AdminOrgListQuery.strict(),
+        example: { page: 1, size: 50 },
         authz: { superAdmin: true },
         mirrors: ["GET /api/v1/admin/orgs"],
-        extras: ["cursor"],
         confirm: "read",
         run: async (input) => {
-          const [orgs, s] = await Promise.all([this.orgs.listAll(), this.settings.get()]);
+          const [page, s] = await Promise.all([
+            this.orgs.page({
+              page: input.page,
+              size: input.size,
+              ...(input.q !== undefined && { q: input.q }),
+            }),
+            this.settings.get(),
+          ]);
           const own = (id: string) =>
             id in s.runConcurrencyOverrides ||
             id in s.sandboxLimitOverrides ||
             id in s.subagentLimitOverrides;
           return {
-            ...pageOf(
-              orgs.map((o) => ({
-                id: o.id,
-                name: o.name,
-                slug: o.slug,
-                memberCount: o.memberCount,
-                ownLimits: own(o.id),
-              })),
-              startOf(input.cursor),
-              PAGE,
-            ),
+            ...page,
+            items: page.items.map((o) => ({
+              id: o.id,
+              name: o.name,
+              slug: o.slug,
+              memberCount: o.memberCount,
+              ownLimits: own(o.id),
+            })),
             limitDefaults: limitDefaults(this.config),
           };
         },
@@ -569,16 +572,21 @@ export class OrgsOperations implements OnModuleInit {
       defineOperation({
         id: "orgs.members",
         description:
-          "List the members of this conversation's org, one compact row each: account id, display name, role, email and when they joined. Org admins change roles with orgs.set-member-role and remove members with orgs.remove-member. Pages by 50: pass the returned next as params.cursor.",
-        input: z.object({ cursor: Cursor.optional() }).strict(),
-        example: {},
+          "List the members of this conversation's org, one compact row each: account id, display name, role, email and when they joined, by join time. q keeps the members whose display name or email contains it. Org admins change roles with orgs.set-member-role and remove members with orgs.remove-member. Paged by page number: page (1-based) and size (20, 50 or 100); the answer has items, page, size and total (capped at 10000, totalCapped true above).",
+        input: MemberListQuery.strict(),
+        example: { page: 1, size: 50 },
         authz: { orgAction: "org.members.read" },
         mirrors: ["GET /api/v1/orgs/:orgId/members"],
-        extras: ["cursor"],
         confirm: "read",
-        run: async (input, ctx) =>
-          pageOf(
-            (await this.members.list(ctx.orgId)).map((m) => ({
+        run: async (input, ctx) => {
+          const page = await this.members.page(ctx.orgId, {
+            page: input.page,
+            size: input.size,
+            ...(input.q !== undefined && { q: input.q }),
+          });
+          return {
+            ...page,
+            items: page.items.map((m) => ({
               id: m.account.id,
               name: m.account.displayName,
               state: m.role,
@@ -586,26 +594,22 @@ export class OrgsOperations implements OnModuleInit {
               joinedAt: m.joinedAt,
               ...(m.anonymous && { anonymous: true }),
             })),
-            startOf(input.cursor),
-            PAGE,
-          ),
+          };
+        },
       }),
       defineOperation({
         id: "orgs.invitations",
         description:
-          "List the invitations of this conversation's org (org admins), oldest first: id, role, status (pending, accepted, expired or revoked), who created it and when, when it expires. Never the link: an invitation's link is shown only once, to the person who approved its creation.",
-        input: z.object({ cursor: Cursor.optional() }).strict(),
-        example: {},
+          "List the invitations of this conversation's org (org admins), every one ever made, newest first: id, role, status (pending, accepted, expired or revoked), who created it and when, when it expires. Never the link: an invitation's link is shown only once, to the person who approved its creation. Paged by page number: page (1-based) and size (20, 50 or 100); the answer has items, page, size and total (capped at 10000, totalCapped true above).",
+        input: InvitationListQuery.strict(),
+        example: { page: 1, size: 20 },
         authz: { orgAction: "org.invitations.manage" },
         mirrors: ["GET /api/v1/orgs/:orgId/invitations"],
-        extras: ["cursor"],
         confirm: "read",
-        run: async (input, ctx) =>
-          pageOf(
-            (await this.invitations.list(ctx.orgId)).map(invitationView),
-            startOf(input.cursor),
-            PAGE,
-          ),
+        run: async (input, ctx) => {
+          const page = await this.invitations.page(ctx.orgId, input);
+          return { ...page, items: page.items.map(invitationView) };
+        },
       }),
       defineOperation({
         id: "orgs.invite",

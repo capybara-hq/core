@@ -526,13 +526,17 @@ describe("evals", () => {
 
     const runs = (await run("evals.list-runs", { setId: set.id }, c)) as {
       items: { id: string; state: string; progress: string }[];
+      total: number;
+      asOf: string;
     };
+    expect(runs).toMatchObject({ total: 2, asOf: expect.any(String) });
     expect(runs.items.map((r) => r.state).sort()).toEqual(["completed", "queued"]);
     const results = (await run("evals.list-results", { runId: finished }, c)) as {
       items: { id: string; name: string; state: string }[];
-      next: string | null;
+      total: number;
     };
     expect(results.items).toMatchObject([{ id: resultId, name: "step 0", state: "done" }]);
+    expect(results.total).toBe(1);
     expect(JSON.stringify(results)).not.toContain("secret candidate answer");
     const full = (await run("evals.get-result", { runId: finished, resultId }, c)) as {
       result: Record<string, unknown>;

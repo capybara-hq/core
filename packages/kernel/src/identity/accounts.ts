@@ -10,6 +10,14 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost, withOrderedLocks } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import {
+  assertReadablePage,
+  cappedCount,
+  PAGED_TOTAL_CAP,
+  type Page,
+  pageOf,
+  pageOffset,
+} from "../infra/paging/paged-read.js";
 import { deletePushRegistrationsForSessions } from "../push/registration-cleanup.js";
 import { PermissionCeilingWritesModule } from "../sandbox/permission-authority.module.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
@@ -411,10 +419,23 @@ export class AccountsService {
   }
 
   /** 按 id 升序分页，`after` 为上一页最后一个 id。 */
-  async list(opts: { limit: number; after?: string }): Promise<Account[]> {
-    let q = this.db.selectFrom("accounts").selectAll().orderBy("id").limit(opts.limit);
-    if (opts.after !== undefined) q = q.where("id", ">", opts.after);
-    return (await q.execute()).map(toAccount);
+  /**
+   * One page of every account, newest first (`created_at`, then id), by page number without a
+   * snapshot (table pagination spec §2.3: accounts are edited in place). Pages past the count cap
+   * are refused.
+   */
+  async list(q: { page: number; size: number }): Promise<Page<Account>> {
+    assertReadablePage(q.page, q.size);
+    const all = this.db.selectFrom("accounts");
+    const counted = await cappedCount(this.db.db, all, PAGED_TOTAL_CAP);
+    const rows = await all
+      .selectAll()
+      .orderBy("created_at", "desc")
+      .orderBy("id", "desc")
+      .offset(pageOffset(q.page, q.size))
+      .limit(q.size)
+      .execute();
+    return pageOf(rows.map(toAccount), q, counted);
   }
 
   async setPassword(accountId: string, password: string): Promise<void> {

@@ -783,8 +783,8 @@ describe("修复波 W1：匿名访客保护", () => {
     expect(errCode(res)).toBe("member.anonymous_guest");
     expect(await isMember(f.orgId, guestId)).toBe(true);
     const list = await f.ownerReq({ method: "GET", url: `/api/v1/orgs/${f.orgId}/members` });
-    const rows = (list.json() as { members: { account: { id: string }; anonymous: boolean }[] })
-      .members;
+    const rows = (list.json() as { items: { account: { id: string }; anonymous: boolean }[] })
+      .items;
     expect(rows.find((m) => m.account.id === guestId)?.anonymous).toBe(true);
     expect(rows.find((m) => m.account.id === f.owner.id)?.anonymous).toBe(false);
   });

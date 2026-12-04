@@ -26,6 +26,14 @@ import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import type { HintPublisher } from "../invalidation/audiences.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
+import {
+  assertReadablePage,
+  cappedCount,
+  PAGED_TOTAL_CAP,
+  type Page,
+  pageOf,
+  pageOffset,
+} from "../infra/paging/paged-read.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { STOP_DELETED_ORG_JOB, type StopDeletedOrgData } from "../runtime/run-deletion.js";
 import { USAGE_REPORT_QUEUE } from "../runtime/usage-report-jobs.js";
@@ -190,7 +198,7 @@ export class OrgsService {
     return rows.map((r) => ({ ...toOrg(r), role: r.role }));
   }
 
-  /** 全部（未软删除的）组织及成员数（超级管理员用）。 */
+  /** Every live org with its member count, oldest first (internal callers that need them all). */
   async listAll(): Promise<(Org & { memberCount: number })[]> {
     const rows = await this.db
       .selectFrom("orgs")
@@ -203,6 +211,44 @@ export class OrgsService {
       .orderBy("orgs.id")
       .execute();
     return rows.map((r) => ({ ...toOrg(r), memberCount: Number(r.member_count) }));
+  }
+
+  /**
+   * One page of the live orgs with their member counts (the super admin's orgs list), newest first
+   * (`created_at`, then id), by page number without a snapshot (table pagination spec §2.3: orgs
+   * are edited in place); `q` keeps those whose name or slug contains it (case-insensitive).
+   */
+  async page(q: {
+    page: number;
+    size: number;
+    q?: string;
+  }): Promise<Page<Org & { memberCount: number }>> {
+    assertReadablePage(q.page, q.size);
+    let matching = this.db.selectFrom("orgs").where("orgs.deleted_at", "is", null);
+    if (q.q !== undefined) {
+      const like = `%${q.q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+      matching = matching.where(
+        sql<boolean>`(orgs.name ILIKE ${like} ESCAPE '\\' OR orgs.slug ILIKE ${like} ESCAPE '\\')`,
+      );
+    }
+    const counted = await cappedCount(this.db.db, matching, PAGED_TOTAL_CAP);
+    const rows = await matching
+      .select(["orgs.id", "orgs.slug", "orgs.name", "orgs.created_at"])
+      .select(
+        sql<string>`(SELECT count(*) FROM capybara.memberships m WHERE m.org_id = orgs.id)`.as(
+          "member_count",
+        ),
+      )
+      .orderBy("orgs.created_at", "desc")
+      .orderBy("orgs.id", "desc")
+      .offset(pageOffset(q.page, q.size))
+      .limit(q.size)
+      .execute();
+    return pageOf(
+      rows.map((r) => ({ ...toOrg(r), memberCount: Number(r.member_count) })),
+      q,
+      counted,
+    );
   }
 
   /** 未软删除的组织；不存在或已软删除为 undefined。 */

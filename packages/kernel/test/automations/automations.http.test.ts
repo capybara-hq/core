@@ -1,4 +1,5 @@
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -234,6 +235,32 @@ describe("automations API", () => {
     expect(res.statusCode).toBe(204);
   });
 
+  it("lists by page number, newest first, with a total; all=true pages every task", async () => {
+    const t = await create(alice);
+    // 21 more of alice's tasks, cloned from t, one made per minute after it
+    await sql`INSERT INTO capybara.automations
+      SELECT (jsonb_populate_record(NULL::capybara.automations, to_jsonb(a) || jsonb_build_object(
+        'id', gen_random_uuid(), 'name', 'Clone ' || i,
+        'created_at', now() + i * interval '1 minute'))).*
+      FROM capybara.automations a, generate_series(1, 21) i WHERE a.id = ${t.id}`.execute(raw);
+    type Page = { items: Task[]; page: number; size: number; total: number };
+    const p1 = (await alice({ method: "GET", url: base() })).json() as Page &
+      Record<string, unknown>;
+    expect(p1).toMatchObject({ page: 1, size: 20, total: 22, totalCapped: false });
+    expect(p1).not.toHaveProperty("asOf");
+    expect(p1.items.map((x) => x.name)).toEqual(
+      Array.from({ length: 20 }, (_, i) => `Clone ${21 - i}`),
+    );
+    const p2 = (await alice({ method: "GET", url: `${base()}?page=2` })).json() as Page;
+    expect(p2.items.map((x) => x.name)).toEqual(["Clone 1", t.name]);
+    const all = (await admin({ method: "GET", url: `${base()}?all=true&size=50` })).json() as Page;
+    expect(all.items).toHaveLength(22);
+    expect(((await bob({ method: "GET", url: base() })).json() as Page).total).toBe(0);
+    for (const q of ["size=10", "page=0", "page=501", "limit=5"]) {
+      expect((await alice({ method: "GET", url: `${base()}?${q}` })).statusCode, q).toBe(400);
+    }
+  });
+
   it("admin lists every task with all=true; a member may not", async () => {
     const t = await create(alice);
     let res = await admin({ method: "GET", url: base() });
@@ -259,7 +286,7 @@ describe("automations API", () => {
     // a guest lists only their own tasks: none
     let res = await guest({ method: "GET", url: base() });
     expect(res.statusCode, res.body).toBe(200);
-    expect(res.json()).toEqual({ items: [] });
+    expect(res.json()).toMatchObject({ items: [], total: 0 });
     res = await guest({ method: "POST", url: base(), payload: body() });
     expect(res.statusCode).toBe(403);
 

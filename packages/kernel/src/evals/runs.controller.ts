@@ -6,6 +6,7 @@ import {
   patTokenId,
   requireUser,
 } from "../identity/principal.js";
+import type { Page, Paged } from "../infra/paging/paged-read.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZQuery } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
@@ -14,6 +15,7 @@ import {
   EvalRunEstimateBody as EstimateBody,
   EvalLabelBody as LabelBody,
   EvalRunResultsQuery as ResultsQuery,
+  EvalSetRunsQuery as SetRunsQuery,
   EvalRunStartBody as StartBody,
 } from "./evals.schemas.js";
 import {
@@ -39,6 +41,7 @@ function candidateOf(c: z.infer<typeof Candidate>): EvalCandidate {
 class EstimateBodyDto extends createZodDto(EstimateBody, "EvalRunEstimateBody") {}
 class StartBodyDto extends createZodDto(StartBody, "EvalRunStartBody") {}
 class ResultsQueryDto extends createZodDto(ResultsQuery, "EvalRunResultsQuery") {}
+class SetRunsQueryDto extends createZodDto(SetRunsQuery, "EvalSetRunsQuery") {}
 class LabelBodyDto extends createZodDto(LabelBody, "EvalRunLabelBody") {}
 
 /**
@@ -98,9 +101,14 @@ export class EvalRunsController {
     @CurrentPrincipal() principal: Principal,
     @CurrentOrg() org: OrgContext,
     @Param("setId") setId: string,
-  ): Promise<{ runs: EvalRunView[] }> {
+    @ZQuery(SetRunsQueryDto) q: z.infer<typeof SetRunsQuery>,
+  ): Promise<Paged<EvalRunView>> {
     requireUser(principal);
-    return { runs: await this.runs.listForSet(org.orgId, setId) };
+    return this.runs.listForSet(org.orgId, setId, {
+      page: q.page,
+      size: q.size,
+      ...(q.asOf !== undefined && { asOf: q.asOf }),
+    });
   }
 
   @Get("eval-runs/:runId")
@@ -121,19 +129,12 @@ export class EvalRunsController {
     @CurrentOrg() org: OrgContext,
     @Param("runId") runId: string,
     @ZQuery(ResultsQueryDto) q: z.infer<typeof ResultsQuery>,
-  ): Promise<
-    | { results: EvalResultView[]; next: string | null }
-    | { results: EvalResultLight[]; next: string | null; asOf: string }
-  > {
+  ): Promise<Page<EvalResultView> | Page<EvalResultLight>> {
     const p = requireUser(principal);
-    const query = {
-      limit: q.limit,
-      ...(q.after !== undefined && { after: q.after }),
-      ...(q.updatedSince !== undefined && { updatedSince: q.updatedSince }),
-    };
+    const page = { page: q.page, size: q.size };
     return q.view === "light"
-      ? this.runs.resultsLight(org.orgId, p.account.id, runId, query, patTokenId(p))
-      : this.runs.results(org.orgId, p.account.id, runId, query, patTokenId(p));
+      ? this.runs.resultsLight(org.orgId, p.account.id, runId, page, patTokenId(p))
+      : this.runs.results(org.orgId, p.account.id, runId, page, patTokenId(p));
   }
 
   /** 一条结果的完整行（查看器按需读取）。 */

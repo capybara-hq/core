@@ -966,9 +966,9 @@ describe("replay (spec §15.3)", () => {
     );
     const res = await owner({
       method: "GET",
-      url: `/api/v1/orgs/${orgId}/eval-runs/${evalRunId}/results?limit=10`,
+      url: `/api/v1/orgs/${orgId}/eval-runs/${evalRunId}/results?size=20`,
     });
-    const results = (res.json() as { results: EvalResultView[] }).results;
+    const results = (res.json() as { items: EvalResultView[] }).items;
     expect(results.map((r) => [r.status, r.drift])).toEqual([["done", ["subagent_changed"]]]);
   });
 });

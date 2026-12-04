@@ -165,7 +165,11 @@ describe("邀请 HTTP", () => {
     const list = await ownerReq({ method: "GET", url: `/api/v1/orgs/${orgId}/invitations` });
     expect(list.statusCode).toBe(200);
     expect(list.json()).toMatchObject({
-      invitations: [{ id: body.invitation.id, status: "pending", role: "admin" }],
+      items: [{ id: body.invitation.id, status: "pending", role: "admin" }],
+      page: 1,
+      size: 20,
+      total: 1,
+      totalCapped: false,
     });
     expect(list.body).not.toContain(body.token);
     expect(list.body).not.toContain("token_hash");
@@ -175,7 +179,42 @@ describe("邀请 HTTP", () => {
     });
     expect(del.statusCode).toBe(204);
     const after = await ownerReq({ method: "GET", url: `/api/v1/orgs/${orgId}/invitations` });
-    expect(after.json()).toMatchObject({ invitations: [{ status: "revoked" }] });
+    expect(after.json()).toMatchObject({ items: [{ status: "revoked" }] });
+  });
+
+  it("GET lists every invitation ever made, newest first, by page number, only the org's", async () => {
+    const { ownerReq, orgId } = await setup();
+    // 22 invitations, one made per minute in the past, the first ones accepted or revoked
+    await sql`INSERT INTO capybara.invitations
+        (id, org_id, role, token_hash, created_at, expires_at, revoked_at)
+      SELECT 'inv-' || lpad(i::text, 2, '0'), ${orgId}, 'member', 'hash-' || i,
+        now() - (23 - i) * interval '1 minute', now() + interval '1 day',
+        CASE WHEN i <= 2 THEN now() END
+      FROM generate_series(1, 22) i`.execute(raw);
+    // another org's invitation never shows
+    await sql`INSERT INTO capybara.orgs (id, name, slug) VALUES ('org-other', 'Other', 'other')`.execute(
+      raw,
+    );
+    await sql`INSERT INTO capybara.invitations (id, org_id, role, token_hash, expires_at)
+      VALUES ('inv-other', 'org-other', 'member', 'hash-other', now() + interval '1 day')`.execute(
+      raw,
+    );
+    const url = `/api/v1/orgs/${orgId}/invitations`;
+    type Page = { items: { id: string; status: string }[]; total: number };
+    const p1 = (await ownerReq({ method: "GET", url })).json() as Page & Record<string, unknown>;
+    expect(p1).toMatchObject({ page: 1, size: 20, total: 22, totalCapped: false });
+    expect(p1).not.toHaveProperty("asOf");
+    const newest = Array.from({ length: 22 }, (_, i) => `inv-${String(22 - i).padStart(2, "0")}`);
+    expect(p1.items.map((x) => x.id)).toEqual(newest.slice(0, 20));
+    const p2 = (await ownerReq({ method: "GET", url: `${url}?page=2` })).json() as Page;
+    expect(p2.items).toEqual([
+      expect.objectContaining({ id: "inv-02", status: "revoked" }),
+      expect.objectContaining({ id: "inv-01", status: "revoked" }),
+    ]);
+    for (const q of ["size=10", "page=0", "page=501"]) {
+      const res = await ownerReq({ method: "GET", url: `${url}?${q}` });
+      expect(res.statusCode, q).toBe(400);
+    }
   });
 
   it("member 没有 org.invitations.manage → 403；admin 邀 owner → 400 validation_failed；admin 邀 admin → 201", async () => {

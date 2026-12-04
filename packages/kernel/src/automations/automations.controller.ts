@@ -1,6 +1,7 @@
 import { Controller, Delete, Get, HttpCode, Inject, Patch, Post } from "@nestjs/common";
 import type { z } from "zod";
 import { CurrentPrincipal, type Principal, requireUser } from "../identity/principal.js";
+import type { Page } from "../infra/paging/paged-read.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
 import {
@@ -47,7 +48,7 @@ import type { Automation, AutomationGrant, TaskRun } from "./types.js";
 /**
  * Automations (`/api/v1/orgs/:orgId/automations`, spec 2026-11-11-scheduled-tasks §10); human
  * users only (a service token gets 403).
- * - `GET /` → `{ items }`: the caller's own tasks, each with its `lastRun`; `?all=true` every task
+ * - `GET /` → a page (`page`, `size`; table pagination spec §2.3) of the caller's own tasks, each with its `lastRun`; `?all=true` every task
  *   of the org (org admins, `automations.manage`, enforced by the service: 403 `forbidden`
  *   otherwise); `?conversationId=` only those posting into that conversation;
  * - `GET /calendar?from&to&timeZone[&all][&taskId]` → the calendar (runs, planned occurrences,
@@ -80,17 +81,18 @@ export class AutomationsController {
     @CurrentPrincipal() principal: Principal,
     @CurrentOrg() org: OrgContext,
     @ZQuery(AutomationListQueryDto) q: z.infer<typeof AutomationListQuery>,
-  ): Promise<{ items: AutomationListItem[] }> {
+  ): Promise<Page<AutomationListItem>> {
     const p = requireUser(principal);
-    const items = await this.tasks.list(
+    return this.tasks.list(
       org.orgId,
       { accountId: p.account.id },
       {
         all: q.all === "true",
+        page: q.page,
+        size: q.size,
         ...(q.conversationId !== undefined && { conversationId: q.conversationId }),
       },
     );
-    return { items };
   }
 
   // declared before `:id`; org.read like the list (a creator demoted to guest still reads their own)

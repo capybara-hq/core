@@ -279,6 +279,53 @@ export class AutomationStore {
     return rows.map(toTask);
   }
 
+  /**
+   * The org's live tasks, newest first (then id), one creator's when `accountId` is given, those
+   * posting into `conversationId` when given (a `conversation` task into it, a `chat` task into a
+   * chat whose thread it is); `window` is one page of them.
+   */
+  async listMatching(
+    t: KernelSchemaDb,
+    orgId: string,
+    filter: { accountId?: string; conversationId?: string },
+    window: { offset: number; limit: number },
+  ): Promise<Automation[]> {
+    const rows = await this.matching(t, orgId, filter)
+      .selectAll()
+      .orderBy("created_at", "desc")
+      .orderBy("id")
+      .offset(window.offset)
+      .limit(window.limit)
+      .execute();
+    return rows.map(toTask);
+  }
+
+  /** The filtered query of {@link listMatching}, for its count too. */
+  matching(
+    t: KernelSchemaDb,
+    orgId: string,
+    filter: { accountId?: string; conversationId?: string },
+  ) {
+    let q = t.selectFrom("automations").where("org_id", "=", orgId).where("deleted_at", "is", null);
+    if (filter.accountId !== undefined) q = q.where("account_id", "=", filter.accountId);
+    const conversationId = filter.conversationId;
+    if (conversationId !== undefined) {
+      q = q.where(
+        sql<boolean>`(
+          (automations.mode = 'conversation' AND automations.conversation_id = ${conversationId})
+          OR (automations.mode = 'chat' AND EXISTS (
+            SELECT 1 FROM capybara.channel_threads th
+            JOIN capybara.channel_connections cc ON cc.id = th.connection_id
+            WHERE th.conversation_id = ${conversationId} AND cc.org_id = ${orgId}
+              AND th.connection_id = automations.chat->>'connectionId'
+              AND th.chat_id = automations.chat->>'chatId'
+          ))
+        )`,
+      );
+    }
+    return q;
+  }
+
   /** Live tasks that count against the caps (`active` and `paused`), of the org or one creator. */
   async countActive(t: KernelSchemaDb, orgId: string, accountId?: string): Promise<number> {
     let q = t

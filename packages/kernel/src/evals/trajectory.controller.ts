@@ -6,6 +6,7 @@ import {
   patTokenId,
   requireUser,
 } from "../identity/principal.js";
+import { type Paged, PageQueryFields, timeAsOf } from "../infra/paging/paged-read.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZQuery } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
@@ -17,12 +18,17 @@ import {
   TrajectoryService,
 } from "./trajectory.service.js";
 
+/**
+ * The trajectory list: page numbers on a snapshot (table pagination spec §2.3). `asOf` is a point
+ * in time (the `asOf` an earlier page returned): conversations move up as they are used, so the
+ * snapshot is not a row.
+ */
 const ListQuery = z.object({
   agentId: z.string().min(1).max(100).optional(),
   kind: z.enum(["chat", "eval"]).optional(),
   status: z.enum(RUN_STATUSES).optional(),
-  before: z.string().min(1).max(100).optional(),
-  limit: z.coerce.number().int().min(1).max(100).default(50),
+  ...PageQueryFields,
+  asOf: timeAsOf(),
 });
 
 /** 详情的运行窗口：`runId` 与 `before` / `limit` 互斥；都不给时读全对话（形状不变）。 */
@@ -57,14 +63,15 @@ export class TrajectoryController {
     @CurrentPrincipal() principal: Principal,
     @CurrentOrg() org: OrgContext,
     @ZQuery(TrajectoryListQueryDto) q: z.infer<typeof ListQuery>,
-  ): Promise<{ items: TrajectoryListItem[]; next: string | null }> {
+  ): Promise<Paged<TrajectoryListItem>> {
     const user = requireUser(principal);
     return this.trajectories.list(org.orgId, user.account.id, {
-      limit: q.limit,
+      page: q.page,
+      size: q.size,
+      ...(q.asOf !== undefined && { asOf: q.asOf }),
       ...(q.agentId !== undefined && { agentId: q.agentId }),
       ...(q.kind !== undefined && { kind: q.kind }),
       ...(q.status !== undefined && { status: q.status }),
-      ...(q.before !== undefined && { before: q.before }),
     });
   }
 

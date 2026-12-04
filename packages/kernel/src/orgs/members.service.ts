@@ -1,4 +1,5 @@
 import { Inject, Injectable, Optional } from "@nestjs/common";
+import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { avatarColumns, personAvatarUrl } from "../identity/account-avatar.js";
@@ -10,6 +11,14 @@ import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost, withOrderedLocks } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import {
+  assertReadablePage,
+  cappedCount,
+  PAGED_TOTAL_CAP,
+  type Page,
+  pageOf,
+  pageOffset,
+} from "../infra/paging/paged-read.js";
 import { readSettledModelUsage } from "../models/budget-counters.js";
 import {
   type ModelBudget,
@@ -157,8 +166,29 @@ export class MembersService {
     return this.budgetView(updated, targetId);
   }
 
+  /** Every member of the org, by join time (the internal callers and the admin console's org page). */
   async list(orgId: string): Promise<Member[]> {
-    const rows = await this.db
+    return this.read(orgId);
+  }
+
+  /**
+   * One page of the org's members by join time (then account id), by page number without a
+   * snapshot (table pagination spec §2.3: memberships are edited in place); `q` keeps those whose
+   * display name or email contains it.
+   */
+  async page(orgId: string, q: { page: number; size: number; q?: string }): Promise<Page<Member>> {
+    assertReadablePage(q.page, q.size);
+    const counted = await cappedCount(this.db.db, this.matching(orgId, q.q), PAGED_TOTAL_CAP);
+    const items = await this.read(orgId, q.q, {
+      offset: pageOffset(q.page, q.size),
+      limit: q.size,
+    });
+    return pageOf(items, q, counted);
+  }
+
+  /** The org's memberships with their accounts, those matching `q` when given. */
+  private matching(orgId: string, q?: string) {
+    let query = this.db
       .selectFrom("memberships")
       .innerJoin("accounts", "accounts.id", "memberships.account_id")
       .leftJoin("org_anonymous_accounts", (j) =>
@@ -166,6 +196,24 @@ export class MembersService {
           .onRef("org_anonymous_accounts.org_id", "=", "memberships.org_id")
           .onRef("org_anonymous_accounts.account_id", "=", "memberships.account_id"),
       )
+      .where("memberships.org_id", "=", orgId);
+    if (q !== undefined) {
+      const like = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+      query = query.where(
+        sql<boolean>`(accounts.display_name ILIKE ${like} ESCAPE '\\'
+          OR accounts.email ILIKE ${like} ESCAPE '\\')`,
+      );
+    }
+    return query;
+  }
+
+  /** The matching members by join time, then account id; one window of them when given. */
+  private async read(
+    orgId: string,
+    q?: string,
+    window?: { offset: number; limit: number },
+  ): Promise<Member[]> {
+    const rows = await this.matching(orgId, q)
       .select((eb) => [
         "accounts.id",
         "accounts.display_name",
@@ -175,9 +223,11 @@ export class MembersService {
         "org_anonymous_accounts.account_id as anonymous_id",
         ...avatarColumns(eb, "accounts", "account"),
       ])
-      .where("memberships.org_id", "=", orgId)
       .orderBy("memberships.created_at")
       .orderBy("accounts.id")
+      .$if(window !== undefined, (x) =>
+        x.offset(window?.offset ?? 0).limit(window?.limit ?? PAGED_TOTAL_CAP),
+      )
       .execute();
     return rows.map((r) => ({
       account: {

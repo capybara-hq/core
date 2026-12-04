@@ -2,6 +2,7 @@ import { Controller, Delete, Get, HttpCode, Inject, Patch } from "@nestjs/common
 import type { z } from "zod";
 import { CurrentPrincipal, type Principal, SuperAdmin } from "../identity/principal.js";
 import { writeActorOf } from "../identity/write-actor.js";
+import type { Page } from "../infra/paging/paged-read.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import {
@@ -39,11 +40,11 @@ export class AdminConnectorsController {
     @Inject(ConnectorsService) private readonly connectors: ConnectorsService,
   ) {}
 
-  /** Live connectors of live orgs by id; `next` is the `after` of the next page, null at the end. */
+  /** Live connectors of live orgs, newest first, by page number (table pagination spec §2.3). */
   @Get()
   list(
     @ZQuery(AdminConnectorListQueryDto) q: z.infer<typeof AdminConnectorListQuery>,
-  ): Promise<{ connectors: AdminConnectorRow[]; next: string | null }> {
+  ): Promise<Page<AdminConnectorRow>> {
     return this.admin.list(q);
   }
 

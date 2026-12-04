@@ -5,6 +5,14 @@ import { ApiError } from "../errors.js";
 import { type AccountAvatar, avatarColumns, personAvatarUrl } from "../identity/account-avatar.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import {
+  assertReadablePage,
+  cappedCount,
+  PAGED_TOTAL_CAP,
+  type Page,
+  pageOf,
+  pageOffset,
+} from "../infra/paging/paged-read.js";
+import {
   agentSkills,
   builtinSkillIds,
   builtinSkillPlugins,
@@ -80,9 +88,10 @@ export interface AdminAgentListQuery {
   orgId?: string | undefined;
   /** Case-insensitive substring of the name; LIKE wildcards match literally. */
   q?: string | undefined;
-  /** The last id of the previous page. */
-  after?: string | undefined;
-  limit: number;
+  /** The page, 1-based. */
+  page: number;
+  /** Rows per page: 20, 50 or 100. */
+  size: number;
 }
 
 const notFound = () => new ApiError("agent.not_found", "Agent not found");
@@ -99,8 +108,12 @@ export class AdminAgents {
     @Inject(AgentLookup) private readonly lookup: AgentLookup,
   ) {}
 
-  /** Live agents of live orgs by id, `limit` per page; `next` is the last id when more follow. */
-  async list(q: AdminAgentListQuery): Promise<{ agents: AdminAgentRow[]; next: string | null }> {
+  /**
+   * One page of every live org's live agents, filtered, newest first (`created_at`, then id), by
+   * page number without a snapshot (table pagination spec §2.3: agents are edited in place).
+   */
+  async list(q: AdminAgentListQuery): Promise<Page<AdminAgentRow>> {
+    assertReadablePage(q.page, q.size);
     let query = this.rows();
     if (q.orgId !== undefined) query = query.where("agents.org_id", "=", q.orgId);
     if (q.q !== undefined && q.q !== "") {
@@ -108,15 +121,19 @@ export class AdminAgents {
         sql<boolean>`agent_versions.definition->>'name' ILIKE ${`%${escapeLike(q.q)}%`} ESCAPE '\\'`,
       );
     }
-    if (q.after !== undefined) query = query.where("agents.id", ">", q.after);
+    const counted = await cappedCount(this.db.db, query, PAGED_TOTAL_CAP);
     const rows = await query
-      .orderBy("agents.id")
-      .limit(q.limit + 1)
+      .orderBy("agents.created_at", "desc")
+      .orderBy("agents.id", "desc")
+      .offset(pageOffset(q.page, q.size))
+      .limit(q.size)
       .execute();
-    const kept = rows.slice(0, q.limit);
-    const off = await this.skillsOff(kept);
-    const page = kept.map((r) => toRow(r, off.get(r.id) ?? 0));
-    return { agents: page, next: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null };
+    const off = await this.skillsOff(rows);
+    return pageOf(
+      rows.map((r) => toRow(r, off.get(r.id) ?? 0)),
+      q,
+      counted,
+    );
   }
 
   /** One live agent of a live org; otherwise `agent.not_found`. */

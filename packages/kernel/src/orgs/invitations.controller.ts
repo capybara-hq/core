@@ -25,22 +25,24 @@ import {
 } from "../identity/principal.js";
 import { SessionService } from "../identity/sessions.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import type { Page } from "../infra/paging/paged-read.js";
 import { CredentialThrottler } from "../infra/throttler/credential-throttler.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { parseWithZod } from "../infra/validation/parse-with-zod.js";
-import { ZBody, ZParam } from "../infra/validation/zod-params.js";
+import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import {
   type InvitableRole,
   type Invitation,
-  type InvitationStatus,
   InvitationsService,
+  type InvitationView,
 } from "./invitations.service.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "./org.guard.js";
-import { InvitationCreateBody, InvitationIdParams } from "./orgs.schemas.js";
+import { InvitationCreateBody, InvitationIdParams, InvitationListQuery } from "./orgs.schemas.js";
 import type { OrgRole } from "./roles.js";
 
 class InvitationCreateBodyDto extends createZodDto(InvitationCreateBody, "InvitationCreateBody") {}
 class InvitationIdParamsDto extends createZodDto(InvitationIdParams, "InvitationIdParams") {}
+class InvitationListQueryDto extends createZodDto(InvitationListQuery, "InvitationListQuery") {}
 /** Validated inside the handler, after the attempt is reserved (a signed-in principal sends none). */
 const SignupBody = z.object({
   login: z.string(),
@@ -77,8 +79,9 @@ export class InvitationsController {
   @OrgAction("org.invitations.manage")
   async list(
     @CurrentOrg() org: OrgContext,
-  ): Promise<{ invitations: (Invitation & { status: InvitationStatus })[] }> {
-    return { invitations: await this.invitations.list(org.orgId) };
+    @ZQuery(InvitationListQueryDto) q: z.infer<typeof InvitationListQuery>,
+  ): Promise<Page<InvitationView>> {
+    return this.invitations.page(org.orgId, q);
   }
 
   @Delete("orgs/:orgId/invitations/:id")

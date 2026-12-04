@@ -800,9 +800,9 @@ describe("Read: full-run replay", () => {
     expect(done.status).toBe("completed");
     const res = await owner({
       method: "GET",
-      url: `/api/v1/orgs/${orgId}/eval-runs/${evalRunId}/results?limit=10`,
+      url: `/api/v1/orgs/${orgId}/eval-runs/${evalRunId}/results?size=20`,
     });
-    const [result] = (res.json() as { results: EvalResultView[] }).results;
+    const [result] = (res.json() as { items: EvalResultView[] }).items;
     expect(result?.status, JSON.stringify(result?.error)).toBe("done");
     expect(result?.candidate as RunReplayResult).toMatchObject({ unmatched: 0 });
     const evs = await eventsOf(db, result?.evalConversationId as string);

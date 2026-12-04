@@ -61,7 +61,7 @@ import { clip, display } from "./sandbox/common.js";
 /** The task service as the tools use it (bound at start; null when not loaded here). */
 export type AutomationService = Pick<
   AutomationsService,
-  "create" | "update" | "list" | "remove" | "addGrants" | "removeGrant" | "chatTargets"
+  "create" | "update" | "listOwn" | "remove" | "addGrants" | "removeGrant" | "chatTargets"
 >;
 
 /**
@@ -1198,7 +1198,7 @@ export function automationTools(deps: AutomationToolsDeps): BuiltinTool[] {
     async run(_raw, ctx) {
       const svc = await service();
       await liveRole(ctx);
-      const tasks = await call(() => svc.list(ctx.orgId, { accountId: ctx.accountId }), {});
+      const tasks = await call(() => svc.listOwn(ctx.orgId, { accountId: ctx.accountId }), {});
       if (tasks.length === 0) {
         return {
           content: [{ type: "text", text: "The user has no automations in this organization." }],

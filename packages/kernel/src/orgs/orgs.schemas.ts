@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PageQueryFields } from "../infra/paging/paged-read.js";
 import { MemberBudgetBody } from "../models/budget-policy.js";
 import type { RouteSchemas } from "../platform/route-schemas.js";
 import { INVITABLE_ROLES, MAX_INVITATION_HOURS } from "./invitations.service.js";
@@ -19,6 +20,24 @@ export const InvitationCreateBody = z.object({
 
 /** `DELETE /api/v1/orgs/:orgId/invitations/:id`. */
 export const InvitationIdParams = z.object({ id: z.string().min(1).max(100) });
+
+/**
+ * `GET /api/v1/orgs/:orgId/members`: page numbers without a snapshot (table pagination spec §2.3:
+ * memberships are edited in place) and a search.
+ */
+export const MemberListQuery = z.object({
+  q: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe("Only members whose display name or email contains this (case-insensitive)."),
+  ...PageQueryFields,
+});
+
+/** `GET /api/v1/orgs/:orgId/invitations`: every invitation ever made, newest first, by page number. */
+export const InvitationListQuery = z.object({ ...PageQueryFields });
 
 /** `PATCH` / `DELETE /api/v1/orgs/:orgId/members/:accountId`. */
 export const MemberParams = z.object({ accountId: z.string().min(1).max(100) });
@@ -46,7 +65,7 @@ export const ORG_ROUTES: readonly RouteSchemas[] = [
   { route: "GET /api/v1/orgs" },
   { route: "GET /api/v1/orgs/:orgId" },
   { route: "PATCH /api/v1/orgs/:orgId", body: OrgUpdateBody },
-  { route: "GET /api/v1/orgs/:orgId/members" },
+  { route: "GET /api/v1/orgs/:orgId/members", query: MemberListQuery },
   {
     route: "PATCH /api/v1/orgs/:orgId/members/:accountId",
     params: MemberParams,
@@ -60,7 +79,7 @@ export const ORG_ROUTES: readonly RouteSchemas[] = [
   },
   { route: "DELETE /api/v1/orgs/:orgId/members/:accountId", params: MemberParams },
   { route: "POST /api/v1/orgs/:orgId/invitations", body: InvitationCreateBody },
-  { route: "GET /api/v1/orgs/:orgId/invitations" },
+  { route: "GET /api/v1/orgs/:orgId/invitations", query: InvitationListQuery },
   { route: "DELETE /api/v1/orgs/:orgId/invitations/:id", params: InvitationIdParams },
   { route: "GET /api/v1/orgs/:orgId/network-allowances" },
 ];

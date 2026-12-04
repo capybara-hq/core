@@ -28,6 +28,17 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import {
+  assertReadablePage,
+  cappedCount,
+  PAGED_NEWER_CAP,
+  PAGED_TOTAL_CAP,
+  type Page,
+  type Paged,
+  pageOf,
+  pageOffset,
+  snapshotNow,
+} from "../infra/paging/paged-read.js";
+import {
   costOf,
   costOfUsageTotals,
   type ModelPrice,
@@ -301,12 +312,6 @@ const LIGHT_COLUMNS = [
   sql<boolean | null>`(diff->>'toolCallsMatch')::boolean`.as("tool_calls_match"),
   sql<number | null>`(diff->>'textSimilarity')::float8`.as("text_similarity"),
 ] as const;
-
-/**
- * 轻量列表的 `asOf`：本次读取时数据库的当前时间往前留的余量（毫秒）。下一次轮询以它为 `updatedSince`：
- * 写结果的事务在读取之前开始、之后才提交时，`updated_at` 早于读取时间，留出余量才不会漏掉；重复的行由调用方按 id 合并。
- */
-export const RESULTS_ASOF_OVERLAP_MS = 15_000;
 
 /** 查看结果的审计去重：每位查看者每次运行每小时一条（Redis 键带 TTL，多副本共享）。 */
 const RESULTS_VIEWED_TTL_SECONDS = 3600;
@@ -900,18 +905,53 @@ export class EvalRunsService {
     return EvalRunsService.toView(r, sums.get(r.id) ?? null);
   }
 
-  async listForSet(orgId: string, setId: string): Promise<EvalRunView[]> {
+  /**
+   * One page of the set's runs, newest first (`(created_at, id)` descending), by page number on a
+   * snapshot (table pagination spec §2.3). Runs are only appended and their sort key never
+   * changes, but their ids are random, so the snapshot is a point in time: `asOf` is the database
+   * time of the first read, a page lists the runs created at or before it, and later runs count in
+   * `newer`. Known caveat (as the audit log's): a run whose transaction started before the
+   * snapshot and commits after it may appear inside the snapshot.
+   */
+  async listForSet(
+    orgId: string,
+    setId: string,
+    q: { page: number; size: number; asOf?: string },
+  ): Promise<Paged<EvalRunView>> {
+    assertReadablePage(q.page, q.size);
     await this.liveSet(orgId, setId);
-    const rows = await this.d.db
+    const asOf = q.asOf ?? (await snapshotNow(this.d.db));
+    const runs = this.d.db
       .selectFrom("eval_runs")
-      .select(RUN_COLUMNS)
       .where("set_id", "=", setId)
-      .where("org_id", "=", orgId)
+      .where("org_id", "=", orgId);
+    const snapshot = runs.where(sql<boolean>`created_at <= ${asOf}::timestamptz`);
+    const counted = await cappedCount(this.d.db, snapshot, PAGED_TOTAL_CAP);
+    const rows = await snapshot
+      .select(RUN_COLUMNS)
       .orderBy("created_at", "desc")
       .orderBy("id", "desc")
+      .offset(pageOffset(q.page, q.size))
+      .limit(q.size)
       .execute();
+    const newer =
+      q.asOf === undefined
+        ? { count: 0 }
+        : await cappedCount(
+            this.d.db,
+            runs.where(sql<boolean>`created_at > ${asOf}::timestamptz`),
+            PAGED_NEWER_CAP,
+          );
     const sums = await this.summaries(orgId, rows);
-    return rows.map((r) => EvalRunsService.toView(r, sums.get(r.id) ?? null));
+    return {
+      ...pageOf(
+        rows.map((r) => EvalRunsService.toView(r, sums.get(r.id) ?? null)),
+        q,
+        counted,
+      ),
+      asOf,
+      newer: newer.count,
+    };
   }
 
   /**
@@ -946,73 +986,67 @@ export class EvalRunsService {
     });
   }
 
-  /** 结果分页的公共部分：按 id 升序，`after` 为上一页最后一条的 id；`updatedSince` 只取之后有变化的。 */
-  private resultsQuery(
-    orgId: string,
-    runId: string,
-    q: { after?: string; limit: number; updatedSince?: string },
-  ) {
-    let query = this.d.db
+  /**
+   * The run's results (ordered by id by the caller). A run's results are all inserted when it starts and then
+   * updated in place, so its pages need no snapshot (table pagination spec §2.3).
+   */
+  private resultsQuery(orgId: string, runId: string) {
+    return this.d.db
       .selectFrom("eval_results")
       .where("run_id", "=", runId)
-      .where("org_id", "=", orgId)
-      .orderBy("id")
-      .limit(q.limit + 1);
-    if (q.after !== undefined) {
-      if (!UUID.test(q.after)) throw new ApiError("validation_failed", "Invalid cursor");
-      query = query.where("id", ">", q.after);
-    }
-    if (q.updatedSince !== undefined) {
-      const since = new Date(q.updatedSince);
-      if (Number.isNaN(since.getTime())) {
-        throw new ApiError("validation_failed", "Invalid updatedSince");
-      }
-      query = query.where("updated_at", ">=", since);
-    }
-    return query;
+      .where("org_id", "=", orgId);
   }
 
-  /** 结果分页（完整行）：按 id 升序，`after` 为上一页最后一条的 id。写查看审计（去重见 {@link viewed}）。 */
+  /** The total of the run's results, after refusing a page past the count cap. */
+  private async resultsCount(orgId: string, runId: string, q: { page: number; size: number }) {
+    assertReadablePage(q.page, q.size);
+    return cappedCount(this.d.db, this.resultsQuery(orgId, runId), PAGED_TOTAL_CAP);
+  }
+
+  /** One page of the results, full rows, by page number. Audits the view (deduplicated: {@link viewed}). */
   async results(
     orgId: string,
     actor: string,
     runId: string,
-    q: { after?: string; limit: number; updatedSince?: string },
+    q: { page: number; size: number },
     actorTokenId?: string,
     auditDetail?: Record<string, unknown>,
-  ): Promise<{ results: EvalResultView[]; next: string | null }> {
+  ): Promise<Page<EvalResultView>> {
     await this.get(orgId, runId);
-    const rows = await this.resultsQuery(orgId, runId, q).selectAll().execute();
-    const page = rows.slice(0, q.limit);
+    const counted = await this.resultsCount(orgId, runId, q);
+    const rows = await this.resultsQuery(orgId, runId)
+      .selectAll()
+      .orderBy("id")
+      .offset(pageOffset(q.page, q.size))
+      .limit(q.size)
+      .execute();
     await this.viewed(orgId, runId, actor, actorTokenId, auditDetail);
-    return {
-      results: page.map(resultView),
-      next: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null,
-    };
+    return pageOf(rows.map(resultView), q, counted);
   }
 
   /**
-   * 结果分页（轻量，结果表与轮询用）：不含内容块。`asOf` 作为下一次轮询的 `updatedSince`（已留余量，
-   * 见 {@link RESULTS_ASOF_OVERLAP_MS}；重复的行由调用方按 id 合并）。
+   * One page of the results without content blocks (the results table and its polling, which
+   * reads the page again), by page number.
    */
   async resultsLight(
     orgId: string,
     actor: string,
     runId: string,
-    q: { after?: string; limit: number; updatedSince?: string },
+    q: { page: number; size: number },
     actorTokenId?: string,
     auditDetail?: Record<string, unknown>,
-  ): Promise<{ results: EvalResultLight[]; next: string | null; asOf: string }> {
+  ): Promise<Page<EvalResultLight>> {
     await this.get(orgId, runId);
-    const now = await sql<{ now: Date }>`SELECT now() AS now`.execute(this.d.db);
-    const asOf = new Date(
-      new Date(now.rows[0]?.now ?? Date.now()).getTime() - RESULTS_ASOF_OVERLAP_MS,
-    );
-    const rows = await this.resultsQuery(orgId, runId, q).select(LIGHT_COLUMNS).execute();
-    const page = rows.slice(0, q.limit);
+    const counted = await this.resultsCount(orgId, runId, q);
+    const rows = await this.resultsQuery(orgId, runId)
+      .select(LIGHT_COLUMNS)
+      .orderBy("id")
+      .offset(pageOffset(q.page, q.size))
+      .limit(q.size)
+      .execute();
     await this.viewed(orgId, runId, actor, actorTokenId, auditDetail);
-    return {
-      results: page.map(
+    return pageOf(
+      rows.map(
         (r): EvalResultLight => ({
           id: r.id,
           caseId: r.case_id,
@@ -1029,9 +1063,9 @@ export class EvalRunsService {
           updatedAt: new Date(r.updated_at).toISOString(),
         }),
       ),
-      next: rows.length > q.limit ? (page.at(-1)?.id ?? null) : null,
-      asOf: asOf.toISOString(),
-    };
+      q,
+      counted,
+    );
   }
 
   /** 一条结果的完整行（查看器按需读取）；不在该运行 / 本组织 → `eval.result_not_found`。写查看审计（去重）。 */

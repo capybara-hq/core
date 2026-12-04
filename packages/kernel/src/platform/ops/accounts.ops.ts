@@ -18,8 +18,6 @@ import { PlatformOperations } from "../registry.js";
 import { precheckBy, viaAgent } from "./errors.js";
 import { named } from "./summary.js";
 
-const PAGE = 50;
-
 const AccountId = AccountParams.shape.accountId.describe("The account id (accounts.list).");
 
 /** What the tool result says instead of the password (model-visible English). */
@@ -143,25 +141,18 @@ export class AccountsOperations implements OnModuleInit {
       defineOperation({
         id: "accounts.list",
         description:
-          "List the platform's accounts (super admin), one compact row each: id, display name, state (active or disabled), login, email and whether it is a super admin. Ordered by id; pages by 50: pass the returned next as params.after. Details come from accounts.get.",
-        input: z
-          .object({ after: AccountListQuery.shape.after.unwrap().max(100).optional() })
-          .strict(),
-        example: {},
+          "List the platform's accounts (super admin), one compact row each: id, display name, state (active or disabled), login, email and whether it is a super admin. Newest first; paged by page number: page (1-based) and size (20, 50 or 100); the answer has items, page, size and total (capped at 10000, totalCapped true above). Pages beyond the first 10000 accounts are refused. Details come from accounts.get.",
+        input: AccountListQuery.strict(),
+        example: { page: 1, size: 50 },
         authz: { superAdmin: true },
         mirrors: ["GET /api/v1/admin/accounts"],
-        // the page size is fixed at 50 (compact rows)
-        omits: ["limit"],
         confirm: "read",
         run: async (input) => {
-          const rows = await this.accounts.list({
-            limit: PAGE + 1,
-            ...(input.after !== undefined && { after: input.after }),
-          });
-          const page = rows.slice(0, PAGE);
-          const logins = await this.accounts.localLogins(page.map((a) => a.id));
+          const page = await this.accounts.list(input);
+          const logins = await this.accounts.localLogins(page.items.map((a) => a.id));
           return {
-            items: page.map((a) => ({
+            ...page,
+            items: page.items.map((a) => ({
               id: a.id,
               name: a.displayName,
               state: a.status,
@@ -169,7 +160,6 @@ export class AccountsOperations implements OnModuleInit {
               email: a.email,
               superAdmin: a.isSuperAdmin,
             })),
-            next: rows.length > PAGE ? (page.at(-1)?.id ?? null) : null,
           };
         },
       }),

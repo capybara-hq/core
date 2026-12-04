@@ -235,9 +235,9 @@ async function capScenario(
     async () => {
       const res = await adminA({
         method: "GET",
-        url: `/api/v1/orgs/${orgId}/eval-runs/${started.id}/results?limit=200`,
+        url: `/api/v1/orgs/${orgId}/eval-runs/${started.id}/results?size=100`,
       });
-      const rs = (res.json() as { results: EvalResultView[] }).results;
+      const rs = (res.json() as { items: EvalResultView[] }).items;
       last = rs;
       return rs.length === cases * 2 && rs.every((r) => !["pending", "running"].includes(r.status))
         ? rs

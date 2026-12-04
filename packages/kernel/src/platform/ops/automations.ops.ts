@@ -117,9 +117,9 @@ export class AutomationsOperations implements OnModuleInit {
       defineOperation({
         id: "automations.list",
         description:
-          "List your automations: one compact row each (name, agent, status and why it is paused, schedule with its time zone, where runs post, next run, last settled run). all=true lists every task of the org and needs the org admin role; conversationId keeps the tasks that post into that conversation.",
+          "List your automations: one compact row each (name, agent, status and why it is paused, schedule with its time zone, where runs post, next run, last settled run). all=true lists every task of the org and needs the org admin role; conversationId keeps the tasks that post into that conversation. Newest first; paged by page number: page (1-based) and size (20, 50 or 100); the answer has items, page, size and total (capped at 10000, totalCapped true above).",
         input: ListQuery,
-        example: {},
+        example: { page: 1, size: 20 },
         // a creator demoted to guest still lists their own tasks (to pause or delete them)
         authz: { orgAction: "org.read" },
         mirrors: ["GET /api/v1/orgs/:orgId/automations"],
@@ -131,11 +131,13 @@ export class AutomationsOperations implements OnModuleInit {
           },
         ],
         run: async (input, ctx) => {
-          const items = await this.tasks.list(ctx.orgId, this.actor(ctx), {
+          const page = await this.tasks.list(ctx.orgId, this.actor(ctx), {
             all: input.all === "true",
+            page: input.page,
+            size: input.size,
             ...(input.conversationId !== undefined && { conversationId: input.conversationId }),
           });
-          return { items: items.map(row) };
+          return { ...page, items: page.items.map(row) };
         },
       }),
       defineOperation({

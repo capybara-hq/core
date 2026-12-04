@@ -222,12 +222,19 @@ describe("accounts", () => {
   it("lists compact rows with the login and reads one account with its orgs", async () => {
     const list = (await run("accounts.list", {})) as {
       items: { id: string; name: string; state: string; login: string | null }[];
-      next: string | null;
+      page: number;
+      size: number;
+      total: number;
+      totalCapped: boolean;
     };
     expect(list.items).toContainEqual(
       expect.objectContaining({ id: rootId, name: "Root", state: "active", login: "root" }),
     );
-    expect(list.next).toBeNull();
+    expect(list).toMatchObject({ page: 1, size: 20, total: list.items.length, totalCapped: false });
+    // page numbers: the second page of a short list is empty; old cursor fields are refused
+    expect(((await run("accounts.list", { page: 2 })) as { items: unknown[] }).items).toEqual([]);
+    expect(op("accounts.list").input.safeParse({ after: rootId }).success).toBe(false);
+    expect(op("accounts.list").input.safeParse({ size: 30 }).success).toBe(false);
     const got = (await run("accounts.get", { accountId: memberId })) as {
       account: { login: string; mustChangePassword: boolean };
       orgs: { id: string; role: string }[];
@@ -303,6 +310,10 @@ describe("orgs", () => {
     expect(list.items.map((o) => o.name).sort()).toEqual(["Acme", "Beta Corp"]);
     expect(list.items.find((o) => o.id === orgId)?.memberCount).toBe(2);
     expect(list.limitDefaults.runConcurrency).toBeGreaterThan(0);
+    expect(list).toMatchObject({ page: 1, size: 20, total: 2, totalCapped: false });
+    const beta = (await run("orgs.list", { q: "beta" })) as { items: { name: string }[] };
+    expect(beta.items.map((o) => o.name)).toEqual(["Beta Corp"]);
+    expect(op("orgs.list").input.safeParse({ cursor: "50" }).success).toBe(false);
     const got = (await run("orgs.get", { orgId: org2 })) as {
       org: { name: string };
       limits: { runConcurrency: number | null };
@@ -344,6 +355,12 @@ describe("orgs", () => {
     expect(members.items).toContainEqual(
       expect.objectContaining({ id: memberId, state: "member" }),
     );
+    expect(members).toMatchObject({ page: 1, size: 20, total: members.items.length });
+    const found = (await run("orgs.members", { q: "mem" }, ctxOf(memberId))) as {
+      items: { id: string }[];
+    };
+    expect(found.items.map((m) => m.id)).toContain(memberId);
+    expect(op("orgs.members").input.safeParse({ cursor: "50" }).success).toBe(false);
     const beta = (await run("orgs.get", { orgId: org2 })) as { org: { slug: string } };
     expect(await precheck("orgs.update", { slug: beta.org.slug })).toMatchObject({
       ok: false,

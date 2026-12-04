@@ -2,16 +2,14 @@ import { z } from "zod";
 import { externalDispositionBlockers } from "../erasure/external-evidence.js";
 import { MAX_PASSWORD_LENGTH } from "../identity/login.js";
 import { DEPLOYMENT_SETTINGS_PATCH } from "../identity/settings.js";
+import { PageQueryFields } from "../infra/paging/paged-read.js";
 import { ModelDisabledPatch, ModelProviderParams } from "../models/enablement.controller.js";
 import { MODEL_PRICE_PUT } from "../models/prices.js";
 import { PURPOSE_PUT } from "../models/purposes.js";
 import type { RouteSchemas } from "../platform/route-schemas.js";
 
-/** `GET /api/v1/admin/accounts`: keyset paging by account id. */
-export const AccountListQuery = z.object({
-  after: z.string().min(1).optional(),
-  limit: z.coerce.number().int().min(1).max(200).default(50),
-});
+/** `GET /api/v1/admin/accounts`: page numbers without a snapshot (table pagination spec §2.3). */
+export const AccountListQuery = z.object({ ...PageQueryFields });
 
 export const CreateAccountBody = z.object({
   login: z.string().min(1).max(64),
@@ -47,6 +45,18 @@ export const DeploymentSettingsBody = DEPLOYMENT_SETTINGS_PATCH.refine(
 export const PurposeParams = z.object({ purpose: z.string().min(1).max(100) });
 
 /** `:orgId` of an admin route: any org, the super admin need not be a member. */
+/** `GET /api/v1/admin/orgs`: page numbers without a snapshot (spec §2.3) and a search. */
+export const AdminOrgListQuery = z.object({
+  q: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe("Only orgs whose name or slug contains this (case-insensitive)."),
+  ...PageQueryFields,
+});
+
 export const AdminOrgParams = z.object({ orgId: z.string().min(1).max(100) });
 
 export const ADMIN_ROUTES: readonly RouteSchemas[] = [
@@ -69,7 +79,7 @@ export const ADMIN_ROUTES: readonly RouteSchemas[] = [
     params: ErasureWorkParams,
     body: ErasureDispositionBody,
   },
-  { route: "GET /api/v1/admin/orgs" },
+  { route: "GET /api/v1/admin/orgs", query: AdminOrgListQuery },
   // `:orgId` is the conversation's org for the operation, so never an operation field
   { route: "GET /api/v1/admin/orgs/:orgId/members" },
   { route: "GET /api/v1/admin/settings" },

@@ -7,6 +7,13 @@ import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost, withOrderedLocks } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import {
+  assertReadablePage,
+  PAGED_TOTAL_CAP,
+  PageQueryFields,
+  pageOf,
+  pageOffset,
+} from "../infra/paging/paged-read.js";
 import { PlatformOperations } from "../platform/registry.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import {
@@ -32,12 +39,12 @@ const GitTarget = z
   .max(200)
   .transform((value) => (value.trim() === "*" ? "*" : normalizeGitRepo(value)))
   .pipe(z.string());
-export const OrgSecurityQuerySchema = z
-  .object({
-    cursor: ToolKey.optional(),
-    limit: z.coerce.number().int().min(1).max(100).default(50),
-  })
-  .strict();
+/**
+ * The ceilings and one page of the tool policies, by tool key, by page number without a snapshot
+ * (table pagination spec §2.3: the tool list follows the loaded extensions and the policies are
+ * edited in place).
+ */
+export const OrgSecurityQuerySchema = z.object({ ...PageQueryFields }).strict();
 
 export const OrgSecurityPatchSchema = OrgSecurityCeilingsPatchSchema.extend({
   expectedRevision: Revision,
@@ -119,19 +126,27 @@ export class OrgSecuritySettingsService {
     const rows = new Map(policies.map((row) => [row.toolKey, row]));
     for (const { toolKey } of policies)
       if (!sources.has(toolKey)) sources.set(toolKey, "unavailable");
-    const keys = [...sources.keys()]
-      .filter((key) => query.cursor === undefined || key > query.cursor)
-      .sort();
-    const page = keys.slice(0, query.limit);
+    assertReadablePage(query.page, query.size);
+    // the list is built in memory (the registry's tools and the Platform operations), so it is
+    // counted here, with the same cap as a counted query
+    const keys = [...sources.keys()].sort();
+    const start = pageOffset(query.page, query.size);
+    const page = keys.slice(start, start + query.size);
     return {
       ...snapshot,
-      tools: page.map((toolKey) => ({
-        toolKey,
-        source: sources.get(toolKey) ?? "unavailable",
-        policy: rows.get(toolKey)?.policy ?? "allow",
-        unattendedPolicy: rows.get(toolKey)?.unattendedPolicy ?? "allow",
-      })),
-      nextCursor: keys.length > page.length ? (page.at(-1) ?? null) : null,
+      ...pageOf(
+        page.map((toolKey) => ({
+          toolKey,
+          source: sources.get(toolKey) ?? "unavailable",
+          policy: rows.get(toolKey)?.policy ?? "allow",
+          unattendedPolicy: rows.get(toolKey)?.unattendedPolicy ?? "allow",
+        })),
+        query,
+        {
+          count: Math.min(keys.length, PAGED_TOTAL_CAP),
+          capped: keys.length > PAGED_TOTAL_CAP,
+        },
+      ),
     };
   }
 

@@ -4,6 +4,7 @@ import { type AdminAgentDetail, type AdminAgentRow, AdminAgents } from "../agent
 import { AgentsService } from "../agents/agents.service.js";
 import { CurrentPrincipal, type Principal, SuperAdmin } from "../identity/principal.js";
 import { writeActorOf } from "../identity/write-actor.js";
+import type { Page } from "../infra/paging/paged-read.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import { AdminAgentListQuery, AgentIdParams, OwnerBody } from "./admin-items.schemas.js";
@@ -25,11 +26,11 @@ export class AdminAgentsController {
     @Inject(AgentsService) private readonly agents: AgentsService,
   ) {}
 
-  /** Live agents of live orgs by id; `next` is the `after` of the next page, null at the end. */
+  /** Live agents of live orgs, newest first, by page number (table pagination spec §2.3). */
   @Get()
   list(
     @ZQuery(AdminAgentListQueryDto) q: z.infer<typeof AdminAgentListQuery>,
-  ): Promise<{ agents: AdminAgentRow[]; next: string | null }> {
+  ): Promise<Page<AdminAgentRow>> {
     return this.admin.list(q);
   }
 

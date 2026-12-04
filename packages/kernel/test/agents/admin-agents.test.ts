@@ -220,13 +220,15 @@ async function seedConnector(orgId: string, by: string, name: string, tools: str
   return id;
 }
 
+const P1 = { page: 1, size: 20 } as const;
+
 describe("AdminAgents", () => {
   it("lists live agents of every org, private ones included", async () => {
-    const { agents: rows, next } = await asPlatform("Test a super-admin agent operation", () =>
-      admin.list({ limit: 50 }),
+    const { items: rows, total } = await asPlatform("Test a super-admin agent operation", () =>
+      admin.list(P1),
     );
     expect(rows.map((r) => r.id).sort()).toEqual([f.agentA, f.agentB].sort());
-    expect(next).toBeNull();
+    expect(total).toBe(2);
     const a = rows.find((r) => r.id === f.agentA);
     expect(a).toMatchObject({
       orgId: f.orgA,
@@ -243,8 +245,8 @@ describe("AdminAgents", () => {
 
   it("names each owner's avatar URL: the upload of one, null for the other", async () => {
     await giveUploadAvatar(db, f.memberA.id);
-    const { agents: rows } = await asPlatform("Test a super-admin agent operation", () =>
-      admin.list({ limit: 50 }),
+    const { items: rows } = await asPlatform("Test a super-admin agent operation", () =>
+      admin.list(P1),
     );
     expect(rows.find((r) => r.id === f.agentA)?.ownerAvatarUrl).toEqual(
       expect.stringContaining(UPLOAD_AVATAR_URL(f.memberA.id)),
@@ -253,46 +255,38 @@ describe("AdminAgents", () => {
   });
 
   it("filters by org and searches the name case-insensitively", async () => {
-    const { agents: rows } = await asPlatform("Test a super-admin agent operation", () =>
-      admin.list({ orgId: f.orgA, q: "SUPP", limit: 50 }),
+    const { items: rows } = await asPlatform("Test a super-admin agent operation", () =>
+      admin.list({ orgId: f.orgA, q: "SUPP", ...P1 }),
     );
     expect(rows.map((r) => r.id)).toEqual([f.agentA]);
     expect(
       (
         await asPlatform("Test a super-admin agent operation", () =>
-          admin.list({ orgId: f.orgB, q: "SUPP", limit: 50 }),
+          admin.list({ orgId: f.orgB, q: "SUPP", ...P1 }),
         )
-      ).agents,
+      ).items,
     ).toEqual([]);
     // LIKE wildcards in the search are matched literally
     expect(
-      (
-        await asPlatform("Test a super-admin agent operation", () =>
-          admin.list({ q: "%", limit: 50 }),
-        )
-      ).agents,
+      (await asPlatform("Test a super-admin agent operation", () => admin.list({ q: "%", ...P1 })))
+        .items,
     ).toEqual([]);
     expect(
-      (
-        await asPlatform("Test a super-admin agent operation", () =>
-          admin.list({ q: "_", limit: 50 }),
-        )
-      ).agents,
+      (await asPlatform("Test a super-admin agent operation", () => admin.list({ q: "_", ...P1 })))
+        .items,
     ).toEqual([]);
   });
 
-  it("pages by id with next", async () => {
-    const first = await asPlatform("Test a super-admin agent operation", () =>
-      admin.list({ limit: 1 }),
-    );
-    expect(first.agents).toHaveLength(1);
-    expect(first.next).toBe(first.agents[0]?.id);
+  it("pages by number with a total", async () => {
+    const first = await asPlatform("Test a super-admin agent operation", () => admin.list(P1));
+    expect(first).toMatchObject({ page: 1, size: 20, total: 2, totalCapped: false });
     const second = await asPlatform("Test a super-admin agent operation", () =>
-      admin.list({ limit: 1, after: first.next ?? "" }),
+      admin.list({ page: 2, size: 20 }),
     );
-    expect(second.agents).toHaveLength(1);
-    expect(second.next).toBeNull();
-    expect([first.agents[0]?.id, second.agents[0]?.id].sort()).toEqual([f.agentA, f.agentB].sort());
+    expect(second).toMatchObject({ items: [], page: 2, total: 2 });
+    await expect(
+      asPlatform("Test a super-admin agent operation", () => admin.list({ page: 501, size: 20 })),
+    ).rejects.toMatchObject({ code: "validation_failed" });
   });
 
   it("the list counts the org skills each agent turns off; a skill it shared never counts", async () => {
@@ -315,8 +309,8 @@ describe("AdminAgents", () => {
     ).agent.id;
     // `beta` is an org skill this agent shared: it always has it, so it is not counted as off
     await db.updateTable("skills").set({ origin_agent_id: narrow }).where("id", "=", b).execute();
-    const { agents: rows } = await asPlatform("Test a super-admin agent operation", () =>
-      admin.list({ orgId: f.orgA, limit: 50 }),
+    const { items: rows } = await asPlatform("Test a super-admin agent operation", () =>
+      admin.list({ orgId: f.orgA, ...P1 }),
     );
     const off = Object.fromEntries(rows.map((r) => [r.name, r.skillsOff]));
     expect(off).toMatchObject({ Narrow: 1, "Support bot": 0 });

@@ -277,18 +277,24 @@ describe("organization security HTTP", () => {
     const path = `/api/v1/orgs/${orgId}/settings/security`;
     const denied = await member({ method: "GET", url: path });
     expect(denied.statusCode, denied.body).toBe(403);
-    const first = await admin({ method: "GET", url: `${path}?limit=1` });
+    const first = await admin({ method: "GET", url: path });
     expect(first.statusCode, first.body).toBe(200);
-    const { revision, nextCursor } = first.json() as { revision: string; nextCursor: string };
-    expect(nextCursor).toBeTruthy();
-    const second = await admin({
-      method: "GET",
-      url: `${path}?limit=1&cursor=${encodeURIComponent(nextCursor)}`,
-    });
+    type Page = { revision: string; items: { toolKey: string }[]; total: number };
+    const firstPage = first.json() as Page & Record<string, unknown>;
+    const { revision } = firstPage;
+    // the tools by key, by page number without a snapshot
+    expect(firstPage).toMatchObject({ page: 1, size: 20, totalCapped: false });
+    expect(firstPage).not.toHaveProperty("nextCursor");
+    expect(firstPage.total).toBeGreaterThan(20);
+    const keys = firstPage.items.map((t) => t.toolKey);
+    expect(keys).toEqual([...keys].sort());
+    const second = await admin({ method: "GET", url: `${path}?page=2` });
     expect(second.statusCode, second.body).toBe(200);
-    expect((second.json() as { tools: unknown[] }).tools).not.toEqual(
-      (first.json() as { tools: unknown[] }).tools,
-    );
+    const secondKeys = (second.json() as Page).items.map((t) => t.toolKey);
+    expect((secondKeys[0] ?? "") > (keys.at(-1) ?? "")).toBe(true);
+    for (const q of ["size=10", "page=0", "page=501", "cursor=Bash", "limit=1"]) {
+      expect((await admin({ method: "GET", url: `${path}?${q}` })).statusCode, q).toBe(400);
+    }
 
     const edit = {
       expectedRevision: revision,

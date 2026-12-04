@@ -539,11 +539,13 @@ describe("extension tools and point defaults in the org", () => {
   it("narrows tool policy through Platform and refuses a stale or widening write", async () => {
     await enableExtensions(env.db, env.orgId, "fake-tools-ui");
     const boss = ctxOf(env.bossId);
-    const view = (await run("org-security.get", { limit: 100 }, boss)) as {
+    const view = (await run("org-security.get", { size: 100 }, boss)) as {
       revision: string;
-      tools: { toolKey: string }[];
+      items: { toolKey: string }[];
+      total: number;
     };
-    expect(view.tools.map(({ toolKey }) => toolKey)).toContain("Bash");
+    expect(view.items.map(({ toolKey }) => toolKey)).toContain("Bash");
+    expect(view.total).toBeGreaterThanOrEqual(view.items.length);
     const edit = { toolKey: "Bash", policy: "ask", unattendedPolicy: "deny" };
     const changed = (await run(
       "org-security.update",
