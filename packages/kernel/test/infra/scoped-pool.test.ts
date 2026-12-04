@@ -20,6 +20,15 @@ let pgc: TestContainer;
 // biome-ignore lint/suspicious/noExplicitAny: the pools have no schema types
 const pools: Kysely<any>[] = [];
 
+function pgPool(max = 1): pg.Pool {
+  const p = new pg.Pool({ connectionString: pgc.url, max });
+  // pg.Pool.end resolves before idle clients finish TCP close, so DROP DATABASE ... WITH (FORCE)
+  // in afterAll can deliver 57P01 to an ending client; attach listeners as createDb does.
+  p.on("error", () => {});
+  p.on("connect", (client) => client.on("error", () => {}));
+  return p;
+}
+
 // biome-ignore lint/suspicious/noExplicitAny: the pools have no schema types
 function pool(rls: "off" | "scoped" | "enforce", max = 1): Kysely<any> {
   const p = createDb(pgc.url, max, () => {}, { rls });
@@ -104,7 +113,7 @@ describe("db.rls scoped", () => {
     const db = new Kysely({
       dialect: new ScopedPostgresDialect(
         {
-          pool: new pg.Pool({ connectionString: pgc.url, max: 1 }),
+          pool: pgPool(1),
           onReserveConnection: async (connection) => {
             const { rows } = await connection.executeQuery<Settings>(
               CompiledQuery.raw(readSettings),
@@ -135,7 +144,7 @@ describe("db.rls scoped", () => {
     const db = new Kysely({
       dialect: new ScopedPostgresDialect(
         {
-          pool: new pg.Pool({ connectionString: pgc.url, max: 1 }),
+          pool: pgPool(1),
           cursor: Cursor,
           onReserveConnection: async (connection) => {
             const { rows } = await connection.executeQuery<Settings>(
