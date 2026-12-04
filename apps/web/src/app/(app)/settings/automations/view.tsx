@@ -37,6 +37,7 @@ import {
   type AutomationListItem,
   type AutomationsSettings,
 } from "../../../../lib/automations";
+import { useClientPaging } from "../../../../lib/client-paging";
 import { extensionLabel, labelLocale } from "../../../../lib/extension-label";
 import {
   type OrgSettingsPatch,
@@ -393,6 +394,7 @@ function AllTasks({ orgId }: { orgId: string }) {
   const [deleting, setDeleting] = useState<AutomationListItem | null>(null);
   const tasksQ = automationsQuery(orgId, "all");
   const tasks = useQuery({ ...tasksQ, retryOnMount: retryOnMountOf(tasksQ.queryKey) });
+  const paged = useClientPaging(tasks.data?.items ?? []);
   const agentsQ = agentsQuery(orgId);
   const agents = useQuery({ ...agentsQ, retryOnMount: retryOnMountOf(agentsQ.queryKey) }).data;
   const agentName = (id: string) =>
@@ -423,7 +425,8 @@ function AllTasks({ orgId }: { orgId: string }) {
       <DataTable<AutomationListItem>
         label={t("tasks")}
         columns={columns}
-        rows={tasks.data?.items ?? []}
+        rows={paged.rows}
+        paging={paged.paging}
         rowKey={(s) => s.id}
         rowLabel={(s) => s.name}
         state={tasks.data === undefined ? (tasks.error ? "error" : "loading") : "ready"}

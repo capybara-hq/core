@@ -40,7 +40,7 @@ function AdminSkills() {
   if (list.kind === "error") return <ErrorFrame reset={list.retry} />;
   return (
     <ListPage header={header}>
-      <ComponentsTable kind="skill" rows={tabs.rows} />
+      <ComponentsTable kind="skill" rows={tabs.rows} resetKey={tabs.active} />
     </ListPage>
   );
 }

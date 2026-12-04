@@ -30,6 +30,7 @@ import { MemberBudgetDialog } from "../../../../components/settings/MemberBudget
 import { useOrgSettingsNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useSession } from "../../../../components/shell/session";
+import { useClientPaging } from "../../../../lib/client-paging";
 import {
   changeMemberRole,
   createInvitation,
@@ -97,6 +98,7 @@ function Members({ orgId }: { orgId: string }) {
   const manage = roleAtLeast(role, "admin");
   const owner = role === "owner";
   const read = usePageQuery(membersQuery(orgId));
+  const paged = useClientPaging(read.kind === "ready" ? read.data.members : []);
   const [pending, setPending] = useState<Pending | null>(null);
   const [inviting, setInviting] = useState(false);
   const changeRole = useAppMutation({
@@ -219,7 +221,8 @@ function Members({ orgId }: { orgId: string }) {
         <DataTable
           label={t("title")}
           columns={columns}
-          rows={rows}
+          rows={paged.rows}
+          paging={paged.paging}
           rowKey={(m) => m.account.id}
           rowLabel={(m) => m.account.displayName}
           state={read.kind === "ready" ? "ready" : "loading"}
@@ -353,6 +356,8 @@ function Invitations({
   const read = useQuery({ ...invitationsQ, retryOnMount: retryOnMountOf(invitationsQ.queryKey) });
   // 最近的在前
   const rows = read.data === undefined ? [] : [...read.data.invitations].reverse();
+  // Beside the members table: its own names in the address
+  const paged = useClientPaging(rows, { prefix: "invites" });
   const revokeOne = useAppMutation({
     fn: (id: string) => revokeInvitation(orgId, id),
     invalidates: () => [keys.org(orgId).invitations()],
@@ -411,7 +416,8 @@ function Invitations({
       <DataTable
         label={t("invitations.title")}
         columns={columns}
-        rows={rows}
+        rows={paged.rows}
+        paging={paged.paging}
         rowKey={(i) => i.id}
         rowLabel={(i) =>
           `${t(`roles.${i.role}`)} · ${formatDateTime(i.createdAt, "full", timeZone)}`

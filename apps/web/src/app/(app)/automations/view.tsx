@@ -21,6 +21,7 @@ import { useRouter } from "../../../i18n/navigation";
 import type { AutomationsUrl } from "../../../lib/automation-calendar";
 import type { AutomationListItem } from "../../../lib/automations";
 import { useAutomationsUrl } from "../../../lib/automations-url";
+import { useClientPaging } from "../../../lib/client-paging";
 import { roleAtLeast } from "../../../lib/members";
 import { agentsQuery } from "../../../lib/query/agents";
 import { automationsQuery } from "../../../lib/query/automations";
@@ -179,6 +180,7 @@ function AutomationList({
     const compact = COMPACT[c.key];
     return compact === undefined ? c : { ...c, compact };
   });
+  const paged = useClientPaging(tasks ?? []);
   if (tasks === null) {
     return <ListPage header={header} loading={{ table: { label: t("listLabel"), columns } }} />;
   }
@@ -208,7 +210,8 @@ function AutomationList({
         <DataTable<AutomationListItem>
           label={t("listLabel")}
           columns={columns}
-          rows={tasks}
+          rows={paged.rows}
+          paging={paged.paging}
           rowKey={(s) => s.id}
           rowLabel={(s) => s.name}
           state="ready"

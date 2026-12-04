@@ -15,6 +15,7 @@ import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { ACCOUNT_HOME, useAccountNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { revokeToolGrant, type ToolGrant } from "../../../../lib/approvals";
+import { useClientPaging } from "../../../../lib/client-paging";
 import { toolGrantsQuery } from "../../../../lib/query/account";
 import { keys } from "../../../../lib/query/keys";
 import { useAppMutation } from "../../../../lib/query/mutation";
@@ -44,6 +45,7 @@ function Grants({ orgId }: { orgId: string }) {
   const errorMessage = useErrorMessage();
   const nav = useAccountNav();
   const read = usePageQuery(toolGrantsQuery(orgId));
+  const paged = useClientPaging(read.kind === "ready" ? read.data.grants : []);
   const qc = useQueryClient();
   const retry = () => void qc.refetchQueries({ queryKey: toolGrantsQuery(orgId).queryKey });
   const [revoking, setRevoking] = useState<string>();
@@ -122,7 +124,8 @@ function Grants({ orgId }: { orgId: string }) {
       <DataTable<ToolGrant>
         label={t("nav.grants")}
         columns={columns}
-        rows={read.kind === "ready" ? read.data.grants : []}
+        rows={paged.rows}
+        paging={paged.paging}
         rowKey={keyOf}
         rowLabel={labelOf}
         rowMenu={(g) => [

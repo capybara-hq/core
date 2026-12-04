@@ -510,8 +510,8 @@ export const getAutomationCalendar = (orgId: string, p: CalendarParams) => {
   return apiFetch<CalendarAnswer>(`${base(orgId)}/calendar?${q}`);
 };
 
-/** How many runs the task page lists. */
-export const RUNS_SHOWN = 20;
+/** How many runs the task page lists (the kernel's most, paged on the client). */
+export const RUNS_SHOWN = 200;
 
 // ---- schedule presets (spec §5: the UI offers presets that write cron) ----
 

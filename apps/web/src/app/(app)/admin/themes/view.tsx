@@ -45,7 +45,12 @@ function AdminThemes() {
   if (list.kind === "error") return <ErrorFrame reset={list.retry} />;
   return (
     <ListPage header={header}>
-      <ComponentsTable kind="theme" rows={tabs.rows} platformDefault={platformDefault} />
+      <ComponentsTable
+        kind="theme"
+        rows={tabs.rows}
+        platformDefault={platformDefault}
+        resetKey={tabs.active}
+      />
     </ListPage>
   );
 }

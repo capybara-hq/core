@@ -24,6 +24,7 @@ import { FormError } from "../../../../components/form-error";
 import { NoAccess } from "../../../../components/NoAccess";
 import { useOrgSettingsNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
+import { useClientPaging } from "../../../../lib/client-paging";
 import { type OrgRole, roleAtLeast } from "../../../../lib/members";
 import {
   createServiceToken,
@@ -63,11 +64,11 @@ function Tokens({ orgId, actor }: { orgId: string; actor: OrgRole }) {
   const tr = useTranslations("members.roles");
   const nav = useOrgSettingsNav();
   const read = usePageQuery(serviceTokensQuery(orgId));
+  const paged = useClientPaging(read.kind === "ready" ? read.data.tokens : []);
   const [creating, setCreating] = useState(false);
   const [revoking, setRevoking] = useState<ServiceToken | null>(null);
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
-  const rows = read.kind === "ready" ? read.data.tokens : [];
   const columns: Column<ServiceToken>[] = [
     { key: "name", header: t("columns.name"), compact: "title", cell: (r) => r.name },
     {
@@ -122,7 +123,8 @@ function Tokens({ orgId, actor }: { orgId: string; actor: OrgRole }) {
       <DataTable
         label={t("title")}
         columns={columns}
-        rows={rows}
+        rows={paged.rows}
+        paging={paged.paging}
         rowKey={(r) => r.id}
         rowLabel={(r) => r.name}
         state={read.kind === "ready" ? "ready" : "loading"}

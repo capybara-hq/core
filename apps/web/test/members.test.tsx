@@ -439,3 +439,43 @@ it("loads a private budget only on opening its editor and clears the individual 
   await user.click(dialog.getByRole("button", { name: en.modelBudgets.save }));
   expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({ budget: null });
 });
+
+describe("members page: client paging (table pagination spec §2.4)", () => {
+  it("pages the members and the invitations apart, each from its own place in the address", async () => {
+    const members = Array.from({ length: 45 }, (_, i) => ({
+      account: { id: `m${i + 1}`, displayName: `Member ${i + 1}`, email: null, avatarUrl: null },
+      role: i === 0 ? "owner" : "member",
+      joinedAt: "2026-10-01T00:00:00.000Z",
+      anonymous: false,
+    }));
+    const invitations = Array.from({ length: 25 }, (_, i) => ({
+      ...PENDING,
+      id: `i${i + 1}`,
+    }));
+    stubApi({
+      [`GET ${BASE}/members`]: () => json(200, { members }),
+      [`GET ${BASE}/invitations`]: () => json(200, { invitations }),
+    });
+    window.history.replaceState(null, "", "/settings/members?page=3&invitesPage=2");
+    try {
+      await renderRouteWithCache("/settings/members", lastStubRoutes(), { locale: "en" });
+      expect(await screen.findByText("Member 41")).toBeTruthy();
+      expect(screen.queryByText("Member 40")).toBeNull();
+      const pagers = screen.getAllByRole("navigation", { name: "Pagination" });
+      expect(pagers.map((n) => n.textContent)).toEqual([
+        expect.stringContaining("page 3 / 3"),
+        expect.stringContaining("page 2 / 2"),
+      ]);
+      const invites = screen.getByRole("table", { name: en.members.invitations.title });
+      // the header and the five invitations of page 2
+      expect(within(invites).getAllByRole("row")).toHaveLength(6);
+      await userEvent
+        .setup()
+        .click(within(pagers[0] as HTMLElement).getByRole("button", { name: "Previous" }));
+      expect(window.location.search).toBe("?invitesPage=2&page=2");
+      expect(screen.getByText("Member 21")).toBeTruthy();
+    } finally {
+      window.history.replaceState(null, "", "/settings/members");
+    }
+  });
+});

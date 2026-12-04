@@ -37,6 +37,7 @@ import {
   type SubagentLimitOverride,
   updateDeploymentSettings,
 } from "../../../../lib/admin";
+import { useClientPaging } from "../../../../lib/client-paging";
 import {
   adminOrgsQuery,
   deploymentSettingsQuery,
@@ -76,6 +77,7 @@ function AdminOrgs() {
   const settings = usePageQuery(deploymentSettingsQuery());
   const [editing, setEditing] = useState<AdminOrg | null>(null);
   const [network, setNetwork] = useState<AdminOrg | null>(null);
+  const paged = useClientPaging(orgs.kind === "ready" ? orgs.data.orgs : []);
   const header = { path: [...scope, pw("orgs")], title: t("title") };
   if (orgs.kind === "notFound" || settings.kind === "notFound") return <NotFound />;
   if (orgs.kind === "error") return <ErrorFrame reset={orgs.retry} />;
@@ -172,7 +174,8 @@ function AdminOrgs() {
         <DataTable
           label={t("title")}
           columns={columns}
-          rows={rows}
+          rows={paged.rows}
+          paging={paged.paging}
           rowKey={(o) => o.id}
           state="ready"
           empty={{ title: t("empty") }}

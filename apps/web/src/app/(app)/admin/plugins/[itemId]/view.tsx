@@ -62,6 +62,7 @@ import {
   setDisabled,
   shareGated,
 } from "../../../../../lib/catalog";
+import { useClientPaging } from "../../../../../lib/client-paging";
 import { COMPONENT_ROUTES, type PlatformComponent } from "../../../../../lib/components";
 import { extensionLabel, labelLocale } from "../../../../../lib/extension-label";
 import { lockWhileRunning } from "../../../../../lib/header-actions";
@@ -732,6 +733,7 @@ function OrgsTab({ item }: { item: CatalogItem }) {
               },
           )
         : [];
+  const paged = useClientPaging(rows);
   return (
     <Stack gap={12}>
       <Text variant="prose" tone="muted">
@@ -744,7 +746,8 @@ function OrgsTab({ item }: { item: CatalogItem }) {
             { key: "name", header: t("orgColumns.name"), cell: (o) => o.name },
             { key: "slug", header: t("orgColumns.slug"), tone: "muted", cell: (o) => o.slug },
           ]}
-          rows={rows}
+          rows={paged.rows}
+          paging={paged.paging}
           rowKey={(o) => o.id}
           state={orgs.data === undefined && orgs.isPending ? "loading" : "ready"}
           empty={{ title: t("orgsEmpty") }}

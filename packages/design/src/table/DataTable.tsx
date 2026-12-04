@@ -45,6 +45,15 @@ function pagingHasNext(p: TablePaging): boolean {
   return p.hasNext ?? p.page < Math.max(1, Math.ceil(p.total / p.size));
 }
 
+/**
+ * Whether the paging holds more than one page at some size: a table on page 1 whose rows fit the
+ * smallest page (and no capped total, no next page) draws no Pagination (spec §6.6 "Pages").
+ */
+function pagingNeeded(p: TablePaging): boolean {
+  const smallest = Math.min(p.size, ...(p.sizes ?? PAGE_SIZES));
+  return p.page > 1 || p.totalCapped === true || p.hasNext === true || p.total > smallest;
+}
+
 /** A table is paged one way: `paging`, `pagination` or `onLoadMore` (spec §6.6 "Pages"). */
 function assertOnePaging(p: { paging: unknown; pagination: unknown; onLoadMore: unknown }): void {
   if (process.env.NODE_ENV === "production" || p.paging === undefined) return;
@@ -660,7 +669,7 @@ export function DataTable<T>({
         )}
       </div>
       {pagination ? <Pagination {...pagination} /> : null}
-      {paging && (kind === null || pageError !== null) ? (
+      {paging && (kind === null || pageError !== null) && pagingNeeded(paging) ? (
         // From 600 the pages (under a failed page too, to step back); below 600 the end above.
         <ClassForms
           compact={null}

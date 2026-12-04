@@ -30,6 +30,7 @@ import { NoAccess } from "../../../../components/NoAccess";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useRouter } from "../../../../i18n/navigation";
 import type { Agent } from "../../../../lib/agents";
+import { useClientPaging } from "../../../../lib/client-paging";
 import {
   deleteEvalSet,
   type EvalCase,
@@ -291,11 +292,13 @@ function CasesTab({ orgId, set }: { orgId: string; set: EvalSetDetail }) {
     }
   };
   const columns = caseColumns(t);
+  const paged = useClientPaging(set.cases);
   return (
     <DataTable<EvalCase>
       label={t("casesLabel")}
       columns={columns}
-      rows={set.cases}
+      rows={paged.rows}
+      paging={paged.paging}
       rowKey={(c) => c.id}
       rowLabel={(c) => c.title}
       state="ready"
@@ -323,6 +326,8 @@ function RunsTab({
   const timeZone = useTimeZone();
   const t = useTranslations("evals");
   const router = useRouter();
+  // The cases tab pages under `page`: the runs keep their own place
+  const paged = useClientPaging(runs ?? [], { prefix: "runs" });
   const columns: Column<EvalRun>[] = [
     {
       key: "created",
@@ -364,7 +369,8 @@ function RunsTab({
     <DataTable<EvalRun>
       label={t("set.runsLabel")}
       columns={columns}
-      rows={runs ?? []}
+      rows={paged.rows}
+      paging={paged.paging}
       rowKey={(r) => r.id}
       rowLabel={(r) => formatDateTime(r.createdAt, "full", timeZone)}
       state={state}
