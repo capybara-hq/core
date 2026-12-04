@@ -1,17 +1,19 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { ApiError } from "../../src/errors.js";
 import { executionDecision } from "../../src/extensions/execution-realm.js";
 import { buildPermissionSet, permissionKeys } from "../../src/extensions/permission-set.js";
 import { grantPurposeRows } from "../../src/extensions/review-hash.js";
 import type { PublisherIdentity, RevisionGrant } from "../../src/extensions/revision-grants.js";
 import {
   buildRevisionReview,
+  checkAcknowledgement,
   type RevisionReviewInput,
 } from "../../src/extensions/revision-review.js";
 
 /**
  * The re-consent rules of a revision review (extension permission model spec, "Review, updates
- * and provenance" step 4; plan task 1.3a).
+ * and provenance" step 4; plan task 1.3a) and the per-realm full-access acknowledgement (1.3d).
  * Re-consent is exactly "not a continuation" of the install's approved grant.
  */
 
@@ -173,7 +175,7 @@ describe("buildRevisionReview: re-consent matrix", () => {
     const r = review(over);
     expect(r.consent.kind).toBe("review");
     expect(r.consent.kind === "review" && r.consent.reason).toContain(reason);
-    // a review grant on a host without isolation confers server full access
+    // a review grant for a host without isolation needs server full access acknowledged
     expect(r.acknowledge).toEqual(["server"]);
   });
 
@@ -213,5 +215,40 @@ describe("buildRevisionReview: re-consent matrix", () => {
       review({ approvalScope: { mode: "named", orgs: ["a", "b"] } }).hash,
     );
     expect(review({ approvalScope: { mode: "all" } }).hash).not.toBe(review().hash);
+  });
+});
+
+describe("checkAcknowledgement (1.3d)", () => {
+  const r = review({ previous: undefined });
+  const code = (f: () => void) => {
+    try {
+      f();
+      return "ok";
+    } catch (e) {
+      return e instanceof ApiError ? e.code : String(e);
+    }
+  };
+
+  it("accepts the exact realms for the review's hash, and an absent one until 1.5a", () => {
+    expect(code(() => checkAcknowledgement(r, { reviewHash: r.hash, realms: ["server"] }))).toBe(
+      "ok",
+    );
+    expect(code(() => checkAcknowledgement(r, undefined))).toBe("ok");
+  });
+
+  it.each([
+    ["another hash", { reviewHash: `review:v1:${"0".repeat(64)}`, realms: ["server" as const] }],
+    ["a missing realm", { reviewHash: r.hash, realms: [] }],
+    ["an extra realm", { reviewHash: r.hash, realms: ["server" as const, "browser" as const] }],
+  ])("refuses %s", (_name, ack) => {
+    expect(code(() => checkAcknowledgement(r, ack))).toBe("plugin.full_access_ack_invalid");
+  });
+
+  it("refuses any realm for a review that needs none (a continuation)", () => {
+    const c = review();
+    expect(code(() => checkAcknowledgement(c, { reviewHash: c.hash, realms: ["server"] }))).toBe(
+      "plugin.full_access_ack_invalid",
+    );
+    expect(code(() => checkAcknowledgement(c, { reviewHash: c.hash, realms: [] }))).toBe("ok");
   });
 });

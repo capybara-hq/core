@@ -188,8 +188,10 @@ describe("shadow decisions", () => {
     await sql`UPDATE capybara.extension_installs SET required = true WHERE name = 'shadow-p'`.execute(
       raw,
     );
+    // the test host runs without isolation: host.no-isolation forces server full access, so the
+    // review waits for an acknowledged review (plan task 1.3d)
     expect(await decisionOf("shadow-p")).toMatchObject({
-      status: "missing_grant",
+      status: "awaiting_acknowledgement",
       required: true,
       wouldServe: false,
     });
@@ -214,7 +216,7 @@ describe("shadow decisions", () => {
     // Revoking its only key revokes the grant: the revision waits for review again.
     await grants.revokeKeys(revision, ["permissions.network:api.example.com"], null);
     expect(await decisionOf("shadow-p")).toMatchObject({
-      status: "missing_grant",
+      status: "awaiting_acknowledgement",
       wouldServe: false,
     });
   });
@@ -252,7 +254,7 @@ describe("shadow mode", () => {
     );
     await writeSnapshot(db, "legacy-gov", "1.0.0", set, { source: "cli" });
     expect(await decisionOf("legacy-gov")).toMatchObject({
-      status: "missing_grant",
+      status: "awaiting_acknowledgement",
       legacy: "approved",
       wouldServe: false,
       diverges: true,

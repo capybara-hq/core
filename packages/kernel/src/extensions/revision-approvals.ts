@@ -9,6 +9,8 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { canonicalJson } from "../tools/canonical-json.js";
 import { ExtensionApprovals } from "./approvals.js";
 import { ExtensionBlobs } from "./blobs.js";
+import { executionDecision } from "./execution-realm.js";
+import { deploymentConfigIsolatable } from "./isolated/admission.js";
 import { type ExtensionPackage, permissionSetOfPackage, readExtensionPackage } from "./package.js";
 import {
   blockingKeys,
@@ -18,6 +20,7 @@ import {
   WARNINGS_KEY_PREFIX,
 } from "./permission-set.js";
 import { reviewPermissionRows } from "./permission-view.js";
+import { provisionalHostIsolation } from "./provisional-host-isolation.js";
 import {
   type ApprovalScope,
   continuityProblem,
@@ -51,6 +54,11 @@ export type ShadowGrantStatus =
   | "partially_revoked"
   /** No live grant of its own; it waits for review. */
   | "missing_grant"
+  /**
+   * No live grant of its own, and its review needs full access acknowledged per realm: a
+   * confirmation without the acknowledgement (plan task 1.3d) records none.
+   */
+  | "awaiting_acknowledgement"
   /**
    * Its own live grant covers its keys, but its catalog item's org scope is wider than the grant's
    * approval scope: widening the scope needs a new review (enforced by plan task 1.5a).
@@ -169,6 +177,8 @@ export function resolveRevisionGrant(input: {
   own: RevisionGrant | undefined;
   approved: RevisionGrant | undefined;
   legacy: LegacyDecision;
+  /** Its review needs full access acknowledged (the realms of its execution decision). */
+  fullAccess?: boolean;
   /** Its catalog item's current org scope, when it is installed from a catalog item. */
   itemScope?: ApprovalScope | undefined;
   /**
@@ -232,7 +242,13 @@ export function resolveRevisionGrant(input: {
         publisher: { evidence: "none" },
       }) ?? "continuity is recorded when the revision is promoted")
     : undefined;
-  return decide(missing.length > 0 ? "missing_purposes" : "missing_grant", false, {
+  const status: ShadowGrantStatus =
+    missing.length > 0
+      ? "missing_purposes"
+      : input.fullAccess === true
+        ? "awaiting_acknowledgement"
+        : "missing_grant";
+  return decide(status, false, {
     ...(continuity !== undefined && { continuity }),
   });
 }
@@ -355,6 +371,17 @@ export class ExtensionRevisionApprovals {
               sha512: row.approved_sha512 as string,
             })
           : undefined;
+      const pkg = await this.packageOf(row.sha256);
+      const fullAccess =
+        Object.keys(
+          executionDecision({
+            keys: permissionKeys(set),
+            server: true,
+            client: pkg.section.client !== undefined ? {} : undefined,
+            host: provisionalHostIsolation(this.config.get()),
+            configSchemaIsolatable: deploymentConfigIsolatable(pkg.section),
+          }).fullAccess,
+        ).length > 0;
       out.push(
         resolveRevisionGrant({
           revision,
@@ -363,6 +390,7 @@ export class ExtensionRevisionApprovals {
           own,
           approved,
           legacy: legacyDecision(set, snapshots.get(row.name), autoApprove),
+          fullAccess,
           itemScope: own ? await this.itemScope(row.catalog_item_id) : undefined,
         }),
       );

@@ -1,5 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import type { PublisherEvidence } from "../catalog/provenance.js";
+import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -29,7 +30,7 @@ import {
 
 /**
  * The permission review of one extension revision at catalog prepare and confirm (extension
- * permission model spec, "Review, updates and provenance"; plan task 1.3a).
+ * permission model spec, "Review, updates and provenance"; plan tasks 1.3a and 1.3d).
  *
  * Prepare binds the 1.2e display and its `review:v1:` hash: identity, every permission and purpose
  * row, the previous approval and the diff against it, the org scope, the approver authority, the
@@ -47,7 +48,9 @@ import {
  *
  * Shadow mode until plan task 1.5a: the grant is minted and the decisions computed while the
  * legacy snapshot keeps governing admission, so a confirmation that cannot mint a grant still
- * completes the import; the result says why.
+ * completes the import; the result says why. A full-access review grant needs one explicit
+ * acknowledgement per affected realm bound to the review hash (1.3d): a missing one only skips the
+ * grant until 1.5a, a wrong one (another hash, a missing or extra realm) refuses the confirm.
  */
 
 export interface RevisionReview {
@@ -57,7 +60,7 @@ export interface RevisionReview {
   /** The org scope the display was prepared with; confirm rechecks against it. */
   preparedScope: ApprovalScope;
   display: ReviewDisplay;
-  /** `review:v1:<sha256>` of {@link display}. */
+  /** `review:v1:<sha256>` of {@link display}: what a full-access acknowledgement binds. */
   hash: string;
   /**
    * `granted`: this exact revision has a live grant already, which a confirmation keeps;
@@ -68,10 +71,17 @@ export interface RevisionReview {
     | { kind: "granted"; generation: number }
     | { kind: "continuity" }
     | { kind: "review"; reason: string };
-  /** The realms whose full access a review grant confers, sorted ([] when it is not a review). */
+  /** The realms whose full access a review grant needs acknowledged, sorted ([] for continuity). */
   acknowledge: ExecutionRealm[];
   /** Why no grant can be minted from this review (missing purposes, unknown keys). */
   blocked?: string;
+}
+
+/** The per-realm acknowledgement a confirm sends (1.3d). */
+export interface FullAccessAcknowledgement {
+  /** The {@link RevisionReview.hash} the approver confirmed. */
+  reviewHash: string;
+  realms: ExecutionRealm[];
 }
 
 /** What a confirmation did with the grant. */
@@ -166,6 +176,33 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
   };
 }
 
+/**
+ * Checks a full-access acknowledgement sent with a confirm against the prepared review (1.3d).
+ * Absent is allowed until plan task 1.5a (the grant is skipped); present, it must name the
+ * review's hash and exactly the realms the review needs acknowledged, else 409
+ * `plugin.full_access_ack_invalid`.
+ */
+export function checkAcknowledgement(
+  review: RevisionReview,
+  ack: FullAccessAcknowledgement | undefined,
+): void {
+  if (ack === undefined) return;
+  const invalid = (why: string) =>
+    new ApiError(
+      "plugin.full_access_ack_invalid",
+      `The full-access acknowledgement does not match this review: ${why}; review it again and acknowledge each realm`,
+      [{ reason: why }],
+    );
+  if (ack.reviewHash !== review.hash) throw invalid("it was given for another review");
+  const given = [...new Set(ack.realms)].sort();
+  const needed = review.acknowledge;
+  const missing = needed.filter((realm) => !given.includes(realm));
+  const extra = given.filter((realm) => !needed.includes(realm));
+  if (missing.length > 0)
+    throw invalid(`full access for ${missing.join(", ")} is not acknowledged`);
+  if (extra.length > 0) throw invalid(`${extra.join(", ")} needs no full-access acknowledgement`);
+}
+
 /** Prepare and confirm of revision reviews, and the grant a confirmation records. */
 @Injectable()
 export class RevisionReviews {
@@ -213,6 +250,7 @@ export class RevisionReviews {
     pkg: Pick<ExtensionPackage, "section">;
     set: PermissionSet;
     approvalScope: ApprovalScope;
+    ack: FullAccessAcknowledgement | undefined;
   }): Promise<RevisionGrantOutcome | "stale"> {
     const { prepared } = input;
     const host = provisionalHostIsolation(this.config.get());
@@ -247,6 +285,14 @@ export class RevisionReviews {
     });
     const { rows } = grantPurposeRows(input.set, decision);
     const continuing = chosen.consent.kind === "continuity" && previous !== undefined;
+    // The acknowledgement binds the prepared hash; the scope chosen after it does not widen what
+    // full access reaches (org scope cannot confine it)
+    if (!continuing && chosen.acknowledge.length > 0 && input.ack === undefined) {
+      return {
+        status: "skipped",
+        reason: `waits for an acknowledged review: full access for ${chosen.acknowledge.join(", ")}`,
+      };
+    }
     let grant: RevisionGrant;
     try {
       grant = await this.grants.record({
@@ -292,7 +338,7 @@ export class RevisionReviews {
       ...(input.actorTokenId !== undefined && { actorTokenId: input.actorTokenId }),
       action: "extension.revision_granted",
       target: grant.revision.plugin,
-      detail,
+      detail: { ...detail, acknowledged: input.ack?.realms ?? [] },
     });
     return { status: "granted", generation: grant.generation };
   }

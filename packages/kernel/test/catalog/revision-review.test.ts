@@ -32,7 +32,8 @@ import { PW, type Req, runConfig, session, startKernel, type TestKernel } from "
 /**
  * Review, upgrade and provenance (extension permission model plan tasks 1.3a and 1.3d): the
  * catalog prepare binds the revision's permission review, a person's confirm records its grant
- * (shadow mode: the legacy import completes either way), continuity carries the approved grant's
+ * (shadow mode: the legacy import completes either way), a full-access review grant needs the
+ * per-realm acknowledgement bound to the review hash, continuity carries the approved grant's
  * authority, and the install's approved / candidate revision follows the deployment.
  */
 
@@ -168,13 +169,62 @@ describe("prepare binds the permission review", () => {
   });
 });
 
-describe("confirm records the revision grant", () => {
-  it("records a review grant bound to the chosen scope, then approves the deployed revision", async () => {
+describe("confirm and the full-access acknowledgement (1.3d)", () => {
+  it("refuses an acknowledgement for another hash, a missing or an extra realm, writing nothing", async () => {
+    const { stagingId, review, permission } = await prepare(await tgz("rr-ack", "1.0.0"));
+    for (const [ack, why] of [
+      [{ reviewHash: `review:v1:${"0".repeat(64)}`, realms: ["server"] }, "another review"],
+      [{ reviewHash: permission.hash, realms: [] }, "not acknowledged"],
+      [{ reviewHash: permission.hash, realms: ["server", "device"] }, "needs no full-access"],
+    ] as const) {
+      const res = await confirm(stagingId, {
+        reviewHash: review.reviewHash,
+        fullAccessAcknowledgement: ack,
+      });
+      expect(res.statusCode, res.body).toBe(409);
+      expect(res.json()).toMatchObject({
+        error: { code: "plugin.full_access_ack_invalid", message: expect.stringContaining(why) },
+      });
+    }
+    expect(await grantRows("rr-ack")).toEqual([]);
+    // the staging is untouched: a confirm with the right acknowledgement still works
+    const ok = await confirm(stagingId, {
+      reviewHash: review.reviewHash,
+      fullAccessAcknowledgement: { reviewHash: permission.hash, realms: ["server"] },
+    });
+    expect(ok.statusCode, ok.body).toBe(201);
+  });
+
+  it("without the acknowledgement completes the legacy import and records no grant (shadow)", async () => {
+    const { stagingId, review } = await prepare(await tgz("rr-noack", "1.0.0"));
+    const res = await confirm(stagingId, { reviewHash: review.reviewHash });
+    expect(res.statusCode, res.body).toBe(201);
+    expect(res.json()).toMatchObject({
+      deploy: { result: "enabled" },
+      grant: {
+        status: "skipped",
+        reason: expect.stringContaining("waits for an acknowledged review"),
+      },
+    });
+    expect(await grantRows("rr-noack")).toEqual([]);
+    // deployed under the legacy snapshot; the revision waits as the install's candidate
+    expect(await installRow("rr-noack")).toMatchObject({
+      approved_version: null,
+      candidate_version: "1.0.0",
+    });
+    const decision = (await k.app.get(ExtensionRevisionApprovals).decisions()).find(
+      (d) => d.revision.plugin === "rr-noack",
+    );
+    expect(decision).toMatchObject({ status: "awaiting_acknowledgement", legacy: "approved" });
+  });
+
+  it("with it records a review grant bound to the chosen scope, then approves the deployed revision", async () => {
     const bytes = await tgz("rr-grant", "1.0.0");
     const { stagingId, review, permission } = await prepare(bytes);
     const res = await confirm(stagingId, {
       reviewHash: review.reviewHash,
       scope: "all",
+      fullAccessAcknowledgement: { reviewHash: permission.hash, realms: ["server"] },
     });
     expect(res.statusCode, res.body).toBe(201);
     expect(res.json()).toMatchObject({ grant: { status: "granted", generation: 1 } });
@@ -204,7 +254,7 @@ describe("confirm records the revision grant", () => {
       .where("action", "=", "extension.revision_granted")
       .execute();
     expect(audits).toHaveLength(1);
-    expect(audits[0]?.detail).toMatchObject({ authority: "super_admin" });
+    expect(audits[0]?.detail).toMatchObject({ acknowledged: ["server"], authority: "super_admin" });
     expect(await installRow("rr-grant")).toMatchObject({
       approved_version: "1.0.0",
       approved_generation: 1,
@@ -225,6 +275,7 @@ describe("confirm records the revision grant", () => {
     });
     const res = await confirm(stagingId, {
       reviewHash: review.reviewHash,
+      fullAccessAcknowledgement: { reviewHash: permission.hash, realms: ["server"] },
     });
     expect(res.json()).toMatchObject({ grant: { status: "granted" } });
     expect(await installRow("rr-up")).toMatchObject({ approved_version: "1.1.0" });
@@ -242,6 +293,7 @@ describe("confirm records the revision grant", () => {
     );
     const res = await confirm(stagingId, {
       reviewHash: review.reviewHash,
+      fullAccessAcknowledgement: { reviewHash: permission.hash, realms: ["server"] },
     });
     expect(res.statusCode, res.body).toBe(409);
     expect(res.json()).toMatchObject({ error: { code: "plugin.review_stale" } });
@@ -320,6 +372,7 @@ describe("continuity and pin-only evidence", () => {
           pkg: v4.pkg,
           set: v4.set,
           approvalScope: { mode: "optional" },
+          ack: undefined,
         }),
       ),
     );
@@ -371,6 +424,7 @@ describe("continuity and pin-only evidence", () => {
           pkg: pin.pkg,
           set: pin.set,
           approvalScope: { mode: "optional" },
+          ack: { reviewHash: prepared.hash, realms: ["server"] },
         }),
       ),
     );
@@ -416,6 +470,7 @@ describe("continuity and pin-only evidence", () => {
           pkg: r.pkg,
           set: r.set,
           approvalScope: { mode: "optional" },
+          ack: { reviewHash: prepared.hash, realms: ["server"] },
         }),
       ),
     );
@@ -458,6 +513,7 @@ describe("continuity and pin-only evidence", () => {
             pkg: r.pkg,
             set: r.set,
             approvalScope: { mode: "optional" },
+            ack: undefined,
           }),
         ),
       ),
@@ -506,11 +562,12 @@ describe("the install's approved and candidate revision", () => {
   });
 });
 
-/** Prepares, confirms and deploys a revision. */
+/** Prepares, confirms with the acknowledgement and deploys a revision. */
 async function prepareAndGrant(name: string, version: string): Promise<void> {
   const { stagingId, review, permission } = await prepare(await tgz(name, version));
   const res = await confirm(stagingId, {
     reviewHash: review.reviewHash,
+    fullAccessAcknowledgement: { reviewHash: permission.hash, realms: permission.acknowledge },
   });
   expect(res.statusCode, res.body).toBe(201);
   expect(res.json()).toMatchObject({ grant: { status: "granted" } });

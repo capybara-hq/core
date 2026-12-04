@@ -51,6 +51,8 @@ import {
 import { ExtensionRegistry } from "../extensions/registry.js";
 import type { ApprovalScope } from "../extensions/revision-grants.js";
 import {
+  checkAcknowledgement,
+  type FullAccessAcknowledgement,
   type RevisionGrantOutcome,
   type RevisionReview,
   RevisionReviews,
@@ -1332,6 +1334,8 @@ export class PluginImport {
       orgs?: string[];
       /** An org upload's new item: shared with other orgs by its owner (default false, P3-16). */
       shareable?: boolean;
+      /** The per-realm full-access acknowledgement of the extension's review (plan task 1.3d). */
+      fullAccessAcknowledgement?: FullAccessAcknowledgement | undefined;
       /**
        * Deploy the extension after the commit (default true). false (the platform's import and
        * update, `PlatformImportUpdate`) leaves the deployment to the platform update that follows,
@@ -1392,6 +1396,16 @@ export class PluginImport {
     const staged = row.manifest as StagedPlugin;
     const src = row.source as PluginImportSource;
     if (input.reviewHash !== review.reviewHash) throw reviewStale(review);
+    const permissionReview = review.extension?.revision;
+    if (permissionReview !== undefined) {
+      checkAcknowledgement(permissionReview, input.fullAccessAcknowledgement);
+    } else if (input.fullAccessAcknowledgement !== undefined) {
+      throw new ApiError(
+        "plugin.full_access_ack_invalid",
+        "The full-access acknowledgement does not match this review: it has no extension permission review; review it again",
+        [{ reason: "no permission review" }],
+      );
+    }
     const official = src.kind === "marketplace" && src.marketplaceId === OFFICIAL_MARKETPLACE_ID;
     const requireProof = official && (await officialPublisherProofMode(this.db)) === "require";
     if (official) {
@@ -1456,6 +1470,7 @@ export class PluginImport {
       opts,
       prepared,
       input.updateFollows === true,
+      input.fullAccessAcknowledgement,
     );
 
     const { now } = committed;
@@ -1575,6 +1590,7 @@ export class PluginImport {
     prepared: PreparedSync | undefined,
     /** A platform update follows and owes the scope sync (see `confirm`'s `updateFollows`). */
     updateFollows: boolean,
+    ack: FullAccessAcknowledgement | undefined,
   ): Promise<{
     itemId: string;
     /** This confirm created the catalog item (a first import of the name). */
@@ -1703,6 +1719,7 @@ export class PluginImport {
         set: permissionSetOfPackage(stored),
         approvalScope:
           actual.scope === "named" ? { mode: "named", orgs: actual.orgs } : { mode: actual.scope },
+        ack,
       });
       if (outcome === "stale") throw stale();
       grant = outcome;

@@ -200,6 +200,19 @@ describe("resolveRevisionGrant", () => {
 });
 
 describe("full access, scope and realms (plan task 1.3a)", () => {
+  it("waits for an acknowledged review when full access is needed and there is no grant", () => {
+    expect(
+      resolve({
+        revision: revision("1.0.0"),
+        set: complete,
+        required: false,
+        own: undefined,
+        approved: undefined,
+        fullAccess: true,
+      }),
+    ).toMatchObject({ status: "awaiting_acknowledgement", wouldServe: false });
+  });
+
   it("reports an item scope wider than the grant's, and serves under the grant", () => {
     const own = grantOf("1.0.0", { approvalScope: { mode: "optional" } });
     const base = { revision: revision("1.0.0"), set: complete, required: false, own };
