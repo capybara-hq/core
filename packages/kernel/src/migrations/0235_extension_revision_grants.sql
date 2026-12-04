@@ -109,9 +109,13 @@ CREATE TABLE IF NOT EXISTS extension_revision_grant_orgs (
 CREATE INDEX IF NOT EXISTS extension_revision_grant_orgs_org_idx
   ON extension_revision_grant_orgs (org_id);
 
+-- The 0224 form: the uncorrelated settings reads become InitPlans, read once per statement.
 DROP POLICY IF EXISTS org_scope ON extension_revision_grant_orgs;
 CREATE POLICY org_scope ON extension_revision_grant_orgs
-  USING (rls_admits(org_id)) WITH CHECK (rls_admits(org_id));
+  USING (rls_admits(org_id, (SELECT rls_scope_unrestricted()),
+    (SELECT pg_catalog.current_setting('capybara.org_id', true))))
+  WITH CHECK (rls_admits(org_id, (SELECT rls_scope_unrestricted()),
+    (SELECT pg_catalog.current_setting('capybara.org_id', true))));
 ALTER TABLE extension_revision_grant_orgs ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 
 -- The approved revision of an install references the grant generation it was promoted under

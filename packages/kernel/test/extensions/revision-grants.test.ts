@@ -53,6 +53,11 @@ const serverFullAccess = {
   en: "Runs in the kernel process",
 };
 
+const publisher = {
+  evidence: "verified",
+  identity: { issuer: "https://token.actions.githubusercontent.com", identity: "repo:acme/x" },
+} as const;
+
 const grant = (
   rev: RevisionIdentity,
   overrides: Partial<NewRevisionGrant> = {},
@@ -230,10 +235,10 @@ describe("record and read", () => {
 
   it("carries the source grant's authority through continuity, from a live grant only", async () => {
     const source = revision("continued", "1.0.0");
-    await grants.record(grant(source, { source: "operator_cli", approvedBy: null }));
+    await grants.record(grant(source, { source: "operator_cli", approvedBy: null, publisher }));
     const next = revision("continued", "1.1.0");
     const continued = await grants.record(
-      grant(next, { source: "continuity", continuedFrom: source, approvedBy: null }),
+      grant(next, { source: "continuity", continuedFrom: source, approvedBy: null, publisher }),
     );
     expect(continued).toMatchObject({
       source: "continuity",
@@ -245,13 +250,20 @@ describe("record and read", () => {
         source: "continuity",
         continuedFrom: next,
         approvedBy: null,
+        publisher,
       }),
     );
     expect(third.authority).toBe("operator");
     await grants.revoke(source, "admin");
+    // Each revision has its own grant: revoking the source leaves its continuations live.
+    expect((await grants.live(next))?.state).toBe("approved");
     await expect(
       grants.record(
-        grant(revision("continued", "1.3.0"), { source: "continuity", continuedFrom: source }),
+        grant(revision("continued", "1.3.0"), {
+          source: "continuity",
+          continuedFrom: source,
+          publisher,
+        }),
       ),
     ).rejects.toMatchObject({ code: "not_live" });
     await expect(
@@ -262,6 +274,87 @@ describe("record and read", () => {
         }),
       ),
     ).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  describe("continuity conditions", () => {
+    const base = revision("cont-base", "1.0.0");
+    const named = revision("cont-named", "1.0.0");
+    beforeAll(async () => {
+      await grants.record(
+        grant(base, {
+          purposes: [...purposes, serverFullAccess],
+          realms: { server: ["host.no-isolation", "unsupported provider contract"] },
+          publisher,
+        }),
+      );
+      await grants.revokeKeys(base, ["permissions.storage"], "admin");
+      await grants.retireForcing(base, "server", "host.no-isolation", null);
+      await grants.record(
+        grant(named, { approvalScope: { mode: "named", orgs: ["org-a"] }, publisher }),
+      );
+    });
+    const continuing = (from: RevisionIdentity, overrides: Partial<NewRevisionGrant>) =>
+      grants.record(
+        grant(revision(from.plugin, `2.${Math.random().toString(36).slice(2, 8)}`), {
+          source: "continuity",
+          continuedFrom: from,
+          publisher,
+          purposes: purposes.filter((row) => row.key !== "permissions.storage"),
+          ...overrides,
+        }),
+      );
+
+    it("accepts a subset with identical purposes, the remaining realm and the same publisher", async () => {
+      const ok = await continuing(base, {
+        purposes: [...purposes.filter((r) => r.key !== "permissions.storage"), serverFullAccess],
+        realms: { server: ["unsupported provider contract"] },
+      });
+      expect(ok).toMatchObject({ source: "continuity", authority: "super_admin" });
+    });
+
+    it.each<[string, Partial<NewRevisionGrant>]>([
+      ["a revoked key of the source", { purposes }],
+      [
+        "a key the source never had",
+        {
+          purposes: [{ key: "permissions.secrets", zh: "密钥", en: "Secrets" }],
+        },
+      ],
+      [
+        "a changed purpose",
+        {
+          purposes: [{ key: "table:todos", zh: "保存待办", en: "Keeps to-dos" }],
+        },
+      ],
+      [
+        "a retired forcing key",
+        {
+          purposes: [serverFullAccess],
+          realms: { server: ["host.no-isolation"] },
+        },
+      ],
+      ["no publisher evidence", { publisher: { evidence: "none" } }],
+      [
+        "another publisher",
+        {
+          publisher: { evidence: "verified", identity: { issuer: "x", identity: "someone-else" } },
+        },
+      ],
+    ])("refuses %s", async (_name, overrides) => {
+      await expect(continuing(base, overrides)).rejects.toMatchObject({ code: "not_continuous" });
+    });
+
+    it("refuses a wider scope and new named orgs", async () => {
+      await expect(
+        continuing(named, { approvalScope: { mode: "optional" } }),
+      ).rejects.toMatchObject({ code: "not_continuous" });
+      await expect(
+        continuing(named, { approvalScope: { mode: "named", orgs: ["org-a", "org-b"] } }),
+      ).rejects.toMatchObject({ code: "not_continuous" });
+      await expect(
+        continuing(named, { approvalScope: { mode: "named", orgs: ["org-a"] } }),
+      ).resolves.toMatchObject({ approvalScope: { mode: "named", orgs: ["org-a"] } });
+    });
   });
 });
 
@@ -337,6 +430,32 @@ describe("state transitions", () => {
     await expect(grants.revoke(revision("absent", "1.0.0"), null)).rejects.toMatchObject({
       code: "not_found",
     });
+  });
+
+  it.each([
+    ["automatic approval", { source: "auto" as const }],
+    ["an operator preseed", { source: "operator_config" as const }],
+  ])("never revives a revoked revision through %s", async (_name, overrides) => {
+    const rev = revision(`revive-${overrides.source}`, "1.0.0");
+    await grants.record(grant(rev));
+    await grants.revoke(rev, "admin");
+    await expect(
+      grants.record(grant(rev, { ...overrides, approvedBy: null, reviewHash: "again" })),
+    ).rejects.toMatchObject({ code: "terminal" });
+  });
+
+  it("never revives a retired revision through continuity; the operator CLI may", async () => {
+    const source = revision("revive-cont", "1.0.0");
+    const target = revision("revive-cont", "1.1.0");
+    await grants.record(grant(source, { publisher }));
+    await grants.record(grant(target, { publisher }));
+    await grants.retire(target, null);
+    await expect(
+      grants.record(grant(target, { source: "continuity", continuedFrom: source, publisher })),
+    ).rejects.toMatchObject({ code: "terminal" });
+    await expect(
+      grants.record(grant(target, { source: "operator_cli", approvedBy: null, reviewHash: "cli" })),
+    ).resolves.toMatchObject({ generation: 2, authority: "operator" });
   });
 
   it("opens the next generation for a new review after revocation, keeping the history", async () => {

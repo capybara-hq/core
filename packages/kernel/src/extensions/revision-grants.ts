@@ -140,7 +140,8 @@ export type RevisionGrantErrorCode =
   | "not_found"
   | "terminal"
   | "unknown_keys"
-  | "not_live";
+  | "not_live"
+  | "not_continuous";
 
 export class RevisionGrantError extends Error {
   constructor(
@@ -300,6 +301,55 @@ function toGrant(row: GrantRow, orgs: readonly string[]): RevisionGrant {
 }
 
 const LIVE_STATES = ["approved", "partially_revoked"] as const;
+/** The sources that may open a new generation after a revocation or retirement: human review. */
+const REVIVING_SOURCES: ReadonlySet<GrantSource> = new Set(["review", "operator_cli"]);
+const SCOPE_BREADTH = { named: 0, optional: 1, all: 2 } as const;
+
+/**
+ * The spec's continuity conditions, checked against the live source grant under its share lock:
+ * the continued surface is a subset of what still serves, with identical purposes, no wider org
+ * scope, full access only where the source still covers it, and the same verified publisher. A
+ * partially revoked source never resurrects its revoked or retired keys.
+ */
+function checkContinuity(
+  source: RevisionGrant,
+  input: NewRevisionGrant,
+  purposes: readonly PurposeRow[],
+  realms: Partial<Record<ExecutionRealm, string[]>>,
+): void {
+  const fail = (reason: string) => {
+    throw new RevisionGrantError("not_continuous", `Not a continuation: ${reason}`);
+  };
+  const serving = new Set(effectiveKeys(source));
+  const reviewed = new Map(source.purposes.map((row) => [row.key, row]));
+  for (const row of purposes) {
+    if (!serving.has(row.key)) fail(`${row.key} is not served by the grant it continues`);
+    const before = reviewed.get(row.key);
+    if (before?.zh !== row.zh || before?.en !== row.en) fail(`the purpose of ${row.key} changed`);
+  }
+  const scope = input.approvalScope;
+  if (SCOPE_BREADTH[scope.mode] > SCOPE_BREADTH[source.approvalScope.mode]) {
+    fail(`the ${scope.mode} scope is wider than ${source.approvalScope.mode}`);
+  }
+  if (scope.mode === "named" && source.approvalScope.mode === "named") {
+    const allowed = new Set(source.approvalScope.orgs);
+    if (scope.orgs.some((org) => !allowed.has(org))) fail("the named scope adds orgs");
+  }
+  const covered = effectiveRealms(source);
+  for (const realm of Object.keys(realms) as ExecutionRealm[]) {
+    const still = new Set(covered[realm] ?? []);
+    if ((realms[realm] ?? []).some((key) => !still.has(key))) {
+      fail(`full access for ${realm} is not covered by the grant it continues`);
+    }
+  }
+  if (
+    input.publisher.evidence !== "verified" ||
+    source.publisherEvidence !== "verified" ||
+    canonicalJson(input.publisher.identity) !== canonicalJson(source.publisher)
+  ) {
+    fail("continuity needs the same verified publisher");
+  }
+}
 const sortedUnion = (a: readonly string[], b: readonly string[]) =>
   [...new Set([...a, ...b])].sort();
 
@@ -327,6 +377,15 @@ export class ExtensionRevisionGrants {
     const { revision } = input;
     const live = await this.liveRow(revision, "update");
     if (live) return this.sameReview(live, input.reviewHash);
+    const newest = await this.get(revision);
+    if (newest && !REVIVING_SOURCES.has(input.source)) {
+      // A revoked or retired revision comes back only through a fresh human review, never
+      // through a preseed, automatic approval or continuity re-running.
+      throw new RevisionGrantError(
+        "terminal",
+        `The grant of ${revision.plugin}@${revision.version} is ${newest.state}; only a new review restores it`,
+      );
+    }
     let authority: GrantAuthority;
     let continued: GrantRow | undefined;
     if (input.continuedFrom) {
@@ -336,6 +395,7 @@ export class ExtensionRevisionGrants {
       if (!continued) {
         throw new RevisionGrantError("not_live", "Continuity needs a live grant to continue");
       }
+      checkContinuity(await this.withOrgs(continued), input, purposes, realms);
       authority = continued.authority;
     } else {
       authority = SOURCE_AUTHORITY[input.source as Exclude<GrantSource, "continuity">];
@@ -670,7 +730,9 @@ export class ExtensionRevisionGrants {
     lock?: "update" | "share",
   ): Promise<GrantRow | undefined> {
     let query = this.select().where(revisionIs(revision)).where("state", "in", LIVE_STATES);
-    if (lock === "update") query = query.forUpdate();
+    // NO KEY UPDATE: the row's key never changes, so promotions taking the installs foreign key's
+    // KEY SHARE lock on this row don't queue behind it.
+    if (lock === "update") query = query.forNoKeyUpdate();
     if (lock === "share") query = query.forShare();
     return (await query.executeTakeFirst()) as GrantRow | undefined;
   }
