@@ -45,6 +45,12 @@ async function withLegacyDb(
   }
 }
 
+/** The kernel migrations from the contract on, in the order the migrator applies them. */
+const fromContract = async () =>
+  (await readdir(KERNEL_MIGRATIONS_DIR))
+    .filter((file) => /^\d{4}_.*\.sql$/.test(file) && file >= contract)
+    .sort();
+
 const legacySchema = (db: ReturnType<typeof createDb>) =>
   sql<{ failures: boolean; enabled: boolean; applied: boolean }>`
     SELECT to_regclass('capybara.plugin_scope_sync_failures') IS NOT NULL AS failures,
@@ -104,7 +110,8 @@ it("refuses each undrained legacy writer or queue artifact before dropping eithe
     await reject(/plugin_install_components.*extension/);
     await db.deleteFrom("plugin_install_components").where("install_id", "=", install).execute();
 
-    await expect(migrate(url, current)).resolves.toEqual({ applied: [contract] });
+    // the contract and every later file apply once the legacy artifacts are drained
+    await expect(migrate(url, current)).resolves.toEqual({ applied: await fromContract() });
     expect((await legacySchema(raw)).rows).toEqual([
       { failures: false, enabled: false, applied: true },
     ]);
