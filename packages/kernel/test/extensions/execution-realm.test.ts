@@ -5,6 +5,7 @@ import {
   PERMISSION_FAMILIES,
   PERMISSION_REALM_FIT,
   type PluginExtensionSection,
+  type StaticConfigField,
   staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
@@ -295,7 +296,7 @@ describe("parity with today's isolated admission", () => {
   });
 
   const withConfig = (
-    fields: { path: string; secret: boolean }[],
+    fields: StaticConfigField[],
     schema?: Record<string, unknown>,
   ): PluginExtensionSection => {
     const section = sectionOf(
@@ -308,16 +309,16 @@ describe("parity with today's isolated admission", () => {
   it.each<[string, PluginExtensionSection]>([
     [
       "a declarative schema with a field",
-      withConfig([{ path: "region", secret: false }], {
+      withConfig([{ path: "region", secret: false, hot: false }], {
         type: "object",
         properties: { region: { type: "string" } },
       }),
     ],
-    ["config fields without a schema", withConfig([{ path: "region", secret: false }])],
+    ["config fields without a schema", withConfig([{ path: "region", secret: false, hot: false }])],
     ["a schema outside the subset with no field", withConfig([], { type: "string" })],
     [
       "a schema outside the subset with a field",
-      withConfig([{ path: "region", secret: false }], { type: "string" }),
+      withConfig([{ path: "region", secret: false, hot: false }], { type: "string" }),
     ],
   ])("config: %s: the decision agrees with admission", (_name, section) => {
     expect(decided(section)).toBe(admitted(section));
