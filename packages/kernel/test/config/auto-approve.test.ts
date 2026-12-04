@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { autoApproveRefusal, isOfficialImage } from "../../src/config/auto-approve.js";
 import { resolveConfig } from "../../src/config/load.js";
+import { KernelConfigSchema } from "../../src/config/schema.js";
 
 /** `extensionPermissions.autoApprove` outside production only (plan task 1.3c). */
 
@@ -64,6 +65,22 @@ describe("autoApprove refusal", () => {
     expect(resolveConfig(base, { NODE_ENV: "production" }).extensionPermissions.autoApprove).toBe(
       false,
     );
+  });
+
+  it("refuses a hand-built config with autoApprove under NODE_ENV=production (schema validation)", () => {
+    const before = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const parsed = KernelConfigSchema.safeParse({
+        ...base,
+        extensionPermissions: { autoApprove: true },
+      });
+      expect(parsed.success).toBe(false);
+      expect(JSON.stringify(parsed.error?.issues)).toMatch(/NODE_ENV=production/);
+      expect(KernelConfigSchema.safeParse(base).success).toBe(true);
+    } finally {
+      process.env.NODE_ENV = before;
+    }
   });
 
   it("validates the bootstrap.approvedReviews preseed", () => {

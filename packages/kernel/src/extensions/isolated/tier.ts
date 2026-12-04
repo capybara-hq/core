@@ -214,8 +214,8 @@ async function extraPinTier(
 /**
  * Source, reviewed package revision and integrity jointly determine admission, never the plugin
  * name. `pinOnly` (absent in the CLI) admits a proofless official revision a human reviewed under
- * pin-only (see {@link PinOnlyAdmission}), and an extra-manifest npm pin under its reviewed
- * full-access grant ({@link extraPinTier}).
+ * pin-only (see {@link PinOnlyAdmission}); `extraPins` places an extra-manifest npm pin under its
+ * reviewed full-access grant ({@link extraPinTier}).
  */
 export async function installedExtensionTier(
   extension: DesiredExtension,
@@ -223,6 +223,8 @@ export async function installedExtensionTier(
   blobs: Pick<ExtensionBlobs, "get">,
   verifyBytes: boolean,
   pinOnly?: PinOnlyAdmission,
+  /** The grant lookup an extra-manifest npm pin is placed by (#1371); absent: it stays isolated. */
+  extraPins?: ReviewedGrants,
 ): Promise<ExtensionTier> {
   if (extension.source === "bootstrap") {
     const manifest = await builtin();
@@ -238,8 +240,8 @@ export async function installedExtensionTier(
         : "refused";
     }
     const extraPin = manifest.plugins.find((entry) => entry.name === extension.name);
-    if (pinOnly && extraPin?.source === "npm" && extraPin.version === extension.version) {
-      return extraPinTier(extension, extraPin, pinOnly, blobs, verifyBytes);
+    if (extraPins && extraPin?.source === "npm" && extraPin.version === extension.version) {
+      return extraPinTier(extension, extraPin, extraPins, blobs, verifyBytes);
     }
     return "isolated";
   }

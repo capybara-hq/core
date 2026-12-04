@@ -23,6 +23,7 @@ import {
   normalizeHost,
   privateHostEntryProblem,
 } from "../net/public-address.js";
+import { autoApproveRefusal, isOfficialImage } from "./auto-approve.js";
 import {
   CAPACITY_FIELD_NAMES,
   CAPACITY_FIELDS,
@@ -829,7 +830,7 @@ export const KernelConfigSchema = z.strictObject({
         .meta(
           meta({
             description:
-              "Bootstrap review hashes the operator approves in advance (printed by `capybara bootstrap review --print-review`, published in the release notes for the shipped pins). When the review of this deployment's bootstrap pins and config-declared extensions has one of these hashes, `capybara bootstrap approve` and the kernel start grant its revisions, audited as operator (config). A hash only becomes consent once it is recorded here; a stale hash grants nothing",
+              "Bootstrap review hashes the operator approves in advance (printed by `capybara bootstrap review --print-review`, published in the release notes for the shipped pins). When the review of this deployment's bootstrap pins and config-declared extensions has one of these hashes, `capybara bootstrap approve` and the kernel start grant its revisions, audited as operator (config). The hash binds this deployment's previous approvals (a live grant on an earlier approved revision of a pinned plugin), so a published hash matches only deployments without one; recompute it with `capybara bootstrap review --print-review`. A hash only becomes consent once it is recorded here; a stale hash grants nothing and the start logs a warning naming the current hash",
           }),
         ),
     })
@@ -1080,6 +1081,16 @@ export const KernelConfigSchema = z.strictObject({
               "Approve extension permissions automatically at startup (development and trials only), including declared full access: each grant is audited with source auto and the start logs a banner naming the approved revisions and realms. Refused (the configuration does not load) in the official images and with NODE_ENV=production. When false, an extension that is new or whose upgrade asks for more permissions is not loaded until an admin approves it (`capybara extensions approve <name>`, `capybara bootstrap approve`)",
           }),
         ),
+    })
+    // Outside production only, also for a config built without resolveConfig (config/auto-approve.ts)
+    .superRefine((v, ctx) => {
+      if (!v.autoApprove) return;
+      const refused = autoApproveRefusal({
+        nodeEnv: process.env.NODE_ENV,
+        officialImage: isOfficialImage(),
+      });
+      if (refused !== undefined)
+        ctx.addIssue({ code: "custom", path: ["autoApprove"], message: refused });
     })
     .default({ autoApprove: false }),
   http: z

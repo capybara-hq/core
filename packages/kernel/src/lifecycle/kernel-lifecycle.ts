@@ -48,6 +48,7 @@ import {
 import { ExtensionLifecycle } from "../extensions/lifecycle.js";
 import { ensureMigrated } from "../extensions/migrate-lock.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
+import { ExtensionRevisionGrants } from "../extensions/revision-grants.js";
 import { ExtensionRevocations } from "../extensions/revocation.js";
 import { ReplicaStatusStore } from "../extensions/sources.js";
 import { syncPackage } from "../extensions/sync.js";
@@ -163,6 +164,7 @@ export class KernelLifecycle
     @Inject(BootstrapService) private readonly bootstrap: BootstrapService,
     @Inject(BootstrapDefaultsService) private readonly bootstrapDefaults: BootstrapDefaultsService,
     @Inject(BootstrapReviewService) private readonly bootstrapReview: BootstrapReviewService,
+    @Inject(ExtensionRevisionGrants) private readonly revisionGrants: ExtensionRevisionGrants,
     @Inject(MarketplacesService) private readonly marketplaces: MarketplacesService,
     @Inject(PluginImport) private readonly pluginImport: PluginImport,
     @Inject(PlatformPluginUpdater) private readonly pluginUpdater: PlatformPluginUpdater,
@@ -343,6 +345,8 @@ export class KernelLifecycle
             this.blobs,
             verifyBytes,
             this.pinOnlyAdmission(),
+            // #1371: the extra pin's own grant (extraPinTier admits only a live human-made one)
+            { reviewedGrant: (revision) => this.revisionGrants.live(revision) },
           ),
         sync: (d) =>
           syncPackage(cfg().extensionHost.dir, d.name, d.sha256, this.blobs, {

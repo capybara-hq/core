@@ -1662,12 +1662,11 @@ export class ExtensionHost {
     // enforcing. Its bytes were verified at admission and a package sha256 never changes.
     const serving = this.servingTier(revision);
     // An extra-manifest pin placed by its grant (#1371) likewise keeps its serving tier
-    const cause =
-      publisherProofMissing(revision)
-        ? "pin_only_grant"
-        : revision.source === "bootstrap"
-          ? "extra_pin_grant"
-          : undefined;
+    const cause = publisherProofMissing(revision)
+      ? "pin_only_grant"
+      : revision.source === "bootstrap"
+        ? "extra_pin_grant"
+        : undefined;
     if (
       cause !== undefined &&
       keepsServingAdmission({ serving, enforced: this.revisionLeases.enforced, cause })

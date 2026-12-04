@@ -231,6 +231,37 @@ describe("bootstrap review and approve", () => {
     expect(gateLogs(logs)[0]).toMatchObject({
       command: `capybara bootstrap approve --review-hash ${r.hash}`,
     });
+    // a dedicated warning names the current hash and the command
+    expect(logs.find((l) => String(l.msg).includes("the preseed is stale"))).toMatchObject({
+      level: "warn",
+      preseeded: [stale],
+      hash: r.hash,
+      command: `capybara bootstrap approve --review-hash ${r.hash}`,
+    });
+  });
+
+  it("never trusts the package store's sha512 column: the bytes must hash to the pin", async () => {
+    const { k } = await boot();
+    const { review: r } = await review(k);
+    const alpha = r.entries.find((e) => e.name === "rv-alpha");
+    const beta = r.entries.find((e) => e.name === "rv-beta");
+    // rv-beta's stored package now claims rv-alpha's digest; rv-alpha's own row no longer does
+    await db
+      .updateTable("extension_packages")
+      .set({ sha512: "0".repeat(128) })
+      .where("name", "=", "rv-alpha")
+      .execute();
+    await db
+      .updateTable("extension_packages")
+      .set({ sha512: alpha?.sha512 as string })
+      .where("name", "=", "rv-beta")
+      .execute();
+    const service = k.app.get(BootstrapReviewService);
+    const inputs = await asPlatform("test reviews", () =>
+      service.collect({ manifest: fx.manifest, network: false, declared: false }),
+    );
+    expect(inputs.find((i) => i.name === "rv-alpha")?.artifact.kind).toBe("unavailable");
+    expect(beta).toBeDefined();
   });
 
   it("autoApprove grants the batch at start with source auto and a banner", async () => {
@@ -329,6 +360,7 @@ describe("revocation, offline archives and config-declared extensions", () => {
     const archive = join(extensionsDir, "rv-declared-2.0.0.tgz");
     await writeFile(archive, tgz);
     const real = k.app.get(KernelConfigService);
+    let extraSpecs: string[] = [];
     const service = new BootstrapReviewService(
       k.app.get(KernelDb),
       k.app.get(TransactionHost),
@@ -336,7 +368,9 @@ describe("revocation, offline archives and config-declared extensions", () => {
       k.app.get(ExtensionRevisionGrants),
       k.app.get(ExtensionRevisionApprovals),
       k.app.get(ExtensionBlobs),
-      { get: () => ({ ...real.get(), extensions: [archive] }) } as unknown as KernelConfigService,
+      {
+        get: () => ({ ...real.get(), extensions: [archive, ...extraSpecs] }),
+      } as unknown as KernelConfigService,
       createLogger("error"),
     );
     const run = () =>
@@ -362,5 +396,18 @@ describe("revocation, offline archives and config-declared extensions", () => {
     const after = await run();
     expect(after.review.entries[0]?.status).toBe("granted");
     expect((await service.gate(after.review)).missingRequired).not.toContain("rv-declared@2.0.0");
+    // an archive that cannot be read stays in the batch: the review is incomplete and gated
+    const missing = join(extensionsDir, "missing-1.0.0.tgz");
+    extraSpecs = [missing];
+    const broken = await run();
+    expect(broken.review.complete).toBe(false);
+    expect(broken.review.entries[1]).toMatchObject({
+      name: missing,
+      origin: "config",
+      status: "unavailable",
+    });
+    const gate = await service.gate(broken.review);
+    expect(gate.missingRequired).toContain(`${missing}@?`);
+    expect(gate.command).toBe("capybara bootstrap review");
   });
 });

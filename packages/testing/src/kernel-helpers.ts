@@ -150,7 +150,13 @@ export async function grantPackageRevision(
       sha512: revision.sha512,
       artifact: { kind: "extension", pkg },
     },
-    { host: opts.host ?? "not_configured", authority: "operator", previous: undefined },
+    {
+      host: opts.host ?? "not_configured",
+      authority: "operator",
+      previous: undefined,
+      // the hash binds the scope the grant records
+      approvalScope: scope,
+    },
   );
   if (opts.purposes === undefined && display.missingPurposes.length > 0) {
     throw new Error(

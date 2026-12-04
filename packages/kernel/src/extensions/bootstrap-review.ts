@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
-import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
+import { PLUGIN_MANIFEST_FILE, SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
@@ -12,6 +12,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { unpackPackageTgz } from "../packages/tgz.js";
 import { canonicalJson } from "../tools/canonical-json.js";
 import { ExtensionBlobs } from "./blobs.js";
 import type { MergedBootstrapEntry, MergedBootstrapManifest } from "./bootstrap-extra.js";
@@ -59,6 +60,11 @@ import {
  * - The start gate computes "missing required approval" (a required pin, a config-declared
  *   extension or a required install without a live grant of its own). Shadow mode until plan task
  *   1.5a: it is logged with the batch hash and the approve command, and never refuses.
+ *
+ * The batch hash is deployment-specific where approvals exist: each display binds its previous
+ * approval (the live grant of the install's earlier approved revision). A preseed hash published
+ * for a release (plan task 1.3f) therefore matches deployments without such a grant (fresh
+ * installs); an existing deployment recomputes it (`--print-review`, the P1.4 runbook).
  *
  * The review reads static archives only: the package store in PostgreSQL, the offline directory,
  * then (the CLI only) npm or git, so it works without an object store and offline.
@@ -190,7 +196,13 @@ function scopeOf(input: Pick<BootstrapRevisionInput, "scope">): ApprovalScope {
 /** The reviewed display of one revision with an extension, under the given authority. */
 export function bootstrapRevisionDisplay(
   input: BootstrapRevisionInput & { artifact: { kind: "extension" } },
-  o: { host: HostIsolation; authority: GrantAuthority; previous: RevisionGrant | undefined },
+  o: {
+    host: HostIsolation;
+    authority: GrantAuthority;
+    previous: RevisionGrant | undefined;
+    /** The scope the grant records, when narrower than the entry's (a `named` grant). */
+    approvalScope?: ApprovalScope;
+  },
 ): ReviewDisplay {
   const { section } = input.artifact.pkg;
   return reviewDisplay({
@@ -200,7 +212,7 @@ export function bootstrapRevisionDisplay(
     server: true,
     client: section.client !== undefined ? {} : undefined,
     configSchemaIsolatable: deploymentConfigIsolatable(section),
-    approvalScope: scopeOf(input),
+    approvalScope: o.approvalScope ?? scopeOf(input),
     authority: o.authority,
     // A pin is checked against its sha512 offline; a config archive has no publisher at all
     publisher: { evidence: input.origin === "config" ? "none" : "pin_only" },
@@ -252,7 +264,7 @@ export function bootstrapBatchHash(
 }
 
 /** The pin's archive read as an extension, a declarative plugin, or unavailable. */
-async function classify(
+export async function classifyBootstrapArchive(
   e: Pick<MergedBootstrapEntry, "source">,
   bytes: Uint8Array,
   maxBytes: number,
@@ -267,8 +279,14 @@ async function classify(
       return { kind: "declarative" };
     }
     // A git tree without plugin.json (a Claude Code plugin) is translated on import and carries
-    // no extension: extension code needs a plugin.json
-    if (e.source === "git" && err instanceof ExtensionPackageError) return { kind: "declarative" };
+    // no extension: extension code needs a plugin.json. Any other problem (a malformed manifest,
+    // an incompatible SDK) leaves the revision unreviewable, never declarative.
+    if (e.source === "git" && err instanceof ExtensionPackageError) {
+      const files = await unpackPackageTgz(bytes, { maxBytes }).catch(() => undefined);
+      if (files && !files.some((f) => f.path === PLUGIN_MANIFEST_FILE)) {
+        return { kind: "declarative" };
+      }
+    }
     return { kind: "unavailable", problem: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -324,11 +342,21 @@ export class BootstrapReviewService {
             artifact: { kind: "extension", pkg: snapshot.review },
           });
         } catch (err) {
-          // Without the archive there is no revision to name: the start reports the extension
-          // itself (the host refuses to load it)
-          this.log.warn("bootstrap review: a config-declared extension archive cannot be read", {
-            extension: spec,
-            err,
+          // Without the archive there is no revision to name: it stays in the batch as
+          // unavailable (named by its config entry), so the review is incomplete and the gate
+          // names it
+          declared.push({
+            name: spec,
+            version: "?",
+            origin: "config",
+            required: true,
+            builtin: true,
+            scope: "all",
+            sha512: "",
+            artifact: {
+              kind: "unavailable",
+              problem: `the config-declared archive cannot be read: ${err instanceof Error ? err.message : String(err)}`,
+            },
           });
         }
       }
@@ -348,7 +376,7 @@ export class BootstrapReviewService {
         continue;
       }
       const bytes = offline.get(e.integrity) as Uint8Array | undefined;
-      if (bytes) read.set(e.name, await classify(e, bytes, maxBytes));
+      if (bytes) read.set(e.name, await classifyBootstrapArchive(e, bytes, maxBytes));
       else missing.push(e);
     }
     if (missing.length > 0 && o.network && o.manifest) {
@@ -365,7 +393,7 @@ export class BootstrapReviewService {
       );
       for (const e of missing) {
         const bytes = got.get(e.name);
-        if (bytes) read.set(e.name, await classify(e, bytes, maxBytes));
+        if (bytes) read.set(e.name, await classifyBootstrapArchive(e, bytes, maxBytes));
         else {
           read.set(e.name, {
             kind: "unavailable",
@@ -406,7 +434,12 @@ export class BootstrapReviewService {
       .executeTakeFirst();
     if (pkg) {
       try {
-        return await classify(e, await this.blobs.get(pkg.sha256), maxBytes);
+        const bytes = await this.blobs.get(pkg.sha256);
+        // the column is not trusted: the bytes must hash to the pin
+        if (createHash("sha512").update(bytes).digest("hex") !== integrityHex(e.integrity)) {
+          return undefined;
+        }
+        return await classifyBootstrapArchive(e, bytes, maxBytes);
       } catch {
         return undefined;
       }
@@ -631,7 +664,8 @@ export class BootstrapReviewService {
       let review = await this.review(inputs);
       const cfg = this.config.get();
       const pending = () => review.entries.some((e) => e.status === "approvable");
-      if (review.complete && pending() && cfg.bootstrap.approvedReviews.includes(review.hash)) {
+      const preseeded = cfg.bootstrap.approvedReviews;
+      if (review.complete && pending() && preseeded.includes(review.hash)) {
         const done = await asPlatform("apply the bootstrap review preseed", () =>
           this.approve(inputs, review.hash, "config"),
         );
@@ -641,7 +675,19 @@ export class BootstrapReviewService {
           granted: done.granted.map((g) => `${g.name}@${g.version}`),
           ...(done.skipped.length > 0 && { skipped: done.skipped }),
         });
-        review = await this.review(inputs);
+        review = withGranted(review, done);
+      } else if (preseeded.length > 0 && pending()) {
+        // A preseed that matches nothing is never silent, optional pins included (plan task 1.3f)
+        this.log.warn(
+          "bootstrap review: no hash in bootstrap.approvedReviews matches this deployment's review; the preseed is stale and nothing was approved from it",
+          {
+            preseeded,
+            ...(review.complete && { hash: review.hash }),
+            command: review.complete
+              ? `capybara bootstrap approve --review-hash ${review.hash}`
+              : "capybara bootstrap review",
+          },
+        );
       }
       if (cfg.extensionPermissions.autoApprove && pending()) {
         const done = await asPlatform("auto-approve the bootstrap batch", () =>
@@ -660,7 +706,7 @@ export class BootstrapReviewService {
             },
           );
         }
-        review = await this.review(inputs);
+        review = withGranted(review, done);
       }
       const gate = await this.gate(review);
       if (gate.missingRequired.length > 0) {
@@ -705,6 +751,18 @@ export class BootstrapReviewService {
       command,
     };
   }
+}
+
+/** The review after an approval granted some of its revisions (no second review is computed). */
+function withGranted(review: BootstrapReview, done: BootstrapApproval): BootstrapReview {
+  const granted = new Map(done.granted.map((g) => [`${g.name}@${g.version}`, g.generation]));
+  return {
+    ...review,
+    entries: review.entries.map((e) => {
+      const generation = granted.get(`${e.name}@${e.version}`);
+      return generation === undefined ? e : { ...e, status: "granted", generation };
+    }),
+  };
 }
 
 function skipReason(e: BootstrapReviewEntry, via: ApprovalVia): string {
