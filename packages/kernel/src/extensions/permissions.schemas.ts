@@ -222,11 +222,13 @@ export type IsolationCheck = "guard_reachability" | "engine_runtime" | "image" |
 /** One live replica's supervisor readiness, as its last probe saw it. */
 export interface ReplicaIsolation {
   replicaId: string;
-  state: "available" | "failing";
+  /** `not_configured`: this replica runs without the supervisor (a mixed configuration). */
+  state: "available" | "failing" | "not_configured";
   /** The first check that failed (`failing` only); `message` is the kernel's English text. */
   failedCheck: IsolationCheck | null;
   message: string | null;
-  probedAt: string;
+  /** When its last probe ran; null when not configured. */
+  probedAt: string | null;
 }
 
 /** A plugin a failing supervisor keeps from running (it would run isolated). */
@@ -251,3 +253,31 @@ export type IsolationStatus =
       /** Platform endpoints `ctx.net` would not admit for isolated plugins (#1459). */
       privateEndpointGaps: PrivateEndpointGap[];
     };
+
+/**
+ * The org-facing disclosure of an optional full-access plugin (spec "Review, updates and
+ * provenance" step 3; the 1.4f org page), on the org catalog item read: shown to the org's admins
+ * when the plugin's approved revision runs with full access, null otherwise (and always null for
+ * other members). No secrets, no other org's data, no deployment internals beyond the realms and
+ * why they need full access.
+ */
+export interface FullAccessDisclosure {
+  approvedRevision: { version: string };
+  realms: ExecutionRealm[];
+  /**
+   * Why full access is needed, by class: `host_no_isolation` (the deployment runs without the
+   * isolation supervisor), `provider_contract` (an extension point without an isolated form yet),
+   * `client_code` (code in the app page), `device_host` (a service outside the device sandbox),
+   * `declared` (a declared capability that only runs with the kernel's privileges).
+   */
+  reasons: FullAccessReason[];
+  approverAuthority: GrantAuthority;
+  approvedAt: string;
+}
+
+export type FullAccessReason =
+  | "host_no_isolation"
+  | "provider_contract"
+  | "client_code"
+  | "device_host"
+  | "declared";
