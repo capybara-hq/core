@@ -88,6 +88,15 @@ export const PAGE_ROUTES = [
   "pages/proto-extension-slack-page",
   "pages/proto-extension-slack-org",
   "pages/proto-extension-slack-sheet",
+  // the workspace nav prototype of acceptance item #54 (`workspace-nav-prototype.tsx`), no
+  // visual spec; `?role=admin|member|guest`
+  "pages/proto-nav-skills",
+  "pages/proto-nav-connectors",
+  "pages/proto-nav-channels",
+  "pages/proto-nav-plugins",
+  "pages/proto-nav-more",
+  "pages/proto-nav-settings",
+  "pages/proto-nav-drawer",
 ] as const;
 
 /** The member pages drawn at `pages/member-<page>` (`member-pages.tsx`). */

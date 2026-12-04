@@ -4907,6 +4907,7 @@
         "extensionInstallSourceChanged": "Changed an extension's install source",
         "extensionPackageUploaded": "Uploaded an extension package",
         "extensionPermissionsApproved": "Confirmed an extension's permissions",
+        "extensionGrantRevoked": "Revoked an extension revision's grant",
         "extensionPermissionsRestored": "Restored an extension's permissions",
         "extensionGrantRevoked": "Revoked permissions of an extension revision",
         "extensionPermissionDenied": "An extension call was denied a permission",
