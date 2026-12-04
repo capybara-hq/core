@@ -164,7 +164,7 @@ const why = (v: AdminExtensionView) => {
   );
   return {
     ...fields,
-    next: `Only one extension may provide ${v.conflict.extensionPoint}, and ${others.join(", ")} already does. Disable it (extensions.platform-disable, or the admin console → Extensions) and ${enName(v)} loads by itself, no restart.`,
+    next: `Only one extension may provide ${v.conflict.extensionPoint}, and ${others.join(", ")} already does. Disable it (extensions.platform-disable, or the deployment switch on its Extension tab in the admin console's Plugins) and ${enName(v)} loads by itself, no restart.`,
   };
 };
 
@@ -203,7 +203,7 @@ const pendingExtension = (v: AdminExtensionView) => ({
   kind: "extension" as const,
   version: v.version,
   permissions: { added: v.added, removed: v.removed, sensitive: v.sensitive },
-  next: `${CONFIRM_ON_WEB} (Extensions → ${enName(v)})`,
+  next: `${CONFIRM_ON_WEB} (Plugins → ${enName(v)} → Extension tab)`,
 });
 
 /** A catalog plugin waiting for a permission confirmation: a compact row. */
@@ -788,7 +788,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.platform-guides",
         description:
-          "Read an extension's platform setup guides (super admin): the guides it ships for its deployment config (for example a push provider's credentials), rendered with the steps and the checks as check rows (run them with extensions.platform-check). Secrets are never in a guide: the person types each one into the deployment config form in the admin console (Extensions → the extension), or in the secure input request of extensions.platform-set-config. Empty when the extension ships none.",
+          "Read an extension's platform setup guides (super admin): the guides it ships for its deployment config (for example a push provider's credentials), rendered with the steps and the checks as check rows (run them with extensions.platform-check). Secrets are never in a guide: the person types each one into the deployment config form in the admin console (Plugins → the plugin's Extension tab, or the deployment extension's page), or in the secure input request of extensions.platform-set-config. Empty when the extension ships none.",
         input: DeploymentGuidesPathParams.extend(DeploymentGuidesQuery.shape).strict(),
         example: { name: "push-apns" },
         authz: { superAdmin: true },

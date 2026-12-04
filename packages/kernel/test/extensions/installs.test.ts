@@ -925,7 +925,7 @@ describe("引导插件（取代内置插件）", () => {
     expect(configLogs.filter((line) => line.plugin === "optional-config")).toEqual([
       expect.objectContaining({
         level: "info",
-        msg: expect.stringContaining("Admin → Extensions"),
+        msg: expect.stringContaining("Admin → Plugins"),
       }),
     ]);
     expect(k.app.get(StorageService).available).toBe(false);
