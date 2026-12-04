@@ -9,8 +9,10 @@ import { getQueueToken } from "@nestjs/bullmq";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Queue } from "bullmq";
 import type { Redis } from "ioredis";
+import type { z } from "zod";
+import { getPath } from "../config/fields.js";
 import { ApiError } from "../errors.js";
-import { EffectiveConfigs } from "../extensions/effective-config.js";
+import { EffectiveConfigs, secretLeafPaths } from "../extensions/effective-config.js";
 import { enabledExtensionsByOrg } from "../extensions/enabled.js";
 import { OrgExtensionConfigs } from "../extensions/org-config.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
@@ -26,6 +28,16 @@ import { LockedCron } from "../infra/schedule/locked-cron.decorator.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
+import {
+  DIRECTORY_SYNC_LOCK_TTL_MS,
+  type DirectorySyncCounts,
+  type DirectorySyncErrorCode,
+  type DirectorySyncOutcome,
+  DirectorySyncStates,
+  type DirectorySyncTrigger,
+  directorySyncLockKey,
+  redactSyncError,
+} from "./directory-sync-state.js";
 import { Offboarding, type OffboardResult } from "./offboarding.js";
 import { OrgLock } from "./org-lock.js";
 
@@ -33,11 +45,8 @@ import { OrgLock } from "./org-lock.js";
 export const DIRECTORY_SCAN_JOB = "directory-scan";
 /** The job name of one (org, extension) sync on the maintenance queue. */
 export const DIRECTORY_SYNC_JOB = "directory-sync";
-/** The run lock's TTL (renewed while held); a crashed holder's lock expires within it. */
-export const DIRECTORY_SYNC_LOCK_TTL_MS = 30_000;
-/** The `LockService` key of one (org, extension) sync: one sync at a time. */
-export const directorySyncLockKey = (orgId: string, plugin: string) =>
-  `directory-sync:${orgId}:${plugin}`;
+// the lock constants and the trigger live with the state, which reads the lock too
+export { DIRECTORY_SYNC_LOCK_TTL_MS, type DirectorySyncTrigger, directorySyncLockKey };
 /** 脏标记的保留时长（秒）：锁被占时记下，持有者跑完后取走并补一轮。 */
 export const DIRECTORY_SYNC_DIRTY_TTL_SECONDS = 3_600;
 /** 脏标记（Redis 键）：同步进行中又有同步请求被锁挡掉。 */
@@ -53,9 +62,6 @@ export const DIRECTORY_REMOVAL_GUARD_RATIO = 0.2;
 export const DIRECTORY_PAGE_TIMEOUT_MS = 60_000;
 /** 一轮同步最多翻的页数：防止插件反复返回游标让任务无限长（超出按中途失败处理）。 */
 export const DIRECTORY_MAX_PAGES = 10_000;
-
-/** 触发来源：每小时扫描、入站 `directory_changed` 提示、管理员手动。 */
-export type DirectorySyncTrigger = "schedule" | "changed" | "manual";
 
 /** 完成的 job id 保留时长（秒）：保留期内同一 id 的重复投递被 BullMQ 去重。 */
 const KEEP_COMPLETED_SECONDS: Record<DirectorySyncTrigger, number> = {
@@ -162,6 +168,23 @@ const silentSkip = (reason: DirectorySkipReason): boolean =>
 /** 组织已删除（同步途中）：停止本轮。 */
 class OrgGone extends Error {}
 
+/** The listing stopped for a reason the kernel names itself (page limit, cursor loop). */
+class ListingStopped extends Error {
+  constructor(
+    readonly code: "page_limit" | "cursor_loop",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** The string values under a node of the config (a secret may be a record or an object). */
+function stringsIn(v: unknown, out: string[]): void {
+  if (typeof v === "string") out.push(v);
+  else if (Array.isArray(v)) for (const x of v) stringsIn(x, out);
+  else if (typeof v === "object" && v !== null) for (const x of Object.values(v)) stringsIn(x, out);
+}
+
 type Eligible =
   | { ok: true; directory: Directory; config: unknown }
   | { ok: false; reason: Exclude<DirectorySkipReason, "locked"> };
@@ -208,7 +231,8 @@ export class DirectorySync {
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(REDIS) private readonly redis: Redis,
-    @Inject(ExtensionRegistry) private readonly registry: Pick<ExtensionRegistry, "list">,
+    @Inject(ExtensionRegistry)
+    private readonly registry: Pick<ExtensionRegistry, "list" | "current">,
     @Inject(OrgExtensionConfigs) private readonly orgConfigs: Pick<OrgExtensionConfigs, "get">,
     @Inject(EffectiveConfigs) private readonly effective: Pick<EffectiveConfigs, "get">,
     @Inject(ExternalIdentities) private readonly external: Pick<ExternalIdentities, "resolve">,
@@ -218,6 +242,8 @@ export class DirectorySync {
     @Inject(getQueueToken(MAINTENANCE_QUEUE_NAME)) private readonly queue: Pick<Queue, "add">,
     @Inject(LockService) readonly lockService: LockService,
     @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
+    @Inject(DirectorySyncStates)
+    private readonly states: Pick<DirectorySyncStates, "markStarted" | "markFinished">,
   ) {}
 
   /** A `directory-sync` job (dispatched by `MaintenanceProcessor`). */
@@ -465,6 +491,8 @@ export class DirectorySync {
     // 锁丢了（续租失败、过期后被他人取得）：停止本轮，不再移除任何人
     const signal = lease.lost;
     try {
+      // intent first: the page shows the run from here; a crash leaves it to lapse with the lock
+      await this.states.markStarted(orgId, plugin, opts.trigger ?? "manual");
       return await this.run(orgId, plugin, e.directory, e.config, signal, opts);
     } finally {
       await lease.release().catch(() => {});
@@ -505,18 +533,25 @@ export class DirectorySync {
     /** 列表里在职（active = true）的成员数（含处理失败的）。 */
     let active = 0;
     let listed = false;
+    /** Why the listing stopped, and the extension's message (redacted before it is stored). */
+    let listFailure: { code: DirectorySyncErrorCode; message: string } | undefined;
+    let pageTimeout: AbortSignal | undefined;
     try {
       let cursor: string | undefined;
       for (let page = 0; ; page++) {
         if (page >= DIRECTORY_MAX_PAGES) {
-          throw new Error(`directory returned more than ${DIRECTORY_MAX_PAGES} pages`);
+          throw new ListingStopped(
+            "page_limit",
+            `directory returned more than ${DIRECTORY_MAX_PAGES} pages`,
+          );
         }
         signal.throwIfAborted();
+        pageTimeout = AbortSignal.timeout(DIRECTORY_PAGE_TIMEOUT_MS);
         const r = await directory.listMembers({
           config,
           orgId,
           ...(cursor !== undefined && { cursor }),
-          signal: AbortSignal.any([signal, AbortSignal.timeout(DIRECTORY_PAGE_TIMEOUT_MS)]),
+          signal: AbortSignal.any([signal, pageTimeout]),
         });
         signal.throwIfAborted();
         if (!Array.isArray(r?.members)) throw new Error("directory returned no members array");
@@ -537,22 +572,37 @@ export class DirectorySync {
         }
         const next = r.next;
         if (typeof next !== "string" || next === "") break;
-        if (next === cursor) throw new Error("directory returned the same cursor twice");
+        if (next === cursor) {
+          throw new ListingStopped("cursor_loop", "directory returned the same cursor twice");
+        }
         cursor = next;
       }
       listed = true;
     } catch (err) {
       this.log.warn("directory sync stopped before listing all members", { orgId, plugin, err });
+      listFailure = {
+        code:
+          err instanceof ListingStopped
+            ? err.code
+            : pageTimeout?.aborted === true && !signal.aborted
+              ? "timeout"
+              : "list_failed",
+        message: err instanceof Error ? err.message : String(err),
+      };
     }
 
     const trigger = opts.trigger ?? "manual";
     let partial = !listed || counts.failed > 0;
+    /** Why a listed round is partial (the stored error code). */
+    let partialCode: DirectorySyncErrorCode | undefined =
+      listed && counts.failed > 0 ? "member_failures" : undefined;
     let removalBlocked = false;
     if (!partial) {
       // 移除前复核：同步途中插件可能已被停用、组织级配置可能已变得无效，此时列表不再可信，不移除任何人
       const still = await this.eligible(orgId, plugin);
       if (!still.ok) {
         partial = true;
+        partialCode = "no_longer_eligible";
         // 途中通讯录配置被清空（Ruling A28）：照样不移除，但不记警告
         if (!silentSkip(still.reason)) {
           this.log.warn("directory sync: plugin no longer eligible before removals", {
@@ -581,6 +631,7 @@ export class DirectorySync {
       if (dirty !== null) {
         partial = true;
         partialReason = "changed_during_sync";
+        partialCode = "changed_during_sync";
       }
     }
     if (!partial) {
@@ -635,19 +686,37 @@ export class DirectorySync {
       }
     }
 
-    await audit(this.db.db, {
-      ...(opts.requestedBy !== undefined && { actorAccountId: opts.requestedBy }),
-      ...(opts.requestedByToken !== undefined && { actorTokenId: opts.requestedByToken }),
-      orgId,
-      action: "org.directory.synced",
-      target: plugin,
-      detail: {
-        plugin,
-        trigger,
-        ...counts,
-        partial,
-        removalBlocked,
-        ...(partialReason !== undefined && { partialReason }),
+    const outcome: DirectorySyncOutcome = !listed
+      ? "failed"
+      : removalBlocked
+        ? "removal_blocked"
+        : partial
+          ? "partial"
+          : "synced";
+    await this.finish(orgId, plugin, {
+      audit: {
+        ...(opts.requestedBy !== undefined && { actorAccountId: opts.requestedBy }),
+        ...(opts.requestedByToken !== undefined && { actorTokenId: opts.requestedByToken }),
+        detail: {
+          plugin,
+          trigger,
+          ...counts,
+          partial,
+          removalBlocked,
+          ...(partialReason !== undefined && { partialReason }),
+        },
+      },
+      state: {
+        outcome,
+        counts: { ...counts },
+        ...(listFailure !== undefined
+          ? {
+              errorCode: listFailure.code,
+              error: redactSyncError(listFailure.message, this.secretValues(plugin, config)),
+            }
+          : outcome === "partial" && partialCode !== undefined
+            ? { errorCode: partialCode }
+            : {}),
       },
     });
     return {
@@ -657,6 +726,55 @@ export class DirectorySync {
       removalBlocked,
       ...(partialReason !== undefined && { partialReason }),
     };
+  }
+
+  /** The run's `org.directory.synced` audit row and its recorded state, in one transaction. */
+  @Transactional()
+  private async finish(
+    orgId: string,
+    plugin: string,
+    r: {
+      audit: {
+        actorAccountId?: string;
+        actorTokenId?: string;
+        detail: Record<string, unknown>;
+      };
+      state: {
+        outcome: DirectorySyncOutcome;
+        counts: DirectorySyncCounts;
+        errorCode?: DirectorySyncErrorCode;
+        error?: string;
+      };
+    },
+  ): Promise<void> {
+    await audit(this.db.db, {
+      ...r.audit,
+      orgId,
+      action: "org.directory.synced",
+      target: plugin,
+    });
+    await this.states.markFinished(orgId, plugin, r.state);
+  }
+
+  /**
+   * The values of the secret fields of the config the run used (the org's effective config):
+   * masked in a stored error message, since an extension may echo a token in its error.
+   */
+  private secretValues(plugin: string, config: unknown): string[] {
+    const schema = this.registry.current(plugin)?.manifest.config?.deployment as
+      | z.ZodTypeAny
+      | undefined;
+    if (schema === undefined) return [];
+    const out: string[] = [];
+    try {
+      for (const path of secretLeafPaths(schema)) stringsIn(getPath(config, path), out);
+    } catch {
+      // a schema the walk cannot read: mask every string value of the config instead
+      const all: string[] = [];
+      stringsIn(config, all);
+      return all;
+    }
+    return out;
   }
 
   /**

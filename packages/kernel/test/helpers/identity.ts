@@ -43,6 +43,7 @@ import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { KERNEL_ROOT_LOGGER, REDIS } from "../../src/infra/tokens.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
 import { DirectorySync } from "../../src/orgs/directory-sync.js";
+import { DirectorySyncStates } from "../../src/orgs/directory-sync-state.js";
 import { InvitationsService } from "../../src/orgs/invitations.service.js";
 import { MembersService } from "../../src/orgs/members.service.js";
 import { Offboarding, type OffboardingRunControl } from "../../src/orgs/offboarding.js";
@@ -427,6 +428,7 @@ export function directorySyncFor(
     o.queue ?? get(getQueueToken(MAINTENANCE_QUEUE_NAME)),
     get(LockService),
     get(KERNEL_ROOT_LOGGER),
+    get(DirectorySyncStates),
   );
 }
 

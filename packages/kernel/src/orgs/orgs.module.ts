@@ -15,6 +15,7 @@ import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { ToolsModule } from "../tools/tools.module.js";
 import { DirectorySync } from "./directory-sync.js";
+import { DirectorySyncStates } from "./directory-sync-state.js";
 import { InvitationsService } from "./invitations.service.js";
 import { MembersService } from "./members.service.js";
 import { OrgNetworkAllowancesModule } from "./network-allowances.service.js";
@@ -64,6 +65,7 @@ import { OrgSettingsModule } from "./settings.service.js";
     InvitationsService,
     Offboarding,
     DirectorySync,
+    DirectorySyncStates,
     OrgSecuritySettingsService,
   ],
   exports: [
@@ -75,6 +77,7 @@ import { OrgSettingsModule } from "./settings.service.js";
     InvitationsService,
     Offboarding,
     DirectorySync,
+    DirectorySyncStates,
     OrgNetworkAllowancesModule,
   ],
 })
