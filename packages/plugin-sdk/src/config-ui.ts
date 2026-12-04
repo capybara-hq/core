@@ -108,6 +108,14 @@ export interface ConfigUiHints {
    * the field optional, since the other modes do not use it.
    */
   inboundModes?: ChannelInboundMode[];
+  /**
+   * Deployment config only, top-level fields only: the extension points (`"directory@1"`) whose
+   * capability reads the field. One point puts the field in that capability's section of the
+   * extension page; several or none put it under the shared settings (multi-capability extension
+   * pages spec §6). Presentation only: it changes no validation and no level. Every point must be
+   * one the extension provides (checked by the packer and at kernel load).
+   */
+  capability?: string | string[];
 }
 
 /** Limits of config UI hints and of the JSON Schemas a plugin package carries. */
@@ -286,6 +294,7 @@ const HINT_KEYS = new Set([
   "sections",
   "messages",
   "inboundModes",
+  "capability",
 ]);
 
 /** The only hints a secret node may carry. */
@@ -297,6 +306,7 @@ const SECRET_HINT_KEYS = new Set([
   "section",
   "advanced",
   "inboundModes",
+  "capability",
 ]);
 
 const ITEM_KEYS = new Set(["title", "subtitle", "addLabel", "reorder"]);
@@ -383,6 +393,18 @@ function itemsOf(node: JsonSchema): JsonSchema | null {
   return isObj(i) ? i : null;
 }
 
+/** The shape of an extension point id (`<name>@<major>`), as `parseExtensionPoint` reads it. */
+const POINT_ID_RE = /^[a-z][a-z0-9-]*@\d+$/;
+
+/** Options of {@link validateConfigUi}. */
+export interface ValidateConfigUiOptions {
+  /**
+   * The extension points the extension provides: when given, a `capability` hint naming any other
+   * point is a problem.
+   */
+  provides?: readonly string[];
+}
+
 /**
  * Validates the `x-ui` hints of a JSON Schema produced by {@link configJsonSchema} (spec §3.3) at
  * a config level. Pure; used by the packer, `capybara-plugin check` and the kernel. Returns every
@@ -391,6 +413,7 @@ function itemsOf(node: JsonSchema): JsonSchema | null {
 export function validateConfigUi(
   schema: JsonSchema,
   level: "deployment" | "connection",
+  opts: ValidateConfigUiOptions = {},
 ): ConfigUiProblem[] {
   const problems: ConfigUiProblem[] = [];
   const L = CONFIG_UI_LIMITS;
@@ -492,7 +515,7 @@ export function validateConfigUi(
       const bad = Object.keys(h).filter((k) => HINT_KEYS.has(k) && !SECRET_HINT_KEYS.has(k));
       if (bad.length > 0) {
         report(
-          `a secret field allows only label, help, placeholder, order, section, advanced and inboundModes hints, not ${bad.join(", ")}`,
+          `a secret field allows only label, help, placeholder, order, section, advanced, inboundModes and capability hints, not ${bad.join(", ")}`,
         );
       }
     }
@@ -521,6 +544,29 @@ export function validateConfigUi(
             report(`inboundModes[${i}] must be one of ${CHANNEL_INBOUND_MODES.join(", ")}`);
           } else if (modes.indexOf(m) !== i) {
             report(`inboundModes[${i}] "${String(m)}" is listed twice`);
+          }
+        });
+      }
+    }
+
+    if (h.capability !== undefined) {
+      const c = h.capability;
+      const ids = typeof c === "string" ? [c] : Array.isArray(c) ? c : null;
+      if (level !== "deployment") {
+        report(`capability is only allowed at the deployment level, not ${level}`);
+      } else if (depth !== 1) {
+        report("capability is only allowed on a top-level field of the config");
+      } else if (
+        ids === null ||
+        ids.length === 0 ||
+        !ids.every((id) => typeof id === "string" && POINT_ID_RE.test(id))
+      ) {
+        report("capability must be a point id or a non-empty array of point ids");
+      } else {
+        ids.forEach((id: string, i) => {
+          if (ids.indexOf(id) !== i) report(`capability "${id}" is listed twice`);
+          else if (opts.provides !== undefined && !opts.provides.includes(id)) {
+            report(`capability "${id}" is not a point this extension provides`);
           }
         });
       }
@@ -760,6 +806,23 @@ export function inboundModeFields(schema: JsonSchema): Record<string, ChannelInb
     if (!Array.isArray(modes)) continue;
     const known = CHANNEL_INBOUND_MODES.filter((m) => modes.includes(m));
     if (known.length > 0) out[key] = known;
+  }
+  return out;
+}
+
+/**
+ * Every top-level field of a deployment config's JSON Schema ({@link configJsonSchema}) with the
+ * extension points its `capability` hint names, in schema order; `[]` for a field without the hint
+ * (or with a malformed one). Pure: the web groups an extension page's fields into capability
+ * sections with it (multi-capability extension pages spec §6).
+ */
+export function fieldCapabilities(schema: JsonSchema): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const [key, node] of Object.entries(properties(schema))) {
+    const hints = isObj(node) ? node["x-ui"] : undefined;
+    const c = isObj(hints) ? hints.capability : undefined;
+    const ids = typeof c === "string" ? [c] : Array.isArray(c) ? c : [];
+    out[key] = [...new Set(ids.filter((id): id is string => typeof id === "string"))];
   }
   return out;
 }

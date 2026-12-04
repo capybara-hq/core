@@ -29,6 +29,8 @@ export interface DeploymentSchemaInfo {
    * (`extension.configSchemas.deployment`), shown but never used to validate.
    */
   jsonSchema?: JsonSchema | undefined;
+  /** The extension points the extension provides (its `capability` hints must name one). */
+  provides?: readonly string[] | undefined;
   fields: { path: string; secret: boolean; hot: boolean }[];
 }
 

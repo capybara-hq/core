@@ -474,11 +474,15 @@ export class OrgOverrides {
   /** The deployment form JSON Schema (hints dropped when invalid; one warning). Never throws. */
   private formSchemaOf(plugin: string, run: Running): JsonSchema | undefined {
     if (!run.schema) return undefined;
-    const r = safeConfigFormSchema(run.schema, "deployment", (err, fallback) =>
-      this.log.warn(
-        "the deployment config form schema could not be built with its UI hints; hints dropped",
-        { plugin, version: run.inst.manifest.version, schema: fallback, err },
-      ),
+    const r = safeConfigFormSchema(
+      run.schema,
+      "deployment",
+      (err, fallback) =>
+        this.log.warn(
+          "the deployment config form schema could not be built with its UI hints; hints dropped",
+          { plugin, version: run.inst.manifest.version, schema: fallback, err },
+        ),
+      { provides: run.inst.manifest.provides },
     );
     return r?.schema;
   }

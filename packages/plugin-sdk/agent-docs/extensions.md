@@ -85,6 +85,13 @@ const client = new VendorClient({
   `capybara-plugin check` fails an overridable URL no `configUrlFetch` call reads, and an
   overridable string named like a URL (`…Url`, `…Endpoint`, `…Host`) not declared as one
   (`plugin-org-url-net`).
+- An extension that provides several points ties each top-level field to the capability that reads
+  it with the `capability` UI hint: `ui(schema, { capability: "directory@1" })`, or a list such as
+  `["channel@1", "directory@1"]` for a field several capabilities read. The extension page draws a
+  field with one capability in that capability's section and a field with several or none under
+  the shared settings. The hint is presentation only (no validation, no level), allowed only on
+  top-level deployment fields, and each point must be one the extension `provides`
+  (`capybara-plugin pack` and `check` refuse another; the kernel drops the hints).
 
 ## Setup checks
 

@@ -7,6 +7,7 @@ import {
   type ConfigUiProblem,
   configJsonSchema,
   type JsonSchema,
+  type ValidateConfigUiOptions,
   validateConfigUi,
 } from "@capybara-hq/plugin-sdk";
 import type { z } from "zod";
@@ -52,10 +53,15 @@ export function stripConfigUi(node: unknown): void {
 
 /**
  * Validates the hints of a JSON Schema at a level and strips every `x-ui` when there is any
- * problem (in place): invalid hints never reach a form, and never fail a load (spec §4.1).
+ * problem (in place): invalid hints never reach a form, and never fail a load (spec §4.1). With
+ * `provides` (the extension's points), a `capability` hint naming another point is a problem too.
  */
-export function checkConfigUi(schema: JsonSchema, level: ConfigLevel): ConfigUiProblem[] {
-  const problems = validateConfigUi(schema, level);
+export function checkConfigUi(
+  schema: JsonSchema,
+  level: ConfigLevel,
+  opts: ValidateConfigUiOptions = {},
+): ConfigUiProblem[] {
+  const problems = validateConfigUi(schema, level, opts);
   if (problems.length > 0) stripConfigUi(schema);
   return problems;
 }
@@ -66,13 +72,20 @@ const caches: Record<ConfigLevel, WeakMap<object, ConfigFormSchema>> = {
   connection: new WeakMap(),
 };
 
-/** A config schema's form JSON Schema ({@link checkConfigUi} applied), cached per schema object. */
-export function configFormSchema(schema: z.ZodTypeAny, level: ConfigLevel): ConfigFormSchema {
+/**
+ * A config schema's form JSON Schema ({@link checkConfigUi} applied), cached per schema object.
+ * A deployment schema belongs to one manifest, so every caller passes that manifest's `provides`.
+ */
+export function configFormSchema(
+  schema: z.ZodTypeAny,
+  level: ConfigLevel,
+  opts: ValidateConfigUiOptions = {},
+): ConfigFormSchema {
   const cache = caches[level];
   let r = cache.get(schema);
   if (!r) {
     const js = configJsonSchema(schema);
-    r = { schema: js, problems: checkConfigUi(js, level) };
+    r = { schema: js, problems: checkConfigUi(js, level, opts) };
     cache.set(schema, r);
   }
   return r;
@@ -95,11 +108,12 @@ export function safeConfigFormSchema(
   schema: z.ZodTypeAny,
   level: ConfigLevel,
   onFallback: (err: unknown, fallback: "plain" | "none") => void,
+  opts: ValidateConfigUiOptions = {},
 ): ConfigFormSchema | null {
   const failed = fallbacks[level].get(schema);
   if (failed !== undefined) return failed;
   try {
-    return configFormSchema(schema, level);
+    return configFormSchema(schema, level, opts);
   } catch (err) {
     let r: ConfigFormSchema | null = null;
     try {

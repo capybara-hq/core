@@ -71,14 +71,16 @@ Rules that the schema cannot show:
   Besides schemes and `fonts`, it may set `logo` (`mark`, `wordmark`, `favicon`, `illustration`,
   `appIcon`, `appIconMaskable`), `decoration` (`dither` or `none`), `avatars` (at most 12 presets) and
   `hideAvatarPresets`; every file it names is checked and packed, and nothing else is served.
-- `setupGuides` (at most 8): `{ id, place, templates? }`. Each guide is a Markdown document at
+- `setupGuides` (at most 8): `{ id, place, templates?, capability? }`. Each guide is a Markdown document at
   `guides/<id>.md` (English, required) and `guides/<id>.zh.md` (Chinese, optional), shown where a
   person sets up what the plugin brings. `place` is `channel-connection` (New channel and the channel
   detail; the extension must provide `channel@1`; one per plugin), `connector-template`
   (`templates` names one or more of the plugin's `connectors/<id>.json`, so one guide may serve
   several templates; a template has at most one guide) or
   `extension-deployment` (the super admin's page of the extension; its checks get the extension's
-  platform deployment config and `orgId: null`, for credentials such as a push provider's key) or
+  platform deployment config and `orgId: null`, for credentials such as a push provider's key;
+  `capability` may name the point the guide sets up, e.g. `identity-source@1`, which must be one
+  the extension provides, and the page links the guide from that capability's section) or
   `device-connection` (how a member connects a machine through a device provider). See "Setup
   guides" below.
 - `extension` is written by the packer; never write it by hand.

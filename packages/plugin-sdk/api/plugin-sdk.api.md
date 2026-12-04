@@ -624,6 +624,7 @@ export function configJsonSchema(schema: z.ZodTypeAny): JsonSchema;
 // @public
 export interface ConfigUiHints {
     advanced?: boolean;
+    capability?: string | string[];
     help?: LocalizedName;
     inboundModes?: ChannelInboundMode[];
     item?: {
@@ -2419,6 +2420,9 @@ export interface ExternalIdentity {
 
 // @public
 export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded";
+
+// @public
+export function fieldCapabilities(schema: JsonSchema): Record<string, string[]>;
 
 // @public
 export const FILE_PREVIEW_EXTENSION_POINT = "file-preview@1";
@@ -4415,6 +4419,7 @@ export const PluginManifestSchema: z.ZodType<PluginManifest>;
 
 // @public
 export interface PluginSetupGuide {
+    capability?: string;
     id: string;
     place: SetupGuidePlace;
     templates?: string[];
@@ -6672,7 +6677,12 @@ export function validateChannelCard(card: unknown): string[];
 export function validateClientSection(s: unknown): string[];
 
 // @public
-export function validateConfigUi(schema: JsonSchema, level: "deployment" | "connection"): ConfigUiProblem[];
+export function validateConfigUi(schema: JsonSchema, level: "deployment" | "connection", opts?: ValidateConfigUiOptions): ConfigUiProblem[];
+
+// @public
+export interface ValidateConfigUiOptions {
+    provides?: readonly string[];
+}
 
 // @public
 export function validateConnectorTemplate(t: unknown): string[];

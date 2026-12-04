@@ -1,5 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
-import type { LocalizedName, PluginExtensionSection } from "@capybara-hq/plugin-sdk";
+import {
+  extensionPointRefs,
+  type LocalizedName,
+  type PluginExtensionSection,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { core, z } from "zod";
 import type { KernelAppOptions } from "../app.js";
@@ -674,11 +678,15 @@ export class ExtensionDeploymentConfigService {
    */
   private formSchemaOf(plugin: string, info: DeploymentSchemaInfo): JsonSchema | undefined {
     if (!info.schema) return info.jsonSchema;
-    const r = safeConfigFormSchema(info.schema as z.ZodTypeAny, "deployment", (err, schema) =>
-      this.log.warn(
-        "the deployment config form schema could not be built with its UI hints; hints dropped",
-        { plugin, version: info.version, schema, err },
-      ),
+    const r = safeConfigFormSchema(
+      info.schema as z.ZodTypeAny,
+      "deployment",
+      (err, schema) =>
+        this.log.warn(
+          "the deployment config form schema could not be built with its UI hints; hints dropped",
+          { plugin, version: info.version, schema, err },
+        ),
+      { provides: info.provides ?? [] },
     );
     return r?.schema;
   }
@@ -763,7 +771,9 @@ export async function staticDeploymentSchema(
   let jsonSchema: JsonSchema | undefined;
   if (typeof stored === "object" && stored !== null && !Array.isArray(stored)) {
     jsonSchema = structuredClone(stored);
-    checkConfigUi(jsonSchema, "deployment");
+    checkConfigUi(jsonSchema, "deployment", {
+      provides: extensionPointRefs(section.manifest.provides ?? []),
+    });
   }
   return {
     version: row.version,
