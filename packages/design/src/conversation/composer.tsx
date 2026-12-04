@@ -179,6 +179,12 @@ export type PickerProps = {
   onPick(id: string): void;
   /** The reference set only: the menu drawn open in place. */
   referenceOpen?: boolean;
+  /**
+   * The reference set and catalog only: the side the open-in-place menu is drawn on (default
+   * `top`, as above the composer; `bottom` for a picker at the top of a page, so the menu never
+   * covers the page's head or the shell's back).
+   */
+  referenceSide?: "top" | "bottom";
 };
 
 /**
@@ -207,6 +213,7 @@ export function Picker({
   onOpen,
   onPick,
   referenceOpen,
+  referenceSide,
   searchable,
   titled,
   density,
@@ -325,8 +332,9 @@ export function Picker({
       label={label}
       anchored
       prefer="top"
-      // drawn open in place (the reference set): above, as on the conversation page
-      side="top"
+      // drawn open in place (the reference set): above, as on the conversation page, unless the
+      // catalog draws it at the top of a page
+      side={referenceSide ?? "top"}
       align={align}
       open={open}
       onOpenChange={(o) => {

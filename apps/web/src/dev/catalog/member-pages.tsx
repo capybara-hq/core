@@ -330,6 +330,15 @@ const MODEL_PROVIDERS: ProviderModels[] = [
   },
 ];
 
+/** The picker page's agent: the first fixture agent on Northstar Standard. */
+const PICKER_AGENT: Agent | undefined = AGENTS[0] && {
+  ...AGENTS[0],
+  definition: {
+    ...AGENTS[0].definition,
+    model: { provider: "northstar", model: "northstar-standard" },
+  },
+};
+
 /**
  * The composer's model picker drawn open in place, from the real selection hook: the usable
  * models to choose, then the off ones as unavailable rows with "Ask to turn on" or the pending
@@ -340,13 +349,13 @@ function ModelPickerPage() {
   const scope = usePagePath("home");
   const providers = useQuery(modelsQuery(ORG)).data?.providers;
   const ask = useEnableAsk(ORG);
-  const { modelPicker } = useSelection(providers, AGENTS[0], undefined, {
+  const { modelPicker } = useSelection(providers, PICKER_AGENT, undefined, {
     newConversation: true,
     ask,
   });
   return (
     <OverviewPage header={{ path: [...scope, { label: t("pickModel") }], title: t("pickModel") }}>
-      <Picker {...modelPicker} referenceOpen searchable />
+      <Picker {...modelPicker} referenceOpen referenceSide="bottom" searchable />
     </OverviewPage>
   );
 }
