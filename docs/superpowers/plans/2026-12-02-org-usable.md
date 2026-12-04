@@ -139,4 +139,12 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
   `pnpm check:i18n`, `pnpm check:web-api-parity`, `pnpm check:platform-ops` and Platform
   parity tests. Update the named AGENTS.md lines and area skills with implementation.
 
+
+## Scheduled right after Part B
+
+- [ ] Account-scoped invalidation stream ([#1336](https://github.com/capybara-hq/core/issues/1336)):
+  afterCommit bus hint → per-account SSE → web invalidation; needs a design note (new contract);
+  scheduled right after Part B. Until it lands, the picker and request queries use the inbox's
+  `live` freshness class and the pickers read their list again when they open (no polling).
+
 Claude Code translation is a separate kernel-internal refactor. [Issue #1269](https://github.com/capybara-hq/core/issues/1269)
