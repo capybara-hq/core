@@ -187,8 +187,8 @@ export function extensionDbIdentity(
       candidates: async () => [connection()],
     };
   }
-  const database = databaseOf(url);
   if (!URL.canParse(url)) throw new Error("db.url must be a PostgreSQL URL in split mode");
+  const database = databaseOf(url);
   const loginOf = (name: string) => {
     if (!EXTENSION_NAME_RE.test(name)) throw new Error(`Invalid extension name: ${name}`);
     return extensionLoginName(database, name);

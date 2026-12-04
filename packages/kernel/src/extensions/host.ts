@@ -62,7 +62,11 @@ import {
   extensionDbIdentity,
   extensionDbPool,
 } from "../db/extension-db.js";
-import type { ExtensionDbPoolControl } from "../db/extension-db-pool.js";
+import {
+  type ExtensionDbCredentials,
+  type ExtensionDbPoolControl,
+  withExtensionCredential,
+} from "../db/extension-db-pool.js";
 import { ensureLocalExtensionHandoff } from "../db/extension-handoff-schema.js";
 import { transferKnownExtensionSchemas } from "../db/extension-schema-transfer.js";
 import { kernelDb } from "../db/kernel-schema.js";
@@ -431,6 +435,19 @@ function warnPending(log: KernelDeps["log"], p: PendingExtension): void {
  * 无迁移时返回 undefined。迁移器在会话上持有按 schema 的咨询锁：多副本同时启动时只有一个在执行，其余等它结束后
  * 发现都已应用。
  */
+/**
+ * The identity of a host built without dependency injection: single mode as configured. Split
+ * mode needs the kernel's sealed logins (`ConfiguredExtensionDbIdentity`), so it fails here.
+ */
+function singleModeIdentity(db: KernelConfig["db"]): ExtensionDbIdentity {
+  if (db.mode === "split") {
+    throw new Error(
+      "An extension host in split database mode needs the kernel's ConfiguredExtensionDbIdentity",
+    );
+  }
+  return extensionDbIdentity(db);
+}
+
 async function migratePlugin(
   connection: ExtensionDbConnection,
   manifest: ExtensionManifest,
@@ -947,7 +964,7 @@ export class ExtensionHost {
     /** Tests only: `ctx.net`'s DNS and dispatcher seams (`EXTENSION_NET_SEAMS`). */
     @Optional() @Inject(EXTENSION_NET_SEAMS) netSeams?: ExtensionNetSeams,
     @Inject(ConfiguredExtensionDbIdentity)
-    private readonly dbIdentity: ExtensionDbIdentity = extensionDbIdentity(config.get().db),
+    private readonly dbIdentity: ExtensionDbIdentity = singleModeIdentity(config.get().db),
     /**
      * Shadow revision approvals (plan task 1.2b): reported at start, never refusing. Absent in a
      * hand-built host, which then reports nothing.
@@ -2399,24 +2416,28 @@ export class ExtensionHost {
     }
     const migrating: Promise<unknown> = a.migrate
       ? a.migrate()
-      : this.dbIdentity
-          .resolve(name)
-          .then((identity) =>
-            migratePlugin(
-              identity,
-              manifest,
-              a.migrationsDir,
-              this.deps.connectTimeoutMs,
-              a.isolated
-                ? AbortSignal.any([
-                    this.abort.signal,
-                    AbortSignal.timeout(
-                      this.config.get().extensionHost.migrationTimeoutSeconds * 1000,
-                    ),
-                  ])
-                : this.abort.signal,
-            ),
+      : this.dbIdentity.resolve(name).then((identity) => {
+          const signal = a.isolated
+            ? AbortSignal.any([
+                this.abort.signal,
+                AbortSignal.timeout(this.config.get().extensionHost.migrationTimeoutSeconds * 1000),
+              ])
+            : this.abort.signal;
+          // a refused password tries the current, then the pending one, once (28P01 seam)
+          return withExtensionCredential(
+            identity,
+            this.dbIdentity.mode === "split" ? () => this.dbIdentity.candidates(name) : undefined,
+            (connection) =>
+              migratePlugin(
+                connection,
+                manifest,
+                a.migrationsDir,
+                this.deps.connectTimeoutMs,
+                signal,
+              ),
+            { connectTimeoutMs: this.deps.connectTimeoutMs },
           );
+        });
     this.migrating = migrating;
     try {
       if ((await migrating) === "busy") {
@@ -2801,22 +2822,33 @@ export class ExtensionHost {
       name,
       this.config.get().db,
       (err) => this.log.warn("extension database pool error", { plugin: name, err }),
-      {
-        candidates: () => this.dbIdentity.candidates(name),
-        track: (pool) => {
-          let pools = this.dbPools.get(name);
-          if (!pools) {
-            pools = new Set();
-            this.dbPools.set(name, pools);
-          }
-          pools.add(pool);
-          return () => {
-            pools.delete(pool);
-            if (pools.size === 0 && this.dbPools.get(name) === pools) this.dbPools.delete(name);
-          };
-        },
-      },
+      // single mode never rotates: its pools stay exactly as before
+      this.dbIdentity.mode === "split" ? this.dbCredentials(name) : undefined,
     );
+  }
+
+  /** The rotation source of one extension's split-mode pool, tracked for the hint once used. */
+  private dbCredentials(name: string): ExtensionDbCredentials {
+    return {
+      candidates: () => this.dbIdentity.candidates(name),
+      track: (pool) => {
+        let pools = this.dbPools.get(name);
+        if (!pools) {
+          pools = new Set();
+          this.dbPools.set(name, pools);
+        }
+        pools.add(pool);
+        return () => {
+          pools.delete(pool);
+          if (pools.size === 0 && this.dbPools.get(name) === pools) this.dbPools.delete(name);
+        };
+      },
+    };
+  }
+
+  /** Tests only: how many live pools of `name` this replica tracks for the hint. */
+  trackedDbPools(name: string): number {
+    return this.dbPools.get(name)?.size ?? 0;
   }
 
   /**

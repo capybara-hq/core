@@ -5,13 +5,14 @@ import { createPgPool, type PgPoolOptions, pgConnectOptions } from "./pool.js";
 /** SQLSTATE `invalid_password`: PostgreSQL refused the password. */
 const INVALID_PASSWORD = "28P01";
 
-/** Whether connecting failed because PostgreSQL refused the password. */
+/** Whether connecting failed because PostgreSQL refused the password (also as a wrapped cause). */
 export function isAuthenticationFailure(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    (error as { code?: unknown }).code === INVALID_PASSWORD
-  );
+  let current = error;
+  for (let depth = 0; depth < 4 && typeof current === "object" && current !== null; depth++) {
+    if ((current as { code?: unknown }).code === INVALID_PASSWORD) return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
 }
 
 /** A live extension pool as the host's hint registry sees it. */
@@ -29,7 +30,10 @@ export interface ExtensionDbPoolControl {
 export interface ExtensionDbCredentials {
   /** The current credential, then the pending one during a rotation; re-read on every call. */
   candidates(): Promise<ExtensionDbConnection[]>;
-  /** Called once with the new pool; the returned function runs when the pool ends. */
+  /**
+   * Called once, on the pool's first connection (a pool that never connects is never tracked and
+   * never needs ending); the returned function runs when the pool ends.
+   */
   track?(pool: ExtensionDbPoolControl): () => void;
 }
 
@@ -51,6 +55,59 @@ export async function recoverExtensionCredential(
   return undefined;
 }
 
+/** Whether `connection` authenticates: a short-lived client, `false` only on `28P01`. */
+export async function authenticatesExtensionCredential(
+  connection: ExtensionDbConnection,
+  opts: { connectTimeoutMs?: number | undefined } = {},
+): Promise<boolean> {
+  const client = new pg.Client({
+    connectionString: connection.url,
+    ...pgConnectOptions(opts),
+  });
+  client.on("error", () => {});
+  try {
+    await client.connect();
+    return true;
+  } catch (error) {
+    if (isAuthenticationFailure(error)) return false;
+    throw error;
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+/**
+ * Runs `work` with `first`; when PostgreSQL refuses its password (`28P01`, as the error or a
+ * wrapped cause), goes through {@link recoverExtensionCredential} and runs `work` once more with
+ * the credential that authenticates. Used for one-off sessions such as migrations, which fail at
+ * connect before running anything. Without `candidates` (single mode) it only runs `work`.
+ */
+export async function withExtensionCredential<T>(
+  first: ExtensionDbConnection,
+  candidates: (() => Promise<ExtensionDbConnection[]>) | undefined,
+  work: (connection: ExtensionDbConnection) => Promise<T>,
+  opts: { connectTimeoutMs?: number | undefined } = {},
+): Promise<T> {
+  try {
+    return await work(first);
+  } catch (error) {
+    if (!candidates || !isAuthenticationFailure(error)) throw error;
+    const found = await recoverExtensionCredential({ candidates }, (candidate) =>
+      authenticatesExtensionCredential(candidate, opts),
+    );
+    if (!found) throw error;
+    return work(found);
+  }
+}
+
+/** One node-postgres pool of a credential; `retire` resolves `retired` when a newer one replaces it. */
+interface CredentialPool {
+  connection: ExtensionDbConnection;
+  pool: pg.Pool;
+  retired: Promise<void>;
+  retire(): void;
+}
+
 /**
  * A Kysely-compatible pool keyed by `(name, password revision)`: one node-postgres pool for the
  * current credential, retired pools draining after a rotation. Ending it releases every
@@ -59,12 +116,13 @@ export async function recoverExtensionCredential(
  */
 export class RotatingExtensionPool implements ExtensionDbPoolControl {
   readonly Client = pg.Client;
-  private current: { connection: ExtensionDbConnection; pool: pg.Pool };
+  private current: CredentialPool;
   private readonly retired = new Map<pg.Pool, Promise<void>>();
   private readonly active = new Set<pg.PoolClient>();
   private recovering: Promise<boolean> | undefined;
   private closing: Promise<void> | undefined;
-  private readonly untrack: (() => void) | undefined;
+  private untrack: (() => void) | undefined;
+  private tracked = false;
 
   constructor(
     connection: ExtensionDbConnection,
@@ -73,8 +131,7 @@ export class RotatingExtensionPool implements ExtensionDbPoolControl {
     private readonly opts: PgPoolOptions,
     private readonly credentials?: ExtensionDbCredentials,
   ) {
-    this.current = { connection, pool: this.open(connection) };
-    this.untrack = credentials?.track?.(this);
+    this.current = this.open(connection);
   }
 
   get revision(): number | undefined {
@@ -86,6 +143,10 @@ export class RotatingExtensionPool implements ExtensionDbPoolControl {
   }
 
   async connect(): Promise<pg.PoolClient> {
+    if (!this.tracked && !this.closing) {
+      this.tracked = true;
+      this.untrack = this.credentials?.track?.(this);
+    }
     try {
       return await this.checkout();
     } catch (error) {
@@ -105,19 +166,51 @@ export class RotatingExtensionPool implements ExtensionDbPoolControl {
   end(): Promise<void> {
     if (!this.closing) {
       this.untrack?.();
+      this.untrack = undefined;
       const { pool } = this.current;
+      // waiters of the ended pool give up instead of waiting for a client that never comes
+      this.current.retire();
       this.closing = Promise.all([pool.end(), ...this.retired.values()]).then(() => {});
       for (const client of this.active) client.release(true);
     }
     return this.closing;
   }
 
-  private open(connection: ExtensionDbConnection): pg.Pool {
-    return createPgPool(connection.url, this.max, this.onError, this.opts);
+  private open(connection: ExtensionDbConnection): CredentialPool {
+    let retire = () => {};
+    const retired = new Promise<void>((resolve) => {
+      retire = resolve;
+    });
+    return {
+      connection,
+      pool: createPgPool(connection.url, this.max, this.onError, this.opts),
+      retired,
+      retire,
+    };
   }
 
-  private async checkout(): Promise<pg.PoolClient> {
-    const client = await this.current.pool.connect();
+  /**
+   * A wait for a client of a pool that a rotation retires is abandoned (an ended node-postgres
+   * pool never serves its queued waiters) and retried once on the current pool; a client the
+   * abandoned wait still yields is discarded.
+   */
+  private async checkout(retried = false): Promise<pg.PoolClient> {
+    const entry = this.current;
+    const connecting = entry.pool.connect();
+    const outcome = await Promise.race([
+      connecting.then((client) => ({ client })),
+      entry.retired.then(() => undefined),
+    ]);
+    if (outcome === undefined) {
+      connecting.then(
+        (late) => late.release(true),
+        () => {},
+      );
+      if (this.closing) throw new Error("Extension database pool is closing");
+      if (retried) throw new Error("Extension database pool was replaced twice during a wait");
+      return this.checkout(true);
+    }
+    const { client } = outcome;
     if (this.closing) {
       client.release(true);
       throw new Error("Extension database pool is closing");
@@ -147,28 +240,17 @@ export class RotatingExtensionPool implements ExtensionDbPoolControl {
     return this.recovering;
   }
 
-  private async authenticates(connection: ExtensionDbConnection): Promise<boolean> {
-    const client = new pg.Client({
-      connectionString: connection.url,
-      ...pgConnectOptions(this.opts),
-    });
-    client.on("error", () => {});
-    try {
-      await client.connect();
-      return true;
-    } catch (error) {
-      if (isAuthenticationFailure(error)) return false;
-      throw error;
-    } finally {
-      await client.end().catch(() => {});
-    }
+  private authenticates(connection: ExtensionDbConnection): Promise<boolean> {
+    return authenticatesExtensionCredential(connection, this.opts);
   }
 
   /** New connections use `connection`; the old pool drains as its sessions finish. */
   private swap(connection: ExtensionDbConnection): void {
     if (this.closing) return;
-    const old = this.current.pool;
-    this.current = { connection, pool: this.open(connection) };
+    const previous = this.current;
+    const old = previous.pool;
+    this.current = this.open(connection);
+    previous.retire();
     this.retired.set(
       old,
       old

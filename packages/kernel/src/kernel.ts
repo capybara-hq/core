@@ -85,6 +85,8 @@ export async function migrateAll(
   opts: KernelFixtureTrust & {
     resolveFrom?: string;
     onPending?: (pending: PendingExtension[]) => void;
+    /** Each unsealed extension password and URL, for log redaction (`KernelLogger.addSecrets`). */
+    onSecrets?: (values: string[]) => void;
   } = {},
 ): Promise<{ schema: string; plugin?: string; applied: string[] }[]> {
   const connectTimeoutMs = config.db.connectTimeoutMs;
@@ -122,6 +124,7 @@ export async function migrateAll(
             Buffer.from(config.masterKey, "base64"),
             config.masterKeyPrevious.map((key) => Buffer.from(key, "base64")),
           ),
+          ...(opts.onSecrets && { onSecrets: opts.onSecrets }),
         }),
         extensionProvisioning: config.db,
       }),

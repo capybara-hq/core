@@ -23,7 +23,10 @@ import {
   extensionDbPool,
   publishExtensionDbLoginChanged,
 } from "../../src/db/extension-db.js";
-import type { ExtensionDbPoolControl } from "../../src/db/extension-db-pool.js";
+import {
+  type ExtensionDbPoolControl,
+  withExtensionCredential,
+} from "../../src/db/extension-db-pool.js";
 import { ensureLocalExtensionHandoff } from "../../src/db/extension-handoff-schema.js";
 import { transferKnownExtensionSchemas } from "../../src/db/extension-schema-transfer.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
@@ -268,6 +271,22 @@ describe.each(["pgvector/pgvector:pg17"])("extension database on %s", (image) =>
 
   it("uses the dedicated login, follows its rotations and closes pools after failed setup, reload, upgrade, disable and shutdown", async () => {
     const logged: string[] = [];
+    // Sentinel: extension passwords and URLs are never registered for redaction here, so the
+    // capture below proves they are never logged at all, not only that they are masked.
+    const base = createLogger("debug", { write: (line) => logged.push(line) });
+    let unregistered = 0;
+    const logger = new Proxy(base, {
+      get(target, property, receiver) {
+        if (property !== "addSecrets") return Reflect.get(target, property, receiver);
+        return (values: readonly unknown[]) => {
+          if (values.some((value) => typeof value === "string" && value.includes("cap_ext_"))) {
+            unregistered++;
+            return;
+          }
+          target.addSecrets(values);
+        };
+      },
+    });
     const app = await buildKernelWithConfig(
       runConfig(
         { pg: url, redis: redis.url },
@@ -278,7 +297,7 @@ describe.each(["pgvector/pgvector:pg17"])("extension database on %s", (image) =>
           roles: ["api", "worker"],
         },
       ),
-      { logger: createLogger("debug", { write: (line) => logged.push(line) }) },
+      { logger },
     );
     const identityLogin = dedicated().login("db-identity").login;
     const sessions = () =>
@@ -290,6 +309,10 @@ describe.each(["pgvector/pgvector:pg17"])("extension database on %s", (image) =>
     try {
       await app.start();
       const host = app.app.get(ExtensionHost);
+      // an instance that never touches ctx.db leaves no pool for the hint behind
+      await host.reload("model-fake");
+      await host.reload("model-fake");
+      expect(host.trackedDbPools("model-fake")).toBe(0);
       const original = await sessions();
       expect(original).toHaveLength(1);
       await sql`insert into plugin_db_identity.session_info (kind) values ('fail-setup')`.execute(
@@ -302,6 +325,7 @@ describe.each(["pgvector/pgvector:pg17"])("extension database on %s", (image) =>
       );
       await host.reload("db-identity");
       await expect.poll(sessions).toEqual([{ pid: expect.any(Number) }]);
+      expect(host.trackedDbPools("db-identity")).toBe(1);
       expect(await sessions()).not.toEqual(original);
       const rows = await sql`select * from plugin_db_identity.session_info order by kind`.execute(
         admin,
@@ -425,6 +449,7 @@ describe.each(["pgvector/pgvector:pg17"])("extension database on %s", (image) =>
       await host.converge();
       expect(registry.current(name)).toBeUndefined();
       await expect.poll(sessions).toEqual(declared);
+      expect(host.trackedDbPools(name)).toBe(0);
 
       // A rotated password reaches the replica's pool through the hint, then through 28P01.
       const [tenant] = tenants;
@@ -482,6 +507,7 @@ describe.each(["pgvector/pgvector:pg17"])("extension database on %s", (image) =>
       await app.close();
     }
     await expect.poll(sessions).toEqual([]);
+    expect(unregistered).toBeGreaterThan(0);
     expect(logged.some((line) => line.includes("password authentication failed"))).toBe(true);
     for (const secret of secrets) {
       for (const line of logged) {
@@ -1146,6 +1172,91 @@ describe.each(["pgvector/pgvector:pg17"])("extension database on %s", (image) =>
         admin,
       );
     }
+  });
+
+  it("serves a request queued on a retired pool from the new one without the connect timeout", async () => {
+    const name = "model-fake";
+    const identity = dedicated();
+    const login = identity.login(name).login;
+    const first = await identity.resolve(name);
+    const controls: ExtensionDbPoolControl[] = [];
+    const pool = extensionDbPool(
+      first,
+      name,
+      { rls: "off", extensionPoolMax: 1, connectTimeoutMs: 30_000 },
+      undefined,
+      {
+        candidates: () => identity.candidates(name),
+        track: (control) => {
+          controls.push(control);
+          return () => {};
+        },
+      },
+    );
+    const restore = decodeURIComponent(new URL(first.url).password);
+    try {
+      // the only connection is checked out, so the next request waits in the old pool's queue
+      const held = await pool.startTransaction().execute();
+      const queued = sql<{ login: string }>`select current_user as login`.execute(pool);
+      const next = generateExtensionDbPassword();
+      await sql`alter role ${sql.id(login)} password ${sql.lit(next)}`.execute(admin);
+      await stage(name, next, (first.revision ?? 1) + 1);
+      const started = Date.now();
+      await controls[0]?.refresh((first.revision ?? 1) + 1);
+      expect((await queued).rows).toEqual([{ login }]);
+      expect(Date.now() - started).toBeLessThan(15_000);
+      // the session checked out before the swap still finishes on the old password
+      expect((await sql<{ one: number }>`select 1 as one`.execute(held)).rows).toEqual([
+        { one: 1 },
+      ]);
+      await held.commit().execute();
+    } finally {
+      await pool.destroy();
+      await stage(name, restore, first.revision ?? 1);
+      await sql`alter role ${sql.id(login)} password ${sql.lit(restore)}`.execute(admin);
+    }
+  });
+
+  it("retries a one-off session such as a migration once with the credential that authenticates", async () => {
+    const name = "db-catalog";
+    const identity = dedicated();
+    const current = await identity.resolve(name);
+    const stale = new URL(current.url);
+    stale.password = "stale-fixture-password";
+    const used: number[] = [];
+    const whoami = async (connection: ExtensionDbConnection) => {
+      used.push(new URL(connection.url).password === stale.password ? 0 : 1);
+      const client = new postgres.Client({ connectionString: connection.url });
+      try {
+        await client.connect();
+        return (await client.query<{ login: string }>("select current_user as login")).rows[0]
+          ?.login;
+      } finally {
+        await client.end().catch(() => {});
+      }
+    };
+    const refused = { ...current, url: stale.toString() };
+    expect(await withExtensionCredential(refused, () => identity.candidates(name), whoami)).toBe(
+      current.login,
+    );
+    expect(used).toEqual([0, 1]);
+    // single mode passes no candidates: the refusal stands
+    await expect(withExtensionCredential(refused, undefined, whoami)).rejects.toMatchObject({
+      code: "28P01",
+    });
+    // any other failure is not retried
+    let calls = 0;
+    await expect(
+      withExtensionCredential(
+        current,
+        () => identity.candidates(name),
+        async () => {
+          calls++;
+          throw new Error("not an authentication failure");
+        },
+      ),
+    ).rejects.toThrow("not an authentication failure");
+    expect(calls).toBe(1);
   });
 
   it("transfers known schemas and journals again to two independent owners", async () => {
