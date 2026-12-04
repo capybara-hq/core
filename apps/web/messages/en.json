@@ -1866,6 +1866,7 @@
       },
       "notice": {
         "providerOutdated": "This device's sandbox plugin ({plugin} {version}) needs an update before device tools can run; a super admin updates it in Plugins.",
+        "deviceUpdate": "This device's program is too old to enforce the device project reach limit that applies in this organization. Update capybara-device on the device's computer and reconnect it to use device tools.",
         "runtime": "This device's runtime can't enforce its sandbox, so device tools can't run for now."
       },
       "configureReview": "Set up the review model",
@@ -4907,6 +4908,7 @@
         "extensionInstallSourceChanged": "Changed an extension's install source",
         "extensionPackageUploaded": "Uploaded an extension package",
         "extensionPermissionsApproved": "Confirmed an extension's permissions",
+        "extensionGrantRevoked": "Revoked an extension revision's grant",
         "extensionPermissionsRestored": "Restored an extension's permissions",
         "extensionPermissionDenied": "An extension call was denied a permission",
         "extensionDeploymentConfigUpdated": "Changed an extension's deployment config",

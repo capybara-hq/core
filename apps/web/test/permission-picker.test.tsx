@@ -328,6 +328,31 @@ describe("unavailable choices and their reasons", () => {
     expect(menu.textContent).not.toContain("Not supported on this device");
   });
 
+  it("a device program too old for the project reach limit asks for the update in the notice", async () => {
+    const user = userEvent.setup();
+    mount(
+      { deviceId: "d1" },
+      {
+        availability: {
+          state: "unsupported",
+          reason: "raw device reason",
+          cause: { kind: "device-update", projectReach: "workspace" },
+        },
+      },
+    );
+    await waitFor(async () => {
+      const menu = await openMenu(user);
+      expect(menu.textContent).toContain("Update capybara-device");
+      await user.keyboard("{Escape}");
+    });
+    const menu = await openMenu(user);
+    expect(rows(menu).map((r) => r.getAttribute("aria-disabled"))).toEqual([null, null, null]);
+    expect(menu.textContent).toContain(
+      "This device's program is too old to enforce the device project reach limit that applies in this organization. Update capybara-device on the device's computer and reconnect it to use device tools.",
+    );
+    expect(menu.textContent).not.toContain("raw device reason");
+  });
+
   it("a runtime that cannot enforce its sandbox says so in the notice, never in a tag", async () => {
     const user = userEvent.setup();
     mount(

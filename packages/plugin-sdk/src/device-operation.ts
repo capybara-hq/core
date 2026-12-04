@@ -197,6 +197,32 @@ export function narrowerProjectReach(
   return projectReachOrder[left] <= projectReachOrder[right] ? left : right;
 }
 
+/**
+ * The project reach facts of a dial-in device's current connection
+ * ({@link SandboxPermissionSupport.projectReach}): the reach the machine's owner chose there, and
+ * whether the connected program negotiated enforcing a narrower platform or org ceiling (the
+ * `projectReach` hello feature). The provider derives both from the live connection, never from
+ * the machine's own permission report, and reports them again when a reconnect changes them.
+ */
+export interface SandboxProjectReachSupport {
+  readonly owner: DeviceProjectReach;
+  readonly enforces: boolean;
+}
+
+/**
+ * Whether a device must update its program before it can work under `ceiling`: the ceiling is
+ * narrower than the owner's own reach and the connected program cannot enforce it. The default
+ * `machine` ceiling, a program that enforces ceilings, and an owner already as narrow need none.
+ * `negotiateDeviceProjectReach` and the kernel's availability apply this one rule.
+ */
+export function projectReachNeedsUpdate(
+  support: SandboxProjectReachSupport,
+  ceiling: DeviceProjectReach,
+): boolean {
+  if (ceiling === "machine" || support.enforces) return false;
+  return narrowerProjectReach(support.owner, ceiling) !== support.owner;
+}
+
 /** An operation locator for idempotent admission and revocation, never a credential. */
 export interface SandboxOperationRef {
   readonly operationId: string;
@@ -259,6 +285,13 @@ export interface SandboxPermissionSupport {
   readonly background: boolean;
   readonly unavailableReason?: string;
   readonly limitedBy?: SandboxSupportLimitedBy;
+  /**
+   * The current connection's project reach facts, from a dial-in provider
+   * ({@link SandboxProjectReachSupport}). Absent: unknown (a provider built on an earlier SDK, or
+   * a device with no connection); the provider's own admission still refuses work it cannot
+   * confine.
+   */
+  readonly projectReach?: SandboxProjectReachSupport;
 }
 
 /**
