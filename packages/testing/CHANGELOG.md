@@ -1,5 +1,20 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.58
+
+### Patch Changes
+
+- f02131b: Provision the kernel's durable handoff table and grants for registered extensions in disposable RLS test databases.
+- b17fcaa: Run third-party extensions through a supervised Linux host with dedicated PostgreSQL sessions and bounded private RPC. Trusted bootstrap and verified official marketplace extensions continue to run in the kernel process.
+- Updated dependencies [9d4532c]
+- Updated dependencies [73a342b]
+- Updated dependencies [d74f31e]
+- Updated dependencies [f02131b]
+- Updated dependencies [41149bb]
+- Updated dependencies [b17fcaa]
+  - @capybara-hq/kernel@0.1.0-rc.138
+  - @capybara-hq/plugin-tools@0.1.0-rc.30
+
 ## 0.1.0-rc.57
 
 ### Patch Changes

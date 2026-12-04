@@ -1,5 +1,32 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.166
+
+### Minor Changes
+
+- b17fcaa: Run third-party extensions through a supervised Linux host with dedicated PostgreSQL sessions and bounded private RPC. Trusted bootstrap and verified official marketplace extensions continue to run in the kernel process.
+
+### Patch Changes
+
+- 9d4532c: Sweep abandoned extension Engine bind vaults after verifying the startup inventory, and cap live vaults and launches.
+- 73a342b: Release the isolated extension runtime image and ship the private restricted Engine API proxy.
+- 41149bb: **Maintenance window required for migration 0231.** Stop the API, worker, gateway, and any
+  other kernel writers. Take and verify a full PostgreSQL dump before running migration and
+  bootstrap with the new image. Split-role deployments migrate as `capybara_owner` and retain
+  `capybara_runtime`, their dedicated extension logins, and enforced RLS for serving. Keep Redis
+  and object storage in place. Start the new roles together after init succeeds. A rollback to
+  the previous images requires restoring the pre-upgrade PostgreSQL dump. Follow the
+  [plugin effect delivery upgrade procedure](https://github.com/capybara-hq/core/blob/main/docs/deploy/upgrade.md#plugin-effect-delivery).
+  
+  Record plugin effect delivery by organization and generation.
+- Updated dependencies [9d4532c]
+- Updated dependencies [73a342b]
+- Updated dependencies [d74f31e]
+- Updated dependencies [f02131b]
+- Updated dependencies [41149bb]
+- Updated dependencies [b17fcaa]
+  - @capybara-hq/kernel@0.1.0-rc.138
+
 ## 0.1.0-rc.165
 
 ### Patch Changes
