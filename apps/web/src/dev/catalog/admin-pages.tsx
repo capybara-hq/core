@@ -6,6 +6,8 @@ import { useState } from "react";
 import EvalSetView from "../../app/(app)/evals/[setId]/view";
 import EvalRunView from "../../app/(app)/evals/runs/[runId]/view";
 import EvalSetsView from "../../app/(app)/evals/view";
+import PluginItemView from "../../app/(app)/plugins/[itemId]/view";
+import DeploymentExtensionView from "../../app/(app)/plugins/extensions/[name]/view";
 import PluginsView from "../../app/(app)/plugins/view";
 import AuditView from "../../app/(app)/settings/audit/view";
 import AutomationSettingsView from "../../app/(app)/settings/automations/view";
@@ -16,7 +18,7 @@ import { pathLevel } from "../../components/shell/levels";
 import { type Session, SessionContext } from "../../components/shell/session";
 import type { AuditEvent, AuditPage } from "../../lib/admin";
 import { AUDIT_BLANK } from "../../lib/audit-filters";
-import type { OrgCatalogItem } from "../../lib/catalog";
+import type { OrgCatalogDetail, OrgCatalogItem } from "../../lib/catalog";
 import type { EvalResultRow, EvalRun, EvalSet, EvalSetDetail } from "../../lib/evals";
 import type { OrgExtension } from "../../lib/extensions";
 import type { Invitation, Member } from "../../lib/members";
@@ -24,8 +26,13 @@ import type { ServiceToken } from "../../lib/orgs";
 import { pagedArgsOf, pagedUrlOf } from "../../lib/paged-url";
 import { agentQuery } from "../../lib/query/agents";
 import { automationsQuery } from "../../lib/query/automations";
-import { orgCatalogQuery, orgMarketplaceEntriesQuery } from "../../lib/query/catalog";
-import { orgExtensionsQuery } from "../../lib/query/channels";
+import {
+  orgCatalogItemQuery,
+  orgCatalogQuery,
+  orgMarketplaceEntriesQuery,
+} from "../../lib/query/catalog";
+import { orgExtensionOverridesQuery, orgExtensionsQuery } from "../../lib/query/channels";
+import { orgComponentsQuery } from "../../lib/query/components";
 import {
   type EvalRunState,
   evalRunQuery,
@@ -38,6 +45,7 @@ import {
   invitationsQuery,
   orgAuditActorsQuery,
   orgAuditQuery,
+  pluginInstallsQuery,
   serviceTokensQuery,
 } from "../../lib/query/settings";
 import { meQuery } from "../../lib/query/shell";
@@ -165,6 +173,40 @@ const EXTENSIONS: OrgExtension[] = [
   sourceItemIds: [`item-${plugin}`],
   overrideState: needsConfig ? "following" : "none",
 })) as OrgExtension[];
+
+/** A deployment extension: declared in the deployment's config, no plugin of its own. */
+const DEPLOYMENT_EXTENSION = {
+  plugin: "directory-sso",
+  displayName: { en: "Directory sign-in", zh: "通讯录登录" },
+  version: "1.0.0",
+  enabled: true,
+  configurable: true,
+  permissions: [],
+  provides: ["identity-source@1"],
+  needsConfig: false,
+  available: true,
+  required: true,
+  switchable: false,
+  catalogItem: null,
+  pluginUsable: null,
+  canonicalItemId: null,
+  sourceItemIds: [],
+  overrideState: "following",
+} as OrgExtension;
+
+/** The plugin the detail pages draw: Lark, whose extension needs the org's configuration. */
+const DETAIL_ITEM = "item-lark";
+
+/** The org configuration of an extension (the Extension tab's form), following the platform. */
+const OVERRIDES = {
+  state: "following" as const,
+  valid: false,
+  issues: [],
+  fields: [
+    { path: "appId", secret: false, platform: { value: "cli_platform" } },
+    { path: "appSecret", secret: true, platform: { set: false } },
+  ],
+};
 
 /** The Plugins surface's rows: a builtin locked row, on, off and a failed setup (the mockups). */
 const CATALOG: OrgCatalogItem[] = (
@@ -339,7 +381,29 @@ function seededAdmin(): QueryClient {
     truncated: false,
   });
   qc.setQueryData(automationsQuery(ORG, "all").queryKey, { items: AUTOMATIONS });
-  qc.setQueryData(orgExtensionsQuery(ORG).queryKey, { extensions: EXTENSIONS });
+  qc.setQueryData(orgExtensionsQuery(ORG).queryKey, {
+    extensions: [...EXTENSIONS, DEPLOYMENT_EXTENSION],
+  });
+  const lark = CATALOG.find((i) => i.id === DETAIL_ITEM);
+  if (lark !== undefined) {
+    const detail: OrgCatalogDetail = {
+      item: { ...lark, description: "Chat with your agents in Lark groups and direct messages." },
+      hasIcon: false,
+      extension: "lark",
+      templates: [],
+      dependencies: [],
+      skills: [],
+      agents: [],
+    };
+    qc.setQueryData(orgCatalogItemQuery(ORG, DETAIL_ITEM).queryKey, detail);
+  }
+  qc.setQueryData(orgComponentsQuery(ORG, { itemId: DETAIL_ITEM }).queryKey, { components: [] });
+  qc.setQueryData(pluginInstallsQuery(ORG).queryKey, { installs: [] });
+  qc.setQueryData(orgExtensionOverridesQuery(ORG, "lark").queryKey, OVERRIDES);
+  qc.setQueryData(orgExtensionOverridesQuery(ORG, DEPLOYMENT_EXTENSION.plugin).queryKey, {
+    ...OVERRIDES,
+    valid: true,
+  });
   qc.setQueryData(orgCatalogQuery(ORG).queryKey, { items: CATALOG });
   qc.setQueryData(orgMarketplaceEntriesQuery(ORG, "", "").queryKey, { items: [] });
   qc.setQueryData(trajectoriesQuery(ORG, trajectoryFilters("", "")).queryKey, {
@@ -369,6 +433,9 @@ const ROUTE: Record<AdminPage, string> = {
   automations: "/settings/automations",
   audit: "/settings/audit",
   plugins: "/plugins",
+  plugin: `/plugins/${DETAIL_ITEM}`,
+  "plugin-extension": `/plugins/${DETAIL_ITEM}`,
+  "deployment-extension": "/plugins/extensions/directory-sso",
   trajectories: "/trajectories",
   evals: "/evals",
   "eval-set": "/evals/s1",
@@ -387,6 +454,12 @@ function Page({ page }: { page: AdminPage }) {
       return <AuditView initial={pagedUrlOf({}, AUDIT_BLANK)} />;
     case "plugins":
       return <PluginsView staging={null} />;
+    case "plugin":
+      return <PluginItemView itemId={DETAIL_ITEM} tab="overview" />;
+    case "plugin-extension":
+      return <PluginItemView itemId={DETAIL_ITEM} tab="extension" />;
+    case "deployment-extension":
+      return <DeploymentExtensionView name={DEPLOYMENT_EXTENSION.plugin} />;
     case "trajectories":
       return <TrajectoriesView filters={trajectoryFilters("", "")} />;
     case "evals":

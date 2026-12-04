@@ -86,9 +86,9 @@ for (const theme of THEMES) {
     });
   }
 
-  // The org admin pages phase 2 changed (settings members, tokens, automations, audit, extensions,
-  // trajectories, evals with a set and a run): a fine pointer at every width, 390 included (they
-  // have no touch form).
+  // The org admin pages (settings members, tokens, automations, audit, the Plugins list, a plugin's
+  // Overview and Extension tab, a deployment extension, trajectories, evals with a set and a run):
+  // a fine pointer at every width, 390 included (they have no touch form).
   for (const width of [390, 768, 1440]) {
     test.describe(`responsive org ${width} fine pointer ${theme}`, () => {
       test.use({ viewport: { width, height: heightFor(width) }, isMobile: false, hasTouch: false });

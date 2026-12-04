@@ -20,7 +20,7 @@ import type { Me } from "../src/lib/session";
 import { bodyOf, json, lastStubRoutes, stubApi as stubApiOnly } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
-import { ME } from "./support/render";
+import { ME, renderPage } from "./support/render";
 import { expectNoFirstPaintFetch, type Routes } from "./support/server";
 import { NOT_READY } from "./support/shell";
 import { stubWindowWidth } from "./support/width";
@@ -6192,5 +6192,21 @@ describe("/plugins: rows without a configure action, market source filter", () =
     await waitFor(() => expect(cardName("jina")).toBeNull());
     expect(cardName("brainstorm")).toBeNull();
     expect(await screen.findByText(/boom|went wrong|error/i)).toBeTruthy();
+  });
+});
+
+describe("dev catalog: the Plugins surface's detail pages draw from the seeded cache", () => {
+  it.each([
+    ["plugin", "region", en.plugins.bundle.title],
+    ["plugin-extension", "region", en.plugins.extensionTab.status.title],
+    ["deployment-extension", "region", en.plugins.extensionTab.config.title],
+  ] as const)("pages/org-%s", async (page, role, name) => {
+    const { AdminPageCatalog } = await import("../src/dev/catalog/admin-pages");
+    const calls = expectNoFirstPaintFetch();
+    renderPage(<AdminPageCatalog page={page} />, { locale: "en" });
+    expect(await screen.findByRole(role, { name })).toBeTruthy();
+    expect(template("DetailPage")).not.toBeNull();
+    // everything the page draws is in the seeded cache
+    expect(calls).toEqual([]);
   });
 });
