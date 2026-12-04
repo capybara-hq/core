@@ -783,4 +783,15 @@ describe("capability (multi-capability extension pages spec §6)", () => {
     });
     expect(fieldExtensionPoints(configJsonSchema(z.object({})))).toEqual({});
   });
+
+  it("fieldExtensionPoints drops entries that are not point ids", () => {
+    const schema = {
+      type: "object",
+      properties: {
+        a: { type: "string", "x-ui": { capability: ["directory@1", "Bad", "channel", 3] } },
+        b: { type: "string", "x-ui": { capability: "not a point" } },
+      },
+    };
+    expect(fieldExtensionPoints(schema)).toEqual({ a: ["directory@1"], b: [] });
+  });
 });

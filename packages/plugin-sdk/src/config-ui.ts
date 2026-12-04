@@ -812,8 +812,8 @@ export function inboundModeFields(schema: JsonSchema): Record<string, ChannelInb
 
 /**
  * Every top-level field of a deployment config's JSON Schema ({@link configJsonSchema}) with the
- * extension points its `capability` hint names, in schema order; `[]` for a field without the hint
- * (or with a malformed one). Pure: the web groups an extension page's fields into capability
+ * extension points its `capability` hint names, in schema order; `[]` for a field without the hint.
+ * Entries that are not point ids (`name@N`) are dropped. Pure: the web groups an extension page's fields into capability
  * sections with it (multi-capability extension pages spec §6).
  */
 export function fieldExtensionPoints(schema: JsonSchema): Record<string, string[]> {
@@ -822,7 +822,9 @@ export function fieldExtensionPoints(schema: JsonSchema): Record<string, string[
     const hints = isObj(node) ? node["x-ui"] : undefined;
     const c = isObj(hints) ? hints.capability : undefined;
     const ids = typeof c === "string" ? [c] : Array.isArray(c) ? c : [];
-    out[key] = [...new Set(ids.filter((id): id is string => typeof id === "string"))];
+    out[key] = [
+      ...new Set(ids.filter((id): id is string => typeof id === "string" && POINT_ID_RE.test(id))),
+    ];
   }
   return out;
 }
