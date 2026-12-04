@@ -269,6 +269,8 @@ export class RevisionReviews {
     const again = buildRevisionReview({ ...base, approvalScope: prepared.preparedScope });
     if (again.hash !== prepared.hash) return "stale";
     const chosen = buildRevisionReview({ ...base, approvalScope: input.approvalScope });
+    // A kept grant the person saw must still be there: revoked since prepare, the review is stale
+    if (prepared.consent.kind === "granted" && chosen.consent.kind !== "granted") return "stale";
     if (chosen.consent.kind === "granted") {
       return { status: "kept", generation: chosen.consent.generation };
     }
@@ -287,11 +289,18 @@ export class RevisionReviews {
     const continuing = chosen.consent.kind === "continuity" && previous !== undefined;
     // The acknowledgement binds the prepared hash; the scope chosen after it does not widen what
     // full access reaches (org scope cannot confine it)
-    if (!continuing && chosen.acknowledge.length > 0 && input.ack === undefined) {
-      return {
-        status: "skipped",
-        reason: `waits for an acknowledged review: full access for ${chosen.acknowledge.join(", ")}`,
-      };
+    // A review grant needs every realm it confers acknowledged. The acknowledgement was checked
+    // against the prepared review; the scope chosen at confirm can still turn a continuation into
+    // a review (a wider scope), whose realms it then does not cover: no grant until 1.5a
+    if (!continuing) {
+      const acknowledged = new Set(input.ack?.realms ?? []);
+      const missing = chosen.acknowledge.filter((realm) => !acknowledged.has(realm));
+      if (missing.length > 0) {
+        return {
+          status: "skipped",
+          reason: `waits for an acknowledged review: full access for ${missing.join(", ")}`,
+        };
+      }
     }
     let grant: RevisionGrant;
     try {
@@ -338,7 +347,14 @@ export class RevisionReviews {
       ...(input.actorTokenId !== undefined && { actorTokenId: input.actorTokenId }),
       action: "extension.revision_granted",
       target: grant.revision.plugin,
-      detail: { ...detail, acknowledged: input.ack?.realms ?? [] },
+      // the acknowledgement binds the prepared display; the grant binds the display with the scope
+      // chosen at confirm (org scope cannot confine full access), and the audit links the two
+      detail: {
+        ...detail,
+        acknowledged: input.ack?.realms ?? [],
+        acknowledgedReviewHash: input.ack?.reviewHash ?? null,
+        preparedReviewHash: prepared.hash,
+      },
     });
     return { status: "granted", generation: grant.generation };
   }

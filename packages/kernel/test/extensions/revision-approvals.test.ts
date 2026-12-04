@@ -188,10 +188,10 @@ describe("shadow decisions", () => {
     await sql`UPDATE capybara.extension_installs SET required = true WHERE name = 'shadow-p'`.execute(
       raw,
     );
-    // the test host runs without isolation: host.no-isolation forces server full access, so the
-    // review waits for an acknowledged review (plan task 1.3d)
+    // a required (bootstrap) install is granted by the bootstrap approval (1.3c), never by an
+    // acknowledged catalog review: it is missing its grant
     expect(await decisionOf("shadow-p")).toMatchObject({
-      status: "awaiting_acknowledgement",
+      status: "missing_grant",
       required: true,
       wouldServe: false,
     });
@@ -228,7 +228,7 @@ describe("shadow decisions", () => {
     });
     await grants.revokeKeys(revision, ["execution.full-access:server"], null);
     expect(await decisionOf("shadow-p")).toMatchObject({
-      status: "awaiting_acknowledgement",
+      status: "missing_grant",
       wouldServe: false,
     });
   });

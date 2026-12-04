@@ -380,7 +380,11 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
         host: provisionalHostIsolation(this.config.get()),
         configSchemaIsolatable: deploymentConfigIsolatable(pkg.section),
       });
-      const fullAccess = Object.keys(decision.fullAccess).length > 0;
+      // awaiting_acknowledgement only where a person's catalog review grants it: a required
+      // (bootstrap) install is granted by the bootstrap approval (1.3c), and unknown keys block
+      // any review
+      const fullAccess =
+        Object.keys(decision.fullAccess).length > 0 && decision.confirmable && !row.required;
       out.push(
         resolveRevisionGrant({
           revision,

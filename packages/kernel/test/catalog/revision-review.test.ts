@@ -3,7 +3,14 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
-import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import {
+  fakeExtensionEntry,
+  startTestPostgres,
+  startTestRedis,
+  startTestS3,
+  type TestContainer,
+  type TestS3,
+} from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
@@ -28,6 +35,7 @@ import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { accountsFor } from "../helpers/identity.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { PW, type Req, runConfig, session, startKernel, type TestKernel } from "../helpers/runs.js";
+import { skillPlugin } from "./packages.js";
 
 /**
  * Review, upgrade and provenance (extension permission model plan tasks 1.3a and 1.3d): the
@@ -42,6 +50,7 @@ const MAX_BYTES = 4 * 1024 * 1024;
 
 let pgc: TestContainer;
 let rd: TestContainer;
+let s3: TestS3;
 let db: KernelSchemaDb;
 let destroyDb: () => Promise<void>;
 let pluginsDir: string;
@@ -115,7 +124,7 @@ const installRow = (plugin: string) =>
     .executeTakeFirstOrThrow();
 
 beforeAll(async () => {
-  [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  [pgc, rd, s3] = await Promise.all([startTestPostgres(), startTestRedis(), startTestS3()]);
   await migrate(pgc.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
   const raw = createDb(pgc.url, 3);
   db = kernelDb(raw);
@@ -127,6 +136,18 @@ beforeAll(async () => {
       roles: ["api", "worker"],
       extensionHost: { dir: pluginsDir },
       packages: { maxBytes: MAX_BYTES },
+      // object storage for a declarative plugin's skills
+      extensions: [fakeExtensionEntry("fake-object-store")],
+      extensionConfig: {
+        "fake-object-store": {
+          endpoint: s3.endpoint,
+          region: s3.region,
+          bucket: s3.bucket,
+          accessKeyId: s3.accessKey,
+          secretAccessKey: s3.secretKey,
+          forcePathStyle: true,
+        },
+      },
     },
   );
   k = await startKernel(config, { env: {} });
@@ -145,7 +166,7 @@ afterAll(async () => {
   await k?.close();
   await destroyDb?.();
   if (pluginsDir) await rm(pluginsDir, { recursive: true, force: true });
-  await Promise.all([pgc?.stop(), rd?.stop()]);
+  await Promise.all([pgc?.stop(), rd?.stop(), s3?.stop()]);
 });
 
 describe("prepare binds the permission review", () => {
@@ -254,7 +275,13 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
       .where("action", "=", "extension.revision_granted")
       .execute();
     expect(audits).toHaveLength(1);
-    expect(audits[0]?.detail).toMatchObject({ acknowledged: ["server"], authority: "super_admin" });
+    expect(audits[0]?.detail).toMatchObject({
+      acknowledged: ["server"],
+      acknowledgedReviewHash: permission.hash,
+      preparedReviewHash: permission.hash,
+      reviewHash: grant?.review_hash,
+      authority: "super_admin",
+    });
     expect(await installRow("rr-grant")).toMatchObject({
       approved_version: "1.0.0",
       approved_generation: 1,
@@ -279,6 +306,57 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     });
     expect(res.json()).toMatchObject({ grant: { status: "granted" } });
     expect(await installRow("rr-up")).toMatchObject({ approved_version: "1.1.0" });
+  });
+
+  it("takes the acknowledgement on the import-and-update route too", async () => {
+    await prepareAndGrant("rr-upd", "1.0.0");
+    const { stagingId, review, permission } = await prepare(await tgz("rr-upd", "1.1.0"));
+    const preview = await admin({
+      method: "GET",
+      url: `/api/v1/admin/catalog/imports/${stagingId}/update-preview`,
+    });
+    expect(preview.statusCode, preview.body).toBe(200);
+    const update = (ack: Record<string, unknown>) =>
+      admin({
+        method: "POST",
+        url: `/api/v1/admin/catalog/imports/${stagingId}/update`,
+        payload: {
+          reviewHash: review.reviewHash,
+          diffHash: preview.json().diffHash,
+          fullAccessAcknowledgement: ack,
+        },
+      });
+    const refused = await update({ reviewHash: permission.hash, realms: [] });
+    expect(refused.statusCode, refused.body).toBe(409);
+    expect(refused.json()).toMatchObject({ error: { code: "plugin.full_access_ack_invalid" } });
+    const done = await update({ reviewHash: permission.hash, realms: ["server"] });
+    expect(done.statusCode, done.body).toBe(201);
+    expect((await grantRows("rr-upd")).map((g) => [g.version, g.source])).toEqual([
+      ["1.0.0", "review"],
+      ["1.1.0", "review"],
+    ]);
+    expect(await installRow("rr-upd")).toMatchObject({ approved_version: "1.1.0" });
+  });
+
+  it("refuses an acknowledgement for a plugin with no extension review", async () => {
+    const { stagingId, review } = await (async () => {
+      const res = await admin({
+        method: "POST",
+        url: "/api/v1/admin/catalog/import/file",
+        headers: { "content-type": "application/octet-stream" },
+        payload: Buffer.from(
+          await skillPlugin("rr-plain", { packageName: "@acme/plugin-rr-plain" }),
+        ),
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json() as { stagingId: string; review: { reviewHash: string } };
+    })();
+    const res = await confirm(stagingId, {
+      reviewHash: review.reviewHash,
+      fullAccessAcknowledgement: { reviewHash: `review:v1:${"0".repeat(64)}`, realms: [] },
+    });
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json()).toMatchObject({ error: { code: "plugin.full_access_ack_invalid" } });
   });
 
   it("makes a prepared review stale when the approved grant changes before confirm", async () => {
@@ -390,6 +468,36 @@ describe("continuity and pin-only evidence", () => {
       .where("target", "=", "rr-cont")
       .execute();
     expect(audits).toHaveLength(1);
+
+    // a continuation prepared at optional, confirmed for a wider scope, becomes a review whose
+    // full access no acknowledgement covered: no grant
+    const v5 = await storedRevision("rr-cont", "1.5.0");
+    const v5Review = await reviews.prepare({
+      revision: v5.revision,
+      pkg: v5.pkg,
+      set: v5.set,
+      approvalScope: { mode: "optional" },
+      publisher: { evidence: "verified", identity },
+    });
+    expect(v5Review.consent).toEqual({ kind: "continuity" });
+    expect(
+      await asPlatform("confirm v5 for a wider scope", () =>
+        k.app.get(TransactionHost).run(() =>
+          reviews.confirm({
+            actor: adminId,
+            prepared: v5Review,
+            pkg: v5.pkg,
+            set: v5.set,
+            approvalScope: { mode: "all" },
+            ack: { reviewHash: v5Review.hash, realms: [] },
+          }),
+        ),
+      ),
+    ).toEqual({
+      status: "skipped",
+      reason: "waits for an acknowledged review: full access for server",
+    });
+    expect(await grants.live(v5.revision)).toBeUndefined();
 
     // a wider scope is not a continuation: re-consent
     const wider = await reviews.prepare({
@@ -518,6 +626,23 @@ describe("continuity and pin-only evidence", () => {
         ),
       ),
     ).toEqual({ status: "kept", generation: 1 });
+
+    // the kept grant revoked before confirm: the review the person saw no longer holds
+    await k.app.get(ExtensionRevisionGrants).revoke(r.revision, null);
+    expect(
+      await asPlatform("confirm after the revocation", () =>
+        k.app.get(TransactionHost).run(() =>
+          reviews.confirm({
+            actor: adminId,
+            prepared: kept,
+            pkg: r.pkg,
+            set: r.set,
+            approvalScope: { mode: "optional" },
+            ack: undefined,
+          }),
+        ),
+      ),
+    ).toBe("stale");
   });
 });
 

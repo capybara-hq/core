@@ -623,6 +623,7 @@
       "name_reserved": "这个名称属于本部署的预装插件或插件市场中列出的插件，请给插件改名后重新上传。",
       "dependency_unavailable": "这个插件依赖的插件在本组织不可用。",
       "review_stale": "审阅已过期（部署上的扩展有变化），请重新读取插件包。",
+      "full_access_ack_invalid": "完全访问的确认与本次审阅不符，请重新审阅插件，并逐一确认列出的运行范围的完全访问。",
       "staging_not_found": "暂存的插件包已过期，请重新读取。",
       "install_failed": "安装失败，已回滚本次新建的组件。",
       "install_not_found": "安装记录不存在。",
