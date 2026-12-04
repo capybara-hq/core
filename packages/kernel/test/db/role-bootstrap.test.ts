@@ -380,6 +380,9 @@ describe.each([
           has_database_privilege(oid, current_database(), 'CONNECT') AS connect,
           has_database_privilege(oid, current_database(), 'CREATE') AS create,
           has_database_privilege(oid, current_database(), 'TEMPORARY') AS temporary,
+          has_database_privilege(oid, current_database(), 'CONNECT WITH GRANT OPTION')
+            AS connect_grantable,
+          has_parameter_privilege(oid, 'temp_file_limit', 'SET') AS temp_file_limit,
           has_schema_privilege(oid, 'capybara', 'USAGE') AS kernel_usage,
           EXISTS (SELECT FROM pg_auth_members WHERE member = r.oid) AS member,
           (SELECT setconfig FROM pg_db_role_setting WHERE setrole = r.oid AND setdatabase = 0)
@@ -399,6 +402,8 @@ describe.each([
             connect: true,
             create: true,
             temporary: false,
+            connect_grantable: true,
+            temp_file_limit: true,
             kernel_usage: false,
             member: false,
             defaults: ["search_path=pg_catalog, pg_temp"],
