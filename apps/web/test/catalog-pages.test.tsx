@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import enCatalog from "../messages/en.json";
 import zhCatalog from "../messages/zh.json";
 import { defaultSlug, slugOf } from "../src/components/CatalogInstallWizard";
+import { PERMISSION_REVIEW_FIXTURE } from "../src/dev/catalog/permission-review";
 import { SuperAdminPageCatalog } from "../src/dev/catalog/super-admin-pages";
 import { withProductName } from "../src/i18n/product";
 import {
@@ -1832,6 +1833,82 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
     calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.url}`);
   const previewReads = (calls: { method: string; url: string }[]) =>
     calls.filter((c) => c.url.endsWith("/update-preview"));
+
+  it.each(["confirm", "update"] as const)(
+    "binds separate realm acknowledgements to the revision review for %s",
+    async (operation) => {
+      window.history.replaceState(null, "", "/admin/plugins/import?staging=st7");
+      const endpoint = `/api/v1/admin/catalog/imports/st7/${operation}`;
+      const updates = operation === "update";
+      const calls = stubApi(
+        updateRoutes({
+          ...(!updates && {
+            "GET /api/v1/admin/catalog/items": () => json(200, { items: [], nextOffset: null }),
+          }),
+          "GET /api/v1/admin/catalog/imports/st7": () =>
+            json(200, {
+              stagingId: "st7",
+              review: {
+                ...REVIEW2,
+                sensitive: false,
+                extension: {
+                  ...REVIEW2.extension,
+                  action: "keep",
+                  sensitive: false,
+                  revision: PERMISSION_REVIEW_FIXTURE,
+                },
+              },
+            }),
+          [`POST ${endpoint}`]: () =>
+            json(200, {
+              item: { id: ID, name: "crm" },
+              deploy: null,
+              update: { version: "2.0.0" },
+            }),
+        }),
+      );
+      await renderRouteWithCache(importPath(), lastStubRoutes(), { locale: "en" });
+      const copy = en.catalog.admin.permissionReview;
+      const changes = await screen.findByRole("region", { name: copy.changes });
+      const lines = [
+        within(changes).getByText(copy.broadened),
+        within(changes).getByText(copy.publisherChanged),
+        within(changes).getByText(
+          "The plugin is now offered to a wider set of organizations (Organizations choose).",
+        ),
+        within(changes).getByText(copy.purposeChanged),
+      ];
+      for (const [earlier, later] of lines.slice(1).map((line, i) => [lines[i], line])) {
+        expect(
+          (earlier?.compareDocumentPosition(later as Node) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+      }
+      const review = screen.getByRole("region", { name: copy.title });
+      const [server, device] = within(review).getAllByRole<HTMLInputElement>("checkbox");
+      expect(server?.checked).toBe(false);
+      expect(device?.checked).toBe(false);
+      const confirm = screen.getByRole<HTMLButtonElement>("button", {
+        name: updates ? updateTo() : en.catalog.admin.review.confirm,
+      });
+      expect(confirm.disabled).toBe(true);
+      const user = userEvent.setup();
+      await user.click(device as HTMLInputElement);
+      expect(confirm.disabled).toBe(true);
+      await user.click(server as HTMLInputElement);
+      expect(confirm.disabled).toBe(false);
+      await user.click(confirm);
+      await waitFor(() => {
+        const posted = calls.find((call) => call.method === "POST" && call.url === endpoint);
+        expect(bodyOf(posted)).toMatchObject({
+          reviewHash: REVIEW2.reviewHash,
+          fullAccessAcknowledgement: {
+            reviewHash: PERMISSION_REVIEW_FIXTURE.hash,
+            realms: ["server", "device"],
+          },
+        });
+      });
+    },
+  );
 
   /** The update's one primary: "Update to v2.0.0". */
   const updateTo = (locale: "en" | "zh" = "en") =>

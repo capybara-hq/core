@@ -4,6 +4,7 @@ import type { SuggestedAppearance } from "./appearance";
 import type { Owner, PlatformComponentKind } from "./components";
 import type { ExtensionUnavailableReason, PermissionGroup, PermissionItem } from "./extensions";
 import type { PersonRef } from "./people";
+import type { FullAccessAcknowledgement, RevisionPermissionReview } from "./permission-review";
 
 /**
  * The platform catalog (kernel `catalog/*.controller.ts`). Every catalog item is a plugin: an
@@ -414,6 +415,7 @@ export interface PluginReviewExtension {
    * key with its size, entry first; absent without client code.
    */
   client?: PluginReviewClient;
+  revision?: RevisionPermissionReview;
 }
 
 /** The client code of an extension in an import review (kernel `PluginReviewClient`). */
@@ -1343,6 +1345,7 @@ export const confirmPluginImport = (
     reviewHash: string;
     scope?: PluginScope;
     orgs?: string[];
+    fullAccessAcknowledgement?: FullAccessAcknowledgement;
   },
 ) => apiFetch<PluginConfirmResult>(`${admin}/imports/${enc(stagingId)}/confirm`, post(body));
 
@@ -1373,7 +1376,11 @@ export interface PlatformImportUpdateResult {
  */
 export const confirmImportUpdate = (
   stagingId: string,
-  body: { reviewHash: string; diffHash: string },
+  body: {
+    reviewHash: string;
+    diffHash: string;
+    fullAccessAcknowledgement?: FullAccessAcknowledgement;
+  },
 ) => apiFetch<PlatformImportUpdateResult>(`${admin}/imports/${enc(stagingId)}/update`, post(body));
 
 /** The import page of a staged import (it loads the review with {@link getStagedImport}). */

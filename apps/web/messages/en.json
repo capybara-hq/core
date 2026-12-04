@@ -6319,6 +6319,52 @@
           "required": "Required · always runs",
           "config": "Managed in the startup configuration"
         }
+      },
+      "permissionReview": {
+        "title": "Permissions by risk",
+        "changes": "Changes since the last approval",
+        "broadened": "New or broadened access",
+        "publisherChanged": "The publisher or its verification changed.",
+        "scopeWidened": "The plugin is now offered to a wider set of organizations ({scope}).",
+        "purposeChanged": "Changed purposes",
+        "removed": "Removed permissions",
+        "unchanged": "The reviewed permissions, publisher and organization scope are unchanged.",
+        "missingPurposes": "{count, plural, one {# permission needs a bilingual purpose} other {# permissions need bilingual purposes}}. Republish the plugin before it can receive a permission grant.",
+        "unknownKeys": "{count, plural, one {# permission is unrecognized} other {# permissions are unrecognized}}. This revision cannot receive a permission grant.",
+        "offeredTo": "Reviewed organization scope: {scope}",
+        "publisherEvidence": "Publisher verification: {evidence}",
+        "publisher": {
+          "verified": "Verified",
+          "pin_only": "Package integrity checked",
+          "none": "Unverified"
+        },
+        "scope": {
+          "named": "Selected organizations",
+          "optional": "Organizations choose",
+          "all": "All organizations"
+        },
+        "realmTitle": "Full access: {realm}",
+        "acknowledge": "I acknowledge full access to the {realm}.",
+        "realm": {
+          "server": "server",
+          "browser": "browser",
+          "device": "device"
+        },
+        "realmWarning": {
+          "server": "This plugin runs with the platform server’s privileges. It can access data and services the server can reach.",
+          "browser": "This plugin runs in the application page with the signed-in person’s browser session.",
+          "device": "This plugin runs outside the device sandbox with the device user’s privileges."
+        },
+        "hostNoIsolation": "Isolation is not enabled on this host. Run the host check before enabling isolation.",
+        "hostGuidance": "Open host preflight guidance",
+        "risk": {
+          "informational": "Informational",
+          "standard": "Standard",
+          "sensitive": "Sensitive",
+          "custodian": "Custodian",
+          "fullAccess": "Full access",
+          "unknown": "Unrecognized"
+        }
       }
     },
     "org": {
