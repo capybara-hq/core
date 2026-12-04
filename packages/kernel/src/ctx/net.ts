@@ -121,9 +121,12 @@ export function createExtensionNet(
         ...(net.httpsProxy !== undefined && {
           proxy: { url: net.httpsProxy, noProxy: net.noProxy },
         }),
-        extension: {
-          privateHint: orgId ? ORG_PRIVATE_HINT : noOrgPrivateHint(url, deps.plugin),
-        },
+        extension: orgId
+          ? { privateHint: ORG_PRIVATE_HINT }
+          : {
+              privateHint: noOrgPrivateHint(url, deps.plugin),
+              insecureHint: noOrgPrivateHint(url, deps.plugin),
+            },
         ...(alias !== undefined && {
           privateEndpoint: {
             origin: alias.origin,

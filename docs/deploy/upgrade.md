@@ -240,6 +240,14 @@ Telegram Bot API server.
 | device-e2b | its custom API endpoint | `e2b` |
 | telegram | its custom Bot API server | `telegram-api` |
 
+**Model providers change with the kernel, not the plugin.** Plugins use the kernel's copy of the
+SDK's `configUrlFetch`. From the release that adds `net.privateEndpoints`, it sends the platform's
+own base URL through `ctx.net` instead of the global fetch, and this applies to the plugin versions
+already installed. So before upgrading the kernel, add an alias for every model provider (for
+example openai-compatible) whose platform base URL is a private address; otherwise its model calls
+are refused ("the request … was refused by the platform's network rules"). URLs set by an
+organization are not affected.
+
 An alias names one origin (scheme, host and port) and the plugins allowed to use it. Optionally, it
 also names a path prefix (`pathPrefix`) and the allowed methods (`methods`):
 

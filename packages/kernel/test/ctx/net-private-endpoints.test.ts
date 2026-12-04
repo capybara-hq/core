@@ -187,8 +187,11 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
 
   it("refuses another plugin, naming the alias config that would admit it", async () => {
     const e = await refused(makeNet("openai").fetch(`http://gw.internal:${httpPort}/v1`));
-    // plain http to a host no alias admits for this plugin
+    // plain http to a host no alias admits for this plugin: the refusal names the alias too
     expect(e.code).toBe("net.insecure_url");
+    expect(e.message).toContain(
+      `CAPYBARA_NET__PRIVATE_ENDPOINTS__OPENAI__ORIGIN=http://gw.internal:${httpPort}`,
+    );
     const https = await refused(makeNet("openai").fetch(`https://gw.internal:${tlsPort}/v1`));
     expect(https.code).toBe("net.private_address");
     expect(https.message).toContain(

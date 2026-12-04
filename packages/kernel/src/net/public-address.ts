@@ -191,7 +191,11 @@ export type NetPolicy = {
    * `allowPrivateHosts` match subdomains (never the apex), and a refused private address says
    * `privateHint` (where such an endpoint is allowed) instead of the marketplace hint.
    */
-  extension?: { privateHint: string };
+  extension?: {
+    privateHint: string;
+    /** Appended to a refused plain-http URL (a request made outside an org: the alias to add). */
+    insecureHint?: string;
+  };
   /**
    * A `net.privateEndpoints` alias admitted this extension request (`private-endpoints.ts`): a
    * request to exactly `origin` may resolve to private addresses (link-local and metadata stay

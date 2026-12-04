@@ -222,7 +222,9 @@ async function safeFetchOnce(
       target.protocol === "http:" &&
       hostEntryExempts(host, policy)
         ? ` ${host} is allowed for the organization over https only; to allow plain http, ask a super admin to allow the origin ${target.origin}.`
-        : "";
+        : policy.extension?.insecureHint !== undefined && target.protocol === "http:"
+          ? ` If it is an internal endpoint: ${policy.extension.insecureHint}.`
+          : "";
     throw new NetDeniedError("net.insecure_url", host, `The URL must use https (${host}).${hint}`);
   }
   const proxy = policy.proxy;
