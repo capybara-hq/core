@@ -32,6 +32,7 @@ import { KernelConfigService } from "../../src/infra/config/kernel-config.servic
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ModelPurposesService, PurposeAttemptError } from "../../src/models/purposes.js";
 import { estimateTokens } from "../../src/runtime/context/tokens.js";
+import { StepLog } from "../../src/runtime/step-log.js";
 import { BuiltinTools } from "../../src/tools/builtins/builtin-tools.js";
 import {
   WEB_FETCH_DENIED_TEXT,
@@ -495,7 +496,17 @@ describe("WebFetch extraction", () => {
     await mapPurpose("web_fetch", SCRIPT_2);
     await probeConfig({ denyModelPurposes: ["web_fetch"] });
     const url = unique();
-    const { conv, events } = await converse("SCENARIO fetch", url);
+    const stepLog = k.app.get(StepLog);
+    const appendAudited = stepLog.appendAudited.bind(stepLog);
+    // Replay the same committed denial, as when a worker resumes a partially completed step.
+    const retry = vi.spyOn(stepLog, "appendAudited").mockImplementation(async (...args) => {
+      const written = await appendAudited(...args);
+      if (args[2].detail?.purpose === "web_fetch") await appendAudited(...args);
+      return written;
+    });
+    const { conv, events } = await converse("SCENARIO fetch", url).finally(() =>
+      retry.mockRestore(),
+    );
     const result = fetchResult(events);
     expect(result?.payload).toMatchObject({ isError: true, content: WEB_FETCH_DENIED_TEXT });
     expect(capture.webFetches).toEqual([]);
