@@ -268,6 +268,7 @@ function Inbox({
     decided: tdd("label"),
     approved: tdd("approved"),
     rejected: tdd("rejected"),
+    cancelled: tdd("cancelled"),
     schedule: tsa("label"),
     automationReason: (a) => automationReason(a, tsa, departed),
     network: tnr("label"),
@@ -659,6 +660,7 @@ interface Labels {
   decided: string;
   approved: string;
   rejected: string;
+  cancelled: string;
   schedule: string;
   automationReason(a: AutomationAttention): string;
   network: string;
@@ -769,7 +771,11 @@ function rowOf(
       trailing: null,
       description: joined(
         labels.decided,
-        item.request.status === "approved" ? labels.approved : labels.rejected,
+        item.request.status === "approved"
+          ? labels.approved
+          : item.request.status === "cancelled"
+            ? labels.cancelled
+            : labels.rejected,
       ),
     };
   }
@@ -1753,9 +1759,12 @@ function decidedRequestDetail({
   const subject = requestSubject(request);
   const name = displayNameOf(subject, locale);
   const approved = request.status === "approved";
+  // an enable request a switch change cancelled: the member asks again for what is needed now
+  const cancelled = request.status === "cancelled";
+  const outcome = approved ? "approved" : cancelled ? "cancelled" : "rejected";
   return {
     facts: [
-      { label: tdd("status"), value: approved ? tdd("approved") : tdd("rejected") },
+      { label: tdd("status"), value: tdd(outcome) },
       { label: t("requested"), value: <DateTime value={request.createdAt} /> },
       ...(request.decidedAt !== null
         ? [{ label: tdd("decidedAt"), value: <DateTime value={request.decidedAt} /> }]
@@ -1764,17 +1773,21 @@ function decidedRequestDetail({
     actionRow: {
       primary: { label: tdd("dismiss"), onSelect: onDismiss, loading: pending, disabled: pending },
     },
-    title: tdd(approved ? "titleApproved" : "titleRejected", { name }),
+    title: tdd(approved ? "titleApproved" : cancelled ? "titleCancelled" : "titleRejected", {
+      name,
+    }),
     status: (
       <StatusMark
-        status={approved ? "success" : "failed"}
-        label={approved ? tdd("approved") : tdd("rejected")}
+        status={approved ? "success" : cancelled ? "cancelled" : "failed"}
+        label={tdd(outcome)}
       />
     ),
     content: (
       <Stack gap={8}>
-        <Text variant="prose">{approved ? tdd("hintApproved") : tdd("hintRejected")}</Text>
-        {!approved && request.reason !== null && request.reason !== "" && (
+        <Text variant="prose">
+          {tdd(approved ? "hintApproved" : cancelled ? "hintCancelled" : "hintRejected")}
+        </Text>
+        {!approved && !cancelled && request.reason !== null && request.reason !== "" && (
           <Stack gap={4}>
             <Text variant="small" tone="muted">
               {tdd("reason")}

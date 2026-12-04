@@ -3,6 +3,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { extensionSourcesQuery } from "../extensions/plugin-items.js";
 import { audit } from "../identity/audit.js";
+import { settleEnableRequests } from "./enable-requests.js";
 import { isUsable } from "./ownership.js";
 import { visibleTo } from "./scope.js";
 
@@ -202,9 +203,9 @@ export async function cancelPendingRequests(
 
 /**
  * After an install (or an upgrade) of the item in the org, in the caller's transaction: the org's
- * pending requests for the item (a member's `enable`, an `access` the scope has since granted) are
- * approved with the installer as the decider (null for the scope sync). Audits
- * `catalog.request_decided` with `installed: true`.
+ * pending `access` request the scope has since granted is approved with the installer as the
+ * decider (null for the scope sync), audited `catalog.request_decided` with `installed: true`;
+ * the pending enable requests that target the plugin are settled ({@link settleEnableRequests}).
  */
 export async function resolveRequestsByInstall(
   db: KernelSchemaDb,
@@ -218,6 +219,7 @@ export async function resolveRequestsByInstall(
     .set({ status: "approved", decided_by: actor, decided_at: sql<Date>`now()` })
     .where("org_id", "=", orgId)
     .where("item_id", "=", itemId)
+    .where("kind", "<>", "enable")
     .where("status", "=", "pending")
     .returning(["id", "kind"])
     .execute();
@@ -231,6 +233,7 @@ export async function resolveRequestsByInstall(
       detail: { itemId, kind: r.kind, decision: "approve", installed: true },
     });
   }
+  await settleEnableRequests(db, orgId, { kind: "plugin", id: itemId }, actor, opts);
 }
 
 /** The pending `import` request linked to a staged import (its approval prepared it), if any. */

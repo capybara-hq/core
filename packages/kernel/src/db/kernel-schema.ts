@@ -3057,8 +3057,9 @@ export interface CatalogRequestsTable {
   /** 0077: what the request asks for (spec §5.1). */
   kind: ColumnType<CatalogRequestKindCol, CatalogRequestKindCol | undefined, CatalogRequestKindCol>;
   /**
-   * 0115: what a `network_allowlist` request asks for (`{ hosts, conversationId, agentId }`); null
-   * for other kinds.
+   * 0115: what a `network_allowlist` request asks for (`{ hosts, conversationId, agentId }`); 0233:
+   * an `enable` request's `{ target, subject, bundle?, cancelReason? }` (`EnableRequestDetail`);
+   * null for other kinds.
    */
   detail: ColumnType<unknown | null, string | null | undefined, string | null>;
   /** 0085: the agent of a `connector_setup` request (cascades with the agent). */

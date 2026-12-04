@@ -271,7 +271,8 @@ export class OrgComponentsController {
    * admin may switch it. Members read it (the workspace pages are read-only for them). Each has
    * its display name and `icon`, a connector template's own icon, else its plugin's, on the org's
    * routes (null without one, or when the org's catalog does not show the plugin to the reader:
-   * the share gate holds).
+   * the share gate holds). An entry that is off and that the reader may ask an org admin to turn on
+   * carries `requestable: true` and `pendingRequestId` (`withRequestable`).
    */
   @Get()
   @OrgAction("catalog.read")
@@ -283,7 +284,9 @@ export class OrgComponentsController {
       ...(q.kind !== undefined && { kind: q.kind }),
       ...(q.itemId !== undefined && { itemId: q.itemId }),
     });
-    return { components: await withIcons(this.icons, rows, orgIconScope(org)) };
+    // the agent-template picker's "Ask to turn on" entries (org-usable spec)
+    const projected = await this.scope.withRequestable(org.orgId, org.role, rows);
+    return { components: await withIcons(this.icons, projected, orgIconScope(org)) };
   }
 
   @Put(":kind/:id/switch")

@@ -12,6 +12,7 @@ import { XactLock } from "../infra/database/xact-lock.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import type { ComponentKind } from "./component-state.js";
 import { EFFECT_CANDIDATES_LOCK, oweEffectWork } from "./effect-work.js";
+import { cancelEnableRequestsOfBundle, settleEnableRequests } from "./enable-requests.js";
 import type { PluginScope } from "./scope.js";
 
 export const COMPONENT_SCOPE_TABLE = {
@@ -200,7 +201,12 @@ export class ScopeWriter {
     if (subject.kind === "connector_template") await this.oweConnectorTemplate(subject.id, {});
   }
 
-  /** Store local intent under the caller's transaction and org lock. */
+  /**
+   * Store local intent under the caller's transaction and org lock. The org's pending enable
+   * requests follow in the same transaction: switching a plugin or component on settles the
+   * requests that target it ({@link settleEnableRequests}); switching a plugin off cancels the
+   * requests for an extension or component that needed it on ({@link cancelEnableRequestsOfBundle}).
+   */
   @Transactional({ propagation: "mandatory" })
   async setOrgSwitch(
     subject: ScopeSubject,
@@ -239,10 +245,15 @@ export class ScopeWriter {
           .execute();
       }
       await oweEffectWork(this.outbox, db, { itemIds: [subject.id], orgId, previousOrgs: [orgId] });
+      if (enabled) await settleEnableRequests(db, orgId, { kind: "plugin", id: subject.id }, actor);
+      else await cancelEnableRequestsOfBundle(db, orgId, subject.id, actor);
     } else {
       await writeComponentSwitch(db, { kind: subject.kind, id: subject.id }, orgId, enabled, actor);
       if (subject.kind === "connector_template") {
         await this.oweConnectorTemplate(subject.id, { orgId, previousOrgs: [orgId] });
+      }
+      if (enabled && subject.kind !== "theme") {
+        await settleEnableRequests(db, orgId, { kind: subject.kind, id: subject.id }, actor);
       }
     }
   }

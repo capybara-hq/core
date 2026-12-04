@@ -4,6 +4,7 @@ import {
   parseExtensionPoint,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import { settleEnableRequests } from "../catalog/enable-requests.js";
 import { orgUsable } from "../catalog/org-intent.js";
 import {
   assertItemInstallable,
@@ -472,6 +473,10 @@ export class OrgExtensionConfigs {
     // extension is loaded there (ruling R27)
     if (enabled && !before) {
       await oweTemplateConnectors(this.outbox, t, orgId);
+      // the org's pending enable requests for this extension are settled with the write
+      await settleEnableRequests(t, orgId, { kind: "extension", id: plugin }, actorAccountId, {
+        ...(actorTokenId !== undefined && { actorTokenId }),
+      });
     }
     await audit(t, {
       actorAccountId,

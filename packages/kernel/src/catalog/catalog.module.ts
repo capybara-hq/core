@@ -1,10 +1,13 @@
 import { Module } from "@nestjs/common";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
+import { ExtensionRegistryModule } from "../extensions/registry.js";
 import { SuperAdminLockModule } from "../identity/super-admin.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
+import { ModelEnablementModule } from "../models/enablement.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
 import { OrgSettingsModule } from "../orgs/settings.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
+import { ProvidersModule } from "../runtime/providers.js";
 import { SkillsModule } from "../skills/skills.module.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { ToolsModule } from "../tools/tools.module.js";
@@ -50,6 +53,11 @@ const MAINTENANCE_QUEUE_MODULE = QueueModule.registerQueue(MAINTENANCE_QUEUE_NAM
     StorageModule,
     SkillsModule,
     ToolsModule,
+    // an approved point-of-use enable request writes an org's model list; a request for a model
+    // is checked against the provider's list, one for an extension against the loaded ones
+    ModelEnablementModule,
+    ProvidersModule,
+    ExtensionRegistryModule,
     // the plugin scope sync's queue: the outbox dispatcher adds the owed jobs through it
     // (`PluginScopeWorkersModule` consumes it)
     PLUGIN_EFFECT_QUEUE_MODULE,

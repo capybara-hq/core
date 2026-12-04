@@ -2,12 +2,44 @@ import { secret, validateAllowHost } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import type { RouteSchemas } from "../platform/route-schemas.js";
 import { CredentialValue } from "../tools/connectors.schemas.js";
+import { decodeModelId, ENABLE_SUBJECT_ID_MAX, ENABLE_TARGET_KINDS } from "./enable-targets.js";
 
 export const CatalogRequestBody = z
   .object({
     kind: z.enum(["access", "enable"]),
     note: z.string().max(1000).optional(),
   })
+  .strict();
+
+/**
+ * What a member points at in a picker (org-usable spec "Members and guests"): a plugin (its
+ * catalog item id), an extension (its name), a platform skill, agent template or connector
+ * template (its component id), an org connector (its id) or a model (the canonical JSON tuple
+ * `["<provider>","<model>"]`, `encodeModelId` in enable-targets.ts).
+ */
+export const EnableRequestSubject = z
+  .object({
+    kind: z.enum(ENABLE_TARGET_KINDS),
+    id: z.string().min(1).max(ENABLE_SUBJECT_ID_MAX),
+  })
+  .strict()
+  .superRefine((s, ctx) => {
+    if (s.kind === "model" && decodeModelId(s.id) === null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["id"],
+        message: 'A model id is the JSON array ["<provider>","<model>"] with no spaces',
+      });
+    }
+  });
+
+/**
+ * A member asks the org admins to turn on what a picker subject needs
+ * (`POST /api/v1/orgs/:orgId/catalog-requests/enable`, Platform `plugins.request-enable`): the
+ * kernel resolves the owning switch; an optional note says why.
+ */
+export const EnableRequestBody = z
+  .object({ subject: EnableRequestSubject, note: z.string().max(1000).optional() })
   .strict();
 
 /** The most hosts one network request asks for. */
@@ -167,6 +199,7 @@ export const ORG_CATALOG_ROUTES: readonly RouteSchemas[] = [
     body: CatalogRequestBody,
   },
   { route: "POST /api/v1/orgs/:orgId/marketplace-requests", body: CatalogMarketplaceRequestBody },
+  { route: "POST /api/v1/orgs/:orgId/catalog-requests/enable", body: EnableRequestBody },
   {
     route: "POST /api/v1/orgs/:orgId/catalog/:itemId/install",
     params: CatalogItemPathParams,
