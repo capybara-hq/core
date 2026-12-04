@@ -356,6 +356,7 @@ describe("/plugins: the org admin's table of plugins", () => {
               ext({
                 plugin: "notes-ext",
                 catalogItem: { itemId: ID, scope: "optional" },
+                canonicalItemId: ID,
                 pluginUsable: true,
               }),
             ],
@@ -388,6 +389,7 @@ describe("/plugins: the org admin's table of plugins", () => {
               provides: [],
               needsConfig: false,
               catalogItem: { itemId: ID, scope: "optional" },
+              canonicalItemId: ID,
               switchable: true,
               pluginUsable: true,
             },
@@ -982,6 +984,7 @@ describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
     provides: [],
     needsConfig: false,
     catalogItem: { itemId: ID, scope: "optional" },
+    canonicalItemId: ID,
     switchable: true,
     pluginUsable: true,
   };
@@ -1046,6 +1049,7 @@ describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
                 ...EXT,
                 required: true,
                 catalogItem: { itemId: ID, scope: "all" },
+                canonicalItemId: ID,
                 switchable: false,
                 pluginUsable: null,
               },
@@ -1067,7 +1071,11 @@ describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
       stubApi({
         [`GET ${ORG}/catalog/${ID}`]: () => item({ scope: "all" }),
         [`GET ${ORG}/extensions`]: () =>
-          json(200, { extensions: [{ ...EXT, catalogItem: { itemId: ID, scope: "all" } }] }),
+          json(200, {
+            extensions: [
+              { ...EXT, catalogItem: { itemId: ID, scope: "all" }, canonicalItemId: ID },
+            ],
+          }),
       });
       await renderDetail({ locale }, "extension");
       const toggle = await extSwitch(locale);
@@ -1089,12 +1097,29 @@ describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
   it("an extension several plugins ship has no tab here: the facts link to its own page", async () => {
     stubApi({
       [`GET ${ORG}/catalog/${ID}`]: () => item(),
-      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [{ ...EXT, pluginUsable: null }] }),
+      // the kernel's sources: this plugin is one of two, so neither owns the tab
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, {
+          extensions: [
+            { ...EXT, pluginUsable: null, canonicalItemId: null, sourceItemIds: [ID, "other"] },
+          ],
+        }),
     });
     await renderDetail({}, "extension");
     const link = await screen.findByRole("link", { name: en.plugins.details.sharedExtension });
     expect(link.getAttribute("href")).toBe("/plugins/extensions/crm");
     expect(screen.queryByRole("tab")).toBeNull();
+  });
+
+  it("the one source plugin owns the tab and shows no link to a separate page", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => item(),
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, { extensions: [{ ...EXT, canonicalItemId: ID, sourceItemIds: [ID] }] }),
+    });
+    await renderDetail({}, "overview");
+    expect(await screen.findByRole("tab", { name: en.plugins.detail.tabs.extension })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: en.plugins.details.sharedExtension })).toBeNull();
   });
 });
 
@@ -2454,6 +2479,7 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
               overrideState: "following",
               needsConfig: true,
               catalogItem: { itemId: ID, scope: "optional" },
+              canonicalItemId: ID,
               switchable: true,
               pluginUsable: true,
             },
@@ -3979,6 +4005,8 @@ describe("/plugins/extensions/[name]: switching on refused by the plugin", () =>
               provides: [],
               needsConfig: false,
               catalogItem: { itemId: "crm", scope: "optional" },
+              canonicalItemId: null,
+              sourceItemIds: ["crm", "crm-pro"],
               pluginUsable: null,
               switchable: true,
             },
@@ -5842,6 +5870,7 @@ describe("/plugins: rows without a configure action, market source filter", () =
       overrideState: "following",
       needsConfig: true,
       catalogItem: { itemId, scope: "optional" },
+      canonicalItemId: itemId,
       switchable: true,
       pluginUsable: true,
     });

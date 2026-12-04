@@ -228,7 +228,11 @@ function CatalogItemDetail({
         <Overview
           orgId={orgId}
           detail={detail}
-          shared={own !== undefined && !canonical ? own : undefined}
+          shared={
+            own !== undefined && !canonical && (own.sourceItemIds ?? []).length > 1
+              ? own
+              : undefined
+          }
         />
       )}
       {deleting && (
@@ -255,7 +259,7 @@ function Overview({
 }: {
   orgId: string;
   detail: OrgCatalogDetail;
-  /** Its extension when several plugins ship it: managed on its own page. */
+  /** Its extension when several plugins ship it (kernel `sourceItemIds`): managed on its own page. */
   shared: OrgExtension | undefined;
 }) {
   const t = useTranslations("catalog.org");

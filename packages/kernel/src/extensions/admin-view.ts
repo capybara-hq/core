@@ -41,7 +41,7 @@ import {
   reviewHash,
 } from "./permission-view.js";
 import { PluginIcons } from "./plugin-icons.js";
-import { pluginItemsOf } from "./plugin-items.js";
+import { pluginItemsOf, sourceFields } from "./plugin-items.js";
 import { parseProviderConflict } from "./resolve.js";
 import { type SingleProviderBlock, SingleProviderGuard } from "./single-provider.js";
 import type { ExtensionSource } from "./sources.js";
@@ -488,6 +488,7 @@ export class ExtensionAdmin {
             : of[0].scope
           : null,
         builtin,
+        ...sourceFields(of ?? []),
       };
       const replicas = rows.filter((r) => r.plugin === s.name);
       const snap = snapshots.get(s.name);

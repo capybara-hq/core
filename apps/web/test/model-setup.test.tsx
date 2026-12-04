@@ -64,6 +64,7 @@ const anthropic = (over: Record<string, unknown> = {}) => ({
   available: true,
   required: false,
   catalogItem: { itemId: "i1", scope: "optional" },
+  canonicalItemId: "i1",
   switchable: true,
   provides: ["model-provider@2"],
   overrideState: "none",
@@ -588,6 +589,7 @@ describe("/settings/models: model services", () => {
         configurable: true,
         overrideState: "following",
         catalogItem: null,
+        canonicalItemId: null,
         pluginUsable: null,
       }),
     ]);
@@ -669,6 +671,7 @@ describe("/settings/models: model services", () => {
     const on = anthropic({
       enabled: true,
       catalogItem: { itemId: "i1", scope: "all" },
+      canonicalItemId: "i1",
       pluginUsable: true,
     });
     const calls = stubApi({
@@ -732,7 +735,13 @@ describe("/settings/models: model services", () => {
       [
         anthropic({ pluginUsable: true }),
         anthropic({ plugin: "openai", displayName: null, pluginUsable: false }),
-        anthropic({ plugin: "local", displayName: null, catalogItem: null, pluginUsable: null }),
+        anthropic({
+          plugin: "local",
+          displayName: null,
+          catalogItem: null,
+          canonicalItemId: null,
+          pluginUsable: null,
+        }),
       ],
       MODEL_READY,
     );

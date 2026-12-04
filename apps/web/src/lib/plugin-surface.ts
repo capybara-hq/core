@@ -5,21 +5,14 @@ import type { OrgExtension } from "./extensions";
  * extension is managed on the Extension tab of the one plugin it ships in, or, without a single
  * canonical plugin, on its own Plugins-family page (`/plugins/extensions/<name>`).
  */
-type Placed = Pick<OrgExtension, "plugin" | "catalogItem" | "pluginUsable" | "switchable">;
+type Placed = Pick<OrgExtension, "plugin" | "canonicalItemId">;
 
 /**
- * The catalog item whose detail owns the extension's tab, or null for a deployment extension.
- * The kernel gives `pluginUsable` only when one non-builtin plugin is the extension's path; a
- * builtin source locks it on (`switchable` false, scope `all`) and it ships in that plugin. No
- * catalog item (config-declared), or several non-builtin sources, makes it a deployment extension.
+ * The catalog item whose detail owns the extension's tab, or null for a deployment extension: the
+ * kernel's `canonicalItemId` (its one live source item the org can see; none or several give null).
  */
-export function canonicalItemOf(e: Omit<Placed, "plugin">): string | null {
-  const item = e.catalogItem ?? null;
-  if (item === null) return null;
-  if (e.pluginUsable === true || e.pluginUsable === false) return item.itemId;
-  if (e.switchable === false && item.scope === "all") return item.itemId;
-  return null;
-}
+export const canonicalItemOf = (e: Pick<OrgExtension, "canonicalItemId">): string | null =>
+  e.canonicalItemId ?? null;
 
 /** The value of `?tab=` that opens a plugin detail's Extension tab. */
 export const EXTENSION_TAB = "extension";

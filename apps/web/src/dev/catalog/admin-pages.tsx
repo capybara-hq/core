@@ -161,6 +161,8 @@ const EXTENSIONS: OrgExtension[] = [
   switchable: true,
   catalogItem: { itemId: `item-${plugin}`, scope: "optional" },
   pluginUsable: true,
+  canonicalItemId: `item-${plugin}`,
+  sourceItemIds: [`item-${plugin}`],
   overrideState: needsConfig ? "following" : "none",
 })) as OrgExtension[];
 

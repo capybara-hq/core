@@ -463,9 +463,12 @@ describe("importing an item's extension", () => {
         .where("name", "=", "fake-tools-ui")
         .executeTakeFirstOrThrow()
     ).id;
-    const hash = (
+    const adminView = (
       await admin({ method: "GET", url: "/api/v1/admin/extensions/fake-tools-ui" })
-    ).json().reviewHash;
+    ).json();
+    // its one catalog item owns its tab on the platform's Plugins surface
+    expect(adminView).toMatchObject({ canonicalItemId: id, sourceItemIds: [id] });
+    const hash = adminView.reviewHash;
     const ok = await admin({
       method: "POST",
       url: `/api/v1/admin/catalog/items/${id}/confirm`,

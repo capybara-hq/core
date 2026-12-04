@@ -26,6 +26,7 @@ const TODO = {
   status: "enabled",
   required: false,
   catalogItem: { itemId: "i1", scope: "optional" },
+  canonicalItemId: "i1",
   switchable: true,
   pluginUsable: true,
   overrideState: "none",

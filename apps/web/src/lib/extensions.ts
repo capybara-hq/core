@@ -99,6 +99,14 @@ export interface OrgExtension {
   /** Effective intent of the plugin whose switch this extension follows. */
   pluginUsable?: boolean | null;
   /**
+   * The catalog item whose detail owns the extension's tab on the Plugins surface (kernel
+   * `canonicalItemId`): its one live source item the org can see; null without one (declared in
+   * the deployment's config) or with several.
+   */
+  canonicalItemId?: string | null;
+  /** The live source items of the extension the org can see (kernel `sourceItemIds`). */
+  sourceItemIds?: string[];
+  /**
    * The extension points it provides (`web-search@1`, names only), for every role: members get no
    * permissions but this.
    */
