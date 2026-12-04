@@ -102,7 +102,10 @@ const jobsIn = async (q: Queue) => q.getJobs(["waiting", "delayed", "active", "c
  * A dispatcher over the given queue handles, in `KERNEL_QUEUES` order (an absent one: no module of
  * this process registered that queue), resolved through a stand-in for Nest's `ModuleRef`.
  */
-const dispatcherOver = (qs: readonly (Queue | undefined)[], dispatchFails: () => boolean) => {
+const dispatcherOver = (
+  qs: readonly (Queue | undefined)[],
+  dispatchFails: (queue: KernelQueueName) => boolean,
+) => {
   const byToken = new Map<string, Queue>();
   KERNEL_QUEUES.forEach((name, i) => {
     const q = qs[i];
@@ -131,13 +134,16 @@ const fakeQueue = (
  * A dispatcher whose queues are all fakes, with `over` in place of the named ones (`null`: the
  * queue's owner is not loaded in this process).
  */
-const fakeDispatcher = (over: Partial<Record<KernelQueueName, Queue | null>>) =>
+const fakeDispatcher = (
+  over: Partial<Record<KernelQueueName, Queue | null>>,
+  dispatchFails: (queue: KernelQueueName) => boolean = () => false,
+) =>
   dispatcherOver(
     KERNEL_QUEUES.map((name) => {
       const q = over[name];
       return q === null ? undefined : (q ?? fakeQueue().queue);
     }),
-    () => false,
+    dispatchFails,
   );
 
 beforeAll(async () => {
@@ -288,6 +294,27 @@ describe("OutboxDispatcher", () => {
     expect(first?.last_error).toMatch(/timed out/);
     expect(second).toMatchObject({ job_id: "later-1", attempts: 1 });
     expect(second?.last_error).toMatch(/^not tried after an earlier queue failed/);
+  });
+
+  it("a per-queue OUTBOX_DISPATCH_FAILS seam holds only matching queues and delivers later ones", async () => {
+    const held = fakeQueue();
+    const runs = fakeQueue();
+    const d = fakeDispatcher(
+      { "cap-connector-tools": held.queue, "cap-kernel-runs": runs.queue },
+      (queue) => queue === "cap-connector-tools",
+    );
+    await insertRow("held-1", { queue: "cap-connector-tools" });
+    await insertRow("run-1", { queue: "cap-kernel-runs" });
+    expect(await d.dispatchDue(500)).toEqual({ sent: 1, failed: 1, dead: 0 });
+    expect(held.add).not.toHaveBeenCalled();
+    expect(runs.add).toHaveBeenCalledTimes(1);
+    expect(await rows()).toMatchObject([
+      {
+        job_id: "held-1",
+        attempts: 1,
+        last_error: "outbox dispatch failure (test seam)",
+      },
+    ]);
   });
 
   it("a 5th concurrent fast path is skipped", async () => {

@@ -4832,6 +4832,7 @@
           "component": "组件",
           "connector": "连接器",
           "conversation": "会话",
+          "data_erasure": "数据清除",
           "deployment": "部署",
           "device": "设备",
           "eval": "评测",

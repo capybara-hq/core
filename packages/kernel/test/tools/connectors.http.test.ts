@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  enableOrgExtension,
   type FakeMcpServer,
   fakeExtensionEntry,
   startFakeMcpServer,
@@ -449,7 +450,7 @@ describe("连接器 HTTP", () => {
     expect(previewed.statusCode, previewed.body).toBe(409);
     expect(errCode(previewed)).toBe("connector.kind_unavailable");
 
-    await enableConnectorExtensions(k, orgId);
+    await enableOrgExtension(req, orgId, "mem-connector");
     const ok = await req({ method: "POST", url, payload: docsConnector });
     expect(ok.statusCode, ok.body).toBe(201);
     // a custom connector names no platform connector template (ruling P4-7), in the list too

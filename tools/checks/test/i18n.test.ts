@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -252,6 +252,30 @@ describe("checkSourceZh", () => {
   it("子代理 in a zh message -> i18n-zh-subagent", () => {
     const d = dirWith({ "zh.json": '{"a":"子代理"}', "en.json": '{"a":"Sub-agent"}' });
     expect(checkI18n(d).map((x) => x.rule)).toEqual(["i18n-zh-subagent"]);
+  });
+});
+
+describe("audit area message keys", () => {
+  it("reports an area missing from both locales once, even when it has several actions", () => {
+    const src = dirWith({});
+    const lib = join(src, "lib");
+    mkdirSync(lib);
+    const actions = join(lib, "audit-actions.ts");
+    writeFileSync(
+      actions,
+      'export const AUDIT_ACTION_KEYS = {"account.created": "created", "data_erasure.first": "first", "data_erasure.second": "second"};',
+    );
+    const catalog = '{"admin":{"audit":{"filters":{"areas":{"account":"Account"}}}}}';
+    const messages = dirWith({ "zh.json": catalog, "en.json": catalog });
+
+    expect(checkI18n(messages)).toEqual([]);
+    expect(checkWebI18nKeys(src, messages)).toEqual([
+      expect.objectContaining({
+        file: actions,
+        rule: "i18n-unknown-key",
+        message: expect.stringContaining("admin.audit.filters.areas.data_erasure"),
+      }),
+    ]);
   });
 });
 

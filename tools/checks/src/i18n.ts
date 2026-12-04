@@ -471,6 +471,26 @@ const FUNCTION_TYPES = new Set([
   "ArrowFunctionExpression",
 ]);
 
+/** Audit filters use the first segment of each action in the shared registry as an area ID. */
+function auditAreaKeys(program: Node): Map<string, number> {
+  const keys = new Map<string, number>();
+  walk(program, (node) => {
+    if (node.type !== "VariableDeclarator") return;
+    const id = node.id as Node;
+    const init = node.init as Node | null;
+    if (id.type !== "Identifier" || id.name !== "AUDIT_ACTION_KEYS") return;
+    if (init?.type !== "ObjectExpression") return;
+    for (const property of init.properties as Node[]) {
+      if (property.type !== "Property") continue;
+      const area = stringValue(property.key)?.split(".")[0];
+      if (area === undefined) continue;
+      const key = `admin.audit.filters.areas.${area}`;
+      if (!keys.has(key)) keys.set(key, property.start);
+    }
+  });
+  return keys;
+}
+
 /**
  * `i18n-unknown-key`: every static key a web translator is called with exists in the messages.
  * A translator is a variable bound to `useTranslations(ns)` / `await getTranslations(ns)` (a
@@ -479,7 +499,8 @@ const FUNCTION_TYPES = new Set([
  * whose function contains it, and must name a message (a leaf); `t.raw("key")` may name a group
  * too. A dynamic key (a template literal with interpolations, a variable) and a translator passed
  * in as a parameter cannot be confirmed statically and are skipped; `t.has` asks, it never needs
- * the key. zh.json is the key authority (`checkI18n` keeps en.json in step). Test files are skipped.
+ * the key. Audit area keys are checked against the finite action registry. zh.json is the key
+ * authority (`checkI18n` keeps en.json in step). Test files are skipped.
  */
 export function checkWebI18nKeys(srcDir: string, messagesDir: string): Finding[] {
   const base = load(join(messagesDir, BASE));
@@ -497,6 +518,17 @@ export function checkWebI18nKeys(srcDir: string, messagesDir: string): Finding[]
     if (isParseError(parsed)) {
       findings.push(parsed);
       continue;
+    }
+    if (f.file === join(srcDir, "lib/audit-actions.ts")) {
+      for (const [key, at] of auditAreaKeys(parsed.program)) {
+        if (leaves.has(key)) continue;
+        findings.push({
+          file: f.file,
+          line: parsed.lineOf(at),
+          rule: "i18n-unknown-key",
+          message: `${key} is not in ${BASE}: add the audit area label to zh.json and en.json`,
+        });
+      }
     }
     const translators: Translator[] = [];
     const calls: { name: string; method: string | null; key: string; at: number }[] = [];

@@ -254,6 +254,23 @@ export async function createOrg(req: KernelRequest, name = "Acme"): Promise<stri
 }
 
 /**
+ * Enables a loaded extension in one test org through the org admin HTTP switch.
+ * Pass an org admin's request function. For a catalog-backed extension, enable its plugin first.
+ */
+export async function enableOrgExtension(
+  req: KernelRequest,
+  orgId: string,
+  name: string,
+): Promise<void> {
+  const on = await req({
+    method: "PUT",
+    url: `/api/v1/orgs/${encodeURIComponent(orgId)}/extensions/${encodeURIComponent(name)}`,
+    payload: { enabled: true },
+  });
+  expectStatus(on, 200, `enable ${name}`);
+}
+
+/**
  * Switches on in `orgId`, through the org's extension switch (`PUT
  * /api/v1/orgs/:orgId/extensions/:name`; `req` is an org admin), every model provider the kernel
  * loaded that is not on there yet, and returns their names. A model provider is on only in the
@@ -275,12 +292,7 @@ export async function enableModelProviders(
     if (e.enabled || !e.available) continue;
     if (!e.provides.some((p) => p.startsWith("model-provider@"))) continue;
     if (only !== undefined && !only.includes(e.plugin)) continue;
-    const on = await req({
-      method: "PUT",
-      url: `/api/v1/orgs/${orgId}/extensions/${encodeURIComponent(e.plugin)}`,
-      payload: { enabled: true },
-    });
-    expectStatus(on, 200, `enable ${e.plugin}`);
+    await enableOrgExtension(req, orgId, e.plugin);
     enabled.push(e.plugin);
   }
   return enabled;

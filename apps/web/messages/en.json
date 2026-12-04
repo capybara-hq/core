@@ -4844,6 +4844,7 @@
           "component": "Components",
           "connector": "Connectors",
           "conversation": "Conversations",
+          "data_erasure": "Data erasure",
           "deployment": "Deployment",
           "device": "Devices",
           "eval": "Evals",

@@ -330,14 +330,25 @@ transaction. Set the transaction-local settings `capybara.bootstrap_owner_passwo
 that connection before executing the file. If the previous login was renamed, set
 `capybara.bootstrap_legacy_role` on that transaction as well.
 
-The one-shot `capybara migrate` takes the owner URL through `CAPYBARA_DB__MIGRATION_URL`. The
-Compose init script unsets it before bootstrap and admin initialization. Once the serving
-configuration uses split roles, `CAPYBARA_DB__URL` is the runtime URL and
-`CAPYBARA_DB__EXTENSIONS_URL` identifies the PostgreSQL endpoint and the former shared login
-for transfer. Its password is not used by the serving replicas. Serving and administrative
-commands whose login lacks database `CREATE` or does not own the kernel schema verify the
-migration journal read-only. A stale schema stops startup with instructions to migrate as the
-schema owner.
+For a Compose deployment with split roles, keep both elevated connection URLs in the
+root-owned Compose `.env` with mode `0600`. Use `CAPYBARA_DB__MIGRATION_URL` for the
+`capybara_owner` connection and `CAPYBARA_DB__EXTENSION_PROVISIONING_URL` for the PostgreSQL
+operator connection. A plain `docker compose up -d` can run `init` again, even after a
+successful one-off init or an earlier deployment. Keep both values available for that run.
+Without them, `init` falls back to the runtime connection for migration or lacks the
+provisioning connection, and a failed init prevents the API, worker and gateway from starting.
+
+The base Compose file interpolates these values only into `init`. The init shell unsets both
+after `capybara migrate` and before bootstrap and admin setup. Use the protected `.env` for
+Compose interpolation and keep the shared service environment restricted to serving credentials.
+The base file passes neither URL to `api`, `worker`, `gateway` or `web`. Use
+`docker compose config --quiet` to validate interpolation without printing the URLs.
+
+With split roles, `CAPYBARA_DB__URL` is the runtime URL and
+`CAPYBARA_DB__EXTENSIONS_URL` identifies the PostgreSQL endpoint and former shared login for
+transfer. Serving replicas do not use its password. Serving and administrative commands whose
+login lacks database `CREATE` or does not own the kernel schema verify the migration journal
+read-only. A stale schema stops startup with instructions to migrate as the schema owner.
 
 ### Provision and transfer dedicated extension logins
 

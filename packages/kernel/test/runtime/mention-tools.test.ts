@@ -115,7 +115,10 @@ const db = () => k.app.get(KernelDb);
 
 beforeEach(async () => {
   capture.reset();
-  await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.audit_events");
+  await truncateTables(
+    raw,
+    "capybara.accounts, capybara.orgs, capybara.audit_events, capybara.outbox",
+  );
   await accountsFor(db().pool).createLocal({ login: "owner", password: PW, displayName: "O" });
   req = await session(k, "owner");
   orgId = await createOrgWithProviders(k, req);

@@ -494,7 +494,9 @@ export function serveStagedSession(
         };
         state.current = deliverHere;
         // host service events go on this connection now, the ones not yet acknowledged first
-        services?.setEventSink(eventSink);
+        services?.setEventSink(eventSink, () =>
+          socket.close(1000, "Host service events unacknowledged; reconnecting"),
+        );
         // answers produced while no socket was ready, within the grace
         const now = state.now();
         for (const [id, p] of [...state.pending]) {

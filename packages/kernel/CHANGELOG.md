@@ -1,5 +1,21 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.140
+
+### Patch Changes
+
+- ccc541e: A `conversation-target@1` target can close an `external_request` it no longer needs an answer to
+  with the new `external_request_closed` event (`cancelled`, `expired` or `superseded`): the kernel
+  resolves the request's inbox item, refuses later answers with 409 `conversation.request_closed`,
+  and the web shows the request as closed. The kernel also recognises a provider's
+  `DeviceAccessError("capability_missing")` from another SDK copy by name and code.
+- a76c916: Keep selective `OUTBOX_DISPATCH_FAILS` test seams scoped to matching queues so other queues in the same outbox relay pass are still delivered.
+- d725c0c: The dial-in gateway drops a device's host service events (`service.event`) beyond its cap of
+  events waiting for the provider, logged once per connection, instead of closing the connection:
+  capybara-device keeps every unacknowledged event and sends it again, so nothing is lost.
+- Updated dependencies [ccc541e]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.101
+
 ## 0.1.0-rc.139
 
 ### Patch Changes
