@@ -1,10 +1,17 @@
 import { existsSync } from "node:fs";
 import { SourceMap } from "node:module";
-import { extname, join, resolve } from "node:path";
+import { extname, join, relative, resolve } from "node:path";
 import { validatePermissions } from "@capybara-hq/plugin-sdk";
 import { build, type Loader, transform } from "esbuild";
 import { parseSync } from "oxc-parser";
 import { serverBuildOptions } from "../pack/pack.js";
+import {
+  type OwnModule,
+  packageOf,
+  routableSdk,
+  type SdkImport,
+  SdkRouting,
+} from "./egress-routing.js";
 import { propName, unwrap } from "./plugin-permissions.js";
 import {
   collectImports,
@@ -197,27 +204,87 @@ function inlineFields(node: Node | undefined): Map<string, Node> | undefined {
   return fields;
 }
 
-function declaresRawEgress(manifest: Node | undefined): boolean {
-  const permissions = inlineFields(inlineFields(manifest)?.get("permissions"));
-  const fullAccess = inlineFields(permissions?.get("fullAccess"));
-  const rawEgress = inlineFields(fullAccess?.get("rawEgress"));
-  const purpose = inlineFields(rawEgress?.get("purpose"));
-  if (fullAccess?.size !== 1 || rawEgress?.size !== 1 || purpose?.size !== 2) return false;
-  const zh = stringValue(purpose.get("zh"));
-  const en = stringValue(purpose.get("en"));
-  return (
-    validatePermissions("extension", { fullAccess: { rawEgress: { purpose: { zh, en } } } })
-      .length === 0
-  );
+/** The initializer of a top-level `const name = …` of the module. */
+function topLevelConst(program: Node, name: string): Node | undefined {
+  for (const statement of program.body as Node[]) {
+    const decl =
+      statement.type === "ExportNamedDeclaration"
+        ? (statement.declaration as Node | null)
+        : statement;
+    if (decl?.type !== "VariableDeclaration" || decl.kind !== "const") continue;
+    for (const d of decl.declarations as Node[]) {
+      if (identifier(d.id) === name) return (d.init as Node | null) ?? undefined;
+    }
+  }
+  return undefined;
 }
 
-/** Resolve only the packed entry's direct SDK declaration, without executing extension code. */
-function defaultManifest(program: Node): Node | undefined {
+/** An object literal's fields, also through one top-level const; undefined when not readable. */
+function objectFields(program: Node, node: Node): Map<string, Node> | undefined {
+  const value = unwrap(node);
+  const name = identifier(value);
+  const init = name === undefined ? undefined : topLevelConst(program, name);
+  return inlineFields(init ?? value);
+}
+
+/** What the default extension's manifest says about raw egress, or why it cannot be read. */
+type RawEgressDeclaration = "declared" | "absent" | { unreadable: string };
+
+function rawEgressDeclaration(program: Node): RawEgressDeclaration {
+  const manifest = defaultManifest(program);
+  if ("unreadable" in manifest) return manifest;
+  const fields = objectFields(program, manifest.node);
+  if (!fields) return { unreadable: "its manifest is not an object literal the lint can read" };
+  let current = fields;
+  for (const key of ["permissions", "fullAccess"]) {
+    const value = current.get(key);
+    if (value === undefined) return "absent";
+    const next = objectFields(program, value);
+    if (!next) return { unreadable: `its \`${key}\` is not an inline object` };
+    current = next;
+  }
+  const rawEgress = current.get("rawEgress");
+  if (rawEgress === undefined) return "absent";
+  const declaration = inlineFields(rawEgress);
+  const purpose = inlineFields(declaration?.get("purpose"));
+  // A malformed declaration is not one; the permission review reports its shape.
+  if (declaration?.size !== 1 || purpose?.size !== 2) return "absent";
+  const zh = stringValue(purpose.get("zh"));
+  const en = stringValue(purpose.get("en"));
+  return validatePermissions("extension", { fullAccess: { rawEgress: { purpose: { zh, en } } } })
+    .length === 0
+    ? "declared"
+    : "absent";
+}
+
+/**
+ * The packed entry's default `defineExtension(…)` argument, without executing extension code:
+ * `export default defineExtension(…)`, or a top-level `const x = defineExtension(…)` exported as
+ * `export default x` or `export { x as default }`.
+ */
+function defaultManifest(program: Node): { node: Node } | { unreadable: string } {
   const statements = program.body as Node[];
-  const declaration = statements.find((node) => node.type === "ExportDefaultDeclaration");
-  if (!declaration) return undefined;
-  const call = unwrap(declaration.declaration as Node);
-  if (call.type !== "CallExpression") return undefined;
+  let exported: Node | undefined;
+  for (const node of statements) {
+    if (node.type === "ExportDefaultDeclaration") exported = node.declaration as Node;
+    if (node.type === "ExportNamedDeclaration" && !node.source) {
+      for (const spec of node.specifiers as Node[]) {
+        const as = identifier(spec.exported) ?? stringValue(spec.exported);
+        if (as === "default") exported = spec.local as Node;
+      }
+    }
+  }
+  if (!exported) return { unreadable: "src/index.ts has no default export" };
+  let call = unwrap(exported);
+  const name = identifier(call);
+  if (name !== undefined) {
+    const init = topLevelConst(program, name);
+    if (!init) return { unreadable: `the default export \`${name}\` is not a top-level const` };
+    call = unwrap(init);
+  }
+  if (call.type !== "CallExpression") {
+    return { unreadable: "the default export is not a defineExtension(…) call" };
+  }
   const callee = identifier(call.callee);
   for (const node of statements) {
     if (node.type !== "ImportDeclaration" || stringValue(node.source) !== "@capybara-hq/plugin-sdk")
@@ -230,21 +297,99 @@ function defaultManifest(program: Node): Node | undefined {
         identifier(spec.imported) === "defineExtension" &&
         identifier(spec.local) === callee
       ) {
-        return (call.arguments as Node[])[0];
+        const manifest = (call.arguments as Node[])[0];
+        return manifest ? { node: manifest } : { unreadable: "defineExtension(…) has no argument" };
       }
     }
   }
-  return undefined;
+  return {
+    unreadable:
+      "the default export is not a call of defineExtension imported from @capybara-hq/plugin-sdk",
+  };
 }
 
-/** Read the packer's actual server inputs, including bundles of installed dependencies. */
+/** A dependency path stays a dependency even when a workspace link resolves it elsewhere. */
+const isDependency = (input: string) =>
+  `/${input.replaceAll("\\", "/")}`.includes("/node_modules/");
+
+/** A dependency file as `node_modules/<package>/<path>`, wherever the package store keeps it. */
+function displayPath(dir: string, file: string): string {
+  return isDependency(file) ? `node_modules/${resolvedPackage(file)}` : relative(dir, file);
+}
+
+/** The first raw egress a bundled dependency input reaches, for the finding at its import. */
+interface DependencyEgress {
+  file: string;
+  line: number;
+  what: string;
+}
+
+/**
+ * Read the packer's actual server inputs. The plugin's own code (every input outside
+ * `node_modules`) is scanned for raw primitives. A bundled dependency is judged where the plugin
+ * imports it: a vendor SDK with a supported route by how the plugin constructs it
+ * ({@link SdkRouting}), any other dependency whose bundled code reaches a raw transport as one
+ * finding at the import, naming where.
+ */
 async function scanServerBundle(dir: string): Promise<Finding[]> {
   const { metafile } = await build({ ...serverBuildOptions(dir), write: false });
   if (!metafile) throw new Error("esbuild returned no server input graph");
   const findings: Finding[] = [];
   const entry = join(dir, "src/index.ts");
-  let rawEgressDeclared = false;
-  for (const [input, meta] of Object.entries(metafile.inputs)) {
+  let declaration: RawEgressDeclaration = {
+    unreadable: "src/index.ts is not in the server bundle",
+  };
+  const inputs = metafile.inputs;
+
+  const dependencyEgress = new Map<string, Promise<DependencyEgress | undefined>>();
+  /** The raw egress in one dependency input itself (its imports and globals). */
+  const ownEgressOf = async (input: string): Promise<DependencyEgress | undefined> => {
+    const meta = inputs[input];
+    const loader = LOADERS[extname(input)];
+    if (!meta || !loader) return undefined;
+    const file = resolve(dir, input);
+    for (const dep of meta.imports) {
+      const spec = dep.original ?? dep.path;
+      const what = forbiddenModule(spec) ?? forbiddenModule(resolvedPackage(dep.path));
+      if (what) return { file, line: 1, what };
+    }
+    const parsed = parseFile(file);
+    if (isParseError(parsed)) return { file, line: parsed.line, what: "unparsable code" };
+    const [first] = await globalFindings(parsed, loader);
+    return (
+      first && {
+        file,
+        line: first.line,
+        what: first.message.slice(1, first.message.indexOf("`", 1)),
+      }
+    );
+  };
+  /** The first raw egress reachable from a dependency input through bundled dependency code. */
+  const closureEgress = async (start: string): Promise<DependencyEgress | undefined> => {
+    const seen = new Set<string>();
+    const stack = [start];
+    while (stack.length > 0) {
+      const input = stack.pop() as string;
+      if (seen.has(input)) continue;
+      seen.add(input);
+      let own = dependencyEgress.get(input);
+      if (!own) {
+        own = ownEgressOf(input);
+        dependencyEgress.set(input, own);
+      }
+      const found = await own;
+      if (found) return found;
+      for (const dep of inputs[input]?.imports ?? []) {
+        if (!dep.external && inputs[dep.path] && isDependency(dep.path)) stack.push(dep.path);
+      }
+    }
+    return undefined;
+  };
+
+  const modules = new Map<string, OwnModule>();
+  const sdkImports: SdkImport[] = [];
+  for (const [input, meta] of Object.entries(inputs)) {
+    if (isDependency(input) || /^[a-z-]+:/i.test(input)) continue;
     const file = resolve(dir, input);
     const loader = LOADERS[extname(input)];
     if (!loader) continue;
@@ -254,22 +399,73 @@ async function scanServerBundle(dir: string): Promise<Finding[]> {
       continue;
     }
     if (file === entry) {
-      rawEgressDeclared = declaresRawEgress(defaultManifest(parsed.program));
+      declaration = rawEgressDeclaration(parsed.program);
     }
+    const targets = new Map<string, string>();
+    const module: OwnModule = {
+      parsed,
+      resolve: (spec) => {
+        const target = targets.get(spec);
+        return target === undefined ? undefined : resolve(dir, target);
+      },
+    };
+    modules.set(file, module);
     const imports = collectImports(parsed.program);
+    const lineOfSpec = (spec: string) => {
+      const source = imports.find((ref) => ref.spec === spec);
+      return source ? parsed.lineOf(source.start) : 1;
+    };
     for (const dep of meta.imports) {
       const spec = dep.original ?? dep.path;
+      if (!dep.external) targets.set(spec, dep.path);
+      const target = !dep.external && inputs[dep.path] ? dep.path : undefined;
+      if (target !== undefined && !isDependency(target)) continue; // own code: scanned itself
+      const pkg = packageOf(spec) ?? packageOf(resolvedPackage(dep.path));
+      const sdk = routableSdk(pkg);
+      if (sdk && pkg) {
+        sdkImports.push({
+          module,
+          spec,
+          pkg,
+          sdk,
+          bundlesEgress: target === undefined || (await closureEgress(target)) !== undefined,
+        });
+        continue;
+      }
       const what = forbiddenModule(spec) ?? forbiddenModule(resolvedPackage(dep.path));
-      if (!what) continue;
-      const source = imports.find((ref) => ref.spec === spec);
-      findings.push(finding(parsed.file, source ? parsed.lineOf(source.start) : 1, what));
+      if (what) {
+        findings.push(finding(parsed.file, lineOfSpec(spec), what));
+        continue;
+      }
+      const reached = target === undefined ? undefined : await closureEgress(target);
+      if (reached) {
+        findings.push({
+          file: parsed.file,
+          line: lineOfSpec(spec),
+          rule: "extension-raw-egress",
+          message: `\`${pkg ?? spec}\` bundles its own network code (\`${reached.what}\` in ${displayPath(dir, reached.file)}:${reached.line}), which bypasses ctx.net, and the lint knows no ctx.net route for it. Call the service through ctx.net.fetch instead, or declare permissions.fullAccess.rawEgress with a purpose.`,
+        });
+      }
     }
     findings.push(...(await globalFindings(parsed, loader)));
   }
-  const unexempted = rawEgressDeclared
-    ? findings.filter(({ rule }) => rule !== "extension-raw-egress")
-    : findings;
-  // Several runtime uses can share a source line (e.g. a bundled CommonJS dependency).
+  findings.push(...new SdkRouting(modules.values()).check(sdkImports));
+  const unexempted =
+    declaration === "declared"
+      ? findings.filter(({ rule }) => rule !== "extension-raw-egress")
+      : findings;
+  if (
+    typeof declaration === "object" &&
+    unexempted.some(({ rule }) => rule === "extension-raw-egress")
+  ) {
+    unexempted.push({
+      file: entry,
+      line: 1,
+      rule: "extension-egress-manifest",
+      message: `Cannot read whether the default extension declares permissions.fullAccess.rawEgress (${declaration.unreadable}), so its raw egress findings count as undeclared. Export \`defineExtension({ … })\` as the default, directly or through a top-level const, with \`permissions\` and \`fullAccess\` written inline.`,
+    });
+  }
+  // Several runtime uses can share a source line.
   return [...new Map(unexempted.map((f) => [JSON.stringify(f), f])).values()];
 }
 

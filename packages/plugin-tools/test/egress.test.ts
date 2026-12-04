@@ -71,7 +71,6 @@ describe("extension egress", () => {
     "node:https",
     "node:net",
     "node:tls",
-    "openai",
     "undici",
     "ws",
     "node:child_process",
@@ -133,13 +132,27 @@ describe("extension egress", () => {
     expect(aliases).toHaveLength(2);
   });
 
-  it("follows runtime dependencies into the server bundle", async () => {
+  it("reports a dependency's bundled egress once, at the plugin's import", async () => {
+    const all = await findings("blocked");
+    expect(all).toContainEqual(
+      expect.objectContaining({
+        file: expect.stringContaining("blocked/src/index.ts"),
+        line: 8,
+        rule: "extension-raw-egress",
+        message: expect.stringMatching(
+          /`bundled-transport` bundles its own network code \(`fetch` in node_modules\/bundled-transport\/index\.mjs:1\)/,
+        ),
+      }),
+    );
+    expect(all.filter(({ file }) => file.includes("node_modules"))).toEqual([]);
+  });
+
+  it("reports the vendor SDK class itself when it is used as a value", async () => {
     expect(await findings("blocked")).toContainEqual(
       expect.objectContaining({
-        file: expect.stringContaining("node_modules/bundled-transport/index.mjs"),
-        line: 1,
-        rule: "extension-raw-egress",
-        message: expect.stringContaining("`fetch`"),
+        file: expect.stringContaining("blocked/src/index.ts"),
+        line: 17,
+        message: expect.stringContaining("`OpenAI` from openai is used as a value"),
       }),
     );
   });
@@ -148,8 +161,11 @@ describe("extension egress", () => {
     expect(await findings("blocked")).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          file: expect.stringContaining("bundled-transport/cjs.cjs"),
-          message: expect.stringContaining("`node:http`"),
+          file: expect.stringContaining("blocked/src/index.ts"),
+          line: npmAliasLine + 1,
+          message: expect.stringContaining(
+            "(`node:http` in node_modules/bundled-transport/cjs.cjs:1)",
+          ),
         }),
         expect.objectContaining({
           file: expect.stringContaining("blocked/src/index.ts"),
@@ -240,5 +256,299 @@ export default defineExtension({
       pluginChecks({ root, plugins: [join(root, "clean")] }).map((entry) => entry.name),
     ).toContain("Extension egress");
     expect(await findings("clean")).toEqual([]);
+  });
+});
+
+/** Fake vendor SDKs whose bundled code reaches raw transports, like the real ones do. */
+const VENDOR_PACKAGES: Record<string, Record<string, string>> = {
+  openai: {
+    "index.mjs": `export default OpenAI;
+class OpenAI {
+  constructor(o = {}) { this.fetch = o.fetch ?? globalThis.fetch; }
+}
+export { OpenAI as OpenAI };
+export class APIError extends Error {}
+export const toFile = async () => ({});`,
+  },
+  "@anthropic-ai/sdk": {
+    "index.mjs": `export default class Anthropic {
+  constructor(o = {}) { this.fetch = o.fetch ?? fetch; }
+  static APIError = class extends Error {};
+}`,
+  },
+  "@aws-sdk/client-s3": {
+    "index.mjs": `import { request } from "node:https";
+export class S3Client { constructor(o = {}) { this.handler = o.requestHandler ?? request; } }
+export class PutObjectCommand {}`,
+  },
+  "@smithy/node-http-handler": {
+    "index.mjs": `import https from "node:https";
+export class NodeHttpHandler { handle() { return https.request; } }`,
+  },
+  "@modelcontextprotocol/sdk": {
+    "package.json": JSON.stringify({ exports: { "./*": "./dist/*" } }),
+    "dist/client/streamableHttp.js": `export class StreamableHTTPClientTransport {
+  constructor(url, o = {}) { this.fetch = o.fetch ?? fetch; }
+}`,
+    "dist/client/sse.js": `export class SSEClientTransport {
+  constructor(url, o = {}) { this.fetch = o.fetch ?? fetch; }
+}`,
+    "dist/client/websocket.js": `export class WebSocketClientTransport {
+  constructor(url) { this.socket = new WebSocket(url); }
+}`,
+    "dist/client/index.js": "export class Client { connect(transport) { return transport; } }",
+  },
+  "@larksuiteoapi/node-sdk": {
+    "index.mjs": `export class Client { constructor(o = {}) { this.http = o.httpInstance ?? fetch; } }
+export class WSClient { start() { return new WebSocket("wss://example.invalid"); } }
+export class EventDispatcher {}`,
+  },
+  "node-fetch": { "index.mjs": "export default (url) => fetch(url);" },
+};
+
+const RAW_EGRESS =
+  'permissions: { fullAccess: { rawEgress: { purpose: { zh: "长连接", en: "Long connection" } } } },';
+
+/** A plugin of the given source files with every fake vendor SDK installed. */
+async function routedPlugin(name: string, files: Record<string, string>): Promise<string> {
+  const dir = join(root, "routing", name);
+  for (const [pkg, contents] of Object.entries(VENDOR_PACKAGES)) {
+    const base = join(dir, "node_modules", pkg);
+    const all = { "package.json": JSON.stringify({ main: "index.mjs" }), ...contents };
+    for (const [file, code] of Object.entries(all)) {
+      await mkdir(join(base, file, ".."), { recursive: true });
+      await writeFile(join(base, file), code);
+    }
+  }
+  for (const [file, code] of Object.entries(files)) {
+    await mkdir(join(dir, file, ".."), { recursive: true });
+    await writeFile(join(dir, file), code);
+  }
+  return dir;
+}
+
+async function routing(name: string, files: Record<string, string>) {
+  const dir = await routedPlugin(name, files);
+  const check = pluginChecks({ root, plugins: [dir], egressDirs: [dir] }).find(
+    (entry) => entry.name === "Extension egress",
+  );
+  return (await check?.run()) ?? [];
+}
+
+const extension = (body: string, permissions = "") => `
+export default defineExtension({
+  name: "routing",
+  version: "0.1.0",
+  ${permissions}
+  setup(ctx) {
+${body}
+  },
+});
+`;
+const SDK = 'import { configUrlFetch, defineExtension } from "@capybara-hq/plugin-sdk";\n';
+
+describe("extension egress: vendor SDKs routed through ctx.net", () => {
+  it.each([
+    ["the SDK fetch option set to ctx.net.fetch", "void new OpenAI({ fetch: ctx.net.fetch });"],
+    [
+      "a fetch adapter over ctx.net.fetch",
+      "void new Anthropic({ fetch: (url, init) => ctx.net.fetch(String(url), init) });",
+    ],
+    [
+      "configUrlFetch over ctx.net without platform",
+      'void new OpenAI({ fetch: configUrlFetch(ctx.net, { url: "https://api.example.invalid", orgId: "o" }) });',
+    ],
+    [
+      "an AWS requestHandler the plugin defines over ctx.net",
+      "void new S3Client({ region: 'x', ...(ctx ? { endpoint: 'y' } : {}), requestHandler: new NetHandler(ctx.net) });",
+    ],
+    [
+      "an MCP transport fetch",
+      'void new StreamableHTTPClientTransport(new URL("https://mcp.example.invalid"), { fetch: authed(ctx.net.fetch) });',
+    ],
+    [
+      "lark's httpInstance adapter",
+      "void new lark.Client({ appId: 'a', httpInstance: { request: (o) => ctx.net.fetch(o.url) } });",
+    ],
+  ])("accepts %s (the SDK's bundled transport is not reported)", async (label, body) => {
+    const actual = await routing(label, {
+      "src/index.ts": `${SDK}import OpenAI from "openai";
+import Anthropic from "@anthropic-ai/sdk";
+import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import * as lark from "@larksuiteoapi/node-sdk";
+class NetHandler { constructor(readonly net: { fetch: typeof fetch }) {} handle() { return this.net.fetch; } }
+const authed = (net: typeof fetch) => (url: string | URL, init?: RequestInit) => net(url, init);
+export const errors = (e: unknown) => e instanceof OpenAI.APIError || e instanceof Anthropic.APIError;
+export const command = () => new PutObjectCommand();
+export const client = () => new Client();
+export const dispatcher = () => new lark.EventDispatcher();
+${extension(body)}`,
+    });
+    expect(actual).toEqual([]);
+  });
+
+  it("follows the client options through a subclass and a factory in another file", async () => {
+    const files = (fetchOption: string) => ({
+      "src/client.ts": `import { OpenAI as Sdk } from "openai";
+class Isolated extends Sdk {
+  constructor(opts: { apiKey: string; fetch?: typeof fetch }) {
+    super({ ...opts, organization: null });
+  }
+}
+export function isolated(opts: { apiKey: string; fetch?: typeof fetch }) {
+  return new Isolated(opts);
+}`,
+      "src/index.ts": `${SDK}import { isolated } from "./client.js";
+${extension(`void isolated({ apiKey: "k"${fetchOption} });`)}`,
+    });
+    expect(await routing("pass-through-routed", files(", fetch: ctx.net.fetch"))).toEqual([]);
+    expect(await routing("pass-through-unrouted", files(""))).toEqual([
+      expect.objectContaining({
+        file: expect.stringContaining("pass-through-unrouted/src/index.ts"),
+        message: expect.stringContaining("constructed without a `fetch` option"),
+      }),
+    ]);
+  });
+
+  it.each([
+    [
+      "a client without its transport option",
+      'import OpenAI from "openai";',
+      'void new OpenAI({ apiKey: "k" });',
+      "`new OpenAI(…)` (openai) is constructed without a `fetch` option",
+    ],
+    [
+      "configUrlFetch with platform (the global fetch for the platform URL)",
+      'import OpenAI from "openai";',
+      'void new OpenAI({ fetch: configUrlFetch(ctx.net, { url: "u", platform: "u" }) });',
+      "Drop `platform`",
+    ],
+    [
+      "a transport from another package",
+      'import OpenAI from "openai";\nimport nodeFetch from "node-fetch";',
+      "void new OpenAI({ fetch: nodeFetch });",
+      "comes from `node-fetch`",
+    ],
+    [
+      "the global fetch as the transport",
+      'import Anthropic from "@anthropic-ai/sdk";',
+      "void new Anthropic({ fetch: globalThis.fetch });",
+      "`globalThis.fetch`",
+    ],
+    [
+      "options the lint cannot read",
+      'import Anthropic from "@anthropic-ai/sdk";',
+      "void new Anthropic(ctx.config as never);",
+      "Cannot tell whether `new Anthropic(…)` goes through ctx.net",
+    ],
+    [
+      "an AWS client without a requestHandler",
+      'import { S3Client } from "@aws-sdk/client-s3";',
+      'void new S3Client({ region: "x", ...(ctx ? { endpoint: "y" } : {}) });',
+      "without a `requestHandler` option",
+    ],
+    [
+      "an AWS requestHandler from the vendor's own HTTP stack",
+      'import { S3Client } from "@aws-sdk/client-s3";\nimport { NodeHttpHandler } from "@smithy/node-http-handler";',
+      "void new S3Client({ requestHandler: new NodeHttpHandler() });",
+      "comes from `@smithy/node-http-handler`",
+    ],
+    [
+      "an MCP transport without fetch",
+      'import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";',
+      'void new SSEClientTransport(new URL("https://mcp.example.invalid"));',
+      "`new SSEClientTransport(…)` (@modelcontextprotocol/sdk) is constructed without a `fetch` option",
+    ],
+    [
+      "an MCP WebSocket transport",
+      'import { WebSocketClientTransport } from "@modelcontextprotocol/sdk/client/websocket.js";',
+      'void new WebSocketClientTransport(new URL("wss://mcp.example.invalid"));',
+      "opens its own WebSocket",
+    ],
+    [
+      "a lark client without httpInstance",
+      'import * as lark from "@larksuiteoapi/node-sdk";',
+      'void new lark.Client({ appId: "a" });',
+      "without a `httpInstance` option",
+    ],
+    [
+      "lark's WebSocket long connection",
+      'import { WSClient } from "@larksuiteoapi/node-sdk";',
+      "void new WSClient().start();",
+      "opens its own WebSocket long connection",
+    ],
+    [
+      "a re-exported SDK",
+      'export { default as Sdk } from "openai";',
+      "void ctx;",
+      "not re-exports",
+    ],
+  ])("reports %s", async (label, imports, body, message) => {
+    expect(
+      await routing(label, { "src/index.ts": `${SDK}${imports}\n${extension(body)}` }),
+    ).toContainEqual(
+      expect.objectContaining({
+        rule: "extension-raw-egress",
+        message: expect.stringContaining(message),
+      }),
+    );
+  });
+
+  it("still reports raw egress in the plugin's own code next to a routed SDK", async () => {
+    const actual = await routing("own-code", {
+      "src/index.ts": `${SDK}import OpenAI from "openai";
+${extension('void new OpenAI({ fetch: ctx.net.fetch });\n    void fetch("https://example.invalid");')}`,
+    });
+    expect(actual).toEqual([
+      expect.objectContaining({ message: expect.stringContaining("`fetch` can bypass ctx.net") }),
+    ]);
+  });
+
+  it.each([
+    [
+      "a top-level const exported as default",
+      "const plugin = defineExtension",
+      "export default plugin;",
+    ],
+    [
+      "a top-level const exported as { plugin as default }",
+      "const plugin = defineExtension",
+      "export { plugin as default };",
+    ],
+  ])("reads a rawEgress declaration through %s", async (label, head, tail) => {
+    const source = (
+      permissions: string,
+    ) => `${SDK}import { WSClient } from "@larksuiteoapi/node-sdk";
+${head}({
+  name: "routing",
+  version: "0.1.0",
+  ${permissions}
+  setup() { void new WSClient().start(); },
+});
+export const version = plugin.version;
+${tail}
+`;
+    expect(await routing(`${label} declared`, { "src/index.ts": source(RAW_EGRESS) })).toEqual([]);
+    expect(await routing(`${label} undeclared`, { "src/index.ts": source("") })).toEqual([
+      expect.objectContaining({ message: expect.stringContaining("opens its own WebSocket") }),
+    ]);
+  });
+
+  it("says so when it cannot read the manifest, instead of treating raw egress as undeclared silently", async () => {
+    const actual = await routing("unreadable-manifest", {
+      "src/index.ts": `${SDK}import { WSClient } from "@larksuiteoapi/node-sdk";
+const build = () => defineExtension({ name: "routing", version: "0.1.0", ${RAW_EGRESS} setup() {} });
+void new WSClient().start();
+export default build();
+`,
+    });
+    expect(actual).toContainEqual(
+      expect.objectContaining({
+        rule: "extension-egress-manifest",
+        message: expect.stringContaining("Cannot read whether the default extension declares"),
+      }),
+    );
   });
 });
