@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { orgRoleTopic } from "../../src/invalidation/hints.js";
-import { type MeStreamAccessState, MeStreams } from "../../src/invalidation/me-stream.js";
+import {
+  ME_STREAM_MAX_BACKLOG_BYTES,
+  type MeStreamAccessState,
+  MeStreams,
+} from "../../src/invalidation/me-stream.js";
 import type { StreamHandle } from "../../src/runtime/stream.js";
 import { waitFor } from "../helpers/runs.js";
 
 /**
  * MeStreams without a database or Redis: the per-account cap (limit 1, a hot-lowered limit, the
- * account entry after the last close), a failed open superseding nothing, a stream superseded
- * before its headers, a recheck that throws, and a topic dropped and re-added delivering once.
+ * account entry after the last close), a failed open or a gone client superseding nothing, the cap
+ * counting from begin(), slow and broken clients, a recheck that throws, and a topic dropped and
+ * re-added delivering once.
  */
 
 type Handler = (m: unknown) => void;
@@ -49,23 +54,28 @@ function fakeBus() {
   return bus;
 }
 
-function output() {
+/** A recording output; `backlog` and `failWrites` simulate a slow or broken client. */
+function output(o: { backlog?: () => number; failWrites?: () => boolean } = {}) {
   const chunks: string[] = [];
   let ended = false;
+  let aborted = false;
   return {
     chunks,
     text: () => chunks.join(""),
     ended: () => ended,
+    aborted: () => aborted,
     out: {
       write: (c: string) => {
+        if (o.failWrites?.()) throw new Error("socket gone");
         chunks.push(c);
       },
-      backlog: () => 0,
+      backlog: o.backlog ?? (() => 0),
       end: () => {
         ended = true;
       },
       abort: () => {
         ended = true;
+        aborted = true;
       },
     },
   };
@@ -95,8 +105,8 @@ function setup(o: { max?: number; recheckMs?: number } = {}) {
   };
   const streams = new MeStreams(bus, access, config, { warn() {} });
   const params = { orgId: "o1", accountId: "a1", credential: async () => null };
-  const open = async () => {
-    const o = output();
+  const open = async (opts: Parameters<typeof output>[0] = {}) => {
+    const o = output(opts);
     const h = await streams.open(params, o.out);
     return { ...o, h };
   };
@@ -121,7 +131,8 @@ describe("MeStreams per-account cap", () => {
     }
     const last = all[9];
     expect(last?.ended()).toBe(false);
-    expect(t.bus.handlerCount("acct.a1")).toBe(1);
+    // the superseded streams' unsubscribes run after their close
+    await waitFor(async () => t.bus.handlerCount("acct.a1") === 1, 2_000, "one subscription left");
   });
 
   it("a limit lowered by hot config applies at the next open", async () => {
@@ -168,15 +179,60 @@ describe("MeStreams per-account cap", () => {
     expect(t.streams.size).toBe(1);
   });
 
-  it("a stream superseded before its headers gets the closed frame at begin()", async () => {
+  it("at limit 1, a client already gone (closed before begin) supersedes nothing", async () => {
+    const t = setup({ max: 1 });
+    const live = await t.open();
+    live.h.begin();
+    for (let i = 0; i < 5; i++) {
+      // what the controller does when the socket is gone before the headers: close, no begin
+      const gone = await t.open();
+      gone.h.close();
+    }
+    expect(live.ended()).toBe(false);
+    expect(live.text()).not.toContain(SUPERSEDED);
+    expect(t.streams.countOf("a1")).toBe(1);
+    expect(t.streams.size).toBe(1);
+  });
+
+  it("a stream counts against the cap only once it begins", async () => {
     const t = setup({ max: 1 });
     const early = await t.open();
     const next = await t.open();
     next.h.begin();
-    expect(early.chunks).toEqual([]);
+    expect(early.ended()).toBe(false);
+    expect(t.streams.countOf("a1")).toBe(1);
     early.h.begin();
-    expect(early.text()).toBe(`${SUPERSEDED}\n\n`);
-    expect(early.ended()).toBe(true);
+    expect(next.text()).toBe(`${SUPERSEDED}\n\n`);
+    expect(next.ended()).toBe(true);
+    expect(early.ended()).toBe(false);
+    expect(t.streams.countOf("a1")).toBe(1);
+  });
+});
+
+describe("MeStreams slow and broken clients", () => {
+  it("a backlog over ME_STREAM_MAX_BACKLOG_BYTES aborts the stream", async () => {
+    const t = setup();
+    let backlog = 0;
+    const s = await t.open({ backlog: () => backlog });
+    s.h.begin();
+    t.bus.publish("acct.a1", { kind: "inbox" });
+    expect(s.ended()).toBe(false);
+    backlog = ME_STREAM_MAX_BACKLOG_BYTES + 1;
+    t.bus.publish("acct.a1", { kind: "inbox" });
+    expect(s.aborted()).toBe(true);
+    expect(t.streams.size).toBe(0);
+    expect(t.streams.countOf("a1")).toBe(0);
+  });
+
+  it("a write that throws aborts the stream", async () => {
+    const t = setup();
+    let fail = false;
+    const s = await t.open({ failWrites: () => fail });
+    s.h.begin();
+    fail = true;
+    t.bus.publish("acct.a1", { kind: "inbox" });
+    expect(s.aborted()).toBe(true);
+    expect(t.streams.size).toBe(0);
   });
 });
 

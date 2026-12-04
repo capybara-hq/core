@@ -264,6 +264,26 @@ describe("me/stream: delivery and audience", () => {
     await anon.body?.cancel();
   });
 
+  it("a service token of the same org gets 403 and subscribes nothing", async () => {
+    const { orgId, owner } = await orgWithOwner();
+    const acctChannels = () => redis.pubsub("CHANNELS", "cap:kernel:acct.*");
+    await waitFor(
+      async () => (await acctChannels()).length === 0,
+      5_000,
+      "no account subscriptions left from other tests",
+    );
+    const { token } = await apiTokensFor(db).createService(orgId, {
+      name: "bot",
+      role: "admin",
+      createdBy: owner.id,
+    });
+    const res = await fetch(streamUrl(orgId), { headers: { authorization: `Bearer ${token}` } });
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe("forbidden");
+    expect(await acctChannels()).toEqual([]);
+    expect(k.app.get(MeStreams).size).toBe(0);
+  });
+
   it("forged query, headers and Last-Event-ID never reach the admin role topic", async () => {
     const { orgId } = await orgWithOwner();
     const member = await person("member");

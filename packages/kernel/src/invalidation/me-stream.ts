@@ -130,7 +130,13 @@ export class MeStreams {
     const v = await verdict(this.d, p);
     if ("code" in v) throw new ApiError(v.code, "Access denied");
     if (this.closing) return endedStream(out);
-    const conn = new MeConnection(this.d, p, out, () => this.forget(conn));
+    const conn = new MeConnection(
+      this.d,
+      p,
+      out,
+      () => this.admit(conn),
+      () => this.forget(conn),
+    );
     this.active.add(conn);
     try {
       await conn.apply(v.role, v.superAdmin, false);
@@ -142,8 +148,8 @@ export class MeStreams {
       conn.close();
       return endedStream(out);
     }
-    // counted only once it works: a failed open supersedes nothing
-    this.admit(conn);
+    // counted against the cap only at begin(), once its subscriptions work and its headers go out:
+    // a failed open, or a client already gone (never begun), supersedes nothing
     return conn;
   }
 
@@ -163,8 +169,8 @@ export class MeStreams {
   }
 
   /**
-   * Registers `conn` under its account, superseding the oldest streams over the cap (read now, so
-   * a lowered limit applies at the next open). The list is complete before any victim closes: a
+   * Registers `conn` under its account as it begins, superseding the oldest streams over the cap
+   * (read now, so a lowered limit applies at the next stream). The list is complete before any victim closes: a
    * victim's close finds itself already gone and never drops the account's entry.
    */
   private admit(conn: MeConnection): void {
@@ -195,8 +201,6 @@ class MeConnection implements StreamHandle {
   private closed = false;
   private begun = false;
   private rechecking = false;
-  /** The frame to send at `begin()` when the stream was closed before its headers went out. */
-  private finalFrame: string | undefined;
   private role: OrgRole | undefined;
   private superAdmin = false;
   /**
@@ -211,6 +215,8 @@ class MeConnection implements StreamHandle {
     private readonly d: MeStreamsDeps,
     private readonly p: MeStreamParams,
     private readonly out: SseOutput,
+    /** Counts the stream against the per-account cap; called by `begin()`. */
+    private readonly onBegin: () => void,
     private readonly onClosed: () => void,
   ) {}
 
@@ -289,9 +295,8 @@ class MeConnection implements StreamHandle {
 
   begin(): void {
     if (this.closed) {
-      // closed before the headers went out (superseded, shutdown): send its last frame and end
+      // closed before the headers went out (shutdown): end the empty stream
       try {
-        if (this.finalFrame !== undefined) this.out.write(this.finalFrame);
         this.out.end();
       } catch {
         // the connection is already gone
@@ -299,6 +304,7 @@ class MeConnection implements StreamHandle {
       return;
     }
     this.begun = true;
+    this.onBegin();
     const { sseHeartbeatMs, sseRecheckMs } = this.d.config.get().runtime;
     this.timers.push(
       setInterval(() => this.write(": ping\n\n"), sseHeartbeatMs),
@@ -321,8 +327,6 @@ class MeConnection implements StreamHandle {
       } catch {
         // the connection is already gone
       }
-    } else {
-      this.finalFrame = finalFrame;
     }
     this.onClosed();
   }
