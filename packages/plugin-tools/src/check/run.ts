@@ -14,6 +14,9 @@ import { checkPluginTestImports } from "./test-imports.js";
 import { checkThemes } from "./themes.js";
 import { checkToolDesign } from "./tool-design.js";
 
+// Plan 1.5a flips this once the official plugins have moved to brokered egress or full access.
+const ENFORCE_PLUGIN_EGRESS = false;
+
 /** What the plugin-scoped checks scan. */
 export interface PluginCheckScope {
   /**
@@ -65,7 +68,14 @@ export function pluginChecks(scope: PluginCheckScope): NamedCheck[] {
     },
     { name: "Extension state", run: () => checkPluginState(plugins) },
     { name: "Extension permissions", run: () => checkPluginPermissions(plugins) },
-    { name: "Extension egress", run: () => checkPluginEgress(scope.egressDirs ?? plugins) },
+    {
+      name: "Extension egress",
+      run: async () => {
+        const findings = await checkPluginEgress(scope.egressDirs ?? plugins);
+        if (scope.egressDirs !== undefined || ENFORCE_PLUGIN_EGRESS) return findings;
+        return findings.map((finding) => ({ ...finding, severity: "warning" as const }));
+      },
+    },
     { name: "Plugin pack", run: () => checkPluginPack(plugins) },
     { name: "Config forms", run: () => checkConfigForms(plugins) },
     { name: "Config classification", run: () => checkConfigClassification(plugins) },

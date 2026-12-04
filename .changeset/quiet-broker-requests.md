@@ -2,4 +2,4 @@
 "@capybara-hq/plugin-tools": patch
 ---
 
-Check extension server bundles for network calls that bypass the broker, including bundled dependencies, in capybara-plugin check.
+Warn in capybara-plugin check about extension server calls that bypass ctx.net, including calls in bundled dependencies.

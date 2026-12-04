@@ -13,3 +13,12 @@ export function injected(fetch: (url: string) => Promise<Response>) {
 
 // fetch("https://example.invalid") in documentation is allowed.
 export const example = 'import("node:net")';
+
+// biome-ignore lint/suspicious/noShadowRestrictedNames: This fixture exercises a shadowed global.
+export function localNames(globalThis: { fetch: () => void }, require: (name: string) => void) {
+  const { fetch } = globalThis;
+  const local = globalThis;
+  fetch();
+  local.fetch();
+  require(example);
+}

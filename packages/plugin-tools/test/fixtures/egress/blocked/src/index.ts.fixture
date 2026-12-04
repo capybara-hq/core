@@ -16,3 +16,23 @@ export function direct() {
   void import("node:child_process");
   return [http, https, net, tls, OpenAI, request];
 }
+
+export function alternate(moduleName: string) {
+  const { fetch: fromGlobal } = globalThis;
+  const g = globalThis;
+  void g.fetch;
+  void fromGlobal;
+  void global.fetch;
+  void new EventSource("https://example.invalid");
+  void process.getBuiltinModule("http");
+  void process.binding("tcp_wrap");
+  void require(moduleName);
+  void import(moduleName);
+  return [import("node:worker_threads"), import("node:module"), import("node:http2"), import("node:dgram")];
+}
+
+export function assignedAlias() {
+  let g;
+  g = globalThis;
+  return g["fetch"];
+}
