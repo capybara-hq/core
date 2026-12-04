@@ -591,8 +591,14 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
 
   it.each([
     ["/admin", "GET /api/v1/admin/overview", "OverviewPage", "7"],
-    ["/admin/accounts", "GET /api/v1/admin/accounts", "ListPage", "Alice"],
-    ["/admin/orgs", "GET /api/v1/admin/orgs", "ListPage", "Beta"],
+    [
+      "/admin/accounts",
+      "GET /api/v1/admin/accounts",
+      "ListPage",
+      "Alice",
+      en.admin.accounts.description,
+    ],
+    ["/admin/orgs", "GET /api/v1/admin/orgs", "ListPage", "Beta", en.admin.orgs.hint],
     [
       "/admin/settings",
       "GET /api/v1/admin/settings",
@@ -602,9 +608,14 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     ["/admin/models", "GET /api/v1/admin/models", "ListPage", en.models.admin.noProviders],
   ])(
     "%s: an empty cache shows the template's loading state, then the data",
-    async (path, held, name, text) => {
+    async (path, held, name, text, description?: string) => {
       const { release } = await renderHeld(path, held);
       await expectLoading(name, text);
+      if (description !== undefined) {
+        expect(screen.getByText(description).getAttribute("data-part")).toBe(
+          "page-header-description",
+        );
+      }
       await release();
       expect(await screen.findByText(text)).toBeTruthy();
       await vi.waitFor(() => expect(document.querySelector("[aria-busy='true']")).toBeNull());

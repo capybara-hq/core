@@ -89,6 +89,7 @@ function AdminOrgs({ initial }: { initial: PagedUrl<AdminOrgFilters> }) {
   const header = {
     path: [...scope, pw("orgs")],
     title: t("title"),
+    description: t("hint"),
     search: f.search,
     ...(count !== undefined ? { count } : {}),
   };
@@ -155,49 +156,25 @@ function AdminOrgs({ initial }: { initial: PagedUrl<AdminOrgFilters> }) {
   ];
 
   if (!ready || s === null || defaults === null) {
-    // The hint is static: it stays above the table's own loading state, as the loaded page draws
-    // them (the count waits for the answer).
-    return (
-      <ListPage header={header}>
-        <Stack gap={12}>
-          <Text variant="prose" tone="muted">
-            {t("hint")}
-          </Text>
-          <DataTable
-            label={t("title")}
-            columns={columns}
-            rows={[]}
-            rowKey={(o) => o.id}
-            state="loading"
-          />
-        </Stack>
-      </ListPage>
-    );
+    return <ListPage header={header} loading={{ table: { label: t("title"), columns } }} />;
   }
 
   return (
     <ListPage header={header}>
-      <Stack gap={12}>
-        {/* One paragraph: the admin console sets deployment-level limits; inside an org only its
-            admins act */}
-        <Text variant="prose" tone="muted">
-          {t("hint")}
-        </Text>
-        <DataTable
-          label={t("title")}
-          columns={columns}
-          rows={orgs.rows}
-          paging={orgs.paging}
-          rowKey={(o) => o.id}
-          state="ready"
-          empty={{ title: t("empty") }}
-          {...(orgs.filtered ? { noResults: { description: t("noMatch"), onClear: f.clear } } : {})}
-          rowMenu={(o) => [
-            { label: t("edit"), onSelect: () => setEditing(o) },
-            { label: t("internalEndpoints"), onSelect: () => setNetwork(o) },
-          ]}
-        />
-      </Stack>
+      <DataTable
+        label={t("title")}
+        columns={columns}
+        rows={orgs.rows}
+        paging={orgs.paging}
+        rowKey={(o) => o.id}
+        state="ready"
+        empty={{ title: t("empty") }}
+        {...(orgs.filtered ? { noResults: { description: t("noMatch"), onClear: f.clear } } : {})}
+        rowMenu={(o) => [
+          { label: t("edit"), onSelect: () => setEditing(o) },
+          { label: t("internalEndpoints"), onSelect: () => setNetwork(o) },
+        ]}
+      />
       {network !== null && <OrgNetworkSheet org={network} onClose={() => setNetwork(null)} />}
       {editing !== null && (
         <LimitsDialog
