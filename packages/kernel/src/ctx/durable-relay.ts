@@ -134,8 +134,9 @@ export class ExtensionEffectRelay {
           await this.ingest(plugin, login, ring, active);
           await this.cleanup(plugin, login, ring, active);
         });
-        await this.handoffHealth(schema, plugin, false);
+        if (!active.aborted) await this.handoffHealth(schema, plugin, false);
       } catch (error) {
+        if (active.aborted) continue;
         const failure = classifyEffectFailure(error);
         if (failure.code === "handoff_missing") {
           if (await this.handoffHealth(schema, plugin, true)) {
