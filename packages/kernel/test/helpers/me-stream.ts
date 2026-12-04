@@ -70,12 +70,22 @@ export async function expectHints(w: HintWatch, kinds: HintKind[]): Promise<void
   mark(w);
 }
 
+/** Checks the exact hints through a sentinel after all publishers for the step have finished. */
+export async function expectHintsWithSentinel(
+  k: Pick<TestKernel, "app">,
+  w: HintWatch,
+  kinds: HintKind[],
+  sentinel: HintKind,
+): Promise<void> {
+  await k.app.get(InvalidationHints).publish([acctTopic(w.accountId)], { kind: sentinel });
+  await expectHints(w, [...kinds, sentinel]);
+}
+
 /** Proves `w` got no hint since its mark: a `sentinel` on its own account topic arrives alone. */
-export async function expectNoHints(
+export function expectNoHints(
   k: Pick<TestKernel, "app">,
   w: HintWatch,
   sentinel: HintKind,
 ): Promise<void> {
-  await k.app.get(InvalidationHints).publish([acctTopic(w.accountId)], { kind: sentinel });
-  await expectHints(w, [sentinel]);
+  return expectHintsWithSentinel(k, w, [], sentinel);
 }
