@@ -407,7 +407,7 @@ async function bind(
         signal,
         toolCall,
         receivedAt,
-        grantChecked: grant.checked,
+        grantChecked: grant.checked === true,
       };
       return (await lanes.invoke(id, args, scope)) as T;
     } finally {
