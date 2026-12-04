@@ -1,5 +1,20 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.145
+
+### Patch Changes
+
+- eeb00ef: The admin agent detail lists its connectors, pending connectors and sub-agents as compact one-line
+  rows: the connector's icon (else its initial), its name linking to the connector's admin detail,
+  its slug, and its state, with 停用 and 待配置 in the warn tone. The admin agent read returns each
+  connector's `setup` and `icon`. ItemList plain rows take a mono `code` and a `warn` status tone.
+- 1db2fa6: Official marketplace installs imported before the kernel recorded publisher proofs are no longer
+  refused for good after upgrading across rc.165: a worker job verifies the npm publish and workflow
+  attestations of the installed revision against the bundled trust root and recorded integrity and
+  records the proof, so the revision is admitted to the trusted tier on the next convergence. A
+  revision that cannot be verified stays refused with "Publisher proof missing for this revision;
+  upgrade it from the official marketplace".
+
 ## 0.1.0-rc.144
 
 ### Minor Changes
