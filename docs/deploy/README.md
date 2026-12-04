@@ -826,9 +826,9 @@ runtime for amd64 and arm64 at the same version as the serving images. Use the r
 Compose file. Configure the Engine with cgroup v2, the built-in seccomp profile, and either user
 namespace remapping or rootless Docker with systemd.
 
-The first publish of the runtime GHCR package requires the existing manual Release workflow on
-main. Make that package public and grant the core repository Actions write access, just as for
-the serving images. Later release runs publish it automatically.
+The Release workflow normally publishes missing runtime tags automatically. If GHCR denies
+the initial package lookup, run the Release workflow on `main` with `dry_run: false`. Ensure
+the package is public and grants the core repository Actions write access.
 
 With the operator's separate Engine access, pull the release image onto the dedicated Engine by
 the reviewed manifest digest and inspect the local image ID for that Engine's architecture.
@@ -1266,8 +1266,9 @@ The integration and container tests apply the same owner migration to disposable
 and use the restricted runtime login. Set `CAPYBARA_TEST_RLS=off` for the control run of
 those test projects.
 
-The collab, memory, todo and device-local plugin policies stay dark until their two-org
-enforce tests pass. Device-local also needs the first-hello organization binding fix.
+The Collab, Memory, Todo and Device Local plugin policies stay dark until their two-org
+enforce tests pass. Keep Device Local trusted and its policies dark until a release ships the
+[authenticated first-hello org binding fix](https://github.com/capybara-hq/plugins/pull/394).
 
 ## Rotating the master key
 
