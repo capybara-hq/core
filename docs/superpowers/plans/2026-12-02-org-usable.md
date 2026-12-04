@@ -100,18 +100,20 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
   the same 1,000-org fixture, the median was 1,129 ms with 500 items and 1,110 ms with
   20 items.
 
-### A4. Convert and cut over in SQL
+### A4. Contract the retired schema
 
-- [ ] Use the next free migration number. Drop `extension_org_configs.enabled` after the A2
-  conversion and drop `plugin_scope_sync_failures` after the A3 conversion. Preserve
-  config, credentials and state outside the scope change. Justify destructive statements with the migration exemption comments.
-- [ ] Confirm the A3 admin count bound and benchmark results before cutover.
+- [x] Migration 0232 drops `extension_org_configs.enabled` after the A2 conversion and drops
+  `plugin_scope_sync_failures` after the A3 conversion. Refuse legacy writes at or after the
+  relevant cutover, ownership rows, or old outbox work in the contract transaction. Keep
+  active config, credentials, and effect state. Justify both drops with migration exemption comments.
+- [x] Confirm the A3 admin count bound and benchmark results before cutover. The maintainer
+  accepted the roughly 1.15 s authenticated count at 1,000 orgs and 20 names per page.
 - [ ] Exercise inherited and fresh fixtures for interrupted effects, failure, and retained
   ownership. Run schema drift, migration and org-filter checks.
-- [ ] Document the cutover in the release instructions. Stop all kernel roles and writers,
-  take a full `pg_dump`, and migrate the existing database with `CAPYBARA_DB__MIGRATION_URL`
-  pointing to `capybara_owner`. Start the new roles with `capybara_runtime` and the existing
-  `cap_ext_*` identities under `db.rls=enforce`. Roll back with the dump and previous images.
+- [x] Release A3 in rc.166 and hold the A4 draft until that release. Ship A4 in rc.167.
+  Document the rolling upgrade from rc.166 and the earlier stopped-role cutover with a
+  full dump for deployments skipping rc.166. Split-role deployments use the migration
+  owner and retain their serving logins. Single-login deployments retain their login.
 
 ## B. Plugins management and requests where members use capabilities
 
