@@ -2,6 +2,9 @@
   "admin": {
     "role": "Enterprise admin",
     "catalog": "Install plugins from the enterprise catalog.",
-    "ok": "Super admin and the platform catalog"
+    "ok": "Super admin and the platform catalog",
+    "platformAdmin": "Ask the super admin.",
+    "systemAdmin": "Super admin",
+    "shortAdmin": "Super admin settings"
   }
 }

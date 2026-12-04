@@ -182,14 +182,15 @@ function visibleText(message: string): string {
 
 /**
  * Words the Chinese UI does not use (spec 2026-11-05 §13.4, §13.4c): 企业 (the deployment layer is
- * 平台, its admin 超级管理员, a non-official marketplace 自定义市场源), and the Latin word "agent"
+ * 平台, its admin 超级管理员, never 平台管理员 / 系统管理员 / 超管, a non-official marketplace
+ * 自定义市场源), and the Latin word "agent"
  * (智能体; names in `{placeholders}` are not text).
  */
 const ZH_BANNED: { rule: string; pattern: RegExp; fix: string }[] = [
   {
     rule: "i18n-zh-enterprise",
-    pattern: /企业/,
-    fix: "the Chinese UI has no 企业: write 超级管理员 for the admin, 平台 for the deployment layer, 自定义市场源 for a non-official marketplace",
+    pattern: /企业|平台管理员|系统管理员|超管/,
+    fix: "the Chinese UI has no 企业 and one name for the deployment's admin: write 超级管理员 (never 平台管理员, 系统管理员 or 超管), 平台 for the deployment layer, 自定义市场源 for a non-official marketplace",
   },
   {
     rule: "i18n-zh-agent",
@@ -381,7 +382,7 @@ function load(file: string): Loaded {
  * A message in either file that is not valid ICU MessageFormat -> `i18n-invalid-message`; a
  * title / label / button message ending with a period -> `i18n-label-period`; "..." in a message ->
  * `i18n-ellipsis`; a half-width ? ! : ; right after a CJK character in zh -> `i18n-cjk-halfwidth`;
- * 企业 in the text of a zh message -> `i18n-zh-enterprise`; the Latin word agent (or agents) in
+ * 企业, 平台管理员, 系统管理员 or 超管 in the text of a zh message -> `i18n-zh-enterprise`; the Latin word agent (or agents) in
  * the text of a zh message, placeholders excluded -> `i18n-zh-agent`; the literal "Capybara" in
  * the text of either file, outside {@link PRODUCT_NAME_ALLOWED} -> `i18n-product-name`.
  */
