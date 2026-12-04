@@ -6197,7 +6197,7 @@
       },
       "deployment": {
         "title": "Deployment extensions",
-        "description": "Extensions without a single plugin of their own: declared in the deployment configuration, or supplied by several plugins. Their deployment status, permissions and configuration are managed on their own pages.",
+        "description": "Extensions without a single plugin of their own: declared in the startup configuration, or supplied by several plugins. Their deployment status, permissions and configuration are managed on their own pages.",
         "subtitle": "Deployment extension",
         "shared": "Supplied by {n} plugins",
         "lockedLabel": "{name} always runs",
@@ -6800,7 +6800,7 @@
     },
     "deployment": {
       "title": "Deployment extensions",
-      "description": "Extensions the deployment provides without a single plugin of their own: declared in its configuration, or shipped by several plugins.",
+      "description": "Extensions the deployment provides without a single plugin of their own: declared in its startup configuration, or shipped by several plugins.",
       "subtitle": "Deployment extension"
     },
     "arrangementPointer": "Replacing, showing, hiding and ordering extension UI is set on the organization's Appearance settings.",

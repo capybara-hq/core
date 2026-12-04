@@ -81,7 +81,7 @@ import NotFound from "../../not-found";
  * opens the one wizard; a refusal is the list's fail callout) and Confirm permissions. A warn
  * callout names the extensions that need attention (one: a link to it), and the capability filter
  * narrows both tables to the plugins whose extension provides it. Under the table, the Deployment
- * extensions (extensions without a single canonical plugin: declared in the deployment's config,
+ * extensions (extensions without a single canonical plugin: declared in the startup config,
  * or shipped by several plugins), each opening its own page (`/admin/plugins/extensions/<name>`);
  * a locked one says why. The head (shared by the three tabs) holds Upload plugin package; the
  * search narrows by name. From the query cache (the layout prefetched the items, the extensions

@@ -591,7 +591,17 @@ function PluginDetail({
                     })}
                   </Text>
                   <Text>
-                    <Link href={adminExtensionHref(enabledExtension)}>
+                    <Link
+                      href={adminExtensionHref(enabledExtension)}
+                      // This plugin's own extension is managed on this page: close the dialog and
+                      // open its Extension tab; another plugin's goes on to that page
+                      onClick={(e) => {
+                        setConfirm(false);
+                        if (enabledExtension.canonicalItemId !== item.id) return;
+                        e.preventDefault();
+                        guard.attempt(() => setTab("extension"));
+                      }}
+                    >
                       {t("detail.deleteConfirm.openExtension")}
                     </Link>
                   </Text>

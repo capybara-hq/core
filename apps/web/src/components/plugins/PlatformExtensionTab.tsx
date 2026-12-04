@@ -91,8 +91,8 @@ const PENDING_STATUS: Partial<
  *
  * - **Deployment status**: the design switch says whether the platform runs the extension (the
  *   desired state; enabling and disabling stay the `/api/v1/admin/extensions/:name` actions, and turning
- *   it off asks first with the drain time limit). Built-in, required and config-declared
- *   extensions keep a disabled switch and say why. The lines under it say the running state, a
+ *   it off asks first with the drain time limit). Required and config-declared extensions
+ *   keep a disabled switch and say why (a built-in one that is not required switches as usual). The lines under it say the running state, a
  *   single-provider block or conflict (linking to the other extension), a package that cannot be
  *   read, converging replicas (with Refresh) and each failed replica (the raw text one click away);
  *   Upgrade opens the import page and Uninstall (only while disabled) is confirmed by typing the

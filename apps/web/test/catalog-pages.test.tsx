@@ -3976,6 +3976,30 @@ describe("/admin/plugins and marketplace entries", () => {
       },
     );
 
+    it("the plugin's own extension: the link closes the dialog and opens this page's Extension tab", async () => {
+      params.current = { itemId: ID };
+      const d = en.catalog.admin.detail;
+      const own = { ...extension("enabled"), canonicalItemId: ID, sourceItemIds: [ID] };
+      stubApi({
+        [`GET /api/v1/admin/catalog/items/${ID}`]: sandboxItem,
+        "GET /api/v1/admin/marketplaces": () => json(200, SOURCES),
+        "GET /api/v1/admin/extensions/sandbox-docker": () => json(200, own),
+        "GET /api/v1/admin/extensions": () => json(200, { extensions: [own], drainSeconds: 30 }),
+        "GET /api/v1/admin/extensions/sandbox-docker/guides": () => json(200, { guides: [] }),
+        "GET /api/v1/admin/extensions/counts/orgs": () => json(200, { counts: [] }),
+      });
+      await renderRouteWithCache(adminItemPath(), lastStubRoutes(), { locale: "en" });
+      const { user, dialog } = await openDelete("en");
+      const link = within(dialog).getByRole("link", { name: d.deleteConfirm.openExtension });
+      expect(link.getAttribute("href")).toBe(`/admin/plugins/${ID}?tab=extension`);
+      await user.click(link);
+      await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(
+        screen.getByRole("tab", { name: d.tabs.extension }).getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(router.push).not.toHaveBeenCalled();
+    });
+
     it("disabled here but enabled meanwhile: the 409 shows the named message in the dialog", async () => {
       params.current = { itemId: ID };
       const d = zh.catalog.admin.detail;

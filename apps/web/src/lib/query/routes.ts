@@ -288,10 +288,6 @@ async function prefetchOverrides(qc: QueryClient, orgId: string, ext: OrgExtensi
 }
 
 /**
- * Every `page.tsx` under `app/(app)` and `app/(auth)`, one entry each (a test walks the app dir).
- * Patterns are string literals: the query checks read them statically.
- */
-/**
  * What the platform Extension tab reads besides the extensions and the configuration: the
  * extension's org counts (its running state), the login methods for an identity source, its
  * platform setup guides with each guide's cached check states, and for client code the settings
@@ -329,6 +325,10 @@ async function prefetchPlatformExtensionTab(
   ]);
 }
 
+/**
+ * Every `page.tsx` under `app/(app)` and `app/(auth)`, one entry each (a test walks the app dir).
+ * Patterns are string literals: the query checks read them statically.
+ */
 const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/account/connections",
