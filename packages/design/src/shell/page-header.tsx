@@ -30,7 +30,11 @@ type HeaderButton = {
 
 /** A button (onSelect) or a link (href), never both; a `more-horizontal` menu is its own kind. */
 export type HeaderAction =
-  | (HeaderButton & { onSelect?(): void; href?: undefined })
+  | (Omit<HeaderButton, "variant"> & {
+      variant: HeaderButton["variant"] | "danger";
+      onSelect?(): void;
+      href?: undefined;
+    })
   | (HeaderButton & { href: string; onSelect?: undefined })
   | { menu: MenuItem[]; label: string };
 
@@ -277,6 +281,7 @@ export function PageHeader(p: PageHeaderProps) {
       folded.push({
         label: a.label,
         onSelect: () => a.onSelect?.(),
+        ...(a.variant === "danger" ? { danger: true } : {}),
         ...(a.loading || a.disabled ? { disabled: true } : {}),
       });
     }

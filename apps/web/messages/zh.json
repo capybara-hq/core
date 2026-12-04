@@ -6917,6 +6917,16 @@
           "endpoint": "服务端点",
           "tools": "工具"
         },
+        "toolsTable": {
+          "search": "搜索工具名或标识",
+          "name": "工具名",
+          "identifier": "标识",
+          "status": "状态",
+          "policy": "默认策略",
+          "allStatuses": "全部状态",
+          "allPolicies": "全部策略",
+          "noMatch": "没有符合筛选条件的工具"
+        },
         "endpointEmpty": "没有服务端点",
         "toolsNone": "该连接器没有工具",
         "toolStatus": {
@@ -6983,7 +6993,6 @@
           "fallback": "兜底模型",
           "effort": "推理强度",
           "from": "来自模板",
-          "skillsOff": "关闭的技能",
           "versions": "版本数",
           "updated": "更新于",
           "created": "创建于"
@@ -6998,6 +7007,11 @@
           "subagents": "子智能体",
           "pending": "待绑定的连接器"
         },
+        "skillsOff": "关闭的技能 · {count}",
+        "showMoreSkills": "展开其余 {count} 个技能",
+        "showFewerSkills": "收起技能",
+        "showInstructions": "展开完整指令",
+        "hideInstructions": "收起指令",
         "instructionsEmpty": "没有指令",
         "quickActionsEmpty": "没有快捷操作",
         "skillsNone": "没有技能",

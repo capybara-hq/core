@@ -396,15 +396,12 @@ describe("/admin/agents/[id]", () => {
     expect(screen.getByText(A.needsReassignment)).toBeTruthy();
     expect(screen.getByText(A.visibility.private)).toBeTruthy();
     expect(screen.getByText("research-kit")).toBeTruthy();
-    expect(screen.getByText(A.detail.facts.skillsOff)).toBeTruthy();
-    expect(zh.adminItems.agents.detail.facts.skillsOff).toBe("关闭的技能");
-    // the skills and connectors by name: a scope word, a status word
-    const skills = screen.getByRole("list", { name: A.detail.sections.skills });
-    const skillRows = within(skills).getAllByRole("listitem");
-    expect(skillRows.map((r) => r.textContent)).toEqual([
-      `my-notes${A.detail.skillScope.agent}`,
-      `web-research${A.detail.skillScope.org}`,
-    ]);
+    const skills = screen.getByRole("region", { name: A.detail.sections.skills });
+    expect(within(skills).getByText("Closed skills · 2")).toBeTruthy();
+    expect(within(skills).getByRole("heading", { name: A.detail.skillScope.org })).toBeTruthy();
+    expect(within(skills).getByRole("heading", { name: A.detail.skillScope.agent })).toBeTruthy();
+    expect(within(skills).getByText("my-notes")).toBeTruthy();
+    expect(within(skills).getByText("web-research")).toBeTruthy();
     const connectors = screen.getByRole("list", { name: A.detail.sections.connectors });
     const connectorText = within(connectors)
       .getAllByRole("listitem")
@@ -419,7 +416,7 @@ describe("/admin/agents/[id]", () => {
     expect(within(connectors).queryByText("GitHub")).toBeNull();
     expect(screen.getByText("writer")).toBeTruthy();
     expect(screen.getByRole("button", { name: A.actions.transfer })).toBeTruthy();
-    expect(screen.getByRole("button", { name: A.actions.delete })).toBeTruthy();
+    expect(screen.getByRole("button", { name: A.actions.delete }).dataset.variant).toBe("danger");
     // the path links back to the list
     expect(screen.getByRole("link", { name: en.path.admin.agents }).getAttribute("href")).toBe(
       "/admin/agents",
@@ -427,6 +424,38 @@ describe("/admin/agents/[id]", () => {
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     // an agent's owner is its 所有者 in zh (maintainer decision V, messages-parity.test.ts)
     expect(zh.adminItems.agents.actions).toEqual({ transfer: "转移所有者", delete: "删除" });
+  });
+
+  it("folds long instructions and more than eight skills and uses one-line empty states", async () => {
+    const instructions = Array.from({ length: 9 }, (_, i) => `Instruction ${i + 1}`).join("\n");
+    const skills = Array.from({ length: 17 }, (_, i) => ({
+      id: `skill-${i}`,
+      name: `Skill ${i + 1}`,
+      scope: i < 14 ? "org" : "agent",
+    }));
+    await open("/admin/agents/ag1", {
+      [`GET ${LIST}/ag1`]: () =>
+        json(200, {
+          agent: {
+            ...DETAIL,
+            profile: { ...DETAIL.profile, quickActions: [] },
+            definition: { ...DETAIL.definition, instructions, subagents: undefined },
+            skills,
+          },
+        }),
+    });
+    const user = userEvent.setup();
+    expect(screen.queryByText("Skill 9")).toBeNull();
+    expect(screen.getByText("Skill 8")).toBeTruthy();
+    expect(screen.queryByText(/Instruction 9/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show 9 more skills" }));
+    await user.click(screen.getByRole("button", { name: "Show full instructions" }));
+    expect(screen.getByText("Skill 17")).toBeTruthy();
+    expect(screen.getByText(/Instruction 9/)).toBeTruthy();
+    for (const message of [A.detail.quickActionsEmpty, A.detail.subagentsNone]) {
+      expect(screen.getByText(message).dataset.part).toBe("content-section-empty");
+    }
+    expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 
   it("a missing agent is the not-found state", async () => {

@@ -245,6 +245,11 @@
   line-height: 14px;
   font-variant-numeric: tabular-nums;
 }
+.cb-badge[data-wrap="true"] {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .cb-badge[data-tone="accent"] {
   border-color: var(--cb-accent);
   color: var(--cb-accent);

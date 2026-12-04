@@ -3,27 +3,34 @@
 import {
   Button,
   CodeBlock,
+  type Column,
+  CompactFilters,
+  ContentSection,
+  DataTable,
   DateTime,
   DetailPage,
   Dialog,
-  FormSection,
-  ItemList,
-  ItemListItem,
+  Icon,
+  Input,
   KeyValue,
   PersonName,
+  Select,
   Stack,
   StatusMark,
   Text,
   useToast,
+  WideFilters,
 } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { ErrorFrame } from "../../../../../components/ErrorFrame";
 import { FormError } from "../../../../../components/form-error";
 import { NoAccess } from "../../../../../components/NoAccess";
+import { ClearFilters, usePagedSearch } from "../../../../../components/paged-table";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
-import { useRouter } from "../../../../../i18n/navigation";
+import { useRouter, useSearchParams } from "../../../../../i18n/navigation";
 import type { AdminConnectorDetail } from "../../../../../lib/admin-items";
+import { useClientPaging } from "../../../../../lib/client-paging";
 import { adminConnectorQuery } from "../../../../../lib/query/admin-items";
 import {
   useDeleteConnector,
@@ -104,15 +111,13 @@ function AdminConnector({ connector }: { connector: AdminConnectorDetail }) {
                   status: connector.status === "active" ? "disabled" : "active",
                 }),
             },
-            { label: t("actions.delete"), variant: "default", onSelect: () => setDeleting(true) },
+            { label: t("actions.delete"), variant: "danger", onSelect: () => setDeleting(true) },
           ],
         }}
         facts={<ConnectorFacts connector={connector} />}
       >
-        <Stack gap={16}>
-          {setStatus.error && <FormError message={errorMessage(setStatus.error)} />}
-          <ConnectorSections connector={connector} />
-        </Stack>
+        {setStatus.error && <FormError message={errorMessage(setStatus.error)} />}
+        <ConnectorSections connector={connector} />
       </DetailPage>
       {deleting && <DeleteDialog connector={connector} onClose={() => setDeleting(false)} />}
     </>
@@ -191,31 +196,175 @@ function ConnectorSections({ connector }: { connector: AdminConnectorDetail }) {
     endpoint === undefined ||
     (typeof endpoint === "object" && Object.keys(endpoint).length === 0);
   return (
-    <Stack gap={16}>
-      <FormSection id="endpoint" title={t("sections.endpoint")}>
-        {empty ? (
-          <Text tone="faint">{t("endpointEmpty")}</Text>
-        ) : (
-          <CodeBlock language="json" text={JSON.stringify(endpoint, null, 2)} />
-        )}
-      </FormSection>
-      <FormSection id="tools" title={t("sections.tools")} flush>
-        <ItemList label={t("sections.tools")} inset="flush" empty={t("toolsNone")}>
-          {connector.tools.map((x) => (
-            <ItemListItem
-              key={x.name}
-              title={x.title ?? x.name}
-              {...(x.title !== null && x.title !== x.name ? { code: x.name } : {})}
-              marks={
-                <Text tone="muted">
-                  {t(`toolStatus.${x.status}`)} · {t(`policy.${x.defaultPolicy}`)}
-                </Text>
-              }
-            />
-          ))}
-        </ItemList>
-      </FormSection>
-    </Stack>
+    <>
+      <ContentSection
+        title={t("sections.endpoint")}
+        {...(empty ? { empty: t("endpointEmpty") } : {})}
+      >
+        {!empty && <CodeBlock language="json" text={JSON.stringify(endpoint, null, 2)} />}
+      </ContentSection>
+      <ConnectorTools tools={connector.tools} />
+    </>
+  );
+}
+
+type Tool = AdminConnectorDetail["tools"][number];
+
+const TOOL_STATUS = {
+  enabled: "success",
+  disabled: "cancelled",
+  pending_review: "waiting",
+} as const;
+const POLICY_STATUS = { allow: "success", ask: "waiting", deny: "failed" } as const;
+const BLANK_FILTERS = { q: "", status: "", defaultPolicy: "" };
+
+function readChoice<T extends string>(choices: Record<T, string>, raw: string | null): T | "" {
+  return raw !== null && Object.hasOwn(choices, raw) ? (raw as T) : "";
+}
+
+function ConnectorTools({ tools }: { tools: Tool[] }) {
+  const t = useTranslations("adminItems.connectors.detail");
+  const query = useSearchParams().toString();
+  const [current, setCurrent] = useState(query);
+  const [seen, setSeen] = useState(query);
+  if (seen !== query) {
+    setSeen(query);
+    setCurrent(query);
+  }
+  const params = new URLSearchParams(current);
+  const filters = {
+    q: params.get("q") ?? "",
+    status: readChoice(TOOL_STATUS, params.get("status")),
+    defaultPolicy: readChoice(POLICY_STATUS, params.get("defaultPolicy")),
+  };
+  const f = usePagedSearch<{ q: string; status: string; defaultPolicy: string }>(
+    {
+      filters,
+      setFilters(next) {
+        const url = new URL(window.location.href);
+        for (const [key, value] of Object.entries(next)) {
+          if (value === "") url.searchParams.delete(key);
+          else url.searchParams.set(key, value);
+        }
+        url.searchParams.delete("page");
+        window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+        setCurrent(url.searchParams.toString());
+      },
+    },
+    BLANK_FILTERS,
+    t("toolsTable.search"),
+  );
+  const q = filters.q.trim().toLowerCase();
+  const shown = tools.filter(
+    (tool) =>
+      (!filters.status || tool.status === filters.status) &&
+      (!filters.defaultPolicy || tool.defaultPolicy === filters.defaultPolicy) &&
+      (tool.name.toLowerCase().includes(q) || tool.title?.toLowerCase().includes(q)),
+  );
+  const status = t("toolsTable.status");
+  const policy = t("toolsTable.policy");
+  const filterControls = (
+    <>
+      <Select
+        aria-label={status}
+        value={filters.status}
+        onChange={(e) => f.set({ status: e.target.value })}
+        options={[
+          { value: "", label: `${status} · ${t("toolsTable.allStatuses")}` },
+          ...Object.keys(TOOL_STATUS).map((value) => ({
+            value,
+            label: `${status} · ${t(`toolStatus.${value as Tool["status"]}`)}`,
+          })),
+        ]}
+      />
+      <Select
+        aria-label={policy}
+        value={filters.defaultPolicy}
+        onChange={(e) => f.set({ defaultPolicy: e.target.value })}
+        options={[
+          { value: "", label: `${policy} · ${t("toolsTable.allPolicies")}` },
+          ...Object.keys(POLICY_STATUS).map((value) => ({
+            value,
+            label: `${policy} · ${t(`policy.${value as Tool["defaultPolicy"]}`)}`,
+          })),
+        ]}
+      />
+      <ClearFilters show={f.any} onClear={f.clear} />
+    </>
+  );
+  return (
+    <ContentSection
+      title={t("sections.tools")}
+      count={tools.length}
+      {...(tools.length === 0 ? { empty: t("toolsNone") } : {})}
+    >
+      <Stack direction="row" align="center" wrap>
+        <Input
+          type="search"
+          aria-label={f.search.label}
+          placeholder={f.search.label}
+          prefix={<Icon name="search" size={14} />}
+          value={f.search.value}
+          onChange={(e) => f.search.onChange(e.target.value)}
+        />
+        <WideFilters filters={filterControls} />
+        <CompactFilters
+          inline
+          filters={filterControls}
+          count={Number(filters.status !== "") + Number(filters.defaultPolicy !== "")}
+        />
+      </Stack>
+      <ToolTable key={JSON.stringify(filters)} tools={shown} onClear={f.clear} />
+    </ContentSection>
+  );
+}
+
+function ToolTable({ tools, onClear }: { tools: Tool[]; onClear(): void }) {
+  const t = useTranslations("adminItems.connectors.detail");
+  const paged = useClientPaging(tools);
+  const columns: Column<Tool>[] = [
+    {
+      key: "title",
+      header: t("toolsTable.name"),
+      cell: (tool) => tool.title ?? tool.name,
+      compact: "title",
+    },
+    {
+      key: "name",
+      header: t("toolsTable.identifier"),
+      cell: (tool) => tool.name,
+      compact: "subtitle",
+      tone: "muted",
+    },
+    {
+      key: "status",
+      header: t("toolsTable.status"),
+      cell: (tool) => (
+        <StatusMark status={TOOL_STATUS[tool.status]} label={t(`toolStatus.${tool.status}`)} />
+      ),
+      compact: "meta",
+    },
+    {
+      key: "policy",
+      header: t("toolsTable.policy"),
+      cell: (tool) => (
+        <StatusMark
+          status={POLICY_STATUS[tool.defaultPolicy]}
+          label={t(`policy.${tool.defaultPolicy}`)}
+        />
+      ),
+      compact: "meta",
+    },
+  ];
+  return (
+    <DataTable
+      label={t("sections.tools")}
+      rowKey={(tool) => tool.name}
+      columns={columns}
+      rows={paged.rows}
+      paging={paged.paging}
+      noResults={{ description: t("toolsTable.noMatch"), onClear }}
+    />
   );
 }
 

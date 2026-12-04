@@ -2,12 +2,13 @@
 // org's connectors with the org / status filters and the name search, the read-only detail with
 // 停用 / 启用 and 删除, and the mutations' cache invalidation.
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { ADMIN_PAGES } from "../src/components/admin-nav";
+import { SEARCH_DEBOUNCE_MS } from "../src/components/paged-table";
 import { activeAdminOf } from "../src/components/shell/nav";
 import { APP_PAGES } from "../src/components/shell/path";
 import { adminConnectorsQuery } from "../src/lib/query/admin-items";
@@ -348,9 +349,10 @@ describe("/admin/connectors/[id]", () => {
     expect(body).toContain("https://jira.example.test/mcp");
     expect(body).toContain("abc123");
     // the tools: title or name, status and policy
-    const tools = screen.getByRole("list", { name: C.detail.sections.tools });
+    const tools = screen.getByRole("table", { name: C.detail.sections.tools });
     const text = within(tools)
-      .getAllByRole("listitem")
+      .getAllByRole("row")
+      .slice(1)
       .map((r) => r.textContent ?? "");
     expect(text[0]).toContain("Search issues");
     expect(text[0]).toContain(C.detail.toolStatus.enabled);
@@ -378,6 +380,71 @@ describe("/admin/connectors/[id]", () => {
       enable: "启用",
       delete: "删除",
     });
+  });
+
+  it("loads a shared page and filters by tool name, identifier, status and policy", async () => {
+    const tools = Array.from({ length: 44 }, (_, i) => ({
+      name: `identifier_${i + 1}`,
+      title: `Tool ${i + 1}`,
+      status: i === 43 ? "disabled" : "enabled",
+      defaultPolicy: i < 22 ? "allow" : "ask",
+    }));
+    await open("/admin/connectors/c1?page=2&defaultPolicy=ask", {
+      [`GET ${LIST}/c1`]: () => json(200, { connector: { ...DETAIL, tools } }),
+    });
+    const table = await screen.findByRole("table", { name: C.detail.sections.tools });
+    expect(within(table).getAllByRole("row")).toHaveLength(3);
+    expect(within(table).getByText("Tool 44")).toBeTruthy();
+    expect(within(table).queryByText("Tool 23")).toBeNull();
+    const user = userEvent.setup();
+    await pickOption(
+      screen.getByRole("combobox", { name: C.detail.toolsTable.status }),
+      "enabled",
+      user,
+    );
+    expect(screen.queryByText("Tool 44")).toBeNull();
+    expect(new URLSearchParams(window.location.search).get("status")).toBe("enabled");
+    expect(new URLSearchParams(window.location.search).has("page")).toBe(false);
+    expect(screen.getByText("Tool 23")).toBeTruthy();
+    vi.useFakeTimers();
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "IDENTIFIER_43" } });
+    act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS));
+    expect(new URLSearchParams(window.location.search).get("q")).toBe("IDENTIFIER_43");
+    expect(screen.getByText("Tool 43")).toBeTruthy();
+    expect(screen.queryByText("Tool 23")).toBeNull();
+  });
+
+  it("appends compact tool rows and opens the compact filters without hiding search", async () => {
+    stubWindowWidth(390);
+    stubInView();
+    const tools = Array.from({ length: 22 }, (_, i) => ({
+      name: `tool_${i + 1}`,
+      title: `Tool ${i + 1}`,
+      status: i === 21 ? "disabled" : "enabled",
+      defaultPolicy: "allow",
+    }));
+    await open("/admin/connectors/c1", {
+      [`GET ${LIST}/c1`]: () => json(200, { connector: { ...DETAIL, tools } }),
+    });
+    const table = await screen.findByRole("table", { name: C.detail.sections.tools });
+    await within(table).findByText("Tool 22");
+    expect(table.dataset.part).toBe("table-compact");
+    expect(new URLSearchParams(window.location.search).has("page")).toBe(false);
+    expect(screen.getByRole("searchbox", { name: C.detail.toolsTable.search })).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Filters" }));
+    const sheet = await screen.findByRole("dialog", { name: "Filters" });
+    await user.click(within(sheet).getByRole("combobox", { name: C.detail.toolsTable.status }));
+    const picker = await screen.findByRole("dialog", { name: C.detail.toolsTable.status });
+    await user.click(
+      within(picker).getByText(`${C.detail.toolsTable.status} · ${C.detail.toolStatus.disabled}`),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: C.detail.toolsTable.status })).toBeNull(),
+    );
+    await user.keyboard("{Escape}");
+    expect(screen.queryByText("Tool 1")).toBeNull();
+    expect(await screen.findByText("Tool 22")).toBeTruthy();
   });
 
   it("a disabled connector offers 启用", async () => {

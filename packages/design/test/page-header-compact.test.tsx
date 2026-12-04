@@ -90,6 +90,19 @@ describe("PageHeader compact form", () => {
     expect(within(header).getAllByRole("button", { name: "新建" })).toHaveLength(1);
   });
 
+  it("keeps a danger action marked as destructive in the compact menu", () => {
+    const shell = shellStub();
+    renderAtClass(
+      390,
+      <ShellPageContext.Provider value={shell.register}>
+        {head({ actions: [{ label: "Delete", variant: "danger", onSelect: () => {} }] })}
+      </ShellPageContext.Provider>,
+    );
+    expect(shell.actions()).toEqual([
+      { label: "Delete", danger: true, onSelect: expect.any(Function) },
+    ]);
+  });
+
   it("the shell's overflow item runs the page's latest handler", () => {
     const shell = shellStub();
     const first = vi.fn();
