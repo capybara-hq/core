@@ -25,6 +25,7 @@ import { ClassForms, useClassForm } from "../shell/class-forms";
 import { Avatar, type AvatarValue } from "./avatar";
 import { AvatarStack, type AvatarStackItem } from "./avatar-stack";
 import { EmptyState, type EmptyStateProps } from "./empty-state";
+import { useFocusFallback } from "./focus-fallback";
 import { ListEnd, ListMoreButton, type ListMoreProps } from "./list-end";
 import { MarkImage } from "./object-mark";
 import { type PersonLike, PersonName } from "./person-name";
@@ -542,6 +543,13 @@ function LoadedCard({
   const nameId = useId();
   const liRef = useRef<HTMLLIElement>(null);
   const nameRef = useRef<HTMLSpanElement>(null);
+  // A primary that goes under the focus (a pressed "Ask to turn on", once asked): focus moves to
+  // the card's link, else its name
+  const { region: footFocus } = useFocusFallback<HTMLSpanElement>(
+    () =>
+      liRef.current?.querySelector<HTMLElement>('[data-part="object-card-link"]') ??
+      nameRef.current,
+  );
   const descRef = useRef<HTMLParagraphElement>(null);
   // The tooltips carry the full text only when it is cut off.
   const nameClamped = useClamped(nameRef, "x", title);
@@ -743,6 +751,7 @@ function LoadedCard({
               className="cb-object-card-name"
               data-part="object-card-name"
               data-static="true"
+              tabIndex={-1}
               data-mono={mono ? "true" : undefined}
               {...(nameClamped ? { title } : {})}
             >
@@ -802,7 +811,7 @@ function LoadedCard({
           </p>
         ) : null}
         {progress ? <CardProgress {...progress} /> : null}
-        <span className="cb-object-card-foot" data-part="object-card-foot">
+        <span className="cb-object-card-foot" data-part="object-card-foot" {...footFocus}>
           {members !== undefined && members.length > 0 ? (
             <span className="cb-object-card-members" data-part="object-card-members">
               <AvatarStack items={members} size={24} />

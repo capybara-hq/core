@@ -2714,3 +2714,9 @@ button.cb-property-row {
     display: none;
   }
 }
+/* A row's status that took focus after its action went (useFocusFallback): the focus ring. */
+.cb-options-desc:focus-visible {
+  outline: 1px solid var(--cb-accent);
+  outline-offset: 2px;
+  border-radius: var(--cb-radius-sm);
+}

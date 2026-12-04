@@ -133,8 +133,11 @@ export type PickerUnavailableItem = {
    * organization admins" once asked).
    */
   status: string;
-  /** The one thing the person can do about it ("Ask to turn on"); absent: the row only explains. */
-  action?: { label: string; onSelect(): void };
+  /**
+   * The one thing the person can do about it ("Ask to turn on"); absent: the row only explains.
+   * `loading` while it runs (the sheet's button shows its spinner; the menu has closed).
+   */
+  action?: { label: string; onSelect(): void; loading?: boolean };
 };
 
 export type PickerProps = {

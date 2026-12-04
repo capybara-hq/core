@@ -1,6 +1,7 @@
-import { Children, type ReactNode, useId } from "react";
+import { Children, type ReactNode, useId, useRef } from "react";
 import { LinkPendingMark, useDesignLink } from "../provider";
 import { EmptyState, type EmptyStateProps } from "./empty-state";
+import { useFocusFallback } from "./focus-fallback";
 import { ListEnd, ListMoreButton, type ListMoreProps } from "./list-end";
 import { ObjectMark } from "./object-mark";
 import { SkeletonText } from "./skeleton";
@@ -59,7 +60,6 @@ export type ItemListProps = {
  * (§6.17 "More pages").
  */
 export function ItemList({ label, rows, children, empty, inset = "card", ...more }: ItemListProps) {
-  const Link = useDesignLink();
   const hasChildren = Children.toArray(children).length > 0;
   if ((rows ?? []).length === 0 && !hasChildren) {
     if (empty === undefined || empty === "") return null;
@@ -79,39 +79,58 @@ export function ItemList({ label, rows, children, empty, inset = "card", ...more
         aria-busy={more.loadingMore === true ? true : undefined}
       >
         {(rows ?? []).map((r) => (
-          <li key={r.id} className="cb-item-list-row" data-part="item-list-row">
-            {r.tag ? (
-              <span className="cb-item-list-tag" data-tone={r.tag.tone ?? "default"}>
-                {r.tag.label}
-              </span>
-            ) : null}
-            {r.mark ? (
-              <ObjectMark text={r.mark.text} image={r.mark.image ?? null} size={28} />
-            ) : null}
-            <span className="cb-item-list-text">
-              {r.href ? (
-                <Link href={r.href} className="cb-item-list-title">
-                  {r.title}
-                  <LinkPendingMark />
-                </Link>
-              ) : (
-                <span className="cb-item-list-title">{r.title}</span>
-              )}
-              {r.meta ? <span className="cb-item-list-meta">{r.meta}</span> : null}
-            </span>
-            {r.status ? (
-              <span className="cb-item-list-status" data-tone={r.status.tone ?? "default"}>
-                {r.status.label}
-              </span>
-            ) : null}
-            {r.actions ? <span className="cb-item-list-actions">{r.actions}</span> : null}
-          </li>
+          <PlainRow key={r.id} row={r} />
         ))}
         {children}
         <ListEnd more={more} skeleton={<SkeletonRow />} />
       </ul>
       <ListMoreButton more={more} />
     </>
+  );
+}
+
+/**
+ * A plain row. When its actions change under the focus (a pressed "Ask to turn on" goes busy, then
+ * away), focus returns to the next action or to the row's meta line (else its title), which take
+ * focus programmatically only (`useFocusFallback`).
+ */
+function PlainRow({ row: r }: { row: ItemListRow }) {
+  const Link = useDesignLink();
+  const meta = useRef<HTMLSpanElement>(null);
+  const title = useRef<HTMLSpanElement>(null);
+  const { region } = useFocusFallback<HTMLLIElement>(() => meta.current ?? title.current);
+  return (
+    <li className="cb-item-list-row" data-part="item-list-row" {...region}>
+      {r.tag ? (
+        <span className="cb-item-list-tag" data-tone={r.tag.tone ?? "default"}>
+          {r.tag.label}
+        </span>
+      ) : null}
+      {r.mark ? <ObjectMark text={r.mark.text} image={r.mark.image ?? null} size={28} /> : null}
+      <span className="cb-item-list-text">
+        {r.href ? (
+          <Link href={r.href} className="cb-item-list-title">
+            {r.title}
+            <LinkPendingMark />
+          </Link>
+        ) : (
+          <span ref={title} className="cb-item-list-title" {...(r.meta ? {} : { tabIndex: -1 })}>
+            {r.title}
+          </span>
+        )}
+        {r.meta ? (
+          <span ref={meta} className="cb-item-list-meta" tabIndex={-1}>
+            {r.meta}
+          </span>
+        ) : null}
+      </span>
+      {r.status ? (
+        <span className="cb-item-list-status" data-tone={r.status.tone ?? "default"}>
+          {r.status.label}
+        </span>
+      ) : null}
+      {r.actions ? <span className="cb-item-list-actions">{r.actions}</span> : null}
+    </li>
   );
 }
 

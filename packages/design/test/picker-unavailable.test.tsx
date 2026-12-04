@@ -1,6 +1,6 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactElement } from "react";
+import { type ReactElement, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   arrangePickerGroups,
@@ -240,5 +240,53 @@ describe("Picker unavailable rows (phone sheet)", () => {
     expect(within(sheet).queryAllByRole("radio")).toEqual([]);
     expect(within(sheet).getByRole("group", { name: "Northstar" })).toBeTruthy();
     expect(within(sheet).queryByRole("group", { name: "Southwind" })).toBeNull();
+  });
+
+  it("the button shows loading while the ask runs; once it goes, focus moves to the row's status", async () => {
+    const user = userEvent.setup();
+    let finish: () => void = () => {};
+    /** One row whose ask runs until `finish`, then turns into the pending state. */
+    function Asking() {
+      const [state, setState] = useState<"off" | "asking" | "sent">("off");
+      const model = picker({
+        groups: [
+          {
+            label: "Northstar",
+            items: [{ id: "ns/std", label: "Northstar Standard", checked: true }],
+            unavailable: [
+              state === "sent"
+                ? { id: "ns/vision", label: "Vision", status: "Request sent" }
+                : {
+                    id: "ns/vision",
+                    label: "Vision",
+                    status: "Off in this organization",
+                    action: {
+                      label: "Ask to turn on",
+                      loading: state === "asking",
+                      onSelect: () => {
+                        setState("asking");
+                        finish = () => setState("sent");
+                      },
+                    },
+                  },
+            ],
+          },
+        ],
+      });
+      return <Composer model={model} />;
+    }
+    wrap(<Asking />);
+    await user.click(screen.getByRole("button", { name: /^Conversation options/ }));
+    await user.click(screen.getByRole("button", { name: /^Model/ }));
+    const ask = screen.getByRole("button", { name: "Ask to turn on · Vision" });
+    ask.focus();
+    await user.keyboard("{Enter}");
+    // busy: the spinner, and a second press does nothing
+    expect(ask.getAttribute("aria-busy")).toBe("true");
+    act(() => finish());
+    const status = screen.getByText("Request sent");
+    expect(document.activeElement).toBe(status);
+    expect(status.getAttribute("tabindex")).toBe("-1");
+    expect(screen.queryByRole("button", { name: "Ask to turn on · Vision" })).toBeNull();
   });
 });

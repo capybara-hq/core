@@ -11,6 +11,7 @@ import {
 } from "react";
 import { Button } from "../controls/button";
 import { Badge } from "../display/basic";
+import { useFocusFallback } from "../display/focus-fallback";
 import { Segmented } from "../display/tabs";
 import { Icon } from "../icons/icon";
 import { BottomSheetContent, BottomSheetFrame, SheetOptionList } from "../overlays/bottom-sheet";
@@ -442,37 +443,49 @@ function UnavailableRows({ items }: { items: PickerUnavailableItem[] }): JSX.Ele
   if (items.length === 0) return null;
   return (
     <ul className="cb-options-unavailable" data-part="options-unavailable">
-      {items.map((it, i) => {
+      {items.map((it, i) => (
         // by position: an item id may hold any character (a model's provider and name)
-        const rowId = `${id}-${i}`;
-        return (
-          <li
-            key={it.id}
-            className="cb-options-unavailable-row"
-            data-part="options-unavailable-row"
-          >
-            <span className="cb-options-body">
-              <span className="cb-options-text" id={`${rowId}-label`}>
-                {it.label}
-              </span>
-              <span className="cb-options-desc" data-part="options-desc" id={`${rowId}-status`}>
-                {it.status}
-              </span>
-            </span>
-            {it.action ? (
-              <Button
-                density="dense"
-                aria-label={`${it.action.label} · ${it.label}`}
-                aria-describedby={`${rowId}-status`}
-                onClick={it.action.onSelect}
-              >
-                {it.action.label}
-              </Button>
-            ) : null}
-          </li>
-        );
-      })}
+        <UnavailableRow key={it.id} item={it} rowId={`${id}-${i}`} />
+      ))}
     </ul>
+  );
+}
+
+/**
+ * One unavailable row: its button shows `loading` while the action runs; once it goes (asked),
+ * focus moves to the row's status, which takes focus programmatically only.
+ */
+function UnavailableRow({ item: it, rowId }: { item: PickerUnavailableItem; rowId: string }) {
+  const status = useRef<HTMLSpanElement>(null);
+  const { region } = useFocusFallback<HTMLLIElement>(() => status.current);
+  return (
+    <li className="cb-options-unavailable-row" data-part="options-unavailable-row" {...region}>
+      <span className="cb-options-body">
+        <span className="cb-options-text" id={`${rowId}-label`}>
+          {it.label}
+        </span>
+        <span
+          ref={status}
+          className="cb-options-desc"
+          data-part="options-desc"
+          id={`${rowId}-status`}
+          tabIndex={-1}
+        >
+          {it.status}
+        </span>
+      </span>
+      {it.action ? (
+        <Button
+          density="dense"
+          aria-label={`${it.action.label} · ${it.label}`}
+          aria-describedby={`${rowId}-status`}
+          loading={it.action.loading === true}
+          onClick={it.action.onSelect}
+        >
+          {it.action.label}
+        </Button>
+      ) : null}
+    </li>
   );
 }
 
