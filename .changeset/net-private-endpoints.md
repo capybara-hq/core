@@ -1,6 +1,8 @@
 ---
 "@capybara-hq/kernel": minor
 "@capybara-hq/capybara": minor
+"@capybara-hq/plugin-sdk": minor
+"@capybara-hq/plugin-tools": minor
 ---
 
 `net.privateEndpoints`: named private destinations a super admin grants to plugins. An extension's
@@ -13,3 +15,9 @@ alias variables to add. `capybara bootstrap` and a starting kernel warn (and, on
 pin is its `ctx.net` build, refuse before installing) when object-store-s3's private endpoint has no
 alias. The admin health overview shows the same gap. The compose file ships the `object-store` alias
 for the bundled SeaweedFS.
+
+`configUrlFetch` (plugin SDK) no longer returns the global `fetch` for the platform's own URL: it
+routes it through `ctx.net.fetch` without `orgId`, so a `net.privateEndpoints` alias granted to the
+plugin can admit a private platform endpoint, while an org's own URL keeps its `orgId`. The plugin
+egress lint (`capybara-plugin check`) accepts `configUrlFetch(ctx.net, { url, platform, orgId })` as
+routed; a global `fetch` fallback is still reported.

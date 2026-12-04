@@ -363,6 +363,18 @@ describe("extension egress: vendor SDKs routed through ctx.net", () => {
       'void new OpenAI({ fetch: configUrlFetch(ctx.net, { url: "https://api.example.invalid", orgId: "o" }) });',
     ],
     [
+      "configUrlFetch over ctx.net with platform (the platform URL goes through ctx.net without orgId)",
+      'void new OpenAI({ fetch: configUrlFetch(ctx.net, { url: "u", platform: "u", orgId: "o" }) });',
+    ],
+    [
+      "configUrlFetch with platform behind a wrapper",
+      'const g = configUrlFetch(ctx.net, { url: "u", platform: "u" });\n    void new OpenAI({ fetch: (u: string, i?: RequestInit) => g(u, i) });',
+    ],
+    [
+      "configUrlFetch with options built elsewhere",
+      'const o = { url: "u", platform: "u" };\n    void new OpenAI({ fetch: configUrlFetch(ctx.net, { ...o }) });\n    void configUrlFetch(ctx.net, o);',
+    ],
+    [
       "an AWS requestHandler the plugin defines over ctx.net",
       "void new S3Client({ region: 'x', ...(ctx ? { endpoint: 'y' } : {}), requestHandler: new NetHandler(ctx.net), credentials: { accessKeyId: 'a', secretAccessKey: 'b' } });",
     ],
@@ -424,10 +436,10 @@ ${extension(`void isolated({ apiKey: "k"${fetchOption} });`)}`,
       "`new OpenAI(…)` (openai) is constructed without a `fetch` option",
     ],
     [
-      "configUrlFetch with platform (the global fetch for the platform URL)",
+      "a global fetch fallback for the platform URL next to configUrlFetch",
       'import OpenAI from "openai";',
-      'void new OpenAI({ fetch: configUrlFetch(ctx.net, { url: "u", platform: "u" }) });',
-      "Drop `platform`",
+      'const url = "u";\n    void new OpenAI({ fetch: url === "u" ? globalThis.fetch : configUrlFetch(ctx.net, { url, platform: "u", orgId: "o" }) });',
+      "`globalThis.fetch`",
     ],
     [
       "a transport from another package",
@@ -949,30 +961,6 @@ describe("extension egress: what the own-code scan and routing must not miss", (
       'import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";\nimport nodeFetch from "node-fetch";',
       'void new SSEClientTransport(new URL("https://m.invalid"), { fetch: ctx.net.fetch, eventSourceInit: { fetch: nodeFetch } });',
       "comes from `node-fetch`",
-    ],
-    [
-      "configUrlFetch with platform outside an SDK option",
-      "",
-      'const f = configUrlFetch(ctx.net, { url: "u", platform: "u" });\n    void f("u");',
-      "Drop `platform`",
-    ],
-    [
-      "configUrlFetch with platform behind a wrapper",
-      'import OpenAI from "openai";',
-      'const g = configUrlFetch(ctx.net, { url: "u", platform: "u" });\n    void new OpenAI({ fetch: (u: string, i?: RequestInit) => g(u, i) });',
-      "Drop `platform`",
-    ],
-    [
-      "configUrlFetch with non-inline options",
-      "",
-      'const o = { url: "u" };\n    void configUrlFetch(ctx.net, o);',
-      "not an inline object",
-    ],
-    [
-      "configUrlFetch with spread options",
-      "",
-      'const o = { url: "u" };\n    void configUrlFetch(ctx.net, { ...o });',
-      "spreads",
     ],
     [
       "configUrlFetch over a client whose fetch is undefined",

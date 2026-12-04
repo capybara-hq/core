@@ -6,7 +6,7 @@ import {
 } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { type AddressInfo, connect as netConnect, type Socket } from "node:net";
-import { NetDeniedError as SdkNetDeniedError } from "@capybara-hq/plugin-sdk";
+import { configUrlFetch, NetDeniedError as SdkNetDeniedError } from "@capybara-hq/plugin-sdk";
 import { Agent, buildConnector } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { envOverrides } from "../../src/config/env.js";
@@ -312,6 +312,23 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
     );
     expect(tls.code).toBe("net.private_address");
     expect(seen).toEqual([]);
+  });
+
+  it("configUrlFetch: the platform URL reaches the alias without orgId; an org URL does not", async () => {
+    const platform = `http://gw.internal:${httpPort}/v1`;
+    // an org without an override: the effective URL is the platform's, the call is org-bound
+    const own = configUrlFetch(makeNet(), { url: platform, platform, orgId: "org-1" });
+    expect((await own(`${platform}/messages`, { method: "POST" })).status).toBe(200);
+    // an org's own URL (even another path on the same origin) carries its orgId: no alias
+    const org = configUrlFetch(makeNet(), {
+      url: `http://gw.internal:${httpPort}/other`,
+      platform,
+      orgId: "org-1",
+    });
+    expect((await refused(org(`http://gw.internal:${httpPort}/other/x`))).code).toBe(
+      "net.insecure_url",
+    );
+    expect(seen).toEqual([`POST gw.internal:${httpPort}/v1/messages`]);
   });
 
   it("bypasses net.httpsProxy for an alias origin, without a net.noProxy entry", async () => {

@@ -76,8 +76,10 @@ const client = new VendorClient({
   secrets stay in the effective config; never send one to an endpoint taken from an overridable
   field, because an org could point that endpoint at a server it controls.
 - Every URL under an overridable field reaches the network through `configUrlFetch(ctx.net, { url,
-  platform, orgId })`: the platform's own value (read from `ctx.config` each time) gets the global
-  `fetch`, any other value (set by an org) goes through the kernel's guarded `ctx.net.fetch`. Pass
+  platform, orgId })`: every request goes through the kernel's guarded `ctx.net.fetch`; the
+  platform's own value (read from `ctx.config` each time) without `orgId`, so a
+  `net.privateEndpoints` alias the super admin granted to the plugin can admit a private one, any
+  other value (set by an org) with `orgId`, so only that org's allowed endpoints apply. Pass
   the result as the vendor SDK's `fetch` and use it. Declare such a field as a URL (`z.url()` or
   `.url()`); a URL that only the platform should set is marked `platformOnly` instead.
   `capybara-plugin check` fails an overridable URL no `configUrlFetch` call reads, and an

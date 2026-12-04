@@ -2,8 +2,10 @@
  * Guarded outbound HTTP for URLs a person supplied (`ctx.net`).
  *
  * Rule: a request whose host comes from a person or from config an org admin or member can set (a
- * connector endpoint, an org-overridable base URL) goes through `ctx.net.fetch`, never the global
- * `fetch`; a fixed vendor host, or a URL only the super admin can set, may keep `fetch`.
+ * connector endpoint, an org-overridable base URL) goes through `ctx.net.fetch` with the org's
+ * `orgId`, never the global `fetch`. A URL only the super admin sets goes through `ctx.net.fetch`
+ * without `orgId` (`configUrlFetch` does both); when it is private, the super admin grants it to
+ * the plugin as a `net.privateEndpoints` alias.
  */
 
 /** Why `ctx.net.fetch` refused a request (the codes of the kernel's guarded client). */
@@ -59,8 +61,9 @@ export interface ExtensionNet {
    * `ctx.signal`.
    *
    * `opts.orgId` is the org the request is made for (e.g. `ConnectorOpenArgs.orgId`): only then may
-   * the target be one of the internal endpoints a super admin allowed for that org. Without it only
-   * public addresses are reachable. A refusal rejects with {@link NetDeniedError}.
+   * the target be one of the internal endpoints a super admin allowed for that org. Without it
+   * (the platform's own endpoints) public addresses are reachable, plus the `net.privateEndpoints`
+   * aliases a super admin granted to this plugin. A refusal rejects with {@link NetDeniedError}.
    */
   fetch(url: string, init?: RequestInit, opts?: { orgId?: string }): Promise<Response>;
 }
