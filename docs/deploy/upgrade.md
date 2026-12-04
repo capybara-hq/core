@@ -2,8 +2,7 @@
 
 Read the release notes of every version between yours and the target first. While Capybara is on
 0.x, the plugin SDK and the HTTP API may change in breaking ways, and the release notes say how to
-migrate. Follow the [pre-release cleanup notes](../releases/pre-release-cleanup.md) when
-upgrading a 0.1.0 release candidate through the history and schema cutover.
+migrate.
 
 ## How an upgrade runs
 
