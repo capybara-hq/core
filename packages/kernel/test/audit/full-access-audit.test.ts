@@ -23,7 +23,8 @@ import { databaseHandles } from "../helpers/database.js";
  * Full-access audit in the affected orgs (plan task 1.4c). A full-access event is written once to
  * the deployment audit and copied into each org it affects, in the same transaction: an org sees
  * exactly the events that affect it, never another org's, and its copy carries an allowlisted
- * detail with no secret, session material, payload or free-text reason.
+ * detail with no secret, session material, payload or free-text reason. The enablement disclosure
+ * runs through the real install and switch in `catalog/plugin-install.test.ts`.
  */
 
 let pgc: TestContainer;
@@ -261,66 +262,6 @@ describe("full-access events in the affected orgs", () => {
       }),
     ).rejects.toThrow("abort");
     expect(await rowsOf("extension.revision_granted", "fa-rollback")).toEqual([]);
-  });
-});
-
-describe("enablement of an optional full-access plugin", () => {
-  const install = async (plugin: string, required: boolean) => {
-    const rev = revision(plugin);
-    const sha256 = createHash("sha256").update(plugin).digest("hex");
-    await sql`INSERT INTO capybara.extension_packages
-        (sha256, name, package_name, version, size, section, blob_store, source, source_ref, sha512)
-      VALUES (${sha256}, ${plugin}, ${`@fixture/${plugin}`}, ${rev.version}, 1, '{}', 'pg', 'file',
-        'fixture', ${rev.sha512})`.execute(raw);
-    await sql`INSERT INTO capybara.extension_installs (name, sha256, version, source, required)
-      VALUES (${plugin}, ${sha256}, ${rev.version}, 'file', ${required})`.execute(raw);
-    return rev;
-  };
-  const switched = (orgId: string, plugin: string, to: boolean) =>
-    audit(kernelDb(raw), {
-      actorAccountId: "admin",
-      orgId,
-      action: "component.org_switched",
-      target: plugin,
-      detail: { kind: "extension", name: plugin, plugin, from: !to, to },
-    });
-
-  it("an org turning on a full-access plugin writes the disclosure in that org and the deployment", async () => {
-    const rev = await install("fa-optional", false);
-    const grant = await record(rev, { server: ["host.no-isolation"] });
-    await switched("org-a", "fa-optional", true);
-    const rows = await rowsOf("extension.full_access_enabled", "fa-optional");
-    expect(rows.map((r) => r.org_id)).toEqual(["org-a", null]);
-    expect(rows.find((r) => r.org_id === null)?.detail).toMatchObject({
-      orgId: "org-a",
-      generation: grant.generation,
-      realms: { server: ["host.no-isolation"] },
-    });
-    expect(rows.find((r) => r.org_id === "org-a")?.detail).toMatchObject({
-      via: "org",
-      plugin: "fa-optional",
-    });
-    // no other org sees it
-    const b = await logs.list({ orgId: "org-b" }, { page: 1, size: 100 });
-    expect(b.items.some((e) => e.action === "extension.full_access_enabled")).toBe(false);
-  });
-
-  it("turning it off, a plugin without full access or a required one writes nothing", async () => {
-    await switched("org-b", "fa-optional", false);
-    const plain = await install("plain-optional", false);
-    await record(plain, {});
-    await switched("org-b", "plain-optional", true);
-    const required = await install("fa-required", true);
-    await record(required, { server: ["host.no-isolation"] });
-    await switched("org-b", "fa-required", true);
-    const enabled = await kernelDb(raw)
-      .selectFrom("audit_events")
-      .select(["org_id", "target"])
-      .where("action", "=", "extension.full_access_enabled")
-      .execute();
-    expect(enabled.filter((r) => r.org_id === "org-b")).toEqual([]);
-    expect(enabled.map((r) => r.target)).not.toContain("plain-optional");
-    expect(enabled.map((r) => r.target)).not.toContain("fa-required");
   });
 });
 

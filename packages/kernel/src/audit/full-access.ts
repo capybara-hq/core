@@ -1,5 +1,9 @@
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
-import { enabledExtensionsByOrg } from "../extensions/enabled.js";
+import {
+  alwaysOnExtensions,
+  enabledExtensionsByOrg,
+  isExtensionEnabled,
+} from "../extensions/enabled.js";
 import { extensionSourcesQuery } from "../extensions/plugin-items.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 
@@ -18,7 +22,9 @@ import { asPlatform } from "../infra/database/org-scope.js";
  * | `extension.full_access_enabled` | an org enables an optional plugin whose revision has full access | that org |
  *
  * "The grant's" orgs are its named orgs for a named approval scope, otherwise the orgs where the
- * plugin is on when the event is written. The event is written once with no org (the deployment
+ * plugin is on when the event is written. This is per plugin, not per revision: an org running
+ * another revision of the plugin also sees it, and a revocation written after the plugin was
+ * switched off everywhere reaches no org (none runs it any more; the deployment audit keeps it). The event is written once with no org (the deployment
  * audit, the admin console's log) and copied into each affected org in the same transaction, so an
  * org's log reads only its own rows (RLS and the org filter) and never sees another org's events.
  *
@@ -26,9 +32,10 @@ import { asPlatform } from "../infra/database/org-scope.js";
  * forcing and withdrawn permission keys, the grant state and a link to the deployment event. Never
  * a secret value, session material, payload, free-text reason, review hash or publisher identity.
  *
- * The enablement event is derived: the org's own `plugin.org_installed` or the extension switch
- * turned on (`component.org_switched`) writes `extension.full_access_enabled` in that org and in the
- * deployment audit when the plugin's installed revision has a live grant with a full-access realm.
+ * The enablement event ({@link auditFullAccessEnabled}) is written in that org and in the deployment
+ * audit when an org turns on an optional plugin whose installed revision has a live grant with a
+ * full-access realm: the org's extension switch from off to on, or an org install of its catalog
+ * item (derived from `plugin.org_installed`; a platform scope change installing it says `platform`).
  * Enablement adds no confirmation; this is the disclosure the spec asks for.
  */
 
@@ -242,21 +249,13 @@ export async function affectedOrgs(
   });
 }
 
-/**
- * The plugins an org's own enablement event turned on: an org install's catalog item, or the
- * extension switch turned on.
- */
-async function enabledBy(
+/** The extensions of an org install's catalog item that are on in the org after the install. */
+async function enabledByInstall(
   db: KernelSchemaDb,
-  e: AuditEventInput,
+  orgId: string,
   detail: Record<string, unknown>,
 ): Promise<string[]> {
-  if (e.action === "component.org_switched") {
-    return detail.kind === "extension" && detail.to === true && e.target !== undefined
-      ? [e.target]
-      : [];
-  }
-  if (e.action !== "plugin.org_installed" || typeof detail.itemId !== "string") return [];
+  if (typeof detail.itemId !== "string") return [];
   const itemId = detail.itemId;
   // org-filter: deployment-wide: the extensions of a catalog item are deployment rows.
   const rows = await asPlatform("Read the extensions of an installed catalog item", () =>
@@ -266,61 +265,98 @@ async function enabledBy(
       .where("source.item_id", "=", itemId)
       .execute(),
   );
-  return [...new Set(rows.map((row) => row.plugin))];
+  const out: string[] = [];
+  for (const plugin of new Set(rows.map((row) => row.plugin))) {
+    // an extension the org switched off stays off through an install: nothing was enabled
+    if (await isExtensionEnabled(db, orgId, plugin)) out.push(plugin);
+  }
+  return out;
 }
 
-/** An org enabled an optional plugin: the full-access disclosure when its revision has one. */
+/** An org install: the full-access disclosure of each extension it turned on. */
 async function deriveEnablement(
   db: KernelSchemaDb,
   e: AuditEventInput,
   detail: Record<string, unknown>,
 ): Promise<void> {
   const orgId = e.orgId;
-  if (orgId === undefined) return;
-  for (const plugin of await enabledBy(db, e, detail)) {
-    // org-filter: deployment-wide: an install's revision and its grant are deployment rows.
-    const grant = await asPlatform("Read the full access of an installed revision", () =>
-      db
-        .selectFrom("extension_installs as i")
-        .innerJoin("extension_packages as p", "p.sha256", "i.sha256")
-        .innerJoin("extension_revision_grants as g", (join) =>
-          join
-            .onRef("g.plugin", "=", "i.name")
-            .onRef("g.version", "=", "i.version")
-            .onRef("g.sha512", "=", "p.sha512"),
-        )
-        .select(["i.version", "p.sha512", "g.generation", "g.realms", "i.required"])
-        .where("i.name", "=", plugin)
-        .where("g.state", "in", ["approved", "partially_revoked"])
-        .orderBy("g.generation", "desc")
-        .executeTakeFirst(),
-    );
-    // a required plugin is on everywhere: no org enables it
-    if (!grant || grant.required || !hasRealms(grant.realms)) continue;
-    const revision = {
+  if (orgId === undefined || e.action !== "plugin.org_installed") return;
+  // a platform scope change installs into every org it reaches: a platform action, not the org's
+  const via = detail.via === "scope" ? "platform" : "org";
+  for (const plugin of await enabledByInstall(db, orgId, detail)) {
+    await auditFullAccessEnabled(db, {
+      orgId,
       plugin,
-      version: grant.version,
-      sha512: grant.sha512,
-      generation: grant.generation,
-      realms: realmsOf(grant.realms) ?? {},
-    };
-    const actor = {
+      via,
       actorAccountId: e.actorAccountId ?? null,
       ...(e.actorTokenId !== undefined && { actorTokenId: e.actorTokenId }),
-    };
-    const deploymentId = await insertRow(db, {
-      ...actor,
-      action: FULL_ACCESS_ENABLED_ACTION,
-      target: plugin,
-      detail: { ...revision, orgId, via: e.action },
-    });
-    await insertRow(db, {
-      ...actor,
-      orgId,
-      action: FULL_ACCESS_ENABLED_ACTION,
-      target: plugin,
-      // the org's own action: no `via: "platform"`, which marks a copy of a platform event
-      detail: { ...orgDetail(revision, deploymentId), via: "org" },
     });
   }
+}
+
+/**
+ * The full-access disclosure of an optional plugin turned on in an org: an org install of its
+ * catalog item (derived from `plugin.org_installed`), the org's extension switch turned from off to
+ * on (`OrgExtensionConfigs.put`), or a platform scope change installing it (`via: "platform"`).
+ * Written in that org and in the deployment audit when the plugin's installed revision has a live
+ * grant with a full-access realm; nothing otherwise, nor for a required plugin (on everywhere).
+ */
+export async function auditFullAccessEnabled(
+  db: KernelSchemaDb,
+  e: {
+    orgId: string;
+    plugin: string;
+    via: "org" | "platform";
+    actorAccountId: string | null;
+    actorTokenId?: string;
+  },
+): Promise<void> {
+  const { orgId, plugin } = e;
+  // org-filter: deployment-wide: an install's revision and its grant are deployment rows.
+  const grant = await asPlatform("Read the full access of an installed revision", () =>
+    db
+      .selectFrom("extension_installs as i")
+      .innerJoin("extension_packages as p", "p.sha256", "i.sha256")
+      .innerJoin("extension_revision_grants as g", (join) =>
+        join
+          .onRef("g.plugin", "=", "i.name")
+          .onRef("g.version", "=", "i.version")
+          .onRef("g.sha512", "=", "p.sha512"),
+      )
+      .select(["i.version", "p.sha512", "g.generation", "g.realms", "i.required"])
+      .where("i.name", "=", plugin)
+      .where("g.state", "in", ["approved", "partially_revoked"])
+      .orderBy("g.generation", "desc")
+      .executeTakeFirst(),
+  );
+  if (!grant || grant.required || grant.sha512 === null || !hasRealms(grant.realms)) return;
+  // an always-on plugin (required, or a builtin platform plugin) is on everywhere: no org enables it
+  // org-filter: deployment-wide: the always-on set is deployment state.
+  const alwaysOn = await asPlatform("Read the always-on extensions", () => alwaysOnExtensions(db));
+  if (alwaysOn.has(plugin)) return;
+  const revision = {
+    plugin,
+    version: grant.version,
+    sha512: grant.sha512,
+    generation: grant.generation,
+    realms: realmsOf(grant.realms) ?? {},
+  };
+  const actor = {
+    actorAccountId: e.actorAccountId,
+    ...(e.actorTokenId !== undefined && { actorTokenId: e.actorTokenId }),
+  };
+  const deploymentId = await insertRow(db, {
+    ...actor,
+    action: FULL_ACCESS_ENABLED_ACTION,
+    target: plugin,
+    detail: { ...revision, orgId, via: e.via },
+  });
+  await insertRow(db, {
+    ...actor,
+    orgId,
+    action: FULL_ACCESS_ENABLED_ACTION,
+    target: plugin,
+    // `via: "org"` for the org's own action; a copy of a platform action says `platform`
+    detail: { ...orgDetail(revision, deploymentId), via: e.via },
+  });
 }
