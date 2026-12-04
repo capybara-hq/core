@@ -9,6 +9,7 @@ import type {
   TaskRunStatus,
   TimedTaskRun,
 } from "./types.js";
+import { isReviewHoldKey } from "./unattended.js";
 
 /**
  * The automation calendar (spec 2026-11-12-scheduled-tasks-calendar-design.md §5): recorded
@@ -484,7 +485,8 @@ function runItem(r: TimedTaskRun, own: boolean): CalendarItem {
     manual: r.manual,
     conversationId: own ? r.conversationId : null,
     error: own ? r.error : null,
-    missingGrants: own ? r.missingGrants.length : null,
+    // the refusals a grant can fix: a call the command review held is listed on the task page
+    missingGrants: own ? r.missingGrants.filter((k) => !isReviewHoldKey(k)).length : null,
   };
 }
 
