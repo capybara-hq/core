@@ -83,8 +83,13 @@ export class ExtensionLifecycle {
       this.trigger(`changed:${plugin}`);
     });
     await on(ISOLATED_REVOKED_TOPIC, (payload) => {
-      const { orgId, plugin } = (payload ?? {}) as IsolatedRevocation;
-      if (typeof orgId !== "string" || (plugin !== undefined && typeof plugin !== "string")) return;
+      const { catalog, orgId, plugin } = (payload ?? {}) as IsolatedRevocation & {
+        catalog?: true;
+      };
+      if (orgId !== undefined && typeof orgId !== "string") return;
+      if (catalog === true && plugin === undefined)
+        return this.host.refreshIsolatedOrgIntent(orgId);
+      if (orgId === undefined || (plugin !== undefined && typeof plugin !== "string")) return;
       this.host.revokeIsolatedInvocations(plugin === undefined ? { orgId } : { orgId, plugin });
     });
     const announce = async (scope: IsolatedRevocation) => {

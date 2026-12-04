@@ -149,6 +149,12 @@ packages that declare config. An unsupported schema blocks admission of that rev
 values yield `needsConfig` for the affected scope while kernel startup continues. Run any
 package-specific validation in isolation.
 
+Replicas cache broker grants by active instance and org. Catalog eligibility changes publish a
+hint after commit. On receipt, the replica fences the affected org's cached checks and requires
+a fresh PostgreSQL decision before its next admission. A denied decision retires the affected
+lanes. Platform-wide changes recheck all cached org grants, including grants whose eligibility
+comes through a dependency. Periodic reconciliation and grant expiry cover missed hints.
+
 | Isolated capability | First release contract |
 | --- | --- |
 | `db`, `signal`, `config`, `log` | Local scoped Kysely pool, scoped cancellation, current effective config and filtered log RPC. Use one isolated process per org invocation lane for decrypted org config, with no reassignment to another org. Run deployment-only setup work separately and include only config permitted for that entry point. |
@@ -221,6 +227,34 @@ The platform-following path exceeded the warm budget. Both paths exceeded the co
 Against direct in-process KV without config resolution, added p95 was 13.208 ms warm and
 83.379 ms cold for platform-following config, and 23.212 ms warm and 228.390 ms cold for org
 copies. The cold run for org copies had elevated tails across its control arms as well.
+
+**Callback follow-up, 2026-12-04.** The tool caller resolves effective config once and passes it
+to the adapter. The adapter still resolves config for callbacks that arrive without it. The
+Linux benchmark used the same 32 concurrent callbacks and 768 samples per arm, with catalog
+sources and analyzed PostgreSQL tables. Both in-process and isolated callbacks include one
+config resolution. Cold measurements start with a grant miss and already-running lanes.
+The four orgs coalesced each batch into four grant reads. Warm calls made zero grant reads
+and resolved no config in the adapter.
+
+| Effective config | In-process p95 (ms) | Warm isolated p95 (ms) | Added warm p95 (ms) | Cold isolated p95 (ms) | Added cold p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Follows platform | 2.313 | 9.539 | 7.226 | 16.130 | 13.817 |
+| Org copy with encrypted secrets | 16.557 | 17.831 | 1.274 | 29.024 | 12.467 |
+
+Both cold paths met the 20 ms budget with the pool under the benchmark's usual load. Direct KV
+without config resolution had p95 of 0.536 ms for platform-following config and 0.702 ms for org
+copies. Two warm-only repeats put the added p95 at 8.548 and 8.102 ms for platform-following
+config and 6.963 and 4.609 ms for org copies. Platform-following calls exceeded the 5 ms budget
+in all three runs. Org copies met it in two.
+
+A separate cold-grant profile ran 80 checks per scenario using the ten-connection kernel pool.
+For the catalog-backed path, total p95 was 11.560 ms with an idle pool and 25.111 ms when all
+ten connections were held for 20 ms. Checkout p95 increased from 4.884 to 20.800 ms, while the
+scoped database round trip was 5.737 ms and 4.233 ms, respectively. These are marginal
+percentiles. PostgreSQL reported 0.888 ms planning and 0.405 ms execution at p95 on the
+analyzed fixture. Before `ANALYZE`, PostgreSQL selected JIT, and execution p95 was
+118.502 ms, including 115.672 ms of JIT work. This reproduced the high cold latency in the
+initial synthetic fixture.
 
 Prototype stream framing in the benchmark only. Record time to first frame, per-frame delay,
 throughput, memory under a slow reader and cancellation latency. A future model-provider

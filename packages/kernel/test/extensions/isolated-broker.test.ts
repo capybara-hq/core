@@ -12,6 +12,9 @@ const current = new AbortController();
 const lookup = vi.fn(async () => currentScope());
 const put = vi.fn(async () => {});
 const owe = vi.fn(async () => {});
+const emit = vi.fn(async () => {});
+const post = vi.fn(async () => {});
+const publish = vi.fn(async () => {});
 const allow = vi.fn(() => true);
 const network = vi.fn(async () => false);
 const fetcher = vi.fn<ExtensionContext["net"]["fetch"]>(async () => new Response(null));
@@ -34,6 +37,9 @@ const ctx = {
   models: { embed: async () => modelData },
   hasEffectQueue: (name: string) => name === "registered",
   outbox: { add: owe },
+  bus: { publish },
+  inbox: { post },
+  triggers: { emit },
 } as unknown as KernelExtensionContext;
 const org: Invocation = { mode: "org", orgId: "org-a" };
 let broker: ReturnType<typeof createIsolatedBroker>;
@@ -109,6 +115,65 @@ it("acknowledges a completed KV write when its revision is revoked during the wr
     broker("broker.kv.set", ["key", "new value", { ttlSeconds: 10 }], org, current.signal),
   ).rejects.toMatchObject({ code: "refused" });
   expect(put).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { method: "bus.publish", args: ["changed", {}], apply: publish },
+  { method: "queue.add", args: ["registered", {}, {}], apply: owe },
+  { method: "inbox.post", args: [{ orgId: "org-a" }, { idempotencyKey: "post" }], apply: post },
+  { method: "triggers.emit", args: [{ orgId: "org-a" }, { idempotencyKey: "emit" }], apply: emit },
+  { method: "outbox.add", args: [{ orgId: "org-a" }, { idempotencyKey: "add" }], apply: owe },
+])(
+  "acknowledges a completed $method effect when the grant is revoked",
+  async ({ method, args, apply }) => {
+    apply.mockImplementationOnce(async () => {
+      allow.mockReturnValue(false);
+    });
+    await expect(broker(`broker.${method}`, args, org, current.signal)).resolves.toBeUndefined();
+    // The follow-up request uses the same arguments but never reaches the effect.
+    await expect(broker(`broker.${method}`, args, org, current.signal)).rejects.toMatchObject({
+      code: "refused",
+    });
+    expect(apply).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("refuses a network request if the grant is revoked while checking the policy", async () => {
+  network.mockImplementationOnce(async () => {
+    allow.mockReturnValue(false);
+    return true;
+  });
+  await expect(
+    broker(
+      "broker.net.fetch",
+      ["https://example.test", { method: "POST", headers: [] }],
+      org,
+      current.signal,
+    ),
+  ).rejects.toMatchObject({ code: "refused" });
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("acknowledges a completed network request without exposing headers or handles after revocation", async () => {
+  network.mockResolvedValue(true);
+  const cancel = vi.fn();
+  fetcher.mockImplementationOnce(async () => {
+    allow.mockReturnValue(false);
+    return new Response(new ReadableStream({ cancel }), {
+      status: 201,
+      statusText: "Confidential",
+      headers: { "X-Secret": "private" },
+    });
+  });
+  await expect(
+    broker(
+      "broker.net.fetch",
+      ["https://example.test", { method: "POST", headers: [] }],
+      org,
+      current.signal,
+    ),
+  ).resolves.toEqual({ status: 201, statusText: "", headers: [] });
+  expect(cancel).toHaveBeenCalledTimes(1);
 });
 
 it("returns the storage receipt when cancellation races with a completed upload", async () => {

@@ -2254,6 +2254,10 @@ export class ExtensionHost {
     }
   }
 
+  refreshIsolatedOrgIntent(orgId?: string): Promise<void> {
+    return this.isolatedGrants.refreshOrgIntent(orgId);
+  }
+
   revalidateIsolatedInvocations(): Promise<void> {
     return this.isolatedGrants.revalidate();
   }

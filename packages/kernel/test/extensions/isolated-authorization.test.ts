@@ -96,3 +96,42 @@ it("forces a cold read after a cached grant is revoked over the bus", async () =
   await expect(issue()).resolves.toBeUndefined();
   expect(check).toHaveBeenCalledTimes(2);
 });
+
+it("fences an older catalog check and leaves other orgs and deployment grants current", async () => {
+  const grants = new IsolatedInvocationGrants();
+  const generation = instance().signal;
+  const check = vi.fn<() => Promise<boolean>>();
+  let finishOldCheck!: (allowed: boolean) => void;
+  check
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishOldCheck = resolve;
+        }),
+    )
+    .mockResolvedValue(false);
+  const onRevoked = vi.fn();
+  const issue = () =>
+    grants.issue({ plugin: "first", orgId: "org-a" }, check, onRevoked, generation);
+  const oldIssue = issue();
+  const unaffected = vi.fn(async () => true);
+  const otherOrg = await grants.issue(
+    { plugin: "first", orgId: "org-b" },
+    unaffected,
+    undefined,
+    generation,
+  );
+  const deployment = await grants.issue({ plugin: "first" }, unaffected, undefined, generation);
+  expect(check).toHaveBeenCalledTimes(1);
+
+  const refreshed = grants.refreshOrgIntent("org-a");
+  await expect(issue()).resolves.toBeUndefined();
+  await refreshed;
+  finishOldCheck(true);
+  await expect(oldIssue).resolves.toBeUndefined();
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(onRevoked).toHaveBeenCalledOnce();
+  expect(unaffected).toHaveBeenCalledTimes(2);
+  expect(otherOrg?.signal.aborted).toBe(false);
+  expect(deployment?.signal.aborted).toBe(false);
+});
