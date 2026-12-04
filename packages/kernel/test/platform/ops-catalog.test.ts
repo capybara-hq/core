@@ -810,7 +810,7 @@ describe("an extension waiting for its deployment config", () => {
   type Row = { id: string; state: string; reason?: string; next?: string; available?: boolean };
 
   it("plugins.list says unavailable with the reason, and the org page's API too; extensions.list leaves out a plugin not installed", async () => {
-    // not installed in the org: the Extensions page and extensions.list leave it to the Plugins page
+    // not installed in the org: extensions.list leaves it to the plugin's page in Plugins
     const ext = (await run("extensions.list", {}, ctxOf(env.bossId))) as { items: Row[] };
     expect(ext.items.find((e) => e.id === NAME)).toBeUndefined();
     const plugins = (await run("plugins.list", {}, ctxOf(env.bossId))) as { items: Row[] };

@@ -44,7 +44,7 @@ const Force = OrgExtensionPut.shape.force;
 const NEEDS_ORG_CONFIG = {
   orgAdmin:
     "Read what is missing with extensions.org-config, then fill in the org's own copy of the overridable fields with extensions.save-org-config; the person enters secrets in a secure input request.",
-  member: "Ask an org admin to fill in its org config on the Extensions page.",
+  member: "Ask an org admin to fill in its org config in Plugins.",
 };
 
 /** What `extensions.set-enabled` adds when the extension is on but its org config is not valid. */
@@ -88,7 +88,7 @@ export function copyPersonFields(
   );
 }
 
-/** An extension's state in the org, as the Extensions page shows it. */
+/** An extension's state in the org, as the Plugins surface's Extension tab shows it. */
 function stateOf(v: OrgExtensionView): "on" | "off" | "needs_config" | "unavailable" {
   if (!v.available) return "unavailable";
   if (v.needsConfig) return "needs_config";
@@ -166,7 +166,7 @@ export class ExtensionsOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.list",
         description:
-          "List this org's extensions, as its Extensions page does (an extension whose plugin is not installed in the org is left out until plugins.set-enabled installs it), one compact row each: the state here (on, off, needs_config: its config for this org is not valid, unavailable: it cannot run on the platform), why an unavailable one cannot be used (reason) and your next step (next), whether it is available on the platform, the extension points it provides and the plugin that brings it. State only: an org admin reads the config with extensions.org-config and sets the org's copy with extensions.save-org-config. Pages by 50: pass the returned next as params.cursor.",
+          "List this org's extensions, as the org admin's Plugins surface does (an extension whose plugin is not installed in the org is left out until plugins.set-enabled installs it), one compact row each: the state here (on, off, needs_config: its config for this org is not valid, unavailable: it cannot run on the platform), why an unavailable one cannot be used (reason) and your next step (next), whether it is available on the platform, the extension points it provides and the plugin that brings it (catalogItemId), plus canonicalItemId (the one plugin whose page manages it, null when it is declared in the deployment's config or several plugins ship it) and sourceItemIds (every plugin of the org's that ships it). State only: an org admin reads the config with extensions.org-config and sets the org's copy with extensions.save-org-config. Pages by 50: pass the returned next as params.cursor.",
         input: z.object({ cursor: Cursor.optional() }).strict(),
         example: {},
         authz: { orgAction: "org.extensions.read" },
