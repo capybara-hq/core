@@ -128,6 +128,42 @@ old outbox rows (including dead ones), or retired extension ownership rows. If a
 preserve the records, stop the old writer and reconcile the affected intent or effects before
 retrying.
 
+### Extension admission
+
+The `0.1.0-rc.166` changelog summarizes extension isolation as *"Trusted bootstrap and verified
+official marketplace extensions continue to run in the kernel process"*. **"Trusted bootstrap"
+means only the kernel's shipped `bootstrap.json` pins**, not `bootstrap.extraManifest`.
+
+Starting with the extension isolation rollout (`0.1.0-rc.163` for dedicated extension database
+identities; `0.1.0-rc.165` / `0.1.0-rc.166` for isolated admission enforcement), the following
+extension sources require **isolated admission** — even when their package name is official:
+
+- `bootstrap.extraManifest` pins
+- local archives and config-declared extensions (`extensions` / `CAPYBARA_EXTENSIONS`)
+- direct npm installs (`npm:...`)
+- third-party marketplace entries
+
+Isolated admission requires the Linux isolation supervisor (a dedicated Linux Docker Engine with
+cgroup v2, the built-in seccomp profile, and user namespace remapping or rootless Docker with
+systemd; see [Supervised third-party extensions](README.md#supervised-third-party-extensions) and
+[host preflight](README.md#host-preflight)). On hosts without that supervisor (for example macOS,
+or Linux hosts without cgroup v2 and the dedicated Engine), extensions from those sources **do not
+load**. Extensions that declare trusted-only capabilities (such as `identity-source@1`, policy
+hooks, or model, device, channel and object-store providers) also cannot activate on the isolated
+tier even when a supervisor is present.
+
+- **Interim workaround:** for an official plugin, install or upgrade the same revision from the
+  **official marketplace** (where kernel-verified publisher proof admits it to the trusted in-process
+  tier) instead of loading it through `bootstrap.extraManifest`, direct npm, or a local archive.
+  Check installed extension sources and status in the admin console (`Admin → Plugins`) or via
+  `capybara extensions list`, and follow the
+  [extension isolation promotion runbook](release.md#extension-isolation-promotion) if you need to
+  enable supervised isolation for non-official code.
+- **Planned replacement:** the purpose-backed permission-model rework
+  ([#1367](https://github.com/capybara-hq/core/issues/1367), design in
+  [#1373](https://github.com/capybara-hq/core/pull/1373)) will replace this source-based admission
+  split with a uniform revision-bound permission review across sources.
+
 ### PostgreSQL runtime connections
 
 The kernel overrides PostgreSQL's server setting with `jit=off` for its runtime pool connections.
