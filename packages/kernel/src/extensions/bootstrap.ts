@@ -33,7 +33,7 @@ import {
   type BrokeredEndpointPin,
   PrivateEndpointMissingError,
   privateEndpointGaps,
-  storedDeploymentField,
+  storedDeploymentConfig,
 } from "../net/private-endpoint-preflight.js";
 import { PackageTgzError, unpackPackageTgz } from "../packages/tgz.js";
 import { ExtensionAdminOps } from "./admin-ops.js";
@@ -467,7 +467,7 @@ export class BootstrapService {
     const gaps = await privateEndpointGaps({
       config: this.config(),
       pins: manifest.plugins.map((e) => ({ name: e.name, version: e.version })),
-      storedEndpoint: (plugin, field) => storedDeploymentField(this.db, plugin, field),
+      storedConfig: (plugin) => storedDeploymentConfig(this.db, plugin),
       brokered: this.brokeredPins,
     });
     for (const g of gaps) {

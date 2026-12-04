@@ -150,13 +150,17 @@ export interface AdminHealthQueue {
 export type AdminHealthSource = "redis" | "database";
 
 /**
- * An installed bootstrap plugin whose private platform endpoint no `net.privateEndpoints` alias
- * grants to it; `blocking`: the installed version is unreachable without it. `env`: the lines to set.
+ * An installed bootstrap plugin whose platform endpoint `ctx.net` would not admit (kernel
+ * `net/private-endpoint-preflight.ts`): `kind` says why, `ctxNet` whether the installed version
+ * already goes through ctx.net, `blocking` whether it is unreachable now. `env`: the lines to set
+ * (empty when no setting fixes it).
  */
 export interface AdminPrivateEndpointGap {
   plugin: string;
+  kind: "missing" | "narrow" | "address" | "unresolved";
   origin: string;
   alias: string;
+  ctxNet: boolean;
   blocking: boolean;
   message: string;
   env: string;

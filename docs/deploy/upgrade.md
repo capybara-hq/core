@@ -266,11 +266,19 @@ net:
   `net.noProxy` entry. The kernel resolves and checks the host itself and pins the connection to
   the checked addresses.
 - Link-local and cloud metadata addresses stay refused. Loopback (`localhost`, `127.0.0.1`) needs
-  `allowLoopback: true`. An alias can never reach the extension isolation Engine API.
+  `allowLoopback: true`. No alias may use the port of the extension isolation Engine API
+  (`extensionHost.isolation.engineUrl`), on any host. `net.allowInsecureLoopback` (tests and
+  development only) lifts every loopback refusal by itself, so never set it where the Engine
+  listens on loopback.
 - Under a narrower `pathPrefix`, paths with encoded slashes or percent signs, `;` parameters or
-  encoded dot segments are refused. With `methods`, method-override headers are refused.
-  object-store-s3 needs GET, HEAD, PUT, POST and DELETE under `/`, and path-style requests
-  (`forcePathStyle`): each virtual-hosted bucket host would be another origin.
+  encoded dot segments are refused. With `methods`, method-override headers and a `_method` query
+  parameter are refused. A `_method` field in a form body is not inspected, so don't rely on
+  `methods` in front of a backend that honours it (Rails, Laravel, Symfony): narrow the path
+  instead.
+- object-store-s3 needs GET, HEAD, PUT, POST and DELETE on its endpoint path and bucket. With
+  `forcePathStyle` (MinIO, SeaweedFS) its requests go to the endpoint's origin. Without it, they go
+  to `<bucket>.<endpoint host>`, which is the origin the alias must name, except for an IP-literal
+  endpoint, which stays path style.
 - Redirects are not followed. An organization's own URLs (an org-overridden base URL) use that
   organization's allowed internal endpoints, never a platform alias.
 - The shipped `docker/compose.yaml` already defines `object-store` for the bundled SeaweedFS. Keep

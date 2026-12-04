@@ -889,9 +889,10 @@ describe("the private endpoint preflight (net.privateEndpoints, plan P1.2b)", ()
       useValue: [
         {
           plugin: "alpha",
-          field: "endpoint",
           alias: "store",
           methods: ["GET"],
+          target: (c: Readonly<Record<string, unknown>>) =>
+            typeof c.endpoint === "string" ? new URL(c.endpoint) : undefined,
           ctxNetFrom: "1.0.0",
         },
       ],

@@ -1,4 +1,3 @@
-import { lookup as dnsLookup } from "node:dns/promises";
 import {
   type ExtensionNet,
   type Logger,
@@ -58,8 +57,6 @@ function noOrgPrivateHint(url: string, plugin: string): string {
   return `${NO_ORG_PRIVATE_HINT}. ${aliasConfigHint(alias, origin, plugin)}`;
 }
 
-const defaultLookup: LookupFn = (host) => dnsLookup(host, { all: true, verbatim: true });
-
 /**
  * `ctx.net` (plugin safe fetch spec): the kernel's guarded client (`safeFetch`) for URLs a person
  * supplied. Per call:
@@ -111,11 +108,7 @@ export function createExtensionNet(
         if (match !== undefined) {
           alias = {
             ...match,
-            ...(await aliasNetPolicy(
-              match,
-              cfg.extensionHost?.isolation?.engineUrl,
-              deps.seams?.lookup ?? defaultLookup,
-            )),
+            ...aliasNetPolicy(match, cfg.extensionHost?.isolation?.engineUrl),
           };
         }
       } catch (e) {
@@ -135,7 +128,6 @@ export function createExtensionNet(
           privateEndpoint: {
             origin: alias.origin,
             allowLoopback: alias.allowLoopback,
-            deniedAddresses: alias.deniedAddresses,
           },
         }),
       };

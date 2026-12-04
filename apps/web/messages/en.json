@@ -4600,8 +4600,14 @@
         },
         "privateEndpoints": {
           "title": "Private endpoints",
-          "blocking": "{plugin} cannot reach its endpoint {origin}: it is a private address and no net.privateEndpoints alias grants it to {plugin}. Add the alias {alias} with the lines below and restart.",
-          "upcoming": "{plugin}'s endpoint {origin} is a private address with no net.privateEndpoints alias. The next {plugin} version reaches it through the kernel's guarded client and needs the alias {alias}: add it with the lines below before upgrading."
+          "kind": {
+            "missing": "{plugin}'s endpoint {origin} is a private address and no net.privateEndpoints alias grants it to {plugin}. Add the alias {alias} with the lines below.",
+            "narrow": "The net.privateEndpoints alias {alias} has {origin} but does not allow every method or path {plugin} uses there. Widen it with the lines below.",
+            "address": "{plugin}'s endpoint {origin} resolves to an address the alias {alias} may not reach. Set the line below if there is one; otherwise point {plugin} at another address.",
+            "unresolved": "{plugin}'s endpoint {origin} does not resolve on the kernel, so it cannot tell whether {plugin} needs an alias. If the address is private, add the alias {alias} with the lines below."
+          },
+          "now": "The installed {plugin} version reaches it through the kernel's guarded client.",
+          "upcoming": "The next {plugin} version reaches it through the kernel's guarded client: fix this before upgrading."
         },
         "retention": {
           "title": "Blocked retention work",

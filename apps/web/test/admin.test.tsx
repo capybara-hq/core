@@ -1193,11 +1193,23 @@ describe("/admin 概览（OverviewPage）", () => {
             privateEndpointGaps: [
               {
                 plugin: "object-store-s3",
+                kind: "missing",
                 origin: "http://minio.internal:9000",
                 alias: "object-store",
+                ctxNet: true,
                 blocking: true,
                 message: "object-store-s3's platform endpoint ...",
                 env,
+              },
+              {
+                plugin: "other-store",
+                kind: "address",
+                origin: "http://meta.internal",
+                alias: "meta",
+                ctxNet: false,
+                blocking: false,
+                message: "...",
+                env: "",
               },
             ],
           }),
@@ -1206,10 +1218,17 @@ describe("/admin 概览（OverviewPage）", () => {
     await renderRouteWithCache("/admin", lastStubRoutes());
     expect(
       await screen.findByText(
-        /object-store-s3 cannot reach its endpoint http:\/\/minio\.internal:9000/,
+        /object-store-s3's endpoint http:\/\/minio\.internal:9000 is a private address .*The installed object-store-s3 version reaches it/,
       ),
     ).toBeTruthy();
     expect(screen.getByText(/CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN/)).toBeTruthy();
+    // per kind: an address no setting fixes shows no lines, and an upcoming gap says so
+    expect(
+      screen.getByText(
+        /other-store's endpoint http:\/\/meta\.internal resolves to an address the alias meta may not reach.*The next other-store version/,
+      ),
+    ).toBeTruthy();
+    expect(screen.getAllByText(/CAPYBARA_NET__PRIVATE_ENDPOINTS__/)).toHaveLength(1);
   });
 
   /** The 用量 section once loaded. */

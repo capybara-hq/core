@@ -21,7 +21,7 @@ import type { KernelLogger } from "../log.js";
 import {
   BROKERED_ENDPOINT_PINS,
   privateEndpointGaps,
-  storedDeploymentField,
+  storedDeploymentConfig,
 } from "../net/private-endpoint-preflight.js";
 import { PUSH_QUEUE } from "../push/jobs.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
@@ -138,8 +138,10 @@ export interface AdminHealth {
   privateEndpointGaps:
     | {
         plugin: string;
+        kind: "missing" | "narrow" | "address" | "unresolved";
         origin: string;
         alias: string;
+        ctxNet: boolean;
         blocking: boolean;
         message: string;
         env: string;
@@ -384,12 +386,14 @@ export class AdminHealthService {
     const gaps = await privateEndpointGaps({
       config: this.config.get(),
       pins: installed,
-      storedEndpoint: (plugin, field) => storedDeploymentField(db, plugin, field),
+      storedConfig: (plugin) => storedDeploymentConfig(db, plugin),
     });
-    return gaps.map(({ plugin, origin, alias, blocking, message, env }) => ({
+    return gaps.map(({ plugin, kind, origin, alias, ctxNet, blocking, message, env }) => ({
       plugin,
+      kind,
       origin,
       alias,
+      ctxNet,
       blocking,
       message,
       env,

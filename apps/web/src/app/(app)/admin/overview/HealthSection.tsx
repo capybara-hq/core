@@ -172,17 +172,20 @@ export function HealthSection({ poll = true }: { poll?: boolean }) {
 function PrivateEndpointGaps({ gaps, t }: { gaps: AdminPrivateEndpointGap[]; t: T }) {
   return (
     <Subsection title={t("privateEndpoints.title")} variant="divided">
-      <Stack gap="sm">
+      <Stack gap={8}>
         {gaps.map((g) => (
           <Fragment key={g.plugin}>
             <Text tone={g.blocking ? "fail" : "warn"} icon="circle-alert">
-              {t(g.blocking ? "privateEndpoints.blocking" : "privateEndpoints.upcoming", {
+              {t(`privateEndpoints.kind.${g.kind}`, {
                 plugin: g.plugin,
                 origin: g.origin,
                 alias: g.alias,
+              })}{" "}
+              {t(g.ctxNet ? "privateEndpoints.now" : "privateEndpoints.upcoming", {
+                plugin: g.plugin,
               })}
             </Text>
-            <CodeBlock language="sh" text={g.env} copyable />
+            {g.env !== "" && <CodeBlock language="sh" text={g.env} copyable />}
           </Fragment>
         ))}
       </Stack>

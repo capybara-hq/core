@@ -196,10 +196,9 @@ export type NetPolicy = {
    * A `net.privateEndpoints` alias admitted this extension request (`private-endpoints.ts`): a
    * request to exactly `origin` may resolve to private addresses (link-local and metadata stay
    * refused; loopback only with `allowLoopback`), may use plain http when the origin is http, and
-   * never uses the egress proxy. `deniedAddresses` (the isolation Engine API proxy's addresses on
-   * the same port) are refused whatever the alias allows.
+   * never uses the egress proxy.
    */
-  privateEndpoint?: { origin: string; allowLoopback: boolean; deniedAddresses: string[] };
+  privateEndpoint?: { origin: string; allowLoopback: boolean };
 };
 
 export type LookupFn = (host: string) => Promise<{ address: string; family: number }[]>;
@@ -371,20 +370,6 @@ export async function resolvePublic(
     policy.privateEndpoint !== undefined && origin === policy.privateEndpoint.origin
       ? policy.privateEndpoint
       : undefined;
-  if (alias !== undefined) {
-    const denied = new BlockList();
-    for (const d of alias.deniedAddresses) {
-      const family = isIP(d);
-      if (family !== 0) denied.addAddress(d, family === 4 ? "ipv4" : "ipv6");
-    }
-    if (addrs.some((a) => inTable(a, denied))) {
-      throw new NetDeniedError(
-        "net.private_address",
-        h,
-        `Access to ${h} is refused: it resolves to the extension isolation Engine API, which is never allowed.`,
-      );
-    }
-  }
   // extension requests never reach the kernel's own host, whatever the exemptions
   const ownHost = (a: string) =>
     policy.extension !== undefined &&

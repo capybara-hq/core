@@ -3,7 +3,6 @@ import {
   isLinkLocalAddress,
   isLoopbackHost,
   isLoopbackOrUnspecifiedAddress,
-  type LookupFn,
   NetDeniedError,
   type NetPolicy,
   normalizeHost,
@@ -145,7 +144,11 @@ export function matchPrivateEndpoint(
   const m = method.toUpperCase();
   const ambiguous = ambiguousPath(target.pathname);
   const h = new Headers(headers);
-  const overridden = METHOD_OVERRIDE_HEADERS.some((name) => h.has(name));
+  // a method override in a header or the `_method` query parameter (Rails, Laravel, Symfony); a
+  // `_method` form field in the body is not inspected (documented)
+  const overridden =
+    METHOD_OVERRIDE_HEADERS.some((name) => h.has(name)) ||
+    [...target.searchParams.keys()].some((k) => k.toLowerCase() === "_method");
   for (const [alias, e] of granted) {
     const prefixed = e.pathPrefix.replace(/\/+$/, "") !== "";
     if (prefixed && ambiguous) continue;
@@ -162,13 +165,10 @@ export function matchPrivateEndpoint(
   );
 }
 
-const authorityOf = (u: URL) =>
-  `${normalizeHost(u.hostname)}:${u.port || (u.protocol === "https:" ? "443" : "80")}`;
-
 /**
- * Why the configured aliases are refused across sections, or null: an alias naming the extension
- * isolation Engine API's host and port (`extensionHost.isolation.engineUrl`). `ctx.net` also
- * refuses the Engine's resolved addresses at request time, whatever name an alias uses.
+ * Why the configured aliases are refused across sections, or null: an alias on the port of the
+ * extension isolation Engine API (`extensionHost.isolation.engineUrl`), whatever its host
+ * ({@link aliasNetPolicy} refuses it at request time too).
  */
 export function privateEndpointEngineProblem(config: {
   net: { privateEndpoints: Readonly<Record<string, { origin: string }>> };
@@ -176,16 +176,16 @@ export function privateEndpointEngineProblem(config: {
 }): string | null {
   const engineUrl = config.extensionHost.isolation?.engineUrl;
   if (engineUrl === undefined) return null;
-  const engine = authorityOf(new URL(engineUrl));
+  const enginePort = portOf(new URL(engineUrl));
   for (const [alias, e] of Object.entries(config.net.privateEndpoints)) {
-    let authority: string;
+    let port: string;
     try {
-      authority = authorityOf(new URL(e.origin));
+      port = portOf(new URL(e.origin));
     } catch {
       continue;
     }
-    if (authority === engine) {
-      return `net.privateEndpoints.${alias}.origin: must not name the extension isolation Engine API (extensionHost.isolation.engineUrl)`;
+    if (port === enginePort) {
+      return `net.privateEndpoints.${alias}.origin: must not use port ${enginePort} of the extension isolation Engine API (extensionHost.isolation.engineUrl), on any host`;
     }
   }
   return null;
@@ -194,36 +194,25 @@ export function privateEndpointEngineProblem(config: {
 const portOf = (u: URL) => u.port || (u.protocol === "https:" ? "443" : "80");
 
 /**
- * The `NetPolicy.privateEndpoint` of an admitted alias. When the extension isolation Engine API
- * (`engineUrl`) listens on the alias's port, its resolved addresses are refused, and so is loopback
- * whatever `allowLoopback` says (an Engine proxy listening on every interface also answers on
- * loopback). The Engine's host failing to resolve fails closed (`net.dns_failed`).
+ * The `NetPolicy.privateEndpoint` of an admitted alias. An alias on the port of the extension
+ * isolation Engine API (`engineUrl`) is refused outright, whatever host it names: the Engine may
+ * answer on any private address of its host (every interface, loopback, a second NIC), so no
+ * private address is admitted on that port. (`net.allowInsecureLoopback`, tests and development
+ * only, lifts every loopback refusal of ctx.net on its own, the Engine's included; never set it
+ * where the Engine listens on loopback.)
  */
-export async function aliasNetPolicy(
+export function aliasNetPolicy(
   match: PrivateEndpointMatch,
   engineUrl: string | undefined,
-  lookup: LookupFn,
-): Promise<NonNullable<NetPolicy["privateEndpoint"]>> {
+): NonNullable<NetPolicy["privateEndpoint"]> {
   const target = new URL(match.origin);
-  const plain = { origin: match.origin, allowLoopback: match.allowLoopback, deniedAddresses: [] };
-  if (engineUrl === undefined) return plain;
-  const engine = new URL(engineUrl);
-  if (portOf(engine) !== portOf(target)) return plain;
-  const host = normalizeHost(engine.hostname);
-  let deniedAddresses: string[];
-  if (isIP(host) !== 0) {
-    deniedAddresses = [host];
-  } else {
-    try {
-      deniedAddresses = (await lookup(host)).map((a) => a.address);
-    } catch {
-      const name = normalizeHost(target.hostname);
-      throw new NetDeniedError(
-        "net.dns_failed",
-        name,
-        `Cannot check ${name} against the extension isolation Engine API: its host does not resolve.`,
-      );
-    }
+  if (engineUrl !== undefined && portOf(new URL(engineUrl)) === portOf(target)) {
+    const name = normalizeHost(target.hostname);
+    throw new NetDeniedError(
+      "net.private_address",
+      name,
+      `Access to ${name} is refused: the private endpoint ${match.alias} uses port ${portOf(target)} of the extension isolation Engine API, which an alias never reaches.`,
+    );
   }
-  return { origin: match.origin, allowLoopback: false, deniedAddresses };
+  return { origin: match.origin, allowLoopback: match.allowLoopback };
 }
