@@ -297,19 +297,41 @@ describe("extension login provisioner operations (PostgreSQL 17, no superuser)",
     await provision("alpha", "alpha-rotated");
     const login = loginOf("alpha");
     const idle = await connect(login, "alpha-rotated");
-    // objects named like the catalog ones cannot capture calls made while acting as the login
+    // Objects named like catalog ones, with better-matching signatures, would capture an
+    // unqualified call or name resolved through a search path that lists plugin_alpha first:
+    // the handoff DDL's ->> operator (provisioner) and the termination calls (as the login).
     await idle.query(`create view plugin_alpha.pg_stat_activity as
         select 0 as pid, 0::oid as usesysid where false;
-      create function plugin_alpha.pg_terminate_backend(integer, bigint) returns boolean
+      create function plugin_alpha.pg_terminate_backend(integer, integer) returns boolean
         language sql as 'select false';
-      create function plugin_alpha.pg_backend_pid() returns integer language sql as 'select 0'`);
+      create function plugin_alpha.pg_backend_pid() returns integer language sql as 'select 0';
+      create function plugin_alpha.captured(jsonb, text) returns text
+        language sql immutable as 'select ''captured''';
+      create operator plugin_alpha.->> (leftarg = jsonb, rightarg = text,
+        function = plugin_alpha.captured);
+      drop table plugin_alpha.${handoff}`);
+    const capturing = "set search_path = plugin_alpha, pg_catalog";
+    await provisioner.query(capturing);
+    await provision("alpha", "alpha-rotated");
+    expect(
+      (
+        await admin.query(
+          `select count(*)::int as n from pg_depend d
+           join pg_index i on i.indexrelid = d.objid
+           join pg_operator o on d.refclassid = 'pg_operator'::regclass and o.oid = d.refobjid
+           where i.indrelid = $1::regclass and o.oprnamespace = 'plugin_alpha'::regnamespace`,
+          [`plugin_alpha.${handoff}`],
+        )
+      ).rows,
+    ).toEqual([{ n: 0 }]);
+    await provisioner.query(capturing);
     // the schema migration lock needs no privilege; the login holds its own on an idle session
     await idle.query("select pg_advisory_lock(hashtext('capybara-migrate:plugin_alpha'))");
     expect(await sessions(login)).toBe(1);
     // a SET-only membership does not allow terminating the login's sessions directly
     await expect(
       provisioner.query(
-        "select pg_terminate_backend(pid) from pg_stat_activity where usename = $1",
+        "select pg_catalog.pg_terminate_backend(pid) from pg_catalog.pg_stat_activity where usename = $1",
         [login],
       ),
     ).rejects.toThrow("permission denied to terminate process");
@@ -345,8 +367,10 @@ describe("extension login provisioner operations (PostgreSQL 17, no superuser)",
     });
     const back = await connect(login, "alpha-rotated");
     await back.query(`drop view plugin_alpha.pg_stat_activity;
-      drop function plugin_alpha.pg_terminate_backend(integer, bigint);
-      drop function plugin_alpha.pg_backend_pid()`);
+      drop function plugin_alpha.pg_terminate_backend(integer, integer);
+      drop function plugin_alpha.pg_backend_pid();
+      drop operator plugin_alpha.->> (jsonb, text);
+      drop function plugin_alpha.captured(jsonb, text)`);
     await back.end();
   });
 

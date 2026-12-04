@@ -520,7 +520,9 @@ export async function provisionExtensionLogin(
         // Connection loss and shutdown (classes 08 and 57) stay retryable plain errors. A pg
         // error does not carry the statement, so the verifier stays out of it.
         const code = (error as { code?: unknown }).code;
-        if (typeof code !== "string" || code.startsWith("08") || code.startsWith("57")) throw error;
+        // Socket errors (ECONNRESET, EPIPE, ETIMEDOUT, ...) carry no SQLSTATE: rethrown too.
+        if (typeof code !== "string" || !/^[0-9A-Z]{5}$/.test(code)) throw error;
+        if (code.startsWith("08") || code.startsWith("57")) throw error;
         throw new ExtensionLoginError(
           "password",
           `Could not set the PostgreSQL password for extension ${target.name}`,
@@ -531,13 +533,15 @@ export async function provisionExtensionLogin(
 
       // PUBLIC has no CONNECT. Without the grant option PostgreSQL only warns, so check.
       await client.query(`grant connect on database ${id(target.database)} to ${login}`);
-      const { rows: connect } = await client.query<{ grantor: string }>(
-        `select pg_catalog.pg_get_userbyid(a.grantor) as grantor
+      const { rows: connect } = await client.query<{ grantor: string; privilege: string }>(
+        `select pg_catalog.pg_get_userbyid(a.grantor) as grantor, a.privilege_type as privilege
          from pg_catalog.pg_database d, pg_catalog.aclexplode(d.datacl) a
          where d.datname = pg_catalog.current_database() and a.grantee = $1::oid`,
         [role.oid],
       );
-      if (!connect.some((grant) => grant.grantor === target.provisioner)) {
+      const own = (grant: { grantor: string; privilege: string }) =>
+        grant.grantor === target.provisioner && grant.privilege === "CONNECT";
+      if (!connect.some(own)) {
         throw new ExtensionLoginError(
           "connect_grant",
           `${target.provisioner} cannot grant CONNECT on database ${target.database}; rerun docker/db-roles.sql`,
