@@ -6,6 +6,7 @@ import {
   legacyDecision,
   purposeRowsOf,
   resolveRevisionGrant,
+  scopeWider,
   warningsPurpose,
 } from "../../src/extensions/revision-approvals.js";
 import type { RevisionGrant } from "../../src/extensions/revision-grants.js";
@@ -195,6 +196,71 @@ describe("resolveRevisionGrant", () => {
         }),
       }).continuity,
     ).toBe("permissions.storage is not served by the grant it continues");
+  });
+});
+
+describe("full access, scope and realms (plan task 1.3a)", () => {
+  it("waits for an acknowledged review when full access is needed and there is no grant", () => {
+    expect(
+      resolve({
+        revision: revision("1.0.0"),
+        set: complete,
+        required: false,
+        own: undefined,
+        approved: undefined,
+        fullAccess: true,
+      }),
+    ).toMatchObject({ status: "awaiting_acknowledgement", wouldServe: false });
+  });
+
+  it("reports an item scope wider than the grant's, and serves under the grant", () => {
+    const own = grantOf("1.0.0", { approvalScope: { mode: "optional" } });
+    const base = { revision: revision("1.0.0"), set: complete, required: false, own };
+    expect(resolve({ ...base, approved: undefined, itemScope: { mode: "all" } })).toMatchObject({
+      status: "scope_exceeds_grant",
+      wouldServe: true,
+    });
+    expect(
+      resolve({ ...base, approved: undefined, itemScope: { mode: "optional" } }),
+    ).toMatchObject({ status: "granted" });
+  });
+
+  it("does not serve a realm its own grant does not cover", () => {
+    const decision = resolve({
+      revision: revision("1.0.0"),
+      set: complete,
+      required: false,
+      own: grantOf("1.0.0"),
+      approved: undefined,
+      uncovered: { server: ["host.no-isolation"], device: [] },
+    });
+    expect(decision).toMatchObject({
+      status: "realm_uncovered",
+      wouldServe: false,
+      uncoveredForcing: { server: ["host.no-isolation"] },
+    });
+    expect(
+      resolve({
+        revision: revision("1.0.0"),
+        set: complete,
+        required: false,
+        own: grantOf("1.0.0"),
+        approved: undefined,
+        uncovered: { server: [] },
+      }).status,
+    ).toBe("granted");
+  });
+
+  it("orders scopes all ⊇ optional ⊇ named, named by its orgs", () => {
+    expect(scopeWider({ mode: "all" }, { mode: "optional" })).toBe(true);
+    expect(scopeWider({ mode: "optional" }, { mode: "all" })).toBe(false);
+    expect(scopeWider({ mode: "optional" }, { mode: "named", orgs: ["a"] })).toBe(true);
+    expect(scopeWider({ mode: "named", orgs: ["a", "b"] }, { mode: "named", orgs: ["a"] })).toBe(
+      true,
+    );
+    expect(scopeWider({ mode: "named", orgs: ["a"] }, { mode: "named", orgs: ["a", "b"] })).toBe(
+      false,
+    );
   });
 });
 

@@ -115,6 +115,37 @@ export async function fetchProvenance(
   }
 }
 
+/**
+ * {@link fetchProvenance} that also returns the attestations answer it parsed, for the caller to
+ * verify the publisher from the same fetch. Never throws.
+ */
+export async function fetchProvenanceWithBody(
+  cfg: NpmFetchConfig,
+  name: string,
+  version: string,
+  signal: AbortSignal,
+  opts: { integrity?: string } = {},
+): Promise<{ provenance: ProvenanceResult; body?: unknown; transient?: boolean }> {
+  let body: unknown;
+  try {
+    body = await fetchNpmAttestations(cfg, name, version, signal);
+  } catch (e) {
+    return {
+      provenance: notChecked(
+        e instanceof NpmAttestationsError
+          ? e.message
+          : `cannot read the attestations: ${errMsg(e)}`,
+      ),
+      transient: isTransientAttestationsFailure(e),
+    };
+  }
+  try {
+    return { provenance: parseAttestations(body, opts.integrity), body };
+  } catch (e) {
+    return { provenance: notChecked(`cannot read the attestations: ${errMsg(e)}`), body };
+  }
+}
+
 /** Fetches bounded attestation evidence without accepting it as publisher proof. */
 export async function fetchNpmAttestations(
   cfg: NpmFetchConfig,

@@ -1,5 +1,6 @@
 import type { NewRevisionGrant, PublisherIdentity } from "../extensions/revision-grants.js";
 import {
+  OFFICIAL_PUBLISHER_CERTIFICATE,
   officialPublisherProblem,
   type PublisherCertificate,
   type VerifiedPublisher,
@@ -102,6 +103,11 @@ export type PublisherEvidenceOutcome =
       foreignIdentity?: PublisherIdentity;
     }
   | { outcome: "refused"; reason: string };
+
+/** The normalized identity an official publisher proof establishes. */
+export function officialPublisherIdentity(): PublisherIdentity {
+  return normalizePublisherIdentity({ ...OFFICIAL_PUBLISHER_CERTIFICATE, commit: "" });
+}
 
 /**
  * The publisher evidence of one revision:

@@ -48,7 +48,6 @@ import {
 import { ExtensionLifecycle } from "../extensions/lifecycle.js";
 import { ensureMigrated } from "../extensions/migrate-lock.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
-import { ExtensionRevisionGrants } from "../extensions/revision-grants.js";
 import { ExtensionRevocations } from "../extensions/revocation.js";
 import { ReplicaStatusStore } from "../extensions/sources.js";
 import { syncPackage } from "../extensions/sync.js";
@@ -164,7 +163,6 @@ export class KernelLifecycle
     @Inject(BootstrapService) private readonly bootstrap: BootstrapService,
     @Inject(BootstrapDefaultsService) private readonly bootstrapDefaults: BootstrapDefaultsService,
     @Inject(BootstrapReviewService) private readonly bootstrapReview: BootstrapReviewService,
-    @Inject(ExtensionRevisionGrants) private readonly revisionGrants: ExtensionRevisionGrants,
     @Inject(MarketplacesService) private readonly marketplaces: MarketplacesService,
     @Inject(PluginImport) private readonly pluginImport: PluginImport,
     @Inject(PlatformPluginUpdater) private readonly pluginUpdater: PlatformPluginUpdater,
@@ -184,9 +182,10 @@ export class KernelLifecycle
     @Optional() @Inject(WorkerRole) private readonly worker?: WorkerRole,
     @Optional() @Inject(GatewayRole) private readonly gateway?: GatewayRole,
     /**
-     * The human-reviewed grant of an exact revision (plan task 1.3a provides it): admits a
-     * proofless official revision under pin-only (#1368). Absent until then, which keeps today's
-     * refusal.
+     * The human-reviewed grant of an exact revision (`ExtensionRevisionApprovals`, plan task 1.3a):
+     * admits a proofless official revision under pin-only (#1368) and places an extra-manifest
+     * pin under its reviewed full-access grant (#1371). Absent where the extension state module is
+     * not loaded, which keeps the pin-only refusal and leaves an extra pin isolated.
      */
     @Optional() @Inject(REVIEWED_GRANTS) private readonly reviewedGrants?: ReviewedGrants,
   ) {
@@ -345,8 +344,9 @@ export class KernelLifecycle
             this.blobs,
             verifyBytes,
             this.pinOnlyAdmission(),
-            // #1371: the extra pin's own grant (extraPinTier admits only a live human-made one)
-            { reviewedGrant: (revision) => this.revisionGrants.live(revision) },
+            // #1371: the extra pin's own grant, from the same reviewed-grant lookup as pin-only
+            // admission (extraPinTier still rechecks a live human-made grant covering the server)
+            this.reviewedGrants,
           ),
         sync: (d) =>
           syncPackage(cfg().extensionHost.dir, d.name, d.sha256, this.blobs, {

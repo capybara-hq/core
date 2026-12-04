@@ -8,9 +8,11 @@ import type { NpmFetchConfig } from "./npm.js";
 import npmPublishKeys from "./npm-publish-keys.json" with { type: "json" };
 import {
   fetchNpmAttestations,
+  fetchProvenanceWithBody,
   isTransientAttestationsFailure,
   PROVENANCE_TIMEOUT_MS,
   type Provenance,
+  type ProvenanceResult,
   SLSA_PROVENANCE_V1,
   sha512Hex,
 } from "./provenance.js";
@@ -312,6 +314,70 @@ export function verifyOfficialPublisher(
     evidenceDigest: verified.evidenceDigest,
     policyVersion: POLICY_VERSION,
   };
+}
+
+/**
+ * The official release workflow's certificate claims, without the per-build commit: what an
+ * official proof ({@link verifyOfficialPublisher}) established, for normalizing its publisher
+ * identity without the attestation bundle.
+ */
+export const OFFICIAL_PUBLISHER_CERTIFICATE: Readonly<Omit<PublisherCertificate, "commit">> =
+  Object.freeze({
+    issuer: GITHUB_ISSUER,
+    identity: WORKFLOW_IDENTITY,
+    repository: REPOSITORY,
+    repositoryId: REPOSITORY_ID,
+    ownerId: OWNER_ID,
+    workflow: WORKFLOW,
+    ref: MAIN_REF,
+  });
+
+/** The result of {@link fetchPublisherAttestation}: verified, or why not. */
+export type PublisherAttestation =
+  | { ok: true; verified: VerifiedPublisher }
+  | { ok: false; reason: string; transient: boolean };
+
+/**
+ * One fetch of a revision's attestations for both its review: the display-only provenance and
+ * the publisher verified as any GitHub Actions publisher ({@link verifyPublisher}). Never throws:
+ * a missing, unreadable or unverifiable attestation is `ok: false` (transient for a network or
+ * registry hiccup). Integrity was checked by the caller.
+ */
+export async function fetchAttestationEvidence(
+  cfg: NpmFetchConfig,
+  revision: OfficialNpmRevision,
+  signal?: AbortSignal,
+): Promise<{ provenance: ProvenanceResult; attestation: PublisherAttestation }> {
+  const timeout = AbortSignal.timeout(PROVENANCE_TIMEOUT_MS);
+  const got = await fetchProvenanceWithBody(
+    cfg,
+    revision.name,
+    revision.version,
+    signal ? AbortSignal.any([signal, timeout]) : timeout,
+    { integrity: revision.integrity },
+  );
+  if (got.body === undefined) {
+    const reason = got.provenance.checked ? "no attestations" : got.provenance.reason;
+    return {
+      provenance: got.provenance,
+      attestation: { ok: false, reason, transient: got.transient === true },
+    };
+  }
+  try {
+    return {
+      provenance: got.provenance,
+      attestation: { ok: true, verified: verifyPublisher(got.body, revision) },
+    };
+  } catch (e) {
+    return {
+      provenance: got.provenance,
+      attestation: {
+        ok: false,
+        reason: e instanceof Error ? e.message : String(e),
+        transient: false,
+      },
+    };
+  }
 }
 
 /** Uses the same bounded registry client as the review's display-only provenance. */
