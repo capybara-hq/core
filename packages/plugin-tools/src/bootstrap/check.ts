@@ -2,12 +2,21 @@ import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { packPackageTgz, readBootstrapGitPlugin } from "@capybara-hq/kernel";
+import {
+  PACKAGES_MAX_BYTES_DEFAULT,
+  packPackageTgz,
+  readBootstrapGitPlugin,
+  readExtensionPackage,
+  unpackPackageTgz,
+} from "@capybara-hq/kernel";
 import {
   type BootstrapExtraManifest,
   type BootstrapGitEntry,
+  PLUGIN_MANIFEST_FILE,
   parseBootstrapExtraManifest,
+  SDK_VERSION,
 } from "@capybara-hq/plugin-sdk";
+import { permissionReviewFindings } from "../check/permission-review.js";
 import type { Finding } from "../check/source.js";
 import { integrityOf } from "../integrity.js";
 import { fetchNpmTarball } from "../pack/npm.js";
@@ -79,6 +88,54 @@ export async function readTree(
   return new Map([...files.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
+/**
+ * The manifest lint of a pinned package's extension (`check/permission-review.ts`), each finding
+ * prefixed with the entry: a pin is reviewed on the same catalog as `capybara-plugin check`.
+ * A package without an extension (skills only, a Claude Code plugin) has nothing to lint; an
+ * extension the kernel cannot read is a `perm-review` error.
+ */
+export async function pinReviewFindings(
+  file: string,
+  name: string,
+  bytes: Uint8Array,
+): Promise<Finding[]> {
+  // the archive size limit is the deployment's (`packages.maxBytes`), not a permission question:
+  // a pin the deployment admits is linted whatever its size. The unpacked size and entry limits
+  // stay the kernel's defaults, so a decompression bomb is refused, never unpacked
+  const opts = {
+    maxBytes: Math.max(PACKAGES_MAX_BYTES_DEFAULT, bytes.byteLength),
+    hostSdkVersion: SDK_VERSION,
+  };
+  const failed = (what: string, err: unknown): Finding[] => [
+    {
+      file,
+      line: 1,
+      rule: "perm-review",
+      message: `${name}: ${what}: ${err instanceof Error ? err.message : String(err)}`,
+    },
+  ];
+  let extension: boolean;
+  try {
+    const files = await unpackPackageTgz(bytes, opts);
+    const tree = new Map(files.map((f) => [f.path, f.data]));
+    // a Claude Code plugin or a skills-only tree carries no Capybara manifest: nothing to lint
+    if (!tree.has(PLUGIN_MANIFEST_FILE)) return [];
+    // the kernel's own manifest reading (a git tree carries no package.json)
+    extension = readBootstrapGitPlugin(tree, { name, version: "0.0.0" }).extension;
+  } catch (err) {
+    // a Capybara package the kernel cannot read is reported, never skipped as non-Capybara
+    return failed("the kernel cannot read the plugin package", err);
+  }
+  if (!extension) return [];
+  let findings: Finding[];
+  try {
+    findings = permissionReviewFindings(file, await readExtensionPackage(bytes, opts));
+  } catch (err) {
+    return failed("the kernel cannot read the extension", err);
+  }
+  return findings.map((f) => ({ ...f, message: `${name}: ${f.message}` }));
+}
+
 const message = (e: unknown) => {
   const m = e instanceof Error ? e.message : String(e);
   return m.split("\n")[0] ?? m;
@@ -144,6 +201,7 @@ export async function syncBootstrapExtra(
     }
     const pack = await packPackageTgz(files);
     const integrity = integrityOf(pack);
+    findings.push(...(await pinReviewFindings(opts.file, e.name, pack)));
     if (!opts.write) {
       if (integrity !== e.integrity) {
         add(
@@ -194,13 +252,16 @@ export async function syncBootstrapExtra(
             "bootstrap-extra-integrity",
             `${e.name}: ${e.npm}@${e.version} on the registry is ${actual} (dist ${r.distIntegrity ?? "none"}), not the pinned ${e.integrity}`,
           );
+          // bytes that are not the pin are never unpacked
+          continue;
         }
+        findings.push(...(await pinReviewFindings(opts.file, e.name, r.bytes)));
       } catch (err) {
         add("bootstrap-extra-integrity", `${e.name}: ${message(err)}`);
       }
     }
   }
-  if (opts.write && findings.length === 0) {
+  if (opts.write && findings.every((f) => f.severity === "warning")) {
     writeFileSync(opts.file, `${JSON.stringify(manifest, null, 2)}\n`);
   }
   return result;

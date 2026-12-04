@@ -1,0 +1,8 @@
+{
+  "name": "@capybara-hq/plugin-fixture-bootstrap-full-access",
+  "version": "1.2.3",
+  "private": true,
+  "description": "Fixture: a pinned plugin that asks for full access without a purpose",
+  "license": "Apache-2.0",
+  "type": "module"
+}

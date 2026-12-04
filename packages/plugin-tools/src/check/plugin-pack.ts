@@ -17,6 +17,7 @@ import {
   clientFindings,
   ruleErrorFinding,
 } from "./client.js";
+import { permissionReviewFindings } from "./permission-review.js";
 import type { Finding } from "./source.js";
 import { themePathsOf } from "./themes.js";
 import { uiSlotFindings } from "./ui-slots.js";
@@ -69,7 +70,9 @@ export async function checkPluginPack(pluginDirs: string[]): Promise<Finding[]> 
         const bytes = new Uint8Array(await readFile(r.file));
         const plugin = await readPluginPackage(bytes, opts);
         findings.push(...uiSlotFindings(file, plugin.manifest.extension?.manifest.ui));
-        if (plugin.manifest.extension !== undefined) await readExtensionPackage(bytes, opts);
+        if (plugin.manifest.extension !== undefined) {
+          findings.push(...permissionReviewFindings(file, await readExtensionPackage(bytes, opts)));
+        }
         findings.push(
           ...clientApiVersionFindings(file, plugin.manifest.extension?.client),
           ...appearanceFindings(

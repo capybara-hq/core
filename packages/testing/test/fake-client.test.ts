@@ -102,7 +102,10 @@ describe("client fixtures", () => {
     for (const name of ["fake-client", "fake-client-broken"] as const) {
       const dir = fakeExtensionDir(name);
       for (const c of pluginChecks({ plugins: [dir], root: dir })) {
-        const findings = await c.run();
+        // the permission lint's two informational warnings (missing purposes, execution fit)
+        const findings = (await c.run()).filter(
+          (f) => f.rule !== "perm-purpose-missing" && f.rule !== "perm-execution",
+        );
         expect(findings, `${name}: ${c.name}`).toEqual([]);
       }
     }
