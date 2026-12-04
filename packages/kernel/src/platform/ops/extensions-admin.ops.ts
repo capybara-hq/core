@@ -346,7 +346,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
           } | null;
           const rows = r?.items;
           if (rows === undefined || rows.length === 0) return null;
-          // the one extension's page only when the whole waiting set is that extension
+          // the one extension's tab only when the whole waiting set is that extension
           const onlyExtension =
             r?.total === 1 && rows.length === 1 && rows[0]?.kind === "extension";
           const id = rows[0]?.id;
@@ -360,7 +360,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
               type: "link",
               url:
                 onlyExtension && typeof id === "string"
-                  ? `/admin/extensions/${encodeURIComponent(id)}`
+                  ? `/admin/plugins/extensions/${encodeURIComponent(id)}`
                   : "/admin/plugins/pending",
             },
           };
@@ -524,7 +524,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
               zh: "审阅并确认扩展的权限",
               en: "Review and confirm the extension's permissions",
             },
-            target: { type: "link", url: `/admin/extensions/${encodeURIComponent(input.name)}` },
+            target: { type: "link", url: `/admin/plugins/extensions/${encodeURIComponent(input.name)}` },
           };
         },
       }),
@@ -804,10 +804,10 @@ export class ExtensionsAdminOperations implements OnModuleInit {
         handoff: (input) => ({
           kind: "handoff",
           title: {
-            zh: "在扩展页面填写部署配置",
-            en: "Fill in the deployment config on the extension page",
+            zh: "在插件的扩展标签页填写部署配置",
+            en: "Fill in the deployment config on the plugin's Extension tab",
           },
-          target: { type: "link", url: `/admin/extensions/${encodeURIComponent(input.name)}` },
+          target: { type: "link", url: `/admin/plugins/extensions/${encodeURIComponent(input.name)}` },
         }),
       }),
       defineOperation({

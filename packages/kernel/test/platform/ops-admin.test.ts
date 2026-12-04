@@ -482,7 +482,7 @@ describe("admin and models", () => {
         name: "model-x",
         state: "error",
         reason: "list_failed",
-        next: expect.stringContaining("/admin/extensions/model-x"),
+        next: expect.stringContaining("/admin/plugins/extensions/model-x"),
       });
       for (const r of out.items) {
         expect(Object.keys(r).sort()).toEqual(["id", "kind", "name", "next", "reason", "state"]);
