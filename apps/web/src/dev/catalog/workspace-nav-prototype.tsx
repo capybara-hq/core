@@ -461,7 +461,7 @@ const PAGE: Record<
         : "把你的智能体接到 Slack、飞书、Telegram 等 IM。你能看到本组织的渠道连接，只能改你接入的。",
     action: () => "接入渠道",
     note: (role) =>
-      role === "member" ? "成员：可接入自己智能体的渠道（推荐方案 A，见设计文档 §4.1）" : undefined,
+      role === "member" ? "成员：可接入自己智能体的渠道（设计文档 §4.1）" : undefined,
   },
   plugins: {
     title: "插件",
@@ -603,7 +603,7 @@ function OrgSettingsPage({ role, onRole }: { role: Role; onRole(r: Role): void }
 // ---------- the compact drawer ----------
 
 /**
- * The compact drawer (spec §5, recommended option): the sections stay; Personalize is a row on the first
+ * The compact drawer (spec §5, decided 2026-12-05): the sections stay; Personalize is a row on the first
  * level after them (where the org's primary pages already stand), opening the Personalize page whose
  * sub-nav is the compact scrolling row; More keeps Files, Devices and the org's other pages. The
  * org settings stay desktop-only on touch (mobile layout spec §15, decision 4).

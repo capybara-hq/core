@@ -63,11 +63,10 @@ settings. The maintainer's direction (2026-12-05):
   current on all four pages and their detail pages.
 - The org's primary plugin pages keep `NAV_PRIMARY_MAX` and still follow the built-in primary
   entries, now after 个性化.
-- Icon: `sliders` (the prototype). The other candidate is `skills` (the sparkles the merged entry
-  uses today). Recommended: `sliders`. It reads as "adjust", and sparkles would keep implying
-  "skills only".
-- English label: **Customize** (recommended; short, reads as a verb in a nav, and matches what
-  personal agent products call the same place). Alternative: Personalization.
+- Icon: `sliders` (decided 2026-12-05). It reads as "adjust"; the sparkles of the merged entry
+  would keep implying "skills only".
+- English label: **Customize** (decided 2026-12-05): short, reads as a verb in a nav, and matches
+  what personal agent products call the same place.
 
 ### 2. The org settings gear
 
@@ -115,7 +114,7 @@ settings. The maintainer's direction (2026-12-05):
 
 The maintainer's requirement: a member connects their own agents to an IM.
 
-- **Option A (recommended): a member creates channel connections for agents they own.**
+- **Decided (2026-12-05): a member creates channel connections for agents they own.**
   - The new action `channels.connect` (`member`) covers four routes: list, get, the plugin schema
     route, and create with an `agentId` the member owns.
   - Update, delete and guide-ack on a connection need `channels.manage`, or `channels.connect`
@@ -131,9 +130,6 @@ The maintainer's requirement: a member connects their own agents to an IM.
   - The agent page's 渠道 section shows for members: the cards of their own agent's connections,
     and 接入渠道 when they own the agent.
   - Audit: `channel.created` / `updated` / `deleted` keep the actor, as they do now.
-- **Option B: members read, admins connect.** Members see the list read-only and ask an admin to
-  connect their agent (an org request through the inbox, like `catalog.request`). This is less
-  power, but it does not meet "我怎么给我的智能体绑定渠道" without an admin in the loop.
 
 Bot credentials of a member connection are sealed like any other and never returned. Inbound
 identity binding is unchanged: messages from the IM bind to Capybara accounts through the
@@ -153,14 +149,12 @@ existing identity rules, and the unbound policy decides the rest.
 
 ### 5. Compact and touch
 
-- **Drawer (recommended):** 个性化 becomes a row on the drawer's first level, after the sections,
+- **Drawer (decided 2026-12-05):** 个性化 becomes a row on the drawer's first level, after the sections,
   where the org's primary plugin pages already stand. More's second level keeps Files, Devices
   and the org's other pages; Skills and Connectors leave it, since they are inside 个性化. The
   row opens `/skills` (`/connectors` for guests), and the compact sub-nav row switches pages
   there.
-  - Alternative: leave the drawer as it is (Skills and Connectors in the second level, no
-    个性化 row). There are fewer changes, but phone users never see Channels and Plugins.
-- **Touch:** the 个性化 pages are no longer desktop-only. All four render at compact (prototype
+- **Touch (decided 2026-12-05):** the 个性化 pages are no longer desktop-only. All four render at compact (prototype
   `plugins` at 390). The actions that are desktop-only today stay so: an admin's plugin upload,
   permission review and config forms.
   - The org settings and Evals & runs stay desktop-only (decision 4 of the mobile layout spec is
@@ -206,25 +200,40 @@ existing identity rules, and the unbound policy decides the rest.
 - **Tabs in one head (today's Skills · Connectors pattern, extended to four).** This was
   rejected. Four tabs plus each page's own filters crowd the head, and the maintainer asked for
   the settings layout.
+- **Members read channels, admins connect (rejected 2026-12-05).** Members would see the list
+  read-only and ask an admin to connect their agent through an inbox request. It does not let a
+  member connect their own agent without an admin in the loop.
+- **Leave the compact drawer as it is (rejected 2026-12-05).** Skills and Connectors would stay in
+  the second level with no 个性化 row, so phone users would never see Channels and Plugins.
+- **Keep Channels and Plugins desktop-only on touch (rejected 2026-12-05).** The read views render
+  at compact; only admin config actions stay desktop-only.
+- **Personalization as the English label, `skills` as the icon (rejected 2026-12-05).**
 - **The gear inside the org switcher's menu.** This was rejected: it hides the entry behind a
   menu, which is the problem with More today.
 
-## Open questions (recommendations in bold)
+## Decisions (maintainer, 2026-12-05)
 
-1. English label: **Customize** / Personalization.
-2. Icon: **`sliders`** / `skills`.
-3. Member channels: **Option A with `channels.memberConnect` on by default** / Option B.
-4. Compact drawer: **个性化 on the first level, Skills and Connectors out of More** / drawer
-   unchanged.
-5. Channels and Plugins on touch: **readable (no longer desktop-only); admin config actions stay
-   desktop-only** / keep both desktop-only.
+The maintainer approved this design (core#1430) and took the recommendation on every open
+question:
+
+1. English label: **Customize**.
+2. Icon: **`sliders`**.
+3. Member channels: members connect channels to agents they own, edit and delete only their own
+   connections, and see every connection without config or secrets; the org switch
+   `channels.memberConnect` ("members can connect channels") is on by default.
+4. Compact drawer: 个性化 is a row on the first level; More keeps only Files, Devices and the org's
+   plugin pages.
+5. Touch: Channels and Plugins are readable on touch; admin config actions stay desktop-only.
+
+Decision log:
+
+- 2026-12-05: design approved and merged (core#1430); questions 1–5 decided as above.
 
 ## Rollout
 
 - This PR adds the design doc, the `/dev/ui` prototype and the additive `SidebarOrg.settingsHref`.
   No shipped page changes.
-- The maintainer picks the open questions. Then a plan in `docs/superpowers/plans/`, after #46
-  merges, because #46 also changes `/plugins` and `/channels/new`.
+- Next, a plan in `docs/superpowers/plans/`, after #46 merges, because #46 also changes `/plugins` and `/channels/new`.
 - Implementation runs in two PRs: kernel permissions first, then web and design.
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
 
