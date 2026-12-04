@@ -103,6 +103,10 @@ The three roles share one image and are distinguished by start-up arguments; in 
 
 ### 2.1 Capability interfaces
 
+This section describes the original contract. In the [extension permission model](2026-12-04-extension-permission-model-design.md),
+the kernel brokers every point, the SDK removes `ctx.extensionPoints.get` and `list`, and
+`requires` controls startup ordering only.
+
 The kernel declares **versioned capability interfaces** in `@capybara-hq/plugin-sdk`; plugins implement them, and the kernel and other plugins use them.
 A **plugin** is the unit of installation, a **capability** is the extension point: a plugin can provide several capabilities, and can also use capabilities provided by the platform or other plugins.
 

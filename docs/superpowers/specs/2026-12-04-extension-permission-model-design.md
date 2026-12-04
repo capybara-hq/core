@@ -315,9 +315,8 @@ The method tables use the current names to identify the affected contracts. Move
 capability methods and metadata accessors to async adapters or static reviewed registration.
 Replace live session objects, callbacks, iterators and direct objects across the boundary with
 scoped handles, callback IDs and credit streams. Update the SDK and plugins together under
-the Before 0.1.0 rule. Reject unsupported old shapes when the new contract is enforced.
-
-- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
+the Before 0.1.0 rule. Reject old shapes directly and omit readers, jobs, CLI commands and
+upgrade notes for the replaced formats.
 
 The method deadlines and caps below are proposed protocol limits. Existing stricter caller
 deadlines, provider idle caps, and data/product quotas still apply. **Control** means up to
@@ -408,10 +407,9 @@ act with the approved service or linked person's credential.
 | `kind`, `endpointSchema` | Static registration metadata | Registration lane on each serving role | Declarative schema; no secret values | Registration deadline | Control |
 | `inspect` | Unary request, credit-paged response when needed | Org lane / API | Approved endpoint and org access policy, without credentials | Caller deadline, bounded by connector inspection budget | Control per page and existing operation-list cap |
 | `open`, `close` | Unary with an invocation-bound connector-session handle | Org lane / role that owns the parent operation | Validated endpoint, effective config, account/connection credential reference and callback IDs | Parent operation deadline; bounded close on cancellation | Control |
-| `ConnectorOpenArgs.auth`, `onUnauthorized`, `onToolsChanged`, `onElicit` | Kernel callback IDs bound to the session; `auth` returns a broker credential reference and `onToolsChanged` becomes async | Same session lane and role | Endpoint-audience credential reference and scoped elicitation, drift or refresh context | Parent call deadline, with elicitation preserving abort/resume and refresh limited to one retry | Control and existing elicitation request/answer schema limits |
+| `ConnectorOpenArgs.auth`, `onUnauthorized`, `onToolsChanged`, `onElicit` | Session-bound kernel callback IDs. `auth` returns a broker reference and `onToolsChanged` becomes async. | Same session lane and role | Approved account and connection, endpoint-bound credential reference and scoped elicitation or drift context. The broker injects the header or query parameter. | Parent deadline and abort, one unauthorized refresh, and existing elicitation release and resume on person input | Control, elicitation request and answer schemas, and kernel secure-input limits |
 | `listTools`, `listResources`, `listPrompts` | Unary request, credit-paged response | Same session lane and role | Session grant only, with reviewed endpoint and credential audience | Parent tool timeout or narrower connector-list deadline | Control per page and existing connector catalog limits |
 | `callTool`, `readResource`, `getPrompt` | Unary control, credit stream or scoped handles for result content | Same session lane and role | Session grant and reviewed tool spec where applicable; credential through broker | Parent tool deadline and connector attachment/read budgets | Existing connector/tool result and media limits plus Credit |
-| `auth`, `onUnauthorized`, `onToolsChanged`, `onElicit` | Kernel callback IDs bound to the session | Same session lane and role | Approved connection and account; `auth` returns an egress-bound reference, and the broker substitutes the actual header/query | Parent abort/deadline, one unauthorized refresh; elicitation releases the call when it waits for the person | Control and kernel secure-input limits |
 
 The SDK replaces raw `AuthInjection` values with references used only on approved requests.
 The async session facade and kernel callback IDs replace the live returned extension object.
@@ -487,8 +485,7 @@ artifacts and personal files as applicable. It can read or alter stored bytes.
 | `put`, `get` | Unary control and credit stream for object bytes | Deployment custodian lane / caller role | Provider deployment config and credential reference for its approved storage backend; kernel-generated keys/ranges | Parent signal and storage transport time budget | `MAX_STORAGE_KEY_BYTES`, caller's authorized object/range ceiling and Credit |
 | `head`, `delete`, `deletePrefix`, `list` | Unary, credit-paged list when needed | Deployment custodian lane / caller role, worker for purge | Same provider scope; validated keys, prefixes and cursors | Parent deadline or bounded storage call, with worker cleanup time budget for prefix purge | `MAX_STORAGE_KEY_BYTES` and provider page limit, Control per page |
 | `presignGet`, `presignPut` | Unary request with returned signed-instruction handle validated by the kernel | Deployment custodian lane / caller role | Storage signing reference bound to the approved key, operation, endpoint and TTL. Explicit raw signing grant only if indispensable. | Parent deadline and bounded storage call | Control, `MAX_PRESIGN_TTL_SECONDS`, and store-enforced upload `maxSize` |
-| `uri?` | Unary | Deployment custodian lane / caller role | Only the approved key and public store naming config | Parent deadline or bounded metadata call | Control; canonical unsigned URI with no credentials |
-| `uri` | Unary; becomes async | Deployment custodian lane / caller role | Validated key; credential-free stable URI result | Parent deadline or bounded storage call | `MAX_STORAGE_KEY_BYTES` and Control |
+| `uri?` | Optional unary method, becomes async | Deployment custodian lane / caller role | Validated key and public store naming config. Returns a canonical unsigned URI. | Parent deadline or bounded metadata call | `MAX_STORAGE_KEY_BYTES` and Control |
 
 `uri` becomes async and its kernel callers await the result. File flows requiring signed
 instructions keep their existing semantics. The kernel validates the returned instruction and
@@ -749,6 +746,10 @@ roadmap.
 - **Channels, login, directory**, keep gateway ownership and acknowledgement after dispatch.
   Add brokered streams, kernel-held login state and scoped directory feeds.
 - **Push**, keep kernel-owned delivery and audit while brokering the provider callback and credential use.
+- **Connectors**, replace raw `AuthInjection` values with scoped references. The `auth` callback
+  returns a broker reference and `onToolsChanged` becomes async.
+- **Object storage**, make the optional `uri` method async and return kernel-validated handles
+  from presign methods. Keep kernel key prefixes and store-enforced upload limits.
 - **Device access**, **Sandboxes**, and **Extension UI**, retain existing person-provided credential
   and device flows and extend the reviewed broker and remote client surface.
 - **Tests** and **When a rule can be checked automatically**, add the manifest and egress guards,
@@ -756,3 +757,4 @@ roadmap.
   revocation.
 - **Public API reports**, regenerate SDK/schema reports and include changesets during implementation.
 - **Before 0.1.0**, apply the direct removal rule to the two unused extension points.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.

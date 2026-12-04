@@ -26,19 +26,6 @@ Extension upgrades need no restart and are separate from kernel upgrades. Instal
 the admin console or with `capybara extensions install`. See
 [.agents/skills/writing-extensions](../../.agents/skills/writing-extensions/SKILL.md).
 
-### Required stop at rc.159
-
-To upgrade from before rc.158 to rc.160 or later, upgrade to rc.159 first and replace the older
-writers. Run the rc.159 worker until `EventOrgBackfillJob` finishes. Check PostgreSQL with:
-
-```sql
-SELECT count(*) FROM capybara.conversation_events WHERE org_id IS NULL;
-```
-
-Continue to the target release once the count is zero. If already on rc.158 or rc.159, complete the
-same check before moving on. Migration 0219 refuses remaining NULL org IDs, and releases from
-rc.160 no longer run that worker. [Release and migration follow-up](https://github.com/capybara-hq/core/issues/1369)
-
 ### Organization extension switches
 
 An upgrade that applies `0228_extension_org_switches.sql` and

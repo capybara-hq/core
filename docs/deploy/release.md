@@ -227,12 +227,6 @@ uncommitted `package.json` changes, so only reviewed versions ship.
   run against the migrated schema. Replace all replicas at once (stop, migrate,
   start) for this version; expect a short downtime.
 
-### Required stop at rc.159
-
-When moving from before rc.158 to rc.160 or later, upgrade the deployment to rc.159 first.
-The rc.159 worker fills the event org IDs that migration 0219 requires. Wait for the
-[backfill check](upgrade.md#required-stop-at-rc159) before migrating to the target.
-
 ### Extension isolation promotion
 
 Promote the image release that contains both the supervised extension host and the reviewed
