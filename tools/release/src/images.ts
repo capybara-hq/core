@@ -1,5 +1,5 @@
 /**
- * Planning for the image release (`.github/workflows/release.yml`, images jobs): which of the four
+ * Planning for the image release (`.github/workflows/release.yml`, images jobs): which
  * images get built and whether they are pushed to ghcr.io. The tag is the version of `apps/capybara`
  * (changesets versions private packages for this reason).
  *
@@ -41,6 +41,8 @@ export interface ImageTarget {
   dockerfile: string;
   /** `ROLES` build argument of docker/kernel.Dockerfile; empty for the web image. */
   roles: string;
+  /** An explicit Dockerfile stage. Unset selects the final stage. */
+  target?: string;
   /** Layer cache scope (per architecture): the three kernel images share their build stage. */
   cache: string;
 }
@@ -60,6 +62,13 @@ export const IMAGES: readonly ImageTarget[] = [
     cache: "kernel",
   },
   { image: "capybara-web", dockerfile: "docker/web.Dockerfile", roles: "", cache: "web" },
+  {
+    image: "capybara-extension-runtime",
+    dockerfile: "docker/kernel.Dockerfile",
+    roles: "",
+    target: "extension-runtime",
+    cache: "kernel",
+  },
 ];
 
 export const imageRef = (image: string) => `${REGISTRY}/${NAMESPACE}/${image}`;
@@ -91,7 +100,7 @@ export interface PlanImagesInput {
   npmReleased: boolean;
   /** Image name -> state of its `version` tag. Not needed for `dry-run`. */
   tags: Readonly<Record<string, TagState>>;
-  /** Every tag the image packages already have (all four together); `latest` never moves back. */
+  /** Every tag across all image packages; `latest` never moves back. */
   existingTags?: readonly string[];
   /**
    * npm shows no version of any public package other than the one in this run's tree (the first

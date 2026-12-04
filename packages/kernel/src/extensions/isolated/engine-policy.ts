@@ -1,0 +1,75 @@
+export const EXTENSION_ENGINE_API = "/v1.44";
+export const EXTENSION_ENGINE_OWNER_HEADER = "x-capybara-extension-owner";
+export const ATTACH_QUERY = "stream=true&stdin=true&stdout=true&stderr=true";
+export const SANDBOX_PACKAGE_ROOT = "/app/extension";
+export const SANDBOX_POSTGRES_DIR = "/run/extension-postgres";
+export const SANDBOX_LABEL = "com.capybara.extension-sandbox";
+export const OWNER_LABEL = "com.capybara.extension-sandbox.owner";
+export const PROXY_OWNER_LABEL = "com.capybara.extension-sandbox.proxy-owner";
+export const OWNER_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+export const CONTAINER_ID = /^[a-f0-9]{64}$/;
+export const SANDBOX_NAME = /^capybara-extension-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+export const SHA256 = /^sha256:[a-f0-9]{64}$/;
+export const POSTGRES_SOCKET = /^\.s\.PGSQL\.([1-9][0-9]{0,4})$/;
+
+const MEMORY_BYTES = 192 * 1024 * 1024;
+const NANO_CPUS = 500_000_000;
+const PROCESS_LIMIT = 32;
+const FD_LIMIT = 128;
+const SANDBOX_USER = "10001:10001";
+
+export function sandboxBind(source: string, target: string) {
+  return {
+    Type: "bind",
+    Source: source,
+    Target: target,
+    ReadOnly: true,
+    BindOptions: { NonRecursive: true, Propagation: "rprivate" },
+  };
+}
+
+export function extensionContainerOptions(
+  image: string,
+  mounts: ReturnType<typeof sandboxBind>[],
+  owner: string,
+) {
+  return {
+    Image: image,
+    User: SANDBOX_USER,
+    Hostname: "extension",
+    WorkingDir: SANDBOX_PACKAGE_ROOT,
+    Entrypoint: ["/usr/local/bin/node", "/app/sandbox-entry.mjs"],
+    Labels: { [SANDBOX_LABEL]: "1", [OWNER_LABEL]: owner },
+    Cmd: [],
+    Env: [],
+    Healthcheck: { Test: ["NONE"] },
+    OpenStdin: true,
+    StdinOnce: true,
+    AttachStdin: true,
+    AttachStdout: true,
+    AttachStderr: true,
+    Tty: false,
+    HostConfig: {
+      AutoRemove: true,
+      NetworkMode: "none",
+      IpcMode: "none",
+      CgroupnsMode: "private",
+      ReadonlyRootfs: true,
+      Privileged: false,
+      Init: false,
+      CapDrop: ["ALL"],
+      SecurityOpt: ["no-new-privileges=true", "seccomp=builtin"],
+      Memory: MEMORY_BYTES,
+      MemorySwap: MEMORY_BYTES,
+      NanoCpus: NANO_CPUS,
+      PidsLimit: PROCESS_LIMIT,
+      Ulimits: [
+        { Name: "nofile", Soft: FD_LIMIT, Hard: FD_LIMIT },
+        { Name: "core", Soft: 0, Hard: 0 },
+      ],
+      LogConfig: { Type: "none" },
+      Tmpfs: { "/tmp": "rw,noexec,nosuid,nodev,size=16777216,mode=1777" },
+      Mounts: mounts,
+    },
+  };
+}

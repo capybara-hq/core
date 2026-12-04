@@ -1,7 +1,12 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { checkComposeHaproxy } from "../src/compose-haproxy.js";
+import {
+  checkComposeHaproxy,
+  checkComposeHaproxyRepo,
+  checkExtensionGuardImagePin,
+  checkHaproxyImagePin,
+} from "../src/compose-haproxy.js";
 
 const dir = fileURLToPath(new URL("../fixtures/compose-haproxy/", import.meta.url));
 const cfg = join(dir, "haproxy.cfg");
@@ -28,12 +33,25 @@ describe("checkComposeHaproxy", () => {
     expect(f.map((x) => x.rule)).toEqual(["compose-haproxy-missing"]);
   });
 
-  it("passes on the repository's compose.yaml", () => {
+  it("rejects a mutable extension guard tag and an optional digest suffix", () => {
     expect(
-      checkComposeHaproxy(
-        join(repoRoot, "docker/compose.yaml"),
-        join(repoRoot, "docker/sandbox-proxy/haproxy.cfg"),
+      checkExtensionGuardImagePin(join(dir, "mutable-extension-guard.yaml")).map(
+        ({ rule, line }) => [rule, line],
       ),
-    ).toEqual([]);
+    ).toEqual([["compose-extension-guard-image-pin", 3]]);
+  });
+
+  it("requires both copies and pinned HAProxy images in the repository", () => {
+    expect(
+      checkComposeHaproxy(join(dir, "clean.yaml"), cfg, "extension-engine-proxy-haproxy").map(
+        (finding) => finding.rule,
+      ),
+    ).toEqual(["compose-haproxy-missing"]);
+    expect(
+      checkHaproxyImagePin(join(dir, "unpinned.yaml"), "extension-engine-proxy").map(
+        ({ rule }) => rule,
+      ),
+    ).toEqual(["compose-haproxy-image-pin"]);
+    expect(checkComposeHaproxyRepo(repoRoot)).toEqual([]);
   });
 });

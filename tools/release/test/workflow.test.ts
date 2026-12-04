@@ -270,6 +270,7 @@ describe("release.yml", () => {
       const b = build.steps.find((s) => s.uses?.startsWith("docker/build-push-action@"));
       expect(b?.with).toMatchObject({
         platforms: `linux/\${{ matrix.arch }}`,
+        target: `\${{ matrix.target.target }}`,
         provenance: "mode=max",
         sbom: true,
       });

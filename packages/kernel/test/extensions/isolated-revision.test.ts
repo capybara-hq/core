@@ -140,7 +140,7 @@ async function fixture(roles: ServingRole[] = ["api", "worker"]) {
     },
     sandbox: {
       postgresSocket: "/tmp/.s.PGSQL.5432",
-      dockerSocket: "/docker.sock",
+      engineUrl: "http://engine-proxy",
       image: "sandbox",
       packageRoot: "/package",
     },

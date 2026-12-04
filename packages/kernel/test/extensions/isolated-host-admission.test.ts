@@ -137,7 +137,7 @@ it("starts the kernel when a declared extension's sandbox fails and retries on r
           extensionHost: {
             dir: join(root, "cache"),
             isolation: {
-              dockerSocket: join(root, "engine.sock"),
+              engineUrl: "http://127.0.0.1:1",
               postgresSocket: join(root, "postgres"),
               socketDir: join(root, "sockets"),
               image: `sha256:${"0".repeat(64)}`,

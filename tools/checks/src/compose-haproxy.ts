@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Finding } from "./source.js";
 
 /** Name of the compose config that inlines the sandbox-proxy haproxy config. */
@@ -48,15 +49,19 @@ function inlineBlock(
  * would be interpolated by compose. (The device-docker plugin's test copy of the file, in
  * capybara-hq/plugins, is compared by `check:bootstrap --network`, rule `bootstrap-haproxy`.)
  */
-export function checkComposeHaproxy(composeFile: string, cfgFile: string): Finding[] {
-  const block = inlineBlock(readFileSync(composeFile, "utf8"), COMPOSE_HAPROXY_CONFIG);
+export function checkComposeHaproxy(
+  composeFile: string,
+  cfgFile: string,
+  config = COMPOSE_HAPROXY_CONFIG,
+): Finding[] {
+  const block = inlineBlock(readFileSync(composeFile, "utf8"), config);
   if (!block) {
     return [
       {
         file: composeFile,
         line: 1,
         rule: "compose-haproxy-missing",
-        message: `configs.${COMPOSE_HAPROXY_CONFIG}.content (a "|" block) not found`,
+        message: `configs.${config}.content (a "|" block) not found`,
       },
     ];
   }
@@ -94,4 +99,65 @@ export function checkComposeHaproxy(composeFile: string, cfgFile: string): Findi
     break;
   }
   return findings;
+}
+
+function checkImagePin(
+  file: string,
+  service: string,
+  pattern: RegExp,
+  rule: string,
+  message: string,
+): Finding[] {
+  const text = readFileSync(file, "utf8");
+  const lines = text.split("\n");
+  const start = lines.indexOf(`  ${service}:`);
+  const following = start < 0 ? [] : lines.slice(start + 1);
+  const end = following.findIndex((line) => /^(?: {2}\S|\S)/.test(line));
+  const serviceLines = end < 0 ? following : following.slice(0, end);
+  const image = serviceLines.findIndex((line) => /^ {4}image:/.test(line));
+  if (pattern.test(serviceLines[image] ?? "")) return [];
+  return [
+    {
+      file,
+      line: image < 0 ? Math.max(1, start + 1) : start + image + 2,
+      rule,
+      message,
+    },
+  ];
+}
+
+export function checkHaproxyImagePin(file: string, service: string): Finding[] {
+  return checkImagePin(
+    file,
+    service,
+    /^ {4}image: haproxy:[\w.-]+@sha256:[a-f0-9]{64}$/,
+    "compose-haproxy-image-pin",
+    `${service} must pin its HAProxy image by sha256 digest`,
+  );
+}
+
+export function checkExtensionGuardImagePin(file: string): Finding[] {
+  return checkImagePin(
+    file,
+    "extension-engine-guard",
+    /^ {4}image: \$\{CAPYBARA_IMAGE_PREFIX-ghcr\.io\/capybara-hq\/\}capybara-extension-runtime:\$\{CAPYBARA_VERSION:\?[^}]+\}@sha256:\$\{CAPYBARA_EXTENSION_GUARD_DIGEST:\?[^}]+\}$/,
+    "compose-extension-guard-image-pin",
+    "The extension Engine guard must require a sha256 image digest",
+  );
+}
+
+export function checkComposeHaproxyRepo(root: string): Finding[] {
+  const compose = join(root, "docker/compose.yaml");
+  const isolation = join(root, "docker/compose.extension-isolation.yaml");
+  return [
+    ...checkComposeHaproxy(compose, join(root, "docker/sandbox-proxy/haproxy.cfg")),
+    ...checkHaproxyImagePin(compose, "sandbox-proxy"),
+    ...checkComposeHaproxy(
+      isolation,
+      join(root, "docker/extension-engine-proxy/haproxy.cfg"),
+      "extension-engine-proxy-haproxy",
+    ),
+    ...checkHaproxyImagePin(isolation, "extension-engine-proxy"),
+    ...checkExtensionGuardImagePin(isolation),
+  ];
 }

@@ -1,8 +1,7 @@
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { createServer as createSocket } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -14,11 +13,13 @@ import {
 
 const IMAGE = `sha256:${"a".repeat(64)}`;
 const ID = "b".repeat(64);
+const SANDBOX_ID = "11111111-1111-4111-8111-111111111111";
+const NAME = `capybara-extension-${SANDBOX_ID}`;
 
 let root: string;
 let daemon: Server;
 let postgres: ReturnType<typeof createSocket>;
-let daemonSocket: string;
+let engineUrl: string;
 let packageRoot: string;
 let postgresSocket: string;
 let attached: Duplex | undefined;
@@ -42,11 +43,10 @@ function dockerFrame(type: number, value: string): Buffer {
 }
 
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), "cap-isolated-"));
-  daemonSocket = join(root, "docker.sock");
+  root = await realpath(await mkdtemp("/tmp/cap-isolated-"));
   packageRoot = join(root, "package");
   await mkdir(packageRoot);
-  postgresSocket = join(root, ".s.PGSQL.5432");
+  postgresSocket = join(root, `.pg-${SANDBOX_ID}.5432`);
   requests = [];
   received = [];
   options = {};
@@ -85,16 +85,9 @@ beforeEach(async () => {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk as Buffer);
       options = JSON.parse(Buffer.concat(chunks).toString());
-      res.writeHead(201).end(JSON.stringify({ Id: ID, Warnings: createWarning }));
-    } else if (path.endsWith("/start")) {
-      if (loseStart) {
-        res.destroy();
-        return;
-      }
-      const stdout = dockerFrame(1, "hello");
-      attached?.write(stdout.subarray(0, 4));
-      attached?.write(Buffer.concat([stdout.subarray(4), dockerFrame(2, "diagnostic")]));
-      res.writeHead(204).end();
+      if (loseStart) res.destroy();
+      else if (createWarning.length) res.writeHead(502).end();
+      else res.writeHead(201).end(JSON.stringify({ Id: ID }));
     } else if (req.method === "DELETE") {
       if (unsuccessfulRemovals > 0) {
         unsuccessfulRemovals--;
@@ -115,10 +108,16 @@ beforeEach(async () => {
     attached = socket;
     if (head.length) received.push(head);
     socket.on("data", (bytes: Buffer) => received.push(bytes));
+    const stdout = dockerFrame(1, "hello");
     socket.write("HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n");
+    socket.write(stdout.subarray(0, 4));
+    socket.write(Buffer.concat([stdout.subarray(4), dockerFrame(2, "diagnostic")]));
   });
-  daemon.listen(daemonSocket);
+  daemon.listen(0, "127.0.0.1");
   await Promise.all([once(postgres, "listening"), once(daemon, "listening")]);
+  const address = daemon.address();
+  if (!address || typeof address === "string") throw new Error("Missing test daemon listener");
+  engineUrl = `http://127.0.0.1:${address.port}`;
 });
 
 afterEach(async () => {
@@ -132,9 +131,11 @@ afterEach(async () => {
 
 const start = (db = true) =>
   startExtensionSandbox({
-    dockerSocket: daemonSocket,
+    engineUrl,
     image: IMAGE,
     packageRoot,
+    stagingDir: root,
+    sandboxId: SANDBOX_ID,
     ...(db && { postgresSocket }),
   });
 
@@ -168,55 +169,17 @@ describe("isolated extension OCI runner", () => {
     expect(Buffer.from(stderr).toString()).toBe("diagnostic");
     running.input.write("request");
     await expect.poll(() => Buffer.concat(received).toString()).toBe("request");
-    expect(options).toMatchObject({
-      Env: [],
-      Image: IMAGE,
-      Labels: {
-        "com.capybara.extension-sandbox": "1",
-        "com.capybara.extension-sandbox.owner": expect.stringMatching(/^[a-f0-9-]{36}$/),
-      },
-      OpenStdin: true,
-      StdinOnce: true,
-      Tty: false,
-      HostConfig: {
-        NetworkMode: "none",
-        CgroupnsMode: "private",
-        IpcMode: "none",
-        ReadonlyRootfs: true,
-        AutoRemove: true,
-        Privileged: false,
-        CapDrop: ["ALL"],
-        SecurityOpt: ["no-new-privileges=true", "seccomp=builtin"],
-        Memory: 201326592,
-        MemorySwap: 201326592,
-        NanoCpus: 500000000,
-        PidsLimit: 32,
-        LogConfig: { Type: "none" },
-        Ulimits: expect.arrayContaining([{ Name: "nofile", Soft: 128, Hard: 128 }]),
-        Mounts: [
-          {
-            Type: "bind",
-            Source: expect.stringMatching(/cap-isolated-/),
-            Target: "/app/extension",
-            ReadOnly: true,
-            BindOptions: { NonRecursive: true },
-          },
-          {
-            Type: "bind",
-            Source: expect.stringMatching(/\.s\.PGSQL\.5432$/),
-            Target: "/run/extension-postgres/.s.PGSQL.5432",
-            ReadOnly: true,
-            BindOptions: { NonRecursive: true },
-          },
-        ],
-      },
+    expect(options).toEqual({
+      digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+      incarnation: expect.stringMatching(/^[a-f0-9-]{36}$/),
+      postgresPort: "5432",
     });
-    expect(requests.findIndex((r) => r.startsWith("ATTACH"))).toBeLessThan(
-      requests.findIndex((r) => r.endsWith("/start")),
+    expect(requests.findIndex((r) => r.includes("/create?"))).toBeLessThan(
+      requests.findIndex((r) => r.startsWith("ATTACH")),
     );
     await Promise.all([running.close(), running.close(), running.exited]);
     expect(requests.filter((r) => r.startsWith("DELETE"))).toEqual([
-      `DELETE /containers/${ID}?force=true&v=true`,
+      `DELETE /containers/${NAME}?force=true&v=true`,
     ]);
   });
 
@@ -233,7 +196,7 @@ describe("isolated extension OCI runner", () => {
 
   it("gives a disposable registration lane no database socket", async () => {
     const running = await start(false);
-    expect(options.HostConfig).toMatchObject({ Mounts: [{ Target: "/app/extension" }] });
+    expect(options).not.toHaveProperty("postgresPort");
     await running.close();
   });
 
@@ -249,7 +212,7 @@ describe("isolated extension OCI runner", () => {
 
   it("removes a stopped container when the daemon warns about resource limits", async () => {
     createWarning = ["The CPU quota is unavailable"];
-    await expect(start()).rejects.toThrow(/resource/);
+    await expect(start()).rejects.toThrow(/refused/);
     expect(requests.some((r) => r.endsWith("/start"))).toBe(false);
     expect(requests.filter((r) => r.startsWith("DELETE"))).toHaveLength(1);
   });
@@ -273,7 +236,7 @@ describe("isolated extension OCI runner", () => {
       { ...sandbox("1", "exited"), Id: "../unrelated" },
     ];
     sweepConflict = true;
-    await sweepExtensionSandboxOrphans(daemonSocket);
+    await sweepExtensionSandboxOrphans(engineUrl);
     const list = new URL(requests[0]?.slice(4) ?? "", "http://docker");
     expect(list.pathname).toBe("/containers/json");
     expect(list.searchParams.get("all")).toBe("true");

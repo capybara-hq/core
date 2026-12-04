@@ -430,6 +430,8 @@ services:
     restart: "no"
     network_mode: none
 
+
+
 networks:
   # Backend: datastores, init and the kernel services.
   default: {}
@@ -442,6 +444,7 @@ networks:
   # No route out: only api, worker, gateway and sandbox-proxy are on it.
   sandbox:
     internal: true
+
 
 secrets:
   admin_password:

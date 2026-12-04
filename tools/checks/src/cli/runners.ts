@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { NamedCheck } from "@capybara-hq/plugin-tools";
 import { checkAgentDocs } from "../agent-docs.js";
 import { BOOTSTRAP_COMPOSE_FILES, checkBootstrap } from "../bootstrap.js";
-import { checkComposeHaproxy } from "../compose-haproxy.js";
+import { checkComposeHaproxyRepo } from "../compose-haproxy.js";
 import { checkConfigDocs } from "../config-docs.js";
 import {
   checkDeviceImagePin,
@@ -88,11 +88,7 @@ export const RUNNERS: Record<string, NamedCheck> = {
   "web-api-parity": { name: "Web API parity", run: () => checkWebApiParityRepo(root) },
   "compose-haproxy": {
     name: "compose haproxy",
-    run: () =>
-      checkComposeHaproxy(
-        join(root, "docker/compose.yaml"),
-        join(root, "docker/sandbox-proxy/haproxy.cfg"),
-      ),
+    run: () => checkComposeHaproxyRepo(root),
   },
   "model-provider-calls": {
     name: "Model provider calls",

@@ -31,7 +31,8 @@ name: Release
 # `--auto` requires HEAD == GITHUB_SHA with no uncommitted package.json changes.
 # tools/release/test/workflow.test.ts asserts this layout.
 #
-# Container images (T10): ghcr.io/capybara-hq/capybara-{api,worker,gateway,web}, linux/amd64 + arm64,
+# Container images (T10): ghcr.io/capybara-hq/capybara-{api,worker,gateway,web,extension-runtime},
+#   linux/amd64 + arm64,
 # tagged with the version of apps/capybara (private, versioned by changesets) plus `latest` when that
 # version has no prerelease part and no higher stable semver tag exists (re-running an old release
 # never moves `latest` back; prerelease tags don't count), and not for an image whose tag lookup was
@@ -46,7 +47,7 @@ name: Release
 #   whose version tag is not in ghcr.io yet. A run only ever builds the apps/capybara version of its
 #   own commit, so re-running an old failed run rebuilds that version from exactly that commit; like
 #   npm it catches up after a failed or cancelled run (R8); a manual run builds whatever tag is
-#   missing; a dry run builds all four and pushes nothing. If the first manual run published npm but
+#   missing; a dry run builds all image targets and pushes nothing. If the first manual run published npm but
 #   no image digest at all (every build failed), the packages don't exist, ghcr.io answers "denied"
 #   and push runs fail (red) until a manual run publishes the images; once every package got at least
 #   one digest, the packages exist and push runs catch up by themselves.
@@ -306,6 +307,7 @@ jobs:
         with:
           context: .
           file: ${{ matrix.target.dockerfile }}
+          target: ${{ matrix.target.target }}
           platforms: linux/${{ matrix.arch }}
           build-args: ${{ matrix.target.roles != '' && format('ROLES={0}', matrix.target.roles) || '' }}
           labels: |
@@ -432,6 +434,8 @@ jobs:
             args+=(--latest=false)
           fi
           notes="Images: ghcr.io/capybara-hq/capybara-{api,worker,gateway,web}:$VERSION
+          Isolated extension runtime: ghcr.io/capybara-hq/capybara-extension-runtime:$VERSION
           Compose: https://github.com/$REPO/blob/$tag/docker/compose.yaml
+          Isolation overlay: https://github.com/$REPO/blob/$tag/docker/compose.extension-isolation.yaml
           Changes: see the CHANGELOG.md of each package at this tag."
           gh release create "$tag" "${args[@]}" --notes "$notes"

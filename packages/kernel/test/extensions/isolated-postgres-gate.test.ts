@@ -1,7 +1,6 @@
 import { once } from "node:events";
 import { lstat, mkdtemp, rm } from "node:fs/promises";
 import { createConnection, createServer, type Socket } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { startPostgresGate } from "../../src/extensions/isolated/postgres-gate.js";
@@ -27,7 +26,7 @@ const startup = (pairs: readonly string[]) => {
 const allowed = () => startup(["user", LOGIN, "database", DB, "client_encoding", "UTF8"]);
 
 beforeEach(async () => {
-  directory = await mkdtemp(join(tmpdir(), "cap-pg-gate-"));
+  directory = await mkdtemp(join("/tmp", "cap-pg-gate-"));
   const upstreamSocket = join(directory, ".s.PGSQL.5432");
   startupMessages = [];
   cancelled = [];

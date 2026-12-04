@@ -553,13 +553,17 @@ export const KernelConfigSchema = z.strictObject({
         ),
       isolation: z
         .strictObject({
-          dockerSocket: z
-            .string()
-            .min(1)
+          engineUrl: z
+            .url({ protocol: /^http$/ })
+            .refine((value) => {
+              const url = new URL(value);
+              return (
+                !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash
+              );
+            }, "Use an HTTP origin without credentials, path, query, or fragment")
             .meta(
               meta({
-                description:
-                  "Absolute path to the local namespaced Linux Docker daemon socket used by the kernel supervisor.",
+                description: "Private HTTP origin of the restricted extension Engine API proxy.",
               }),
             ),
           image: z

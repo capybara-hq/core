@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { TagState } from "../src/images.js";
+import { IMAGES, type TagState } from "../src/images.js";
 import { imageOutputs, planImageRelease } from "../src/images-release.js";
 
 let root: string;
@@ -70,7 +70,7 @@ describe("planImageRelease", () => {
       listTags: async () => ["0.1.0", "latest"],
     });
     expect(p).toMatchObject({ version: "0.1.1", push: true });
-    expect(p.build.map((t) => t.latest)).toEqual([true, true, true, true]);
+    expect(p.build.map((t) => t.latest)).toEqual(IMAGES.map(() => true));
   });
 
   it("re-running an old failed run rebuilds that run's own version, without latest", async () => {
@@ -138,7 +138,7 @@ describe("planImageRelease", () => {
       tagState: async () => "denied",
       listTags: async () => [],
     });
-    expect(p.build).toHaveLength(4);
+    expect(p.build).toHaveLength(IMAGES.length);
     expect(p.build.every((t) => t.latest)).toBe(true);
   });
 
@@ -153,7 +153,7 @@ describe("planImageRelease", () => {
       tagState: async () => "denied",
       listTags: async () => [],
     });
-    expect(p.build).toHaveLength(4);
+    expect(p.build).toHaveLength(IMAGES.length);
     expect(p.build.some((t) => t.latest)).toBe(false);
   });
 
@@ -171,6 +171,7 @@ describe("planImageRelease", () => {
       "capybara-worker": true,
       "capybara-gateway": true,
       "capybara-web": false,
+      "capybara-extension-runtime": true,
     });
   });
 
@@ -197,7 +198,7 @@ describe("planImageRelease", () => {
     }
     // A dry run still builds every image.
     const dry = await planImageRelease({ mode: "dry-run", root, log: quiet });
-    expect(dry.build).toHaveLength(4);
+    expect(dry.build).toHaveLength(IMAGES.length);
   });
 
   it("a stable apps/capybara with an rc npm pin plans nothing (an rc image with it is fine)", async () => {
@@ -260,7 +261,7 @@ describe("planImageRelease", () => {
       listTags: async () => [],
     });
     expect(p).toMatchObject({ version: "0.1.0-rc.0", push: true, latest: false });
-    expect(p.build).toHaveLength(4);
+    expect(p.build).toHaveLength(IMAGES.length);
     expect(p.build.some((t) => t.latest)).toBe(false);
   });
 
@@ -274,7 +275,7 @@ describe("planImageRelease", () => {
       },
     });
     expect(p).toMatchObject({ push: false });
-    expect(p.build).toHaveLength(4);
+    expect(p.build).toHaveLength(IMAGES.length);
   });
 });
 

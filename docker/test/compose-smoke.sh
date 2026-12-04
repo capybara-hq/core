@@ -123,6 +123,53 @@ for (const role of ["api", "worker", "gateway"]) {
 console.log(`${on("frontend")} | ${on("objectstore")} | ${on("devices")} | ${nets(cfg.services.web).join(",")} | ${on("sandbox")}`);
 ' "$TMP/config.json")"
 [ "$NETS" = "api web | seaweedfs-s3 web | gateway web | devices,frontend,objectstore | api gateway sandbox-proxy worker" ] || fail "networks: $NETS"
+(
+  export CAPYBARA_EXTENSION_ENGINE_SOCKET_GID=999
+  export CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID="sha256:$(printf '%064d' 0)"
+  export CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY=/opt/capybara/isolation
+  export CAPYBARA_EXTENSION_ENGINE_SOCKET=/run/capybara-extension-docker/docker.sock
+  overlay="$ROOT/docker/compose.extension-isolation.yaml"
+  if CAPYBARA_EXTENSION_GUARD_DIGEST= dc -f "$overlay" config --quiet 2>"$TMP/isolation-no-digest.log"; then
+    fail "extension-isolation accepted an empty guard image digest"
+  fi
+  grep -q 'CAPYBARA_EXTENSION_GUARD_DIGEST' "$TMP/isolation-no-digest.log" ||
+    fail "extension-isolation did not report the missing guard image digest"
+  CAPYBARA_EXTENSION_GUARD_DIGEST="$(printf '%064d' 1)" \
+    dc -f "$overlay" --profile extension-isolation config --format json >"$TMP/isolation-config.json"
+)
+# The guard is on an isolated backend network. Only it receives the extension Engine socket.
+node -e '
+const assert = require("node:assert/strict");
+const { services } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+const on = (network) => Object.entries(services)
+  .filter(([, service]) => Object.hasOwn(service.networks ?? {}, network))
+  .map(([name]) => name).sort();
+assert.deepEqual(on("extension-engine"), ["api", "extension-engine-proxy", "gateway", "worker"]);
+assert.deepEqual(on("extension-engine-backend"), ["extension-engine-guard", "extension-engine-proxy"]);
+assert.match(services["extension-engine-guard"].image, /capybara-extension-runtime:test@sha256:[a-f0-9]{64}$/);
+for (const name of ["extension-engine-guard", "extension-engine-proxy"]) {
+  assert.equal((services[name].ports ?? []).length, 0, name);
+  assert.equal(services[name].read_only, true, name);
+  assert.deepEqual(services[name].cap_drop, ["ALL"], name);
+}
+const guard = services["extension-engine-guard"];
+assert.equal(guard.user, "10002:10002");
+assert.deepEqual(guard.cap_add ?? [], []);
+assert.ok(guard.group_add.includes("999"));
+for (const role of ["api", "worker", "gateway"]) {
+  const { volumes } = services[role];
+  const stage = volumes.find(({ target }) => target === "/opt/capybara/isolation/stage");
+  assert.equal(stage.source, stage.target, role);
+  assert.equal(stage.bind.create_host_path, false, role);
+}
+for (const [name, service] of Object.entries(services)) {
+  const ownsSocket = (service.volumes ?? []).some(
+    ({ target }) => target === "/run/extension-engine/engine.sock",
+  );
+  assert.equal(ownsSocket, name === "extension-engine-guard", name);
+}
+' "$TMP/isolation-config.json"
+
 
 if [ "${SKIP_BUILD:-}" != "1" ]; then
   echo "==> building the images (compose.build.yaml)"

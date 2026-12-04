@@ -44,7 +44,7 @@ function supervisor(
     entry: "index.js",
     manifest,
     sandbox: {
-      dockerSocket: "/docker.sock",
+      engineUrl: "http://engine-proxy",
       image: "test-image",
       postgresSocket: "/db/.s.PGSQL.5432",
       packageRoot: "/test-extension",

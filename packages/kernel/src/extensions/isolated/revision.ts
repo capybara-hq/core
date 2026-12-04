@@ -163,7 +163,7 @@ interface RevisionOptions {
   manifest: ExtensionManifest;
   revision: string;
   section: PluginExtensionSection;
-  sandbox: Omit<ExtensionSandboxOptions, "signal">;
+  sandbox: Omit<ExtensionSandboxOptions, "signal" | "stagingDir" | "sandboxId">;
   identity: ExtensionDbConnection;
   socketDir: string;
   runtimeUrl: string;

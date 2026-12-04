@@ -22,7 +22,7 @@ const latestOf = (p: { build: { latest: boolean }[] }) => {
 };
 
 describe("IMAGES", () => {
-  it("are the four images: three kernel roles from one Dockerfile, plus web", () => {
+  it("release the isolated runtime alongside the serving images", () => {
     expect(IMAGES).toEqual([
       {
         image: "capybara-api",
@@ -43,6 +43,13 @@ describe("IMAGES", () => {
         cache: "kernel",
       },
       { image: "capybara-web", dockerfile: "docker/web.Dockerfile", roles: "", cache: "web" },
+      {
+        image: "capybara-extension-runtime",
+        dockerfile: "docker/kernel.Dockerfile",
+        roles: "",
+        target: "extension-runtime",
+        cache: "kernel",
+      },
     ]);
     expect(imageRef("capybara-api")).toBe("ghcr.io/capybara-hq/capybara-api");
   });
@@ -130,6 +137,7 @@ describe("planImages", () => {
         "capybara-worker": true,
         "capybara-gateway": true,
         "capybara-web": false,
+        "capybara-extension-runtime": true,
       });
       // The first release: denied means "doesn't exist yet", so latest stays.
       const first = planImages({
@@ -294,7 +302,7 @@ describe("planImages: stable images need stable bootstrap pins", () => {
       version: "0.1.0",
       prereleasePins: ["slack@0.1.0-rc.1"],
     });
-    expect(dry.build).toHaveLength(4);
+    expect(dry.build).toHaveLength(IMAGES.length);
   });
 });
 
