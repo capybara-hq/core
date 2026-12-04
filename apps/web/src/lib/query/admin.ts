@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import {
+  type AdminOrgFilters,
   type DeploymentSettingsPatch,
   getAccountErasure,
   getAdminAttention,
@@ -10,6 +11,7 @@ import {
   getErasureRequest,
   listAdminAccounts,
   listAdminOrgs,
+  listAllAdminOrgs,
   listOutboxDead,
   listPlatformAudit,
   listPlatformAuditActors,
@@ -36,7 +38,7 @@ import {
 import { listLoginSources } from "../login-sources";
 import { getAdminModels, listAdminPurposes } from "../models";
 import { listAdminOrgNetworkAllowances } from "../org-network";
-import { type PagedArgs, pagedArgsOf, pagedUrlOf } from "../paged-url";
+import { type NoFilters, type PagedArgs, pagedArgsOf, pagedUrlOf } from "../paged-url";
 import { listPlatformIcons } from "../platform-icons";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
@@ -130,11 +132,11 @@ export const adminInboxCountQuery = () =>
     freshness: "live",
   });
 
-/** A page of accounts: the first (`after` omitted) or the one after a cursor ("Load more"). */
-export const adminAccountsQuery = (after?: string) =>
+/** A page of the accounts by number (`usePagedQuery`; table pagination spec §2.3). */
+export const adminAccountsQuery = (args: PagedArgs<NoFilters>) =>
   defineQuery({
-    key: d().adminAccounts(after),
-    fn: () => listAdminAccounts(after),
+    key: d().adminAccounts(args),
+    fn: () => listAdminAccounts(args),
     freshness: "deployment",
   });
 
@@ -144,9 +146,20 @@ export const accountErasureQuery = (id: string) =>
 export const erasureRequestQuery = (id: string) =>
   defineQuery({ key: d().erasureRequest(id), fn: () => getErasureRequest(id), freshness: "live" });
 
-/** The deployment's orgs (`{ orgs }`). */
+/**
+ * The deployment's orgs as one list (`{ orgs }`): the org filters, pickers and names outside the
+ * orgs table (`listAllAdminOrgs`).
+ */
 export const adminOrgsQuery = () =>
-  defineQuery({ key: d().adminOrgs(), fn: () => listAdminOrgs(), freshness: "deployment" });
+  defineQuery({ key: d().adminOrgs(), fn: () => listAllAdminOrgs(), freshness: "deployment" });
+
+/** A page of the orgs table under its search (`/admin/orgs`, `usePagedQuery`). */
+export const adminOrgsPageQuery = (args: PagedArgs<AdminOrgFilters>) =>
+  defineQuery({
+    key: d().adminOrgsPage(args),
+    fn: () => listAdminOrgs(args),
+    freshness: "deployment",
+  });
 
 /** The uploaded platform icons (`{ icons }`, the app icon section of `/admin/settings`). */
 export const platformIconsQuery = () =>

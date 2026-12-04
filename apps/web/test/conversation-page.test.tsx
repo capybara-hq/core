@@ -6,7 +6,7 @@ import zh from "../messages/zh.json";
 import ChatPage from "../src/app/(app)/chat/[conversationId]/page";
 import { navigateBrowser } from "../src/lib/browser";
 import { keys } from "../src/lib/query/keys";
-import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
+import { bodyOf, type Call, json, kernelPage, lastStubRoutes, stubApi } from "./support/api";
 import { draftText, pressComposer, sendComposer, typeComposer } from "./support/composer";
 import {
   AGENTS,
@@ -2189,7 +2189,7 @@ describe("automations on the conversation page", () => {
         [`GET ${BASE}`]: () => json(200, CONV("c1", { automationId: "s1" })),
         [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "Summarize.")] }),
         [`GET ${SCHED}/s1`]: () => json(200, { task: task() }),
-        [`GET ${SCHED}`]: () => json(200, { items: [] }),
+        [`GET ${SCHED}`]: () => json(200, kernelPage([])),
       });
       await renderChat(locale);
       const link = await screen.findByRole("link", { name: "Daily report" });
@@ -2208,14 +2208,14 @@ describe("automations on the conversation page", () => {
       [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
       [`GET ${SCHED}/gone`]: () =>
         json(404, { error: { code: "automation.not_found", message: "Automation not found" } }),
-      [`GET ${SCHED}`]: () => json(200, { items: [] }),
+      [`GET ${SCHED}`]: () => json(200, kernelPage([])),
     });
     await renderChat("en");
     expect(await screen.findByText(en.automations.startedByGone)).toBeTruthy();
     cleanup();
     api({
       [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
-      [`GET ${SCHED}`]: () => json(200, { items: [] }),
+      [`GET ${SCHED}`]: () => json(200, kernelPage([])),
     });
     await renderChat("en");
     await screen.findByText("hi");
@@ -2227,7 +2227,7 @@ describe("automations on the conversation page", () => {
     window.history.replaceState(null, "", "/chat/c1#properties");
     const browser = api({
       [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
-      [`GET ${SCHED}`]: () => json(200, { items: [task({ name: "Weekly sync" })] }),
+      [`GET ${SCHED}`]: () => json(200, kernelPage([task({ name: "Weekly sync" })])),
     });
     const { calls } = await renderChat("en");
     const list = await screen.findByRole("list", { name: en.automations.panelTitle });
@@ -2235,7 +2235,7 @@ describe("automations on the conversation page", () => {
     expect(link.getAttribute("href")).toBe("/automations/s1");
     expect(list.textContent).toContain("Next run");
     // read with the first paint on the server, not again in the browser
-    expect(calls.some((c) => c.url === `${SCHED}?conversationId=c1`)).toBe(true);
+    expect(calls.some((c) => c.url === `${SCHED}?conversationId=c1&page=1&size=100`)).toBe(true);
     expect(browser.some((c) => c.url.startsWith(SCHED))).toBe(false);
   });
 });

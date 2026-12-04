@@ -10,7 +10,7 @@ import { createTranslator } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
-import { bodyOf, type Call, json, stubApi } from "./support/api";
+import { bodyOf, type Call, json, kernelPage, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
@@ -36,12 +36,10 @@ const settle = () => act(() => new Promise((r) => setTimeout(r, 20)));
 const T = "2026-11-06T00:00:00.000Z";
 const ITEM = "11111111-1111-4111-8111-111111111111";
 
-const ORGS = {
-  orgs: [
-    { id: "o1", slug: "acme", name: "Acme", memberCount: 3, createdAt: T },
-    { id: "o2", slug: "beta", name: "Beta", memberCount: 4, createdAt: T },
-  ],
-};
+const ORGS = kernelPage([
+  { id: "o1", slug: "acme", name: "Acme", memberCount: 3, createdAt: T },
+  { id: "o2", slug: "beta", name: "Beta", memberCount: 4, createdAt: T },
+]);
 
 const comp = (over: Record<string, unknown> = {}) => ({
   kind: "skill",
@@ -1412,12 +1410,13 @@ describe("org-owned components in the admin console (phase 3)", () => {
     await open("/admin/skills/p8", {
       ...routes,
       "GET /api/v1/admin/orgs": () =>
-        json(200, {
-          orgs: [
-            ...ORGS.orgs,
+        json(
+          200,
+          kernelPage([
+            ...ORGS.items,
             { id: "o3", slug: "gamma", name: "Gamma", memberCount: 1, createdAt: T },
-          ],
-        }),
+          ]),
+        ),
     });
     expect(await screen.findByRole("heading", { name: "legal-voice" })).toBeTruthy();
     expect(screen.getAllByText(C.share.notShareable).length).toBeGreaterThan(0);

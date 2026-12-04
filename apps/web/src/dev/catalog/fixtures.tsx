@@ -566,3 +566,13 @@ export const TRACE_SPANS: Span[] = [
     status: "pending",
   },
 ];
+
+/** Page 1 of a table read by number holding `items` (table pagination spec §2.3). */
+export const firstPage = <T,>(items: T[], extra: Record<string, unknown> = {}) => ({
+  items,
+  page: 1,
+  size: 20,
+  total: items.length,
+  totalCapped: false,
+  ...extra,
+});

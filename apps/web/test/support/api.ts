@@ -7,6 +7,20 @@ export const json = (status: number, body: unknown): Response =>
 
 export const noContent = () => new Response(null, { status: 204 });
 
+/**
+ * A kernel page by number (`Page<T>`, table pagination spec §2.3): every row on page 1 at size
+ * 20 unless `extra` says otherwise; `extra` also carries a route's own fields (`limitDefaults`) and
+ * a snapshot's `asOf` / `newer`.
+ */
+export const kernelPage = <T>(items: T[], extra: Record<string, unknown> = {}) => ({
+  items,
+  page: 1,
+  size: 20,
+  total: items.length,
+  totalCapped: false,
+  ...extra,
+});
+
 type Routes = Record<string, (call: Call) => Response | Promise<Response>>;
 let lastRoutes: Routes = {};
 

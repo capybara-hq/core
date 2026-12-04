@@ -5,7 +5,7 @@ import type { DehydratedState } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RouteEntry } from "../src/lib/query/routes";
-import { type Call, json } from "./support/api";
+import { type Call, json, kernelPage } from "./support/api";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { expectNoFirstPaintFetch, serverRoutes } from "./support/server";
@@ -88,7 +88,7 @@ function shellRoutes(readiness: typeof READY, extra: Parameters<typeof serverRou
     [`GET ${O}/skills/s1`]: () => json(404, { error: { code: "not_found" } }),
     [`GET ${O}/agent-templates`]: () => json(200, { templates: [] }),
     [`GET ${O}/agents`]: () => json(200, { agents: [] }),
-    [`GET ${O}/members`]: () => json(200, { members: [] }),
+    [`GET ${O}/members`]: () => json(200, kernelPage([])),
     [`GET ${O}/components`]: () => json(200, { components: [] }),
     [`GET ${O}/files/limits`]: () => json(200, { available: false }),
     // and the setup step /settings/models (the purposes)
@@ -96,7 +96,7 @@ function shellRoutes(readiness: typeof READY, extra: Parameters<typeof serverRou
     // and the org settings (#1226: /settings/organization, /settings/audit; /settings/automations
     // reads before its redirect)
     [`GET ${O}/network-allowances`]: () => json(200, { allowances: [] }),
-    [`GET ${O}/automations?all=true`]: () => json(200, { automations: [] }),
+    [`GET ${O}/automations`]: () => json(200, kernelPage([])),
     [`GET ${O}/audit`]: () =>
       json(200, {
         items: [],

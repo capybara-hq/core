@@ -17,7 +17,7 @@ import { agentsQuery } from "../src/lib/query/agents";
 import { keys } from "../src/lib/query/keys";
 import { conversationGroupsQuery } from "../src/lib/query/shell";
 import { onboardingConversationPath } from "../src/lib/routes";
-import { bodyOf, json, stubApi } from "./support/api";
+import { bodyOf, json, kernelPage, stubApi } from "./support/api";
 import { draftText, sendComposer, typeComposer } from "./support/composer";
 import {
   CONV,
@@ -324,7 +324,7 @@ describe("the new conversation page (agent profile design §4)", () => {
     // the agent cards (40, ruling P4-15)
     await renderRouteWithCache("/agents", {
       [`GET ${ORG}/agents`]: () => json(200, plain),
-      [`GET ${ORG}/members`]: () => json(200, { members: [] }),
+      [`GET ${ORG}/members`]: () => json(200, kernelPage([])),
       [`GET ${ORG}/agent-templates`]: () => json(200, { templates: [] }),
       [`GET ${ORG}/components`]: () => json(200, { components: [] }),
     });

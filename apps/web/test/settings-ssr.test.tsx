@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import type { OrgSettingsResponse } from "../src/lib/org-settings";
-import { bodyOf, json, stubApi } from "./support/api";
+import { bodyOf, json, kernelPage, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { orgSettingsReply } from "./support/org-settings";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
@@ -106,8 +106,8 @@ const ROUTES: Routes = {
     ),
   [`GET ${O}/ui/contributions`]: () => json(200, { items: [] }),
   [`GET ${O}/network-allowances`]: () => json(200, { allowances: [] }),
-  [`GET ${O}/members`]: () => json(200, { members: MEMBERS }),
-  [`GET ${O}/invitations`]: () => json(200, { invitations: [INVITATION] }),
+  [`GET ${O}/members`]: () => json(200, kernelPage(MEMBERS)),
+  [`GET ${O}/invitations`]: () => json(200, kernelPage([INVITATION])),
   [`GET ${O}/model-purposes`]: () => json(200, { purposes: [] }),
   [`GET ${O}/models`]: () => json(200, { providers: [] }),
   [`GET ${O}/models/catalog`]: () => json(200, { providers: [] }),
@@ -402,7 +402,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     const { calls } = await renderRouteWithCache("/settings/members", ROUTES);
     expect(screen.getByText("Bob")).toBeTruthy();
     expect(screen.getByText(en.members.invitations.status.pending)).toBeTruthy();
-    expect(calls.map((c) => c.url)).toContain(`${O}/invitations`);
+    expect(calls.map((c) => c.url)).toContain(`${O}/invitations?page=1&size=20`);
     await settle();
     expect(browser).toEqual([]);
   });
@@ -411,7 +411,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     const browser = expectNoFirstPaintFetch();
     const { calls } = await renderRouteWithCache("/settings/members", ROUTES, { me: as("member") });
     expect(screen.getByText("Bob")).toBeTruthy();
-    expect(calls.map((c) => c.url)).not.toContain(`${O}/invitations`);
+    expect(calls.some((c) => c.url.startsWith(`${O}/invitations`))).toBe(false);
     expect(screen.queryByText(en.members.invitations.title)).toBeNull();
     await settle();
     expect(browser).toEqual([]);
@@ -433,7 +433,9 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     fail = false;
     await userEvent.setup().click(screen.getByRole("button", { name: en.common.retry }));
     expect(await screen.findByText(en.members.invitations.status.pending)).toBeTruthy();
-    expect(browser.map((c) => `${c.method} ${c.url}`)).toEqual([`GET ${O}/invitations`]);
+    expect(browser.map((c) => `${c.method} ${c.url}`)).toEqual([
+      `GET ${O}/invitations?page=1&size=20`,
+    ]);
     expect(router.refresh).not.toHaveBeenCalled();
   });
 

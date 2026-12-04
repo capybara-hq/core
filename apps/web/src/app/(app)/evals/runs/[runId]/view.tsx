@@ -42,18 +42,18 @@ import {
   evalRunMark,
   formatRate,
   labelEvalResult,
-  mergeResultRows,
   rowOf,
   runActive,
   sideOf,
   type ToolCallDiffEntry,
 } from "../../../../../lib/evals";
 import { type BudgetFailure, isBudgetError } from "../../../../../lib/model-budgets";
+import type { NoFilters, Page, PagedArgs, PagedUrl } from "../../../../../lib/paged-url";
 import { retryOnMountOf } from "../../../../../lib/query/client";
 import {
   type EvalRunState,
-  evalResultPageQuery,
   evalResultQuery,
+  evalResultsQuery,
   evalRunPollMs,
   evalRunQuery,
   evalSetQuery,
@@ -61,6 +61,7 @@ import {
 import { keys } from "../../../../../lib/query/keys";
 import { useAppMutation } from "../../../../../lib/query/mutation";
 import { usePageQuery } from "../../../../../lib/query/page-query";
+import { type PagedQuery, usePagedQuery } from "../../../../../lib/query/paged";
 import { useWorkspace } from "../../../../../lib/query/workspace";
 import { useErrorMessage } from "../../../../../lib/use-error-message";
 import NotFound from "../../../not-found";
@@ -71,12 +72,13 @@ type Tab = (typeof TABS)[number];
 /**
  * `/evals/runs/[runId]`: an eval run (DetailPage). The header is the status, progress, token use /
  * cap and the summary rates. From the query cache (the layout prefetched it on a first load): the
- * run with the first page of results, and the set (a section, for the case titles and the path).
- * Further pages load in the browser ("Load more"). While queued or running the page polls the run
- * and the results after first paint (`refetchInterval`: one read at a time, 5 s after a change,
- * doubling up to 30 s while nothing changes), and it can be cancelled. The table reads the light
- * view (no content blocks); the polling reads only rows changed since the last read
- * (`updatedSince`) and merges them by id. One centred column (no inspector). The "Results" tab
+ * run, the address's page of results (`?page=&size=`) and the set (a section, for the case titles
+ * and the path). The results are read page by page (table pagination spec §2.3, no snapshot:
+ * every result exists from the run's start): Pagination from 600, the rows' end below. While
+ * queued or running the page polls the run after first paint (`refetchInterval`: one read at a
+ * time, 5 s after a change, doubling up to 30 s while nothing changes) and reads the results page
+ * shown again at the same pace, once more when the run ends; it can be cancelled. The table reads
+ * the light view (no content blocks). One centred column (no inspector). The "Results" tab
  * lists every result; opening one loads its full row in a right-side Sheet: the text diff (lineDiff + CodeBlock), the tool call diff, drift
  * reasons, the judge's reason and the human label; a whole-run replay's result links to the eval
  * conversation's trajectory. The "Summary" tab is the summary and the candidate.
@@ -172,25 +174,45 @@ function resultColumns(
   ];
 }
 
-export default function EvalRunPageView({ runId }: { runId: string }) {
+export default function EvalRunPageView({
+  runId,
+  initial,
+}: {
+  runId: string;
+  initial: PagedUrl<NoFilters>;
+}) {
   const ws = useWorkspace({ min: "admin" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <EvalRunInOrg orgId={ws.orgId} runId={runId} />;
+  return <EvalRunInOrg orgId={ws.orgId} runId={runId} initial={initial} />;
 }
 
 /** How often the run is polled: by its cached state (none once it ended). */
 const pollInterval = (q: Query<EvalRunState, ApiClientError>) => evalRunPollMs(q.state.data);
 
-function EvalRunInOrg({ orgId, runId }: { orgId: string; runId: string }) {
+function EvalRunInOrg({
+  orgId,
+  runId,
+  initial,
+}: {
+  orgId: string;
+  runId: string;
+  initial: PagedUrl<NoFilters>;
+}) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("evals");
   const qc = useQueryClient();
-  // A read on top of the cached rows is a poll (see `evalRunQuery`).
+  // A read on top of the cached run is a poll (see `evalRunQuery`).
   const runQ = evalRunQuery(orgId, runId, qc);
   const read = usePageQuery({ ...runQ, refetchInterval: pollInterval });
-  const setId = read.kind === "ready" ? read.data.run.setId : undefined;
+  const state = read.kind === "ready" ? read.data : undefined;
+  // Each poll of the run reads the results page shown again (`evalRunQuery`), the last one too.
+  const results = usePagedQuery(
+    (args: PagedArgs<NoFilters>) => evalResultsQuery(orgId, runId, args),
+    initial,
+  );
+  const setId = state?.run.setId;
   const setQ = evalSetQuery(orgId, setId ?? "");
   const set = useQuery({
     ...setQ,
@@ -198,43 +220,21 @@ function EvalRunInOrg({ orgId, runId }: { orgId: string; runId: string }) {
     retryOnMount: retryOnMountOf(setQ.queryKey),
   }).data;
   const [tab, setTab] = useState<Tab>("results");
-  /** Reads the run and the changed result rows again (a poll now). */
+  /** Reads the run and the results page shown again (a poll now). */
   const refresh = useCallback(
     () => void qc.invalidateQueries({ queryKey: runQ.queryKey }),
     [qc, runQ.queryKey],
   );
-  /** The next page of results after the loaded ones (merged by id: polled rows may be in it). */
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
-  const errorMessage = useErrorMessage();
-  const loadMore = async () => {
-    const after = qc.getQueryData<EvalRunState>(runQ.queryKey)?.next;
-    if (after == null) return;
-    setLoadingMore(true);
-    setLoadMoreError(null);
-    try {
-      const page = await qc.fetchQuery(evalResultPageQuery(orgId, runId, after));
-      qc.setQueryData<EvalRunState>(runQ.queryKey, (prev) =>
-        prev === undefined
-          ? prev
-          : { ...prev, rows: mergeResultRows(prev.rows, page.rows), next: page.next },
-      );
-    } catch (e) {
-      // The rows stay as they were; the list's end shows the error and a retry.
-      setLoadMoreError(errorMessage(e));
-    } finally {
-      setLoadingMore(false);
-    }
-  };
-  if (read.kind === "notFound") return <NotFound />;
+  if (read.kind === "notFound" || results.state === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
+  if (results.state === "error") return <ErrorFrame reset={results.retry} />;
   const tabs = {
     label: t("run.tabsLabel"),
     items: TABS.map((x) => ({ id: x, label: t(`run.tabs.${x}`) })),
     value: tab,
     onChange: (x: string) => setTab(x as Tab),
   };
-  if (read.kind === "loading") {
+  if (read.kind === "loading" || results.state === "loading") {
     return (
       <DetailPage
         header={{ path: [...scope, pw("evals", "/evals")], title: "" }}
@@ -263,12 +263,10 @@ function EvalRunInOrg({ orgId, runId }: { orgId: string; runId: string }) {
     <EvalRunView
       orgId={orgId}
       data={data}
+      results={results}
       tab={tab}
       onTab={setTab}
       onRefresh={refresh}
-      loadingMore={loadingMore}
-      loadMoreError={loadMoreError}
-      onLoadMore={() => void loadMore()}
     />
   );
 }
@@ -276,21 +274,17 @@ function EvalRunInOrg({ orgId, runId }: { orgId: string; runId: string }) {
 function EvalRunView({
   orgId,
   data,
+  results,
   tab,
   onTab,
   onRefresh,
-  loadingMore,
-  loadMoreError,
-  onLoadMore,
 }: {
   orgId: string;
   data: EvalRunData;
+  results: PagedQuery<EvalResultRow, NoFilters>;
   tab: Tab;
   onTab(tab: Tab): void;
   onRefresh(): void;
-  loadingMore: boolean;
-  loadMoreError: string | null;
-  onLoadMore(): void;
 }) {
   const timeZone = useTimeZone();
   const scope = usePagePath("org");
@@ -299,7 +293,8 @@ function EvalRunView({
   const te = useTranslations("errors");
   const toast = useToast();
   const errorMessage = useErrorMessage();
-  const { run, rows, titles } = data;
+  const { run, titles } = data;
+  const rows = results.rows;
   const qc = useQueryClient();
   const runKey = keys.org(orgId).evalRun(run.id);
   const [selected, setSelected] = useState<string | null>(null);
@@ -328,17 +323,25 @@ function EvalRunView({
     }
   };
 
-  /** 标注写入后：就地更新表里这一行（沿用原 `updatedAt`，下一次轮询再带回新的），再重读运行（汇总随之更新）。 */
+  /**
+   * After a label is written: the row is updated in place in every cached results page (keeping
+   * its `updatedAt`; the next read brings the new one), then the run is read again (its summary).
+   */
   const labeled = useCallback(
     (r: EvalResult) => {
-      qc.setQueryData<EvalRunState>(runKey, (prev) =>
-        prev === undefined
-          ? prev
-          : { ...prev, rows: prev.rows.map((x) => (x.id === r.id ? rowOf(r, x.updatedAt) : x)) },
+      qc.setQueriesData<Page<EvalResultRow>>(
+        { queryKey: keys.org(orgId).evalResultsAll(run.id) },
+        (prev) =>
+          prev === undefined
+            ? prev
+            : {
+                ...prev,
+                items: prev.items.map((x) => (x.id === r.id ? rowOf(r, x.updatedAt) : x)),
+              },
       );
       onRefresh();
     },
-    [qc, runKey, onRefresh],
+    [qc, orgId, run.id, onRefresh],
   );
 
   const metrics: MetricProps[] = [
@@ -403,7 +406,7 @@ function EvalRunView({
           items: TABS.map((x) => ({
             id: x,
             label: t(`run.tabs.${x}`),
-            ...(x === "results" && { count: rows.length }),
+            ...(x === "results" && { count: results.answer?.total ?? rows.length }),
           })),
           value: tab,
           onChange: (x) => onTab(x as Tab),
@@ -422,10 +425,7 @@ function EvalRunView({
               empty={{ title: t("run.resultsEmpty") }}
               {...(current && { activeKey: current.id })}
               onOpen={(r) => setSelected(r.id)}
-              hasMore={data.next !== null}
-              loadingMore={loadingMore}
-              loadMoreError={loadMoreError}
-              onLoadMore={onLoadMore}
+              paging={results.paging}
             />
           ) : (
             <SummaryTab run={run} />

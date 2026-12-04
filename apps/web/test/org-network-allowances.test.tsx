@@ -6,7 +6,7 @@ import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { AUDIT_ACTION_KEYS } from "../src/lib/audit-actions";
 import type { Me } from "../src/lib/session";
-import { bodyOf, json, lastStubRoutes, noContent, stubApi } from "./support/api";
+import { bodyOf, json, kernelPage, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { ORG_SETTINGS } from "./support/org-settings";
 import { renderRouteWithCache } from "./support/query";
@@ -54,7 +54,7 @@ const DEPLOYMENT_SETTINGS = {
 
 function adminRoutes(extra: Parameters<typeof stubApi>[0] = {}) {
   return stubApi({
-    "GET /api/v1/admin/orgs": () => json(200, { orgs: ORGS, limitDefaults: LIMIT_DEFAULTS }),
+    "GET /api/v1/admin/orgs": () => json(200, kernelPage(ORGS, { limitDefaults: LIMIT_DEFAULTS })),
     "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
     "GET /api/v1/admin/settings": () => json(200, DEPLOYMENT_SETTINGS),
     "GET /api/v1/admin/login-sources": () => json(200, { items: [] }),

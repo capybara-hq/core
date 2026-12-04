@@ -9,6 +9,7 @@ import { apiFetch } from "./api";
 import type { ToolPolicy } from "./connectors";
 import type { ModelRef } from "./conversations";
 import type { Member } from "./members";
+import { type Page, type PagedArgs, pageQueryOf } from "./paged-url";
 
 /**
  * Every org's agents and connectors for the super admin (`/api/v1/admin/agents`,
@@ -55,11 +56,8 @@ export interface AdminAgentDetail extends AdminAgentRow {
   connectors: { id: string; name: string; slug: string; status: "active" | "disabled" }[];
 }
 
-export interface AdminAgentsPage {
-  agents: AdminAgentRow[];
-  /** The `after` of the next page; null at the end. */
-  next: string | null;
-}
+/** A page of every org's agents by number (no snapshot). */
+export type AdminAgentsPage = Page<AdminAgentRow>;
 
 /** One row of the cross-org connector list (kernel `AdminConnectorRow`). */
 export interface AdminConnectorRow {
@@ -101,43 +99,27 @@ export interface AdminConnectorDetail extends AdminConnectorRow {
   }[];
 }
 
-export interface AdminConnectorsPage {
-  connectors: AdminConnectorRow[];
-  next: string | null;
-}
+/** A page of every org's connectors by number (no snapshot). */
+export type AdminConnectorsPage = Page<AdminConnectorRow>;
 
-/** The agent list's filters (`""`: none). */
-export interface AdminAgentFilter {
-  orgId?: string;
-  q?: string;
-}
+/** The agent list's filters as the address holds them (`""`: none). */
+export type AdminAgentFilters = { orgId: string; q: string };
+export const ADMIN_AGENT_BLANK: AdminAgentFilters = { orgId: "", q: "" };
 
-/** The connector list's filters (`""`: none). */
-export interface AdminConnectorFilter {
-  orgId?: string;
-  status?: "active" | "disabled" | "";
-  q?: string;
-}
+/** The connector list's filters (`status`: `active`, `disabled` or `""`). */
+export type AdminConnectorFilters = { orgId: string; status: string; q: string };
+export const ADMIN_CONNECTOR_BLANK: AdminConnectorFilters = { orgId: "", status: "", q: "" };
 
 /** The status filter an address names (anything but a known status is no filter). */
 export const connectorStatusOf = (v: string): "active" | "disabled" | "" =>
   v === "active" || v === "disabled" ? v : "";
 
-/** `?a=b&…` of the set (non-empty) values, or `""`. */
-function queryOf(params: Record<string, string | undefined>): string {
-  const q = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== "") q.set(k, v);
-  const s = q.toString();
-  return s === "" ? "" : `?${s}`;
-}
-
 const agentPath = (id: string) => `/api/v1/admin/agents/${encodeURIComponent(id)}`;
 const connectorPath = (id: string) => `/api/v1/admin/connectors/${encodeURIComponent(id)}`;
 
-export const listAdminAgents = (filter: AdminAgentFilter, after?: string) =>
-  apiFetch<AdminAgentsPage>(
-    `/api/v1/admin/agents${queryOf({ orgId: filter.orgId, q: filter.q?.trim(), after })}`,
-  );
+/** A page of every org's agents under the filters (table pagination spec §2.3). */
+export const listAdminAgents = (args: PagedArgs<AdminAgentFilters>) =>
+  apiFetch<AdminAgentsPage>(`/api/v1/admin/agents?${pageQueryOf(args)}`);
 
 export const getAdminAgent = (id: string) => apiFetch<{ agent: AdminAgentDetail }>(agentPath(id));
 
@@ -153,13 +135,12 @@ export const deleteAdminAgent = (id: string) => apiFetch<void>(agentPath(id), { 
 export const listAdminOrgMembers = (orgId: string) =>
   apiFetch<{ members: Member[] }>(`/api/v1/admin/orgs/${encodeURIComponent(orgId)}/members`);
 
-export const listAdminConnectors = (filter: AdminConnectorFilter, after?: string) =>
+/** A page of every org's connectors under the filters (an unknown status is no filter). */
+export const listAdminConnectors = (args: PagedArgs<AdminConnectorFilters>) =>
   apiFetch<AdminConnectorsPage>(
-    `/api/v1/admin/connectors${queryOf({
-      orgId: filter.orgId,
-      status: filter.status,
-      q: filter.q?.trim(),
-      after,
+    `/api/v1/admin/connectors?${pageQueryOf({
+      ...args,
+      filters: { ...args.filters, status: connectorStatusOf(args.filters.status) },
     })}`,
   );
 

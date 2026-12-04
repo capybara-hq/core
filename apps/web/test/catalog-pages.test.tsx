@@ -17,7 +17,7 @@ import {
   TRANSLATION_GROUPS,
 } from "../src/lib/catalog";
 import type { Me } from "../src/lib/session";
-import { bodyOf, json, lastStubRoutes, stubApi as stubApiOnly } from "./support/api";
+import { bodyOf, json, kernelPage, lastStubRoutes, stubApi as stubApiOnly } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME, renderPage } from "./support/render";
@@ -47,7 +47,7 @@ const ADMIN_DEFAULTS: Routes = {
   "GET /api/v1/admin/components?kind=skill": () => json(200, { components: [] }),
   "GET /api/v1/admin/components?kind=connector_template": () => json(200, { components: [] }),
   "GET /api/v1/admin/components?kind=agent_template": () => json(200, { components: [] }),
-  "GET /api/v1/admin/orgs": () => json(200, { orgs: [] }),
+  "GET /api/v1/admin/orgs": () => json(200, kernelPage([])),
   // The deployment's extensions: each plugin's extension state and the Deployment extensions
   "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
   "GET /api/v1/admin/catalog/items": () => json(200, { items: [], nextOffset: null }),
@@ -1800,9 +1800,10 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
   const updateRoutes = (over: Routes = {}): Routes => ({
     "GET /api/v1/admin/catalog/items": () => json(200, { items: [INSTALLED], nextOffset: null }),
     "GET /api/v1/admin/orgs": () =>
-      json(200, {
-        orgs: [{ id: "o1", slug: "acme", name: "Acme", createdAt: "", memberCount: 1 }],
-      }),
+      json(
+        200,
+        kernelPage([{ id: "o1", slug: "acme", name: "Acme", createdAt: "", memberCount: 1 }]),
+      ),
     "GET /api/v1/admin/components?kind=theme": () => json(200, { components: [] }),
     "GET /api/v1/admin/catalog/imports/st7": () => json(200, { stagingId: "st7", review: REVIEW2 }),
     "GET /api/v1/admin/catalog/imports/st7/update-preview": () => json(200, UPDATE_PREVIEW()),
@@ -5665,12 +5666,10 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     stagingId: null,
     createdAt: "2026-10-22T00:00:00.000Z",
   };
-  const ORGS = {
-    orgs: [
-      { id: "o1", slug: "acme", name: "Acme", memberCount: 3, createdAt: "2026-10-01T00:00:00Z" },
-      { id: "o2", slug: "beta", name: "Beta", memberCount: 4, createdAt: "2026-10-01T00:00:00Z" },
-    ],
-  };
+  const ORGS = kernelPage([
+    { id: "o1", slug: "acme", name: "Acme", memberCount: 3, createdAt: "2026-10-01T00:00:00Z" },
+    { id: "o2", slug: "beta", name: "Beta", memberCount: 4, createdAt: "2026-10-01T00:00:00Z" },
+  ]);
   const detail = (i: ReturnType<typeof item>) => ({
     item: { ...i, packageName: "@jina-ai/capybara-plugin", deletedAt: null },
     versions: [
@@ -5794,6 +5793,31 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     expect(router.push).toHaveBeenCalledWith(
       expect.stringMatching(/^\/admin\/plugins\/[0-9a-f-]+$/),
     );
+  });
+
+  it("detail: the Organizations tab of an all-orgs plugin reads every org page by page under its own address names", async () => {
+    params.current = { itemId: ID };
+    window.history.replaceState(null, "", `${adminItemPath()}?orgsPage=2`);
+    const calls = stubApi({
+      ...listRoutes,
+      [`GET /api/v1/admin/catalog/items/${ID}`]: () =>
+        json(200, detail(item({ scope: "all", enabledOrgs: 21 }))),
+      "GET /api/v1/admin/orgs": (c) =>
+        c.url.includes("page=2&size=20")
+          ? json(200, kernelPage([ORGS.items[1]], { page: 2, total: 21 }))
+          : json(200, kernelPage(ORGS.items, { total: 21 })),
+    });
+    await renderRouteWithCache(adminItemPath(), lastStubRoutes());
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: new RegExp(P.detail.tabs.orgs) }));
+    const table = await screen.findByRole("table", { name: P.detail.tabs.orgs });
+    expect(await within(table).findByText("Beta")).toBeTruthy();
+    expect(calls.map((c) => c.url)).toContain("/api/v1/admin/orgs?page=2&size=20");
+    // the address's own names stay; Previous goes back to page 1 under them
+    await user.click(screen.getByRole("button", { name: /previous/i }));
+    expect(await within(table).findByText("Acme")).toBeTruthy();
+    expect(window.location.search).toBe("");
+    window.history.replaceState(null, "", "/");
   });
 
   it("detail: 设置范围 previews the affected orgs and agents, then confirms with the scopeHash", async () => {

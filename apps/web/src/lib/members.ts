@@ -1,5 +1,12 @@
 import { apiFetch } from "./api";
 import type { BudgetUsage, EffectiveBudget, ModelBudget } from "./model-budgets";
+import {
+  type NoFilters,
+  type Page,
+  type PagedArgs,
+  pageQueryOf,
+  WHOLE_LIST_SIZE,
+} from "./paged-url";
 
 /** 组织内角色，由低到高（与内核 `orgs/roles.ts` 一致）。 */
 export const ORG_ROLES = ["guest", "member", "admin", "owner"] as const;
@@ -55,8 +62,24 @@ const json = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-export const listMembers = (orgId: string) =>
-  apiFetch<{ members: Member[] }>(`${org(orgId)}/members`);
+/** The members table's filter: the name or email search (`""`: none). */
+export type MemberFilters = { q: string };
+export const MEMBER_BLANK: MemberFilters = { q: "" };
+
+/** A page of the org's members by number under the search (no snapshot). */
+export const listMembers = (orgId: string, args: PagedArgs<MemberFilters>) =>
+  apiFetch<Page<Member>>(`${org(orgId)}/members?${pageQueryOf(args)}`);
+
+/**
+ * The org's members as one list, for the consumers outside the members table (owner pickers,
+ * member names by id).
+ */
+export async function listAllMembers(orgId: string): Promise<{ members: Member[] }> {
+  // TODO(batch-2): whole-list read pending (the maintainer decides how these consumers read every
+  // member); until then page 1 of the largest size.
+  const page = await apiFetch<Page<Member>>(`${org(orgId)}/members?page=1&size=${WHOLE_LIST_SIZE}`);
+  return { members: page.items };
+}
 
 export const changeMemberRole = (orgId: string, accountId: string, role: OrgRole) =>
   apiFetch<{ accountId: string; role: OrgRole }>(
@@ -72,8 +95,15 @@ export const removeMember = (orgId: string, accountId: string) =>
 export const transferOwnership = (orgId: string, toAccountId: string) =>
   apiFetch<void>(`${org(orgId)}/transfer`, json("POST", { toAccountId }));
 
-export const listInvitations = (orgId: string) =>
-  apiFetch<{ invitations: Invitation[] }>(`${org(orgId)}/invitations`);
+/**
+ * The address prefix of the invitations table beside the members table (`invitesPage`,
+ * `invitesSize`).
+ */
+export const INVITES_PREFIX = "invites";
+
+/** A page of the org's invitations by number, newest first (no snapshot). */
+export const listInvitations = (orgId: string, args: PagedArgs<NoFilters>) =>
+  apiFetch<Page<Invitation>>(`${org(orgId)}/invitations?${pageQueryOf(args)}`);
 
 /** 创建邀请；令牌只在这次响应里返回。 */
 export const createInvitation = (

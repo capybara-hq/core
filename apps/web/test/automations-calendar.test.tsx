@@ -7,7 +7,7 @@ import zh from "../messages/zh.json";
 import { addDays, dayIn, rangeBounds, startOfDay } from "../src/lib/automation-calendar";
 import { keys } from "../src/lib/query/keys";
 import type { Me } from "../src/lib/session";
-import { json, stubApi } from "./support/api";
+import { json, kernelPage, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { personAvatarSrc, personInitial } from "./support/person";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
@@ -151,12 +151,12 @@ const routes = (over: Record<string, () => unknown> = {}) => ({
   [`GET ${ORG}/settings`]: ok({
     settings: { automations: { enabled: true, minIntervalMinutes: 60 } },
   }),
-  [`GET ${BASE}`]: ok({ items: [listTask()] }),
+  [`GET ${BASE}`]: ok(kernelPage([listTask()])),
   [`GET ${CAL}`]: ok(ANSWER),
   // no source directs events to me: no Acceptance rules action in the head
   [`GET ${BASE}/acceptance`]: ok({ items: [], directedDefault: "auto" }),
-  [`GET ${ORG}/members`]: ok({
-    members: [
+  [`GET ${ORG}/members`]: ok(
+    kernelPage([
       {
         account: { id: ME.account.id, displayName: "Grant", email: null, avatarUrl: null },
         role: "owner",
@@ -170,8 +170,8 @@ const routes = (over: Record<string, () => unknown> = {}) => ({
         },
         role: "member",
       },
-    ],
-  }),
+    ]),
+  ),
   ...over,
 });
 
@@ -288,7 +288,7 @@ describe("/automations?view=calendar", () => {
     expect(grid().getAttribute("aria-busy")).toBeNull();
   });
 
-  it("the tabs switch without a read and are remembered in the address and the cookie", async () => {
+  it("the tabs are remembered in the address and the cookie; the list reads only its first page", async () => {
     const calls = stubApi(routes());
     await load("/automations?view=calendar");
     const user = userEvent.setup();
@@ -301,7 +301,21 @@ describe("/automations?view=calendar", () => {
     expect(window.location.search).toBe("");
     expect(document.cookie).toContain("cap_automations_view=calendar.week");
     await settle();
-    expect(calls.filter((c) => c.method === "GET")).toEqual([]);
+    // the calendar holds the whole list; the list's table reads its page by number (spec §2.3)
+    expect(calls.filter((c) => c.method === "GET").map((c) => c.url)).toEqual([
+      `${BASE}?page=1&size=20`,
+    ]);
+  });
+
+  it("the list's page and size stay in the address on the list and are dropped by the calendar", async () => {
+    window.history.replaceState(null, "", "/automations?view=list&page=2&size=50");
+    stubApi(routes());
+    await load("/automations?view=list&page=2&size=50");
+    expect(new URLSearchParams(window.location.search).get("page")).toBe("2");
+    await userEvent.setup().click(screen.getByRole("tab", { name: E.tabs.calendar }));
+    expect(block("run=tr1")).not.toBeNull();
+    expect(window.location.search).toBe("");
+    window.history.replaceState(null, "", "/automations");
   });
 
   it("previous / next change the range read; the month is remembered", async () => {
@@ -468,8 +482,8 @@ describe("/automations?view=calendar", () => {
     const browser = expectNoFirstPaintFetch();
     const { calls } = await load("/automations?view=calendar&scope=all", { me: asRole("admin") });
     expect(calendarReads(calls)).toEqual([{ ...WEEK, timeZone: ZONE, all: "true" }]);
-    expect(calls.some((c) => c.url === `${BASE}?all=true`)).toBe(true);
-    expect(calls.some((c) => c.url === `${ORG}/members`)).toBe(true);
+    expect(calls.some((c) => c.url === `${BASE}?all=true&page=1&size=100`)).toBe(true);
+    expect(calls.some((c) => c.url === `${ORG}/members?page=1&size=100`)).toBe(true);
     await settle();
     expect(browser.map((c) => c.url)).toEqual([]);
   });
@@ -501,9 +515,9 @@ describe("/automations?view=calendar", () => {
       routes({
         [`GET ${CAL}`]: () =>
           json(200, calls.at(-1)?.url.includes("all=true") ? org : ANSWER) as never,
-        [`GET ${BASE}?all=true`]: ok({
-          items: [listTask(), listTask({ id: "s2", accountId: "a2" })],
-        }),
+        [`GET ${BASE}?all=true&page=1&size=100`]: ok(
+          kernelPage([listTask(), listTask({ id: "s2", accountId: "a2" })]),
+        ),
       }),
     );
     await load("/automations?view=calendar", { me: asRole("admin") });
@@ -548,9 +562,9 @@ describe("/automations?view=calendar", () => {
       routes({
         [`GET ${CAL}`]: () =>
           json(200, calls.at(-1)?.url.includes("all=true") ? org : ANSWER) as never,
-        [`GET ${BASE}?all=true`]: ok({
-          items: [listTask(), listTask({ id: "s2", accountId: "gone" })],
-        }),
+        [`GET ${BASE}?all=true&page=1&size=100`]: ok(
+          kernelPage([listTask(), listTask({ id: "s2", accountId: "gone" })]),
+        ),
       }),
     );
     await load("/automations?view=calendar", { me: asRole("admin") });
@@ -591,7 +605,7 @@ describe("/automations?view=calendar", () => {
       "/automations?view=calendar",
       routes({
         [`GET ${CAL}`]: ok({ ...ANSWER, tasks: [], items: [] }),
-        [`GET ${BASE}`]: ok({ items: [listTask({ nextRunAt: "2026-11-20T14:00:12.000Z" })] }),
+        [`GET ${BASE}`]: ok(kernelPage([listTask({ nextRunAt: "2026-11-20T14:00:12.000Z" })])),
       }) as never,
       { cookie: COOKIES },
     );
@@ -608,9 +622,9 @@ describe("/automations?view=calendar", () => {
       "/automations?view=calendar",
       routes({
         [`GET ${CAL}`]: ok({ ...ANSWER, tasks: [], items: [] }),
-        [`GET ${BASE}`]: ok({
-          items: [listTask({ status: "paused", pauseReason: "creator", nextRunAt: null })],
-        }),
+        [`GET ${BASE}`]: ok(
+          kernelPage([listTask({ status: "paused", pauseReason: "creator", nextRunAt: null })]),
+        ),
       }) as never,
       { cookie: COOKIES },
     );

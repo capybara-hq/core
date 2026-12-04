@@ -20,27 +20,30 @@ import {
   useTimeZone,
   useToast,
 } from "@capybara-hq/design";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { FormError } from "../../../../components/form-error";
 import { NoAccess } from "../../../../components/NoAccess";
+import { usePagedCount, usePagedSearch } from "../../../../components/paged-table";
 import { MemberBudgetDialog } from "../../../../components/settings/MemberBudgetDialog";
 import { useOrgSettingsNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useSession } from "../../../../components/shell/session";
-import { useClientPaging } from "../../../../lib/client-paging";
 import {
   changeMemberRole,
   createInvitation,
   DEFAULT_INVITATION_HOURS,
   INVITABLE_ROLES,
   INVITATION_HOURS,
+  INVITES_PREFIX,
   type InvitableRole,
   type Invitation,
   inviteUrl,
+  MEMBER_BLANK,
   type Member,
+  type MemberFilters,
   myRole,
   ORG_ROLES,
   type OrgRole,
@@ -49,11 +52,11 @@ import {
   roleAtLeast,
   transferOwnership,
 } from "../../../../lib/members";
-import { retryOnMountOf } from "../../../../lib/query/client";
+import type { NoFilters, PagedArgs, PagedUrl } from "../../../../lib/paged-url";
 import { keys } from "../../../../lib/query/keys";
-import { membersQuery } from "../../../../lib/query/members";
+import { membersPageQuery } from "../../../../lib/query/members";
 import { useAppMutation } from "../../../../lib/query/mutation";
-import { usePageQuery } from "../../../../lib/query/page-query";
+import { usePagedQuery } from "../../../../lib/query/paged";
 import { invitationsQuery } from "../../../../lib/query/settings";
 import { useWorkspace } from "../../../../lib/query/workspace";
 import { useErrorMessage } from "../../../../lib/use-error-message";
@@ -67,18 +70,23 @@ type Pending = { member: Member; action: "remove" | "transfer" };
  * one-time link, revocable); owners also transfer ownership. Anonymous visitor rows (a channel
  * connection's anonymous policy) have a disabled role control, no remove or transfer, and the
  * 「匿名访客」 badge. The UI only hides actions; the kernel decides.
- * From the query cache (the layout prefetched it on a first load): the members and, for admins,
- * the invitations (a section: a failure draws the invitation table's error state, with a retry).
+ * Both tables are read page by page (table pagination spec §2.3, no snapshot): the members under
+ * the head's name or email search (`?page=&size=&q=`), the invitations newest first under their
+ * own names (`?invitesPage=&invitesSize=`); the layout prefetched both pages on a first load (the
+ * invitations are a section: a failure draws their table's error state, with a retry).
  * A change invalidates what it changes; a transfer also reads the session again (my role).
  */
-export default function MembersView() {
+export default function MembersView(props: MembersInitial) {
   const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <Members orgId={ws.orgId} />;
+  return <Members orgId={ws.orgId} {...props} />;
 }
 
-function Members({ orgId }: { orgId: string }) {
+/** The two tables' places in the address: the members' (`?page=&size=&q=`), the invitations'. */
+type MembersInitial = { initial: PagedUrl<MemberFilters>; invitesInitial: PagedUrl<NoFilters> };
+
+function Members({ orgId, initial, invitesInitial }: MembersInitial & { orgId: string }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const nav = useOrgSettingsNav();
@@ -97,21 +105,26 @@ function Members({ orgId }: { orgId: string }) {
     transferredAs !== undefined && sessionRole === transferredAs ? "admin" : sessionRole;
   const manage = roleAtLeast(role, "admin");
   const owner = role === "owner";
-  const read = usePageQuery(membersQuery(orgId));
-  const paged = useClientPaging(read.kind === "ready" ? read.data.members : []);
+  const read = usePagedQuery(
+    (args: PagedArgs<MemberFilters>) => membersPageQuery(orgId, args),
+    initial,
+  );
+  const search = usePagedSearch(read, MEMBER_BLANK, t("search"));
+  const countOf = usePagedCount();
   const [pending, setPending] = useState<Pending | null>(null);
   const [inviting, setInviting] = useState(false);
   const changeRole = useAppMutation({
     fn: (v: { accountId: string; role: OrgRole }) => changeMemberRole(orgId, v.accountId, v.role),
     invalidates: () => [keys.org(orgId).members()],
   });
-  if (read.kind === "notFound") return <NotFound />;
-  if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
-  const rows = read.kind === "ready" ? read.data.members : [];
+  if (read.state === "notFound") return <NotFound />;
+  if (read.state === "error") return <ErrorFrame reset={read.retry} />;
+  const count = countOf(read.answer);
   const header = {
     path: [...scope, pw("settings", "/settings/organization"), pw("members")],
     title: t("title"),
-    ...(read.kind === "ready" ? { count: String(rows.length) } : {}),
+    search: search.search,
+    ...(count !== undefined ? { count } : {}),
     // Members read the list; managing it is for admins (R3: say why it is read-only)
     ...(manage || role === undefined
       ? {}
@@ -221,15 +234,25 @@ function Members({ orgId }: { orgId: string }) {
         <DataTable
           label={t("title")}
           columns={columns}
-          rows={paged.rows}
-          paging={paged.paging}
+          rows={read.rows}
+          {...(read.state === "ready" ? { paging: read.paging } : {})}
           rowKey={(m) => m.account.id}
           rowLabel={(m) => m.account.displayName}
-          state={read.kind === "ready" ? "ready" : "loading"}
+          state={read.state === "ready" ? "ready" : "loading"}
           empty={{ title: t("empty") }}
+          {...(read.filtered
+            ? { noResults: { description: t("noMatch"), onClear: search.clear } }
+            : {})}
           {...(manage ? { rowMenu: menu } : {})}
         />
-        {manage && <Invitations orgId={orgId} inviting={inviting} setInviting={setInviting} />}
+        {manage && (
+          <Invitations
+            orgId={orgId}
+            initial={invitesInitial}
+            inviting={inviting}
+            setInviting={setInviting}
+          />
+        )}
       </Stack>
       {manage && budgetMember && (
         <MemberBudgetDialog
@@ -341,10 +364,12 @@ function ConfirmDialog({
 /** 邀请列表（管理员）：状态、过期时间；待接受的可以撤销。新建邀请的对话框也在这里。 */
 function Invitations({
   orgId,
+  initial,
   inviting,
   setInviting,
 }: {
   orgId: string;
+  initial: PagedUrl<NoFilters>;
   inviting: boolean;
   setInviting(v: boolean): void;
 }) {
@@ -352,12 +377,12 @@ function Invitations({
   const t = useTranslations("members");
   const toast = useToast();
   const errorMessage = useErrorMessage();
-  const invitationsQ = invitationsQuery(orgId);
-  const read = useQuery({ ...invitationsQ, retryOnMount: retryOnMountOf(invitationsQ.queryKey) });
-  // 最近的在前
-  const rows = read.data === undefined ? [] : [...read.data.invitations].reverse();
-  // Beside the members table: its own names in the address
-  const paged = useClientPaging(rows, { prefix: "invites" });
+  // Newest first, beside the members table: its own names in the address (`invitesPage`, …)
+  const read = usePagedQuery(
+    (args: PagedArgs<NoFilters>) => invitationsQuery(orgId, args),
+    initial,
+    { prefix: INVITES_PREFIX },
+  );
   const revokeOne = useAppMutation({
     fn: (id: string) => revokeInvitation(orgId, id),
     invalidates: () => [keys.org(orgId).invitations()],
@@ -416,14 +441,14 @@ function Invitations({
       <DataTable
         label={t("invitations.title")}
         columns={columns}
-        rows={paged.rows}
-        paging={paged.paging}
+        rows={read.rows}
+        {...(read.state === "ready" ? { paging: read.paging } : {})}
         rowKey={(i) => i.id}
         rowLabel={(i) =>
           `${t(`roles.${i.role}`)} · ${formatDateTime(i.createdAt, "full", timeZone)}`
         }
-        state={read.data !== undefined ? "ready" : read.error ? "error" : "loading"}
-        error={{ code: read.error?.code ?? "unknown", onRetry: () => void read.refetch() }}
+        state={read.state === "ready" ? "ready" : read.state === "loading" ? "loading" : "error"}
+        error={{ code: read.code || "unknown", onRetry: read.retry }}
         empty={{ title: t("invitations.empty") }}
         isDisabled={(i) => i.status !== "pending"}
         rowMenu={(i) =>

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import type { Me } from "../src/lib/session";
 import { agentFormDefaults, renderEditAgent } from "./support/agents";
-import { bodyOf, json, stubApi } from "./support/api";
+import { bodyOf, json, kernelPage, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
@@ -299,7 +299,7 @@ describe("另存为模板 (ruling P4-9)", () => {
 describe("the agent card's ⋯ (ruling P4-16)", () => {
   const listRoutes = (): Routes => ({
     [`GET ${ORG}/agents`]: () => json(200, { agents: [HELPER] }),
-    [`GET ${ORG}/members`]: () => json(200, { members: [] }),
+    [`GET ${ORG}/members`]: () => json(200, kernelPage([])),
     [`GET ${ORG}/agent-templates`]: () => json(200, { templates: [] }),
     [`GET ${ORG}/components?kind=agent_template`]: () => json(200, { components: [] }),
   });

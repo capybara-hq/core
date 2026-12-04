@@ -12,7 +12,7 @@ import {
 } from "../src/lib/from-template";
 import type { Me } from "../src/lib/session";
 import { orgThemesBody, themePreset } from "./support/agents";
-import { bodyOf, type Call, json, stubApi } from "./support/api";
+import { bodyOf, type Call, json, kernelPage, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
@@ -120,15 +120,16 @@ function routes(over: Record<string, Handler> = {}): Routes {
   return {
     [`GET ${ORG}/agents`]: () => json(200, { agents: [] }),
     [`GET ${ORG}/members`]: () =>
-      json(200, {
-        members: [
+      json(
+        200,
+        kernelPage([
           {
             account: { id: "a2", displayName: "Bo", email: "bo@x" },
             role: "member",
             anonymous: false,
           },
-        ],
-      }),
+        ]),
+      ),
     [`GET ${ORG}/agent-templates`]: () => json(200, { templates: [template("t9", "reviewer")] }),
     [`GET ${ORG}/components?kind=agent_template`]: () => json(200, { components: [] }),
     [`GET ${ORG}/agent-templates/t9`]: () =>

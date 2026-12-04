@@ -12,6 +12,7 @@ import {
   ObjectCard,
   ObjectList,
   ObjectRow,
+  type TablePaging,
 } from "../src/index";
 import { renderAtClass } from "./width";
 
@@ -142,13 +143,26 @@ type Row = { id: string; name: string };
 const columns: Column<Row>[] = [
   { key: "name", header: "名称", cell: (r) => r.name, compact: "title" },
 ];
+/**
+ * A DataTable takes `paging`, never load-more (table pagination spec §2.6): below 600 its end
+ * asks for the next page with `"append"` and a failed page's retry is `error.retry`.
+ */
+const pagingOf = (more: More): TablePaging => ({
+  page: 1,
+  size: 3,
+  total: more.hasMore ? 9 : 3,
+  onPage: () => more.onLoadMore(),
+  onSize: () => {},
+  loading: more.loadingMore === true,
+  error: more.loadMoreError ? { retry: more.onLoadMore, message: more.loadMoreError } : null,
+});
 const dataTable = (more: More) => (
   <DataTable<Row>
     label="账号"
     columns={columns}
     rows={[0, 1, 2].map((i) => ({ id: String(i), name: `账号 ${i}` }))}
     rowKey={(r) => r.id}
-    {...more}
+    paging={pagingOf(more)}
   />
 );
 
@@ -211,7 +225,8 @@ describe.each(LISTS)("$name on compact", ({ ui, card }) => {
   });
 });
 
-describe.each(LISTS)("$name from 600 up", ({ ui, card }) => {
+// A DataTable draws Pagination from 600 up (table-paging.test.tsx), never Load more.
+describe.each(LISTS.filter((l) => l.name !== "DataTable"))("$name from 600 up", ({ ui, card }) => {
   it("desktop keeps the page's own load-more", () => {
     const onLoadMore = vi.fn();
     const { container } = renderAtClass(1280, ui({ onLoadMore, hasMore: true }));
@@ -328,7 +343,7 @@ describe("DataTable without a compact mapping (stacked rows)", () => {
       columns={[{ key: "name", header: "名称", cell: (r) => r.name }]}
       rows={[0, 1, 2].map((i) => ({ id: String(i), name: `账号 ${i}` }))}
       rowKey={(r) => r.id}
-      {...more}
+      paging={pagingOf(more)}
     />
   );
 
@@ -346,33 +361,5 @@ describe("DataTable without a compact mapping (stacked rows)", () => {
       </DesignProvider>,
     );
     expect(container.querySelector('[data-part="table"] [data-end="skeleton"]')).not.toBeNull();
-  });
-});
-
-describe("DataTable's Load more button from 600 up", () => {
-  const table = (state: "loading" | "error" | undefined, n: number) => (
-    <DataTable<Row>
-      label="账号"
-      columns={columns}
-      rows={Array.from({ length: n }, (_, i) => ({ id: String(i), name: `账号 ${i}` }))}
-      rowKey={(r) => r.id}
-      {...(state ? { state } : {})}
-      onLoadMore={vi.fn()}
-      hasMore
-    />
-  );
-
-  it.each([
-    ["loading", table("loading", 0)],
-    ["error", table("error", 0)],
-    ["empty", table(undefined, 0)],
-  ])("is not drawn in the %s state", (_, ui) => {
-    renderAtClass(1280, ui);
-    expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull();
-  });
-
-  it("is drawn under the rows", () => {
-    renderAtClass(1280, table(undefined, 2));
-    expect(screen.getByRole("button", { name: "加载更多" })).not.toBeNull();
   });
 });

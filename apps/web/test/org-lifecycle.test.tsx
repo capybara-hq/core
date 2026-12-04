@@ -6,7 +6,7 @@ import zh from "../messages/zh.json";
 import { navigateBrowser } from "../src/lib/browser";
 import type { OrgRole } from "../src/lib/members";
 import type { Me } from "../src/lib/session";
-import { bodyOf, json, lastStubRoutes, noContent, stubApi } from "./support/api";
+import { bodyOf, json, kernelPage, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { ORG_SETTINGS } from "./support/org-settings";
 import { renderRouteWithCache } from "./support/query";
@@ -42,7 +42,7 @@ afterEach(() => {
 describe("退出组织", () => {
   const api = (members: unknown[] = []) =>
     stubApi({
-      [`GET ${O}/members`]: () => json(200, { members }),
+      [`GET ${O}/members`]: () => json(200, kernelPage(members)),
       [`POST ${O}/leave`]: () => noContent(),
       "PUT /api/v1/me/current-org": () => noContent(),
       "POST /api/v1/auth/logout": () => noContent(),

@@ -16,6 +16,7 @@ import type {
   CalendarItem,
   CalendarTask,
 } from "../../lib/automations";
+import { NO_FILTERS, pagedUrlOf } from "../../lib/paged-url";
 import { agentsQuery } from "../../lib/query/agents";
 import {
   acceptanceRulesQuery,
@@ -282,6 +283,7 @@ export function AutomationsPageCatalog({ variant }: { variant: AutomationsPageVa
             scope: variant === "admin" ? "all" : "mine",
             rules: false,
           }}
+          listInitial={pagedUrlOf({}, NO_FILTERS)}
         />
       </AppShell>
     </QueryClientProvider>

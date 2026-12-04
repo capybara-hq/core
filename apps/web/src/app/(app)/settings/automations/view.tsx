@@ -37,19 +37,20 @@ import {
   type AutomationListItem,
   type AutomationsSettings,
 } from "../../../../lib/automations";
-import { useClientPaging } from "../../../../lib/client-paging";
 import { extensionLabel, labelLocale } from "../../../../lib/extension-label";
 import {
   type OrgSettingsPatch,
   type OrgSettingsResponse,
   updateOrgSettings,
 } from "../../../../lib/org-settings";
+import type { NoFilters, PagedArgs, PagedUrl } from "../../../../lib/paged-url";
 import { agentsQuery } from "../../../../lib/query/agents";
-import { automationsQuery, eventSourcesQuery } from "../../../../lib/query/automations";
+import { automationsPageQuery, eventSourcesQuery } from "../../../../lib/query/automations";
 import { retryOnMountOf } from "../../../../lib/query/client";
 import { useMemberNames } from "../../../../lib/query/member-names";
 import { useAppMutation } from "../../../../lib/query/mutation";
 import { usePageQuery } from "../../../../lib/query/page-query";
+import { usePagedQuery } from "../../../../lib/query/paged";
 import { orgSettingsQuery } from "../../../../lib/query/settings";
 import { useWorkspace } from "../../../../lib/query/workspace";
 import { useErrorMessage } from "../../../../lib/use-error-message";
@@ -63,11 +64,11 @@ import NotFound from "../../not-found";
  * member's task). From the query cache (the layout prefetched the settings and the tasks on a first
  * load).
  */
-export default function AutomationSettingsView() {
+export default function AutomationSettingsView({ initial }: { initial: PagedUrl<NoFilters> }) {
   const ws = useWorkspace({ min: "admin" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <AutomationSettings orgId={ws.orgId} />;
+  return <AutomationSettings orgId={ws.orgId} initial={initial} />;
 }
 
 /** The number fields, in the order the form shows them. */
@@ -109,7 +110,7 @@ const sameList = (a: readonly string[], b: readonly string[]) =>
 const sameSet = (a: readonly string[], b: readonly string[]) =>
   sameList([...a].sort(), [...b].sort());
 
-function AutomationSettings({ orgId }: { orgId: string }) {
+function AutomationSettings({ orgId, initial }: { orgId: string; initial: PagedUrl<NoFilters> }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("automationSettings");
@@ -321,7 +322,7 @@ function AutomationSettings({ orgId }: { orgId: string }) {
           />
         </Stack>
       </FormSection>
-      <AllTasks orgId={orgId} />
+      <AllTasks orgId={orgId} initial={initial} />
     </SettingsPage>
   );
 }
@@ -381,8 +382,11 @@ const COMPACT: Record<AutomationColumnKey, NonNullable<Column<AutomationListItem
   last: "hidden",
 };
 
-/** Every task of the org (a flush section holding the table), with the creator. */
-function AllTasks({ orgId }: { orgId: string }) {
+/**
+ * Every task of the org (a flush section holding the table), with the creator, read page by page
+ * (table pagination spec §2.3, no snapshot; `?page=&size=`).
+ */
+function AllTasks({ orgId, initial }: { orgId: string; initial: PagedUrl<NoFilters> }) {
   const t = useTranslations("automationSettings");
   const ts = useTranslations("automations");
   const router = useRouter();
@@ -392,15 +396,16 @@ function AllTasks({ orgId }: { orgId: string }) {
   const actions = useAutomationActions(orgId);
   const names = useMemberNames(orgId);
   const [deleting, setDeleting] = useState<AutomationListItem | null>(null);
-  const tasksQ = automationsQuery(orgId, "all");
-  const tasks = useQuery({ ...tasksQ, retryOnMount: retryOnMountOf(tasksQ.queryKey) });
-  const paged = useClientPaging(tasks.data?.items ?? []);
+  const tasks = usePagedQuery(
+    (args: PagedArgs<NoFilters>) => automationsPageQuery(orgId, "all", args),
+    initial,
+  );
   const agentsQ = agentsQuery(orgId);
   const agents = useQuery({ ...agentsQ, retryOnMount: retryOnMountOf(agentsQ.queryKey) }).data;
   const agentName = (id: string) =>
     (agents?.agents ?? []).find((a) => a.id === id)?.definition.name || id;
   const refs = names.kind === "ready" ? names.refs : {};
-  const sourceName = useEventSourceName(orgId, tasks.data?.items);
+  const sourceName = useEventSourceName(orgId, tasks.state === "ready" ? tasks.rows : undefined);
   const base = automationColumns(ts, when, agentName, sourceName).map((c) => ({
     ...c,
     compact: COMPACT[c.key],
@@ -425,13 +430,13 @@ function AllTasks({ orgId }: { orgId: string }) {
       <DataTable<AutomationListItem>
         label={t("tasks")}
         columns={columns}
-        rows={paged.rows}
-        paging={paged.paging}
+        rows={tasks.rows}
+        {...(tasks.state === "ready" ? { paging: tasks.paging } : {})}
         rowKey={(s) => s.id}
         rowLabel={(s) => s.name}
-        state={tasks.data === undefined ? (tasks.error ? "error" : "loading") : "ready"}
-        {...(tasks.error
-          ? { error: { code: tasks.error.code, onRetry: () => void tasks.refetch() } }
+        state={tasks.state === "ready" ? "ready" : tasks.state === "loading" ? "loading" : "error"}
+        {...(tasks.state === "error" || tasks.state === "notFound"
+          ? { error: { code: tasks.code || "unknown", onRetry: tasks.retry } }
           : {})}
         empty={{ title: t("tasksEmpty") }}
         onOpen={(s) => router.push(`/automations/${encodeURIComponent(s.id)}`)}

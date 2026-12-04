@@ -32,10 +32,11 @@ import {
   type SecurityTool,
   updateOrgSecurity,
 } from "../../../../lib/org-security";
+import type { NoFilters, PagedArgs, PagedUrl } from "../../../../lib/paged-url";
 import type { PermissionProfile } from "../../../../lib/permissions";
 import { keys } from "../../../../lib/query/keys";
 import { useAppMutation } from "../../../../lib/query/mutation";
-import { usePageQuery } from "../../../../lib/query/page-query";
+import { usePagedQuery } from "../../../../lib/query/paged";
 import { orgSecurityQuery } from "../../../../lib/query/settings";
 import { useWorkspace } from "../../../../lib/query/workspace";
 import NotFound from "../../not-found";
@@ -43,11 +44,16 @@ import NotFound from "../../not-found";
 const POLICIES = ["allow", "ask", "deny"] as const;
 const REACH = ["workspace", "paths", "machine"] as const;
 
-export default function SecuritySettingsView() {
+/**
+ * `/settings/security` (org admins): the org's security ceilings and its tool policies, the tools
+ * read page by page by tool key (table pagination spec §2.3, no snapshot; `?page=&size=`, the
+ * layout prefetched that page on a first load). Edits on several pages stay in one draft.
+ */
+export default function SecuritySettingsView({ initial }: { initial: PagedUrl<NoFilters> }) {
   const workspace = useWorkspace({ min: "admin" });
   if (workspace.kind === "noAccess") return <NoAccess need={workspace.need} />;
   if (workspace.kind !== "ok") return null;
-  return <SecuritySettings key={workspace.orgId} orgId={workspace.orgId} />;
+  return <SecuritySettings key={workspace.orgId} orgId={workspace.orgId} initial={initial} />;
 }
 
 type Confirmation = {
@@ -55,7 +61,7 @@ type Confirmation = {
   affected: { toolKey: string; agents: { id: string; name: string }[] }[];
 };
 
-function SecuritySettings({ orgId }: { orgId: string }) {
+function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl<NoFilters> }) {
   const t = useTranslations("orgSecurity");
   const scope = usePagePath("org");
   const word = usePathWord("org");
@@ -63,8 +69,10 @@ function SecuritySettings({ orgId }: { orgId: string }) {
   const profiles = useTranslations("chat.permission.profile");
   const toast = useToast();
   const queryClient = useQueryClient();
-  const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
-  const read = usePageQuery(orgSecurityQuery(orgId, cursors.at(-1)));
+  const read = usePagedQuery(
+    (args: PagedArgs<NoFilters>) => orgSecurityQuery(orgId, args),
+    initial,
+  );
   const [draft, setDraft] = useState<OrgSecurityPatch>();
   const [gitText, setGitText] = useState<string>();
   const [review, setReview] = useState<Confirmation>();
@@ -78,9 +86,9 @@ function SecuritySettings({ orgId }: { orgId: string }) {
     setGitText(undefined);
     setReview(undefined);
   };
-  if (read.kind === "notFound") return <NotFound />;
-  if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
-  if (read.kind !== "ready")
+  if (read.state === "notFound") return <NotFound />;
+  if (read.state === "error") return <ErrorFrame reset={read.retry} />;
+  if (read.state !== "ready" || read.answer === undefined)
     return (
       <FormPage
         loading
@@ -89,7 +97,7 @@ function SecuritySettings({ orgId }: { orgId: string }) {
       />
     );
 
-  const data = read.data;
+  const data = read.answer;
   const change = (fn: (previous: OrgSecurityPatch) => OrgSecurityPatch) =>
     setDraft((previous) => fn(previous ?? { expectedRevision: data.revision }));
   const stale = draft !== undefined && draft.expectedRevision !== data.revision;
@@ -232,25 +240,12 @@ function SecuritySettings({ orgId }: { orgId: string }) {
       <FormSection id="org-security-tools" title={t("tools")} description={t("toolHelp")} flush>
         <DataTable
           columns={columns}
-          rows={data.tools}
+          rows={read.rows}
           rowKey={(row) => row.toolKey}
           label={t("tools")}
           empty={{ title: t("empty") }}
+          paging={read.paging}
         />
-        <Stack direction="row" gap={8}>
-          <Button
-            disabled={cursors.length === 1}
-            onClick={() => setCursors((before) => before.slice(0, -1))}
-          >
-            {t("previous")}
-          </Button>
-          <Button
-            disabled={!data.nextCursor}
-            onClick={() => setCursors((before) => [...before, data.nextCursor ?? undefined])}
-          >
-            {t("next")}
-          </Button>
-        </Stack>
       </FormSection>
       <FormSection id="org-security-profiles" title={t("profiles")} description={t("profileHelp")}>
         <Stack gap={8}>

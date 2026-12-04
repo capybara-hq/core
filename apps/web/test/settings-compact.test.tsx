@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import type { Me } from "../src/lib/session";
-import { json, lastStubRoutes, stubApi } from "./support/api";
+import { json, kernelPage, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
@@ -61,17 +61,18 @@ describe("org settings tables at 390", () => {
     resetNavigation("/settings/members");
     stubApi({
       [`GET ${O}/members`]: () =>
-        json(200, {
-          members: [
+        json(
+          200,
+          kernelPage([
             {
               account: { id: "a2", displayName: "Bob", email: "bob@corp.example", avatarUrl: null },
               role: "member",
               joinedAt: T,
               anonymous: false,
             },
-          ],
-        }),
-      [`GET ${O}/invitations`]: () => json(200, { invitations: [] }),
+          ]),
+        ),
+      [`GET ${O}/invitations`]: () => json(200, kernelPage([])),
     });
     await renderRouteWithCache("/settings/members", lastStubRoutes(), { me: admin });
     await screen.findByText("Bob");
@@ -163,9 +164,10 @@ describe("org settings tables at 390", () => {
     stubApi({
       [`GET ${O}/settings`]: () => json(200, { settings }),
       [`GET ${O}/automations/event-sources`]: () => json(200, { items: [] }),
-      [`GET ${O}/automations?all=true`]: () =>
-        json(200, {
-          items: [
+      [`GET ${O}/automations`]: () =>
+        json(
+          200,
+          kernelPage([
             {
               id: "s1",
               orgId: "o1",
@@ -191,21 +193,22 @@ describe("org settings tables at 390", () => {
               createdAt: T,
               updatedAt: T,
             },
-          ],
-        }),
+          ]),
+        ),
       [`GET ${O}/agents`]: () =>
         json(200, { agents: [{ id: "ag1", definition: { name: "Helper" } }] }),
       [`GET ${O}/members`]: () =>
-        json(200, {
-          members: [
+        json(
+          200,
+          kernelPage([
             {
               account: { id: "a2", displayName: "Mei", email: null, avatarUrl: null },
               role: "member",
               joinedAt: T,
               anonymous: false,
             },
-          ],
-        }),
+          ]),
+        ),
     });
     await renderRouteWithCache("/settings/automations", lastStubRoutes(), { me: admin });
     await screen.findByText("Daily report");

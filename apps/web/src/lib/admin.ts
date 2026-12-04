@@ -10,7 +10,13 @@ import type {
   DevicesNetworkView,
   DevicesOutsideSandboxView,
 } from "./org-settings";
-import type { PagedArgs } from "./paged-url";
+import {
+  type NoFilters,
+  type Page,
+  type PagedArgs,
+  pageQueryOf,
+  WHOLE_LIST_SIZE,
+} from "./paged-url";
 import type { DeviceProjectReach, PermissionProfile } from "./permissions";
 import { DEFAULT_PLATFORM_NAME } from "./platform-icons";
 import type { PlatformRetention } from "./retention";
@@ -571,11 +577,15 @@ const json = (method: string, body: unknown): RequestInit => ({
 });
 
 /** One page of accounts. */
-export interface AdminAccountsPage {
-  erasureEnabled?: boolean;
-  accounts: AdminAccount[];
-  next: string | null;
-}
+/** A page of the accounts, newest first (no snapshot), with whether account erasure is on. */
+export type AdminAccountsPage = Page<AdminAccount> & { erasureEnabled?: boolean };
+
+/** A page of the live orgs with their member counts, and the deployment's limit defaults. */
+export type AdminOrgsPage = Page<AdminOrg> & { limitDefaults: LimitDefaults };
+
+/** The `/admin/orgs` table's filter: the name or slug search (`""`: none). */
+export type AdminOrgFilters = { q: string };
+export const ADMIN_ORG_BLANK: AdminOrgFilters = { q: "" };
 
 export const getAdminOverview = () => apiFetch<AdminOverview>("/api/v1/admin/overview");
 
@@ -642,11 +652,9 @@ export const listPlatformAuditActors = (orgId: string) =>
     `/api/v1/admin/audit/actors${orgId === "" ? "" : `?orgId=${encodeURIComponent(orgId)}`}`,
   );
 
-/** 账号分页（按 id 升序）：`next` 为下一页游标，没有更多时为 null。 */
-export const listAdminAccounts = (after?: string) =>
-  apiFetch<AdminAccountsPage>(
-    `/api/v1/admin/accounts?limit=200${after === undefined ? "" : `&after=${encodeURIComponent(after)}`}`,
-  );
+/** A page of the accounts by number, newest first (table pagination spec §2.3, no snapshot). */
+export const listAdminAccounts = (args: PagedArgs<NoFilters>) =>
+  apiFetch<AdminAccountsPage>(`/api/v1/admin/accounts?${pageQueryOf(args)}`);
 
 export interface AccountErasureReceipt {
   id: string;
@@ -703,8 +711,20 @@ export const updateAdminAccount = (id: string, patch: AccountPatch) =>
     json("PATCH", patch),
   );
 
-export const listAdminOrgs = () =>
-  apiFetch<{ orgs: AdminOrg[]; limitDefaults: LimitDefaults }>("/api/v1/admin/orgs");
+/** A page of the orgs by number under the name search (`/admin/orgs`; no snapshot). */
+export const listAdminOrgs = (args: PagedArgs<AdminOrgFilters>) =>
+  apiFetch<AdminOrgsPage>(`/api/v1/admin/orgs?${pageQueryOf(args)}`);
+
+/**
+ * The orgs as one list, for the consumers outside the orgs table (org filters and pickers, org
+ * names by id).
+ */
+export async function listAllAdminOrgs(): Promise<{ orgs: AdminOrg[] }> {
+  // TODO(batch-2): whole-list read pending (the maintainer decides how these consumers read every
+  // org); until then page 1 of the largest size.
+  const page = await apiFetch<AdminOrgsPage>(`/api/v1/admin/orgs?page=1&size=${WHOLE_LIST_SIZE}`);
+  return { orgs: page.items };
+}
 
 export const getDeploymentSettings = () => apiFetch<DeploymentSettings>("/api/v1/admin/settings");
 

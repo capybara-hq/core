@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import type { Me } from "../src/lib/session";
-import { bodyOf, json, lastStubRoutes, noContent, stubApi } from "./support/api";
+import { bodyOf, json, kernelPage, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { personAvatarSrc, personInitial } from "./support/person";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
@@ -130,8 +130,8 @@ const TOOLS = [
 const common = {
   [`GET ${ORG}/agents`]: ok({ agents: [AGENT] }),
   [`GET ${ORG}/models?kind=chat`]: ok(MODELS),
-  [`GET ${ORG}/members`]: ok({
-    members: [
+  [`GET ${ORG}/members`]: ok(
+    kernelPage([
       {
         account: { id: "a1", displayName: "Grant", email: null, avatarUrl: null },
         role: "owner",
@@ -147,8 +147,8 @@ const common = {
         role: "member",
         joinedAt: T,
       },
-    ],
-  }),
+    ]),
+  ),
   [`GET ${BASE}/chat-targets`]: ok({
     items: [
       {
@@ -187,8 +187,8 @@ afterEach(() => {
 describe("/automations (my automations)", () => {
   const routes = {
     ...common,
-    [`GET ${BASE}`]: ok({
-      items: [
+    [`GET ${BASE}`]: ok(
+      kernelPage([
         task(),
         task({
           id: "s2",
@@ -200,8 +200,8 @@ describe("/automations (my automations)", () => {
           consecutiveFailures: 5,
           lastRun: { status: "failed", skipReason: null, at: T },
         }),
-      ],
-    }),
+      ]),
+    ),
   };
 
   it("lists the tasks from the hydrated cache with no browser read", async () => {
@@ -227,8 +227,8 @@ describe("/automations (my automations)", () => {
   it("an acceptance automation carries the tag and names the source whose work it accepts", async () => {
     const accepting = {
       ...common,
-      [`GET ${BASE}`]: ok({
-        items: [
+      [`GET ${BASE}`]: ok(
+        kernelPage([
           task({
             id: "s3",
             name: "Collab · Helper",
@@ -237,8 +237,8 @@ describe("/automations (my automations)", () => {
             nextRunAt: null,
             trigger: { kind: "event", source: "collab", types: ["item.assigned"], filter: [] },
           }),
-        ],
-      }),
+        ]),
+      ),
       [`GET ${BASE}/event-sources`]: ok({
         items: [{ source: "collab", name: { zh: "协作", en: "Collab Tracker" }, events: [] }],
       }),
@@ -279,7 +279,7 @@ describe("/automations (my automations)", () => {
   });
 
   it("no tasks: the empty state offers a new task", async () => {
-    stubApi({ ...common, [`GET ${BASE}`]: ok({ items: [] }) });
+    stubApi({ ...common, [`GET ${BASE}`]: ok(kernelPage([])) });
     await renderRouteWithCache("/automations?view=list", lastStubRoutes());
     expect(screen.getByText(E.empty)).toBeTruthy();
     expect(screen.getAllByRole("link", { name: E.new }).length).toBeGreaterThan(0);
@@ -290,7 +290,7 @@ describe("/automations (my automations)", () => {
     const calls = stubApi({
       ...common,
       [`GET ${BASE}`]: () =>
-        json(200, { items: [task(paused ? { status: "paused", pauseReason: "creator" } : {})] }),
+        json(200, kernelPage([task(paused ? { status: "paused", pauseReason: "creator" } : {})])),
       [`POST ${BASE}/s1/pause`]: () => {
         paused = true;
         return json(200, { task: task({ status: "paused", pauseReason: "creator" }) });
@@ -304,22 +304,24 @@ describe("/automations (my automations)", () => {
     await user.click(await screen.findByRole("menuitem", { name: E.actions.pause }));
     expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/s1/pause"))).toBe(true);
     expect(await screen.findByText(E.state.paused.creator)).toBeTruthy();
-    expect(calls.filter((c) => c.method === "GET" && c.url === BASE).length).toBeGreaterThan(0);
+    expect(
+      calls.filter((c) => c.method === "GET" && c.url === `${BASE}?page=1&size=20`).length,
+    ).toBeGreaterThan(0);
   });
 
   it("deleting an acceptance automation says it does not stop the work and links to the rules", async () => {
     stubApi({
       ...common,
-      [`GET ${BASE}`]: ok({
-        items: [
+      [`GET ${BASE}`]: ok(
+        kernelPage([
           task({
             origin: "acceptance",
             mode: "subject",
             nextRunAt: null,
             trigger: { kind: "event", source: "collab", types: ["item.assigned"], filter: [] },
           }),
-        ],
-      }),
+        ]),
+      ),
       [`GET ${BASE}/event-sources`]: ok({ items: [] }),
     });
     await renderRouteWithCache("/automations?view=list", lastStubRoutes());
@@ -333,13 +335,57 @@ describe("/automations (my automations)", () => {
   });
 
   it("deleting a person's own task does not mention acceptance rules", async () => {
-    stubApi({ ...common, [`GET ${BASE}`]: ok({ items: [task()] }) });
+    stubApi({ ...common, [`GET ${BASE}`]: ok(kernelPage([task()])) });
     await renderRouteWithCache("/automations?view=list", lastStubRoutes());
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Row actions" }));
     await user.click(await screen.findByRole("menuitem", { name: E.actions.delete }));
     const dialog = within(await screen.findByRole("dialog"));
     expect(dialog.queryByRole("link", { name: E.actions.deleteAcceptanceLink })).toBeNull();
+  });
+
+  describe("paged by number", () => {
+    const twenty = Array.from({ length: 20 }, (_, i) => task({ id: `p${i}`, name: `Task ${i}` }));
+    const at = (path: string) => {
+      window.history.replaceState(null, "", path);
+      resetNavigation("/automations");
+    };
+    afterEach(() => window.history.replaceState(null, "", "/automations"));
+
+    it("the address's page and size are read by the layout, with no browser read", async () => {
+      at("/automations?view=list&page=2&size=50");
+      const browser = expectNoFirstPaintFetch();
+      const { calls } = await renderRouteWithCache("/automations?view=list&page=2&size=50", {
+        ...common,
+        [`GET ${BASE}`]: ok(
+          kernelPage([task({ name: "Late task" })], { page: 2, size: 50, total: 51 }),
+        ),
+      });
+      expect(screen.getByText("Late task")).toBeTruthy();
+      expect(calls.filter((c) => c.url.startsWith(`${BASE}?`)).map((c) => c.url)).toContain(
+        `${BASE}?page=2&size=50`,
+      );
+      await settle();
+      expect(browser).toEqual([]);
+    });
+
+    it("next reads page 2 and writes it to the address, the view kept", async () => {
+      at("/automations?view=list");
+      const r = { ...common, [`GET ${BASE}`]: ok(kernelPage(twenty, { total: 21 })) };
+      await renderRouteWithCache("/automations?view=list", r);
+      const calls = stubApi({
+        ...r,
+        [`GET ${BASE}?page=2&size=20`]: ok(
+          kernelPage([task({ id: "p20", name: "Task 20" })], { page: 2, total: 21 }),
+        ),
+      });
+      await userEvent.setup().click(screen.getByRole("button", { name: /next/i }));
+      expect(await screen.findByText("Task 20")).toBeTruthy();
+      expect(calls.map((c) => c.url)).toContain(`${BASE}?page=2&size=20`);
+      const address = new URLSearchParams(window.location.search);
+      expect(address.get("view")).toBe("list");
+      expect(address.get("page")).toBe("2");
+    });
   });
 
   it("a guest sees the no-access state and nothing is read", async () => {
@@ -357,7 +403,7 @@ describe("/automations/new", () => {
     const calls = stubApi({
       ...common,
       [`POST ${BASE}`]: () => json(201, { task: task({ id: "s9" }) }),
-      [`GET ${BASE}`]: ok({ items: [] }),
+      [`GET ${BASE}`]: ok(kernelPage([])),
     });
     await renderRouteWithCache("/automations/new", lastStubRoutes());
     expect(template("FormPage")).not.toBeNull();
@@ -402,7 +448,7 @@ describe("/automations/new", () => {
             message: "network:api.example.com: only an org admin can allow this host",
           },
         }),
-      [`GET ${BASE}`]: ok({ items: [] }),
+      [`GET ${BASE}`]: ok(kernelPage([])),
     });
     await renderRouteWithCache("/automations/new", lastStubRoutes());
     const user = userEvent.setup();
@@ -437,7 +483,7 @@ describe("/automations/new", () => {
         agents: [AGENT, { ...AGENT, id: "ag2", definition: { ...AGENT.definition, name: "Bot" } }],
       }),
       [`POST ${BASE}`]: () => json(201, { task: task({ id: "s9" }) }),
-      [`GET ${BASE}`]: ok({ items: [] }),
+      [`GET ${BASE}`]: ok(kernelPage([])),
     });
     await renderRouteWithCache("/automations/new", lastStubRoutes());
     const user = userEvent.setup();
@@ -472,7 +518,7 @@ describe("/automations/new", () => {
       ...common,
       "GET /api/v1/me/preferences": ok({ timeZone: "America/New_York" }),
       [`POST ${BASE}`]: () => json(201, { task: task({ id: "s9" }) }),
-      [`GET ${BASE}`]: ok({ items: [] }),
+      [`GET ${BASE}`]: ok(kernelPage([])),
     });
     await renderRouteWithCache("/automations/new", lastStubRoutes());
     expect(screen.getByText(E.form.zoneCreate.replace("{zone}", "America/New_York"))).toBeTruthy();
@@ -613,7 +659,7 @@ describe("/automations/[id]", () => {
       ...routes(),
       [`PATCH ${BASE}/s1`]: (c) =>
         json(200, { task: task({ ...(bodyOf(c) as object), updatedAt: "2026-11-11T09:00:00Z" }) }),
-      [`GET ${BASE}`]: ok({ items: [] }),
+      [`GET ${BASE}`]: ok(kernelPage([])),
       [`GET ${ORG}/inbox`]: ok({ items: [], truncated: false }),
       [`GET ${ORG}/inbox/count`]: ok({ count: 0, more: false }),
     });
@@ -646,7 +692,7 @@ describe("/automations/[id]", () => {
             connectorId: null,
           })),
         }),
-      [`GET ${BASE}`]: ok({ items: [] }),
+      [`GET ${BASE}`]: ok(kernelPage([])),
       [`GET ${ORG}/inbox`]: ok({ items: [], truncated: false }),
       [`GET ${ORG}/inbox/count`]: ok({ count: 0, more: false }),
     });
@@ -709,7 +755,7 @@ describe("/automations/[id]", () => {
     const calls = stubApi({
       ...routes(),
       [`DELETE ${BASE}/s1`]: () => noContent(),
-      [`GET ${BASE}`]: ok({ items: [] }),
+      [`GET ${BASE}`]: ok(kernelPage([])),
       [`GET ${ORG}/inbox`]: ok({ items: [], truncated: false }),
       [`GET ${ORG}/inbox/count`]: ok({ count: 0, more: false }),
     });
@@ -735,7 +781,7 @@ describe("/automations/[id]", () => {
         state = { ...state, ...(bodyOf(c) as object), updatedAt: "2026-11-11T10:00:00Z" };
         return json(200, { task: task(state) });
       },
-      [`GET ${BASE}`]: ok({ items: [] }),
+      [`GET ${BASE}`]: ok(kernelPage([])),
       [`GET ${ORG}/inbox`]: ok({ items: [], truncated: false }),
       [`GET ${ORG}/inbox/count`]: ok({ count: 0, more: false }),
     });
@@ -770,7 +816,7 @@ describe("/automations/[id]", () => {
       ...routes(),
       [`PATCH ${BASE}/s1`]: (c) =>
         json(200, { task: task({ ...(bodyOf(c) as object), updatedAt: "2026-11-11T09:00:00Z" }) }),
-      [`GET ${BASE}`]: ok({ items: [] }),
+      [`GET ${BASE}`]: ok(kernelPage([])),
       [`GET ${ORG}/inbox`]: ok({ items: [], truncated: false }),
       [`GET ${ORG}/inbox/count`]: ok({ count: 0, more: false }),
     });
@@ -834,7 +880,7 @@ describe("/settings/automations (org admins)", () => {
   const routes = {
     ...common,
     [`GET ${SETTINGS}`]: ok({ settings }),
-    [`GET ${BASE}?all=true`]: ok({ items: [task({ accountId: "a2" })] }),
+    [`GET ${BASE}?all=true&page=1&size=20`]: ok(kernelPage([task({ accountId: "a2" })])),
   };
 
   beforeEach(() => resetNavigation("/settings/automations"));
@@ -852,6 +898,41 @@ describe("/settings/automations (org admins)", () => {
     expect(personAvatarSrc(meiRow)).toBe("/api/v1/accounts/a2/avatar?v=abc123");
     await settle();
     expect(browser).toEqual([]);
+  });
+
+  it("every task is read page by page: the address's page and size on first paint, then next", async () => {
+    window.history.replaceState(null, "", "/settings/automations?page=2&size=50");
+    const browser = expectNoFirstPaintFetch();
+    const twenty = Array.from({ length: 20 }, (_, i) =>
+      task({ id: `p${i}`, name: `Task ${i}`, accountId: "a2" }),
+    );
+    const r = {
+      ...routes,
+      [`GET ${BASE}?all=true&page=2&size=50`]: ok(
+        kernelPage(twenty, { page: 2, size: 50, total: 120 }),
+      ),
+    };
+    const { calls } = await renderRouteWithCache("/settings/automations?page=2&size=50", r);
+    expect(calls.map((c) => c.url)).toContain(`${BASE}?all=true&page=2&size=50`);
+    const tasks = within(screen.getByRole("table", { name: S.tasks }));
+    expect(tasks.getByText("Task 0")).toBeTruthy();
+    await settle();
+    expect(browser).toEqual([]);
+    const next = stubApi({
+      ...r,
+      [`GET ${BASE}?all=true&page=3&size=50`]: ok(
+        kernelPage([task({ id: "p99", name: "Task 99", accountId: "a2" })], {
+          page: 3,
+          size: 50,
+          total: 120,
+        }),
+      ),
+    });
+    await userEvent.setup().click(screen.getByRole("button", { name: /next/i }));
+    expect(await screen.findByText("Task 99")).toBeTruthy();
+    expect(next.map((c) => c.url)).toContain(`${BASE}?all=true&page=3&size=50`);
+    expect(new URLSearchParams(window.location.search).get("page")).toBe("3");
+    window.history.replaceState(null, "", "/settings/automations");
   });
 
   it("an empty cache shows the settings' loading state, then the fields", async () => {
@@ -962,7 +1043,7 @@ describe("automations at 390", () => {
   beforeEach(() => void stubWindowWidth(390));
 
   it("the list rows show the name, the next run and the state", async () => {
-    const routes = { ...common, [`GET ${BASE}`]: ok({ items: [task()] }) };
+    const routes = { ...common, [`GET ${BASE}`]: ok(kernelPage([task()])) };
     await renderRouteWithCache("/automations?view=list", routes);
     await screen.findByText("Daily report");
     const rows = document.querySelector('[data-part="table-compact"]') as HTMLElement;

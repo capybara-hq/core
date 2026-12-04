@@ -13,7 +13,7 @@ import { Button, IconButton } from "../controls/button";
 import { DensityContext } from "../controls/density";
 import { Select } from "../controls/select";
 import { Checkbox } from "../controls/toggles";
-import { ListEnd, ListMoreButton, type ListMoreProps } from "../display/list-end";
+import { ListEnd, type ListMoreProps } from "../display/list-end";
 import { Pagination } from "../display/pagination";
 import { rowActionsLabel } from "../display/row-actions-label";
 import { useScrollbarRelayout } from "../display/scrollbar-relayout";
@@ -54,13 +54,13 @@ function pagingNeeded(p: TablePaging): boolean {
   return p.page > 1 || p.totalCapped === true || p.hasNext === true || p.total > smallest;
 }
 
-/** A table is paged one way: `paging`, `pagination` or `onLoadMore` (spec §6.6 "Pages"). */
-function assertOnePaging(p: { paging: unknown; pagination: unknown; onLoadMore: unknown }): void {
+/** A table is paged one way: `paging` or `pagination` (spec §6.6 "Pages"). */
+function assertOnePaging(p: { paging: unknown; pagination: unknown }): void {
   if (process.env.NODE_ENV === "production" || p.paging === undefined) return;
-  if (p.onLoadMore !== undefined || p.pagination !== undefined)
+  if (p.pagination !== undefined)
     throw new Error(
-      "DataTable: `paging` is never given with `onLoadMore` or `pagination`; a table read page " +
-        "by page passes `paging` alone",
+      "DataTable: `paging` is never given with `pagination`; a table read page by page passes " +
+        "`paging` alone",
     );
 }
 
@@ -136,16 +136,11 @@ export function DataTable<T>({
   paging,
   rowHeight = "default",
   framed: framedProp,
-  onLoadMore,
-  hasMore,
-  loadingMore,
-  loadMoreError,
 }: DataTableProps<T>) {
-  assertOnePaging({ paging, pagination, onLoadMore });
+  assertOnePaging({ paging, pagination });
   const t = useDesignT();
-  const cursorMore: ListMoreProps = { onLoadMore, hasMore, loadingMore, loadMoreError };
   // Below 600 a paged table continues by infinite scroll (D6): its end asks for the next page,
-  // and a failed page's retry is the end's.
+  // and a failed page's retry is the end's. A table without `paging` holds every row: no end.
   const more: ListMoreProps = paging
     ? {
         onLoadMore: () =>
@@ -154,7 +149,7 @@ export function DataTable<T>({
         loadingMore: paging.loading === true,
         loadMoreError: paging.error ? (paging.error.message ?? t("table.loadFailed")) : null,
       }
-    : cursorMore;
+    : {};
   // One box is enough (spec §1, §6.6): inside a box the table has no ground of its own.
   const box = useInBox();
   const framed = framedProp ?? box === null;
@@ -687,8 +682,6 @@ export function DataTable<T>({
           }
         />
       ) : null}
-      {/* only under rows: a loading, failed or empty table has no next page to offer */}
-      {kind === null && !paging ? <ListMoreButton more={cursorMore} /> : null}
       {rowMenu && (mappedCompact || sheetRow !== undefined) ? (
         // Mounted while its row is chosen, so leaving compact with a sheet up does not drop it.
         <ActionSheet

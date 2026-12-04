@@ -17,7 +17,12 @@
     "themeLight": "浅色",
     "themeDark": "深色",
     "back": "返回",
-    "moreActions": "更多操作"
+    "moreActions": "更多操作",
+    "paging": {
+      "newer": "有 {count} 条新记录",
+      "refresh": "刷新",
+      "clearFilters": "清除筛选"
+    }
   },
   "login": {
     "title": "登录",
@@ -5117,9 +5122,9 @@
         "created": "已新建账号「{name}」。"
       },
       "erasure": {
-        "find": "加载更多账号",
+        "find": "下一页",
         "off": "此部署已停用账号清除功能。",
-        "nextPage": "加载下一页以查找选定的账号。",
+        "nextPage": "选定的账号不在这一页。翻到下一页继续查找。",
         "missing": "账号列表中已找不到选定的账号。",
         "close": "关闭",
         "action": "清除账号",
@@ -5190,7 +5195,9 @@
         "placeholder": "部署默认 {value}",
         "unlimited": "不限制"
       },
-      "internalEndpoints": "内部端点"
+      "internalEndpoints": "内部端点",
+      "search": "搜索组织名称或标识",
+      "noMatch": "没有匹配的组织。"
     },
     "settings": {
       "allowedProfiles": {
@@ -5621,7 +5628,9 @@
       "link": "邀请链接",
       "linkHelp": "链接只显示这一次，只能使用一次；请通过可信的渠道发给对方。",
       "done": "完成"
-    }
+    },
+    "search": "搜索姓名或邮箱",
+    "noMatch": "没有匹配的成员。"
   },
   "invite": {
     "title": "接受邀请",
@@ -7739,8 +7748,6 @@
     "unavailable": "不可用",
     "toolHelp": "允许仍须通过其他权限检查。无人值守运行还会应用更严格的规则。",
     "empty": "此页没有工具",
-    "previous": "上一页",
-    "next": "下一页",
     "profiles": "权限配置",
     "profileHelp": "选择成员可以使用的权限配置。请求批准始终可用。",
     "inherit": "跟随平台",

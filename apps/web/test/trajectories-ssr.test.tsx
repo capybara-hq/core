@@ -6,7 +6,7 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
-import { json, stubApi } from "./support/api";
+import { json, kernelPage, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
@@ -67,6 +67,9 @@ const ITEM = (id: string, title: string | null) => ({
   updatedAt: T,
   lastRun: { runId: `run-${id}`, status: "completed", startedAt: T },
 });
+/** A trajectory list page on the snapshot `T` (the kernel's `Paged<T>`). */
+const SNAP = (items: unknown[], extra: Record<string, unknown> = {}) =>
+  kernelPage(items, { asOf: T, newer: 0, ...extra });
 const RUN = (runId: string) => ({
   runId,
   agentVersion: 3,
@@ -100,8 +103,7 @@ const LIVE = { ...BOARD, id: "live", title: { zh: "实时", en: "Live" }, kind: 
 
 const ROUTES: Routes = {
   [`GET ${O}/agents`]: () => json(200, { agents: [AGENT] }),
-  [`GET ${O}/trajectories`]: () =>
-    json(200, { items: [ITEM("c1", "Clean up"), ITEM("c2", null)], next: null }),
+  [`GET ${O}/trajectories`]: () => json(200, SNAP([ITEM("c1", "Clean up"), ITEM("c2", null)])),
   [`GET ${O}/trajectories/c1`]: () => json(200, DETAIL()),
   [`GET ${UI}/contributions`]: () => json(200, { items: [BOARD, LIVE] }),
   [`GET ${UI}/arrangement`]: () => json(200, { slots: [] }),
@@ -141,63 +143,150 @@ afterEach(() => {
 });
 
 describe("/trajectories", () => {
+  const F = en.trajectories.filters;
+  const P = en.common.paging;
+  /** The trajectory list reads of `calls`, as search params. */
+  const listReads = (calls: { url: string }[]) =>
+    calls
+      .filter((c) => c.url.startsWith(`${O}/trajectories?`))
+      .map((c) => new URLSearchParams(c.url.slice(c.url.indexOf("?") + 1)));
+  /** Opens `path` (the address the client reads too) from the hydrated cache. */
+  const open = (path: string, routes: Routes = ROUTES) => {
+    window.history.replaceState(null, "", path);
+    resetNavigation(path);
+    return renderRouteWithCache(path, routes);
+  };
+  beforeEach(() => window.history.replaceState(null, "", "/trajectories"));
+
   it("a first render from the hydrated cache makes no browser read (the first page and the agents)", async () => {
     const browser = expectNoFirstPaintFetch();
-    const { calls } = await renderRouteWithCache("/trajectories", ROUTES);
+    const { calls } = await open("/trajectories");
     const table = screen.getByRole("table", { name: en.trajectories.title });
     expect(within(table).getByText("Clean up")).toBeTruthy();
-    expect(
-      fieldOptionLabels(screen.getByRole("combobox", { name: en.trajectories.filters.agent })),
-    ).toContain("Helper");
+    expect(fieldOptionLabels(screen.getByRole("combobox", { name: F.agent }))).toContain("Helper");
     expect(calls.find((c) => c.url.startsWith(`${O}/trajectories`))?.url).toBe(
-      `${O}/trajectories?limit=50`,
+      `${O}/trajectories?page=1&size=20`,
     );
+    await settle();
+    expect(browser).toEqual([]);
+  });
+
+  it("the address's page, size and snapshot are read by the layout, with no browser read", async () => {
+    const browser = expectNoFirstPaintFetch();
+    const { calls } = await open(`/trajectories?page=2&size=50&asOf=${T}`, {
+      ...ROUTES,
+      [`GET ${O}/trajectories`]: () =>
+        json(200, SNAP([ITEM("c9", "On page two")], { page: 2, size: 50, total: 51 })),
+    });
+    expect(screen.getByText("On page two")).toBeTruthy();
+    const read = listReads(calls)[0];
+    expect(read?.get("page")).toBe("2");
+    expect(read?.get("size")).toBe("50");
+    expect(read?.get("asOf")).toBe(T);
     await settle();
     expect(browser).toEqual([]);
   });
 
   it("the filters come from the query and are read by the layout", async () => {
     const browser = expectNoFirstPaintFetch();
-    const { calls } = await renderRouteWithCache("/trajectories?agentId=ag1&status=failed", ROUTES);
+    const { calls } = await open("/trajectories?agentId=ag1&status=failed");
     expect(calls.find((c) => c.url.startsWith(`${O}/trajectories`))?.url).toBe(
-      `${O}/trajectories?limit=50&agentId=ag1&status=failed`,
+      `${O}/trajectories?page=1&size=20&agentId=ag1&status=failed`,
     );
-    expect(
-      (screen.getByRole("combobox", { name: en.trajectories.filters.agent }) as HTMLButtonElement)
-        .value,
-    ).toBe("ag1");
-    expect(
-      (screen.getByRole("combobox", { name: en.trajectories.filters.status }) as HTMLButtonElement)
-        .value,
-    ).toBe("failed");
+    expect((screen.getByRole("combobox", { name: F.agent }) as HTMLButtonElement).value).toBe(
+      "ag1",
+    );
+    expect((screen.getByRole("combobox", { name: F.status }) as HTMLButtonElement).value).toBe(
+      "failed",
+    );
     await settle();
     expect(browser).toEqual([]);
   });
 
   it("an unknown status in the query is no filter", async () => {
     const browser = expectNoFirstPaintFetch();
-    const { calls } = await renderRouteWithCache("/trajectories?status=bogus", ROUTES);
+    const { calls } = await open("/trajectories?status=bogus");
     expect(calls.find((c) => c.url.startsWith(`${O}/trajectories`))?.url).toBe(
-      `${O}/trajectories?limit=50`,
+      `${O}/trajectories?page=1&size=20`,
     );
     await settle();
     expect(browser).toEqual([]);
   });
 
-  it("changing a filter is a navigation", async () => {
+  it("the filters sit in the filter row: unlabelled selects named for assistive tech, Clear filters while one is set", async () => {
     expectNoFirstPaintFetch();
-    await renderRouteWithCache("/trajectories?status=failed", ROUTES);
-    await pickOption(screen.getByRole("combobox", { name: en.trajectories.filters.agent }), "ag1");
-    expect(router.replace).toHaveBeenCalledWith("/trajectories?agentId=ag1&status=failed");
+    await open("/trajectories");
+    const agent = screen.getByRole("combobox", { name: F.agent });
+    const status = screen.getByRole("combobox", { name: F.status });
+    // the values name themselves: no visible field label
+    expect(screen.queryByText(F.agent, { selector: "label" })).toBeNull();
+    expect(agent.textContent).toContain(F.allAgents);
+    expect(status.textContent).toContain(F.allStatuses);
+    expect(screen.queryByRole("button", { name: P.clearFilters })).toBeNull();
+    cleanup();
+    await open("/trajectories?status=failed");
+    expect(screen.getByRole("button", { name: P.clearFilters })).toBeTruthy();
   });
 
-  it("trajectories: a new agent filter never shows the previous filter's rows", async () => {
+  it("a filter change writes the address and reads page 1 without the snapshot", async () => {
+    await open(`/trajectories?page=2&asOf=${T}&status=failed`, {
+      ...ROUTES,
+      [`GET ${O}/trajectories`]: () =>
+        json(200, SNAP([ITEM("c1", "Clean up")], { page: 2, total: 21 })),
+    });
+    const browser = stubApi({
+      [`GET ${O}/trajectories`]: () => json(200, SNAP([ITEM("c5", "Filtered")])),
+    });
+    await pickOption(screen.getByRole("combobox", { name: F.agent }), "Helper");
+    expect(window.location.search).toBe("?agentId=ag1&status=failed");
+    expect(await screen.findByText("Filtered")).toBeTruthy();
+    expect(browser.map((c) => c.url)).toEqual([
+      `${O}/trajectories?page=1&size=20&agentId=ag1&status=failed`,
+    ]);
+  });
+
+  it("Clear filters drops every filter and reads page 1", async () => {
+    await open("/trajectories?page=2&agentId=ag1&status=failed", {
+      ...ROUTES,
+      [`GET ${O}/trajectories`]: () =>
+        json(200, SNAP([ITEM("c1", "Clean up")], { page: 2, total: 21 })),
+    });
+    const browser = stubApi({
+      [`GET ${O}/trajectories`]: () => json(200, SNAP([ITEM("c6", "Everything")])),
+    });
+    await userEvent.setup().click(screen.getByRole("button", { name: P.clearFilters }));
+    expect(window.location.search).toBe("");
+    expect(await screen.findByText("Everything")).toBeTruthy();
+    expect(browser.map((c) => c.url)).toEqual([`${O}/trajectories?page=1&size=20`]);
+  });
+
+  it("conversations newer than the snapshot: the new-rows line, and Refresh reads page 1 of a new snapshot", async () => {
+    await open(`/trajectories?page=2&asOf=${T}`, {
+      ...ROUTES,
+      [`GET ${O}/trajectories`]: () =>
+        json(200, SNAP([ITEM("c1", "Clean up")], { page: 2, total: 21, newer: 3 })),
+    });
+    const line = P.newer.replace("{count}", "3");
+    expect(screen.getByText(line)).toBeTruthy();
+    const browser = stubApi({
+      [`GET ${O}/trajectories`]: () => json(200, SNAP([ITEM("c7", "Brand new")])),
+    });
+    await userEvent.setup().click(screen.getByRole("button", { name: P.refresh }));
+    expect(await screen.findByText("Brand new")).toBeTruthy();
+    expect(window.location.search).toBe("");
+    expect(listReads(browser).map((r) => [r.get("page"), r.get("asOf")])).toEqual([["1", null]]);
+    expect(screen.queryByText(line)).toBeNull();
+  });
+
+  it("no newer conversations: no new-rows line", async () => {
+    await open("/trajectories");
+    expect(screen.queryByRole("button", { name: P.refresh })).toBeNull();
+  });
+
+  it("trajectories: a new agent filter shows the previous filter's rows only dimmed while it loads", async () => {
     const byAgent = (agent: string) =>
-      json(200, {
-        items: [{ ...ITEM(`c-${agent}`, `Run of ${agent}`), agentId: agent }],
-        next: null,
-      });
-    const { navigate } = await renderRouteWithCache("/trajectories?agentId=a", {
+      json(200, SNAP([{ ...ITEM(`c-${agent}`, `Run of ${agent}`), agentId: agent }]));
+    const { navigate } = await open("/trajectories?agentId=a", {
       ...ROUTES,
       [`GET ${O}/trajectories`]: () => byAgent("a"),
     });
@@ -213,14 +302,17 @@ describe("/trajectories", () => {
         return byAgent("b");
       },
     });
+    window.history.replaceState(null, "", "/trajectories?agentId=b");
     resetNavigation("/trajectories?agentId=b");
     await act(() => navigate("/trajectories?agentId=b"));
     await waitFor(() =>
-      expect(browser.map((c) => c.url)).toEqual([`${O}/trajectories?limit=50&agentId=b`]),
+      expect(browser.map((c) => c.url)).toEqual([`${O}/trajectories?page=1&size=20&agentId=b`]),
     );
-    // while b loads: none of a's rows, the table's loading state
-    expect(screen.queryByText("Run of a")).toBeNull();
-    expect(document.querySelector("[aria-busy='true']")).not.toBeNull();
+    // while b loads the rows shown stay, dimmed under the table's loading bar (design spec §6.6
+    // "Pages"), and never once b answers
+    const busy = document.querySelector("[aria-busy='true']");
+    expect(busy).not.toBeNull();
+    expect(within(busy as HTMLElement).getByText("Run of a")).toBeTruthy();
     await act(async () => release());
     expect(await screen.findByText("Run of b")).toBeTruthy();
     expect(screen.queryByText("Run of a")).toBeNull();
@@ -228,16 +320,17 @@ describe("/trajectories", () => {
   });
 
   it("a hydrated error of one filter does not keep a new filter from reading", async () => {
-    const { navigate } = await renderRouteWithCache("/trajectories?agentId=a", {
+    const { navigate } = await open("/trajectories?agentId=a", {
       ...ROUTES,
       [`GET ${O}/trajectories`]: failing,
     });
     expect(template("StatusPage")?.getAttribute("data-kind")).toBe("maintenance");
     const browser = stubApi(ROUTES);
+    window.history.replaceState(null, "", "/trajectories?agentId=b");
     resetNavigation("/trajectories?agentId=b");
     await act(() => navigate("/trajectories?agentId=b"));
     expect(await screen.findByText("Clean up")).toBeTruthy();
-    expect(browser.map((c) => c.url)).toEqual([`${O}/trajectories?limit=50&agentId=b`]);
+    expect(browser.map((c) => c.url)).toEqual([`${O}/trajectories?page=1&size=20&agentId=b`]);
   });
 
   it("an empty cache shows the template's loading state, then the data", async () => {
@@ -254,31 +347,34 @@ describe("/trajectories", () => {
 
   it("agents the kernel fails keep the list (the filter offers what the query names)", async () => {
     const browser = expectNoFirstPaintFetch();
-    await renderRouteWithCache("/trajectories?agentId=ag9", {
+    await open("/trajectories?agentId=ag9", {
       ...ROUTES,
       [`GET ${O}/agents`]: failing,
     });
     expect(screen.getByRole("table", { name: en.trajectories.title })).toBeTruthy();
-    expect(
-      (screen.getByRole("combobox", { name: en.trajectories.filters.agent }) as HTMLButtonElement)
-        .value,
-    ).toBe("ag9");
+    expect((screen.getByRole("combobox", { name: F.agent }) as HTMLButtonElement).value).toBe(
+      "ag9",
+    );
     await settle();
     expect(browser).toEqual([]);
   });
 
-  it("load more reads the next page in the browser", async () => {
-    const browser = stubApi({
-      [`GET ${O}/trajectories`]: () => json(200, { items: [ITEM("c3", "Third")], next: null }),
-    });
-    await renderRouteWithCache("/trajectories", {
+  it("next reads page 2 under the first page's snapshot and writes it to the address", async () => {
+    const twenty = Array.from({ length: 20 }, (_, i) => ITEM(`c${i}`, `Run ${i}`));
+    await open("/trajectories", {
       ...ROUTES,
-      [`GET ${O}/trajectories`]: () => json(200, { items: [ITEM("c1", "Clean up")], next: "c1" }),
+      [`GET ${O}/trajectories`]: () => json(200, SNAP(twenty, { total: 21 })),
+    });
+    const browser = stubApi({
+      [`GET ${O}/trajectories`]: () =>
+        json(200, SNAP([ITEM("c3", "Third")], { page: 2, total: 21 })),
     });
     expect(browser).toEqual([]);
-    await userEvent.setup().click(screen.getByRole("button", { name: "Load more" }));
+    await userEvent.setup().click(screen.getByRole("button", { name: /next/i }));
     expect(await screen.findByText("Third")).toBeTruthy();
-    expect(browser.map((c) => c.url)).toEqual([`${O}/trajectories?limit=50&before=c1`]);
+    expect(listReads(browser).map((r) => [r.get("page"), r.get("asOf")])).toEqual([["2", T]]);
+    expect(new URLSearchParams(window.location.search).get("page")).toBe("2");
+    expect(new URLSearchParams(window.location.search).get("asOf")).toBe(T);
   });
 });
 

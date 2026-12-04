@@ -6,7 +6,7 @@ import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { declaredPermissions, type StaticExtensionManifest } from "../src/lib/catalog";
 import { keys } from "../src/lib/query/keys";
-import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
+import { bodyOf, type Call, json, kernelPage, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 
@@ -236,7 +236,7 @@ const detailRoutes = (
     "GET /api/v1/platform/theme": () => json(200, null),
     "GET /api/v1/admin/settings": () => json(200, SETTINGS),
     // the reports name orgs: the list is read with the extension
-    "GET /api/v1/admin/orgs": () => json(200, { orgs: [ACME], limitDefaults: {} }),
+    "GET /api/v1/admin/orgs": () => json(200, kernelPage([ACME], { limitDefaults: {} })),
     "PUT /api/v1/admin/settings": (c) =>
       json(200, {
         ...SETTINGS,
@@ -304,7 +304,7 @@ describe("client code on the extension's page (/admin/plugins/extensions/[name])
     const reports = await screen.findByRole("table", { name: C.reportsTitle });
     const rowOf = (text: string) => within(reports).getByRole("row", { name: new RegExp(text) });
     // the org list was read on the server with the extension (reports name orgs)
-    expect(calls.some((c) => c.url === "/api/v1/admin/orgs")).toBe(false);
+    expect(calls.some((c) => c.url.startsWith("/api/v1/admin/orgs"))).toBe(false);
     expect(within(rowOf("failed in brand")).getByText("Acme")).toBeTruthy();
     expect(within(rowOf("failed in brand")).queryByText("o1")).toBeNull();
     expect(within(rowOf("failed in hud")).getByText(C.deletedOrg)).toBeTruthy();

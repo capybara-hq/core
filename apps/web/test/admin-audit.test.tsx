@@ -11,7 +11,7 @@ import zh from "../messages/zh.json";
 import { ADMIN_PAGES } from "../src/components/admin-nav";
 import { activeAdminOf, useAdminGroups } from "../src/components/shell/nav";
 import { APP_PAGES } from "../src/components/shell/path";
-import { type Call, json, lastStubRoutes, stubApi } from "./support/api";
+import { type Call, json, kernelPage, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { personAvatarSrc } from "./support/person";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
@@ -73,7 +73,7 @@ const ACTORS = {
   tokens: [{ id: "t1", name: "ci-deploy", accountId: null }],
   truncated: false,
 };
-const ORGS = { orgs: [{ id: "o1", name: "Acme" }], limitDefaults: {} };
+const ORGS = kernelPage([{ id: "o1", name: "Acme" }], { limitDefaults: {} });
 /** The routes the page reads: the log (by `respond`), its actors and the orgs. */
 const routes = (respond: (c: Call) => Response | Promise<Response>) => ({
   [`GET ${A}`]: respond,

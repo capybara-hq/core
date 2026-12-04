@@ -1,6 +1,13 @@
 import type { Effort } from "./agents";
 import { apiFetch } from "./api";
 import type { ModelRef } from "./conversations";
+import {
+  type NoFilters,
+  type Page,
+  type PagedArgs,
+  pageQueryOf,
+  WHOLE_LIST_SIZE,
+} from "./paged-url";
 
 /**
  * The kernel's automations API (`packages/kernel/src/automations/automations.controller.ts`,
@@ -300,13 +307,39 @@ const base = (orgId: string) => `/api/v1/orgs/${enc(orgId)}/automations`;
 const one = (orgId: string, id: string) => `${base(orgId)}/${enc(id)}`;
 const post = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body) });
 
-/** My tasks; `all`: every task of the org (org admins). */
-export const listAutomations = (orgId: string, all = false) =>
-  apiFetch<{ items: AutomationListItem[] }>(`${base(orgId)}${all ? "?all=true" : ""}`);
+/** A page of my tasks by number; `all`: every task of the org (org admins). No snapshot. */
+export const listAutomations = (orgId: string, all: boolean, args: PagedArgs<NoFilters>) =>
+  apiFetch<Page<AutomationListItem>>(
+    `${base(orgId)}?${all ? "all=true&" : ""}${pageQueryOf(args)}`,
+  );
+
+/**
+ * My tasks (`all`: the org's) as one list, for the consumers outside the task tables (the
+ * calendar's empty state and its next run).
+ */
+export async function listAllAutomations(
+  orgId: string,
+  all = false,
+): Promise<{ items: AutomationListItem[] }> {
+  // TODO(batch-2): whole-list read pending (the maintainer decides how these consumers read every
+  // task); until then page 1 of the largest size.
+  const page = await apiFetch<Page<AutomationListItem>>(
+    `${base(orgId)}?${all ? "all=true&" : ""}page=1&size=${WHOLE_LIST_SIZE}`,
+  );
+  return { items: page.items };
+}
 
 /** My tasks that post into a conversation (its side panel). */
-export const listConversationAutomations = (orgId: string, conversationId: string) =>
-  apiFetch<{ items: AutomationListItem[] }>(`${base(orgId)}?conversationId=${enc(conversationId)}`);
+export async function listConversationAutomations(
+  orgId: string,
+  conversationId: string,
+): Promise<{ items: AutomationListItem[] }> {
+  // TODO(batch-2): whole-list read pending, as listAllAutomations: page 1 of the largest size.
+  const page = await apiFetch<Page<AutomationListItem>>(
+    `${base(orgId)}?conversationId=${enc(conversationId)}&page=1&size=${WHOLE_LIST_SIZE}`,
+  );
+  return { items: page.items };
+}
 
 /** The chats a `chat` task of mine can post into. */
 export const listChatTargets = (orgId: string) =>

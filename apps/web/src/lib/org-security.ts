@@ -1,4 +1,5 @@
 import { apiFetch } from "./api";
+import { type NoFilters, type PagedArgs, pageQueryOf } from "./paged-url";
 import type { PermissionProfile } from "./permissions";
 
 export type ProjectReach = "workspace" | "paths" | "machine";
@@ -24,8 +25,12 @@ export interface OrgSecurityView {
   allowedProfiles: Layer<PermissionProfile[]>;
   projectReach: Layer<ProjectReach> & { limitingLayer: "platform" | "org" };
   gitPushDenials: string[];
-  tools: SecurityTool[];
-  nextCursor: string | null;
+  /** One page of the tool policies by tool key (the rest of the page's fields as `Page`). */
+  items: SecurityTool[];
+  page: number;
+  size: number;
+  total: number;
+  totalCapped: boolean;
 }
 
 export interface OrgSecurityPatch {
@@ -38,10 +43,9 @@ export interface OrgSecurityPatch {
 }
 
 const path = (orgId: string) => `/api/v1/orgs/${encodeURIComponent(orgId)}/settings/security`;
-export const getOrgSecurity = (orgId: string, cursor?: string) =>
-  apiFetch<OrgSecurityView>(
-    cursor === undefined ? path(orgId) : `${path(orgId)}?cursor=${encodeURIComponent(cursor)}`,
-  );
+/** The ceilings and one page of the tool policies by number (no snapshot). */
+export const getOrgSecurity = (orgId: string, args: PagedArgs<NoFilters>) =>
+  apiFetch<OrgSecurityView>(`${path(orgId)}?${pageQueryOf(args)}`);
 
 export const updateOrgSecurity = (orgId: string, patch: OrgSecurityPatch) =>
   apiFetch<{ revision: string }>(path(orgId), { method: "PATCH", body: JSON.stringify(patch) });

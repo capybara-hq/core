@@ -254,14 +254,11 @@ describe("DataTable paging with appended rows", () => {
 });
 
 describe("DataTable paging is the table's one way to page", () => {
-  it("throws with onLoadMore or pagination", () => {
+  it("throws with pagination", () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const p: TablePaging = { page: 1, size: 20, total: 40, onPage: () => {}, onSize: () => {} };
       const base = { label: "t", columns: COLUMNS, rows: ROWS, rowKey: (r: Row) => r.id };
-      expect(() => zh(<DataTable<Row> {...base} paging={p} onLoadMore={() => {}} />)).toThrow(
-        /paging/,
-      );
       expect(() =>
         zh(
           <DataTable<Row>

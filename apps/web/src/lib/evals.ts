@@ -3,6 +3,13 @@ import type { ParamValue } from "./agents";
 import { apiFetch } from "./api";
 import type { ModelRef } from "./conversations";
 import type { BudgetFailure } from "./model-budgets";
+import {
+  type NoFilters,
+  type Page,
+  type PagedArgs,
+  pageQueryOf,
+  type SnapshotPage,
+} from "./paged-url";
 import type { TrajectoryRun } from "./trajectories";
 
 /**
@@ -324,8 +331,17 @@ export const startEvalRun = (
     body: JSON.stringify(body),
   });
 
-export const listEvalRuns = (orgId: string, setId: string) =>
-  apiFetch<{ runs: EvalRun[] }>(`${sets(orgId)}/${enc(setId)}/runs`);
+/**
+ * The address prefix of a set's runs table (`runsPage`, `runsSize`, `runsAsOf`): the set page's
+ * cases table pages under `page`.
+ */
+export const EVAL_RUNS_PREFIX = "runs";
+
+/** A page of a set's runs by number on a time snapshot, newest first (table pagination §2.3). */
+export const listEvalRuns = (orgId: string, setId: string, args: PagedArgs<NoFilters>) =>
+  apiFetch<SnapshotPage<EvalRun>>(
+    `${sets(orgId)}/${enc(setId)}/runs?${pageQueryOf(args, { asOf: "time" })}`,
+  );
 
 export const getEvalRun = (orgId: string, runId: string) =>
   apiFetch<{ run: EvalRun }>(`${org(orgId)}/eval-runs/${enc(runId)}`);
@@ -333,68 +349,14 @@ export const getEvalRun = (orgId: string, runId: string) =>
 export const cancelEvalRun = (orgId: string, runId: string) =>
   apiFetch<{ run: EvalRun }>(`${org(orgId)}/eval-runs/${enc(runId)}/cancel`, { method: "POST" });
 
-/** 一页结果的上限（内核 1–200）。 */
-export const RESULT_PAGE = 200;
-
-/** One page of a run's results (light view). */
-export interface EvalResultPage {
-  rows: EvalResultRow[];
-  /** The cursor of the next page (`null`: this was the last). */
-  next: string | null;
-  /** The response's point in time (the kernel leaves a margin): the next poll's `updatedSince`. */
-  asOf: string | null;
-}
-
 /**
- * One page (up to {@link RESULT_PAGE}) of a run's results, light view, in id order: `after` is the
- * previous page's cursor, `updatedSince` reads only rows changed since then (the polling).
+ * A page of a run's results by number, light view (no content blocks), in id order. No snapshot:
+ * every result exists from the run's start; while the run is active the page shown is read again.
  */
-export async function listEvalResultRowsPage(
-  orgId: string,
-  runId: string,
-  opts: { after?: string; updatedSince?: string } = {},
-): Promise<EvalResultPage> {
-  const q: string =
-    `?view=light&limit=${RESULT_PAGE}` +
-    (opts.updatedSince === undefined ? "" : `&updatedSince=${enc(opts.updatedSince)}`) +
-    (opts.after === undefined ? "" : `&after=${enc(opts.after)}`);
-  const page: { results: EvalResultRow[]; next: string | null; asOf?: string } = await apiFetch(
-    `${org(orgId)}/eval-runs/${enc(runId)}/results${q}`,
+export const listEvalResultRows = (orgId: string, runId: string, args: PagedArgs<NoFilters>) =>
+  apiFetch<Page<EvalResultRow>>(
+    `${org(orgId)}/eval-runs/${enc(runId)}/results?view=light&${pageQueryOf(args)}`,
   );
-  return { rows: page.results, next: page.next, asOf: page.asOf ?? null };
-}
-
-/**
- * Every page of a run's results, light view. With `updatedSince` only the rows changed since then
- * (the polling). `asOf` is the first page's point in time, the next poll's `updatedSince`.
- */
-export async function listEvalResultRows(
-  orgId: string,
-  runId: string,
-  updatedSince?: string,
-): Promise<{ rows: EvalResultRow[]; asOf: string | null }> {
-  const rows: EvalResultRow[] = [];
-  let asOf: string | null = null;
-  let after: string | undefined;
-  do {
-    const page = await listEvalResultRowsPage(orgId, runId, {
-      ...(updatedSince !== undefined && { updatedSince }),
-      ...(after !== undefined && { after }),
-    });
-    rows.push(...page.rows);
-    asOf ??= page.asOf;
-    after = page.next ?? undefined;
-  } while (after !== undefined);
-  return { rows, asOf };
-}
-
-/** 按 id 合并轮询读到的变化（新的覆盖旧的，新出现的按 id 排进去）。 */
-export function mergeResultRows(prev: EvalResultRow[], changed: EvalResultRow[]): EvalResultRow[] {
-  if (changed.length === 0) return prev;
-  const byId = new Map(prev.map((r) => [r.id, r]));
-  for (const r of changed) byId.set(r.id, r);
-  return [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-}
 
 /** 完整结果对应的轻量行（标注写入后就地更新表格）。 */
 export function rowOf(r: EvalResult, updatedAt: string): EvalResultRow {

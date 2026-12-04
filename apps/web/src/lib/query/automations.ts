@@ -3,6 +3,7 @@ import {
   getAcceptanceRules,
   getAutomation,
   getAutomationCalendar,
+  listAllAutomations,
   listAutomationGrants,
   listAutomationRuns,
   listAutomations,
@@ -12,14 +13,33 @@ import {
   listGrantableTools,
 } from "../automations";
 import { listConversations } from "../conversations";
+import type { NoFilters, PagedArgs } from "../paged-url";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
 
-/** My automations (`all`: every task of the org; org admins, `/settings/automations`). */
+/**
+ * My automations as one list (`all`: every task of the org; org admins): the calendar outside the
+ * task tables (`listAllAutomations`).
+ */
 export const automationsQuery = (orgId: string, scope: "mine" | "all" = "mine") =>
   defineQuery({
     key: keys.org(orgId).automations(scope),
-    fn: () => listAutomations(orgId, scope === "all"),
+    fn: () => listAllAutomations(orgId, scope === "all"),
+    freshness: "live",
+  });
+
+/**
+ * A page of my tasks (`all`: the org's; `/automations?view=list`, `/settings/automations`;
+ * `usePagedQuery`).
+ */
+export const automationsPageQuery = (
+  orgId: string,
+  scope: "mine" | "all",
+  args: PagedArgs<NoFilters>,
+) =>
+  defineQuery({
+    key: keys.org(orgId).automationsPage(scope, args),
+    fn: () => listAutomations(orgId, scope === "all", args),
     freshness: "live",
   });
 

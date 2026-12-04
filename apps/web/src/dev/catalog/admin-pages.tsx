@@ -19,13 +19,25 @@ import { type Session, SessionContext } from "../../components/shell/session";
 import type { AuditEvent, AuditPage } from "../../lib/admin";
 import { AUDIT_BLANK } from "../../lib/audit-filters";
 import type { OrgCatalogDetail, OrgCatalogItem } from "../../lib/catalog";
-import type { EvalResultRow, EvalRun, EvalSet, EvalSetDetail } from "../../lib/evals";
+import {
+  EVAL_RUNS_PREFIX,
+  type EvalResultRow,
+  type EvalRun,
+  type EvalSet,
+  type EvalSetDetail,
+} from "../../lib/evals";
 import type { OrgExtension } from "../../lib/extensions";
-import type { Invitation, Member } from "../../lib/members";
+import { INVITES_PREFIX, type Invitation, MEMBER_BLANK, type Member } from "../../lib/members";
 import type { ServiceToken } from "../../lib/orgs";
-import { pagedArgsOf, pagedUrlOf } from "../../lib/paged-url";
+import {
+  NO_FILTERS,
+  type PagedArgs,
+  type PagedFilters,
+  pagedArgsOf,
+  pagedUrlOf,
+} from "../../lib/paged-url";
 import { agentQuery } from "../../lib/query/agents";
-import { automationsQuery } from "../../lib/query/automations";
+import { automationsPageQuery } from "../../lib/query/automations";
 import {
   orgCatalogItemQuery,
   orgCatalogQuery,
@@ -35,12 +47,13 @@ import { orgExtensionOverridesQuery, orgExtensionsQuery } from "../../lib/query/
 import { orgComponentsQuery } from "../../lib/query/components";
 import {
   type EvalRunState,
+  evalResultsQuery,
   evalRunQuery,
   evalRunsQuery,
   evalSetQuery,
   evalSetsQuery,
 } from "../../lib/query/evals";
-import { membersQuery } from "../../lib/query/members";
+import { membersPageQuery, membersQuery } from "../../lib/query/members";
 import {
   invitationsQuery,
   orgAuditActorsQuery,
@@ -49,10 +62,10 @@ import {
   serviceTokensQuery,
 } from "../../lib/query/settings";
 import { meQuery } from "../../lib/query/shell";
-import { trajectoriesQuery, trajectoryFilters } from "../../lib/query/trajectories";
+import { trajectoriesQuery } from "../../lib/query/trajectories";
 import type { Me } from "../../lib/session";
-import type { TrajectoryListItem } from "../../lib/trajectories";
-import { COMMANDS } from "./fixtures";
+import { TRAJECTORY_BLANK, type TrajectoryListItem } from "../../lib/trajectories";
+import { COMMANDS, firstPage } from "./fixtures";
 import { AGENTS, AUTOMATIONS, ME, ORG, RECENT, seeded, T } from "./member-pages";
 import type { AdminPage } from "./routes";
 import { sidebarProps } from "./shell-fixture";
@@ -367,12 +380,17 @@ const RESULT_ROWS: EvalResultRow[] = (
   updatedAt: RECENT,
 }));
 
+/** The read of page 1 of a table without filters set. */
+const FIRST = <F extends PagedFilters>(blank: F): PagedArgs<F> =>
+  pagedArgsOf(pagedUrlOf({}, blank));
+
 function seededAdmin(): QueryClient {
   const qc = seeded();
   // the gate reads the session from the cache: an admin, not the member of the member pages
   qc.setQueryData(meQuery().queryKey, ADMIN_ME);
   qc.setQueryData(membersQuery(ORG).queryKey, { members: MEMBERS });
-  qc.setQueryData(invitationsQuery(ORG).queryKey, { invitations: INVITATIONS });
+  qc.setQueryData(membersPageQuery(ORG, FIRST(MEMBER_BLANK)).queryKey, firstPage(MEMBERS));
+  qc.setQueryData(invitationsQuery(ORG, FIRST(NO_FILTERS)).queryKey, firstPage(INVITATIONS));
   qc.setQueryData(serviceTokensQuery(ORG).queryKey, { tokens: TOKENS });
   qc.setQueryData(orgAuditQuery(ORG, pagedArgsOf(pagedUrlOf({}, AUDIT_BLANK))).queryKey, AUDIT);
   qc.setQueryData(orgAuditActorsQuery(ORG).queryKey, {
@@ -380,7 +398,10 @@ function seededAdmin(): QueryClient {
     tokens: [],
     truncated: false,
   });
-  qc.setQueryData(automationsQuery(ORG, "all").queryKey, { items: AUTOMATIONS });
+  qc.setQueryData(
+    automationsPageQuery(ORG, "all", FIRST(NO_FILTERS)).queryKey,
+    firstPage(AUTOMATIONS),
+  );
   qc.setQueryData(orgExtensionsQuery(ORG).queryKey, {
     extensions: [...EXTENSIONS, DEPLOYMENT_EXTENSION],
   });
@@ -406,21 +427,22 @@ function seededAdmin(): QueryClient {
   });
   qc.setQueryData(orgCatalogQuery(ORG).queryKey, { items: CATALOG });
   qc.setQueryData(orgMarketplaceEntriesQuery(ORG, "", "").queryKey, { items: [] });
-  qc.setQueryData(trajectoriesQuery(ORG, trajectoryFilters("", "")).queryKey, {
-    items: TRAJECTORIES,
-    next: null,
-  });
+  qc.setQueryData(
+    trajectoriesQuery(ORG, FIRST(TRAJECTORY_BLANK)).queryKey,
+    firstPage(TRAJECTORIES, { asOf: RECENT, newer: 0 }),
+  );
   qc.setQueryData(evalSetsQuery(ORG).queryKey, { sets: EVAL_SETS });
   qc.setQueryData(evalSetQuery(ORG, SET_ID).queryKey, EVAL_SET);
-  qc.setQueryData(evalRunsQuery(ORG, SET_ID).queryKey, { runs: [EVAL_RUN] });
-  const state: EvalRunState = {
-    run: EVAL_RUN,
-    rows: RESULT_ROWS,
-    next: null,
-    asOf: RECENT,
-    quiet: 0,
-  };
+  qc.setQueryData(
+    evalRunsQuery(ORG, SET_ID, FIRST(NO_FILTERS)).queryKey,
+    firstPage([EVAL_RUN], { asOf: RECENT, newer: 0 }),
+  );
+  const state: EvalRunState = { run: EVAL_RUN, quiet: 0 };
   qc.setQueryData(evalRunQuery(ORG, RUN_ID).queryKey, state);
+  qc.setQueryData(
+    evalResultsQuery(ORG, RUN_ID, FIRST(NO_FILTERS)).queryKey,
+    firstPage(RESULT_ROWS),
+  );
   const agent = AGENTS[0];
   if (agent !== undefined) qc.setQueryData(agentQuery(ORG, agent.id).queryKey, agent);
   return qc;
@@ -445,11 +467,16 @@ const ROUTE: Record<AdminPage, string> = {
 function Page({ page }: { page: AdminPage }) {
   switch (page) {
     case "members":
-      return <MembersView />;
+      return (
+        <MembersView
+          initial={pagedUrlOf({}, MEMBER_BLANK)}
+          invitesInitial={pagedUrlOf({}, NO_FILTERS, INVITES_PREFIX)}
+        />
+      );
     case "tokens":
       return <TokensView />;
     case "automations":
-      return <AutomationSettingsView />;
+      return <AutomationSettingsView initial={pagedUrlOf({}, NO_FILTERS)} />;
     case "audit":
       return <AuditView initial={pagedUrlOf({}, AUDIT_BLANK)} />;
     case "plugins":
@@ -461,13 +488,15 @@ function Page({ page }: { page: AdminPage }) {
     case "deployment-extension":
       return <DeploymentExtensionView name={DEPLOYMENT_EXTENSION.plugin} />;
     case "trajectories":
-      return <TrajectoriesView filters={trajectoryFilters("", "")} />;
+      return <TrajectoriesView initial={pagedUrlOf({}, TRAJECTORY_BLANK)} />;
     case "evals":
       return <EvalSetsView />;
     case "eval-set":
-      return <EvalSetView setId={SET_ID} />;
+      return (
+        <EvalSetView setId={SET_ID} runsInitial={pagedUrlOf({}, NO_FILTERS, EVAL_RUNS_PREFIX)} />
+      );
     case "eval-run":
-      return <EvalRunView runId={RUN_ID} />;
+      return <EvalRunView runId={RUN_ID} initial={pagedUrlOf({}, NO_FILTERS)} />;
   }
 }
 

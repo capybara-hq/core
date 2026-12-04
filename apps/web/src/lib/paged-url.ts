@@ -14,8 +14,19 @@ export const DEFAULT_PAGE_SIZE: PageSize = 20;
 /** A table's filters as the address holds them: one string each, "" for none. */
 export type PagedFilters = Record<string, string>;
 
-/** The paging names the address keeps; a table's filters never use them. */
-const PAGING_NAMES = ["page", "size", "asOf"] as const;
+/** The filters of a table that has none. */
+export type NoFilters = Record<string, never>;
+export const NO_FILTERS: NoFilters = {};
+
+/**
+ * The address names of a table's page, size and snapshot: `page` / `size` / `asOf`, or with a
+ * prefix when a page holds two paged tables (`invites`: `invitesPage` / `invitesSize` /
+ * `invitesAsOf`). A table's filters never use them; they are not prefixed.
+ */
+export const pagingNamesOf = (prefix = "") =>
+  prefix === ""
+    ? { page: "page", size: "size", asOf: "asOf" }
+    : { page: `${prefix}Page`, size: `${prefix}Size`, asOf: `${prefix}AsOf` };
 
 /** The longest value read from the address (a search, an id, a snapshot key). */
 const MAX_VALUE = 200;
@@ -55,16 +66,21 @@ export const parseSize = (raw: string | undefined): PageSize =>
  * The paged state of an address (server props or the route's search params). `blank` names the
  * table's filters (each "" there); a filter missing from the address is its blank value.
  */
-export function pagedUrlOf<F extends PagedFilters>(search: Search, blank: F): PagedUrl<F> {
+export function pagedUrlOf<F extends PagedFilters>(
+  search: Search,
+  blank: F,
+  prefix = "",
+): PagedUrl<F> {
+  const names = pagingNamesOf(prefix);
   const filters = { ...blank };
   for (const name of Object.keys(blank) as (keyof F & string)[]) {
     const v = get(search, name);
     if (v !== undefined) filters[name] = v.slice(0, MAX_VALUE) as F[typeof name];
   }
-  const asOf = get(search, "asOf")?.slice(0, MAX_VALUE);
+  const asOf = get(search, names.asOf)?.slice(0, MAX_VALUE);
   return {
-    page: parsePage(get(search, "page")),
-    size: parseSize(get(search, "size")),
+    page: parsePage(get(search, names.page)),
+    size: parseSize(get(search, names.size)),
     ...(asOf ? { asOf } : {}),
     filters,
   };
@@ -83,16 +99,21 @@ export function pagedArgsOf<F extends PagedFilters>(u: PagedUrl<F>, page = u.pag
 /**
  * The address's search for the state: `current`'s other params kept, the paging and the filters
  * written, the defaults left out (page 1, size 20, no snapshot, "" filters). "" or `?…`.
+ * `prefix` names the paging params of a page's second table ({@link pagingNamesOf}).
  */
 export function pagedSearchOf<F extends PagedFilters>(
   u: PagedUrl<F>,
   current: URLSearchParams = new URLSearchParams(),
+  prefix = "",
 ): string {
+  const names = pagingNamesOf(prefix);
   const q = new URLSearchParams(current);
-  for (const name of [...PAGING_NAMES, ...Object.keys(u.filters)]) q.delete(name);
-  if (u.page !== 1) q.set("page", String(u.page));
-  if (u.size !== DEFAULT_PAGE_SIZE) q.set("size", String(u.size));
-  if (u.asOf !== undefined) q.set("asOf", u.asOf);
+  for (const name of [names.page, names.size, names.asOf, ...Object.keys(u.filters)]) {
+    q.delete(name);
+  }
+  if (u.page !== 1) q.set(names.page, String(u.page));
+  if (u.size !== DEFAULT_PAGE_SIZE) q.set(names.size, String(u.size));
+  if (u.asOf !== undefined) q.set(names.asOf, u.asOf);
   for (const [name, value] of Object.entries(u.filters)) if (value !== "") q.set(name, value);
   const s = q.toString();
   return s === "" ? "" : `?${s}`;
@@ -108,3 +129,55 @@ export const isPagedFiltered = (filters: PagedFilters): boolean =>
  */
 export const hasNextPage = (page: number, size: number, total: number): boolean =>
   page < Math.ceil(total / size);
+
+/** A snapshot that is a point in time (the kernel's `timeAsOf`): an ISO 8601 time with a zone. */
+const TIME_AS_OF = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * The kernel query of a page read by number (table pagination spec §2.3): `page`, `size`, the
+ * snapshot when the table has one (`asOf: "time"`, the kernel's `timeAsOf`; a value the kernel
+ * would refuse, such as an edited address, is left out: the read fixes a new snapshot) and the
+ * set filters (`""` left out, searches trimmed), under the kernel's names. No leading `?`.
+ */
+export function pageQueryOf<F extends PagedFilters>(
+  args: PagedArgs<F>,
+  opts: { asOf?: "time" | "none" } = {},
+): string {
+  const s = new URLSearchParams();
+  s.set("page", String(args.page));
+  s.set("size", String(args.size));
+  if (opts.asOf === "time" && args.asOf !== undefined && TIME_AS_OF.test(args.asOf)) {
+    s.set("asOf", args.asOf);
+  }
+  for (const [name, value] of Object.entries(args.filters)) {
+    const v = value.trim().slice(0, MAX_VALUE);
+    if (v !== "") s.set(name, v);
+  }
+  return s.toString();
+}
+
+/**
+ * One page of a route read by number without a snapshot (spec §2.3: rows edited in place, such as
+ * accounts or members): the kernel's `Page<T>`.
+ */
+export interface Page<T> {
+  items: T[];
+  page: number;
+  size: number;
+  /** The matching rows, at most 10,000 (then `totalCapped`). */
+  total: number;
+  totalCapped: boolean;
+}
+
+/** One page read on a snapshot (the kernel's `Paged<T>`): the snapshot and the rows above it. */
+export interface SnapshotPage<T> extends Page<T> {
+  asOf: string;
+  /** Rows above `asOf` matching the filters (capped at 1,000). */
+  newer: number;
+}
+
+/**
+ * The page size of a temporary whole-list read: page 1 of {@link PAGE_SIZES}' largest. A consumer
+ * outside a table (a picker, a name lookup) reads it until the kernel offers a whole-list read.
+ */
+export const WHOLE_LIST_SIZE = 100;

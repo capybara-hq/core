@@ -1,12 +1,13 @@
 import {
-  type AdminAgentFilter,
-  type AdminConnectorFilter,
+  type AdminAgentFilters,
+  type AdminConnectorFilters,
   getAdminAgent,
   getAdminConnector,
   listAdminAgents,
   listAdminConnectors,
   listAdminOrgMembers,
 } from "../admin-items";
+import type { PagedArgs } from "../paged-url";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
 
@@ -16,14 +17,11 @@ import { keys } from "./keys";
 
 const d = () => keys.deployment();
 
-/**
- * A page of every org's agents under `filter` (each org / search its own entry): the first
- * (`after` omitted) or the one after a cursor ("Load more").
- */
-export const adminAgentsQuery = (filter: AdminAgentFilter, after?: string) =>
+/** A page of every org's agents under the filters (`usePagedQuery`; each its own entry). */
+export const adminAgentsQuery = (args: PagedArgs<AdminAgentFilters>) =>
   defineQuery({
-    key: d().adminAgents(filter.orgId ?? "", (filter.q ?? "").trim(), after),
-    fn: () => listAdminAgents(filter, after),
+    key: d().adminAgents(args),
+    fn: () => listAdminAgents(args),
     freshness: "deployment",
   });
 
@@ -43,16 +41,11 @@ export const adminOrgMembersQuery = (orgId: string) =>
     freshness: "deployment",
   });
 
-/** A page of every org's connectors under `filter`: the first or the one after a cursor. */
-export const adminConnectorsQuery = (filter: AdminConnectorFilter, after?: string) =>
+/** A page of every org's connectors under the filters (`usePagedQuery`). */
+export const adminConnectorsQuery = (args: PagedArgs<AdminConnectorFilters>) =>
   defineQuery({
-    key: d().adminConnectors(
-      filter.orgId ?? "",
-      filter.status ?? "",
-      (filter.q ?? "").trim(),
-      after,
-    ),
-    fn: () => listAdminConnectors(filter, after),
+    key: d().adminConnectors(args),
+    fn: () => listAdminConnectors(args),
     freshness: "deployment",
   });
 

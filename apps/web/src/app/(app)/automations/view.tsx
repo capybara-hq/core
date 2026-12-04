@@ -21,12 +21,13 @@ import { useRouter } from "../../../i18n/navigation";
 import type { AutomationsUrl } from "../../../lib/automation-calendar";
 import type { AutomationListItem } from "../../../lib/automations";
 import { useAutomationsUrl } from "../../../lib/automations-url";
-import { useClientPaging } from "../../../lib/client-paging";
 import { roleAtLeast } from "../../../lib/members";
+import type { NoFilters, PagedArgs, PagedUrl } from "../../../lib/paged-url";
 import { agentsQuery } from "../../../lib/query/agents";
-import { automationsQuery } from "../../../lib/query/automations";
+import { automationsPageQuery, automationsQuery } from "../../../lib/query/automations";
 import { retryOnMountOf } from "../../../lib/query/client";
 import { usePageQuery } from "../../../lib/query/page-query";
+import { usePagedQuery } from "../../../lib/query/paged";
 import { orgSettingsQuery } from "../../../lib/query/settings";
 import { useWorkspace } from "../../../lib/query/workspace";
 import { useErrorMessage } from "../../../lib/use-error-message";
@@ -43,7 +44,14 @@ import NotFound from "../not-found";
  * the `cap_automations_view` cookie. When a source directs events to me, the head's Acceptance rules action opens
  * my acceptance rules in a Sheet over either view (`?rules=1`, `AcceptanceRulesSheet`).
  */
-export default function AutomationsView({ initial }: { initial: AutomationsUrl }) {
+export default function AutomationsView({
+  initial,
+  listInitial,
+}: {
+  initial: AutomationsUrl;
+  /** The list's page in the address (`?view=list&page=&size=`). */
+  listInitial: PagedUrl<NoFilters>;
+}) {
   const ws = useWorkspace({ min: "member" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
@@ -53,6 +61,7 @@ export default function AutomationsView({ initial }: { initial: AutomationsUrl }
       accountId={ws.me.account.id}
       admin={roleAtLeast(ws.role, "admin")}
       initial={initial}
+      listInitial={listInitial}
     />
   );
 }
@@ -62,18 +71,19 @@ function Automations({
   accountId,
   admin,
   initial,
+  listInitial,
 }: {
   orgId: string;
   accountId: string;
   admin: boolean;
   initial: AutomationsUrl;
+  listInitial: PagedUrl<NoFilters>;
 }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("automations");
   const tr = useTranslations("acceptance");
   const [url, setUrl] = useAutomationsUrl(initial);
-  const list = usePageQuery(automationsQuery(orgId));
   const settingsQ = orgSettingsQuery(orgId);
   const off =
     useQuery({ ...settingsQ, retryOnMount: retryOnMountOf(settingsQ.queryKey) }).data?.settings
@@ -105,9 +115,6 @@ function Automations({
     ],
     activeTab: url.view,
   };
-  if (list.kind === "notFound") return <NotFound />;
-  if (list.kind === "error") return <ErrorFrame reset={list.retry} />;
-  const tasks = list.kind === "ready" ? list.data.items : null;
   const sheet = (
     <AcceptanceRulesSheet
       orgId={orgId}
@@ -118,14 +125,13 @@ function Automations({
   if (url.view === "calendar") {
     return (
       <>
-        <AutomationCalendarView
+        <AutomationCalendar
           orgId={orgId}
           accountId={accountId}
           admin={admin}
           url={url}
           setUrl={setUrl}
           header={header}
-          tasks={tasks}
           off={off}
         />
         {sheet}
@@ -134,7 +140,7 @@ function Automations({
   }
   return (
     <>
-      <AutomationList orgId={orgId} header={header} tasks={tasks} off={off} />
+      <AutomationList orgId={orgId} header={header} initial={listInitial} off={off} />
       {sheet}
     </>
   );
@@ -152,15 +158,30 @@ const COMPACT: Record<AutomationColumnKey, NonNullable<Column<AutomationListItem
 
 type Header = Parameters<typeof ListPage>[0]["header"];
 
+/** The calendar view: it reads my tasks as one list (its empty state's next run). */
+function AutomationCalendar(props: Omit<Parameters<typeof AutomationCalendarView>[0], "tasks">) {
+  const list = usePageQuery(automationsQuery(props.orgId));
+  if (list.kind === "notFound") return <NotFound />;
+  if (list.kind === "error") return <ErrorFrame reset={list.retry} />;
+  return (
+    <AutomationCalendarView {...props} tasks={list.kind === "ready" ? list.data.items : null} />
+  );
+}
+
+/**
+ * The list view: my tasks read page by page (table pagination spec §2.3, no snapshot: tasks are
+ * edited in place), Pagination from 600, the rows' end below; the page and size live in the
+ * address beside `?view=list`.
+ */
 function AutomationList({
   orgId,
   header,
-  tasks,
+  initial,
   off,
 }: {
   orgId: string;
   header: Header;
-  tasks: AutomationListItem[] | null;
+  initial: PagedUrl<NoFilters>;
   off: boolean;
 }) {
   const t = useTranslations("automations");
@@ -175,12 +196,18 @@ function AutomationList({
   // Agent names are display only: the id shows when they can't be read.
   const agentName = (id: string) =>
     (agents?.agents ?? []).find((a) => a.id === id)?.definition.name || id;
+  const p = usePagedQuery(
+    (args: PagedArgs<NoFilters>) => automationsPageQuery(orgId, "mine", args),
+    initial,
+  );
+  const tasks = p.state === "ready" ? p.rows : null;
   const sourceName = useEventSourceName(orgId, tasks);
   const columns = automationColumns(t, when, agentName, sourceName).map((c) => {
     const compact = COMPACT[c.key];
     return compact === undefined ? c : { ...c, compact };
   });
-  const paged = useClientPaging(tasks ?? []);
+  if (p.state === "notFound") return <NotFound />;
+  if (p.state === "error") return <ErrorFrame reset={p.retry} />;
   if (tasks === null) {
     return <ListPage header={header} loading={{ table: { label: t("listLabel"), columns } }} />;
   }
@@ -197,7 +224,7 @@ function AutomationList({
       <ListPage
         header={header}
         {...(off ? { callout: { tone: "warn" as const, children: t("turnedOff") } } : {})}
-        {...(tasks.length === 0
+        {...(tasks.length === 0 && p.paging.page === 1
           ? {
               empty: {
                 text: t("empty"),
@@ -210,8 +237,8 @@ function AutomationList({
         <DataTable<AutomationListItem>
           label={t("listLabel")}
           columns={columns}
-          rows={paged.rows}
-          paging={paged.paging}
+          rows={tasks}
+          paging={p.paging}
           rowKey={(s) => s.id}
           rowLabel={(s) => s.name}
           state="ready"
