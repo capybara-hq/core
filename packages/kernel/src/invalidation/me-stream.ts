@@ -132,17 +132,18 @@ export class MeStreams {
     if (this.closing) return endedStream(out);
     const conn = new MeConnection(this.d, p, out, () => this.forget(conn));
     this.active.add(conn);
-    this.admit(conn);
     try {
       await conn.apply(v.role, v.superAdmin, false);
     } catch (e) {
       conn.close();
       throw e;
     }
-    if (this.closing) {
+    if (this.closing || conn.isClosed) {
       conn.close();
       return endedStream(out);
     }
+    // counted only once it works: a failed open supersedes nothing
+    this.admit(conn);
     return conn;
   }
 
@@ -161,16 +162,18 @@ export class MeStreams {
     return this.byAccount.get(accountId)?.length ?? 0;
   }
 
-  /** Registers `conn` under its account, superseding the oldest streams over the cap. */
+  /**
+   * Registers `conn` under its account, superseding the oldest streams over the cap (read now, so
+   * a lowered limit applies at the next open). The list is complete before any victim closes: a
+   * victim's close finds itself already gone and never drops the account's entry.
+   */
   private admit(conn: MeConnection): void {
     const list = this.byAccount.get(conn.accountId) ?? [];
-    this.byAccount.set(conn.accountId, list);
     const max = this.d.config.get().runtime.meStreamMaxPerAccount;
-    while (list.length >= max) {
-      const oldest = list.shift();
-      oldest?.close("end", SUPERSEDED_FRAME);
-    }
+    const victims = list.splice(0, Math.max(0, list.length - max + 1));
     list.push(conn);
+    this.byAccount.set(conn.accountId, list);
+    for (const v of victims) v.close("end", SUPERSEDED_FRAME);
   }
 
   private forget(conn: MeConnection): void {
@@ -183,6 +186,11 @@ export class MeStreams {
   }
 }
 
+/** One bus subscription of a stream; its identity ties the bus handler to it. */
+interface Subscription {
+  un: Promise<(() => Promise<void>) | undefined>;
+}
+
 class MeConnection implements StreamHandle {
   private closed = false;
   private begun = false;
@@ -191,8 +199,12 @@ class MeConnection implements StreamHandle {
   private finalFrame: string | undefined;
   private role: OrgRole | undefined;
   private superAdmin = false;
-  /** The topics subscribed now; a topic leaves this map before its unsubscribe is awaited. */
-  private readonly subs = new Map<InvalidationTopic, Promise<(() => Promise<void>) | undefined>>();
+  /**
+   * The topics subscribed now, each with its own subscription: a topic leaves this map before its
+   * unsubscribe is awaited, and a handler delivers only while its own subscription is the current
+   * one (a topic dropped and re-added never delivers twice).
+   */
+  private readonly subs = new Map<InvalidationTopic, Subscription>();
   private timers: NodeJS.Timeout[] = [];
 
   constructor(
@@ -204,6 +216,10 @@ class MeConnection implements StreamHandle {
 
   get accountId(): string {
     return this.p.accountId;
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
   }
 
   /**
@@ -225,8 +241,13 @@ class MeConnection implements StreamHandle {
       void this.release(topic, sub);
     }
     const added = [...want].filter((t) => !this.subs.has(t));
-    for (const topic of added) this.subs.set(topic, this.subscribe(topic));
-    await Promise.all(added.map((t) => this.subs.get(t)));
+    const fresh = added.map((topic) => {
+      const sub: Subscription = { un: Promise.resolve(undefined) };
+      sub.un = this.subscribe(topic, sub);
+      this.subs.set(topic, sub);
+      return sub.un;
+    });
+    await Promise.all(fresh);
     if (!notify || this.closed) return;
     if (before !== undefined && roleRank(role) > roleRank(before)) {
       this.send({ kind: "capabilities" });
@@ -235,10 +256,14 @@ class MeConnection implements StreamHandle {
     if (superAdmin && !wasSuperAdmin) this.send({ kind: "platform-inbox" });
   }
 
-  private async subscribe(topic: InvalidationTopic): Promise<(() => Promise<void>) | undefined> {
+  private async subscribe(
+    topic: InvalidationTopic,
+    sub: Subscription,
+  ): Promise<(() => Promise<void>) | undefined> {
+    const current = () => this.subs.get(topic) === sub;
     const un = await this.d.bus.subscribe(topic, (m) => {
-      // only while this topic is still one of the stream's (a downgrade drops it synchronously)
-      if (!this.subs.has(topic)) return;
+      // only while this subscription is the topic's current one (a downgrade drops it at once)
+      if (!current()) return;
       const h = parseHint(m);
       if (h === undefined) {
         this.d.log.warn("me stream dropped a malformed hint", { topic });
@@ -246,19 +271,16 @@ class MeConnection implements StreamHandle {
       }
       this.send(h);
     });
-    if (this.closed || !this.subs.has(topic)) {
+    if (this.closed || !current()) {
       await un();
       return undefined;
     }
     return un;
   }
 
-  private async release(
-    topic: InvalidationTopic,
-    sub: Promise<(() => Promise<void>) | undefined>,
-  ): Promise<void> {
+  private async release(topic: InvalidationTopic, sub: Subscription): Promise<void> {
     try {
-      const un = await sub;
+      const un = await sub.un;
       await un?.();
     } catch (err) {
       this.d.log.warn("me stream unsubscribe failed", { orgId: this.p.orgId, topic, err });

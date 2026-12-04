@@ -100,6 +100,7 @@
   "infra/queue-names.test.ts",
   "infra/queue-shutdown.test.ts",
   "invalidation/hints.unit.test.ts",
+  "invalidation/me-stream.unit.test.ts",
   "log-config.test.ts",
   "log.test.ts",
   "media/image-header.unit.test.ts",

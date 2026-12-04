@@ -18,6 +18,9 @@ import { MeStreams } from "./me-stream.js";
  *   revoked credential ends it with `event: error` (`data: {"code"}`); over
  *   `runtime.meStreamMaxPerAccount` on one replica the account's oldest stream ends with
  *   `event: closed` (`data: {"reason":"superseded"}`). No replay (`Last-Event-ID` is ignored).
+ *   A client treats any `event: error` as terminal, whatever its code. A removed or downgraded
+ *   member may still get kind-only org-topic hints until the next recheck (accepted: hints carry
+ *   nothing but their kind).
  *
  * The stream's topics come only from the principal, the org guard's verified membership and the
  * recheck's PG read: no query, header or body value is read here.

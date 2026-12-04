@@ -94,8 +94,8 @@ import { InboxModule } from "../inbox/inbox.module.js";
 import { InboxItemsController } from "../inbox/inbox-items.controller.js";
 import { PlatformInboxController } from "../inbox/platform-inbox.controller.js";
 import { PrincipalThrottlerGuard } from "../infra/throttler/principal-throttler.guard.js";
-import { InvalidationModule } from "../invalidation/invalidation.module.js";
 import { MeStreamController } from "../invalidation/me-stream.controller.js";
+import { MeStreamModule } from "../invalidation/me-stream.module.js";
 import { ModelEnablementController } from "../models/enablement.controller.js";
 import { ModelsModule } from "../models/models.module.js";
 import { ModelPurposesController } from "../models/purposes.controller.js";
@@ -293,8 +293,8 @@ const CONTROLLERS: Type[] = [
     LibraryReadModule,
     UiModule,
     InboxModule,
-    // account invalidation hints and the me/stream SSE
-    InvalidationModule,
+    // the account invalidation streams (me/stream): api role only
+    MeStreamModule,
     ThemesModule,
     ClientModule,
     SetupModule,

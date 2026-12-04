@@ -376,6 +376,52 @@ describe("me/stream: recheck", () => {
     await hintCount(s, 4, "member and caps hints after the upgrade");
     expect(hintsIn(s.messages).slice(2)).toEqual(["requests", "capabilities"]);
   });
+
+  it("a member → admin upgrade adds the admin role topic and sends the refetch hints", async () => {
+    const { orgId } = await orgWithOwner();
+    const member = await person("member");
+    await join(orgId, member.id, "member");
+    const adminTopic = orgRoleTopic(orgId, "admin");
+    const s = await stream(orgId, cookieOf(member));
+    expect(await subscribers(adminTopic)).toBe(0);
+    await setRole(orgId, member.id, "admin");
+    await s.until(
+      (m) => hintsIn(m).includes("capabilities") && hintsIn(m).includes("inbox"),
+      5_000,
+      "refetch hints",
+    );
+    expect(hintsIn(s.messages)).toEqual(["capabilities", "inbox"]);
+    await hints.publish([adminTopic], { kind: "requests" });
+    await hintCount(s, 3, "admin hint after the upgrade");
+    expect(hintsIn(s.messages).slice(2)).toEqual(["requests"]);
+  });
+
+  it("gaining super admin adds platform-admins with a platform-inbox hint; losing it drops it", async () => {
+    const { orgId, owner } = await orgWithOwner();
+    await waitFor(
+      async () => (await subscribers(PLATFORM_ADMINS_TOPIC)) === 0,
+      5_000,
+      "no platform-admins subscriber left from other tests",
+    );
+    const s = await stream(orgId, cookieOf(owner));
+    const flag = (on: boolean) =>
+      db.updateTable("accounts").set({ is_super_admin: on }).where("id", "=", owner.id).execute();
+    await flag(true);
+    await s.until((m) => hintsIn(m).includes("platform-inbox"), 5_000, "platform-inbox hint");
+    expect(hintsIn(s.messages)).toEqual(["platform-inbox"]);
+    await hints.publish([PLATFORM_ADMINS_TOPIC], { kind: "platform-inbox" });
+    await hintCount(s, 2, "a platform hint while super admin");
+    await flag(false);
+    await waitFor(
+      async () => (await subscribers(PLATFORM_ADMINS_TOPIC)) === 0,
+      5_000,
+      "platform-admins dropped",
+    );
+    const from = s.messages.length;
+    await probe(s, PLATFORM_ADMINS_TOPIC, "platform-inbox", acctTopic(owner.id));
+    expect(hintsSince(s, from)).toEqual(["requests"]);
+    expect(errorsIn(s.messages)).toEqual([]);
+  });
 });
 
 describe("me/stream: per-account cap", () => {

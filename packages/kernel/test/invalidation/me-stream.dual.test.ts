@@ -10,7 +10,7 @@ import {
   orgRoleTopic,
 } from "../../src/invalidation/hints.js";
 import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
-import { MeStreams } from "../../src/invalidation/me-stream.js";
+import { MeStreamAccess, MeStreams } from "../../src/invalidation/me-stream.js";
 import type { OrgRole } from "../../src/orgs/roles.js";
 import { asUser, type CookieJar, cookieJar } from "../helpers/http.js";
 import { accountsFor, kernelTransaction } from "../helpers/identity.js";
@@ -230,5 +230,22 @@ describe("me/stream (two replicas)", () => {
     expect(oldestA.messages.some((m) => m.event === "closed")).toBe(true);
     expect(b.app.get(MeStreams).countOf(owner.id)).toBe(8);
     expect((onB[0] as SseClient).messages.some((m) => m.event === "closed")).toBe(false);
+  });
+
+  it("a worker-only replica publishes hints but holds no stream machinery", async () => {
+    const { orgId, owner } = await orgWith("member");
+    const worker = await startKernel(
+      runConfig({ pg: pgc.url, redis: rdc.url }, { roles: ["worker"] }),
+    );
+    try {
+      expect(() => worker.app.get(MeStreams)).toThrow();
+      expect(() => worker.app.get(MeStreamAccess)).toThrow();
+      const s = await streamOn(b, orgId, owner);
+      await worker.app.get(InvalidationHints).publish([acctTopic(owner.id)], { kind: "inbox" });
+      await s.until((m) => hintsIn(m).length >= 1, 10_000, "the worker's hint");
+      expect(hintsIn(s.messages)).toEqual(['{"kind":"inbox"}']);
+    } finally {
+      await worker.close();
+    }
   });
 });
