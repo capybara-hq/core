@@ -12,7 +12,11 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
-import { type HintPublisher, publishCapabilities } from "../invalidation/audiences.js";
+import {
+  type HintPublisher,
+  publishCapabilities,
+  publishPlatformCapabilities,
+} from "../invalidation/audiences.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { ComponentKind } from "./component-state.js";
 import { EFFECT_CANDIDATES_LOCK, oweEffectWork } from "./effect-work.js";
@@ -216,6 +220,10 @@ export class ScopeWriter {
     if (change.kind === "plugin" || change.kind === "connector_template") {
       this.refreshIsolatedOrgIntent();
     }
+    // a skill or agent template owes no effect pairs (no affected-org set): `platform-caps`
+    if (change.kind === "skill" || change.kind === "agent_template") {
+      publishPlatformCapabilities(this.hints);
+    }
   }
 
   /** Persist deployment enablement after platform confirmation. */
@@ -231,6 +239,9 @@ export class ScopeWriter {
     await reconcileEnableRequestsOf(this.kdb.db, this.hints, subject, null);
     if ((subject.kind === "plugin" && disabled) || subject.kind === "connector_template") {
       this.refreshIsolatedOrgIntent();
+    }
+    if (subject.kind === "skill" || subject.kind === "agent_template") {
+      publishPlatformCapabilities(this.hints);
     }
   }
 

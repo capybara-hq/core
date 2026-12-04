@@ -7,6 +7,7 @@ import {
   orgCapsTopic,
   orgRoleTopic,
   PLATFORM_ADMINS_TOPIC,
+  PLATFORM_CAPS_TOPIC,
   parseHint,
   roleTopicRoles,
   streamTopics,
@@ -89,6 +90,7 @@ describe("topic builders", () => {
     expect(acctTopic("acc_1")).toBe("acct.acc_1");
     expect(orgRoleTopic("org-1", "admin")).toBe("org-role.org-1.admin");
     expect(orgCapsTopic("org-1")).toBe("org-caps.org-1");
+    expect(PLATFORM_CAPS_TOPIC).toBe("platform-caps");
     expect(PLATFORM_ADMINS_TOPIC).toBe("platform-admins");
   });
 
@@ -117,11 +119,12 @@ describe("stream topics", () => {
     expect(streamTopics({ ...id, role: "guest" })).toEqual(["acct.a1"]);
   });
 
-  it("a member gets the member role topic and the caps topic", () => {
+  it("a member gets the member role topic and the org and platform caps topics", () => {
     expect(streamTopics({ ...id, role: "member" })).toEqual([
       "acct.a1",
       "org-role.o1.member",
       "org-caps.o1",
+      "platform-caps",
     ]);
   });
 
@@ -131,6 +134,7 @@ describe("stream topics", () => {
       "org-role.o1.member",
       "org-role.o1.admin",
       "org-caps.o1",
+      "platform-caps",
     ]);
     expect(streamTopics({ ...id, role: "owner" })).toEqual([
       "acct.a1",
@@ -138,6 +142,7 @@ describe("stream topics", () => {
       "org-role.o1.admin",
       "org-role.o1.owner",
       "org-caps.o1",
+      "platform-caps",
     ]);
   });
 

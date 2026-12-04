@@ -1,8 +1,9 @@
 import type { ExtensionContext, Logger } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { afterCommit } from "../infra/database/after-commit.js";
+import { currentStore } from "../infra/database/transaction-host.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
-import { Hint, type InvalidationTopic } from "./hints.js";
+import { Hint, type HintKind, type InvalidationTopic } from "./hints.js";
 
 /**
  * Publishes account invalidation hints on the kernel bus (account invalidation stream spec §4).
@@ -15,6 +16,14 @@ import { Hint, type InvalidationTopic } from "./hints.js";
  */
 @Injectable()
 export class InvalidationHints {
+  /**
+   * The hints a live transaction owes, by kind (the topics a union): the first
+   * {@link publishAfterCommit} in a transaction queues the one after-commit hook that publishes
+   * them. Keyed weakly by the transaction's store, so an entry lives exactly as long as its
+   * transaction; never shared between transactions, requests or replicas.
+   */
+  private readonly owed = new WeakMap<object, Map<HintKind, Set<InvalidationTopic>>>();
+
   constructor(
     // Optional: the Redis-free CLI has no bus; a hint is harmless to lose, so there it is skipped
     @Optional()
@@ -46,10 +55,33 @@ export class InvalidationHints {
   /**
    * Publishes `hint` after the root transaction commits (at once outside a transaction); a
    * rollback drops it. The hint is validated now, so a bad hint fails the caller, not the hook.
+   * Calls in one transaction coalesce: after the commit each kind is published once on the union
+   * of its topics, so a bulk writer (a loop of rows) sends one hint per topic, not one per row.
    */
   publishAfterCommit(topics: readonly InvalidationTopic[], hint: Hint): void {
     const h = Hint.parse(hint);
-    const list = [...topics];
-    afterCommit(() => this.publish(list, h));
+    const store = currentStore();
+    if (store === undefined) {
+      const list = [...topics];
+      afterCommit(() => this.publish(list, h));
+      return;
+    }
+    let byKind = this.owed.get(store);
+    if (byKind === undefined) {
+      const owed = new Map<HintKind, Set<InvalidationTopic>>();
+      byKind = owed;
+      this.owed.set(store, owed);
+      afterCommit(async () => {
+        this.owed.delete(store);
+        // kinds in the order the transaction first owed them
+        for (const [kind, set] of owed) await this.publish([...set], { kind });
+      });
+    }
+    let set = byKind.get(h.kind);
+    if (set === undefined) {
+      set = new Set();
+      byKind.set(h.kind, set);
+    }
+    for (const t of topics) set.add(t);
   }
 }

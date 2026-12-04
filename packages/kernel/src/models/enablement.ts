@@ -18,7 +18,11 @@ import { Cacheable, CacheEvict } from "../infra/cache/cacheable.decorator.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
-import { type HintPublisher, publishCapabilities } from "../invalidation/audiences.js";
+import {
+  type HintPublisher,
+  publishCapabilities,
+  publishPlatformCapabilities,
+} from "../invalidation/audiences.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { OrgLock, OrgLockModule } from "../orgs/org-lock.js";
@@ -257,10 +261,11 @@ export class ModelEnablement {
         );
       }
     }
-    // an org's model list changed: its members' pickers refetch (a platform change reaches the orgs
-    // on freshness: the writer holds no org set, and it never reads every org)
-    if (orgId !== null && (added.length > 0 || removed.length > 0)) {
-      publishCapabilities(this.hints, [orgId]);
+    // a model list changed: the org's members refetch, or every org's for the platform's list
+    // (`platform-caps`: the writer holds no org set and never reads every org)
+    if (added.length > 0 || removed.length > 0) {
+      if (orgId !== null) publishCapabilities(this.hints, [orgId]);
+      else publishPlatformCapabilities(this.hints);
     }
     if (added.length > 0 || removed.length > 0) {
       await audit(this.db, {

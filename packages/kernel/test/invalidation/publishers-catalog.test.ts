@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { defineExtension, staticManifestOf } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { settleRequestRows } from "../../src/catalog/enable-requests.js";
 import { switchOffItemConnectors } from "../../src/catalog/plugin-connectors.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
@@ -8,6 +10,8 @@ import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js"
 import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
 import { AgentSkillsService } from "../../src/skills/agent-skills.service.js";
 import {
+  configureConnector,
+  importDeployedPlugin,
   MCP_TOKEN,
   type OrgEnv,
   seedPlugin,
@@ -24,7 +28,7 @@ import {
   mark,
   watchHints,
 } from "../helpers/me-stream.js";
-import { PW, type Req, session } from "../helpers/runs.js";
+import { createOrg, PW, type Req, session } from "../helpers/runs.js";
 import { makeZip } from "../skills/zip.js";
 
 /**
@@ -339,5 +343,118 @@ describe("inbox hints of skill changes", () => {
     await expectHints(s.boss, ["inbox"]);
     await expectHints(s.root, ["inbox"]);
     await expectNoHints(env.k, s.mem, "capabilities");
+  });
+});
+
+describe("configuration hints", () => {
+  it("configuring a needs_config connector publishes capabilities to the org", async () => {
+    const itemId = await seedPlugin(env, { name: `cfg-${randomUUID().slice(0, 8)}`, skills: [] });
+    const on = await env.boss({
+      method: "PUT",
+      url: `/api/v1/orgs/${env.orgId}/catalog/${itemId}/switch`,
+      payload: { enabled: true },
+    });
+    expect(on.statusCode, on.body).toBe(200);
+    await settleScope(
+      env,
+      itemId,
+      async () => (await templateConnectors(env, { itemId })).length > 0,
+    );
+    const [c] = await templateConnectors(env, { itemId });
+    if (c === undefined) throw new Error("no template connector");
+    const s = await streams();
+    await configureConnector(env, c.id, { tools: false });
+    await expectHints(s.mem, ["capabilities"]);
+    await expectNoHints(env.k, s.mem, "inbox");
+  });
+});
+
+describe("org overrides and platform capability hints", () => {
+  const name = `caps-ext-${randomUUID().slice(0, 6)}`;
+  let itemId: string;
+
+  beforeAll(async () => {
+    const real = defineExtension({
+      name,
+      version: "1.0.0",
+      sdk: "^0.1.0-rc.0",
+      provides: [],
+      permissions: {},
+      config: { deployment: z.object({ region: z.string().optional() }) },
+      setup() {},
+    });
+    const entry = [
+      'import { defineExtension } from "@capybara-hq/plugin-sdk";',
+      'import { z } from "zod";',
+      `export default defineExtension({ name: "${name}", version: "1.0.0", sdk: "^0.1.0-rc.0", provides: [], permissions: {}, config: { deployment: z.object({ region: z.string().optional() }) }, setup() {} });`,
+    ].join("\n");
+    ({ itemId } = await importDeployedPlugin(env, name, {
+      manifest: { ...staticManifestOf(real) },
+      entry,
+    }));
+    const on = await env.boss({
+      method: "PUT",
+      url: `/api/v1/orgs/${env.orgId}/catalog/${itemId}/switch`,
+      payload: { enabled: true },
+    });
+    expect(on.statusCode, on.body).toBe(200);
+    await settleScope(env, itemId);
+  });
+
+  it("saving the org's copy of an extension's config publishes capabilities to the org", async () => {
+    const s = await streams();
+    const saved = await env.boss({
+      method: "PUT",
+      url: `/api/v1/orgs/${env.orgId}/extensions/${name}/overrides`,
+      payload: { values: { region: "eu" } },
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    await expectHints(s.mem, ["capabilities"]);
+    await expectNoHints(env.k, s.mem, "inbox");
+  });
+
+  it("platform-wide changes publish platform-caps to every org's members, never guests", async () => {
+    const guestLogin = `guest${randomUUID().slice(0, 6)}`;
+    const guestId = (
+      await accountsFor(env.db).createLocal({ login: guestLogin, password: PW, displayName: "G" })
+    ).id;
+    await env.db
+      .insertInto("memberships")
+      .values({ org_id: env.orgId, account_id: guestId, role: "guest" })
+      .execute();
+    const otherOrg = await createOrg(env.root, `Other ${randomUUID().slice(0, 6)}`);
+    const mem = await watchHints(env.k, "mem", env.memId, env.orgId);
+    const elsewhere = await watchHints(env.k, "root", env.rootId, otherOrg);
+    const guest = await watchHints(env.k, guestLogin, guestId, env.orgId);
+    open.push(mem, elsewhere, guest);
+    const steps: { method: "PATCH" | "PUT" | "POST"; url: string; payload: unknown }[] = [
+      // a platform model disable, and back
+      {
+        method: "PATCH",
+        url: "/api/v1/admin/models/model-fake/disabled",
+        payload: { disable: ["fake-3"] },
+      },
+      {
+        method: "PATCH",
+        url: "/api/v1/admin/models/model-fake/disabled",
+        payload: { disable: [], enable: ["fake-3"] },
+      },
+      // a deployment config change
+      {
+        method: "PUT",
+        url: `/api/v1/admin/extensions/${name}/config`,
+        payload: { values: { region: "us" } },
+      },
+      // a platform extension disable, and back
+      { method: "POST", url: `/api/v1/admin/extensions/${name}/disable`, payload: {} },
+      { method: "POST", url: `/api/v1/admin/extensions/${name}/enable`, payload: {} },
+    ];
+    for (const step of steps) {
+      const r = await env.root(step as Parameters<Req>[0]);
+      expect(r.statusCode, `${step.url}: ${r.body}`).toBe(200);
+      await expectHints(mem, ["capabilities"]);
+      await expectHints(elsewhere, ["capabilities"]);
+    }
+    await expectNoHints(env.k, guest, "inbox");
   });
 });

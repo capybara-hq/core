@@ -19,6 +19,18 @@ export interface HintWatch {
   from: number;
 }
 
+/** Opens the stream of `orgId` for the session in `cookie` (whose account is `accountId`). */
+export async function openHintWatch(
+  k: Pick<TestKernel, "port">,
+  cookie: string,
+  accountId: string,
+  orgId: string,
+): Promise<HintWatch> {
+  const s = await openSse(`http://127.0.0.1:${k.port}/api/v1/orgs/${orgId}/me/stream`, { cookie });
+  expect(s.status).toBe(200);
+  return { s, accountId, from: s.messages.length };
+}
+
 /** Logs `login` in (a fresh session) and opens its stream of `orgId`. */
 export async function watchHints(
   k: Pick<TestKernel, "http" | "port">,
@@ -36,11 +48,7 @@ export async function watchHints(
     payload: { login, password: PW },
   });
   expect(res.statusCode).toBe(200);
-  const s = await openSse(`http://127.0.0.1:${k.port}/api/v1/orgs/${orgId}/me/stream`, {
-    cookie: jar.header() as string,
-  });
-  expect(s.status).toBe(200);
-  return { s, accountId, from: s.messages.length };
+  return openHintWatch(k, jar.header() as string, accountId, orgId);
 }
 
 export const hintsOf = (msgs: SseMessage[]): HintKind[] =>

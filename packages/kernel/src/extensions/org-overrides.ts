@@ -11,6 +11,8 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER, KEYRING } from "../infra/tokens.js";
+import { type HintPublisher, publishCapabilities } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { type ConfigIssue, toIssues } from "./config-issues.js";
@@ -125,6 +127,8 @@ export class OrgOverrides {
     @Inject(OrgLock) private readonly orgLock: OrgLock,
     @Inject(EffectiveConfigs) private readonly effective: EffectiveConfigs,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
+    /** A changed copy publishes `capabilities` to the org (after the cache eviction). */
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -282,6 +286,8 @@ export class OrgOverrides {
       if (secretValues.length > 0) this.log.addOrgSecrets(secretValues);
       await this.effective.invalidate(orgId, plugin);
     });
+    // the org's effective config moved (it may need config, or no longer): its members refetch
+    publishCapabilities(this.hints, [orgId]);
     return this.render(orgId, run);
   }
 
@@ -354,6 +360,7 @@ export class OrgOverrides {
       detail: { changedPaths: changed.sort(), ...actor.auditDetail },
     });
     afterCommit(() => this.effective.invalidate(orgId, plugin));
+    publishCapabilities(this.hints, [orgId]);
     return this.render(orgId, run);
   }
 
@@ -392,6 +399,7 @@ export class OrgOverrides {
       ...(actor.auditDetail !== undefined && { detail: actor.auditDetail }),
     });
     afterCommit(() => this.effective.invalidate(orgId, plugin));
+    publishCapabilities(this.hints, [orgId]);
     return this.render(orgId, run);
   }
 

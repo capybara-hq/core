@@ -524,13 +524,13 @@ describe("directed events: confirm and off", () => {
       await dispatch(await assign());
       const [offer] = await offers();
       expect(offer?.state).toBe("open");
-      // the offer and its push-carrying inbox item, both the person's
-      await expectHints(person, ["inbox", "inbox"]);
+      // the offer and its push-carrying inbox item, both the person's: one hint (coalesced)
+      await expectHints(person, ["inbox"]);
       await expectNoHints(k, causer, "capabilities");
       const declined = await offerAction(owner, offer?.id as string, "decline");
       expect(declined.statusCode, declined.body).toBe(204);
-      // the offer declined and its item resolved; the causer's declined notice
-      await expectHints(person, ["inbox", "inbox"]);
+      // the offer declined and its item resolved (one hint); the causer's declined notice
+      await expectHints(person, ["inbox"]);
       await expectHints(causer, ["inbox"]);
     } finally {
       person.s.close();

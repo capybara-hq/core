@@ -1146,6 +1146,8 @@ export class ConnectorsService {
         policyChanges[tool.name] = { from: previous, to: next };
       }
     }
+    // its auth, endpoint or credentials may move its derived setup (needs_config / ready)
+    publishCapabilities(this.hints, [orgId]);
     if (input.resetCredentials) {
       await this.credentials.clearConnector(orgId, connectorId);
       if (p.secret && p.owner) {
@@ -2546,6 +2548,8 @@ export class ConnectorsService {
     this.credentials.validate(auth, owner, value);
     const before = await this.setupOf(orgId, app);
     await this.credentials.setStatic(orgId, connectorId, auth, owner, value);
+    // an org credential may move the derived setup (needs_config -> ready) every member sees
+    if (ownership === "org") publishCapabilities(this.hints, [orgId]);
     if (ownership === "org" && before === "needs_config") {
       // the org credential it lacked: now ready, its tools follow (§5.2.1)
       await this.oweToolList(orgId, connectorId, "configured");
@@ -2660,6 +2664,8 @@ export class ConnectorsService {
     const before = await this.setupOf(orgId, app);
     await this.credentials.setOAuthClient(orgId, connectorId, client);
     if (tokens) await this.credentials.setOAuthTokens(orgId, connectorId, { kind: "org" }, tokens);
+    // the org's client may move the derived setup (needs_config -> ready) every member sees
+    publishCapabilities(this.hints, [orgId]);
     // the client it lacked: now ready; a client credentials connector lists its tools with the
     // org token (an authorization-code one waits for a member's first connection, A16)
     if (before === "needs_config" && auth.ownership === "org") {

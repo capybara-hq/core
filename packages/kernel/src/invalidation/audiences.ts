@@ -4,6 +4,7 @@ import {
   type InvalidationTopic,
   orgCapsTopic,
   orgRoleTopic,
+  PLATFORM_CAPS_TOPIC,
   type TopicRole,
 } from "./hints.js";
 import type { InvalidationHints } from "./invalidation-hints.js";
@@ -39,6 +40,15 @@ export function approvalTopics(a: {
 export function publishCapabilities(hints: HintPublisher, orgIds: Iterable<string>): void {
   const topics = [...new Set(orgIds)].map((o) => orgCapsTopic(o));
   if (topics.length > 0) hints.publishAfterCommit(topics, { kind: "capabilities" });
+}
+
+/**
+ * Publishes `capabilities` to every member stream of every org (`platform-caps`): a
+ * deployment-wide change whose writer computes no affected-org set. Kind only, so nothing leaks;
+ * such writes are rare, and the web coalesces refetches.
+ */
+export function publishPlatformCapabilities(hints: HintPublisher): void {
+  hints.publishAfterCommit([PLATFORM_CAPS_TOPIC], { kind: "capabilities" });
 }
 
 /** Publishes `inbox` to the streams of each account in `accountIds` (one call). */

@@ -463,6 +463,8 @@ export class PluginScopeSync {
   ): Promise<void> {
     if (!(await this.orgLock.tryLock(orgId))) return;
     if (!(await this.settleGeneration(itemId, orgId, generation))) return;
+    // the pair settled as failed: the org's catalog shows the failure (and the intent it settles)
+    publishCapabilities(this.hints, [orgId]);
     const { op, code } = failure;
     const error: PluginEffectError = {
       generation: generation ?? "0",
