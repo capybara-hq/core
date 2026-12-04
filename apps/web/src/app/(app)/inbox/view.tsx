@@ -46,6 +46,7 @@ import {
   useDecideSkillChange,
 } from "../../../components/SkillChangeReview";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
+import { useSession } from "../../../components/shell/session";
 import { Link, useRouter } from "../../../i18n/navigation";
 import {
   type Approval,
@@ -86,6 +87,7 @@ import {
   type PersonalInboxItem,
 } from "../../../lib/inbox";
 import { networkGrantHost } from "../../../lib/network-hosts";
+import { canUpdateOrg } from "../../../lib/org-settings";
 import { entryOfRequest } from "../../../lib/pending-connectors";
 import { approvalQuery } from "../../../lib/query/conversation";
 import { inboxChangeKeys, inboxQuery } from "../../../lib/query/inbox";
@@ -153,6 +155,7 @@ function Inbox({
   const approvals = useDecide(orgId);
   const changes = useDecideSkillChange(orgId);
   const td = useTranslations("catalog.inbox");
+  const admin = canUpdateOrg(useSession().me);
   const errorMessage = useErrorMessage();
   const [requestPending, setRequestPending] = useState<"approve" | "reject">();
   // A connector setup request (ruling P4-7): the reason a rejection sends, and the configure dialog
@@ -482,6 +485,7 @@ function Inbox({
                       : active.type === "catalog_request_decided"
                         ? decidedRequestDetail({
                             request: active.request,
+                            admin,
                             pending: noticePending,
                             onDismiss: () => void dismissDecided(active.request),
                             tdd,
@@ -1746,6 +1750,7 @@ function setupDecidedDetail({
 /** My request, decided: approved (it is usable now) or rejected with the reason; dismiss. */
 function decidedRequestDetail({
   request,
+  admin,
   pending,
   onDismiss,
   tdd,
@@ -1753,6 +1758,8 @@ function decidedRequestDetail({
   locale,
 }: {
   request: CatalogRequest;
+  /** An org admin: the plugin page link (members can't open management pages). */
+  admin: boolean;
   pending: boolean;
   onDismiss(): void;
   tdd: Translate;
@@ -1767,7 +1774,8 @@ function decidedRequestDetail({
   const outcome = approved ? "approved" : cancelled ? "cancelled" : "rejected";
   // an enable request (the member's own subject, a follower's too) leads back to where it is used
   // (its picker), never to the admins' Plugins page
-  const useHref = request.enable != null ? enableSubjectHref(request.enable.subject) : null;
+  const useHref =
+    request.enable != null ? enableSubjectHref(request.enable.subject, request.status) : null;
   return {
     facts: [
       { label: tdd("status"), value: tdd(outcome) },
@@ -1806,6 +1814,8 @@ function decidedRequestDetail({
             <Link href={useHref}>{tdd("openSubject")}</Link>
           </Text>
         ) : (
+          // the plugin page is an org admin's (management pages need it): members get no link
+          admin &&
           request.enable == null &&
           subject.id !== null && (
             <Text>

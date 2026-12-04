@@ -868,10 +868,15 @@ export const modelSubject = (provider: string, model: string): EnableTarget => (
 
 /**
  * Where a member uses what an enable request pointed at (its picker), for the decision notice's
- * link: the new conversation's model picker, the connectors, the template, the skills; null for a
- * subject that has no member page (a plugin or an extension).
+ * link: the new conversation's model picker, the connectors, the skills; an agent template's page
+ * only once approved (the kernel answers 404 for a template that is not usable), else the templates
+ * tab, where its card carries the ask; null for a subject that has no member page (a plugin or an
+ * extension).
  */
-export function enableSubjectHref(subject: EnableTarget): string | null {
+export function enableSubjectHref(
+  subject: EnableTarget,
+  status: CatalogRequest["status"],
+): string | null {
   switch (subject.kind) {
     case "model":
       return "/";
@@ -879,7 +884,9 @@ export function enableSubjectHref(subject: EnableTarget): string | null {
     case "connector_template":
       return "/connectors";
     case "agent_template":
-      return `/agents/templates/${enc(subject.id)}`;
+      return status === "approved"
+        ? `/agents/templates/${enc(subject.id)}`
+        : "/agents?tab=templates";
     case "skill":
       return "/skills";
     default:

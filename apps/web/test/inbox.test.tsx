@@ -10,7 +10,7 @@ import { bodyOf, json, lastStubRoutes, noContent, stubApi } from "./support/api"
 import { resetNavigation, router } from "./support/navigation";
 import { personAvatarSrc, personInitial } from "./support/person";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
-import type { renderPage } from "./support/render";
+import { ME, type renderPage } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -901,6 +901,23 @@ describe("inbox: my decided requests", () => {
     ...over,
   });
   const RD = en.inbox.requestDecided;
+
+  it("a member's decided plugin request has no link to the admins' plugin page; an admin's has", async () => {
+    const member = {
+      ...ME,
+      account: { ...ME.account, isSuperAdmin: false },
+      memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "member" as const }],
+    };
+    await renderInbox(
+      { [LIST]: () => json(200, withDecided(request("approved"))) },
+      { me: member },
+    );
+    expect(await screen.findByText(RD.titleApproved.replace("{name}", "crm"))).toBeTruthy();
+    expect(screen.queryByRole("link", { name: RD.openItem })).toBeNull();
+    cleanup();
+    await renderInbox({ [LIST]: () => json(200, withDecided(request("approved"))) });
+    expect(await screen.findByRole("link", { name: RD.openItem })).toBeTruthy();
+  });
 
   it("an approved picker request names its model and leads back to the picker, not to Plugins", async () => {
     await renderInbox({ [LIST]: () => json(200, withDecided(enableRequest("approved") as never)) });
