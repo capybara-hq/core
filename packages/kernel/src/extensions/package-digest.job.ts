@@ -42,27 +42,29 @@ export class PackageDigestBackfillJob {
   }
 
   /** One pass of the backfill (the locked tick runs it); returns what it filled and could not. */
-  async fill(stop?: AbortSignal): Promise<{ filled: number; failed: number }> {
+  async fill(
+    stop?: AbortSignal,
+    /** Tests only: the cursor the tick starts at (random otherwise). */
+    start = randomBytes(32).toString("hex"),
+  ): Promise<{ filled: number; failed: number }> {
     let filled = 0;
     let failed = 0;
     // Each tick starts at a random point of the sha256 order and wraps around, so packages whose
     // bytes cannot be read never use up every tick's budget ahead of the same rows: every row is
     // reached within a few ticks however many are unreadable.
-    const start = randomBytes(32).toString("hex");
+    const budget = PACKAGE_SHA512_BACKFILL_BATCH * PACKAGE_SHA512_BACKFILL_PAGES;
     let read = 0;
     for (const half of ["after", "upto"] as const) {
       let after = half === "after" ? start : "";
-      while (
-        read < PACKAGE_SHA512_BACKFILL_BATCH * PACKAGE_SHA512_BACKFILL_PAGES &&
-        !stop?.aborted
-      ) {
+      while (read < budget && !stop?.aborted) {
+        const limit = Math.min(PACKAGE_SHA512_BACKFILL_BATCH, budget - read);
         let query = this.kdb.db
           .selectFrom("extension_packages")
           .select("sha256")
           .where("sha512", "is", null)
           .where("sha256", ">", after);
         if (half === "upto") query = query.where("sha256", "<=", start);
-        const rows = await query.orderBy("sha256").limit(PACKAGE_SHA512_BACKFILL_BATCH).execute();
+        const rows = await query.orderBy("sha256").limit(limit).execute();
         for (const { sha256 } of rows) {
           if (stop?.aborted) break;
           after = sha256;
@@ -86,7 +88,7 @@ export class PackageDigestBackfillJob {
             .executeTakeFirst();
           if (result.numUpdatedRows > 0n) filled += 1;
         }
-        if (rows.length < PACKAGE_SHA512_BACKFILL_BATCH) break;
+        if (rows.length < limit) break;
       }
     }
     if (filled > 0 || failed > 0) {

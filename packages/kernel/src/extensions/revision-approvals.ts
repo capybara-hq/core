@@ -123,11 +123,18 @@ export function purposeRowsOf(set: PermissionSet): { rows: PurposeRow[]; missing
   return { rows: out, missing };
 }
 
-/** The legacy decision for a revision's set against its snapshot (as `planApprovals` judges it). */
+/**
+ * The legacy decision for a revision's set against its snapshot, by `planApprovals`' approval rule:
+ * no snapshot or a new blocking key waits, unless `extensionPermissions.autoApprove` is on. Its
+ * dependency rule (an install whose required providers are all pending waits too) is not mirrored:
+ * the shadow report compares approval, not load order.
+ */
 export function legacyDecision(
   set: PermissionSet,
   snapshot: { permissions: PermissionSet } | undefined,
+  autoApprove = false,
 ): LegacyDecision {
+  if (autoApprove) return "approved";
   if (!snapshot) return "pending";
   const { added } = diffPermissions(snapshot.permissions, set);
   return blockingKeys(added).length > 0 ? "pending" : "approved";
@@ -204,6 +211,12 @@ export interface PromotionEvidence {
  */
 export type PromotionKind = "upgrade" | "rollback";
 
+/** The candidate's purpose rows, read before the promotion's transaction, or why they are missing. */
+type PromotionPurposes =
+  | { rows: PurposeRow[]; missing: string[] }
+  | "unknown_digest"
+  | "unreadable";
+
 export type PromotionOutcome =
   | { status: "promoted"; grant: RevisionGrant; continued: boolean }
   | { status: "pending"; reason: string };
@@ -243,6 +256,7 @@ export class ExtensionRevisionApprovals {
       .orderBy("i.name")
       .execute();
     const snapshots = await this.approvals.all();
+    const autoApprove = this.config.get().extensionPermissions.autoApprove === true;
     const out: ShadowRevisionDecision[] = [];
     for (const row of installs) {
       const revision = { plugin: row.name, version: row.version, sha512: row.sha512 };
@@ -258,8 +272,8 @@ export class ExtensionRevisionApprovals {
           missingPurposes: [],
           required: row.required,
           wouldServe: false,
-          legacy: snapshots.has(row.name) ? "approved" : "pending",
-          diverges: snapshots.has(row.name),
+          legacy: autoApprove || snapshots.has(row.name) ? "approved" : "pending",
+          diverges: autoApprove || snapshots.has(row.name),
         });
         continue;
       }
@@ -286,7 +300,7 @@ export class ExtensionRevisionApprovals {
           required: row.required,
           own,
           approved,
-          legacy: legacyDecision(set, snapshots.get(row.name)),
+          legacy: legacyDecision(set, snapshots.get(row.name), autoApprove),
         }),
       );
     }
@@ -320,7 +334,17 @@ export class ExtensionRevisionApprovals {
     kind: PromotionKind = "upgrade",
   ): Promise<PromotionOutcome> {
     const sha256 = await this.sha256Of(candidate);
-    const purposes = sha256 === undefined ? undefined : purposeRowsOf(await this.setOf(sha256));
+    let purposes: PromotionPurposes;
+    if (sha256 === undefined) purposes = "unknown_digest";
+    else {
+      try {
+        purposes = purposeRowsOf(await this.setOf(sha256));
+      } catch {
+        // storage unavailable, the package too large or refused: a revision with its own grant
+        // still promotes, anything else waits
+        purposes = "unreadable";
+      }
+    }
     return this.promoteIn(candidate, evidence, kind, purposes);
   }
 
@@ -329,7 +353,7 @@ export class ExtensionRevisionApprovals {
     candidate: RevisionIdentity,
     evidence: PromotionEvidence,
     kind: PromotionKind,
-    purposes: { rows: PurposeRow[]; missing: string[] } | undefined,
+    purposes: PromotionPurposes,
   ): Promise<PromotionOutcome> {
     const own = await this.grants.live(candidate);
     if (own) {
@@ -343,7 +367,8 @@ export class ExtensionRevisionApprovals {
     const newest = await this.grants.get(candidate);
     if (newest) return pending(`its grant is ${newest.state}; it needs a new review`);
     if (kind === "rollback") return pending("a rollback is served only under its own grant");
-    if (!purposes) return pending("the package digest is not recorded");
+    if (purposes === "unknown_digest") return pending("the package digest is not recorded");
+    if (purposes === "unreadable") return pending("the stored package cannot be read");
     if (purposes.missing.length > 0) {
       return pending(`missing purposes: ${purposes.missing.join(", ")}`);
     }

@@ -160,6 +160,25 @@ describe("package sha512", () => {
   });
 });
 
+describe("package sha512 backfill cursor", () => {
+  it("fills rows on both sides of the tick's start", async () => {
+    const a = await stored("cursor-a", "1.0.0");
+    const b = await stored("cursor-b", "1.0.0");
+    const [low, high] = [a.sha256, b.sha256].sort();
+    await sql`UPDATE capybara.extension_packages SET sha512 = NULL
+      WHERE sha256 IN (${low as string}, ${high as string})`.execute(raw);
+    const job = new PackageDigestBackfillJob(
+      k.app.get(KernelDb),
+      k.app.get(ExtensionBlobs),
+      k.app.get(KernelConfigService),
+      k.app.get(LockService),
+      createLogger("error"),
+    );
+    // starting at the lower one: the higher row comes first, the lower one after the wrap
+    expect(await job.fill(undefined, low)).toEqual({ filled: 2, failed: 0 });
+  });
+});
+
 describe("shadow decisions", () => {
   it("resolves each install against its own grant and reports the start gate, refusing nothing", async () => {
     const { revision, sha256 } = await stored("shadow-p", "1.0.0");
@@ -241,6 +260,35 @@ describe("shadow mode", () => {
     expect((await approvals.startGate()).diverging.map((d) => d.revision.plugin)).toContain(
       "legacy-gov",
     );
+  });
+
+  it("reports an unreadable package and keeps the other decisions; promoting it waits", async () => {
+    const bad = await stored("unreadable-p", "1.0.0");
+    await asPlatform("install the fixture", () =>
+      k.app.get(ExtensionAdminOps).install("unreadable-p", bad.sha256, null),
+    );
+    const blobs = k.app.get(ExtensionBlobs);
+    const real = blobs.get.bind(blobs);
+    const get = vi.spyOn(blobs, "get").mockImplementation(async (sha256) => {
+      if (sha256 === bad.sha256) throw new Error("storage is down");
+      return real(sha256);
+    });
+    // the convergence report may have read it already: drop the cached set
+    (approvals as unknown as { sets: Map<string, unknown> }).sets.delete(bad.sha256);
+    try {
+      const all = await approvals.decisions();
+      expect(all.find((d) => d.revision.plugin === "unreadable-p")).toMatchObject({
+        status: "unreadable",
+        wouldServe: false,
+      });
+      expect(all.length).toBeGreaterThan(1);
+      expect(await approvals.promote(bad.revision, { publisher })).toEqual({
+        status: "pending",
+        reason: "the stored package cannot be read",
+      });
+    } finally {
+      get.mockRestore();
+    }
   });
 
   it("never lets a failing report reach the start or the reconcile", async () => {

@@ -254,6 +254,7 @@ describe("migration warnings, keys and the legacy decision", () => {
   it("reports the legacy decision next to the enforcing one and whether they differ", () => {
     expect(legacyDecision(complete, undefined)).toBe("pending");
     expect(legacyDecision(complete, { permissions: complete })).toBe("approved");
+    expect(legacyDecision(complete, undefined, true)).toBe("approved");
     expect(
       resolve({
         revision: revision("1.0.0"),
