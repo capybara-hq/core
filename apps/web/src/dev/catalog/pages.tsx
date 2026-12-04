@@ -14,10 +14,12 @@ import type {
   AuditPage,
 } from "../../lib/admin";
 import type { PlatformInboxView } from "../../lib/admin-inbox";
+import type { AdminIsolationStatus } from "../../lib/admin-isolation";
 import {
   adminAttentionQuery,
   adminHealthQuery,
   adminInboxQuery,
+  adminIsolationQuery,
   adminOverviewQuery,
   adminUsageQuery,
   platformAuditFirstPage,
@@ -292,8 +294,35 @@ const USAGE: AdminUsageWeek = {
   },
 };
 
+const ISOLATION: Record<AdminIsolationStatus["state"], AdminIsolationStatus> = {
+  not_configured: { state: "not_configured" },
+  available: { state: "available", replicas: [], paused: [], privateEndpointGaps: [] },
+  unknown: { state: "unknown", replicas: [], paused: [], privateEndpointGaps: [] },
+  failing: {
+    state: "failing",
+    replicas: [
+      {
+        replicaId: "api-2",
+        state: "failing",
+        failedCheck: "postgres_socket",
+        message: "The PostgreSQL socket is unreachable.",
+        probedAt: T,
+      },
+      {
+        replicaId: "gateway-1",
+        state: "not_configured",
+        failedCheck: null,
+        message: null,
+        probedAt: null,
+      },
+    ],
+    paused: [{ plugin: "team-reports", version: "1.2.0", replicas: ["api-2"] }],
+    privateEndpointGaps: [],
+  },
+};
+
 /** A query cache holding the page's answers, never read again (no kernel behind the catalog). */
-function seeded(): QueryClient {
+function seeded(state: AdminIsolationStatus["state"]): QueryClient {
   const qc = new QueryClient({
     defaultOptions: { queries: { staleTime: Number.POSITIVE_INFINITY, retry: false } },
   });
@@ -302,6 +331,7 @@ function seeded(): QueryClient {
   qc.setQueryData(adminInboxQuery().queryKey, INBOX);
   qc.setQueryData(adminAttentionQuery().queryKey, ATTENTION);
   qc.setQueryData(adminHealthQuery().queryKey, HEALTH);
+  qc.setQueryData(adminIsolationQuery().queryKey, ISOLATION[state]);
   // under the zone the page reads it in (the browser's)
   qc.setQueryData(
     adminUsageQuery(new Intl.DateTimeFormat().resolvedOptions().timeZone).queryKey,
@@ -314,12 +344,22 @@ function seeded(): QueryClient {
 /** `/dev/ui/pages/<page>`: one app page in the admin console's shell. */
 export function PageCatalog({ route }: { route: PageRoute }) {
   // the automations pages are drawn by the catalog's index (not lazy)
-  return route === "pages/admin-overview" ? <AdminOverviewCatalog /> : null;
+  switch (route) {
+    case "pages/admin-overview":
+      return <AdminOverviewCatalog state="not_configured" />;
+    case "pages/admin-overview-isolation-available":
+      return <AdminOverviewCatalog state="available" />;
+    case "pages/admin-overview-isolation-failing":
+      return <AdminOverviewCatalog state="failing" />;
+    case "pages/admin-overview-isolation-unknown":
+      return <AdminOverviewCatalog state="unknown" />;
+    default:
+      return null;
+  }
 }
 
-/** `/dev/ui/pages/admin-overview`: the admin console overview. */
-function AdminOverviewCatalog() {
-  const [client] = useState(seeded);
+function AdminOverviewCatalog({ state }: { state: AdminIsolationStatus["state"] }) {
+  const [client] = useState(() => seeded(state));
   const { onOpenCommands: _, ...sidebar } = sidebarProps(
     { active: "overview", context: "admin", level: "superAdmin" },
     // the console's real routes (the catalog has no kernel behind them); anything else goes nowhere

@@ -1,0 +1,43 @@
+import type { AdminPrivateEndpointGap } from "./admin";
+import { apiFetch } from "./api";
+
+// Wire contract from the draft extension permissions schemas in core #1474 (2bb8b044f).
+type IsolationCheck = "guard_reachability" | "engine_runtime" | "image" | "postgres_socket";
+
+interface ReplicaIsolation {
+  replicaId: string;
+  state: "available" | "failing" | "not_configured";
+  failedCheck: IsolationCheck | null;
+  message: string | null;
+  probedAt: string | null;
+}
+
+interface PausedPlugin {
+  plugin: string;
+  version: string;
+  replicas: string[];
+}
+
+export type AdminIsolationStatus =
+  | { state: "not_configured" }
+  | {
+      state: "available" | "failing" | "unknown";
+      replicas: ReplicaIsolation[];
+      paused: PausedPlugin[];
+      privateEndpointGaps: AdminPrivateEndpointGap[];
+    };
+
+export const getAdminIsolation = () =>
+  apiFetch<AdminIsolationStatus>("/api/v1/admin/extension-isolation");
+
+export const ISOLATION_PREFLIGHT_DOCS =
+  "https://github.com/capybara-hq/core/blob/main/docs/deploy/README.md#host-preflight";
+
+export function isolationPrecheckCommand(kernelVersion: string): string {
+  // Encode shell metacharacters as well as URL delimiters before inserting the release tag.
+  const release = encodeURIComponent(kernelVersion).replace(
+    /[!'()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `curl -fsSL https://raw.githubusercontent.com/capybara-hq/core/v${release}/docker/isolation-host/setup.sh -o capybara-isolation-setup.sh && sudo bash capybara-isolation-setup.sh precheck --compose-dir /opt/capybara`;
+}

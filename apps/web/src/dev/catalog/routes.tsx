@@ -37,6 +37,9 @@ export const OVERLAY_ROUTES = [
  */
 export const PAGE_ROUTES = [
   "pages/admin-overview",
+  "pages/admin-overview-isolation-available",
+  "pages/admin-overview-isolation-failing",
+  "pages/admin-overview-isolation-unknown",
   "pages/automations-calendar",
   "pages/automations-calendar-month",
   "pages/automations-calendar-admin",
