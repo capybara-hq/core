@@ -956,9 +956,8 @@ check_compose() {
 
 # The deployment's database roles, read from what the serving roles actually get: the running api
 # container's environment (else the Compose model) and a mounted config file. Only key names and
-# non-secret values are read. Two split models are accepted:
-# - provisioned logins (db.mode: split, the provisioner of the 2026-12-05 provisioning design);
-# - file credentials (db.extensionsUrl with db.extensionCredentialsDir).
+# non-secret values are read. Split roles are db.mode: split, with the kernel's sealed extension
+# logins (the 2026-12-05 provisioning design); no other model exists.
 db_keys='' db_mode='' db_rls='' db_sources='' db_blind=''
 read_db_config() {
   db_keys='' db_mode='' db_rls='' db_sources='' db_blind=''
@@ -989,8 +988,6 @@ read_db_config() {
     if [[ -n $host_file && -r $host_file ]]; then
       local section
       section=$(awk '/^db:/ { in_db = 1; next } /^[^[:space:]#]/ { in_db = 0 } in_db' "$host_file")
-      grep -Eq '^[[:space:]]+extensionsUrl:[[:space:]]*[^[:space:]]' <<<"$section" && db_keys+='CAPYBARA_DB__EXTENSIONS_URL '
-      grep -Eq '^[[:space:]]+extensionCredentialsDir:[[:space:]]*[^[:space:]]' <<<"$section" && db_keys+='CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR '
       grep -Eq '^[[:space:]]+provisionerUrl:[[:space:]]*[^[:space:]]' <<<"$section" && db_keys+='CAPYBARA_DB__PROVISIONER_URL '
       [[ -n $db_mode ]] || db_mode=$(sed -n 's/^[[:space:]]\{1,\}mode:[[:space:]]*["'\'']\{0,1\}\([a-z]*\).*/\1/p' <<<"$section" | head -n 1)
       [[ -n $db_rls ]] || db_rls=$(sed -n 's/^[[:space:]]\{1,\}rls:[[:space:]]*["'\'']\{0,1\}\([a-z]*\).*/\1/p' <<<"$section" | head -n 1)
@@ -1008,14 +1005,10 @@ check_db_roles() {
   if [[ $db_mode == split ]]; then
     ok 'split database roles with provisioned extension logins (db.mode: split)'
     info 'per the provisioning design (#1445), isolated extensions in split mode need the gate to authenticate them; until that lands the start gate refuses them (isolated_auth)'
-  elif [[ " $db_keys " == *" CAPYBARA_DB__EXTENSIONS_URL "* && " $db_keys " == *" CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR "* ]]; then
-    ok 'split database roles with file credentials (db.extensionsUrl, db.extensionCredentialsDir)'
-  elif [[ " $db_keys " == *" CAPYBARA_DB__EXTENSIONS_URL "* ]]; then
-    warn 'db.extensionsUrl is set but no credentials directory was found: dedicated extension logins need db.extensionCredentialsDir (or db.mode: split)'
   elif [[ -n $db_blind ]]; then
-    warn "cannot confirm split database roles: $db_blind; isolated extensions need dedicated logins (db.mode: split, or db.extensionsUrl with db.extensionCredentialsDir)"
+    warn "cannot confirm split database roles: $db_blind; isolated extensions need dedicated logins (db.mode: split)"
   else
-    "$report" 'prerequisite: split database roles with dedicated extension logins (db.mode: split, or db.extensionsUrl with db.extensionCredentialsDir; docs/deploy/README.md, Prepare separate PostgreSQL logins)'
+    "$report" 'prerequisite: split database roles with dedicated extension logins (db.mode: split; docs/deploy/README.md, Prepare separate PostgreSQL logins)'
   fi
   if [[ $db_rls == enforce ]]; then ok 'db.rls: enforce'
   elif [[ -n $db_blind && -z $db_rls ]]; then info 'db.rls not visible here (the release runbook rehearses with enforce)'
