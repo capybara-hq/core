@@ -11,13 +11,6 @@ during preparation. Any new kernel startup can apply pending migrations. This in
 `init` (also started by `docker compose up`), the Kubernetes migrate Job and
 `capybara admin-create`.
 
-## Conversation event backfill stop
-
-When upgrading through 0219 with conversation events that still need an organization, run
-**0.1.0-rc.159** first. After the older writers drain, keep its worker running until
-`SELECT count(*) FROM capybara.conversation_events WHERE org_id IS NULL;` returns zero in a session
-that can see every event. See the [0219 upgrade steps](../deploy/upgrade.md#conversation-event-backfill-before-0219).
-
 ## Prepare the permission settings
 
 Review the deployment's effective config and environment before starting the new build.
