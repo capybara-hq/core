@@ -3,7 +3,9 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import { ADMIN_PAGES, adminExtensionItems } from "../src/components/admin-nav";
 import {
   ACCOUNT_HREFS,
   ORG_SETTINGS_HREFS,
@@ -11,10 +13,11 @@ import {
   useOrgSettingsNav,
 } from "../src/components/settings-nav";
 import {
+  activeAdminOf,
   activeNavOf,
   type NavLevel,
   statusPrompt,
-  useAdminItems,
+  useAdminGroups,
   useDrawerNav,
   useNav,
 } from "../src/components/shell/nav";
@@ -199,10 +202,14 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
     expect(read("admin")).toEqual(["new-agent", "new-app"]);
   });
 
-  it("the admin context lists 概览 收件箱 审计日志 账号 组织 插件 扩展 技能 智能体 连接器 主题 模型 部署设置 (no 平台目录 or 市场)", () => {
+  it("the admin context groups its pages: 运营 / 账号与组织 / 功能 / 设置 (no 扩展, 平台目录 or 市场)", () => {
     function Admin() {
-      const items = useAdminItems();
-      return <pre data-testid="admin">{JSON.stringify(items.map((i) => [i.label, i.href]))}</pre>;
+      const groups = useAdminGroups();
+      return (
+        <pre data-testid="admin">
+          {JSON.stringify(groups.map((g) => [g.label, g.items.map((i) => [i.label, i.href])]))}
+        </pre>
+      );
     }
     render(
       <NextIntlClientProvider locale="zh" messages={zh}>
@@ -210,20 +217,94 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
       </NextIntlClientProvider>,
     );
     expect(JSON.parse(screen.getByTestId("admin").textContent ?? "[]")).toEqual([
-      ["概览", "/admin"],
-      ["收件箱", "/admin/inbox"],
-      ["审计日志", "/admin/audit"],
-      ["账号", "/admin/accounts"],
-      ["组织", "/admin/orgs"],
-      ["插件", "/admin/plugins"],
-      ["扩展", "/admin/extensions"],
-      ["技能", "/admin/skills"],
-      ["智能体", "/admin/agents"],
-      ["连接器", "/admin/connectors"],
-      ["主题", "/admin/themes"],
-      ["模型", "/admin/models"],
-      ["部署设置", "/admin/settings"],
+      [
+        "运营",
+        [
+          ["概览", "/admin"],
+          ["收件箱", "/admin/inbox"],
+          ["审计日志", "/admin/audit"],
+        ],
+      ],
+      [
+        "账号与组织",
+        [
+          ["账号", "/admin/accounts"],
+          ["组织", "/admin/orgs"],
+        ],
+      ],
+      [
+        "功能",
+        [
+          ["插件", "/admin/plugins"],
+          ["技能", "/admin/skills"],
+          ["智能体模板", "/admin/agents/templates"],
+          ["连接器模板", "/admin/connectors/templates"],
+          ["模型", "/admin/models"],
+        ],
+      ],
+      [
+        "设置",
+        [
+          ["主题", "/admin/themes"],
+          ["部署设置", "/admin/settings"],
+        ],
+      ],
     ]);
+    expect([zh.admin.nav.groups, en.admin.nav.groups]).toEqual([
+      { operations: "运营", access: "账号与组织", capabilities: "功能", settings: "设置" },
+      {
+        operations: "Operations",
+        access: "Access",
+        capabilities: "Capabilities",
+        settings: "Settings",
+      },
+    ]);
+  });
+
+  it("the extensions' platform pages follow 功能's core entries, with the plugin on a shared title", () => {
+    const pages = adminExtensionItems(
+      [
+        { plugin: "acme", id: "board", title: { zh: "看板", en: "Board" } },
+        { plugin: "beta", id: "board", title: { zh: "看板", en: "Board" } },
+      ] as unknown as Parameters<typeof adminExtensionItems>[0],
+      "zh",
+    );
+    function Admin() {
+      const groups = useAdminGroups({}, pages);
+      return (
+        <pre data-testid="admin">
+          {JSON.stringify(groups.map((g) => [g.id, g.items.map((i) => i.label)]))}
+        </pre>
+      );
+    }
+    render(
+      <NextIntlClientProvider locale="zh" messages={zh}>
+        <Admin />
+      </NextIntlClientProvider>,
+    );
+    const groups = JSON.parse(screen.getByTestId("admin").textContent ?? "[]") as [
+      string,
+      string[],
+    ][];
+    expect(groups.find(([id]) => id === "capabilities")?.[1]).toEqual([
+      "插件",
+      "技能",
+      "智能体模板",
+      "连接器模板",
+      "模型",
+      "看板 · acme",
+      "看板 · beta",
+    ]);
+    expect(groups.map(([id]) => id)).toEqual(["operations", "access", "capabilities", "settings"]);
+  });
+
+  it("the template items stay current on their pages' other tab and details", () => {
+    const items = ADMIN_PAGES.map((p) => ({ ...p }));
+    expect(activeAdminOf("/admin/agents", items)).toBe("agents");
+    expect(activeAdminOf("/admin/agents/templates/a1", items)).toBe("agents");
+    expect(activeAdminOf("/admin/connectors/c1", items)).toBe("connectors");
+    expect(activeAdminOf("/admin/plugins/extensions/x", items)).toBe("plugins");
+    expect(activeAdminOf("/admin", items)).toBe("overview");
   });
 });
 
@@ -303,7 +384,7 @@ describe("the compact drawer's navigation (useDrawerNav, mobile touch plan Task 
 describe("admin context counts", () => {
   it("收件箱 and 插件 carry their counts; a zero or unknown count shows none", () => {
     function Admin() {
-      const items = useAdminItems({ inbox: 3, plugins: 0 });
+      const items = useAdminGroups({ inbox: 3, plugins: 0 }).flatMap((g) => g.items);
       return (
         <pre data-testid="admin">
           {JSON.stringify(items.filter((i) => i.count !== undefined).map((i) => [i.id, i.count]))}

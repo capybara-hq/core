@@ -709,7 +709,7 @@ describe("/settings/models: model services", () => {
     const services = await screen.findByRole("list", { name: en.models.org.providers.title });
     expect(
       within(services).getByRole("link", { name: en.extensions.openAdmin }).getAttribute("href"),
-    ).toBe("/admin/extensions/anthropic");
+    ).toBe("/admin/plugins/extensions/anthropic");
     expect(within(services).queryByRole("link", { name: "Anthropic models" })).toBeNull();
   });
 

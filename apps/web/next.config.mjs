@@ -80,6 +80,26 @@ const nextConfig = {
     // keeps its hash and the Plugins page goes on to that extension's tab.
     { source: "/extensions", destination: "/plugins", permanent: true },
     { source: "/:locale(zh|en)/extensions", destination: "/:locale/plugins", permanent: true },
+    // The admin console's Extensions pages became the Extension tab of the super admin's Plugins
+    // surface (org usability spec): the list moves to Plugins and an extension's page to its
+    // Plugins-family page, which goes on to its plugin's Extension tab when it has one. The query
+    // passes through.
+    { source: "/admin/extensions", destination: "/admin/plugins", permanent: true },
+    {
+      source: "/admin/extensions/:name",
+      destination: "/admin/plugins/extensions/:name",
+      permanent: true,
+    },
+    {
+      source: "/:locale(zh|en)/admin/extensions",
+      destination: "/:locale/admin/plugins",
+      permanent: true,
+    },
+    {
+      source: "/:locale(zh|en)/admin/extensions/:name",
+      destination: "/:locale/admin/plugins/extensions/:name",
+      permanent: true,
+    },
     // Personal settings moved from /settings/* to /account/* (old links, bookmarks, return URLs)
     ...["connections", "grants", "identities"].flatMap((page) => [
       { source: `/settings/${page}`, destination: `/account/${page}`, permanent: true },

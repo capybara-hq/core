@@ -13,6 +13,7 @@ import {
   ObjectMark,
   Stack,
   Text,
+  TextLink,
   useToast,
   versionLabel,
 } from "@capybara-hq/design";
@@ -23,6 +24,7 @@ import { useComponentScopeText } from "../../../../../components/AdminComponents
 import { useApplyAppearance } from "../../../../../components/ApplyAppearance";
 import { ScopeBadge, useOrigin, useSourceLabel } from "../../../../../components/CatalogParts";
 import { ErrorFrame } from "../../../../../components/ErrorFrame";
+import { useLeaveGuard } from "../../../../../components/LeaveGuard";
 import { NoAccess } from "../../../../../components/NoAccess";
 import { PlatformUpdateDialog } from "../../../../../components/PlatformUpdateDialog";
 import {
@@ -40,6 +42,7 @@ import {
   LicenseFact,
   PluginContents,
 } from "../../../../../components/plugin-contents/PluginContents";
+import { PlatformExtensionTab } from "../../../../../components/plugins/PlatformExtensionTab";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { Link, useRouter } from "../../../../../i18n/navigation";
 import { ApiClientError } from "../../../../../lib/api";
@@ -63,7 +66,15 @@ import { COMPONENT_ROUTES, type PlatformComponent } from "../../../../../lib/com
 import { extensionLabel, labelLocale } from "../../../../../lib/extension-label";
 import { lockWhileRunning } from "../../../../../lib/header-actions";
 import {
+  ADMIN_PLUGIN_TABS,
+  type AdminPluginTab,
+  adminDeploymentExtensionHref,
+  adminExtensionHref,
+  parseAdminPluginTab,
+} from "../../../../../lib/plugin-surface";
+import {
   adminExtensionQuery,
+  adminExtensionsQuery,
   adminOrgsQuery,
   catalogItemQuery,
   catalogItemsQuery,
@@ -76,11 +87,12 @@ import { adminComponentsQuery } from "../../../../../lib/query/components";
 import { useAppMutation } from "../../../../../lib/query/mutation";
 import { usePageQuery } from "../../../../../lib/query/page-query";
 import { useAdmin } from "../../../../../lib/query/workspace";
+import { useUrlTab } from "../../../../../lib/url-tab";
 import { useErrorMessage } from "../../../../../lib/use-error-message";
 import NotFound from "../../../not-found";
 
-const TABS = ["components", "orgs", "versions"] as const;
-type Tab = (typeof TABS)[number];
+const TABS = ADMIN_PLUGIN_TABS;
+type Tab = AdminPluginTab;
 
 /** An org's upload whose first version waits for the super admin (no platform action yet). */
 
@@ -109,14 +121,28 @@ type Tab = (typeof TABS)[number];
  * prefetched the reads on a first load): the item (a 404 is the not-found state); the marketplaces,
  * the catalog and the orgs are sections.
  */
-export default function PluginDetailGate({ itemId }: { itemId: string }) {
+export default function PluginDetailGate({
+  itemId,
+  tab = "components",
+}: {
+  itemId: string;
+  tab?: AdminPluginTab;
+}) {
   const gate = useAdmin();
   if (gate.kind === "pending") return null;
   if (gate.kind === "noAccess") return <NoAccess need={gate.need} />;
-  return <PluginDetailRead itemId={itemId} orgId={gate.me.currentOrgId} />;
+  return <PluginDetailRead itemId={itemId} orgId={gate.me.currentOrgId} initialTab={tab} />;
 }
 
-function PluginDetailRead({ itemId, orgId }: { itemId: string; orgId: string | null }) {
+function PluginDetailRead({
+  itemId,
+  orgId,
+  initialTab,
+}: {
+  itemId: string;
+  orgId: string | null;
+  initialTab: Tab;
+}) {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
   const t = useTranslations("catalog.admin.detail");
@@ -132,22 +158,41 @@ function PluginDetailRead({ itemId, orgId }: { itemId: string; orgId: string | n
         }}
         tabs={{
           label: t("tabsLabel"),
-          items: TABS.map((x) => ({ id: x, label: t(`tabs.${x}`) })),
-          value: "components",
+          items: TABS.filter((x) => x !== "extension" || initialTab === "extension").map((x) => ({
+            id: x,
+            label: t(`tabs.${x}`),
+          })),
+          value: initialTab,
           onChange: () => {},
         }}
-        // The facts (the description over a KeyValue of nine), then the contents' sections
+        // The facts (the description over a KeyValue of nine), then the tab: the contents'
+        // sections, or the Extension tab's switch section and its facts
         loading={{
           facts: { rows: 9, keyWidth: "10ch", lead: true },
-          content: [{ kind: "list" }, { kind: "list" }],
+          content:
+            initialTab === "extension" ? EXTENSION_TAB_SHAPE : [{ kind: "list" }, { kind: "list" }],
         }}
       />
     );
   }
-  return <PluginDetail detail={read.data} orgId={orgId} />;
+  return <PluginDetail detail={read.data} orgId={orgId} initialTab={initialTab} />;
 }
 
-function PluginDetail({ detail, orgId }: { detail: CatalogItemDetail; orgId: string | null }) {
+/** The Extension tab's loading shape: its switch section, then its facts. */
+const EXTENSION_TAB_SHAPE = [
+  { kind: "card" as const, card: { field: { control: "switch" as const } } },
+  { kind: "key-value" as const, rows: 5 },
+];
+
+function PluginDetail({
+  detail,
+  orgId,
+  initialTab,
+}: {
+  detail: CatalogItemDetail;
+  orgId: string | null;
+  initialTab: Tab;
+}) {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
   const t = useTranslations("catalog.admin");
@@ -168,7 +213,25 @@ function PluginDetail({ detail, orgId }: { detail: CatalogItemDetail; orgId: str
   const catalog =
     useQuery({ ...cq, retryOnMount: retryOnMountOf(cq.queryKey) }).data?.items ?? null;
   const sourceLabel = useSourceLabel(marketplaces ?? []);
-  const [tab, setTab] = useState<Tab>("components");
+  const [tab, setTab] = useUrlTab<Tab>(initialTab, parseAdminPluginTab, "components");
+  // The deployment's extensions: the one this plugin is the canonical source of has the
+  // Extension tab; one it shares with other plugins links to its own page
+  const xq = adminExtensionsQuery();
+  const extensions = useQuery({ ...xq, retryOnMount: retryOnMountOf(xq.queryKey) });
+  const own = extensions.data?.extensions.find((e) => e.canonicalItemId === detail.item.id);
+  const shared =
+    own === undefined
+      ? extensions.data?.extensions.find(
+          (e) =>
+            (e.canonicalItemId ?? null) === null &&
+            (e.sourceItemIds ?? []).includes(detail.item.id),
+        )
+      : undefined;
+  const active: Tab = tab === "extension" && own === undefined ? "components" : tab;
+  // `?tab=extension` while the extensions are on the way: the tab's shape, never another tab first
+  const waiting = tab === "extension" && extensions.data === undefined && !extensions.isError;
+  // Unsaved deployment configuration on the Extension tab: a tab switch or a link out asks first
+  const guard = useLeaveGuard();
   const [dialog, setDialog] = useState<"scope" | "disable" | null>(null);
   /** The version the platform update dialog moves to (更新到, or a 版本 row's move). */
   const [moveTo, setMoveTo] = useState<string | null>(null);
@@ -436,21 +499,42 @@ function PluginDetail({ detail, orgId }: { detail: CatalogItemDetail; orgId: str
         }
         tabs={{
           label: t("detail.tabsLabel"),
-          items: TABS.map((x) => ({
+          items: TABS.filter((x) => x !== "extension" || own !== undefined || waiting).map((x) => ({
             id: x,
             label: t(`detail.tabs.${x}`),
             ...(x === "components" && latest !== undefined
               ? { count: manifestCount(platformVersionOf(detail)?.manifest ?? latest.manifest) }
               : {}),
           })),
-          value: tab,
-          onChange: (x) => setTab(x as Tab),
+          value: waiting ? "extension" : active,
+          onChange: (x) => guard.attempt(() => setTab(parseAdminPluginTab(x))),
         }}
+        {...(waiting ? { loading: { content: EXTENSION_TAB_SHAPE } } : {})}
       >
         <Stack gap={16}>
-          {tab === "components" ? (
-            <ComponentsTab detail={detail} catalog={catalog} />
-          ) : tab === "orgs" ? (
+          {active === "extension" && own !== undefined && extensions.data !== undefined ? (
+            <PlatformExtensionTab
+              extension={own}
+              drainSeconds={extensions.data.drainSeconds}
+              orgId={orgId}
+              label={extensionLabel(own, labelLocale(locale))}
+              onDirty={guard.setDirty}
+            />
+          ) : active === "components" ? (
+            <>
+              {shared !== undefined && (
+                <Text variant="prose" tone="muted">
+                  {t("detail.sharedExtension", {
+                    name: extensionLabel(shared, labelLocale(locale)),
+                  })}{" "}
+                  <TextLink href={adminDeploymentExtensionHref(shared.name)}>
+                    {t("detail.openSharedExtension")}
+                  </TextLink>
+                </Text>
+              )}
+              <ComponentsTab detail={detail} catalog={catalog} />
+            </>
+          ) : active === "orgs" ? (
             <OrgsTab item={item} />
           ) : (
             <Versions
@@ -461,6 +545,7 @@ function PluginDetail({ detail, orgId }: { detail: CatalogItemDetail; orgId: str
           )}
         </Stack>
       </DetailPage>
+      {guard.dialog}
       {appearance.dialog}
       {dialog === "scope" && (
         <PluginScopeDialog item={item} orgId={orgId} onClose={() => setDialog(null)} />
@@ -492,7 +577,7 @@ function PluginDetail({ detail, orgId }: { detail: CatalogItemDetail; orgId: str
                     })}
                   </Text>
                   <Text>
-                    <Link href={`/admin/extensions/${encodeURIComponent(enabledExtension.name)}`}>
+                    <Link href={adminExtensionHref(enabledExtension)}>
                       {t("detail.deleteConfirm.openExtension")}
                     </Link>
                   </Text>

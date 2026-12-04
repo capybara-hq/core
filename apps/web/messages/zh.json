@@ -359,7 +359,7 @@
       "not_shareable": "所属组织没有把它设为可共享，不能展示或关联给其他组织。",
       "owner_required": "不能把所属组织从它自己的列表中移除。",
       "org_upload_code": "请移除扩展及其浏览器客户端代码后重新上传，或请超级管理员在平台导入该插件包。",
-      "extension_enabled": "这个插件的扩展仍在部署上启用：请先在扩展页停用它，再删除插件。",
+      "extension_enabled": "这个插件的扩展仍在部署上运行：请先在插件的扩展标签页停用它，再删除插件。",
       "item_removed": "这个插件已被删除。",
       "preview_stale": "删除这个插件的影响在预览之后发生了变化，请重新预览后再确认。",
       "not_owned": "只能共享本组织自己的技能和智能体模板。",
@@ -3682,7 +3682,8 @@
       "retry": "重试"
     },
     "appearanceTitle": "外观",
-    "forceDisableLabel": "仍然停用 {name}"
+    "forceDisableLabel": "仍然停用 {name}",
+    "capabilityFilter": "功能"
   },
   "identities": {
     "title": "已绑定账号",
@@ -4474,21 +4475,26 @@
   "admin": {
     "title": "概览",
     "nav": {
-      "group": "管理后台",
+      "groups": {
+        "operations": "运营",
+        "access": "账号与组织",
+        "capabilities": "功能",
+        "settings": "设置"
+      },
       "overview": "概览",
       "inbox": "收件箱",
       "audit": "审计日志",
       "accounts": "账号",
       "orgs": "组织",
       "settings": "部署设置",
-      "extensions": "扩展",
       "skills": "技能",
       "agents": "智能体",
+      "agentTemplates": "智能体模板",
       "connectors": "连接器",
+      "connectorTemplates": "连接器模板",
       "themes": "主题",
       "models": "模型",
-      "plugins": "插件",
-      "extensionPages": "扩展"
+      "plugins": "插件"
     },
     "overview": {
       "intro": "管理整个部署：账号、组织、扩展与部署设置。",
@@ -5312,27 +5318,7 @@
       }
     },
     "extensions": {
-      "title": "扩展",
-      "empty": "还没有扩展。",
-      "noResults": "没有符合筛选条件的扩展。",
-      "sensitive": "敏感",
       "required": "必需",
-      "columns": {
-        "name": "名称",
-        "version": "版本",
-        "source": "来源",
-        "status": "状态",
-        "sensitive": "敏感",
-        "replicas": "副本",
-        "capabilities": "能力",
-        "scope": "范围"
-      },
-      "filters": {
-        "status": "状态",
-        "source": "来源",
-        "allStatuses": "全部状态",
-        "allSources": "全部来源"
-      },
       "source": {
         "bootstrap": "预装",
         "config": "配置",
@@ -5344,15 +5330,13 @@
         "pending_approval": "待批准",
         "pending_config": "待配置",
         "pending_migration": "待迁移",
-        "converging": "收敛中",
+        "converging": "正在生效",
         "failed": "失败",
         "dependency": "依赖缺失",
         "conflict": "冲突",
         "runningOrgsConfigure": "运行中 · 组织需各自配置（{count}）"
       },
       "replicas": {
-        "consistent": "一致 {ok}/{n}",
-        "diverged": "不一致 {ok}/{n}",
         "none": "未上报"
       },
       "uiDropped": {
@@ -5367,17 +5351,7 @@
         "unsupportedVersion": "插槽版本不受支持"
       },
       "detail": {
-        "tabsLabel": "扩展详情",
-        "tabs": {
-          "overview": "概要",
-          "permissions": "权限",
-          "config": "配置"
-        },
-        "notFound": "扩展不存在或已卸载。",
         "fields": {
-          "id": "标识",
-          "source": "来源",
-          "version": "版本",
           "desired": "期望状态",
           "sha": "包"
         },
@@ -5400,23 +5374,19 @@
           "config": "部署配置缺失或不合法",
           "approval": "权限待批准",
           "migration": "另一个副本正在执行迁移",
-          "dependency": "依赖的扩展点没有可用的提供方",
-          "conflict": "它提供的扩展点只能有一个提供方，已由其他扩展提供",
+          "dependency": "它需要的功能没有可用的提供方",
+          "conflict": "它提供的功能只能有一个提供方，已由其他扩展提供",
           "sync_failed": "同步扩展包失败",
-          "sha_mismatch": "扩展包内容与记录的 sha256 不符",
+          "sha_mismatch": "扩展包内容与记录的校验值不符",
           "import_failed": "导入扩展模块失败",
-          "manifest_mismatch": "扩展模块与审阅过的清单不一致",
-          "setup_failed": "扩展初始化（setup）失败",
+          "manifest_mismatch": "扩展模块与审阅过的声明不一致",
+          "setup_failed": "扩展初始化失败",
           "migration_failed": "扩展迁移失败"
         },
-        "converging": "各副本正在收敛到期望状态，页面会自动刷新",
+        "converging": "各副本正在切换到新的状态，页面会自动刷新",
         "refresh": "刷新",
         "noReplicas": "还没有副本上报状态。",
-        "requiredNote": "必需插件 · 不能停用或卸载",
-        "configNote": "由启动配置声明 · 不能在这里停用、升级或卸载",
         "actions": {
-          "enable": "启用",
-          "disable": "停用",
           "upgrade": "升级",
           "uninstall": "卸载"
         },
@@ -5446,10 +5416,7 @@
         "packageError": "扩展包读不到：{error}",
         "replicaPending": "待处理",
         "sections": {
-          "config": "部署配置",
-          "status": "状态",
-          "replicas": "副本",
-          "permissions": "权限"
+          "config": "部署配置"
         },
         "rawDetail": "原始错误"
       },
@@ -5468,7 +5435,8 @@
           "auto": "自动批准",
           "web": "网页",
           "bootstrap": "预装（npm）"
-        }
+        },
+        "pendingShort": "等待确认权限"
       },
       "config": {
         "none": "这个扩展没有部署级配置",
@@ -5495,19 +5463,9 @@
       "callout": "{n} 个扩展需要处理：{names}",
       "calloutFix": "去处理",
       "calloutNoProvider": "没有正在运行的{point}扩展。",
-      "configure": "配置",
-      "settings": "设置",
-      "upgrade": "升级",
-      "meta": {
-        "points": "{n} 个扩展点",
-        "permissions": "{n} 项权限",
-        "orgs": "{n} 个组织启用"
-      },
       "loadFailed": "扩展没有加载出来。",
       "retry": "重试",
-      "importPlugin": "安装插件",
       "builtin": "内置",
-      "description": "插件里在部署上运行的代码。部署级配置、权限和运行状态在这里。",
       "wizard": {
         "choose": "选择 .tgz 文件",
         "drop": "松开即选择 .tgz 文件",
@@ -5565,6 +5523,34 @@
           "event": "事件",
           "api": "API 不支持",
           "budget": "已自动停用"
+        }
+      },
+      "tab": {
+        "status": {
+          "title": "部署状态",
+          "description": "控制平台是否运行此扩展：{capabilities}。",
+          "descriptionNone": "控制平台是否运行此扩展。",
+          "switchLabel": "在平台运行 {name}"
+        },
+        "state": "运行状态",
+        "locked": {
+          "builtin": "内置扩展：随部署提供，始终运行，不能停用或卸载。",
+          "required": "部署必需：在所有组织中始终运行，不能停用或卸载。",
+          "config": "在部署配置中声明：在部署的启动配置中启用或移除，这里不能停用、升级或卸载。"
+        },
+        "permissions": {
+          "title": "权限确认",
+          "description": "确认此版本请求的权限后，平台才会运行它。"
+        },
+        "config": {
+          "title": "部署配置",
+          "description": "这些配置是平台默认值；组织可以为可修改的字段保存自己的一份。"
+        },
+        "details": {
+          "source": "来源",
+          "replicas": "运行副本",
+          "replicasValue": "{ok} / {n}",
+          "replicasDiverged": "{ok} / {n}（不一致）"
         }
       }
     }
@@ -5722,6 +5708,7 @@
         "tabs": {
           "versions": "版本",
           "components": "组件",
+          "extension": "扩展",
           "orgs": "组织"
         },
         "deleted": "这个插件已删除，组织不再能看到它；已安装的组件不受影响。",
@@ -5741,10 +5728,10 @@
           "title": "删除插件 {name}",
           "hint": "组织将不再看到这个插件，已安装的组件不受影响。之后可以重新安装。",
           "confirm": "删除",
-          "extensionNote": "插件的扩展在平台上启用时不能删除：须先在扩展页停用它。删除后扩展仍保留在扩展页，可在那里卸载。",
-          "openExtension": "去扩展页停用"
+          "extensionNote": "插件的扩展在平台上运行时不能删除：须先在插件的扩展标签页停用它。删除后扩展仍列在插件页的「部署配置中的扩展」中，可在那里卸载。",
+          "openExtension": "去扩展标签页停用"
         },
-        "deleteExtensionEnabled": "请先在扩展页停用「{name}」，再删除插件。",
+        "deleteExtensionEnabled": "请先在扩展标签页停用「{name}」，再删除插件。",
         "deletedToast": "已删除「{name}」。",
         "versionColumns": {
           "version": "版本",
@@ -5791,7 +5778,9 @@
         "ownerValue": "{org}（新版本由该组织上传）",
         "uiComponents": "提供界面组件：{ids}。",
         "dependencyVersions": "平台上有 {versions}。",
-        "dependencyMissing": "平台上还没有这个插件。"
+        "dependencyMissing": "平台上还没有这个插件。",
+        "sharedExtension": "此插件提供的「{name}」扩展也由其他插件提供，它的部署状态和配置在单独的页面管理。",
+        "openSharedExtension": "打开扩展"
       },
       "review": {
         "title": "安装插件",
@@ -6194,6 +6183,18 @@
         "reason": "原因",
         "reasonHelp": "可选；申请人会看到。",
         "grantsTitle": "将授予的权限"
+      },
+      "deployment": {
+        "title": "部署配置中的扩展",
+        "description": "不属于单个插件的扩展：在部署配置中声明，或由多个插件提供。部署状态、权限和配置在各自的页面管理。",
+        "subtitle": "部署配置中的扩展",
+        "shared": "由 {n} 个插件提供",
+        "lockedLabel": "{name} 始终运行",
+        "locked": {
+          "builtin": "内置 · 始终运行",
+          "required": "部署必需 · 始终运行",
+          "config": "由部署配置管理"
+        }
       }
     },
     "org": {

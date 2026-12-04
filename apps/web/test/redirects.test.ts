@@ -77,12 +77,42 @@ describe("next.config redirects", () => {
       destination: "/:locale/plugins",
       permanent: true,
     });
-    // the admin console's extensions keep their own page; nothing else under /extensions moves
-    expect(redirects.filter((r) => r.source.includes("extensions"))).toHaveLength(2);
+    // nothing else of the workspace under /extensions moves (the admin console's are below)
+    expect(
+      redirects.filter((r) => r.source.includes("extensions") && !r.source.includes("admin")),
+    ).toHaveLength(2);
     // no page answers there any more: the redirect is the only answer
     const app = join(dirname(fileURLToPath(import.meta.url)), "../src/app/(app)");
     expect(existsSync(join(app, "extensions"))).toBe(false);
     expect(existsSync(join(app, "plugins/extensions/[name]/page.tsx"))).toBe(true);
+  });
+
+  it("the admin console's Extensions pages moved into the platform Plugins surface for good, query kept (308)", async () => {
+    const redirects = (await config.redirects()) as Redirect[];
+    const admin = redirects.filter((r) => r.source.includes("admin/extensions"));
+    expect(admin).toEqual([
+      { source: "/admin/extensions", destination: "/admin/plugins", permanent: true },
+      {
+        source: "/admin/extensions/:name",
+        destination: "/admin/plugins/extensions/:name",
+        permanent: true,
+      },
+      {
+        source: "/:locale(zh|en)/admin/extensions",
+        destination: "/:locale/admin/plugins",
+        permanent: true,
+      },
+      {
+        source: "/:locale(zh|en)/admin/extensions/:name",
+        destination: "/:locale/admin/plugins/extensions/:name",
+        permanent: true,
+      },
+    ]);
+    // no page answers there any more; an extension's page lives in the Plugins family and goes on
+    // to its plugin's Extension tab when it has one
+    const app = join(dirname(fileURLToPath(import.meta.url)), "../src/app/(app)");
+    expect(existsSync(join(app, "admin/extensions"))).toBe(false);
+    expect(existsSync(join(app, "admin/plugins/extensions/[name]/page.tsx"))).toBe(true);
   });
 
   it("keeps the connector install redirect", async () => {

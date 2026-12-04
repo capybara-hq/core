@@ -72,7 +72,7 @@ describe("the Extension tab: an unavailable extension shows its reason", () => {
       expect(within(status).getByText(m.unavailableNext.superAdmin)).toBeTruthy();
       expect(
         within(status).getByRole("link", { name: m.openAdmin }).getAttribute("href"),
-      ).toContain("/admin/extensions/keyed-ai");
+      ).toContain("/admin/plugins/extensions/keyed-ai");
       expect(within(status).getByRole("switch").hasAttribute("disabled")).toBe(true);
     },
   );

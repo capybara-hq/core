@@ -54,6 +54,7 @@ import {
 } from "../../../../../lib/catalog";
 import { capabilityOfPoint } from "../../../../../lib/extension-capabilities";
 import { extensionLabel, labelLocale } from "../../../../../lib/extension-label";
+import { adminDeploymentExtensionHref } from "../../../../../lib/plugin-surface";
 import {
   adminOrgsQuery,
   catalogItemsQuery,
@@ -805,7 +806,9 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
                     </Text>
                     <Text>
                       <Link
-                        href={`/admin/extensions/${encodeURIComponent(result.deploy.singleProvider.enabled.name)}`}
+                        href={adminDeploymentExtensionHref(
+                          result.deploy.singleProvider.enabled.name,
+                        )}
                       >
                         {t("openEnabled", {
                           name: extensionLabel(result.deploy.singleProvider.enabled, lang),

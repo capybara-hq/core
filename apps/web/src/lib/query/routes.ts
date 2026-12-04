@@ -1,11 +1,5 @@
 import type { QueryClient, UseQueryOptions } from "@tanstack/react-query";
-import {
-  type AdminExtension,
-  adminExtensionCountNames,
-  EXTENSION_ORG_COUNT_PAGE_SIZE,
-  filterAdminExtensions,
-  sortedAdminExtensions,
-} from "../admin-extensions";
+import type { AdminExtension } from "../admin-extensions";
 import { connectorStatusOf } from "../admin-items";
 import { type Agent, type AgentTemplateView, setupReady } from "../agents";
 import type { ApiClientError } from "../api";
@@ -35,7 +29,7 @@ import type { Conversation } from "../conversations";
 import { codeParam, defaultDeviceOrg } from "../device-sign-in";
 import { chosenDeviceId, type DeviceList } from "../devices";
 import type { EvalSetDetail } from "../evals";
-import { parseExtensionTab, pointsOf } from "../extension-capabilities";
+import { pointsOf } from "../extension-capabilities";
 import { labelLocale } from "../extension-label";
 import type { OrgExtension } from "../extensions";
 import { filesUrlOf, libraryFilterOf } from "../files-url";
@@ -297,6 +291,44 @@ async function prefetchOverrides(qc: QueryClient, orgId: string, ext: OrgExtensi
  * Every `page.tsx` under `app/(app)` and `app/(auth)`, one entry each (a test walks the app dir).
  * Patterns are string literals: the query checks read them statically.
  */
+/**
+ * What the platform Extension tab reads besides the extensions and the configuration: the
+ * extension's org counts (its running state), the login methods for an identity source, its
+ * platform setup guides with each guide's cached check states, and for client code the settings
+ * (whether it is stopped) and the orgs its reports name.
+ */
+async function prefetchPlatformExtensionTab(
+  qc: QueryClient,
+  ext: AdminExtension,
+  locale: string,
+): Promise<void> {
+  const name = ext.name;
+  const guidesQuery = deploymentGuidesQuery(name, labelLocale(locale));
+  await Promise.all([
+    qc.prefetchQuery({ ...adminExtensionOrgCountsQuery([name]), retry: false }),
+    ...(pointsOf(ext.permissions).includes("identity-source")
+      ? [qc.prefetchQuery({ ...loginSourcesQuery(), retry: false })]
+      : []),
+    qc
+      .prefetchQuery({ ...guidesQuery, retry: false })
+      .then(() =>
+        Promise.all(
+          (qc.getQueryData<{ id: string }[]>(guidesQuery.queryKey) ?? []).map((g) =>
+            qc.prefetchQuery({ ...deploymentCheckStatesQuery(name, g.id), retry: false }),
+          ),
+        ),
+      ),
+    ...(ext.client == null
+      ? []
+      : [
+          qc.prefetchQuery({ ...deploymentSettingsQuery(), retry: false }),
+          ...((ext.clientReports ?? []).some((r) => r.orgId !== null)
+            ? [qc.prefetchQuery({ ...adminOrgsQuery(), retry: false })]
+            : []),
+        ]),
+  ]);
+}
+
 const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/account/connections",
@@ -409,66 +441,6 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     pattern: "/admin/erasure-requests/[workId]",
     queries: ({ me, params }) =>
       superAdmin(me) && params.workId !== undefined ? [q(erasureRequestQuery(params.workId))] : [],
-  },
-  {
-    pattern: "/admin/extensions",
-    queries: ({ me }) => (superAdmin(me) ? [q(adminExtensionsQuery())] : []),
-    // biome-ignore lint/suspicious/noThenProperty: dependent route prefetch
-    then: async ({ me, locale, search }, qc) => {
-      if (!superAdmin(me)) return;
-      const list = qc.getQueryData<{ extensions: AdminExtension[] }>(
-        adminExtensionsQuery().queryKey,
-      );
-      if (!list) return;
-      const rows = filterAdminExtensions(
-        sortedAdminExtensions(list.extensions, locale),
-        parseExtensionTab(search.get("tab") ?? undefined),
-        locale,
-        "",
-      );
-      const names = adminExtensionCountNames(rows.slice(0, EXTENSION_ORG_COUNT_PAGE_SIZE));
-      if (names.length > 0)
-        await qc.prefetchQuery({ ...adminExtensionOrgCountsQuery(names), retry: false });
-    },
-  },
-  {
-    pattern: "/admin/extensions/[name]",
-    // The list (the extension is found in it) and its deployment config (the Config tab); for an
-    // extension in the list, the login methods when it is an identity source (its sign-in section),
-    // its platform setup guides (the Config tab) and each guide's cached check states; for an
-    // extension with client code, the settings too (the client code section says whether it is
-    // stopped), and the orgs when its reports name any (each report row shows the org's name).
-    queries: ({ me, params }) =>
-      superAdmin(me) && params.name !== undefined
-        ? [q(adminExtensionsQuery()), q(extensionConfigQuery(params.name))]
-        : [],
-    // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
-    then: async ({ me, params, locale }, qc) => {
-      if (!superAdmin(me) || params.name === undefined) return;
-      const name = params.name;
-      const list = qc.getQueryData<{ extensions: AdminExtension[] }>(
-        adminExtensionsQuery().queryKey,
-      );
-      const ext = list?.extensions.find((e) => e.name === name);
-      if (ext === undefined) return;
-      // an identity source: the login methods (its sign-in section on the Config tab)
-      if (pointsOf(ext.permissions).includes("identity-source"))
-        await qc.prefetchQuery({ ...loginSourcesQuery(), retry: false });
-      const guidesQuery = deploymentGuidesQuery(name, labelLocale(locale));
-      await qc.prefetchQuery({ ...guidesQuery, retry: false });
-      await Promise.all(
-        (qc.getQueryData<{ id: string }[]>(guidesQuery.queryKey) ?? []).map((g) =>
-          qc.prefetchQuery({ ...deploymentCheckStatesQuery(name, g.id), retry: false }),
-        ),
-      );
-      if (ext.client == null) return;
-      await Promise.all([
-        qc.prefetchQuery({ ...deploymentSettingsQuery(), retry: false }),
-        ...((ext.clientReports ?? []).some((r) => r.orgId !== null)
-          ? [qc.prefetchQuery({ ...adminOrgsQuery(), retry: false })]
-          : []),
-      ]);
-    },
   },
   {
     pattern: "/admin/p/[plugin]/[id]",
@@ -648,18 +620,44 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/admin/plugins",
-    // The items, the head's counts (pending plugins, requests), and the marketplaces and orgs
+    // The items, the head's counts (pending plugins, requests), the deployment's extensions (each
+    // plugin's extension state, the Deployment extensions block), and the marketplaces and orgs
     // that name the rows' sources and named scopes (sections).
     queries: ({ me }) =>
       superAdmin(me)
-        ? [q(catalogItemsQuery()), ...pluginsHead(), q(marketplacesQuery()), q(adminOrgsQuery())]
+        ? [
+            q(catalogItemsQuery()),
+            ...pluginsHead(),
+            q(adminExtensionsQuery()),
+            q(marketplacesQuery()),
+            q(adminOrgsQuery()),
+          ]
         : [],
+  },
+  {
+    pattern: "/admin/plugins/extensions/[name]",
+    // A deployment extension's page: the deployment's extensions (it is found in them) and its
+    // deployment configuration, then what its Extension tab shows.
+    queries: ({ me, params }) =>
+      superAdmin(me) && params.name !== undefined
+        ? [q(adminExtensionsQuery()), q(extensionConfigQuery(params.name))]
+        : [],
+    // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
+    then: async ({ me, params, locale }, qc) => {
+      if (!superAdmin(me) || params.name === undefined) return;
+      const name = params.name;
+      const ext = qc
+        .getQueryData<{ extensions: AdminExtension[] }>(adminExtensionsQuery().queryKey)
+        ?.extensions.find((e) => e.name === name);
+      if (ext !== undefined) await prefetchPlatformExtensionTab(qc, ext, locale);
+    },
   },
   {
     pattern: "/admin/plugins/[itemId]",
     // The item, the marketplaces (its source), the catalog (its dependencies, the head's count),
-    // the orgs (its named scope, the scope dialog) and the platform components (the contents'
-    // names, descriptions, scopes and links).
+    // the orgs (its named scope, the scope dialog), the platform components (the contents'
+    // names, descriptions, scopes and links) and the deployment's extensions (the Extension tab,
+    // the shared-extension link).
     queries: ({ me, params }) =>
       superAdmin(me) && params.itemId !== undefined
         ? [
@@ -670,8 +668,24 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
             q(adminComponentsQuery("skill")),
             q(adminComponentsQuery("connector_template")),
             q(adminComponentsQuery("agent_template")),
+            q(adminExtensionsQuery()),
           ]
         : [],
+    // `?tab=extension`: the configuration and the rest of the Extension tab of the plugin's own
+    // extension (the one whose canonical item it is)
+    // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
+    then: async ({ me, params, search, locale }, qc) => {
+      if (!superAdmin(me) || params.itemId === undefined) return;
+      if (search.get("tab") !== EXTENSION_TAB) return;
+      const ext = qc
+        .getQueryData<{ extensions: AdminExtension[] }>(adminExtensionsQuery().queryKey)
+        ?.extensions.find((e) => e.canonicalItemId === params.itemId);
+      if (ext === undefined) return;
+      await Promise.all([
+        qc.prefetchQuery({ ...extensionConfigQuery(ext.name), retry: false }),
+        prefetchPlatformExtensionTab(qc, ext, locale),
+      ]);
+    },
   },
   {
     pattern: "/admin/plugins/import",

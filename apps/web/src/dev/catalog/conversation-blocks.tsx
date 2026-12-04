@@ -267,7 +267,7 @@ function runRowBlocks(): ReactNode {
             detail: "401 Unauthorized: Authentication Fails, Your api key is invalid",
           }}
           onRetry={noop}
-          links={[{ label: "去配置模型服务", href: "/admin/extensions" }, RUN_TRAJECTORY]}
+          links={[{ label: "去配置模型服务", href: "/admin/models" }, RUN_TRAJECTORY]}
         />
       </Block>
       <Block id="run-row-warning">

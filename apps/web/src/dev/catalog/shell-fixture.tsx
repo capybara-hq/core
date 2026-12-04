@@ -108,7 +108,10 @@ export function sidebarProps(o: SidebarFixture, href: (id: string) => string): S
         ? {
             kind: "admin",
             back: { href: href("new"), slug: ORG_SWITCHER_FIXTURE.slug },
-            items: ADMIN_NAV_FIXTURE.map((n) => ({ ...n, href: href(n.id) })),
+            groups: ADMIN_NAV_FIXTURE.map((g) => ({
+              ...g,
+              items: g.items.map((n) => ({ ...n, href: href(n.id) })),
+            })),
           }
         : {
             kind: "work",

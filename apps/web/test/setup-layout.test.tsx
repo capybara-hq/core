@@ -129,11 +129,11 @@ describe("setup layout scope", () => {
   });
 
   it("/admin keeps the admin console context while not ready", () => {
-    resetNavigation("/admin/extensions");
+    resetNavigation("/admin/plugins");
     renderFrame();
     expect(screen.getByText("page body")).toBeTruthy();
     const nav = screen.getByRole("navigation", { name: "主导航" });
-    expect(within(nav).getByRole("link", { name: zh.admin.nav.extensions })).toBeTruthy();
+    expect(within(nav).getByRole("link", { name: zh.admin.nav.plugins })).toBeTruthy();
     expect(setupPage()).toBeNull();
   });
 
@@ -647,7 +647,7 @@ describe("the checklist by role", () => {
     expect(router.refresh).toHaveBeenCalledTimes(2);
     cleanup();
     // the admin console while not ready, and a ready shell: navigations do not refresh
-    resetNavigation("/admin/extensions");
+    resetNavigation("/admin/plugins");
     const admin = renderFrame();
     go("/admin/accounts");
     admin.update(shellOf(ME, { readiness: NOT_READY }));

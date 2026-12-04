@@ -126,6 +126,7 @@ function adminRoutes(
     "GET /api/v1/admin/marketplaces": () => json(200, { items: [] }),
     "GET /api/v1/admin/catalog/items": () => json(200, { items: [item()], nextOffset: null }),
     "GET /api/v1/admin/orgs": () => json(200, { orgs: [] }),
+    "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
     "GET /api/v1/admin/components?kind=skill": () => json(200, { components: [] }),
     "GET /api/v1/admin/components?kind=connector_template": () => json(200, { components: [] }),
     "GET /api/v1/admin/components?kind=agent_template": () => json(200, { components: [] }),

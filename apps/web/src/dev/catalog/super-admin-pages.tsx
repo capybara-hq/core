@@ -5,15 +5,33 @@ import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import AdminAgentTemplateView from "../../app/(app)/admin/agents/templates/[id]/view";
 import AdminAgentTemplatesView from "../../app/(app)/admin/agents/templates/view";
+import AdminPluginDetailView from "../../app/(app)/admin/plugins/[itemId]/view";
+import AdminDeploymentExtensionView from "../../app/(app)/admin/plugins/extensions/[name]/view";
+import AdminPluginsView from "../../app/(app)/admin/plugins/view";
 import AdminSettingsView from "../../app/(app)/admin/settings/view";
 import { ADMIN_PAGES as NAV } from "../../components/admin-nav";
 import { pathLevel } from "../../components/shell/levels";
 import { type Session, SessionContext } from "../../components/shell/session";
 import type { AdminOrg, DeploymentSettings } from "../../lib/admin";
+import type { AdminExtension, DeploymentConfigView } from "../../lib/admin-extensions";
+import type { CatalogItem, CatalogItemDetail } from "../../lib/catalog";
 import type { ComponentVersion, PlatformComponent } from "../../lib/components";
 import type { LoginSource } from "../../lib/login-sources";
-import { adminOrgsQuery, deploymentSettingsQuery, loginSourcesQuery } from "../../lib/query/admin";
+import {
+  adminExtensionOrgCountsQuery,
+  adminExtensionsQuery,
+  adminOrgsQuery,
+  catalogItemQuery,
+  catalogItemsQuery,
+  deploymentRequestsQuery,
+  deploymentSettingsQuery,
+  extensionConfigQuery,
+  loginSourcesQuery,
+  marketplacesQuery,
+  pendingPluginsQuery,
+} from "../../lib/query/admin";
 import { adminComponentsQuery, componentVersionsQuery } from "../../lib/query/components";
+import { deploymentGuidesQuery } from "../../lib/query/setup";
 import { meQuery } from "../../lib/query/shell";
 import { OFF_RETENTION } from "../../lib/retention";
 import type { Me } from "../../lib/session";
@@ -23,8 +41,10 @@ import type { SuperAdminPage } from "./routes";
 import { sidebarProps } from "./shell-fixture";
 
 /**
- * `/dev/ui/pages/platform-<page>`: three super admin pages (a list of agent templates with the
- * owner scope chips, one template's detail, the deployment settings form) drawn from a seeded
+ * `/dev/ui/pages/platform-<page>`: super admin pages (a list of agent templates with the owner
+ * scope chips, one template's detail, the deployment settings form, and the Plugins surface: the
+ * installed list with its Deployment extensions, a plugin's Extension tab and a deployment
+ * extension's page, org usability spec layout A) drawn from a seeded
  * query cache in the admin console's shell, for the sizing audit of the responsive matrix
  * (`visual/responsive.spec.ts`). The console is desktop-only on touch, so the matrix draws them
  * with a fine pointer at every width.
@@ -130,6 +150,216 @@ const LOGIN_SOURCES: LoginSource[] = [
   },
 ];
 
+/** A catalog item of the Plugins list (the org usability mockup's super admin captures). */
+const plugin = (
+  id: string,
+  name: string,
+  displayName: string,
+  over: Partial<CatalogItem> = {},
+): CatalogItem =>
+  ({
+    id,
+    name,
+    publisher: "Capybara",
+    displayName: { zh: displayName, en: displayName },
+    description: "",
+    scope: "optional",
+    scopeOrgs: [],
+    builtin: false,
+    disabled: false,
+    shownToOthers: true,
+    enabledOrgs: 1,
+    pending: false,
+    permissionsHash: null,
+    latestVersion: "1.2.0",
+    versions: ["1.2.0"],
+    installs: 1,
+    source: "marketplace",
+    marketplaceId: "official",
+    latestMarketplaceVersion: "1.2.0",
+    newerInMarketplace: false,
+    contentChanged: false,
+    componentCounts: { extension: 1, skills: 0, connectorTemplates: 0, agentTemplates: 0 },
+    sourceFormat: "capybara",
+    updatedAt: RECENT,
+    ...over,
+  }) as unknown as CatalogItem;
+
+const MODEL_ITEM = "item-polaris";
+const PLUGINS: CatalogItem[] = [
+  plugin("item-skills", "skills-core", "基础技能", {
+    builtin: true,
+    scope: "all",
+    componentCounts: {
+      extension: 0,
+      skills: 6,
+      connectorTemplates: 0,
+      agentTemplates: 0,
+      themes: 0,
+    },
+  }),
+  plugin(MODEL_ITEM, "polaris-models", "北辰模型"),
+  plugin("item-notes", "workspace-notes", "工作区笔记", { enabledOrgs: 0 }),
+  plugin("item-archive", "archive-store", "归档存储"),
+];
+
+/** A deployment extension (the Extension tab's subject). */
+const extension = (name: string, label: string, over: Partial<AdminExtension>): AdminExtension =>
+  ({
+    name,
+    displayName: { zh: label, en: label },
+    icon: null,
+    version: "1.2.0",
+    source: "install",
+    installSource: "catalog",
+    required: false,
+    canonicalItemId: null,
+    sourceItemIds: [],
+    sha256: "a".repeat(64),
+    status: "enabled",
+    desired: { version: "1.2.0", sha256: "a".repeat(64), state: "enabled" },
+    replicas: [
+      {
+        replicaId: "api-1",
+        version: "1.2.0",
+        state: "loaded",
+        reason: null,
+        detail: null,
+        heartbeatAt: RECENT,
+      },
+      {
+        replicaId: "api-2",
+        version: "1.2.0",
+        state: "loaded",
+        reason: null,
+        detail: null,
+        heartbeatAt: RECENT,
+      },
+    ],
+    permissions: [
+      {
+        category: "provides",
+        sensitive: false,
+        items: ["model-provider@2"],
+        entries: [{ value: "model-provider@2", sensitive: false }],
+      },
+      {
+        category: "network",
+        sensitive: false,
+        items: ["models.example.com"],
+        entries: [{ value: "models.example.com", sensitive: false }],
+      },
+    ],
+    added: [],
+    addedItems: [],
+    removed: [],
+    reviewHash: "0123456789abcdef",
+    sensitive: false,
+    warnings: [],
+    snapshot: { version: "1.2.0", approvedAt: T, approvedBy: "a1", source: "web" },
+    configurable: true,
+    configValid: true,
+    removable: true,
+    uiDropped: [],
+    client: null,
+    clientReports: [],
+    ...over,
+  }) as AdminExtension;
+
+const MODEL_EXT = "polaris-models";
+const DIRECTORY_EXT = "directory-login";
+const EXTENSIONS: AdminExtension[] = [
+  extension(MODEL_EXT, "北辰模型", { canonicalItemId: MODEL_ITEM, sourceItemIds: [MODEL_ITEM] }),
+  extension("archive-store", "归档存储", {
+    canonicalItemId: "item-archive",
+    sourceItemIds: ["item-archive"],
+    status: "failed",
+    replicas: [
+      {
+        replicaId: "api-1",
+        version: "1.2.0",
+        state: "failed",
+        reason: "setup_failed",
+        detail: "bucket not found",
+        heartbeatAt: RECENT,
+      },
+    ],
+  }),
+  extension(DIRECTORY_EXT, "目录登录", {
+    source: "config",
+    installSource: null,
+    removable: false,
+    permissions: [
+      {
+        category: "provides",
+        sensitive: false,
+        items: ["identity-source@1"],
+        entries: [{ value: "identity-source@1", sensitive: false }],
+      },
+    ],
+  }),
+];
+
+const config = (plugin: string): DeploymentConfigView => ({
+  plugin,
+  version: "1.2.0",
+  configurable: true,
+  schema: {
+    type: "object",
+    properties: { baseUrl: { type: "string", title: "服务地址", format: "uri" } },
+  },
+  fields: [
+    {
+      path: "baseUrl",
+      secret: false,
+      hot: true,
+      source: "db",
+      readonly: false,
+      value: "https://models.example.com",
+      level: "platform",
+    },
+  ],
+  valid: true,
+  validated: true,
+  issues: [],
+});
+
+const MODEL_DETAIL = {
+  item: { ...PLUGINS[1], packageName: "@capybara-hq/plugin-polaris-models", deletedAt: null },
+  versions: [
+    {
+      version: "1.2.0",
+      source: "marketplace",
+      sourceRef: "official",
+      integrity: null,
+      contentDigest: null,
+      sourceDetail: null,
+      manifest: {
+        name: "polaris-models",
+        version: "1.2.0",
+        publisher: "Capybara",
+        description: "",
+        extension: {
+          entry: "dist/index.js",
+          manifest: {
+            name: MODEL_EXT,
+            version: "1.2.0",
+            sdk: "^0.1.0",
+            provides: ["model-provider@2"],
+            requires: [],
+            optional: [],
+            permissions: { network: ["models.example.com"] },
+          },
+        },
+      },
+      size: 2048,
+      extensionSha256: "a".repeat(64),
+      importedAt: T,
+    },
+  ],
+  hasIcon: false,
+} as unknown as CatalogItemDetail;
+
 function seededSuper(): QueryClient {
   const qc = seeded();
   qc.setQueryData(meQuery().queryKey, SUPER_ME);
@@ -141,6 +371,23 @@ function seededSuper(): QueryClient {
   qc.setQueryData(adminOrgsQuery().queryKey, { orgs: ORGS });
   qc.setQueryData(deploymentSettingsQuery().queryKey, SETTINGS);
   qc.setQueryData(loginSourcesQuery().queryKey, { items: LOGIN_SOURCES });
+  // the Plugins surface: the installed plugins, the deployment's extensions, one plugin's detail
+  qc.setQueryData(catalogItemsQuery().queryKey, { items: PLUGINS, nextOffset: null });
+  qc.setQueryData(pendingPluginsQuery().queryKey, { items: [], nextOffset: null });
+  qc.setQueryData(deploymentRequestsQuery().queryKey, { requests: [] });
+  qc.setQueryData(marketplacesQuery().queryKey, { offline: false, items: [] });
+  qc.setQueryData(adminExtensionsQuery().queryKey, { extensions: EXTENSIONS, drainSeconds: 30 });
+  qc.setQueryData(catalogItemQuery(MODEL_ITEM).queryKey, MODEL_DETAIL);
+  qc.setQueryData(adminComponentsQuery("skill").queryKey, { components: [] });
+  qc.setQueryData(adminComponentsQuery("connector_template").queryKey, { components: [] });
+  for (const name of [MODEL_EXT, DIRECTORY_EXT]) {
+    qc.setQueryData(extensionConfigQuery(name).queryKey, config(name));
+    qc.setQueryData(adminExtensionOrgCountsQuery([name]).queryKey, {
+      counts: [{ name, enabledOrgs: 1 }],
+    });
+    for (const locale of ["zh", "en"] as const)
+      qc.setQueryData(deploymentGuidesQuery(name, locale).queryKey, []);
+  }
   return qc;
 }
 
@@ -149,6 +396,9 @@ const ROUTE: Record<SuperAdminPage, string> = {
   "agent-templates": "/admin/agents/templates",
   "agent-template": "/admin/agents/templates/tpl1",
   settings: "/admin/settings",
+  plugins: "/admin/plugins",
+  "plugin-extension": `/admin/plugins/${MODEL_ITEM}`,
+  "deployment-extension": `/admin/plugins/extensions/${DIRECTORY_EXT}`,
 };
 
 function Page({ page }: { page: SuperAdminPage }) {
@@ -159,6 +409,12 @@ function Page({ page }: { page: SuperAdminPage }) {
       return <AdminAgentTemplateView id={TEMPLATE_ID} />;
     case "settings":
       return <AdminSettingsView />;
+    case "plugins":
+      return <AdminPluginsView />;
+    case "plugin-extension":
+      return <AdminPluginDetailView itemId={MODEL_ITEM} tab="extension" />;
+    case "deployment-extension":
+      return <AdminDeploymentExtensionView name={DIRECTORY_EXT} />;
   }
 }
 
@@ -166,7 +422,16 @@ function Page({ page }: { page: SuperAdminPage }) {
 export function SuperAdminPageCatalog({ page }: { page: SuperAdminPage }) {
   const [client] = useState(seededSuper);
   const { onOpenCommands: _, ...sidebar } = sidebarProps(
-    { active: page === "settings" ? "settings" : "agents", context: "admin", level: "superAdmin" },
+    {
+      active:
+        page === "settings"
+          ? "settings"
+          : page === "agent-templates" || page === "agent-template"
+            ? "agents"
+            : "plugins",
+      context: "admin",
+      level: "superAdmin",
+    },
     (id) => NAV.find((p) => p.id === id)?.href ?? "#",
   );
   return (

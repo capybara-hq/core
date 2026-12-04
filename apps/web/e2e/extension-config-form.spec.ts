@@ -17,19 +17,21 @@ test("extension config form: the list shows the display name with the id as meta
 }) => {
   await signIn(page);
 
-  // 1. The list row reads the display name; the id stays visible as meta
-  await page.goto("/admin/extensions");
+  // 1. A config-declared extension is a row of the Plugins list's Deployment extensions: it reads
+  //    the display name, the id stays visible as meta
+  await page.goto("/admin/plugins");
   await expect(page.locator('[data-template="ListPage"]')).toBeVisible();
-  const row = page.getByRole("row").filter({ hasText: "表单样例" });
+  const row = page
+    .getByRole("table", { name: zh.catalog.admin.deployment.title })
+    .getByRole("row")
+    .filter({ hasText: "表单样例" });
   await expect(row).toHaveCount(1);
   await expect(row).toContainText("fake-config-form");
   await expect(row).toContainText(P.status.pending_config);
 
-  // 2. The detail page opens on the config tab (pending configuration); the row itself opens a
-  //    preview Sheet, so go to the page directly
-  await page.goto("/admin/extensions/fake-config-form");
+  // 2. Its own page in the Plugins family: the deployment status, then the configuration
+  await page.goto("/admin/plugins/extensions/fake-config-form");
   await expect(page.locator('[data-template="DetailPage"]')).toBeVisible();
-  await page.getByRole("tab", { name: P.detail.tabs.config }).click();
 
   // 3. 添加端点 opens the presets plus 空白; DeepSeek fills name, base URL and dialect
   const endpoints = page.getByRole("group", { name: "端点", exact: true });
@@ -63,7 +65,6 @@ test("extension config form: the list shows the display name with the id as meta
 
   // 6. After a reload the card is there, its key shows as set (never the value), the row kept
   await page.reload();
-  await page.getByRole("tab", { name: P.detail.tabs.config }).click();
   const saved = page
     .getByRole("group", { name: "端点", exact: true })
     .getByRole("group", { name: "deepseek", exact: true });

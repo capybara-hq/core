@@ -29,7 +29,7 @@ test("admin extensions: import the plugin tgz -> review (acknowledge sensitive i
   await signIn(page);
 
   // 1. Admin -> Plugins -> import a plugin package (uploads go through the plugin import page)
-  await page.goto("/admin/extensions");
+  await page.goto("/admin/plugins");
   await expect(page.locator('[data-template="ListPage"]')).toBeVisible();
   await page.goto("/admin/plugins/import");
   await expect(page.locator('[data-template="WizardPage"]')).toBeVisible();
@@ -58,13 +58,14 @@ test("admin extensions: import the plugin tgz -> review (acknowledge sensitive i
   // A successful confirm opens the plugin's page; wait for it before leaving
   await expect(page).toHaveURL(/\/admin\/plugins\/[0-9a-f-]{36}$/);
   const itemId = new URL(page.url()).pathname.split("/").at(-1) as string;
-  await page.goto("/admin/extensions/greeter");
+  // The plugin's Extension tab (its deployment status, then its deployment configuration)
+  await page.goto(`/admin/plugins/${itemId}?tab=extension`);
   await expect(page.locator('[data-template="DetailPage"]')).toBeVisible();
   // Replicas converge to enabled (the page re-reads while converging)
   await expect(page.getByText(P.status.enabled).first()).toBeVisible({ timeout: 60_000 });
 
-  // 4. 配置标签：greeting 是即时生效的字段，改成 bonjour；密钥 token 未设置、不回显
-  await page.getByRole("tab", { name: P.detail.tabs.config }).click();
+  // 4. The deployment configuration: greeting applies at once, set it to bonjour; the token
+  // secret is unset and never echoed
   const greeting = page.getByLabel("greeting", { exact: true });
   await expect(greeting).toHaveValue("hello");
   const token = page.getByLabel("token", { exact: true });
@@ -109,9 +110,11 @@ test("admin extensions: import the plugin tgz -> review (acknowledge sensitive i
   await expectToolStatus(page, "plugin__greeter__greet", "done");
   await expect(first.reply).toHaveText(/bonjour from greeter/);
 
-  // 6. 停用：确认框写明在途调用的等待时限；收敛后为已停用
-  await page.goto("/admin/extensions/greeter");
-  await page.getByRole("button", { name: P.detail.actions.disable }).click();
+  // 6. Turning the deployment switch off asks first with the drain time limit; then disabled
+  await page.goto(`/admin/plugins/${itemId}?tab=extension`);
+  await page
+    .getByRole("switch", { name: P.tab.status.switchLabel.replace("{name}", "greeter") })
+    .click();
   const dialog = page.getByRole("dialog");
   await expect(
     dialog.getByText(P.detail.drainHint.replace("{seconds}", "30"), { exact: true }),

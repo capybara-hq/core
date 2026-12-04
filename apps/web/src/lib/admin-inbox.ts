@@ -1,5 +1,6 @@
 import { apiFetch } from "./api";
 import type { CatalogItem, CatalogRequest, LocalizedName } from "./catalog";
+import { adminDeploymentExtensionHref } from "./plugin-surface";
 
 /**
  * An open failure of the plugin scope sync: its last attempt to turn the plugin on in the org, off,
@@ -115,7 +116,7 @@ export function platformInboxHref(item: PlatformInboxItem): string {
     case "extension_disabled":
       return `/admin/plugins/${encodeURIComponent(item.disabled.item.id)}`;
     case "push_auth_failed":
-      return `/admin/extensions/${encodeURIComponent(item.notice.detail.plugin)}`;
+      return adminDeploymentExtensionHref(item.notice.detail.plugin);
     case "ownership_transferred": {
       const ref = item.notice.detail.ref;
       const base =

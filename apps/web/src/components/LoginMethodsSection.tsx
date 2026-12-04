@@ -15,6 +15,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { labelLocale } from "../lib/extension-label";
 import { type LoginSource, reorderLoginSources } from "../lib/login-sources";
+import { adminDeploymentExtensionHref } from "../lib/plugin-surface";
 import { loginSourceChangeKeys, loginSourcesQuery } from "../lib/query/admin";
 import { retryOnMountOf } from "../lib/query/client";
 import { useAppMutation } from "../lib/query/mutation";
@@ -24,7 +25,7 @@ import { useErrorMessage } from "../lib/use-error-message";
 export const LOGIN_METHODS_LOADING = { fields: [{ control: "item-group" as const, options: 2 }] };
 const LOADING = LOGIN_METHODS_LOADING;
 
-const extensionHref = (plugin: string) => `/admin/extensions/${encodeURIComponent(plugin)}`;
+const extensionHref = adminDeploymentExtensionHref;
 
 /** `keys` with `key` moved to index `to`. */
 const movedTo = (keys: string[], key: string, to: number): string[] => {

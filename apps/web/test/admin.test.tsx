@@ -314,7 +314,7 @@ describe("/admin 概览（OverviewPage）", () => {
     const exts = box.getByRole("list", { name: o.groups.extensions });
     const crm = locale === "zh" ? "客户管理" : "CRM";
     expect(within(exts).getByRole("link", { name: crm }).getAttribute("href")).toBe(
-      "/admin/extensions/crm",
+      "/admin/plugins/extensions/crm",
     );
     const extRow = (name: string) => within(exts).getByText(name).closest("li") as HTMLElement;
     expect(within(extRow(crm)).getByText(o.reasons.missingConfig)).toBeTruthy();
@@ -323,7 +323,7 @@ describe("/admin 概览（OverviewPage）", () => {
     // a capped list ends with "+n", linking to the full list
     const more = fill(o.more, { n: 2 });
     expect(within(exts).getByRole("link", { name: more }).getAttribute("href")).toBe(
-      "/admin/extensions",
+      "/admin/plugins",
     );
     // plugin updates: the two versions
     const updates = box.getByRole("list", { name: o.groups.updates });
@@ -2167,6 +2167,7 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
     "GET /api/v1/admin/catalog/requests": () => json(200, { requests: [] }),
     "GET /api/v1/admin/marketplaces": () => json(200, { items: [], offline: false }),
     "GET /api/v1/admin/orgs": () => json(200, ORGS),
+    "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
     "GET /api/v1/admin/components?kind=skill": () => json(200, { components: [] }),
     "GET /api/v1/admin/components?kind=connector_template": () => json(200, { components: [] }),
     "GET /api/v1/admin/components?kind=agent_template": () => json(200, { components: [] }),
@@ -2177,12 +2178,16 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
       routes([item(), item({ id: NEW_ID, name: "acme-docs", shareable: true }), FIRST], [FIRST]),
     );
     await renderRouteWithCache("/admin/plugins", lastStubRoutes());
-    const list = await screen.findByRole("list", { name: P.title });
-    const row = (name: string) => within(list).getAllByText(name)[0]?.closest("li") as HTMLElement;
-    expect(within(row("acme-crm")).getByText(fill(P.chips.owner, { org: "Acme" }))).toBeTruthy();
-    expect(within(row("acme-crm")).getByText(P.chips.notShareable)).toBeTruthy();
-    expect(within(row("acme-docs")).queryByText(P.chips.notShareable)).toBeNull();
-    expect(within(row("acme-files")).getByText(fill(P.chips.owner, { org: "Beta" }))).toBeTruthy();
+    const list = await screen.findByRole("table", { name: P.title });
+    const row = (name: string) =>
+      within(list).getByText(name, { exact: true }).closest("tr") as HTMLElement;
+    // the availability cell: the owner org, and that its org does not share it
+    const has = (el: HTMLElement, text: string) =>
+      within(el).queryByText((c) => c.includes(text)) !== null;
+    expect(has(row("acme-crm"), fill(P.chips.owner, { org: "Acme" }))).toBe(true);
+    expect(has(row("acme-crm"), P.chips.notShareable)).toBe(true);
+    expect(has(row("acme-docs"), P.chips.notShareable)).toBe(false);
+    expect(has(row("acme-files"), fill(P.chips.owner, { org: "Beta" }))).toBe(true);
   });
 
   it("the scope cell of an `all` plugin says how many orgs turned it off", async () => {
@@ -2193,8 +2198,9 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
       ]),
     );
     await renderRouteWithCache("/admin/plugins", lastStubRoutes());
-    const list = await screen.findByRole("list", { name: P.title });
-    const row = (name: string) => within(list).getAllByText(name)[0]?.closest("li") as HTMLElement;
+    const list = await screen.findByRole("table", { name: P.title });
+    const row = (name: string) =>
+      within(list).getByText(name, { exact: true }).closest("tr") as HTMLElement;
     const has = (el: HTMLElement, text: string) =>
       within(el).queryByText((c) => c.includes(text)) !== null;
     expect(has(row("everywhere"), fill(en.catalog.admin.meta.allOff, { n: 2 }))).toBe(true);

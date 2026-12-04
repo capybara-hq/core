@@ -11,7 +11,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { clearExtensionConfig, putExtensionConfig } from "../lib/admin-extensions";
 import { ApiClientError, configIssues } from "../lib/api";
 import type { ConfigIssue } from "../lib/json-schema";
@@ -37,6 +37,12 @@ interface Options {
   onChanged(): void;
   /** Drawn in a Sheet: the org copies are a divided region of their own. */
   sheet?: boolean;
+}
+
+/** The page form's options: unsaved edits are reported (the page's leave guard). */
+interface PageOptions extends Options {
+  /** The form has unsaved edits; a stable function. */
+  onDirty?: (dirty: boolean) => void;
 }
 
 /** The deployment config's parts, for a page (stacked) or a Sheet (the save in its footer). */
@@ -284,10 +290,17 @@ export function useDeploymentConfig({
   };
 }
 
-/** The "Config" tab of an extension's page: the notice, the form, the save under it. */
-export function ExtensionDeploymentConfig(props: Options) {
+/**
+ * The deployment configuration on an extension's page (the platform Extension tab): the notice,
+ * the form, the save under it and the org copies.
+ */
+export function ExtensionDeploymentConfig({ onDirty, ...props }: PageOptions) {
   const t = useTranslations("admin.extensions.config");
   const parts = useDeploymentConfig(props);
+  const dirty = parts.dirty;
+  useEffect(() => onDirty?.(dirty), [dirty, onDirty]);
+  // leaving the tab takes its edits along: the page's guard has nothing left to hold
+  useEffect(() => () => onDirty?.(false), [onDirty]);
   if (parts.form === null) return <Text tone="muted">{t("none")}</Text>;
   return (
     <Stack gap={16}>

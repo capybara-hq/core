@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import type { AdminExtension } from "../lib/admin-extensions";
 import { extensionLabel, labelLocale } from "../lib/extension-label";
+import { adminDeploymentExtensionHref } from "../lib/plugin-surface";
 import { adminExtensionsQuery, extensionChangeKeys } from "../lib/query/admin";
 import { keys } from "../lib/query/keys";
 import { ExtensionStatusMark } from "./AdminExtensionParts";
@@ -58,7 +59,7 @@ export function ModelServiceSheet({
         .filter((x): x is string => x !== null)
         .join(" · ")}
       width={720}
-      openHref={`/admin/extensions/${encodeURIComponent(plugin.name)}`}
+      openHref={adminDeploymentExtensionHref(plugin.name)}
       dirty={config.dirty}
       {...(config.save !== null ? { footer: config.save } : {})}
     >

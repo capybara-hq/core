@@ -33,6 +33,7 @@ import {
   platformInboxTypeHref,
 } from "../../../../lib/admin-inbox";
 import { displayNameOf } from "../../../../lib/catalog";
+import { adminDeploymentExtensionHref } from "../../../../lib/plugin-surface";
 import {
   adminAttentionQuery,
   adminInboxQuery,
@@ -47,7 +48,7 @@ type T = ReturnType<typeof useTranslations<"admin.overview.attention">>;
 
 /** Where the "+n" row of a capped list leads: the page that lists them all. */
 const MORE_HREF: Record<Exclude<AttentionSource, "outbox" | "queue">, string> = {
-  extensions: "/admin/extensions",
+  extensions: "/admin/plugins",
   updates: "/admin/plugins",
   providers: "/admin/models",
 };
@@ -184,7 +185,7 @@ function AttentionGroups({
       mark: { text: displayNameOf(e, locale), image: e.icon },
       title: displayNameOf(e, locale),
       status: { label: reasonOf(e, t) },
-      href: `/admin/extensions/${encodeURIComponent(e.name)}`,
+      href: adminDeploymentExtensionHref(e.name),
     })),
     ...more("extensions"),
   ];
