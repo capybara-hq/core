@@ -1,10 +1,11 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,7 +25,7 @@ import {
   tryChangedFiles,
   verifySteps,
 } from "../src/verify.ts";
-import { runVerifyCli } from "../src/verify-cli.ts";
+import { runVerifyCli } from "../src/verify-run.ts";
 
 const basePlan: Plan = {
   reason: "test",
@@ -457,5 +458,23 @@ exec "${realGit}" "$@"
     if (base === undefined) expect(comments?.status).toBe("planned");
     else expect([base.status, comments?.status]).toEqual(["warn", "skip"]);
     expect(calls).not.toMatch(/^fetch/m);
+  });
+
+  it("runs when invoked directly via verify-cli.ts, including through a symlink", () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "cap-verify-entry-")));
+    try {
+      const link = join(dir, "verify-cli.ts");
+      symlinkSync(join(root, "tools/dev/src/verify-cli.ts"), link);
+      const r = spawnSync(process.execPath, [link, "--fast", "--plan-only", "--json"], {
+        cwd: root,
+        encoding: "utf8",
+      });
+      expect(r.status).toBe(0);
+      const report = JSON.parse(r.stdout) as Report;
+      expect(report.ok).toBe(true);
+      expect(report.checks.some((c) => c.id === "unit" && c.status === "planned")).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -37,14 +37,23 @@ export interface SourceFile {
   isTest: boolean;
 }
 
+export interface ListSourceFilesOptions {
+  /** Only include files matching this pattern (default: JS/TS source extensions). */
+  extensions?: RegExp;
+  /** Additional top-level directory names to skip alongside `dist`. */
+  skipTopDirs?: readonly string[];
+}
+
 /**
- * 递归列出目录下的源码文件。node_modules 与 packer 的临时目录 `.capybara-pack-*` 在任何深度都跳过；
- * dist 只在根目录跳过（构建产物），
- * test / tests / __tests__ 目录只在根目录算测试（标 isTest），更深处同名目录照常当源码扫描，
- * 否则 `src/test/impl.ts` 再 re-export 就能绕过全部检查。结果有序。
+ * Recursively lists source files under `dir`. Skips `node_modules` and temporary `.capybara-pack-*`
+ * directories at any depth, and skips `dist` (plus any `options.skipTopDirs`) at depth 0.
+ * `test` / `tests` / `__tests__` mark `isTest` only at depth 0 so deeper source directories with
+ * the same names are still checked. Results are sorted.
  */
-export function listSourceFiles(dir: string): SourceFile[] {
+export function listSourceFiles(dir: string, options?: ListSourceFilesOptions): SourceFile[] {
   if (!existsSync(dir)) return [];
+  const ext = options?.extensions ?? SOURCE_EXT;
+  const skipTop = options?.skipTopDirs ? new Set(options.skipTopDirs) : undefined;
   const out: SourceFile[] = [];
   const visit = (d: string, depth: number, inTestRoot: boolean) => {
     for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) =>
@@ -53,11 +62,11 @@ export function listSourceFiles(dir: string): SourceFile[] {
       const p = join(d, e.name);
       if (e.isDirectory()) {
         if (e.name === "node_modules") continue;
-        // packer 的临时目录（旧版本建在插件目录里，崩溃后可能残留）：里面是打包产物，不是插件源码
+        // Temporary packer directories left behind by older versions hold packed output, not source.
         if (e.name.startsWith(".capybara-pack-")) continue;
-        if (depth === 0 && e.name === "dist") continue;
+        if (depth === 0 && (e.name === "dist" || skipTop?.has(e.name))) continue;
         visit(p, depth + 1, inTestRoot || (depth === 0 && ROOT_TEST_DIRS.has(e.name)));
-      } else if (e.isFile() && SOURCE_EXT.test(e.name)) {
+      } else if (e.isFile() && ext.test(e.name)) {
         out.push({ file: p, isTest: inTestRoot || TEST_FILE.test(e.name) });
       }
     }
@@ -71,9 +80,9 @@ export interface ParsedFile {
   source: string;
   program: Node;
   comments: Comment[];
-  /** 偏移量 -> 1 基行号。 */
+  /** Byte/character offset to 1-based line number. */
   lineOf(offset: number): number;
-  /** 取 1 基行号的原文。 */
+  /** Original text of a 1-based line number. */
   lineText(line: number): string;
 }
 

@@ -33,7 +33,10 @@ const LOADERS: Record<Command, () => Promise<CommandRunner>> = {
 };
 
 const [command, ...args] = process.argv.slice(2);
-const load = command !== undefined && command in LOADERS ? LOADERS[command as Command] : undefined;
+const load =
+  command !== undefined && Object.hasOwn(LOADERS, command)
+    ? LOADERS[command as Command]
+    : undefined;
 if (command === "--help" || command === "-h" || command === "help") {
   console.log(CLI_USAGE);
 } else if (load === undefined) {
@@ -44,8 +47,8 @@ if (command === "--help" || command === "-h" || command === "help") {
 } else if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
   console.log(`usage: ${USAGE_BY_COMMAND[command as Command]}`);
 } else {
+  const run = await load();
   try {
-    const run = await load();
     process.exitCode = await run(args, process.cwd());
   } catch (e) {
     // parseArgs rejects unknown options and missing values.

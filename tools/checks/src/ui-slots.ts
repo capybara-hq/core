@@ -1,7 +1,14 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { UI_SLOTS, type UiSlotSpec } from "@capybara-hq/plugin-sdk";
-import { type Finding, isParseError, type Node, parseFile, walk } from "./source.js";
+import {
+  type Finding,
+  isParseError,
+  listSourceFiles,
+  type Node,
+  parseFile,
+  walk,
+} from "./source.js";
 
 export type { Finding };
 
@@ -149,24 +156,7 @@ function staleFindings(root: string): Finding[] {
 
 const SLOT_ELEMENT = "ExtensionSlot";
 const SLOT_NEEDLE = Buffer.from(SLOT_ELEMENT);
-
-/** Sorted `.tsx` files under `dir`, skipping `node_modules` and top-level `dev/`. */
-function listWebTsxFiles(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  const out: string[] = [];
-  const visit = (d: string, depth: number) => {
-    for (const e of readdirSync(d, { withFileTypes: true })) {
-      if (e.isDirectory()) {
-        if (e.name === "node_modules" || (depth === 0 && e.name === "dev")) continue;
-        visit(join(d, e.name), depth + 1);
-      } else if (e.isFile() && e.name.endsWith(".tsx")) {
-        out.push(join(d, e.name));
-      }
-    }
-  };
-  visit(dir, 0);
-  return out.sort();
-}
+const TSX_EXT = /\.tsx$/;
 
 interface Render {
   file: string;
@@ -181,7 +171,7 @@ interface Render {
 function collectRenders(root: string, out: Finding[]): Render[] {
   const webSrc = join(root, "apps/web/src");
   const renders: Render[] = [];
-  for (const file of listWebTsxFiles(webSrc)) {
+  for (const { file } of listSourceFiles(webSrc, { extensions: TSX_EXT, skipTopDirs: ["dev"] })) {
     const buf = readFileSync(file);
     if (!buf.includes(SLOT_NEEDLE)) continue;
     const p = parseFile(file, buf.toString("utf8"));
