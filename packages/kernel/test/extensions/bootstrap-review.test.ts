@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
@@ -13,6 +13,8 @@ import { ExtensionBlobs } from "../../src/extensions/blobs.js";
 import {
   BootstrapReviewError,
   BootstrapReviewService,
+  bootstrapPinInputs,
+  freshBootstrapReview,
 } from "../../src/extensions/bootstrap-review.js";
 import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
@@ -141,6 +143,17 @@ describe("bootstrap review and approve", () => {
       ["rv-alpha", "approvable", true],
       ["rv-beta", "approvable", false],
     ]);
+    // the release-time preseed (plan task 1.3f): the same hash, computed from the archives alone
+    const archives = new Map<string, Uint8Array>();
+    for (const f of await readdir(fx.dir)) {
+      const pin = fx.manifest.plugins.find((p) => f.startsWith(`${p.name}-`));
+      if (pin) archives.set(pin.name, new Uint8Array(await readFile(join(fx.dir, f))));
+    }
+    const pure = freshBootstrapReview(
+      await bootstrapPinInputs(fx.manifest, archives, 64 * 1024 * 1024),
+      r.host,
+    );
+    expect(pure.hash).toBe(r.hash);
     const [gate] = gateLogs(logs);
     expect(gate).toMatchObject({
       level: "warn",

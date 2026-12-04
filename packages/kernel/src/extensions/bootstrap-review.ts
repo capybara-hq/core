@@ -220,6 +220,99 @@ export function bootstrapRevisionDisplay(
   });
 }
 
+/** The batch inputs of the manifest's pins, from what was read of each (by name). */
+function pinInputs(
+  pins: readonly MergedBootstrapEntry[],
+  extra: ReadonlySet<string>,
+  read: ReadonlyMap<string, BootstrapArtifact>,
+  missingProblem: string,
+): BootstrapRevisionInput[] {
+  return pins.map((e) => ({
+    name: e.name,
+    version: e.version,
+    origin: extra.has(e.name) ? "extra" : "manifest",
+    required: e.required,
+    builtin: e.required || e.builtin === true,
+    scope: e.required || e.builtin === true ? "all" : (e.scope ?? "optional"),
+    sha512: integrityHex(e.integrity),
+    artifact: read.get(e.name) ?? { kind: "unavailable", problem: missingProblem },
+  }));
+}
+
+/**
+ * The batch inputs of a manifest's pins from their archives (by entry name), without a database:
+ * what a fresh deployment's review reads (plan task 1.3f, the release-time preseed). An archive
+ * whose sha512 is not its pin's is refused like a missing one.
+ */
+export async function bootstrapPinInputs(
+  manifest: MergedBootstrapManifest,
+  archives: ReadonlyMap<string, Uint8Array>,
+  maxBytes: number,
+): Promise<BootstrapRevisionInput[]> {
+  const read = new Map<string, BootstrapArtifact>();
+  for (const e of manifest.plugins) {
+    const bytes = archives.get(e.name);
+    if (!bytes) continue;
+    read.set(
+      e.name,
+      createHash("sha512").update(bytes).digest("hex") === integrityHex(e.integrity)
+        ? await classifyBootstrapArchive(e, bytes, maxBytes)
+        : { kind: "unavailable", problem: "the archive does not match its pinned sha512" },
+    );
+  }
+  return pinInputs(
+    manifest.plugins,
+    new Set(manifest.extra?.plugins),
+    read,
+    "the archive was not given",
+  );
+}
+
+/**
+ * The review of a fresh deployment (no grants, no previous approval), without a database: its
+ * hash is the one {@link BootstrapReviewService.review} computes for the same inputs and host on
+ * a deployment where no pinned plugin has a live grant on an earlier approved revision. The
+ * release publishes it as the quickstart's `bootstrap.approvedReviews` preseed (plan task 1.3f).
+ */
+export function freshBootstrapReview(
+  inputs: readonly BootstrapRevisionInput[],
+  host: HostIsolation,
+): BootstrapReview {
+  const entries: BootstrapReviewEntry[] = inputs.map((input) => {
+    const base = {
+      name: input.name,
+      version: input.version,
+      sha512: input.sha512,
+      origin: input.origin,
+      required: input.required,
+      builtin: input.builtin,
+      scope: input.scope,
+    };
+    const { artifact } = input;
+    if (artifact.kind === "declarative") return { ...base, status: "declarative" };
+    if (artifact.kind === "unavailable") {
+      return { ...base, status: "unavailable", problem: artifact.problem };
+    }
+    const display = bootstrapRevisionDisplay(
+      { ...input, artifact },
+      { host, authority: "operator", previous: undefined },
+    );
+    const status: BootstrapEntryStatus =
+      display.missingPurposes.length > 0
+        ? "missing_purposes"
+        : !display.execution.confirmable
+          ? "unconfirmable"
+          : "approvable";
+    return { ...base, status, display, reviewHash: revisionReviewHash(display) };
+  });
+  return {
+    hash: bootstrapBatchHash(host, entries),
+    host,
+    entries,
+    complete: entries.every((e) => e.status !== "unavailable"),
+  };
+}
+
 /** The batch hash: the ordered batch, each revision's identity and display hash, the host. */
 export function bootstrapBatchHash(
   host: HostIsolation,
@@ -402,19 +495,12 @@ export class BootstrapReviewService {
         }
       }
     }
-    const out: BootstrapRevisionInput[] = pins.map((e) => ({
-      name: e.name,
-      version: e.version,
-      origin: extra.has(e.name) ? "extra" : "manifest",
-      required: e.required,
-      builtin: e.required || e.builtin === true,
-      scope: e.required || e.builtin === true ? "all" : (e.scope ?? "optional"),
-      sha512: integrityHex(e.integrity),
-      artifact: read.get(e.name) ?? {
-        kind: "unavailable",
-        problem: `not in the package store or the bootstrap directory${o.network ? "" : " (run capybara bootstrap review)"}`,
-      },
-    }));
+    const out = pinInputs(
+      pins,
+      extra,
+      read,
+      `not in the package store or the bootstrap directory${o.network ? "" : " (run capybara bootstrap review)"}`,
+    );
     return [...out, ...declared];
   }
 
@@ -676,8 +762,8 @@ export class BootstrapReviewService {
           ...(done.skipped.length > 0 && { skipped: done.skipped }),
         });
         review = withGranted(review, done);
-      } else if (preseeded.length > 0 && pending()) {
-        // A preseed that matches nothing is never silent, optional pins included (plan task 1.3f)
+      } else if (preseeded.length > 0 && !preseeded.includes(review.hash)) {
+        // A preseed that matches nothing is never silent, whatever is pending (plan task 1.3f)
         this.log.warn(
           "bootstrap review: no hash in bootstrap.approvedReviews matches this deployment's review; the preseed is stale and nothing was approved from it",
           {
