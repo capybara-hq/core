@@ -393,10 +393,17 @@ describe("bootstrap git entries: root paths, parity and refusals", () => {
 describe("bootstrap --network", () => {
   let reg: FakeNpmRegistry;
   const prev = process.env.NPM_CONFIG_REGISTRY;
-  const tgz = new Uint8Array([1, 2, 3, 4]);
+  // a real package: an unreadable pinned tarball is a perm-review error of its own
+  let tgz: Uint8Array;
   beforeAll(async () => {
+    tgz = await packPackageTgz(
+      new Map([["skills/a/SKILL.md", new TextEncoder().encode("---\nname: a\n---\nbody\n")]]),
+    );
     reg = await startFakeNpmRegistry({
-      packages: [{ name: "@capybara-hq/plugin-x", version: "1.0.0", tgz }],
+      packages: [
+        { name: "@capybara-hq/plugin-x", version: "1.0.0", tgz },
+        { name: "@capybara-hq/plugin-junk", version: "1.0.0", tgz: new Uint8Array([1, 2, 3]) },
+      ],
     });
     process.env.NPM_CONFIG_REGISTRY = reg.url;
   });
@@ -420,6 +427,13 @@ describe("bootstrap --network", () => {
     ).toEqual([]);
     writeManifest([npm(sha(new Uint8Array([9])))]);
     const r = await syncBootstrapExtra({ root, file, write: false, network: true });
+    expect(r.findings.map((f) => f.rule)).toEqual(["bootstrap-extra-integrity"]);
+  });
+
+  it("never unpacks registry bytes that are not the pin", async () => {
+    writeManifest([{ ...npm(sha(tgz)), name: "junk", npm: "@capybara-hq/plugin-junk" }]);
+    const r = await syncBootstrapExtra({ root, file, write: false, network: true });
+    // not a tarball, but only the integrity mismatch is reported: the lint never read it
     expect(r.findings.map((f) => f.rule)).toEqual(["bootstrap-extra-integrity"]);
   });
 });

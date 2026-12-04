@@ -60,6 +60,7 @@
   "extensions/grant-epoch.test.ts",
   "extensions/isolated-authorization.test.ts",
   "extensions/revision-decisions.test.ts",
+  "extensions/revocation-leases.test.ts",
   "extensions/isolated-broker.test.ts",
   "extensions/isolated-child.test.ts",
   "extensions/isolated-postgres-gate.test.ts",
@@ -225,5 +226,8 @@
   "ui/builtin-display.test.ts",
   "ui/embed-token.test.ts",
   "ui/ui-stream.test.ts",
-  "background/stop-failure.test.ts"
+  "background/stop-failure.test.ts",
+  "extensions/execution-realm.test.ts",
+  "extensions/review-hash.test.ts",
+  "catalog/publisher-evidence.test.ts"
 ]

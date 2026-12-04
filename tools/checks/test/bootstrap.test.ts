@@ -254,6 +254,10 @@ describe("checkBootstrap --network (npm entries and the marketplace commit)", ()
   /** The client-code fixture, published as an npm package (a bootstrap plugin may not carry it). */
   const CLIENT_PKG = "@capybara-hq/plugin-fixture-bootstrap-client-code";
   let clientPin: string;
+  /** A pinned plugin asking for full access without a purpose (the manifest lint refuses it). */
+  const FULL_PKG = "@capybara-hq/plugin-fixture-bootstrap-full-access";
+  let fullPin: string;
+  let withFull: string;
   let withClient: string;
   let reg: FakeNpmRegistry;
   let git: FakeGitServer;
@@ -294,6 +298,15 @@ describe("checkBootstrap --network (npm entries and the marketplace commit)", ()
       await rm(clientWork, { recursive: true, force: true });
     }
     clientPin = sri(clientTgz);
+    const fullWork = await mkdtemp(join(tmpdir(), "check-bootstrap-net-"));
+    let fullTgz: Uint8Array;
+    try {
+      const r = await packPlugin(join(dir, "full-access/plugins/full-access"), fullWork);
+      fullTgz = new Uint8Array(await readFile(r.file));
+    } finally {
+      await rm(fullWork, { recursive: true, force: true });
+    }
+    fullPin = sri(fullTgz);
     const tampered = Uint8Array.from(tgz);
     tampered[tampered.length - 1] = (tampered[tampered.length - 1] ?? 0) ^ 1;
     reg = await startFakeNpmRegistry({
@@ -311,6 +324,7 @@ describe("checkBootstrap --network (npm entries and the marketplace commit)", ()
         // the pinned bytes, with matching metadata, served under a name they do not carry
         { name: "@capybara-hq/plugin-relabelled", version: "1.2.3", tgz },
         { name: CLIENT_PKG, version: "1.2.3", tgz: clientTgz },
+        { name: FULL_PKG, version: "1.2.3", tgz: fullTgz },
       ],
     });
     git = await startFakeGitServer();
@@ -320,6 +334,10 @@ describe("checkBootstrap --network (npm entries and the marketplace commit)", ()
     withClient = await git.commit(
       "plugins",
       marketplace([npmEntry("1.2.3", clientPin, "client-code", CLIENT_PKG)]),
+    );
+    withFull = await git.commit(
+      "plugins",
+      marketplace([npmEntry("1.2.3", fullPin, "full-access", FULL_PKG)]),
     );
     good = await git.commit(
       "plugins",
@@ -426,6 +444,18 @@ describe("checkBootstrap --network (npm entries and the marketplace commit)", ()
     expect(rules(f)).toEqual(["bootstrap-npm"]);
     expect(f[0]?.message).toBe(
       `relabelled: the tarball of @capybara-hq/plugin-relabelled@1.2.3 is labelled ${PKG}@1.2.3 in its package.json`,
+    );
+  });
+
+  it("runs the manifest lint on each pin (bootstrap-permissions)", async () => {
+    const f = await checkBootstrap(
+      await npmManifest(withFull, [{ name: "full-access", npm: FULL_PKG, integrity: fullPin }]),
+      dir,
+      { network: network() },
+    );
+    expect(rules(f)).toEqual(["bootstrap-permissions"]);
+    expect(f[0]?.message).toContain(
+      "permissions.deviceaccess.host:proxy asks for full access without a purpose",
     );
   });
 

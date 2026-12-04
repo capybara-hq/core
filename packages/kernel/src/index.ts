@@ -22,6 +22,14 @@ export {
   type ReadPluginPackageOptions,
   readPluginPackage,
 } from "./catalog/plugin-package.js";
+export {
+  classifyPublisherEvidence,
+  normalizePublisherIdentity,
+  type PublisherEvidence,
+  type PublisherEvidenceOutcome,
+  refClass,
+  samePublisher,
+} from "./catalog/provenance.js";
 export { gatewayReplicasKey } from "./channels/supervisor.js";
 export { envName, renderConfigDocs } from "./config/docs.js";
 export { envOverrides } from "./config/env.js";
@@ -143,6 +151,17 @@ export {
   type SecretEntry,
 } from "./extensions/deployment-config.js";
 export {
+  CONFIG_SCHEMA_UNSUPPORTED_KEY,
+  describeExecution,
+  type ExecutionDecision,
+  type ExecutionInput,
+  executionDecision,
+  fullAccessKeys,
+  HOST_NO_ISOLATION_KEY,
+  type HostIsolation,
+  type RealmPlacement,
+} from "./extensions/execution-realm.js";
+export {
   assertSecretsReachable,
   ExtensionHost,
   type ExtensionLoadPlan,
@@ -178,6 +197,10 @@ export {
   UPGRADE_WARN_THRESHOLD,
 } from "./extensions/instance.js";
 export {
+  deploymentConfigIsolatable,
+  isolatedDeploymentSchema,
+} from "./extensions/isolated/admission.js";
+export {
   ExtensionLifecycle,
   PLUGINS_RECONCILE_JOB,
   PLUGINS_RECONCILE_TOPIC,
@@ -203,6 +226,7 @@ export {
 } from "./extensions/package.js";
 export {
   blockingKeys,
+  buildPermissionSet,
   computePermissionSet,
   diffPermissions,
   type PermissionSet,
@@ -223,6 +247,15 @@ export {
 } from "./extensions/permission-view.js";
 export { ExtensionRegistry } from "./extensions/registry.js";
 export { ExtensionResolveError, resolveExtensions } from "./extensions/resolve.js";
+export {
+  fullAccessPurpose,
+  grantPurposeRows,
+  REVIEW_CONTRACT_VERSION,
+  type ReviewDisplay,
+  type ReviewInput,
+  reviewDisplay,
+  revisionReviewHash,
+} from "./extensions/review-hash.js";
 export {
   type ExtensionLoadStatus,
   type ExtensionSource,
@@ -319,7 +352,7 @@ export {
 } from "./packages/npm.js";
 export { fetchOfficialPublisher } from "./packages/official-publisher.js";
 // The canonical tgz of a package tree; `capybara-plugin bootstrap` pins git entries with it.
-export { packPackageTgz } from "./packages/tgz.js";
+export { packPackageTgz, unpackPackageTgz } from "./packages/tgz.js";
 // Test seam: the Platform input-parity test in tools/checks (no runtime caller).
 export {
   checkInputParity,

@@ -41,6 +41,7 @@ import { installedExtensionTier } from "../extensions/isolated/tier.js";
 import { ExtensionLifecycle } from "../extensions/lifecycle.js";
 import { ensureMigrated } from "../extensions/migrate-lock.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
+import { ExtensionRevocations } from "../extensions/revocation.js";
 import { ReplicaStatusStore } from "../extensions/sources.js";
 import { syncPackage } from "../extensions/sync.js";
 import type { KernelHttpApp } from "../http/app.js";
@@ -150,6 +151,7 @@ export class KernelLifecycle
     @Inject(ExtensionInstalls) private readonly installs: ExtensionInstalls,
     @Inject(ExtensionBlobs) private readonly blobs: ExtensionBlobs,
     @Inject(ExtensionLifecycle) private readonly extensionLifecycle: ExtensionLifecycle,
+    @Inject(ExtensionRevocations) private readonly revocations: ExtensionRevocations,
     @Inject(ReplicaStatusStore) private readonly replicaStatus: ReplicaStatusStore,
     @Inject(BootstrapService) private readonly bootstrap: BootstrapService,
     @Inject(BootstrapDefaultsService) private readonly bootstrapDefaults: BootstrapDefaultsService,
@@ -357,6 +359,7 @@ export class KernelLifecycle
     this.http.mountPlugins(this.host.routeTable());
     // 订阅插件生命周期主题后补一次 reconcile（启动加载期间错过的消息，并写下第一轮心跳）
     await this.extensionLifecycle.start();
+    await this.revocations.start();
     this.checkpoint();
     await this.extensionLifecycle.reconcile("startup");
     this.checkpoint();
@@ -579,6 +582,7 @@ export class KernelLifecycle
     await within("devices", gateway?.stopDevices() ?? Promise.resolve(), DEVICES_STOP_MS);
     // 不再接 reconcile（进行中的那次由宿主关闭收尾）
     await within("plugin-lifecycle", this.extensionLifecycle.stop(), 1_000);
+    await within("grant-revocation-hints", this.revocations.stop(), 1_000);
     // http 阶段：等 listen 与关闭 HTTP 共用一个截止时间；listen 卡满预算时关闭只剩 0ms，直接强制断开
     const httpDeadline = Date.now() + STOP_BUDGET_MS.http;
     if (this.listenStarted) await shutdown.drain(STOP_BUDGET_MS.http);

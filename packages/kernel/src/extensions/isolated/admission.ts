@@ -177,6 +177,22 @@ export function assertIsolatedToolSchema(input: unknown): void {
   }
 }
 
+/**
+ * Whether the section's deployment config fits the isolated tier: the same rule
+ * {@link assertIsolatedSection} applies (a declarative schema in the bounded subset, or no config
+ * fields at all). The execution decision reads it as `configSchemaIsolatable`.
+ */
+export function deploymentConfigIsolatable(section: PluginExtensionSection): boolean {
+  const schema = section.configSchemas?.deployment;
+  if (schema === undefined) return section.manifest.config.deployment.length === 0;
+  try {
+    isolatedDeploymentSchema(schema);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function assertIsolatedSection(section: PluginExtensionSection): void {
   const { manifest, client } = section;
   const permissions = manifest.permissions;

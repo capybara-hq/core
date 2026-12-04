@@ -1,0 +1,225 @@
+import {
+  CLIENT_KEY,
+  ISOLATED_CLIENT_REALM_AVAILABLE,
+  ISOLATED_EXTENSION_POINTS,
+  PERMISSION_REALM_FIT,
+  PROVIDER_CONTRACTS,
+  permissionCatalogMatches,
+} from "@capybara-hq/plugin-sdk";
+import { type ExecutionRealm, fullAccessKey } from "./revision-grants.js";
+
+/**
+ * The catalog-driven execution decision (extension permission model spec, "Purpose and boundary";
+ * plan task 1.2e). Pure: from a revision's canonical permission keys, whether it has server and
+ * client code, and the host's isolation state, it decides where each part runs and which
+ * declarations force full access in which realm. Review (1.3a), bootstrap review (1.3c), the
+ * tier selector (1.3b) and `capybara-plugin check` all read this one decision.
+ *
+ * - No server and no client code: declarative assets only, no extension process.
+ * - Every server declaration has an isolated contract and the supervisor is available: isolated.
+ * - A server declaration without an isolated contract: in-process server only under a full-access
+ *   grant for the server realm; every such declaration is a forcing key (a provider contract's own
+ *   `execution.provider.unsupported:<point>` key for a provided point).
+ * - A host configured without isolation: the kernel adds `host.no-isolation` to the server realm.
+ * - A supervisor configured but failing: a revision that would run isolated is unavailable (fail
+ *   closed, never an in-process fallback); one already forced into the server realm is unaffected.
+ * - A client entry runs in the isolated client realm when it declares `isolated` and the kernel
+ *   provides that realm (`ISOLATED_CLIENT_REALM_AVAILABLE`); otherwise it needs browser full
+ *   access, forced by its client declarations.
+ * - A deployment config schema outside the isolated tier's declarative subset forces server full
+ *   access through the kernel's `execution.config.unsupported` key, whether or not it declares a
+ *   field.
+ * - A service declared to run outside the device sandbox forces device full access.
+ *
+ * A key no catalog row matches exactly once is unknown: it is reported, and treated as forcing
+ * server full access (fail closed) so it is never silently isolated.
+ */
+
+/** The host's isolation supervisor, as the kernel sees it. */
+export type HostIsolation = "available" | "not_configured" | "failing";
+/** The realm a client entry declares (`client.realm`); undeclared counts as `inPage`. */
+export type ClientRealm = "isolated" | "inPage";
+
+export const HOST_NO_ISOLATION_KEY = "host.no-isolation";
+
+export interface ExecutionInput {
+  /** The canonical permission keys of the reviewed revision (`permissionKeys`). */
+  keys: readonly string[];
+  /** The revision carries server code (an extension entry). */
+  server: boolean;
+  /** The revision carries a client entry, with its declared realm. */
+  client?: { realm?: ClientRealm } | undefined;
+  host: HostIsolation;
+  /**
+   * Whether the deployment config schema fits the isolated tier's declarative subset
+   * (`deploymentConfigIsolatable`); a schema outside it forces server full access through
+   * {@link CONFIG_SCHEMA_UNSUPPORTED_KEY}. Defaults to true (no config, or a supported schema).
+   */
+  configSchemaIsolatable?: boolean;
+}
+
+export type RealmPlacement =
+  /** Nothing runs in this realm. */
+  | { mode: "none" }
+  /** It runs in the realm's isolated form. */
+  | { mode: "isolated" }
+  /** It runs with the realm's privileges, only under a grant covering these forcing keys. */
+  | { mode: "full-access"; forcingKeys: string[] }
+  /** It would run isolated, but the isolation supervisor is failing: unavailable, fail closed. */
+  | { mode: "unavailable"; reason: "isolation_unavailable" };
+
+export interface ExecutionDecision {
+  kind: "declarative" | "code";
+  server: RealmPlacement;
+  browser: RealmPlacement;
+  device: RealmPlacement;
+  /**
+   * The full-access realms a grant must cover, each with its forcing keys: the `realms` of a
+   * revision grant, whose `execution.full-access:<realm>` keys come from {@link fullAccessKeys}.
+   */
+  fullAccess: Partial<Record<ExecutionRealm, string[]>>;
+  /** Keys no catalog row matches exactly once: the review shows and refuses them. */
+  unknownKeys: string[];
+  /**
+   * False when there is an unknown key, whatever the revision carries (a declarative-only or
+   * client-only revision included): such a decision can never be confirmed.
+   */
+  confirmable: boolean;
+}
+
+const sorted = (keys: Iterable<string>) => [...new Set(keys)].sort();
+
+/** The realm a key forces, or `undefined` when it fits isolation (or is the kernel's own). */
+function forcedRealm(
+  key: string,
+): { realm: ExecutionRealm; forcingKey: string } | "unknown" | undefined {
+  const matches = permissionCatalogMatches(key);
+  const [match] = matches;
+  if (!match || matches.length !== 1) return "unknown";
+  const fit = PERMISSION_REALM_FIT[match.family];
+  switch (fit) {
+    case "isolated":
+    case "kernel":
+      return undefined;
+    case "server":
+    case "browser":
+    case "device":
+      return { realm: fit, forcingKey: key };
+    case "point": {
+      const point = match.declaration;
+      if (ISOLATED_EXTENSION_POINTS.includes(point)) return undefined;
+      const provided = match.family === "provides" || match.family === "provides.standard";
+      const contract = PROVIDER_CONTRACTS[point];
+      return {
+        realm: "server",
+        forcingKey: provided && contract ? contract.forcingKey : key,
+      };
+    }
+  }
+}
+
+/**
+ * The kernel's forcing key of a deployment config schema outside the isolated subset. The config
+ * field keys stay what they are (each fits isolation); the schema itself is what forces.
+ */
+export const CONFIG_SCHEMA_UNSUPPORTED_KEY = "execution.config.unsupported";
+
+export function executionDecision(input: ExecutionInput): ExecutionDecision {
+  const forcing: Record<ExecutionRealm, string[]> = { server: [], browser: [], device: [] };
+  const unknownKeys: string[] = [];
+  // a schema outside the subset forces full access, whether or not it declares a field
+  if (input.configSchemaIsolatable === false) forcing.server.push(CONFIG_SCHEMA_UNSUPPORTED_KEY);
+  for (const key of input.keys) {
+    const forced = forcedRealm(key);
+    if (forced === "unknown") {
+      unknownKeys.push(key);
+      forcing.server.push(key);
+    } else if (forced) {
+      forcing[forced.realm].push(forced.forcingKey);
+    }
+  }
+  if (!input.server && input.client === undefined) {
+    return {
+      kind: "declarative",
+      server: { mode: "none" },
+      browser: { mode: "none" },
+      device: { mode: "none" },
+      fullAccess: {},
+      unknownKeys: sorted(unknownKeys),
+      confirmable: unknownKeys.length === 0,
+    };
+  }
+
+  let server: RealmPlacement = { mode: "none" };
+  if (input.server) {
+    const keys = sorted(forcing.server);
+    if (input.host === "not_configured") {
+      server = { mode: "full-access", forcingKeys: sorted([...keys, HOST_NO_ISOLATION_KEY]) };
+    } else if (keys.length > 0) {
+      server = { mode: "full-access", forcingKeys: keys };
+    } else if (input.host === "failing") {
+      server = { mode: "unavailable", reason: "isolation_unavailable" };
+    } else {
+      server = { mode: "isolated" };
+    }
+  }
+
+  let browser: RealmPlacement = { mode: "none" };
+  if (input.client !== undefined) {
+    browser =
+      input.client.realm === "isolated" && ISOLATED_CLIENT_REALM_AVAILABLE
+        ? { mode: "isolated" }
+        : {
+            mode: "full-access",
+            forcingKeys: sorted(forcing.browser.length > 0 ? forcing.browser : [CLIENT_KEY]),
+          };
+  } else if (forcing.browser.length > 0) {
+    // client declarations without a client entry still need the page's privileges to mean anything
+    browser = { mode: "full-access", forcingKeys: sorted(forcing.browser) };
+  }
+
+  const device: RealmPlacement =
+    forcing.device.length > 0
+      ? { mode: "full-access", forcingKeys: sorted(forcing.device) }
+      : { mode: "none" };
+
+  const fullAccess: Partial<Record<ExecutionRealm, string[]>> = {};
+  for (const [realm, placement] of [
+    ["server", server],
+    ["browser", browser],
+    ["device", device],
+  ] as const) {
+    if (placement.mode === "full-access") fullAccess[realm] = placement.forcingKeys;
+  }
+  return {
+    kind: "code",
+    server,
+    browser,
+    device,
+    fullAccess,
+    unknownKeys: sorted(unknownKeys),
+    confirmable: unknownKeys.length === 0,
+  };
+}
+
+/** The kernel-generated `execution.full-access:<realm>` keys a decision's grant must carry. */
+export function fullAccessKeys(decision: Pick<ExecutionDecision, "fullAccess">): string[] {
+  return (Object.keys(decision.fullAccess) as ExecutionRealm[]).map(fullAccessKey).sort();
+}
+
+/** A one-line summary for review lists and `capybara-plugin check`. */
+export function describeExecution(decision: ExecutionDecision): string {
+  const unknown = decision.confirmable
+    ? ""
+    : `; unconfirmable: unknown ${decision.unknownKeys.join(", ")}`;
+  if (decision.kind === "declarative") return `declarative only: no extension process${unknown}`;
+  const parts: string[] = [];
+  for (const realm of ["server", "browser", "device"] as const) {
+    const placement = decision[realm];
+    if (placement.mode === "none") continue;
+    if (placement.mode === "isolated") parts.push(`${realm}: isolated`);
+    else if (placement.mode === "unavailable") parts.push(`${realm}: isolation unavailable`);
+    else parts.push(`${realm}: full access (forced by ${placement.forcingKeys.join(", ")})`);
+  }
+  return `${parts.join("; ")}${unknown}`;
+}
