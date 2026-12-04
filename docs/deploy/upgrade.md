@@ -191,6 +191,15 @@ revision; upgrade it from the official marketplace"*.
   records none"*). Switch the official publisher proof setting back to `require` to let the kernel
   verify them.
 
+### device-docker defaults to gVisor (`runsc`)
+
+The device-docker plugin now runs device containers under gVisor (`runtime: "runsc"`) by default.
+Before you upgrade device-docker on a host whose Docker daemon has no `runsc` runtime registered
+(`docker info --format '{{json .Runtimes}}'`), either install gVisor and register `runsc`, or set
+device-docker's deployment config `runtime: "runc"` explicitly. Otherwise creating a device, or
+recreating an instance, fails with an error that names the setting. Existing instances keep their
+runtime until they are recreated. `runc` shares the host kernel across organizations.
+
 ### PostgreSQL runtime connections
 
 The kernel overrides PostgreSQL's server setting with `jit=off` for its runtime pool connections.
