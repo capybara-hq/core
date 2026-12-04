@@ -31,14 +31,14 @@ import { sidebarProps } from "./shell-fixture";
 /**
  * `/dev/ui/pages/proto-nav-<view>?role=admin|member|guest`: the prototype of acceptance item #54
  * (design `docs/superpowers/specs/2026-12-05-workspace-nav-personalize-design.md`): the workspace
- * sidebar with 个性化 (Skills, Connectors, Channels, Plugins under one sub-nav, laid out like the
+ * sidebar with Personalize (Skills, Connectors, Channels, Plugins under one sub-nav, laid out like the
  * org settings) and the org settings' gear beside the org switcher, drawn only from
  * `@capybara-hq/design` with fake data.
  *
- * - `skills` / `connectors` / `channels` / `plugins`: the four 个性化 pages.
- * - `more`: the skills page with the 更多 flyout open.
+ * - `skills` / `connectors` / `channels` / `plugins`: the four Personalize pages.
+ * - `more`: the skills page with the More flyout open.
  * - `settings`: the org settings, opened from the gear.
- * - `drawer`: the compact drawer (open), its second level showing 个性化's entries.
+ * - `drawer`: the compact drawer (open), its second level showing Personalize's entries.
  *
  * Not a shipped page: no kernel, no queries, no visual spec.
  */
@@ -78,7 +78,7 @@ function useRole(): [Role, (r: Role) => void] {
 
 const hrefOf = (view: string, role: Role) => `${BASE}${view}?role=${role}`;
 
-/** Which 个性化 pages a role sees (spec §3): guests only connectors. */
+/** Which Personalize pages a role sees (spec §3): guests only connectors. */
 function subsOf(role: Role): Sub[] {
   return role === "guest" ? ["connectors"] : ["skills", "connectors", "channels", "plugins"];
 }
@@ -93,7 +93,7 @@ const SUB_LABEL: Record<Sub, string> = {
 // ---------- the sidebar ----------
 
 /**
- * The work context of the new layout: New conversation · Agents · Automations · 个性化 · the
+ * The work context of the new layout: New conversation · Agents · Automations · Personalize · the
  * org's primary plugin pages · More (the org's other plugin pages, a separator, Files, Devices,
  * Evals & runs); the gear after the org switcher opens the org settings (members included,
  * read-only there; guests have none).
@@ -475,7 +475,7 @@ const PAGE: Record<
 };
 
 function PersonalizePage({ sub, role, onRole }: { sub: Sub; role: Role; onRole(r: Role): void }) {
-  // a guest who opens another page of 个性化 lands on connectors (the only one they see)
+  // a guest who opens another page of Personalize lands on connectors (the only one they see)
   const shown: Sub = subsOf(role).includes(sub) ? sub : "connectors";
   const page = PAGE[shown];
   const action = page.action?.(role) ?? null;
@@ -603,8 +603,8 @@ function OrgSettingsPage({ role, onRole }: { role: Role; onRole(r: Role): void }
 // ---------- the compact drawer ----------
 
 /**
- * The compact drawer (spec §5, recommended option): the sections stay; 个性化 is a row on the first
- * level after them (where the org's primary pages already stand), opening the 个性化 page whose
+ * The compact drawer (spec §5, recommended option): the sections stay; Personalize is a row on the first
+ * level after them (where the org's primary pages already stand), opening the Personalize page whose
  * sub-nav is the compact scrolling row; More keeps Files, Devices and the org's other pages. The
  * org settings stay desktop-only on touch (mobile layout spec §15, decision 4).
  */
