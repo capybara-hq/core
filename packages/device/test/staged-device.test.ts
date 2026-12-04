@@ -1114,7 +1114,7 @@ describe("staged connection (W3-M)", () => {
       JSON.stringify({
         error: {
           code: "device.program_outdated",
-          message: `This device is served by device-local2, which speaks ${expected}; this program speaks capybara-device/6. Update the program on the machine to the release that speaks this protocol (for capybara-device: npm install -g @capybara-hq/device@next), then start it again.`,
+          message: `This device is served by device-local2, which speaks ${expected}; this program speaks capybara-device/6. Update the program on the machine to the release that speaks this protocol (for capybara-device: npm install -g @capybara-hq/device), then start it again.`,
         },
       });
     expect(outdatedMessage(body("capybara-device/4"))).toBe(
