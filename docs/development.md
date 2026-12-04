@@ -46,7 +46,7 @@ for each revision. Local third-party development requires the
 `model-fake` is provided through the automated test harness.
 
 Extension permissions: an extension is **not loaded** (the startup log has a warn) when it appears for the first time, or when an upgrade makes its manifest request any permission beyond what was approved; extensions that depend on it are not loaded either.
-If permissions shrink or stay the same, it loads directly. In production, don't enable `autoApprove`; instead the super admin reviews and approves in the web app under "Admin → Extensions", or uses the CLI (it connects to PG directly and runs the kernel migrations first). After approval, running replicas load the extension **without a restart** (the CLI writes to PG and notifies the replicas through Redis; if the notification fails, the next reconcile cycle picks it up):
+If permissions shrink or stay the same, it loads directly. In production, don't enable `autoApprove`; instead the super admin reviews and approves in the web app on the plugin's Extension tab ("Admin → Plugins"), or uses the CLI (it connects to PG directly and runs the kernel migrations first). After approval, running replicas load the extension **without a restart** (the CLI writes to PG and notifies the replicas through Redis; if the notification fails, the next reconcile cycle picks it up):
 
 ```bash
 pnpm capybara extensions review                    # list extensions pending approval and their newly requested permissions
