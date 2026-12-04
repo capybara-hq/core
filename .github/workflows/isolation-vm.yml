@@ -39,14 +39,6 @@ jobs:
     timeout-minutes: 10
     env:
       ARCH: ${{ matrix.arch }}
-      CAPYBARA_VM_PG_PASSWORD: ci-placeholder
-      CAPYBARA_VERSION: vm
-      CAPYBARA_IMAGE_PREFIX: 127.0.0.1:15000/
-      CAPYBARA_EXTENSION_ENGINE_SOCKET: /run/capybara-isolation-engine/engine.sock
-      CAPYBARA_EXTENSION_ENGINE_SOCKET_GID: "10003"
-      CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY: /srv/cap-isolate/live
-      CAPYBARA_EXTENSION_GUARD_DIGEST: "0000000000000000000000000000000000000000000000000000000000000001"
-      CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID: "sha256:0000000000000000000000000000000000000000000000000000000000000002"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -80,6 +72,15 @@ jobs:
             exit 1
           fi
       - name: Validate the dev and isolation Compose overlays
+        env:
+          CAPYBARA_VM_PG_PASSWORD: ci-placeholder
+          CAPYBARA_VERSION: vm
+          CAPYBARA_IMAGE_PREFIX: 127.0.0.1:15000/
+          CAPYBARA_EXTENSION_ENGINE_SOCKET: /run/capybara-isolation-engine/engine.sock
+          CAPYBARA_EXTENSION_ENGINE_SOCKET_GID: "10003"
+          CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY: /srv/cap-isolate/live
+          CAPYBARA_EXTENSION_GUARD_DIGEST: "0000000000000000000000000000000000000000000000000000000000000001"
+          CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID: "sha256:0000000000000000000000000000000000000000000000000000000000000002"
         run: |
           base=(docker compose -p capybara-isolation-vm
             -f docker/compose.dev.yaml -f tools/dev/isolation-vm/compose.vm.yaml)
