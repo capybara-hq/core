@@ -38,6 +38,10 @@ export class ExtensionBlobIntegrityError extends Error {
 /** 对象存储里的键（相对 `deployment/`）。 */
 export const blobKey = (sha256: string) => `plugins/blobs/${sha256}.tgz`;
 
+/** The lowercase hex sha512 of a package archive: the digest revision grants are keyed by. */
+export const packageSha512 = (bytes: Uint8Array) =>
+  createHash("sha512").update(bytes).digest("hex");
+
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
 export interface ExtensionBlobSource {
@@ -135,6 +139,13 @@ export class ExtensionBlobs {
       // The row is there: bytes that went missing (an object deleted, a database cleared) are
       // restored where the row says, and so are the client build's files and row
       await this.repair(p.sha256, existing.blob_store, bytes);
+      // a row stored before 0235 gets its sha512 now that the bytes are at hand
+      await this.db
+        .updateTable("extension_packages")
+        .set({ sha512: packageSha512(bytes) })
+        .where("sha256", "=", p.sha256)
+        .where("sha512", "is", null)
+        .execute();
       if (client !== undefined) {
         await this.clientBuilds.extract(p.sha256, plugin, client.files, client.section);
       }
@@ -188,6 +199,8 @@ export class ExtensionBlobs {
         source_ref: src.ref,
         uploaded_by: src.actor,
         display_name: p.displayName === undefined ? null : JSON.stringify(p.displayName),
+        // the revision identity grants bind to (plan task 1.2b)
+        sha512: packageSha512(bytes),
       })
       .onConflict((oc) => oc.column("sha256").doNothing())
       .returning("sha256")

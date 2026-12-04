@@ -1,0 +1,200 @@
+import { createHash } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { buildPermissionSet } from "../../src/extensions/permission-set.js";
+import {
+  continuityReviewHash,
+  purposeRowsOf,
+  resolveRevisionGrant,
+} from "../../src/extensions/revision-approvals.js";
+import type { RevisionGrant } from "../../src/extensions/revision-grants.js";
+
+/**
+ * The shadow decision of plan task 1.2b, as a pure function: each installed revision resolves
+ * against its own live grant (never an older or newer version's), and the decision says what the
+ * enforcing path would do. Nothing here can refuse; `wouldServe` is the enforcing outcome.
+ */
+
+const network = { zh: "调用接口", en: "Calls the API" };
+const storage = { zh: "存储附件", en: "Stores attachments" };
+const sha = (seed: string) => createHash("sha512").update(seed).digest("hex");
+
+const setOf = (purposes: Record<string, { zh: string; en: string }>) =>
+  buildPermissionSet({
+    provides: [],
+    config: { deployment: [] },
+    tables: [],
+    permissions: { network: ["api.example.com"], storage: true },
+    purposes: new Map(Object.entries(purposes)),
+  });
+const complete = setOf({
+  "permissions.network:api.example.com": network,
+  "permissions.storage": storage,
+});
+const KEYS = ["permissions.network:api.example.com", "permissions.storage"];
+
+const grantOf = (version: string, over: Partial<RevisionGrant> = {}): RevisionGrant => ({
+  revision: { plugin: "p", version, sha512: sha(version) },
+  generation: 1,
+  keys: KEYS,
+  purposes: [
+    { key: KEYS[0] as string, ...network },
+    { key: KEYS[1] as string, ...storage },
+  ],
+  purposesDigest: "0".repeat(64),
+  realms: {},
+  reviewHash: "r",
+  approvalScope: { mode: "all" },
+  source: "review",
+  authority: "super_admin",
+  publisher: null,
+  publisherEvidence: "none",
+  continuedFrom: null,
+  state: "approved",
+  disabledKeys: [],
+  retiredKeys: [],
+  retiredForcing: {},
+  approvedBy: "admin",
+  approvedAt: new Date(0),
+  stateChangedBy: null,
+  stateChangedAt: null,
+  ...over,
+});
+
+const revision = (version: string, sha512: string | null = sha(version)) => ({
+  plugin: "p",
+  version,
+  sha512,
+});
+
+describe("resolveRevisionGrant", () => {
+  it("serves a revision whose own grant covers every key", () => {
+    expect(
+      resolveRevisionGrant({
+        revision: revision("1.0.0"),
+        set: complete,
+        required: false,
+        own: grantOf("1.0.0"),
+        approved: undefined,
+      }),
+    ).toMatchObject({ status: "granted", generation: 1, refusedKeys: [], wouldServe: true });
+  });
+
+  it("serves the rest and lists the revoked and retired keys of a partially revoked grant", () => {
+    const decision = resolveRevisionGrant({
+      revision: revision("1.0.0"),
+      set: complete,
+      required: false,
+      own: grantOf("1.0.0", { state: "partially_revoked", disabledKeys: ["permissions.storage"] }),
+      approved: undefined,
+    });
+    expect(decision).toMatchObject({
+      status: "partially_revoked",
+      refusedKeys: ["permissions.storage"],
+      wouldServe: true,
+    });
+    expect(
+      resolveRevisionGrant({
+        revision: revision("1.0.0"),
+        set: complete,
+        required: false,
+        own: grantOf("1.0.0", { retiredKeys: [KEYS[0] as string] }),
+        approved: undefined,
+      }).refusedKeys,
+    ).toEqual([KEYS[0]]);
+  });
+
+  it("does not serve a revision without a grant of its own", () => {
+    expect(
+      resolveRevisionGrant({
+        revision: revision("1.0.0"),
+        set: complete,
+        required: true,
+        own: undefined,
+        approved: undefined,
+      }),
+    ).toMatchObject({ status: "missing_grant", required: true, wouldServe: false });
+  });
+
+  it("asks to republish with purposes when keys lack them", () => {
+    expect(
+      resolveRevisionGrant({
+        revision: revision("1.0.0"),
+        set: setOf({ "permissions.storage": storage }),
+        required: false,
+        own: undefined,
+        approved: undefined,
+      }),
+    ).toMatchObject({
+      status: "missing_purposes",
+      missingPurposes: ["permissions.network:api.example.com"],
+      wouldServe: false,
+    });
+  });
+
+  it("reports an unknown digest until the backfill records the sha512", () => {
+    expect(
+      resolveRevisionGrant({
+        revision: revision("1.0.0", null),
+        set: complete,
+        required: false,
+        own: undefined,
+        approved: undefined,
+      }),
+    ).toMatchObject({ status: "unknown_digest", wouldServe: false });
+  });
+
+  it("never inherits another version's grant: an upgrade or a rollback waits for its own", () => {
+    for (const version of ["2.0.0", "0.9.0"]) {
+      expect(
+        resolveRevisionGrant({
+          revision: revision(version),
+          set: complete,
+          required: false,
+          own: undefined,
+          approved: grantOf("1.0.0"),
+        }),
+      ).toMatchObject({
+        status: "missing_grant",
+        wouldServe: false,
+        continuity: "continuity needs the same verified publisher",
+      });
+    }
+  });
+
+  it("explains why the approved revision's grant would not continue", () => {
+    expect(
+      resolveRevisionGrant({
+        revision: revision("2.0.0"),
+        set: complete,
+        required: false,
+        own: undefined,
+        approved: grantOf("1.0.0", {
+          state: "partially_revoked",
+          disabledKeys: [KEYS[1] as string],
+        }),
+      }).continuity,
+    ).toBe("permissions.storage is not served by the grant it continues");
+  });
+});
+
+describe("purposeRowsOf", () => {
+  it("returns one row per key with a purpose and lists the rest", () => {
+    expect(purposeRowsOf(setOf({ "permissions.storage": storage }))).toEqual({
+      rows: [{ key: "permissions.storage", ...storage }],
+      missing: ["permissions.network:api.example.com"],
+    });
+  });
+});
+
+describe("continuityReviewHash", () => {
+  it("binds the candidate, its purposes and the exact source generation", () => {
+    const source = grantOf("1.0.0");
+    const rows = source.purposes;
+    const base = continuityReviewHash(source, revision("2.0.0") as never, rows);
+    expect(base).toMatch(/^continuity:[0-9a-f]{64}$/);
+    expect(
+      continuityReviewHash({ ...source, generation: 2 }, revision("2.0.0") as never, rows),
+    ).not.toBe(base);
+    expect(continuityReviewHash(source, revision("2.1.0") as never, rows)).not.toBe(base);
+  });
+});

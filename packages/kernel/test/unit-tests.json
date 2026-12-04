@@ -59,6 +59,7 @@
   "extensions/isolated-admission.test.ts",
   "extensions/grant-epoch.test.ts",
   "extensions/isolated-authorization.test.ts",
+  "extensions/revision-decisions.test.ts",
   "extensions/isolated-broker.test.ts",
   "extensions/isolated-child.test.ts",
   "extensions/isolated-postgres-gate.test.ts",
