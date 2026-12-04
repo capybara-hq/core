@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   fakeExtensionEntry,
@@ -29,6 +32,15 @@ import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { startKernel, type TestKernel } from "../helpers/runs.js";
 
+import {
+  benchmarkExtensions,
+  benchmarkNames,
+  seedOrgUsableBenchmark,
+  shrinkOrgUsableBenchmark,
+} from "./org-usable-benchmark-fixture.js";
+
+const benchmark = process.env.CAPYBARA_BENCH_ORG_USABLE === "1";
+let benchmarkDir: string | undefined;
 let pgc: TestContainer;
 let rd: TestContainer;
 let k: TestKernel;
@@ -48,6 +60,11 @@ const fx = (n: string) =>
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  const extensions = [fx("fixture"), fx("orgcfg"), fakeExtensionEntry("fake-web")];
+  if (benchmark) {
+    benchmarkDir = await mkdtemp(join(tmpdir(), "capybara-org-counts-"));
+    extensions.push(...(await benchmarkExtensions(benchmarkDir)));
+  }
   k = await startKernel(
     KernelConfigSchema.parse({
       db: { url: pgc.url, poolMax: 5 },
@@ -56,7 +73,7 @@ beforeAll(async () => {
       marketplaces: { official: { enabled: false } },
       http: { port: 0 },
       log: { level: "debug" },
-      extensions: [fx("fixture"), fx("orgcfg"), fakeExtensionEntry("fake-web")],
+      extensions,
       extensionPermissions: { autoApprove: true },
     }),
     { env: {}, logger: createLogger("debug", { write: (l) => lines.push(l) }) },
@@ -72,7 +89,11 @@ afterAll(async () => {
   await k?.close();
   redis?.disconnect();
   await raw?.destroy();
-  await Promise.all([pgc?.stop(), rd?.stop()]);
+  await Promise.all([
+    pgc?.stop(),
+    rd?.stop(),
+    benchmarkDir && rm(benchmarkDir, { force: true, recursive: true }),
+  ]);
 });
 beforeEach(async () => {
   await truncateTables(
@@ -107,7 +128,7 @@ async function createOrg(req: Req, name = "Acme"): Promise<string> {
 
 const body = { enabled: true };
 
-describe("org extension HTTP", () => {
+describe.skipIf(benchmark)("org extension HTTP", () => {
   it("the application provides OrgExtensionConfigs; host.manifests() in load order", () => {
     expect(
       k.app
@@ -605,4 +626,40 @@ describe("org extension HTTP", () => {
       expect(tooMany.statusCode).toBe(400);
     });
   });
+});
+
+it.runIf(benchmark)("measures the authenticated extension org counts endpoint", async () => {
+  await seedOrgUsableBenchmark(raw);
+  await accounts.createLocal({
+    login: "bench-admin",
+    displayName: "Benchmark Admin",
+    password: PW,
+    superAdmin: true,
+  });
+  const request = await session("bench-admin");
+  const url = `/api/v1/admin/extensions/counts/orgs?names=${benchmarkNames.join(",")}`;
+  const getCounts = async () => {
+    const start = performance.now();
+    const response = await request({ method: "GET", url });
+    const body = response.json<{ counts: { enabledOrgs: number; orgsNeedingConfig: number }[] }>();
+    const duration = performance.now() - start;
+    expect(response.statusCode, response.body).toBe(200);
+    expect(body.counts).toHaveLength(benchmarkNames.length);
+    expect(body.counts.every((count) => count.orgsNeedingConfig === count.enabledOrgs)).toBe(true);
+    expect(body.counts.some((count) => count.orgsNeedingConfig > 0)).toBe(true);
+    return duration;
+  };
+  for (const catalog of [500, benchmarkNames.length]) {
+    if (catalog !== 500) await shrinkOrgUsableBenchmark(raw);
+    await getCounts();
+    const times: number[] = [];
+    for (let run = 0; run < 7; run++) times.push(await getCounts());
+    times.sort((a, b) => a - b);
+    console.log({
+      orgs: 1000,
+      catalog,
+      requestedNames: benchmarkNames.length,
+      httpMedianMs: times[3],
+    });
+  }
 });
