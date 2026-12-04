@@ -2,6 +2,8 @@
 "@capybara-hq/design": patch
 ---
 
-`Picker` takes `unavailable` rows (a name, a status and at most one action, never choosable) and an
-`onOpen` callback; the menu draws a row with a button-styled action label (`ConvMenuItem.trail`),
-the phone sheet a row with a real button.
+A `Picker` group takes `unavailable` rows (a name, a status and at most one action, never
+choosable) that follow its choices under its label and that both searches filter, and the picker
+takes an `onOpen` callback. The menu draws each row with a button-styled action label
+(`ConvMenuItem.trail`, named through `accessibleName`), the phone sheet a row with a real button.
+`ComposerOptions` takes `referenceSheet` for the reference set.

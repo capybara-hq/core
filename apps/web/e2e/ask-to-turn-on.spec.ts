@@ -73,7 +73,8 @@ test("member asks to turn on an off model -> the admin approves in the inbox -> 
       await hydrated(member);
       let menu = await openModelPicker(member);
       await expect(menu.getByRole("menuitemradio", { name: MODEL })).toHaveCount(0);
-      const row = menu.getByRole("menuitem", { name: MODEL });
+      // named by what it does, like the phone sheet's button
+      const row = menu.getByRole("menuitem", { name: `${zh.enableAsk.ask} · ${MODEL}` });
       await expect(row).toContainText(zh.enableAsk.off);
       await expect(row).toContainText(zh.enableAsk.ask);
       await row.click();
@@ -81,7 +82,7 @@ test("member asks to turn on an off model -> the admin approves in the inbox -> 
 
       // 2. opened again: the request is with the admins, the row has no ask
       menu = await openModelPicker(member);
-      const sent = menu.getByRole("menuitem", { name: MODEL });
+      const sent = menu.getByRole("menuitem", { name: `${MODEL} · ${zh.enableAsk.pending}` });
       await expect(sent).toContainText(zh.enableAsk.pending);
       await expect(sent).toHaveAttribute("data-disabled", "");
       await member.keyboard.press("Escape");
@@ -96,7 +97,7 @@ test("member asks to turn on an off model -> the admin approves in the inbox -> 
       // 4. the member's picker reads the list again as it opens: the model is a choice now
       menu = await openModelPicker(member);
       await expect(menu.getByRole("menuitemradio", { name: MODEL })).toBeVisible();
-      await expect(menu.getByRole("menuitem", { name: MODEL })).toHaveCount(0);
+      await expect(menu.getByRole("menuitem", { name: new RegExp(MODEL) })).toHaveCount(0);
     } finally {
       await other.close();
     }
