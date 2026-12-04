@@ -1,5 +1,5 @@
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
-import { cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -7,7 +7,7 @@ import zh from "../messages/zh.json";
 import { keys } from "../src/lib/query/keys";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
-import { resetNavigation } from "./support/navigation";
+import { resetNavigation, router } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 
@@ -542,5 +542,90 @@ describe("the org form of a two-level extension config (Extension tab)", () => {
     expect(bodyOf(calls.filter((c) => c.method === "PUT")[1])).toEqual({
       values: { apiKey: "sk-org-key-fixed", models: [{ id: "gpt-5" }] },
     });
+  });
+});
+
+describe("unsaved org configuration on /plugins/extensions/[name] (the leave guard)", () => {
+  const unload = () => {
+    const ev = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  };
+  const edit = async (user: ReturnType<typeof userEvent.setup>, sheet: HTMLElement) => {
+    const baseUrl = await within(sheet).findByLabelText("baseUrl");
+    await user.clear(baseUrl);
+    await user.type(baseUrl, "https://own.example");
+  };
+
+  it("beforeunload asks only while the form is dirty, and no longer after a save", async () => {
+    let view: unknown = FOLLOWING;
+    routes(FOLLOWING, {
+      [`GET ${OVERRIDES}`]: () => json(200, view),
+      [`PUT ${OVERRIDES}`]: () => {
+        view = COPY;
+        return json(200, COPY);
+      },
+    });
+    const { user, sheet } = await openSheet();
+    await within(sheet).findByLabelText("baseUrl");
+    expect(unload()).toBe(false);
+    await edit(user, sheet);
+    expect(unload()).toBe(true);
+    await user.type(within(sheet).getByLabelText(/^apiKey/), "sk-own");
+    await user.click(
+      within(sheet).getByRole("button", { name: en.extensions.overrides.saveLabel }),
+    );
+    expect(await within(sheet).findByText(en.extensions.overrides.ownConfig)).toBeTruthy();
+    await vi.waitFor(() => expect(unload()).toBe(false));
+  });
+
+  it("an in-app link is held while dirty, then followed after Discard", async () => {
+    routes(FOLLOWING);
+    const { user, sheet } = await openSheet();
+    await edit(user, sheet);
+    const a = document.createElement("a");
+    a.setAttribute("href", "/plugins");
+    a.textContent = "Plugins";
+    document.body.append(a);
+    try {
+      const ev = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+      act(() => {
+        a.dispatchEvent(ev);
+      });
+      expect(ev.defaultPrevented).toBe(true);
+      const dialog = await screen.findByRole("dialog", { name: en.leaveGuard.title });
+      expect(router.push).not.toHaveBeenCalled();
+      await user.click(within(dialog).getByRole("button", { name: en.leaveGuard.discard }));
+      expect(router.push).toHaveBeenCalledWith("/plugins");
+      expect(unload()).toBe(false);
+    } finally {
+      a.remove();
+    }
+  });
+
+  it("a form that goes away while dirty leaves no guard armed", async () => {
+    routes(FOLLOWING);
+    await renderRouteWithCache(PAGE, lastStubRoutes(), { locale: "en" }).then(
+      async ({ client }) => {
+        const user = userEvent.setup();
+        const sheet = await screen.findByRole("region", {
+          name: en.plugins.extensionTab.config.title,
+        });
+        await edit(user, sheet);
+        expect(unload()).toBe(true);
+        // the extension becomes unavailable: its configuration section is gone
+        act(() => {
+          client.setQueryData(keys.org("o1").orgExtensions(), {
+            extensions: [{ ...BAILIAN, available: false, reason: "failed" }],
+          });
+        });
+        await vi.waitFor(() =>
+          expect(
+            screen.queryByRole("region", { name: en.plugins.extensionTab.config.title }),
+          ).toBeNull(),
+        );
+        expect(unload()).toBe(false);
+      },
+    );
   });
 });

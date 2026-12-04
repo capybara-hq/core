@@ -291,6 +291,23 @@ describe("NoAccess names the page by its nav label", () => {
   });
 });
 
+describe("a super admin who is only a member of the org has no Plugins surface", () => {
+  // The kernel's org guard checks only the org role (no super admin bypass), so the UI gates the
+  // same way: the no-access state and no reads
+  const surface = PAGES.filter(([path]) => path.startsWith("/plugins"));
+  for (const [path, Page] of surface) {
+    it(`${path} · member + super admin → no access, nothing loaded`, async () => {
+      resetNavigation(path);
+      if (!("route" in Page)) throw new Error(`${path} is a route page`);
+      const { reads } = await runRoutePage(Page, meAs("member", true));
+      expect(reads).toEqual([]);
+      expect(noAccess()).toBeTruthy();
+      await Promise.resolve();
+      expect(calls).toEqual([]);
+    });
+  }
+});
+
 describe("role gate: pages a role may not open", () => {
   for (const [path, Page, min, need] of PAGES) {
     for (const role of ROLES) {

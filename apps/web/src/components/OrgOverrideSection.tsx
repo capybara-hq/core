@@ -25,7 +25,7 @@ import { FormError } from "./form-error";
 import { OrgOverrideDiff } from "./OrgOverrideDiff";
 
 /**
- * The org's deployment config of an extension inside its Sheet (spec A §5.3 to §5.6): the
+ * The org's deployment config of an extension on its Extension tab (spec A §5.3 to §5.6): the
  * overridable fields in one form. While the org follows the platform
  * the fields show the platform's values and the first edit says the org will use its own
  * configuration, with its own keys in the same save. An existing copy can be compared or cleared.
@@ -38,7 +38,7 @@ export function OrgOverrideSection({
 }: {
   orgId: string;
   plugin: string;
-  /** The form has unsaved changes. */
+  /** The form has unsaved changes; a stable function (it is an effect's dependency). */
   onDirty(dirty: boolean): void;
 }) {
   const t = useTranslations("extensions.overrides");
@@ -107,6 +107,9 @@ function Loaded({
   const changed = Object.keys(values).length > 0;
 
   useEffect(() => onDirty(current.dirty), [current.dirty, onDirty]);
+  // A form that goes away (the extension stopped or became unavailable) leaves nothing unsaved;
+  // `onDirty` must be stable (a state setter or a useCallback) so this runs only on unmount
+  useEffect(() => () => onDirty(false), [onDirty]);
 
   const qc = keys.org(orgId);
   const invalidates = () => [

@@ -89,6 +89,8 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
     ["member", false, primary, member],
     ["admin", false, primary, admin],
     ["guest", true, primaryGuest, ["devices"]],
+    // a super admin who is only a member here: the kernel gates Plugins on the org role
+    ["member", true, primary, member],
     ["admin", true, primary, admin],
   ];
   for (const [level, superAdmin, top, more] of cases) {
