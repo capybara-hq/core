@@ -57,7 +57,7 @@ describe("databaseModeProblem", () => {
 
   it("names the server version in the PostgreSQL 16 refusal", () => {
     expect(splitRolesVersionMessage("15.8")).toBe(
-      "Split database roles need PostgreSQL 16 or newer (server is 15.8); upgrade PostgreSQL or unset db.provisionerUrl to run with one login",
+      "Split database roles need PostgreSQL 16 or newer (server is 15.8); upgrade PostgreSQL or set db.mode to single to run with one login",
     );
   });
 });

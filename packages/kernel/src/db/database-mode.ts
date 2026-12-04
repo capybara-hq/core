@@ -13,7 +13,7 @@ export const MIN_SPLIT_PG_VERSION_NUM = 160_000;
 
 /** The refusal when split mode meets an older server. */
 export function splitRolesVersionMessage(serverVersion: string): string {
-  return `Split database roles need PostgreSQL 16 or newer (server is ${serverVersion}); upgrade PostgreSQL or unset db.provisionerUrl to run with one login`;
+  return `Split database roles need PostgreSQL 16 or newer (server is ${serverVersion}); upgrade PostgreSQL or set db.mode to single to run with one login`;
 }
 
 /** Refuses split mode on a server below PostgreSQL 16, before anything connects as an extension. */
@@ -66,6 +66,16 @@ export function databaseModeProblem(
   return "db.mode is split but the database still uses one login; convert it first by running capybara migrate with db.extensionProvisioningUrl";
 }
 
+/** Refuses a configured mode that differs from the persisted one ({@link databaseModeProblem}). */
+export async function assertPersistedMode(
+  pool: QueryExecutorProvider,
+  db: Pick<KernelConfig["db"], "mode">,
+  opts: { converting?: boolean } = {},
+): Promise<void> {
+  const problem = databaseModeProblem(db.mode, await readDatabaseMode(pool), opts);
+  if (problem !== undefined) throw new Error(problem);
+}
+
 /**
  * The startup check of every process: split mode needs PostgreSQL 16, and the configured mode must
  * match the persisted one.
@@ -76,8 +86,7 @@ export async function assertDatabaseMode(
   opts: { converting?: boolean } = {},
 ): Promise<void> {
   await assertSplitRolesServer(pool, db);
-  const problem = databaseModeProblem(db.mode, await readDatabaseMode(pool), opts);
-  if (problem !== undefined) throw new Error(problem);
+  await assertPersistedMode(pool, db, opts);
 }
 
 /** {@link assertDatabaseMode} over a short-lived connection to `db.url`. */

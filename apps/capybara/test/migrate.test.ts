@@ -72,7 +72,7 @@ describe("capybara migrate: PostgreSQL version check", () => {
     );
     expect(code).toBe(1);
     expect(lines.join("\n")).toContain(
-      "Split database roles need PostgreSQL 16 or newer (server is 15.8); upgrade PostgreSQL or unset db.provisionerUrl to run with one login",
+      "Split database roles need PostgreSQL 16 or newer (server is 15.8); upgrade PostgreSQL or set db.mode to single to run with one login",
     );
     expect(await kernelSchemaExists(pg.url)).toBe(false);
   }, 120_000);

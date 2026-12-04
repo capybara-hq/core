@@ -2,7 +2,11 @@ import { fileURLToPath } from "node:url";
 import type { QueryExecutorProvider } from "kysely";
 import { initializeCatalogDependencyEdges } from "./catalog/dependency-edges.js";
 import type { KernelConfig } from "./config/schema.js";
-import { assertDatabaseMode, assertSplitRolesServer } from "./db/database-mode.js";
+import {
+  assertDatabaseMode,
+  assertPersistedMode,
+  assertSplitRolesServer,
+} from "./db/database-mode.js";
 import { extensionDbIdentity, validateExtensionCredentials } from "./db/extension-db.js";
 import { canMigrateKernel, migrate, verifyMigrations } from "./db/migrator.js";
 import { createDb } from "./db/pool.js";
@@ -47,16 +51,20 @@ export async function prepareKernelDatabase(
     throw new Error("db.extensionProvisioningUrl may only be set for capybara migrate");
   validateExtensionCredentials(db);
   const prepare = async (pool: QueryExecutorProvider) => {
+    // Split mode needs PostgreSQL 16 before anything else; then the persisted mode, checked
+    // before migrating like migrateAll (a database without the marker counts as single).
     await assertSplitRolesServer(pool, db);
     if (await canMigrateKernel(pool)) {
+      await assertPersistedMode(pool, db);
       await migrate(db.url, coreMigrations, {
         connectTimeoutMs: db.connectTimeoutMs,
         signal: opts.signal,
       });
     } else {
+      // A stale schema reports the migration step first.
       await verifyMigrations(pool, coreMigrations);
+      await assertPersistedMode(pool, db);
     }
-    await assertDatabaseMode(pool, db);
   };
   if (opts.pool !== undefined) return prepare(opts.pool);
   const pool = createDb(db.url, 1, undefined, { connectTimeoutMs: db.connectTimeoutMs });

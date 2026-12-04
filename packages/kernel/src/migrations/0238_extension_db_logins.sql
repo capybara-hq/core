@@ -3,6 +3,8 @@
 
 -- The persisted database mode. Only the one-shot conversion to split roles writes it; every
 -- process compares it with db.mode at startup. A database without the marker is in single mode.
+-- docker/db-roles.sql creates the same table ahead of the migration so that the runtime login
+-- gets SELECT only; keep both definitions identical.
 CREATE TABLE IF NOT EXISTS database_mode (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   mode text NOT NULL CHECK (mode IN ('single', 'split')),
