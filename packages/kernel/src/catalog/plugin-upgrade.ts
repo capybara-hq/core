@@ -79,6 +79,7 @@ import {
 import { credentialKey } from "./credential-key.js";
 import { refreshCatalogDependencyEdges } from "./dependency-edges.js";
 import { EFFECT_CANDIDATES_LOCK } from "./effect-work.js";
+import { reconcileEnableRequestsOf } from "./enable-requests.js";
 import { CatalogItemLock } from "./locks.js";
 import { requireMarketplacePublisher } from "./marketplace-fetch.js";
 import { orgPluginEffectIntent, orgUsable } from "./org-intent.js";
@@ -976,6 +977,8 @@ export class PlatformPluginUpdater {
         .set({ deleted_at: now, updated_at: now })
         .where("id", "=", c.id)
         .execute();
+      // every org's pending enable requests that name it (target, subject or a follower's)
+      await reconcileEnableRequestsOf(t, { kind: c.kind, id: c.id }, null);
     }
 
     // Pins of linked copies: moved to the plugin's version (spec §7.1)

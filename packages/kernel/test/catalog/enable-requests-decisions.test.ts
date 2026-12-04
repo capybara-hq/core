@@ -655,3 +655,123 @@ describe("second-round boundaries", () => {
     expect(inJob).toBeUndefined();
   });
 });
+
+describe("third-round boundaries", () => {
+  it("a platform update that removes the requested skill settles its request; a later asker files a fresh one", async () => {
+    const item = await seedPlugin(env, { name: "notes", skills: ["a", "b"], templates: false });
+    await seedPlugin(env, {
+      name: "notes",
+      addTo: item,
+      version: "1.1.0",
+      skills: ["a"],
+      templates: false,
+    });
+    const b = await skillId("b");
+    const r = await askToEnable(env.mem, { kind: "skill", id: b });
+    expect(r.statusCode, r.body).toBe(201);
+    expect(r.json().request.enable.target).toEqual({ kind: "plugin", id: item });
+    const id = r.json().request.id as string;
+    const p = await env.root({
+      method: "POST",
+      url: `/api/v1/admin/catalog/items/${item}/update/preview`,
+      payload: { version: "1.1.0" },
+    });
+    expect(p.statusCode, p.body).toBe(200);
+    const u = await env.root({
+      method: "PUT",
+      url: `/api/v1/admin/catalog/items/${item}/update`,
+      payload: { version: "1.1.0", diffHash: p.json().diffHash },
+    });
+    expect(u.statusCode, u.body).toBe(200);
+    expect(await requestRow(id)).toMatchObject({ status: "cancelled" });
+    expect(await inbox(env.boss, "catalog_request")).toEqual([]);
+    // the plugin's slot is free: another member's ask is a new request, not a follower
+    const next = await askToEnable(mem2, { kind: "plugin", id: item });
+    expect(next.statusCode, next.body).toBe(201);
+    expect(next.json().request.id).not.toBe(id);
+  });
+
+  it("a duplicate ask settles a pending request whose subject went stale before following it", async () => {
+    const itemId = await importSkill(env);
+    const skill = await skillId("pdf-tools");
+    const id = (await askToEnable(env.mem, { kind: "skill", id: skill })).json().request
+      .id as string;
+    // removed behind the writers' back: no reconciliation ran
+    await env.db
+      .updateTable("platform_skills")
+      .set({ deleted_at: new Date() })
+      .where("id", "=", skill)
+      .execute();
+    const r = await askToEnable(mem2, { kind: "plugin", id: itemId });
+    expect(r.statusCode, r.body).toBe(201);
+    expect(r.json().request.id).not.toBe(id);
+    expect(await requestRow(id)).toMatchObject({ status: "cancelled" });
+  });
+
+  it("a follower who asks again through another subject keeps the latest one", async () => {
+    const itemId = await importSkill(env);
+    const skill = await skillId("pdf-tools");
+    const id = (await askToEnable(env.mem, { kind: "skill", id: skill })).json().request
+      .id as string;
+    await askToEnable(mem2, { kind: "plugin", id: itemId });
+    await askToEnable(mem2, { kind: "skill", id: skill });
+    expect((await requestRow(id)).detail).toMatchObject({
+      followers: [{ accountId: mem2Id, subject: { kind: "skill", id: skill } }],
+    });
+  });
+
+  it("a provider switch-off ignores enable rows whose target id is not a model tuple", async () => {
+    await env.boss({
+      method: "PATCH",
+      url: `/api/v1/orgs/${env.orgId}/models/model-fake/disabled`,
+      payload: { disable: ["fake-1"] },
+    });
+    const model = (
+      await askToEnable(env.mem, { kind: "model", id: '["model-fake","fake-1"]' })
+    ).json().request.id as string;
+    const odd = randomUUID();
+    await env.db
+      .insertInto("catalog_requests")
+      .values({
+        id: odd,
+        org_id: env.orgId,
+        kind: "enable",
+        stage: "org",
+        detail: JSON.stringify({
+          target: { kind: "extension", id: "not-json{" },
+          subject: { kind: "extension", id: "not-json{" },
+        }),
+        requested_by: env.memId,
+      })
+      .execute();
+    const off = await env.boss({
+      method: "PUT",
+      url: `/api/v1/orgs/${env.orgId}/extensions/model-fake`,
+      payload: { enabled: false },
+    });
+    expect(off.statusCode, off.body).toBe(200);
+    expect(await requestRow(model)).toMatchObject({ status: "cancelled" });
+    expect(await requestRow(odd)).toMatchObject({ status: "pending" });
+  });
+
+  it("a platform-disabled component of a builtin plugin is not found for a member", async () => {
+    const itemId = await importSkill(env);
+    await env.db
+      .updateTable("catalog_items")
+      .set({ builtin: true, scope: "all" })
+      .where("id", "=", itemId)
+      .execute();
+    const skill = await skillId("pdf-tools");
+    await env.db
+      .updateTable("platform_skills")
+      .set({ disabled: true })
+      .where("id", "=", skill)
+      .execute();
+    const m = await askToEnable(env.mem, { kind: "skill", id: skill });
+    expect(m.statusCode, m.body).toBe(404);
+    expect(m.json().error.code).toBe("component.not_found");
+    const a = await askToEnable(env.boss, { kind: "skill", id: skill });
+    expect(a.statusCode, a.body).toBe(403);
+    expect(a.json().error.code).toBe("catalog.item_disabled");
+  });
+});

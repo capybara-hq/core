@@ -13,4 +13,6 @@ request and tells the requester. The model, connector and component lists carry
 
 Migration 0233 needs no maintenance window: it backfills the target of existing enable requests
 (idempotent) and rebuilds two small indexes on `catalog_requests` with a bounded lock wait.
-Split-role deployments run it as `capybara_owner` as usual.
+Split-role deployments run it as `capybara_owner` as usual. Its new check requires every enable request to name
+its target, so during a rolling deploy an older replica's item enable request is refused until
+that replica is replaced; upgrading with the writers stopped avoids it (acceptable before 0.1.0).

@@ -352,10 +352,12 @@ async function resolveComponents(
       listed,
     );
     if (!on && !offered) out.set(id, refuse("component.not_found", "Component not found"));
-    else if (on || componentLocked(c, p)) out.set(id, alreadyOn(what));
+    else if (on) out.set(id, alreadyOn(what));
     else if (stopped) {
+      // disabled on the platform, a builtin plugin's too: not found for a member
       out.set(id, isAdmin ? blocked(what) : refuse("component.not_found", "Component not found"));
-    } else if (!componentPluginOn(c, p) && c.itemId !== null) viaPlugin.set(id, c.itemId);
+    } else if (componentLocked(c, p)) out.set(id, alreadyOn(what));
+    else if (!componentPluginOn(c, p) && c.itemId !== null) viaPlugin.set(id, c.itemId);
     else {
       out.set(id, {
         ok: true,
@@ -603,13 +605,10 @@ export async function pendingEnableRequests(
     .where("org_id", "=", orgId)
     .where("kind", "=", "enable")
     .where("status", "=", "pending")
-    .where((eb) =>
-      eb.or(
-        targets.map(
-          (t) =>
-            sql<boolean>`(detail -> 'target' ->> 'kind' = ${t.kind} AND detail -> 'target' ->> 'id' = ${t.id})`,
-        ),
-      ),
+    .where(
+      sql<boolean>`(detail -> 'target' ->> 'kind', detail -> 'target' ->> 'id') IN (VALUES ${sql.join(
+        targets.map((t) => sql`(${t.kind}::text, ${t.id}::text)`),
+      )})`,
     )
     .execute();
   for (const r of rows) out.set(targetKey({ kind: r.target_kind as never, id: r.target_id }), r.id);
@@ -711,7 +710,25 @@ export async function settleRequestRows(
   for (const { row, d, subject } of parsed) {
     if (mode.kind === "reconcile") {
       const now = resolved.get(targetKey(subject));
-      if (now?.ok && sameTarget(now.target, d.target)) continue;
+      if (now?.ok && sameTarget(now.target, d.target)) {
+        // the request stays; a follower whose own subject no longer needs this switch (hidden,
+        // removed, or another switch first) stops following it
+        const followers = d.followers ?? [];
+        const kept = followers.filter((f) => {
+          const r = resolved.get(targetKey(f.subject));
+          return r?.ok === true && sameTarget(r.target, d.target);
+        });
+        if (kept.length !== followers.length) {
+          const raw = (row.detail ?? {}) as Record<string, unknown>;
+          await db
+            .updateTable("catalog_requests")
+            .set({ detail: JSON.stringify({ ...raw, followers: kept }) })
+            .where("id", "=", row.id)
+            .where("org_id", "=", orgId)
+            .execute();
+        }
+        continue;
+      }
     }
     const outcome = outcomeOf(subject, d.target);
     const raw = (row.detail ?? {}) as Record<string, unknown>;
@@ -841,6 +858,18 @@ async function cancelEnableWhere(
   actor: string | null,
   reason: "target_changed" | "connector_removed",
 ): Promise<void> {
+  // rows locked in id order first, as settlement and reconciliation lock them (no deadlock)
+  const locked = await db
+    .selectFrom("catalog_requests")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("kind", "=", "enable")
+    .where("status", "=", "pending")
+    .where(where)
+    .orderBy("id")
+    .forUpdate()
+    .execute();
+  if (locked.length === 0) return;
   const rows = await db
     .updateTable("catalog_requests")
     .set({
@@ -853,9 +882,11 @@ async function cancelEnableWhere(
       decided_at: sql<Date>`now()`,
     })
     .where("org_id", "=", orgId)
-    .where("kind", "=", "enable")
-    .where("status", "=", "pending")
-    .where(where)
+    .where(
+      "id",
+      "in",
+      locked.map((r) => r.id),
+    )
     .returning(["id", "detail"])
     .execute();
   for (const r of rows) {
@@ -904,7 +935,8 @@ export function cancelEnableRequestsOfProvider(
   return cancelEnableWhere(
     db,
     orgId,
-    sql<boolean>`detail -> 'target' ->> 'kind' = 'model' AND (detail -> 'target' ->> 'id')::jsonb ->> 0 = ${provider}`,
+    // a prefix match of the canonical tuple: never parses another row's id (nothing can throw)
+    sql<boolean>`detail -> 'target' ->> 'kind' = 'model' AND starts_with(detail -> 'target' ->> 'id', '[' || to_jsonb(${provider}::text)::text || ',')`,
     actor,
     "target_changed",
   );
@@ -947,10 +979,11 @@ export async function cancelEnableRequestsOfPlatformModels(
   const rows = await asPlatform(
     "cancel every org's requests for models the platform disabled",
     async () => {
-      // org-filter: deployment-wide: the platform's model list applies to every org
-      const found = await db
-        .updateTable("catalog_requests")
-        .set({ status: "cancelled", decided_by: actor, decided_at: sql<Date>`now()` })
+      // org-filter: deployment-wide: the platform's model list applies to every org (rows locked
+      // in id order first, as settlement and reconciliation lock them)
+      const locked = await db
+        .selectFrom("catalog_requests")
+        .select("id")
         .where("kind", "=", "enable")
         .where("status", "=", "pending")
         .where((eb) =>
@@ -958,6 +991,19 @@ export async function cancelEnableRequestsOfPlatformModels(
             sql<boolean>`(detail -> 'target' ->> 'kind' = 'model' AND detail -> 'target' ->> 'id' = ANY(${ids}::text[]))`,
             sql<boolean>`(detail -> 'subject' ->> 'kind' = 'model' AND detail -> 'subject' ->> 'id' = ANY(${ids}::text[]))`,
           ]),
+        )
+        .orderBy("id")
+        .forUpdate()
+        .execute();
+      if (locked.length === 0) return [];
+      // org-filter: deployment-wide: the rows locked just above, of every org
+      const found = await db
+        .updateTable("catalog_requests")
+        .set({ status: "cancelled", decided_by: actor, decided_at: sql<Date>`now()` })
+        .where(
+          "id",
+          "in",
+          locked.map((r) => r.id),
         )
         .returning(["id", "org_id", "detail"])
         .execute();
@@ -1010,6 +1056,9 @@ export async function reconcileEnableRequestsOf(
           eb.or([
             sql<boolean>`(detail -> 'target' ->> 'kind' = ${kind} AND detail -> 'target' ->> 'id' = ${subject.id})`,
             ...(kind === "plugin" ? [sql<boolean>`detail ->> 'bundle' = ${subject.id}`] : []),
+            // a request whose own subject, or a follower's, is the changed one
+            sql<boolean>`(detail -> 'subject' ->> 'kind' = ${kind} AND detail -> 'subject' ->> 'id' = ${subject.id})`,
+            sql<boolean>`detail -> 'followers' @> jsonb_build_array(jsonb_build_object('subject', jsonb_build_object('kind', ${kind}::text, 'id', ${subject.id}::text)))`,
           ]),
         )
         .orderBy("id")
