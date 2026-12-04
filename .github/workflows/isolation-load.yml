@@ -9,6 +9,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '25 19 * * *'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
@@ -17,13 +19,14 @@ on:
       - 'packages/testing/src/isolation-load/**'
       - 'packages/testing/fixtures/extensions/isolation-load-*/**'
       - 'packages/testing/test/isolation-load*.ts'
+      - 'packages/testing/test/extension-engine-proxy.container.test.ts'
       - 'docker/extension-engine-proxy/**'
       - 'docker/compose.extension-isolation.yaml'
       - 'docker/extension-sandbox-entry.mjs'
       - 'docker/kernel.Dockerfile'
 
 concurrency:
-  group: isolation-load-${{ github.ref }}
+  group: isolation-load-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
   cancel-in-progress: true
 
 permissions:

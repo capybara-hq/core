@@ -92,9 +92,8 @@ const RUN_ALL_DIRS = [".github/", "tools/ci/", "packages/testing/"];
 /**
  * Files under `.github/` that no test, build or check of a PR reads: they configure other
  * workflows (CLA, the issue gate, the pr-event recorder both listen to, the gate's merge-queue
- * report, the manual baseline and reference renders, the advisory isolation-load job with its own
- * path triggers) or review routing.
- * Every other `.github/` file, ci.yml first, runs everything.
+ * report, the manual baseline and reference renders) or review routing.
+ * Other `.github/` files run everything unless mapped by `EXTRA_INPUTS` below.
  */
 const GITHUB_NO_TESTS = new Set([
   ".github/CODEOWNERS",
@@ -104,7 +103,6 @@ const GITHUB_NO_TESTS = new Set([
   ".github/workflows/merge-queue.yml",
   ".github/workflows/visual-update.yml",
   ".github/workflows/reference-update.yml",
-  ".github/workflows/isolation-load.yml",
 ]);
 
 /**
@@ -115,6 +113,8 @@ const GITHUB_NO_TESTS = new Set([
 const EXTRA_INPUTS: { match: (f: string) => boolean; dirs: string[] }[] = [
   // tools/release's workflow tests pin the release workflow's layout.
   { match: (f) => f === ".github/workflows/release.yml", dirs: ["tools/release"] },
+  // tools/ci's workflow tests check the nightly and Engine guard triggers.
+  { match: (f) => f === ".github/workflows/isolation-load.yml", dirs: ["tools/ci"] },
   // tools/worktree's tests execute the hooks directly.
   {
     match: (f) => f.startsWith(".claude/hooks/") || f === ".claude/settings.json",
@@ -221,7 +221,7 @@ function isDoc(f: string): boolean {
 }
 
 function isRunAll(f: string): boolean {
-  if (GITHUB_NO_TESTS.has(f) || f === ".github/workflows/release.yml") return false;
+  if (GITHUB_NO_TESTS.has(f) || EXTRA_INPUTS.some((e) => e.match(f))) return false;
   if (RUN_ALL_ROOT_FILES.has(f)) return true;
   if (RUN_ALL_ROOT_PATTERNS.some((re) => re.test(f))) return true;
   return RUN_ALL_DIRS.some((d) => f.startsWith(d));

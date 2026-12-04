@@ -1,5 +1,6 @@
 // test-plugins-check: ignore-file -- plugin paths here are synthetic diffs, not plugin loads.
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
@@ -115,7 +116,6 @@ describe("planFromFiles: docs-only fast path", () => {
     [[".github/workflows/visual-update.yml", ".github/workflows/reference-update.yml"]],
     [[".github/workflows/merge-queue.yml"]],
     [[".github/workflows/pr-event.yml"]],
-    [[".github/workflows/isolation-load.yml"]],
     [[]],
     [["", "  "]],
   ])("%j runs nothing", (files) => {
@@ -362,6 +362,15 @@ describe("planFromFiles: by diff", () => {
     });
   });
 
+  it("isolation-load.yml runs the workflow contract tests without a full CI run", () => {
+    expect(plan(".github/workflows/isolation-load.yml")).toMatchObject({
+      all: false,
+      testDirs: ["tools/checks", "tools/ci"],
+      docker: false,
+      e2e: false,
+    });
+  });
+
   it("docs/design/tokens.json runs design (and what depends on it) and tools/checks", () => {
     expect(plan("docs/design/tokens.json")).toMatchObject({
       testDirs: ["apps/web", "packages/design", "tools/checks"],
@@ -474,5 +483,24 @@ describe("the real workspace", () => {
       "test-dirs=apps/web/ packages/design/ tools/checks/",
     );
     expect(run(["--all", "push to main"], "")).toContain("reason=push to main");
+  });
+});
+
+describe("isolation-load workflow triggers", () => {
+  const workflow = readFileSync(
+    new URL("../../../.github/workflows/isolation-load.yml", import.meta.url),
+    "utf8",
+  );
+
+  it("schedules a nightly run", () => {
+    expect(workflow).toMatch(/^ {2}schedule:\n {4}- cron: '25 19 \* \* \*'$/m);
+  });
+
+  it("runs for PR changes to isolation code and the Engine guard self-test", () => {
+    const paths = workflow.match(
+      /^ {2}pull_request:\n(?: {4}.*\n)* {4}paths:\n((?: {6}- .*\n)+)/m,
+    )?.[1];
+    expect(paths).toContain("packages/kernel/src/extensions/isolated/**");
+    expect(paths).toContain("packages/testing/test/extension-engine-proxy.container.test.ts");
   });
 });
