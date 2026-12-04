@@ -385,7 +385,7 @@ describe("超级管理员端点", () => {
     expect(res.statusCode).toBe(200);
   });
 
-  it("GET /admin/accounts 分页；POST /admin/accounts 建账号（登录名重复 → 409）", async () => {
+  it("POST /admin/accounts creates an account (a taken login → 409); GET /admin/accounts lists it", async () => {
     const req = await session("admin");
     const created = await req({
       method: "POST",
@@ -410,34 +410,65 @@ describe("超级管理员端点", () => {
     expect(dup.statusCode).toBe(409);
     expect(errCode(dup)).toBe("account.login_taken");
 
-    const all = [admin.id, user.id, carol.id].sort();
-    const p1 = await req({ method: "GET", url: "/api/v1/admin/accounts?limit=2" });
-    expect(p1.statusCode).toBe(200);
-    const ids1 = (p1.json() as { accounts: Account[] }).accounts.map((a) => a.id);
-    expect(ids1).toEqual(all.slice(0, 2));
-    const p2 = await req({
-      method: "GET",
-      url: `/api/v1/admin/accounts?limit=2&after=${ids1[1]}`,
-    });
-    expect((p2.json() as { accounts: Account[] }).accounts.map((a) => a.id)).toEqual(all.slice(2));
-    const bad = await req({ method: "GET", url: "/api/v1/admin/accounts?limit=0" });
-    expect(bad.statusCode).toBe(400);
+    const list = await req({ method: "GET", url: "/api/v1/admin/accounts" });
+    expect(list.statusCode).toBe(200);
+    const body = list.json() as { items: Account[]; total: number };
+    // newest first: carol was created last
+    expect(body.items[0]?.id).toBe(carol.id);
+    expect(body.items.map((a) => a.id).sort()).toEqual([admin.id, user.id, carol.id].sort());
+    expect(body.total).toBe(3);
   });
 
-  it("GET /admin/accounts 返回 next 游标：limit=1 时 next 非空，用它取到下一个账号；最后一页 next 为 null", async () => {
+  it("GET /admin/accounts reads by page number, newest first, with a total and no snapshot", async () => {
     const req = await session("admin");
-    const all = [admin.id, user.id].sort();
-    const p1 = await req({ method: "GET", url: "/api/v1/admin/accounts?limit=1" });
-    const b1 = p1.json() as { accounts: Account[]; next: string | null };
-    expect(b1.accounts.map((a) => a.id)).toEqual([all[0]]);
-    expect(b1.next).not.toBeNull();
-    const p2 = await req({
-      method: "GET",
-      url: `/api/v1/admin/accounts?limit=1&after=${b1.next}`,
-    });
-    const b2 = p2.json() as { accounts: Account[]; next: string | null };
-    expect(b2.accounts.map((a) => a.id)).toEqual([all[1]]);
-    expect(b2.next).toBeNull();
+    // 23 more accounts, one created per minute, so that the order is known
+    await sql`INSERT INTO capybara.accounts (id, display_name, created_at)
+      SELECT 'acc-' || lpad(i::text, 2, '0'), 'A' || i, now() + i * interval '1 minute'
+      FROM generate_series(1, 23) i`.execute(raw);
+    const newest = Array.from({ length: 23 }, (_, i) => `acc-${String(23 - i).padStart(2, "0")}`);
+
+    const p1 = await req({ method: "GET", url: "/api/v1/admin/accounts" });
+    expect(p1.statusCode).toBe(200);
+    const b1 = p1.json() as Record<string, unknown> & { items: Account[] };
+    expect(b1).toMatchObject({ page: 1, size: 20, total: 25, totalCapped: false });
+    expect(b1).not.toHaveProperty("asOf");
+    expect(b1).not.toHaveProperty("newer");
+    expect(b1).not.toHaveProperty("next");
+    expect(b1.items.map((a) => a.id)).toEqual(newest.slice(0, 20));
+
+    const p2 = await req({ method: "GET", url: "/api/v1/admin/accounts?page=2&size=20" });
+    const b2 = p2.json() as { items: Account[]; page: number };
+    expect(b2.page).toBe(2);
+    const ids2 = b2.items.map((a) => a.id);
+    expect(ids2.slice(0, 3)).toEqual(newest.slice(20));
+    expect(ids2.slice(3).sort()).toEqual([admin.id, user.id].sort());
+    expect(new Set([...b1.items, ...b2.items].map((a) => a.id)).size).toBe(25);
+
+    const p3 = await req({ method: "GET", url: "/api/v1/admin/accounts?page=3" });
+    expect((p3.json() as { items: Account[] }).items).toEqual([]);
+
+    for (const url of [
+      "/api/v1/admin/accounts?size=10",
+      "/api/v1/admin/accounts?size=200",
+      "/api/v1/admin/accounts?page=0",
+      // past the count cap: 10,000 rows at 20 per page end at page 500
+      "/api/v1/admin/accounts?page=501",
+    ]) {
+      const bad = await req({ method: "GET", url });
+      expect(bad.statusCode, url).toBe(400);
+      expect(errCode(bad), url).toBe("validation_failed");
+    }
+  });
+
+  it("GET /admin/accounts caps the total at 10000", async () => {
+    const req = await session("admin");
+    await sql`INSERT INTO capybara.accounts (id, display_name)
+      SELECT 'bulk-' || i, 'B' || i FROM generate_series(1, 10001) i`.execute(raw);
+    const p = await req({ method: "GET", url: "/api/v1/admin/accounts?page=100&size=100" });
+    expect(p.statusCode).toBe(200);
+    const b = p.json() as { items: Account[]; total: number; totalCapped: boolean };
+    expect(b).toMatchObject({ total: 10_000, totalCapped: true });
+    expect(b.items).toHaveLength(100);
   });
 
   it("停用账号：鉴权实时读状态，未吊销的 cap_at 与 PAT 均立即 403 auth.account_disabled", async () => {
@@ -1219,13 +1250,98 @@ describe("超级管理员端点", () => {
     });
   });
 
-  it("GET /admin/orgs：全部组织与成员数", async () => {
+  it("GET /admin/orgs: the orgs with member counts", async () => {
     const o1 = await orgs.create({ name: "One" }, user);
     const req = await session("admin");
     const res = await req({ method: "GET", url: "/api/v1/admin/orgs" });
     expect(res.statusCode).toBe(200);
-    const list = (res.json() as { orgs: { id: string; memberCount: number }[] }).orgs;
-    expect(list.map((o) => [o.id, o.memberCount])).toEqual([[o1.id, 1]]);
+    const body = res.json() as { items: { id: string; memberCount: number }[]; total: number };
+    expect(body.items.map((o) => [o.id, o.memberCount])).toEqual([[o1.id, 1]]);
+    expect(body.total).toBe(1);
+  });
+
+  it("GET /admin/orgs pages by number, newest first, with a total and a search", async () => {
+    const req = await session("admin");
+    // 22 orgs, one created per minute; the even ones with "team" in the slug
+    await sql`INSERT INTO capybara.orgs (id, name, slug, created_at)
+      SELECT 'org-' || lpad(i::text, 2, '0'), 'Org ' || i,
+        CASE WHEN i % 2 = 0 THEN 'team-' || i ELSE 'o-' || i END,
+        now() + i * interval '1 minute'
+      FROM generate_series(1, 22) i`.execute(raw);
+    await sql`UPDATE capybara.orgs SET deleted_at = now() WHERE id = 'org-22'`.execute(raw);
+    type Page = { items: { id: string }[]; total: number; totalCapped: boolean };
+    const ids = (p: Page) => p.items.map((o) => o.id);
+    const newest = Array.from({ length: 21 }, (_, i) => `org-${String(21 - i).padStart(2, "0")}`);
+    const p1 = (await req({ method: "GET", url: "/api/v1/admin/orgs" })).json() as Page &
+      Record<string, unknown>;
+    expect(p1).toMatchObject({ page: 1, size: 20, total: 21, totalCapped: false });
+    expect(p1).not.toHaveProperty("asOf");
+    expect(p1).toHaveProperty("limitDefaults");
+    expect(ids(p1)).toEqual(newest.slice(0, 20));
+    const p2 = (await req({ method: "GET", url: "/api/v1/admin/orgs?page=2" })).json() as Page;
+    expect(ids(p2)).toEqual(newest.slice(20));
+    // q matches the name or the slug, case-insensitively, wildcards literally
+    const team = (await req({ method: "GET", url: "/api/v1/admin/orgs?q=TEAM" })).json() as Page;
+    expect(team.total).toBe(10);
+    const named = (
+      await req({ method: "GET", url: "/api/v1/admin/orgs?q=org%201" })
+    ).json() as Page;
+    expect(ids(named)).toEqual([
+      "org-19",
+      "org-18",
+      "org-17",
+      "org-16",
+      "org-15",
+      "org-14",
+      "org-13",
+      "org-12",
+      "org-11",
+      "org-10",
+      "org-01",
+    ]);
+    const pct = (await req({ method: "GET", url: "/api/v1/admin/orgs?q=%25" })).json() as Page;
+    expect(pct.total).toBe(0);
+    // an empty or blank search is no search
+    for (const q of ["q=", "q=%20%20"]) {
+      const res = await req({ method: "GET", url: `/api/v1/admin/orgs?${q}` });
+      expect(res.statusCode, q).toBe(200);
+      expect((res.json() as Page).total, q).toBe(21);
+    }
+    for (const q of ["size=10", "page=0", "page=501"]) {
+      const bad = await req({ method: "GET", url: `/api/v1/admin/orgs?${q}` });
+      expect(bad.statusCode, q).toBe(400);
+    }
+    // the total stops at 10,000
+    await sql`INSERT INTO capybara.orgs (id, name, slug)
+      SELECT 'bulk-' || i, 'Bulk ' || i, 'bulk-' || i FROM generate_series(1, 10000) i`.execute(
+      raw,
+    );
+    const capped = (
+      await req({ method: "GET", url: "/api/v1/admin/orgs?page=100&size=100" })
+    ).json() as Page;
+    expect(capped).toMatchObject({ total: 10_000, totalCapped: true });
+    expect(capped.items).toHaveLength(100);
+  });
+
+  it("GET /admin/orgs/directory gives every live org at once, compact, oldest first", async () => {
+    // 120 orgs (more than one page of the largest size), one created per minute; one deleted
+    await sql`INSERT INTO capybara.orgs (id, name, slug, created_at)
+      SELECT 'org-' || lpad(i::text, 3, '0'), 'Org ' || i, 'o-' || i, now() + i * interval '1 minute'
+      FROM generate_series(1, 121) i`.execute(raw);
+    await sql`UPDATE capybara.orgs SET deleted_at = now() WHERE id = 'org-121'`.execute(raw);
+    const url = "/api/v1/admin/orgs/directory";
+    const res = await (await session("admin"))({ method: "GET", url });
+    expect(res.statusCode, res.body).toBe(200);
+    const body = res.json() as { orgs: Record<string, unknown>[] };
+    expect(Object.keys(body)).toEqual(["orgs"]);
+    expect(body.orgs).toHaveLength(120);
+    expect(body.orgs[0]).toEqual({ id: "org-001", slug: "o-1", name: "Org 1" });
+    expect(body.orgs.map((o) => o.id)).toEqual(
+      Array.from({ length: 120 }, (_, i) => `org-${String(i + 1).padStart(3, "0")}`),
+    );
+    // super admins only, as GET /admin/orgs
+    const refused = await (await session("user"))({ method: "GET", url });
+    expect(refused.statusCode).toBe(403);
   });
 });
 

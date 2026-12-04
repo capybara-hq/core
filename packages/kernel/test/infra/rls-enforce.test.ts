@@ -375,8 +375,7 @@ describe("a kernel with db.rls enforce", () => {
   it("serves an org route from its org's rows", async () => {
     const res = await aliceReq({ method: "GET", url: `/api/v1/orgs/${ORG_A}/members` });
     expect(res.statusCode).toBe(200);
-    const ids = (res.json() as { members: { accountId?: string; account?: { id: string } }[] })
-      .members;
+    const ids = (res.json() as { items: { accountId?: string; account?: { id: string } }[] }).items;
     expect(JSON.stringify(ids)).toContain(alice);
     expect(JSON.stringify(ids)).not.toContain(bob);
   });

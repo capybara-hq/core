@@ -45,9 +45,9 @@ export class OrgSettingsOperations implements OnModuleInit {
       defineOperation({
         id: "org-security.get",
         description:
-          "Read organization security ceilings and a page of canonical tool policies. Pass nextCursor as cursor to continue.",
+          "Read organization security ceilings and a page of canonical tool policies (items), by tool key. Paged by page number: page (1-based) and size (20, 50 or 100); the answer has items, page, size and total.",
         input: OrgSecurityQuerySchema,
-        example: { limit: 50 },
+        example: { page: 1, size: 50 },
         authz: { orgAction: "org.update" },
         mirrors: ["GET /api/v1/orgs/:orgId/settings/security"],
         confirm: "read",

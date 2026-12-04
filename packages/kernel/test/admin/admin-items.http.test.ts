@@ -194,19 +194,14 @@ describe("admin agents routes", () => {
   it("super admin lists and reads agents of an org they are not in", async () => {
     const all = await root({ method: "GET", url: "/api/v1/admin/agents" });
     expect(all.statusCode, all.body).toBe(200);
-    const body = all.json() as { agents: { id: string; orgName: string }[]; next: unknown };
-    expect(body.agents.map((a) => a.id)).toEqual(expect.arrayContaining([agentA, agentB]));
-    expect(body.next).toBeNull();
+    const body = all.json() as { items: { id: string; orgName: string }[]; total: number };
+    expect(body.items.map((a) => a.id)).toEqual(expect.arrayContaining([agentA, agentB]));
+    expect(body.total).toBe(body.items.length);
 
     const onlyA = await root({ method: "GET", url: `/api/v1/admin/agents?orgId=${orgA}` });
-    const rows = (onlyA.json() as { agents: { id: string; orgName: string }[] }).agents;
+    const rows = (onlyA.json() as { items: { id: string; orgName: string }[] }).items;
     expect(rows.every((a) => a.orgName === "Acme")).toBe(true);
     expect(rows.map((a) => a.id)).toContain(agentA);
-
-    const paged = await root({ method: "GET", url: "/api/v1/admin/agents?limit=1" });
-    const page = paged.json() as { agents: { id: string }[]; next: string | null };
-    expect(page.agents).toHaveLength(1);
-    expect(page.next).toBe(page.agents[0]?.id);
 
     const one = await root({ method: "GET", url: `/api/v1/admin/agents/${agentA}` });
     expect(one.statusCode, one.body).toBe(200);
@@ -223,12 +218,13 @@ describe("admin agents routes", () => {
   it("a malformed id or paging value is a validation error or not found, never a 500", async () => {
     const tooLong = "x".repeat(101);
     for (const url of [
-      `/api/v1/admin/agents?after=${tooLong}`,
       `/api/v1/admin/agents?orgId=${tooLong}`,
-      "/api/v1/admin/agents?limit=0",
-      "/api/v1/admin/agents?limit=201",
+      "/api/v1/admin/agents?page=0",
+      "/api/v1/admin/agents?size=10",
+      "/api/v1/admin/agents?page=501",
       "/api/v1/admin/connectors?status=gone",
-      `/api/v1/admin/connectors?after=${tooLong}`,
+      "/api/v1/admin/connectors?size=200",
+      "/api/v1/admin/connectors?page=101&size=100",
     ]) {
       const res = await root({ method: "GET", url });
       expect(res.statusCode, url).toBe(400);
@@ -247,10 +243,52 @@ describe("admin agents routes", () => {
     expect(errCode(notAnId)).toBe("agent.not_found");
     const noOrg = await root({ method: "GET", url: "/api/v1/admin/agents?orgId=not-a-uuid" });
     expect(noOrg.statusCode).toBe(200);
-    expect(noOrg.json()).toEqual({ agents: [], next: null });
+    expect(noOrg.json()).toEqual({ items: [], page: 1, size: 20, total: 0, totalCapped: false });
     const noConnector = await root({ method: "GET", url: "/api/v1/admin/connectors/'%3B--" });
     expect(noConnector.statusCode).toBe(404);
     expect(errCode(noConnector)).toBe("connector.not_found");
+  });
+
+  it("pages by number, newest first, with a total, filters and no snapshot", async () => {
+    // 21 more agents of A, one created per minute, cloned from agentA
+    const ids = Array.from({ length: 21 }, () => randomUUID());
+    await sql`INSERT INTO capybara.agents
+        (id, org_id, owner_account_id, visibility, current_version, profile_updated_at,
+         created_at, updated_at)
+      SELECT x.id, src.org_id, src.owner_account_id, src.visibility, 1, now(),
+        now() + x.i * interval '1 minute', now()
+      FROM unnest(${ids}::text[]) WITH ORDINALITY AS x(id, i), capybara.agents src
+      WHERE src.id = ${agentA}`.execute(raw);
+    await sql`INSERT INTO capybara.agent_versions (agent_id, version, definition)
+      SELECT x.id, 1, jsonb_set(v.definition, '{name}', to_jsonb('Pager ' || x.i))
+      FROM unnest(${ids}::text[]) WITH ORDINALITY AS x(id, i), capybara.agents src
+      JOIN capybara.agent_versions v ON v.agent_id = src.id AND v.version = src.current_version
+      WHERE src.id = ${agentA}`.execute(raw);
+    try {
+      const newest = [...ids].reverse();
+      const p1 = await root({ method: "GET", url: "/api/v1/admin/agents?q=pager" });
+      expect(p1.statusCode, p1.body).toBe(200);
+      const b1 = p1.json() as Record<string, unknown> & { items: { id: string }[] };
+      expect(b1).toMatchObject({ page: 1, size: 20, total: 21, totalCapped: false });
+      expect(b1).not.toHaveProperty("asOf");
+      expect(b1).not.toHaveProperty("next");
+      expect(b1.items.map((a) => a.id)).toEqual(newest.slice(0, 20));
+      const p2 = await root({ method: "GET", url: "/api/v1/admin/agents?q=pager&page=2" });
+      expect((p2.json() as { items: { id: string }[] }).items.map((a) => a.id)).toEqual(
+        newest.slice(20),
+      );
+      const big = await root({ method: "GET", url: `/api/v1/admin/agents?q=pager&size=50` });
+      expect((big.json() as { items: unknown[] }).items).toHaveLength(21);
+      const inB = await root({ method: "GET", url: `/api/v1/admin/agents?q=pager&orgId=${orgB}` });
+      expect(inB.json()).toMatchObject({ items: [], total: 0 });
+      // the newest of every org first, unfiltered too
+      const all = await root({ method: "GET", url: "/api/v1/admin/agents" });
+      expect((all.json() as { items: { id: string }[] }).items[0]?.id).toBe(newest[0]);
+    } finally {
+      await sql`UPDATE capybara.agents SET deleted_at = now() WHERE id = ANY(${ids}::text[])`.execute(
+        raw,
+      );
+    }
   });
 
   it("org owner gets 403 on every admin agents and connectors route", async () => {
@@ -337,20 +375,60 @@ describe("admin agents routes", () => {
 });
 
 describe("admin connectors routes", () => {
+  it("pages by number, newest first, with a total and the status and name filters", async () => {
+    // 21 more connectors of A, one created per minute, cloned from open (no credential); the
+    // odd ones disabled
+    const ids = Array.from({ length: 21 }, () => randomUUID());
+    await sql`INSERT INTO capybara.connectors
+        (id, org_id, slug, name, connector, endpoint, auth, status, created_by, created_at,
+         updated_at)
+      SELECT x.id, ${orgA}, 'pager-' || x.i, 'Pager ' || x.i, src.connector, src.endpoint,
+        src.auth, CASE WHEN x.i % 2 = 1 THEN 'disabled' ELSE 'active' END, src.created_by,
+        now() + x.i * interval '1 minute', now()
+      FROM unnest(${ids}::text[]) WITH ORDINALITY AS x(id, i), capybara.connectors src
+      WHERE src.id = ${open}`.execute(raw);
+    try {
+      const newest = [...ids].reverse();
+      const p1 = await root({ method: "GET", url: "/api/v1/admin/connectors?q=pager" });
+      expect(p1.statusCode, p1.body).toBe(200);
+      const b1 = p1.json() as Record<string, unknown> & { items: { id: string }[] };
+      expect(b1).toMatchObject({ page: 1, size: 20, total: 21, totalCapped: false });
+      expect(b1).not.toHaveProperty("asOf");
+      expect(b1.items.map((c) => c.id)).toEqual(newest.slice(0, 20));
+      const p2 = await root({ method: "GET", url: "/api/v1/admin/connectors?q=pager&page=2" });
+      expect((p2.json() as { items: { id: string }[] }).items.map((c) => c.id)).toEqual(
+        newest.slice(20),
+      );
+      const off = await root({
+        method: "GET",
+        url: `/api/v1/admin/connectors?q=pager&status=disabled&orgId=${orgA}`,
+      });
+      const offBody = off.json() as { items: { id: string; status: string }[]; total: number };
+      expect(offBody.total).toBe(11);
+      expect(offBody.items.every((c) => c.status === "disabled")).toBe(true);
+      const inB = await root({
+        method: "GET",
+        url: `/api/v1/admin/connectors?q=pager&orgId=${orgB}`,
+      });
+      expect(inB.json()).toMatchObject({ items: [], total: 0 });
+    } finally {
+      await sql`UPDATE capybara.connectors SET deleted_at = now()
+        WHERE id = ANY(${ids}::text[])`.execute(raw);
+    }
+  });
+
   it("connector routes never return a credential", async () => {
     const list = await root({ method: "GET", url: "/api/v1/admin/connectors" });
     expect(list.statusCode, list.body).toBe(200);
     noSentinel(list.body);
-    const ids = (list.json() as { connectors: { id: string }[] }).connectors.map((c) => c.id);
+    const ids = (list.json() as { items: { id: string }[] }).items.map((c) => c.id);
     expect(ids).toEqual(expect.arrayContaining([docs, mine, open]));
 
     const filtered = await root({
       method: "GET",
       url: `/api/v1/admin/connectors?orgId=${orgB}&status=active&q=op`,
     });
-    expect(
-      (filtered.json() as { connectors: { id: string }[] }).connectors.map((c) => c.id),
-    ).toEqual([open]);
+    expect((filtered.json() as { items: { id: string }[] }).items.map((c) => c.id)).toEqual([open]);
 
     for (const id of [docs, mine]) {
       const one = await root({ method: "GET", url: `/api/v1/admin/connectors/${id}` });
@@ -518,13 +596,17 @@ describe("Platform operations", () => {
   });
 
   it("operations stay in the conversation's org: other orgs' items are refused", async () => {
-    const agents = (await run("admin.agents-list", {})) as { agents: { orgId: string }[] };
-    expect(agents.agents.length).toBeGreaterThan(0);
-    expect(agents.agents.every((a) => a.orgId === orgA)).toBe(true);
-    const connectors = (await run("admin.connectors-list", {})) as {
-      connectors: { orgId: string }[];
+    const agents = (await run("admin.agents-list", {})) as {
+      items: { orgId: string }[];
+      total: number;
     };
-    expect(connectors.connectors.every((c) => c.orgId === orgA)).toBe(true);
+    expect(agents.items.length).toBeGreaterThan(0);
+    expect(agents.items.every((a) => a.orgId === orgA)).toBe(true);
+    expect(agents.total).toBe(agents.items.length);
+    const connectors = (await run("admin.connectors-list", {})) as {
+      items: { orgId: string }[];
+    };
+    expect(connectors.items.every((c) => c.orgId === orgA)).toBe(true);
 
     for (const [id, input] of [
       ["admin.agent-get", { agentId: agentB }],

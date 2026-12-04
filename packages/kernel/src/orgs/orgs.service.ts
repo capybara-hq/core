@@ -24,6 +24,14 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import {
+  assertReadablePage,
+  cappedCount,
+  PAGED_TOTAL_CAP,
+  type Page,
+  pageOf,
+  pageOffset,
+} from "../infra/paging/paged-read.js";
 import type { HintPublisher } from "../invalidation/audiences.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
@@ -35,6 +43,9 @@ import { OrgLock } from "./org-lock.js";
 import type { OrgRole } from "./roles.js";
 
 export type Org = { id: string; slug: string; name: string; createdAt: Date };
+
+/** One org as the super admin's org pickers and names need it (`GET /admin/orgs/directory`). */
+export type OrgDirectoryEntry = Pick<Org, "id" | "slug" | "name">;
 
 /** 组织 slug：小写字母数字与 `-`，首尾不能是 `-`，1–40 个字符。 */
 export const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
@@ -190,7 +201,7 @@ export class OrgsService {
     return rows.map((r) => ({ ...toOrg(r), role: r.role }));
   }
 
-  /** 全部（未软删除的）组织及成员数（超级管理员用）。 */
+  /** Every live org with its member count, oldest first (internal callers that need them all). */
   async listAll(): Promise<(Org & { memberCount: number })[]> {
     const rows = await this.db
       .selectFrom("orgs")
@@ -203,6 +214,60 @@ export class OrgsService {
       .orderBy("orgs.id")
       .execute();
     return rows.map((r) => ({ ...toOrg(r), memberCount: Number(r.member_count) }));
+  }
+
+  /**
+   * Every live org in the compact directory shape, oldest first (the super admin's org filters,
+   * pickers and names; the orgs table reads {@link page}).
+   */
+  async directory(): Promise<OrgDirectoryEntry[]> {
+    // listAll's order without its member counts (and so without reading memberships)
+    return this.db
+      .selectFrom("orgs")
+      .select(["id", "slug", "name"])
+      .where("deleted_at", "is", null)
+      .orderBy("created_at")
+      .orderBy("id")
+      .execute();
+  }
+
+  /**
+   * One page of the live orgs with their member counts (the super admin's orgs list), newest first
+   * (`created_at`, then id), by page number without a snapshot (table pagination spec §2.3: orgs
+   * are edited in place); `q` keeps those whose name or slug contains it (case-insensitive).
+   */
+  async page(q: {
+    page: number;
+    size: number;
+    q?: string;
+  }): Promise<Page<Org & { memberCount: number }>> {
+    assertReadablePage(q.page, q.size);
+    let matching = this.db.selectFrom("orgs").where("orgs.deleted_at", "is", null);
+    // an empty search (the route trims it) is no search
+    if (q.q !== undefined && q.q !== "") {
+      const like = `%${q.q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+      matching = matching.where(
+        sql<boolean>`(orgs.name ILIKE ${like} ESCAPE '\\' OR orgs.slug ILIKE ${like} ESCAPE '\\')`,
+      );
+    }
+    const counted = await cappedCount(this.db.db, matching, PAGED_TOTAL_CAP);
+    const rows = await matching
+      .select(["orgs.id", "orgs.slug", "orgs.name", "orgs.created_at"])
+      .select(
+        sql<string>`(SELECT count(*) FROM capybara.memberships m WHERE m.org_id = orgs.id)`.as(
+          "member_count",
+        ),
+      )
+      .orderBy("orgs.created_at", "desc")
+      .orderBy("orgs.id", "desc")
+      .offset(pageOffset(q.page, q.size))
+      .limit(q.size)
+      .execute();
+    return pageOf(
+      rows.map((r) => ({ ...toOrg(r), memberCount: Number(r.member_count) })),
+      q,
+      counted,
+    );
   }
 
   /** 未软删除的组织；不存在或已软删除为 undefined。 */

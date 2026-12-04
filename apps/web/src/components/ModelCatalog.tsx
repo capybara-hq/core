@@ -18,11 +18,9 @@ import {
 import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useMemo, useState } from "react";
 import type { ModelKind } from "../lib/agents";
+import { useClientPaging } from "../lib/client-paging";
 import { labelLocale } from "../lib/extension-label";
 import { type AdminModelInfo, kindOf, MODEL_KINDS, type ModelDisableChange } from "../lib/models";
-
-/** Rows per page of a kind's table: a provider can list hundreds of models. */
-export const CATALOG_PAGE_SIZE = 50;
 
 /** The text of a model's description in the page locale (a plain string is the same in both). */
 function describe(d: AdminModelInfo["description"], lang: "zh" | "en"): string | undefined {
@@ -134,7 +132,6 @@ export function ModelCatalog<M extends AdminModelInfo>({
   const kindColumns = useKindColumns<M>();
   const [search, setSearch] = useState("");
   const [publisher, setPublisher] = useState("");
-  const [pages, setPages] = useState<Record<string, number>>({});
 
   const publishers = useMemo(
     () => [...new Set(models.flatMap((m) => (m.publisher ? [m.publisher] : [])))].sort(),
@@ -239,7 +236,6 @@ export function ModelCatalog<M extends AdminModelInfo>({
           value={search}
           onChange={(e) => {
             setSearch(e.target.value);
-            setPages({});
           }}
         />
         {publishers.length > 1 ? (
@@ -248,7 +244,6 @@ export function ModelCatalog<M extends AdminModelInfo>({
             value={publisher}
             onChange={(e) => {
               setPublisher(e.target.value);
-              setPages({});
             }}
             options={[
               { value: "", label: t("allPublishers") },
@@ -270,11 +265,6 @@ export function ModelCatalog<M extends AdminModelInfo>({
         const extra = extras?.(g.kind) ?? {};
         const anyOn = g.rows.some((m) => m.disabled !== true);
         const anyOff = g.rows.some((m) => m.disabled === true);
-        const page = pages[g.kind] ?? 1;
-        const rows =
-          g.rows.length > CATALOG_PAGE_SIZE
-            ? g.rows.slice((page - 1) * CATALOG_PAGE_SIZE, page * CATALOG_PAGE_SIZE)
-            : g.rows;
         return (
           <Subsection
             key={g.kind}
@@ -306,7 +296,8 @@ export function ModelCatalog<M extends AdminModelInfo>({
                 }
               : {})}
           >
-            <DataTable<M>
+            <KindTable<M>
+              kind={g.kind}
               label={shown.length === 1 ? provider : `${provider} · ${kindLabel}`}
               columns={[
                 modelColumn,
@@ -315,20 +306,9 @@ export function ModelCatalog<M extends AdminModelInfo>({
                 ...(extra.columns ?? []),
                 switchColumn,
               ]}
-              rows={rows}
-              rowKey={(m) => m.id}
-              {...(extra.rowMenu !== undefined ? { rowMenu: extra.rowMenu } : {})}
-              {...(extra.expand !== undefined ? { expand: extra.expand } : {})}
-              {...(g.rows.length > CATALOG_PAGE_SIZE
-                ? {
-                    pagination: {
-                      page,
-                      pageSize: CATALOG_PAGE_SIZE,
-                      total: g.rows.length,
-                      onPage: (p: number) => setPages((x) => ({ ...x, [g.kind]: p })),
-                    },
-                  }
-                : {})}
+              rows={g.rows}
+              resetKey={`${provider}|${search}|${publisher}`}
+              extra={extra}
             />
           </Subsection>
         );
@@ -341,5 +321,42 @@ export function ModelCatalog<M extends AdminModelInfo>({
       {filters}
       {body}
     </Stack>
+  );
+}
+
+/**
+ * One kind's table, paged on the client (a provider can list hundreds of models): the chat
+ * table pages under `page` / `size`, another kind under its own names (`embeddingPage`, …) as
+ * the kinds share the page; a search or publisher change goes back to page 1.
+ */
+function KindTable<M extends AdminModelInfo>({
+  kind,
+  label,
+  columns,
+  rows,
+  resetKey,
+  extra,
+}: {
+  kind: ModelKind;
+  label: string;
+  columns: Column<M>[];
+  rows: M[];
+  resetKey: string;
+  extra: KindExtras<M>;
+}) {
+  const paged = useClientPaging(rows, {
+    ...(kind === "chat" ? {} : { prefix: kind }),
+    resetKey,
+  });
+  return (
+    <DataTable<M>
+      label={label}
+      columns={columns}
+      rows={paged.rows}
+      paging={paged.paging}
+      rowKey={(m) => m.id}
+      {...(extra.rowMenu !== undefined ? { rowMenu: extra.rowMenu } : {})}
+      {...(extra.expand !== undefined ? { expand: extra.expand } : {})}
+    />
   );
 }

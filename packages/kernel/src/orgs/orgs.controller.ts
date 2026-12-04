@@ -9,13 +9,15 @@ import {
   requireUser,
   SessionOnly,
 } from "../identity/principal.js";
+import type { Page } from "../infra/paging/paged-read.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
-import { ZBody, ZParam } from "../infra/validation/zod-params.js";
+import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import { MemberBudgetBody } from "../models/budget-policy.js";
-import { type Member, MembersService } from "./members.service.js";
+import { type Member, type MemberDirectoryEntry, MembersService } from "./members.service.js";
 import { OrgNetworkAllowances } from "./network-allowances.service.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "./org.guard.js";
 import {
+  MemberListQuery,
   MemberParams,
   MemberRoleBody,
   type NetworkAllowanceView,
@@ -42,6 +44,7 @@ class ServiceTokenBody extends createZodDto(ServiceTokenSchema, "ServiceTokenBod
 class MemberBudgetDto extends createZodDto(MemberBudgetBody, "MemberBudget") {}
 class MemberRoleBodyDto extends createZodDto(MemberRoleBody, "MemberRoleBody") {}
 class MemberParamsDto extends createZodDto(MemberParams, "MemberParams") {}
+class MemberListQueryDto extends createZodDto(MemberListQuery, "MemberListQuery") {}
 
 /** 组织与成员（`/api/v1/orgs`）。组织级路由由 `@OrgAction` + OrgGuard 每请求实时鉴权。 */
 @Controller("api/v1/orgs")
@@ -126,8 +129,28 @@ export class OrgsController {
 
   @Get(":orgId/members")
   @OrgAction("org.members.read")
-  async listMembers(@CurrentOrg() org: OrgContext): Promise<{ members: Member[] }> {
-    return { members: await this.members.list(org.orgId) };
+  async listMembers(
+    @CurrentOrg() org: OrgContext,
+    @ZQuery(MemberListQueryDto) q: z.infer<typeof MemberListQuery>,
+  ): Promise<Page<Member>> {
+    return this.members.page(org.orgId, {
+      page: q.page,
+      size: q.size,
+      ...(q.q !== undefined && { q: q.q }),
+    });
+  }
+
+  /**
+   * Every member at once in the compact directory shape (account id, name, email, avatar, role,
+   * anonymous), for the web's owner pickers and member names; the members table pages
+   * `GET :orgId/members`. Readable by whoever may read that list.
+   */
+  @Get(":orgId/members/directory")
+  @OrgAction("org.members.read")
+  async memberDirectory(
+    @CurrentOrg() org: OrgContext,
+  ): Promise<{ members: MemberDirectoryEntry[] }> {
+    return { members: await this.members.directory(org.orgId) };
   }
 
   /**

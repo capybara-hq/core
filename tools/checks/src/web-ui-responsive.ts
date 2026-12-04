@@ -681,34 +681,12 @@ export function loadMoreTreeFindings(webSrcDir: string): Finding[] {
 // --- web-ui-table-load-more ------------------------------------------------------------------
 
 export const TABLE_LOAD_MORE_RULE = "web-ui-table-load-more";
-export const TABLE_LOAD_MORE_STALE_RULE = "web-ui-table-load-more-stale";
 
 export const TABLE_LOAD_MORE_MESSAGE =
   "a DataTable never takes load-more (`onLoadMore`, `hasMore`, `loadingMore`, `loadMoreError`): a table that reads more than one page passes `paging` (Pagination from 600 up, infinite scroll below; `usePagedQuery` in lib/query/paged.ts), object lists and feeds keep load-more (table pagination spec §2.1, §2.6)";
 
 /** The load-more props of ObjectList / CardGrid / ItemList that a DataTable never takes. */
 const TABLE_LOAD_MORE_PROPS = ["onLoadMore", "hasMore", "loadingMore", "loadMoreError"];
-
-/**
- * Today's tables still on load-more, a ratchet: more findings than `max` are all reported, fewer
- * or none (or a missing file) fail as stale, so the list only shrinks as the tables move to
- * `paging`. New code adds no entry.
- */
-export interface TableLoadMorePending {
-  /** Under apps/web/src, `/`-separated. */
-  path: string;
-  /** How many DataTables of the file may still take load-more. */
-  max: number;
-}
-
-/** Batch 2 of table pagination moves these to `paging` (the audit logs moved in batch 1). */
-export const TABLE_LOAD_MORE_PENDING: readonly TableLoadMorePending[] = [
-  { path: "app/(app)/admin/accounts/view.tsx", max: 1 },
-  { path: "app/(app)/admin/agents/view.tsx", max: 1 },
-  { path: "app/(app)/admin/connectors/view.tsx", max: 1 },
-  { path: "app/(app)/evals/runs/[runId]/view.tsx", max: 1 },
-  { path: "app/(app)/trajectories/view.tsx", max: 1 },
-];
 
 /** `web-ui-table-load-more` over one parsed file: a JSX `DataTable` given a load-more prop. */
 export function tableLoadMoreFindings(p: ParsedFile): Finding[] {
@@ -732,45 +710,13 @@ export function mayGiveTableLoadMore(source: string): boolean {
   return source.includes("DataTable") && TABLE_LOAD_MORE_PROPS.some((p) => source.includes(p));
 }
 
-/** The rule over apps/web/src, with the ratchet. */
-export function tableLoadMoreTreeFindings(
-  webSrcDir: string,
-  pending: readonly TableLoadMorePending[] = TABLE_LOAD_MORE_PENDING,
-): Finding[] {
-  const rel = (f: string) => relative(webSrcDir, f).split(sep).join("/");
-  const where = "TABLE_LOAD_MORE_PENDING in tools/checks/src/web-ui-responsive.ts";
-  const found = new Map<string, Finding[]>();
+/** The rule over apps/web/src (no pending list: every table pages by number). */
+export function tableLoadMoreTreeFindings(webSrcDir: string): Finding[] {
   const out: Finding[] = [];
   for (const { file, isTest } of listSourceFiles(webSrcDir)) {
     if (isTest || !mayGiveTableLoadMore(readFileSync(file, "utf8"))) continue;
     const p = parseFile(file);
-    if (isParseError(p)) continue;
-    const fs = tableLoadMoreFindings(p);
-    if (fs.length === 0) continue;
-    if (pending.some((e) => e.path === rel(file))) found.set(rel(file), fs);
-    else out.push(...fs);
-  }
-  for (const e of pending) {
-    const fs = found.get(e.path) ?? [];
-    const file = join(webSrcDir, ...e.path.split("/"));
-    if (fs.length > e.max) {
-      for (const f of fs)
-        out.push({
-          ...f,
-          message: `${f.message} (pending "${e.path}" allows ${e.max}, found ${fs.length})`,
-        });
-    } else if (fs.length < e.max) {
-      out.push({
-        file,
-        line: 1,
-        rule: TABLE_LOAD_MORE_STALE_RULE,
-        message: !existsSync(file)
-          ? `"${e.path}": the file does not exist; remove the entry from ${where}`
-          : fs.length === 0
-            ? `no DataTable takes load-more in "${e.path}" any more: remove the entry from ${where} (the list only shrinks)`
-            : `${fs.length} DataTable(s) with load-more left in "${e.path}": lower max to ${fs.length} in ${where}`,
-      });
-    }
+    if (!isParseError(p)) out.push(...tableLoadMoreFindings(p));
   }
   return out;
 }

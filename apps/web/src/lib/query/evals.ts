@@ -1,6 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
 import {
-  type EvalResultRow,
   type EvalRun,
   estimateEvalRun,
   getEvalCase,
@@ -8,12 +7,11 @@ import {
   getEvalRun,
   getEvalSet,
   listEvalResultRows,
-  listEvalResultRowsPage,
   listEvalRuns,
   listEvalSets,
-  mergeResultRows,
   runActive,
 } from "../evals";
+import type { NoFilters, PagedArgs } from "../paged-url";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
 
@@ -33,11 +31,11 @@ export const evalSetQuery = (orgId: string, setId: string) =>
     freshness: "orgConfig",
   });
 
-/** An eval set's runs (`{ runs }`): they move on their own. */
-export const evalRunsQuery = (orgId: string, setId: string) =>
+/** A page of an eval set's runs on a time snapshot (`usePagedQuery`): they move on their own. */
+export const evalRunsQuery = (orgId: string, setId: string, args: PagedArgs<NoFilters>) =>
   defineQuery({
-    key: keys.org(orgId).evalRuns(setId),
-    fn: () => listEvalRuns(orgId, setId),
+    key: keys.org(orgId).evalRunsPage(setId, args),
+    fn: () => listEvalRuns(orgId, setId, args),
     freshness: "live",
   });
 
@@ -60,75 +58,39 @@ export const evalEstimateQuery = (orgId: string, setId: string, body: EstimateBo
     freshness: "live",
   });
 
-/** An eval run as its page shows it: the run and the light result rows read so far. */
+/** An eval run as its page polls it. */
 export interface EvalRunState {
   run: EvalRun;
-  /** The light rows loaded so far (id order). */
-  rows: EvalResultRow[];
-  /** The cursor of the next page of results (`null`: every page is loaded). */
-  next: string | null;
-  /** The next poll's `updatedSince` (null when the kernel gave none: every read is complete). */
-  asOf: string | null;
   /** Polls in a row that changed nothing (the polling slows down while it grows). */
   quiet: number;
 }
 
-/** The run and the first page of its results. */
-async function firstRead(orgId: string, runId: string): Promise<EvalRunState> {
-  const [{ run }, page] = await Promise.all([
-    getEvalRun(orgId, runId),
-    listEvalResultRowsPage(orgId, runId),
-  ]);
-  return { run, rows: page.rows, next: page.next, asOf: page.asOf, quiet: 0 };
-}
-
 /**
- * One poll on top of the cached state: the run, and the result rows changed since the last read
- * (merged by id). When the run just ended every light row is read once more (an incremental read
- * can miss the last rows written at the same instant as the previous `asOf`). `latest` reads the
- * cache again after the reads: what changed meanwhile ("Load more" pages, a label) is kept.
- */
-async function poll(
-  orgId: string,
-  runId: string,
-  latest: () => EvalRunState,
-): Promise<EvalRunState> {
-  const since = latest().asOf ?? undefined;
-  const [{ run }, page] = await Promise.all([
-    getEvalRun(orgId, runId),
-    listEvalResultRows(orgId, runId, since),
-  ]);
-  const ended = runActive(latest().run.status) && !runActive(run.status);
-  const complete =
-    since === undefined ? page : ended ? await listEvalResultRows(orgId, runId) : null;
-  const prev = latest();
-  const changed =
-    prev.run.status !== run.status ||
-    prev.run.casesDone !== run.casesDone ||
-    prev.run.tokensUsed !== run.tokensUsed;
-  return {
-    run,
-    rows: complete !== null ? complete.rows : mergeResultRows(prev.rows, page.rows),
-    next: complete !== null ? null : prev.next,
-    asOf: (complete ?? page).asOf ?? prev.asOf,
-    quiet: changed ? 0 : prev.quiet + 1,
-  };
-}
-
-/**
- * An eval run and its result rows (a 404 is the page's not-found). The first read is the run and
- * the first page of results; with `qc` (the browser's client) a read on top of cached rows is a
- * poll: the run and only the rows changed since (`updatedSince`), merged. The page polls it with
- * `refetchInterval` while the run is active ({@link evalRunPollMs}).
+ * An eval run (a 404 is the page's not-found). With `qc` (the browser's client) a read on top of a
+ * cached run is a poll: `quiet` counts the polls that changed nothing, and the results page shown
+ * is read again with it ({@link evalResultsQuery}; only the page on screen is active, so only it
+ * is read), so the page polls one timer, the run's. The page polls it with `refetchInterval`
+ * while the run is active ({@link evalRunPollMs}); the poll that sees the run end reads the
+ * results page once more, and polling stops.
  */
 export const evalRunQuery = (orgId: string, runId: string, qc?: QueryClient) => {
   const key = keys.org(orgId).evalRun(runId);
   return defineQuery({
     key,
-    fn: () => {
+    fn: async (): Promise<EvalRunState> => {
+      const { run } = await getEvalRun(orgId, runId);
       const prev = qc?.getQueryData<EvalRunState>(key);
-      if (qc === undefined || prev === undefined) return firstRead(orgId, runId);
-      return poll(orgId, runId, () => qc.getQueryData<EvalRunState>(key) ?? prev);
+      if (prev === undefined) return { run, quiet: 0 };
+      // A slow read of the page from the last poll is not cancelled: it lands, this one follows.
+      void qc?.invalidateQueries(
+        { queryKey: keys.org(orgId).evalResultsAll(runId) },
+        { cancelRefetch: false },
+      );
+      const changed =
+        prev.run.status !== run.status ||
+        prev.run.casesDone !== run.casesDone ||
+        prev.run.tokensUsed !== run.tokensUsed;
+      return { run, quiet: changed ? 0 : prev.quiet + 1 };
     },
     freshness: "live",
   });
@@ -140,11 +102,15 @@ export const evalRunPollMs = (state: EvalRunState | undefined): number | false =
     ? false
     : Math.min(5_000 * 2 ** state.quiet, 30_000);
 
-/** The page of result rows after `after` ("Load more"). */
-export const evalResultPageQuery = (orgId: string, runId: string, after: string) =>
+/**
+ * A page of a run's light result rows by number (`usePagedQuery`; no snapshot). While the run is
+ * active each poll of the run reads the page shown again ({@link evalRunQuery}; no merging: the
+ * page is the kernel's as it is now).
+ */
+export const evalResultsQuery = (orgId: string, runId: string, args: PagedArgs<NoFilters>) =>
   defineQuery({
-    key: keys.org(orgId).evalResultPage(runId, after),
-    fn: () => listEvalResultRowsPage(orgId, runId, { after }),
+    key: keys.org(orgId).evalResults(runId, args),
+    fn: () => listEvalResultRows(orgId, runId, args),
     freshness: "live",
   });
 

@@ -60,7 +60,7 @@ const templates = () => ({
         component("b", { kind: "org", orgId: "o1", name: "Acme" }),
       ],
     }),
-  "GET /api/v1/admin/orgs": () => json(200, { orgs: [] }),
+  "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: [] }),
 });
 const T_ = en.adminComponents.tabs;
 

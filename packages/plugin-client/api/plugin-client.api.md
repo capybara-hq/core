@@ -290,7 +290,7 @@ export interface DataTableColumn<T> {
 }
 
 // @public
-export interface DataTableProps<T> extends ListMoreProps {
+export interface DataTableProps<T> {
     activeKey?: string;
     columns: DataTableColumn<T>[];
     empty?: {

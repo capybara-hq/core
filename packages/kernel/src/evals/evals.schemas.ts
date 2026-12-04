@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ModelRef } from "../agents/definition.js";
+import { PageQueryFields, timeAsOf } from "../infra/paging/paged-read.js";
 import type { RouteSchemas } from "../platform/route-schemas.js";
 
 const NAME = z.string().trim().min(1).max(200);
@@ -59,19 +60,26 @@ export const EvalRunEstimateBody = z
 export const EvalRunStartBody = EvalRunEstimateBody;
 
 /**
- * `view=light`: no content blocks (result tables and polling; the response carries `asOf`);
- * default `full`. `updatedSince` (ISO time) takes only what changed after it.
+ * A page of a run's results by page number (table pagination spec §2.3, no snapshot: every result
+ * exists from the run's start). `view=light`: no content blocks (the results table and its
+ * polling, which reads the page again); default `full`.
  */
 export const EvalRunResultsQuery = z
   .object({
-    after: z.string().max(100).optional(),
-    limit: z.coerce.number().int().min(1).max(200).default(50),
+    ...PageQueryFields,
     view: z.enum(["full", "light"]).default("full"),
-    updatedSince: z
-      .string()
-      .max(64)
-      .refine((v) => !Number.isNaN(Date.parse(v)), { message: "must be an ISO timestamp" })
-      .optional(),
+  })
+  .strict();
+
+/**
+ * `GET …/eval-sets/:setId/runs`: page numbers on a snapshot (table pagination spec §2.3). Runs are
+ * only appended and never move, newest first by `(created_at, id)`; `asOf` is the point in time of
+ * the first read, so runs started later stay out and count in `newer`.
+ */
+export const EvalSetRunsQuery = z
+  .object({
+    ...PageQueryFields,
+    asOf: timeAsOf(),
   })
   .strict();
 
@@ -112,7 +120,7 @@ export const EVAL_ROUTES: readonly RouteSchemas[] = [
     body: EvalRunEstimateBody,
   },
   { route: `POST ${O}/eval-sets/:setId/runs`, params: EvalSetParams, body: EvalRunStartBody },
-  { route: `GET ${O}/eval-sets/:setId/runs`, params: EvalSetParams },
+  { route: `GET ${O}/eval-sets/:setId/runs`, params: EvalSetParams, query: EvalSetRunsQuery },
   { route: `GET ${O}/eval-runs/:runId`, params: EvalRunParams },
   { route: `GET ${O}/eval-runs/:runId/results`, params: EvalRunParams, query: EvalRunResultsQuery },
   { route: `GET ${O}/eval-runs/:runId/results/:resultId`, params: EvalResultParams },

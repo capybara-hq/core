@@ -699,7 +699,7 @@ describe("对话种类", () => {
       (mine.json() as { conversations: { id: string }[] }).conversations.map((c) => c.id),
     ).toEqual([chat]);
 
-    type Page = { items: TrajectoryListItem[]; next: string | null };
+    type Page = { items: TrajectoryListItem[] };
     const list = async (q: string) =>
       (
         (

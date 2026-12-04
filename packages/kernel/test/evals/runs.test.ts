@@ -285,9 +285,9 @@ async function getRun(runId: string): Promise<EvalRunView> {
 }
 
 async function allResults(runId: string): Promise<EvalResultView[]> {
-  const res = await admin({ method: "GET", url: `${runsUrl()}/${runId}/results?limit=200` });
+  const res = await admin({ method: "GET", url: `${runsUrl()}/${runId}/results?size=100` });
   expect(res.statusCode, res.body).toBe(200);
-  return (res.json() as { results: EvalResultView[] }).results;
+  return (res.json() as { items: EvalResultView[] }).items;
 }
 
 const settled = (runId: string, timeoutMs = 20_000) =>
@@ -410,21 +410,86 @@ describe("估算", () => {
   });
 });
 
+describe("the runs of a set", () => {
+  it("page by number, newest first, on a snapshot of time; later runs count as newer", async () => {
+    const setId = await seededSet(1);
+    // 22 finished runs, one started per minute in the past
+    await sql`INSERT INTO capybara.eval_runs
+        (id, org_id, set_id, mode, candidate, token_cap, status, cases_total, estimate, created_at)
+      SELECT ('00000000-0000-4000-8000-0000000000' || lpad(i::text, 2, '0'))::uuid, ${orgId},
+        ${setId}, 'step', '{}'::jsonb, 1000, 'completed', 1, '{}'::jsonb,
+        now() - (23 - i) * interval '1 minute'
+      FROM generate_series(1, 22) i`.execute(raw);
+    const runId = (i: number) => `00000000-0000-4000-8000-0000000000${String(i).padStart(2, "0")}`;
+    const newest = Array.from({ length: 22 }, (_, i) => runId(22 - i));
+    const url = `${setsUrl()}/${setId}/runs`;
+    type Page = {
+      items: EvalRunView[];
+      page: number;
+      size: number;
+      total: number;
+      totalCapped: boolean;
+      asOf: string;
+      newer: number;
+    };
+    const p1 = (await admin({ method: "GET", url })).json() as Page;
+    expect(p1).toMatchObject({ page: 1, size: 20, total: 22, totalCapped: false, newer: 0 });
+    expect(p1.items.map((r) => r.id)).toEqual(newest.slice(0, 20));
+    // a run started after the snapshot stays out of it and counts as newer
+    const started = await startRun(setId, { mode: "step", candidate: { model: EVAL_1 } });
+    await settled(started.id);
+    const asOf = encodeURIComponent(p1.asOf);
+    const p2 = (await admin({ method: "GET", url: `${url}?page=2&asOf=${asOf}` })).json() as Page;
+    expect(p2).toMatchObject({ page: 2, total: 22, newer: 1, asOf: p1.asOf });
+    expect(p2.items.map((r) => r.id)).toEqual(newest.slice(20));
+    const fresh = (await admin({ method: "GET", url })).json() as Page;
+    expect(fresh.items[0]?.id).toBe(started.id);
+    expect(fresh.total).toBe(23);
+    for (const q of ["size=10", "page=0", "page=501", "asOf=yesterday", "cursor=20"]) {
+      expect((await admin({ method: "GET", url: `${url}?${q}` })).statusCode, q).toBe(400);
+    }
+  });
+});
+
 describe("结果的轻量列表与查看审计", () => {
-  it("view=light 不含内容块；updatedSince 只给之后有变化的；单条读完整行；审计每人每运行每小时一条", async () => {
+  it("pages a run's results by number in id order and caps the total at 10000", async () => {
+    const setId = await seededSet(1);
+    const run = await startRun(setId, { mode: "step", candidate: { model: EVAL_1 } });
+    await settled(run.id);
+    // 10,001 more results of the run (as if its set were that large)
+    await sql`INSERT INTO capybara.eval_results (run_id, case_id, org_id, step, status)
+      SELECT r.run_id, r.case_id, r.org_id, 100 + i, 'skipped'
+      FROM (SELECT run_id, case_id, org_id FROM capybara.eval_results
+        WHERE run_id = ${run.id} LIMIT 1) r, generate_series(1, 10001) i`.execute(raw);
+    const url = `${runsUrl()}/${run.id}/results?view=light`;
+    type Page = { items: { id: string }[]; total: number; totalCapped: boolean };
+    const p1 = (await admin({ method: "GET", url: `${url}&size=50` })).json() as Page;
+    expect(p1).toMatchObject({ total: 10_000, totalCapped: true });
+    const p2 = (await admin({ method: "GET", url: `${url}&size=50&page=2` })).json() as Page;
+    const ids = [...p1.items, ...p2.items].map((r) => r.id);
+    expect(ids).toHaveLength(100);
+    expect(ids).toEqual([...ids].sort());
+    const last = await admin({ method: "GET", url: `${url}&size=100&page=100` });
+    expect((last.json() as Page).items).toHaveLength(100);
+    const past = await admin({ method: "GET", url: `${url}&size=100&page=101` });
+    expect(past.statusCode).toBe(400);
+    expect((past.json() as { error: { code: string } }).error.code).toBe("validation_failed");
+  });
+
+  it("view=light has no content blocks and pages by number; one result reads the full row; one audit per viewer, run and hour", async () => {
     const setId = await seededSet(1);
     const run = await startRun(setId, { mode: "step", candidate: { model: EVAL_1 } });
     await settled(run.id);
     const url = `${runsUrl()}/${run.id}/results`;
-    const light = await admin({ method: "GET", url: `${url}?view=light&limit=200` });
+    const light = await admin({ method: "GET", url: `${url}?view=light&size=100` });
     expect(light.statusCode, light.body).toBe(200);
-    const page = light.json() as {
-      results: Record<string, unknown>[];
-      next: string | null;
-      asOf: string;
-    };
-    expect(page.results).toHaveLength(2);
-    for (const r of page.results) {
+    const page = light.json() as Record<string, unknown> & { items: Record<string, unknown>[] };
+    expect(page).toMatchObject({ page: 1, size: 100, total: 2, totalCapped: false });
+    // every result exists from the run's start: no snapshot
+    expect(page).not.toHaveProperty("asOf");
+    expect(page).not.toHaveProperty("next");
+    expect(page.items).toHaveLength(2);
+    for (const r of page.items) {
       expect(Object.keys(r).sort()).toEqual(
         [
           "caseId",
@@ -444,34 +509,29 @@ describe("结果的轻量列表与查看审计", () => {
       );
       expect(r).toMatchObject({ status: "done", judgeStatus: "none", verdict: null, label: null });
     }
-    expect(typeof page.asOf).toBe("string");
-
-    // updatedSince：只给之后有变化的（标注一条）
-    const later = new Date(Date.now() + 60_000).toISOString();
-    const none = await admin({
-      method: "GET",
-      url: `${url}?view=light&updatedSince=${encodeURIComponent(later)}`,
-    });
-    expect((none.json() as { results: unknown[] }).results).toEqual([]);
-    const target = page.results[0]?.id as string;
-    const since = new Date().toISOString();
-    await new Promise((r) => setTimeout(r, 20));
+    const target = page.items[0]?.id as string;
     const lab = await admin({
       method: "PUT",
       url: `/api/v1/orgs/${orgId}/eval-results/${target}/label`,
       payload: { label: "pass" },
     });
     expect(lab.statusCode, lab.body).toBe(200);
-    const changed = await admin({
-      method: "GET",
-      url: `${url}?view=light&updatedSince=${encodeURIComponent(since)}`,
-    });
-    expect(changed.statusCode, changed.body).toBe(200);
-    const rows = (changed.json() as { results: { id: string; label: string }[] }).results;
-    expect(rows.map((r) => [r.id, r.label])).toEqual([[target, "pass"]]);
-    expect((await admin({ method: "GET", url: `${url}?updatedSince=not-a-date` })).statusCode).toBe(
-      400,
-    );
+    // polling reads the page again: the label shows in place
+    const again = await admin({ method: "GET", url: `${url}?view=light&size=100` });
+    const rows = (again.json() as { items: { id: string; label: string | null }[] }).items;
+    expect(rows.find((r) => r.id === target)?.label).toBe("pass");
+    // the cursor and polling parameters are gone
+    for (const q of [
+      `updatedSince=${encodeURIComponent(new Date().toISOString())}`,
+      "limit=3",
+      "after=x",
+      "size=10",
+      "page=0",
+      "page=101&size=100",
+    ]) {
+      const res = await admin({ method: "GET", url: `${url}?${q}` });
+      expect(res.statusCode, q).toBe(400);
+    }
 
     // 单条：完整行
     const one = await admin({ method: "GET", url: `${url}/${target}` });
@@ -714,7 +774,7 @@ describe("运行", () => {
 
     const list = await admin({ method: "GET", url: `${setsUrl()}/${setId}/runs` });
     expect(list.statusCode).toBe(200);
-    expect((list.json() as { runs: EvalRunView[] }).runs.map((x) => x.id)).toEqual([run.id]);
+    expect((list.json() as { items: EvalRunView[] }).items.map((x) => x.id)).toEqual([run.id]);
   });
 
   it("结果分页；可重试错误重试后成功，不可重试的记 error", async () => {
@@ -748,19 +808,18 @@ describe("运行", () => {
     expect(finished.tokensUsed).toBeGreaterThan(300);
     expect(finished.summary).toMatchObject({ done: 3, errors: 1, skipped: 0 });
 
-    const page1 = await admin({ method: "GET", url: `${runsUrl()}/${run.id}/results?limit=3` });
-    const p1 = page1.json() as { results: EvalResultView[]; next: string | null };
-    expect(p1.results).toHaveLength(3);
-    expect(p1.next).not.toBeNull();
-    const page2 = await admin({
-      method: "GET",
-      url: `${runsUrl()}/${run.id}/results?limit=3&after=${p1.next}`,
-    });
-    const p2 = page2.json() as { results: EvalResultView[]; next: string | null };
-    expect(p2.results).toHaveLength(1);
-    expect(p2.next).toBeNull();
-    expect([...p1.results, ...p2.results].map((r) => r.id)).toEqual(results.map((r) => r.id));
-    expect(p2.results[0]).toMatchObject({
+    const page1 = await admin({ method: "GET", url: `${runsUrl()}/${run.id}/results` });
+    const p1 = page1.json() as { items: EvalResultView[]; total: number; totalCapped: boolean };
+    expect(p1).toMatchObject({ total: 4, totalCapped: false });
+    expect(p1.items).toHaveLength(4);
+    const page2 = await admin({ method: "GET", url: `${runsUrl()}/${run.id}/results?page=2` });
+    const p2 = page2.json() as { items: EvalResultView[]; total: number };
+    expect(p2).toMatchObject({ items: [], total: 4 });
+    // in id order
+    const ids = p1.items.map((r) => r.id);
+    expect(ids).toEqual([...ids].sort());
+    expect(ids).toEqual(results.map((r) => r.id));
+    expect(p1.items[3]).toMatchObject({
       caseId: expect.any(String),
       step: expect.any(Number),
       modelCallSeq: expect.any(Number),
@@ -769,7 +828,7 @@ describe("运行", () => {
       evalConversationId: null,
     });
     // 结构差异（T6）只在 done 的结果上有
-    for (const r of [...p1.results, ...p2.results]) {
+    for (const r of p1.items) {
       if (r.status === "done")
         expect(r.diff).toMatchObject({ toolCallsMatch: expect.any(Boolean) });
       else expect(r.diff).toBeNull();

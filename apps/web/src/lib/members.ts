@@ -1,5 +1,6 @@
 import { apiFetch } from "./api";
 import type { BudgetUsage, EffectiveBudget, ModelBudget } from "./model-budgets";
+import { type NoFilters, type Page, type PagedArgs, pageQueryOf } from "./paged-url";
 
 /** 组织内角色，由低到高（与内核 `orgs/roles.ts` 一致）。 */
 export const ORG_ROLES = ["guest", "member", "admin", "owner"] as const;
@@ -55,8 +56,32 @@ const json = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-export const listMembers = (orgId: string) =>
-  apiFetch<{ members: Member[] }>(`${org(orgId)}/members`);
+/** The members table's filter: the name or email search (`""`: none). */
+export type MemberFilters = { q: string };
+export const MEMBER_BLANK: MemberFilters = { q: "" };
+
+/** A page of the org's members by number under the search (no snapshot). */
+export const listMembers = (orgId: string, args: PagedArgs<MemberFilters>) =>
+  apiFetch<Page<Member>>(`${org(orgId)}/members?${pageQueryOf(args)}`);
+
+/**
+ * One member as the org's directory gives them (`GET …/members/directory`): what the owner
+ * pickers, the member checklists and the member names outside the members table need.
+ */
+export interface MemberDirectoryEntry {
+  accountId: string;
+  displayName: string;
+  /** Tells apart members of the same name in the owner picker. */
+  email: string | null;
+  avatarUrl: string | null;
+  role: OrgRole;
+  /** The org's anonymous guest: never picked as an owner or an agent's member. */
+  anonymous: boolean;
+}
+
+/** Every member of the org at once, compact, by join time (the members table pages instead). */
+export const listMemberDirectory = (orgId: string) =>
+  apiFetch<{ members: MemberDirectoryEntry[] }>(`${org(orgId)}/members/directory`);
 
 export const changeMemberRole = (orgId: string, accountId: string, role: OrgRole) =>
   apiFetch<{ accountId: string; role: OrgRole }>(
@@ -72,8 +97,15 @@ export const removeMember = (orgId: string, accountId: string) =>
 export const transferOwnership = (orgId: string, toAccountId: string) =>
   apiFetch<void>(`${org(orgId)}/transfer`, json("POST", { toAccountId }));
 
-export const listInvitations = (orgId: string) =>
-  apiFetch<{ invitations: Invitation[] }>(`${org(orgId)}/invitations`);
+/**
+ * The address prefix of the invitations table beside the members table (`invitesPage`,
+ * `invitesSize`).
+ */
+export const INVITES_PREFIX = "invites";
+
+/** A page of the org's invitations by number, newest first (no snapshot). */
+export const listInvitations = (orgId: string, args: PagedArgs<NoFilters>) =>
+  apiFetch<Page<Invitation>>(`${org(orgId)}/invitations?${pageQueryOf(args)}`);
 
 /** 创建邀请；令牌只在这次响应里返回。 */
 export const createInvitation = (

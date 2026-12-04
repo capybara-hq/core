@@ -33,7 +33,7 @@ const meWith = (account: Partial<Me["account"]>): Me => ({
 function api(me: Me, routes: Parameters<typeof stubApi>[0] = {}) {
   return stubApi({
     "GET /api/v1/me": () => json(200, me),
-    "GET /api/v1/orgs/o1/members": () => json(200, { members: [] }),
+    "GET /api/v1/orgs/o1/members/directory": () => json(200, { members: [] }),
     "GET /api/v1/auth/sources": () => json(200, { sources: [] }),
     ...routes,
   });
@@ -104,7 +104,14 @@ describe("/account/profile", () => {
     // a members list another page read earlier
     client.setQueryData(keys.org("o1").members(), { members: [] });
     // the admin accounts list another page read earlier
-    client.setQueryData(keys.deployment().adminAccounts(), { accounts: [] });
+    const accountsPage = keys.deployment().adminAccounts({ page: 1, size: 20, filters: {} });
+    client.setQueryData(accountsPage, {
+      items: [],
+      page: 1,
+      size: 20,
+      total: 0,
+      totalCapped: false,
+    });
     const user = userEvent.setup();
     await user.clear(nameInput());
     await user.type(nameInput(), "  Grace ");
@@ -115,7 +122,7 @@ describe("/account/profile", () => {
     await vi.waitFor(() =>
       expect(client.getQueryState(keys.org("o1").members())?.isInvalidated).toBe(true),
     );
-    expect(client.getQueryState(keys.deployment().adminAccounts())?.isInvalidated).toBe(true);
+    expect(client.getQueryState(accountsPage)?.isInvalidated).toBe(true);
   });
 
   it("refuses a 65-character name before sending", async () => {

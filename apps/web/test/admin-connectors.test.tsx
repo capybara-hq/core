@@ -11,7 +11,7 @@ import { ADMIN_PAGES } from "../src/components/admin-nav";
 import { activeAdminOf } from "../src/components/shell/nav";
 import { APP_PAGES } from "../src/components/shell/path";
 import { adminConnectorsQuery } from "../src/lib/query/admin-items";
-import { bodyOf, json, stubApi } from "./support/api";
+import { bodyOf, json, kernelPage, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { personAvatarSrc, personInitial } from "./support/person";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
@@ -37,13 +37,13 @@ const template = (name: string) => document.querySelector(`[data-template="${nam
 const T = "2026-11-06T00:00:00.000Z";
 const NOT_ADMIN = { ...ME, account: { ...ME.account, isSuperAdmin: false } };
 
-const ORGS = {
-  orgs: [
+const ORGS = kernelPage(
+  [
     { id: "o1", slug: "acme", name: "Acme", memberCount: 3, createdAt: T },
     { id: "o2", slug: "beta", name: "Beta", memberCount: 4, createdAt: T },
   ],
-  limitDefaults: {},
-};
+  { limitDefaults: {} },
+);
 
 const row = (over: Record<string, unknown> = {}) => ({
   id: "c1",
@@ -95,15 +95,17 @@ const DETAIL = {
 };
 
 const LIST = "/api/v1/admin/connectors";
+/** Page 1 of the unfiltered list (the page's first read). */
+const FIRST_PAGE = { page: 1, size: 20 as const, filters: { orgId: "", status: "", q: "" } };
 const base: Routes = {
-  "GET /api/v1/admin/orgs": () => json(200, ORGS),
-  [`GET ${LIST}`]: () => json(200, { connectors: ROWS, next: null }),
+  "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: ORGS.items }),
+  [`GET ${LIST}`]: () => json(200, kernelPage(ROWS)),
   [`GET ${LIST}/c1`]: () => json(200, { connector: DETAIL }),
 };
 
 beforeEach(() => {
   resetNavigation("/admin/connectors");
-  window.history.replaceState(null, "", "/");
+  window.history.replaceState(null, "", "/admin/connectors");
 });
 afterEach(() => {
   cleanup();
@@ -113,6 +115,7 @@ afterEach(() => {
 
 /** A first load of `path` against `base` plus `routes`; the browser's reads are returned. */
 async function open(path: string, routes: Routes = {}) {
+  window.history.replaceState(null, "", path);
   const all = { ...base, ...routes };
   const calls = stubApi(all);
   const view = await renderRouteWithCache(path, all);
@@ -171,7 +174,7 @@ describe("/admin/connectors", () => {
   it("a connector the kernel created shows the system as its creator, in the list and the detail", async () => {
     const system = row({ createdBy: null, createdByName: null, createdByAvatarUrl: null });
     await open("/admin/connectors", {
-      [`GET ${LIST}`]: () => json(200, { connectors: [system], next: null }),
+      [`GET ${LIST}`]: () => json(200, kernelPage([system])),
     });
     const table = await screen.findByRole("table", { name: C.listLabel });
     const tr = within(table).getByText("Jira").closest("tr") as HTMLElement;
@@ -192,71 +195,86 @@ describe("/admin/connectors", () => {
     expect(router.push).toHaveBeenCalledWith("/admin/connectors/c2");
   });
 
-  it("the org filter, the status filter and the search change the address, which reads it", async () => {
-    const { calls, navigate } = await open("/admin/connectors");
+  it("the org and status filters sit in the filter row; a change reads page 1 without the snapshot", async () => {
+    const { calls } = await open("/admin/connectors?page=2&asOf=x");
     const user = userEvent.setup();
-    await pickOption(await screen.findByRole("combobox", { name: C.filters.org }), "o2", user);
-    expect(router.replace).toHaveBeenLastCalledWith("/admin/connectors?orgId=o2");
-    await act(() => navigate("/admin/connectors?orgId=o2"));
-    await waitFor(() => expect(calls.map((c) => c.url)).toContain(`${LIST}?orgId=o2`));
-
-    await pickOption(
-      await screen.findByRole("combobox", { name: C.filters.status }),
-      "disabled",
-      user,
-    );
-    expect(router.replace).toHaveBeenLastCalledWith("/admin/connectors?orgId=o2&status=disabled");
-    await act(() => navigate("/admin/connectors?orgId=o2&status=disabled"));
+    const org = await screen.findByRole("combobox", { name: C.filters.org });
+    const status = screen.getByRole("combobox", { name: C.filters.status });
+    expect(org.textContent).toContain(C.filters.allOrgs);
+    expect(status.textContent).toContain(C.filters.allStatuses);
+    expect(screen.queryByText(C.filters.status, { selector: "label" })).toBeNull();
+    expect(screen.queryByRole("button", { name: en.common.paging.clearFilters })).toBeNull();
+    await pickOption(org, "o2", user);
+    expect(window.location.search).toBe("?orgId=o2");
     await waitFor(() =>
-      expect(calls.map((c) => c.url)).toContain(`${LIST}?orgId=o2&status=disabled`),
+      expect(calls.map((c) => c.url)).toContain(`${LIST}?page=1&size=20&orgId=o2`),
     );
-
+    await pickOption(screen.getByRole("combobox", { name: C.filters.status }), "disabled", user);
+    expect(window.location.search).toBe("?orgId=o2&status=disabled");
+    await waitFor(() =>
+      expect(calls.map((c) => c.url)).toContain(`${LIST}?page=1&size=20&orgId=o2&status=disabled`),
+    );
     await user.type(screen.getByRole("searchbox", { name: C.search }), "bil");
+    await waitFor(() => expect(window.location.search).toBe("?orgId=o2&status=disabled&q=bil"));
     await waitFor(() =>
-      expect(router.replace).toHaveBeenLastCalledWith(
-        "/admin/connectors?orgId=o2&status=disabled&q=bil",
+      expect(calls.map((c) => c.url)).toContain(
+        `${LIST}?page=1&size=20&orgId=o2&status=disabled&q=bil`,
       ),
     );
-    await act(() => navigate("/admin/connectors?orgId=o2&status=disabled&q=bil"));
-    await waitFor(() =>
-      expect(calls.map((c) => c.url)).toContain(`${LIST}?orgId=o2&status=disabled&q=bil`),
-    );
+    // Clear filters drops them all
+    await user.click(screen.getByRole("button", { name: en.common.paging.clearFilters }));
+    expect(window.location.search).toBe("");
   });
 
   it("a filtered first load reads that filter on the server", async () => {
+    window.history.replaceState(null, "", "/admin/connectors?orgId=o1&status=active&q=ji");
+    const browser = expectNoFirstPaintFetch();
     const { calls } = await renderRouteWithCache(
       "/admin/connectors?orgId=o1&status=active&q=ji",
       base,
     );
-    expect(calls.map((c) => c.url)).toContain(`${LIST}?orgId=o1&status=active&q=ji`);
+    expect(browser).toEqual([]);
+    expect(calls.map((c) => c.url)).toContain(`${LIST}?page=1&size=20&orgId=o1&status=active&q=ji`);
   });
 
-  it("Load more reads the page after the cursor", async () => {
+  it("the address's page and size are read on the server: the first paint makes no browser read", async () => {
+    window.history.replaceState(null, "", "/admin/connectors?page=3&size=100");
+    const browser = expectNoFirstPaintFetch();
+    const { calls } = await renderRouteWithCache("/admin/connectors?page=3&size=100", {
+      ...base,
+      [`GET ${LIST}`]: () => json(200, kernelPage([ROWS[1]], { page: 3, size: 100, total: 201 })),
+    });
+    expect(browser).toEqual([]);
+    expect(calls.map((c) => c.url)).toContain(`${LIST}?page=3&size=100`);
+    expect(await screen.findByText("Billing API")).toBeTruthy();
+  });
+
+  it("Next reads page 2 and writes it to the address", async () => {
     const { calls } = await open("/admin/connectors", {
       [`GET ${LIST}`]: (c) =>
-        c.url.includes("after=c1")
-          ? json(200, { connectors: [ROWS[1]], next: null })
-          : json(200, { connectors: [ROWS[0]], next: "c1" }),
+        c.url.includes("page=2")
+          ? json(200, kernelPage([ROWS[1]], { page: 2, total: 21 }))
+          : json(200, kernelPage([ROWS[0]], { total: 21 })),
     });
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    await user.click(await screen.findByRole("button", { name: /next/i }));
     expect(await screen.findByText("Billing API")).toBeTruthy();
-    expect(calls.map((c) => c.url)).toContain(`${LIST}?after=c1`);
-    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    expect(window.location.search).toBe("?page=2");
+    expect(calls.map((c) => c.url)).toContain(`${LIST}?page=2&size=20`);
   });
 
-  it("compact: the next page is read from the list's end, no Load more button", async () => {
+  it("compact: the next page is read from the list's end, no pagination", async () => {
     stubWindowWidth(390);
     stubInView();
     const { calls } = await open("/admin/connectors", {
       [`GET ${LIST}`]: (c) =>
-        c.url.includes("after=c1")
-          ? json(200, { connectors: [ROWS[1]], next: null })
-          : json(200, { connectors: [ROWS[0]], next: "c1" }),
+        c.url.includes("page=2")
+          ? json(200, kernelPage([ROWS[1]], { page: 2, total: 21 }))
+          : json(200, kernelPage([ROWS[0]], { total: 21 })),
     });
     expect(await screen.findByText("Billing API")).toBeTruthy();
-    expect(calls.map((c) => c.url)).toContain(`${LIST}?after=c1`);
-    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    expect(calls.map((c) => c.url)).toContain(`${LIST}?page=2&size=20`);
+    expect(screen.queryByRole("navigation", { name: "Pagination" })).toBeNull();
   });
 
   it("compact: a failed next page shows Retry, which reads it again", async () => {
@@ -265,10 +283,10 @@ describe("/admin/connectors", () => {
     let fail = true;
     await open("/admin/connectors", {
       [`GET ${LIST}`]: (c) => {
-        if (!c.url.includes("after=c1")) return json(200, { connectors: [ROWS[0]], next: "c1" });
+        if (!c.url.includes("page=2")) return json(200, kernelPage([ROWS[0]], { total: 21 }));
         return fail
           ? json(500, { error: { code: "internal", message: "boom" } })
-          : json(200, { connectors: [ROWS[1]], next: null });
+          : json(200, kernelPage([ROWS[1]], { page: 2, total: 21 }));
       },
     });
     const retry = await screen.findByRole("button", { name: "Retry" });
@@ -280,7 +298,7 @@ describe("/admin/connectors", () => {
 
   it("empty: no org has added a connector yet", async () => {
     await open("/admin/connectors", {
-      [`GET ${LIST}`]: () => json(200, { connectors: [], next: null }),
+      [`GET ${LIST}`]: () => json(200, kernelPage([])),
     });
     expect(await screen.findByText(C.empty)).toBeTruthy();
     expect(zh.adminItems.connectors.empty).toBe("还没有组织添加连接器");
@@ -295,7 +313,7 @@ describe("/admin/connectors", () => {
       ...base,
       [`GET ${LIST}`]: async () => {
         await gate;
-        return json(200, { connectors: ROWS, next: null });
+        return json(200, kernelPage(ROWS));
       },
     });
     await vi.waitFor(() => expect(document.querySelector('[aria-busy="true"]')).not.toBeNull());
@@ -425,8 +443,8 @@ describe("/admin/connectors/[id]", () => {
       },
     });
     // the list was read earlier (a visit to it); no page observes it now
-    await client.prefetchQuery(adminConnectorsQuery({}));
-    const listKey = adminConnectorsQuery({}).queryKey;
+    await client.prefetchQuery(adminConnectorsQuery(FIRST_PAGE));
+    const listKey = adminConnectorsQuery(FIRST_PAGE).queryKey;
     expect(client.getQueryState(listKey)?.isInvalidated).toBe(false);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: C.actions.disable }));
@@ -454,8 +472,8 @@ describe("/admin/connectors/[id]", () => {
     const { client } = await open("/admin/connectors/c1", {
       [`DELETE ${LIST}/c1`]: () => new Response(null, { status: 204 }),
     });
-    await client.prefetchQuery(adminConnectorsQuery({}));
-    const listKey = adminConnectorsQuery({}).queryKey;
+    await client.prefetchQuery(adminConnectorsQuery(FIRST_PAGE));
+    const listKey = adminConnectorsQuery(FIRST_PAGE).queryKey;
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: C.actions.delete }));
     const dialog = await screen.findByRole("dialog");

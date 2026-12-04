@@ -13,7 +13,7 @@ import {
   filterableFacts,
   opsOf,
 } from "../src/lib/automations";
-import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
+import { bodyOf, json, kernelPage, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 import { optionLabels, pickOption } from "./support/select";
@@ -100,7 +100,7 @@ const common = {
       },
     ],
   }),
-  [`GET ${ORG}/members`]: ok({ members: [] }),
+  [`GET ${ORG}/members/directory`]: ok({ members: [] }),
   [`GET ${BASE}/chat-targets`]: ok({
     items: [
       {
@@ -200,7 +200,7 @@ async function eventFormWithRow(user: User, types: string[]) {
 
 describe("/automations/new: an event trigger", () => {
   it("a source and a type are needed; the directed type and the chat mode are not offered", async () => {
-    stubApi({ ...common, [`GET ${BASE}`]: ok({ items: [] }) });
+    stubApi({ ...common, [`GET ${BASE}`]: ok(kernelPage([])) });
     const user = setupUser();
     await newEventForm(user);
     // the schedule's controls give way to the event ones
@@ -219,7 +219,7 @@ describe("/automations/new: an event trigger", () => {
   });
 
   it("a filter row offers the filterable facts of the selected types, never the unfilterable one", async () => {
-    stubApi({ ...common, [`GET ${BASE}`]: ok({ items: [] }) });
+    stubApi({ ...common, [`GET ${BASE}`]: ok(kernelPage([])) });
     const user = setupUser();
     await eventFormWithRow(user, ["Item created", "Item updated"]);
     expect(
@@ -231,7 +231,7 @@ describe("/automations/new: an event trigger", () => {
     const calls = stubApi({
       ...common,
       [`POST ${BASE}`]: () => json(201, { task: eventTask({ id: "e9" }) }),
-      [`GET ${BASE}`]: ok({ items: [] }),
+      [`GET ${BASE}`]: ok(kernelPage([])),
     });
     const user = setupUser();
     await eventFormWithRow(user, ["Item created", "Item updated"]);
@@ -264,7 +264,7 @@ describe("/automations/new: an event trigger", () => {
     const calls = stubApi({
       ...common,
       [`POST ${BASE}`]: () => json(201, { task: eventTask({ id: "e9" }) }),
-      [`GET ${BASE}`]: ok({ items: [] }),
+      [`GET ${BASE}`]: ok(kernelPage([])),
     });
     const user = setupUser();
     await newEventForm(user);
@@ -297,7 +297,7 @@ describe("/automations/new: an event trigger", () => {
       const calls = stubApi({
         ...common,
         [`POST ${BASE}`]: () => json(201, { task: eventTask({ id: "e9" }) }),
-        [`GET ${BASE}`]: ok({ items: [] }),
+        [`GET ${BASE}`]: ok(kernelPage([])),
       });
       const user = setupUser();
       await eventFormWithRow(user, ["Item created"]);
@@ -376,7 +376,7 @@ describe("/automations/new: an event trigger", () => {
   });
 
   it("a row with an empty or mistyped value blocks the create; unchecking a type drops the rows that lose their fact", async () => {
-    stubApi({ ...common, [`GET ${BASE}`]: ok({ items: [] }) });
+    stubApi({ ...common, [`GET ${BASE}`]: ok(kernelPage([])) });
     const user = setupUser();
     await newEventForm(user);
     await pickOption(screen.getByRole("combobox", { name: E.form.eventSource }), "Tracker", user);
@@ -402,7 +402,7 @@ describe("/automations/new: an event trigger", () => {
   });
 
   it("switching the trigger keeps the modes apart: a schedule offers chat, never subject", async () => {
-    stubApi({ ...common, [`GET ${BASE}`]: ok({ items: [] }) });
+    stubApi({ ...common, [`GET ${BASE}`]: ok(kernelPage([])) });
     const user = setupUser();
     await renderRouteWithCache("/automations/new", lastStubRoutes());
     const mode = (m: string) => new RegExp(`^${m}`);
@@ -424,7 +424,7 @@ describe("/automations/new: an event trigger", () => {
     stubApi({
       ...common,
       [`GET ${BASE}/event-sources`]: ok({ items: [] }),
-      [`GET ${BASE}`]: ok({ items: [] }),
+      [`GET ${BASE}`]: ok(kernelPage([])),
     });
     const user = setupUser();
     await newEventForm(user);
@@ -433,7 +433,7 @@ describe("/automations/new: an event trigger", () => {
   });
 
   it("zh: 定时 / 事件 and the item mode", async () => {
-    stubApi({ ...common, [`GET ${BASE}`]: ok({ items: [] }) });
+    stubApi({ ...common, [`GET ${BASE}`]: ok(kernelPage([])) });
     await renderRouteWithCache("/automations/new", lastStubRoutes(), { locale: "zh" });
     const user = setupUser();
     await user.click(screen.getByRole("radio", { name: Z.form.kind.event }));
@@ -452,7 +452,7 @@ describe("/automations/[id]: an event automation", () => {
     [`GET ${BASE}/e1/grants`]: ok({ items: [] }),
     [`GET ${ORG}/inbox`]: ok({ items: [], truncated: false }),
     [`GET ${ORG}/inbox/count`]: ok({ count: 0, more: false }),
-    [`GET ${BASE}`]: ok({ items: [] }),
+    [`GET ${BASE}`]: ok(kernelPage([])),
   });
   beforeEach(() => resetNavigation("/automations/e1"));
 
@@ -558,7 +558,7 @@ describe("/settings/automations: event automations", () => {
   const routes = {
     ...common,
     [`GET ${SETTINGS}`]: ok({ settings }),
-    [`GET ${BASE}?all=true`]: ok({ items: [] }),
+    [`GET ${BASE}?all=true&page=1&size=20`]: ok(kernelPage([])),
   };
   beforeEach(() => resetNavigation("/settings/automations"));
 

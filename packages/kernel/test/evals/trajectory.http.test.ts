@@ -1,4 +1,5 @@
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { EventLog } from "../../src/conversations/event-log.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
@@ -375,7 +376,15 @@ describe("GET /orgs/:orgId/trajectories/:conversationId", () => {
 describe("GET /orgs/:orgId/trajectories", () => {
   const list = (req: Req, query = "") =>
     req({ method: "GET", url: `/api/v1/orgs/${orgId}/trajectories${query}` });
-  type Page = { items: TrajectoryListItem[]; next: string | null };
+  type Page = {
+    items: TrajectoryListItem[];
+    page: number;
+    size: number;
+    total: number;
+    totalCapped: boolean;
+    asOf: string;
+    newer: number;
+  };
 
   it("admin 看全部，负责人只看自己负责的 agent，其他成员为空", async () => {
     const o = await list(owner);
@@ -384,7 +393,7 @@ describe("GET /orgs/:orgId/trajectories", () => {
     expect(all.items.map((i) => i.conversationId).sort()).toEqual(
       [convAlice, convBob, convOwner].sort(),
     );
-    expect(all.next).toBeNull();
+    expect(all).toMatchObject({ page: 1, size: 20, total: 3, totalCapped: false, newer: 0 });
     const bobItem = all.items.find((i) => i.conversationId === convBob);
     expect(bobItem).toMatchObject({
       agentId: agentA,
@@ -418,34 +427,91 @@ describe("GET /orgs/:orgId/trajectories", () => {
     expect(await viewedCount()).toBe(0);
   });
 
-  it("分页：按 updated_at 倒序，next 作为 before 传回；limit 上限 100", async () => {
-    const seen: string[] = [];
-    let before: string | null = null;
-    for (let i = 0; i < 5; i++) {
-      const q = `?limit=1${before === null ? "" : `&before=${before}`}`;
-      const page = (await list(owner, q)).json() as Page;
-      seen.push(...page.items.map((x) => x.conversationId));
-      before = page.next;
-      if (before === null) break;
-    }
-    expect(seen).toHaveLength(3);
-    expect(new Set(seen).size).toBe(3);
-    const full = ((await list(owner)).json() as Page).items.map((x) => x.conversationId);
-    expect(seen).toEqual(full);
+  it("pages by number, last active first, on a snapshot of last activity", async () => {
+    // 21 more conversations of the owner's agent, one active per minute in the past
+    const extra = Array.from(
+      { length: 21 },
+      (_, i) => `conv-page-${String(i + 1).padStart(2, "0")}`,
+    );
+    await sql`INSERT INTO capybara.conversations
+        (id, org_id, agent_id, account_id, kind, source, created_at, updated_at)
+      SELECT x.id, ${orgId}, ${agentO}, ${ownerId}, 'chat', 'web',
+        now() - interval '1 day', now() - (22 - x.i) * interval '1 minute'
+      FROM unnest(${extra}::text[]) WITH ORDINALITY AS x(id, i)`.execute(raw);
+    // the seeded ones were active at the seed (after every extra one)
+    const seeded = ((await list(owner)).json() as Page).items
+      .slice(0, 3)
+      .map((x) => x.conversationId);
+    expect(seeded.sort()).toEqual([convAlice, convBob, convOwner].sort());
+    const newest = [...extra].reverse();
 
-    for (const q of ["?limit=101", "?limit=0", "?kind=other"]) {
+    const p1 = (await list(owner, `?agentId=${agentO}`)).json() as Page;
+    expect(p1).toMatchObject({ page: 1, size: 20, total: 22, totalCapped: false, newer: 0 });
+    expect(p1.asOf).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/);
+    expect(p1.items.map((x) => x.conversationId)).toEqual([convOwner, ...newest.slice(0, 19)]);
+
+    // a conversation used after the snapshot leaves it (it moves up) and counts as newer; a new
+    // one counts as newer too; page 2 of the snapshot is what is left of it
+    await db
+      .updateTable("conversations")
+      .set({ updated_at: sql`now()` })
+      .where("id", "=", newest[0] as string)
+      .execute();
+    await sql`INSERT INTO capybara.conversations
+        (id, org_id, agent_id, account_id, kind, source, updated_at)
+      VALUES ('conv-late', ${orgId}, ${agentO}, ${ownerId}, 'chat', 'web', now())`.execute(raw);
+    const asOf = encodeURIComponent(p1.asOf);
+    const p2 = (await list(owner, `?agentId=${agentO}&page=2&asOf=${asOf}`)).json() as Page;
+    expect(p2).toMatchObject({ page: 2, total: 21, newer: 2, asOf: p1.asOf });
+    expect(p2.items.map((x) => x.conversationId)).toEqual(newest.slice(20));
+    // the same page 1 again, without the conversation that moved up
+    const again = (await list(owner, `?agentId=${agentO}&asOf=${asOf}`)).json() as Page;
+    expect(again.items.map((x) => x.conversationId)).toEqual([convOwner, ...newest.slice(1, 20)]);
+    // newer follows the filters
+    const failed = (await list(owner, `?status=failed&asOf=${asOf}`)).json() as Page;
+    expect(failed.newer).toBe(0);
+    // a fresh snapshot sees them first
+    const fresh = (await list(owner, `?agentId=${agentO}`)).json() as Page;
+    expect(fresh.items.slice(0, 2).map((x) => x.conversationId)).toEqual(["conv-late", newest[0]]);
+    expect(fresh.total).toBe(23);
+    expect(fresh.asOf > p1.asOf).toBe(true);
+    // a member without the agents sees an empty page that still carries a snapshot
+    const none = (await list(bob)).json() as Page;
+    expect(none).toMatchObject({ items: [], total: 0, totalCapped: false, newer: 0 });
+    expect(typeof none.asOf).toBe("string");
+
+    for (const q of [
+      "?size=10",
+      "?size=200",
+      "?page=0",
+      "?page=501",
+      "?page=101&size=100",
+      "?asOf=yesterday",
+      "?kind=other",
+    ]) {
       const res = await list(owner, q);
       expect(res.statusCode, q).toBe(400);
       expect(errCode(res)).toBe("validation_failed");
     }
-    // 种子对话都是 chat；eval 对话的列出见 sets.http.test.ts
+    // the seeded conversations are all chat; eval conversations are listed in sets.http.test.ts
     const chat = (await list(owner, "?kind=chat")).json() as Page;
-    expect(chat.items).toHaveLength(3);
+    expect(chat.total).toBe(25);
     const evals = await list(owner, "?kind=eval");
     expect(evals.statusCode).toBe(200);
     expect((evals.json() as Page).items).toEqual([]);
     expect((await list(ea)).statusCode).toBe(404);
     expect((await list(guest)).statusCode).toBe(403);
+  });
+
+  it("caps the total at 10000", async () => {
+    await sql`INSERT INTO capybara.conversations
+        (id, org_id, agent_id, account_id, kind, source, updated_at)
+      SELECT 'bulk-' || i, ${orgId}, ${agentO}, ${ownerId}, 'chat', 'web',
+        now() - interval '1 hour'
+      FROM generate_series(1, 10001) i`.execute(raw);
+    const p = (await list(owner, "?page=100&size=100")).json() as Page;
+    expect(p).toMatchObject({ total: 10_000, totalCapped: true });
+    expect(p.items).toHaveLength(100);
   });
 });
 
@@ -466,7 +532,7 @@ describe("评测对话只给组织管理员（Ruling S1-c）", () => {
       .execute();
     await seedRun(convEval, "run-eval-1", ownerId);
     const url = `/api/v1/orgs/${orgId}/trajectories`;
-    type Page = { items: TrajectoryListItem[]; next: string | null };
+    type Page = { items: TrajectoryListItem[] };
 
     const ownerList = (await owner({ method: "GET", url: `${url}?kind=eval` })).json() as Page;
     expect(ownerList.items.map((i) => i.conversationId)).toEqual([convEval]);

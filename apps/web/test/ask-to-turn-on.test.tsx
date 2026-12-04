@@ -497,7 +497,7 @@ describe("the agent templates (members' new agent from a template)", () => {
     let asked = false;
     return {
       [`GET ${ORG}/agents`]: () => json(200, { agents: [] }),
-      [`GET ${ORG}/members`]: () => json(200, { members: [] }),
+      [`GET ${ORG}/members/directory`]: () => json(200, { members: [] }),
       [`GET ${ORG}/agent-templates`]: () => json(200, { templates: [] }),
       [`GET ${ORG}/components?kind=agent_template`]: () =>
         json(200, { components: [asked && after !== undefined ? after : c] }),

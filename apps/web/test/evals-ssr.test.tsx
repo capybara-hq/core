@@ -5,7 +5,7 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
-import { json, stubApi } from "./support/api";
+import { json, kernelPage, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
@@ -151,7 +151,7 @@ const TRAJECTORY_RUN = {
 };
 
 const ROUTES: Routes = {
-  [`GET ${O}/members`]: () => json(200, { members: [] }),
+  [`GET ${O}/members/directory`]: () => json(200, { members: [] }),
   [`GET ${SETS}`]: () => json(200, { sets: [SET] }),
   [`GET ${O}/agents`]: () => json(200, { agents: [AGENT] }),
   [`GET ${O}/agents/ag1`]: () => json(200, { agent: AGENT }),
@@ -160,13 +160,12 @@ const ROUTES: Routes = {
       versions: [{ version: 3, createdBy: "u1", createdAt: "2026-11-07T13:30:00.000Z" }],
     }),
   [`GET ${SETS}/s1`]: () => json(200, { set: { ...SET, cases: CASES } }),
-  [`GET ${SETS}/s1/runs`]: () => json(200, { runs: [RUN()] }),
+  [`GET ${SETS}/s1/runs`]: () => json(200, kernelPage([RUN()], { asOf: T, newer: 0 })),
   [`GET ${O}/models`]: () => json(200, MODELS),
   [`GET ${O}/model-purposes`]: () => json(200, PURPOSES),
   [`GET ${SETS}/s1/cases/k1`]: () => json(200, { case: CASES[0], trajectory: [TRAJECTORY_RUN] }),
   [`GET ${O}/eval-runs/er1`]: () => json(200, { run: RUN() }),
-  [`GET ${O}/eval-runs/er1/results`]: () =>
-    json(200, { results: [ROW("res1"), ROW("res2")], next: null, asOf: T }),
+  [`GET ${O}/eval-runs/er1/results`]: () => json(200, kernelPage([ROW("res1"), ROW("res2")])),
 };
 
 /** Lets pending reads and effects run (a read after mount would show up in the calls). */
@@ -287,8 +286,51 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     await u.click(screen.getByRole("button", { name: en.common.retry }));
     const runs = await screen.findByRole("table", { name: E.set.runsLabel });
     await waitFor(() => expect(within(runs).getByText("1/1")).toBeTruthy());
-    expect(browser.map((c) => c.url)).toEqual([`${SETS}/s1/runs`]);
+    expect(browser.map((c) => c.url)).toEqual([`${SETS}/s1/runs?page=1&size=20`]);
     expect(router.refresh).not.toHaveBeenCalled();
+  });
+
+  it("/evals/[setId]: the runs tab pages under its own names (runsPage, runsSize): read on the server, no browser read", async () => {
+    window.history.replaceState(null, "", `/evals/s1?runsPage=2&runsSize=50&runsAsOf=${T}`);
+    const browser = expectNoFirstPaintFetch();
+    const { calls } = await renderRouteWithCache(`/evals/s1?runsPage=2&runsSize=50&runsAsOf=${T}`, {
+      ...ROUTES,
+      [`GET ${SETS}/s1/runs`]: () =>
+        json(200, kernelPage([RUN()], { page: 2, size: 50, total: 51, asOf: T, newer: 0 })),
+    });
+    expect(calls.filter((c) => c.url.includes("/runs")).map((c) => c.url)).toEqual([
+      `${SETS}/s1/runs?page=2&size=50&asOf=${encodeURIComponent(T)}`,
+    ]);
+    await userEvent.setup().click(screen.getByRole("tab", { name: new RegExp(E.set.tabs.runs) }));
+    const runs = screen.getByRole("table", { name: E.set.runsLabel });
+    expect(within(runs).getByText("1/1")).toBeTruthy();
+    expect(screen.getByText("51 total · page 2 / 2")).toBeTruthy();
+    await settle();
+    expect(browser).toEqual([]);
+  });
+
+  it("/evals/[setId]: runs newer than the snapshot show the newer-rows line; Refresh reads page 1 live", async () => {
+    window.history.replaceState(null, "", `/evals/s1?runsPage=2&runsAsOf=${T}`);
+    const routes: Routes = {
+      ...ROUTES,
+      [`GET ${SETS}/s1/runs`]: (c) =>
+        new URL(c.url, "http://x").searchParams.get("page") === "2"
+          ? json(200, kernelPage([RUN()], { page: 2, total: 21, asOf: T, newer: 3 }))
+          : json(200, kernelPage([RUN({ id: "er2" })], { total: 24, asOf: T, newer: 0 })),
+    };
+    await renderRouteWithCache(`/evals/s1?runsPage=2&runsAsOf=${T}`, routes);
+    const browser = stubApi(routes);
+    const u = userEvent.setup();
+    await u.click(screen.getByRole("tab", { name: new RegExp(E.set.tabs.runs) }));
+    expect(screen.getByText(en.common.paging.newer.replace("{count}", "3"))).toBeTruthy();
+    await u.click(screen.getByRole("button", { name: en.common.paging.refresh }));
+    await waitFor(() =>
+      expect(browser.map((c) => c.url)).toContain(`${SETS}/s1/runs?page=1&size=20`),
+    );
+    expect(window.location.search).toBe("");
+    await waitFor(() =>
+      expect(screen.queryByText(en.common.paging.newer.replace("{count}", "3"))).toBeNull(),
+    );
   });
 
   it("/evals/[setId]: an unknown set is the not-found state in the shell", async () => {
@@ -469,14 +511,18 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     const browser = expectNoFirstPaintFetch();
     await renderRouteWithCache("/evals/s1/cases/k1", {
       ...ROUTES,
-      [`GET ${O}/members`]: () => json(403, { error: { code: "forbidden", message: "x" } }),
+      [`GET ${O}/members/directory`]: () =>
+        json(403, { error: { code: "forbidden", message: "x" } }),
     });
     expect(screen.getByRole("tree", { name: en.trajectories.detail.waterfall })).toBeTruthy();
     await settle();
     expect(browser).toEqual([]);
     cleanup();
     stubApi(ROUTES);
-    await renderRouteWithCache("/evals/s1/cases/k1", { ...ROUTES, [`GET ${O}/members`]: failing });
+    await renderRouteWithCache("/evals/s1/cases/k1", {
+      ...ROUTES,
+      [`GET ${O}/members/directory`]: failing,
+    });
     expect(template("StatusPage")?.getAttribute("data-kind")).toBe("maintenance");
     await userEvent.setup().click(screen.getByRole("button", { name: en.errors.page.retry }));
     expect(
@@ -505,11 +551,11 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(within(table).getAllByText("Delete the stale item").length).toBe(2);
     const path = screen.getByRole("navigation", { name: "Path" });
     expect(within(path).getByRole("link", { name: SET.name })).toBeTruthy();
-    // one page of 200 on the server
+    // page 1 at the default size on the server; one page needs no pager
     expect(calls.filter((c) => c.url.includes("/results")).map((c) => c.url)).toEqual([
-      `${O}/eval-runs/er1/results?view=light&limit=200`,
+      `${O}/eval-runs/er1/results?view=light&page=1&size=20`,
     ]);
-    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Pagination" })).toBeNull();
     await settle();
     expect(browser).toEqual([]);
   });
@@ -546,90 +592,92 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(screen.getByRole("heading", { level: 1, name: en.notFound.title })).toBeTruthy();
   });
 
-  it("/evals/runs/[runId]: results past the first page load in the browser", async () => {
-    const browser = stubApi({
-      [`GET ${O}/eval-runs/er1/results`]: () =>
-        json(200, { results: [ROW("res3")], next: null, asOf: T }),
-    });
-    await renderRouteWithCache("/evals/runs/er1", {
+  it("/evals/runs/[runId]: page and size in the address are read on the server: the first paint makes no browser read", async () => {
+    window.history.replaceState(null, "", "/evals/runs/er1?page=2&size=50");
+    const browser = expectNoFirstPaintFetch();
+    const { calls } = await renderRouteWithCache("/evals/runs/er1?page=2&size=50", {
       ...ROUTES,
       [`GET ${O}/eval-runs/er1/results`]: () =>
-        json(200, { results: [ROW("res1"), ROW("res2")], next: "res2", asOf: T }),
+        json(200, kernelPage([ROW("res51")], { page: 2, size: 50, total: 51 })),
     });
-    expect(browser).toEqual([]);
-    await userEvent.setup().click(screen.getByRole("button", { name: "Load more" }));
-    const table = screen.getByRole("table", { name: E.run.resultsLabel });
-    await waitFor(() => expect(within(table).getAllByText("Delete the stale item").length).toBe(3));
-    expect(browser.map((c) => c.url)).toEqual([
-      `${O}/eval-runs/er1/results?view=light&limit=200&after=res2`,
+    expect(calls.filter((c) => c.url.includes("/results")).map((c) => c.url)).toEqual([
+      `${O}/eval-runs/er1/results?view=light&page=2&size=50`,
     ]);
-    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
-  });
-
-  it("/evals/runs/[runId]: a Load more that lands while a poll is in flight survives the poll", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    let release: () => void = () => {};
-    const held = new Promise<void>((r) => {
-      release = r;
-    });
-    const browser = stubApi({
-      [`GET ${O}/eval-runs/er1`]: () =>
-        json(200, { run: RUN({ status: "running", casesDone: 0 }) }),
-      [`GET ${O}/eval-runs/er1/results`]: async (c) => {
-        if (c.url.includes("after=")) {
-          return json(200, { results: [ROW("res3")], next: "res3", asOf: T });
-        }
-        await held;
-        return json(200, { results: [], next: null, asOf: "2026-10-22T08:00:05.000Z" });
-      },
-    });
-    await renderRouteWithCache("/evals/runs/er1", {
-      ...ROUTES,
-      [`GET ${O}/eval-runs/er1`]: () =>
-        json(200, { run: RUN({ status: "running", casesDone: 0 }) }),
-      [`GET ${O}/eval-runs/er1/results`]: () =>
-        json(200, { results: [ROW("res1"), ROW("res2")], next: "res2", asOf: T }),
-    });
-    // the poll starts and its results read is held
-    await act(() => vi.advanceTimersByTimeAsync(5000));
-    await waitFor(() => expect(browser.some((c) => c.url.includes("updatedSince="))).toBe(true));
-    // Load more lands first
-    await userEvent
-      .setup({ advanceTimers: vi.advanceTimersByTime })
-      .click(screen.getByRole("button", { name: "Load more" }));
     const table = screen.getByRole("table", { name: E.run.resultsLabel });
-    await waitFor(() => expect(within(table).getAllByText("Delete the stale item").length).toBe(3));
-    // then the poll answers: the loaded page and its newer cursor stay
-    await act(async () => release());
-    await waitFor(() =>
-      expect(browser.filter((c) => c.url.includes("updatedSince=")).length).toBe(1),
-    );
-    await act(() => vi.advanceTimersByTimeAsync(50));
-    expect(within(table).getAllByText("Delete the stale item").length).toBe(3);
-    expect(screen.getByRole("button", { name: "Load more" })).toBeTruthy();
-    await userEvent
-      .setup({ advanceTimers: vi.advanceTimersByTime })
-      .click(screen.getByRole("button", { name: "Load more" }));
-    await waitFor(() => expect(browser.some((c) => c.url.includes("after=res3"))).toBe(true));
+    expect(within(table).getAllByText("Delete the stale item")).toHaveLength(1);
+    expect(screen.getByText("51 total · page 2 / 2")).toBeTruthy();
+    await settle();
+    expect(browser).toEqual([]);
   });
 
-  it("/evals/runs/[runId]: an active run polls only after first paint (refetchInterval)", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const browser = stubApi({
-      [`GET ${O}/eval-runs/er1`]: () => json(200, { run: RUN() }),
-      [`GET ${O}/eval-runs/er1/results`]: () => json(200, { results: [], next: null, asOf: T }),
-    });
-    await renderRouteWithCache("/evals/runs/er1", {
+  it("/evals/runs/[runId]: the next page is read in the browser and written to the address", async () => {
+    const twenty = Array.from({ length: 20 }, (_, i) => ROW(`res${i + 1}`));
+    const routes: Routes = {
       ...ROUTES,
-      [`GET ${O}/eval-runs/er1`]: () =>
-        json(200, { run: RUN({ status: "running", casesDone: 0 }) }),
+      [`GET ${O}/eval-runs/er1/results`]: (c) =>
+        new URL(c.url, "http://x").searchParams.get("page") === "2"
+          ? json(200, kernelPage([ROW("res21")], { page: 2, total: 21 }))
+          : json(200, kernelPage(twenty, { total: 21 })),
+    };
+    await renderRouteWithCache("/evals/runs/er1", routes);
+    const browser = stubApi(routes);
+    await userEvent.setup().click(screen.getByRole("button", { name: /next/i }));
+    const table = screen.getByRole("table", { name: E.run.resultsLabel });
+    await waitFor(() =>
+      expect(within(table).getAllByText("Delete the stale item")).toHaveLength(1),
+    );
+    expect(window.location.search).toBe("?page=2");
+    expect(browser.map((c) => c.url)).toContain(
+      `${O}/eval-runs/er1/results?view=light&page=2&size=20`,
+    );
+    expect(browser.some((c) => c.url.includes("after=") || c.url.includes("updatedSince="))).toBe(
+      false,
+    );
+  });
+
+  it("/evals/runs/[runId]: an active run polls after first paint and reads the page shown again (page 2, not page 1)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    window.history.replaceState(null, "", "/evals/runs/er1?page=2");
+    const running = () => json(200, { run: RUN({ status: "running", casesDone: 0 }) });
+    const page2 = () => json(200, kernelPage([ROW("res21")], { page: 2, total: 21 }));
+    const browser = stubApi({
+      [`GET ${O}/eval-runs/er1`]: running,
+      [`GET ${O}/eval-runs/er1/results`]: page2,
+    });
+    await renderRouteWithCache("/evals/runs/er1?page=2", {
+      ...ROUTES,
+      [`GET ${O}/eval-runs/er1`]: running,
+      [`GET ${O}/eval-runs/er1/results`]: page2,
     });
     expect(screen.getByText(E.run.polling)).toBeTruthy();
     expect(browser).toEqual([]);
-    await vi.advanceTimersByTimeAsync(5000);
+    await act(() => vi.advanceTimersByTimeAsync(5000));
     await waitFor(() => expect(browser.some((c) => c.url === `${O}/eval-runs/er1`)).toBe(true));
-    // the poll reads only the rows changed since the server's read
-    expect(browser.some((c) => c.url.includes(`updatedSince=${encodeURIComponent(T)}`))).toBe(true);
+    await waitFor(() => expect(browser.map((c) => c.url).join(" ")).toContain("/results"));
+    const reads = browser.filter((c) => c.url.includes("/results")).map((c) => c.url);
+    expect(new Set(reads)).toEqual(
+      new Set([`${O}/eval-runs/er1/results?view=light&page=2&size=20`]),
+    );
+  });
+
+  it("/evals/runs/[runId]: the results are read again once the run ends, then polling stops", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let status = "running";
+    const routes: Routes = {
+      ...ROUTES,
+      [`GET ${O}/eval-runs/er1`]: () => json(200, { run: RUN({ status, casesDone: 0 }) }),
+    };
+    await renderRouteWithCache("/evals/runs/er1", routes);
+    const browser = stubApi(routes);
+    status = "completed";
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    await waitFor(() => expect(screen.queryByText(E.run.polling)).toBeNull());
+    await waitFor(() =>
+      expect(browser.filter((c) => c.url.includes("/results")).length).toBeGreaterThan(0),
+    );
+    const settled = browser.length;
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(browser.length).toBe(settled);
   });
 
   it("/evals/runs/[runId]: cancelling invalidates the run (read again) and the set's runs", async () => {

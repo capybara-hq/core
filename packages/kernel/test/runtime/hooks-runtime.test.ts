@@ -216,9 +216,9 @@ async function runEval(setId: string, mode: "run" | "step", judge = false) {
   expect(done.status).toBe("completed");
   const results = await owner({
     method: "GET",
-    url: `/api/v1/orgs/${orgId}/eval-runs/${run.id}/results?limit=10`,
+    url: `/api/v1/orgs/${orgId}/eval-runs/${run.id}/results?size=20`,
   });
-  return (results.json() as { results: EvalResultView[] }).results[0];
+  return (results.json() as { items: EvalResultView[] }).items[0];
 }
 
 async function mapJudgeModel() {

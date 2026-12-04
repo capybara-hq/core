@@ -3,6 +3,14 @@ import { sql } from "kysely";
 import { ApiError } from "../errors.js";
 import { type AccountAvatar, avatarColumns, personAvatarUrl } from "../identity/account-avatar.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import {
+  assertReadablePage,
+  cappedCount,
+  PAGED_TOTAL_CAP,
+  type Page,
+  pageOf,
+  pageOffset,
+} from "../infra/paging/paged-read.js";
 import type { ConnectorAuth } from "./credentials.js";
 import { endpointView } from "./endpoint.js";
 import type { ToolPolicy } from "./registry.js";
@@ -53,9 +61,10 @@ export interface AdminConnectorQuery {
   status?: "active" | "disabled" | undefined;
   /** A case-insensitive substring of the connector name. */
   q?: string | undefined;
-  /** The last id of the previous page. */
-  after?: string | undefined;
-  limit: number;
+  /** The page, 1-based. */
+  page: number;
+  /** Rows per page: 20, 50 or 100. */
+  size: number;
 }
 
 const notFound = () => new ApiError("connector.not_found", "Connector not found");
@@ -106,11 +115,12 @@ export class AdminConnectors {
     );
   }
 
-  /** Live connectors of every live org by id, filtered; `next` is the last id when more follow. */
-  async list(q: AdminConnectorQuery): Promise<{
-    connectors: AdminConnectorRow[];
-    next: string | null;
-  }> {
+  /**
+   * One page of every live org's live connectors, filtered, newest first (`created_at`, then id),
+   * by page number without a snapshot (table pagination spec §2.3: connectors are edited in place).
+   */
+  async list(q: AdminConnectorQuery): Promise<Page<AdminConnectorRow>> {
+    assertReadablePage(q.page, q.size);
     let query = this.base();
     if (q.orgId !== undefined) query = query.where("c.org_id", "=", q.orgId);
     if (q.status !== undefined) query = query.where("c.status", "=", q.status);
@@ -118,16 +128,14 @@ export class AdminConnectors {
       const like = `%${q.q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
       query = query.where(sql<boolean>`c.name ILIKE ${like} ESCAPE '\\'`);
     }
-    if (q.after !== undefined) query = query.where("c.id", ">", q.after);
+    const counted = await cappedCount(this.db, query, PAGED_TOTAL_CAP);
     const rows = await query
-      .orderBy("c.id")
-      .limit(q.limit + 1)
+      .orderBy("c.created_at", "desc")
+      .orderBy("c.id", "desc")
+      .offset(pageOffset(q.page, q.size))
+      .limit(q.size)
       .execute();
-    const page = rows.slice(0, q.limit).map(toRow);
-    return {
-      connectors: page,
-      next: rows.length > q.limit ? (page[page.length - 1]?.id ?? null) : null,
-    };
+    return pageOf(rows.map(toRow), q, counted);
   }
 
   /** One live connector of a live org; else `connector.not_found`. */

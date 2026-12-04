@@ -630,7 +630,7 @@ describe("/admin/connectors/templates/<id>: the template's guide for the platfor
     hasIcon: false,
   });
   const routes = (setupGuides: unknown[]): Routes => ({
-    "GET /api/v1/admin/orgs": () => json(200, { orgs: [] }),
+    "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: [] }),
     "GET /api/v1/admin/components?kind=connector_template": () =>
       json(200, { components: [COMPONENT] }),
     "GET /api/v1/admin/components/connector_template/c2/versions": () =>

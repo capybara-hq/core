@@ -10,6 +10,14 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import {
+  assertReadablePage,
+  cappedCount,
+  PAGED_TOTAL_CAP,
+  type Page,
+  pageOf,
+  pageOffset,
+} from "../infra/paging/paged-read.js";
 import { MembersService } from "./members.service.js";
 import { OrgLock } from "./org-lock.js";
 import { type OrgRole, roleAtLeast } from "./roles.js";
@@ -145,25 +153,38 @@ export class InvitationsService {
     return { invitation, token };
   }
 
-  async list(orgId: string): Promise<(Invitation & { status: InvitationStatus })[]> {
-    const rows = await this.db
-      .selectFrom("invitations")
+  /** Every invitation of the org with its status, oldest first (internal callers). */
+  async list(orgId: string): Promise<InvitationView[]> {
+    const rows = await this.invitationsOf(orgId)
       .selectAll()
       .select(sql<boolean>`expires_at <= now()`.as("expired"))
-      .where("org_id", "=", orgId)
       .orderBy("created_at")
       .orderBy("id")
       .execute();
-    return rows.map(({ expired, ...r }) => {
-      const status: InvitationStatus = r.revoked_at
-        ? "revoked"
-        : r.accepted_at
-          ? "accepted"
-          : expired
-            ? "expired"
-            : "pending";
-      return { ...toInvitation(r), status };
-    });
+    return rows.map(invitationViewOf);
+  }
+
+  /**
+   * One page of every invitation ever made in the org, newest first (`created_at`, then id), by
+   * page number without a snapshot (table pagination spec §2.3: an invitation's status changes
+   * in place).
+   */
+  async page(orgId: string, q: { page: number; size: number }): Promise<Page<InvitationView>> {
+    assertReadablePage(q.page, q.size);
+    const counted = await cappedCount(this.db.db, this.invitationsOf(orgId), PAGED_TOTAL_CAP);
+    const rows = await this.invitationsOf(orgId)
+      .selectAll()
+      .select(sql<boolean>`expires_at <= now()`.as("expired"))
+      .orderBy("created_at", "desc")
+      .orderBy("id", "desc")
+      .offset(pageOffset(q.page, q.size))
+      .limit(q.size)
+      .execute();
+    return pageOf(rows.map(invitationViewOf), q, counted);
+  }
+
+  private invitationsOf(orgId: string) {
+    return this.db.selectFrom("invitations").where("org_id", "=", orgId);
   }
 
   /** 撤销；不属于该组织 → `invitation.invalid`；已接受 → `invitation.used`；已撤销则无操作。 */
@@ -307,4 +328,21 @@ export class InvitationsService {
 function signupOf(who: AcceptAs): { login: string; password: string; displayName: string } {
   if (!("signup" in who)) throw new Error("unreachable");
   return who.signup;
+}
+
+/** An invitation as the list shows it: with its status. */
+export type InvitationView = Invitation & { status: InvitationStatus };
+
+function invitationViewOf({
+  expired,
+  ...r
+}: Selectable<InvitationsTable> & { expired: boolean }): InvitationView {
+  const status: InvitationStatus = r.revoked_at
+    ? "revoked"
+    : r.accepted_at
+      ? "accepted"
+      : expired
+        ? "expired"
+        : "pending";
+  return { ...toInvitation(r), status };
 }

@@ -473,10 +473,10 @@ describe("M7 segment 2: plugin hooks and usage.report (dual replica)", () => {
     );
     expect(done).toMatchObject({ status: "completed", error: null, casesDone: 1 });
     const results = (
-      (await ok(1, "GET", `${base}/eval-runs/${evalRunId}/results?limit=200`)) as {
-        results: EvalResultView[];
+      (await ok(1, "GET", `${base}/eval-runs/${evalRunId}/results?size=100`)) as {
+        items: EvalResultView[];
       }
-    ).results;
+    ).items;
     const calls = ofType(events, "model_call").map((e) => e.seq);
     expect(calls).toHaveLength(2);
     expect(results.map((r) => r.modelCallSeq).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual(calls);

@@ -5,15 +5,17 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import { SEARCH_DEBOUNCE_MS } from "../src/components/paged-table";
 import { activeNavOf } from "../src/components/shell/nav";
 import { Catalog } from "../src/dev/catalog";
 import { adminUsageQuery } from "../src/lib/query/admin";
 import type { Me } from "../src/lib/session";
-import { bodyOf, json, lastStubRoutes, noContent, stubApi } from "./support/api";
+import { bodyOf, json, kernelPage, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { personAvatarSrc, personInitial } from "./support/person";
 import { renderRouteWithCache } from "./support/query";
 import { ME, renderPage } from "./support/render";
+import { expectNoFirstPaintFetch } from "./support/server";
 import { stubInView, stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -1520,7 +1522,7 @@ describe("/admin/accounts（ListPage）", () => {
   it.each(LOCALES)("授予超级管理员要先确认，确认后才 PATCH（%s）", async (locale) => {
     const a = msgs[locale].admin.accounts;
     const calls = stubApi({
-      "GET /api/v1/admin/accounts": () => json(200, { accounts: ACCOUNTS, next: null }),
+      "GET /api/v1/admin/accounts": () => json(200, kernelPage(ACCOUNTS)),
       "PATCH /api/v1/admin/accounts/a2": (c) =>
         json(200, { account: { ...ACCOUNTS[1], ...(bodyOf(c) as object) } }),
     });
@@ -1545,7 +1547,7 @@ describe("/admin/accounts（ListPage）", () => {
   });
 
   it("each account row leads with the avatar image, or the initial without one", async () => {
-    stubApi({ "GET /api/v1/admin/accounts": () => json(200, { accounts: ACCOUNTS, next: null }) });
+    stubApi({ "GET /api/v1/admin/accounts": () => json(200, kernelPage(ACCOUNTS)) });
     await renderRouteWithCache("/admin/accounts", lastStubRoutes(), { locale: "en" });
     const table = await screen.findByRole("table", { name: en.admin.accounts.title });
     const grant = within(table).getByText("Grant").closest("tr") as HTMLElement;
@@ -1558,10 +1560,7 @@ describe("/admin/accounts（ListPage）", () => {
   it("取消确认：不发请求", async () => {
     const calls = stubApi({
       "GET /api/v1/admin/accounts": () =>
-        json(200, {
-          accounts: [ACCOUNTS[0], { ...ACCOUNTS[1], isSuperAdmin: true }],
-          next: null,
-        }),
+        json(200, kernelPage([ACCOUNTS[0], { ...ACCOUNTS[1], isSuperAdmin: true }])),
     });
     await renderRouteWithCache("/admin/accounts", lastStubRoutes());
     const a = en.admin.accounts;
@@ -1579,8 +1578,9 @@ describe("/admin/accounts（ListPage）", () => {
   it("the only active super admin of the full list: no 撤销, no 停用, so no row menu at all", async () => {
     stubApi({
       "GET /api/v1/admin/accounts": () =>
-        json(200, {
-          accounts: [
+        json(
+          200,
+          kernelPage([
             ...ACCOUNTS,
             {
               ...ACCOUNTS[1],
@@ -1589,9 +1589,8 @@ describe("/admin/accounts（ListPage）", () => {
               isSuperAdmin: true,
               status: "disabled",
             },
-          ],
-          next: null,
-        }),
+          ]),
+        ),
     });
     await renderRouteWithCache("/admin/accounts", lastStubRoutes(), { locale: "zh" });
     const a = zh.admin.accounts;
@@ -1606,7 +1605,7 @@ describe("/admin/accounts（ListPage）", () => {
   it("撤销最后一个超级管理员：显示 account.last_super_admin 的文案，对话框保持打开", async () => {
     // a partial list (more pages) cannot tell the last admin: the kernel's refusal shows
     stubApi({
-      "GET /api/v1/admin/accounts": () => json(200, { accounts: ACCOUNTS, next: "c2" }),
+      "GET /api/v1/admin/accounts": () => json(200, kernelPage(ACCOUNTS, { total: 21 })),
       "PATCH /api/v1/admin/accounts/a1": () =>
         json(409, { error: { code: "account.last_super_admin", message: "x" } }),
     });
@@ -1624,7 +1623,7 @@ describe("/admin/accounts（ListPage）", () => {
     ).toBeTruthy();
   });
 
-  it("新建账号：POST /admin/accounts，新账号出现在列表里", async () => {
+  it("creating an account posts it, and the page read again shows it", async () => {
     const created = {
       id: "a3",
       displayName: "Bob",
@@ -1633,9 +1632,14 @@ describe("/admin/accounts（ListPage）", () => {
       isSuperAdmin: false,
       createdAt: "2026-10-03T00:00:00Z",
     };
+    let posted = false;
     const calls = stubApi({
-      "GET /api/v1/admin/accounts": () => json(200, { accounts: ACCOUNTS, next: null }),
-      "POST /api/v1/admin/accounts": () => json(201, { account: created }),
+      "GET /api/v1/admin/accounts": () =>
+        json(200, kernelPage(posted ? [...ACCOUNTS, created] : ACCOUNTS)),
+      "POST /api/v1/admin/accounts": () => {
+        posted = true;
+        return json(201, { account: created });
+      },
     });
     await renderRouteWithCache("/admin/accounts", lastStubRoutes());
     const a = en.admin.accounts;
@@ -1663,7 +1667,7 @@ describe("/admin/accounts（ListPage）", () => {
 
   it("停用账号也要确认，确认后 PATCH status disabled", async () => {
     const calls = stubApi({
-      "GET /api/v1/admin/accounts": () => json(200, { accounts: ACCOUNTS, next: null }),
+      "GET /api/v1/admin/accounts": () => json(200, kernelPage(ACCOUNTS)),
       "PATCH /api/v1/admin/accounts/a2": (c) =>
         json(200, { account: { ...ACCOUNTS[1], ...(bodyOf(c) as object) } }),
     });
@@ -1699,10 +1703,85 @@ const LIMIT_DEFAULTS = {
   },
 };
 
+/** What `/admin/orgs` reads besides the orgs (`orgs` answers both the table and the pickers). */
+const orgsPageRoutes = (orgs: (c: { url: string }) => Response) => ({
+  "GET /api/v1/admin/orgs": orgs,
+  "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
+  "GET /api/v1/admin/platform/icons": () => json(200, { icons: [] }),
+  "GET /api/v1/platform/theme": () => json(200, null),
+  "GET /api/v1/admin/settings": () => json(200, SETTINGS),
+  "GET /api/v1/admin/login-sources": () => json(200, { items: [] }),
+  "GET /api/v1/admin/ui/arrangement": () => json(200, { slots: [] }),
+});
+
+describe("/admin/orgs paging", () => {
+  afterEach(() => window.history.replaceState(null, "", "/"));
+
+  it("the address's page, size and search are read on the server: the first paint makes no browser read", async () => {
+    const path = "/admin/orgs?page=2&size=50&q=be";
+    window.history.replaceState(null, "", path);
+    const routes = orgsPageRoutes(() =>
+      json(
+        200,
+        kernelPage([ORGS[1]], { page: 2, size: 50, total: 51, limitDefaults: LIMIT_DEFAULTS }),
+      ),
+    );
+    const browser = expectNoFirstPaintFetch();
+    const { calls } = await renderRouteWithCache(path, routes, { locale: "en" });
+    expect(browser).toEqual([]);
+    expect(calls.map((c) => c.url)).toContain("/api/v1/admin/orgs?page=2&size=50&q=be");
+    expect(screen.getByText("Beta")).toBeTruthy();
+    expect(
+      (screen.getByRole("searchbox", { name: en.admin.orgs.search }) as HTMLInputElement).value,
+    ).toBe("be");
+    // the head counts the matching orgs
+    expect(screen.getByText("51")).toBeTruthy();
+  });
+
+  it("the head's search goes back to page 1 and reads the match on the server", async () => {
+    window.history.replaceState(null, "", "/admin/orgs?page=2");
+    const routes = orgsPageRoutes((c) =>
+      c.url.includes("q=bet")
+        ? json(200, kernelPage([ORGS[1]], { limitDefaults: LIMIT_DEFAULTS }))
+        : json(200, kernelPage(ORGS, { page: 2, total: 22, limitDefaults: LIMIT_DEFAULTS })),
+    );
+    await renderRouteWithCache("/admin/orgs?page=2", routes, { locale: "en" });
+    const calls = stubApi(routes);
+    // The search waits for typing to stop: fake timers run that wait, so load cannot outlast it
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      await user.type(screen.getByRole("searchbox", { name: en.admin.orgs.search }), "bet");
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS);
+      await waitFor(() => expect(window.location.search).toBe("?q=bet"));
+      await waitFor(() =>
+        expect(calls.map((c) => c.url)).toContain("/api/v1/admin/orgs?page=1&size=20&q=bet"),
+      );
+      await waitFor(() => expect(screen.queryByText("Acme")).toBeNull());
+      expect(screen.getByText("Beta")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("no match: the no-results state says no org matches the search", async () => {
+    window.history.replaceState(null, "", "/admin/orgs?q=zzz");
+    const routes = orgsPageRoutes((c) =>
+      c.url.includes("q=zzz")
+        ? json(200, kernelPage([], { limitDefaults: LIMIT_DEFAULTS }))
+        : json(200, kernelPage(ORGS, { limitDefaults: LIMIT_DEFAULTS })),
+    );
+    await renderRouteWithCache("/admin/orgs?q=zzz", routes, { locale: "en" });
+    expect(screen.getByText(en.admin.orgs.noMatch)).toBeTruthy();
+    expect(zh.admin.orgs.noMatch).not.toContain("企业");
+  });
+});
+
 describe("/admin/orgs（ListPage）", () => {
   it("says in one paragraph that defaults apply and org settings need an org admin", async () => {
     stubApi({
-      "GET /api/v1/admin/orgs": () => json(200, { orgs: ORGS, limitDefaults: LIMIT_DEFAULTS }),
+      "GET /api/v1/admin/orgs": () =>
+        json(200, kernelPage(ORGS, { limitDefaults: LIMIT_DEFAULTS })),
       // 插件界面代码 lists the extensions with client code
       "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
       "GET /api/v1/admin/platform/icons": () => json(200, { icons: [] }),
@@ -1721,7 +1800,8 @@ describe("/admin/orgs（ListPage）", () => {
   it.each(LOCALES)("显示覆盖值；设置运行并发与沙箱限额 → PUT settings（%s）", async (locale) => {
     const o = msgs[locale].admin.orgs;
     const calls = stubApi({
-      "GET /api/v1/admin/orgs": () => json(200, { orgs: ORGS, limitDefaults: LIMIT_DEFAULTS }),
+      "GET /api/v1/admin/orgs": () =>
+        json(200, kernelPage(ORGS, { limitDefaults: LIMIT_DEFAULTS })),
       // 插件界面代码 lists the extensions with client code
       "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
       "GET /api/v1/admin/platform/icons": () => json(200, { icons: [] }),
@@ -1782,7 +1862,8 @@ describe("/admin/orgs（ListPage）", () => {
 
   it("清空覆盖 → 发 null；cpu 越界在界面拦下、不发请求", async () => {
     const calls = stubApi({
-      "GET /api/v1/admin/orgs": () => json(200, { orgs: ORGS, limitDefaults: LIMIT_DEFAULTS }),
+      "GET /api/v1/admin/orgs": () =>
+        json(200, kernelPage(ORGS, { limitDefaults: LIMIT_DEFAULTS })),
       // 插件界面代码 lists the extensions with client code
       "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
       "GET /api/v1/admin/platform/icons": () => json(200, { icons: [] }),
@@ -1825,7 +1906,8 @@ describe("/admin/orgs（ListPage）", () => {
     async (locale) => {
       const o = msgs[locale].admin.orgs;
       const calls = stubApi({
-        "GET /api/v1/admin/orgs": () => json(200, { orgs: ORGS, limitDefaults: LIMIT_DEFAULTS }),
+        "GET /api/v1/admin/orgs": () =>
+          json(200, kernelPage(ORGS, { limitDefaults: LIMIT_DEFAULTS })),
         // 插件界面代码 lists the extensions with client code
         "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
         "GET /api/v1/admin/platform/icons": () => json(200, { icons: [] }),
@@ -1883,13 +1965,15 @@ describe("/admin/orgs（ListPage）", () => {
       const o = msgs[locale].admin.orgs;
       const calls = stubApi({
         "GET /api/v1/admin/orgs": () =>
-          json(200, {
-            orgs: ORGS,
-            limitDefaults: {
-              ...LIMIT_DEFAULTS,
-              subagents: { ...LIMIT_DEFAULTS.subagents, maxDispatchesPerRun: 0 },
-            },
-          }),
+          json(
+            200,
+            kernelPage(ORGS, {
+              limitDefaults: {
+                ...LIMIT_DEFAULTS,
+                subagents: { ...LIMIT_DEFAULTS.subagents, maxDispatchesPerRun: 0 },
+              },
+            }),
+          ),
         // 插件界面代码 lists the extensions with client code
         "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
         "GET /api/v1/admin/platform/icons": () => json(200, { icons: [] }),
@@ -1944,7 +2028,8 @@ describe("/admin/orgs（ListPage）", () => {
 
   it("内核 400（validation_failed）：在对话框里显示，对话框不关", async () => {
     stubApi({
-      "GET /api/v1/admin/orgs": () => json(200, { orgs: ORGS, limitDefaults: LIMIT_DEFAULTS }),
+      "GET /api/v1/admin/orgs": () =>
+        json(200, kernelPage(ORGS, { limitDefaults: LIMIT_DEFAULTS })),
       // 插件界面代码 lists the extensions with client code
       "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
       "GET /api/v1/admin/platform/icons": () => json(200, { icons: [] }),
@@ -2154,19 +2239,17 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
     owner: { kind: "org", orgId: "o2", name: "Beta" },
     scopeOrgs: ["o2"],
   });
-  const ORGS = {
-    orgs: [
-      { id: "o1", slug: "acme", name: "Acme", memberCount: 3, createdAt: T },
-      { id: "o2", slug: "beta", name: "Beta", memberCount: 4, createdAt: T },
-    ],
-  };
+  const ORGS = kernelPage([
+    { id: "o1", slug: "acme", name: "Acme", memberCount: 3, createdAt: T },
+    { id: "o2", slug: "beta", name: "Beta", memberCount: 4, createdAt: T },
+  ]);
   const routes = (items: ReturnType<typeof item>[], pending: ReturnType<typeof item>[] = []) => ({
     "GET /api/v1/admin/catalog/items": () => json(200, { items, nextOffset: null }),
     "GET /api/v1/admin/catalog/items?pending=true": () =>
       json(200, { items: pending, nextOffset: null }),
     "GET /api/v1/admin/catalog/requests": () => json(200, { requests: [] }),
     "GET /api/v1/admin/marketplaces": () => json(200, { items: [], offline: false }),
-    "GET /api/v1/admin/orgs": () => json(200, ORGS),
+    "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: ORGS.items }),
     "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
     "GET /api/v1/admin/components?kind=skill": () => json(200, { components: [] }),
     "GET /api/v1/admin/components?kind=connector_template": () => json(200, { components: [] }),

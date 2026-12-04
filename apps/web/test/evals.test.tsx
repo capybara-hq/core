@@ -7,7 +7,16 @@ import zh from "../messages/zh.json";
 import { activeNavOf } from "../src/components/shell/nav";
 import { type EvalResult, type EvalRun, rowOf } from "../src/lib/evals";
 import type { TrajectoryRun } from "../src/lib/trajectories";
-import { bodyOf, type Call, json, lastStubRoutes, noContent, stubApi } from "./support/api";
+import {
+  bodyOf,
+  type Call,
+  json,
+  kernelPage,
+  lastStubRoutes,
+  memberDirectory,
+  noContent,
+  stubApi,
+} from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 import { fieldOptionLabels, optionLabels, pickOption } from "./support/select";
@@ -29,7 +38,7 @@ const msgs = { zh, en } as const;
 const ORG = "/api/v1/orgs/o1";
 const SETS = `${ORG}/eval-sets`;
 /** The member list the case page reads for the starter's name: none unless a test gives some. */
-const NO_MEMBERS = { [`GET ${ORG}/members`]: () => json(200, { members: [] }) };
+const NO_MEMBERS = { [`GET ${ORG}/members/directory`]: () => json(200, { members: [] }) };
 const T = "2026-10-22T08:00:00.000Z";
 const E = en.evals;
 
@@ -352,7 +361,7 @@ describe("评测集详情（DetailPage）", () => {
   const routes = (over: Record<string, () => Response> = {}) => ({
     [`GET ${SETS}/s1`]: () => json(200, { set: { ...SET, cases: CASES } }),
     [`GET ${ORG}/agents/ag1`]: () => json(200, { agent: AGENT }),
-    [`GET ${SETS}/s1/runs`]: () => json(200, { runs: [evalRun()] }),
+    [`GET ${SETS}/s1/runs`]: () => json(200, kernelPage([evalRun()], { asOf: T, newer: 0 })),
     ...over,
   });
 
@@ -510,17 +519,18 @@ describe("the eval case's starter", () => {
       [`GET ${SETS}/s1`]: () => json(200, { set: { ...SET, cases: CASES } }),
       [`GET ${SETS}/s1/cases/k1`]: () =>
         json(200, { case: { ...CASES[0], sourceRunId: "r1" }, trajectory: [run] }),
-      "GET /api/v1/orgs/o1/members": () =>
-        json(200, {
-          members: [
+      "GET /api/v1/orgs/o1/members/directory": () =>
+        json(
+          200,
+          memberDirectory([
             {
               account: { id: "a1", displayName: "Grace", email: null },
               role: "admin",
               joinedAt: T,
               anonymous: false,
             },
-          ],
-        }),
+          ]),
+        ),
     });
     await renderRouteWithCache("/evals/s1/cases/k1", {
       ...NO_MEMBERS,
@@ -820,7 +830,7 @@ describe("评测运行（DetailPage）", () => {
   /** 结果表读轻量行（`view=light`），查看器按需读单条完整行。 */
   const routes = (run: () => EvalRun, results: EvalResult[], over = {}) => ({
     [`GET ${RUN}`]: () => json(200, { run: run() }),
-    [`GET ${RUN}/results`]: () => json(200, { results: results.map(light), next: null, asOf: T }),
+    [`GET ${RUN}/results`]: () => json(200, kernelPage(results.map(light))),
     ...Object.fromEntries(
       results.map((r) => [`GET ${RUN}/results/${r.id}`, () => json(200, { result: r })]),
     ),
@@ -924,15 +934,14 @@ describe("评测运行（DetailPage）", () => {
         [],
         {
           [`GET ${RUN}/results`]: () =>
-            json(200, {
-              results: [
+            json(
+              200,
+              kernelPage([
                 light(
                   labeled ? result({ label: "pass", labeledBy: "a1", labeledAt: T }) : result(),
                 ),
-              ],
-              next: null,
-              asOf: T,
-            }),
+              ]),
+            ),
           [`GET ${RUN}/results/res1`]: () => json(200, { result: result() }),
           [`PUT ${ORG}/eval-results/res1/label`]: () => {
             labeled = true;
@@ -1062,7 +1071,7 @@ describe("评测运行（DetailPage）", () => {
     expect(runReads).toBe(reads);
   });
 
-  it("运行在轮询中变成终态：再整读一次结果（不带 updatedSince），之后不再轮询", async () => {
+  it("a run that ends during a poll reads its results page once more, then polling stops", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let status: EvalRun["status"] = "running";
     const calls = stubApi(
@@ -1073,19 +1082,16 @@ describe("评测运行（DetailPage）", () => {
     status = "completed";
     await act(() => vi.advanceTimersByTimeAsync(5000));
     const resultUrls = () => calls.filter((c) => c.url.includes("/results")).map((c) => c.url);
-    // (the first read was the server's)
-    await waitFor(() => expect(resultUrls()).toHaveLength(2));
-    const [incremental, full] = resultUrls();
-    expect(incremental).toContain("updatedSince");
-    expect(full).not.toContain("updatedSince");
+    // (the first read was the server's) the poll that saw the end read the page shown once more
+    await waitFor(() => expect(resultUrls()).toEqual([`${RUN}/results?view=light&page=1&size=20`]));
     await act(() => vi.advanceTimersByTimeAsync(30_000));
-    expect(resultUrls()).toHaveLength(2);
+    expect(resultUrls()).toHaveLength(1);
   });
 
-  it("轮询在上一次读完之后才排下一次：慢的读取不被下一拍取消；没有变化时逐步放慢", async () => {
+  it("a slow results read is not cancelled by the next poll; quiet polls slow down", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let done = 0;
-    let runReads = 0;
+    const runAt: number[] = [];
     let inflight = 0;
     let maxInflight = 0;
     let hold: (() => void) | null = null;
@@ -1101,7 +1107,7 @@ describe("评测运行（DetailPage）", () => {
     stubApi(
       routes(
         () => {
-          runReads++;
+          runAt.push(Date.now());
           return evalRun({ status: "running", casesDone: done, summary: null, finishedAt: null });
         },
         [],
@@ -1110,27 +1116,21 @@ describe("评测运行（DetailPage）", () => {
             resultReads++;
             inflight++;
             maxInflight = Math.max(maxInflight, inflight);
-            // 第一次轮询的结果读取很慢（挂起到手动放行）
+            // the first poll's results read is slow (held until released)
             if (resultReads === 2) await new Promise<void>((r) => (hold = r));
             inflight--;
-            return json(200, { results: [light(pending)], next: null, asOf: T });
+            return json(200, kernelPage([light(pending)]));
           },
         },
       ),
     );
     await renderRouteWithCache("/evals/runs/er1", lastStubRoutes());
     await screen.findByRole("table", { name: E.run.resultsLabel });
-    expect(runReads).toBe(1);
+    expect(runAt).toHaveLength(1);
     done = 1;
-    // 5 秒后第一次轮询：运行已读到，结果读取挂起
+    // the first poll after 5 s: the run is read, its results read is held
     await act(() => vi.advanceTimersByTimeAsync(5000));
     await waitFor(() => expect(resultReads).toBe(2));
-    // 挂起期间不再发新的轮询
-    await act(() => vi.advanceTimersByTimeAsync(30_000));
-    expect(runReads).toBe(2);
-    expect(resultReads).toBe(2);
-    // 放行：这次读取的数据照常生效（进度变化）
-    (hold as unknown as () => void)();
     const metrics = document.querySelector('[data-part="stat-cards"]') as HTMLElement;
     await waitFor(() =>
       expect(
@@ -1139,20 +1139,18 @@ describe("评测运行（DetailPage）", () => {
         ).getByText("1/2"),
       ).toBeTruthy(),
     );
+    // later polls neither cancel the held read nor start a second one beside it
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(runAt.length).toBeGreaterThan(2);
+    expect(resultReads).toBe(2);
+    (hold as unknown as () => void)();
+    await waitFor(() => expect(inflight).toBe(0));
     expect(maxInflight).toBe(1);
-    // 有变化：5 秒后再读
-    await act(() => vi.advanceTimersByTimeAsync(5000));
-    await waitFor(() => expect(runReads).toBe(3));
-    // 没有变化：间隔加倍到 10 秒
-    await act(() => vi.advanceTimersByTimeAsync(5000));
-    expect(runReads).toBe(3);
-    await act(() => vi.advanceTimersByTimeAsync(5000));
-    await waitFor(() => expect(runReads).toBe(4));
-    // 再加倍到 20 秒
-    await act(() => vi.advanceTimersByTimeAsync(15_000));
-    expect(runReads).toBe(4);
-    await act(() => vi.advanceTimersByTimeAsync(5000));
-    await waitFor(() => expect(runReads).toBe(5));
+    // 5 s after the poll that saw a change, then the quiet polls double up to 30 s
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    const gaps = runAt.slice(2).map((t, k) => t - (runAt[k + 1] as number));
+    expect(gaps.slice(0, 4).map((g) => Math.round(g / 1000))).toEqual([5, 10, 20, 30]);
+    expect(Math.max(...gaps)).toBeLessThan(31_000);
   });
 
   it("整轮模式的结果可以跳到评测对话的轨迹", async () => {
@@ -1247,7 +1245,7 @@ describe("评测运行（DetailPage）", () => {
     ).toBeTruthy();
   });
 
-  it("结果表读轻量行；轮询带上次的 asOf 只取变化并合并；查看器按需读单条完整行", async () => {
+  it("the results table reads light rows; each poll reads the page shown again; the inspector reads one full row on demand", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const pending = result({
       status: "pending",
@@ -1264,28 +1262,27 @@ describe("评测运行（DetailPage）", () => {
         () => evalRun({ status: "running", casesDone: done ? 1 : 0, summary: null }),
         [pending, other],
         {
-          [`GET ${RUN}/results`]: (c: Call) =>
-            c.url.includes("updatedSince=")
-              ? json(200, {
-                  // 只有变化的那一行
-                  results: [{ ...light(result()), updatedAt: "2026-10-22T08:00:05.000Z" }],
-                  next: null,
-                  asOf: "2026-10-22T08:00:10.000Z",
-                })
-              : json(200, { results: [light(pending), light(other)], next: null, asOf: T }),
+          [`GET ${RUN}/results`]: () =>
+            json(
+              200,
+              kernelPage(
+                done
+                  ? [{ ...light(result()), updatedAt: "2026-10-22T08:00:05.000Z" }, light(other)]
+                  : [light(pending), light(other)],
+              ),
+            ),
           [`GET ${RUN}/results/res1`]: () => json(200, { result: done ? result() : pending }),
         },
       ),
     );
     const { calls: server } = await renderRouteWithCache("/evals/runs/er1", lastStubRoutes());
     const table = await screen.findByRole("table", { name: E.run.resultsLabel });
-    // The first read (the server's) is the light view, without updatedSince
+    // The first read (the server's) is page 1 of the light view
     expect(calls.filter((c) => c.url.includes("/results"))).toHaveLength(0);
-    const first = server.filter((c) => c.url.includes("/results"));
-    expect(first).toHaveLength(1);
-    expect(first[0]?.url).toContain("view=light");
-    expect(first[0]?.url).not.toContain("updatedSince");
-    // 选中才读单条
+    expect(server.filter((c) => c.url.includes("/results")).map((c) => c.url)).toEqual([
+      `${RUN}/results?view=light&page=1&size=20`,
+    ]);
+    // the full row is read only once a row is opened
     await userEvent
       .setup({ advanceTimers: vi.advanceTimersByTime })
       .click(within(table).getByRole("row", { name: /Delete the stale item/ }));
@@ -1296,9 +1293,11 @@ describe("评测运行（DetailPage）", () => {
     done = true;
     await act(() => vi.advanceTimersByTimeAsync(5000));
     await waitFor(() =>
-      expect(calls.some((c) => c.url.includes(`updatedSince=${encodeURIComponent(T)}`))).toBe(true),
+      expect(
+        calls.filter((c) => c.url === `${RUN}/results?view=light&page=1&size=20`),
+      ).toHaveLength(1),
     );
-    // 变化的行合并进表格（另一行不动）；这一行的 updatedAt 变了 → 查看器重读完整行
+    // the page as the kernel has it now; the row's updatedAt changed, so the inspector reads it again
     const row = await within(table).findByRole("row", { name: /Delete the stale item/ });
     await waitFor(() => expect(within(row).getByText(E.run.mismatch)).toBeTruthy());
     expect(within(table).getByRole("row", { name: /Summarize the doc/ })).toBeTruthy();
@@ -1306,14 +1305,8 @@ describe("评测运行（DetailPage）", () => {
       expect(calls.filter((c) => c.url === `${RUN}/results/res1`)).toHaveLength(2),
     );
     expect(await inspector.findByText("Deleted the wrong item.")).toBeTruthy();
-    // 下一次轮询用上一次响应的 asOf
-    await act(() => vi.advanceTimersByTimeAsync(5000));
-    await waitFor(() =>
-      expect(
-        calls.some((c) =>
-          c.url.includes(`updatedSince=${encodeURIComponent("2026-10-22T08:00:10.000Z")}`),
-        ),
-      ).toBe(true),
+    expect(calls.some((c) => c.url.includes("updatedSince=") || c.url.includes("after="))).toBe(
+      false,
     );
   });
 
@@ -1344,7 +1337,7 @@ describe("eval tables at 390", () => {
     stubApi({
       [`GET ${SETS}/s1`]: () => json(200, { set: { ...SET, cases: CASES } }),
       [`GET ${ORG}/agents/ag1`]: () => json(200, { agent: AGENT }),
-      [`GET ${SETS}/s1/runs`]: () => json(200, { runs: [evalRun()] }),
+      [`GET ${SETS}/s1/runs`]: () => json(200, kernelPage([evalRun()], { asOf: T, newer: 0 })),
     });
     await renderRouteWithCache("/evals/s1", lastStubRoutes(), { locale: "en" });
     const table = await vi.waitFor(compact);
@@ -1355,7 +1348,7 @@ describe("eval tables at 390", () => {
     expect(screen.getByRole("button", { name: E.set.removeCase })).toBeTruthy();
   });
 
-  it("/evals/runs/[runId]: the case leads with its status trailing; the next page loads from the list's end", async () => {
+  it("/evals/runs/[runId]: the case leads with its status trailing; the next page loads from the list's end (page 2 appended)", async () => {
     stubWindowWidth(390);
     // the list's end reads the next page as it comes into view: it is in view at once
     vi.stubGlobal(
@@ -1377,13 +1370,12 @@ describe("eval tables at 390", () => {
     const calls = stubApi({
       [`GET ${RUN}`]: () => json(200, { run: evalRun() }),
       [`GET ${RUN}/results`]: (c: Call) =>
-        c.url.includes("after=")
-          ? json(200, {
-              results: [light(result({ id: "res2", caseId: "k2" }))],
-              next: null,
-              asOf: T,
-            })
-          : json(200, { results: [light(result())], next: "res1", asOf: T }),
+        c.url.includes("page=2")
+          ? json(
+              200,
+              kernelPage([light(result({ id: "res2", caseId: "k2" }))], { page: 2, total: 21 }),
+            )
+          : json(200, kernelPage([light(result())], { total: 21 })),
       [`GET ${SETS}/s1`]: () => json(200, { set: { ...SET, cases: CASES } }),
     });
     await renderRouteWithCache("/evals/runs/er1", lastStubRoutes(), { locale: "en" });
@@ -1393,7 +1385,9 @@ describe("eval tables at 390", () => {
     expect(within(table).queryByText(E.run.verdict.fail)).toBeNull();
     // the page draws no Load more of its own: the list's end reads the next page
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
-    await vi.waitFor(() => expect(calls.some((c) => c.url.includes("after=res1"))).toBe(true));
+    await vi.waitFor(() =>
+      expect(calls.some((c) => c.url === `${RUN}/results?view=light&page=2&size=20`)).toBe(true),
+    );
     expect(await within(compact()).findByText("Summarize the doc")).toBeTruthy();
   });
   it("/evals/[setId]: a run's date leads, its mode is the subtitle, its status trails", async () => {
@@ -1402,7 +1396,7 @@ describe("eval tables at 390", () => {
     stubApi({
       [`GET ${SETS}/s1`]: () => json(200, { set: { ...SET, cases: CASES } }),
       [`GET ${ORG}/agents/ag1`]: () => json(200, { agent: AGENT }),
-      [`GET ${SETS}/s1/runs`]: () => json(200, { runs: [evalRun()] }),
+      [`GET ${SETS}/s1/runs`]: () => json(200, kernelPage([evalRun()], { asOf: T, newer: 0 })),
     });
     await renderRouteWithCache("/evals/s1", lastStubRoutes(), { locale: "en" });
     await vi.waitFor(compact);
@@ -1441,17 +1435,15 @@ describe("eval tables at 390", () => {
     stubApi({
       [`GET ${RUN}`]: () => json(200, { run: evalRun() }),
       [`GET ${RUN}/results`]: (c: Call) => {
-        if (!c.url.includes("after=")) {
-          return json(200, { results: [light(result())], next: "res1", asOf: T });
-        }
+        if (!c.url.includes("page=2"))
+          return json(200, kernelPage([light(result())], { total: 21 }));
         attempts += 1;
         return attempts === 1
           ? json(403, { error: { code: "forbidden", message: "no" } })
-          : json(200, {
-              results: [light(result({ id: "res2", caseId: "k2" }))],
-              next: null,
-              asOf: T,
-            });
+          : json(
+              200,
+              kernelPage([light(result({ id: "res2", caseId: "k2" }))], { page: 2, total: 21 }),
+            );
       },
       [`GET ${SETS}/s1`]: () => json(200, { set: { ...SET, cases: CASES } }),
     });

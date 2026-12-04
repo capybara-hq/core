@@ -1,40 +1,16 @@
-import {
-  getTrajectory,
-  listTrajectories,
-  RUN_STATUSES,
-  type RunStatus,
-  TRAJECTORY_PAGE,
-} from "../trajectories";
+import type { PagedArgs } from "../paged-url";
+import { getTrajectory, listTrajectories, type TrajectoryFilters } from "../trajectories";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
 
-/** The trajectory list's filters (`?agentId=`, `?status=`; empty: any). */
-export interface TrajectoryFilters {
-  agentId: string;
-  status: RunStatus | "";
-}
-
-/** The filters of the query's raw values (an unknown status is none). */
-export const trajectoryFilters = (agentId: string, status: string): TrajectoryFilters => ({
-  agentId,
-  status: (RUN_STATUSES as readonly string[]).includes(status) ? (status as RunStatus) : "",
-});
-
 /**
- * A page of the trajectory list under `filters`: the first (`before` omitted) or the one after a
- * cursor. Each set of filters is its own cache entry, so one filter's rows never show under
- * another.
+ * A page of the trajectory list by number under its filters, on a time snapshot (`usePagedQuery`;
+ * each set of filters its own entry, so one filter's rows never show under another).
  */
-export const trajectoriesQuery = (orgId: string, filters: TrajectoryFilters, before?: string) =>
+export const trajectoriesQuery = (orgId: string, args: PagedArgs<TrajectoryFilters>) =>
   defineQuery({
-    key: keys.org(orgId).trajectories(filters.agentId, filters.status, before),
-    fn: () =>
-      listTrajectories(orgId, {
-        limit: TRAJECTORY_PAGE,
-        ...(filters.agentId !== "" && { agentId: filters.agentId }),
-        ...(filters.status !== "" && { status: filters.status }),
-        ...(before !== undefined && { before }),
-      }),
+    key: keys.org(orgId).trajectories(args),
+    fn: () => listTrajectories(orgId, args),
     freshness: "live",
   });
 

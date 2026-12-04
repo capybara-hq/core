@@ -27,11 +27,14 @@ import { useState } from "react";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { FormError } from "../../../../components/form-error";
 import { NoAccess } from "../../../../components/NoAccess";
+import { NewerRows } from "../../../../components/paged-table";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useRouter } from "../../../../i18n/navigation";
 import type { Agent } from "../../../../lib/agents";
+import { useClientPaging } from "../../../../lib/client-paging";
 import {
   deleteEvalSet,
+  EVAL_RUNS_PREFIX,
   type EvalCase,
   type EvalRun,
   type EvalSetDetail,
@@ -40,12 +43,14 @@ import {
   type SampleInput,
   sampleEvalCases,
 } from "../../../../lib/evals";
+import type { NoFilters, PagedArgs, PagedUrl } from "../../../../lib/paged-url";
 import { agentQuery } from "../../../../lib/query/agents";
 import { retryOnMountOf } from "../../../../lib/query/client";
 import { evalRunsQuery, evalSetQuery } from "../../../../lib/query/evals";
 import { keys } from "../../../../lib/query/keys";
 import { useAppMutation } from "../../../../lib/query/mutation";
 import { usePageQuery } from "../../../../lib/query/page-query";
+import { type PagedQuery, usePagedQuery } from "../../../../lib/query/paged";
 import { useWorkspace } from "../../../../lib/query/workspace";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 import NotFound from "../../not-found";
@@ -63,14 +68,28 @@ const grouped = new Intl.NumberFormat("en-US");
  * and its agent (a section: the agent's id shows). A change invalidates the set (and the sets
  * list, whose case counts change).
  */
-export default function EvalSetView({ setId }: { setId: string }) {
+export default function EvalSetView({
+  setId,
+  runsInitial,
+}: {
+  setId: string;
+  runsInitial: PagedUrl<NoFilters>;
+}) {
   const ws = useWorkspace({ min: "admin" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <EvalSet orgId={ws.orgId} setId={setId} />;
+  return <EvalSet orgId={ws.orgId} setId={setId} runsInitial={runsInitial} />;
 }
 
-function EvalSet({ orgId, setId }: { orgId: string; setId: string }) {
+function EvalSet({
+  orgId,
+  setId,
+  runsInitial,
+}: {
+  orgId: string;
+  setId: string;
+  runsInitial: PagedUrl<NoFilters>;
+}) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("evals");
@@ -80,8 +99,11 @@ function EvalSet({ orgId, setId }: { orgId: string; setId: string }) {
   const errorMessage = useErrorMessage();
   const read = usePageQuery(evalSetQuery(orgId, setId));
   const set = read.kind === "ready" ? read.data : undefined;
-  const runsQ = evalRunsQuery(orgId, setId);
-  const runs = useQuery({ ...runsQ, retryOnMount: retryOnMountOf(runsQ.queryKey) });
+  const runs = usePagedQuery(
+    (args: PagedArgs<NoFilters>) => evalRunsQuery(orgId, setId, args),
+    runsInitial,
+    { prefix: EVAL_RUNS_PREFIX },
+  );
   const agentQ = agentQuery(orgId, set?.agentId ?? "");
   const agent = useQuery({
     ...agentQ,
@@ -160,16 +182,7 @@ function EvalSet({ orgId, setId }: { orgId: string; setId: string }) {
         }}
         facts={<SetFacts set={set} agent={agent ?? null} />}
       >
-        {tab === "cases" ? (
-          <CasesTab orgId={orgId} set={set} />
-        ) : (
-          <RunsTab
-            runs={runs.data?.runs ?? null}
-            state={runs.data !== undefined ? "ready" : runs.error ? "error" : "loading"}
-            code={runs.error?.code ?? "unknown"}
-            onRetry={() => void runs.refetch()}
-          />
-        )}
+        {tab === "cases" ? <CasesTab orgId={orgId} set={set} /> : <RunsTab runs={runs} />}
       </DetailPage>
       {sampling ? (
         <SampleDialog orgId={orgId} setId={setId} onClose={() => setSampling(false)} />
@@ -291,11 +304,13 @@ function CasesTab({ orgId, set }: { orgId: string; set: EvalSetDetail }) {
     }
   };
   const columns = caseColumns(t);
+  const paged = useClientPaging(set.cases);
   return (
     <DataTable<EvalCase>
       label={t("casesLabel")}
       columns={columns}
-      rows={set.cases}
+      rows={paged.rows}
+      paging={paged.paging}
       rowKey={(c) => c.id}
       rowLabel={(c) => c.title}
       state="ready"
@@ -309,20 +324,16 @@ function CasesTab({ orgId, set }: { orgId: string; set: EvalSetDetail }) {
   );
 }
 
-function RunsTab({
-  runs,
-  state,
-  code,
-  onRetry,
-}: {
-  runs: EvalRun[] | null;
-  state: "ready" | "loading" | "error";
-  code: string;
-  onRetry(): void;
-}) {
+/**
+ * The set's runs, read page by page on a time snapshot (table pagination spec §2.3) under their
+ * own names in the address (`runsPage`, `runsSize`, `runsAsOf`: the cases tab pages under `page`),
+ * with "N new · Refresh" while runs started since the snapshot.
+ */
+function RunsTab({ runs }: { runs: PagedQuery<EvalRun, NoFilters> }) {
   const timeZone = useTimeZone();
   const t = useTranslations("evals");
   const router = useRouter();
+  const state = runs.state === "ready" ? "ready" : runs.state === "loading" ? "loading" : "error";
   const columns: Column<EvalRun>[] = [
     {
       key: "created",
@@ -361,17 +372,20 @@ function RunsTab({
     },
   ];
   return (
-    <DataTable<EvalRun>
-      label={t("set.runsLabel")}
-      columns={columns}
-      rows={runs ?? []}
-      rowKey={(r) => r.id}
-      rowLabel={(r) => formatDateTime(r.createdAt, "full", timeZone)}
-      state={state}
-      error={{ code, onRetry }}
-      empty={{ title: t("set.runsEmpty") }}
-      onOpen={(r) => router.push(`/evals/runs/${encodeURIComponent(r.id)}`)}
-    />
+    <NewerRows newer={runs.newer} onRefresh={runs.refreshNewer}>
+      <DataTable<EvalRun>
+        label={t("set.runsLabel")}
+        columns={columns}
+        rows={runs.rows}
+        {...(state === "ready" ? { paging: runs.paging } : {})}
+        rowKey={(r) => r.id}
+        rowLabel={(r) => formatDateTime(r.createdAt, "full", timeZone)}
+        state={state}
+        error={{ code: runs.code || "unknown", onRetry: runs.retry }}
+        empty={{ title: t("set.runsEmpty") }}
+        onOpen={(r) => router.push(`/evals/runs/${encodeURIComponent(r.id)}`)}
+      />
+    </NewerRows>
   );
 }
 

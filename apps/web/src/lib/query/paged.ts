@@ -27,7 +27,10 @@ import {
 import { useErrorMessage } from "../use-error-message";
 import { retryOnMountOf } from "./client";
 
-/** A paged route's answer (table pagination spec §2.3). */
+/**
+ * A paged route's answer (table pagination spec §2.3). A table whose rows are edited in place
+ * reads without a snapshot: its answer has no `asOf` and no `newer`.
+ */
 export interface PagedAnswer<T> {
   items: T[];
   page: number;
@@ -36,17 +39,27 @@ export interface PagedAnswer<T> {
   total: number;
   totalCapped: boolean;
   /** The snapshot the answer was read under (the one it fixed when the read had none). */
-  asOf: string;
+  asOf?: string | undefined;
   /** Rows above the snapshot matching the filters (capped at 1,000): the new-rows line. */
-  newer: number;
+  newer?: number | undefined;
 }
 
 /** The read of one page: a `defineQuery` whose key holds every argument. */
-export type PagedDef<T, F extends PagedFilters> = (
+export type PagedDef<A, F extends PagedFilters> = (
   args: PagedArgs<F>,
-) => UseQueryOptions<PagedAnswer<T>, ApiClientError>;
+) => UseQueryOptions<A, ApiClientError>;
 
-export interface PagedQuery<T, F extends PagedFilters> {
+export interface PagedOptions {
+  /**
+   * The address names' prefix of a page's second paged table (`invites`: `invitesPage`,
+   * `invitesSize`, `invitesAsOf`; `pagingNamesOf`); none: `page` / `size` / `asOf`.
+   */
+  prefix?: string;
+  /** Reads the page shown again at this interval (a run in progress); `false` or none: never. */
+  refetchInterval?: number | false;
+}
+
+export interface PagedQuery<T, F extends PagedFilters, A extends PagedAnswer<T> = PagedAnswer<T>> {
   /**
    * The main read: `loading` and `error` only before anything was shown (a later page's failure
    * is `paging.error`), `notFound` on a 404.
@@ -58,8 +71,8 @@ export interface PagedQuery<T, F extends PagedFilters> {
   retry(): void;
   /** The rows for `DataTable`: the pages read since the last jump (`paging.first` to `page`). */
   rows: T[];
-  /** The latest answer shown (its total, snapshot, `newer`). */
-  answer: PagedAnswer<T> | undefined;
+  /** The latest answer shown (its total, snapshot, `newer`, and what else the route answers). */
+  answer: A | undefined;
   /** `DataTable`'s `paging`, spread as is. */
   paging: TablePaging;
   /** The filters in the address. */
@@ -75,14 +88,13 @@ export interface PagedQuery<T, F extends PagedFilters> {
 }
 
 /** The address with the paged state written (other params and the hash kept). */
-function writeAddress<F extends PagedFilters>(u: PagedUrl<F>): void {
+function writeAddress<F extends PagedFilters>(u: PagedUrl<F>, prefix: string): void {
   // In an event handler, never during render (web-ssr-location).
-  const search = pagedSearchOf(u, new URLSearchParams(window.location.search));
-  window.history.replaceState(
-    window.history.state,
-    "",
-    window.location.pathname + search + window.location.hash,
-  );
+  const search = pagedSearchOf(u, new URLSearchParams(window.location.search), prefix);
+  // A null state: Next copies its own history state over it and moves its router's search
+  // params to the new address; passing `window.history.state` (marked `__NA`) would leave
+  // `useSearchParams` on the old address.
+  window.history.replaceState(null, "", window.location.pathname + search + window.location.hash);
 }
 
 /** The blank filters of a filter set (its names, each ""). */
@@ -100,16 +112,20 @@ const blankOf = <F extends PagedFilters>(f: F): F =>
  * 1 writes the first answer's snapshot into the address (page 1 without one stays live); a filter
  * or size change goes back to page 1 without the snapshot. While a page is read the rows shown
  * stay (`paging.loading`); once the person has paged, the next page is prefetched as each page
- * is shown (never on mount: a first paint from the hydrated cache makes no read).
+ * is shown (never on mount: a first paint from the hydrated cache makes no read). A table read
+ * without a snapshot (its answers carry no `asOf`) pages and appends the same way, live.
  */
-export function usePagedQuery<T, F extends PagedFilters>(
-  def: PagedDef<T, F>,
+export function usePagedQuery<A extends PagedAnswer<unknown>, F extends PagedFilters>(
+  def: PagedDef<A, F>,
   initial: PagedUrl<F>,
-): PagedQuery<T, F> {
+  options: PagedOptions = {},
+): PagedQuery<A["items"][number], F, A> {
+  type T = A["items"][number];
+  const prefix = options.prefix ?? "";
   const qc = useQueryClient();
   const errorMessage = useErrorMessage();
   // The address's state last seen: a change of it (a navigation) wins over the state held here.
-  const fromUrl = pagedUrlOf(useSearchParams(), blankOf(initial.filters));
+  const fromUrl = pagedUrlOf(useSearchParams(), blankOf(initial.filters), prefix);
   const fromKey = pagedSearchOf(fromUrl);
   const [url, setUrl] = useState<PagedUrl<F>>(initial);
   const [seen, setSeen] = useState(fromKey);
@@ -124,9 +140,11 @@ export function usePagedQuery<T, F extends PagedFilters>(
   const last = held.key === urlKey ? held.last : first;
 
   // The snapshot of the pages after the first: the address's, else the first page's answer
-  // (cached once it was shown; appending waits for it).
+  // (cached once it was shown; appending waits for it). A first answer without one: no snapshot.
   const firstKey = def(pagedArgsOf(url)).queryKey;
-  const snapshot = url.asOf ?? qc.getQueryData<PagedAnswer<T>>(firstKey)?.asOf;
+  const firstAnswer = qc.getQueryData<A>(firstKey);
+  const snapshot = url.asOf ?? firstAnswer?.asOf;
+  const snapshotKnown = url.asOf !== undefined || firstAnswer !== undefined;
   const argsOf = (page: number): PagedArgs<F> =>
     page === first || url.asOf !== undefined || snapshot === undefined
       ? pagedArgsOf(url, page)
@@ -140,21 +158,22 @@ export function usePagedQuery<T, F extends PagedFilters>(
     ...currentOpts,
     placeholderData: keepPreviousData,
     retryOnMount: retryOnMountOf(currentOpts.queryKey),
+    ...(options.refetchInterval ? { refetchInterval: options.refetchInterval } : {}),
   });
   const shown = current.isPlaceholderData ? undefined : current.data;
   const settled = shown !== undefined;
 
   // The last answer shown: what stays on screen when a later read fails.
-  const [lastAnswer, setLastAnswer] = useState<PagedAnswer<T> | undefined>(undefined);
+  const [lastAnswer, setLastAnswer] = useState<A | undefined>(undefined);
   if (shown !== undefined && shown !== lastAnswer) setLastAnswer(shown);
 
-  const earlierRows = earlier.flatMap((q) => q.data?.items ?? []);
+  const earlierRows = earlier.flatMap((q) => (q.data?.items ?? []) as T[]);
   let rows: T[];
   let page: number;
   let rowsFirst: number;
-  let answer: PagedAnswer<T> | undefined;
+  let answer: A | undefined;
   if (shown !== undefined) {
-    rows = [...earlierRows, ...shown.items];
+    rows = [...earlierRows, ...(shown.items as T[])];
     page = last;
     rowsFirst = first;
     answer = shown;
@@ -167,7 +186,7 @@ export function usePagedQuery<T, F extends PagedFilters>(
   } else {
     // Another page in flight (or failed): the rows shown before stay, under the new page number.
     answer = current.data ?? lastAnswer;
-    rows = answer?.items ?? [];
+    rows = (answer?.items ?? []) as T[];
     page = last;
     rowsFirst = last;
   }
@@ -184,19 +203,20 @@ export function usePagedQuery<T, F extends PagedFilters>(
     void qc.prefetchQuery(def(argsOf(page + 1)));
   }, [paged, settled, nextKey]);
 
+  // `seen` keeps following the router's params only: a write never sets it, so a render before
+  // Next's params catch up cannot take the state back to the address left behind.
   const write = (next: PagedUrl<F>) => {
     const key = pagedSearchOf(next);
     setUrl(next);
-    setSeen(key);
     setHeld({ key, last: next.page });
-    writeAddress(next);
+    writeAddress(next, prefix);
   };
 
   const onPage = (p: number, how?: "append") => {
     setPaged(true);
     if (how === "append") {
       // Below 600: the next page after the last read, under the first page's snapshot.
-      if (p === last + 1 && settled && snapshot !== undefined) setHeld({ key: urlKey, last: p });
+      if (p === last + 1 && settled && snapshotKnown) setHeld({ key: urlKey, last: p });
       return;
     }
     if (p === url.page && last === first) return;

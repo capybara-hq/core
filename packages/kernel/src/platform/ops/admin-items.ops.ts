@@ -81,9 +81,9 @@ export class AdminItemsOperations implements OnModuleInit {
       defineOperation({
         id: "admin.agents-list",
         description:
-          "List this org's agents as the admin console shows them (super admin): private ones too, with owner, visibility, whether the agent needs a new owner and the template it was created from. q searches the name; pages by limit (default 50), pass the returned next as after. Other orgs' agents are only in the admin console.",
-        input: AdminAgentListQuery.pick({ q: true, after: true, limit: true }).strict(),
-        example: { limit: 50 },
+          "List this org's agents as the admin console shows them (super admin): private ones too, with owner, visibility, whether the agent needs a new owner and the template it was created from. q searches the name. Newest first; paged by page number: page (1-based) and size (20, 50 or 100); the answer has items, page, size and total (capped at 10000, totalCapped true above). Other orgs' agents are only in the admin console.",
+        input: AdminAgentListQuery.pick({ q: true, page: true, size: true }).strict(),
+        example: { page: 1, size: 50 },
         authz: { superAdmin: true },
         mirrors: ["GET /api/v1/admin/agents"],
         confirm: "read",
@@ -158,14 +158,14 @@ export class AdminItemsOperations implements OnModuleInit {
       defineOperation({
         id: "admin.connectors-list",
         description:
-          "List this org's connectors as the admin console shows them (super admin): name, protocol, status, tool count, who created it and from which template. Never an endpoint, credential or whether anyone has one. status and q (name search) filter; pages by limit (default 50), pass the returned next as after. Other orgs' connectors are only in the admin console.",
+          "List this org's connectors as the admin console shows them (super admin): name, protocol, status, tool count, who created it and from which template. Never an endpoint, credential or whether anyone has one. status and q (name search) filter. Newest first; paged by page number: page (1-based) and size (20, 50 or 100); the answer has items, page, size and total (capped at 10000, totalCapped true above). Other orgs' connectors are only in the admin console.",
         input: AdminConnectorListQuery.pick({
           status: true,
           q: true,
-          after: true,
-          limit: true,
+          page: true,
+          size: true,
         }).strict(),
-        example: { limit: 50 },
+        example: { page: 1, size: 50 },
         authz: { superAdmin: true },
         mirrors: ["GET /api/v1/admin/connectors"],
         confirm: "read",

@@ -7,7 +7,8 @@ import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
-import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
+import { CAPABILITY_TABS } from "../src/lib/extension-capabilities";
+import { bodyOf, json, kernelPage, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 import { stubWindowWidth } from "./support/width";
@@ -111,33 +112,46 @@ describe("/trajectories at 390", () => {
     id: "ag1",
     definition: { name: "Helper" },
   };
+  /** A list page on the snapshot `T`. */
+  const SNAP = (items: unknown[], extra: Record<string, unknown> = {}) =>
+    kernelPage(items, { asOf: T, newer: 0, ...extra });
+  beforeEach(() => window.history.replaceState(null, "", "/trajectories"));
 
   it("grouped rows, filters in the Filter sheet, the next page read at the end", async () => {
     resetNavigation("/trajectories");
     const browser = stubApi({
-      [`GET ${O}/trajectories`]: () => json(200, { items: [ITEM("c3", "Third")], next: null }),
+      [`GET ${O}/trajectories`]: () =>
+        json(200, SNAP([ITEM("c3", "Third")], { page: 2, total: 21 })),
     });
+    const first = [
+      ITEM("c1", "Clean up"),
+      ...Array.from({ length: 19 }, (_, i) => ITEM(`f${i}`, `Run ${i}`)),
+    ];
     await renderRouteWithCache("/trajectories", {
       [`GET ${O}/agents`]: () => json(200, { agents: [AGENT] }),
-      [`GET ${O}/trajectories`]: () => json(200, { items: [ITEM("c1", "Clean up")], next: "c1" }),
+      [`GET ${O}/trajectories`]: () => json(200, SNAP(first, { total: 21 })),
     });
     const table = await vi.waitFor(compact);
     expect(within(table).getByText("Clean up")).toBeTruthy();
-    expect(within(table).getByText("Helper")).toBeTruthy();
+    expect(within(table).getAllByText("Helper").length).toBeGreaterThan(0);
     const trailing = table.querySelector('[data-part="compact-trailing"]') as HTMLElement;
     expect(within(trailing).getByText(en.trajectories.status.completed)).toBeTruthy();
-    // no inline filters, no hand-drawn Load more button
+    // no inline filters, no Load more button, no pagination
     expect(screen.queryByRole("combobox", { name: en.trajectories.filters.agent })).toBeNull();
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    // the end reads page 2 under the first page's snapshot and appends it; the address stays
     expect(await screen.findByText("Third")).toBeTruthy();
-    expect(browser.map((c) => c.url)).toEqual([`${O}/trajectories?limit=50&before=c1`]);
+    expect(screen.getByText("Clean up")).toBeTruthy();
+    const reads = browser.map((c) => new URLSearchParams(c.url.slice(c.url.indexOf("?") + 1)));
+    expect(reads.map((r) => [r.get("page"), r.get("asOf")])).toEqual([["2", T]]);
+    expect(window.location.search).toBe("");
   });
   it("the Filter button carries the count and the sheet holds both selects", async () => {
     resetNavigation("/trajectories");
     stubApi({});
     await renderRouteWithCache("/trajectories?agentId=ag1&status=failed", {
       [`GET ${O}/agents`]: () => json(200, { agents: [AGENT] }),
-      [`GET ${O}/trajectories`]: () => json(200, { items: [ITEM("c1", "Clean up")], next: null }),
+      [`GET ${O}/trajectories`]: () => json(200, SNAP([ITEM("c1", "Clean up")])),
     });
     await vi.waitFor(compact);
     expect(screen.queryByRole("combobox")).toBeNull();
@@ -145,8 +159,13 @@ describe("/trajectories at 390", () => {
     expect(button.querySelector('[data-part="filter-count"]')?.textContent).toContain("2");
     await userEvent.setup().click(button);
     const sheet = await screen.findByRole("dialog");
-    expect(within(sheet).getByText(en.trajectories.filters.agent)).toBeTruthy();
-    expect(within(sheet).getByText(en.trajectories.filters.status)).toBeTruthy();
+    // the selects are unlabelled (their values name themselves), named for assistive tech
+    expect(
+      within(sheet).getByRole("combobox", { name: en.trajectories.filters.agent }),
+    ).toBeTruthy();
+    expect(
+      within(sheet).getByRole("combobox", { name: en.trajectories.filters.status }),
+    ).toBeTruthy();
     expect(within(sheet).getAllByRole("combobox")).toHaveLength(2);
   });
 });

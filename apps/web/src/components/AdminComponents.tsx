@@ -20,6 +20,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useState } from "react";
 import { Link, useRouter } from "../i18n/navigation";
+import { useClientPaging } from "../lib/client-paging";
 import {
   COMPONENT_ROUTES,
   type ComponentVersion,
@@ -125,17 +126,21 @@ export function StateBadges({
 /**
  * The admin list of one kind's platform components (spec §9): name (linking to its detail), 来自,
  * 归属, 范围, 版本 and how many orgs use it. `rows` null: loading. `platformDefault`: the theme
- * that is the platform default (marked).
+ * that is the platform default (marked). Paged on the client; `resetKey` (the owner tab) goes back
+ * to page 1 when it changes.
  */
 export function ComponentsTable({
   kind,
   rows,
   platformDefault = null,
+  resetKey,
 }: {
   kind: PlatformComponentKind;
   rows: PlatformComponent[] | null;
   platformDefault?: string | null;
+  resetKey?: string;
 }) {
+  const paged = useClientPaging(rows ?? [], resetKey === undefined ? {} : { resetKey });
   const t = useTranslations("adminComponents");
   const locale = useLocale();
   const scopeText = useComponentScopeText();
@@ -213,7 +218,8 @@ export function ComponentsTable({
     <DataTable
       label={t(`titles.${kind}`)}
       columns={columns}
-      rows={rows ?? []}
+      rows={paged.rows}
+      paging={paged.paging}
       rowKey={(c) => c.id}
       {...(marked ? { rowHeight: "roomy" as const } : {})}
       state={rows === null ? "loading" : "ready"}

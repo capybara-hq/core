@@ -155,6 +155,19 @@ describe("DataTable paging from 600", () => {
     expect(screen.queryByRole("navigation", { name: "分页" })).toBeNull();
   });
 
+  it("no pagination on page 1 while the rows fit the smallest page", () => {
+    renderAtClass(1024, table({ page: 1, total: 3 }).ui);
+    expect(screen.queryByRole("navigation", { name: "分页" })).toBeNull();
+    cleanup();
+    // a larger size with rows past the smallest keeps the select to page by 20
+    renderAtClass(1024, table({ page: 1, size: 50, total: 30 }).ui);
+    expect(screen.getByRole("navigation", { name: "分页" }).textContent).toContain("共 30 个");
+    cleanup();
+    // the server's next page always pages
+    renderAtClass(1024, table({ page: 1, total: 3, hasNext: true }).ui);
+    expect(screen.getByRole("navigation", { name: "分页" })).toBeTruthy();
+  });
+
   it("a new page brings the table's head into view when it is above the viewport", () => {
     const scroll = vi.fn();
     const proto = HTMLElement.prototype as unknown as { scrollIntoView?: unknown };
@@ -241,14 +254,11 @@ describe("DataTable paging with appended rows", () => {
 });
 
 describe("DataTable paging is the table's one way to page", () => {
-  it("throws with onLoadMore or pagination", () => {
+  it("throws with pagination", () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const p: TablePaging = { page: 1, size: 20, total: 40, onPage: () => {}, onSize: () => {} };
       const base = { label: "t", columns: COLUMNS, rows: ROWS, rowKey: (r: Row) => r.id };
-      expect(() => zh(<DataTable<Row> {...base} paging={p} onLoadMore={() => {}} />)).toThrow(
-        /paging/,
-      );
       expect(() =>
         zh(
           <DataTable<Row>

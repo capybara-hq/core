@@ -210,7 +210,7 @@ function pluginsRoutes(items: View[] = []) {
       json(200, { items: [], nextOffset: null }),
     "GET /api/v1/admin/catalog/requests": () => json(200, { requests: [] }),
     "GET /api/v1/admin/marketplaces": () => json(200, { items: [], offline: false }),
-    "GET /api/v1/admin/orgs": () => json(200, { orgs: [], limitDefaults: {} }),
+    "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: [] }),
   };
 }
 

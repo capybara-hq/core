@@ -60,10 +60,21 @@ export function useAutomationsUrl(
     // to the calendar: the list drops it.
     const url = new URL(window.location.href);
     const hash = next.view === "calendar" ? url.hash : "";
-    const search = automationsSearch(next);
-    const q = new URLSearchParams(search);
+    const q = new URLSearchParams(automationsSearch(next));
     written.current = AUTOMATIONS_PARAMS.map((n) => q.get(n) ?? "").join("|");
-    window.history.replaceState(window.history.state, "", url.pathname + search + hash);
+    // The list keeps its page and size (the rules sheet opens over it); the calendar has none.
+    if (next.view === "list") {
+      for (const name of ["page", "size"]) {
+        const v = url.searchParams.get(name);
+        if (v !== null) q.set(name, v);
+      }
+    }
+    const search = q.toString();
+    window.history.replaceState(
+      window.history.state,
+      "",
+      url.pathname + (search === "" ? "" : `?${search}`) + hash,
+    );
   };
   return [value, select];
 }

@@ -7,7 +7,8 @@ import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
-import { bodyOf, json, noContent, stubApi } from "./support/api";
+import zh from "../messages/zh.json";
+import { bodyOf, json, kernelPage, noContent, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import {
   hydrateRouteWithCache,
@@ -381,21 +382,25 @@ const ROUTES: Routes = {
       newer: 0,
     }),
   "GET /api/v1/admin/accounts": () =>
-    json(200, { accounts: [ACCOUNT("a1", "Grant"), ACCOUNT("a2", "Alice")], next: "a2" }),
+    json(200, kernelPage([ACCOUNT("a1", "Grant"), ACCOUNT("a2", "Alice")], { total: 21 })),
+  "GET /api/v1/admin/orgs/directory": () =>
+    json(200, { orgs: [{ id: "o2", slug: "beta", name: "Beta" }] }),
   "GET /api/v1/admin/orgs": () =>
-    json(200, {
-      orgs: [{ id: "o2", slug: "beta", name: "Beta", memberCount: 4, createdAt: T }],
-      limitDefaults: {
-        runConcurrency: 10,
-        sandbox: { cpu: 1, memoryMb: 2048 },
-        subagents: {
-          maxDepth: 3,
-          maxConcurrentPerConversation: 4,
-          maxDispatchesPerRun: 50,
-          maxTokensPerRun: 5_000_000,
+    json(
+      200,
+      kernelPage([{ id: "o2", slug: "beta", name: "Beta", memberCount: 4, createdAt: T }], {
+        limitDefaults: {
+          runConcurrency: 10,
+          sandbox: { cpu: 1, memoryMb: 2048 },
+          subagents: {
+            maxDepth: 3,
+            maxConcurrentPerConversation: 4,
+            maxDispatchesPerRun: 50,
+            maxTokensPerRun: 5_000_000,
+          },
         },
-      },
-    }),
+      }),
+    ),
   "GET /api/v1/admin/platform/icons": () => json(200, { icons: [] }),
   "GET /api/v1/platform/theme": () => json(200, null),
   "GET /api/v1/admin/settings": () => json(200, SETTINGS),
@@ -555,11 +560,11 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     unmount();
   });
 
-  it("/admin/accounts: a first render from the hydrated cache makes no browser read (load more when there is a next)", async () => {
+  it("/admin/accounts: a first render from the hydrated cache makes no browser read (pagination when a page follows)", async () => {
     const browser = expectNoFirstPaintFetch();
     await renderRouteWithCache("/admin/accounts", ROUTES);
     expect(screen.getByText("Alice")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Load more" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /next/i })).toBeTruthy();
     await settle();
     expect(browser).toEqual([]);
   });
@@ -752,7 +757,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     const enabled = {
       ...ROUTES,
       "GET /api/v1/admin/accounts": () =>
-        json(200, { accounts: [ACCOUNT("a2", "Alice")], next: null, erasureEnabled: true }),
+        json(200, kernelPage([ACCOUNT("a2", "Alice")], { erasureEnabled: true })),
       "POST /api/v1/admin/accounts/a2/erasure": () => json(202, receipt),
     };
     const calls = stubApi(enabled);
@@ -771,8 +776,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expectNoFirstPaintFetch();
     await renderRouteWithCache(`/admin/accounts?erasure=${id}`, {
       ...ROUTES,
-      "GET /api/v1/admin/accounts": () =>
-        json(200, { accounts: [], next: null, erasureEnabled: false }),
+      "GET /api/v1/admin/accounts": () => json(200, kernelPage([], { erasureEnabled: false })),
       [`GET /api/v1/admin/account-erasures/${id}`]: () =>
         json(200, {
           id,
@@ -818,10 +822,23 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(await screen.findByText(t.unavailable)).toBeTruthy();
   });
 
-  it("/admin/accounts: creating an account adds it to the cached list and invalidates the overview", async () => {
+  it("/admin/accounts: creating an account reads the page shown again and invalidates the overview", async () => {
+    let created = false;
     const calls = stubApi({
       ...ROUTES,
-      "POST /api/v1/admin/accounts": () => json(201, { account: ACCOUNT("a9", "Zoe") }),
+      "GET /api/v1/admin/accounts": () =>
+        json(
+          200,
+          kernelPage([
+            ACCOUNT("a1", "Grant"),
+            ACCOUNT("a2", "Alice"),
+            ...(created ? [ACCOUNT("a9", "Zoe")] : []),
+          ]),
+        ),
+      "POST /api/v1/admin/accounts": () => {
+        created = true;
+        return json(201, { account: ACCOUNT("a9", "Zoe") });
+      },
     });
     const { client } = await renderRouteWithCache("/admin/accounts", ROUTES);
     await client.prefetchQuery({
@@ -840,9 +857,12 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     await u.type(screen.getByRole("textbox", { name: new RegExp(f.displayName) }), "Zoe");
     await u.click(screen.getByRole("button", { name: f.submit }));
     expect(await screen.findByText("Zoe")).toBeTruthy();
-    // the list is not read again (the answer is the account); the overview (not on screen) is
-    // marked for its next read
-    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual(["POST /api/v1/admin/accounts"]);
+    // the new account's page is unknown: the page shown is read again; the overview (not on
+    // screen) is marked for its next read
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "POST /api/v1/admin/accounts",
+      "GET /api/v1/admin/accounts?page=1&size=20",
+    ]);
     expect(client.getQueryState(["deployment", "adminOverview"])?.isInvalidated).toBe(true);
   });
 
@@ -1292,40 +1312,93 @@ describe("the super-admin gate", () => {
   });
 });
 
-describe("accounts: load more stays in the browser", () => {
+describe("accounts: pages are read in the browser", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("appends the next page and drops the button at the end", async () => {
-    expectNoFirstPaintFetch();
+  it("/admin/accounts: the first paint makes no browser read; Next reads page 2 into the address", async () => {
+    window.history.replaceState(null, "", "/admin/accounts");
+    const first = expectNoFirstPaintFetch();
     const { calls } = await renderRouteWithCache("/admin/accounts", ROUTES);
+    expect(first).toEqual([]);
+    // the head counts every account
+    expect(screen.getByText("21")).toBeTruthy();
     const browser = stubApi({
       "GET /api/v1/admin/accounts": () =>
-        json(200, { accounts: [ACCOUNT("a3", "Carol")], next: null }),
+        json(200, kernelPage([ACCOUNT("a3", "Carol")], { page: 2, total: 21 })),
     });
-    await userEvent.setup().click(screen.getByRole("button", { name: "Load more" }));
+    await userEvent.setup().click(screen.getByRole("button", { name: /next/i }));
     expect(await screen.findByText("Carol")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
-    expect(browser.map((c) => c.url)).toEqual(["/api/v1/admin/accounts?limit=200&after=a2"]);
+    expect(window.location.search).toBe("?page=2");
+    expect(browser.map((c) => c.url)).toEqual(["/api/v1/admin/accounts?page=2&size=20"]);
     expect(calls.filter((c) => c.url.startsWith("/api/v1/admin/accounts")).length).toBe(1);
   });
 
-  it("compact: the next page is read from the list's end, no Load more button", async () => {
+  it("/admin/accounts: the address's page and size are read on the server", async () => {
+    window.history.replaceState(null, "", "/admin/accounts?page=2&size=50");
+    const browser = expectNoFirstPaintFetch();
+    const { calls } = await renderRouteWithCache("/admin/accounts?page=2&size=50", {
+      ...ROUTES,
+      "GET /api/v1/admin/accounts": () =>
+        json(200, kernelPage([ACCOUNT("a3", "Carol")], { page: 2, size: 50, total: 51 })),
+    });
+    expect(browser).toEqual([]);
+    expect(calls.map((c) => c.url)).toContain("/api/v1/admin/accounts?page=2&size=50");
+    expect(screen.getByText("Carol")).toBeTruthy();
+  });
+
+  it("/admin/accounts: an account to erase that is not on the page: Next page reads the next one", async () => {
+    const path = "/admin/accounts?eraseAccount=a3";
+    window.history.replaceState(null, "", path);
+    const routes = {
+      ...ROUTES,
+      "GET /api/v1/admin/accounts": (c: { url: string }) =>
+        c.url.includes("page=2")
+          ? json(
+              200,
+              kernelPage([ACCOUNT("a3", "Carol")], { page: 2, total: 21, erasureEnabled: true }),
+            )
+          : json(
+              200,
+              kernelPage([ACCOUNT("a1", "Grant"), ACCOUNT("a2", "Alice")], {
+                total: 21,
+                erasureEnabled: true,
+              }),
+            ),
+    };
+    const browser = expectNoFirstPaintFetch();
+    await renderRouteWithCache(path, routes);
+    expect(browser).toEqual([]);
+    const E = en.admin.accounts.erasure;
+    const dialog = screen.getByRole("dialog", { name: E.action });
+    expect(dialog.textContent).toContain(E.nextPage);
+    const calls = stubApi(routes);
+    await userEvent.setup().click(within(dialog).getByRole("button", { name: E.find }));
+    expect(await screen.findByRole("dialog", { name: "Permanently erase Carol?" })).toBeTruthy();
+    expect(window.location.search).toBe("?eraseAccount=a3&page=2");
+    expect(calls.map((c) => c.url)).toContain("/api/v1/admin/accounts?page=2&size=20");
+    expect(zh.admin.accounts.erasure.find).toBe("下一页");
+  });
+
+  it("compact: the next page is read from the list's end, no pagination", async () => {
     stubWindowWidth(390);
     stubInView();
+    window.history.replaceState(null, "", "/admin/accounts");
     expectNoFirstPaintFetch();
     await renderRouteWithCache("/admin/accounts", ROUTES);
     const browser = stubApi({
       "GET /api/v1/admin/accounts": () =>
-        json(200, { accounts: [ACCOUNT("a3", "Carol")], next: null }),
+        json(200, kernelPage([ACCOUNT("a3", "Carol")], { page: 2, total: 21 })),
     });
     expect(await screen.findByText("Carol")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
-    expect(browser.map((c) => c.url)).toEqual(["/api/v1/admin/accounts?limit=200&after=a2"]);
+    expect(screen.getByText("Alice")).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "Pagination" })).toBeNull();
+    expect(browser.map((c) => c.url)).toEqual(["/api/v1/admin/accounts?page=2&size=20"]);
   });
 
   it("compact: a failed next page shows Retry, which reads it again", async () => {
     stubWindowWidth(390);
     stubInView();
+    window.history.replaceState(null, "", "/admin/accounts");
     expectNoFirstPaintFetch();
     await renderRouteWithCache("/admin/accounts", ROUTES);
     let fail = true;
@@ -1333,7 +1406,7 @@ describe("accounts: load more stays in the browser", () => {
       "GET /api/v1/admin/accounts": () =>
         fail
           ? json(500, { error: { code: "internal", message: "boom" } })
-          : json(200, { accounts: [ACCOUNT("a3", "Carol")], next: null }),
+          : json(200, kernelPage([ACCOUNT("a3", "Carol")], { page: 2, total: 21 })),
     });
     const retry = await screen.findByRole("button", { name: "Retry" });
     expect(screen.queryByText("Carol")).toBeNull();

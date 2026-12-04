@@ -107,8 +107,16 @@ export const keys = {
       ],
       /** Automation lists (an invalidation prefix: mine and the org's). */
       automationsAll: (): readonly unknown[] => [...all, "automations"],
-      /** My automations (`all`: every task of the org, org admins). */
+      /** My automations' next runs (`all`: every task of the org, org admins). */
       automations: (scope: "mine" | "all"): readonly unknown[] => [...all, "automations", scope],
+      /** A page of the task table (under `automations(scope)`: a task change refreshes it). */
+      automationsPage: (scope: "mine" | "all", args: object): readonly unknown[] => [
+        ...all,
+        "automations",
+        scope,
+        "page",
+        args,
+      ],
       /**
        * A calendar range (under `automationsAll`: every task mutation refreshes it); `taskId`: one
        * task's day in the run panel.
@@ -343,11 +351,14 @@ export const keys = {
       extensionPages: (): readonly unknown[] => [...all, "extensionPages"],
       /** The org's client extensions for the viewer (the shell read, client extensions §9.2). */
       clientExtensions: (): readonly unknown[] => [...all, "clientExtensions"],
-      /** The org's members. */
+      /** The org's member directory (a prefix of every page of the members table). */
       members: (): readonly unknown[] => [...all, "members"],
+      /** A page of the members table: its number, size and search. */
+      membersPage: (args: object): readonly unknown[] => [...all, "members", "page", args],
       /** The org's settings (with the deployment's defaults and the sandbox limits). */
-      orgSecurity: (cursor?: string): readonly unknown[] =>
-        cursor === undefined ? [...all, "orgSecurity"] : [...all, "orgSecurity", cursor],
+      orgSecurity: (): readonly unknown[] => [...all, "orgSecurity"],
+      /** The security settings with one page of the tool policies. */
+      orgSecurityPage: (args: object): readonly unknown[] => [...all, "orgSecurity", "page", args],
       /** Under orgSettings so a policy or pricing change also refreshes every member budget. */
       memberBudget: (accountId: string): readonly unknown[] => [
         ...all,
@@ -362,6 +373,8 @@ export const keys = {
       themes: (): readonly unknown[] => [...all, "themes"],
       /** The org's invitations (admins). */
       invitations: (): readonly unknown[] => [...all, "invitations"],
+      /** A page of the invitations table. */
+      invitationsPage: (args: object): readonly unknown[] => [...all, "invitations", "page", args],
       /** The org's model purposes and what each maps to. */
       orgPurposes: (): readonly unknown[] => [...all, "orgPurposes"],
       /** Whether each model purpose has a usable model (readable by every member). */
@@ -382,6 +395,14 @@ export const keys = {
       evalSet: (setId: string): readonly unknown[] => [...all, "evalSet", setId],
       /** An eval set's runs. */
       evalRuns: (setId: string): readonly unknown[] => [...all, "evalRuns", setId],
+      /** A page of an eval set's runs: its number, size and snapshot. */
+      evalRunsPage: (setId: string, args: object): readonly unknown[] => [
+        ...all,
+        "evalRuns",
+        setId,
+        "page",
+        args,
+      ],
       /** One eval case's snapshot trajectory. */
       evalCase: (setId: string, caseId: string): readonly unknown[] => [
         ...all,
@@ -396,14 +417,17 @@ export const keys = {
         setId,
         body,
       ],
-      /** One eval run and the result rows read so far (the polling's state). */
+      /** One eval run (the polling's state); a prefix of its result pages. */
       evalRun: (runId: string): readonly unknown[] => [...all, "evalRun", runId],
-      /** A page of an eval run's result rows after a cursor ("Load more"). */
-      evalResultPage: (runId: string, after: string): readonly unknown[] => [
+      /** Every page of an eval run's results (an invalidation prefix). */
+      evalResultsAll: (runId: string): readonly unknown[] => [...all, "evalRun", runId, "results"],
+      /** A page of an eval run's light result rows: its number and size. */
+      evalResults: (runId: string, args: object): readonly unknown[] => [
         ...all,
-        "evalResultPage",
+        "evalRun",
         runId,
-        after,
+        "results",
+        args,
       ],
       /** One eval result's full row, as of a row's `updatedAt`. */
       evalResult: (runId: string, resultId: string, updatedAt: string): readonly unknown[] => [
@@ -413,17 +437,8 @@ export const keys = {
         resultId,
         updatedAt,
       ],
-      /**
-       * The trajectory list under one set of filters (each set its own entry), from its first
-       * page (`before: ""`) or after a cursor.
-       */
-      trajectories: (agentId: string, status: string, before = ""): readonly unknown[] => [
-        ...all,
-        "trajectories",
-        agentId,
-        status,
-        before,
-      ],
+      /** A page of the trajectory list: its number, size, snapshot and filters. */
+      trajectories: (args: object): readonly unknown[] => [...all, "trajectories", "page", args],
       /** A conversation's trajectory: its latest runs (`before: ""`) or the runs before a cursor. */
       trajectory: (conversationId: string, before = ""): readonly unknown[] => [
         ...all,
@@ -778,10 +793,12 @@ export const keys = {
       accountErasure: (id: string): readonly unknown[] => [...all, "accountErasure", id],
       erasureRequest: (id: string): readonly unknown[] => [...all, "erasureRequest", id],
       adminAccountsAll: (): readonly unknown[] => [...all, "adminAccounts"],
-      /** A page of the accounts list: the first (`after: ""`) or the one after a cursor. */
-      adminAccounts: (after = ""): readonly unknown[] => [...all, "adminAccounts", after],
-      /** The deployment's orgs. */
+      /** A page of the accounts list: its number and size. */
+      adminAccounts: (args: object): readonly unknown[] => [...all, "adminAccounts", "page", args],
+      /** The org directory (a prefix of every page of the orgs table). */
       adminOrgs: (): readonly unknown[] => [...all, "adminOrgs"],
+      /** A page of the orgs table: its number, size and search. */
+      adminOrgsPage: (args: object): readonly unknown[] => [...all, "adminOrgs", "page", args],
       /** One org's internal endpoints, as the super admin manages them. */
       adminOrgNetworkAllowances: (orgId: string): readonly unknown[] => [
         ...all,
@@ -792,25 +809,19 @@ export const keys = {
       adminOrgMembers: (orgId: string): readonly unknown[] => [...all, "adminOrgMembers", orgId],
       /** Every page of every org's agents under every filter (an invalidation prefix). */
       adminAgentsAll: (): readonly unknown[] => [...all, "adminAgents"],
-      /** A page of every org's agents: org (`""`: all), search (`""`: none), cursor (`""`: first). */
-      adminAgents: (orgId: string, q: string, after = ""): readonly unknown[] => [
-        ...all,
-        "adminAgents",
-        orgId,
-        q,
-        after,
-      ],
+      /** A page of every org's agents: its number, size and filters. */
+      adminAgents: (args: object): readonly unknown[] => [...all, "adminAgents", "page", args],
       /** One agent of any org (the super admin's read-only detail). */
       adminAgent: (agentId: string): readonly unknown[] => [...all, "adminAgent", agentId],
       /** Every page of every org's connectors under every filter (an invalidation prefix). */
       adminConnectorsAll: (): readonly unknown[] => [...all, "adminConnectors"],
-      /** A page of every org's connectors: org, status, search (`""`: any), cursor (`""`: first). */
-      adminConnectors: (
-        orgId: string,
-        status: string,
-        q: string,
-        after = "",
-      ): readonly unknown[] => [...all, "adminConnectors", orgId, status, q, after],
+      /** A page of every org's connectors: its number, size and filters. */
+      adminConnectors: (args: object): readonly unknown[] => [
+        ...all,
+        "adminConnectors",
+        "page",
+        args,
+      ],
       /** One connector of any org (the super admin's read-only detail). */
       adminConnector: (connectorId: string): readonly unknown[] => [
         ...all,

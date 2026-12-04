@@ -5,7 +5,7 @@ import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { activeNavOf } from "../src/components/shell/nav";
 import { type SpanLabels, type TrajectoryRun, trajectorySpans } from "../src/lib/trajectories";
-import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
+import { bodyOf, json, kernelPage, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
@@ -22,7 +22,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 /** The member list the detail page reads for the starter's name: none unless a test gives some. */
-const NO_MEMBERS = { "GET /api/v1/orgs/o1/members": () => json(200, { members: [] }) };
+const NO_MEMBERS = { "GET /api/v1/orgs/o1/members/directory": () => json(200, { members: [] }) };
 
 const msgs = { zh, en } as const;
 
@@ -565,7 +565,7 @@ describe("轨迹详情（TracePage）", () => {
           }),
         ),
       // a guest cannot list members: the names do not come from there
-      "GET /api/v1/orgs/o1/members": () =>
+      "GET /api/v1/orgs/o1/members/directory": () =>
         json(403, { error: { code: "auth.forbidden", message: "no" } }),
     });
     const first = await renderRouteWithCache("/trajectories/c1", lastStubRoutes());
@@ -780,7 +780,7 @@ describe("轨迹详情（TracePage）", () => {
   });
 });
 
-describe("运行记录列表（ListPage）", () => {
+describe("the runs list (ListPage)", () => {
   const LIST = `${ORG}/trajectories`;
   const item = (id: string, status: string | null) => ({
     conversationId: id,
@@ -792,9 +792,10 @@ describe("运行记录列表（ListPage）", () => {
     lastRun: status === null ? null : { runId: `run-${id}`, status, startedAt: at(0) },
   });
 
-  it("工具栏按 agent、状态筛选；页头标签链到评测集；打开一行进详情", async () => {
+  it("filters by agent and status in the filter row; the head tabs link to the eval sets; a row opens the detail", async () => {
+    window.history.replaceState(null, "", "/trajectories");
     resetNavigation("/trajectories");
-    stubApi({
+    const api = stubApi({
       [`GET ${ORG}/agents`]: () =>
         json(200, {
           agents: [
@@ -810,7 +811,10 @@ describe("运行记录列表（ListPage）", () => {
           ],
         }),
       [`GET ${LIST}`]: () =>
-        json(200, { items: [item("c1", "completed"), item("c2", null)], next: null }),
+        json(
+          200,
+          kernelPage([item("c1", "completed"), item("c2", null)], { asOf: at(0), newer: 0 }),
+        ),
     });
     const { container, calls } = await renderRouteWithCache("/trajectories", lastStubRoutes(), {
       locale: "zh",
@@ -822,7 +826,7 @@ describe("运行记录列表（ListPage）", () => {
     expect(within(table).getByText(zh.trajectories.untitled)).toBeTruthy();
     expect(within(table).getByText(`${zh.trajectories.status.completed}`)).toBeTruthy();
     const lastList = () => calls.filter((c) => c.url.startsWith(LIST)).at(-1)?.url;
-    expect(lastList()).toBe(`${LIST}?limit=50`);
+    expect(lastList()).toBe(`${LIST}?page=1&size=20`);
     // One page title "评测与运行" with tabs linking the two routes; no filter rail.
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(zh.trajectories.title);
     expect(
@@ -836,29 +840,30 @@ describe("运行记录列表（ListPage）", () => {
         .getAttribute("aria-current"),
     ).toBe("page");
 
-    // A filter is a navigation; the server reads the list the query names
+    // A filter writes the address and reads page 1 of the list it names
     const user = userEvent.setup();
     await pickOption(
       screen.getByRole("combobox", { name: zh.trajectories.filters.agent }),
-      "ag1",
+      "Helper",
       user,
     );
-    expect(router.replace).toHaveBeenLastCalledWith("/trajectories?agentId=ag1");
+    expect(window.location.search).toBe("?agentId=ag1");
     await pickOption(
       screen.getByRole("combobox", { name: zh.trajectories.filters.status }),
-      "failed",
+      zh.trajectories.status.failed,
       user,
     );
-    expect(router.replace).toHaveBeenLastCalledWith("/trajectories?status=failed");
+    expect(window.location.search).toBe("?agentId=ag1&status=failed");
+    await vi.waitFor(() =>
+      expect(api.filter((c) => c.url.startsWith(LIST)).at(-1)?.url).toBe(
+        `${LIST}?page=1&size=20&agentId=ag1&status=failed`,
+      ),
+    );
+    expect(router.replace).not.toHaveBeenCalled();
     cleanup();
-    const filtered = await renderRouteWithCache(
-      "/trajectories?agentId=ag1&status=failed",
-      lastStubRoutes(),
-      { locale: "zh" },
-    );
-    expect(filtered.calls.filter((c) => c.url.startsWith(LIST)).at(-1)?.url).toBe(
-      `${LIST}?limit=50&agentId=ag1&status=failed`,
-    );
+    window.history.replaceState(null, "", "/trajectories");
+    resetNavigation("/trajectories");
+    await renderRouteWithCache("/trajectories", lastStubRoutes(), { locale: "zh" });
 
     await user.click(await screen.findByText("Clean up"));
     expect(router.push).toHaveBeenCalledWith("/trajectories/c1");

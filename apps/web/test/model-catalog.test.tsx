@@ -111,9 +111,9 @@ describe("ModelCatalog", () => {
     expect(regionOf(k.embedding).getByText("100")).toBeTruthy();
     expect(regionOf(k.rerank).getByText("80")).toBeTruthy();
     expect(screen.queryByRole("region", { name: k.image_generation })).toBeNull();
-    // A kind's table is paged: 50 rows and the header
+    // A kind's table is paged: 20 rows and the header
     const chat = screen.getByRole("table", { name: "big · Chat" });
-    expect(within(chat).getAllByRole("row")).toHaveLength(51);
+    expect(within(chat).getAllByRole("row")).toHaveLength(21);
 
     // The search narrows every kind; a kind without a match disappears
     await user.type(screen.getByRole("textbox", { name: en.models.catalog.search }), "chat-7");

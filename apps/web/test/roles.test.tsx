@@ -39,6 +39,7 @@ import { meQuery, readinessQuery } from "../src/lib/query/shell";
 import { dehydrateFor, prefetchRoute } from "../src/lib/server/query";
 import type { Me } from "../src/lib/session";
 import { agentFormDefaults } from "./support/agents";
+import { memberDirectory } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 import { ME, renderPage } from "./support/render";
@@ -111,6 +112,8 @@ const route = (path: string, page: () => ReactNode | Promise<ReactNode>): RouteP
   page,
 });
 const params = <T,>(p: T) => ({ params: Promise.resolve(p) });
+/** `params` plus an empty address query, for the pages that read their paging from it. */
+const paramsAndSearch = <T,>(p: T) => ({ ...params(p), searchParams: Promise.resolve({}) });
 
 /**
  * Runs the layout's prefetch of a route page for `me` (the session reads answer, every other read
@@ -177,7 +180,7 @@ const PAGES: [string, ComponentType | RoutePage, "member" | "admin", string][] =
   ["/evals/new", route("/evals/new", () => NewEvalSetPage({})), "admin", zh.roles.need.admin],
   [
     "/evals/s1",
-    route("/evals/s1", () => EvalSetPage(params({ setId: "s1" }))),
+    route("/evals/s1", () => EvalSetPage(paramsAndSearch({ setId: "s1" }))),
     "admin",
     zh.roles.need.admin,
   ],
@@ -195,7 +198,7 @@ const PAGES: [string, ComponentType | RoutePage, "member" | "admin", string][] =
   ],
   [
     "/evals/runs/r1",
-    route("/evals/runs/r1", () => EvalRunPage(params({ runId: "r1" }))),
+    route("/evals/runs/r1", () => EvalRunPage(paramsAndSearch({ runId: "r1" }))),
     "admin",
     zh.roles.need.admin,
   ],
@@ -220,7 +223,7 @@ const PAGES: [string, ComponentType | RoutePage, "member" | "admin", string][] =
   ],
   [
     "/settings/members",
-    route("/settings/members", () => MembersPage()),
+    route("/settings/members", () => MembersPage({ searchParams: Promise.resolve({}) })),
     "member",
     zh.roles.need.member,
   ],
@@ -379,7 +382,7 @@ const AGENT = (id: string, owner = "someone") => ({
 const O = "/api/v1/orgs/o1";
 /** What `/agents` reads besides the agents for members up: the members and the templates. */
 const agentsPageReads = (): Record<string, unknown> => ({
-  [`GET ${O}/members`]: { members: [] },
+  [`GET ${O}/members/directory`]: { members: [] },
   [`GET ${O}/agent-templates`]: { templates: [] },
   [`GET ${O}/components`]: { components: [] },
 });
@@ -405,8 +408,13 @@ const MODELS = {
     },
   ],
 };
+const NO_INVITES = { items: [], page: 1, size: 20, total: 0, totalCapped: false };
 const MEMBERS = {
-  members: [
+  page: 1,
+  size: 20,
+  total: 3,
+  totalCapped: false,
+  items: [
     {
       account: { id: "a1", displayName: "Grant", email: null },
       role: "admin",
@@ -456,7 +464,7 @@ describe("agents: edit, read-only and 更改所有者", () => {
       [`GET ${O}/skills`]: { skills: [] },
       [`GET ${O}/agents/x1/skills`]: { skills: [] },
       [`GET ${O}/channels`]: { channels: [] },
-      [`GET ${O}/members`]: MEMBERS,
+      [`GET ${O}/members/directory`]: memberDirectory(MEMBERS.items),
       [`POST ${O}/agents/x1/owner`]: { agent: AGENT("x1", "a2") },
     };
     resetNavigation("/agents/x1");
@@ -617,7 +625,15 @@ describe("trajectories: only the tabs the role can use", () => {
     it(`/trajectories · ${role}: ${admin ? "评测集 · 运行记录 tabs" : "运行记录 only"}`, async () => {
       routes = {
         [`GET ${O}/agents`]: { agents: [] },
-        [`GET ${O}/trajectories`]: { items: [], next: null },
+        [`GET ${O}/trajectories`]: {
+          items: [],
+          page: 1,
+          size: 20,
+          total: 0,
+          totalCapped: false,
+          asOf: "2026-10-01T00:00:00.000Z",
+          newer: 0,
+        },
       };
       resetNavigation("/trajectories");
       await renderRouteWithCache("/trajectories", served(), { locale: "zh", me: meAs(role) });
@@ -633,7 +649,7 @@ describe("trajectories: only the tabs the role can use", () => {
 describe("read-only pages say why (R3)", () => {
   for (const role of ["member", "admin"] as const) {
     it(`/settings/members · ${role}: ${role === "member" ? "a read-only line" : "no line"}`, async () => {
-      routes = { [`GET ${O}/members`]: MEMBERS, [`GET ${O}/invitations`]: { invitations: [] } };
+      routes = { [`GET ${O}/members`]: MEMBERS, [`GET ${O}/invitations`]: NO_INVITES };
       resetNavigation("/settings/members");
       await renderRouteWithCache("/settings/members", served(), { locale: "zh", me: meAs(role) });
       await screen.findByText("Mia");

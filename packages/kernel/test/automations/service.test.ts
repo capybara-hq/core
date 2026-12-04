@@ -40,6 +40,9 @@ import {
   type TestKernel,
 } from "../helpers/runs.js";
 
+/** The first page of a list. */
+const P1 = { page: 1, size: 20 } as const;
+
 let pgc: TestContainer;
 let rd: TestContainer;
 let raw: ReturnType<typeof createDb>;
@@ -270,7 +273,8 @@ describe("AutomationsService", () => {
     const a = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
     const b = await withOrgScope(orgId, () => svc.create(orgId, bobId, daily()));
     await giveUploadAvatar(db, aliceId);
-    const listed = await inOrg(() => svc.list(orgId, me(adminId, "admin"), { all: true }));
+    const listed = (await inOrg(() => svc.list(orgId, me(adminId, "admin"), { all: true, ...P1 })))
+      .items;
     const account = (id: string) => listed.find((t) => t.id === id)?.account;
     expect(account(a.id)).toEqual({
       id: aliceId,
@@ -286,12 +290,14 @@ describe("AutomationsService", () => {
   it("admin lists, pauses, deletes others' tasks", async () => {
     const a = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
     const b = await withOrgScope(orgId, () => svc.create(orgId, bobId, daily()));
-    expect((await inOrg(() => svc.list(orgId, me(aliceId)))).map((t) => t.id)).toEqual([a.id]);
-    expect(await codeOf(inOrg(() => svc.list(orgId, me(aliceId), { all: true })))).toBe(
+    expect((await inOrg(() => svc.list(orgId, me(aliceId), P1))).items.map((t) => t.id)).toEqual([
+      a.id,
+    ]);
+    expect(await codeOf(inOrg(() => svc.list(orgId, me(aliceId), { all: true, ...P1 })))).toBe(
       "forbidden",
     );
     expect(
-      (await inOrg(() => svc.list(orgId, me(adminId, "admin"), { all: true })))
+      (await inOrg(() => svc.list(orgId, me(adminId, "admin"), { all: true, ...P1 }))).items
         .map((t) => t.id)
         .sort(),
     ).toEqual([a.id, b.id].sort());
@@ -493,7 +499,7 @@ describe("AutomationsService", () => {
       ),
     ).toBe("automation.grant_not_allowed");
     // the refused create left nothing behind
-    expect(await inOrg(() => svc.list(orgId, me(aliceId)))).toHaveLength(1);
+    expect((await inOrg(() => svc.list(orgId, me(aliceId), P1))).items).toHaveLength(1);
     await inOrg(() => svc.removeGrant(orgId, aliceId, t.id, "AskUserQuestion"));
     expect(await withOrgScope(orgId, () => svc.grants(orgId, me(aliceId), t.id))).toEqual([]);
 
@@ -773,10 +779,12 @@ describe("AutomationsService", () => {
       .where("org_id", "=", orgId)
       .where("account_id", "=", aliceId)
       .execute();
-    expect((await inOrg(() => svc.list(orgId, me(aliceId)))).map((x) => x.id)).toEqual([t.id]);
+    expect((await inOrg(() => svc.list(orgId, me(aliceId), P1))).items.map((x) => x.id)).toEqual([
+      t.id,
+    ]);
     expect((await inOrg(() => svc.pause(orgId, me(aliceId), t.id))).status).toBe("paused");
     await inOrg(() => svc.remove(orgId, me(aliceId), t.id));
-    expect(await inOrg(() => svc.list(orgId, me(aliceId)))).toEqual([]);
+    expect((await inOrg(() => svc.list(orgId, me(aliceId), P1))).items).toEqual([]);
   });
 
   it("pauseFor pauses an active task once, with the reason", async () => {

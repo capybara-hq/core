@@ -42,6 +42,7 @@ const rules = (mode: string | null, directedDefault = "auto") => ({
 /** What the automations page reads besides my rules (the list view, no tasks). */
 const page = {
   [`GET ${ORG}/automations`]: () => json(200, { items: [] }),
+  [`GET ${ORG}/automations/next-runs`]: () => json(200, { items: [] }),
   [`GET ${ORG}/agents`]: () => json(200, { agents: [] }),
   [`GET ${ORG}/settings`]: () =>
     json(200, { settings: { automations: { enabled: true, minIntervalMinutes: 60 } } }),

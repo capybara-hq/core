@@ -112,7 +112,7 @@ describe("the agent pages render on the server (web-SSR spec §6)", () => {
   const ok = (body: unknown) => () => apiJson(200, body);
   /** What `/agents` reads besides the agents for members up (owner names, the 模板 tab). */
   const agentsPageReads = {
-    [`GET ${ORG}/members`]: ok({ members: [] }),
+    [`GET ${ORG}/members/directory`]: ok({ members: [] }),
     [`GET ${ORG}/agent-templates`]: ok({ templates: [] }),
     [`GET ${ORG}/components`]: ok({ components: [] }),
   };

@@ -368,7 +368,7 @@ describe("theme avatars in the views", () => {
     // the super admin's listing and detail
     const list = await env.root({ method: "GET", url: "/api/v1/admin/agents" });
     expect(list.statusCode, list.body).toBe(200);
-    const row = (list.json() as { agents: { id: string; avatar: unknown }[] }).agents.find(
+    const row = (list.json() as { items: { id: string; avatar: unknown }[] }).items.find(
       (x) => x.id === a.id,
     );
     expect(row?.avatar).toEqual(view);

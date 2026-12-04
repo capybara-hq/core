@@ -75,7 +75,7 @@ describe("AccountsService 本地账号", () => {
     expect(await codeOf(svc.createLocal({ login: "ALICE", password: PW, displayName: "B" }))).toBe(
       "account.login_taken",
     );
-    expect((await svc.list({ limit: 10 })).length).toBe(1);
+    expect((await svc.list({ page: 1, size: 20 })).items.length).toBe(1);
   });
 
   it("错密码 → null；停用后正确密码 → auth.account_disabled", async () => {
@@ -139,15 +139,19 @@ describe("AccountsService 本地账号", () => {
     );
   });
 
-  it("list 按 id 分页", async () => {
+  it("list pages by number, newest first, with a total", async () => {
     for (const l of ["aaa", "bbb", "ccc"]) {
       await svc.createLocal({ login: l, password: PW, displayName: l });
     }
-    const p1 = await svc.list({ limit: 2 });
-    const p2 = await svc.list({ limit: 2, after: p1[1]?.id ?? "" });
-    expect(p1.length).toBe(2);
-    expect(p2.length).toBe(1);
-    expect([...p1, ...p2].map((a) => a.id)).toEqual([...p1, ...p2].map((a) => a.id).sort());
+    const p1 = await svc.list({ page: 1, size: 20 });
+    expect(p1).toMatchObject({ page: 1, size: 20, totalCapped: false });
+    expect(p1.total).toBe(p1.items.length);
+    // newest first: ccc was created last
+    expect(p1.items[0]?.displayName).toBe("ccc");
+    expect((await svc.list({ page: 2, size: 20 })).items).toEqual([]);
+    await expect(svc.list({ page: 501, size: 20 })).rejects.toMatchObject({
+      code: "validation_failed",
+    });
   });
 });
 
@@ -260,7 +264,7 @@ describe("超级管理员写操作执行期复核（R5）", () => {
     const settings = settingsFor(db);
     expect(await codeOf(settings.update({ orgCreation: "super_admin" }, b.id))).toBe("forbidden");
     expect((await settings.get()).orgCreation).toBe("anyone");
-    expect((await svc.list({ limit: 10 })).map((x) => x.displayName).sort()).toEqual([
+    expect((await svc.list({ page: 1, size: 20 })).items.map((x) => x.displayName).sort()).toEqual([
       "a",
       "b",
       "c",
@@ -315,7 +319,9 @@ describe("超级管理员写操作执行期复核（R5）", () => {
         expect(settled).toBe(false);
       });
       expect(await codeOf(mint as Promise<unknown>)).toBe("forbidden");
-      expect((await svc.list({ limit: 10 })).some((x) => x.displayName === "M")).toBe(false);
+      expect((await svc.list({ page: 1, size: 20 })).items.some((x) => x.displayName === "M")).toBe(
+        false,
+      );
     } finally {
       await raw2.destroy();
     }

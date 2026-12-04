@@ -1,6 +1,7 @@
 import type { QueryClient, UseQueryOptions } from "@tanstack/react-query";
+import { ADMIN_ORG_BLANK } from "../admin";
 import type { AdminExtension } from "../admin-extensions";
-import { connectorStatusOf } from "../admin-items";
+import { ADMIN_AGENT_BLANK, ADMIN_CONNECTOR_BLANK } from "../admin-items";
 import { type Agent, type AgentTemplateView, setupReady } from "../agents";
 import type { ApiClientError } from "../api";
 import { AUDIT_BLANK, PLATFORM_AUDIT_BLANK } from "../audit-filters";
@@ -28,15 +29,15 @@ import { type ConnectorSummary, canManageConnectors, personalConnectors } from "
 import type { Conversation } from "../conversations";
 import { codeParam, defaultDeviceOrg } from "../device-sign-in";
 import { chosenDeviceId, type DeviceList } from "../devices";
-import type { EvalSetDetail } from "../evals";
+import { EVAL_RUNS_PREFIX, type EvalSetDetail } from "../evals";
 import { pointsOf } from "../extension-capabilities";
 import { labelLocale } from "../extension-label";
 import type { OrgExtension } from "../extensions";
 import { filesUrlOf, libraryFilterOf } from "../files-url";
 import type { InboxItem } from "../inbox";
-import { myRole, type OrgRole, roleAtLeast } from "../members";
+import { INVITES_PREFIX, MEMBER_BLANK, myRole, type OrgRole, roleAtLeast } from "../members";
 import { canEditAgent } from "../org-settings";
-import { pagedArgsOf, pagedUrlOf } from "../paged-url";
+import { NO_FILTERS, pagedArgsOf, pagedUrlOf } from "../paged-url";
 import { EXTENSION_TAB } from "../plugin-surface";
 import { libraryDraftFileIds } from "../routes";
 import type { Me } from "../session";
@@ -47,6 +48,7 @@ import {
   skillFileSourceOnly,
 } from "../skills";
 import { parseTimeZone, TIME_ZONE_COOKIE } from "../time";
+import { TRAJECTORY_BLANK } from "../trajectories";
 import type { UiContributionItem, UiLocale } from "../ui";
 import { identitiesQuery, preferencesQuery, toolGrantsQuery } from "./account";
 import {
@@ -56,6 +58,7 @@ import {
   adminExtensionsQuery,
   adminInboxQuery,
   adminModelsQuery,
+  adminOrgsPageQuery,
   adminOrgsQuery,
   adminOverviewQuery,
   adminPurposesQuery,
@@ -101,6 +104,7 @@ import {
   automationGrantsQuery,
   automationQuery,
   automationRunsQuery,
+  automationsPageQuery,
   automationsQuery,
   automationTargetsQuery,
   chatTargetsQuery,
@@ -138,6 +142,7 @@ import { deviceProjectsQuery, deviceQuery, devicesQuery } from "./devices";
 import {
   type EvalRunState,
   evalCaseQuery,
+  evalResultsQuery,
   evalRunQuery,
   evalRunsQuery,
   evalSetQuery,
@@ -146,7 +151,7 @@ import {
 import { setupRequestQuery } from "./from-template";
 import { inboxQuery, skillChangeQuery } from "./inbox";
 import { libraryFileQuery, libraryFilesQuery, libraryUsageQuery } from "./library";
-import { membersQuery } from "./members";
+import { membersPageQuery, membersQuery } from "./members";
 import { permissionPreviewQuery } from "./permissions";
 import { pushPreferencesQuery, pushRegistrationsQuery } from "./push";
 import {
@@ -176,7 +181,7 @@ import {
 import { skillFilePreviewersQuery, skillFilesQuery, skillQuery, skillsQuery } from "./skills";
 import { conversationTargetsQuery } from "./targets";
 import { orgThemesQuery, platformThemeQuery } from "./themes";
-import { trajectoriesQuery, trajectoryFilters, trajectoryQuery } from "./trajectories";
+import { trajectoriesQuery, trajectoryQuery } from "./trajectories";
 import {
   adminUiArrangementQuery,
   adminUiContributionsQuery,
@@ -434,7 +439,11 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     queries: ({ me, search }) => {
       if (!superAdmin(me)) return [];
       const receipt = search.get("erasure");
-      return [q(adminAccountsQuery()), ...(receipt ? [q(accountErasureQuery(receipt))] : [])];
+      // the address's page of the accounts (`?page=&size=`)
+      return [
+        q(adminAccountsQuery(pagedArgsOf(pagedUrlOf(search, NO_FILTERS)))),
+        ...(receipt ? [q(accountErasureQuery(receipt))] : []),
+      ];
     },
   },
   {
@@ -493,9 +502,15 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/admin/orgs",
-    // The orgs and the deployment settings (their overrides).
-    queries: ({ me }) =>
-      superAdmin(me) ? [q(adminOrgsQuery()), q(deploymentSettingsQuery())] : [],
+    // The address's page of the orgs under its search (`?page=&size=&q=`) and the deployment
+    // settings (their overrides).
+    queries: ({ me, search }) =>
+      superAdmin(me)
+        ? [
+            q(adminOrgsPageQuery(pagedArgsOf(pagedUrlOf(search, ADMIN_ORG_BLANK)))),
+            q(deploymentSettingsQuery()),
+          ]
+        : [],
   },
   {
     pattern: "/admin/skills",
@@ -537,18 +552,12 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/admin/connectors",
-    // Super admins: the first page of every org's connectors under the address's
-    // `?orgId=&status=&q=`, and the orgs (the org filter).
+    // Super admins: the address's page of every org's connectors under its filters
+    // (`?page=&size=&orgId=&status=&q=`), and the orgs (the org filter).
     queries: ({ me, search }) =>
       superAdmin(me)
         ? [
-            q(
-              adminConnectorsQuery({
-                orgId: search.get("orgId") ?? "",
-                status: connectorStatusOf(search.get("status") ?? ""),
-                q: search.get("q") ?? "",
-              }),
-            ),
+            q(adminConnectorsQuery(pagedArgsOf(pagedUrlOf(search, ADMIN_CONNECTOR_BLANK)))),
             q(adminOrgsQuery()),
           ]
         : [],
@@ -587,12 +596,12 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/admin/agents",
-    // Super admins: the first page of every org's agents under the address's `?orgId=&q=`, and the
-    // orgs (the org filter).
+    // Super admins: the address's page of every org's agents under its filters
+    // (`?page=&size=&orgId=&q=`), and the orgs (the org filter).
     queries: ({ me, search }) =>
       superAdmin(me)
         ? [
-            q(adminAgentsQuery({ orgId: search.get("orgId") ?? "", q: search.get("q") ?? "" })),
+            q(adminAgentsQuery(pagedArgsOf(pagedUrlOf(search, ADMIN_AGENT_BLANK)))),
             q(adminOrgsQuery()),
           ]
         : [],
@@ -1112,11 +1121,21 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/evals/[setId]",
-    // Org admins: the set and its runs (a section), then the set's agent (a section).
-    queries: ({ orgId, me, params }) =>
+    // Org admins: the set and the address's page of its runs (a section;
+    // `?runsPage=&runsSize=&runsAsOf=`), then the set's agent (a section).
+    queries: ({ orgId, me, params, search }) =>
       orgId === null || params.setId === undefined || !atLeast(me, "admin")
         ? []
-        : [q(evalSetQuery(orgId, params.setId)), q(evalRunsQuery(orgId, params.setId))],
+        : [
+            q(evalSetQuery(orgId, params.setId)),
+            q(
+              evalRunsQuery(
+                orgId,
+                params.setId,
+                pagedArgsOf(pagedUrlOf(search, NO_FILTERS, EVAL_RUNS_PREFIX)),
+              ),
+            ),
+          ],
     // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
     then: async ({ orgId, me, params }, qc) => {
       const setId = params.setId;
@@ -1168,11 +1187,15 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/evals/runs/[runId]",
-    // Org admins: the run with its first page of results, then its set (a section: case titles).
-    queries: ({ orgId, me, params }) =>
+    // Org admins: the run and the address's page of its results (`?page=&size=`), then its set
+    // (a section: case titles).
+    queries: ({ orgId, me, params, search }) =>
       orgId === null || params.runId === undefined || !atLeast(me, "admin")
         ? []
-        : [q(evalRunQuery(orgId, params.runId))],
+        : [
+            q(evalRunQuery(orgId, params.runId)),
+            q(evalResultsQuery(orgId, params.runId, pagedArgsOf(pagedUrlOf(search, NO_FILTERS)))),
+          ],
     // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
     then: async ({ orgId, me, params }, qc) => {
       const runId = params.runId;
@@ -1375,11 +1398,24 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/settings/members",
-    // Members up; admins also read the invitations.
-    queries: ({ orgId, me }) =>
+    // Members up: the address's page of the members under its search (`?page=&size=&q=`); admins
+    // also that of the invitations (`?invitesPage=&invitesSize=`).
+    queries: ({ orgId, me, search }) =>
       orgId === null || !atLeast(me, "member")
         ? []
-        : [q(membersQuery(orgId)), ...(atLeast(me, "admin") ? [q(invitationsQuery(orgId))] : [])],
+        : [
+            q(membersPageQuery(orgId, pagedArgsOf(pagedUrlOf(search, MEMBER_BLANK)))),
+            ...(atLeast(me, "admin")
+              ? [
+                  q(
+                    invitationsQuery(
+                      orgId,
+                      pagedArgsOf(pagedUrlOf(search, NO_FILTERS, INVITES_PREFIX)),
+                    ),
+                  ),
+                ]
+              : []),
+          ],
   },
   {
     pattern: "/settings/models",
@@ -1414,19 +1450,22 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/automations",
-    // Members up (guests get no access): my tasks, the agents that name them, the org's settings
+    // Members up (guests get no access): my tasks (the list view: the address's page; the calendar:
+    // every task's status and next run), the agents that name them, the org's settings
     // (turned off; sections) and my acceptance rules (the head's Acceptance rules action and its sheet). The calendar view (the address, else the remembered view)
     // also needs the range it shows, keyed by the viewer's zone: only when the server knows it
     // (the `cb-tz` cookie), else the view reads it on mount (calendar spec §9).
     queries: ({ orgId, me, search, cookie, now }) => {
       if (orgId === null || !atLeast(me, "member")) return [];
+      const url = automationsUrlOf(search, cookie(AUTOMATIONS_VIEW_COOKIE));
       const base = [
-        q(automationsQuery(orgId)),
+        url.view === "list"
+          ? q(automationsPageQuery(orgId, "mine", pagedArgsOf(pagedUrlOf(search, NO_FILTERS))))
+          : q(automationsQuery(orgId)),
         q(agentsQuery(orgId)),
         q(orgSettingsQuery(orgId)),
         q(acceptanceRulesQuery(orgId)),
       ];
-      const url = automationsUrlOf(search, cookie(AUTOMATIONS_VIEW_COOKIE));
       const timeZone = parseTimeZone(cookie(TIME_ZONE_COOKIE));
       if (url.view !== "calendar" || timeZone === undefined) return base;
       const all = url.scope === "all" && atLeast(me, "admin");
@@ -1528,14 +1567,15 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/settings/automations",
-    // Org admins (automations.manage): the settings, every task of the org, and the agents and
-    // members that name them (sections), and the event sources the settings switch.
-    queries: ({ orgId, me }) =>
+    // Org admins (automations.manage): the settings, the address's page of every task of the org
+    // (`?page=&size=`), and the agents and members that name them (sections), and the event
+    // sources the settings switch.
+    queries: ({ orgId, me, search }) =>
       orgId === null || !atLeast(me, "admin")
         ? []
         : [
             q(orgSettingsQuery(orgId)),
-            q(automationsQuery(orgId, "all")),
+            q(automationsPageQuery(orgId, "all", pagedArgsOf(pagedUrlOf(search, NO_FILTERS)))),
             q(eventSourcesQuery(orgId)),
             q(agentsQuery(orgId)),
             q(membersQuery(orgId)),
@@ -1543,8 +1583,11 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/settings/security",
-    queries: ({ orgId, me }) =>
-      orgId === null || !atLeast(me, "admin") ? [] : [q(orgSecurityQuery(orgId))],
+    // Org admins: the settings with the address's page of the tool policies (`?page=&size=`).
+    queries: ({ orgId, me, search }) =>
+      orgId === null || !atLeast(me, "admin")
+        ? []
+        : [q(orgSecurityQuery(orgId, pagedArgsOf(pagedUrlOf(search, NO_FILTERS))))],
   },
   {
     pattern: "/settings/sandbox",
@@ -1623,18 +1666,14 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/trajectories",
-    // Members up: the agents (the filter; a section) and the first page under the query's filters.
+    // Members up: the agents (the filter; a section) and the address's page under its filters
+    // (`?page=&size=&asOf=&agentId=&status=`).
     queries: ({ orgId, me, search }) =>
       orgId === null || !atLeast(me, "member")
         ? []
         : [
             q(agentsQuery(orgId)),
-            q(
-              trajectoriesQuery(
-                orgId,
-                trajectoryFilters(search.get("agentId") ?? "", search.get("status") ?? ""),
-              ),
-            ),
+            q(trajectoriesQuery(orgId, pagedArgsOf(pagedUrlOf(search, TRAJECTORY_BLANK)))),
           ],
   },
   {

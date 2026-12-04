@@ -14,6 +14,7 @@ import {
 } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { type ComponentProps, useState } from "react";
+import { useClientPaging } from "../lib/client-paging";
 import { usePageQuery } from "../lib/query/page-query";
 import { useRevokeShare } from "../lib/query/share-mutations";
 import { orgSharesQuery } from "../lib/query/shares";
@@ -39,10 +40,10 @@ export function SharesTable({ orgId, scope }: { orgId: string; scope: "mine" | "
   const t = useTranslations("shares");
   const read = usePageQuery(orgSharesQuery(orgId, scope));
   const [revoking, setRevoking] = useState<ShareView | null>(null);
+  const paged = useClientPaging(read.kind === "ready" ? read.data : []);
   if (read.kind === "notFound" || read.kind === "error") {
     return <ErrorFrame reset={read.kind === "error" ? read.retry : () => location.reload()} />;
   }
-  const rows = read.kind === "ready" ? read.data : [];
   const columns: Column<ShareView>[] = [
     { key: "file", header: t("list.file"), cell: (r) => r.name },
     ...(scope === "all"
@@ -110,7 +111,8 @@ export function SharesTable({ orgId, scope }: { orgId: string; scope: "mine" | "
       <DataTable<ShareView>
         label={scope === "all" ? t("list.title") : t("list.mineTitle")}
         columns={columns}
-        rows={rows}
+        rows={paged.rows}
+        paging={paged.paging}
         rowKey={(r) => r.id}
         rowLabel={(r) => r.name}
         state={read.kind === "ready" ? "ready" : "loading"}

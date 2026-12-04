@@ -409,7 +409,7 @@ describe("management pages on touch (Task 29)", () => {
     phone(false);
     resetNavigation("/settings/members");
     const calls = stubApi({
-      "GET /api/v1/orgs/o1/members": () => new Response("{}", { status: 500 }),
+      "GET /api/v1/orgs/o1/members/directory": () => new Response("{}", { status: 500 }),
     });
     renderFrame(shellOf(ME, pending), <MembersPage />);
     await act(async () => {});

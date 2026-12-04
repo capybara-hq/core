@@ -380,7 +380,7 @@ export interface DataTableColumn<T> {
   interactive?: boolean;
   compact?: "title" | "subtitle" | "meta" | "trailing" | "hidden";
 }
-export interface DataTableProps<T> extends ListMoreProps {
+export interface DataTableProps<T> {
   columns: DataTableColumn<T>[];
   rows: T[];
   rowKey(row: T): string;

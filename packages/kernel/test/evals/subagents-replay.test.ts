@@ -317,9 +317,9 @@ async function runEval(
     "eval run finished",
     100,
   );
-  const res = await owner({ method: "GET", url: `${runsUrl()}/${id}/results?limit=50` });
+  const res = await owner({ method: "GET", url: `${runsUrl()}/${id}/results?size=50` });
   expect(res.statusCode, res.body).toBe(200);
-  return { run, results: (res.json() as { results: EvalResultView[] }).results };
+  return { run, results: (res.json() as { items: EvalResultView[] }).items };
 }
 
 async function counts() {

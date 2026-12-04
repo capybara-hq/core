@@ -618,9 +618,9 @@ describe("phase C acceptance: superpowers subagent-driven-development", () => {
     expect(done.status).toBe("completed");
     const res = await admin({
       method: "GET",
-      url: `/api/v1/orgs/${orgId}/eval-runs/${runId}/results?limit=10`,
+      url: `/api/v1/orgs/${orgId}/eval-runs/${runId}/results?size=20`,
     });
-    const [r] = res.json().results as EvalResultView[];
+    const [r] = res.json().items as EvalResultView[];
     expect(r?.status, JSON.stringify(r?.error)).toBe("done");
     expect(r?.drift).toEqual([]);
     expect((r?.candidate as RunReplayResult | undefined)?.unmatched).toBe(0);

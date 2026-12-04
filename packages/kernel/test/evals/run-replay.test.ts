@@ -265,9 +265,9 @@ async function getRun(runId: string): Promise<EvalRunView> {
 }
 
 async function results(runId: string): Promise<EvalResultView[]> {
-  const res = await admin({ method: "GET", url: `${runsUrl()}/${runId}/results?limit=200` });
+  const res = await admin({ method: "GET", url: `${runsUrl()}/${runId}/results?size=100` });
   expect(res.statusCode, res.body).toBe(200);
-  return (res.json() as { results: EvalResultView[] }).results;
+  return (res.json() as { items: EvalResultView[] }).items;
 }
 
 const finished = (runId: string, timeoutMs = 30_000) =>

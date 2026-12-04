@@ -324,7 +324,7 @@ describe("the new conversation page (agent profile design §4)", () => {
     // the agent cards (40, ruling P4-15)
     await renderRouteWithCache("/agents", {
       [`GET ${ORG}/agents`]: () => json(200, plain),
-      [`GET ${ORG}/members`]: () => json(200, { members: [] }),
+      [`GET ${ORG}/members/directory`]: () => json(200, { members: [] }),
       [`GET ${ORG}/agent-templates`]: () => json(200, { templates: [] }),
       [`GET ${ORG}/components`]: () => json(200, { components: [] }),
     });

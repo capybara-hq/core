@@ -1,5 +1,6 @@
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
+import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
@@ -256,13 +257,117 @@ describe("组织 HTTP", () => {
     expect((await read()).settings.promptCache).toBeUndefined();
   });
 
+  it("GET /members pages by join time with a total and a search, only the org's members", async () => {
+    const ownerReq = await session("owner");
+    const id = await createOrg(ownerReq);
+    const other = await createOrg(ownerReq, "Other", "other");
+    // 22 more members, one joined per minute after the owner; the even ones at example.org
+    await sql`INSERT INTO capybara.accounts (id, display_name, email)
+      SELECT 'acc-' || lpad(i::text, 2, '0'), 'Person ' || i,
+        CASE WHEN i % 2 = 0 THEN 'p' || i || '@example.org' END
+      FROM generate_series(1, 22) i`.execute(raw);
+    await sql`INSERT INTO capybara.memberships (org_id, account_id, role, created_at)
+      SELECT ${id}, 'acc-' || lpad(i::text, 2, '0'), 'member', now() + i * interval '1 minute'
+      FROM generate_series(1, 22) i`.execute(raw);
+    await sql`INSERT INTO capybara.memberships (org_id, account_id, role)
+      VALUES (${other}, 'acc-01', 'member')`.execute(raw);
+    const url = `/api/v1/orgs/${id}/members`;
+    type Page = { items: { account: { id: string } }[]; total: number };
+    const ids = (p: Page) => p.items.map((m) => m.account.id);
+    const p1 = (await ownerReq({ method: "GET", url })).json() as Page & Record<string, unknown>;
+    expect(p1).toMatchObject({ page: 1, size: 20, total: 23, totalCapped: false });
+    expect(p1).not.toHaveProperty("asOf");
+    const joined = Array.from({ length: 22 }, (_, i) => `acc-${String(i + 1).padStart(2, "0")}`);
+    expect(ids(p1).slice(1)).toEqual(joined.slice(0, 19));
+    const p2 = (await ownerReq({ method: "GET", url: `${url}?page=2` })).json() as Page;
+    expect(ids(p2)).toEqual(joined.slice(19));
+    // q matches the display name or the email, case-insensitively, LIKE wildcards literally
+    const named = (await ownerReq({ method: "GET", url: `${url}?q=person%201` })).json() as Page;
+    expect(ids(named)).toEqual(["acc-01", ...joined.slice(9, 19)]);
+    const mail = (await ownerReq({ method: "GET", url: `${url}?q=EXAMPLE.ORG` })).json() as Page;
+    expect(mail.total).toBe(11);
+    expect(((await ownerReq({ method: "GET", url: `${url}?q=%25` })).json() as Page).total).toBe(0);
+    const otherList = (
+      await ownerReq({ method: "GET", url: `/api/v1/orgs/${other}/members` })
+    ).json() as Page;
+    expect(otherList.total).toBe(2);
+    // an empty or blank search is no search
+    for (const q of ["q=", "q=%20%20"]) {
+      const res = await ownerReq({ method: "GET", url: `${url}?${q}` });
+      expect(res.statusCode, q).toBe(200);
+      expect((res.json() as Page).total, q).toBe(23);
+    }
+    for (const q of ["size=10", "page=0", "page=501"]) {
+      expect((await ownerReq({ method: "GET", url: `${url}?${q}` })).statusCode, q).toBe(400);
+    }
+  });
+
+  it("GET /members/directory gives every member at once, compact, by join time, only the org's", async () => {
+    const ownerReq = await session("owner");
+    const id = await createOrg(ownerReq);
+    const other = await createOrg(ownerReq, "Other", "other");
+    // 120 more members (more than one page of the largest size), one joined per minute
+    await sql`INSERT INTO capybara.accounts (id, display_name, email)
+      SELECT 'acc-' || lpad(i::text, 3, '0'), 'Person ' || i, 'p' || i || '@example.org'
+      FROM generate_series(1, 120) i`.execute(raw);
+    await sql`INSERT INTO capybara.memberships (org_id, account_id, role, created_at)
+      SELECT ${id}, 'acc-' || lpad(i::text, 3, '0'), 'member', now() + i * interval '1 minute'
+      FROM generate_series(1, 120) i`.execute(raw);
+    await sql`INSERT INTO capybara.accounts (id, display_name) VALUES ('elsewhere', 'Elsewhere')`.execute(
+      raw,
+    );
+    await sql`INSERT INTO capybara.memberships (org_id, account_id, role)
+      VALUES (${other}, 'elsewhere', 'member')`.execute(raw);
+    // a removed member is gone from the directory as from the list
+    await sql`DELETE FROM capybara.memberships WHERE org_id = ${id} AND account_id = 'acc-120'`.execute(
+      raw,
+    );
+    const url = `/api/v1/orgs/${id}/members/directory`;
+    const res = await ownerReq({ method: "GET", url });
+    expect(res.statusCode, res.body).toBe(200);
+    const body = res.json() as { members: Record<string, unknown>[] };
+    expect(Object.keys(body)).toEqual(["members"]);
+    expect(body.members).toHaveLength(120);
+    expect(body.members[0]).toEqual({
+      accountId: owner.id,
+      displayName: "Owner",
+      email: null,
+      avatarUrl: null,
+      role: "owner",
+      anonymous: false,
+    });
+    expect(body.members[1]).toEqual({
+      accountId: "acc-001",
+      displayName: "Person 1",
+      email: "p1@example.org",
+      avatarUrl: null,
+      role: "member",
+      anonymous: false,
+    });
+    expect(body.members.map((m) => m.accountId).slice(1)).toEqual(
+      Array.from({ length: 119 }, (_, i) => `acc-${String(i + 1).padStart(3, "0")}`),
+    );
+    expect(body.members.some((m) => m.accountId === "elsewhere")).toBe(false);
+
+    // the list's rule: a member reads it, a guest gets 403, a non-member the org's 404
+    const { req: member } = await memberAs(id, "member", "mia");
+    expect((await member({ method: "GET", url })).statusCode).toBe(200);
+    const { req: guest } = await memberAs(id, "guest", "gus");
+    const refused = await guest({ method: "GET", url });
+    expect(refused.statusCode).toBe(403);
+    const outsider = await session("other");
+    const hidden = await outsider({ method: "GET", url });
+    expect(hidden.statusCode).toBe(404);
+    expect(errCode(hidden)).toBe("org.not_found");
+  });
+
   it("member 能看成员、不能改角色（403）；owner 能改", async () => {
     const ownerReq = await session("owner");
     const id = await createOrg(ownerReq);
     const { req, acc } = await memberAs(id, "member", "mia");
     const mem = await req({ method: "GET", url: `/api/v1/orgs/${id}/members` });
     expect(mem.statusCode).toBe(200);
-    expect((mem.json() as { members: unknown[] }).members.length).toBe(2);
+    expect((mem.json() as { items: unknown[]; total: number }).items.length).toBe(2);
     const patch = await req({
       method: "PATCH",
       url: `/api/v1/orgs/${id}/members/${acc.id}`,

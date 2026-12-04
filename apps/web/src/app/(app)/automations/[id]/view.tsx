@@ -49,6 +49,7 @@ import {
   type TaskRun,
   updateAutomation,
 } from "../../../../lib/automations";
+import { useClientPaging } from "../../../../lib/client-paging";
 import { roleAtLeast } from "../../../../lib/members";
 import { withNode } from "../../../../lib/node-slot";
 import type { PersonRef } from "../../../../lib/people";
@@ -394,6 +395,7 @@ function AutomationForm({
 function RunHistory({ runs }: { runs: TaskRun[] | null }) {
   const t = useTranslations("automations.runs");
   const router = useRouter();
+  const paged = useClientPaging(runs ?? []);
   const skipOrMissing = (r: TaskRun) => {
     if (r.skipReason !== null) return t(`skip.${r.skipReason}`);
     if (r.missingGrants.length > 0) return t("missing", { tools: r.missingGrants.join(", ") });
@@ -473,7 +475,8 @@ function RunHistory({ runs }: { runs: TaskRun[] | null }) {
       <DataTable<TaskRun>
         label={t("label")}
         columns={columns}
-        rows={runs ?? []}
+        rows={paged.rows}
+        paging={paged.paging}
         rowKey={(r) => r.id}
         state={runs === null ? "loading" : "ready"}
         empty={{ title: t("empty") }}

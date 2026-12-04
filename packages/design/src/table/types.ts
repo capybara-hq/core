@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import type { ListMoreProps } from "../display/list-end";
 import type { PaginationProps } from "../display/pagination";
 import type { MenuItem } from "../overlays/menus";
 
@@ -87,11 +86,11 @@ export type TablePaging = {
 };
 
 /**
- * A table read by cursor adds {@link ListMoreProps} (`onLoadMore`, `hasMore`, `loadingMore`,
- * `loadMoreError`): below 600 the next page is read as the rows' end comes into view (a skeleton
- * row, a failure with Retry, in the rows' box); from 600 up a Load more button under the table.
+ * A table that reads more than one page passes `paging` (Pagination from 600 up, infinite scroll
+ * below; table pagination spec §2.6); it never takes load-more (`ListMoreProps` stay on
+ * ObjectList, CardGrid and ItemList).
  */
-export type DataTableProps<T> = ListMoreProps & {
+export type DataTableProps<T> = {
   columns: Column<T>[];
   rows: T[];
   rowKey(row: T): string;
@@ -121,7 +120,7 @@ export type DataTableProps<T> = ListMoreProps & {
   pagination?: PaginationProps;
   /**
    * Pages read by page number ({@link TablePaging}): Pagination from 600 up, infinite scroll
-   * below. Never together with `onLoadMore` or `pagination` (an error in development).
+   * below. Never together with `pagination` (an error in development).
    */
   paging?: TablePaging;
   /** Row height step (spec §6.6): dense 28, default 32, roomy 44 (two lines or a thumbnail). */

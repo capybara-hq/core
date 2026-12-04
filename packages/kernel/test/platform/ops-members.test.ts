@@ -288,6 +288,7 @@ describe("orgs.invite through an admin's private agent", () => {
       items: { id: string; status: string }[];
     };
     expect(listed.items.find((i) => i.id === invitationId)).toMatchObject({ status: "pending" });
+    expect(listed).toMatchObject({ page: 1, size: 20, totalCapped: false });
     expect(JSON.stringify(listed)).not.toMatch(/token|cap_inv_/);
     await run("orgs.revoke-invitation", { invitationId }, ctxOf(env.bossId));
     const preview = await env.mem({ method: "GET", url: `/api/v1/invitations/${token}` });

@@ -2,6 +2,7 @@ import type { Span, StatusMark } from "@capybara-hq/design";
 import { apiFetch } from "./api";
 import type { SubagentEndStatus } from "./conversations";
 import { extensionLabel } from "./extension-label";
+import { type PagedArgs, pageQueryOf, type SnapshotPage } from "./paged-url";
 import type { PersonRef } from "./people";
 import { toolLabelOfKey, toolLabelText } from "./tool-label";
 import type { UsageCost } from "./usage-cost";
@@ -165,18 +166,28 @@ const query = (params: Record<string, string | number | undefined>) => {
   return s === "" ? "" : `?${s}`;
 };
 
-/**
- * The trajectory list page size. Lives here, not in the client view: a server page that imports a
- * value from a "use client" module gets a client reference, not the value.
- */
-export const TRAJECTORY_PAGE = 50;
+/** The trajectory list's filters as the address holds them (`""`: any). */
+export type TrajectoryFilters = { agentId: string; status: string };
+export const TRAJECTORY_BLANK: TrajectoryFilters = { agentId: "", status: "" };
 
-export const listTrajectories = (
-  orgId: string,
-  q: { agentId?: string; status?: RunStatus; before?: string; limit: number },
-) =>
-  apiFetch<{ items: TrajectoryListItem[]; next: string | null }>(
-    `${org(orgId)}/trajectories${query({ limit: q.limit, agentId: q.agentId, status: q.status, before: q.before })}`,
+/**
+ * A page of the trajectory list by number on a time snapshot (table pagination spec §2.3); an
+ * unknown status is no filter.
+ */
+export const listTrajectories = (orgId: string, args: PagedArgs<TrajectoryFilters>) =>
+  apiFetch<SnapshotPage<TrajectoryListItem>>(
+    `${org(orgId)}/trajectories?${pageQueryOf(
+      {
+        ...args,
+        filters: {
+          ...args.filters,
+          status: (RUN_STATUSES as readonly string[]).includes(args.filters.status)
+            ? args.filters.status
+            : "",
+        },
+      },
+      { asOf: "time" },
+    )}`,
   );
 
 /** 按运行分页读轨迹：最新的 `limit` 次运行，或 `before` 之前的 `limit` 次。 */

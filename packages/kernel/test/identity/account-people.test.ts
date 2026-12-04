@@ -170,7 +170,7 @@ describe("account views carry avatarUrl and avatarSource", () => {
     const me = await get(admin, "/api/v1/me");
     expect(me.account).toMatchObject({ id: admin.id, avatarUrl: null, avatarSource: null });
     const list = await get(admin, "/api/v1/admin/accounts");
-    expect(list.accounts).toEqual([
+    expect(list.items).toEqual([
       expect.objectContaining({ id: admin.id, avatarUrl: null, avatarSource: null }),
     ]);
   });
@@ -182,7 +182,7 @@ describe("account views carry avatarUrl and avatarSource", () => {
     expect(me.account.avatarUrl).toMatch(AVATAR_URL);
     expect(me.account.avatarSource).toEqual({ kind: "identity", source: "lark:t1" });
     const list = await get(admin, "/api/v1/admin/accounts");
-    expect(list.accounts[0]).toMatchObject({
+    expect(list.items[0]).toMatchObject({
       avatarUrl: me.account.avatarUrl,
       avatarSource: { kind: "identity", source: "lark:t1" },
     });

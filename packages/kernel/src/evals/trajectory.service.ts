@@ -13,6 +13,16 @@ import { ApiError } from "../errors.js";
 import type { PersonRef } from "../identity/account-avatar.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import {
+  assertReadablePage,
+  cappedCount,
+  PAGED_NEWER_CAP,
+  PAGED_TOTAL_CAP,
+  type Paged,
+  pageOf,
+  pageOffset,
+  snapshotNow,
+} from "../infra/paging/paged-read.js";
 import { type OrgRole, roleAtLeast } from "../orgs/roles.js";
 import { buildTrajectory, type TrajectoryRun } from "./trajectory.js";
 
@@ -120,8 +130,17 @@ export class TrajectoryService {
   }
 
   /**
-   * 列出可查看的对话（admin 看全部，其余只看自己负责的 agent），按 (updated_at, id) 倒序；`kind` 缺省为 `chat`。
-   * `before` 是上一页的 `next`（对话 id）：从该对话当前的 (updated_at, id) 之后继续。
+   * One page of the conversations the account may view (an org admin all of them, anyone else
+   * those of the agents they own), last active first (`(updated_at, id)` descending), by page
+   * number on a snapshot (table pagination spec §2.3); `kind` defaults to `chat`.
+   *
+   * Conversations move up as they are used, so the snapshot is a point in time, not a row: `asOf`
+   * is the database time of the first read (ISO 8601 with microseconds), and a page lists only
+   * conversations last updated at or before it. A conversation used after the snapshot leaves the
+   * snapshot (it shifts later rows by one) and counts in `newer` until a new snapshot is read.
+   * Known caveat (accepted, as the audit log's): a write whose transaction started before the
+   * snapshot and commits after it may carry an `updated_at` at or before `asOf` and appear inside
+   * the snapshot.
    */
   async list(
     orgId: string,
@@ -129,23 +148,53 @@ export class TrajectoryService {
     q: {
       agentId?: string;
       kind?: "chat" | "eval";
-      /** 只列最近一次运行是该状态的对话（没有运行的对话不列）。 */
+      /** Only conversations whose latest run has this status (conversations without runs are not listed). */
       status?: RunStatus;
-      before?: string;
-      limit: number;
+      page: number;
+      size: number;
+      asOf?: string;
     },
-  ): Promise<{ items: TrajectoryListItem[]; next: string | null }> {
+  ): Promise<Paged<TrajectoryListItem>> {
+    assertReadablePage(q.page, q.size);
+    const asOf = q.asOf ?? (await snapshotNow(this.db.db));
+    const empty: Paged<TrajectoryListItem> = {
+      ...pageOf([], q, { count: 0, capped: false }),
+      asOf,
+      newer: 0,
+    };
     const role = await this.role(orgId, accountId);
-    if (!TrajectoryService.isMember(role)) return { items: [], next: null };
+    if (!TrajectoryService.isMember(role)) return empty;
     const admin = roleAtLeast(role, "admin");
-    // 评测对话只给组织管理员（Ruling S1-c）
-    if (q.kind === "eval" && !admin) return { items: [], next: null };
-    let query = this.db
+    // eval conversations are for org admins only (Ruling S1-c)
+    if (q.kind === "eval" && !admin) return empty;
+    // the count, the rows and `newer` share these joins (an agent without its current version
+    // row is in none of them)
+    let matching = this.db
       .selectFrom("conversations as c")
       .innerJoin("agents as a", "a.id", "c.agent_id")
       .innerJoin("agent_versions as v", (j) =>
         j.onRef("v.agent_id", "=", "a.id").onRef("v.version", "=", "a.current_version"),
       )
+      .where("c.org_id", "=", orgId)
+      .where("c.kind", "=", q.kind ?? "chat")
+      .where("a.org_id", "=", orgId)
+      .where("a.deleted_at", "is", null);
+    if (!admin) matching = matching.where("a.owner_account_id", "=", accountId);
+    if (q.agentId !== undefined) matching = matching.where("c.agent_id", "=", q.agentId);
+    if (q.status !== undefined) {
+      const status = q.status;
+      // the latest run as below (lastRun): the one with the largest created_at, then id
+      matching = matching.where(
+        (eb) =>
+          sql<boolean>`(
+            SELECT r.status FROM capybara.runs r WHERE r.conversation_id = ${eb.ref("c.id")}
+            ORDER BY r.created_at DESC, r.id DESC LIMIT 1
+          ) = ${status}`,
+      );
+    }
+    const snapshot = matching.where(sql<boolean>`c.updated_at <= ${asOf}::timestamptz`);
+    const counted = await cappedCount(this.db.db, snapshot, PAGED_TOTAL_CAP);
+    const rows = await snapshot
       .select([
         "c.id",
         "c.agent_id",
@@ -154,39 +203,12 @@ export class TrajectoryService {
         "c.updated_at",
         sql<string | null>`v.definition ->> 'name'`.as("agent_name"),
       ])
-      .where("c.org_id", "=", orgId)
-      .where("c.kind", "=", q.kind ?? "chat")
-      .where("a.org_id", "=", orgId)
-      .where("a.deleted_at", "is", null)
       .orderBy("c.updated_at", "desc")
       .orderBy("c.id", "desc")
-      .limit(q.limit + 1);
-    if (!admin) query = query.where("a.owner_account_id", "=", accountId);
-    if (q.agentId !== undefined) query = query.where("c.agent_id", "=", q.agentId);
-    if (q.status !== undefined) {
-      const status = q.status;
-      // 与下面取 lastRun 的排序一致：最近一次运行 = created_at、id 最大的一条
-      query = query.where(
-        (eb) =>
-          sql<boolean>`(
-            SELECT r.status FROM capybara.runs r WHERE r.conversation_id = ${eb.ref("c.id")}
-            ORDER BY r.created_at DESC, r.id DESC LIMIT 1
-          ) = ${status}`,
-      );
-    }
-    if (q.before !== undefined) {
-      const before = q.before;
-      query = query.where(
-        (eb) =>
-          sql<boolean>`(${eb.ref("c.updated_at")}, ${eb.ref("c.id")}) < (
-            SELECT x.updated_at, x.id FROM capybara.conversations x
-            WHERE x.id = ${before} AND x.org_id = ${orgId}
-          )`,
-      );
-    }
-    const rows = await query.execute();
-    const page = rows.slice(0, q.limit);
-    const ids = page.map((r) => r.id);
+      .offset(pageOffset(q.page, q.size))
+      .limit(q.size)
+      .execute();
+    const ids = rows.map((r) => r.id);
     const lastRuns =
       ids.length === 0
         ? []
@@ -200,7 +222,7 @@ export class TrajectoryService {
             .orderBy("id", "desc")
             .execute();
     const byConv = new Map(lastRuns.map((r) => [r.conversation_id, r]));
-    const items = page.map((r): TrajectoryListItem => {
+    const items = rows.map((r): TrajectoryListItem => {
       const run = byConv.get(r.id);
       return {
         conversationId: r.id,
@@ -220,8 +242,15 @@ export class TrajectoryService {
               },
       };
     });
-    const next = rows.length > q.limit ? (page.at(-1)?.id ?? null) : null;
-    return { items, next };
+    const newer =
+      q.asOf === undefined
+        ? { count: 0 }
+        : await cappedCount(
+            this.db.db,
+            matching.where(sql<boolean>`c.updated_at > ${asOf}::timestamptz`),
+            PAGED_NEWER_CAP,
+          );
+    return { ...pageOf(items, q, counted), asOf, newer: newer.count };
   }
 
   /**

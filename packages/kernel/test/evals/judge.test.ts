@@ -393,8 +393,8 @@ async function runToEnd(setId: string, body: Record<string, unknown>) {
   );
   const results = await waitFor(
     async () => {
-      const r = await admin({ method: "GET", url: `${runsUrl()}/${id}/results?limit=200` });
-      const rs = (r.json() as { results: EvalResultView[] }).results;
+      const r = await admin({ method: "GET", url: `${runsUrl()}/${id}/results?size=100` });
+      const rs = (r.json() as { items: EvalResultView[] }).items;
       return rs.every((x) => !["pending", "running"].includes(x.status)) ? rs : null;
     },
     20_000,
@@ -554,8 +554,8 @@ describe("评测运行里的评委", () => {
       20,
     );
     // 一结束就读：结论必须已经全部写入
-    const r = await admin({ method: "GET", url: `${runsUrl()}/${id}/results?limit=200` });
-    const rs = (r.json() as { results: EvalResultView[] }).results;
+    const r = await admin({ method: "GET", url: `${runsUrl()}/${id}/results?size=100` });
+    const rs = (r.json() as { items: EvalResultView[] }).items;
     expect(run.status).toBe("completed");
     expect(rs).toHaveLength(2);
     for (const x of rs) {

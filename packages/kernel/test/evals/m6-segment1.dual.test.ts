@@ -388,8 +388,8 @@ describe("M6 第一段双副本验收（轨迹、评测集、单步 / 整轮回�
       casesDone: 2,
       judge: true,
     });
-    const stepRes = await at("admin", 1, "GET", `${base}/eval-runs/${stepRun}/results?limit=200`);
-    const stepResults = (stepRes.json as { results: EvalResultView[] }).results;
+    const stepRes = await at("admin", 1, "GET", `${base}/eval-runs/${stepRun}/results?size=100`);
+    const stepResults = (stepRes.json as { items: EvalResultView[] }).items;
     expect(stepResults).toHaveLength(4);
     expect(stepResults.every((r) => r.status === "done")).toBe(true);
     // 全部评委都给出了结论（没有 pending / error）
@@ -470,7 +470,7 @@ describe("M6 第一段双副本验收（轨迹、评测集、单步 / 整轮回�
     const wholeResults = await waitFor(
       async () => {
         const r = await at("admin", live, "GET", `${base}/eval-runs/${wholeRun}/results`);
-        const rs = (r.json as { results: EvalResultView[] }).results;
+        const rs = (r.json as { items: EvalResultView[] }).items;
         return rs.length === 2 && rs.every((x) => !["pending", "running"].includes(x.status))
           ? rs
           : null;

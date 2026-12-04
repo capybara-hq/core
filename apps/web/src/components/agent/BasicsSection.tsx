@@ -472,21 +472,15 @@ function BasicsEdit() {
                 ) : (
                   orgMembers.map((m) => (
                     <Checkbox
-                      key={m.account.id}
-                      label={
-                        <PersonName
-                          name={m.account.displayName}
-                          avatarUrl={m.account.avatarUrl}
-                          size={16}
-                        />
-                      }
-                      checked={b.memberIds.includes(m.account.id)}
+                      key={m.accountId}
+                      label={<PersonName name={m.displayName} avatarUrl={m.avatarUrl} size={16} />}
+                      checked={b.memberIds.includes(m.accountId)}
                       disabled={pending}
                       onChange={(on) =>
                         editBasic({
                           memberIds: on
-                            ? [...b.memberIds, m.account.id]
-                            : b.memberIds.filter((x) => x !== m.account.id),
+                            ? [...b.memberIds, m.accountId]
+                            : b.memberIds.filter((x) => x !== m.accountId),
                         })
                       }
                     />

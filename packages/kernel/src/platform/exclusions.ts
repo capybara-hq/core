@@ -661,6 +661,24 @@ export const PLATFORM_EXCLUSIONS: readonly {
     reason: "Creates an org and makes the caller its owner",
   },
   {
+    route: "GET /api/v1/orgs/:orgId/members/directory",
+    category: "internal",
+    reason:
+      "The web's whole member list for owner pickers and member names; orgs.members gives an agent the same members page by page",
+  },
+  {
+    route: "GET /api/v1/admin/orgs/directory",
+    category: "internal",
+    reason:
+      "The super admin console's whole org list for org filters, pickers and names; orgs.list gives an agent the same orgs page by page",
+  },
+  {
+    route: "GET /api/v1/orgs/:orgId/automations/next-runs",
+    category: "internal",
+    reason:
+      "The web calendar's whole task list reduced to status and next run for its empty state; automations.list gives an agent the same tasks page by page",
+  },
+  {
     route: "GET /api/v1/orgs",
     category: "internal",
     reason:

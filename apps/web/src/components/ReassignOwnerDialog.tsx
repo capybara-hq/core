@@ -49,7 +49,7 @@ export function ReassignOwnerDialog({
   const [picked, setPicked] = useState<string | null>(null);
   const members = (membersQ.data?.members ?? []).filter((m) => !m.anonymous);
   const value =
-    picked ?? (members.some((m) => m.account.id === ownerAccountId) ? ownerAccountId : "");
+    picked ?? (members.some((m) => m.accountId === ownerAccountId) ? ownerAccountId : "");
   const error = reassign.error ? errorMessage(reassign.error) : null;
   return (
     <Dialog
@@ -88,11 +88,9 @@ export function ReassignOwnerDialog({
             options={[
               ...(value === "" ? [{ value: "", label: "—" }] : []),
               ...members.map((m) => ({
-                value: m.account.id,
-                label: m.account.email
-                  ? `${m.account.displayName} · ${m.account.email}`
-                  : m.account.displayName,
-                person: { avatarUrl: m.account.avatarUrl },
+                value: m.accountId,
+                label: m.email ? `${m.displayName} · ${m.email}` : m.displayName,
+                person: { avatarUrl: m.avatarUrl },
               })),
             ]}
           />

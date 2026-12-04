@@ -218,13 +218,19 @@ describe("extension tool organization policies over HTTP", () => {
         unattended_policy: "deny",
       })
       .execute();
-    const response = await owner({
-      method: "GET",
-      url: `${securityUrl()}?cursor=plugin__tools-probe__second&limit=10`,
-    });
-    expect(response.statusCode, response.body).toBe(200);
-    const current = response.json() as { revision: string; tools: object[] };
-    expect(current.tools).toContainEqual({
+    // every page of the tool list, by tool key
+    type SecurityPage = { revision: string; items: object[]; total: number };
+    const pages: SecurityPage[] = [];
+    for (let page = 1; pages.length === 0 || (page - 1) * 100 < (pages[0]?.total ?? 0); page++) {
+      const response = await owner({
+        method: "GET",
+        url: `${securityUrl()}?page=${page}&size=100`,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      pages.push(response.json() as SecurityPage);
+    }
+    const current = { revision: pages[0]?.revision ?? "" };
+    expect(pages.flatMap((p) => p.items)).toContainEqual({
       toolKey: key,
       source: "unavailable",
       policy: "allow",

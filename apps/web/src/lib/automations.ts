@@ -1,6 +1,7 @@
 import type { Effort } from "./agents";
 import { apiFetch } from "./api";
 import type { ModelRef } from "./conversations";
+import { type NoFilters, type Page, type PagedArgs, pageQueryOf } from "./paged-url";
 
 /**
  * The kernel's automations API (`packages/kernel/src/automations/automations.controller.ts`,
@@ -300,13 +301,41 @@ const base = (orgId: string) => `/api/v1/orgs/${enc(orgId)}/automations`;
 const one = (orgId: string, id: string) => `${base(orgId)}/${enc(id)}`;
 const post = (body: unknown): RequestInit => ({ method: "POST", body: JSON.stringify(body) });
 
-/** My tasks; `all`: every task of the org (org admins). */
-export const listAutomations = (orgId: string, all = false) =>
-  apiFetch<{ items: AutomationListItem[] }>(`${base(orgId)}${all ? "?all=true" : ""}`);
+/** A page of my tasks by number; `all`: every task of the org (org admins). No snapshot. */
+export const listAutomations = (orgId: string, all: boolean, args: PagedArgs<NoFilters>) =>
+  apiFetch<Page<AutomationListItem>>(
+    `${base(orgId)}?${all ? "all=true&" : ""}${pageQueryOf(args)}`,
+  );
 
-/** My tasks that post into a conversation (its side panel). */
-export const listConversationAutomations = (orgId: string, conversationId: string) =>
-  apiFetch<{ items: AutomationListItem[] }>(`${base(orgId)}?conversationId=${enc(conversationId)}`);
+/**
+ * A task as the calendar's empty state reads it (`GET …/automations/next-runs`): whether it is
+ * active and when it fires next.
+ */
+export type AutomationNextRun = Pick<Automation, "id" | "status" | "nextRunAt">;
+
+/**
+ * Every one of my tasks (`all`: the org's, org admins) at once, compact, newest first: the
+ * calendar's empty state ("all paused", the next run). The task tables page instead.
+ */
+export const listAutomationNextRuns = (orgId: string, all = false) =>
+  apiFetch<{ items: AutomationNextRun[] }>(`${base(orgId)}/next-runs${all ? "?all=true" : ""}`);
+
+/**
+ * My tasks that post into a conversation (its side panel): page 1 of the largest size, no whole
+ * read, as a member's tasks are capped (`automations.maxTasksPerMemberCap`, 100 by default).
+ */
+export async function listConversationAutomations(
+  orgId: string,
+  conversationId: string,
+): Promise<{ items: AutomationListItem[] }> {
+  const page = await apiFetch<Page<AutomationListItem>>(
+    `${base(orgId)}?conversationId=${enc(conversationId)}&page=1&size=${CONVERSATION_TASKS_SIZE}`,
+  );
+  return { items: page.items };
+}
+
+/** The page size of {@link listConversationAutomations}: the largest the route offers. */
+const CONVERSATION_TASKS_SIZE = 100;
 
 /** The chats a `chat` task of mine can post into. */
 export const listChatTargets = (orgId: string) =>
@@ -510,8 +539,8 @@ export const getAutomationCalendar = (orgId: string, p: CalendarParams) => {
   return apiFetch<CalendarAnswer>(`${base(orgId)}/calendar?${q}`);
 };
 
-/** How many runs the task page lists. */
-export const RUNS_SHOWN = 20;
+/** How many runs the task page lists (the kernel's most, paged on the client). */
+export const RUNS_SHOWN = 200;
 
 // ---- schedule presets (spec §5: the UI offers presets that write cron) ----
 

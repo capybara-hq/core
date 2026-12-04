@@ -22,6 +22,7 @@ import { useState } from "react";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { FormError } from "../../../../components/form-error";
 import { NoAccess } from "../../../../components/NoAccess";
+import { usePagedCount } from "../../../../components/paged-table";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useRouter } from "../../../../i18n/navigation";
 import {
@@ -34,10 +35,11 @@ import {
   requestAccountErasure,
   updateAdminAccount,
 } from "../../../../lib/admin";
+import type { NoFilters, PagedUrl } from "../../../../lib/paged-url";
 import { accountErasureQuery, adminAccountsQuery } from "../../../../lib/query/admin";
 import { keys } from "../../../../lib/query/keys";
 import { useAppMutation } from "../../../../lib/query/mutation";
-import { usePageQuery } from "../../../../lib/query/page-query";
+import { type PagedQuery, usePagedQuery } from "../../../../lib/query/paged";
 import { useAdmin } from "../../../../lib/query/workspace";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 import NotFound from "../../not-found";
@@ -45,8 +47,10 @@ import NotFound from "../../not-found";
 /**
  * `/admin/accounts`：部署上的全部账号（超级管理员，ListPage）。新建账号；停用 / 启用；
  * 授予或撤销「超级管理员」。改动前一律二次确认（撤销最后一个超级管理员由内核拒绝，错误显示在确认框里）。
- * The first page comes from the query cache (the layout prefetched it on a first load); "Load
- * more" reads later pages through the cache; a change writes the answered account into them.
+ * Read page by page, newest first (table pagination spec §2.3, no snapshot: rows are edited in
+ * place): Pagination from 600, the rows' end below; the page and size live in the address
+ * (`?page=&size=`; `initial` is what the server props read) and the layout prefetched that page
+ * on a first load. A change writes the answered account into every cached page.
  */
 /** 待确认的改动。 */
 type Pending = { account: AdminAccount; action: "grant" | "revoke" | "disable" | "enable" };
@@ -59,23 +63,24 @@ const PATCH: Record<Pending["action"], AccountPatch> = {
 };
 
 type ErasureSelection = { eraseAccount?: string; receipt?: string };
+type Props = ErasureSelection & { initial: PagedUrl<NoFilters> };
 
-export default function AdminAccountsView(props: ErasureSelection) {
+export default function AdminAccountsView(props: Props) {
   const gate = useAdmin();
   if (gate.kind === "pending") return null;
   if (gate.kind === "noAccess") return <NoAccess need={gate.need} />;
   return <AdminAccounts {...props} />;
 }
 
-function AdminAccounts(props: ErasureSelection) {
+function AdminAccounts(props: Props) {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
   const t = useTranslations("admin.accounts");
-  const read = usePageQuery(adminAccountsQuery());
+  const p = usePagedQuery(adminAccountsQuery, props.initial);
   const header = { path: [...scope, pw("accounts")], title: t("title") };
-  if (read.kind === "notFound") return <NotFound />;
-  if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
-  if (read.kind === "loading") {
+  if (p.state === "notFound") return <NotFound />;
+  if (p.state === "error") return <ErrorFrame reset={p.retry} />;
+  if (p.state === "loading" || p.answer === undefined) {
     return (
       <ListPage
         // The "new account" button's slot (it opens a dialog onto the loaded list).
@@ -84,7 +89,7 @@ function AdminAccounts(props: ErasureSelection) {
       />
     );
   }
-  return <Accounts header={header} first={read.data} {...props} />;
+  return <Accounts header={header} p={p} answer={p.answer} {...props} />;
 }
 
 type T = ReturnType<typeof useTranslations<"admin.accounts">>;
@@ -114,72 +119,73 @@ const accountColumns = (t: T): Column<AdminAccount>[] => [
   },
 ];
 
+/**
+ * The address with one param set or removed, the paging and other params kept (read in an event
+ * handler, never during render: web-ssr-location).
+ */
+function hrefWith(changes: Record<string, string | null>): string {
+  const q = new URLSearchParams(window.location.search);
+  for (const [name, value] of Object.entries(changes)) {
+    if (value === null) q.delete(name);
+    else q.set(name, value);
+  }
+  const s = q.toString();
+  return s === "" ? "/admin/accounts" : `/admin/accounts?${s}`;
+}
+
 function Accounts({
   header,
-  first,
+  p,
+  answer,
   eraseAccount,
   receipt,
-}: ErasureSelection & {
+}: Props & {
   header: { path: { label: string; href?: string }[]; title: string };
-  first: AdminAccountsPage;
+  p: PagedQuery<AdminAccount, NoFilters, AdminAccountsPage>;
+  answer: AdminAccountsPage;
 }) {
   const t = useTranslations("admin.accounts");
   const router = useRouter();
   const errorMessage = useErrorMessage();
   const qc = useQueryClient();
-  // Later pages belong to the first page they continue (a newer first page starts over).
-  const [more, setMore] = useState<{ source: AdminAccountsPage; pages: AdminAccountsPage[] }>({
-    source: first,
-    pages: [],
-  });
-  const pages = more.source === first ? more.pages : [];
-  const rows = [...first.accounts, ...pages.flatMap((p) => p.accounts)];
-  const next = pages.length > 0 ? (pages[pages.length - 1] as AdminAccountsPage).next : first.next;
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [moreError, setMoreError] = useState<string | null>(null);
+  const countOf = usePagedCount();
+  const rows = p.rows;
+  const erasureEnabled = answer.erasureEnabled === true;
+  // Every account is shown: page 1 holds them all
+  const whole = p.paging.page === 1 && answer.total <= rows.length;
   const [pending, setPending] = useState<Pending | null>(null);
   const [creating, setCreating] = useState(false);
-  const firstKey = adminAccountsQuery().queryKey;
 
-  const loadMore = () => {
-    if (next === null || loadingMore) return;
-    setLoadingMore(true);
-    setMoreError(null);
-    qc.fetchQuery(adminAccountsQuery(next))
-      .then((page) => setMore({ source: first, pages: [...pages, page] }))
-      .catch((e: unknown) => setMoreError(errorMessage(e)))
-      .finally(() => setLoadingMore(false));
-  };
-
-  // The answer is the account as it is now: it replaces that row in the cached first page and in
-  // the later pages read so far.
+  // The answer is the account as it is now: it replaces that row in every cached page.
   const replace = (a: AdminAccount) => {
-    const swap = (p: AdminAccountsPage) => ({
-      ...p,
-      accounts: p.accounts.map((r) => (r.id === a.id ? a : r)),
-    });
-    const nextFirst = swap(first);
-    qc.setQueryData<AdminAccountsPage>(firstKey, nextFirst);
-    setMore({ source: nextFirst, pages: pages.map(swap) });
+    qc.setQueriesData<AdminAccountsPage>(
+      { queryKey: keys.deployment().adminAccountsAll() },
+      (page) =>
+        page === undefined
+          ? page
+          : { ...page, items: page.items.map((r) => (r.id === a.id ? a : r)) },
+    );
   };
 
-  const eraseTarget = first.erasureEnabled && rows.find((a) => a.id === eraseAccount);
-  const closeErasure = () => router.replace("/admin/accounts");
+  const eraseTarget = erasureEnabled && rows.find((a) => a.id === eraseAccount);
+  const closeErasure = () => router.replace(hrefWith({ eraseAccount: null, erasure: null }));
   const erase = useAppMutation({
     fn: requestAccountErasure,
     invalidates: () => [keys.deployment().adminAccountsAll(), keys.deployment().platformAuditAll()],
     onSuccess: (result) => {
       qc.setQueryData(accountErasureQuery(result.id).queryKey, result);
-      router.replace(`/admin/accounts?erasure=${encodeURIComponent(result.id)}`);
+      router.replace(hrefWith({ eraseAccount: null, erasure: result.id }));
     },
   });
+  const hasNext = p.paging.hasNext === true;
   const columns = accountColumns(t);
+  const count = countOf(answer);
   return (
     <ListPage
       header={{
         path: header.path,
         title: header.title,
-        count: String(rows.length) + (next === null ? "" : "+"),
+        ...(count !== undefined ? { count } : {}),
         actions: [{ label: t("new"), variant: "primary", onSelect: () => setCreating(true) }],
       }}
     >
@@ -191,13 +197,13 @@ function Accounts({
         state="ready"
         empty={{ title: t("empty") }}
         isDisabled={(a) => a.status === "disabled"}
+        paging={p.paging}
         rowMenu={(a) => {
           // The kernel refuses to revoke or disable the last active super admin
-          // (account.last_super_admin): with the whole list loaded the page knows it and
-          // offers neither, so the row has no menu; a partial list leaves it to the kernel.
+          // (account.last_super_admin): with every account shown the page knows it and offers
+          // neither, so the row has no menu; one page of many leaves it to the kernel.
           const activeAdmins = rows.filter((r) => r.isSuperAdmin && r.status === "active");
-          const last =
-            next === null && a.isSuperAdmin && a.status === "active" && activeAdmins.length <= 1;
+          const last = whole && a.isSuperAdmin && a.status === "active" && activeAdmins.length <= 1;
           if (last) return [];
           return [
             a.isSuperAdmin
@@ -219,24 +225,20 @@ function Accounts({
                   label: t("menu.enable"),
                   onSelect: () => setPending({ account: a, action: "enable" }),
                 },
-            ...(first.erasureEnabled
+            ...(erasureEnabled
               ? [
                   {
                     label: t("erasure.action"),
                     danger: true,
                     onSelect: () => {
                       erase.reset();
-                      router.push(`/admin/accounts?eraseAccount=${encodeURIComponent(a.id)}`);
+                      router.push(hrefWith({ eraseAccount: a.id, erasure: null }));
                     },
                   },
                 ]
               : []),
           ];
         }}
-        onLoadMore={loadMore}
-        hasMore={next !== null}
-        loadingMore={loadingMore}
-        loadMoreError={moreError}
       />
       {receipt ? (
         <ErasureStatus id={receipt} onClose={closeErasure} />
@@ -281,8 +283,11 @@ function Accounts({
               <Button variant="ghost" onClick={closeErasure}>
                 {t("erasure.close")}
               </Button>
-              {first.erasureEnabled && next !== null && (
-                <Button loading={loadingMore} onClick={loadMore}>
+              {erasureEnabled && hasNext && (
+                <Button
+                  loading={p.paging.loading === true}
+                  onClick={() => p.paging.onPage(p.paging.page + 1)}
+                >
                   {t("erasure.find")}
                 </Button>
               )}
@@ -290,15 +295,9 @@ function Accounts({
           }
         >
           <Text variant="prose">
-            {t(
-              !first.erasureEnabled
-                ? "erasure.off"
-                : next !== null
-                  ? "erasure.nextPage"
-                  : "erasure.missing",
-            )}
+            {t(!erasureEnabled ? "erasure.off" : hasNext ? "erasure.nextPage" : "erasure.missing")}
           </Text>
-          {moreError && <FormError message={moreError} />}
+          {p.paging.error && <FormError message={p.paging.error.message ?? ""} />}
         </Dialog>
       ) : null}
       {pending !== null && (
@@ -315,11 +314,9 @@ function Accounts({
       {creating && (
         <CreateDialog
           onClose={() => setCreating(false)}
-          onCreated={(a) => {
-            // The answer is the new account: it joins the cached first page.
-            const nextFirst = { ...first, accounts: [...first.accounts, a] };
-            qc.setQueryData<AdminAccountsPage>(firstKey, nextFirst);
-            setMore({ source: nextFirst, pages });
+          onCreated={() => {
+            // The new account is the newest: every page moves, so they are read again.
+            void qc.invalidateQueries({ queryKey: keys.deployment().adminAccountsAll() });
             setCreating(false);
           }}
         />

@@ -281,18 +281,14 @@ export function CreateFromTemplateDialog({
                     .filter((m) => !m.anonymous)
                     .map((m) => (
                       <Checkbox
-                        key={m.account.id}
+                        key={m.accountId}
                         label={
-                          <PersonName
-                            name={m.account.displayName}
-                            avatarUrl={m.account.avatarUrl}
-                            size={16}
-                          />
+                          <PersonName name={m.displayName} avatarUrl={m.avatarUrl} size={16} />
                         }
-                        checked={memberIds.includes(m.account.id)}
+                        checked={memberIds.includes(m.accountId)}
                         onChange={(on) =>
                           setMemberIds((cur) =>
-                            on ? [...cur, m.account.id] : cur.filter((x) => x !== m.account.id),
+                            on ? [...cur, m.accountId] : cur.filter((x) => x !== m.accountId),
                           )
                         }
                       />

@@ -24,9 +24,11 @@ const meAs = (role: OrgRole): Me => ({
   memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role }],
 });
 const member = (id: string, role: OrgRole) => ({
-  account: { id, displayName: id, email: null },
+  accountId: id,
+  displayName: id,
+  email: null,
+  avatarUrl: null,
   role,
-  joinedAt: "2026-10-01T00:00:00Z",
   anonymous: false,
 });
 
@@ -42,7 +44,7 @@ afterEach(() => {
 describe("退出组织", () => {
   const api = (members: unknown[] = []) =>
     stubApi({
-      [`GET ${O}/members`]: () => json(200, { members }),
+      [`GET ${O}/members/directory`]: () => json(200, { members }),
       [`POST ${O}/leave`]: () => noContent(),
       "PUT /api/v1/me/current-org": () => noContent(),
       "POST /api/v1/auth/logout": () => noContent(),
@@ -124,7 +126,8 @@ describe("退出组织", () => {
 
   it("a failed owner count shows the error, not a bare confirm button", async () => {
     stubApi({
-      [`GET ${O}/members`]: () => json(500, { error: { code: "internal", message: "boom" } }),
+      [`GET ${O}/members/directory`]: () =>
+        json(500, { error: { code: "internal", message: "boom" } }),
     });
     renderFrame(shellOf(meAs("owner")));
     const dialog = await openLeave();

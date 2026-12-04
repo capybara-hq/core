@@ -3,8 +3,17 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import { SEARCH_DEBOUNCE_MS } from "../src/components/paged-table";
 import type { Me } from "../src/lib/session";
-import { bodyOf, json, lastStubRoutes, noContent, stubApi } from "./support/api";
+import {
+  bodyOf,
+  type Call,
+  json,
+  kernelPage,
+  lastStubRoutes,
+  noContent,
+  stubApi,
+} from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { personAvatarSrc, personInitial } from "./support/person";
 import { renderRouteWithCache } from "./support/query";
@@ -91,8 +100,8 @@ describe("成员页（SettingsPage）", () => {
     async (locale) => {
       const m = msgs[locale].members;
       stubApi({
-        [`GET ${BASE}/members`]: () => json(200, { members: MEMBERS }),
-        [`GET ${BASE}/invitations`]: () => json(200, { invitations: [] }),
+        [`GET ${BASE}/members`]: () => json(200, kernelPage(MEMBERS)),
+        [`GET ${BASE}/invitations`]: () => json(200, kernelPage([])),
       });
       const { container } = await renderRouteWithCache("/settings/members", lastStubRoutes(), {
         locale,
@@ -122,8 +131,8 @@ describe("成员页（SettingsPage）", () => {
 
   it("each member row leads with the avatar image, or the initial without one", async () => {
     stubApi({
-      [`GET ${BASE}/members`]: () => json(200, { members: MEMBERS }),
-      [`GET ${BASE}/invitations`]: () => json(200, { invitations: [] }),
+      [`GET ${BASE}/members`]: () => json(200, kernelPage(MEMBERS)),
+      [`GET ${BASE}/invitations`]: () => json(200, kernelPage([])),
     });
     await renderRouteWithCache("/settings/members", lastStubRoutes(), { me: asRole("admin") });
     await screen.findByText("Bob");
@@ -136,8 +145,8 @@ describe("成员页（SettingsPage）", () => {
     const m = en.members;
     let members = MEMBERS;
     const calls = stubApi({
-      [`GET ${BASE}/members`]: () => json(200, { members }),
-      [`GET ${BASE}/invitations`]: () => json(200, { invitations: [] }),
+      [`GET ${BASE}/members`]: () => json(200, kernelPage(members)),
+      [`GET ${BASE}/invitations`]: () => json(200, kernelPage([])),
       [`PATCH ${BASE}/members/a2`]: (c) => {
         members = MEMBERS.map((x) => (x.account.id === "a2" ? { ...x, role: "guest" } : x));
         return json(200, { accountId: "a2", ...(bodyOf(c) as object) });
@@ -160,7 +169,7 @@ describe("成员页（SettingsPage）", () => {
     expect(select.value).toBe("guest");
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       `PATCH ${BASE}/members/a2`,
-      `GET ${BASE}/members`,
+      `GET ${BASE}/members?page=1&size=20`,
     ]);
   });
 
@@ -172,10 +181,11 @@ describe("成员页（SettingsPage）", () => {
     };
     stubApi({
       [`GET ${BASE}/members`]: () =>
-        json(200, {
-          members: MEMBERS.map((x) => (x.account.id === "a2" ? { ...x, role: "admin" } : x)),
-        }),
-      [`GET ${BASE}/invitations`]: () => json(200, { invitations: [] }),
+        json(
+          200,
+          kernelPage(MEMBERS.map((x) => (x.account.id === "a2" ? { ...x, role: "admin" } : x))),
+        ),
+      [`GET ${BASE}/invitations`]: () => json(200, kernelPage([])),
     });
     await renderRouteWithCache("/settings/members", lastStubRoutes(), { me: admin });
     await screen.findByText("IM visitor");
@@ -202,8 +212,8 @@ describe("成员页（SettingsPage）", () => {
     const m = msgs[locale].members;
     let members = MEMBERS;
     const calls = stubApi({
-      [`GET ${BASE}/members`]: () => json(200, { members }),
-      [`GET ${BASE}/invitations`]: () => json(200, { invitations: [] }),
+      [`GET ${BASE}/members`]: () => json(200, kernelPage(members)),
+      [`GET ${BASE}/invitations`]: () => json(200, kernelPage([])),
       [`DELETE ${BASE}/members/a2`]: () => {
         members = MEMBERS.filter((x) => x.account.id !== "a2");
         return noContent();
@@ -228,8 +238,8 @@ describe("成员页（SettingsPage）", () => {
     const m = en.members;
     let members = MEMBERS;
     const calls = stubApi({
-      [`GET ${BASE}/members`]: () => json(200, { members }),
-      [`GET ${BASE}/invitations`]: () => json(200, { invitations: [] }),
+      [`GET ${BASE}/members`]: () => json(200, kernelPage(members)),
+      [`GET ${BASE}/invitations`]: () => json(200, kernelPage([])),
       [`POST ${BASE}/transfer`]: () => {
         members = MEMBERS.map((x) =>
           x.account.id === "a2"
@@ -273,8 +283,8 @@ describe("成员页（SettingsPage）", () => {
       release = r;
     });
     const page = {
-      [`GET ${BASE}/members`]: () => json(200, { members }),
-      [`GET ${BASE}/invitations`]: () => json(200, { invitations: [] }),
+      [`GET ${BASE}/members`]: () => json(200, kernelPage(members)),
+      [`GET ${BASE}/invitations`]: () => json(200, kernelPage([])),
     };
     const calls = stubApi({
       ...page,
@@ -317,7 +327,7 @@ describe("成员页（SettingsPage）", () => {
     await expectOnlyBudget(rowOf("Bob"), "en");
     // the transfer invalidated the members and the session
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual(
-      expect.arrayContaining([`GET ${BASE}/members`, "GET /api/v1/me"]),
+      expect.arrayContaining([`GET ${BASE}/members?page=1&size=20`, "GET /api/v1/me"]),
     );
     release();
   });
@@ -325,7 +335,7 @@ describe("成员页（SettingsPage）", () => {
   it("普通成员：只读角色，没有邀请按钮、行菜单，也不请求邀请列表", async () => {
     const m = en.members;
     const calls = stubApi({
-      [`GET ${BASE}/members`]: () => json(200, { members: MEMBERS }),
+      [`GET ${BASE}/members`]: () => json(200, kernelPage(MEMBERS)),
     });
     await renderRouteWithCache("/settings/members", lastStubRoutes(), { me: asRole("member") });
     await screen.findByText("Bob");
@@ -342,8 +352,8 @@ describe("成员页（SettingsPage）", () => {
       const m = msgs[locale].members;
       let invitations: unknown[] = [];
       const calls = stubApi({
-        [`GET ${BASE}/members`]: () => json(200, { members: MEMBERS }),
-        [`GET ${BASE}/invitations`]: () => json(200, { invitations }),
+        [`GET ${BASE}/members`]: () => json(200, kernelPage(MEMBERS)),
+        [`GET ${BASE}/invitations`]: () => json(200, kernelPage(invitations)),
         [`POST ${BASE}/invitations`]: (c) => {
           const body = bodyOf(c) as { role: string };
           invitations = [{ ...PENDING, role: body.role }];
@@ -421,8 +431,8 @@ it("loads a private budget only on opening its editor and clears the individual 
     },
   };
   const calls = stubApi({
-    [`GET ${BASE}/members`]: () => json(200, { members: MEMBERS }),
-    [`GET ${BASE}/invitations`]: () => json(200, { invitations: [] }),
+    [`GET ${BASE}/members`]: () => json(200, kernelPage(MEMBERS)),
+    [`GET ${BASE}/invitations`]: () => json(200, kernelPage([])),
     [`GET ${path}`]: () => json(200, response),
     [`PATCH ${path}`]: () => json(200, { budget: null, effective: {} }),
   });
@@ -438,4 +448,115 @@ it("loads a private budget only on opening its editor and clears the individual 
   await user.clear(dialog.getByRole("textbox", { name: "Member budget · Token limit" }));
   await user.click(dialog.getByRole("button", { name: en.modelBudgets.save }));
   expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({ budget: null });
+});
+
+describe("members page: server paging (table pagination spec §2.3, §2.5)", () => {
+  const MANY = Array.from({ length: 45 }, (_, i) => ({
+    account: { id: `m${i + 1}`, displayName: `Member ${i + 1}`, email: null, avatarUrl: null },
+    role: i === 0 ? "owner" : "member",
+    joinedAt: "2026-10-01T00:00:00.000Z",
+    anonymous: false,
+  }));
+  const INVITES = Array.from({ length: 25 }, (_, i) => ({ ...PENDING, id: `i${i + 1}` }));
+
+  /** A kernel route paged by number: the address's page and size, `q` matching the name. */
+  const paged =
+    <T extends object>(all: T[]) =>
+    (c: Call) => {
+      const u = new URL(c.url, "http://kernel");
+      const page = Number(u.searchParams.get("page") ?? 1);
+      const size = Number(u.searchParams.get("size") ?? 20);
+      const q = u.searchParams.get("q") ?? "";
+      const name = (r: T) =>
+        "account" in r ? (r.account as { displayName: string }).displayName : "";
+      const rows = all.filter((r) => q === "" || name(r).includes(q));
+      return json(200, {
+        items: rows.slice((page - 1) * size, page * size),
+        page,
+        size,
+        total: rows.length,
+        totalCapped: false,
+      });
+    };
+  const routes = () => ({
+    [`GET ${BASE}/members`]: paged(MANY),
+    [`GET ${BASE}/invitations`]: paged(INVITES),
+  });
+  const reads = (calls: Call[], path: string) =>
+    calls.filter((c) => c.url.startsWith(`${BASE}/${path}`)).map((c) => c.url.split("?")[1]);
+  /** Loads `/settings/members` with `search` in the address, as a document load. */
+  async function load(search: string) {
+    window.history.replaceState(null, "", `/settings/members${search}`);
+    const browser = stubApi(routes());
+    const view = await renderRouteWithCache(`/settings/members${search}`, lastStubRoutes(), {
+      locale: "en",
+    });
+    return { browser, ...view };
+  }
+  afterEach(() => window.history.replaceState(null, "", "/settings/members"));
+
+  it("the address's page and size are read on the server; the first paint makes no browser read", async () => {
+    const { browser, calls } = await load("?size=50&invitesPage=2");
+    // every member on page 1 at 50 rows
+    expect(await screen.findByText("Member 45")).toBeTruthy();
+    expect(screen.getByText("Member 21")).toBeTruthy();
+    expect(reads(calls, "members")).toEqual(["page=1&size=50"]);
+    expect(reads(calls, "invitations")).toEqual(["page=2&size=20"]);
+    const invites = screen.getByRole("table", { name: en.members.invitations.title });
+    // the header and the five invitations of page 2
+    expect(within(invites).getAllByRole("row")).toHaveLength(6);
+    await vi.waitFor(() => expect(browser).toEqual([]));
+  });
+
+  it("each table pages from its own place in the address: the members' pager leaves the invitations alone", async () => {
+    const { browser } = await load("?page=3&invitesPage=2");
+    expect(await screen.findByText("Member 41")).toBeTruthy();
+    expect(screen.queryByText("Member 40")).toBeNull();
+    const pagers = screen.getAllByRole("navigation", { name: "Pagination" });
+    expect(pagers.map((n) => n.textContent)).toEqual([
+      expect.stringContaining("page 3 / 3"),
+      expect.stringContaining("page 2 / 2"),
+    ]);
+    const user = userEvent.setup();
+    await user.click(within(pagers[0] as HTMLElement).getByRole("button", { name: "Previous" }));
+    expect(await screen.findByText("Member 21")).toBeTruthy();
+    expect(new URLSearchParams(window.location.search).get("page")).toBe("2");
+    expect(new URLSearchParams(window.location.search).get("invitesPage")).toBe("2");
+    expect(reads(browser, "members")).toContain("page=2&size=20");
+    expect(reads(browser, "invitations")).not.toContain("page=1&size=20");
+
+    const before = reads(browser, "members").length;
+    const invitesPager = screen.getAllByRole("navigation", {
+      name: "Pagination",
+    })[1] as HTMLElement;
+    await user.click(within(invitesPager).getByRole("button", { name: "Previous" }));
+    await vi.waitFor(() =>
+      expect(new URLSearchParams(window.location.search).get("invitesPage")).toBeNull(),
+    );
+    expect(reads(browser, "invitations")).toContain("page=1&size=20");
+    expect(new URLSearchParams(window.location.search).get("page")).toBe("2");
+    expect(reads(browser, "members")).toHaveLength(before);
+  });
+
+  it("the head's search reads page 1 of the matches on the server and leaves the page", async () => {
+    const { browser } = await load("?page=2");
+    expect(await screen.findByText("Member 21")).toBeTruthy();
+    // The search waits for typing to stop: fake timers run that wait, so load cannot outlast it
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await userEvent
+        .setup({ advanceTimers: vi.advanceTimersByTime })
+        .type(screen.getByRole("searchbox", { name: en.members.search }), "Member 4");
+      await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS);
+      // Member 41 is on page 3 unfiltered: it shows only once the search was read
+      expect(await screen.findByText("Member 41")).toBeTruthy();
+      await vi.waitFor(() => expect(screen.queryByText("Member 21")).toBeNull());
+      expect(reads(browser, "members").at(-1)).toBe("page=1&size=20&q=Member+4");
+      const address = new URLSearchParams(window.location.search);
+      expect(address.get("q")).toBe("Member 4");
+      expect(address.get("page")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

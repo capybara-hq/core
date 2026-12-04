@@ -251,9 +251,9 @@ describe("extension tools by conversation source", () => {
       async () => {
         const r = await owner({
           method: "GET",
-          url: `/api/v1/orgs/${orgId}/eval-runs/${runId}/results?limit=10`,
+          url: `/api/v1/orgs/${orgId}/eval-runs/${runId}/results?size=20`,
         });
-        const rs = (r.json() as { results: EvalResultView[] }).results;
+        const rs = (r.json() as { items: EvalResultView[] }).items;
         return rs.length > 0 && rs.every((x) => x.status !== "pending" && x.status !== "running")
           ? rs
           : null;

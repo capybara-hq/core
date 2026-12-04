@@ -17,7 +17,12 @@
     "themeLight": "Light",
     "themeDark": "Dark",
     "back": "Back",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "paging": {
+      "newer": "{count} new since this page was read",
+      "refresh": "Refresh",
+      "clearFilters": "Clear filters"
+    }
   },
   "login": {
     "title": "Sign in",
@@ -5129,9 +5134,9 @@
         "created": "Created account \"{name}\"."
       },
       "erasure": {
-        "find": "Load more accounts",
+        "find": "Next page",
         "off": "Account erasure is disabled on this deployment.",
-        "nextPage": "Load the next page to find the selected account.",
+        "nextPage": "The selected account is not on this page. Go to the next page to look further.",
         "missing": "The selected account no longer appears in the account list.",
         "close": "Close",
         "action": "Erase account",
@@ -5202,7 +5207,9 @@
         "placeholder": "Deployment default {value}",
         "unlimited": "No limit"
       },
-      "internalEndpoints": "Internal endpoints"
+      "internalEndpoints": "Internal endpoints",
+      "search": "Search by name or slug",
+      "noMatch": "No organizations match the search."
     },
     "settings": {
       "allowedProfiles": {
@@ -5633,7 +5640,9 @@
       "link": "Invitation link",
       "linkHelp": "The link is shown only once and works only once; send it to them over a trusted channel.",
       "done": "Done"
-    }
+    },
+    "search": "Search by name or email",
+    "noMatch": "No members match the search."
   },
   "invite": {
     "title": "Accept invitation",
@@ -7751,8 +7760,6 @@
     "unavailable": "Unavailable",
     "toolHelp": "Allow keeps other permission checks in force. Unattended runs also apply the stricter rule.",
     "empty": "No tools on this page",
-    "previous": "Previous",
-    "next": "Next",
     "profiles": "Permission profiles",
     "profileHelp": "Choose the profiles members can select. Request approval is always available.",
     "inherit": "Follow the platform",

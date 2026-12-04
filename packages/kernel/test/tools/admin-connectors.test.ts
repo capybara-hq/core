@@ -187,6 +187,7 @@ describe("AdminConnectors", () => {
     fx = { acme, beta, docs, mine, open, gone };
   });
 
+  const P1 = { page: 1, size: 20 } as const;
   const asSuperAdmin = <T>(call: () => T) =>
     asPlatform("test the super admin connector actions", call);
   const list = (query: Parameters<AdminConnectors["list"]>[0]) =>
@@ -213,7 +214,7 @@ describe("AdminConnectors", () => {
       .set({ created_by: outsider.id })
       .where("id", "=", fx.open)
       .execute();
-    const { connectors } = await list({ limit: 50 });
+    const { items: connectors } = await list(P1);
     const byId = Object.fromEntries(connectors.map((c) => [c.id, c]));
     expect(byId[fx.docs]?.createdByAvatarUrl).toEqual(
       expect.stringContaining(UPLOAD_AVATAR_URL(owner.id)),
@@ -227,7 +228,7 @@ describe("AdminConnectors", () => {
       .set({ created_by: null })
       .where("id", "=", fx.open)
       .execute();
-    const { connectors } = await list({ limit: 50 });
+    const { items: connectors } = await list(P1);
     expect(connectors.find((c) => c.id === fx.open)).toMatchObject({
       createdBy: null,
       createdByName: null,
@@ -237,10 +238,10 @@ describe("AdminConnectors", () => {
   });
 
   it("lists live connectors of every org with tool counts", async () => {
-    const { connectors, next } = await list({ limit: 50 });
-    expect(next).toBeNull();
+    const { items: connectors, total } = await list(P1);
+    expect(total).toBe(3);
     const ids = [fx.docs, fx.mine, fx.open].sort();
-    expect(connectors.map((c) => c.id)).toEqual(ids);
+    expect(connectors.map((c) => c.id).sort()).toEqual(ids);
     const byId = Object.fromEntries(connectors.map((c) => [c.id, c]));
     expect(byId[fx.docs]).toMatchObject({
       orgId: fx.acme,
@@ -286,8 +287,8 @@ describe("AdminConnectors", () => {
       .execute();
     await sql`UPDATE capybara.connectors SET platform_template_id = ${templateId}
       WHERE id = ${fx.docs}`.execute(raw);
-    const made = await list({ limit: 50 });
-    expect(made.connectors.find((c) => c.id === fx.docs)).toMatchObject({
+    const made = await list(P1);
+    expect(made.items.find((c) => c.id === fx.docs)).toMatchObject({
       platformTemplateId: templateId,
       templateName: "docs-kit",
     });
@@ -295,32 +296,40 @@ describe("AdminConnectors", () => {
 
     // connectors of a soft-deleted org are not listed
     await sql`UPDATE capybara.orgs SET deleted_at = now() WHERE id = ${fx.beta}`.execute(raw);
-    const after = await list({ limit: 50 });
-    expect(after.connectors.map((c) => c.id)).toEqual([fx.docs, fx.mine].sort());
+    const after = await list(P1);
+    expect(after.items.map((c) => c.id).sort()).toEqual([fx.docs, fx.mine].sort());
   });
 
-  it("filters by org, status and name; pages with next", async () => {
-    const byOrg = await list({ orgId: fx.acme, limit: 50 });
-    expect(byOrg.connectors.map((c) => c.id)).toEqual([fx.docs, fx.mine].sort());
+  it("filters by org, status and name; pages by number", async () => {
+    const byOrg = await list({ orgId: fx.acme, ...P1 });
+    expect(byOrg.items.map((c) => c.id).sort()).toEqual([fx.docs, fx.mine].sort());
 
     await setStatus(fx.mine, "disabled", { accountId: outsider.id });
-    const disabled = await list({ status: "disabled", limit: 50 });
-    expect(disabled.connectors.map((c) => c.id)).toEqual([fx.mine]);
-    const active = await list({ status: "active", limit: 50 });
-    expect(active.connectors.map((c) => c.id)).toEqual([fx.docs, fx.open].sort());
+    const disabled = await list({ status: "disabled", ...P1 });
+    expect(disabled.items.map((c) => c.id)).toEqual([fx.mine]);
+    const active = await list({ status: "active", ...P1 });
+    expect(active.items.map((c) => c.id).sort()).toEqual([fx.docs, fx.open].sort());
 
-    const named = await list({ q: "DOC", limit: 50 });
-    expect(named.connectors.map((c) => c.id)).toEqual([fx.docs]);
+    const named = await list({ q: "DOC", ...P1 });
+    expect(named.items.map((c) => c.id)).toEqual([fx.docs]);
     // LIKE wildcards in the search are matched literally
-    expect((await list({ q: "%", limit: 50 })).connectors).toEqual([]);
+    expect((await list({ q: "%", ...P1 })).items).toEqual([]);
 
-    const ids = [fx.docs, fx.mine, fx.open].sort();
-    const p1 = await list({ limit: 2 });
-    expect(p1.connectors.map((c) => c.id)).toEqual(ids.slice(0, 2));
-    expect(p1.next).toBe(ids[1]);
-    const p2 = await list({ limit: 2, after: p1.next ?? undefined });
-    expect(p2.connectors.map((c) => c.id)).toEqual(ids.slice(2));
-    expect(p2.next).toBeNull();
+    // newest first, by page number with a total
+    const p1 = await list(P1);
+    expect(p1).toMatchObject({ page: 1, size: 20, total: 3, totalCapped: false });
+    const created = await db
+      .selectFrom("connectors")
+      .select("id")
+      .where("id", "in", [fx.docs, fx.mine, fx.open])
+      .orderBy("created_at", "desc")
+      .orderBy("id", "desc")
+      .execute();
+    expect(p1.items.map((c) => c.id)).toEqual(created.map((c) => c.id));
+    expect(await list({ page: 2, size: 20 })).toMatchObject({ items: [], total: 3 });
+    await expect(list({ page: 101, size: 100 })).rejects.toMatchObject({
+      code: "validation_failed",
+    });
   });
 
   it("detail never contains a credential", async () => {
@@ -331,7 +340,7 @@ describe("AdminConnectors", () => {
       expect(text).not.toContain(MEMBER_SECRET);
       expect(detail).not.toHaveProperty("credential");
     }
-    const listed = JSON.stringify(await list({ limit: 50 }));
+    const listed = JSON.stringify(await list(P1));
     expect(listed).not.toContain(ORG_SECRET);
     expect(listed).not.toContain(MEMBER_SECRET);
   });

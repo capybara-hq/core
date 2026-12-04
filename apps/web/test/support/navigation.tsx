@@ -18,10 +18,30 @@ export const pathname = { current: "/" };
 
 export const usePathname = () => pathname.current;
 /**
- * The address's search params, read from the jsdom location (as Next's `useSearchParams` follows
- * `history.replaceState` and navigations): a test changes it with `window.history.replaceState`.
+ * The router's search params as Next 16 keeps them: they follow `history.replaceState` /
+ * `pushState` and Back, except a write whose state carries Next's own marker (`__NA` / `_N`),
+ * which Next leaves alone (so passing `window.history.state` through does not reach
+ * `useSearchParams`). A test changes the address with `window.history.replaceState(null, …)`.
  */
-export const useSearchParams = () => new URLSearchParams(window.location.search);
+const routerSearch = { current: window.location.search };
+type Patched = History["replaceState"] & { capRouterSync?: true };
+if (!(window.history.replaceState as Patched).capRouterSync) {
+  const follow =
+    (write: History["replaceState"]): Patched =>
+    (data, unused, url) => {
+      write(data, unused, url);
+      const marked = data as { __NA?: unknown; _N?: unknown } | null | undefined;
+      if (!(marked?.__NA || marked?._N)) routerSearch.current = window.location.search;
+    };
+  const replace = follow(window.history.replaceState.bind(window.history));
+  replace.capRouterSync = true;
+  window.history.replaceState = replace;
+  window.history.pushState = follow(window.history.pushState.bind(window.history));
+  window.addEventListener("popstate", () => {
+    routerSearch.current = window.location.search;
+  });
+}
+export const useSearchParams = () => new URLSearchParams(routerSearch.current);
 export const useRouter = () => router;
 export const redirect = vi.fn();
 export const getPathname = vi.fn();

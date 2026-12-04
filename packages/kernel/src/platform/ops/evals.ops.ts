@@ -15,6 +15,7 @@ import {
   EvalSetCreateBody,
   EvalSetParams,
   EvalSetPatchBody,
+  EvalSetRunsQuery,
 } from "../../evals/evals.schemas.js";
 import { EvalRunsService, type EvalRunView } from "../../evals/runs.service.js";
 import { type EvalCaseView, EvalSetsService, type EvalSetView } from "../../evals/sets.service.js";
@@ -630,22 +631,23 @@ export class EvalsOperations implements OnModuleInit {
       defineOperation({
         id: "evals.list-runs",
         description:
-          "List the runs of one eval set, newest first (org admins): id, mode, state and progress. Read one with evals.get-run. Pages by 50: pass the returned next as params.cursor.",
-        input: z.object({ setId: SetId, cursor: Cursor.optional() }).strict(),
-        example: { setId: "3b1f0c52-8d2a-4a57-9a43-6f1d2c9e7a10" },
+          "List the runs of one eval set, newest first (org admins): id, mode, state and progress. Read one with evals.get-run. Paged by page number: page (1-based) and size (20, 50 or 100); the answer has items, total (capped at 10000, totalCapped true above), asOf and newer. Pass the returned asOf with the next pages so they stay the same while new runs start; newer counts runs started after asOf.",
+        input: EvalSetRunsQuery.extend({ setId: SetId }).strict(),
+        example: { setId: "3b1f0c52-8d2a-4a57-9a43-6f1d2c9e7a10", page: 1, size: 20 },
         authz: { orgAction: "evals.manage" },
         mirrors: ["GET /api/v1/orgs/:orgId/eval-sets/:setId/runs"],
-        extras: ["cursor"],
         confirm: "read",
         errors: [
           { code: "eval.set_not_found", next: "Check the eval set id with evals.list-sets." },
         ],
-        run: async (input, ctx) =>
-          pageOf(
-            (await this.runs.listForSet(ctx.orgId, input.setId)).map(runRow),
-            startOf(input.cursor),
-            PAGE,
-          ),
+        run: async (input, ctx) => {
+          const page = await this.runs.listForSet(ctx.orgId, input.setId, {
+            page: input.page,
+            size: input.size,
+            ...(input.asOf !== undefined && { asOf: input.asOf }),
+          });
+          return { ...page, items: page.items.map(runRow) };
+        },
       }),
       defineOperation({
         id: "evals.get-run",
@@ -662,15 +664,24 @@ export class EvalsOperations implements OnModuleInit {
       defineOperation({
         id: "evals.list-results",
         description:
-          "List the results of one eval run without their content (org admins): state, judge verdict, your label, drift and error code per case step. Pages by 50: pass the returned next as params.after. Read one result's scalar fields with evals.get-result.",
-        input: EvalRunResultsQuery.pick({ after: true, limit: true })
-          .extend({ runId: RunId, limit: z.number().int().min(1).max(50).default(50) })
+          "List the results of one eval run without their content (org admins): state, judge verdict, your label, drift and error code per case step. Paged by page number: page (1-based) and size (20 or 50); the answer has items, page, size and total (capped at 10000, totalCapped true above). Read one result's scalar fields with evals.get-result.",
+        // model-visible: at most 50 rows a call (the route's tables also offer 100)
+        input: EvalRunResultsQuery.pick({ page: true, size: true })
+          .extend({
+            runId: RunId,
+            size: z.coerce
+              .number()
+              .int()
+              .refine((v) => v === 20 || v === 50, "size must be 20 or 50")
+              .default(20)
+              .describe("Rows per page: 20 or 50 (default 20)."),
+          })
           .strict(),
-        example: { runId: "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f", limit: 50 },
+        example: { runId: "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f", page: 1, size: 50 },
         authz: { orgAction: "evals.manage" },
         mirrors: ["GET /api/v1/orgs/:orgId/eval-runs/:runId/results"],
-        // the light view only; polling by `updatedSince` is the web's
-        omits: ["view", "updatedSince"],
+        // the light view only
+        omits: ["view"],
         confirm: "read",
         errors: [{ code: "eval.run_not_found", next: "Check the run id with evals.list-runs." }],
         run: async (input, ctx) => {
@@ -678,12 +689,13 @@ export class EvalsOperations implements OnModuleInit {
             ctx.orgId,
             ctx.actorAccountId,
             input.runId,
-            { limit: input.limit, ...(input.after !== undefined && { after: input.after }) },
+            { page: input.page, size: input.size },
             undefined,
             viaAgent("evals.list-results", ctx),
           );
           return {
-            items: out.results.map((r) => ({
+            ...out,
+            items: out.items.map((r) => ({
               id: r.id,
               name: r.step === null ? "whole run" : `step ${r.step}`,
               state: r.status,
@@ -692,7 +704,6 @@ export class EvalsOperations implements OnModuleInit {
               verdict: r.label ?? r.verdict,
               toolCallsMatch: r.toolCallsMatch,
             })),
-            next: out.next,
           };
         },
       }),

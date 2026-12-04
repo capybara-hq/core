@@ -44,7 +44,8 @@ import {
 } from "../../../../../components/plugin-contents/PluginContents";
 import { PlatformExtensionTab } from "../../../../../components/plugins/PlatformExtensionTab";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
-import { Link, useRouter } from "../../../../../i18n/navigation";
+import { Link, useRouter, useSearchParams } from "../../../../../i18n/navigation";
+import { ADMIN_ORG_BLANK, type AdminOrgRef } from "../../../../../lib/admin";
 import { ApiClientError } from "../../../../../lib/api";
 import {
   adminIconUrl,
@@ -62,9 +63,11 @@ import {
   setDisabled,
   shareGated,
 } from "../../../../../lib/catalog";
+import { useClientPaging } from "../../../../../lib/client-paging";
 import { COMPONENT_ROUTES, type PlatformComponent } from "../../../../../lib/components";
 import { extensionLabel, labelLocale } from "../../../../../lib/extension-label";
 import { lockWhileRunning } from "../../../../../lib/header-actions";
+import { pagedUrlOf } from "../../../../../lib/paged-url";
 import {
   ADMIN_PLUGIN_TABS,
   type AdminPluginTab,
@@ -75,6 +78,7 @@ import {
 import {
   adminExtensionQuery,
   adminExtensionsQuery,
+  adminOrgsPageQuery,
   adminOrgsQuery,
   catalogItemQuery,
   catalogItemsQuery,
@@ -86,6 +90,7 @@ import { retryOnMountOf } from "../../../../../lib/query/client";
 import { adminComponentsQuery } from "../../../../../lib/query/components";
 import { useAppMutation } from "../../../../../lib/query/mutation";
 import { usePageQuery } from "../../../../../lib/query/page-query";
+import { usePagedQuery } from "../../../../../lib/query/paged";
 import { useAdmin } from "../../../../../lib/query/workspace";
 import { useUrlTab } from "../../../../../lib/url-tab";
 import { useErrorMessage } from "../../../../../lib/use-error-message";
@@ -711,46 +716,77 @@ function ComponentsTab({
   return <PluginContents model={model} audience="platform" stage="detail" />;
 }
 
-/** 组织: who the scope gives the plugin to; the named orgs (or every org for 全部组织启用). */
+/**
+ * The Organizations tab: who the scope gives the plugin to. Scope "all": every org, read page by
+ * page (table pagination spec §2.3) under its own names in the address (`orgsPage`, `orgsSize`);
+ * scope "named": the named orgs, named from the org list and paged on the client.
+ */
 function OrgsTab({ item }: { item: CatalogItem }) {
   const t = useTranslations("catalog.admin.detail");
-  const oq = adminOrgsQuery();
-  const orgs = useQuery({ ...oq, retryOnMount: retryOnMountOf(oq.queryKey) });
-  const all = orgs.data?.orgs ?? [];
-  const rows =
-    item.scope === "all"
-      ? all
-      : item.scope === "named"
-        ? item.scopeOrgs.map(
-            (id) =>
-              all.find((o) => o.id === id) ?? {
-                id,
-                slug: "—",
-                name: id,
-                createdAt: "",
-                memberCount: 0,
-              },
-          )
-        : [];
   return (
     <Stack gap={12}>
       <Text variant="prose" tone="muted">
         {t(`orgsHint.${item.scope}`, { n: item.enabledOrgs })}
       </Text>
-      {item.scope !== "optional" && (
-        <DataTable
-          label={t("tabs.orgs")}
-          columns={[
-            { key: "name", header: t("orgColumns.name"), cell: (o) => o.name },
-            { key: "slug", header: t("orgColumns.slug"), tone: "muted", cell: (o) => o.slug },
-          ]}
-          rows={rows}
-          rowKey={(o) => o.id}
-          state={orgs.data === undefined && orgs.isPending ? "loading" : "ready"}
-          empty={{ title: t("orgsEmpty") }}
-        />
-      )}
+      {item.scope === "all" ? (
+        <AllOrgsTable />
+      ) : item.scope === "named" ? (
+        <NamedOrgsTable ids={item.scopeOrgs} />
+      ) : null}
     </Stack>
+  );
+}
+
+/** The address prefix of the Organizations tab's table. */
+const ORGS_PREFIX = "orgs";
+
+function useOrgColumns(): Column<AdminOrgRef>[] {
+  const t = useTranslations("catalog.admin.detail");
+  return [
+    { key: "name", header: t("orgColumns.name"), cell: (o) => o.name },
+    { key: "slug", header: t("orgColumns.slug"), tone: "muted", cell: (o) => o.slug },
+  ];
+}
+
+/** Every org, read page by page (the tab opens after the first paint: its first page is read then). */
+function AllOrgsTable() {
+  const t = useTranslations("catalog.admin.detail");
+  const columns = useOrgColumns();
+  const initial = pagedUrlOf(useSearchParams(), ADMIN_ORG_BLANK, ORGS_PREFIX);
+  const p = usePagedQuery(adminOrgsPageQuery, initial, { prefix: ORGS_PREFIX });
+  return (
+    <DataTable
+      label={t("tabs.orgs")}
+      columns={columns}
+      rows={p.rows}
+      {...(p.state === "ready" ? { paging: p.paging } : {})}
+      rowKey={(o) => o.id}
+      state={p.state === "ready" ? "ready" : p.state === "loading" ? "loading" : "error"}
+      error={{ code: p.code || "unknown", onRetry: p.retry }}
+      empty={{ title: t("orgsEmpty") }}
+    />
+  );
+}
+
+/** The named orgs, their names from the org list (an org it does not hold shows its id). */
+function NamedOrgsTable({ ids }: { ids: string[] }) {
+  const t = useTranslations("catalog.admin.detail");
+  const columns = useOrgColumns();
+  const oq = adminOrgsQuery();
+  const orgs = useQuery({ ...oq, retryOnMount: retryOnMountOf(oq.queryKey) });
+  const all = orgs.data?.orgs ?? [];
+  const rows = ids.map((id) => all.find((o) => o.id === id) ?? { id, slug: "—", name: id });
+  const paged = useClientPaging(rows, { prefix: ORGS_PREFIX });
+  return (
+    <DataTable
+      label={t("tabs.orgs")}
+      columns={columns}
+      rows={paged.rows}
+      paging={paged.paging}
+      rowKey={(o) => o.id}
+      state={orgs.data === undefined && orgs.isPending ? "loading" : "ready"}
+      empty={{ title: t("orgsEmpty") }}
+    />
   );
 }
 

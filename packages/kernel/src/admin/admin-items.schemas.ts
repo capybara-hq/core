@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PageQueryFields } from "../infra/paging/paged-read.js";
 import type { RouteSchemas } from "../platform/route-schemas.js";
 
 /**
@@ -8,25 +9,19 @@ import type { RouteSchemas } from "../platform/route-schemas.js";
  */
 const Id = z.string().min(1).max(100);
 
-const Paging = {
-  /** The last id of the previous page (the `next` of the previous response). */
-  after: Id.optional(),
-  limit: z.coerce.number().int().min(1).max(200).default(50),
-};
-
-/** `GET /api/v1/admin/agents`: org filter, name search, id paging. */
+/** `GET /api/v1/admin/agents`: org filter, name search, page numbers (no snapshot: spec §2.3). */
 export const AdminAgentListQuery = z.object({
   orgId: Id.optional(),
   q: z.string().max(200).optional(),
-  ...Paging,
+  ...PageQueryFields,
 });
 
-/** `GET /api/v1/admin/connectors`: org and status filters, name search, id paging. */
+/** `GET /api/v1/admin/connectors`: org and status filters, name search, page numbers. */
 export const AdminConnectorListQuery = z.object({
   orgId: Id.optional(),
   status: z.enum(["active", "disabled"]).optional(),
   q: z.string().max(200).optional(),
-  ...Paging,
+  ...PageQueryFields,
 });
 
 export const AgentIdParams = z.object({ agentId: Id });

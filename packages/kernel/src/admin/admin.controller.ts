@@ -18,6 +18,7 @@ import { SessionService } from "../identity/sessions.js";
 import { type DeploymentSettingsView, SettingsService } from "../identity/settings.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import type { Page } from "../infra/paging/paged-read.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
@@ -43,7 +44,7 @@ import {
   withDeclaredByNames,
 } from "../models/purposes.js";
 import { type Member, MembersService } from "../orgs/members.service.js";
-import { type Org, OrgsService } from "../orgs/orgs.service.js";
+import { type Org, type OrgDirectoryEntry, OrgsService } from "../orgs/orgs.service.js";
 import {
   type PlatformProviderState,
   ProviderRegistry,
@@ -54,6 +55,7 @@ import {
   AccountErasureBody,
   AccountListQuery,
   AccountParams,
+  AdminOrgListQuery,
   AdminOrgParams,
   CreateAccountBody,
   DeploymentSettingsBody,
@@ -75,6 +77,7 @@ class AccountListQueryDto extends createZodDto(AccountListQuery, "AccountListQue
 class CreateAccountBodyDto extends createZodDto(CreateAccountBody, "CreateAccountBody") {}
 class UpdateAccountBodyDto extends createZodDto(UpdateAccountBody, "UpdateAccountBody") {}
 class AccountParamsDto extends createZodDto(AccountParams, "AccountParams") {}
+class AdminOrgListQueryDto extends createZodDto(AdminOrgListQuery, "AdminOrgListQuery") {}
 class AdminOrgParamsDto extends createZodDto(AdminOrgParams, "AdminOrgParams") {}
 class PurposeParamsDto extends createZodDto(PurposeParams, "PurposeParams") {}
 class DeploymentSettingsBodyDto extends createZodDto(
@@ -116,23 +119,18 @@ export class AdminController {
   }
 
   /**
-   * 全部账号，按 id 升序分页：`next` 为下一页的游标（作为 `after` 传回），没有更多时为 null。
-   * 多取一条判断是否还有下一页。
+   * Every account, newest first, by page number (table pagination spec §2.3, no snapshot), with
+   * whether account erasure is on.
    */
   @Get("accounts")
   async listAccounts(
     @ZQuery(AccountListQueryDto) q: z.infer<typeof AccountListQuery>,
-  ): Promise<{ accounts: AccountView[]; next: string | null; erasureEnabled: boolean }> {
-    const rows = await this.accounts.list({
-      limit: q.limit + 1,
-      ...(q.after !== undefined && { after: q.after }),
-    });
-    const page = rows.slice(0, q.limit);
-    const next = rows.length > q.limit ? (page.at(-1)?.id ?? null) : null;
+  ): Promise<Page<AccountView> & { erasureEnabled: boolean }> {
+    const page = await this.accounts.list(q);
     const retention = this.config.get().retention;
     return {
-      accounts: await withAvatarUrls(this.db.db, page),
-      next,
+      ...page,
+      items: await withAvatarUrls(this.db.db, page.items),
       erasureEnabled: retention.erasureEnabled && retention.destructiveEnabled,
     };
   }
@@ -227,15 +225,29 @@ export class AdminController {
   }
 
   /**
-   * 全部组织的元数据与成员数（不含成员明细）, with the deployment's defaults of the limits an org
+   * One page of the live orgs with their member counts (never the members), newest first, by
+   * page number (table pagination spec §2.3), with the deployment's defaults of the limits an org
    * can be given its own value of (the org limits dialog shows them for the values left empty).
    */
   @Get("orgs")
-  async listOrgs(): Promise<{
-    orgs: (Org & { memberCount: number })[];
-    limitDefaults: LimitDefaults;
-  }> {
-    return { orgs: await this.orgs.listAll(), limitDefaults: limitDefaults(this.config) };
+  async listOrgs(
+    @ZQuery(AdminOrgListQueryDto) q: z.infer<typeof AdminOrgListQuery>,
+  ): Promise<Page<Org & { memberCount: number }> & { limitDefaults: LimitDefaults }> {
+    const page = await this.orgs.page({
+      page: q.page,
+      size: q.size,
+      ...(q.q !== undefined && { q: q.q }),
+    });
+    return { ...page, limitDefaults: limitDefaults(this.config) };
+  }
+
+  /**
+   * Every live org at once in the compact directory shape (id, slug, name), oldest first: the org
+   * filters, pickers and names of the console; the orgs table pages `GET orgs`.
+   */
+  @Get("orgs/directory")
+  async orgDirectory(): Promise<{ orgs: OrgDirectoryEntry[] }> {
+    return { orgs: await this.orgs.directory() };
   }
 
   /**

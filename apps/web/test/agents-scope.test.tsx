@@ -70,7 +70,7 @@ const AGENT = {
 };
 const served = (): Routes => ({
   [`GET ${O}/agents`]: json({ agents: [AGENT] }),
-  [`GET ${O}/members`]: json({ members: [] }),
+  [`GET ${O}/members/directory`]: json({ members: [] }),
   [`GET ${O}/agent-templates`]: json({ templates: [] }),
   [`GET ${O}/components`]: json({ components: [] }),
 });

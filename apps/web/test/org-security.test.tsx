@@ -1,9 +1,13 @@
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import en from "../messages/en.json";
 import SecuritySettingsView from "../src/app/(app)/settings/security/view";
-import type { OrgSecurityView } from "../src/lib/org-security";
+import type { OrgSecurityView, SecurityTool } from "../src/lib/org-security";
+import { NO_FILTERS, pagedUrlOf } from "../src/lib/paged-url";
 import { keys } from "../src/lib/query/keys";
-import { bodyOf, json, stubApi } from "./support/api";
+import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
+import { renderRouteWithCache } from "./support/query";
 import { READY } from "./support/readiness";
 import { ME, renderPage, testQueryClient } from "./support/render";
 
@@ -28,19 +32,21 @@ const response: OrgSecurityView = {
     limitingLayer: "platform",
   },
   gitPushDenials: ["owner/repo"],
-  tools: [
+  items: [
     { toolKey: "Bash", source: "builtin", policy: "allow", unattendedPolicy: "deny" },
     { toolKey: "retired", source: "unavailable", policy: "deny", unattendedPolicy: "allow" },
   ],
-  nextCursor: null,
+  page: 1,
+  size: 20,
+  total: 2,
+  totalCapped: false,
 };
 
 function show(locale: "en" | "zh") {
   const client = testQueryClient();
   client.setQueryData(keys.account("self").me(), ME);
   client.setQueryData(keys.org("o1").readiness(), READY);
-  client.setQueryData(keys.org("o1").orgSecurity(), response);
-  renderPage(<SecuritySettingsView />, { locale, client });
+  renderPage(<SecuritySettingsView initial={pagedUrlOf({}, NO_FILTERS)} />, { locale, client });
 }
 
 afterEach(cleanup);
@@ -75,5 +81,56 @@ describe("organization security controls", () => {
     expect(await screen.findByRole("heading", { name: "组织安全" })).toBeTruthy();
     expect(screen.getByText("生效范围：已批准的路径。平台上限：已批准的路径。")).toBeTruthy();
     expect(screen.getByDisplayValue("owner/repo")).toBeTruthy();
+  });
+});
+
+describe("organization security tools: pages by number (table pagination spec §2.3)", () => {
+  const TOOLS: SecurityTool[] = Array.from({ length: 45 }, (_, i) => ({
+    toolKey: `tool${String(i + 1).padStart(2, "0")}`,
+    source: "builtin",
+    policy: "allow",
+    unattendedPolicy: "allow",
+  }));
+  /** The security route paged by the address's page and size. */
+  const paged = (c: Call) => {
+    const u = new URL(c.url, "http://kernel");
+    const page = Number(u.searchParams.get("page") ?? 1);
+    const size = Number(u.searchParams.get("size") ?? 20);
+    return json(200, {
+      ...response,
+      items: TOOLS.slice((page - 1) * size, page * size),
+      page,
+      size,
+      total: TOOLS.length,
+    });
+  };
+  const reads = (calls: Call[]) =>
+    calls.filter((c) => c.method === "GET" && c.url.startsWith(PATH)).map((c) => c.url);
+  afterEach(() => window.history.replaceState(null, "", "/"));
+
+  it("the address's page is read on the server; the first paint makes no browser read", async () => {
+    window.history.replaceState(null, "", "/settings/security?page=2");
+    const browser = stubApi({ [`GET ${PATH}`]: paged });
+    const { calls } = await renderRouteWithCache("/settings/security?page=2", lastStubRoutes());
+    expect(await screen.findByText("tool21")).toBeTruthy();
+    expect(screen.queryByText("tool01")).toBeNull();
+    expect(reads(calls)).toEqual([`${PATH}?page=2&size=20`]);
+    await waitFor(() => expect(reads(browser)).toEqual([]));
+  });
+
+  it("the table's pagination replaces Previous / Next under the table and reads the next page", async () => {
+    window.history.replaceState(null, "", "/settings/security");
+    const browser = stubApi({ [`GET ${PATH}`]: paged });
+    await renderRouteWithCache("/settings/security", lastStubRoutes());
+    const table = await screen.findByRole("table", { name: en.orgSecurity.tools });
+    expect(within(table).getByText("tool01")).toBeTruthy();
+    const pager = screen.getByRole("navigation", { name: "Pagination" });
+    expect(pager.textContent).toContain("page 1 / 3");
+    // the hand-drawn buttons are gone: the only Next is the pager's
+    expect(screen.getAllByRole("button", { name: "Next" })).toHaveLength(1);
+    await userEvent.setup().click(within(pager).getByRole("button", { name: "Next" }));
+    expect(await screen.findByText("tool21")).toBeTruthy();
+    expect(reads(browser)).toContain(`${PATH}?page=2&size=20`);
+    expect(new URLSearchParams(window.location.search).get("page")).toBe("2");
   });
 });

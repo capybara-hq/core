@@ -1148,6 +1148,17 @@ export const WEB_API_PARITY_ALLOW: readonly AllowEntry[] = [
     reason:
       "`postUiAction` serves both scopes: the context ids are set only inside an org (a platform page has no conversation or agent), and the platform route drops unknown keys",
   },
+  // The results route answers full rows or, with `?view=light`, light rows (one union type); the
+  // check drops query strings, and the web reads only the light view, which always has them.
+  ...["verdict", "driftCount", "errorCode", "toolCallsMatch", "textSimilarity", "updatedAt"].map(
+    (f): AllowEntry => ({
+      route: "GET /api/v1/orgs/:orgId/eval-runs/:runId/results",
+      field: `items[].${f}`,
+      rule: "web-api-type",
+      reason:
+        "the web reads `?view=light` only (`EvalResultLight`, every field present); the route's declared return is the union with the full view, which lacks the light-only fields, and query strings are not compared",
+    }),
+  ),
 ];
 
 export interface ParityOptions {

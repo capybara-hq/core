@@ -111,8 +111,8 @@ async function finishedRun(n: number): Promise<{ runId: string; results: EvalRes
     "eval run completed",
     100,
   );
-  const r = await admin({ method: "GET", url: `${runsUrl()}/${runId}/results?limit=200` });
-  return { runId, results: (r.json() as { results: EvalResultView[] }).results };
+  const r = await admin({ method: "GET", url: `${runsUrl()}/${runId}/results?size=100` });
+  return { runId, results: (r.json() as { items: EvalResultView[] }).items };
 }
 
 async function getRun(runId: string): Promise<EvalRunView> {
@@ -164,7 +164,7 @@ describe("人工标注", () => {
     expect((await getRun(runId)).summary).toMatchObject({ labeled: 1, humanPassRate: 0 });
 
     const page = await admin({ method: "GET", url: `${runsUrl()}/${runId}/results` });
-    const got = (page.json() as { results: EvalResultView[] }).results.find((r) => r.id === a.id);
+    const got = (page.json() as { items: EvalResultView[] }).items.find((r) => r.id === a.id);
     expect(got).toMatchObject({ label: "fail", labelNote: null });
 
     const audits = await db

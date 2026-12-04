@@ -25,6 +25,14 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import {
+  assertReadablePage,
+  cappedCount,
+  PAGED_TOTAL_CAP,
+  type Page,
+  pageOf,
+  pageOffset,
+} from "../infra/paging/paged-read.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
@@ -116,6 +124,12 @@ export type TriggerInput =
 
 /** An event trigger input. */
 type EventTriggerInput = Extract<TriggerInput, { kind: "event" }>;
+
+/**
+ * A task as the web calendar's empty state needs it (`GET …/automations/next-runs`): whether it is
+ * active and when it fires next (the next planned run, or "all paused").
+ */
+export type AutomationNextRun = Pick<Automation, "id" | "status" | "nextRunAt">;
 
 /** One trigger source that serves an org, as the automation form offers it. */
 export interface EventSourceView {
@@ -690,26 +704,63 @@ export class AutomationsService {
     return tasks.map((t) => ({ ...t, account: people.get(t.accountId) ?? null }));
   }
 
-  /** The actor's own tasks; `all` (org admins only, else `forbidden`): every task of the org. */
+  /** Every one of the actor's own tasks, newest first (the AutomationList tool). */
+  async listOwn(orgId: string, actor: AutomationActor): Promise<AutomationListItem[]> {
+    await this.liveRole(orgId, actor.accountId);
+    const tasks = await this.store.listForAccount(this.db.db, orgId, actor.accountId);
+    return this.withLastRuns(orgId, tasks);
+  }
+
+  /**
+   * One page of the actor's own tasks, newest first; `all` (org admins only, else `forbidden`):
+   * every task of the org; `conversationId`: only those posting into it. By page number without a
+   * snapshot (table pagination spec §2.3: tasks are edited in place).
+   */
   async list(
     orgId: string,
     actor: AutomationActor,
-    opts: { all?: boolean; conversationId?: string } = {},
-  ): Promise<AutomationListItem[]> {
+    opts: { all?: boolean; conversationId?: string; page: number; size: number },
+  ): Promise<Page<AutomationListItem>> {
+    assertReadablePage(opts.page, opts.size);
     const role = await this.liveRole(orgId, actor.accountId);
-    let tasks: Automation[];
-    if (opts.all === true) {
-      if (!can(role, "automations.manage")) {
-        throw new ApiError("forbidden", "Only org admins can list every automation");
-      }
-      tasks = await this.store.listForOrg(this.db.db, orgId);
-    } else {
-      tasks = await this.store.listForAccount(this.db.db, orgId, actor.accountId);
+    if (opts.all === true && !can(role, "automations.manage")) {
+      throw new ApiError("forbidden", "Only org admins can list every automation");
     }
-    if (opts.conversationId !== undefined) {
-      tasks = await this.postingInto(orgId, tasks, opts.conversationId);
+    const filter = {
+      ...(opts.all !== true && { accountId: actor.accountId }),
+      ...(opts.conversationId !== undefined && { conversationId: opts.conversationId }),
+    };
+    const counted = await cappedCount(
+      this.db.db,
+      this.store.matching(this.db.db, orgId, filter),
+      PAGED_TOTAL_CAP,
+    );
+    const tasks = await this.store.listMatching(this.db.db, orgId, filter, {
+      offset: pageOffset(opts.page, opts.size),
+      limit: opts.size,
+    });
+    return pageOf(await this.withLastRuns(orgId, tasks), opts, counted);
+  }
+
+  /**
+   * Every one of the actor's own live tasks, or with `all` (org admins only, else `forbidden`)
+   * every live task of the org, newest first, in the compact {@link AutomationNextRun} shape (the
+   * calendar's empty state; the task tables read {@link list}).
+   */
+  async nextRuns(
+    orgId: string,
+    actor: AutomationActor,
+    opts: { all?: boolean },
+  ): Promise<AutomationNextRun[]> {
+    const role = await this.liveRole(orgId, actor.accountId);
+    if (opts.all === true && !can(role, "automations.manage")) {
+      throw new ApiError("forbidden", "Only org admins can list every automation");
     }
-    return this.withLastRuns(orgId, tasks);
+    const tasks =
+      opts.all === true
+        ? await this.store.listForOrg(this.db.db, orgId)
+        : await this.store.listForAccount(this.db.db, orgId, actor.accountId);
+    return tasks.map((t) => ({ id: t.id, status: t.status, nextRunAt: t.nextRunAt }));
   }
 
   /**
@@ -777,39 +828,6 @@ export class AutomationsService {
         collapse: q.taskId === undefined,
       },
       limits,
-    );
-  }
-
-  /**
-   * The tasks of `tasks` that post into the conversation: a `conversation` task naming it, or a
-   * `chat` task whose chat the conversation is a thread of (spec §10 side panel).
-   */
-  private async postingInto(
-    orgId: string,
-    tasks: Automation[],
-    conversationId: string,
-  ): Promise<Automation[]> {
-    const chats = tasks.some((t) => t.mode === "chat")
-      ? await this.db.db
-          .selectFrom("channel_threads")
-          .innerJoin(
-            "channel_connections",
-            "channel_connections.id",
-            "channel_threads.connection_id",
-          )
-          .select(["channel_threads.connection_id", "channel_threads.chat_id"])
-          .where("channel_threads.conversation_id", "=", conversationId)
-          .where("channel_connections.org_id", "=", orgId)
-          .execute()
-      : [];
-    return tasks.filter((t) =>
-      t.mode === "conversation"
-        ? t.conversationId === conversationId
-        : t.mode === "chat" &&
-          t.chat !== null &&
-          chats.some(
-            (c) => c.connection_id === t.chat?.connectionId && c.chat_id === t.chat.chatId,
-          ),
     );
   }
 

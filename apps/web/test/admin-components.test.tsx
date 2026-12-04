@@ -10,7 +10,7 @@ import { createTranslator } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
-import { bodyOf, type Call, json, stubApi } from "./support/api";
+import { bodyOf, type Call, json, kernelPage, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
@@ -36,12 +36,10 @@ const settle = () => act(() => new Promise((r) => setTimeout(r, 20)));
 const T = "2026-11-06T00:00:00.000Z";
 const ITEM = "11111111-1111-4111-8111-111111111111";
 
-const ORGS = {
-  orgs: [
-    { id: "o1", slug: "acme", name: "Acme", memberCount: 3, createdAt: T },
-    { id: "o2", slug: "beta", name: "Beta", memberCount: 4, createdAt: T },
-  ],
-};
+const ORGS = kernelPage([
+  { id: "o1", slug: "acme", name: "Acme", memberCount: 3, createdAt: T },
+  { id: "o2", slug: "beta", name: "Beta", memberCount: 4, createdAt: T },
+]);
 
 const comp = (over: Record<string, unknown> = {}) => ({
   kind: "skill",
@@ -117,7 +115,7 @@ const base: Routes = {
   "GET /api/v1/me": () => json(200, ME),
   [`GET /api/v1/admin/catalog/items/${ITEM}`]: noItem,
   "GET /api/v1/admin/catalog/items/i-slack": noItem,
-  "GET /api/v1/admin/orgs": () => json(200, ORGS),
+  "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: ORGS.items }),
   "GET /api/v1/admin/components?kind=skill": () => json(200, { components: SKILLS }),
   "GET /api/v1/admin/components?kind=connector_template": () =>
     json(200, { components: TEMPLATES }),
@@ -1411,12 +1409,9 @@ describe("org-owned components in the admin console (phase 3)", () => {
   it("a promoted skill its org no longer shares: 设置范围 only narrows (no other scopes, no new orgs, the owner kept)", async () => {
     await open("/admin/skills/p8", {
       ...routes,
-      "GET /api/v1/admin/orgs": () =>
+      "GET /api/v1/admin/orgs/directory": () =>
         json(200, {
-          orgs: [
-            ...ORGS.orgs,
-            { id: "o3", slug: "gamma", name: "Gamma", memberCount: 1, createdAt: T },
-          ],
+          orgs: [...ORGS.items, { id: "o3", slug: "gamma", name: "Gamma" }],
         }),
     });
     expect(await screen.findByRole("heading", { name: "legal-voice" })).toBeTruthy();

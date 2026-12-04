@@ -142,7 +142,11 @@ describe("automations operations", () => {
     const t = await createTask();
     expect(t.model).toEqual(MODEL);
     expect(t.trigger.timeZone).toBe("Asia/Shanghai");
-    const list = (await run("automations.list", {}, ctxOf(aliceId))) as { items: object[] };
+    const list = (await run("automations.list", {}, ctxOf(aliceId))) as {
+      items: object[];
+      total: number;
+    };
+    expect(list.total).toBe(1);
     expect(list.items).toEqual([
       expect.objectContaining({
         id: t.id,

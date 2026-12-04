@@ -29,9 +29,14 @@ import type { ConnectorSummary } from "../../lib/connectors";
 import type { Conversation, ConversationListRow } from "../../lib/conversations";
 import type { InboxItem } from "../../lib/inbox";
 import type { LibraryFileView } from "../../lib/library-files";
+import { NO_FILTERS, pagedArgsOf, pagedUrlOf } from "../../lib/paged-url";
 import { agentsQuery, agentTemplatesQuery } from "../../lib/query/agents";
 import { authSourcesQuery } from "../../lib/query/auth";
-import { acceptanceRulesQuery, automationsQuery } from "../../lib/query/automations";
+import {
+  acceptanceRulesQuery,
+  automationsPageQuery,
+  automationsQuery,
+} from "../../lib/query/automations";
 import { orgComponentsQuery } from "../../lib/query/components";
 import { connectorsQuery, modelsQuery } from "../../lib/query/conversation";
 import { inboxQuery } from "../../lib/query/inbox";
@@ -47,7 +52,7 @@ import {
 import { skillsQuery } from "../../lib/query/skills";
 import type { Me } from "../../lib/session";
 import type { SkillSummary } from "../../lib/skills";
-import { COMMANDS } from "./fixtures";
+import { COMMANDS, firstPage } from "./fixtures";
 import type { MemberPage } from "./routes";
 import { sidebarProps } from "./shell-fixture";
 
@@ -382,7 +387,16 @@ export function seeded(): QueryClient {
   qc.setQueryData(agentsQuery(ORG).queryKey, { agents: AGENTS });
   qc.setQueryData(agentTemplatesQuery(ORG).queryKey, { templates: [] });
   qc.setQueryData(membersQuery(ORG).queryKey, {
-    members: [{ account: ME.account, role: "member", joinedAt: T }],
+    members: [
+      {
+        accountId: ME.account.id,
+        displayName: ME.account.displayName,
+        email: ME.account.email,
+        avatarUrl: ME.account.avatarUrl,
+        role: "member",
+        anonymous: false,
+      },
+    ],
   });
   for (const kind of ["agent_template", "skill", "connector_template"] as const) {
     qc.setQueryData(orgComponentsQuery(ORG, { kind }).queryKey, { components: [] });
@@ -394,6 +408,10 @@ export function seeded(): QueryClient {
     settings: { automations: { enabled: true, minIntervalMinutes: 60 } },
   });
   qc.setQueryData(automationsQuery(ORG).queryKey, { items: AUTOMATIONS });
+  qc.setQueryData(
+    automationsPageQuery(ORG, "mine", pagedArgsOf(pagedUrlOf({}, NO_FILTERS))).queryKey,
+    firstPage(AUTOMATIONS),
+  );
   qc.setQueryData(acceptanceRulesQuery(ORG).queryKey, { items: [], directedDefault: "auto" });
   qc.setQueryData(conversationListQuery(ORG).queryKey, {
     conversations: CONVERSATIONS,
@@ -443,6 +461,7 @@ function Page({ page }: { page: MemberPage }) {
       return (
         <AutomationsView
           initial={{ view: "list", range: "week", date: null, scope: "mine", rules: false }}
+          listInitial={pagedUrlOf({}, NO_FILTERS)}
         />
       );
     case "files":

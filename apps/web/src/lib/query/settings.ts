@@ -7,7 +7,7 @@ import { listOrgNetworkAllowances } from "../org-network";
 import { getOrgSecurity } from "../org-security";
 import { getOrgSettings } from "../org-settings";
 import { listOrgAudit, listOrgAuditActors, listServiceTokens } from "../orgs";
-import type { PagedArgs } from "../paged-url";
+import type { NoFilters, PagedArgs } from "../paged-url";
 import { getOrgFilePreviewers } from "../previewers";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
@@ -20,11 +20,11 @@ export const orgSettingsQuery = (orgId: string) =>
     freshness: "orgConfig",
   });
 
-/** The org's invitations (`{ invitations }`; admins only). */
-export const invitationsQuery = (orgId: string) =>
+/** A page of the org's invitations, newest first (admins only; `usePagedQuery`). */
+export const invitationsQuery = (orgId: string, args: PagedArgs<NoFilters>) =>
   defineQuery({
-    key: keys.org(orgId).invitations(),
-    fn: () => listInvitations(orgId),
+    key: keys.org(orgId).invitationsPage(args),
+    fn: () => listInvitations(orgId, args),
     freshness: "orgConfig",
   });
 
@@ -112,9 +112,10 @@ export const orgNetworkAllowancesQuery = (orgId: string) =>
     freshness: "orgConfig",
   });
 
-export const orgSecurityQuery = (orgId: string, cursor?: string) =>
+/** The org's security settings with one page of the tool policies (`usePagedQuery`). */
+export const orgSecurityQuery = (orgId: string, args: PagedArgs<NoFilters>) =>
   defineQuery({
-    key: keys.org(orgId).orgSecurity(cursor),
-    fn: () => getOrgSecurity(orgId, cursor),
+    key: keys.org(orgId).orgSecurityPage(args),
+    fn: () => getOrgSecurity(orgId, args),
     freshness: "orgConfig",
   });

@@ -220,6 +220,24 @@ describe("usePagedQuery", () => {
     expect(result.current.newer).toBe(0);
   });
 
+  it("a filter change sticks on a Next history entry (state marked __NA) and Next's params follow", async () => {
+    window.history.replaceState({ __NA: true }, "", "/admin/audit");
+    const s = server();
+    const { result, rerender } = mount(s);
+    await waitFor(() => expect(result.current.state).toBe("ready"));
+    act(() => result.current.setFilters({ actor: "a2" }));
+    rerender();
+    expect(result.current.filters).toEqual({ actor: "a2" });
+    expect(window.location.search).toBe("?actor=a2");
+    await waitFor(() =>
+      expect(s.calls.at(-1)).toEqual({ page: 1, size: 20, filters: { actor: "a2" } }),
+    );
+    act(() => result.current.paging.onPage(2));
+    rerender();
+    expect(result.current.filters).toEqual({ actor: "a2" });
+    await waitFor(() => expect(result.current.paging.page).toBe(2));
+  });
+
   it("follows a navigation to another address", async () => {
     const s = server();
     const { result, rerender } = mount(s);
