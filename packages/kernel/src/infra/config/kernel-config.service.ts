@@ -18,8 +18,11 @@ const HOT_APPLIERS: Record<string, (k: { log: KernelLogger }, value: unknown) =>
   "log.level": (k, v) => k.log.setLevel(String(v)),
   // The runtime reads the concurrency cap through the config service on every quota request.
   "runtime.orgConcurrency": () => {},
-  // MeStreams reads the per-account stream cap at every stream open.
+  // SSE stream families read their per-account cap when admitting a new connection.
   "runtime.meStreamMaxPerAccount": () => {},
+  "runtime.orgUiStreamMaxPerAccount": () => {},
+  "runtime.platformUiStreamMaxPerAccount": () => {},
+  "runtime.conversationStreamMaxPerAccount": () => {},
   // Eval org concurrency is read the same way at every quota request.
   "evals.orgConcurrency": () => {},
   // The git gateway reads tools.git.enabled through the config service on every request.

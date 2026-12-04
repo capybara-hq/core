@@ -50,6 +50,8 @@ class RunDraftParamsDto extends createZodDto(DraftParams, "RunDraftParams") {}
  *   （插件 `ctx.ui.invalidate`）就发 `event: ui`（`data: {"plugin","contribution"}`）；
  * - 每 `runtime.sseHeartbeatMs` 发 `: ping` 注释；每 `runtime.sseRecheckMs` 复核凭据（会话未吊销 / 令牌仍有效，
  *   access token 到期本身不算失效）与可见性，失败时发 `event: error`（`data: {"code"}`）后关闭流；
+ * - over `runtime.conversationStreamMaxPerAccount`, the oldest of the account's streams on
+ *   this replica ends with `event: closed` and `data: {"reason":"superseded"}` (no event ID);
  * - 用 `@Res()` + `reply.hijack()` 直接写原始响应，绕开 Nest / Fastify 的响应处理与缓冲。
  *   代理（Web 层）需透传 `x-accel-buffering: no`、`cache-control: no-cache`。
  */

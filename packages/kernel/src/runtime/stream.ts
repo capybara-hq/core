@@ -21,6 +21,7 @@ import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import { OrgSettingsService } from "../orgs/settings.service.js";
 import { isUiBusMessage, uiFrame } from "../ui/registry.js";
 import { type LiveDraft, RunDrafts } from "./run-drafts.js";
+import { PerAccountStreamLimit, SUPERSEDED_FRAME } from "./stream-limit.js";
 
 /** 一次 SSE 连接的输出端（由 HTTP 层包装原始响应）。 */
 export interface SseOutput {
@@ -177,6 +178,7 @@ const suggestionFrame = (s: { runId: string; afterSeq: number; text: string }): 
 @Injectable()
 export class ConversationStreams {
   private readonly active = new Set<Connection>();
+  private readonly limit = new PerAccountStreamLimit();
   /** Set by {@link closeAll}: streams opened afterwards end as soon as they begin. */
   private closing = false;
   private readonly d: ConversationStreamsDeps;
@@ -221,7 +223,7 @@ export class ConversationStreams {
     const denied = await authorize(this.d, p);
     if (denied !== null) throw new ApiError(denied, DENIAL_MESSAGES[denied] ?? "Access denied");
     if (this.closing) return endedStream(out);
-    const conn = new Connection(this.d, p, out, () => this.active.delete(conn));
+    const conn = new Connection(this.d, p, out, this.limit, () => this.active.delete(conn));
     this.active.add(conn);
     try {
       await conn.subscribe();
@@ -278,13 +280,16 @@ class Connection implements StreamHandle {
   private timers: NodeJS.Timeout[] = [];
   private rechecking = false;
   private begun = false;
+  private readonly slot;
 
   constructor(
     private readonly d: ConversationStreamsDeps,
     private readonly p: StreamParams,
     private readonly out: SseOutput,
+    limit: PerAccountStreamLimit,
     private readonly onClosed: () => void,
   ) {
+    this.slot = limit.register(p.viewerAccountId, () => this.close("end", SUPERSEDED_FRAME));
     this.lastSeq = p.afterSeq;
     // 所有输出串行：先回放，之后按到达顺序处理频道消息；begin() 之前闸门关着。
     this.chain = new Promise<void>((resolve) => {
@@ -307,9 +312,11 @@ class Connection implements StreamHandle {
   }
 
   begin(): void {
-    if (this.closed) return;
+    if (this.closed || this.begun) return;
     this.begun = true;
-    const { sseHeartbeatMs, sseRecheckMs } = this.d.config.get().runtime;
+    const { sseHeartbeatMs, sseRecheckMs, conversationStreamMaxPerAccount } =
+      this.d.config.get().runtime;
+    this.slot.begin(conversationStreamMaxPerAccount);
     this.timers.push(
       setInterval(() => this.write(": ping\n\n"), sseHeartbeatMs),
       setInterval(() => void this.recheck(), sseRecheckMs),
@@ -317,9 +324,10 @@ class Connection implements StreamHandle {
     this.openGate();
   }
 
-  close(mode: "end" | "abort" = "end"): void {
+  close(mode: "end" | "abort" = "end", finalFrame?: string): void {
     if (this.closed) return;
     this.closed = true;
+    this.slot.close();
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
     this.openGate();
@@ -334,7 +342,10 @@ class Connection implements StreamHandle {
     if (this.begun) {
       try {
         if (mode === "abort") this.out.abort();
-        else this.out.end();
+        else {
+          if (finalFrame !== undefined) this.out.write(finalFrame);
+          this.out.end();
+        }
       } catch {
         // 连接已断开
       }

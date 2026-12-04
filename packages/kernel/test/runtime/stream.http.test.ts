@@ -385,7 +385,12 @@ describe("会话 SSE（单副本 api+worker）", () => {
   let convId: string;
 
   beforeAll(async () => {
-    k = await startKernel(runConfig(urls(), { roles: ["api", "worker"], runtime: STREAM_RUNTIME }));
+    k = await startKernel(
+      runConfig(urls(), {
+        roles: ["api", "worker"],
+        runtime: { ...STREAM_RUNTIME, conversationStreamMaxPerAccount: 1 },
+      }),
+    );
   });
   afterAll(async () => {
     await k?.close();
@@ -397,6 +402,31 @@ describe("会话 SSE（单副本 api+worker）", () => {
     orgId = await createOrgWithProviders(k, owner.req);
     const agentId = await createAgent(owner.req, orgId);
     convId = await createConv(owner.req, orgId, agentId);
+  });
+
+  it("supersedes the oldest stream even when the account opens a different conversation", async () => {
+    const agentId = await createAgent(owner.req, orgId);
+    const otherId = await createConv(owner.req, orgId, agentId);
+    const headers = { cookie: owner.cookie() };
+    const first = await openSse(streamUrl(k, orgId, convId), headers);
+    try {
+      const next = await openSse(streamUrl(k, orgId, otherId), headers);
+      try {
+        expect(first.status).toBe(200);
+        expect(next.status).toBe(200);
+        await first.until((frames) => frames.some((f) => f.event === "closed"));
+        expect(first.messages.find((f) => f.event === "closed")).toEqual({
+          event: "closed",
+          data: '{"reason":"superseded"}',
+        });
+        await first.ended;
+        await next.until((frames) => frames.some((f) => f.comment === "ping"));
+      } finally {
+        next.close();
+      }
+    } finally {
+      first.close();
+    }
   });
 
   it("reconciles the PG terminal event after a real subscriber disconnect loses the final hint", async () => {

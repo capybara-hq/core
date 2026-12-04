@@ -13,7 +13,7 @@ const config = KernelConfigSchema.parse({
   db: { url: "postgres://x" },
   redis: { url: "redis://x" },
   masterKey: Buffer.alloc(32, 7).toString("base64"),
-  runtime: { sseHeartbeatMs: 60_000, sseRecheckMs: 60_000 },
+  runtime: { sseHeartbeatMs: 60_000, sseRecheckMs: 60_000, conversationStreamMaxPerAccount: 16 },
 });
 
 function output(backlog = () => 0) {

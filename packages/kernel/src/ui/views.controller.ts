@@ -56,8 +56,10 @@ class UiEmbedTokenBodyDto extends createZodDto(EmbedTokenBody, "UiEmbedTokenBody
  *   §4.1), gated like the component's view; 404 `ui.query_not_found`, 413
  *   `ui.query_params_too_large`, 502 `ui.query_failed` / `ui.query_result_too_large`, 504
  *   `ui.query_timeout` (10 s);
- * - `GET  /api/v1/orgs/:orgId/ui/stream`：组织级刷新 SSE（`event: ui`，`data: {"plugin","contribution"}`），
- *   member and above；
+ * - `GET /api/v1/orgs/:orgId/ui/stream`: org refresh SSE (`event: ui`,
+ *   `data: {"plugin","contribution"}`), member and above. Over `runtime.orgUiStreamMaxPerAccount`,
+ *   the oldest of the account's org UI streams on this replica ends with `event: closed` and
+ *   `data: {"reason":"superseded"}`;
  * - `POST /api/v1/orgs/:orgId/ui/embeds/:plugin/:id/token` (`{ conversationId?, agentId?, fileId? }`,
  *   `{ fileId }` alone for a library file's previewer, or for a skill file's previewer
  *   `{ skillId, version?, path }`)

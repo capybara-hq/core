@@ -88,7 +88,17 @@ beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   raw = createDb(pgc.url, 5);
   db = kernelDb(raw);
-  const base = runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api", "worker"] });
+  const base = runConfig(
+    { pg: pgc.url, redis: rd.url },
+    {
+      roles: ["api", "worker"],
+      runtime: {
+        orgUiStreamMaxPerAccount: 1,
+        platformUiStreamMaxPerAccount: 1,
+        sseHeartbeatMs: 100,
+      },
+    },
+  );
   k = await startKernel(
     { ...base, extensions: [...base.extensions, fixture("ui-slots")] },
     { env: {} },
@@ -109,6 +119,7 @@ beforeAll(async () => {
   rootCookie = r.cookie;
   orgId = await createOrg(owner);
   await testMembers(db).add(orgId, ids.member as string, "member", ids.owner as string);
+  await testMembers(db).add(orgId, ids.root as string, "member", ids.owner as string);
 });
 afterAll(async () => {
   await k?.close();
@@ -293,6 +304,36 @@ describe("platform UI routes", () => {
       await sql`DELETE FROM capybara.component_org_switches WHERE kind = 'extension' AND component_id = 'ui-slots'`.execute(
         raw,
       );
+    }
+  });
+
+  it.each(["org", "platform"])("supersedes the oldest %s UI stream only", async (scope) => {
+    // The same account holds one slot in each UI stream family.
+    const orgUi = `/api/v1/orgs/${orgId}/ui`;
+    const path = scope === "platform" ? ADMIN_UI : orgUi;
+    const otherPath = scope === "platform" ? orgUi : ADMIN_UI;
+    const headers = { cookie: rootCookie() };
+    const url = (endpoint: string) => `http://127.0.0.1:${k.port}${endpoint}/stream`;
+    const abort = new AbortController();
+    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]);
+    const streams: SseClient[] = [];
+    try {
+      const first = await fetch(url(path), { headers, signal });
+      expect(first.status).toBe(200);
+      const other = await openSse(url(otherPath), headers);
+      streams.push(other);
+      const next = await openSse(url(path), headers);
+      streams.push(next);
+      expect(other.status).toBe(200);
+      expect(next.status).toBe(200);
+      // The superseded stream ends after sending its terminal frame.
+      expect(await first.text()).toMatch(/event: closed\ndata: \{"reason":"superseded"\}\n\n$/);
+      const seen = other.messages.length;
+      await other.until((frames) => frames.slice(seen).some((f) => f.comment === "ping"));
+      await next.until((frames) => frames.some((f) => f.comment === "ping"));
+    } finally {
+      abort.abort();
+      for (const stream of streams) stream.close();
     }
   });
 

@@ -1237,6 +1237,42 @@ export const KernelConfigSchema = z.strictObject({
               "Maximum concurrent account invalidation streams (GET /api/v1/orgs/:orgId/me/stream) per account on one replica; a new stream over the limit closes that account's oldest stream on the replica",
           }),
         ),
+      orgUiStreamMaxPerAccount: z
+        .number()
+        .int()
+        .positive()
+        .default(8)
+        .meta(
+          meta({
+            hot: true,
+            description:
+              "Maximum concurrent org UI streams per account on one replica; a new stream over the limit closes that account's oldest stream of the same family on the replica",
+          }),
+        ),
+      platformUiStreamMaxPerAccount: z
+        .number()
+        .int()
+        .positive()
+        .default(8)
+        .meta(
+          meta({
+            hot: true,
+            description:
+              "Maximum concurrent platform UI streams per account on one replica; a new stream over the limit closes that account's oldest stream of the same family on the replica",
+          }),
+        ),
+      conversationStreamMaxPerAccount: z
+        .number()
+        .int()
+        .positive()
+        .default(16)
+        .meta(
+          meta({
+            hot: true,
+            description:
+              "Maximum concurrent conversation streams per account on one replica; a new stream over the limit closes that account's oldest stream of the same family on the replica",
+          }),
+        ),
     })
     .default({
       maxSteps: 0,
@@ -1252,6 +1288,9 @@ export const KernelConfigSchema = z.strictObject({
       sseHeartbeatMs: 15000,
       sseRecheckMs: 60000,
       meStreamMaxPerAccount: 8,
+      orgUiStreamMaxPerAccount: 8,
+      platformUiStreamMaxPerAccount: 8,
+      conversationStreamMaxPerAccount: 16,
     }),
   tools: z
     .strictObject({

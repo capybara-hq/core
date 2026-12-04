@@ -36,6 +36,7 @@ import { meQuery } from "../../lib/query/shell";
 import { refreshUiViews } from "../../lib/query/ui";
 import { HOME_PATH } from "../../lib/routes";
 import type { Me } from "../../lib/session";
+import { isVisibleReturn, onForeground } from "../../lib/sse";
 import { useStopUnderWay } from "../../lib/stop";
 import {
   acceptCompaction,
@@ -44,7 +45,6 @@ import {
   type CompactionProgress,
   type ConversationChange,
   initialChatState,
-  onForeground,
   openConversationStream,
   type PromptSuggestion,
   reduceChat,
@@ -434,8 +434,9 @@ export function useConversation(orgId: string, conversationId: string): Conversa
     // the page was away (the inbox, the sidebar's groups, the files) are read again; an open
     // stream is left alone.
     const lost = t("streamLost");
-    const offForeground = onForeground(() => {
+    const offForeground = onForeground((event) => {
       if (disposed || stopped || reopening || (close !== undefined && !close.isClosed())) return;
+      if (close?.isSuperseded() && !isVisibleReturn(event)) return;
       close?.();
       failures = 0;
       setErrorText((cur) => (cur === lost ? undefined : cur));

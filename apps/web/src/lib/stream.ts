@@ -10,6 +10,7 @@ import {
   parseDraftTools,
   type RunDraftSnapshot,
 } from "./run-drafts";
+import { isSupersededFrame } from "./sse";
 
 export type { DraftTool };
 
@@ -223,37 +224,17 @@ export interface StreamHandlers {
 
 const CLOSED = 2;
 
-/**
- * The page came back to the foreground (mobile layout spec §7.6): `visibilitychange` to visible,
- * `pageshow` (a back-forward cache restore) or `online`. A phone suspends a background page and
- * drops its EventSource without always telling it; the listener checks its stream then. Returns
- * unsubscribe.
- */
-export function onForeground(listener: () => void): () => void {
-  const onVisibility = () => {
-    if (document.visibilityState === "visible") listener();
-  };
-  document.addEventListener("visibilitychange", onVisibility);
-  window.addEventListener("pageshow", listener);
-  window.addEventListener("online", listener);
-  return () => {
-    document.removeEventListener("visibilitychange", onVisibility);
-    window.removeEventListener("pageshow", listener);
-    window.removeEventListener("online", listener);
-  };
-}
-
-/** Closes a stream; `isClosed()` says whether it is closed (by the caller, an error or the browser). */
-export type StreamCloser = (() => void) & { isClosed(): boolean };
+/** Closes a stream and reports whether it ended or was superseded. */
+export type StreamCloser = (() => void) & { isClosed(): boolean; isSuperseded(): boolean };
 
 /**
  * Opens a conversation's event stream (`GET .../conversations/:id/stream?after=<seq>`, through
  * the same-origin proxy). After a drop the browser reconnects by itself with `Last-Event-ID` (the
  * kernel prefers it over `after`); an `event: error` frame from the server closes it for good, with
- * no reconnect. Returns the closer.
+ * no reconnect. A superseded stream closes and leaves the next open to the foreground listener.
  * The closer's `isClosed()` is true once the stream is closed by the caller, by an error frame or
  * by the browser (`readyState` CLOSED). A connection dropped silently (a suspended background page)
- * may still read as open: {@link onForeground} reopens on return rather than relying on it.
+ * may still read as open until the browser detects the loss.
  * Live drafts (`event: draft`, delta offsets) go through {@link LiveDrafts}: a reconnect resumes a
  * streaming reply without a gap or a repeat.
  */
@@ -270,6 +251,7 @@ export function openConversationStream(
 ): StreamCloser {
   const es = new EventSource(streamUrl(orgId, conversationId, afterSeq));
   let closed = false;
+  let superseded = false;
   const live = new LiveDrafts(
     (d) => {
       if (!closed) handlers.onDelta(d);
@@ -364,6 +346,11 @@ export function openConversationStream(
     const r = parseUiRefresh(parse(e));
     if (!closed && r !== undefined) handlers.onUi?.(r);
   });
+  es.addEventListener("closed", (e) => {
+    if (closed || !isSupersededFrame(e)) return;
+    superseded = true;
+    close();
+  });
   // 「error」既是服务端错误帧的事件名（MessageEvent，带 data），也是 EventSource 自身的连接错误（普通 Event）。
   es.addEventListener("error", (e) => {
     if (closed) return;
@@ -379,7 +366,10 @@ export function openConversationStream(
       handlers.onError?.({});
     }
   });
-  return Object.assign(close, { isClosed: () => closed || es.readyState === CLOSED });
+  return Object.assign(close, {
+    isClosed: () => closed || es.readyState === CLOSED,
+    isSuperseded: () => superseded,
+  });
 }
 
 // ---------------------------------------------------------------------------
