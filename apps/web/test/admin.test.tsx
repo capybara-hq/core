@@ -1182,6 +1182,72 @@ describe("/admin 概览（OverviewPage）", () => {
     );
   });
 
+  it("shows a bootstrap plugin's private endpoint that needs a net.privateEndpoints alias", async () => {
+    const env =
+      "CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN=http://minio.internal:9000\nCAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__PLUGINS='[\"object-store-s3\"]'";
+    stubApi(
+      overviewRoutes({
+        "GET /api/v1/admin/overview/health": () =>
+          json(200, {
+            ...HEALTH,
+            privateEndpointGaps: [
+              {
+                plugin: "object-store-s3",
+                kind: "missing",
+                origin: "http://minio.internal:9000",
+                alias: "object-store",
+                ctxNet: true,
+                blocking: true,
+                message: "object-store-s3's platform endpoint ...",
+                env,
+              },
+              {
+                plugin: "openai-compatible",
+                kind: "missing",
+                origin: "http://llm.internal:4000",
+                alias: "openai-compatible",
+                ctxNet: null,
+                field: "endpoints[0].baseUrl",
+                blocking: false,
+                message: "...",
+                env: "CAPYBARA_NET__PRIVATE_ENDPOINTS__OPENAI_COMPATIBLE__ORIGIN=http://llm.internal:4000",
+              },
+              {
+                plugin: "other-store",
+                kind: "address",
+                origin: "http://meta.internal",
+                alias: "meta",
+                ctxNet: false,
+                blocking: false,
+                message: "...",
+                env: "",
+              },
+            ],
+          }),
+      }),
+    );
+    await renderRouteWithCache("/admin", lastStubRoutes());
+    expect(
+      await screen.findByText(
+        /object-store-s3's endpoint http:\/\/minio\.internal:9000 is a private address .*The installed object-store-s3 version reaches it/,
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(/CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN/)).toBeTruthy();
+    // per kind: an address no setting fixes shows no lines, and an upcoming gap says so
+    expect(
+      screen.getByText(
+        /other-store's endpoint http:\/\/meta\.internal resolves to an address the alias meta may not reach.*The next other-store version/,
+      ),
+    ).toBeTruthy();
+    // a URL field of any enabled plugin: its field named, the phase unknown
+    expect(
+      screen.getByText(
+        /openai-compatible \(endpoints\[0\]\.baseUrl\)'s endpoint http:\/\/llm\.internal:4000 .*with this kernel release, or once it is updated/,
+      ),
+    ).toBeTruthy();
+    expect(screen.getAllByText(/CAPYBARA_NET__PRIVATE_ENDPOINTS__/)).toHaveLength(2);
+  });
+
   /** The 用量 section once loaded. */
   const usageBox = async (title: string) =>
     vi.waitFor(

@@ -716,7 +716,7 @@
       "session_mismatch": "登录状态已变化，请重新登录后再试。"
     },
     "handoff": {
-      "scheme_not_allowed": "这个平台还没有允许该应用打开浏览器授权，请联系平台管理员。",
+      "scheme_not_allowed": "这个平台还没有允许该应用打开浏览器授权，请联系超级管理员。",
       "invalid": "这个授权链接已经失效或用过了。回到应用里重新点「连接」。",
       "account_mismatch": "这个链接属于 {login}。请用该账号登录，或回到应用重新发起。"
     },
@@ -1854,6 +1854,7 @@
       },
       "notice": {
         "providerOutdated": "此设备的沙箱插件（{plugin} {version}）需要更新后才能运行设备工具，请超级管理员在「插件」中更新。",
+        "deviceUpdate": "此设备上的设备程序版本过旧，无法遵守本组织适用的设备项目范围上限。请在设备所在的电脑上更新 capybara-device 并重新连接，之后即可使用设备工具。",
         "runtime": "此设备的运行环境无法执行沙箱限制，设备工具暂时无法运行。"
       },
       "configureReview": "设置审查模型",
@@ -4584,6 +4585,18 @@
           "api": "api（接口）",
           "worker": "worker（后台任务）",
           "gateway": "gateway（长连接）"
+        },
+        "privateEndpoints": {
+          "title": "内网端点",
+          "kind": {
+            "missing": "{plugin} 的端点 {origin} 是内网地址，且没有授权给 {plugin} 的 net.privateEndpoints 端点。请按下方配置添加端点 {alias}。",
+            "narrow": "net.privateEndpoints 端点 {alias} 包含 {origin}，但没有允许 {plugin} 在那里用到的全部方法或路径。请按下方配置放宽。",
+            "address": "{plugin} 的端点 {origin} 解析到端点 {alias} 不能访问的地址。如下方有配置请照此设置；否则请把 {plugin} 改到其他地址。",
+            "unresolved": "{plugin} 的端点 {origin} 在内核这里无法解析，因此无法判断 {plugin} 是否需要端点。如果是内网地址，请按下方配置添加端点 {alias}。"
+          },
+          "now": "已安装的 {plugin} 版本通过内核的受控网络访问它。",
+          "upcoming": "{plugin} 的下一个版本会通过内核的受控网络访问它：请在升级前处理。",
+          "maybe": "{plugin} 通过内核的受控网络访问平台地址（从本次内核版本起，或在它更新之后）：请在升级前处理。"
         },
         "retention": {
           "title": "受阻的保留任务",
@@ -7622,6 +7635,11 @@
         "subject_rate": "该事项每小时的运行次数已达上限"
       },
       "missing": "被拒绝：{tools}",
+      "held": {
+        "command": "一条命令需要有人批准，当时无人在场，所以没有运行。",
+        "write": "一次文件写入需要有人批准，当时无人在场，所以没有运行。",
+        "read": "一次文件读取需要有人批准，当时无人在场，所以没有运行。"
+      },
       "open": "打开会话",
       "failed": "运行失败。"
     },

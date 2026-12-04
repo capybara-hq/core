@@ -151,7 +151,7 @@ In `useStartConnect` and in the 「绑定」 action of 「已绑定账号」:
 
 | Code | When | zh text (en through i18n) |
 |---|---|---|
-| `handoff.scheme_not_allowed` | start with a scheme not in `appRedirectUris` | 这个平台还没有允许该应用打开浏览器授权，请联系平台管理员。 |
+| `handoff.scheme_not_allowed` | start with a scheme not in `appRedirectUris` | 这个平台还没有允许该应用打开浏览器授权，请联系超级管理员。 |
 | `handoff.invalid` | redeem with an unknown, used or expired ticket | 这个授权链接已经失效或用过了。回到应用里重新点「连接」。 |
 | `handoff.account_mismatch` | the browser is signed in as another account | 这个链接属于 <login>。请用该账号登录，或回到应用重新发起。 |
 

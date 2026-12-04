@@ -924,6 +924,21 @@ Confirm the state directory is on the dedicated mount or record its enforced quo
 limit using the filesystem's quota tools. Verify the mount for `stage` and `binds` after
 provisioning them. Use the release's tagged Compose files after the host checks pass.
 
+#### Prepare a RHEL 8 or Anolis OS 8 host
+
+[`docker/isolation-host/setup.sh`](../../docker/isolation-host/README.md) prepares a Compose host in
+the RHEL 8 family (Anolis OS 8, Rocky Linux 8, AlmaLinux 8; kernel 4.18) in idempotent phases:
+cgroup v2 through `grubby` and one reboot, a size-bounded loop state filesystem, the dedicated
+`userns-remap` Engine with its own bridge, data root and sandbox slice, the release's runtime
+image, and the guard and HAProxy overlay with the `extensionHost.isolation` settings for the
+serving roles. It leaves the default Engine's configuration, networks and containers alone and
+adds only the guard and HAProxy there. `precheck` runs read-only and reports
+what is missing, including the reboot's impact on the host's other services and containers.
+`preflight` runs the checks above plus a real probe sandbox. `compose` stages the overlay
+without touching `.env`; `compose --activate` arms it for the window. Every change phase
+accepts `--dry-run`, and each has a rollback. The guide lists what the reboot affects, what to verify
+after it, and the rollback order.
+
 #### Configure the Engine and runtime
 
 The Release workflow normally publishes missing runtime tags automatically. If GHCR denies

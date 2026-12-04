@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { sql } from "kysely";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { orgUsable } from "../../src/catalog/org-intent.js";
+import { ConnectorsService } from "../../src/tools/connectors.service.js";
 import { createOrg, enableConnectorExtensions, waitFor } from "../helpers/runs.js";
 import {
   configureConnector,
@@ -593,5 +595,114 @@ describe("delete", () => {
     }
     // no second connector was created for the template
     expect(await connectors()).toHaveLength(2);
+  });
+
+  // Issue #1428: an admin re-importing a plugin right after its delete must not get a 500. The
+  // delete's owed uninstall (the scope sync) switches the deleted item's connectors off while the
+  // re-import's confirm relinks the same rows to the new item. The uninstall pauses inside its
+  // transaction after switching one connector off, and the confirm runs until its relink waits
+  // on that row. Before the fix the two locked the plugin's connector rows in opposite orders and
+  // PostgreSQL broke the cycle with 40P01 on one side.
+  it("re-importing while the delete's uninstall holds a connector it switched off forms no lock cycle and returns 201", async () => {
+    const tgz = await templatePlugin("gh", mcpTemplate({ endpoint: { url: env.mcp.url } }), {
+      name: "race-gh",
+    });
+    const itemId = await importNamed(tgz);
+    const made = await env.db
+      .selectFrom("connectors")
+      .select("id")
+      .where("org_id", "=", env.orgId)
+      .where("catalog_item_id", "=", itemId)
+      .executeTakeFirstOrThrow();
+    // a second connector from the template, so the uninstall writes two rows
+    const tpl = await env.db
+      .selectFrom("platform_connector_templates")
+      .select("id")
+      .where("catalog_item_id", "=", itemId)
+      .executeTakeFirstOrThrow();
+    const more = await env.boss({
+      method: "POST",
+      url: `/api/v1/orgs/${env.orgId}/connector-templates/${tpl.id}/connectors`,
+      payload: { name: "race-gh-2", config: { credential: { token: MCP_TOKEN } } },
+    });
+    expect(more.statusCode, more.body).toBe(201);
+    await configureConnector(env, made.id);
+    // The uninstall switches its connectors off in id order and pauses after the first; that
+    // connector's newest row version goes last, so the relink's update reaches the other row
+    // first and then waits on the paused one: without a shared lock order, a cycle
+    const second = (more.json() as { connector: { id: string } }).connector.id;
+    const [heldFirst] = [made.id, second].sort();
+    await env.db
+      .updateTable("connectors")
+      .set({ updated_at: new Date() })
+      .where("id", "=", heldFirst as string)
+      .execute();
+
+    const connectors = env.k.app.get(ConnectorsService);
+    const original = connectors.disableWithPluginIn.bind(connectors);
+    let inside!: () => void;
+    const reached = new Promise<void>((resolve) => {
+      inside = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const spy = vi.spyOn(connectors, "disableWithPluginIn").mockImplementation(async (...args) => {
+      await original(...args);
+      inside();
+      await gate;
+    });
+    try {
+      const del = await env.root({ method: "DELETE", url: `${base}/${itemId}` });
+      expect(del.statusCode, del.body).toBe(204);
+      await reached;
+      const prep = await env.root({
+        method: "POST",
+        url: "/api/v1/admin/catalog/import/file",
+        headers: { "content-type": "application/octet-stream" },
+        payload: Buffer.from(tgz),
+      });
+      expect(prep.statusCode, prep.body).toBe(200);
+      const pending = env.root({
+        method: "POST",
+        url: `/api/v1/admin/catalog/imports/${prep.json().stagingId}/confirm`,
+        payload: { reviewHash: prep.json().review.reviewHash, scope: "named", orgs: [env.orgId] },
+      });
+      // the relink waits on the connector row the paused uninstall holds (released on an earlier,
+      // momentary lock instead, the two would never form a cycle)
+      await waitFor(
+        async () =>
+          (
+            await sql<{ n: number }>`SELECT count(*)::int AS n FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'
+                AND query ILIKE '%"capybara"."connectors"%'`.execute(env.db)
+          ).rows[0]?.n === 1,
+        10_000,
+        "confirm waits on the connector row",
+      );
+      release();
+      const again = await pending;
+      expect(again.statusCode, again.body).toBe(201);
+      const newItem = again.json().item.id as string;
+      await idle();
+      await waitFor(
+        async () => (await usableOrgs(newItem)).join() === env.orgId,
+        30_000,
+        "installed again",
+      );
+      // the uninstall completed too (before the fix it could be the deadlock's victim instead,
+      // leaving the deleted item installed in the org)
+      const leftover = await env.db
+        .selectFrom("plugin_installs")
+        .select("id")
+        .where("org_id", "=", env.orgId)
+        .where("item_id", "=", itemId)
+        .execute();
+      expect(leftover).toEqual([]);
+    } finally {
+      release();
+      spy.mockRestore();
+    }
   });
 });

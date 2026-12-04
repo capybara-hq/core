@@ -149,6 +149,26 @@ export interface AdminHealthQueue {
 /** A source the kernel could not read right now (its numbers are null). */
 export type AdminHealthSource = "redis" | "database";
 
+/**
+ * An installed bootstrap plugin whose platform endpoint `ctx.net` would not admit (kernel
+ * `net/private-endpoint-preflight.ts`): `kind` says why, `ctxNet` whether the installed version
+ * already goes through ctx.net, `blocking` whether it is unreachable now. `env`: the lines to set
+ * (empty when no setting fixes it).
+ */
+export interface AdminPrivateEndpointGap {
+  plugin: string;
+  kind: "missing" | "narrow" | "address" | "unresolved";
+  origin: string;
+  alias: string;
+  /** null: the kernel cannot tell (a URL field of any enabled plugin). */
+  ctxNet: boolean | null;
+  /** The config field holding the URL, for a URL field of any enabled plugin. */
+  field?: string;
+  blocking: boolean;
+  message: string;
+  env: string;
+}
+
 export interface AdminRetentionBlocker {
   workId: string;
   orgId: string | null;
@@ -163,6 +183,7 @@ export interface AdminRetentionBlocker {
  */
 export interface AdminHealth {
   retentionBlockers: AdminRetentionBlocker[] | null;
+  privateEndpointGaps: AdminPrivateEndpointGap[] | null;
   kernel: { version: string };
   /** Live replicas, oldest start first. */
   replicas: AdminHealthReplica[] | null;

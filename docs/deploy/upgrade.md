@@ -2,8 +2,7 @@
 
 Read the release notes of every version between yours and the target first. While Capybara is on
 0.x, the plugin SDK and the HTTP API may change in breaking ways, and the release notes say how to
-migrate. Follow the [pre-release cleanup notes](../releases/pre-release-cleanup.md) when
-upgrading a 0.1.0 release candidate through the history and schema cutover.
+migrate.
 
 ## How an upgrade runs
 
@@ -25,108 +24,6 @@ are replaced. Follow the release notes when a version requires a maintenance win
 Extension upgrades need no restart and are separate from kernel upgrades. Install the new version from
 the admin console or with `capybara extensions install`. See
 [.agents/skills/writing-extensions](../../.agents/skills/writing-extensions/SKILL.md).
-
-### Conversation event backfill before 0219
-
-If migration `0219_event_org_constraint_check.sql` is pending and your database has conversation
-events without an organization, upgrade to **0.1.0-rc.159** first. This also applies to a database
-with events that has yet to apply 0215. Fresh databases and databases that finished the backfill
-can proceed directly.
-
-1. Run the rc.159 migration and bootstrap, then roll onto rc.159. Drain the replicas that were
-   running before 0215.
-2. Keep at least one rc.159 worker running so `EventOrgBackfillJob` can complete its batches.
-3. From a PostgreSQL session that can see all conversation events, verify this returns zero.
-
-   ```sql
-   SELECT count(*) FROM capybara.conversation_events WHERE org_id IS NULL;
-   ```
-
-Run the target release's migration only after the count is zero. `capybara migrate` checks before
-applying pending files. Migration 0219 also refuses remaining NULL rows.
-
-### Organization extension switches
-
-An upgrade that applies `0228_extension_org_switches.sql` and
-`0229_catalog_dependency_edges.sql` requires a maintenance window.
-Pull the new images, stop the API, worker and gateway and any other kernel writers, and
-take a full PostgreSQL dump using the [RLS backup instructions](README.md#upgrade-to-migration-0226).
-With all old roles stopped, run migration and bootstrap using the new image, then start the new
-roles together. Keep the existing PostgreSQL database,
-Redis and object storage. The migration copies eligible extension switches into the component
-switch table. Migration also backfills the resolved dependency edges before startup. The new
-roles use these records immediately. The unused legacy column remains until the contract
-migration.
-
-Split-role deployments keep `db.rls=enforce`, `CAPYBARA_DB__URL` on `capybara_runtime`, and
-the existing `cap_ext_*` extension logins. Set `CAPYBARA_DB__MIGRATION_URL` to the
-`capybara_owner` connection for `capybara migrate`. The command applies the kernel migrations
-and backfills the dependency projection before returning. Follow the
-[split-role deployment instructions](README.md#row-level-security-dbrls) for bootstrap and startup.
-Single-login deployments with `db.rls=off` use their existing login for these commands.
-
-For rollback, stop the new roles and other writers, restore the pre-upgrade dump, and
-start the previous images. The retained column contains the pre-upgrade snapshot and
-does not track changes after the upgrade.
-
-### Plugin effect delivery
-
-`0231_plugin_effect_work.sql` requires the same maintenance window and database identities as
-the organization extension switch migration. Pull the new images and stop all kernel roles and
-other writers. Before starting `init`, take a full PostgreSQL dump. Follow the
-[RLS backup and restore instructions](README.md#upgrade-to-migration-0226) for
-`pg_dump --enable-row-security` or a backup role with `BYPASSRLS`, and verify that the dump
-includes all rows.
-
-For Compose, run the first command before taking the dump, then run the last two commands in
-order. Wait for `init` to succeed before starting the services.
-
-```sh
-docker compose stop api worker gateway
-# Take the full PostgreSQL dump here.
-docker compose up --no-deps --force-recreate --exit-code-from init init
-docker compose up -d
-```
-
-For a direct deployment, run `capybara migrate` and `capybara bootstrap` with the new image
-while the old roles are stopped, then start the new roles together. Split-role deployments use
-`capybara_owner` for migration and retain `capybara_runtime`, `cap_ext_*` and
-`db.rls=enforce` for serving. Single-login deployments use their existing login.
-
-The migration consolidates install ownership and records the latest setup failure.
-It re-owes affected pairs from PostgreSQL intent and ownership, including work
-previously sent to the old Redis queue, and removes the old queue's outbox entries, including dead ones.
-Keep the existing Redis service and object storage. The new worker consumes the
-plugin effect queue. For rollback, stop the new roles, restore the pre-upgrade
-database dump, and start the previous images.
-
-### Plugin schema contract
-
-Upgrade to rc.166 before rolling out rc.167. The [plugin effect delivery](#plugin-effect-delivery)
-maintenance window applies to 0231. It converts failure records and retains the old snapshots for
-one release. Migration `0232_contract_plugin_effect_schema.sql` in rc.167 drops the legacy
-`extension_org_configs.enabled` column and `plugin_scope_sync_failures` table. Current switches,
-org overrides, credentials, effect ownership and jobs in the new queue carry forward.
-
-From rc.166, use the [normal rolling upgrade](#how-an-upgrade-runs) without a maintenance window.
-Pull the new images, run the new image's `init` or `capybara migrate` and `capybara bootstrap`,
-then roll the serving roles. The drops are catalog changes and take brief locks. The migration
-waits at most five seconds to acquire a lock. While rc.166 and rc.167 coexist, erasure work on
-rc.166 pauses with `schema-drift` until those replicas are replaced. The current replicas resume
-the work through the normal erasure queue.
-
-Split-role deployments set `CAPYBARA_DB__MIGRATION_URL` to `capybara_owner` for init or migration.
-Keep `CAPYBARA_DB__URL` on `capybara_runtime`, `db.rls=enforce`, and the existing `cap_ext_*`
-logins for serving. Single-login deployments with `db.rls=off` use their existing login for
-migration, bootstrap and serving. Keep the existing PostgreSQL, Redis and object storage.
-
-If you skip rc.166, follow the earlier 0228 and 0231 maintenance-window instructions. With writers
-stopped and the full PostgreSQL dump taken, init can apply the migrations in order in one run.
-0232 discards snapshots older than 0231 because their failure state was already converted. The
-guard aborts if there are failure writes at or after 0231, legacy switch writes at or after 0228,
-old outbox rows (including dead ones), or retired extension ownership rows. If a guard fires,
-preserve the records, stop the old writer and reconcile the affected intent or effects before
-retrying.
 
 ### Extension admission
 
@@ -191,6 +88,15 @@ revision; upgrade it from the official marketplace"*.
   records none"*). Switch the official publisher proof setting back to `require` to let the kernel
   verify them.
 
+### device-docker defaults to gVisor (`runsc`)
+
+The device-docker plugin now runs device containers under gVisor (`runtime: "runsc"`) by default.
+Before you upgrade device-docker on a host whose Docker daemon has no `runsc` runtime registered
+(`docker info --format '{{json .Runtimes}}'`), either install gVisor and register `runsc`, or set
+device-docker's deployment config `runtime: "runc"` explicitly. Otherwise creating a device, or
+recreating an instance, fails with an error that names the setting. Existing instances keep their
+runtime until they are recreated. `runc` shares the host kernel across organizations.
+
 ### PostgreSQL runtime connections
 
 The kernel overrides PostgreSQL's server setting with `jit=off` for its runtime pool connections.
@@ -223,6 +129,88 @@ statement/lock/idle-transaction timeouts of 500 ms, and at most 1,500 ms cleanup
 drain. Contention or slow scans may require a deliberate retry. Protocol cancellation needs no SQL
 backend-signaling privilege; server or network failure may leave the remote commit outcome uncertain.
 These bounds do not change ordinary hot publication or migration timeouts.
+
+### Private endpoints for plugin egress
+
+Official plugins are moving their outbound requests onto the kernel's guarded client (`ctx.net`).
+A request made for the platform rather than for an organization reaches public addresses only,
+unless a `net.privateEndpoints` alias grants its origin to that plugin. Set the alias **before or
+with** the upgrade that brings a plugin's `ctx.net` build whenever the platform points that plugin
+at a private address: an internal S3 or MinIO, an internal model gateway, a self-hosted E2B or
+Telegram Bot API server.
+
+| Plugin | Platform setting that may be private | Suggested alias |
+|---|---|---|
+| object-store-s3 (required bootstrap plugin) | `extensionConfig.object-store-s3.endpoint` | `object-store` |
+| anthropic, openai, openai-compatible and the other model providers | the platform's base URL | `llm-gateway` |
+| device-e2b | its custom API endpoint | `e2b` |
+| telegram | its custom Bot API server | `telegram-api` |
+
+**Model providers change with the kernel, not the plugin.** Plugins use the kernel's copy of the
+SDK's `configUrlFetch`. From the release that adds `net.privateEndpoints`, it sends the platform's
+own base URL through `ctx.net` instead of the global fetch, and this applies to the plugin versions
+already installed. So before upgrading the kernel, add an alias for every model provider (for
+example openai-compatible) whose platform base URL is a private address; otherwise its model calls
+are refused ("the request … was refused by the platform's network rules"). URLs set by an
+organization are not affected. To find them, `capybara bootstrap` and every kernel start log a
+warning for each URL field of an enabled plugin's platform deployment config (the schema's URL
+fields, e.g. model providers' `baseUrl` and openai-compatible's `endpoints[].baseUrl`, device-e2b's
+and telegram's custom endpoints) that `ctx.net` would refuse without an organization: a private or
+loopback address, plain http, or a host that does not resolve. The warning names the alias lines
+to add, and the admin health overview lists the same. These warnings never stop a start.
+
+An alias names one origin (scheme, host and port) and the plugins allowed to use it. Optionally, it
+also names a path prefix (`pathPrefix`) and the allowed methods (`methods`):
+
+```bash
+CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN=http://minio.internal:9000
+CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__PLUGINS='["object-store-s3"]'
+```
+
+or in the config file (and Nacos):
+
+```yaml
+net:
+  privateEndpoints:
+    object-store:
+      origin: http://minio.internal:9000
+      plugins: [object-store-s3]
+    llm-gateway:
+      origin: https://llm.corp.internal:8443
+      pathPrefix: /v1
+      plugins: [anthropic, openai]
+```
+
+- Alias requests connect directly and never use `net.httpsProxy`, so an alias host needs no
+  `net.noProxy` entry. The kernel resolves and checks the host itself and pins the connection to
+  the checked addresses.
+- Link-local and cloud metadata addresses stay refused. Loopback (`localhost`, `127.0.0.1`) needs
+  `allowLoopback: true`. No alias may use the port of the extension isolation Engine API
+  (`extensionHost.isolation.engineUrl`), on any host. `net.allowInsecureLoopback` (tests and
+  development only) lifts every loopback refusal by itself, so never set it where the Engine
+  listens on loopback.
+- Under a narrower `pathPrefix`, paths with encoded slashes or percent signs, `;` parameters or
+  encoded dot segments are refused. With `methods`, method-override headers and a `_method` query
+  parameter are refused. A `_method` field in a form body is not inspected, so don't rely on
+  `methods` in front of a backend that honours it (Rails, Laravel, Symfony): narrow the path
+  instead.
+- object-store-s3 needs GET, HEAD, PUT, POST and DELETE on its endpoint path and bucket. With
+  `forcePathStyle` (MinIO, SeaweedFS) its requests go to the endpoint's origin. Without it, they go
+  to `<bucket>.<endpoint host>`, which is the origin the alias must name, except for an IP-literal
+  endpoint, which stays path style.
+- Redirects are not followed. An organization's own URLs (an org-overridden base URL) use that
+  organization's allowed internal endpoints, never a platform alias.
+- The shipped `docker/compose.yaml` already defines `object-store` for the bundled SeaweedFS. Keep
+  its origin equal to `CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__ENDPOINT` if you change it.
+
+`capybara bootstrap` (the compose `init` container) and a starting kernel check object-store-s3
+before they install anything. If its platform endpoint is private and has no alias, they log a
+warning while the pinned version still uses the global fetch. Once the pin moves to the `ctx.net`
+build, they refuse and stop, so storage is not lost after the swap. They also refuse when an alias
+exists but would not admit the plugin's requests (a missing method, a narrower path, a loopback
+address without `allowLoopback`). An endpoint host that does not resolve where the check runs is
+only a warning. Both print the exact variables
+to add. The admin overview's health section shows the same gap and the lines to set.
 
 ### Docker Compose
 

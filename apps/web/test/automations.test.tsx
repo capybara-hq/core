@@ -601,6 +601,8 @@ describe("/automations/[id]", () => {
           firedAt: null,
         }),
         run({ id: "r3", missingGrants: ["Bash", "mcp__crm__delete", "connection:github"] }),
+        // calls the command review held: shown on the run, never offered as a grant
+        run({ id: "r4", missingGrants: ["review:command", "review:write"] }),
       ],
     }),
     [`GET ${BASE}/s1/grants`]: ok({
@@ -635,6 +637,8 @@ describe("/automations/[id]", () => {
     );
     expect(runs.getByText(E.runs.skip.overlap)).toBeTruthy();
     expect(runs.getByText("Refused: Bash, mcp__crm__delete, connection:github")).toBeTruthy();
+    expect(runs.getByText(`${E.runs.held.command} ${E.runs.held.write}`)).toBeTruthy();
+    expect(missing.queryByText(/review:/)).toBeNull();
     // the compact-only reason column has no wide header, so a reason shows once
     expect(runs.queryByRole("columnheader", { name: E.runs.columns.reason })).toBeNull();
     expect(runs.getAllByText(E.runs.skip.overlap)).toHaveLength(1);

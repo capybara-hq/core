@@ -95,7 +95,8 @@ export interface AutomationAttention {
   pausedBy: { id: string; name: string; avatarUrl: string | null } | null;
   /**
    * `missing_grants`: the refused tool keys, `connection:<slug>` (connect that connector), or
-   * `network:<host>` (a domain the run was refused).
+   * `network:<host>` (a domain the run was refused); never `review:<class>` (a held call shows on
+   * the task run only).
    */
   missing: string[];
   /** The part of `missing` I can't approve up front (the tool needs a role I lack). */

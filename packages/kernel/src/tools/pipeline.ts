@@ -24,6 +24,7 @@ import type { AgentDefinition } from "../agents/definition.js";
 import {
   appendMissingGrant,
   connectionGrantKey,
+  reviewHoldKey,
   UNATTENDED_CONNECTION_ERROR,
   UNATTENDED_ELICITATION_NOTE,
   UNATTENDED_QUESTION_ERROR,
@@ -257,7 +258,8 @@ export const commandDeniedText = (reason: string, kind: ReviewKind): string =>
       : `Command blocked by review: ${reason}. Do the work another way or ask the user to run it.`;
 /**
  * A command (or write, or read) the review held in an unattended run: no one can answer, so it is a
- * deny at once — no approval, no grant (P-D3).
+ * deny at once — no approval, no grant (P-D3); the task run records the held class
+ * (`reviewHoldKey`).
  */
 export const commandUnattendedText = (reason: string, kind: ReviewKind): string =>
   kind === "command"
@@ -3154,6 +3156,10 @@ export class ToolPipeline {
     const command = kind === "command" ? textField(input, "command") : tool.key;
     if (!attended) {
       const reason = verdict.reason;
+      // an automation's run records the held class on its task run (shown there, never a grant)
+      if (ctx.unattended != null) {
+        await appendMissingGrant(this.deps.db, ctx.unattended.taskRunId, reviewHoldKey(kind));
+      }
       return {
         kind: "result",
         content: commandUnattendedText(reason, kind),

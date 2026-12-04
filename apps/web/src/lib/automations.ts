@@ -184,7 +184,8 @@ export interface TaskRun {
   error: string | null;
   /**
    * Tool keys refused for lack of a grant; `connection:<slug>` for a connector to connect;
-   * `network:<host>` for a domain the run was refused.
+   * `network:<host>` for a domain the run was refused; `review:<class>` for a call the command
+   * review held (never a grant, {@link reviewHoldOf}).
    */
   missingGrants: string[];
 }
@@ -848,6 +849,18 @@ export function browserTimeZone(): string | undefined {
     return undefined;
   }
 }
+
+/** A review class the kernel records as `review:<class>` (`reviewHoldOf`). */
+export type ReviewHoldKind = "command" | "write" | "read";
+
+/**
+ * `review:<class>`: a call the command review held in an unattended run, which no one could
+ * approve. Never a grant: shown on the task run only, never offered to add; null for other keys.
+ */
+export const reviewHoldOf = (key: string): ReviewHoldKind | null => {
+  const kind = key.startsWith("review:") ? key.slice("review:".length) : null;
+  return kind === "command" || kind === "write" || kind === "read" ? kind : null;
+};
 
 /** `connection:<slug>`: a personal connector the run needed and the creator has not connected. */
 export const connectionOf = (key: string): string | null =>

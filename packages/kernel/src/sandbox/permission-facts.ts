@@ -57,6 +57,7 @@ import {
   deviceWorkAvailability,
   type PermissionAvailability,
   permissionAvailabilityFor,
+  projectReachAvailability,
 } from "./permission-availability.js";
 import { reachNarrowed } from "./permission-ceiling-writes.js";
 import type { AppliedEnvironment, AppliedOuterNetwork } from "./permission-context-types.js";
@@ -589,6 +590,11 @@ export class PermissionFacts {
   async scope(orgId: string, deviceId: string, projectPath: string | null, project: string | null) {
     const { sandbox } = await this.readDevice(orgId, deviceId);
     let availability = await this.availability(orgId, deviceId);
+    if (sandbox.projectReach !== undefined && availability.state === "supported") {
+      // the current connection's program cannot enforce the ceiling (issue #1240)
+      const update = projectReachAvailability(availability.report, sandbox.projectReach);
+      if (update) availability = update;
+    }
     if (sandbox.projectReach !== undefined && availability.state === "supported") {
       try {
         await this.projectReachAuthority(orgId, deviceId, sandbox.projectReach);

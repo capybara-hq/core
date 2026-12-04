@@ -105,18 +105,23 @@ export function unavailableReasons(
 
 /**
  * The one line at the top of the mode menu when the device's device tools cannot run (the profiles
- * stay selectable): the sandbox plugin that needs an update, or the runtime that cannot enforce its
+ * stay selectable): the sandbox plugin that needs an update, the device program that must be
+ * updated to keep work within the project reach limit, or the runtime that cannot enforce its
  * sandbox. Built from the kernel's cause, never from provider-written text.
  */
 export function pickerNotice(
   preview: PermissionPreview | undefined,
-  t: (key: "notice.providerOutdated" | "notice.runtime", values?: Record<string, string>) => string,
+  t: (
+    key: "notice.providerOutdated" | "notice.deviceUpdate" | "notice.runtime",
+    values?: Record<string, string>,
+  ) => string,
 ): string | undefined {
   const a = preview?.availability;
   if (a === undefined || a.state !== "unsupported") return undefined;
-  return a.cause.kind === "provider-outdated"
-    ? t("notice.providerOutdated", { plugin: a.cause.plugin, version: a.cause.version })
-    : t("notice.runtime");
+  if (a.cause.kind === "provider-outdated")
+    return t("notice.providerOutdated", { plugin: a.cause.plugin, version: a.cause.version });
+  if (a.cause.kind === "device-update") return t("notice.deviceUpdate");
+  return t("notice.runtime");
 }
 
 /**

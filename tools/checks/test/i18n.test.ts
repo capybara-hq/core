@@ -150,13 +150,16 @@ describe("checkI18n", () => {
     ]);
   });
 
-  it("企业 in a zh message -> i18n-zh-enterprise (zh only; en may say enterprise)", () => {
+  it("企业 or another name for the super admin in a zh message -> i18n-zh-enterprise (zh only; en may say enterprise)", () => {
     const f = checkI18n(fixture("zh-enterprise"));
-    expect(f.map((x) => x.rule)).toEqual(["i18n-zh-enterprise", "i18n-zh-enterprise"]);
+    expect(f.map((x) => x.rule)).toEqual(Array(5).fill("i18n-zh-enterprise"));
     expect(f.every((x) => x.file.endsWith("zh.json"))).toBe(true);
     expect(f.map((x) => x.message.match(/「([^」]+)」/)?.[1])).toEqual([
       "admin.role",
       "admin.catalog",
+      "admin.platformAdmin",
+      "admin.systemAdmin",
+      "admin.shortAdmin",
     ]);
     expect(f[0]?.message).toContain("超级管理员");
     expect(f[0]?.line).toBe(3);

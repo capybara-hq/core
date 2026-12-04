@@ -1,17 +1,50 @@
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
+import { sql } from "kysely";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
+import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { GitTickets } from "./tickets.js";
 
 /**
  * What a run's end does for the git gateway (sandbox git credentials spec §9): revokes the run's
- * tickets and writes the `git.fetch` summaries. `RunFinish` calls it in `afterCommit` of the
- * transaction that set the terminal status (set first, then revoke: `GitTickets.resolve` already
- * refuses a run that is not active, so revocation is cleanup and defense in depth).
+ * tickets and writes the `git.fetch` summaries. `RunFinish` revokes in `afterCommit` of the
+ * transaction that set the terminal status (a hint: `GitTickets.resolve` already refuses a run that
+ * is not active, so revocation is cleanup and defense in depth), and owes the summaries in that
+ * transaction as a {@link GIT_FETCH_AUDIT_JOB} outbox job, so a crash after the commit never loses
+ * the audit.
  */
+
+/** The maintenance job that writes a finished run's `git.fetch` summaries (outbox registry). */
+export const GIT_FETCH_AUDIT_JOB = "git-fetch-audit";
+
+/** One job per run (no `:`): a second owe of the same run's end is a no-op. */
+export const gitFetchAuditJobId = (runId: string): string => `git-fetch-audit-${runId}`;
+
+/** What a {@link GIT_FETCH_AUDIT_JOB} job carries. */
+export interface GitFetchAuditJobData {
+  runId: string;
+}
+
+/** Owes the run's fetch summaries in the caller's transaction (throws outside one). */
+export function oweGitFetchAudit(
+  outbox: Pick<OutboxService, "add">,
+  runId: string,
+  orgId: string,
+): Promise<boolean> {
+  return outbox.add<GitFetchAuditJobData>({
+    queue: MAINTENANCE_QUEUE_NAME,
+    name: GIT_FETCH_AUDIT_JOB,
+    jobId: gitFetchAuditJobId(runId),
+    data: { runId },
+    orgId,
+  });
+}
 
 /** The Redis hash of a run's fetch counters: fields `<host>/<repo>|n` and `<host>/<repo>|bytes`. */
 export const gitFetchKey = (runId: string): string => `git-fetch:${runId}`;
@@ -38,13 +71,6 @@ export async function recordGitFetch(
   await m.expire(key, FETCH_COUNTER_TTL_SECONDS).exec();
 }
 
-/** Reads and deletes a hash in one step, so a summary is written once. */
-const TAKE_HASH = `
-local all = redis.call('HGETALL', KEYS[1])
-redis.call('DEL', KEYS[1])
-return all
-`;
-
 @Injectable()
 export class GitRunEnd {
   constructor(
@@ -52,45 +78,75 @@ export class GitRunEnd {
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(REDIS) private readonly redis: Redis,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
   ) {}
 
-  /** Run end: revokes the run's tickets and writes one `git.fetch` audit row per repository. */
-  async onRunFinished(runId: string): Promise<void> {
-    // both steps always run: a failing revocation must not lose the summaries, nor the reverse
-    const results = await Promise.allSettled([
-      this.tickets.revokeRun(runId),
-      this.writeFetchSummaries(runId),
-    ]);
-    for (const r of results) {
-      if (r.status === "rejected") {
-        this.log.warn("git run end failed", {
-          runId,
-          error: r.reason instanceof Error ? r.reason.name : "unknown",
-        });
-      }
+  /**
+   * Whether the run counted any fetch, read in its terminal transaction: only then is a summary
+   * owed. A failed read owes it anyway (the job finds nothing to write).
+   */
+  async hasFetches(runId: string): Promise<boolean> {
+    try {
+      return (await this.redis.exists(gitFetchKey(runId))) === 1;
+    } catch {
+      return true;
     }
   }
 
-  private async writeFetchSummaries(runId: string): Promise<void> {
-    const flat = (await this.redis.eval(TAKE_HASH, 1, gitFetchKey(runId))) as string[];
-    if (flat.length === 0) return;
-    const perRepo = new Map<string, { count: number; bytes: number }>();
-    for (let i = 0; i + 1 < flat.length; i += 2) {
-      const field = String(flat[i]);
-      const cut = field.lastIndexOf("|");
-      const target = field.slice(0, cut);
-      const entry = perRepo.get(target) ?? { count: 0, bytes: 0 };
-      if (field.slice(cut + 1) === "n") entry.count = Number(flat[i + 1]);
-      else entry.bytes = Number(flat[i + 1]);
-      perRepo.set(target, entry);
+  /** Run end, after the commit: revokes the run's tickets (a hint whose loss is harmless). */
+  async revokeTickets(runId: string): Promise<void> {
+    try {
+      await this.tickets.revokeRun(runId);
+    } catch (err) {
+      this.log.warn("git ticket revocation at run end failed", {
+        runId,
+        error: err instanceof Error ? err.name : "unknown",
+      });
     }
-    const run = await this.db.db
+  }
+
+  /**
+   * The {@link GIT_FETCH_AUDIT_JOB} body, in the run's org scope: one `git.fetch` audit row per
+   * repository from the run's counters, then the counters dropped. The rows commit before the
+   * delete, and a run that already has summaries gets none again, so a redelivery after a crash
+   * between the two writes no duplicate.
+   */
+  async writeFetchSummaries(runId: string): Promise<void> {
+    const key = gitFetchKey(runId);
+    const flat = Object.entries(await this.redis.hgetall(key));
+    if (flat.length === 0) return;
+    await this.insertSummaries(runId, flat);
+    await this.redis.del(key);
+  }
+
+  /** The rows, committed in their own transaction before the caller drops the counters. */
+  @Transactional({ propagation: "requires_new" })
+  private async insertSummaries(runId: string, fields: [string, string][]): Promise<void> {
+    const run = await this.db
       .selectFrom("runs")
       .innerJoin("conversations", "conversations.id", "runs.conversation_id")
       .select(["runs.conversation_id", "runs.trigger_account_id", "conversations.org_id"])
       .where("runs.id", "=", runId)
       .executeTakeFirst();
     if (run === undefined) return;
+    const written = await this.db
+      .selectFrom("audit_events")
+      .select("id")
+      .where("org_id", "=", run.org_id)
+      .where("action", "=", "git.fetch")
+      .where(sql<string>`detail->>'runId'`, "=", runId)
+      .limit(1)
+      .executeTakeFirst();
+    if (written !== undefined) return;
+    const perRepo = new Map<string, { count: number; bytes: number }>();
+    for (const [field, value] of fields) {
+      const cut = field.lastIndexOf("|");
+      const target = field.slice(0, cut);
+      const entry = perRepo.get(target) ?? { count: 0, bytes: 0 };
+      if (field.slice(cut + 1) === "n") entry.count = Number(value);
+      else entry.bytes = Number(value);
+      perRepo.set(target, entry);
+    }
     for (const [target, { count, bytes }] of perRepo) {
       const slash = target.indexOf("/");
       await audit(this.db.db, {

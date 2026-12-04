@@ -33,14 +33,12 @@ async function leafOf(db: KernelSchemaDb, { orgId, conversationId }: Target) {
 }
 
 function eventBatch(db: KernelSchemaDb, orgId: string, leaf: string) {
-  // Use the parent and (conversation_id, seq) throughout the event ownership expansion.
   return db
-    .selectFrom("conversation_events as e")
-    .innerJoin("conversations as c", "c.id", "e.conversation_id")
-    .select(["e.seq", "e.type", "e.created_at"])
-    .where("e.conversation_id", "=", leaf)
-    .where("c.org_id", "=", orgId)
-    .orderBy("e.seq")
+    .selectFrom("conversation_events")
+    .select(["seq", "type", "created_at"])
+    .where("conversation_id", "=", leaf)
+    .where("org_id", "=", orgId)
+    .orderBy("seq")
     .limit(PURGE_BATCH_SIZE)
     .execute();
 }
@@ -133,17 +131,15 @@ async function removeEventBatch(
   events: EventBatch,
 ) {
   const removed = await db
-    .deleteFrom("conversation_events as e")
-    .using("conversations as c")
-    .whereRef("c.id", "=", "e.conversation_id")
-    .where("c.org_id", "=", orgId)
-    .where("e.conversation_id", "=", leaf.id)
+    .deleteFrom("conversation_events")
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", leaf.id)
     .where(
-      "e.seq",
+      "seq",
       "in",
       events.map((e) => e.seq),
     )
-    .returning(["e.created_at", "e.type"])
+    .returning(["created_at", "type"])
     .execute();
   if (leaf.kind === "eval") return;
   const range = affectedRange(removed.filter((e) => e.type === "usage").map((e) => e.created_at));

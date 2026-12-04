@@ -31,7 +31,10 @@ export type PermissionAvailability =
   | {
       state: "unsupported";
       reason: string;
-      cause: { kind: "provider-outdated"; plugin: string; version: string } | { kind: "runtime" };
+      cause:
+        | { kind: "provider-outdated"; plugin: string; version: string }
+        | { kind: "device-update"; projectReach: DeviceProjectReach }
+        | { kind: "runtime" };
     }
   | { state: "unprobed"; reason: string };
 

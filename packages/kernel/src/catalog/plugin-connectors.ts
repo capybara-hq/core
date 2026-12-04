@@ -25,6 +25,35 @@ export function pluginSwitchOff(itemId: string) {
 }
 
 /**
+ * Locks connector rows in id order, before any of them is written. Every writer that changes
+ * several connectors of a plugin in one transaction takes them this way (the delete's switch-off,
+ * an org's uninstall, the re-import's relink), so two of them never wait for each other's rows in
+ * opposite orders (issue #1428: a re-import racing the delete's owed uninstall deadlocked, 40P01).
+ */
+export async function lockConnectorRows(
+  db: KernelSchemaDb,
+  which: { ids: readonly string[] } | { templateIds: readonly string[] },
+): Promise<string[]> {
+  if ("ids" in which ? which.ids.length === 0 : which.templateIds.length === 0) return [];
+  // org-filter: runs in the caller's scope on exactly the rows it is about to write: an org's
+  // uninstall passes its own connectors, the platform's delete or re-import of a plugin the
+  // connectors of the plugin's templates in every org by design (spec §5 rule 8)
+  const rows = await db
+    .selectFrom("connectors")
+    .select("id")
+    .where("deleted_at", "is", null)
+    .$call((q) =>
+      "ids" in which
+        ? q.where("id", "in", [...which.ids])
+        : q.where("platform_template_id", "in", [...which.templateIds]),
+    )
+    .orderBy("id")
+    .forUpdate()
+    .execute();
+  return rows.map((r) => r.id);
+}
+
+/**
  * Switches off, in the caller's transaction, every live connector in any org made from one of the
  * item's connector templates ({@link pluginSwitchOff}): the super admin's delete of the item
  * (`CatalogService.removeIn`). The caller holds the orgs' row locks where it can (the global lock
@@ -36,6 +65,14 @@ export async function switchOffItemConnectors(
   hints: HintPublisher,
   itemId: string,
 ): Promise<number> {
+  const templateIds = (
+    await db
+      .selectFrom("platform_connector_templates")
+      .select("id")
+      .where("catalog_item_id", "=", itemId)
+      .execute()
+  ).map((r) => r.id);
+  await lockConnectorRows(db, { templateIds });
   // org-filter: the delete of a catalog item switches off its template connectors in every org
   // by design (spec §5 rule 8), keyed by the item's own template ids
   const rows = await db
@@ -95,6 +132,9 @@ export async function relinkDeletedItemConnectors(
     .execute();
   if (old.length === 0) return 0;
   const oldItems = [...new Set(old.map((r) => r.item_id))];
+  // In id order before writing: the delete's owed uninstall may be switching the same connectors
+  // off right now (issue #1428)
+  await lockConnectorRows(db, { templateIds: old.map((r) => r.id) });
   // org-filter: an import relinks the deleted plugin's template connectors in every org by
   // design, keyed by the deleted items' own template ids
   const rows = await db

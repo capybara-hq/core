@@ -15,6 +15,7 @@ import {
 import { SchedulerRegistry } from "@nestjs/schedule";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { AutomationsService } from "../../src/automations/automations.service.js";
 import { AutomationFirer } from "../../src/automations/fire.js";
 import { AUTOMATION_SCAN_JOB } from "../../src/automations/job-ids.js";
 import { type AutomationInsert, AutomationStore } from "../../src/automations/store.js";
@@ -42,6 +43,7 @@ import {
 import { PERMISSION_SUPPORT_UNVERIFIED_TEXT, ToolPipeline } from "../../src/tools/pipeline.js";
 import {
   FAKE_INSTANCE_PERMISSION_SUPPORT,
+  FAKE_PERMISSION_SUPPORT,
   readFakeSandboxOps,
   setFakeSandboxPermissionSupport,
 } from "../fixtures/plugins/device-fake/index.js";
@@ -798,8 +800,20 @@ describe("the command review in the pipeline", () => {
     expect(r?.payload.review).toMatchObject({ decision: "deny", by: "rule" });
     expect(terminal.some((e) => e.type === "tool_call_started")).toBe(false);
     const taskRun = (await store.updateRun(db, run.id, {})) as TaskRun;
-    // no `missing_grants` entry: command asks are not a task grant class (P-D3)
-    expect(taskRun.missingGrants ?? []).toEqual([]);
+    // the held review class is recorded on the task run, never as a grant (P-D3)
+    expect(taskRun.missingGrants).toEqual(["review:command"]);
+    const automations = k.app.get(AutomationsService);
+    // the task run shows it; the creator's inbox attention does not (nothing to approve)
+    const attention = await withOrgScope(orgId, () => automations.attentionFor(orgId, ownerId));
+    expect(attention.filter((a) => a.taskId === task.id)).toEqual([]);
+    // and no one can add it as a grant
+    await expect(
+      withOrgScope(orgId, () =>
+        automations.addGrants(orgId, ownerId, task.id, [{ toolKey: "review:command" }], {
+          fromSession: true,
+        }),
+      ),
+    ).rejects.toThrow(/command review holds always needs a person's approval/);
   });
 
   it("an automation hitting sudo gets no approval and no wait: the ask is a deny, the run continues", async () => {
@@ -817,6 +831,13 @@ describe("the command review in the pipeline", () => {
       },
     ]);
     await expectUnattendedDeny(conversationId, terminal, "ask.outside-write", "write");
+    const taskRun = await db
+      .selectFrom("automation_runs as tr")
+      .innerJoin("runs as r", "r.automation_run_id", "tr.id")
+      .select("tr.missing_grants")
+      .where("r.conversation_id", "=", conversationId)
+      .executeTakeFirstOrThrow();
+    expect(taskRun.missing_grants).toEqual(["review:write"]);
   });
 
   it("an IM run by the device owner is attended: the ask waits for the card", async () => {
@@ -1386,6 +1407,49 @@ describe("the first managed call of a device", () => {
     } finally {
       await setFakeSandboxPermissionSupport(root, null);
     }
+  });
+
+  it("a device program that cannot enforce the org project reach refuses device work, nothing runs", async () => {
+    // the connection reports the owner's machine reach and no reach enforcement, under an org
+    // ceiling narrower than that: the program must be updated before device work
+    await setFakeSandboxPermissionSupport(root, {
+      ...FAKE_PERMISSION_SUPPORT,
+      projectReach: { owner: "machine", enforces: false },
+    });
+    onTestFinished(() => setFakeSandboxPermissionSupport(root, null));
+    const settings = await db
+      .selectFrom("orgs")
+      .select("settings")
+      .where("id", "=", orgId)
+      .executeTakeFirstOrThrow();
+    await db
+      .updateTable("orgs")
+      .set({
+        settings: JSON.stringify({
+          ...(settings.settings as Record<string, unknown>),
+          projectReach: "workspace",
+        }),
+      })
+      .where("id", "=", orgId)
+      .execute();
+    onTestFinished(async () => {
+      await db
+        .updateTable("orgs")
+        .set({ settings: JSON.stringify(settings.settings ?? {}) })
+        .where("id", "=", orgId)
+        .execute();
+    });
+    const conv = await createConv(owner, orgId, agentId);
+    await freshDevice(conv);
+    const execs = async () => (await readFakeSandboxOps(root)).filter((o) => o[0] === "exec");
+    const before = (await execs()).length;
+    const r = await call(conv, "Bash", { command: "echo reach", description: "Echo" }, 1);
+    expect(r.payload.isError).toBe(true);
+    expect(r.payload.content).toBe(
+      admissionUnavailableText({ kind: "device-update", projectReach: "workspace" }),
+    );
+    expect(await asksOf(conv)).toEqual([]);
+    expect((await execs()).length).toBe(before);
   });
 
   it("a device that cannot run scoped work refuses an outside Write with its cause, no ask", async () => {
