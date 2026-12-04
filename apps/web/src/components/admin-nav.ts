@@ -10,7 +10,7 @@ import { usePlatformPages } from "./extension-ui/ExtensionSlot";
  * decision 2026-12-02): Operations, Access, Capabilities (the extensions' platform pages follow
  * its core entries) and Settings. `label` names the item's message when it is not the id;
  * `match` is the route prefix the item stays current under when it differs from `href` (the agent
- * and connector template items open the 模板 tab of pages whose list is the item's other tab).
+ * and connector template items open the templates tab of pages whose list is the item's other tab).
  */
 export const ADMIN_GROUPS = [
   {

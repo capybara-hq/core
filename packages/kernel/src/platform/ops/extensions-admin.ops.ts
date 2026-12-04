@@ -524,7 +524,10 @@ export class ExtensionsAdminOperations implements OnModuleInit {
               zh: "审阅并确认扩展的权限",
               en: "Review and confirm the extension's permissions",
             },
-            target: { type: "link", url: `/admin/plugins/extensions/${encodeURIComponent(input.name)}` },
+            target: {
+              type: "link",
+              url: `/admin/plugins/extensions/${encodeURIComponent(input.name)}`,
+            },
           };
         },
       }),
@@ -807,7 +810,10 @@ export class ExtensionsAdminOperations implements OnModuleInit {
             zh: "在插件的扩展标签页填写部署配置",
             en: "Fill in the deployment config on the plugin's Extension tab",
           },
-          target: { type: "link", url: `/admin/plugins/extensions/${encodeURIComponent(input.name)}` },
+          target: {
+            type: "link",
+            url: `/admin/plugins/extensions/${encodeURIComponent(input.name)}`,
+          },
         }),
       }),
       defineOperation({

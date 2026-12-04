@@ -401,8 +401,8 @@ export type AdminNavItem = SidebarNavItem & { match?: string };
 
 /**
  * The admin context's navigation in its groups (web order §2.2; org usability spec "Platform
- * nav"): Operations, Access, Capabilities and Settings. `counts` puts a count on an item: 收件箱
- * shows what waits on the platform, 插件 what waits in its 待确认 tab (spec §9); the extensions'
+ * nav"): Operations, Access, Capabilities and Settings. `counts` puts a count on an item: Inbox
+ * shows what waits on the platform, Plugins what waits in its Pending tab (spec §9); the extensions'
  * platform pages (`platform.page`) follow Capabilities' core entries, labelled as
  * `adminExtensionItems` names them (with the plugin when two share a title).
  */

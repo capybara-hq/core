@@ -53,8 +53,8 @@ export type SidebarNavItem = {
 };
 
 /**
- * A labelled group of the admin context's navigation (the platform nav: 运营, 账号与组织, 功能,
- * 设置). The full sidebar draws its label over its items as a `group`; the rail draws a divider
+ * A labelled group of the admin context's navigation (the platform nav: Operations, Access,
+ * Capabilities, Settings). The full sidebar draws its label over its items as a `group`; the rail draws a divider
  * between groups instead.
  */
 export type SidebarNavGroup = {
