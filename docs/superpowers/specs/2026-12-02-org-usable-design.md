@@ -291,8 +291,10 @@ move is tracked separately as a kernel-internal refactor. [Issue #1269](https://
   is pending, cancel it so the requester can submit the current target. The management page is unnecessary for the
   member flow.
 - **Platform nav.** Four groups: Operations (Overview, Inbox, Audit), Access (Accounts,
-  Organizations), Capabilities (Plugins, Skills, Agent templates, Connector templates, Models)
-  and Settings (Themes, Deployment settings). Contributed platform pages live in Capabilities
+  Organizations), Capabilities (Plugins, Skills, Agents, Connectors, Models)
+  and Settings (Themes, Deployment settings). Agents and Connectors open their instance lists at
+  `/admin/agents` and `/admin/connectors`. Templates are the second tab on each page (maintainer
+  decision 2026-12-04). Contributed platform pages live in Capabilities
   after core entries and use their existing collision handling. Compact management screens
   stay pushed pages with shell back. Management pages do not enter the chat drawer.
 - **Layout A.** Put the Extension controls and config first in one column. Keep summary facts

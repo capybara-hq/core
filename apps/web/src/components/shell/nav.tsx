@@ -423,7 +423,7 @@ export function useAdminGroups(
         const count = counts[p.id];
         return {
           id: p.id,
-          label: t("label" in p ? p.label : p.id),
+          label: t(p.id),
           href: p.href,
           icon: ADMIN_ICONS[p.id],
           ...("match" in p ? { match: p.match } : {}),

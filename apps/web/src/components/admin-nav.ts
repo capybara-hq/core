@@ -8,9 +8,8 @@ import { usePlatformPages } from "./extension-ui/ExtensionSlot";
 /**
  * The admin console's navigation in its four groups (org usability spec "Platform nav", maintainer
  * decision 2026-12-02): Operations, Access, Capabilities (the extensions' platform pages follow
- * its core entries) and Settings. `label` names the item's message when it is not the id;
- * `match` is the route prefix the item stays current under when it differs from `href` (the agent
- * and connector template items open the templates tab of pages whose list is the item's other tab).
+ * its core entries) and Settings. Agents and Connectors open their instance lists (maintainer
+ * decision 2026-12-04). The `match` prefix keeps each item current on its Templates tab and details.
  */
 export const ADMIN_GROUPS = [
   {
@@ -35,14 +34,12 @@ export const ADMIN_GROUPS = [
       { id: "skills", href: "/admin/skills" },
       {
         id: "agents",
-        label: "agentTemplates",
-        href: "/admin/agents/templates",
+        href: "/admin/agents",
         match: "/admin/agents",
       },
       {
         id: "connectors",
-        label: "connectorTemplates",
-        href: "/admin/connectors/templates",
+        href: "/admin/connectors",
         match: "/admin/connectors",
       },
       { id: "models", href: "/admin/models" },
@@ -61,8 +58,8 @@ export type AdminGroupId = (typeof ADMIN_GROUPS)[number]["id"];
 
 type AdminPageOf = (typeof ADMIN_GROUPS)[number]["pages"][number];
 
-/** One page of the admin nav: its id, route, message key and the prefix it stays current under. */
-export type AdminPage = { id: AdminPageOf["id"]; href: string; label?: string; match?: string };
+/** One page of the admin nav: its id, route and the prefix it stays current under. */
+export type AdminPage = { id: AdminPageOf["id"]; href: string; match?: string };
 
 /** Every page of the admin nav, in nav order. */
 export const ADMIN_PAGES: readonly AdminPage[] = ADMIN_GROUPS.flatMap(
