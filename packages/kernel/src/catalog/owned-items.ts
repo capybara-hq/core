@@ -12,11 +12,13 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { addPlatformNotice } from "../inbox/platform-notices.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
+import { KernelEvents } from "../infra/events/kernel-events.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
@@ -136,6 +138,7 @@ export class OwnedItems {
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(XactLock) private readonly xactLock: XactLock,
+    @Inject(KernelEvents) private readonly events: KernelEvents,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -631,6 +634,9 @@ export class OwnedItems {
       },
     });
     await this.scope.enqueueSync(item.id);
+    if (reason === "owner_deleted") {
+      afterCommit(() => this.events.emit("catalog.org-intent-changed", {}));
+    }
     return "transferred";
   }
 

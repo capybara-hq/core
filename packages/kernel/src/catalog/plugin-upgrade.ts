@@ -21,11 +21,13 @@ import { audit } from "../identity/audit.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
 import { notifySharedUpdate } from "../inbox/org-notices.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
+import { KernelEvents } from "../infra/events/kernel-events.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
@@ -413,6 +415,7 @@ export class PlatformPluginUpdater {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(XactLock) private readonly xactLock: XactLock,
+    @Inject(KernelEvents) private readonly events: KernelEvents,
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
     @Inject(CatalogItemLock) private readonly itemLock: CatalogItemLock,
     @Inject(OrgLock) private readonly orgLock: OrgLock,
@@ -956,8 +959,10 @@ export class PlatformPluginUpdater {
 
     // Removals (spec §7.3): kept while agents use it; otherwise soft-deleted
     const now = sql<Date>`now()`;
+    let removedConnectorTemplate = false;
     for (const c of diff.components) {
       if (c.change !== "removed" || c.id === null || c.kept !== undefined) continue;
+      if (c.kind === "connector_template") removedConnectorTemplate = true;
       const table =
         c.kind === "skill"
           ? "platform_skills"
@@ -1049,6 +1054,9 @@ export class PlatformPluginUpdater {
       await markVersionApplied(t, itemId, diff.to.version);
     }
     await refreshCatalogDependencyEdges(t);
+    if (removedConnectorTemplate) {
+      afterCommit(() => this.events.emit("catalog.org-intent-changed", {}));
+    }
     // The orgs using a shared org-owned plugin are told, one notice per plugin (a platform-owned
     // plugin tells nobody); a plugin never synced before has no version to come from
     if (diff.from !== null) {

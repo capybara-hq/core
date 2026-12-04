@@ -45,7 +45,7 @@ it("refuses the next warm isolated callback on another replica after the catalog
       extensionHost: {
         dir: join(root, "cache"),
         isolation: {
-          dockerSocket: join(root, "engine.sock"),
+          engineUrl: "http://127.0.0.1:1",
           postgresSocket: join(root, "postgres"),
           socketDir: join(root, "sockets"),
           image: `sha256:${"0".repeat(64)}`,
@@ -122,14 +122,17 @@ it("refuses the next warm isolated callback on another replica after the catalog
       );
     }
     const [first, second] = apps;
-    const secondCallback = callbacks[1];
-    if (!first || !second || !secondCallback) throw new Error("Both replicas must be available");
+    const [firstCallback, secondCallback] = callbacks;
+    if (!first || !second || !firstCallback || !secondCallback) {
+      throw new Error("Both replicas must be available");
+    }
     const received = vi.fn();
     const unsubscribe = await second
       .get<ExtensionContext["bus"]>(KERNEL_BUS)
       .subscribe(ISOLATED_REVOKED_TOPIC, received);
     try {
       const read = vi.mocked(readIsolatedGrant);
+      await expect(firstCallback()).resolves.toBe("admitted");
       await expect(secondCallback()).resolves.toBe("admitted");
       const afterFirst = read.mock.calls.length;
       expect(afterFirst).toBeGreaterThan(0);
@@ -138,10 +141,18 @@ it("refuses the next warm isolated callback on another replica after the catalog
 
       const writer = first.get(ScopeWriter);
       const tx = first.get(TransactionHost);
-      const publish = vi.spyOn(first.get<ExtensionContext["bus"]>(KERNEL_BUS), "publish");
+      const bus = first.get<ExtensionContext["bus"]>(KERNEL_BUS);
+      const send = bus.publish.bind(bus);
+      const beforePublish = vi.fn();
+      const publish = vi.spyOn(bus, "publish").mockImplementation(async (topic, payload) => {
+        if (topic === ISOLATED_REVOKED_TOPIC) {
+          beforePublish(await firstCallback().catch((error: unknown) => error));
+        }
+        await send(topic, payload);
+      });
       const switchOff = () =>
         writer.setOrgSwitch({ kind: "plugin", id: itemId }, orgId, false, null);
-      const hint = { catalog: true, orgId };
+      const hint = expect.objectContaining({ catalog: true, orgId, origin: expect.any(String) });
       const rollback = new Error("Rollback the catalog switch");
       await expect(
         withOrgScope(orgId, () =>
@@ -151,11 +162,14 @@ it("refuses the next warm isolated callback on another replica after the catalog
           }),
         ),
       ).rejects.toBe(rollback);
-      expect(publish).not.toHaveBeenCalledWith(ISOLATED_REVOKED_TOPIC, hint);
+      expect(publish).not.toHaveBeenCalledWith(ISOLATED_REVOKED_TOPIC, expect.anything());
       await expect(secondCallback()).resolves.toBe("admitted");
       expect(read).toHaveBeenCalledTimes(afterFirst);
 
       await withOrgScope(orgId, () => tx.run(switchOff));
+      expect(beforePublish).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "Callback refused" }),
+      );
       await vi.waitFor(() => expect(received).toHaveBeenCalledWith(hint));
       await expect(secondCallback()).rejects.toThrow("Callback refused");
       expect(read.mock.calls.length).toBeGreaterThan(afterFirst);
