@@ -1313,16 +1313,17 @@ async function running(opts: { wrap?: (h: Handler) => Handler } = {}) {
 }
 
 /**
- * Spies on the owed stop delivery: each call first records the device's placements as the job
- * finds them (whether the change marked them owed), then delivers.
+ * Records the device's placements before a delivery that can find an owed stop.
  */
 function spyOnDelivery(deviceId: string) {
   const host = k.app.get(HostServiceAccess);
   const seen: Awaited<ReturnType<typeof placements>>[] = [];
   const deliver = host.deliverOwedStops.bind(host);
   vi.spyOn(host, "deliverOwedStops").mockImplementation(async (data) => {
-    if (data.deviceId === deviceId || data.deviceId === undefined)
-      seen.push(await placements(deviceId));
+    if (data.deviceId === deviceId || data.deviceId === undefined) {
+      const snapshot = await placements(deviceId);
+      if (snapshot.some((row) => row.stop_owed_at !== null)) seen.push(snapshot);
+    }
     return deliver(data);
   });
   return seen;
@@ -1498,6 +1499,8 @@ describe("owed host service stops", () => {
   it("disabling the account stops their host services while the machine is connected", async () => {
     const { me, m } = await running();
     const seen = spyOnDelivery(m.deviceId);
+    // An unrelated stop job can scan this placement before account disable commits.
+    await inOrg(() => k.app.get(HostServiceAccess).deliverOwedStops({ orgId }));
     const res = await (await superAdmin())({
       method: "PATCH",
       url: `/api/v1/admin/accounts/${me.accountId}`,
