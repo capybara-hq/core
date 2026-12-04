@@ -7,7 +7,6 @@ import {
   type ItemListRow,
   LinkButton,
   Stack,
-  Text,
   versionLabel,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -223,16 +222,6 @@ export function AdminModelServices({
           }}
         />
       </FormSection>
-      {deployed.length + installable.length > 0 && (
-        <Stack direction="row" gap={12} align="center" wrap>
-          <Text variant="prose" tone="muted">
-            {t("setup.marketPointer")}
-          </Text>
-          <LinkButton href="/admin/plugins/market" density="dense">
-            {t("toMarket")}
-          </LinkButton>
-        </Stack>
-      )}
       {current !== undefined && (
         <ModelServiceSheet
           key={current.name}

@@ -4405,8 +4405,7 @@
         "enableLabel": "启用 {plugin}",
         "install": "安装",
         "installLabel": "安装 {plugin}",
-        "notInstalled": "未安装",
-        "marketPointer": "其他插件在插件市场。"
+        "notInstalled": "未安装"
       }
     },
     "org": {
