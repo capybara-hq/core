@@ -244,7 +244,7 @@ interface ListedSandbox {
 }
 
 async function listTerminal(options: EngineProxyOptions, path: string) {
-  const response = await docker(options, "GET", path);
+  const response = await docker(options, "GET", path, undefined, MAX_INVENTORY_RESPONSE);
   if (response.status !== 200) return response;
   const all: ListedSandbox[] = JSON.parse(response.data.toString("utf8"));
   const matching = all.filter(
@@ -257,7 +257,12 @@ async function listTerminal(options: EngineProxyOptions, path: string) {
       CONTAINER_ID.test(row.Labels[PROXY_OWNER_LABEL] ?? "") &&
       (row.State === "exited" || row.State === "dead"),
   );
-  return { status: response.status, data: Buffer.from(JSON.stringify(matching)) };
+  const terminal = matching.map(({ Id, State, Labels }) => ({
+    Id,
+    State,
+    Labels: { [SANDBOX_LABEL]: "1", [OWNER_LABEL]: Labels?.[OWNER_LABEL] },
+  }));
+  return { status: response.status, data: Buffer.from(JSON.stringify(terminal)) };
 }
 
 async function startupInventory(options: EngineProxyOptions): Promise<Set<string>> {

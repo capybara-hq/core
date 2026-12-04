@@ -910,7 +910,7 @@ Run one Engine guard per state directory. Before accepting requests, the guard i
 labelled containers on the dedicated Engine, including stopped and created containers. It keeps
 vaults whose name is still present, removes abandoned vaults and empty owner directories, and
 expires unreferenced staged archives older than one hour. If the inventory fails or is ambiguous,
-the guard keeps the filesystem intact and Compose restarts it.
+the guard keeps the filesystem intact and exits before opening its listener.
 
 The guard counts recovered vaults and in-progress launches against a limit of 256 per state
 directory. When full, it returns HTTP 503 for new launches. Attach and cleanup remain available.

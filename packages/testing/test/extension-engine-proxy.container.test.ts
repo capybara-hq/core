@@ -343,7 +343,14 @@ it("launches only sealed extension binds and refuses unrelated requests through 
       }),
     });
     expect(await (await send(`/containers/json?${filters}`)).json()).toEqual([
-      expect.objectContaining({ Id: id }),
+      {
+        Id: id,
+        State: "exited",
+        Labels: {
+          "com.capybara.extension-sandbox": "1",
+          "com.capybara.extension-sandbox.owner": nonce,
+        },
+      },
     ]);
     expect((await send(`/containers/${id}?v=true`, "DELETE", other)).status).toBe(204);
     expect(operations).toEqual(["create", "start", "attach", "cleanup"]);
