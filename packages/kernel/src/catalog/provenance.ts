@@ -1,6 +1,6 @@
 import type { NewRevisionGrant, PublisherIdentity } from "../extensions/revision-grants.js";
 import {
-  isOfficialCertificate,
+  officialPublisherProblem,
   type PublisherCertificate,
   type VerifiedPublisher,
 } from "../packages/official-publisher.js";
@@ -122,7 +122,7 @@ export function classifyPublisherEvidence(input: {
   if (input.attestation?.ok) {
     const { certificate, evidenceDigest } = input.attestation.verified;
     const identity = normalizePublisherIdentity(certificate);
-    if (input.official && !isOfficialCertificate(certificate)) {
+    if (input.official && officialPublisherProblem(input.attestation.verified) !== undefined) {
       // an official revision signed by anyone else never anchors continuity
       if (input.official.policy === "require") {
         return {

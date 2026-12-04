@@ -50,27 +50,6 @@ const statementSchema = z.object({
     .length(1),
   predicate: z.unknown(),
 });
-const buildSchema = z.object({
-  buildDefinition: z.object({
-    buildType: z.literal(BUILD_TYPE),
-    externalParameters: z.object({
-      workflow: z.object({
-        repository: z.literal(REPOSITORY),
-        path: z.literal(WORKFLOW),
-        ref: z.literal(MAIN_REF),
-      }),
-    }),
-    internalParameters: z.object({
-      github: z.object({
-        repository_id: z.literal(REPOSITORY_ID),
-        repository_owner_id: z.literal(OWNER_ID),
-      }),
-    }),
-    resolvedDependencies: z
-      .array(z.object({ digest: z.object({ gitCommit: z.string().regex(/^[0-9a-f]{40}$/) }) }))
-      .min(1),
-  }),
-});
 const publishSchema = z.object({
   name: z.string(),
   version: z.string(),
@@ -176,6 +155,12 @@ function readBuildCertificate(entity: SignedEntity): PublisherCertificate {
   ) {
     throw new Error("The signing certificate does not carry a complete GitHub Actions identity");
   }
+  // A reusable workflow signs with its own file (the SAN and build signer name the called
+  // workflow, possibly in another repository at another ref), not the source repository's
+  // workflow. Such a signer is refused: the identity reviewers approve and continuity compares is
+  // `<repository>/<workflow>`, and a called workflow outside the repository would let whoever owns
+  // it publish under that repository's name, so the workflow must live in the source repository at
+  // the built ref.
   const prefix = `${repository}/`;
   const suffix = `@${ref}`;
   if (!buildSigner.startsWith(prefix) || !buildSigner.endsWith(suffix)) {
@@ -275,16 +260,37 @@ export function verifyPublisher(body: unknown, revision: OfficialNpmRevision): V
   return { revision, certificate, buildType: def.buildType, evidenceDigest };
 }
 
-/** The certificate of the official release workflow on the official repository's main ref. */
-export function isOfficialCertificate(cert: PublisherCertificate): boolean {
-  return (
-    cert.ref === MAIN_REF &&
-    cert.workflow === WORKFLOW &&
-    cert.identity === WORKFLOW_IDENTITY &&
-    cert.repository === REPOSITORY &&
-    cert.repositoryId === REPOSITORY_ID &&
-    cert.ownerId === OWNER_ID
-  );
+const OFFICIAL_NAME = /^@capybara-hq\/plugin-[a-z0-9][a-z0-9-]*$/;
+
+/**
+ * The one definition of official proof, shared by the official marketplace's admission
+ * ({@link verifyOfficialPublisher}) and publisher evidence (`classifyPublisherEvidence`): a revision
+ * whose attestations verified ({@link verifyPublisher}: the build predicate agrees with the
+ * certificate and its source commit) is official when the certificate is the official release
+ * workflow on the official repository's main ref, the build type is the GitHub Actions workflow
+ * build, and the package is in the Capybara plugin namespace. Returns why it is not, or undefined.
+ */
+export function officialPublisherProblem(verified: VerifiedPublisher): string | undefined {
+  const cert = verified.certificate;
+  if (cert.ref !== MAIN_REF || cert.workflow !== WORKFLOW) {
+    return "The signing certificate does not match the official release workflow or main ref";
+  }
+  if (
+    cert.issuer !== GITHUB_ISSUER ||
+    cert.identity !== WORKFLOW_IDENTITY ||
+    cert.repository !== REPOSITORY ||
+    cert.repositoryId !== REPOSITORY_ID ||
+    cert.ownerId !== OWNER_ID
+  ) {
+    return "The signing certificate does not match the official repository identity";
+  }
+  if (verified.buildType !== BUILD_TYPE) {
+    return "The build attestation is not a GitHub Actions workflow build";
+  }
+  if (!OFFICIAL_NAME.test(verified.revision.name)) {
+    return "An official plugin must belong to the Capybara npm namespace";
+  }
+  return undefined;
 }
 
 /** Checks both signatures, transparency evidence and publisher identity with the bundled roots. */
@@ -292,36 +298,17 @@ export function verifyOfficialPublisher(
   body: unknown,
   revision: OfficialNpmRevision,
 ): OfficialPublisherProof {
-  const { certificate: cert, predicate, evidenceDigest } = attested(body, revision);
-  if (cert.ref !== MAIN_REF || cert.workflow !== WORKFLOW) {
-    throw new Error(
-      "The signing certificate does not match the official release workflow or main ref",
-    );
-  }
-  if (
-    cert.identity !== WORKFLOW_IDENTITY ||
-    cert.repository !== REPOSITORY ||
-    cert.repositoryId !== REPOSITORY_ID ||
-    cert.ownerId !== OWNER_ID
-  ) {
-    throw new Error("The signing certificate does not match the official repository identity");
-  }
-  const [source] = buildSchema.parse(predicate).buildDefinition.resolvedDependencies;
-  if (source?.digest.gitCommit !== cert.commit) {
-    throw new Error("The signing certificate does not match the build's source commit");
-  }
-  if (!/^@capybara-hq\/plugin-[a-z0-9][a-z0-9-]*$/.test(revision.name)) {
-    throw new Error("An official plugin must belong to the Capybara npm namespace");
-  }
-
+  const verified = verifyPublisher(body, revision);
+  const problem = officialPublisherProblem(verified);
+  if (problem) throw new Error(problem);
   return {
     checked: true,
     revision,
     repository: REPOSITORY,
-    commit: cert.commit,
+    commit: verified.certificate.commit,
     workflow: WORKFLOW,
     buildType: BUILD_TYPE,
-    evidenceDigest,
+    evidenceDigest: verified.evidenceDigest,
     policyVersion: POLICY_VERSION,
   };
 }

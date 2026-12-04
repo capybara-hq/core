@@ -181,7 +181,10 @@ const BOOTSTRAP_MANIFEST = "packages/kernel/bootstrap.json";
  * check's own code (tools/checks' bootstrap*.ts and its CLI), the npm fetcher it downloads with
  * (packages/plugin-tools/src/pack/npm.ts), the SDK's manifest parser and the SDK runtime sources
  * the device-docker image stages (packages/plugin-sdk/src/sandbox-*runtime-source.ts, whose
- * digests the image's SHA256SUMS must list: bootstrap-sandbox-runtime). Its other inputs are
+ * digests the image's SHA256SUMS must list: bootstrap-sandbox-runtime), and the permission lint
+ * each npm pin passes (bootstrap-permissions: plugin-tools' permission-review.ts and pin reading in
+ * bootstrap/check.ts, the SDK permission catalog and parser, the kernel's permission set,
+ * execution decision and isolated config rule). Its other inputs are
  * core's socket proxy config (docker/sandbox-proxy/**, compared with the device-docker plugin's
  * copy, bootstrap-haproxy) and the compose files (their git build contexts, bootstrap-compose-ref):
  * docker/ belongs to no package, so those already run everything (planAll), the network check
@@ -198,6 +201,14 @@ const BOOTSTRAP_NETWORK_INPUTS: ((f: string) => boolean)[] = [
     ),
   (f) => f === "packages/plugin-sdk/src/bootstrap.ts",
   (f) => /^packages\/plugin-sdk\/src\/sandbox-[^/]*runtime-source\.ts$/.test(f),
+  (f) =>
+    f === "packages/plugin-tools/src/check/permission-review.ts" ||
+    f === "packages/plugin-tools/src/bootstrap/check.ts",
+  (f) => /^packages\/plugin-sdk\/src\/(permission-catalog|permissions)\.ts$/.test(f),
+  (f) =>
+    /^packages\/kernel\/src\/extensions\/(execution-realm|permission-set|isolated\/admission)\.ts$/.test(
+      f,
+    ),
 ];
 const isBootstrapNetworkInput = (f: string) => BOOTSTRAP_NETWORK_INPUTS.some((m) => m(f.trim()));
 

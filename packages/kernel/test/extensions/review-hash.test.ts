@@ -143,6 +143,7 @@ describe("reviewDisplay", () => {
     ).rows;
     const previous = {
       ...previousOf(rows),
+      realms: { server: ["permissions.secrets"] },
       state: "partially_revoked" as const,
       disabledKeys: ["permissions.secrets"],
     };
@@ -160,6 +161,9 @@ describe("reviewDisplay", () => {
       { key: "permissions.storage", zh: "存储", en: "Stores" },
     ]);
     const display = reviewDisplay(input({ set, previous }));
+    expect(display.rows.find((row) => row.key === "permissions.secrets")?.reason).toEqual(
+      expect.any(String),
+    );
     expect(display.rows.map((row) => [row.key, row.change, row.risk])).toEqual([
       ["execution.full-access:server", "added", "fullAccess"],
       ["permissions.network:api.example.com", "purpose_changed", "sensitive"],
@@ -172,6 +176,7 @@ describe("reviewDisplay", () => {
       browser: "none",
       device: "none",
       realms: { server: ["permissions.secrets"] },
+      confirmable: true,
     });
     expect(display.previous).toEqual({
       revision: previous.revision,
@@ -181,6 +186,65 @@ describe("reviewDisplay", () => {
       disabledKeys: [],
       retiredKeys: [],
       retiredForcing: {},
+      realms: {},
+      approvalScope: { mode: "all", orgs: [] },
+      publisher: { evidence: "none", identity: null },
+    });
+  });
+
+  describe("full-access rows against the forcing keys the previous grant still serves", () => {
+    const server = "execution.full-access:server";
+    const provider = "execution.provider.unsupported:model-provider@2";
+    const modelSet = buildPermissionSet({
+      provides: ["model-provider@2"],
+      config: { deployment: [] },
+      tables: [],
+      permissions: {},
+      purposes: new Map([["provides:model-provider@2", { zh: "提供模型", en: "Provides models" }]]),
+    });
+    const previousFor = (over: Partial<RevisionGrant> = {}): RevisionGrant => {
+      const rows = grantPurposeRows(modelSet, { fullAccess: { server: [provider] } }).rows;
+      return { ...previousOf(rows), realms: { server: [provider] }, ...over };
+    };
+    const changeOf = (host: ReviewInput["host"], previous: RevisionGrant) =>
+      reviewDisplay(input({ set: modelSet, host, previous })).rows.find((row) => row.key === server)
+        ?.change;
+
+    it("keeps the row retained when the forcing keys are covered", () => {
+      expect(changeOf("available", previousFor())).toBe("retained");
+    });
+
+    it("marks the row broadened when a new forcing key joins (host.no-isolation)", () => {
+      expect(changeOf("not_configured", previousFor())).toBe("broadened");
+    });
+
+    it("marks a retired forcing key coming back as broadened, never retained", () => {
+      const previous = previousFor({
+        realms: { server: [provider, "host.no-isolation"] },
+        retiredForcing: { server: ["host.no-isolation"] },
+      });
+      expect(changeOf("not_configured", previous)).toBe("broadened");
+      const display = reviewDisplay(input({ set: modelSet, host: "not_configured", previous }));
+      expect(display.previous?.realms).toEqual({ server: [provider] });
+      expect(display.previous?.retiredForcing).toEqual({ server: ["host.no-isolation"] });
+    });
+
+    it("shows the previous grant's scope and publisher", () => {
+      const identity = { issuer: "https://token.actions.githubusercontent.com", identity: "x" };
+      const display = reviewDisplay(
+        input({
+          set: modelSet,
+          previous: previousFor({
+            approvalScope: { mode: "named", orgs: ["b", "a"] },
+            publisher: identity,
+            publisherEvidence: "verified",
+          }),
+        }),
+      );
+      expect(display.previous).toMatchObject({
+        approvalScope: { mode: "named", orgs: ["a", "b"] },
+        publisher: { evidence: "verified", identity },
+      });
     });
   });
 

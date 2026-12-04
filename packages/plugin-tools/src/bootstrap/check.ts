@@ -7,11 +7,12 @@ import {
   packPackageTgz,
   readBootstrapGitPlugin,
   readExtensionPackage,
-  readPluginPackage,
+  unpackPackageTgz,
 } from "@capybara-hq/kernel";
 import {
   type BootstrapExtraManifest,
   type BootstrapGitEntry,
+  PLUGIN_MANIFEST_FILE,
   parseBootstrapExtraManifest,
   SDK_VERSION,
 } from "@capybara-hq/plugin-sdk";
@@ -99,26 +100,32 @@ export async function pinReviewFindings(
   bytes: Uint8Array,
 ): Promise<Finding[]> {
   const opts = { maxBytes: PACKAGES_MAX_BYTES_DEFAULT, hostSdkVersion: SDK_VERSION };
-  let plugin: Awaited<ReturnType<typeof readPluginPackage>>;
+  const failed = (what: string, err: unknown): Finding[] => [
+    {
+      file,
+      line: 1,
+      rule: "perm-review",
+      message: `${name}: ${what}: ${err instanceof Error ? err.message : String(err)}`,
+    },
+  ];
+  let extension: boolean;
   try {
-    plugin = await readPluginPackage(bytes, opts);
-  } catch {
-    // not a Capybara plugin package (a Claude Code plugin or a skills-only tree): nothing to lint
-    return [];
+    const files = await unpackPackageTgz(bytes, opts);
+    const tree = new Map(files.map((f) => [f.path, f.data]));
+    // a Claude Code plugin or a skills-only tree carries no Capybara manifest: nothing to lint
+    if (!tree.has(PLUGIN_MANIFEST_FILE)) return [];
+    // the kernel's own manifest reading (a git tree carries no package.json)
+    extension = readBootstrapGitPlugin(tree, { name, version: "0.0.0" }).extension;
+  } catch (err) {
+    // a Capybara package the kernel cannot read is reported, never skipped as non-Capybara
+    return failed("the kernel cannot read the plugin package", err);
   }
-  if (plugin.manifest.extension === undefined) return [];
+  if (!extension) return [];
   let findings: Finding[];
   try {
     findings = permissionReviewFindings(file, await readExtensionPackage(bytes, opts));
   } catch (err) {
-    findings = [
-      {
-        file,
-        line: 1,
-        rule: "perm-review",
-        message: `the kernel cannot read the extension: ${err instanceof Error ? err.message : String(err)}`,
-      },
-    ];
+    return failed("the kernel cannot read the extension", err);
   }
   return findings.map((f) => ({ ...f, message: `${name}: ${f.message}` }));
 }

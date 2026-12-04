@@ -6,7 +6,7 @@ import {
   samePublisher,
 } from "../../src/catalog/provenance.js";
 import {
-  isOfficialCertificate,
+  officialPublisherProblem,
   type PublisherCertificate,
   type VerifiedPublisher,
   verifyPublisher,
@@ -65,14 +65,23 @@ describe("verifyPublisher", () => {
   );
 
   it("tells the official release identity from any other", () => {
-    expect(
-      isOfficialCertificate(verifyPublisher(fixture(OFFICIAL.file), OFFICIAL.revision).certificate),
-    ).toBe(true);
+    const official = verifyPublisher(fixture(OFFICIAL.file), OFFICIAL.revision);
+    expect(officialPublisherProblem(official)).toBeUndefined();
     for (const { file, revision } of [OTHER_REPOSITORY, OTHER_WORKFLOW]) {
-      expect(isOfficialCertificate(verifyPublisher(fixture(file), revision).certificate)).toBe(
-        false,
+      expect(officialPublisherProblem(verifyPublisher(fixture(file), revision))).toEqual(
+        expect.any(String),
       );
     }
+    // the same certificate with another build type or outside the plugin namespace is not official
+    expect(officialPublisherProblem({ ...official, buildType: "https://example.com/b" })).toMatch(
+      /workflow build/,
+    );
+    expect(
+      officialPublisherProblem({
+        ...official,
+        revision: { ...official.revision, name: "@capybara-hq/kernel" },
+      }),
+    ).toMatch(/namespace/);
   });
 
   it("refuses an attestation for another tarball and a tampered signature", () => {
@@ -177,6 +186,16 @@ describe("classifyPublisherEvidence", () => {
       evidenceDigest: "d".repeat(64),
       signature: { ref: "refs/heads/main", commit: "0".repeat(40) },
     });
+  });
+
+  it("refuses an official certificate with another build type under require", () => {
+    expect(
+      classifyPublisherEvidence({
+        integrity: "match",
+        attestation: { ok: true, verified: { ...official, buildType: "https://example.com/b" } },
+        official: { policy: "require" },
+      }),
+    ).toMatchObject({ outcome: "refused" });
   });
 
   it("requires the official identity for the official marketplace under require", () => {

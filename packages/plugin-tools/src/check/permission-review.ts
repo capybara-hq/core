@@ -1,8 +1,8 @@
 import {
+  deploymentConfigIsolatable,
   describeExecution,
   type ExtensionPackage,
   executionDecision,
-  isolatedDeploymentSchema,
   type PermissionSet,
   permissionKeys,
   permissionSetOfPackage,
@@ -41,20 +41,9 @@ export function permissionReviewFindings(file: string, pkg: ExtensionPackage): F
       },
     ];
   }
-  let configSchemaIsolatable = true;
-  const schema = pkg.section.configSchemas?.deployment;
-  if (schema !== undefined) {
-    try {
-      isolatedDeploymentSchema(schema);
-    } catch {
-      configSchemaIsolatable = false;
-    }
-  } else if (pkg.section.manifest.config.deployment.length > 0) {
-    configSchemaIsolatable = false;
-  }
   return reviewSetFindings(file, set, {
     client: pkg.section.client !== undefined,
-    configSchemaIsolatable,
+    configSchemaIsolatable: deploymentConfigIsolatable(pkg.section),
   });
 }
 

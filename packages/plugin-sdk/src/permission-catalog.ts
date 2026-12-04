@@ -150,8 +150,11 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
   return [...new Set(keys)].sort();
 }
 
-/** Version of the canonical families and their review risks. */
-export const PERMISSION_CATALOG_VERSION = 1;
+/**
+ * Version of the canonical families, their review risks and their realm fit (2: realm fit, the
+ * provider contracts' forcing keys and the isolated points joined the catalog).
+ */
+export const PERMISSION_CATALOG_VERSION = 2;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -419,60 +422,61 @@ export const PERMISSION_FAMILIES = Object.keys(PERMISSION_CATALOG) as Permission
 export type PermissionRealmFit = "isolated" | "server" | "browser" | "device" | "point" | "kernel";
 
 /** Exhaustive by family: a new family must say where it runs before it can be declared. */
-export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionRealmFit>> = {
-  provides: "point",
-  "provides.standard": "point",
-  requires: "point",
-  optional: "point",
-  "requires.custodian": "point",
-  "optional.custodian": "point",
-  "config.deployment": "isolated",
-  "config.deployment.secret": "isolated",
-  table: "isolated",
-  "permissions.secrets": "server",
-  "permissions.storage": "isolated",
-  "permissions.kv": "isolated",
-  "permissions.lock": "isolated",
-  "permissions.bus": "isolated",
-  "permissions.queue": "isolated",
-  "permissions.outbox": "isolated",
-  "permissions.http": "server",
-  "permissions.tools": "isolated",
-  "permissions.hooks.observe": "isolated",
-  "permissions.hooks.sensitive": "isolated",
-  "permissions.hooks.policy": "server",
-  "permissions.models": "isolated",
-  "permissions.network": "isolated",
-  "permissions.client": "browser",
-  "ui.view": "isolated",
-  "ui.embed": "server",
-  "ui.component": "browser",
-  "ui.query": "isolated",
-  "ui.action": "isolated",
-  "setup.check": "isolated",
-  "permissions.dialin": "server",
-  "permissions.deviceaccess": "server",
-  "permissions.deviceaccess.loopbackports": "server",
-  "permissions.deviceaccess.siteaccess": "server",
-  "permissions.deviceaccess.host": "device",
-  "permissions.triggers": "isolated",
-  "permissions.inbox": "isolated",
-  "permissions.agents": "isolated",
-  "permissions.conversations": "isolated",
-  "permissions.people": "isolated",
-  "migration.warnings": "kernel",
-  "execution.full-access": "kernel",
-  "host.no-isolation": "kernel",
-  "execution.provider.unsupported": "kernel",
-  "permissions.fullaccess.rawegress": "server",
-};
+export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionRealmFit>> =
+  Object.freeze({
+    provides: "point",
+    "provides.standard": "point",
+    requires: "point",
+    optional: "point",
+    "requires.custodian": "point",
+    "optional.custodian": "point",
+    "config.deployment": "isolated",
+    "config.deployment.secret": "isolated",
+    table: "isolated",
+    "permissions.secrets": "server",
+    "permissions.storage": "isolated",
+    "permissions.kv": "isolated",
+    "permissions.lock": "isolated",
+    "permissions.bus": "isolated",
+    "permissions.queue": "isolated",
+    "permissions.outbox": "isolated",
+    "permissions.http": "server",
+    "permissions.tools": "isolated",
+    "permissions.hooks.observe": "isolated",
+    "permissions.hooks.sensitive": "isolated",
+    "permissions.hooks.policy": "server",
+    "permissions.models": "isolated",
+    "permissions.network": "isolated",
+    "permissions.client": "browser",
+    "ui.view": "isolated",
+    "ui.embed": "server",
+    "ui.component": "browser",
+    "ui.query": "isolated",
+    "ui.action": "isolated",
+    "setup.check": "isolated",
+    "permissions.dialin": "server",
+    "permissions.deviceaccess": "server",
+    "permissions.deviceaccess.loopbackports": "server",
+    "permissions.deviceaccess.siteaccess": "server",
+    "permissions.deviceaccess.host": "device",
+    "permissions.triggers": "isolated",
+    "permissions.inbox": "isolated",
+    "permissions.agents": "isolated",
+    "permissions.conversations": "isolated",
+    "permissions.people": "isolated",
+    "migration.warnings": "kernel",
+    "execution.full-access": "kernel",
+    "host.no-isolation": "kernel",
+    "execution.provider.unsupported": "kernel",
+    "permissions.fullaccess.rawegress": "server",
+  });
 
 /**
  * Extension points whose provider and consumer contracts run isolated. A point is marked here
  * only by its mark task, on runtime evidence (extension permission model plan, "Isolatable is
  * marked per point"); until then its {@link PROVIDER_CONTRACTS} forcing key applies.
  */
-export const ISOLATED_EXTENSION_POINTS: readonly string[] = ["trigger-source@1"];
+export const ISOLATED_EXTENSION_POINTS: readonly string[] = Object.freeze(["trigger-source@1"]);
 
 /**
  * Whether the kernel provides the isolated client realm (the remote-rendering bridge, plan phase

@@ -151,6 +151,7 @@ export {
   type SecretEntry,
 } from "./extensions/deployment-config.js";
 export {
+  CONFIG_SCHEMA_ROOT_KEY,
   describeExecution,
   type ExecutionDecision,
   type ExecutionInput,
@@ -195,7 +196,10 @@ export {
   type RegistrationKind,
   UPGRADE_WARN_THRESHOLD,
 } from "./extensions/instance.js";
-export { isolatedDeploymentSchema } from "./extensions/isolated/admission.js";
+export {
+  deploymentConfigIsolatable,
+  isolatedDeploymentSchema,
+} from "./extensions/isolated/admission.js";
 export {
   ExtensionLifecycle,
   PLUGINS_RECONCILE_JOB,
@@ -348,7 +352,7 @@ export {
 } from "./packages/npm.js";
 export { fetchOfficialPublisher } from "./packages/official-publisher.js";
 // The canonical tgz of a package tree; `capybara-plugin bootstrap` pins git entries with it.
-export { packPackageTgz } from "./packages/tgz.js";
+export { packPackageTgz, unpackPackageTgz } from "./packages/tgz.js";
 // Test seam: the Platform input-parity test in tools/checks (no runtime caller).
 export {
   checkInputParity,

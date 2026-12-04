@@ -393,8 +393,12 @@ describe("bootstrap git entries: root paths, parity and refusals", () => {
 describe("bootstrap --network", () => {
   let reg: FakeNpmRegistry;
   const prev = process.env.NPM_CONFIG_REGISTRY;
-  const tgz = new Uint8Array([1, 2, 3, 4]);
+  // a real package: an unreadable pinned tarball is a perm-review error of its own
+  let tgz: Uint8Array;
   beforeAll(async () => {
+    tgz = await packPackageTgz(
+      new Map([["skills/a/SKILL.md", new TextEncoder().encode("---\nname: a\n---\nbody\n")]]),
+    );
     reg = await startFakeNpmRegistry({
       packages: [{ name: "@capybara-hq/plugin-x", version: "1.0.0", tgz }],
     });

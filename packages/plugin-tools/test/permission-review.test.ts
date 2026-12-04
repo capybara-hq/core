@@ -1,7 +1,8 @@
 import type { ExtensionPackage } from "@capybara-hq/kernel";
-import { buildPermissionSet } from "@capybara-hq/kernel";
+import { buildPermissionSet, packPackageTgz } from "@capybara-hq/kernel";
 import { defineExtension, staticManifestOf } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
+import { pinReviewFindings } from "../src/bootstrap/check.js";
 import { permissionReviewFindings, reviewSetFindings } from "../src/check/permission-review.js";
 
 /**
@@ -148,6 +149,32 @@ describe("permissionReviewFindings: an extension the kernel cannot review", () =
     );
     expect(findings.map((f) => [f.rule, f.severity ?? "error"])).toEqual([
       ["perm-review", "error"],
+    ]);
+  });
+});
+
+describe("pinReviewFindings", () => {
+  const tgz = (files: Record<string, string>) =>
+    packPackageTgz(
+      new Map(Object.entries(files).map(([path, text]) => [path, new TextEncoder().encode(text)])),
+    );
+
+  it("skips a package without a Capybara manifest (a skills-only tree)", async () => {
+    const bytes = await tgz({ "skills/a/SKILL.md": "---\nname: a\ndescription: d\n---\nbody\n" });
+    expect(await pinReviewFindings("bootstrap.json", "skills", bytes)).toEqual([]);
+  });
+
+  it("reports a Capybara package the kernel cannot read, never skipping it", async () => {
+    const bytes = await tgz({
+      "package.json": JSON.stringify({ name: "broken", version: "1.0.0" }),
+      ".capybara-plugin/plugin.json": "{ not json",
+    });
+    const findings = await pinReviewFindings("bootstrap.json", "broken", bytes);
+    expect(findings).toEqual([
+      expect.objectContaining({
+        rule: "perm-review",
+        message: expect.stringContaining("broken: the kernel cannot read the plugin package"),
+      }),
     ]);
   });
 });

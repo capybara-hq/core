@@ -27,7 +27,7 @@ import { type ExecutionRealm, fullAccessKey } from "./revision-grants.js";
  *   provides that realm (`ISOLATED_CLIENT_REALM_AVAILABLE`); otherwise it needs browser full
  *   access, forced by its client declarations.
  * - A deployment config schema outside the isolated tier's declarative subset forces server full
- *   access through the config keys.
+ *   access through the config keys, or `config.deployment:<root>` when it declares no field.
  * - A service declared to run outside the device sandbox forces device full access.
  *
  * A key no catalog row matches exactly once is unknown: it is reported, and treated as forcing
@@ -79,6 +79,11 @@ export interface ExecutionDecision {
   fullAccess: Partial<Record<ExecutionRealm, string[]>>;
   /** Keys no catalog row matches exactly once: the review shows and refuses them. */
   unknownKeys: string[];
+  /**
+   * False when there is an unknown key, whatever the revision carries (a declarative-only or
+   * client-only revision included): such a decision can never be confirmed.
+   */
+  confirmable: boolean;
 }
 
 const sorted = (keys: Iterable<string>) => [...new Set(keys)].sort();
@@ -112,11 +117,19 @@ function forcedRealm(
   }
 }
 
+/** The forcing key of a config schema outside the isolated subset that declares no field. */
+export const CONFIG_SCHEMA_ROOT_KEY = "config.deployment:<root>";
+
 export function executionDecision(input: ExecutionInput): ExecutionDecision {
   const forcing: Record<ExecutionRealm, string[]> = { server: [], browser: [], device: [] };
   const unknownKeys: string[] = [];
+  const configOutside = input.configSchemaIsolatable === false;
+  // a schema outside the subset forces full access even when it declares no field
+  if (configOutside && !input.keys.some((key) => key.startsWith("config.deployment"))) {
+    forcing.server.push(CONFIG_SCHEMA_ROOT_KEY);
+  }
   for (const key of input.keys) {
-    if (input.configSchemaIsolatable === false && key.startsWith("config.deployment")) {
+    if (configOutside && key.startsWith("config.deployment")) {
       forcing.server.push(key);
       continue;
     }
@@ -136,6 +149,7 @@ export function executionDecision(input: ExecutionInput): ExecutionDecision {
       device: { mode: "none" },
       fullAccess: {},
       unknownKeys: sorted(unknownKeys),
+      confirmable: unknownKeys.length === 0,
     };
   }
 
@@ -180,7 +194,15 @@ export function executionDecision(input: ExecutionInput): ExecutionDecision {
   ] as const) {
     if (placement.mode === "full-access") fullAccess[realm] = placement.forcingKeys;
   }
-  return { kind: "code", server, browser, device, fullAccess, unknownKeys: sorted(unknownKeys) };
+  return {
+    kind: "code",
+    server,
+    browser,
+    device,
+    fullAccess,
+    unknownKeys: sorted(unknownKeys),
+    confirmable: unknownKeys.length === 0,
+  };
 }
 
 /** The kernel-generated `execution.full-access:<realm>` keys a decision's grant must carry. */
@@ -190,7 +212,10 @@ export function fullAccessKeys(decision: Pick<ExecutionDecision, "fullAccess">):
 
 /** A one-line summary for review lists and `capybara-plugin check`. */
 export function describeExecution(decision: ExecutionDecision): string {
-  if (decision.kind === "declarative") return "declarative only: no extension process";
+  const unknown = decision.confirmable
+    ? ""
+    : `; unconfirmable: unknown ${decision.unknownKeys.join(", ")}`;
+  if (decision.kind === "declarative") return `declarative only: no extension process${unknown}`;
   const parts: string[] = [];
   for (const realm of ["server", "browser", "device"] as const) {
     const placement = decision[realm];
@@ -199,5 +224,5 @@ export function describeExecution(decision: ExecutionDecision): string {
     else if (placement.mode === "unavailable") parts.push(`${realm}: isolation unavailable`);
     else parts.push(`${realm}: full access (forced by ${placement.forcingKeys.join(", ")})`);
   }
-  return parts.join("; ");
+  return `${parts.join("; ")}${unknown}`;
 }

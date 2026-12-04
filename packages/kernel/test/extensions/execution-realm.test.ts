@@ -9,12 +9,16 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import {
+  CONFIG_SCHEMA_ROOT_KEY,
   describeExecution,
   executionDecision,
   fullAccessKeys,
   HOST_NO_ISOLATION_KEY,
 } from "../../src/extensions/execution-realm.js";
-import { assertIsolatedSection } from "../../src/extensions/isolated/admission.js";
+import {
+  assertIsolatedSection,
+  deploymentConfigIsolatable,
+} from "../../src/extensions/isolated/admission.js";
 import { permissionSetOfSection } from "../../src/extensions/package.js";
 import { permissionKeys } from "../../src/extensions/permission-set.js";
 
@@ -34,6 +38,7 @@ describe("executionDecision: spec rows", () => {
       device: { mode: "none" },
       fullAccess: {},
       unknownKeys: [],
+      confirmable: true,
     });
   });
 
@@ -142,6 +147,16 @@ describe("executionDecision: spec rows", () => {
     ).toEqual({ mode: "full-access", forcingKeys: ["config.deployment:apiKey"] });
   });
 
+  it("a config schema outside the subset with no declared field still forces full access", () => {
+    const d = executionDecision({
+      keys: ["permissions.kv"],
+      server: true,
+      host: "available",
+      configSchemaIsolatable: false,
+    });
+    expect(d.server).toEqual({ mode: "full-access", forcingKeys: [CONFIG_SCHEMA_ROOT_KEY] });
+  });
+
   it("a service outside the device sandbox forces device full access", () => {
     const d = executionDecision({
       keys: [...ISOLATED_KEYS, "permissions.deviceaccess.host:proxy"],
@@ -164,6 +179,17 @@ describe("executionDecision: spec rows", () => {
     });
     expect(d.unknownKeys).toEqual(["permissions.unknownthing"]);
     expect(d.server).toEqual({ mode: "full-access", forcingKeys: ["permissions.unknownthing"] });
+    expect(d.confirmable).toBe(false);
+  });
+
+  it.each([
+    ["declarative-only", { server: false }],
+    ["client-only", { server: false, client: {} }],
+  ])("an unknown key makes a %s decision unconfirmable", (_name, over) => {
+    const d = executionDecision({ keys: ["permissions.unknownthing"], host: "available", ...over });
+    expect(d.unknownKeys).toEqual(["permissions.unknownthing"]);
+    expect(d.confirmable).toBe(false);
+    expect(describeExecution(d)).toContain("unconfirmable: unknown permissions.unknownthing");
   });
 
   it("describes the decision on one line", () => {
@@ -179,6 +205,11 @@ describe("executionDecision: spec rows", () => {
 });
 
 describe("PERMISSION_REALM_FIT", () => {
+  it("is frozen, as are the isolated points", () => {
+    expect(Object.isFrozen(PERMISSION_REALM_FIT)).toBe(true);
+    expect(Object.isFrozen(ISOLATED_EXTENSION_POINTS)).toBe(true);
+  });
+
   it("says where every catalog family runs", () => {
     for (const family of PERMISSION_FAMILIES)
       expect(PERMISSION_REALM_FIT[family], family).toBeDefined();
@@ -236,6 +267,7 @@ describe("parity with today's isolated admission", () => {
       keys: permissionKeys(permissionSetOfSection(section, [])),
       server: true,
       host: "available",
+      configSchemaIsolatable: deploymentConfigIsolatable(section),
     }).server.mode === "isolated";
 
   it.each<[string, Record<string, unknown>]>([
@@ -252,10 +284,42 @@ describe("parity with today's isolated admission", () => {
       { permissions: { hooks: ["tool.preExecute"], policyHooks: ["tool.preExecute"] } },
     ],
     ["device services", { permissions: { deviceAccess: { services: ["s"] } } }],
+    ["loopback ports", { permissions: { deviceAccess: { services: ["s"], loopbackPorts: true } } }],
+    ["site access", { permissions: { deviceAccess: { services: ["s"], siteAccess: true } } }],
+    ["a host service", { permissions: { deviceAccess: { services: ["s"], hostServices: ["s"] } } }],
     ["a model provider", { provides: ["model-provider@2"] }],
     ["a required channel", { requires: ["channel@1"] }],
   ])("%s: the decision agrees with admission", (_name, manifest) => {
     const section = sectionOf(manifest);
+    expect(decided(section)).toBe(admitted(section));
+  });
+
+  const withConfig = (
+    fields: { path: string; secret: boolean }[],
+    schema?: Record<string, unknown>,
+  ): PluginExtensionSection => {
+    const section = sectionOf(
+      { permissions: { kv: true } },
+      schema ? ({ configSchemas: { deployment: schema } } as never) : {},
+    );
+    return { ...section, manifest: { ...section.manifest, config: { deployment: fields } } };
+  };
+
+  it.each<[string, PluginExtensionSection]>([
+    [
+      "a declarative schema with a field",
+      withConfig([{ path: "region", secret: false }], {
+        type: "object",
+        properties: { region: { type: "string" } },
+      }),
+    ],
+    ["config fields without a schema", withConfig([{ path: "region", secret: false }])],
+    ["a schema outside the subset with no field", withConfig([], { type: "string" })],
+    [
+      "a schema outside the subset with a field",
+      withConfig([{ path: "region", secret: false }], { type: "string" }),
+    ],
+  ])("config: %s: the decision agrees with admission", (_name, section) => {
     expect(decided(section)).toBe(admitted(section));
   });
 

@@ -292,8 +292,19 @@ describe("planFromFiles: by diff", () => {
       "packages/kernel/src/packages/provenance.ts",
       "packages/kernel/src/packages/sigstore-trusted-root.json",
       "packages/kernel/src/packages/npm-publish-keys.json",
+      // the permission lint each npm pin passes (bootstrap-permissions)
+      "packages/kernel/src/extensions/execution-realm.ts",
+      "packages/kernel/src/extensions/permission-set.ts",
+      "packages/kernel/src/extensions/isolated/admission.ts",
     ]) {
       expect(planFromFiles([f], kernel).bootstrapNetwork, f).toBe(true);
+    }
+    const tools: Workspace = { ...ws, packages: [...ws.packages, pkg("packages/plugin-tools")] };
+    for (const f of [
+      "packages/plugin-tools/src/check/permission-review.ts",
+      "packages/plugin-tools/src/bootstrap/check.ts",
+    ]) {
+      expect(planFromFiles([f], tools).bootstrapNetwork, f).toBe(true);
     }
     const sdk: Workspace = { ...ws, packages: [...ws.packages, pkg("packages/plugin-sdk")] };
     const sdkPlan = (f: string) => planFromFiles([f], sdk);
@@ -302,6 +313,8 @@ describe("planFromFiles: by diff", () => {
       "packages/plugin-sdk/src/sandbox-runtime-source.ts",
       "packages/plugin-sdk/src/sandbox-native-runtime-source.ts",
       "packages/plugin-sdk/src/sandbox-linux-runtime-source.ts",
+      "packages/plugin-sdk/src/permission-catalog.ts",
+      "packages/plugin-sdk/src/permissions.ts",
     ]) {
       expect(sdkPlan(f).bootstrapNetwork, f).toBe(true);
     }

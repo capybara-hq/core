@@ -16,8 +16,10 @@ import { type PermissionSet, permissionKeys } from "./permission-set.js";
 import { purposeRowsOf } from "./revision-approvals.js";
 import {
   type ApprovalScope,
+  EXECUTION_REALMS,
   type ExecutionRealm,
   effectiveKeys,
+  effectiveRealms,
   fullAccessKey,
   type GrantAuthority,
   type PurposeRow,
@@ -78,14 +80,18 @@ export function grantPurposeRows(
 
 /**
  * Against the previous approval: `added` (new, or no previous approval), `retained` (served by the
- * previous grant with the same purpose), `purpose_changed`, or `regranted` (the previous grant had
- * the key but revoked or retired it: confirming grants it again).
+ * previous grant with the same purpose), `purpose_changed`, `regranted` (the previous grant had
+ * the key but revoked or retired it: confirming grants it again), or `broadened` (a full-access
+ * realm the previous grant still serves, now forced by a key it does not cover, such as a retired
+ * `host.no-isolation` coming back).
  */
-export type RowChange = "added" | "retained" | "purpose_changed" | "regranted";
+export type RowChange = "added" | "retained" | "purpose_changed" | "regranted" | "broadened";
 
 export interface ReviewRow extends PurposeRow {
   family: string | null;
   risk: PermissionRisk | null;
+  /** The kernel's risk sentence for the family. */
+  reason: string | null;
   /** Against the previous approval; `added` without one. */
   change: RowChange;
 }
@@ -122,6 +128,8 @@ export interface ReviewDisplay {
     browser: ExecutionDecision["browser"]["mode"];
     device: ExecutionDecision["device"]["mode"];
     realms: Partial<Record<ExecutionRealm, string[]>>;
+    /** False when a key matched no catalog row: the review cannot be confirmed. */
+    confirmable: boolean;
   };
   unknownKeys: string[];
   approvalScope: { mode: ApprovalScope["mode"]; orgs: string[] };
@@ -135,9 +143,24 @@ export interface ReviewDisplay {
     state: RevisionGrant["state"];
     disabledKeys: string[];
     retiredKeys: string[];
-    retiredForcing: RevisionGrant["retiredForcing"];
+    retiredForcing: Partial<Record<ExecutionRealm, string[]>>;
+    /** The full-access realms the previous grant still covers, net of revocation and retirement. */
+    realms: Partial<Record<ExecutionRealm, string[]>>;
+    approvalScope: { mode: ApprovalScope["mode"]; orgs: string[] };
+    publisher: {
+      evidence: RevisionGrant["publisherEvidence"];
+      identity: RevisionGrant["publisher"];
+    };
   } | null;
 }
+
+const sortedRealms = (realms: Partial<Record<ExecutionRealm, readonly string[]>>) =>
+  Object.fromEntries(
+    EXECUTION_REALMS.filter((realm) => realms[realm] !== undefined).map((realm) => [
+      realm,
+      [...(realms[realm] ?? [])].sort(),
+    ]),
+  ) as Partial<Record<ExecutionRealm, string[]>>;
 
 /** The canonical display of a review: what the approver sees, in a stable order. */
 export function reviewDisplay(input: ReviewInput): ReviewDisplay {
@@ -154,20 +177,32 @@ export function reviewDisplay(input: ReviewInput): ReviewDisplay {
   const previous = input.previous;
   const before = new Map(previous?.purposes.map((row) => [row.key, row]) ?? []);
   const serving = new Set(previous ? effectiveKeys(previous) : []);
+  const previousRealms = previous ? effectiveRealms(previous) : {};
+  const fullAccessRealm = new Map(
+    EXECUTION_REALMS.map((realm) => [fullAccessKey(realm), realm] as const),
+  );
   const reviewRows: ReviewRow[] = rows.map((row) => {
     const [match] = permissionCatalogMatches(row.key);
     const old = before.get(row.key);
+    const realm = fullAccessRealm.get(row.key);
+    const covered = new Set(realm ? (previousRealms[realm] ?? []) : []);
+    const broadened =
+      realm !== undefined &&
+      (execution.fullAccess[realm] ?? []).some((forcing) => !covered.has(forcing));
     const change: RowChange = !old
       ? "added"
       : !serving.has(row.key)
         ? "regranted"
-        : old.zh === row.zh && old.en === row.en
-          ? "retained"
-          : "purpose_changed";
+        : broadened
+          ? "broadened"
+          : old.zh === row.zh && old.en === row.en
+            ? "retained"
+            : "purpose_changed";
     return {
       ...row,
       family: match?.family ?? null,
       risk: match?.risk ?? null,
+      reason: match?.reason ?? null,
       change,
     };
   });
@@ -185,6 +220,7 @@ export function reviewDisplay(input: ReviewInput): ReviewDisplay {
       browser: execution.browser.mode,
       device: execution.device.mode,
       realms: execution.fullAccess,
+      confirmable: execution.confirmable,
     },
     unknownKeys: [...execution.unknownKeys],
     approvalScope: {
@@ -203,7 +239,16 @@ export function reviewDisplay(input: ReviewInput): ReviewDisplay {
           state: previous.state,
           disabledKeys: [...previous.disabledKeys].sort(),
           retiredKeys: [...previous.retiredKeys].sort(),
-          retiredForcing: previous.retiredForcing,
+          retiredForcing: sortedRealms(previous.retiredForcing),
+          realms: sortedRealms(previousRealms),
+          approvalScope: {
+            mode: previous.approvalScope.mode,
+            orgs:
+              previous.approvalScope.mode === "named"
+                ? [...new Set(previous.approvalScope.orgs)].sort()
+                : [],
+          },
+          publisher: { evidence: previous.publisherEvidence, identity: previous.publisher },
         }
       : null,
   };
