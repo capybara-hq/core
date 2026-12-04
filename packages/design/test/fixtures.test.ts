@@ -115,7 +115,7 @@ describe("@capybara-hq/design/fixtures", () => {
     expect(fixtures.ADMIN_NAV_FIXTURE.map((g) => [g.label, g.items.map((n) => n.label)])).toEqual([
       ["运营", ["概览", "收件箱", "审计日志"]],
       ["账号与组织", ["账号", "组织"]],
-      ["功能", ["插件", "技能", "智能体模板", "连接器模板", "模型"]],
+      ["功能", ["插件", "技能", "智能体", "连接器", "模型"]],
       ["设置", ["主题", "部署设置"]],
     ]);
     expect(fixtures.EXTENSION_PAGES_FIXTURE).toHaveLength(2);

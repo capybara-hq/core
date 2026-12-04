@@ -347,7 +347,7 @@ authorization.
 
 | Audience | Navigation and pages |
 | --- | --- |
-| Super admin | Operations (Overview, Inbox, Audit), Access (Accounts, Organizations), Capabilities (Plugins, Skills, Agent templates, Connector templates, Models), Settings (Themes, Deployment settings). Plugins holds installed items, marketplace, pending requests and sources. Its Extension tab holds deployment status, permissions and config. |
+| Super admin | Operations (Overview, Inbox, Audit), Access (Accounts, Organizations), Capabilities (Plugins, Skills, Agents, Connectors, Models), Settings (Themes, Deployment settings). Agents and Connectors open their instance lists, with Templates as the second tab on each page (maintainer decision 2026-12-04). Plugins holds installed items, marketplace, pending requests and sources. Its Extension tab holds deployment status, permissions and config. |
 | Org admin | Plugins under More has scope-offered and owned plugins, requests and setup diagnostics. Plugin detail has a bundle action in Overview and the extension-only switch and org config in the Extension tab. Models keeps the same extension switch. |
 | Member | Capability pickers stay available within the member's role. An eligible off item offers Ask to turn on as in §5.1 rule 4. Plugin and extension management pages and their prefetch require an admin role. |
 

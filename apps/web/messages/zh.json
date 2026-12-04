@@ -4495,9 +4495,7 @@
       "settings": "部署设置",
       "skills": "技能",
       "agents": "智能体",
-      "agentTemplates": "智能体模板",
       "connectors": "连接器",
-      "connectorTemplates": "连接器模板",
       "themes": "主题",
       "models": "模型",
       "plugins": "插件"

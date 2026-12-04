@@ -143,13 +143,8 @@ export const ADMIN_NAV_FIXTURE: {
     items: [
       { id: "plugins", label: "插件", href: "/admin/plugins", icon: "catalog" },
       { id: "skills", label: "技能", href: "/admin/skills", icon: "skills" },
-      { id: "agents", label: "智能体模板", href: "/admin/agents/templates", icon: "agent" },
-      {
-        id: "connectors",
-        label: "连接器模板",
-        href: "/admin/connectors/templates",
-        icon: "connector",
-      },
+      { id: "agents", label: "智能体", href: "/admin/agents", icon: "agent" },
+      { id: "connectors", label: "连接器", href: "/admin/connectors", icon: "connector" },
       { id: "models", label: "模型", href: "/admin/models", icon: "cpu" },
     ],
   },

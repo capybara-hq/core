@@ -237,8 +237,8 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
         [
           ["插件", "/admin/plugins"],
           ["技能", "/admin/skills"],
-          ["智能体模板", "/admin/agents/templates"],
-          ["连接器模板", "/admin/connectors/templates"],
+          ["智能体", "/admin/agents"],
+          ["连接器", "/admin/connectors"],
           ["模型", "/admin/models"],
         ],
       ],
@@ -289,8 +289,8 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
     expect(groups.find(([id]) => id === "capabilities")?.[1]).toEqual([
       "插件",
       "技能",
-      "智能体模板",
-      "连接器模板",
+      "智能体",
+      "连接器",
       "模型",
       "看板 · acme",
       "看板 · beta",
@@ -298,10 +298,11 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
     expect(groups.map(([id]) => id)).toEqual(["operations", "access", "capabilities", "settings"]);
   });
 
-  it("the template items stay current on their pages' other tab and details", () => {
+  it("the instance links stay current on template tabs and detail pages", () => {
     const items = ADMIN_PAGES.map((p) => ({ ...p }));
     expect(activeAdminOf("/admin/agents", items)).toBe("agents");
     expect(activeAdminOf("/admin/agents/templates/a1", items)).toBe("agents");
+    expect(activeAdminOf("/admin/connectors/templates", items)).toBe("connectors");
     expect(activeAdminOf("/admin/connectors/c1", items)).toBe("connectors");
     expect(activeAdminOf("/admin/plugins/extensions/x", items)).toBe("plugins");
     expect(activeAdminOf("/admin", items)).toBe("overview");
