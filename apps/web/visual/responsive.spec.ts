@@ -111,6 +111,10 @@ for (const theme of THEMES) {
 
       for (const p of SUPER_ADMIN_PAGES) {
         test(`platform ${p}`, async ({ page }) => {
+          if (p === "plugin-extension" || p === "deployment-extension") {
+            // These fixtures show a replica heartbeat as an age, which otherwise changes daily.
+            await page.clock.setFixedTime(new Date("2026-12-04T12:00:00Z"));
+          }
           await open(page, platformRoute(p), theme);
           await expect(page).toHaveScreenshot(`responsive-platform-${p}-${width}-${theme}.png`, {
             fullPage: true,
