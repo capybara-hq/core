@@ -658,14 +658,36 @@ export class CatalogRequestsService {
       .where(sql<boolean>`detail -> 'target' ->> 'id' = ${target.id}`)
       .forUpdate()
       .executeTakeFirst();
-    if (existing) {
-      // another member asking for the same switch follows the request (deduped): the decision
-      // or a cancellation reaches them in the inbox too
-      // (row locked above); each follower keeps their own subject, judged on its own at settlement
-      const followers = readEnableDetail(existing.detail)?.followers ?? [];
-      if (existing.requested_by !== actor && !followers.some((f) => f.accountId === actor)) {
-        const raw = (existing.detail ?? {}) as Record<string, unknown>;
-        const next = { ...raw, followers: [...followers, { accountId: actor, subject }] };
+    // a pending request whose own subject went stale (removed, hidden, another switch first) is
+    // settled first (row locked above), so it never absorbs new askers; a fresh request follows
+    const stale =
+      existing !== undefined &&
+      (
+        await settleRequestRows(t, orgId, [existing], { kind: "reconcile" }, () => ({
+          actor: null,
+        }))
+      ).has(existing.id);
+    if (existing && !stale) {
+      // another member asking for the same switch follows the request: the decision or a
+      // cancellation reaches them in the inbox too; each follower keeps their own latest subject,
+      // judged on its own at settlement (the row may have dropped stale followers just above)
+      const current = await t
+        .selectFrom("catalog_requests")
+        .select("detail")
+        .where("id", "=", existing.id)
+        .where("org_id", "=", orgId)
+        .executeTakeFirstOrThrow();
+      const followers = readEnableDetail(current.detail)?.followers ?? [];
+      const mine = followers.find((f) => f.accountId === actor);
+      if (existing.requested_by !== actor && !(mine && sameTarget(mine.subject, subject))) {
+        const raw = (current.detail ?? {}) as Record<string, unknown>;
+        const next = {
+          ...raw,
+          followers: [
+            ...followers.filter((f) => f.accountId !== actor),
+            { accountId: actor, subject },
+          ],
+        };
         await t
           .updateTable("catalog_requests")
           .set({ detail: JSON.stringify(next) })
@@ -1437,6 +1459,7 @@ export class CatalogRequestsService {
               ? !hidden.has(r.id) && (r.item_id === null || seen.has(r.item_id))
               : r.item_id !== null && seen.has(r.item_id)),
       ),
+      hidden,
     );
   }
 
@@ -1509,7 +1532,11 @@ export class CatalogRequestsService {
   }
 
   /** The views of `rows`, with the display names of the connector templates setup requests name. */
-  private async toViews(rows: RequestRow[]): Promise<CatalogRequestView[]> {
+  private async toViews(
+    rows: RequestRow[],
+    /** The enable requests already known hidden (the admin inbox computed them): not read again. */
+    hidden?: ReadonlySet<string>,
+  ): Promise<CatalogRequestView[]> {
     const ids = new Set<string>();
     for (const r of rows) {
       if (r.kind !== "connector_setup") continue;
@@ -1530,7 +1557,7 @@ export class CatalogRequestsService {
         names.set(t.id, dn ?? null);
       }
     }
-    const enableNames = await this.enableNames(rows);
+    const enableNames = await this.enableNames(rows, hidden);
     return rows.map((r) => toView(r, names, enableNames));
   }
 
@@ -1580,10 +1607,13 @@ export class CatalogRequestsService {
    * name and display name, a component's name (a connector template's display name), a
    * connector's name, an extension's name, a model's own name.
    */
-  private async enableNames(rows: RequestRow[]): Promise<Map<string, EnableName>> {
+  private async enableNames(
+    rows: RequestRow[],
+    known?: ReadonlySet<string>,
+  ): Promise<Map<string, EnableName>> {
     const out = new Map<string, EnableName>();
     // never the name of a subject or target the request's org can no longer see
-    const hidden = await this.hiddenEnable(rows);
+    const hidden = known ?? (await this.hiddenEnable(rows));
     rows = rows.filter((r) => !hidden.has(r.id));
     const byKind = new Map<EnableTarget["kind"], Set<string>>();
     for (const r of rows) {

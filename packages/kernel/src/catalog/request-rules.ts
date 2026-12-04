@@ -184,15 +184,28 @@ export async function cancelPendingRequests(
   reason: "item_removed" | "org_deleted",
   opts: RequestActorOpts = {},
 ): Promise<number> {
+  // Rows are locked in id order first, as settlement and reconciliation lock them (no deadlock),
+  // then cancelled by id
+  const cancel = async (ids: readonly string[]) => {
+    if (ids.length === 0) return [];
+    // org-filter: by the ids locked just before (of every org for a removed item)
+    const done = await db
+      .updateTable("catalog_requests")
+      .set({ status: "cancelled", decided_by: actor, decided_at: sql<Date>`now()` })
+      .where("id", "in", [...ids])
+      .returning(["id", "org_id", "item_id", "kind"])
+      .execute();
+    return done;
+  };
   const rows =
     "itemId" in where
       ? // An item's requests come from every org (another org's request for a shared item, an
         // owner's delete running under the owner's scope): deployment-wide
         await asPlatform("cancel every org's pending requests for a removed item", async () => {
           // org-filter: deployment-wide: requests of every org for the removed item
-          const found = await db
-            .updateTable("catalog_requests")
-            .set({ status: "cancelled", decided_by: actor, decided_at: sql<Date>`now()` })
+          const locked = await db
+            .selectFrom("catalog_requests")
+            .select("id")
             .where("status", "=", "pending")
             .where((eb) =>
               eb.or([
@@ -200,17 +213,23 @@ export async function cancelPendingRequests(
                 sql<boolean>`(kind = 'enable' AND (detail ->> 'bundle' = ${where.itemId} OR detail -> 'target' ->> 'id' = ${where.itemId}))`,
               ]),
             )
-            .returning(["id", "org_id", "item_id", "kind"])
+            .orderBy("id")
+            .forUpdate()
             .execute();
-          return found;
+          return cancel(locked.map((r) => r.id));
         })
-      : await db
-          .updateTable("catalog_requests")
-          .set({ status: "cancelled", decided_by: actor, decided_at: sql<Date>`now()` })
-          .where("status", "=", "pending")
-          .where("org_id", "=", where.orgId)
-          .returning(["id", "org_id", "item_id", "kind"])
-          .execute();
+      : await cancel(
+          (
+            await db
+              .selectFrom("catalog_requests")
+              .select("id")
+              .where("status", "=", "pending")
+              .where("org_id", "=", where.orgId)
+              .orderBy("id")
+              .forUpdate()
+              .execute()
+          ).map((r) => r.id),
+        );
   for (const r of rows) {
     await withOrgScope(r.org_id, () =>
       audit(db, {
