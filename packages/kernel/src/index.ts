@@ -22,6 +22,13 @@ export {
   type ReadPluginPackageOptions,
   readPluginPackage,
 } from "./catalog/plugin-package.js";
+export {
+  classifyPublisherEvidence,
+  normalizePublisherIdentity,
+  type PublisherEvidence,
+  type PublisherEvidenceOutcome,
+  samePublisher,
+} from "./catalog/provenance.js";
 export { gatewayReplicasKey } from "./channels/supervisor.js";
 export { envName, renderConfigDocs } from "./config/docs.js";
 export { envOverrides } from "./config/env.js";
@@ -143,6 +150,16 @@ export {
   type SecretEntry,
 } from "./extensions/deployment-config.js";
 export {
+  describeExecution,
+  type ExecutionDecision,
+  type ExecutionInput,
+  executionDecision,
+  fullAccessKeys,
+  HOST_NO_ISOLATION_KEY,
+  type HostIsolation,
+  type RealmPlacement,
+} from "./extensions/execution-realm.js";
+export {
   assertSecretsReachable,
   ExtensionHost,
   type ExtensionLoadPlan,
@@ -223,6 +240,15 @@ export {
 } from "./extensions/permission-view.js";
 export { ExtensionRegistry } from "./extensions/registry.js";
 export { ExtensionResolveError, resolveExtensions } from "./extensions/resolve.js";
+export {
+  fullAccessPurpose,
+  grantPurposeRows,
+  REVIEW_CONTRACT_VERSION,
+  type ReviewDisplay,
+  type ReviewInput,
+  reviewDisplay,
+  revisionReviewHash,
+} from "./extensions/review-hash.js";
 export {
   type ExtensionLoadStatus,
   type ExtensionSource,

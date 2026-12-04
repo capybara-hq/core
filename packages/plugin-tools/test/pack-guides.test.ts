@@ -7,7 +7,12 @@ import { readPluginPackage } from "@capybara-hq/kernel";
 import { PLUGIN_MANIFEST_FILE, parsePluginManifest, SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { extract } from "tar-stream";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { checkPluginPack } from "../src/check/plugin-pack.js";
+import { checkPluginPack as checkPack } from "../src/check/plugin-pack.js";
+
+/** The pack check without the permission review's findings, which permission-review.test.ts covers. */
+const checkPluginPack = async (dirs: string[]) =>
+  (await checkPack(dirs)).filter((f) => !f.rule.startsWith("perm-"));
+
 import { packPlugin } from "../src/pack/index.js";
 
 // Setup guides v2 (spec 2026-11-09-setup-guides-v2-design.md §4): pack ships guides/<id>.md and

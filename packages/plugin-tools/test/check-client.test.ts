@@ -5,7 +5,12 @@ import { fileURLToPath } from "node:url";
 import { CLIENT_API_VERSION, CLIENT_LIMITS } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import { clientApiVersionFindings, clientFindings } from "../src/check/client.js";
-import { checkPluginPack } from "../src/check/plugin-pack.js";
+import { checkPluginPack as checkPack } from "../src/check/plugin-pack.js";
+
+/** The pack check without the permission review's findings, which permission-review.test.ts covers. */
+const checkPluginPack = async (dirs: string[]) =>
+  (await checkPack(dirs)).filter((f) => !f.rule.startsWith("perm-"));
+
 import { clientStyleNames } from "../src/pack/client.js";
 
 const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));

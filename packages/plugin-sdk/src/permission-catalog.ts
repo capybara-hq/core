@@ -168,7 +168,7 @@ interface CatalogRow {
 }
 
 const custodianPoint =
-  "(?:channel|config-source|connector|context|conversation-target|device-provider|directory|file-preview|identity-source|model-provider|object-store|push-provider|secret-store|trigger-source|web-fetch|web-search)@\\d+";
+  "(?:channel|connector|context|conversation-target|device-provider|directory|file-preview|identity-source|model-provider|object-store|push-provider|trigger-source|web-fetch|web-search)@\\d+";
 
 const sensitiveMounts = "model\\.(?:request|response)|tool\\.(?:preExecute|postExecute)";
 
@@ -406,6 +406,73 @@ export type PermissionFamily = keyof typeof PERMISSION_CATALOG;
 
 /** All families accepted by this catalog version. */
 export const PERMISSION_FAMILIES = Object.keys(PERMISSION_CATALOG) as PermissionFamily[];
+
+/**
+ * Where a family's declaration can run (the catalog-driven execution decision):
+ * - `isolated`: it has an isolated contract, so it fits the supervised process;
+ * - `server`, `browser`, `device`: no isolated contract yet; a declaration forces full access in
+ *   that realm, with its own key as the forcing key;
+ * - `point`: an extension point reference; it fits isolation when the point is marked in
+ *   {@link ISOLATED_EXTENSION_POINTS}, otherwise its provider contract forces server full access;
+ * - `kernel`: a key the kernel generates (migration warnings, execution reasons), never declared.
+ */
+export type PermissionRealmFit = "isolated" | "server" | "browser" | "device" | "point" | "kernel";
+
+/** Exhaustive by family: a new family must say where it runs before it can be declared. */
+export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionRealmFit>> = {
+  provides: "point",
+  "provides.standard": "point",
+  requires: "point",
+  optional: "point",
+  "requires.custodian": "point",
+  "optional.custodian": "point",
+  "config.deployment": "isolated",
+  "config.deployment.secret": "isolated",
+  table: "isolated",
+  "permissions.secrets": "server",
+  "permissions.storage": "isolated",
+  "permissions.kv": "isolated",
+  "permissions.lock": "isolated",
+  "permissions.bus": "isolated",
+  "permissions.queue": "isolated",
+  "permissions.outbox": "isolated",
+  "permissions.http": "server",
+  "permissions.tools": "isolated",
+  "permissions.hooks.observe": "isolated",
+  "permissions.hooks.sensitive": "isolated",
+  "permissions.hooks.policy": "server",
+  "permissions.models": "isolated",
+  "permissions.network": "isolated",
+  "permissions.client": "browser",
+  "ui.view": "isolated",
+  "ui.embed": "server",
+  "ui.component": "browser",
+  "ui.query": "isolated",
+  "ui.action": "isolated",
+  "setup.check": "isolated",
+  "permissions.dialin": "server",
+  "permissions.deviceaccess": "server",
+  "permissions.deviceaccess.loopbackports": "server",
+  "permissions.deviceaccess.siteaccess": "server",
+  "permissions.deviceaccess.host": "device",
+  "permissions.triggers": "isolated",
+  "permissions.inbox": "isolated",
+  "permissions.agents": "isolated",
+  "permissions.conversations": "isolated",
+  "permissions.people": "isolated",
+  "migration.warnings": "kernel",
+  "execution.full-access": "kernel",
+  "host.no-isolation": "kernel",
+  "execution.provider.unsupported": "kernel",
+  "permissions.fullaccess.rawegress": "server",
+};
+
+/**
+ * Extension points whose provider and consumer contracts run isolated. A point is marked here
+ * only by its mark task, on runtime evidence (extension permission model plan, "Isolatable is
+ * marked per point"); until then its {@link PROVIDER_CONTRACTS} forcing key applies.
+ */
+export const ISOLATED_EXTENSION_POINTS: readonly string[] = ["trigger-source@1"];
 
 /** All matching rows for a canonical key. A supported key must match exactly one. */
 export function permissionCatalogMatches(key: string) {

@@ -2,12 +2,20 @@ import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { packPackageTgz, readBootstrapGitPlugin } from "@capybara-hq/kernel";
+import {
+  PACKAGES_MAX_BYTES_DEFAULT,
+  packPackageTgz,
+  readBootstrapGitPlugin,
+  readExtensionPackage,
+  readPluginPackage,
+} from "@capybara-hq/kernel";
 import {
   type BootstrapExtraManifest,
   type BootstrapGitEntry,
   parseBootstrapExtraManifest,
+  SDK_VERSION,
 } from "@capybara-hq/plugin-sdk";
+import { permissionReviewFindings } from "../check/permission-review.js";
 import type { Finding } from "../check/source.js";
 import { integrityOf } from "../integrity.js";
 import { fetchNpmTarball } from "../pack/npm.js";
@@ -79,6 +87,28 @@ export async function readTree(
   return new Map([...files.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
+/**
+ * The manifest lint of a pinned package's extension (`check/permission-review.ts`), each finding
+ * prefixed with the entry: a pin is reviewed on the same catalog as `capybara-plugin check`.
+ * A package without an extension (skills only, a Claude Code plugin) has nothing to lint.
+ */
+export async function pinReviewFindings(
+  file: string,
+  name: string,
+  bytes: Uint8Array,
+): Promise<Finding[]> {
+  const opts = { maxBytes: PACKAGES_MAX_BYTES_DEFAULT, hostSdkVersion: SDK_VERSION };
+  try {
+    const plugin = await readPluginPackage(bytes, opts);
+    if (plugin.manifest.extension === undefined) return [];
+    const findings = permissionReviewFindings(file, await readExtensionPackage(bytes, opts));
+    return findings.map((f) => ({ ...f, message: `${name}: ${f.message}` }));
+  } catch {
+    // a package the kernel cannot read is reported by the integrity and path rules
+    return [];
+  }
+}
+
 const message = (e: unknown) => {
   const m = e instanceof Error ? e.message : String(e);
   return m.split("\n")[0] ?? m;
@@ -144,6 +174,7 @@ export async function syncBootstrapExtra(
     }
     const pack = await packPackageTgz(files);
     const integrity = integrityOf(pack);
+    findings.push(...(await pinReviewFindings(opts.file, e.name, pack)));
     if (!opts.write) {
       if (integrity !== e.integrity) {
         add(
@@ -189,6 +220,7 @@ export async function syncBootstrapExtra(
           ...(token !== undefined && token !== "" && { token }),
         });
         const actual = integrityOf(r.bytes);
+        findings.push(...(await pinReviewFindings(opts.file, e.name, r.bytes)));
         if (r.distIntegrity !== e.integrity || actual !== e.integrity) {
           add(
             "bootstrap-extra-integrity",
@@ -200,7 +232,7 @@ export async function syncBootstrapExtra(
       }
     }
   }
-  if (opts.write && findings.length === 0) {
+  if (opts.write && findings.every((f) => f.severity === "warning")) {
     writeFileSync(opts.file, `${JSON.stringify(manifest, null, 2)}\n`);
   }
   return result;

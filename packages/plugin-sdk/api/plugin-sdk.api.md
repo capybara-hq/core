@@ -3003,6 +3003,9 @@ export function isModelError(e: unknown): e is ModelError;
 export function isNetDeniedError(e: unknown): e is NetDeniedError;
 
 // @public
+export const ISOLATED_EXTENSION_POINTS: readonly string[];
+
+// @public
 export function isPermissionProfile(value: unknown): value is PermissionProfile;
 
 // @public
@@ -4190,6 +4193,9 @@ export const PERMISSION_FAMILIES: PermissionFamily[];
 export const PERMISSION_PURPOSE_MAX_CHARS = 1024;
 
 // @public
+export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionRealmFit>>;
+
+// @public
 export function permissionCatalogMatches(key: string): {
     family: "config.deployment" | "config.deployment.secret" | "execution.full-access" | "execution.provider.unsupported" | "host.no-isolation" | "migration.warnings" | "optional" | "optional.custodian" | "permissions.agents" | "permissions.bus" | "permissions.client" | "permissions.conversations" | "permissions.deviceaccess" | "permissions.deviceaccess.host" | "permissions.deviceaccess.loopbackports" | "permissions.deviceaccess.siteaccess" | "permissions.dialin" | "permissions.fullaccess.rawegress" | "permissions.hooks.observe" | "permissions.hooks.policy" | "permissions.hooks.sensitive" | "permissions.http" | "permissions.inbox" | "permissions.kv" | "permissions.lock" | "permissions.models" | "permissions.network" | "permissions.outbox" | "permissions.people" | "permissions.queue" | "permissions.secrets" | "permissions.storage" | "permissions.tools" | "permissions.triggers" | "provides" | "provides.standard" | "requires" | "requires.custodian" | "setup.check" | "table" | "ui.action" | "ui.component" | "ui.embed" | "ui.query" | "ui.view";
     risk: "custodian" | "fullAccess" | "informational" | "sensitive" | "standard";
@@ -4253,6 +4259,9 @@ export interface PermissionPurpose {
     en: string;
     zh: string;
 }
+
+// @public
+export type PermissionRealmFit = "isolated" | "server" | "browser" | "device" | "point" | "kernel";
 
 // @public
 export type PermissionRisk = "informational" | "standard" | "sensitive" | "custodian" | "fullAccess";

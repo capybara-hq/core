@@ -54,11 +54,19 @@ export interface PurposeRow {
   en: string;
 }
 
+/**
+ * A verified publisher identity, normalized by `catalog/provenance.ts`. Continuity compares it
+ * exactly: a changed repository, workflow or ref needs a new review.
+ */
 export interface PublisherIdentity {
   issuer: string;
   identity: string;
   repository?: string;
+  /** The repository's and owner's stable numeric ids (a renamed repository keeps them). */
+  repositoryId?: string;
+  ownerId?: string;
   workflow?: string;
+  ref?: string;
 }
 
 export interface NewRevisionGrant {

@@ -1,7 +1,11 @@
 import { readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { checkPluginPack } from "../src/check/plugin-pack.js";
+import { checkPluginPack as checkPack } from "../src/check/plugin-pack.js";
+
+/** The pack check without the permission review's findings, which permission-review.test.ts covers. */
+const checkPluginPack = async (dirs: string[]) =>
+  (await checkPack(dirs)).filter((f) => !f.rule.startsWith("perm-"));
 
 const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
 

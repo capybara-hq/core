@@ -1,0 +1,182 @@
+import { createHash } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { executionDecision } from "../../src/extensions/execution-realm.js";
+import { buildPermissionSet, permissionKeys } from "../../src/extensions/permission-set.js";
+import {
+  fullAccessPurpose,
+  grantPurposeRows,
+  type ReviewInput,
+  reviewDisplay,
+  revisionReviewHash,
+} from "../../src/extensions/review-hash.js";
+import type { RevisionGrant } from "../../src/extensions/revision-grants.js";
+
+/**
+ * The reviewed display and its hash (plan task 1.2e): stable for the same review, different when
+ * anything the approver is shown changes.
+ */
+
+const network = { zh: "调用接口", en: "Calls the API" };
+const secrets = { zh: "读取密钥", en: "Reads secrets" };
+const sha = (seed: string) => createHash("sha512").update(seed).digest("hex");
+
+const setOf = (opts: { secrets?: boolean; warnings?: string; en?: string } = {}) =>
+  buildPermissionSet({
+    provides: [],
+    config: { deployment: [] },
+    tables: [],
+    permissions: { network: ["api.example.com"], ...(opts.secrets && { secrets: true }) },
+    purposes: new Map([
+      ["permissions.network:api.example.com", { ...network, ...(opts.en && { en: opts.en }) }],
+      ...(opts.secrets ? ([["permissions.secrets", secrets]] as const) : []),
+    ]),
+    ...(opts.warnings && { warningsDigest: opts.warnings }),
+  });
+
+const input = (over: Partial<ReviewInput> = {}): ReviewInput => {
+  const set = over.set ?? setOf();
+  return {
+    revision: { plugin: "p", version: "1.0.0", sha512: sha("1") },
+    set,
+    execution: executionDecision({ keys: permissionKeys(set), server: true, host: "available" }),
+    approvalScope: { mode: "all" },
+    authority: "super_admin",
+    publisher: { evidence: "none" },
+    ...over,
+  };
+};
+const hash = (over: Partial<ReviewInput> = {}) => revisionReviewHash(reviewDisplay(input(over)));
+
+const previousOf = (rows: ReturnType<typeof grantPurposeRows>["rows"]): RevisionGrant => ({
+  revision: { plugin: "p", version: "0.9.0", sha512: sha("0") },
+  generation: 1,
+  keys: rows.map((row) => row.key),
+  purposes: rows,
+  purposesDigest: "0".repeat(64),
+  realms: {},
+  reviewHash: "review:v1:old",
+  approvalScope: { mode: "all" },
+  source: "review",
+  authority: "super_admin",
+  publisher: null,
+  publisherEvidence: "none",
+  continuedFrom: null,
+  state: "approved",
+  disabledKeys: [],
+  retiredKeys: [],
+  retiredForcing: {},
+  approvedBy: null,
+  approvedAt: new Date(0),
+  stateChangedBy: null,
+  stateChangedAt: null,
+});
+
+describe("revisionReviewHash", () => {
+  it("is stable for the same review, whatever the order of named orgs", () => {
+    expect(hash()).toMatch(/^review:v1:[0-9a-f]{64}$/);
+    expect(hash()).toBe(hash());
+    expect(hash({ approvalScope: { mode: "named", orgs: ["b", "a", "a"] } })).toBe(
+      hash({ approvalScope: { mode: "named", orgs: ["a", "b"] } }),
+    );
+  });
+
+  it.each<[string, Partial<ReviewInput>]>([
+    ["the revision digest", { revision: { plugin: "p", version: "1.0.0", sha512: sha("2") } }],
+    ["a purpose string", { set: setOf({ en: "Calls the API." }) }],
+    ["a new key", { set: setOf({ secrets: true }) }],
+    ["the migration warnings", { set: setOf({ warnings: "abc" }) }],
+    ["the org scope", { approvalScope: { mode: "optional" } }],
+    ["the named orgs", { approvalScope: { mode: "named", orgs: ["a"] } }],
+    ["the authority", { authority: "operator" }],
+    ["the publisher evidence", { publisher: { evidence: "pin_only" } }],
+    ["the attestation digest", { evidenceDigest: "e".repeat(64) }],
+    [
+      "the execution realm",
+      {
+        execution: executionDecision({
+          keys: ["permissions.network:api.example.com"],
+          server: true,
+          host: "not_configured",
+        }),
+      },
+    ],
+  ])("changes with %s", (_name, over) => {
+    expect(hash(over)).not.toBe(hash());
+  });
+
+  it("changes with the previous approval", () => {
+    const rows = grantPurposeRows(
+      setOf(),
+      executionDecision({ keys: [], server: true, host: "available" }),
+    ).rows;
+    expect(hash({ previous: previousOf(rows) })).not.toBe(hash());
+  });
+});
+
+describe("reviewDisplay", () => {
+  it("shows each row with its risk and change against the previous approval", () => {
+    const set = setOf({ secrets: true, en: "Calls the API now" });
+    const previous = previousOf([
+      { key: "permissions.network:api.example.com", ...network },
+      { key: "permissions.storage", zh: "存储", en: "Stores" },
+    ]);
+    const display = reviewDisplay(
+      input({
+        set,
+        execution: executionDecision({
+          keys: permissionKeys(set),
+          server: true,
+          host: "available",
+        }),
+        previous,
+      }),
+    );
+    expect(display.rows.map((row) => [row.key, row.change, row.risk])).toEqual([
+      ["execution.full-access:server", "added", "fullAccess"],
+      ["permissions.network:api.example.com", "purpose_changed", "sensitive"],
+      ["permissions.secrets", "added", expect.any(String)],
+    ]);
+    expect(display.removed).toEqual(["permissions.storage"]);
+    expect(display.execution).toEqual({
+      kind: "code",
+      server: "full-access",
+      browser: "none",
+      device: "none",
+      realms: { server: ["permissions.secrets"] },
+    });
+    expect(display.previous).toEqual({
+      revision: previous.revision,
+      generation: 1,
+      reviewHash: "review:v1:old",
+    });
+  });
+
+  it("binds the migration warnings and the full-access rows the kernel writes", () => {
+    const set = setOf({ warnings: "abc" });
+    const decision = executionDecision({
+      keys: permissionKeys(set),
+      server: true,
+      host: "not_configured",
+    });
+    const { rows, missing } = grantPurposeRows(set, decision);
+    expect(missing).toEqual([]);
+    expect(rows.map((row) => row.key)).toEqual([
+      "execution.full-access:server",
+      "migration.warnings:abc",
+      "permissions.network:api.example.com",
+    ]);
+    expect(rows[0]).toEqual(fullAccessPurpose("server", ["host.no-isolation"]));
+  });
+
+  it("lists declarations without a purpose", () => {
+    const set = buildPermissionSet({
+      provides: [],
+      config: { deployment: [] },
+      tables: [],
+      permissions: { network: ["api.example.com"] },
+    });
+    expect(reviewDisplay(input({ set })).missingPurposes).toEqual([
+      "permissions.network:api.example.com",
+    ]);
+  });
+});

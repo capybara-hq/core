@@ -1,6 +1,11 @@
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { checkPluginPack } from "../src/check/plugin-pack.js";
+import { checkPluginPack as checkPack } from "../src/check/plugin-pack.js";
+
+/** The pack check without the permission review's findings, which permission-review.test.ts covers. */
+const checkPluginPack = async (dirs: string[]) =>
+  (await checkPack(dirs)).filter((f) => !f.rule.startsWith("perm-"));
+
 import { errorsOf } from "../src/check/source.js";
 import { uiSlotFindings } from "../src/check/ui-slots.js";
 
