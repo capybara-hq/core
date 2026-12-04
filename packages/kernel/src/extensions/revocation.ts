@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
+import { Inject, Injectable } from "@nestjs/common";
 import { audit } from "../identity/audit.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -37,7 +37,8 @@ export {
  * the others. The hint is only the fast path: a replica that misses it sees the epoch change and
  * revalidates its leases within the 5 s bound (`grant-epoch.ts`). On each replica the leases then:
  * - withdraw the registrations of revoked registration keys (routes, tools, providers, hooks,
- *   views, setup checks); a required policy mount stays expected, so its calls fail closed;
+ *   views, setup checks); a revoked policy hook stays registered and denies, so a required
+ *   policy mount fails closed until the admin disables the extension;
  * - refuse `ctx` operations of revoked capability keys with `ExtensionPermissionError` and abort
  *   the handles that relied on them; unaffected keys keep serving;
  * - for revoked server full access, refuse the in-process generation's `ctx` and converge: the
@@ -65,7 +66,7 @@ export interface RevocationOutcome {
 }
 
 @Injectable()
-export class ExtensionRevocations implements OnModuleInit, OnModuleDestroy {
+export class ExtensionRevocations {
   private unsubscribe: (() => Promise<void>) | undefined;
 
   constructor(
@@ -78,8 +79,12 @@ export class ExtensionRevocations implements OnModuleInit, OnModuleDestroy {
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
   ) {}
 
-  /** Every replica takes the hints of the others (and its own, a no-op after the local fence). */
-  async onModuleInit(): Promise<void> {
+  /**
+   * Every replica takes the hints of the others (and its own, a no-op after the local fence).
+   * Called by the kernel's start sequence (never in the CLI, which loads no extension).
+   */
+  async start(): Promise<void> {
+    if (this.unsubscribe) return;
     try {
       this.unsubscribe = await this.bus.subscribe(GRANT_REVOKED_TOPIC, (payload) => {
         const plugin = (payload as { plugin?: unknown } | null)?.plugin;
@@ -92,7 +97,7 @@ export class ExtensionRevocations implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async onModuleDestroy(): Promise<void> {
+  async stop(): Promise<void> {
     const unsubscribe = this.unsubscribe;
     this.unsubscribe = undefined;
     await unsubscribe?.().catch(() => {});

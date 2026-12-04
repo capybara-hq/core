@@ -20,7 +20,7 @@ import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
-import { asPlatform } from "../../src/infra/database/org-scope.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { databaseHandles } from "../helpers/database.js";
@@ -28,7 +28,14 @@ import { pluginTgz } from "../helpers/plugin-packages.js";
 import { runConfig } from "../helpers/runs.js";
 
 const NAME = "revocation-dual";
-const PERMISSIONS = { kv: true, bus: true, tools: ["echo"] };
+const ORG = "6f0d7a52-5d43-4a8e-9a33-0f8b7d0e2c11";
+const PERMISSIONS = {
+  kv: true,
+  bus: true,
+  tools: ["echo"],
+  hooks: ["tool.preExecute"],
+  policyHooks: ["tool.preExecute"],
+};
 const ECHO = {
   name: "echo",
   description: "Echoes its input. Test fixture only.",
@@ -59,6 +66,7 @@ export default defineExtension({
   setup(ctx) {
     (globalThis.__revocationCtxs ??= []).push(ctx);
     ctx.tools.register(${JSON.stringify(ECHO)}, async () => ({ content: [{ type: "text", text: "echo" }] }));
+    ctx.hooks.on("tool.preExecute", async () => undefined, { mode: "policy" });
   },
 });
 `;
@@ -107,7 +115,20 @@ it("bounds a revocation whose hint the sibling dropped to 5 s, withdraws a regis
     if (!pkg.sha512) throw new Error("The package digest is recorded at ingest");
     const revision = { plugin: NAME, version: pkg.version, sha512: pkg.sha512 };
     const keys = permissionKeys(await cli.packageSet(sha256));
-    expect(keys).toEqual(["permissions.bus", "permissions.kv", "permissions.tools:echo"]);
+    expect(keys).toEqual([
+      "permissions.bus",
+      "permissions.hooks.policy:tool.preExecute",
+      "permissions.hooks:tool.preExecute",
+      "permissions.kv",
+      "permissions.tools:echo",
+    ]);
+    await db.insertInto("orgs").values({ id: ORG, name: "Revocation org", slug: "rev" }).execute();
+    await withOrgScope(ORG, () =>
+      db
+        .insertInto("component_org_switches")
+        .values({ org_id: ORG, kind: "extension", component_id: NAME, enabled: true })
+        .execute(),
+    );
     const handles = databaseHandles(raw, log);
     await new ExtensionRevisionGrants(handles.db, handles.txHost).record({
       revision,
@@ -143,6 +164,27 @@ it("bounds a revocation whose hint the sibling dropped to 5 s, withdraws a regis
       sibling.tools().some((t) => t.plugin === NAME && t.spec.name === "echo");
     // The sibling drops the fan-out hint: only the grant epoch can reach it.
     const dropped = vi.spyOn(sibling, "fenceRevocation").mockResolvedValue();
+    const policyOnSibling = () =>
+      withOrgScope(ORG, () =>
+        sibling.hooks.run(
+          "tool.preExecute",
+          {
+            orgId: ORG,
+            accountId: "account",
+            agentId: "agent",
+            agentVersion: 1,
+            conversationId: "conversation",
+            runId: "run",
+            step: 1,
+            callId: "call",
+            toolKey: "echo",
+            specHash: "hash",
+            input: {},
+          },
+          new AbortController().signal,
+        ),
+      );
+    expect(await policyOnSibling()).toEqual({ allowed: true });
 
     await expect(siblingCtx.kv.set("k", "v", { ttlSeconds: 60 })).resolves.toBeUndefined();
     await expect(siblingCtx.bus.publish("revocation", {})).resolves.toBeUndefined();
@@ -184,10 +226,23 @@ it("bounds a revocation whose hint the sibling dropped to 5 s, withdraws a regis
     await expect(siblingCtx.kv.get("k")).rejects.toMatchObject({
       name: "ExtensionPermissionError",
     });
+
+    // a revoked policy mount stays expected and fails closed instead of being skipped
+    await revocations.revokeKeys(revision, ["permissions.hooks.policy:tool.preExecute"], {
+      accountId: null,
+    });
+    await vi.waitFor(
+      async () => expect(await policyOnSibling()).toMatchObject({ allowed: false, plugin: NAME }),
+      { timeout: 5_000, interval: 50 },
+    );
     expect(await revocations.view(revision)).toMatchObject({
       state: "partially_revoked",
-      withdrawn: ["permissions.kv", "permissions.tools:echo"],
-      serving: ["permissions.bus"],
+      withdrawn: [
+        "permissions.hooks.policy:tool.preExecute",
+        "permissions.kv",
+        "permissions.tools:echo",
+      ],
+      serving: ["permissions.bus", "permissions.hooks:tool.preExecute"],
     });
     // the hints did reach the sibling and were dropped there
     await vi.waitFor(() => expect(dropped).toHaveBeenCalledWith(NAME));

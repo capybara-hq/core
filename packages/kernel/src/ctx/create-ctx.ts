@@ -1253,8 +1253,8 @@ export function createExtensionContext(
 
   /**
    * Withdraws the registrations of revoked registration keys (plan task 1.3e): new dispatch finds
-   * them gone. Their ledger entries stay (their dispose is then a no-op). A withdrawn policy hook
-   * leaves its mount expected by deployment state, so its calls fail closed.
+   * them gone. Their ledger entries stay (their dispose is then a no-op). A revoked policy hook
+   * stays registered and denies every call, so a required policy mount fails closed.
    */
   const withdraw = (keys: readonly string[]): void => {
     let changed = false;
@@ -1283,8 +1283,16 @@ export function createExtensionContext(
         const tool = key.slice("permissions.tools:".length);
         drop(registeredTools, (t) => t.spec.name === tool);
       } else if (key.startsWith(POLICY_HOOK_KEY_PREFIX)) {
+        // The mount stays expected until the admin disables the extension: the hook stays
+        // registered and denies every call (a loaded plugin without the hook would be skipped).
         const mount = key.slice(POLICY_HOOK_KEY_PREFIX.length);
-        drop(registeredHooks, (h) => h.mount === mount && h.mode === "policy");
+        for (const hook of registeredHooks) {
+          if (hook.mount !== mount || hook.mode !== "policy") continue;
+          hook.handler = (async () => ({
+            deny: `The ${name} policy permission on ${mount} was revoked`,
+          })) as unknown as HookHandler<AvailableHook>;
+          changed = true;
+        }
       } else if (key.startsWith("permissions.hooks:")) {
         const mount = key.slice("permissions.hooks:".length);
         drop(registeredHooks, (h) => h.mount === mount && h.mode !== "policy");

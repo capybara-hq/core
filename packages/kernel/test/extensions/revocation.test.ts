@@ -95,14 +95,14 @@ beforeAll(async () => {
     },
     log,
   );
-  await revocations.onModuleInit();
+  await revocations.start();
   await sql`INSERT INTO capybara.accounts (id, display_name) VALUES ('admin', 'Admin')`.execute(
     raw,
   );
 });
 
 afterAll(async () => {
-  await revocations?.onModuleDestroy();
+  await revocations?.stop();
   await raw?.destroy();
   await pgc?.stop();
 });
