@@ -982,8 +982,9 @@ export class PlatformComponents {
           .execute();
         // The plugin imported again after its delete: the connectors the deleted item's template
         // made move to this one, and its installs take them back (spec §5 rule 8). Their orgs are
-        // not locked: nothing else writes a deleted plugin's connectors but their org's admins,
-        // whose row locks this waits for without holding anything they need
+        // not locked. Their org's admins and the delete's owed uninstall (the scope sync) write
+        // them too; the relink locks the rows in id order as the uninstall does, so it waits for
+        // that work without a lock cycle (issue #1428)
         await relinkDeletedItemConnectors(t, this.hints, {
           itemId: plan.itemId,
           name: plan.plugin,

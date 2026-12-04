@@ -90,6 +90,7 @@ import {
   themeIdClashes,
 } from "./component-state.js";
 import { contentLostWhenOff, DEPENDENCY_DEPTH_LIMIT } from "./org-intent.js";
+import { lockConnectorRows } from "./plugin-connectors.js";
 import {
   assertItemInstallable,
   disabledPluginItems,
@@ -1825,6 +1826,11 @@ export class PluginInstaller {
             ? 2 + extensionOrder.indexOf(c.ref)
             : 1000 + (c.created ? 0 : 1);
     comps.sort((a, b) => rank(a) - rank(b));
+    // The connectors this uninstall switches off, locked in id order before the first is written:
+    // a re-import of the deleted plugin relinks the same rows (issue #1428)
+    await lockConnectorRows(t, {
+      ids: comps.filter((c) => c.kind === "connector").map((c) => c.ref),
+    });
     const agentRefs = await this.agentRefs(orgId);
     for (const c of comps) {
       const keep = (reason: UninstallReport["kept"][number]["reason"]) =>
