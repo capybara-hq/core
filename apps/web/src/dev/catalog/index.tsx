@@ -7,6 +7,10 @@ import { AutomationsPageCatalog } from "./automations-page";
 import { BrandFixtureCatalog } from "./brand-blocks";
 import { CollabPrototypeCatalog, type CollabPrototypeView } from "./collab-prototype";
 import { ComponentsCatalog } from "./components";
+import {
+  ExtensionPrototypeCatalog,
+  type ExtensionPrototypeView,
+} from "./extension-capability-prototype";
 import { MemberPageCatalog } from "./member-pages";
 import { OverlayCatalog } from "./overlays";
 import { RefHydrating } from "./ref-block";
@@ -61,6 +65,12 @@ function CatalogContent({ route }: { route: string }) {
   if (route.startsWith("pages/collab-") && isPageRoute(route))
     return (
       <CollabPrototypeCatalog view={route.slice("pages/collab-".length) as CollabPrototypeView} />
+    );
+  if (route.startsWith("pages/proto-extension-") && isPageRoute(route))
+    return (
+      <ExtensionPrototypeCatalog
+        view={route.slice("pages/proto-extension-".length) as ExtensionPrototypeView}
+      />
     );
   if (route.startsWith("pages/member-") && isPageRoute(route))
     return <MemberPageCatalog page={route.slice("pages/member-".length) as MemberPage} />;

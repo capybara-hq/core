@@ -77,6 +77,11 @@ export const PAGE_ROUTES = [
   "pages/collab-projects",
   "pages/collab-project",
   "pages/collab-item",
+  // the multi-capability extension page prototype of acceptance item #46
+  // (`extension-capability-prototype.tsx`), no visual spec
+  "pages/proto-extension-slack-page",
+  "pages/proto-extension-slack-org",
+  "pages/proto-extension-slack-sheet",
 ] as const;
 
 /** The member pages drawn at `pages/member-<page>` (`member-pages.tsx`). */
