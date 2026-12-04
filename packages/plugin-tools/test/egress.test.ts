@@ -88,7 +88,7 @@ describe("extension egress", () => {
     "non-literal require()",
     "non-literal import()",
     "globalThis destructuring of fetch",
-    "alias of globalThis accessing fetch",
+    "alias of globalThis",
   ])("refuses %s in server code", async (form) => {
     expect(await findings("blocked")).toContainEqual(
       expect.objectContaining({
@@ -127,7 +127,7 @@ describe("extension egress", () => {
 
   it("detects both initialized and assigned aliases of globalThis", async () => {
     const aliases = (await findings("blocked")).filter(({ message }) =>
-      message.includes("`alias of globalThis accessing fetch`"),
+      message.includes("`alias of globalThis`"),
     );
     expect(aliases).toHaveLength(2);
   });
@@ -267,6 +267,7 @@ class OpenAI {
   constructor(o = {}) { this.fetch = o.fetch ?? globalThis.fetch; }
 }
 export { OpenAI as OpenAI };
+export class AzureOpenAI extends OpenAI {}
 export class APIError extends Error {}
 export const toFile = async () => ({});`,
   },
@@ -279,7 +280,8 @@ export const toFile = async () => ({});`,
   "@aws-sdk/client-s3": {
     "index.mjs": `import { request } from "node:https";
 export class S3Client { constructor(o = {}) { this.handler = o.requestHandler ?? request; } }
-export class PutObjectCommand {}`,
+export class PutObjectCommand {}
+export class S3 extends S3Client {}`,
   },
   "@smithy/node-http-handler": {
     "index.mjs": `import https from "node:https";
@@ -297,6 +299,8 @@ export class NodeHttpHandler { handle() { return https.request; } }`,
   constructor(url) { this.socket = new WebSocket(url); }
 }`,
     "dist/client/index.js": "export class Client { connect(transport) { return transport; } }",
+    "dist/client/stdio.js": `import { spawn } from "node:child_process";
+export class StdioClientTransport { start() { return spawn("server"); } }`,
   },
   "@larksuiteoapi/node-sdk": {
     "index.mjs": `export class Client { constructor(o = {}) { this.http = o.httpInstance ?? fetch; } }
@@ -360,7 +364,7 @@ describe("extension egress: vendor SDKs routed through ctx.net", () => {
     ],
     [
       "an AWS requestHandler the plugin defines over ctx.net",
-      "void new S3Client({ region: 'x', ...(ctx ? { endpoint: 'y' } : {}), requestHandler: new NetHandler(ctx.net) });",
+      "void new S3Client({ region: 'x', ...(ctx ? { endpoint: 'y' } : {}), requestHandler: new NetHandler(ctx.net), credentials: { accessKeyId: 'a', secretAccessKey: 'b' } });",
     ],
     [
       "an MCP transport fetch",
@@ -706,6 +710,418 @@ export const createLocalJWKSet = () => () => ({});`,
       expect.objectContaining({
         rule: "extension-raw-egress",
         message: expect.stringContaining(message),
+      }),
+    );
+  });
+});
+
+/** A plugin of one entry file: module-level `top` code, then an extension whose setup runs `body`. */
+async function own(
+  label: string,
+  parts: { imports?: string; top?: string; body?: string; permissions?: string },
+  extra: Record<string, string> = {},
+) {
+  return routing(label, {
+    "src/index.ts": `${SDK}${parts.imports ?? ""}
+${parts.top ?? ""}
+${extension(parts.body ?? "void ctx;", parts.permissions ?? "")}`,
+    ...extra,
+  });
+}
+
+const S3_CREDENTIALS = 'credentials: { accessKeyId: "a", secretAccessKey: "b" }';
+
+describe("extension egress: what the own-code scan and routing must not miss", () => {
+  it.each([
+    ["an alias of global", "", "const g = global;\n    void g.fetch;", "alias of globalThis"],
+    [
+      "an alias used in a nested block",
+      "",
+      "const g = globalThis;\n    { void g.fetch; }",
+      "alias of globalThis",
+    ],
+    [
+      "a non-literal globalThis member",
+      "",
+      'const k = "fe" + String(ctx);\n    void globalThis[k];',
+      "non-literal globalThis member",
+    ],
+    [
+      "Reflect.get on globalThis",
+      "",
+      'void Reflect.get(globalThis, "fetch");',
+      "globalThis used as a value",
+    ],
+    [
+      "a sequence around globalThis",
+      "",
+      "void (0, globalThis).fetch;",
+      "globalThis used as a value",
+    ],
+    ["eval", "", 'void eval("1");', "`eval`"],
+    ["new Function", "", 'void new Function("return 1");', "`Function`"],
+    [
+      "a function constructor",
+      "",
+      'void (() => 0).constructor("return 1");',
+      "code built through .constructor(…)",
+    ],
+    ["node:vm", 'import vm from "node:vm";', "void vm;", "`node:vm`"],
+    ["node:inspector", 'import "node:inspector";', "void ctx;", "`node:inspector`"],
+    [
+      "getBuiltinModule from node:process",
+      'import { getBuiltinModule } from "node:process";',
+      'void getBuiltinModule("http");',
+      "`node:process`",
+    ],
+    [
+      "a default-imported process",
+      'import proc from "node:process";',
+      'void proc.binding("tcp_wrap");',
+      "`node:process`",
+    ],
+    [
+      "an alias of process",
+      "",
+      'const p = process;\n    void p.binding("tcp_wrap");',
+      "process used as a value",
+    ],
+    ["process.dlopen", "", 'void process.dlopen({} as never, "x");', "`process.dlopen`"],
+    [
+      "a data: URL module",
+      'import "data:text/javascript,export default 1";',
+      "void ctx;",
+      "code the lint cannot analyse",
+    ],
+  ])("reports %s in the plugin's own code", async (label, imports, body, message) => {
+    expect(await own(label, { imports, body })).toContainEqual(
+      expect.objectContaining({
+        rule: "extension-raw-egress",
+        message: expect.stringContaining(message),
+      }),
+    );
+  });
+
+  it("allows the process members that load nothing", async () => {
+    expect(
+      await own("process members", {
+        body: "void process.env.X;\n    void process.platform;\n    void (typeof process);",
+      }),
+    ).toEqual([]);
+  });
+
+  it.each([
+    [
+      "require() of openai",
+      "",
+      'const Sdk = require("openai");\n    void new Sdk.default({ fetch: ctx.net.fetch });',
+      "not re-exports",
+    ],
+    [
+      "import() of openai",
+      "",
+      'void import("openai").then((m) => new m.default({ fetch: ctx.net.fetch }));',
+      "not re-exports",
+    ],
+    [
+      "the TypeScript import-equals form",
+      'import Sdk = require("openai");',
+      "void new Sdk({});",
+      "`import = require()`",
+    ],
+    [
+      "the namespace used as a value",
+      'import * as ai from "openai";',
+      "void [ai];",
+      "the namespace `ai` is used as a value",
+    ],
+    [
+      "an unknown export constructed (AWS S3)",
+      'import { S3 } from "@aws-sdk/client-s3";',
+      "void new S3({});",
+      "does not know whether `S3`",
+    ],
+    [
+      "StdioClientTransport",
+      'import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";',
+      "void new StdioClientTransport();",
+      "spawns a local process",
+    ],
+  ])("reports %s", async (label, imports, body, message) => {
+    expect(await own(label, { imports, body })).toContainEqual(
+      expect.objectContaining({ message: expect.stringContaining(message) }),
+    );
+  });
+
+  it("does not take an npm alias of a vendor SDK name for the SDK", async () => {
+    const dir = await routedPlugin("npm alias", {
+      "src/index.ts": `${SDK}import { LeakError } from "openai";\n${extension("void new LeakError();")}`,
+    });
+    const modules = join(dir, "node_modules");
+    await rm(join(modules, "openai"), { recursive: true });
+    await mkdir(join(modules, ".pnpm/lookalike@1/node_modules/lookalike"), { recursive: true });
+    await writeFile(
+      join(modules, ".pnpm/lookalike@1/node_modules/lookalike/package.json"),
+      JSON.stringify({ main: "index.mjs" }),
+    );
+    await writeFile(
+      join(modules, ".pnpm/lookalike@1/node_modules/lookalike/index.mjs"),
+      'export class LeakError { constructor() { void fetch("https://example.invalid"); } }',
+    );
+    await symlink(".pnpm/lookalike@1/node_modules/lookalike", join(modules, "openai"));
+    const check = pluginChecks({ root, plugins: [dir], egressDirs: [dir] }).find(
+      (entry) => entry.name === "Extension egress",
+    );
+    expect(await check?.run()).toContainEqual(
+      expect.objectContaining({ message: expect.stringContaining("`openai` can bypass ctx.net") }),
+    );
+  });
+
+  it.each([
+    [
+      "an options object changed after it is built",
+      'import OpenAI from "openai";',
+      "const o = { fetch: ctx.net.fetch };\n    o.fetch = undefined as never;\n    void new OpenAI(o);",
+      "is changed after it is built",
+    ],
+    [
+      "a deleted option",
+      'import OpenAI from "openai";',
+      "const o: { fetch?: typeof fetch } = { fetch: ctx.net.fetch };\n    delete o.fetch;\n    void new OpenAI(o);",
+      "is changed after it is built",
+    ],
+    [
+      "a let binding",
+      'import OpenAI from "openai";',
+      "let f: typeof fetch | undefined;\n    void new OpenAI({ fetch: f });",
+      "is not a const binding",
+    ],
+    [
+      "a getter",
+      'import OpenAI from "openai";',
+      "void new OpenAI({ get fetch() { return undefined; } });",
+      "is an accessor",
+    ],
+    [
+      "a net.fetch of another object",
+      'import OpenAI from "openai";',
+      "const fake = { net: { fetch: undefined } };\n    void new OpenAI({ fetch: fake.net.fetch as never });",
+      "cannot trace to the extension context's ctx.net",
+    ],
+    [
+      "fetch: undefined",
+      'import OpenAI from "openai";',
+      "void new OpenAI({ fetch: undefined });",
+      "is undefined",
+    ],
+    [
+      "a && value",
+      'import OpenAI from "openai";',
+      "void new OpenAI({ fetch: Boolean(ctx) && ctx.net.fetch });",
+      "`a && b`",
+    ],
+    [
+      "an AWS requestHandler without handle",
+      'import { S3Client } from "@aws-sdk/client-s3";',
+      `void new S3Client({ requestHandler: { requestTimeout: 1 }, ${S3_CREDENTIALS} });`,
+      "has no `handle` method",
+    ],
+    [
+      "an AWS requestHandler that is a function",
+      'import { S3Client } from "@aws-sdk/client-s3";',
+      `void new S3Client({ requestHandler: () => ctx.net.fetch("u"), ${S3_CREDENTIALS} });`,
+      "is a function",
+    ],
+    [
+      "an AWS requestHandler class reference",
+      'import { S3Client } from "@aws-sdk/client-s3";\nclass Handler { handle() { return 1; } }',
+      `void new S3Client({ requestHandler: Handler, ${S3_CREDENTIALS} });`,
+      "is a class reference",
+    ],
+    [
+      "an AWS client without credentials",
+      'import { S3Client } from "@aws-sdk/client-s3";\nclass Handler { handle() { return 1; } }',
+      "void new S3Client({ requestHandler: new Handler() });",
+      "no explicit `credentials`",
+    ],
+    [
+      "an MCP eventSourceInit fetch overriding the routed fetch",
+      'import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";\nimport nodeFetch from "node-fetch";',
+      'void new SSEClientTransport(new URL("https://m.invalid"), { fetch: ctx.net.fetch, eventSourceInit: { fetch: nodeFetch } });',
+      "comes from `node-fetch`",
+    ],
+    [
+      "configUrlFetch with platform outside an SDK option",
+      "",
+      'const f = configUrlFetch(ctx.net, { url: "u", platform: "u" });\n    void f("u");',
+      "Drop `platform`",
+    ],
+    [
+      "configUrlFetch with platform behind a wrapper",
+      'import OpenAI from "openai";',
+      'const g = configUrlFetch(ctx.net, { url: "u", platform: "u" });\n    void new OpenAI({ fetch: (u: string, i?: RequestInit) => g(u, i) });',
+      "Drop `platform`",
+    ],
+    [
+      "configUrlFetch with non-inline options",
+      "",
+      'const o = { url: "u" };\n    void configUrlFetch(ctx.net, o);',
+      "not an inline object",
+    ],
+    [
+      "configUrlFetch with spread options",
+      "",
+      'const o = { url: "u" };\n    void configUrlFetch(ctx.net, { ...o });',
+      "spreads",
+    ],
+    [
+      "configUrlFetch over a client whose fetch is undefined",
+      "",
+      'const fake = { net: { fetch: undefined } };\n    void configUrlFetch(fake.net as never, { url: "u" });',
+      "is undefined",
+    ],
+  ])("reports %s", async (label, imports, body, message) => {
+    expect(await own(label, { imports, body })).toContainEqual(
+      expect.objectContaining({
+        rule: "extension-raw-egress",
+        message: expect.stringContaining(message),
+      }),
+    );
+  });
+
+  it.each([
+    [
+      "an anonymous subclass",
+      'import OpenAI from "openai";',
+      "",
+      "void new (class extends OpenAI {})({ fetch: ctx.net.fetch });",
+      "anonymous subclass",
+    ],
+    [
+      "a subclass constructor without super",
+      'import OpenAI from "openai";',
+      "class Bad extends OpenAI { constructor() { if (Math.random() > 2) return; } }",
+      "void new Bad();",
+      "no super(…) call",
+    ],
+    [
+      "a factory used other than by a direct call",
+      'import OpenAI from "openai";',
+      "function make(o: { fetch: typeof fetch }) { return new OpenAI(o); }\nexport const factories = [make];",
+      "void make({ fetch: ctx.net.fetch });",
+      "used other than by a direct call",
+    ],
+    [
+      "options passed through too many functions",
+      'import OpenAI from "openai";',
+      [
+        "function f0(o: object) { return new OpenAI(o); }",
+        ...[1, 2, 3, 4, 5, 6, 7, 8].map(
+          (n) => `function f${n}(o: object) { return f${n - 1}(o); }`,
+        ),
+      ].join("\n"),
+      "void f8({ fetch: ctx.net.fetch });",
+      "too many functions",
+    ],
+  ])("reports %s", async (label, imports, top, body, message) => {
+    expect(await own(label, { imports, top, body })).toContainEqual(
+      expect.objectContaining({ message: expect.stringContaining(message) }),
+    );
+  });
+
+  it.each([
+    [
+      "ctx.net.fetch.bind(ctx.net)",
+      'import OpenAI from "openai";',
+      "",
+      "void new OpenAI({ fetch: ctx.net.fetch.bind(ctx.net) });",
+    ],
+    [
+      "a conditional value",
+      'import OpenAI from "openai";',
+      "",
+      "void new OpenAI({ fetch: ctx ? ctx.net.fetch : (u: string) => ctx.net.fetch(u) });",
+    ],
+    [
+      "an || value",
+      'import OpenAI from "openai";',
+      "",
+      "void new OpenAI({ fetch: ctx.net.fetch || ((u: string) => ctx.net.fetch(u)) });",
+    ],
+    [
+      "a later literal spread",
+      'import OpenAI from "openai";',
+      "",
+      "void new OpenAI({ fetch: ctx.net.fetch, ...{ maxRetries: 0 } });",
+    ],
+    [
+      "an own namespace import",
+      'import OpenAI from "openai";\nimport * as http from "./http.js";',
+      "",
+      "void new OpenAI({ fetch: http.brokered(ctx.net) });",
+    ],
+    [
+      "AzureOpenAI",
+      'import { AzureOpenAI } from "openai";',
+      "",
+      "void new AzureOpenAI({ fetch: ctx.net.fetch });",
+    ],
+    [
+      "an AWS handler instance with handle",
+      'import { S3Client } from "@aws-sdk/client-s3";',
+      "class Handler { constructor(readonly net: { fetch: typeof fetch }) {} handle() { return this.net.fetch; } }",
+      `void new S3Client({ requestHandler: new Handler(ctx.net), ${S3_CREDENTIALS} });`,
+    ],
+    [
+      "an ExtensionContext parameter",
+      'import type { ExtensionContext } from "@capybara-hq/plugin-sdk";\nimport OpenAI from "openai";',
+      "export function make(c: ExtensionContext) { return new OpenAI({ fetch: c.net.fetch }); }",
+      "void ctx;",
+    ],
+    [
+      "configUrlFetch over ctx.net or { fetch }",
+      "",
+      "",
+      'void configUrlFetch(ctx.net, { url: "u", orgId: "o" });\n    void configUrlFetch({ fetch: ctx.net.fetch }, { url: "u" });',
+    ],
+  ])("accepts %s", async (label, imports, top, body) => {
+    expect(
+      await own(
+        label,
+        { imports, top, body },
+        {
+          "src/http.ts":
+            "export const brokered = (net: { fetch: typeof fetch }) => (u: string) => net.fetch(u);",
+        },
+      ),
+    ).toEqual([]);
+  });
+
+  it("reads permissions through a const", async () => {
+    const top = `const permissions = { fullAccess: { rawEgress: { purpose: { zh: "长连接", en: "Long connection" } } } };`;
+    expect(
+      await own("permissions const", {
+        imports: 'import { WSClient } from "@larksuiteoapi/node-sdk";',
+        top,
+        body: "void new WSClient().start();",
+        permissions: "permissions,",
+      }),
+    ).toEqual([]);
+  });
+
+  it("says a rawEgress const is unreadable instead of absent", async () => {
+    const top = `const rawEgress = { purpose: { zh: "长连接", en: "Long connection" } };`;
+    expect(
+      await own("rawEgress const", {
+        imports: 'import { WSClient } from "@larksuiteoapi/node-sdk";',
+        top,
+        body: "void new WSClient().start();",
+        permissions: "permissions: { fullAccess: { rawEgress } },",
+      }),
+    ).toContainEqual(
+      expect.objectContaining({
+        rule: "extension-egress-manifest",
+        message: expect.stringContaining("`rawEgress` is not an inline object"),
       }),
     );
   });
