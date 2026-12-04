@@ -5,7 +5,7 @@
 - Runs conversations on a person's own devices (a local coding agent) and mirrors them into Capybara.
 - Providers: several
 - Enabled per org: yes
-- Brokered by the platform: yes (extensions use it only through `ctx`)
+- The kernel resolves and invokes implementations.
 <!-- /generated -->
 
 Contract: ConversationTarget (`conversation-target.ts`), with the external-conversation methods of `ctx.conversations` (`agents-ctx.ts`)

@@ -1,10 +1,5 @@
 import { fileURLToPath } from "node:url";
-import {
-  type ExtensionContext,
-  ExtensionPointUnavailableError,
-  ToolError,
-  type ToolResult,
-} from "@capybara-hq/plugin-sdk";
+import { ToolError, type ToolResult } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
@@ -85,12 +80,7 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker"],
-        extensions: [
-          MODEL_FAKE,
-          fixture("orgcalls"),
-          fixture("cap-chan-b"),
-          fixture("cap-consumer"),
-        ],
+        extensions: [MODEL_FAKE, fixture("orgcalls"), fixture("cap-chan-b")],
         extensionConfig: { orgcalls: { baseUrl: PLATFORM_URL, apiKey: PK } },
       },
     ),
@@ -200,23 +190,6 @@ describe("web-search@1 and web-fetch@1 (point resolution)", () => {
 });
 
 describe("directory@1", () => {
-  it("an extension can resolve points using the named org's enablement and config", async () => {
-    const ctx = (globalThis as { __capCtx?: ExtensionContext }).__capCtx;
-    if (!ctx) throw new Error("cap-consumer was not set up");
-    await k.app.get(EffectiveConfigs).invalidate(orgC, "orgcalls");
-    const points = ctx.extensionPoints;
-    await expect(points.list("directory@1", { orgId: orgB })).resolves.toEqual([
-      { plugin: "orgcalls", impl: expect.any(Object) },
-    ]);
-    await expect(points.get("directory@1", "orgcalls", { orgId: orgB })).resolves.toHaveProperty(
-      "listMembers",
-    );
-    await expect(points.list("directory@1", { orgId: orgC })).resolves.toEqual([]);
-    await expect(points.get("directory@1", "orgcalls", { orgId: orgC })).rejects.toBeInstanceOf(
-      ExtensionPointUnavailableError,
-    );
-  });
-
   it("listMembers gets the effective config; an org needing configuration is skipped", async () => {
     const directory = k.app.get(DirectorySync);
     const sync = (orgId: string) => withOrgScope(orgId, () => directory.sync(orgId, "orgcalls"));

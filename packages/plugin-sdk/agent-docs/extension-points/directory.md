@@ -5,7 +5,7 @@
 - Syncs members and departments from an external company directory.
 - Providers: several
 - Enabled per org: yes
-- Brokered by the platform: no
+- The kernel resolves and invokes implementations.
 <!-- /generated -->
 
 Contract: Directory (`directory.ts`)

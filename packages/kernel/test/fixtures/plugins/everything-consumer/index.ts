@@ -1,15 +1,14 @@
 import { defineExtension, type ExtensionContext } from "@capybara-hq/plugin-sdk";
 
-/** 测试观察点：每次 setup 的 ctx 与当时取到的 everything 提供的 counter。 */
+/** Records the context of each setup. */
 export interface ConsumerProbe {
   setups: number;
   ctxs: ExtensionContext[];
-  seen: unknown[];
 }
 
 export const consumerProbe = (): ConsumerProbe => {
   const g = globalThis as { __everythingConsumer?: ConsumerProbe };
-  g.__everythingConsumer ??= { setups: 0, ctxs: [], seen: [] };
+  g.__everythingConsumer ??= { setups: 0, ctxs: [] };
   return g.__everythingConsumer;
 };
 
@@ -24,6 +23,5 @@ export default defineExtension({
     const probe = consumerProbe();
     probe.setups += 1;
     probe.ctxs.push(ctx);
-    probe.seen.push(ctx.extensionPoints.list("counter@1").map((e) => e.impl));
   },
 });

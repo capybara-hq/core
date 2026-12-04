@@ -31,9 +31,6 @@ export default defineExtension({
     ],
   },
   setup(ctx) {
-    ctx.http.route("GET", "/ping", async () => {
-      const impl = ctx.extensionPoints.list<{ ping(): string }>("counter@1")[0]?.impl;
-      return new Response(impl ? impl.ping() : "no provider", { status: impl ? 200 : 503 });
-    });
+    ctx.http.route("GET", "/ping", async () => new Response("pong from fake-dep-requirer"));
   },
 });

@@ -915,7 +915,7 @@ describe("loaded by path in a kernel", () => {
       expect(k.app.get(ExtensionHost).current("fake-dep-requirer")).toBeDefined();
       const r = await k.http.inject({ method: "GET", url: "/plugins/fake-dep-requirer/ping" });
       expect(r.statusCode, r.body).toBe(200);
-      expect(r.body).toBe("pong from fake-dep-provider");
+      expect(r.body).toBe("pong from fake-dep-requirer");
     });
   });
 });

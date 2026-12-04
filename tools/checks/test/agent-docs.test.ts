@@ -12,7 +12,6 @@ const fixture = (name: string) =>
 const point = (description: string): ExtensionPointInfo => ({
   description,
   cardinality: "multi",
-  brokered: false,
   orgScoped: true,
   majors: [1],
 });

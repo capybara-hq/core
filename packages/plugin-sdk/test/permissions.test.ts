@@ -8,19 +8,7 @@ import {
 } from "../src/index.js";
 
 describe("EXTENSION_POINTS", () => {
-  it("marks brokered / orgScoped per ruling", () => {
-    for (const n of [
-      "model-provider",
-      "connector",
-      "device-provider",
-      "secret-store",
-      "object-store",
-    ]) {
-      expect(EXTENSION_POINTS[n]?.brokered).toBe(true);
-    }
-    for (const n of ["channel", "identity-source", "directory", "counter", "config-source"]) {
-      expect(EXTENSION_POINTS[n]?.brokered).toBe(false);
-    }
+  it("marks org-scoped points", () => {
     expect(EXTENSION_POINTS.channel?.orgScoped).toBe(true);
     expect(EXTENSION_POINTS.directory?.orgScoped).toBe(true);
     expect(EXTENSION_POINTS["identity-source"]?.orgScoped).toBe(false);

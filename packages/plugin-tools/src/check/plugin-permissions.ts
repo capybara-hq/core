@@ -205,8 +205,8 @@ function readManifest(obj: Node, decls: Map<string, Node>): Manifest {
     ),
     setup: undefined,
   };
-  for (const key of ["requires", "optional", "provides"]) {
-    for (const s of strings(prop(obj, key)?.value as Node | undefined, decls)) m.caps.add(s);
+  for (const point of strings(prop(obj, "provides")?.value as Node | undefined, decls)) {
+    m.caps.add(point);
   }
   const perm = prop(obj, "permissions");
   const pe = perm ? resolve(perm.value as Node, decls) : undefined;
@@ -436,17 +436,6 @@ function scanSetup(
               `Policy hook "${mount}" is not declared; add it to permissions.policyHooks in the extension manifest`,
             );
           }
-        } else if (area === "extensionPoints" && (method === "get" || method === "list")) {
-          const ref = args[0] ? stringValue(resolve(args[0], decls)) : undefined;
-          if (ref === undefined)
-            return dynamic(n, "perm-extension-point", "the extension point ref");
-          if (!m.caps.has(ref)) {
-            add(
-              n,
-              "perm-extension-point",
-              `Extension point "${ref}" is not declared; add it to requires or optional in the extension manifest`,
-            );
-          }
         }
       } else if (n.type === "MemberExpression" && isCtx(n.object)) {
         const name = memberName(n);
@@ -523,15 +512,20 @@ function scanSetup(
               "ctx.inbox is used but not declared; set permissions.inbox: true in the extension manifest",
             );
           }
+        } else if (name === "extensionPoints") {
+          add(
+            n,
+            "perm-extension-point",
+            "The kernel brokers extension points; use the matching ctx API",
+          );
         } else if (
           name === "http" ||
           name === "tools" ||
-          name === "extensionPoints" ||
           name === "ui" ||
           name === "hooks" ||
           name === "setup"
         ) {
-          // 只有 ctx.http.route / ctx.tools.register / ctx.extensionPoints.get|list /
+          // Only the supported registration and ctx methods can be confirmed.
           // ctx.ui.view|action|query|invalidate|verifyEmbedToken can be confirmed; other spellings cannot
           // (likewise only ctx.hooks.on and ctx.setup.check are confirmable)
           const rule =
@@ -543,9 +537,7 @@ function scanSetup(
                   ? "perm-ui"
                   : name === "hooks"
                     ? "perm-hooks"
-                    : name === "setup"
-                      ? "perm-setup-check"
-                      : "perm-extension-point";
+                    : "perm-setup-check";
           const outer = parent;
           const ok =
             outer?.type === "MemberExpression" &&
@@ -554,7 +546,6 @@ function scanSetup(
               (name === "tools" && memberName(outer) === "register") ||
               (name === "hooks" && memberName(outer) === "on") ||
               (name === "setup" && memberName(outer) === "check") ||
-              (name === "extensionPoints" && ["get", "list"].includes(memberName(outer) ?? "")) ||
               (name === "ui" &&
                 ["view", "action", "query", "invalidate", "verifyEmbedToken"].includes(
                   memberName(outer) ?? "",
@@ -591,7 +582,7 @@ function scanFile(
  * - perm-secrets：用了 ctx.secrets 而 permissions.secrets 不是 true；
  * - perm-http：ctx.http.route(method, path) 不在 permissions.http 里；
  * - perm-tools：ctx.tools.register({ name }) 的名字不在 permissions.tools 里；
- * - perm-extension-point: the ref of ctx.extensionPoints.get|list(ref) is not in requires / optional / provides;
+ * - perm-extension-point: direct extension point access was removed;
  * - perm-ui: the id of ctx.ui.view|action(id) is in neither permissions.ui.views nor
  *   permissions.ui.components, or the id of ctx.ui.query(id) is not in permissions.ui.components;
  * - perm-storage：用了 ctx.storage 而 permissions.storage 不是 true；

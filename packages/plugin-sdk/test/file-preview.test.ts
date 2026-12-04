@@ -24,7 +24,6 @@ describe("file-preview@1", () => {
     expect(EXTENSION_POINTS["file-preview"]).toMatchObject({
       majors: [1],
       cardinality: "multi",
-      brokered: false,
       orgScoped: true,
     });
     expect(EXTENSION_POINTS["file-preview"]?.description).toMatch(/\S/);

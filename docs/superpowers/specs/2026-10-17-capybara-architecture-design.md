@@ -103,12 +103,9 @@ The three roles share one image and are distinguished by start-up arguments; in 
 
 ### 2.1 Capability interfaces
 
-This section describes the original contract. In the [extension permission model](2026-12-04-extension-permission-model-design.md),
-the kernel brokers every point, the SDK removes `ctx.extensionPoints.get` and `list`, and
-`requires` controls startup ordering only.
-
-The kernel declares **versioned capability interfaces** in `@capybara-hq/plugin-sdk`; plugins implement them, and the kernel and other plugins use them.
-A **plugin** is the unit of installation, a **capability** is the extension point: a plugin can provide several capabilities, and can also use capabilities provided by the platform or other plugins.
+The SDK defines versioned extension point interfaces. Plugins register implementations and the
+kernel resolves and invokes them. Plugins use kernel capabilities such as `ctx.models` and
+`ctx.storage`.
 
 | Cardinality | Meaning | Examples |
 |---|---|---|
@@ -116,15 +113,9 @@ A **plugin** is the unit of installation, a **capability** is the extension poin
 | Multi-choice | Several can be installed at once, told apart by name | `channel@1`, `model-provider@2`, `identity-source@1`, `directory@1`, `connector@1` (protocol adapters: MCP, OpenAPI; adjusted 2026-10-18) |
 | Middleware chain | Chained in order | hook (see 2.4) |
 
-**Consuming capabilities** (adjusted 2026-10-19; see the extension model design `2026-10-18-extension-model-design.md`):
-
-- **Depend on capabilities, not on plugins**: the manifest's `requires` (cannot load if missing) and `optional` (can load if missing) hold capability references,
-  matched by major version; switching providers is transparent to consumers.
-- **Two kinds of capability**:
-  - **Pass-through** (`directory`, `channel`, `identity-source`, etc.): consumers get the implementation directly through `ctx.extensionPoints.get` / `list`;
-  - **Relayed** (`model-provider`, `object-store`, `connector`, `device-provider`): usable only through platform capabilities (`ctx.models`, `ctx.storage`, ...),
-    the raw implementation is not reachable, and credentials, metering, quotas, audit and tenant isolation are all handled in the kernel.
-- When an org has no enabled provider, enabling a plugin that depends on it in that org is rejected; if a dependency is disabled while running, using it reports "capability unavailable", and the consumer decides whether to fail or degrade.
+The manifest's `requires` and `optional` references control lifecycle ordering and match by
+major version. A missing required provider blocks the dependent. For org-scoped points the
+kernel also checks provider availability when enabling a dependent in the org.
 
 ### 2.2 Plugin manifest and two-level config
 
@@ -168,7 +159,6 @@ export default defineExtension({
 | `ctx.lock` | Distributed lock (including leader election) |
 | `ctx.secrets` | Encrypted credentials isolated per org |
 | `ctx.config` | This plugin's deployment-level config (validated against the schema; `hot` fields read the new value) |
-| `ctx.extensionPoints` | Original pass-through SDK. The [extension permission model](2026-12-04-extension-permission-model-design.md) removes direct lookup and brokers every point through the kernel. |
 | `ctx.storage` | Object storage; keys are automatically prefixed `plugins/<plugin name>/<orgId>/`; supports presigned URLs (adjusted 2026-10-19) |
 | `ctx.models` | Call models by purpose (chat, embedding), with unified metering and audit in the kernel; the interface is settled and is implemented with the first consumer (adjusted 2026-10-19) |
 | `ctx.http` | Register routes under `/plugins/<name>/*` |
@@ -587,8 +577,7 @@ CAPYBARA_NACOS_DATA_ID=capybara.yaml
 - Both sources are validated by the same schema; **environment variables have the highest priority**.
 - Secret-type config is recommended to go only through environment variables / K8s Secrets.
 - Hot update applies only to items marked "hot-updatable"; each replica listens on its own.
-- Configuration sources and secret management are kernel capabilities. The permission-model
-  rework removes the unused `config-source@1` and `secret-store@1` extension points.
+- Configuration sources and secret management are kernel capabilities.
 - Startup config uses the sources above. Plugin config is stored in PG and edited in the admin
   console, and Nacos carries startup settings and deployer-locked plugin fields. Secret custody
   uses PG envelope encryption. A future Vault or KMS integration is a configurable kernel

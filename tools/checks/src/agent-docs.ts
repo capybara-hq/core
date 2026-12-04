@@ -134,7 +134,7 @@ function pointSummary(name: string, p: ExtensionPointInfo): string {
       p.selection === "org-default" ? "; each org chooses its default" : ""
     }`,
     `- Enabled per org: ${p.orgScoped ? "yes" : "no"}`,
-    `- Brokered by the platform: ${p.brokered ? "yes (extensions use it only through `ctx`)" : "no"}`,
+    "- The kernel resolves and invokes implementations.",
     "",
   ].join("\n");
 }

@@ -5,7 +5,7 @@
 - Connects an instant-messaging platform (Slack, Lark): inbound events, replies and cards.
 - Providers: several
 - Enabled per org: yes
-- Brokered by the platform: no
+- The kernel resolves and invokes implementations.
 <!-- /generated -->
 
 Contract: Channel (`channel.ts`)

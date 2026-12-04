@@ -9,6 +9,8 @@ import {
   type ExtensionPointRef,
   extensionPointRefs,
   type LocalizedName,
+  OBJECT_STORE_EXTENSION_POINT,
+  type ObjectStore,
   type PluginExtensionSection,
   parseExtensionPoint,
   SDK_VERSION,
@@ -39,7 +41,6 @@ import { EXTERNAL_CONVERSATIONS_BACKEND } from "../conversations/external/token.
 import type { BusSubscriber } from "../ctx/bus.js";
 import {
   type DeviceAccessBackend,
-  type ExtensionPointAccess,
   type InboxBackend,
   type KernelDeps,
   type KernelExtensionContext,
@@ -2494,27 +2495,15 @@ export class ExtensionHost {
     return queryEnabledPlugins(this.deps.db, orgId);
   }
 
-  /**
-   * The access behind an extension's `ctx.extensionPoints`: only active instances in the registry
-   * (dependencies load in topological order, so the depended-on are ready first); org enablement is
-   * read from PostgreSQL every time, not cached. Resolved live on every call: once a
-   * provider is revoked it is no longer returned.
-   */
-  private readonly extensionPointAccess: ExtensionPointAccess = {
-    providers: (ref) =>
-      this.registry
-        .all()
-        .flatMap((i) =>
-          i.provided.has(ref) ? [{ plugin: i.name, impl: i.provided.get(ref) }] : [],
-        ),
-    enabledPlugins: (orgId) => this.enabledPlugins(orgId),
-    configOk: async (orgId, plugin) => (await this.effective.get(orgId, plugin)).ok,
-  };
-
   private get loadDeps(): LoadDeps {
     return {
       kernel: this.deps,
-      extensionPointAccess: this.extensionPointAccess,
+      objectStore: () =>
+        this.registry
+          .list("object-store")
+          .find((entry) => entry.capability === OBJECT_STORE_EXTENSION_POINT)?.impl as
+          | ObjectStore
+          | undefined,
       nextGeneration: (name) => {
         const g = (this.generations.get(name) ?? 0) + 1;
         this.generations.set(name, g);

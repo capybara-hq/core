@@ -5,7 +5,7 @@
 - Stores files and artifacts in S3-compatible object storage, with presigned uploads.
 - Providers: one at a time
 - Enabled per org: no
-- Brokered by the platform: yes (extensions use it only through `ctx`)
+- The kernel resolves and invokes implementations.
 <!-- /generated -->
 
 Contract: ObjectStore (`storage.ts`)

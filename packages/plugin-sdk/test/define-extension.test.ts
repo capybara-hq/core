@@ -103,10 +103,24 @@ describe("defineExtension", () => {
     ).toThrow(/optional/);
     expect(() => defineExtension(valid({ optional: ["zzz@1"] }))).toThrow(/zzz/);
   });
-  it("rejects brokered extension points in requires / optional", () => {
-    expect(() => defineExtension(valid({ requires: ["model-provider@2"] }))).toThrow(/brokered/);
-    expect(() => defineExtension(valid({ optional: ["device-provider@1"] }))).toThrow(/brokered/);
+  it("accepts required and optional points for lifecycle ordering", () => {
+    expect(defineExtension(valid({ requires: ["model-provider@2"] })).requires).toEqual([
+      "model-provider@2",
+    ]);
+    expect(defineExtension(valid({ optional: ["device-provider@1"] })).optional).toEqual([
+      "device-provider@1",
+    ]);
   });
+  it.each(["config-source@1", "secret-store@1"] as const)(
+    "rejects the removed %s point",
+    (point) => {
+      for (const field of ["provides", "requires", "optional"]) {
+        expect(() => defineExtension(valid({ [field]: [point] }))).toThrow(
+          /unregistered extension point/,
+        );
+      }
+    },
+  );
   it("validates permissions", () => {
     expect(() => defineExtension(valid({ permissions: { secrets: true } }))).not.toThrow();
     expect(() =>

@@ -19,7 +19,7 @@ describe("违规 fixture：每条规则一个，恰好报行尾标 FLAG 的那�
     ["plugin-perm-secrets", "perm-secrets", 1],
     ["plugin-perm-http", "perm-http", 3],
     ["plugin-perm-tools", "perm-tools", 2],
-    ["plugin-perm-capability", "perm-extension-point", 3],
+    ["plugin-perm-capability", "perm-extension-point", 4],
     ["plugin-perm-storage", "perm-storage", 3],
     ["plugin-perm-models", "perm-models", 2],
     ["plugin-perm-ui", "perm-ui", 5],
@@ -46,7 +46,7 @@ describe("违规 fixture：每条规则一个，恰好报行尾标 FLAG 的那�
     expect(msg("plugin-perm-secrets")).toContain("permissions.secrets");
     expect(msg("plugin-perm-http")).toContain("permissions.http");
     expect(msg("plugin-perm-tools")).toContain("permissions.tools");
-    expect(msg("plugin-perm-capability")).toContain("requires or optional");
+    expect(msg("plugin-perm-capability")).toContain("kernel");
     expect(msg("plugin-perm-ui")).toContain("permissions.ui.views");
     expect(msg("plugin-perm-storage")).toContain("permissions.storage");
     expect(msg("plugin-perm-models")).toContain("permissions.models");
@@ -61,16 +61,11 @@ describe("违规 fixture：每条规则一个，恰好报行尾标 FLAG 的那�
 });
 
 describe("动态值与豁免", () => {
-  it("动态路径 / 工具名 / 能力 ref 报「无法静态确认」，带原因的豁免不报，空原因仍报", () => {
+  it("requires a reason to exempt dynamic routes and tool registrations", () => {
     const f = checkPluginPermissions([fixture("plugin-perm-dynamic")]);
-    // 行尾标 FLAG 的三处，加最后一行的空原因豁免（行尾不能再写 FLAG）
-    expect(f.map((x) => x.line)).toEqual([...flagged("plugin-perm-dynamic"), 19]);
-    expect(f.map((x) => x.rule)).toEqual([
-      "perm-http",
-      "perm-tools",
-      "perm-extension-point",
-      "perm-extension-point",
-    ]);
+    // Include the final line whose exemption lacks a reason.
+    expect(f.map((x) => x.line)).toEqual([...flagged("plugin-perm-dynamic"), 18]);
+    expect(f.map((x) => x.rule)).toEqual(["perm-http", "perm-tools", "perm-tools", "perm-tools"]);
     expect(f[0]?.message).toContain("Cannot statically confirm");
     expect(f[3]?.message).toContain("reason");
   });

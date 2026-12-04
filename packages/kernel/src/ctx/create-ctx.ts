@@ -15,13 +15,11 @@ import {
   type DevicesCtx,
   type DialInChannel,
   type EmbedClaims,
-  EXTENSION_POINTS,
   type ExtensionContext,
   type ExtensionManifest,
   type ExtensionModels,
   ExtensionPermissionError,
   type ExtensionPointRef,
-  ExtensionPointUnavailableError,
   type ExtensionStorage,
   FILE_PREVIEW_EXTENSION_POINT,
   type FilePreviewer,
@@ -32,10 +30,8 @@ import {
   InboxError,
   type InboxPost,
   type Logger,
-  OBJECT_STORE_EXTENSION_POINT,
   type ObjectStore,
   type PeopleCtx,
-  parseExtensionPoint,
   type RouteCaller,
   resolveUiSlots,
   SETUP_CHECK_ID_RE,
@@ -305,19 +301,6 @@ export type RegisteredSetupCheck = Readonly<{
   run: (args: SetupCheckArgs) => Promise<unknown>;
 }>;
 
-/** 插件经 `ctx.extensionPoints` 取用其他插件能力时，内核注入的访问接口。 */
-export interface ExtensionPointAccess {
-  /** 已加载（setup 完成）的提供方，按加载顺序；按完整引用（含主版本）精确匹配。 */
-  providers(ref: ExtensionPointRef): { plugin: string; impl: unknown }[];
-  /** Names of the extensions enabled in the organization (the org intent projection, `enabled.ts`); queried every time, not cached. */
-  enabledPlugins(orgId: string): Promise<Set<string>>;
-  /**
-   * Whether the extension's effective config is valid in the organization (layering spec A §6):
-   * a provider that is not is excluded from point resolution for that org.
-   */
-  configOk(orgId: string, plugin: string): Promise<boolean>;
-}
-
 /**
  * Queries the names of the extensions enabled in the organization (org config rows plus the
  * required bootstrap plugins, see `extensions/enabled.ts`), not cached.
@@ -436,13 +419,6 @@ async function recordDenial(deps: KernelDeps, plugin: string, item: string): Pro
   }
 }
 
-/** 未注入能力访问时（单独构造 ctx 的测试等）：没有任何提供方，组织启用照常查库。 */
-const noProviders = (deps: KernelDeps): ExtensionPointAccess => ({
-  providers: () => [],
-  enabledPlugins: (orgId) => queryEnabledPlugins(deps.db, orgId),
-  configOk: async () => true,
-});
-
 /** What {@link resolveUiSlots} returns for a manifest. */
 export type UiResolution = ReturnType<typeof resolveUiSlots>;
 
@@ -537,8 +513,6 @@ type GatedKey =
  *   replicas; `ui.verifyEmbedToken` checks an embed token the kernel signed: `claims.plugin` must be
  *   this extension, the extension still enabled in that org and the caller still an active member of
  *   the org (org not deleted); returns the current role;
- * - `extensionPoints` only gives extension points declared in `requires` / `optional` that are not
- *   brokered (through `extensionPointAccess`).
  * - `hooks.on` only during setup, only mount points declared in `permissions.hooks` and available
  *   (`HOOKS_AVAILABLE`), `policy` only on `POLICY_HOOKS` declared in `permissions.policyHooks`; kept on the ctx (`registeredHooks`, read by
  *   the host's `HookRegistry` from active instances only) and recorded in the ledger.
@@ -549,7 +523,7 @@ export function createExtensionContext(
   deps: KernelDeps,
   manifest: ExtensionManifest,
   deploymentConfig: unknown,
-  extensionPointAccess: ExtensionPointAccess = noProviders(deps),
+  objectStore: () => ObjectStore | undefined = () => undefined,
   /** The package this instance was loaded from (null: not from an install record). */
   identity: {
     sha256: string | null;
@@ -595,10 +569,7 @@ export function createExtensionContext(
   // （宿主不会加载这样的插件，见 approvals.ts；单独构造 ctx 的测试会走到这里）
   const storageApi: ExtensionStorage | undefined = perms.storage
     ? new PrefixedStorage({
-        provider: () =>
-          extensionPointAccess.providers(OBJECT_STORE_EXTENSION_POINT)[0]?.impl as
-            | ObjectStore
-            | undefined,
+        provider: objectStore,
         plugins: async () => [name],
       }).forPlugin(name)
     : undefined;
@@ -1086,10 +1057,6 @@ export function createExtensionContext(
   const declaredHooks = new Set<string>(perms.hooks ?? []);
   const declaredPolicyHooks = new Set<string>(perms.policyHooks ?? []);
   const registeredHooks: RegisteredHook[] = [];
-  const declaredPoints = new Set<ExtensionPointRef>([
-    ...(manifest.requires ?? []),
-    ...(manifest.optional ?? []),
-  ]);
 
   const uiReg = new PluginUiRegistration(manifest, deny);
   const declaredSetupChecks = new Set(perms.setupChecks ?? []);
@@ -1140,89 +1107,6 @@ export function createExtensionContext(
     [...uiSlots].filter(([, s]) => s.id === "platform.page").map(([id]) => id),
   );
 
-  type Entry = { plugin: string; impl: unknown };
-  /** 校验能力可取用（非 brokered、已在清单声明），返回其登记信息。 */
-  const checkExtensionPoint = (ref: ExtensionPointRef) => {
-    const capName = parseExtensionPoint(ref).name;
-    const info = Object.hasOwn(EXTENSION_POINTS, capName) ? EXTENSION_POINTS[capName] : undefined;
-    if (info?.brokered) {
-      throw new Error(
-        `plugin ${name}: extension point ${ref} is brokered and can only be used through the platform API`,
-      );
-    }
-    if (!info || !declaredPoints.has(ref)) return deny(`requires/optional ${ref}`);
-    return info;
-  };
-  /** 部署级视角选出提供方：指定 provider 时按名找；单选能力取唯一提供方；多选能力必须指定。 */
-  const pick = (ref: ExtensionPointRef, provider: string | undefined) => {
-    const info = checkExtensionPoint(ref);
-    const providers = extensionPointAccess.providers(ref);
-    if (provider !== undefined) {
-      const chosen = providers.find((p) => p.plugin === provider);
-      if (!chosen) {
-        throw new ExtensionPointUnavailableError(
-          `extension point ${ref} is not provided by plugin ${provider}`,
-        );
-      }
-      return { info, chosen };
-    }
-    if (info.cardinality === "multi") {
-      // 多选能力即使只有一个提供者也要显式指定，避免新增提供者后行为悄悄变化
-      throw new Error(
-        `plugin ${name}: extension point ${ref} is multi-provider; specify a provider name (available: ${providers.map((p) => p.plugin).join(", ") || "none"})`,
-      );
-    }
-    const chosen = providers[0];
-    if (!chosen) throw new ExtensionPointUnavailableError(`extension point ${ref} has no provider`);
-    return { info, chosen };
-  };
-  /**
-   * The org's view of the providers: an orgScoped point keeps only those the org enabled (queried
-   * every time, not cached), and every point drops those whose effective config is not valid in
-   * the org (layering spec A §6: a call on behalf of an org never reaches such a provider).
-   */
-  const forOrg = async (orgScoped: boolean, orgId: string, entries: Entry[]) => {
-    if (orgId === "" || entries.length === 0) return [];
-    return withOrgScope(orgId, async () => {
-      let out = entries;
-      if (orgScoped) {
-        const enabled = await extensionPointAccess.enabledPlugins(orgId);
-        out = out.filter((e) => enabled.has(e.plugin));
-      }
-      const ok = await Promise.all(out.map((e) => extensionPointAccess.configOk(orgId, e.plugin)));
-      return out.filter((_, i) => ok[i]);
-    });
-  };
-  const listAll = (ref: ExtensionPointRef) => {
-    const info = checkExtensionPoint(ref);
-    return { info, entries: extensionPointAccess.providers(ref).map((p) => ({ ...p })) };
-  };
-
-  // 不传 orgId：同步返回；传 orgId：返回 Promise，所有错误都以 reject 交出
-  const extensionPoints = {
-    get(ref: ExtensionPointRef, provider?: string, opts?: { orgId?: string }): unknown {
-      const orgId = opts?.orgId;
-      if (orgId === undefined) return pick(ref, provider).chosen.impl;
-      return (async () => {
-        const { info, chosen } = pick(ref, provider);
-        if ((await forOrg(info.orgScoped, orgId, [chosen])).length === 0) {
-          throw new ExtensionPointUnavailableError(
-            `extension point ${ref} provider ${chosen.plugin} is not available in organization ${orgId} (not enabled there, or its configuration is not valid there)`,
-          );
-        }
-        return chosen.impl;
-      })();
-    },
-    list(ref: ExtensionPointRef, opts?: { orgId?: string }): unknown {
-      const orgId = opts?.orgId;
-      if (orgId === undefined) return listAll(ref).entries;
-      return (async () => {
-        const { info, entries } = listAll(ref);
-        return forOrg(info.orgScoped, orgId, entries);
-      })();
-    },
-  } as ExtensionContext["extensionPoints"];
-
   const ctx: Omit<KernelExtensionContext, GatedKey> = {
     kv: createKv(deps.redis, name),
     lock: {
@@ -1240,7 +1124,6 @@ export function createExtensionContext(
         };
       },
     },
-    extensionPoints,
     // the kernel's guarded client for person-supplied URLs, no permission needed; without the
     // services (a ctx built alone in a test) it refuses rather than reaching the network unguarded
     net: deps.net

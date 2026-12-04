@@ -5,7 +5,7 @@
 - Adds text to the model's context at run start in conversations of orgs that enable it.
 - Providers: several
 - Enabled per org: yes
-- Brokered by the platform: yes (extensions use it only through `ctx`)
+- The kernel resolves and invokes implementations.
 <!-- /generated -->
 
 Contract: ContextProvider (`context.ts`)

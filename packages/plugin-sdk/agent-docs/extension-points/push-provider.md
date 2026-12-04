@@ -5,7 +5,7 @@
 - Delivers push notifications to people's mobile apps through one channel (APNs, FCM, an aggregator).
 - Providers: several
 - Enabled per org: no
-- Brokered by the platform: yes (extensions use it only through `ctx`)
+- The kernel resolves and invokes implementations.
 <!-- /generated -->
 
 Contract: PushProvider (`push.ts`)

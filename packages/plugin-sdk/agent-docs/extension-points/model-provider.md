@@ -5,7 +5,7 @@
 - Calls a model vendor's API and streams the result back to the runtime.
 - Providers: several
 - Enabled per org: no
-- Brokered by the platform: yes (extensions use it only through `ctx`)
+- The kernel resolves and invokes implementations.
 <!-- /generated -->
 
 Contract: ModelProvider (`model.ts`); ref `model-provider@2`

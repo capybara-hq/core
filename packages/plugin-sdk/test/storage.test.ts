@@ -18,7 +18,6 @@ describe("object-store@1", () => {
     expect(EXTENSION_POINTS[name]).toMatchObject({
       majors: [1],
       cardinality: "single",
-      brokered: true,
       orgScoped: false,
     });
     expect(EXTENSION_POINTS[name]?.description).toMatch(/\S/);

@@ -39,7 +39,7 @@ This document defines a "plugin" as the unit that can extend any capability of t
 
 ~~The name stays "plugin" and is not changed to "extension": the platform already has "app", "skill" and "connector", and adding "extension" would be confusing.~~
 
-> **Superseded (2026-10-24)** by the package ecosystem design (`2026-10-22-package-ecosystem-design.md` §1, §13): the in-process unit described in this document (`defineExtension`, `ctx`, the permission manifest, approval) is now called an **extension**; **plugin** now names the install and distribution unit that bundles an extension, connector templates and skills (formerly the "app bundle"); a **capability** is now an **extension point** and a **platform capability** is the **platform API**; "app" keeps only the meaning "external app". Read "plugin" in the rest of this decision record as "extension" and "capability" as "extension point". Code names in this document were updated to the renamed identifiers (`defineExtension`, `ctx.extensionPoints`, `EXTENSION_POINTS`, …); data locations such as the `plugin_<name>` schema keep their names.
+> **Superseded (2026-10-24)** by the package ecosystem design (`2026-10-22-package-ecosystem-design.md` §1, §13): the in-process unit described in this document (`defineExtension`, `ctx`, the permission manifest, approval) is now called an **extension**; **plugin** now names the install and distribution unit that bundles an extension, connector templates and skills (formerly the "app bundle"); a **capability** is now an **extension point** and a **platform capability** is the **platform API**; "app" keeps only the meaning "external app". Read "plugin" in the rest of this decision record as "extension" and "capability" as "extension point". Code names in this document were updated to the renamed identifiers (`defineExtension`, `EXTENSION_POINTS`, …); data locations such as the `plugin_<name>` schema keep their names.
 
 ## 2. Providing and consuming capabilities
 
@@ -58,40 +58,18 @@ defineExtension({
 
 - `requires` is already implemented (existence, no cycles and topological ordering by dependency are validated at load time); `optional` is new, with the same semantics but a missing one does not block loading.
 - Dependencies are matched by **major version**; the SDK supports the current major version and the previous one at the same time (architecture spec 2.5).
-- Swapping the implementation (B replaced by C) is transparent to A; when there are several providers, who is chosen is decided by the consumer by name or by org config (2.3), and is not hard-coded in plugin code.
+- The kernel resolves providers according to the extension point and org config (2.3).
 
-### 2.2 Two kinds of capability: pass-through and brokered by the kernel
+### 2.2 Kernel-brokered extension points
 
-This section describes the original contract. In the [extension permission model](2026-12-04-extension-permission-model-design.md),
-the kernel brokers every point, the SDK removes `ctx.extensionPoints.get` and `list`, and
-`requires` controls startup ordering only.
-
-| Kind | Examples | How the consumer uses it | Reason |
-|---|---|---|---|
-| **Pass-through** | `directory@1`, `channel@1`, `identity-source@1` | `ctx.extensionPoints.get` / `list` returns the implementation directly | No need for unified platform governance |
-| **Brokered (governed)** | `model-provider`, `embedding-provider`, `object-store`, `connector`, `sandbox` | Usable only through platform capabilities (`ctx.models`, `ctx.storage`, ...); **the raw implementation is not reachable** | Credentials, metering, quotas, audit and tenant isolation must be handled uniformly in the kernel |
-
-The capability registry (`EXTENSION_POINT_CARDINALITY`) is widened to `{ cardinality, brokered }`; `ctx.extensionPoints.get` throws directly for a `brokered` capability.
-
-> **M4 implementation note**: the registry is `EXTENSION_POINTS` (`packages/plugin-sdk/src/extension-point.ts`), each entry `{ cardinality, brokered, orgScoped }`; `channel` and `directory` are `orgScoped`, `identity-source` is not (login is deployment-level, enabled through `auth.loginSources`, Ruling P1). `get` / `list` also have overloads taking `{ orgId }`: they return a Promise and filter by that org's enabled state (a DB lookup every time, no caching; Ruling A1); without `orgId` they are synchronous and do not filter by org. Getting a brokered capability throws a plain `Error` (declaring cannot fix it, and no audit is written; Ruling A3).
-
-```ts
-// New on ctx (only capabilities declared in the manifest's requires / optional can be obtained)
-capabilities: {
-  /** Single-select capabilities take no provider; multi-select capabilities must pass one. */
-  get<T>(ref: ExtensionPointRef, provider?: string): T;
-  list<T>(ref: ExtensionPointRef): { plugin: string; impl: T }[];
-};
-```
-
-- Dependencies are loaded in topological order, and the depended-on plugin is ready at `setup` time; the implementation object itself is a stateless factory / function that can be obtained in `setup` and held by closure,
-  which does not violate "no mutable in-process state".
-- The kernel's existing `ExtensionHost.get` / `list` are the basis of the implementation of this set of interfaces.
+The kernel resolves and invokes every extension point, applying the rules for that point's
+org scope, configuration and availability. Plugins use kernel APIs such as `ctx.models` and
+`ctx.storage`. The manifest's dependencies control lifecycle ordering.
 
 ### 2.3 Org enablement and unavailability
 
 - A plugin is **installed at the deployment level and enabled at the org level** (architecture spec 2.2). When a capability that A depends on has no enabled provider in some org, **enabling A in that org is rejected**, with a message saying which capability is missing.
-- If the depended-on plugin is disabled in that org at runtime: using it throws `ExtensionPointUnavailableError` (an `optional` capability disappears from `list`), and A decides whether to fail or degrade.
+- If a provider is disabled in an org, the kernel reevaluates the remaining providers.
   When disabling a depended-on plugin, the UI says "the following plugins depend on it".
   (M4 implementation: disabling is rejected only when it would leave an already-enabled dependent with **no** enabled provider of that capability, `plugin.has_dependents`, and can be forced; Ruling A5.)
 - Deployment-level capabilities (such as model providers) are not affected by the org enable switch; which models an org can use is decided by the purpose configuration in 4.2.
@@ -193,7 +171,6 @@ Three things kept apart:
 | **Plugin config** (deployment-level, org-level) | A plugin's business config, such as client id, region, switches | PG, namespaced by plugin name | Enterprise admin / org admin (admin console UI) |
 | **Kernel secret custody** | Client secret, token | PG envelope encryption by default. A future Vault or KMS backend is configured in the kernel. | Same, write-only and never echoed |
 
-The target removes the unused `config-source@1` and `secret-store@1` extension points.
 
 - **Plugin config always has a schema** (manifest `config.deployment` / `config.org`, zod): validated on write, the UI generates forms from the schema,
   `secret()` fields are handed to the secret store automatically, and it can be shown in the manifest. Schema-less free key-value config is not provided; plugin runtime state uses `ctx.kv` (a TTL is required), and business data uses `ctx.db`.
@@ -279,7 +256,7 @@ The M4 through M7 notes above describe the earlier implementation.
 | Content | When | Reason |
 |---|---|---|
 | Ark dialect (`openai-compatible` gains `ark`) | Any time, after M2 | Small change, independent of this document |
-| Manifest format (`optional`, `permissions`) + building `ctx` per the manifest + `ctx.extensionPoints` + `check:extension-permissions` + permission snapshot and CLI approval | **First task group of M4** | M4 brings in multi-capability plugins such as Slack and Lark all at once, so the manifest format must be fixed before them; channels, identity and directory start consuming each other |
+| Manifest format (`optional`, `permissions`) + building `ctx` per the manifest + `check:extension-permissions` + permission snapshot and CLI approval | **First task group of M4** | M4 brings in multi-capability plugins such as Slack and Lark all at once, so the manifest format must be fixed before them; channels, identity and directory start consuming each other |
 | `object-store@1` + `object-store-s3` + `ctx.storage` | **Start of M5** (done) | The first consumers are attachments and sandbox files |
 | Media input contract | **M5** (done: images and PDF) | Depends on object storage and attachments |
 | Deployment-level plugin config into PG, install confirmation page, purpose → model config page | **M6** (admin console) | The UI is in M6; the manifest format must be stable before M6's "SDK public API snapshot check" |

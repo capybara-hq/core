@@ -697,26 +697,11 @@ The maintainer's requirements and decisions (2026-10-22, all **(decided)**):
 - Model features such as `capabilities.vision` / `documents` are properties of a model, not extension
   points, and are not renamed.
 
-### 1.2 Extension points today (`CAPABILITIES` in `packages/plugin-sdk/src/capability.ts`, renamed `EXTENSION_POINTS`)
+### 1.2 Extension point registry
 
-| Extension point | Purpose | Cardinality | Access | Org-scoped |
-|---|---|---|---|---|
-| `model-provider@2` | model vendors | multi | brokered | no |
-| `connector@1` | connector protocols (MCP, OpenAPI) | multi | brokered | no |
-| `channel@1` | IM channels | multi | pass-through | yes |
-| `identity-source@1` | third-party login | multi | pass-through | no (deployment) |
-| `directory@1` | directory sync | multi | pass-through | yes |
-| `sandbox@1` | sandboxes | single | brokered | no |
-| `object-store@1` | object storage | single | brokered | no |
-| `secret-store@1` | secret storage | single | brokered | no |
-| `config-source@1` | startup config source | single | pass-through | no |
-| `counter@1` | test example | multi | pass-through | no |
-
-- Reserved: `embedding-provider@1`, `rerank-provider@1` (with `ctx.models`, deferred until a consumer
-  exists).
-- "Brokered" means usable only through the platform API; "pass-through" means reachable through
-  `ctx.capabilities` (renamed `ctx.extensionPoints`).
-- Registrations (tools, hook mount points, routes, UI, tables) are not extension points.
+The SDK's `EXTENSION_POINTS` in `packages/plugin-sdk/src/extension-point.ts` lists the supported
+majors, cardinality and org scope. The kernel resolves and invokes the registered implementations.
+Tool, hook, route, UI and table registrations have their own contracts.
 
 ## 2. Goals, non-goals, anti-goals
 

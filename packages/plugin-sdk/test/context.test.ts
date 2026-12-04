@@ -14,7 +14,6 @@ describe("context@1", () => {
     expect(EXTENSION_POINTS.context).toMatchObject({
       majors: [1],
       cardinality: "multi",
-      brokered: true,
       orgScoped: true,
     });
     expect(EXTENSION_POINTS.context?.description).toMatch(/\S/);

@@ -5,5 +5,5 @@
 - Alpha does a thing \| really.
 - Providers: several
 - Enabled per org: yes
-- Brokered by the platform: no
+- The kernel resolves and invokes implementations.
 <!-- /generated -->

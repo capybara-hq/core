@@ -212,7 +212,6 @@ export function createChildSession(root: string, send: ChildBrokerCall) {
       get secrets() {
         return noGroup();
       },
-      extensionPoints: { get: unsupported, list: unsupported },
       log: { info: logFor("info"), warn: logFor("warn"), error: logFor("error") },
       kv: {
         get: (key) => broker("kv", "get", [key]),

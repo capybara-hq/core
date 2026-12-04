@@ -5,7 +5,7 @@
 - Counts usage so quotas and reports can be built on it.
 - Providers: several
 - Enabled per org: no
-- Brokered by the platform: no
+- The kernel resolves and invokes implementations.
 <!-- /generated -->
 
 Contract: (kernel-defined; no public SDK contract yet)

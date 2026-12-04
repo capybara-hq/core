@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PluginImport } from "../../src/catalog/plugin-import.js";
 import { PlatformPluginUpdater } from "../../src/catalog/plugin-upgrade.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
@@ -17,9 +17,10 @@ import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
 import { ReplicaStatusStore } from "../../src/extensions/sources.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { StorageService } from "../../src/storage/storage.service.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
-import { bootstrapFixture, lifePkg, packFake } from "../helpers/plugin-packages.js";
+import { bootstrapFixture, lifePkg } from "../helpers/plugin-packages.js";
 import {
   PW,
   type Req,
@@ -33,7 +34,7 @@ import { runBootstrap } from "./bootstrap-run.js";
 
 /**
  * One enabled provider per single-provider extension point (maintainer decision 2026-11-08):
- * enabling a second sandbox is refused until the first is disabled; concurrent enables of two
+ * enabling a second object store is refused until the first is disabled; concurrent enables of two
  * providers let one through; bootstrap preinstalls a second one disabled; two enabled providers
  * left from before the rule load the earliest enabled on every replica and after every restart.
  */
@@ -108,7 +109,7 @@ const approve = async (name: string) => {
 };
 const install = async (
   name: string,
-  provides: string[] = ["config-source@1"],
+  provides: string[] = ["object-store@1"],
   version = "1.0.0",
 ) => {
   const sha256 = await upload(await lifePkg({ name, version, provides }));
@@ -147,7 +148,9 @@ beforeAll(async () => {
   db = kernelDb(raw);
   destroyDb = () => raw.destroy();
   pluginsDir = await mkdtemp(join(tmpdir(), "kernel-single-provider-"));
-  bootstrap = await bootstrapFixture([{ bytes: await packFake("fake-bootstrap-b") }]);
+  // Keep package bytes in PostgreSQL while the tests switch between stub object stores.
+  vi.spyOn(StorageService.prototype, "available", "get").mockReturnValue(false);
+  bootstrap = await bootstrapFixture([]);
   await truncateTables(
     db,
     "capybara.extension_replica_status, capybara.extension_installs, capybara.extension_blobs, capybara.extension_packages, capybara.extension_permission_snapshots, capybara.audit_events, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
@@ -172,11 +175,12 @@ afterAll(async () => {
   await rm(pluginsDir, { recursive: true, force: true });
   await bootstrap?.cleanup();
   await Promise.all([pgc?.stop(), rd?.stop()]);
+  vi.restoreAllMocks();
 });
 
 // The cases run in order: each starts from the state the previous one left.
 describe("single-provider extension points: one enabled provider", () => {
-  it("enabling a second sandbox is refused (409, actionable) and allowed once the first is disabled", async () => {
+  it("enabling a second object store is refused (409, actionable) and allowed once the first is disabled", async () => {
     await install("sbx-a");
     await install("sbx-b");
     const a = await enable("sbx-a");
@@ -185,7 +189,7 @@ describe("single-provider extension points: one enabled provider", () => {
 
     // The view says so before anyone tries
     expect((await view("sbx-b")).enableBlocked).toEqual({
-      extensionPoint: "config-source@1",
+      extensionPoint: "object-store@1",
       enabled: { name: "sbx-a", displayName: null },
     });
     const refused = await enable("sbx-b");
@@ -193,9 +197,9 @@ describe("single-provider extension points: one enabled provider", () => {
     expect(refused.json().error).toEqual({
       code: "extension.single_provider_enabled",
       message:
-        "Only one extension may provide config-source@1; disable sbx-a first, then enable sbx-b",
+        "Only one extension may provide object-store@1; disable sbx-a first, then enable sbx-b",
       details: [
-        { extensionPoint: "config-source@1", enabled: { name: "sbx-a", displayName: null } },
+        { extensionPoint: "object-store@1", enabled: { name: "sbx-a", displayName: null } },
       ],
     });
     const row = await db
@@ -265,7 +269,7 @@ describe("single-provider extension points: one enabled provider", () => {
     await waitFor(async () => (await view("sbx-a")).status === "conflict", 10_000, "conflict");
     const a = await view("sbx-a");
     expect(a.conflict).toEqual({
-      extensionPoint: "config-source@1",
+      extensionPoint: "object-store@1",
       providers: [{ name: "sbx-b", displayName: null }],
     });
 
@@ -300,11 +304,10 @@ describe("single-provider extension points: one enabled provider", () => {
   });
 
   it("bootstrap: a new preinstall providing an occupied single point is installed disabled", async () => {
-    // sbx-a is enabled (previous case). A later image adds an optional sandbox preinstall.
+    // sbx-a is enabled (previous case). A later image adds an optional object-store preinstall.
     const boot = await bootstrapFixture([
-      { bytes: await packFake("fake-bootstrap-b") },
       {
-        bytes: await lifePkg({ name: "sbx-boot", version: "1.0.0", provides: ["config-source@1"] }),
+        bytes: await lifePkg({ name: "sbx-boot", version: "1.0.0", provides: ["object-store@1"] }),
         required: false,
       },
     ]);
@@ -333,7 +336,7 @@ describe("single-provider extension points: one enabled provider", () => {
     // sbx-w was enabled before sbx-a (left from before the rule) but its package bytes are gone,
     // so it cannot load; the election still picks it on every replica
     const sha256 = await upload(
-      await lifePkg({ name: "sbx-w", version: "1.0.0", provides: ["config-source@1"] }),
+      await lifePkg({ name: "sbx-w", version: "1.0.0", provides: ["object-store@1"] }),
     );
     expect((await post("sbx-w/install", { sha256 })).statusCode).toBe(200);
     await db.deleteFrom("extension_blobs").where("sha256", "=", sha256).execute();
@@ -348,13 +351,13 @@ describe("single-provider extension points: one enabled provider", () => {
     );
     const a = await view("sbx-a");
     expect(a.conflict).toEqual({
-      extensionPoint: "config-source@1",
+      extensionPoint: "object-store@1",
       providers: [{ name: "sbx-w", displayName: null }],
       unprovided: true,
     });
     const detail = a.replicas.find((r) => r.state === "pending") as unknown as { detail: string };
     expect(detail.detail).toBe(
-      "extension point config-source@1 is single-provider but provided by: sbx-w, sbx-a; sbx-w is not loaded, so config-source@1 has no running provider",
+      "extension point object-store@1 is single-provider but provided by: sbx-w, sbx-a; sbx-w is not loaded, so object-store@1 has no running provider",
     );
     // Put back: sbx-w disabled, sbx-a loads again
     await setRow("sbx-w", null);
@@ -363,46 +366,21 @@ describe("single-provider extension points: one enabled provider", () => {
     expect((await view("sbx-a")).conflict).toBeUndefined();
   });
 
-  it("the occupant named is the elected holder: A holds config-source, B (config-source + secret-store) lost, C holds secret-store", async () => {
-    await install("multi-b", ["config-source@1", "secret-store@1"]);
-    await install("sec-c", ["secret-store@1"]);
-    await install("sec-d", ["secret-store@1"]);
-    // Written straight to PG, as an older kernel let it happen; no reconcile runs
-    const a = await desiredOf("sbx-a");
-    const at = (a.enabled_at as Date).toISOString();
-    await setRow("multi-b", `'${at}'::timestamptz + interval '1 second'`);
-    await setRow("sec-c", `'${at}'::timestamptz + interval '2 seconds'`);
-    try {
-      expect((await view("sec-d")).enableBlocked).toEqual({
-        extensionPoint: "secret-store@1",
-        enabled: { name: "sec-c", displayName: null },
-      });
-      const refused = await enable("sec-d");
-      expect(refused.statusCode, refused.body).toBe(409);
-      expect(refused.json().error.message).toBe(
-        "Only one extension may provide secret-store@1; disable sec-c first, then enable sec-d",
-      );
-    } finally {
-      await setRow("multi-b", null);
-      await setRow("sec-c", null);
-    }
-  });
-
   it("an upgrade that newly provides an occupied single point installs it disabled and says why; the provider running stays", async () => {
     await install("x-up", []);
     expect((await enable("x-up")).statusCode).toBe(200);
     await waitFor(async () => loaded(k, "x-up") === "1.0.0", 15_000, "x-up loaded");
     const sha256 = await upload(
-      await lifePkg({ name: "x-up", version: "2.0.0", provides: ["config-source@1"] }),
+      await lifePkg({ name: "x-up", version: "2.0.0", provides: ["object-store@1"] }),
     );
     const res = await post("x-up/install", { sha256 });
     expect(res.statusCode, res.body).toBe(200);
     expect((res.json() as { leftDisabled?: unknown }).leftDisabled).toEqual({
       code: "extension.single_provider_enabled",
       message:
-        "Only one extension may provide config-source@1; disable sbx-a first, then enable x-up",
+        "Only one extension may provide object-store@1; disable sbx-a first, then enable x-up",
       singleProvider: {
-        extensionPoint: "config-source@1",
+        extensionPoint: "object-store@1",
         enabled: { name: "sbx-a", displayName: null },
       },
     });
@@ -414,9 +392,8 @@ describe("single-provider extension points: one enabled provider", () => {
 
   it("bootstrap: a required entry whose single point is occupied fails the run, which is not recorded done", async () => {
     const boot = await bootstrapFixture([
-      { bytes: await packFake("fake-bootstrap-b") },
       {
-        bytes: await lifePkg({ name: "sbx-req", version: "1.0.0", provides: ["config-source@1"] }),
+        bytes: await lifePkg({ name: "sbx-req", version: "1.0.0", provides: ["object-store@1"] }),
         required: true,
       },
     ]);
@@ -442,7 +419,7 @@ describe("single-provider extension points: one enabled provider", () => {
           required: true,
           code: "extension.single_provider_enabled",
           message:
-            "Required plugin sbx-req provides config-source@1, which sbx-a already provides; disable sbx-a and run the bootstrap again",
+            "Required plugin sbx-req provides object-store@1, which sbx-a already provides; disable sbx-a and run the bootstrap again",
         },
       ]);
       expect(await bs.isDone(boot.manifest)).toBe(false);
@@ -459,9 +436,9 @@ describe("single-provider extension points: one enabled provider", () => {
   });
 
   it("a required provider cannot be replaced: a distinct refusal, not a loop through disable", async () => {
-    // sbx-req (required, previous case) holds config-source@1
+    // sbx-req (required, previous case) holds object-store@1
     expect((await view("sbx-b")).enableBlocked).toEqual({
-      extensionPoint: "config-source@1",
+      extensionPoint: "object-store@1",
       enabled: { name: "sbx-req", displayName: null },
       required: true,
     });
@@ -469,10 +446,10 @@ describe("single-provider extension points: one enabled provider", () => {
     expect(refused.statusCode, refused.body).toBe(409);
     expect(refused.json().error).toEqual({
       code: "extension.single_provider_required",
-      message: "config-source@1 is provided by the required plugin sbx-req; it can't be replaced",
+      message: "object-store@1 is provided by the required plugin sbx-req; it can't be replaced",
       details: [
         {
-          extensionPoint: "config-source@1",
+          extensionPoint: "object-store@1",
           enabled: { name: "sbx-req", displayName: null },
           required: true,
         },

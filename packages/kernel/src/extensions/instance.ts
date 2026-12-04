@@ -6,13 +6,13 @@ import {
   type ExtensionManifest,
   ExtensionManifestError,
   type ExtensionPointRef,
+  type ObjectStore,
   type ResolvedUiContribution,
   type StaticExtensionManifest,
   staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
 import {
   createExtensionContext,
-  type ExtensionPointAccess,
   type KernelDeps,
   type KernelExtensionContext,
   LiveConfig,
@@ -401,7 +401,7 @@ export function warnUpgrades(log: KernelDeps["log"], imports: ImportTracker): vo
 /** {@link setupInstance} / {@link loadInstance} 的依赖。 */
 export interface LoadDeps {
   kernel: KernelDeps;
-  extensionPointAccess: ExtensionPointAccess;
+  objectStore: () => ObjectStore | undefined;
   /** 该插件下一代的编号（宿主按插件名递增）。 */
   nextGeneration(name: string): number;
   /** 本进程导入过的模块入口（{@link loadInstance} 每次导入都记一笔，超过阈值时告警）。 */
@@ -425,7 +425,7 @@ export async function setupInstance(
   },
 ): Promise<ExtensionInstance> {
   const live = new LiveConfig(input.config);
-  const ctx = createExtensionContext(deps.kernel, manifest, live, deps.extensionPointAccess, {
+  const ctx = createExtensionContext(deps.kernel, manifest, live, deps.objectStore, {
     sha256: input.sha256,
     ...(input.extensionDb && { db: input.extensionDb }),
   });

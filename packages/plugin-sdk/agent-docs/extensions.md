@@ -130,15 +130,14 @@ ctx.setup.check("bot-token", {
 
 ## Extension points
 
-An extension *provides* a point (`provides`) or *consumes* one (`requires`, or `optional`). Refs
-look like `channel@1`: name and major version. The registered points:
+An extension implements points listed in `provides`. The kernel resolves and invokes those
+implementations. The `requires` and `optional` lists control dependency ordering. References such
+as `channel@1` specify a point name and major version.
 
 <!-- generated:extension-points -->
 | Extension point | Providers | Per org | What it is |
 |---|---|---|---|
 | `device-provider` | multi | yes | Provides devices (an instance plus kept files) agents run commands in: containers, microVMs, connected machines. |
-| `config-source` | single | no | Supplies deployment configuration from an external store such as Nacos. |
-| `secret-store` | single | no | Stores and resolves secrets (connector credentials, secret config) outside the database. |
 | `object-store` | single | no | Stores files and artifacts in S3-compatible object storage, with presigned uploads. |
 | `channel` | multi | yes | Connects an instant-messaging platform (Slack, Lark): inbound events, replies and cards. |
 | `model-provider` | multi | no | Calls a model vendor's API and streams the result back to the runtime. |
