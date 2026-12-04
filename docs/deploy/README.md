@@ -333,14 +333,17 @@ PostgreSQL 16 or newer. On PostgreSQL 15 the script prepares the owner and runti
 without it, and refuses when a provisioner password is supplied or the role already exists. The
 provisioner is `LOGIN CREATEROLE NOINHERIT` with no superuser, database creation, replication or RLS
 bypass, and a connection limit (`capybara.bootstrap_provisioner_connection_limit`, Compose
-`CAPYBARA_DB_PROVISIONER_CONNECTION_LIMIT`, default 16; reruns validate it and do not change it). It gets `CONNECT` and `CREATE` on
-the Capybara database and nothing on the `capybara` schema. The script validates it on every run:
+`CAPYBARA_DB_PROVISIONER_CONNECTION_LIMIT`, default 16; reruns validate it and do not change it). It gets `CONNECT` (with grant option, to grant it to
+each extension login it creates) and `CREATE` on the Capybara database, `SET` on the
+superuser-only parameter `temp_file_limit` (an extension login default), and nothing on the
+`capybara` schema. Granting the parameter needs a superuser bootstrap
+administrator, or one that holds `SET` on it with grant option. The script validates it on every run:
 it refuses wider attributes, membership in any role other than a restricted, marked dedicated
 extension login, roles that can act as it, objects it owns other than extension handoff tables
 (and anything it owns in another database), and any privilege in the `capybara` schema. Because `CREATEROLE` can create login roles
 cluster-wide, the script revokes `CONNECT` on the Capybara database from PUBLIC and grants it
 explicitly to the Capybara roles, the previous application login and existing dedicated extension
-logins. Grant `CONNECT` yourself to any other login that must reach the database (a watchdog or
+logins the provisioner does not administer. Grant `CONNECT` yourself to any other login that must reach the database (a watchdog or
 monitoring login). On a shared cluster, revoke `CONNECT` from PUBLIC on the other databases too. The script refuses independently owned objects in the kernel
 schema other than relations, sequences, routines and installed extension members. It also
 refuses objects owned by a role other than `capybara_owner` or the previous application login
