@@ -99,7 +99,7 @@ plugins CI force isolation through test config, never through the catalog.
 | --- | --- | --- | --- | --- | --- |
 | 1.1a | **Grant epoch (C1, first; in progress in session d50a0290).** <ul><li>`extension_grant_epoch` (deployment-wide, no `org_id`).</li><li>The existing revoking writers bump it in their own transaction: `extensions/approvals.ts` (revoke and reject), `extensions/enabled.ts` (org disable of an extension), `extensions/installs.ts` (uninstall and retirement). Tasks 1.2b, 1.3b and 1.3e add their own bumps later.</li><li>Each replica reads the epoch once per second under `asPlatform` with an org-filter marker. A cached grant is valid only while the last read is younger than `grantEpochMaxAgeMs` (3 s); otherwise admission fails closed.</li><li>`GRANT_TTL_MS` is removed, with a 5 min backstop revalidation.</li><li>An LRU grant cache keyed `(revision, mode, org)` with `grantCacheEntries` (10,000).</li></ul> | migration `NNNN_extension_grant_epoch.sql`; `extensions/isolated/authorization.ts`; new `extensions/grant-epoch.ts`; the bump call sites in `approvals.ts`, `enabled.ts`, `installs.ts`; config fields | A unit test per bumping writer that the epoch changes in the same transaction. Stale epoch fails closed. Dual-replica: drop the hint on the sibling, revoke, refusal within 5 s; an unaffected org keeps serving | high | Claude |
 | 1.1b | **Permission catalog (SDK) and repo fixtures.** <ul><li>Inline `purpose: { zh, en }` per declaration or enumerated family, optional until 1.5a (lint warning).</li><li>A versioned capability catalog shared by the SDK, plugin-tools and the kernel: canonical keys from `permissionKeys`, exactly one risk per family, separate families for policy mounts and the four Sensitive observe mounts.</li><li>Every provider contract carries the `unsupported provider contract` forcing key.</li><li>Kernel risk sentences.</li><li>Add purposes to `plugins/model-fake` and to every fixture manifest under `packages/testing/fixtures/extensions/*`.</li></ul> | `plugin-sdk/src/permissions.ts`, `permission-catalog.ts` (owner), `plugin-manifest.ts`; `kernel/src/extensions/permission-set.ts`, `permission-view.ts`; `plugins/model-fake/**/plugin.json`; `packages/testing/fixtures/extensions/*/…plugin.json`; SDK API report, package schemas, agent docs (owner) | Exhaustive family-to-risk test; overlapping purposes rejected; escaped display; all fixtures validate | high | Claude |
-| 1.1c | **Egress lint (ctx.net bypass).** <ul><li>Fail direct global fetch, socket/HTTP/upgrade libraries, child-process egress and vendor SDK default transports outside approved broker adapters, in server code and bundled dependency paths.</li><li>An exception becomes a full-access declaration.</li><li>Owns the `tools/checks/README.md` row for both new guards; 1.2e adds no row.</li></ul> | new `plugin-tools/src/check/egress.ts` and fixtures; `plugin-tools/src/check/run.ts`; `tools/checks/README.md` | Red fixture per forbidden form, then a clean fixture | normal | Codex |
+| 1.1c | **Egress lint (ctx.net bypass).** <ul><li>Fail direct global fetch, socket/HTTP/upgrade libraries, child-process egress and vendor SDK default transports outside approved broker adapters, in server code and bundled dependency paths.</li><li>An exception becomes a full-access declaration (`permissions.fullAccess.rawEgress` with a purpose).</li><li>**Findings are warnings until 1.5a**, which flips the egress lint to an error. P1.2b must have routed or declared every official plugin before then.</li><li>Owns the `tools/checks/README.md` row for both new guards; 1.2e adds no row.</li></ul> | new `plugin-tools/src/check/egress.ts` and fixtures; `plugin-tools/src/check/run.ts`; `tools/checks/README.md` | Red fixture per forbidden form, then a clean fixture | normal | Codex |
 | 1.1d | **Isolation-load harness, `ci` profile (C1).** <ul><li>Real replicas, supervisor and guard, with today's per-lane gate as the baseline.</li><li>model-fake, a fixture channel and a fixture connector.</li><li>Zipf principals and an in-process control arm.</li><li>Isolation forced through test config.</li></ul> **The sibling-replica revocation check needs 1.1a.** Develop against 1.1a's branch, or merge after it and enable that check then. | new `packages/testing/src/isolation-load/**`; fixtures `packages/testing/fixtures/extensions/isolation-load-*` | Self-test reports p50/p95/p99, cold-wait, rejections and sibling revocation (hands its container-list line to 1.1a) | high | Claude |
 
 ### Wave 1.2
@@ -152,8 +152,36 @@ and `exclusions.ts` → none this wave.
 | --- | --- | --- | --- |
 | P1.1 | An inventory script over each released official revision and required pin, run from the shipped archive. It reports derived keys, destinations, provider contracts, browser realm, isolated fit and forcing keys. | normal | Codex |
 | P1.2 | Add bilingual purposes to every official manifest, one plugin per item. Mark full-access declarations where no isolated contract exists yet. | normal | Antigravity (per plugin), Codex lead |
+| P1.2b | **Route official plugin egress through `ctx.net`** (found by the 1.1c review: 17 of 27 official plugins use raw egress). Route each through `ctx.net`, using the SDK's custom fetch or handler where it has one. A plugin that genuinely can't declares `permissions.fullAccess.rawEgress` with a purpose, revisited when 3.1c adds brokered WebSocket and HTTP upgrades. Each plugin and its route is listed in the P1.2b table below. **It must finish before 1.5a.** | normal | Codex |
 | P1.3 | Release the revised plugins with provenance, compute the bootstrap batch review hashes, publish the preseed entries and bump the core pins. **Claude reviews the hashes and the pin diff.** | high | Codex, Claude review |
 | P1.4 | **Upgrade runbook for existing deployments (prod first)**, written in `docs/deploy/release.md` and executed on prod with the maintainer: <ol><li>Deploy the shadow release (≥ the image containing 1.2b/1.3c).</li><li>Import the P1.3 revisions and upgrade the installs.</li><li>`capybara bootstrap approve --review-hash …` for the required batch.</li><li>Approve each plugin in the UI. Prod needs full access for `host.no-isolation`.</li><li>Confirm the inventory shows nothing pending and no shadow refusal.</li><li>Deploy the enforcing image (1.5a).</li></ol> | high | Codex (doc), maintainer (prod) |
+
+#### P1.2b plugin routes
+
+Scanned from `capybara-hq/plugins` main (server code, excluding tests and client bundles). The 1.1c
+review counted 17. The scan lists 18 candidates, because `example-board` must be confirmed as
+server code first.
+
+| Plugin | Raw egress today | Route |
+| --- | --- | --- |
+| anthropic | `@anthropic-ai/sdk` default transport | SDK `fetch` option → `ctx.net.fetch` |
+| openai | `openai` SDK | SDK `fetch` option → `ctx.net.fetch` |
+| openai-compatible | `openai` SDK | SDK `fetch` option → `ctx.net.fetch` |
+| deepseek | `openai` SDK, a direct `fetch` | SDK `fetch` option and direct calls → `ctx.net.fetch` |
+| ark | `openai` SDK, direct `fetch` | SDK `fetch` option and direct calls → `ctx.net.fetch` |
+| bailian | direct `fetch` | `ctx.net.fetch` |
+| jina | direct `fetch` | `ctx.net.fetch` |
+| google | direct `fetch` (OAuth token and profile) | `ctx.net.fetch` (2.3a later moves the exchange behind the identity codec) |
+| connector-mcp | MCP SDK `StreamableHTTPClientTransport` and its SSE fallback | transport `fetch` option → `ctx.net.fetch` for both |
+| object-store-s3 | `@aws-sdk/*` default request handler | a `requestHandler` backed by `ctx.net` (a fetch handler with `ctx.net.fetch`) |
+| device-e2b | direct `fetch` (E2B API) | `ctx.net.fetch` |
+| device-docker | `node:http` to the Docker Engine | `permissions.fullAccess.rawEgress` with a purpose until 3.1c's named device-engine broker; then a `net.privateEndpoints` alias |
+| push-fcm | direct `fetch` | `ctx.net.fetch` |
+| push-jpush | direct `fetch` | `ctx.net.fetch` |
+| telegram | direct `fetch` | `ctx.net.fetch` |
+| lark | `@larksuiteoapi/node-sdk` HTTP client, its WebSocket long connection, direct `fetch` | the SDK's `httpInstance` → an adapter over `ctx.net.fetch`; direct calls → `ctx.net.fetch`; the long-connection WebSocket declares `rawEgress` until 3.1c brokered upgrades |
+| slack | `@slack/web-api` (axios, no custom fetch), `@slack/socket-mode` WebSocket, direct `fetch` | Web API calls → `ctx.net.fetch` against the Slack Web API (small surface, replacing the `WebClient` transport); Socket Mode declares `rawEgress` until 3.1c |
+| example-board | direct `fetch` | confirm it's server code; if so, `ctx.net.fetch` |
 
 ### Wave 1.5: enforcing cutover
 
