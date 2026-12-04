@@ -3,5 +3,21 @@
   "name": "fake-web",
   "version": "0.1.0",
   "publisher": "Capybara",
-  "description": "Test fake: a scripted web search and web fetch provider (web-search@1, web-fetch@1)"
+  "description": "Test fake: a scripted web search and web fetch provider (web-search@1, web-fetch@1)",
+  "permissionPurposes": [
+    {
+      "family": "provides",
+      "purpose": {
+        "en": "Return scripted search and web-fetch responses for provider tests.",
+        "zh": "为提供方测试返回脚本化的搜索与网页抓取响应。"
+      }
+    },
+    {
+      "family": "config.deployment.secret",
+      "purpose": {
+        "en": "Read a test token to verify configuration and setup gating.",
+        "zh": "读取测试令牌以验证配置与设置门控。"
+      }
+    }
+  ]
 }

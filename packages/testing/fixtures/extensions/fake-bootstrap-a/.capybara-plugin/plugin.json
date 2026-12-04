@@ -3,5 +3,28 @@
   "name": "fake-bootstrap-a",
   "version": "0.1.0",
   "publisher": "Capybara",
-  "description": "Test fake for bootstrap: a model-provider@2 extension that needs deployment config"
+  "description": "Test fake for bootstrap: a model-provider@2 extension that needs deployment config",
+  "permissionPurposes": [
+    {
+      "family": "provides",
+      "purpose": {
+        "en": "Exercise bootstrap installation with a test model provider.",
+        "zh": "使用测试模型提供方验证引导安装。"
+      }
+    },
+    {
+      "family": "config.deployment",
+      "purpose": {
+        "en": "Read the test model endpoint for bootstrap checks.",
+        "zh": "读取用于引导检查的测试模型端点。"
+      }
+    },
+    {
+      "family": "config.deployment.secret",
+      "purpose": {
+        "en": "Read the test API key for bootstrap credential checks.",
+        "zh": "读取测试 API 密钥以检查引导凭据。"
+      }
+    }
+  ]
 }

@@ -3,5 +3,21 @@
   "name": "fake-embed",
   "version": "0.1.0",
   "publisher": "Capybara",
-  "description": "Test fake: two embed contributions (org page and conversation tab) with token-checked routes and SSE over ctx.bus"
+  "description": "Test fake: two embed contributions (org page and conversation tab) with token-checked routes and SSE over ctx.bus",
+  "permissionPurposes": [
+    {
+      "family": "permissions.http",
+      "purpose": {
+        "en": "Serve test embed assets and exchange scoped events over token-checked routes.",
+        "zh": "提供测试嵌入资源，并通过验证令牌的路由交换限定范围的事件。"
+      }
+    },
+    {
+      "family": "ui.embed",
+      "purpose": {
+        "en": "Render test embeds on an org page and in a conversation tab.",
+        "zh": "在组织页面和会话标签页渲染测试嵌入内容。"
+      }
+    }
+  ]
 }

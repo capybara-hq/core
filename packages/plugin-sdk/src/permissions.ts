@@ -7,8 +7,19 @@ import { TRIGGER_MAX_TYPES, TRIGGER_TYPE_RE } from "./triggers.js";
 import { UI_ICONS, UI_PAGE_FRAMES, UI_PAGE_NAVS, type UiContribution } from "./ui.js";
 import { isCompactForm, parseSlotRef, uiSlot } from "./ui-slots.js";
 
+/** Bilingual purpose text shown verbatim in permission review. */
+export interface PermissionPurpose {
+  zh: string;
+  en: string;
+}
+
+/** Maximum characters in each language of a declared permission purpose. */
+export const PERMISSION_PURPOSE_MAX_CHARS = 1024;
+
 /** Extension permission manifest: governance, not a sandbox; using an undeclared platform API throws ExtensionPermissionError. */
 export interface ExtensionPermissions {
+  /** Capabilities that require an explicitly approved privileged execution realm. */
+  fullAccess?: { rawEgress?: { purpose: PermissionPurpose } };
   /** ctx.secrets */
   secrets?: boolean;
   /** Routes registered with ctx.http.route; each declares who may call it (`access`). */
@@ -149,6 +160,7 @@ export class ExtensionPointUnavailableError extends Error {
 }
 
 const KEYS = new Set([
+  "fullAccess",
   "secrets",
   "http",
   "tools",
@@ -203,6 +215,26 @@ export function validatePermissions(
   const errs: string[] = [];
   for (const k of Object.keys(p)) {
     if (!KEYS.has(k)) errs.push(`unknown permissions key "${k}"`);
+  }
+  const fullAccess = p.fullAccess;
+  if (fullAccess !== undefined) {
+    if (!isObj(fullAccess) || Object.keys(fullAccess).some((key) => key !== "rawEgress")) {
+      errs.push("permissions.fullAccess accepts only rawEgress");
+    } else if (fullAccess.rawEgress !== undefined) {
+      const rawEgress = fullAccess.rawEgress;
+      if (
+        !isObj(rawEgress) ||
+        Object.keys(rawEgress).some((key) => key !== "purpose") ||
+        !isObj(rawEgress.purpose) ||
+        Object.keys(rawEgress.purpose).some((key) => key !== "zh" && key !== "en") ||
+        [rawEgress.purpose.zh, rawEgress.purpose.en].some(
+          (text) =>
+            typeof text !== "string" || !text.trim() || text.length > PERMISSION_PURPOSE_MAX_CHARS,
+        )
+      ) {
+        errs.push("permissions.fullAccess.rawEgress needs a purpose with nonempty zh/en text");
+      }
+    }
   }
   for (const k of ["secrets", "storage", "client", "inbox"]) {
     if (p[k] !== undefined && typeof p[k] !== "boolean") {

@@ -3,5 +3,21 @@
   "name": "fake-connector",
   "version": "0.1.0",
   "publisher": "Capybara",
-  "description": "Test fake: connector@1 (kind fake) for startFakeMcpServer, with the connector template fake-demo"
+  "description": "Test fake: connector@1 (kind fake) for startFakeMcpServer, with the connector template fake-demo",
+  "permissionPurposes": [
+    {
+      "family": "provides",
+      "purpose": {
+        "en": "Exercise connector discovery and tool calls against a scripted protocol.",
+        "zh": "通过脚本化协议验证连接器发现和工具调用。"
+      }
+    },
+    {
+      "family": "config.deployment",
+      "purpose": {
+        "en": "Select the test protocol mode and optional auth inspection behavior.",
+        "zh": "选择测试协议模式和可选的身份验证检查行为。"
+      }
+    }
+  ]
 }

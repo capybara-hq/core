@@ -1,11 +1,25 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   defineExtension,
+  EXTENSION_POINTS,
   type ExtensionManifest,
+  HOOK_MOUNT_POINTS,
+  HTTP_ACCESS,
+  lintPermissionPurposes,
+  PERMISSION_FAMILIES,
+  type PermissionPurpose,
+  PLUGIN_MANIFEST_FILE,
+  PROVIDER_CONTRACTS,
   parseMarketplaceManifest,
+  parsePluginManifest,
+  permissionCatalogMatches,
+  RAW_EGRESS_PERMISSION_KEY,
   secret,
+  validatePermissions,
 } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -21,6 +35,7 @@ import {
   isSensitivePermissionKey,
   permissionGroups,
   permissionKeyItems,
+  reviewPermissionRows,
 } from "../../src/extensions/permission-view.js";
 
 let dir: string;
@@ -583,5 +598,187 @@ describe("permissions.agents / conversations / people", () => {
     const d = diffPermissions(set({}), set(all));
     expect([...d.added].sort()).toEqual([...KEYS].sort());
     expect(blockingKeys(d.added).sort()).toEqual([...KEYS].sort());
+  });
+});
+
+describe("versioned permission catalog", () => {
+  const purpose: PermissionPurpose = { zh: "展示测试数据", en: "Display test data" };
+
+  it("maps every emitted key to exactly one risk family", () => {
+    const points = Object.entries(EXTENSION_POINTS).flatMap(([name, point]) =>
+      point.majors.map((major) => `${name}@${major}`),
+    );
+    const set = buildPermissionSet({
+      provides: points,
+      requires: ["directory@1"],
+      optional: ["channel@1"],
+      config: {
+        deployment: [
+          { path: "url", secret: false },
+          { path: "key", secret: true },
+        ],
+      },
+      tables: ["records"],
+      warningsDigest: "warnings",
+      permissions: {
+        secrets: true,
+        storage: true,
+        http: HTTP_ACCESS.map((access) => ({ method: "GET", path: `/${access}`, access })),
+        tools: ["read"],
+        hooks: [...HOOK_MOUNT_POINTS],
+        policyHooks: ["model.request", "tool.preExecute"],
+        models: [{ purpose: "perm-demo.summary", kind: "chat", label: purpose }],
+        network: ["api.example.com"],
+        client: true,
+        ui: { views: ["board"], embeds: ["embedded"], components: ["panel"] },
+        setupChecks: ["probe"],
+        dialIn: { protocol: "example/1" },
+        deviceAccess: {
+          services: ["service"],
+          hostServices: ["service"],
+          loopbackPorts: true,
+          siteAccess: true,
+        },
+        triggers: { emit: ["item.created"] },
+        inbox: true,
+        agents: { read: true },
+        conversations: { subjects: true },
+        people: { read: true },
+        fullAccess: { rawEgress: { purpose } },
+      },
+    });
+    const covered = new Set<string>();
+    for (const key of permissionKeys(set)) {
+      const matches = permissionCatalogMatches(key);
+      expect(matches, key).toHaveLength(1);
+      for (const { family } of matches) covered.add(family);
+    }
+    expect(covered).toEqual(new Set(PERMISSION_FAMILIES));
+    expect(permissionCatalogMatches("permissions.people")[0]?.risk).toBe("standard");
+    expect(permissionCatalogMatches("permissions.dialin:example/1")[0]?.risk).toBe("custodian");
+    const mounts = ["model.request", "model.response", "tool.preExecute", "tool.postExecute"];
+    for (const mount of mounts) {
+      expect(permissionCatalogMatches(`permissions.hooks:${mount}`)).toMatchObject([
+        { family: "permissions.hooks.sensitive", declaration: mount, risk: "sensitive" },
+      ]);
+    }
+    expect(permissionCatalogMatches("permissions.hooks.policy:model.request")).toMatchObject([
+      { family: "permissions.hooks.policy", risk: "sensitive" },
+    ]);
+    expect(permissionKeys(set)).toContain(RAW_EGRESS_PERMISSION_KEY);
+    expect(Object.keys(PROVIDER_CONTRACTS).sort()).toEqual(points.sort());
+    for (const ref of points) {
+      expect(PROVIDER_CONTRACTS[ref]?.forcingKey).toBe(`execution.provider.unsupported:${ref}`);
+    }
+  });
+
+  it("derives route keys and warns when an exact declaration has no purpose", () => {
+    const surface = {
+      permissions: {
+        http: [
+          { method: "POST", path: "/events", access: "public" },
+          { method: "GET", path: "/a:b", access: "member" },
+        ],
+      },
+    };
+    const result = lintPermissionPurposes(surface, [
+      { family: "permissions.http", declaration: "member:GET /a:b", purpose },
+    ]);
+    expect(result.errors).toEqual([]);
+    expect(result.warnings).toEqual([
+      "Missing permission purpose: permissions.http.public:POST /events",
+    ]);
+    expect(result.purposes).toEqual(new Map([["permissions.http.member:GET /a:b", purpose]]));
+  });
+
+  it("rejects overlapping or unrelated purposes and accepts a missing purpose", () => {
+    const family = "permissions.tools";
+    const result = lintPermissionPurposes({ permissions: { tools: ["read"] } }, [
+      { family, purpose },
+      { family, declaration: "read", purpose },
+      { family, declaration: "write", purpose },
+    ]);
+    expect(result.errors).toEqual([
+      "Overlapping purposes for permissions.tools:read",
+      "Purpose does not match a declaration: permissions.tools:write",
+    ]);
+    const source = {
+      schemaVersion: 1,
+      name: "demo",
+      version: "1.0.0",
+      description: "Demo",
+      publisher: "Test",
+    };
+    expect(parsePluginManifest(JSON.stringify(source))).not.toHaveProperty("errors");
+    for (const rows of [
+      [
+        { family, purpose },
+        { family, declaration: "read", purpose },
+      ],
+      [{ family, purpose: { en: "Test", zh: " " } }],
+      [{ family, purpose: { en: "Test" } }],
+    ]) {
+      expect(
+        parsePluginManifest(JSON.stringify({ ...source, permissionPurposes: rows })),
+      ).toHaveProperty("errors");
+    }
+  });
+
+  it("requires inline bilingual text for raw egress and escapes it for display only", () => {
+    expect(validatePermissions("demo", { fullAccess: { rawEgress: true } })).toEqual([
+      "permissions.fullAccess.rawEgress needs a purpose with nonempty zh/en text",
+    ]);
+    const unsafe = { zh: "<测试>", en: `<script>&"' ` };
+    const permissions = { fullAccess: { rawEgress: { purpose: unsafe } } };
+    expect(validatePermissions("demo", permissions)).toEqual([]);
+    const set = buildPermissionSet({
+      provides: [],
+      config: { deployment: [] },
+      tables: [],
+      permissions,
+    });
+    expect(lintPermissionPurposes(set).purposes.get(RAW_EGRESS_PERMISSION_KEY)).toEqual(unsafe);
+    expect(reviewPermissionRows(set)).toEqual({
+      errors: [],
+      warnings: [],
+      rows: [
+        {
+          key: RAW_EGRESS_PERMISSION_KEY,
+          family: RAW_EGRESS_PERMISSION_KEY,
+          risk: "fullAccess",
+          reason: "Makes network requests outside the kernel egress broker.",
+          escapedPurpose: { zh: "&lt;测试&gt;", en: "&lt;script&gt;&amp;&quot;&#39; " },
+        },
+      ],
+    });
+  });
+
+  it("validates every checked-in fixture manifest and model-fake against its actual declarations", async () => {
+    const root = fileURLToPath(new URL("../../../../", import.meta.url));
+    const fixtureRoot = resolve(root, "packages/testing/fixtures/extensions");
+    const names = await readdir(fixtureRoot, { withFileTypes: true });
+    const directories = [
+      resolve(root, "plugins/model-fake"),
+      ...names
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => resolve(fixtureRoot, entry.name)),
+    ];
+    const manifests = directories.filter((directory) =>
+      existsSync(resolve(directory, PLUGIN_MANIFEST_FILE)),
+    );
+    for (const directory of manifests) {
+      const source = JSON.parse(await readFile(resolve(directory, PLUGIN_MANIFEST_FILE), "utf8"));
+      // The packer validates appearance against the compiled extension and bundled themes.
+      delete source.suggestedAppearance;
+      const parsed = parsePluginManifest(source);
+      if ("errors" in parsed) throw new Error(`${directory}: ${parsed.errors.join("; ")}`);
+      expect(parsed.permissionPurposes, directory).toBeDefined();
+      const { default: manifest } = await import(resolve(directory, "src/index.ts"));
+      const set = await computePermissionSet(manifest, resolve(directory, "src"));
+      const { errors, warnings } = lintPermissionPurposes(set, parsed.permissionPurposes);
+      expect([...errors, ...warnings], directory).toEqual([]);
+    }
+    expect(manifests).toContain(resolve(root, "plugins/model-fake"));
+    expect(manifests.length).toBeGreaterThan(1);
   });
 });

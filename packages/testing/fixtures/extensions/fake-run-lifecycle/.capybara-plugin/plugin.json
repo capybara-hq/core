@@ -3,5 +3,14 @@
   "name": "fake-run-lifecycle",
   "version": "0.1.0",
   "publisher": "Capybara",
-  "description": "Test fake: observes the run.lifecycle hook and records every payload on globalThis"
+  "description": "Test fake: observes the run.lifecycle hook and records every payload on globalThis",
+  "permissionPurposes": [
+    {
+      "family": "permissions.hooks.observe",
+      "purpose": {
+        "en": "Observe run lifecycle events so tests can assert delivery.",
+        "zh": "观察运行生命周期事件以供测试验证投递。"
+      }
+    }
+  ]
 }

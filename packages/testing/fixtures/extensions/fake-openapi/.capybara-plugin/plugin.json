@@ -3,5 +3,14 @@
   "name": "fake-openapi",
   "version": "0.1.0",
   "publisher": "Capybara",
-  "description": "Test fake: connector@1 of kind openapi, reading a small JSON operations document"
+  "description": "Test fake: connector@1 of kind openapi, reading a small JSON operations document",
+  "permissionPurposes": [
+    {
+      "family": "provides",
+      "purpose": {
+        "en": "Exercise OpenAPI connector registration and request handling.",
+        "zh": "验证 OpenAPI 连接器注册和请求处理。"
+      }
+    }
+  ]
 }

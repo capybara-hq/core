@@ -267,6 +267,84 @@
       },
       "additionalProperties": false
     },
+    "permissionPurposes": {
+      "maxItems": 1024,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "family": {
+            "type": "string",
+            "enum": [
+              "provides",
+              "requires",
+              "optional",
+              "config.deployment",
+              "config.deployment.secret",
+              "table",
+              "permissions.secrets",
+              "permissions.storage",
+              "permissions.http",
+              "permissions.tools",
+              "permissions.hooks.observe",
+              "permissions.hooks.sensitive",
+              "permissions.hooks.policy",
+              "permissions.models",
+              "permissions.network",
+              "permissions.client",
+              "ui.view",
+              "ui.embed",
+              "ui.component",
+              "setup.check",
+              "permissions.dialin",
+              "permissions.deviceaccess",
+              "permissions.deviceaccess.loopbackports",
+              "permissions.deviceaccess.siteaccess",
+              "permissions.deviceaccess.host",
+              "permissions.triggers",
+              "permissions.inbox",
+              "permissions.agents",
+              "permissions.conversations",
+              "permissions.people",
+              "migration.warnings",
+              "permissions.fullaccess.rawegress"
+            ]
+          },
+          "declaration": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "purpose": {
+            "type": "object",
+            "properties": {
+              "zh": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "pattern": "\\S"
+              },
+              "en": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "pattern": "\\S"
+              }
+            },
+            "required": [
+              "zh",
+              "en"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "family",
+          "purpose"
+        ],
+        "additionalProperties": false
+      }
+    },
     "extension": {
       "type": "object",
       "properties": {
@@ -309,8 +387,44 @@
             },
             "permissions": {
               "type": "object",
-              "propertyNames": {
-                "type": "string"
+              "properties": {
+                "fullAccess": {
+                  "type": "object",
+                  "properties": {
+                    "rawEgress": {
+                      "type": "object",
+                      "properties": {
+                        "purpose": {
+                          "type": "object",
+                          "properties": {
+                            "zh": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1024,
+                              "pattern": "\\S"
+                            },
+                            "en": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 1024,
+                              "pattern": "\\S"
+                            }
+                          },
+                          "required": [
+                            "zh",
+                            "en"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "purpose"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
               },
               "additionalProperties": {}
             },

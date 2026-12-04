@@ -41,6 +41,7 @@ file is strict: an unknown key is an error. Fields (agent templates are listed u
 | `themes` | array of object | no |
 | `setupGuides` | array of object | no |
 | `suggestedAppearance` | object | no |
+| `permissionPurposes` | array of object | no |
 | `extension` | object | no |
 <!-- /generated -->
 
@@ -54,6 +55,14 @@ Rules that the schema cannot show:
 - `skills`, `connectorTemplates`, `agents`, `themes` list paths starting with `./` that stay inside the plugin.
   Omit them to scan the default folders. Names and ids are unique within the plugin.
 - `dependencies`: plugin name plus semver range; no self-dependency.
+- `permissionPurposes` explains why the extension uses its declared permissions. A row contains
+  `family`, `purpose: { zh, en }` and optionally a `declaration` within that family. For example,
+  `{ "family": "permissions.tools", "declaration": "read", "purpose": { "zh": "读取任务", "en": "Read tasks" } }`
+  documents one tool. Omitting `declaration` documents every declared tool in that family.
+  Each permission can have one purpose. The catalog derives keys from the actual declarations and
+  reports missing purposes as warnings during rollout.
+- In the extension entry, `permissions.fullAccess.rawEgress` takes `{ purpose: { zh, en } }`
+  and explains the need for network access outside the kernel egress broker.
 - `agents`: at most 64 templates (see `agent-templates`).
 - `themes`: at most 10 `<id>.json` files; the id is the file's base name. A theme file is checked
   by `parseThemeFile` (schema `https://capybarahq.com/schemas/theme.v1.schema.json`).

@@ -3,5 +3,49 @@
   "name": "fake-trigger-source",
   "version": "0.1.0",
   "publisher": "Capybara",
-  "description": "Test fake: a trigger source (trigger-source@1) whose tool emits item events through ctx.triggers"
+  "description": "Test fake: a trigger source (trigger-source@1) whose tool emits item events through ctx.triggers",
+  "permissionPurposes": [
+    {
+      "family": "provides",
+      "purpose": {
+        "en": "Declare fixture events and resolve their subjects for automation tests.",
+        "zh": "声明测试事件并解析其主题以测试自动化。"
+      }
+    },
+    {
+      "family": "permissions.hooks.observe",
+      "purpose": {
+        "en": "Observe run lifecycle metadata during trigger delivery tests.",
+        "zh": "在触发器投递测试中观察运行生命周期元数据。"
+      }
+    },
+    {
+      "family": "permissions.inbox",
+      "purpose": {
+        "en": "Post test requests to personal inboxes for directed-event tests.",
+        "zh": "将测试请求发送到个人收件箱以测试定向事件。"
+      }
+    },
+    {
+      "family": "permissions.tools",
+      "purpose": {
+        "en": "Emit a fixture item event on demand during automation tests.",
+        "zh": "在自动化测试中按需发出测试条目事件。"
+      }
+    },
+    {
+      "family": "permissions.triggers",
+      "purpose": {
+        "en": "Publish item creation, update and assignment events for tests.",
+        "zh": "发布条目创建、更新和分配事件以供测试。"
+      }
+    },
+    {
+      "family": "ui.view",
+      "purpose": {
+        "en": "Render the test request view linked from inbox items.",
+        "zh": "渲染收件箱条目链接的测试请求视图。"
+      }
+    }
+  ]
 }

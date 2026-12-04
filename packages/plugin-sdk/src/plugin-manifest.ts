@@ -5,6 +5,8 @@ import { type PluginClientSection, validateClientSection } from "./client-sectio
 import { CONFIG_UI_LIMITS, type JsonSchema } from "./config-ui.js";
 import { defineExtension, EXTENSION_NAME_RE, type ExtensionManifest } from "./define-extension.js";
 import { GitSourceSchema } from "./git-hosts.js";
+import { PERMISSION_FAMILIES, type PermissionPurposeDeclaration } from "./permission-catalog.js";
+import { PERMISSION_PURPOSE_MAX_CHARS } from "./permissions.js";
 import {
   CATALOG_ITEM_NAME_RE,
   CONNECTOR_TEMPLATE_LIMITS,
@@ -173,6 +175,8 @@ export interface PluginManifest {
   setupGuides?: PluginSetupGuide[];
   /** See {@link SuggestedAppearance}. */
   suggestedAppearance?: SuggestedAppearance;
+  /** Purposes for extension declarations. Unannotated declarations are allowed during rollout. */
+  permissionPurposes?: PermissionPurposeDeclaration[];
   extension?: PluginExtensionSection;
 }
 
@@ -243,6 +247,11 @@ const configSchemaJson = z
     },
   );
 
+const permissionPurpose = z.strictObject({
+  zh: text(PERMISSION_PURPOSE_MAX_CHARS, "permission purpose zh"),
+  en: text(PERMISSION_PURPOSE_MAX_CHARS, "permission purpose en"),
+});
+
 const staticExtensionManifest = z.strictObject({
   name: z.string(),
   version: z.string(),
@@ -250,7 +259,11 @@ const staticExtensionManifest = z.strictObject({
   provides: z.array(z.string()),
   requires: z.array(z.string()),
   optional: z.array(z.string()),
-  permissions: z.record(z.string(), z.unknown()),
+  permissions: z.looseObject({
+    fullAccess: z
+      .strictObject({ rawEgress: z.strictObject({ purpose: permissionPurpose }).optional() })
+      .optional(),
+  }),
   ui: z.array(z.record(z.string(), z.unknown())).optional(),
   config: z.strictObject({ deployment: configFields }),
 });
@@ -385,11 +398,34 @@ const schema = z
       .optional(),
     setupGuides: z.array(setupGuide).max(SETUP_GUIDE_LIMITS.guides).optional(),
     suggestedAppearance: suggestedAppearance.optional(),
+    permissionPurposes: z
+      .array(
+        z.strictObject({
+          family: z.enum(PERMISSION_FAMILIES),
+          declaration: z.string().min(1).max(2048).optional(),
+          purpose: permissionPurpose,
+        }),
+      )
+      .max(1024)
+      .optional(),
     extension: extensionSection.optional(),
   })
   .superRefine((m, ctx) => {
     const issue = (path: (string | number)[], message: string) =>
       ctx.addIssue({ code: "custom", path, message });
+    const purposeSelectors = new Map<string, Set<string | undefined>>();
+    m.permissionPurposes?.forEach(({ family, declaration }, i) => {
+      const selectors = purposeSelectors.get(family) ?? new Set<string | undefined>();
+      if (
+        selectors.has(declaration) ||
+        selectors.has(undefined) ||
+        (declaration === undefined && selectors.size > 0)
+      ) {
+        issue(["permissionPurposes", i], `overlapping permission purpose for ${family}`);
+      }
+      selectors.add(declaration);
+      purposeSelectors.set(family, selectors);
+    });
     const names = new Set<string>();
     m.dependencies?.forEach((d, i) => {
       if (d.name === m.name) issue(["dependencies", i, "name"], "a plugin cannot depend on itself");

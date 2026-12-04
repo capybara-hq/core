@@ -11,5 +11,21 @@
     "en": "Deterministic scripted model provider (model-provider@2) for runtime tests, e2e tests and keyless demos",
     "zh": "确定性的脚本化模型提供方（model-provider@2），用于运行时测试、端到端测试和无密钥演示"
   },
-  "homepage": "https://github.com/capybara-hq/core/tree/main/plugins/model-fake#readme"
+  "homepage": "https://github.com/capybara-hq/core/tree/main/plugins/model-fake#readme",
+  "permissionPurposes": [
+    {
+      "family": "provides",
+      "purpose": {
+        "en": "Serve deterministic model responses for tests and demos without vendor credentials.",
+        "zh": "为测试和演示提供确定性的模型响应，无需供应商凭据。"
+      }
+    },
+    {
+      "family": "config.deployment",
+      "purpose": {
+        "en": "Read the configured list of fake models to expose.",
+        "zh": "读取要公开的模拟模型配置列表。"
+      }
+    }
+  ]
 }

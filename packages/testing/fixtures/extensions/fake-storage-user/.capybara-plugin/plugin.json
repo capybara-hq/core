@@ -3,5 +3,21 @@
   "name": "fake-storage-user",
   "version": "0.1.0",
   "publisher": "Capybara",
-  "description": "Test fake: an extension tool that writes through ctx.storage (needs an object-store@1 provider)"
+  "description": "Test fake: an extension tool that writes through ctx.storage (needs an object-store@1 provider)",
+  "permissionPurposes": [
+    {
+      "family": "permissions.tools",
+      "purpose": {
+        "en": "Expose test tools to write and retrieve an org-scoped note.",
+        "zh": "公开测试工具，用于写入和读取组织范围的笔记。"
+      }
+    },
+    {
+      "family": "permissions.storage",
+      "purpose": {
+        "en": "Store fixture notes under the extension’s scoped object prefix.",
+        "zh": "在扩展限定的对象前缀下保存测试笔记。"
+      }
+    }
+  ]
 }
