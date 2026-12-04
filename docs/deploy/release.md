@@ -227,6 +227,12 @@ uncommitted `package.json` changes, so only reviewed versions ship.
   run against the migrated schema. Replace all replicas at once (stop, migrate,
   start) for this version; expect a short downtime.
 
+### Required stop at rc.159
+
+When moving from before rc.158 to rc.160 or later, upgrade the deployment to rc.159 first.
+The rc.159 worker fills the event org IDs that migration 0219 requires. Wait for the
+[backfill check](upgrade.md#required-stop-at-rc159) before migrating to the target.
+
 ### Extension isolation promotion
 
 Promote the image release that contains both the supervised extension host and the reviewed
@@ -259,8 +265,8 @@ bind sources and launches each sandbox before returning its ID.
 
 Run the [host preflight](README.md#host-preflight) before scheduling the isolation window.
 
-- Built-in and optional distribution pins run trusted when their reviewed bytes match. Other
-  official packages run trusted when their installed official marketplace revision carries
+- On releases with the first admission model, pins shipped in the kernel's bootstrap manifest run
+  trusted when their reviewed bytes match. Other official packages run trusted when their installed official marketplace revision carries
   matching kernel-verified publisher evidence and integrity. Missing or mismatched evidence
   for an official marketplace revision refuses activation. Direct npm, local archives and
   extra bootstrap entries use isolated admission, even if their package names are official.
@@ -295,6 +301,26 @@ Run the [host preflight](README.md#host-preflight) before scheduling the isolati
   Isolated revisions become unavailable and required policies still fail closed. A binary rollback
   needs a rehearsed schema-compatible image and proof that the older host cannot run isolated
   revisions in-process. Keep ingress fenced until required policy and trusted-path canaries pass.
+
+#### Permission-model rollout after implementation
+
+The [2026-12-04 design](../superpowers/specs/2026-12-04-extension-permission-model-design.md)
+defines the next admission model. Use these gates when the corresponding release ships.
+
+- Inventory installed and bootstrap revisions, including extra-manifest, local and direct npm
+  sources. Show their declared purposes, org scope, provenance and isolated fit in import and
+  upgrade review. Record explicit revision-bound full-access approvals for capabilities without
+  an isolated contract. Required bootstrap approvals can be recorded in one offline rollout
+  batch with each privilege visible.
+- Publishers follow the same admission rule. Provenance can establish continuity of ordinary
+  grants and does not confer execution privilege. In `pin-only` mode, verify the bytes and show
+  the lack of publisher proof. Review a new revision when continuity is unavailable.
+- Check the supervisor before moving traffic to compatible isolated revisions. Check required
+  providers and fail-closed policy on every serving role. Preserve exact grants, revocations and
+  execution boundaries on rollback and keep the performance benchmark advisory.
+- Include an upgrade note that identifies the admission break introduced in rc.166, the affected
+  sources, the supervisor dependency for isolated code, and the operator's review and migration
+  steps. [Changelog issue](https://github.com/capybara-hq/core/issues/1372)
 
 ### The compose image tag
 

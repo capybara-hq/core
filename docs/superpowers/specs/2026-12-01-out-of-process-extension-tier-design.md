@@ -6,6 +6,12 @@ Status: Draft for maintainer review. Tracks [#1196](https://github.com/capybara-
 [#1175](https://github.com/capybara-hq/core/issues/1175)), which established the
 `ExtensionDbIdentity` seam and schema-scoped ownership transfer for the in-process tier.
 
+
+The [2026-12-04 extension permission model](2026-12-04-extension-permission-model-design.md) supersedes the
+publisher-based tier selection and the infrastructure-provider exclusions below. The target
+removes `config-source@1` and `secret-store@1` from the point registry. Configuration and secret
+custody belong to the kernel, and `object-store@1` has a planned isolated provider contract.
+
 ## Goals and non-goals
 
 In-process extensions run inside the kernel Node.js process with full memory access: package

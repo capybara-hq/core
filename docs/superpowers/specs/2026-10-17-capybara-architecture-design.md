@@ -53,7 +53,7 @@ It draws on two sources:
 - Clients (desktop / mobile)
 - A built-in workflow engine, knowledge base, or memory (all are external apps)
 - Nested orgs
-- Process-level isolation of plugins (plugins are trusted code, see 1.6)
+- Process-level extension isolation was outside the original first version. See the [2026-12-04 extension permission model](2026-12-04-extension-permission-model-design.md) for the current target.
 - Direct local stdio MCP connections (see 4.2)
 
 ## 1. Overall architecture
@@ -63,7 +63,7 @@ It draws on two sources:
 | Layer | Criterion | Form | Who installs |
 |---|---|---|---|
 | **Kernel** | Every deployment needs it; defines the contracts between the other layers; sits on the hot path of every conversation turn | Kernel code | — |
-| **Plugin** | Needs to **take part in or intercept the agent's run** (entry points, models, tool execution, metering, identity, sandbox) | In-process trusted TS package, extends through the `ctx` seam | Enterprise admin, **at deploy time** |
+| **Plugin** | Needs to **take part in or intercept the agent's run** (entry points, models, tool execution, metering, identity, sandbox) | Reviewed TS package behind the `ctx` seam, isolated when its contract fits | Super admin approves the revision |
 | **External app** | Only **provides tools or data to the agent**, with its own data and lifecycle | MCP or OpenAPI endpoint; Capybara does not execute its code | Org admin |
 
 A common pattern is "external app + thin plugin": the data and logic live in the app (a memory service, say),
@@ -108,7 +108,7 @@ A **plugin** is the unit of installation, a **capability** is the extension poin
 
 | Cardinality | Meaning | Examples |
 |---|---|---|
-| Single-choice | Only one implementation in the whole deployment | `sandbox@1`, `config-source@1`, `secret-store@1`, `object-store@1` (adjusted 2026-10-19) |
+| Single-choice | Only one implementation in the whole deployment | `object-store@1` |
 | Multi-choice | Several can be installed at once, told apart by name | `channel@1`, `model-provider@2`, `identity-source@1`, `directory@1`, `connector@1` (protocol adapters: MCP, OpenAPI; adjusted 2026-10-18) |
 | Middleware chain | Chained in order | hook (see 2.4) |
 
@@ -118,7 +118,7 @@ A **plugin** is the unit of installation, a **capability** is the extension poin
   matched by major version; switching providers is transparent to consumers.
 - **Two kinds of capability**:
   - **Pass-through** (`directory`, `channel`, `identity-source`, etc.): consumers get the implementation directly through `ctx.extensionPoints.get` / `list`;
-  - **Relayed** (`model-provider`, `object-store`, `secret-store`, `connector`, `sandbox`): usable only through platform capabilities (`ctx.models`, `ctx.storage`, ...),
+  - **Relayed** (`model-provider`, `object-store`, `connector`, `device-provider`): usable only through platform capabilities (`ctx.models`, `ctx.storage`, ...),
     the raw implementation is not reachable, and credentials, metering, quotas, audit and tenant isolation are all handled in the kernel.
 - When an org has no enabled provider, enabling a plugin that depends on it in that org is rejected; if a dependency is disabled while running, using it reports "capability unavailable", and the consumer decides whether to fail or degrade.
 
@@ -205,16 +205,20 @@ The hook chain (`ctx.hooks`) opened in M7 (it was planned for M6, adjusted 2026-
 
 ### 2.5 Trust and versions
 
-- Plugins are trusted code running in-process with no code sandbox; therefore **only the enterprise admin can install them at deploy time**,
-  and org admins can only enable and configure them. Untrusted extensions are always built as external apps.
+- The super admin approves every plugin revision in the existing import review. The kernel owns
+  the resource and context of each declared capability. Use isolation wherever the contract fits.
+  An unsupported capability requires explicit, audited full access for the exact revision.
+  Publisher proof enters the review as evidence. Org admins can enable and configure plugins
+  within the platform grant. [2026-12-04 extension permission model](2026-12-04-extension-permission-model-design.md)
 - Each capability interface is versioned independently (`channel@1` → `channel@2`), and the kernel supports the current version and the previous one at the same time.
 - A plugin is an npm package, and the install list is written in the deployment config (`plugins: ["@capybara-hq/plugin-feishu"]`).
 - **Permission manifest** (adjusted 2026-10-19; see section 7 of the extension model design `2026-10-18-extension-model-design.md`): a plugin declares everything it uses: capabilities provided and used, config items, data tables (derived from migrations),
   model purposes, object storage, secrets, HTTP routes, tools, hook attachment points, external network domains; items that can see conversation content (tools, hooks such as `agent.preStep`), secrets and public routes are marked sensitive.
   - **Undeclared means forbidden**; `check:extension-permissions` statically cross-checks the source against the manifest.
-  - The enterprise admin approves at install time; after an upgrade, additional permissions must be approved again, and the plugin is not loaded before approval; the org admin sees the same manifest when enabling and does not approve separately.
-  - **This is not a sandbox**: in-process code cannot be stopped from connecting directly to the database or making network requests. What the manifest really blocks are the resources the kernel holds (models, credentials, storage, conversation content);
-    the rest is transparency and audit; in the MVP, external network domains are only displayed and labeled "declared, not enforced by the platform".
+  - Each permission has a purpose. The super admin reviews added and broadened permissions
+    before the upgraded revision loads. The approval binds the revision and its execution realm.
+  - Isolated code uses kernel-issued authority and brokered egress. Full-access code has the
+    privileges of its realm. The review makes that access explicit.
 
 **M6 implementation notes** (plan `2026-10-22-m6-eval-admin.md`):
 
@@ -233,8 +237,10 @@ The hook chain (`ctx.hooks`) opened in M7 (it was planned for M6, adjusted 2026-
   tools, queue workers, bus subscriptions, lock leases, UI contributions, capabilities it `provide`d, and derived channel long connections: first stop accepting new calls, then in-flight tool calls and queue jobs wait at most
   `extensionHost.drainSeconds` and are aborted at the deadline (the model receives an English error result), then `ctx.signal` is aborted, the ledger items are revoked, and the optional `dispose` is called; when the provider instance changes, plugins depending on it reload on this replica. Plugin migrations
   are run by the first replica that gets the advisory lock; no replica switches before migrations finish, and migrations only expand. Old module code stays in memory until restart.
-- **Trust**: a plugin is still trusted code running with full privileges; approval and directory policy are governance, not a sandbox. A summary of the sensitive warnings in migration SQL (destructive statements, `DO` blocks, statements writing outside
-  the plugin schema or changing permissions) is counted into the permission snapshot, and a changed warning requires re-approval.
+- **Migration review**: sensitive SQL warning digests are included in permission snapshots.
+  Changes to those warnings require approval. Shipped preapprovals and in-process behavior in
+  these M6 notes are historical. The [2026-12-04 extension permission model](2026-12-04-extension-permission-model-design.md) defines the target
+  review and execution rules.
 
 ## 3. Identity and orgs
 
@@ -577,9 +583,12 @@ CAPYBARA_NACOS_DATA_ID=capybara.yaml
 - Both sources are validated by the same schema; **environment variables have the highest priority**.
 - Secret-type config is recommended to go only through environment variables / K8s Secrets.
 - Hot update applies only to items marked "hot-updatable"; each replica listens on its own.
-- New sources (Apollo, Consul) are added as plugins against the `config-source@1` interface.
-- **The three are kept separate** (adjusted 2026-10-19): startup config (database, Redis, master key, plugin list) goes through the sources above; plugin config is stored in PG and edited in the admin console (see 2.2);
-  secrets go through `secret-store@1` (default: PG envelope encryption). Nacos carries only startup config and the plugin fields locked by the deployer.
+- Configuration sources and secret management are kernel capabilities. The permission-model
+  rework removes the unused `config-source@1` and `secret-store@1` extension points.
+- Startup config uses the sources above. Plugin config is stored in PG and edited in the admin
+  console, and Nacos carries startup settings and deployer-locked plugin fields. Secret custody
+  uses PG envelope encryption. A future Vault or KMS integration is a configurable kernel
+  backend.
 
 ### 8.3 Sandbox
 

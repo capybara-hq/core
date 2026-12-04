@@ -54,23 +54,22 @@ and tenancy sequence were rechecked on core `e7bb671f860b`.
 
 ## Trust admission and process boundary
 
-Official packages pinned in the shipped bootstrap manifest and official marketplace packages
-selected by a super admin can run in process. Verify the exact npm identity, SHA-512 and publisher
-proof when creating or changing an official bootstrap pin. At runtime, the reviewed pin and
-matching bytes authorize that bootstrap revision. Installs using a mirror or local artifact cache
-require no attestation endpoint at startup. Preserve the distinction between required builtins
-and later builtin imports whose failure may leave startup running.
+The first release selects execution by the reviewed shipped bootstrap pin or the verified
+official marketplace revision. It sends extra-manifest, local and other sources through isolated
+admission. Omit extra manifests from the shipped-pin class when operating that release. Runtime
+bootstrap checks the pin and matching bytes offline. The required and optional builtin startup
+rules continue to apply.
 
-Official marketplace imports and upgrades require publisher proof for the exact package revision
-by default, before code or SQL can run. The kernel-owned publisher policy and the built-in official
-marketplace identity determine trust, including when that marketplace is configured to use a mirror.
-`bootstrap.extraManifest`, local/config-declared entries, third-party marketplaces and other
-sources go through isolated admission, even when they reuse an official name. Direct npm imports
-of `@capybara-hq/plugin-*` remain ordinary npm imports and do not acquire official trust. Org
-uploads remain declarative-only. Under the default policy, reject an official marketplace revision
-with missing or invalid proof. Previously
-installed marketplace artifacts must pass verification before trusted admission under this rule.
-Only vetted built-in fixtures may bypass production admission in test harnesses.
+The [2026-12-04 permission model](2026-12-04-extension-permission-model-design.md) supersedes
+source-based execution selection. Every revision follows the same purpose-backed approval
+review. An isolation-compatible capability always runs through isolation. A server or browser
+capability beyond that contract requires explicit, audited full access for the applicable realm
+and exact revision. An unavailable supervisor leaves isolated code unavailable. Publisher proof
+is review evidence and can substantiate continuity of ordinary permission grants. The operator
+confirms the exact bootstrap revisions before activation, with an offline record.
+
+Org uploads remain declarative-only. Only vetted built-in fixtures may bypass production
+admission in test harnesses.
 
 A Linux supervisor runs dedicated sandboxed processes per extension and revision, with separate
 org lanes. Each process has its own user, PID, mount and network namespaces, a read-only
@@ -164,6 +163,12 @@ comes through a dependency. Periodic reconciliation and grant expiry cover misse
 | `triggers`, `inbox`, `outbox`, `agents`, `conversations`, `people` | Existing permission and authority checks through RPC. Durable effects use the contract below. |
 | `provide`, `extensionPoints` | Explicit per-point codecs and allowlist. Initial point surface is `trigger-source@1`. Model-provider streaming has a defined protocol below and remains disabled for this tier. Other points, dynamic HTTP routes, `devices`, `dialIn` and `deviceAccess` require a separate reviewed contract. Unsupported declarations fail before activation. |
 
+The table records the first release's surface. The
+[permission model](2026-12-04-extension-permission-model-design.md#isolated-extension-points-and-what-they-see)
+defines the subsequent broker contracts for secrets, outbound connections, declared routes,
+client UI and the other providers. A capability awaiting its isolated contract remains
+available through the reviewed full-access path.
+
 The org lane prevents a later org's invocation from sharing a process with the previous org's
 decrypted config. Bound warm lanes with idle eviction and admission quotas. Bootstrap registration
 uses metadata and callback IDs. Org lanes repeat setup against that registration contract with no
@@ -172,14 +177,13 @@ receive neither OAuth client secrets nor member tokens. Withhold DB credentials,
 RPC methods during a check. For checks needing an external probe, expose the kernel's typed
 read-only probe surface instead of generic outbound requests.
 
-**Hot paths.** Policy hooks and `model-provider@2` registrations stay trusted-only in this
-release. Retain the existing `hooks.timeoutMs` deadline and fail-closed admission when an approved
-required policy is missing, unavailable, times out or returns an invalid verdict. Refuse an
-isolated policy declaration before activation and preserve the required-policy check during
-reclassification. For any future policy RPC, require an end-to-end 50 ms cap inclusive of
-serialization, broker and handler, bounded admission with no unbounded waiting, and a denial on
-transport failure or malformed response. It must add at most 5 ms p95 to a no-op policy chain
-under the target load to qualify for review. [Current hook dispatcher](../../../packages/kernel/src/extensions/hooks.ts#L218)
+**Hot paths.** The initial isolated contract excludes policy hooks and model provider
+registration. As their isolated contracts land, use the same `hooks.timeoutMs` end-to-end
+deadline as in-process policies, with bounded queues and fail-closed handling of missing,
+unavailable, late or invalid decisions. At the target load, measure added overhead against
+5 ms p95 for a no-op policy chain with the same effective-config work on both sides. Keep
+that overhead target separate from the execution deadline.
+[Current hook dispatcher](../../../packages/kernel/src/extensions/hooks.ts#L218)
 
 **Model stream contract for a later gate.** One invocation ID, ordered typed `ModelDelta` frames,
 and one terminal completion or typed `ModelError`. The kernel grants byte and event credit and
@@ -393,23 +397,20 @@ uses the reviewed SHA-512 and the existing artifact source rules, so required bu
 start with mirrored or cached artifacts when the attestation service is unavailable.
 
 At official marketplace import and upgrade, verify the npm provenance bundle signature,
-transparency inclusion and signed publisher identity against the bundled trusted root.
-Pin the GitHub Actions OIDC issuer, immutable repository/owner identity, exact release
-workflow identity and main ref. Bind the attested subject digest and name/version to the
-actual tarball and npm registry publish attestation. Persist the verified identity and
-evidence digest with review and the installed revision. On a protected official marketplace
-upgrade failure, keep the previous verified revision where policy allows. A requested rollback
-to an older official marketplace revision re-verifies publisher proof online before deployment
-under the default policy.
+transparency inclusion and signed publisher identity against the bundled trust root when
+proof is expected. Bind the issuer, repository/owner, release workflow, ref, artifact digest,
+name and version to the actual tarball and registry attestation. Persist the verification
+result with the review.
 
-The platform-only `officialPublisherProof` deployment setting defaults to `require`. The built-in
-official marketplace retains that policy when `marketplaces.official.url` points at a mirror.
-Under `require`, the configured npm registry must serve both signed attestations for the pinned
-revision. A missing attestation endpoint fails admission. A super admin can choose `pin-only`
-in the admin console for a mirror that cannot provide attestations. That choice is audited and
-still requires an exact npm revision and matching marketplace SHA-512. It skips online
-attestation checks and grants no verified-publisher evidence. An org cannot change the policy.
-Every new or changed shipped bootstrap pin still requires proof in tooling and CI.
+The first release's `officialPublisherProof` setting defaults to `require` and carries over
+to a mirror of the official marketplace. The `pin-only` setting still requires exact package
+identity and SHA-512. It records no verified publisher. The current selector can refuse an
+official install for that absence. Correct it in the
+[permission-model rework](2026-12-04-extension-permission-model-design.md#defects-included-in-the-rework).
+Under that design, the digest-matched revision goes through common review, and requires fresh
+ordinary approval when publisher continuity is unavailable. Publisher evidence grants no
+execution privilege. Offline bootstrap keeps using reviewed pins and approvals, with online
+verification at pin authoring.
 
 Refresh the bundled trust inputs with `pnpm gen:sigstore-root`. The scheduled trust check compares
 them with the authenticated Sigstore TUF targets and fails when coverage falls short of 30 days.
@@ -430,8 +431,8 @@ and sandbox readiness. A missing isolated identity prevents activation.
 
 - **Terms**, replace “an extension is the in-process code” with code in a plugin that runs in its
   assigned host tier.
-- **Extensions**, replace the opening full-trust rule with the official and isolated admission
-  rules. Amend “migrations expand-only” to allow a later reviewed contract after all old readers,
+- **Extensions**, replace the opening full-trust rule with isolated admission and review-backed
+  full access as specified in the [permission model](2026-12-04-extension-permission-model-design.md). Amend “migrations expand-only” to allow a later reviewed contract after all old readers,
   writers and workers have drained. Amend the builtin “may fail without stopping the start”
   clause to distinguish required builtin integrity checks from later builtin imports that may fail
   softly. Both use reviewed pins at startup. Amend the trigger, inbox, hook and setup-check lines
@@ -447,7 +448,8 @@ and sandbox readiness. A missing isolated identity prevents activation.
   extension-local handoff and kernel-only outbox transaction. Keep deterministic job IDs.
 - **Plugins and the catalog**, extend “downloads always verified against recorded integrity”
   with pin-time and marketplace publisher verification. Keep org uploads code-free.
-- **Model providers**, add the initial trusted-only requirement for provider registration.
+- **Model providers**, record the first release's execution limits and the isolated streaming
+  contract in the permission model.
 - **Platform tool**, retain the parity rule for any route added by implementation.
 - **Public API reports**, apply the existing SDK report and changeset rule to the durable API.
 - **Before 0.1.0**, applies to the API switch and retirement of the old Collab delivery format.
