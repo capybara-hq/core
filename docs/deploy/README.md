@@ -248,6 +248,15 @@ serving containers down ([upgrade.md](upgrade.md#docker-compose)).
   connection open. Keep it above the idle timeout of the proxy or load balancer in front (AWS ALB and
   many nginx setups use 60 s); otherwise `web` can close a connection just as the proxy reuses it,
   and that request fails with a 502.
+- **The account invalidation stream** (`GET /api/v1/orgs/:orgId/me/stream`) is one more long-lived
+  SSE connection per browser per org, beside the conversation and UI streams. Each account may hold
+  at most `runtime.meStreamMaxPerAccount` (default 8, hot reload,
+  `CAPYBARA_RUNTIME__ME_STREAM_MAX_PER_ACCOUNT`) of them **per replica**: the count is local to the
+  `api` process that holds the connections, so with several replicas an account can hold up to that
+  many on each. A new stream over the limit closes that account's oldest stream on the same replica
+  (`event: closed`, reason `superseded`). A proxy in front must not buffer `text/event-stream`
+  responses (the kernel sends `X-Accel-Buffering: no`) and its idle timeout must stay above
+  `runtime.sseHeartbeatMs`.
 
 ### Object storage on the web origin
 

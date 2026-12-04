@@ -37,6 +37,7 @@ import { RedisModule } from "./infra/redis/redis.module.js";
 import { KernelThrottlerModule } from "./infra/throttler/throttler.module.js";
 import { KERNEL_POOL, REDIS } from "./infra/tokens.js";
 import { ValidationModule } from "./infra/validation/validation.module.js";
+import { InvalidationHintsModule } from "./invalidation/invalidation-hints.module.js";
 import { KernelLifecycle } from "./lifecycle/kernel-lifecycle.js";
 import { KERNEL_APP_OPTIONS } from "./lifecycle/tokens.js";
 import { createConfiguredLogger } from "./log-config.js";
@@ -141,6 +142,9 @@ export class KernelModule {
         TriggerEventsModule,
         // ctx.inbox: personal inbox items extensions post (the host finds it at the time of use)
         InboxItemsModule,
+        // account invalidation hints: writers on every role (api requests, worker jobs, gateway
+        // events) publish them; the streams that deliver them are the api role's (MeStreamModule)
+        InvalidationHintsModule,
         // ctx.agents / ctx.conversations / ctx.people: read-only org facts (found at the time of use)
         PluginReadsModule,
         // ctx.conversations' external methods and the external conversation calls' queue (found at

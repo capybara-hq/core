@@ -1225,6 +1225,18 @@ export const KernelConfigSchema = z.strictObject({
               "How often an open conversation event stream (SSE) re-checks that the viewer may still access the conversation, in milliseconds; the stream closes when access is lost",
           }),
         ),
+      meStreamMaxPerAccount: z
+        .number()
+        .int()
+        .positive()
+        .default(8)
+        .meta(
+          meta({
+            hot: true,
+            description:
+              "Maximum concurrent account invalidation streams (GET /api/v1/orgs/:orgId/me/stream) per account on one replica; a new stream over the limit closes that account's oldest stream on the replica",
+          }),
+        ),
     })
     .default({
       maxSteps: 0,
@@ -1239,6 +1251,7 @@ export const KernelConfigSchema = z.strictObject({
       stalledIntervalMs: 30000,
       sseHeartbeatMs: 15000,
       sseRecheckMs: 60000,
+      meStreamMaxPerAccount: 8,
     }),
   tools: z
     .strictObject({

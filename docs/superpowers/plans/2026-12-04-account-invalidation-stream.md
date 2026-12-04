@@ -28,16 +28,24 @@ Branch `feat/1336-me-stream`.
   - the strict zod `Hint` schema (`kind` only; extra fields rejected);
   - topic builders `acctTopic`, `orgRoleTopic`, `orgCapsTopic` and `PLATFORM_ADMINS_TOPIC`. They take
     typed server-side values only (account id, org id, role enum); none takes a request object.
-- [ ] `InvalidationHints` (`@Injectable`, one module `InvalidationModule`, explicit `@Inject`):
+- [ ] `InvalidationHints` (`@Injectable`, explicit `@Inject`):
   - `publish(topics, hint)`: validates the hint, publishes on `KERNEL_BUS`, logs and swallows failures;
   - `publishAfterCommit(topics, hint)`: wraps `afterCommit`.
+- [ ] Two modules, so writers on every role can publish while only the api role streams:
+  - `InvalidationHintsModule` (`invalidation/invalidation-hints.module.ts`) provides only
+    `InvalidationHints`. `KernelModule` imports it on every role (api, worker, gateway), and K2's
+    writer modules import it themselves.
+  - `MeStreamModule` (`MeStreams` and its access read) is imported only by `ApiModule`, so a
+    worker-only or gateway-only process holds no stream machinery. The controller is listed in
+    `ApiModule`'s controllers.
 - [ ] `MeStreams`, modelled on `ui/ui-stream.ts`:
   - per-connection subscriptions and timers;
   - the heartbeat (`runtime.sseHeartbeatMs`);
   - the recheck (`runtime.sseRecheckMs`): first `credentialCheck`, then membership, role, account
     status and the super admin flag in one query;
   - topic recompute on recheck: unsubscribe dropped topics, subscribe new ones, and send the
-    `capabilities` and `inbox` refetch hints on an upgrade;
+    `capabilities` and `inbox` refetch hints on an upgrade (`platform-inbox` on gaining super
+    admin);
   - `event: error` and close on a lost membership, a disabled account or a revoked credential;
   - a 64 KiB backlog cap, plus `closeAll` on shutdown.
 - [ ] The per-account cap: a replica-local map from account to that account's connections ordered

@@ -115,6 +115,8 @@ Each publisher is one `afterCommit(() => hints.publish(...))` call at an existin
   - **Role upgraded, guest to member included:** the newly allowed topics are subscribed (a guest
     gains `org-role.<org>.member` and `org-caps.<org>`). The stream sends one `capabilities`
     and one `inbox` hint so the client refetches what the new role sees.
+  - **Super admin gained:** `platform-admins` is subscribed and the stream sends one
+    `platform-inbox` hint, for the same reason.
 - **Subscriptions:** `acct.<accountId>`, the role topics up to the member's role, `org-caps.<orgId>`
   for members and above, and `platform-admins` for a super admin. They are recomputed on each
   recheck as above.
