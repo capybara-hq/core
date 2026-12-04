@@ -131,6 +131,39 @@ export function ObjectsSection() {
           </CardGrid>
         </Grid>
       </Row>
+      <Row label="ItemList 单行：图标 + 名称（链接）+ 等宽标识 + 状态（§6.33；停用 / 待配置用 warn）">
+        <Grid columns={1}>
+          <ItemList
+            label="连接器"
+            rows={[
+              {
+                id: "c1",
+                mark: { text: "GitHub", image: PLUGIN_ICON_FIXTURE },
+                title: "GitHub",
+                code: "github",
+                href: "/dev/ui/components",
+                status: { label: "启用" },
+              },
+              {
+                id: "c2",
+                mark: { text: "Jira" },
+                title: "Jira",
+                code: "jira",
+                href: "/dev/ui/components",
+                status: { label: "待配置", tone: "warn" },
+              },
+              {
+                id: "c3",
+                mark: { text: "客户知识库" },
+                title: "客户知识库",
+                code: "kb_customer_internal_archive_2026",
+                href: "/dev/ui/components",
+                status: { label: "停用", tone: "warn" },
+              },
+            ]}
+          />
+        </Grid>
+      </Row>
       <Row label="Callout · 说明 / 警告 / 失败">
         <Grid columns={1}>
           <Callout tone="info">超级管理员不能查看对话内容。</Callout>

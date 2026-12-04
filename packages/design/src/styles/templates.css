@@ -729,6 +729,9 @@
 .cb-item-list-status[data-tone="accent"] {
   color: var(--cb-accent);
 }
+.cb-item-list-status[data-tone="warn"] {
+  color: var(--cb-warn);
+}
 .cb-item-list-status[data-tone="fail"] {
   color: var(--cb-fail);
 }
@@ -823,6 +826,17 @@ a.cb-item-list-title:hover {
   align-items: baseline;
   gap: var(--cb-space-2);
   min-width: 0;
+}
+/* a plain row's title beside its mono id: the id gives way first, then the title takes the ellipsis */
+.cb-item-list-titles > .cb-item-list-title {
+  flex: none;
+  max-width: 100%;
+}
+.cb-item-list-titles > .cb-item-list-code {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .cb-item-list-row[data-shape="item"] .cb-item-list-title {
   min-width: 0;

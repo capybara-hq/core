@@ -12,7 +12,7 @@ import {
   EmptyState,
   Field,
   ItemList,
-  ItemListItem,
+  type ItemListRow,
   KeyValue,
   PersonName,
   Select,
@@ -30,8 +30,13 @@ import { FormError } from "../../../../../components/form-error";
 import { NoAccess } from "../../../../../components/NoAccess";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { useRouter } from "../../../../../i18n/navigation";
-import { type AdminAgentDetail, adminAvatarValue } from "../../../../../lib/admin-items";
+import {
+  type AdminAgentConnector,
+  type AdminAgentDetail,
+  adminAvatarValue,
+} from "../../../../../lib/admin-items";
 import { TEMPLATE_EFFORTS, type TemplateEffort } from "../../../../../lib/agent-templates";
+import type { AgentSubagents } from "../../../../../lib/agents";
 import { labelLocale, modelLabel } from "../../../../../lib/extension-label";
 import { adminAgentQuery, adminOrgMembersQuery } from "../../../../../lib/query/admin-items";
 import { useDeleteAgent, useTransferAgent } from "../../../../../lib/query/admin-items-mutations";
@@ -45,8 +50,9 @@ import NotFound from "../../../not-found";
  * any org, read-only. The facts (org, owner with 待重新指派, visibility and members, model,
  * fallback and effort, the template it came from, versions, times), then the description, the
  * instructions in full, the quick actions by label, the skills it has by name (the org's skills
- * it does not turn off, with how many it turns off, and its own), the org's connectors it uses by name with their status, the connectors it waits to bind
- * and its sub-agents. Never its
+ * it does not turn off, with how many it turns off, and its own), the org's connectors it uses
+ * as rows (icon, name linking to the connector's admin detail, slug, state), the connectors it
+ * waits to bind and its sub-agents in the same rows. Never its
  * conversations, runs or credentials. Actions: 转移所有者 (a member of the agent's org, never its
  * anonymous guest) and 删除 (a confirmation naming the org and the owner, then back to the list).
  * From the query cache (the layout prefetched the agent on a first load).
@@ -172,70 +178,121 @@ function AgentFacts({ agent }: { agent: AdminAgentDetail }) {
 /** The read-only sections, aligned with the facts by DetailPage. */
 function AgentSections({ agent }: { agent: AdminAgentDetail }) {
   const t = useTranslations("adminItems.agents.detail");
-  const def = agent.definition;
-  const pending = def.pendingConnectors ?? [];
-  const sub = def.subagents;
-  const subRows = [
-    ...(sub?.general !== undefined
-      ? [{ k: t("subagents.general"), v: sub.general ? t("subagents.on") : t("subagents.off") }]
-      : []),
-    ...((sub?.templates ?? []).length > 0
-      ? [{ k: t("subagents.templates"), v: (sub?.templates ?? []).join(", ") }]
-      : []),
-    ...((sub?.inline ?? []).length > 0
-      ? [{ k: t("subagents.inline"), v: (sub?.inline ?? []).map((x) => x.name).join(", ") }]
-      : []),
-    ...((sub?.agents ?? []).length > 0
-      ? [{ k: t("subagents.agents"), v: (sub?.agents ?? []).map((x) => x.as).join(", ") }]
-      : []),
-  ];
+  const pending = agent.definition.pendingConnectors ?? [];
+  const subRows = subagentRows(agent.definition.subagents, t);
   return (
     <>
-      <AgentInstructions text={def.instructions} />
+      <AgentInstructions text={agent.definition.instructions} />
       <ContentSection
         title={t("sections.quickActions")}
         {...(agent.profile.quickActions.length === 0 ? { empty: t("quickActionsEmpty") } : {})}
       >
-        <ItemList label={t("sections.quickActions")} inset="flush">
-          {agent.profile.quickActions.map((a, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: labels may repeat; the order is the agent's
-            <ItemListItem key={i} title={a.label} />
-          ))}
-        </ItemList>
+        <ItemList
+          label={t("sections.quickActions")}
+          // labels may repeat; the order is the agent's
+          rows={agent.profile.quickActions.map((a, i) => ({ id: String(i), title: a.label }))}
+        />
       </ContentSection>
       <AgentSkills skills={agent.skills} skillsOff={agent.skillsOff} />
       <ContentSection
         title={t("sections.connectors")}
+        count={agent.connectors.length}
         {...(agent.connectors.length === 0 ? { empty: t("connectorsNone") } : {})}
       >
-        <ItemList label={t("sections.connectors")} inset="flush">
-          {agent.connectors.map((c) => (
-            <ItemListItem
-              key={c.id}
-              title={c.name}
-              code={c.slug}
-              marks={<Text tone="muted">{t(`connectorStatus.${c.status}`)}</Text>}
-            />
-          ))}
-        </ItemList>
+        <ItemList
+          label={t("sections.connectors")}
+          rows={agent.connectors.map((c) => connectorRow(c, t))}
+        />
       </ContentSection>
       {pending.length > 0 && (
-        <ContentSection title={t("sections.pending")}>
-          <ItemList label={t("sections.pending")} inset="flush">
-            {pending.map((c) => (
-              <ItemListItem key={c.key} title={c.label} />
-            ))}
-          </ItemList>
+        <ContentSection title={t("sections.pending")} count={pending.length}>
+          <ItemList
+            label={t("sections.pending")}
+            rows={pending.map((c) => ({
+              id: c.key,
+              mark: { text: c.label },
+              title: c.label,
+              code: "template" in c.source ? c.source.template : c.source.needs.protocol,
+            }))}
+          />
         </ContentSection>
       )}
       <ContentSection
         title={t("sections.subagents")}
         {...(subRows.length === 0 ? { empty: t("subagentsNone") } : {})}
       >
-        <KeyValue keyWidth="10ch" rows={subRows} />
+        <ItemList label={t("sections.subagents")} rows={subRows} />
       </ContentSection>
     </>
   );
+}
+
+type DetailT = ReturnType<typeof useTranslations<"adminItems.agents.detail">>;
+
+/**
+ * A connector's row: its icon (the initial without one), the name linking to its admin detail,
+ * the slug, and its state: active plain, disabled and needs-config in `warn` (never called then).
+ */
+function connectorRow(c: AdminAgentConnector, t: DetailT): ItemListRow {
+  const status =
+    c.status === "disabled"
+      ? { label: t("connectorStatus.disabled"), tone: "warn" as const }
+      : c.setup === "needs_config"
+        ? { label: t("connectorStatus.needsConfig"), tone: "warn" as const }
+        : { label: t("connectorStatus.active") };
+  return {
+    id: c.id,
+    mark: { text: c.name, image: c.icon },
+    title: c.name,
+    code: c.slug,
+    href: `/admin/connectors/${encodeURIComponent(c.id)}`,
+    status,
+  };
+}
+
+/**
+ * The sub-agents as rows: the general one with whether it is on, then each template (its name,
+ * the roster type as the id), inline one and other agent (linking to its admin detail), the kind
+ * at the right.
+ */
+function subagentRows(sub: AgentSubagents | undefined, t: DetailT): ItemListRow[] {
+  const general: ItemListRow[] =
+    sub?.general !== undefined
+      ? [
+          {
+            id: "general",
+            mark: { text: t("subagents.general") },
+            title: t("subagents.general"),
+            status: { label: sub.general ? t("subagents.on") : t("subagents.off") },
+          },
+        ]
+      : [];
+  return [
+    ...general,
+    ...(sub?.templates ?? []).map((type) => {
+      const name = type.slice(type.indexOf(":") + 1);
+      return {
+        id: `template:${type}`,
+        mark: { text: name },
+        title: name,
+        ...(name !== type ? { code: type } : {}),
+        status: { label: t("subagents.templates") },
+      };
+    }),
+    ...(sub?.inline ?? []).map((x) => ({
+      id: `inline:${x.name}`,
+      mark: { text: x.name },
+      title: x.name,
+      status: { label: t("subagents.inline") },
+    })),
+    ...(sub?.agents ?? []).map((x) => ({
+      id: `agent:${x.agentId}`,
+      mark: { text: x.as },
+      title: x.as,
+      href: `/admin/agents/${encodeURIComponent(x.agentId)}`,
+      status: { label: t("subagents.agents") },
+    })),
+  ];
 }
 
 const INSTRUCTION_PREVIEW_LINES = 6;

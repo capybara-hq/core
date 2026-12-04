@@ -7041,7 +7041,8 @@
         "connectorsNone": "No connectors to use",
         "connectorStatus": {
           "active": "Active",
-          "disabled": "Disabled"
+          "disabled": "Disabled",
+          "needsConfig": "Needs setup"
         }
       },
       "actions": {

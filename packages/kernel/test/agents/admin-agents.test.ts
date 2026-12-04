@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminAgents } from "../../src/agents/admin-agents.js";
 import { AgentsService } from "../../src/agents/agents.service.js";
 import { type AgentDefinition, AgentDefinitionSchema } from "../../src/agents/definition.js";
@@ -10,6 +10,7 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
+import { PluginIcons } from "../../src/extensions/plugin-icons.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
@@ -196,12 +197,18 @@ async function seedSkill(orgId: string, by: string, name: string, agentId?: stri
   return id;
 }
 
-/** A connector of `orgId` with `tools`; returns its id. */
-async function seedConnector(orgId: string, by: string, name: string, tools: string[]) {
+/** A connector of `orgId` with `tools` (no auth unless given); returns its id. */
+async function seedConnector(
+  orgId: string,
+  by: string,
+  name: string,
+  tools: string[],
+  auth: Record<string, unknown> = { type: "none" },
+) {
   const id = randomUUID();
   await sql`INSERT INTO capybara.connectors (id, org_id, slug, name, connector, endpoint, auth, created_by)
     VALUES (${id}, ${orgId}, ${name.toLowerCase()}, ${name}, 'mcp', '{}'::jsonb,
-      ${JSON.stringify({ type: "none" })}::jsonb, ${by})`.execute(raw);
+      ${JSON.stringify(auth)}::jsonb, ${by})`.execute(raw);
   if (tools.length > 0) {
     await db
       .insertInto("connector_tools")
@@ -388,10 +395,65 @@ describe("AdminAgents", () => {
     // the org's skills it turns off, counted (skills default-on spec §11)
     expect(d.skillsOff).toBe(1);
     expect(d.connectors).toEqual([
-      { id: empty, name: "Empty", slug: "empty", status: "disabled" },
-      { id: github, name: "GitHub", slug: "github", status: "active" },
+      { id: empty, name: "Empty", slug: "empty", status: "disabled", setup: "ready", icon: null },
+      { id: github, name: "GitHub", slug: "github", status: "active", setup: "ready", icon: null },
     ]);
     expect(JSON.stringify(d.connectors)).not.toContain("auth");
+  });
+
+  it("detail gives each connector its setup state and its icon on the admin routes", async () => {
+    const by = f.ownerA.id;
+    // an org credential that is not stored: needs_config, like the org's connector routes say
+    const wiki = await seedConnector(f.orgA, by, "Wiki", ["read"], {
+      type: "bearer",
+      ownership: "org",
+    });
+    const plain = await seedConnector(f.orgA, by, "Plain", ["read"]);
+    const id = (
+      await withOrgScope(f.orgA, () =>
+        agents.create(f.orgA, f.memberA.id, {
+          definition: def({ name: "Connected" }),
+          visibility: "org",
+        }),
+      )
+    ).agent.id;
+    const icons = k.app.get(PluginIcons);
+    const spy = vi
+      .spyOn(icons, "ofTemplatesOrItems")
+      .mockImplementation(async (refs) =>
+        refs.map((_, i) => (i === 0 ? "/api/v1/admin/icon-of-plain" : null)),
+      );
+    try {
+      const d = await asPlatform("Test a super-admin agent operation", () => admin.get(id));
+      expect(d.connectors).toEqual([
+        {
+          id: plain,
+          name: "Plain",
+          slug: "plain",
+          status: "active",
+          setup: "ready",
+          icon: "/api/v1/admin/icon-of-plain",
+        },
+        {
+          id: wiki,
+          name: "Wiki",
+          slug: "wiki",
+          status: "active",
+          setup: "needs_config",
+          icon: null,
+        },
+      ]);
+      // resolved for the super admin, from each connector's template and plugin, in list order
+      expect(spy).toHaveBeenCalledWith(
+        [
+          { templateId: null, itemId: null },
+          { templateId: null, itemId: null },
+        ],
+        { kind: "admin" },
+      );
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("get of a deleted agent is agent.not_found", async () => {
