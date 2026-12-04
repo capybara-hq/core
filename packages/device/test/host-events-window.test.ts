@@ -235,8 +235,19 @@ function gateway(
   };
 }
 
-/** Real I/O (the device reads kept events from disk) gets a turn while timers are fake. */
-const io = () => new Promise<void>((resolve) => setImmediate(resolve));
+const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+/** File system requests still running in this process (the device's reads, writes and closes). */
+const fsBusy = () =>
+  process.getActiveResourcesInfo().some((r) => r.startsWith("FSReq") || r === "CloseReq");
+/**
+ * Lets the device's real file I/O finish while timers are fake: returns once a turn of the event
+ * loop ends with no file system request running, so the fake clock never runs ahead of a read the
+ * device started (on a slow disk a fixed number of turns is not enough).
+ */
+async function io(): Promise<void> {
+  do await turn();
+  while (fsBusy());
+}
 
 /** With fake timers: handles frames until `done`, advancing the clock whenever none waits. */
 async function run(
@@ -492,8 +503,15 @@ it("frames the gateway drops beyond its cap are sent again later", async () => {
   await vi.waitFor(() => expect(g.queue).toHaveLength(IN_FLIGHT));
   // the old connection's ack lands now and is credited to the new copy (proving too much)
   await e.ack(late.name, late.seq);
-  await run(g, allAcked(dir, ...names));
+  // the provider has not moved: the next pass resends what the ack seemed to prove, and the
+  // gateway, already full, drops it
+  for (let i = 0; i < 10; i++) {
+    await io();
+    await vi.advanceTimersByTimeAsync(50);
+  }
+  await io();
   expect(g.dropped()).toBeGreaterThan(0);
+  await run(g, allAcked(dir, ...names));
   for (const name of names) {
     const firsts = [...new Set(seqsOf(g.sent, name))];
     expect(firsts).toEqual([...firsts].sort((a, b) => a - b));
