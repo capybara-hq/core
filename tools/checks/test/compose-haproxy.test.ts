@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   checkComposeHaproxy,
   checkComposeHaproxyRepo,
+  checkExtensionGuardImagePin,
   checkHaproxyImagePin,
 } from "../src/compose-haproxy.js";
 
@@ -30,6 +31,14 @@ describe("checkComposeHaproxy", () => {
   it("reports a missing inline block", () => {
     const f = checkComposeHaproxy(join(dir, "missing.yaml"), cfg);
     expect(f.map((x) => x.rule)).toEqual(["compose-haproxy-missing"]);
+  });
+
+  it("rejects a mutable extension guard tag and an optional digest suffix", () => {
+    expect(
+      checkExtensionGuardImagePin(join(dir, "mutable-extension-guard.yaml")).map(
+        ({ rule, line }) => [rule, line],
+      ),
+    ).toEqual([["compose-extension-guard-image-pin", 3]]);
   });
 
   it("requires both copies and pinned HAProxy images in the repository", () => {

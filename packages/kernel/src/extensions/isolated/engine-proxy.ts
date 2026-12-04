@@ -22,6 +22,7 @@ import {
   sandboxBind,
 } from "./engine-policy.js";
 
+const MAX_CONCURRENT_LAUNCHES = 2;
 const MAX_BODY = 16 * 1024;
 const MAX_RESPONSE = 256 * 1024;
 const ENGINE_TIMEOUT_MS = 10_000;
@@ -279,6 +280,10 @@ async function dispatch(
   ) {
     const name = path.slice(createPrefix.length);
     if (launching.has(name)) refuse();
+    if (launching.size >= MAX_CONCURRENT_LAUNCHES) {
+      res.writeHead(503, { Connection: "close" }).end();
+      return;
+    }
     launching.add(name);
     try {
       await launch(options, req, res, owner, name);

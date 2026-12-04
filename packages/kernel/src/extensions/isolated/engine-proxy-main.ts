@@ -3,13 +3,28 @@ import { createEngineProxy } from "./engine-proxy.js";
 
 const {
   EXTENSION_ENGINE_SOCKET: socket,
+  EXTENSION_ENGINE_SOCKET_GID: socketGroup,
   EXTENSION_RUNTIME_IMAGE_ID: image,
   EXTENSION_ENGINE_STATE_DIRECTORY: stateDirectory,
 } = process.env;
 
+const gid = Number(socketGroup);
+if (
+  !/^[1-9][0-9]*$/.test(socketGroup ?? "") ||
+  !Number.isSafeInteger(gid) ||
+  !process.getgroups?.().includes(gid) ||
+  process.getuid?.() === 0
+) {
+  throw new Error(
+    "The extension Engine guard requires a non-root identity and a non-zero socket group",
+  );
+}
+
+const engineSocket = socket ? await lstat(socket) : undefined;
 if (
   !socket ||
-  !(await lstat(socket)).isSocket() ||
+  !engineSocket?.isSocket() ||
+  engineSocket.gid !== gid ||
   !image ||
   !stateDirectory ||
   (await realpath(stateDirectory)) !== stateDirectory

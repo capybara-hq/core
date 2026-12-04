@@ -101,7 +101,13 @@ export function checkComposeHaproxy(
   return findings;
 }
 
-export function checkHaproxyImagePin(file: string, service: string): Finding[] {
+function checkImagePin(
+  file: string,
+  service: string,
+  pattern: RegExp,
+  rule: string,
+  message: string,
+): Finding[] {
   const text = readFileSync(file, "utf8");
   const lines = text.split("\n");
   const start = lines.indexOf(`  ${service}:`);
@@ -109,15 +115,35 @@ export function checkHaproxyImagePin(file: string, service: string): Finding[] {
   const end = following.findIndex((line) => /^(?: {2}\S|\S)/.test(line));
   const serviceLines = end < 0 ? following : following.slice(0, end);
   const image = serviceLines.findIndex((line) => /^ {4}image:/.test(line));
-  if (/^ {4}image: haproxy:[\w.-]+@sha256:[a-f0-9]{64}$/.test(serviceLines[image] ?? "")) return [];
+  if (pattern.test(serviceLines[image] ?? "")) return [];
   return [
     {
       file,
       line: image < 0 ? Math.max(1, start + 1) : start + image + 2,
-      rule: "compose-haproxy-image-pin",
-      message: `${service} must pin its HAProxy image by sha256 digest`,
+      rule,
+      message,
     },
   ];
+}
+
+export function checkHaproxyImagePin(file: string, service: string): Finding[] {
+  return checkImagePin(
+    file,
+    service,
+    /^ {4}image: haproxy:[\w.-]+@sha256:[a-f0-9]{64}$/,
+    "compose-haproxy-image-pin",
+    `${service} must pin its HAProxy image by sha256 digest`,
+  );
+}
+
+export function checkExtensionGuardImagePin(file: string): Finding[] {
+  return checkImagePin(
+    file,
+    "extension-engine-guard",
+    /^ {4}image: \$\{CAPYBARA_IMAGE_PREFIX-ghcr\.io\/capybara-hq\/\}capybara-extension-runtime:\$\{CAPYBARA_VERSION:\?[^}]+\}@sha256:\$\{CAPYBARA_EXTENSION_GUARD_DIGEST:\?[^}]+\}$/,
+    "compose-extension-guard-image-pin",
+    "The extension Engine guard must require a sha256 image digest",
+  );
 }
 
 export function checkComposeHaproxyRepo(root: string): Finding[] {
@@ -132,5 +158,6 @@ export function checkComposeHaproxyRepo(root: string): Finding[] {
       "extension-engine-proxy-haproxy",
     ),
     ...checkHaproxyImagePin(isolation, "extension-engine-proxy"),
+    ...checkExtensionGuardImagePin(isolation),
   ];
 }

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
   chmod,
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -9,6 +10,7 @@ import {
   realpath,
   rm,
   symlink,
+  truncate,
   writeFile,
 } from "node:fs/promises";
 import { createServer, request } from "node:http";
@@ -17,6 +19,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GenericContainer, TestContainers, Wait } from "testcontainers";
 import { expect, it } from "vitest";
+import { MAX_STAGED_ARCHIVE } from "../../kernel/src/extensions/isolated/engine-binds.js";
 import {
   ATTACH_QUERY,
   EXTENSION_ENGINE_OWNER_HEADER,
@@ -56,6 +59,9 @@ it("launches only sealed extension binds and refuses unrelated requests through 
     ["d".repeat(64), "capybara-api"],
     ["e".repeat(64), "capybara-device-probe"],
   ]);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let heldLaunches = 0;
   const daemon = createServer(async (req, res) => {
     const route = req.url ?? "";
     if (route === "/v1.44/info") {
@@ -70,6 +76,10 @@ it("launches only sealed extension binds and refuses unrelated requests through 
       await symlink(sentinel, stagedArchive);
       await symlink(sentinel, stageLane);
       res.writeHead(201).end(JSON.stringify({ Id: id }));
+    } else if (route.startsWith("/v1.44/containers/create?name=capybara-extension-")) {
+      if (++heldLaunches === 2) entered.resolve();
+      await release.promise;
+      res.writeHead(409).end();
     } else if (route.endsWith("/json") && route.includes("/containers/")) {
       const key = route.split("/")[3] ?? "";
       const matched = key === id || key === name;
@@ -169,9 +179,9 @@ it("launches only sealed extension binds and refuses unrelated requests through 
         transport.on("end", () => resolve(Buffer.concat(chunks).toString()));
         transport.on("connect", () => transport.write(payload));
       });
-    const upgrade = (path: string, secret = caller) =>
+    const upgrade = (path: string, secret = caller, protocol = "tcp") =>
       raw(
-        `POST ${path} HTTP/1.1\r\nHost: proxy\r\n${EXTENSION_ENGINE_OWNER_HEADER}: ${secret}\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: 0\r\n\r\n`,
+        `POST ${path} HTTP/1.1\r\nHost: proxy\r\n${EXTENSION_ENGINE_OWNER_HEADER}: ${secret}\r\nConnection: Upgrade\r\nUpgrade: ${protocol}\r\nContent-Length: 0\r\n\r\n`,
       );
     const create = `/containers/create?name=${name}`;
     const body = { digest, incarnation: nonce, postgresPort: "5432" };
@@ -232,7 +242,34 @@ it("launches only sealed extension binds and refuses unrelated requests through 
     await symlink(sentinel, stagedArchive);
     expect((await send(create, "POST", caller, JSON.stringify(body))).status).toBe(403);
     await rm(stagedArchive);
+    const refusedLaunch = async (changes: Partial<typeof body> = {}) =>
+      expect(
+        (await send(create, "POST", caller, JSON.stringify({ ...body, ...changes }))).status,
+      ).toBe(403);
+    const unsafeArchive = await packPackageTgz(
+      new Map([["../fixture-only", Buffer.from("probe")]]),
+    );
+    await writeFile(stagedArchive, unsafeArchive);
+    await refusedLaunch({ digest: createHash("sha256").update(unsafeArchive).digest("hex") });
+    await truncate(stagedArchive, MAX_STAGED_ARCHIVE + 1);
+    await refusedLaunch();
     await writeFile(stagedArchive, archive);
+    await refusedLaunch({ digest: "f".repeat(64) });
+    const archiveAlias = join(staging, "archive-link");
+    await link(stagedArchive, archiveAlias);
+    await refusedLaunch();
+    await rm(archiveAlias);
+    const laneAlias = join(staging, "lane-link");
+    await link(stageLane, laneAlias);
+    await refusedLaunch();
+    await rm(laneAlias);
+    const wrongLane = join(staging, `.pg-${nonce}.5433`);
+    await mkdir(wrongLane);
+    await refusedLaunch({ postgresPort: "5433" });
+    await rm(wrongLane, { recursive: true });
+    await writeFile(wrongLane, "not a socket");
+    await refusedLaunch({ postgresPort: "5433" });
+    await rm(wrongLane);
     expect(
       (await send(create, "POST", caller, JSON.stringify({ ...body, postgresPort: "5433" })))
         .status,
@@ -251,6 +288,9 @@ it("launches only sealed extension binds and refuses unrelated requests through 
     const path = `/containers/${id}/attach`;
     expect((await send(`${path}?${ATTACH_QUERY}`, "POST")).status).toBe(403);
     expect(await upgrade(`/v1.44${path}?${ATTACH_QUERY}`, other)).toMatch(/^HTTP\/1.1 403 /);
+    expect(await upgrade(`/v1.44${path}?${ATTACH_QUERY}`, caller, "other")).toMatch(
+      /^HTTP\/1.1 403 /,
+    );
     expect(await upgrade(`/v1.44${path}?stream=true`)).toMatch(/^HTTP\/1.1 403 /);
     expect(await upgrade("/v1.44/info")).toMatch(/^HTTP\/1.1 403 /);
     for (const foreignId of foreign.keys()) {
@@ -278,6 +318,8 @@ it("launches only sealed extension binds and refuses unrelated requests through 
     expect((await send(`/containers/${id}/wait?condition=not-running`, "POST")).status).toBe(403);
     expect((await send(`/containers/${id}?force=true&v=true`, "DELETE", other)).status).toBe(403);
     expect((await send(`/containers/${id}?v=true`, "DELETE", other)).status).toBe(403);
+    expect((await send(`/containers/${name}?force=true&v=true`, "DELETE", other)).status).toBe(403);
+    expect(await readFile(join(pkg?.Source ?? "", "index.js"), "utf8")).toBe("reviewed");
     state = "exited";
     const filters = new URLSearchParams({
       all: "true",
@@ -294,7 +336,25 @@ it("launches only sealed extension binds and refuses unrelated requests through 
     await expect(readFile(join(pkg?.Source ?? "", "index.js"))).rejects.toMatchObject({
       code: "ENOENT",
     });
+    const names = [2, 3, 4].map((digit) => `capybara-extension-${nonce.slice(0, -1)}${digit}`);
+    await Promise.all(names.map((pending) => writeFile(join(staging, `${pending}.tgz`), archive)));
+    const sendLaunch = (pending: string) =>
+      send(
+        `/containers/create?name=${pending}`,
+        "POST",
+        caller,
+        JSON.stringify({ digest, incarnation: nonce }),
+      );
+    const occupied = names.slice(0, 2).map(sendLaunch);
+    try {
+      await entered.promise;
+      expect((await sendLaunch(names[2] ?? "")).status).toBe(503);
+    } finally {
+      release.resolve();
+      await Promise.all(occupied);
+    }
   } finally {
+    release.resolve();
     await proxy?.stop();
     await Promise.all(
       [daemon, guard, gate].map(

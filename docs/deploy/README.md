@@ -834,19 +834,21 @@ With the operator's separate Engine access, pull the release image onto the dedi
 the reviewed manifest digest and inspect the local image ID for that Engine's architecture.
 Set `CAPYBARA_VERSION` to the release version and `CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID` to that
 local `sha256:…` image ID. Set `CAPYBARA_EXTENSION_GUARD_DIGEST` to the reviewed image index
-digest with a leading `@` to pin the guard image too.
+digest as 64 lower-case hex characters. Compose requires this value and adds the literal
+`@sha256:` prefix.
 
 Add the release's `compose.extension-isolation.yaml` to the production Compose files and use
 the `extension-isolation` profile. Only the guard mounts the dedicated Engine Unix socket.
 Set `CAPYBARA_EXTENSION_ENGINE_SOCKET` and `CAPYBARA_EXTENSION_ENGINE_SOCKET_GID` to its host
-path and numeric group. Start the `extension-engine-proxy` service. The proxy publishes no host
+path and non-zero numeric group. The guard requires the group to match the socket. Start the `extension-engine-proxy` service. The proxy publishes no host
 port. The device sandbox proxy remains a separate service on its own network.
 
 Set `CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY` to a short, canonical, guard-owned host
 directory, with `stage` and `binds` on a single filesystem. Provision the parent and `binds`
-as guard-owned mode 0755. Provision `stage` as guard-owned, group 10001 and mode 0770. Mount
-only `stage` into the kernel roles at its host path. Verify the effective IDs and group
-access under the Docker daemon's namespace mapping. The dedicated daemon must traverse the
+as guard-owned mode 0755. The guard runs as UID and GID 10002. Provision `stage` as guard-owned,
+group 10001 and mode 0770. The overlay mounts only `stage` into the kernel roles at its host
+path. Use a dedicated filesystem or disk quota for the state directory. Verify the effective
+IDs and group access under the Docker daemon's namespace mapping. The dedicated daemon must traverse the
 bind directories. Keep all ancestor directories immutable to the kernel identity.
 
 Set these fields on the serving roles through the deployment override.
@@ -884,9 +886,11 @@ The HAProxy frontend admits the versioned HTTP methods and paths below. The guar
 parameters, constructs the fixed sandbox create request and verifies Engine ownership before
 container operations. The guard validates the stage archive digest, unpacks it into its own
 filesystem subtree and atomically publishes the digest directory. It moves the named PostgreSQL
-socket into a private lane directory and takes ownership of that inode. Socket connect permissions
-remain usable by the mapped workload. The kernel cannot replace entries in the bind directories.
-The guard rechecks type, ownership and canonical paths before create and immediately before start. The supervisor keeps a private process capability. Its digest lives in
+socket into a private lane directory. The socket retains its owner and connect permissions.
+The guard owns the directory entry, so the kernel cannot replace the bind source.
+The guard rechecks type, ownership and canonical paths before create and immediately before start. It admits at most two
+concurrent launches and limits each archive to 64 MiB compressed and 96 MiB unpacked. A saturated
+guard returns an unavailable response while existing containers can still attach and stop. The supervisor keeps a private process capability. Its digest lives in
 the container labels so a guard restart preserves ownership checks. The Engine socket is local
 to the guard, and the dedicated Engine runs extension workloads only.
 

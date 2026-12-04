@@ -6,7 +6,7 @@ import { basename, isAbsolute, join } from "node:path";
 import { type Duplex, PassThrough, type Readable, type Writable } from "node:stream";
 import { HOST_PROVIDED_PACKAGES } from "@capybara-hq/plugin-sdk";
 import { packPackageTgz } from "../../packages/tgz.js";
-import { MAX_STAGED_ARCHIVE } from "./engine-binds.js";
+import { MAX_STAGED_ARCHIVE, MAX_STAGED_UNPACKED } from "./engine-binds.js";
 
 import {
   ATTACH_QUERY,
@@ -306,7 +306,7 @@ async function stagePackage(root: string, destination: string) {
         else if (entry.isFile()) {
           const data = await readFile(join(root, path));
           size += data.length;
-          if (size > MAX_STAGED_ARCHIVE) throw new Error("package too large");
+          if (size > MAX_STAGED_UNPACKED) throw new Error("package too large");
           files.set(path, data);
         } else if (!(entry.isSymbolicLink() && trustedLinks.has(path))) {
           throw new Error("special package file");
@@ -314,6 +314,7 @@ async function stagePackage(root: string, destination: string) {
       }
     }
     const archive = await packPackageTgz(files);
+    if (archive.byteLength > MAX_STAGED_ARCHIVE) throw new Error("package too large");
     await writeFile(destination, archive, { flag: "wx", mode: 0o640 });
     return createHash("sha256").update(archive).digest("hex");
   } catch {

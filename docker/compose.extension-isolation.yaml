@@ -2,10 +2,18 @@
 services:
   api:
     networks: [extension-engine]
+    volumes: &extension-engine-stage
+      - type: bind
+        source: ${CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY:?Set the dedicated Engine state directory}/stage
+        target: ${CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY}/stage
+        bind:
+          create_host_path: false
   worker:
     networks: [extension-engine]
+    volumes: *extension-engine-stage
   gateway:
     networks: [extension-engine]
+    volumes: *extension-engine-stage
   extension-engine-proxy:
     profiles: ["extension-isolation"]
     image: haproxy:3.2-alpine@sha256:254e6370f01cd654e0744edf607c67f33777c1b6a9dc0d4b28bcba7171460122
@@ -29,20 +37,19 @@ services:
 
   extension-engine-guard:
     profiles: ["extension-isolation"]
-    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-extension-runtime:${CAPYBARA_VERSION:? Set the approved release version}${CAPYBARA_EXTENSION_GUARD_DIGEST:-}
+    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-extension-runtime:${CAPYBARA_VERSION:? Set the approved release version}@sha256:${CAPYBARA_EXTENSION_GUARD_DIGEST:?Set the verified runtime index SHA-256 hex digest}
     entrypoint: ["node", "/app/dist/extensions/isolated/engine-proxy-main.js"]
-    user: "0:65534"
+    user: "10002:10002"
     restart: unless-stopped
     read_only: true
     cap_drop: ["ALL"]
-    # Move a staged Unix socket and take ownership once it is inside the protected bind vault.
-    cap_add: ["CHOWN"]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 1g
     pids_limit: 32
     group_add: ["10001", "${CAPYBARA_EXTENSION_ENGINE_SOCKET_GID:?Set the dedicated Engine socket group}"]
     environment:
       EXTENSION_ENGINE_SOCKET: /run/extension-engine/engine.sock
+      EXTENSION_ENGINE_SOCKET_GID: ${CAPYBARA_EXTENSION_ENGINE_SOCKET_GID:?Set the dedicated Engine socket group}
       EXTENSION_RUNTIME_IMAGE_ID: ${CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID:?Set the preloaded immutable runtime image ID}
       EXTENSION_ENGINE_STATE_DIRECTORY: ${CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY:?Set the dedicated Engine state directory}
     volumes:

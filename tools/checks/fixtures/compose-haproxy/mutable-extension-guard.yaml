@@ -1,0 +1,3 @@
+services:
+  extension-engine-guard:
+    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-extension-runtime:${CAPYBARA_VERSION:?Set a release version}${CAPYBARA_EXTENSION_GUARD_DIGEST:-}
