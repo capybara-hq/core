@@ -23,6 +23,7 @@ import {
 } from "@capybara-hq/testing";
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
+import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { CHANNEL_CHANGED_TOPIC } from "../../src/channels/connections.service.js";
 import { CHANNEL_QUEUE_NAME } from "../../src/channels/outbound.js";
@@ -1033,5 +1034,103 @@ describe("ChannelWebhooks.handle", () => {
     webhooks.invalidateAll();
     await call();
     expect(runtimeCalls()).toBe(3);
+  });
+});
+
+describe("the platform's channel connection summary and provides (multi-capability pages §3)", () => {
+  let root: Req;
+  type Summary = {
+    connections: number;
+    orgs: number;
+    failing: { orgId: string; orgName: string; connectionId: string; name: string }[];
+  };
+  const summary = async (name: string): Promise<Summary> => {
+    const res = await root({
+      method: "GET",
+      url: `/api/v1/admin/extensions/${name}/channel-connections/summary`,
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json() as Summary;
+  };
+
+  beforeAll(async () => {
+    const r = await accountsFor(kernelDb(raw)).createLocal({
+      login: "root",
+      password: PW,
+      displayName: "Root",
+    });
+    await sql`update capybara.accounts set is_super_admin = true where id = ${r.id}`.execute(raw);
+    root = await session(k, "root");
+  });
+
+  /** An org agent to bind seeded connections to. */
+  async function seedAgent(org: string): Promise<string> {
+    const id = randomUUID();
+    await sql`INSERT INTO capybara.agents (id, org_id, owner_account_id, visibility, current_version)
+      VALUES (${id}, ${org}, ${ownerId}, 'org', 1)`.execute(raw);
+    await sql`INSERT INTO capybara.agent_versions (agent_id, version, definition, created_by)
+      VALUES (${id}, 1, ${JSON.stringify({ name: "Bot" })}::jsonb, ${ownerId})`.execute(raw);
+    return id;
+  }
+
+  /** A fake-im connection row, never `active` (no replica connects it). */
+  async function seedConnection(
+    org: string,
+    agent: string,
+    name: string,
+    status: "disabled" | "error",
+    lastError: string | null = null,
+    deleted = false,
+  ): Promise<string> {
+    const id = randomUUID();
+    await sql`INSERT INTO capybara.channel_connections
+        (id, org_id, plugin, name, agent_id, config, status, last_error, deleted_at)
+      VALUES (${id}, ${org}, 'fake-im', ${name}, ${agent}, '{}'::jsonb, ${status}, ${lastError},
+        ${deleted ? new Date() : null})`.execute(raw);
+    return id;
+  }
+
+  it("counts connections across orgs and lists the failing ones", async () => {
+    const before = await summary("fake-im");
+    const orgA = await createOrgWithProviders(k, owner, "Summary A");
+    const orgB = await createOrgWithProviders(k, owner, "Summary B");
+    const agentA = await seedAgent(orgA);
+    const agentB = await seedAgent(orgB);
+    await seedConnection(orgA, agentA, "a1", "disabled");
+    const failing = await seedConnection(orgA, agentA, "a2", "error", "invalid_auth");
+    await seedConnection(orgB, agentB, "b1", "disabled");
+    // a deleted connection counts nowhere
+    await seedConnection(orgB, agentB, "b-gone", "error", "gone", true);
+    const after = await summary("fake-im");
+    expect(after.connections).toBe(before.connections + 3);
+    expect(after.orgs).toBe(before.orgs + 2);
+    expect(after.failing.filter((f) => f.orgId === orgA || f.orgId === orgB)).toEqual([
+      {
+        orgId: orgA,
+        orgName: "Summary A",
+        connectionId: failing,
+        name: "a2",
+        lastError: "invalid_auth",
+      },
+    ]);
+  });
+
+  it("an extension without connections gives zeros; an org admin gets 403", async () => {
+    expect(await summary("model-fake")).toEqual({ connections: 0, orgs: 0, failing: [] });
+    const denied = await owner({
+      method: "GET",
+      url: "/api/v1/admin/extensions/fake-im/channel-connections/summary",
+    });
+    expect(denied.statusCode, denied.body).toBe(403);
+  });
+
+  it("the admin extension view lists provides in manifest order", async () => {
+    const res = await root({ method: "GET", url: "/api/v1/admin/extensions/fake-im" });
+    expect(res.statusCode, res.body).toBe(200);
+    // declared order, not sorted (sorted would put directory@1 before identity-source@1)
+    expect(res.json().provides).toEqual(["channel@1", "identity-source@1", "directory@1"]);
+    const list = await root({ method: "GET", url: "/api/v1/admin/extensions" });
+    const all = (list.json() as { extensions: { name: string; provides: string[] }[] }).extensions;
+    expect(all.find((e) => e.name === "model-fake")?.provides).toEqual(["model-provider@2"]);
   });
 });

@@ -1457,3 +1457,149 @@ describe("directory sync state (multi-capability extension pages spec §3)", () 
     expect(await stateOf(orgId, "dir-mini", now)).toMatchObject({ running: false });
   });
 });
+
+describe("directory sync state routes (multi-capability extension pages spec §3)", () => {
+  let memberReq: Req;
+  let rootReq: Req;
+  let memberId: string;
+
+  beforeAll(async () => {
+    memberId = (await accounts.createLocal({ login: "dsr-member", password: PW, displayName: "M" }))
+      .id;
+    const root = await accounts.createLocal({ login: "dsr-root", password: PW, displayName: "R" });
+    await sql`update capybara.accounts set is_super_admin = true where id = ${root.id}`.execute(
+      raw,
+    );
+    memberReq = await session(k, "dsr-member");
+    rootReq = await session(k, "dsr-root");
+  });
+
+  /** A new org named `name` with dir-mini enabled; `copy` saves the org's own directory URL. */
+  async function orgWithDirectory(name: string, copy: boolean): Promise<string> {
+    const orgId = await createOrgWithProviders(k, ownerReq, name);
+    const res = await ownerReq({
+      method: "PUT",
+      url: `/api/v1/orgs/${orgId}/extensions/dir-mini`,
+      payload: { enabled: true },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    if (copy) await setDirectoryUrl(orgId, "dir-mini", fd.book(`routes-${name}`).url);
+    return orgId;
+  }
+
+  /** Seeds the state row of (org, dir-mini) as an admin. */
+  async function seedState(orgId: string, outcome: string, error: string | null = null) {
+    await sql`insert into capybara.directory_sync_state
+        (org_id, plugin, last_started_at, last_finished_at, last_trigger, last_outcome, last_counts,
+         last_error_code, last_error, consecutive_failures)
+      values (${orgId}, 'dir-mini', now(), now(), 'schedule', ${outcome},
+        ${JSON.stringify({ added: 1, removed: 0, failed: 0, total: 1, skippedLastOwner: 0 })}::jsonb,
+        ${outcome === "failed" ? "list_failed" : outcome === "partial" ? "member_failures" : null},
+        ${error}, ${outcome === "failed" ? 1 : 0})`.execute(raw);
+  }
+
+  it("org admin reads the org's state; null before the first run", async () => {
+    const orgId = await orgWithDirectory("Dir http A", true);
+    const url = `/api/v1/orgs/${orgId}/extensions/dir-mini/directory`;
+    const before = await ownerReq({ method: "GET", url });
+    expect(before.statusCode, before.body).toBe(200);
+    expect(before.json()).toEqual({ state: null });
+    await seedState(orgId, "failed", "directory returned 500");
+    const res = await ownerReq({ method: "GET", url });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toMatchObject({
+      orgId,
+      plugin: "dir-mini",
+      running: false,
+      runningSince: null,
+      lastTrigger: "schedule",
+      lastOutcome: "failed",
+      lastErrorCode: "list_failed",
+      lastError: "directory returned 500",
+      consecutiveFailures: 1,
+      people: 0,
+    });
+  });
+
+  it("member gets 403", async () => {
+    const orgId = await orgWithDirectory("Dir http member", true);
+    await sql`insert into capybara.memberships (org_id, account_id, role)
+      values (${orgId}, ${memberId}, 'member')`.execute(raw);
+    const res = await memberReq({
+      method: "GET",
+      url: `/api/v1/orgs/${orgId}/extensions/dir-mini/directory`,
+    });
+    expect(res.statusCode, res.body).toBe(403);
+  });
+
+  it("super admin lists orgs with the attention filter; config kind own when the org saved a copy", async () => {
+    const synced = await orgWithDirectory("Dir list 1 synced", true);
+    const failed = await orgWithDirectory("Dir list 2 failed", true);
+    const partial = await orgWithDirectory("Dir list 3 partial", false);
+    await seedState(synced, "synced");
+    await seedState(failed, "failed", "boom");
+    await seedState(partial, "partial");
+    const ours = (items: Record<string, unknown>[]) =>
+      items.filter((r) => [synced, failed, partial].includes(r.orgId as string));
+    const all = await rootReq({
+      method: "GET",
+      url: "/api/v1/admin/extensions/dir-mini/directory/orgs",
+    });
+    expect(all.statusCode, all.body).toBe(200);
+    const rows = ours((all.json() as { items: Record<string, unknown>[] }).items);
+    expect(rows.map((r) => r.orgId)).toEqual([synced, failed, partial]);
+
+    const attention = await rootReq({
+      method: "GET",
+      url: "/api/v1/admin/extensions/dir-mini/directory/orgs?attention=1",
+    });
+    expect(attention.statusCode, attention.body).toBe(200);
+    const body = attention.json() as { items: Record<string, unknown>[]; next: string | null };
+    const flagged = ours(body.items);
+    expect(flagged).toHaveLength(2);
+    expect(flagged[0]).toMatchObject({
+      orgId: failed,
+      orgName: "Dir list 2 failed",
+      config: { kind: "own", since: expect.any(String) },
+      people: 0,
+      lastOutcome: "failed",
+      lastErrorCode: "list_failed",
+      lastError: "boom",
+    });
+    expect(flagged[1]).toMatchObject({
+      orgId: partial,
+      config: { kind: "platform" },
+      lastOutcome: "partial",
+      lastErrorCode: "member_failures",
+    });
+    // every flagged row of the whole list needs attention
+    expect(body.items.every((r) => r.lastOutcome !== "synced" && r.lastOutcome !== null)).toBe(
+      true,
+    );
+  });
+
+  it("pages by cursor (org name, id) and refuses a malformed one", async () => {
+    const states = k.app.get(DirectorySyncStates);
+    const all = await states.listForPlugin("dir-mini");
+    const walked: string[] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await states.listForPlugin("dir-mini", { cursor, limit: 2 });
+      walked.push(...page.items.map((r) => r.orgId));
+      if (page.next === null) break;
+      cursor = page.next;
+    }
+    expect(walked.length).toBeGreaterThan(2);
+    expect(walked).toEqual(all.items.map((r) => r.orgId));
+    const bad = await rootReq({
+      method: "GET",
+      url: "/api/v1/admin/extensions/dir-mini/directory/orgs?cursor=nope",
+    });
+    expect(bad.statusCode, bad.body).toBe(400);
+    const denied = await ownerReq({
+      method: "GET",
+      url: "/api/v1/admin/extensions/dir-mini/directory/orgs",
+    });
+    expect(denied.statusCode, denied.body).toBe(403);
+  });
+});

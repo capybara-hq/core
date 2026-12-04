@@ -1,4 +1,4 @@
-import { defineExtension, secret } from "@capybara-hq/plugin-sdk";
+import { type Directory, defineExtension, secret } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import { makeFakeImDirectory } from "../../../../../testing/fixtures/extensions/fake-im/src/index.js";
 
@@ -23,7 +23,7 @@ export default defineExtension({
   },
   setup(ctx) {
     const directory = makeFakeImDirectory(ctx);
-    ctx.provide("directory@1", {
+    const wrapped: Directory = {
       ...directory,
       async listMembers(input) {
         try {
@@ -34,6 +34,7 @@ export default defineExtension({
           throw new Error(`invalid_auth for ${token}: ${(err as Error).message}`);
         }
       },
-    });
+    };
+    ctx.provide("directory@1", wrapped);
   },
 });
