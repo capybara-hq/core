@@ -1,5 +1,30 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.171
+
+### Patch Changes
+
+- 543c4f0: Fix the web build after the account invalidation stream and the per-account SSE cap landed together: import `onForeground` from its new module.
+- 0965d02: The kernel's writers now publish account invalidation hints after their commit (a rollback
+  publishes nothing): catalog requests (`requests` to the requester, the followers and the org's
+  admins; a request the super admin decides also `platform-inbox`), tool approvals, personal inbox
+  items, automation offers, org notices and their dismissal, and skill change requests (`inbox`),
+  the org's extension, model and connector switches, catalog intent changes and settled plugin
+  effects (`capabilities` to the org's members), and platform notices and their dismissal
+  (`platform-inbox` to the super admins). Open `me/stream` connections refetch on them. The
+  Redis-free CLI contexts publish nothing (no bus).
+- 3eb9e9e: Cap each account's org UI, platform UI and conversation SSE streams independently per replica.
+  The oldest stream receives a superseded close when a new stream exceeds its family's runtime
+  limit. Web clients wait for the page to return to view before reopening a superseded stream.
+- 94145a3: Refuse migration 0219 before applying pending SQL when conversation events need the rc.159 worker backfill.
+- 2055338: The web app refreshes the inbox, requests and capability pickers from the account invalidation
+  stream (one stream per browser per org, shared between tabs through Web Locks and a
+  BroadcastChannel), and pauses the 30 s inbox polls while it is connected.
+- Updated dependencies [0965d02]
+- Updated dependencies [3eb9e9e]
+- Updated dependencies [94145a3]
+  - @capybara-hq/kernel@0.1.0-rc.143
+
 ## 0.1.0-rc.170
 
 ### Patch Changes
