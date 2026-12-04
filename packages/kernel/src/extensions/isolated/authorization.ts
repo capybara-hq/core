@@ -50,7 +50,7 @@ export interface IsolatedInvocationGrant {
   signal: AbortSignal;
   release(): void;
   /** Whether this admission checked the grant against PostgreSQL (a cold grant, for metrics). */
-  checked: boolean;
+  checked?: boolean;
 }
 
 export interface IsolatedRevocation {
