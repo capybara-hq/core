@@ -26,10 +26,10 @@ export const InvitationIdParams = z.object({ id: z.string().min(1).max(100) });
  * memberships are edited in place) and a search.
  */
 export const MemberListQuery = z.object({
+  // empty or blank: no search
   q: z
     .string()
     .trim()
-    .min(1)
     .max(200)
     .optional()
     .describe("Only members whose display name or email contains this (case-insensitive)."),

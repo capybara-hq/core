@@ -4,9 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import type { Me } from "../src/lib/session";
-import { bodyOf, json, kernelPage, lastStubRoutes, noContent, stubApi } from "./support/api";
+import {
+  bodyOf,
+  json,
+  kernelPage,
+  lastStubRoutes,
+  memberDirectory,
+  noContent,
+  stubApi,
+} from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
-import { personAvatarSrc, personInitial } from "./support/person";
+import { personAvatarSrc } from "./support/person";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { pickOption } from "./support/select";
@@ -130,8 +138,8 @@ const TOOLS = [
 const common = {
   [`GET ${ORG}/agents`]: ok({ agents: [AGENT] }),
   [`GET ${ORG}/models?kind=chat`]: ok(MODELS),
-  [`GET ${ORG}/members`]: ok(
-    kernelPage([
+  [`GET ${ORG}/members/directory`]: ok(
+    memberDirectory([
       {
         account: { id: "a1", displayName: "Grant", email: null, avatarUrl: null },
         role: "owner",

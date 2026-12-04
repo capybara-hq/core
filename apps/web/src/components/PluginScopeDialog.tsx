@@ -16,7 +16,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AdminOrg } from "../lib/admin";
+import type { AdminOrgRef } from "../lib/admin";
 import { ApiClientError } from "../lib/api";
 import {
   type CatalogItem,
@@ -42,7 +42,7 @@ import { FormError } from "./form-error";
 import { useAdminThemeName, useThemeImpactGroup } from "./ThemeImpact";
 
 /** The deployment's orgs for the scope pickers (a section: empty while it loads or failed). */
-function useOrgs(): AdminOrg[] {
+function useOrgs(): AdminOrgRef[] {
   const oq = adminOrgsQuery();
   return useQuery({ ...oq, retryOnMount: retryOnMountOf(oq.queryKey) }).data?.orgs ?? [];
 }
@@ -136,7 +136,7 @@ function OrgChecks({
   disabled,
   owner,
 }: {
-  all: AdminOrg[];
+  all: AdminOrgRef[];
   orgs: string[];
   onOrgs(next: string[]): void;
   disabled?: boolean;

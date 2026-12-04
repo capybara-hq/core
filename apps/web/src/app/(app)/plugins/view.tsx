@@ -43,6 +43,7 @@ import {
   ownedBy,
   requestMarketplaceEntry,
 } from "../../../lib/catalog";
+import { useClientPaging } from "../../../lib/client-paging";
 import { matchesSearch } from "../../../lib/extension-capabilities";
 import { listedInOrg, type OrgExtension } from "../../../lib/extensions";
 import { useHashItem } from "../../../lib/hash-item";
@@ -276,6 +277,8 @@ function PluginList({
     .map((i, at) => ({ i, at, rank: status(i).rank === 0 ? 0 : 1 }))
     .sort((a, b) => a.rank - b.rank || a.at - b.at)
     .map((r) => r.i);
+  // loads whole and pages on the client; a search goes back to page 1
+  const paged = useClientPaging(shown, { resetKey: query });
   const columns: Column<OrgCatalogItem>[] = [
     {
       key: "package",
@@ -319,7 +322,8 @@ function PluginList({
         <DataTable<OrgCatalogItem>
           label={t("title")}
           columns={columns}
-          rows={shown}
+          rows={paged.rows}
+          paging={paged.paging}
           rowKey={(i) => i.id}
           rowLabel={(i) => displayNameOf(i, locale)}
           rowHeight="roomy"
@@ -347,6 +351,9 @@ function PluginList({
   );
 }
 
+/** The address prefix of the deployment extensions table (`extensionsPage`, `extensionsSize`). */
+const DEPLOYMENT_PREFIX = "extensions";
+
 /**
  * Deployment extensions (a subordinate block: its heading and one DataTable): the extensions
  * without a single canonical plugin, with where they come from and their state; a locked one says
@@ -367,6 +374,8 @@ function DeploymentExtensions({
   const availabilityOf = useExtensionAvailability();
   const { rows } = useOrgExtensionActions({ orgId, canEdit: true, extensions, onOpen: () => {} });
   const shown = rows.filter((r) => matchesSearch(search, r.label, r.ext.plugin));
+  // its own address names beside the plugin table's
+  const paged = useClientPaging(shown, { prefix: DEPLOYMENT_PREFIX, resetKey: search });
   if (shown.length === 0) return null;
   const columns: Column<OrgExtensionRow>[] = [
     {
@@ -407,7 +416,8 @@ function DeploymentExtensions({
       <DataTable<OrgExtensionRow>
         label={t("deployment.title")}
         columns={columns}
-        rows={shown}
+        rows={paged.rows}
+        paging={paged.paging}
         rowKey={(r) => r.ext.plugin}
         rowLabel={(r) => r.label}
         rowHeight="roomy"

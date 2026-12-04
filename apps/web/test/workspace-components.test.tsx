@@ -394,7 +394,7 @@ describe("/agents?tab=templates: the 模板 tab (rulings P4-14, P4-16)", () => {
   /** Platform `reviewer` (on), `writer` (off, offered), the org's own `sales` (no plugin). */
   const routes = (): Routes => ({
     [`GET ${ORG}/agents`]: () => json(200, { agents: [] }),
-    [`GET ${ORG}/members`]: () => json(200, { members: [] }),
+    [`GET ${ORG}/members/directory`]: () => json(200, { members: [] }),
     [`GET ${ORG}/agent-templates`]: () =>
       json(200, {
         templates: [

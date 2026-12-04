@@ -44,19 +44,21 @@ export const DeploymentSettingsBody = DEPLOYMENT_SETTINGS_PATCH.refine(
 
 export const PurposeParams = z.object({ purpose: z.string().min(1).max(100) });
 
-/** `:orgId` of an admin route: any org, the super admin need not be a member. */
-/** `GET /api/v1/admin/orgs`: page numbers without a snapshot (spec §2.3) and a search. */
+/**
+ * `GET /api/v1/admin/orgs`: page numbers without a snapshot (spec §2.3) and a search (empty or
+ * blank: no search).
+ */
 export const AdminOrgListQuery = z.object({
   q: z
     .string()
     .trim()
-    .min(1)
     .max(200)
     .optional()
     .describe("Only orgs whose name or slug contains this (case-insensitive)."),
   ...PageQueryFields,
 });
 
+/** `:orgId` of an admin route: any org, the super admin need not be a member. */
 export const AdminOrgParams = z.object({ orgId: z.string().min(1).max(100) });
 
 export const ADMIN_ROUTES: readonly RouteSchemas[] = [

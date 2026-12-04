@@ -1301,6 +1301,12 @@ describe("超级管理员端点", () => {
     ]);
     const pct = (await req({ method: "GET", url: "/api/v1/admin/orgs?q=%25" })).json() as Page;
     expect(pct.total).toBe(0);
+    // an empty or blank search is no search
+    for (const q of ["q=", "q=%20%20"]) {
+      const res = await req({ method: "GET", url: `/api/v1/admin/orgs?${q}` });
+      expect(res.statusCode, q).toBe(200);
+      expect((res.json() as Page).total, q).toBe(21);
+    }
     for (const q of ["size=10", "page=0", "page=501"]) {
       const bad = await req({ method: "GET", url: `/api/v1/admin/orgs?${q}` });
       expect(bad.statusCode, q).toBe(400);
@@ -1315,6 +1321,27 @@ describe("超级管理员端点", () => {
     ).json() as Page;
     expect(capped).toMatchObject({ total: 10_000, totalCapped: true });
     expect(capped.items).toHaveLength(100);
+  });
+
+  it("GET /admin/orgs/directory gives every live org at once, compact, oldest first", async () => {
+    // 120 orgs (more than one page of the largest size), one created per minute; one deleted
+    await sql`INSERT INTO capybara.orgs (id, name, slug, created_at)
+      SELECT 'org-' || lpad(i::text, 3, '0'), 'Org ' || i, 'o-' || i, now() + i * interval '1 minute'
+      FROM generate_series(1, 121) i`.execute(raw);
+    await sql`UPDATE capybara.orgs SET deleted_at = now() WHERE id = 'org-121'`.execute(raw);
+    const url = "/api/v1/admin/orgs/directory";
+    const res = await (await session("admin"))({ method: "GET", url });
+    expect(res.statusCode, res.body).toBe(200);
+    const body = res.json() as { orgs: Record<string, unknown>[] };
+    expect(Object.keys(body)).toEqual(["orgs"]);
+    expect(body.orgs).toHaveLength(120);
+    expect(body.orgs[0]).toEqual({ id: "org-001", slug: "o-1", name: "Org 1" });
+    expect(body.orgs.map((o) => o.id)).toEqual(
+      Array.from({ length: 120 }, (_, i) => `org-${String(i + 1).padStart(3, "0")}`),
+    );
+    // super admins only, as GET /admin/orgs
+    const refused = await (await session("user"))({ method: "GET", url });
+    expect(refused.statusCode).toBe(403);
   });
 });
 

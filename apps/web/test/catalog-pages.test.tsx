@@ -47,7 +47,7 @@ const ADMIN_DEFAULTS: Routes = {
   "GET /api/v1/admin/components?kind=skill": () => json(200, { components: [] }),
   "GET /api/v1/admin/components?kind=connector_template": () => json(200, { components: [] }),
   "GET /api/v1/admin/components?kind=agent_template": () => json(200, { components: [] }),
-  "GET /api/v1/admin/orgs": () => json(200, kernelPage([])),
+  "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: [] }),
   // The deployment's extensions: each plugin's extension state and the Deployment extensions
   "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
   "GET /api/v1/admin/catalog/items": () => json(200, { items: [], nextOffset: null }),
@@ -307,6 +307,26 @@ describe("/plugins: the org admin's table of plugins", () => {
     // only the one switch of the builtin row: the actions live on the detail
     expect(within(table).getAllByRole("switch")).toHaveLength(1);
     expect(within(table).queryByRole("button", { name: p.action.enable })).toBeNull();
+  });
+
+  it("the table loads whole and pages on the client: 20 rows, Next shows the rest and writes the page", async () => {
+    resetNavigation("/plugins");
+    const items = Array.from({ length: 25 }, (_, i) =>
+      orgItem({ id: `p${i + 1}`, name: `plugin-${String(i + 1).padStart(2, "0")}` }),
+    );
+    const calls = stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items }) });
+    await renderPlugins();
+    const table = await screen.findByRole("table", { name: en.plugins.title });
+    expect(within(table).getByText("plugin-20")).toBeTruthy();
+    expect(within(table).queryByText("plugin-21")).toBeNull();
+    const reads = calls.length;
+    await userEvent.setup().click(screen.getByRole("button", { name: /next/i }));
+    expect(await within(table).findByText("plugin-25")).toBeTruthy();
+    expect(within(table).queryByText("plugin-01")).toBeNull();
+    expect(window.location.search).toBe("?page=2");
+    // no read: the rows were all there
+    expect(calls.length).toBe(reads);
+    window.history.replaceState(null, "", "/");
   });
 
   it("a row opens the plugin's detail", async () => {
@@ -1799,11 +1819,8 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
   /** The routes of an installed plugin's staged 2.0.0 (`st7`). */
   const updateRoutes = (over: Routes = {}): Routes => ({
     "GET /api/v1/admin/catalog/items": () => json(200, { items: [INSTALLED], nextOffset: null }),
-    "GET /api/v1/admin/orgs": () =>
-      json(
-        200,
-        kernelPage([{ id: "o1", slug: "acme", name: "Acme", createdAt: "", memberCount: 1 }]),
-      ),
+    "GET /api/v1/admin/orgs/directory": () =>
+      json(200, { orgs: [{ id: "o1", slug: "acme", name: "Acme" }] }),
     "GET /api/v1/admin/components?kind=theme": () => json(200, { components: [] }),
     "GET /api/v1/admin/catalog/imports/st7": () => json(200, { stagingId: "st7", review: REVIEW2 }),
     "GET /api/v1/admin/catalog/imports/st7/update-preview": () => json(200, UPDATE_PREVIEW()),
@@ -5729,7 +5746,37 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     "GET /api/v1/admin/catalog/requests": () => json(200, { requests: [REQUEST] }),
     "GET /api/v1/admin/marketplaces": () => json(200, SOURCES),
     "GET /api/v1/admin/orgs": () => json(200, ORGS),
+    "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: ORGS.items }),
   };
+
+  it("list: the table loads whole and pages on the client; a search goes back to page 1", async () => {
+    resetNavigation("/admin/plugins");
+    const items = Array.from({ length: 25 }, (_, i) =>
+      item({
+        id: `00000000-0000-4000-8000-0000000000${String(i + 10)}`,
+        name: `plugin-${String(i + 1).padStart(2, "0")}`,
+        newerInMarketplace: false,
+      }),
+    );
+    stubApi({
+      ...listRoutes,
+      "GET /api/v1/admin/catalog/items": () => json(200, { items, nextOffset: null }),
+    });
+    await renderRouteWithCache("/admin/plugins", lastStubRoutes());
+    const list = await screen.findByRole("table", { name: P.title });
+    expect(within(list).getByText("plugin-20")).toBeTruthy();
+    expect(within(list).queryByText("plugin-21")).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /next/i }));
+    expect(await within(list).findByText("plugin-25")).toBeTruthy();
+    expect(window.location.search).toBe("?page=2");
+    await user.type(screen.getByRole("searchbox"), "plugin-2");
+    await vi.waitFor(() => expect(window.location.search).toBe(""));
+    // plugin-20 to plugin-25 match: one page
+    expect(within(list).getByText("plugin-20")).toBeTruthy();
+    expect(within(list).queryByText("plugin-01")).toBeNull();
+    window.history.replaceState(null, "", "/");
+  });
 
   it("list: the tabs 已安装 / 市场 / 待确认 with counts, the actions, the 内置 chip and the states", async () => {
     stubApi(listRoutes);
@@ -5816,7 +5863,8 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     // the address's own names stay; Previous goes back to page 1 under them
     await user.click(screen.getByRole("button", { name: /previous/i }));
     expect(await within(table).findByText("Acme")).toBeTruthy();
-    expect(window.location.search).toBe("");
+    // page 1 leaves the address; the open tab stays in it
+    expect(window.location.search).toBe("?tab=orgs");
     window.history.replaceState(null, "", "/");
   });
 

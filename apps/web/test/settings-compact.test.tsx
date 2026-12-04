@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import type { Me } from "../src/lib/session";
-import { json, kernelPage, lastStubRoutes, stubApi } from "./support/api";
+import { json, kernelPage, lastStubRoutes, memberDirectory, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
@@ -197,10 +197,10 @@ describe("org settings tables at 390", () => {
         ),
       [`GET ${O}/agents`]: () =>
         json(200, { agents: [{ id: "ag1", definition: { name: "Helper" } }] }),
-      [`GET ${O}/members`]: () =>
+      [`GET ${O}/members/directory`]: () =>
         json(
           200,
-          kernelPage([
+          memberDirectory([
             {
               account: { id: "a2", displayName: "Mei", email: null, avatarUrl: null },
               role: "member",

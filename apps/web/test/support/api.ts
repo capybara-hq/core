@@ -21,6 +21,27 @@ export const kernelPage = <T>(items: T[], extra: Record<string, unknown> = {}) =
   ...extra,
 });
 
+/** A member as a test writes one for the members table (`Member`), the directory's fields of it. */
+type MemberLike = {
+  account: { id: string; displayName: string; email?: string | null; avatarUrl?: string | null };
+  role: string;
+  /** The table's own field, left out of the directory. */
+  joinedAt?: string;
+  anonymous?: boolean;
+};
+
+/** The member directory (`GET …/members/directory`) of members written in the table's shape. */
+export const memberDirectory = (members: MemberLike[]) => ({
+  members: members.map((m) => ({
+    accountId: m.account.id,
+    displayName: m.account.displayName,
+    email: m.account.email ?? null,
+    avatarUrl: m.account.avatarUrl ?? null,
+    role: m.role,
+    anonymous: m.anonymous ?? false,
+  })),
+});
+
 type Routes = Record<string, (call: Call) => Response | Promise<Response>>;
 let lastRoutes: Routes = {};
 

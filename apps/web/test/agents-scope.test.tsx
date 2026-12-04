@@ -3,7 +3,6 @@
 import { cleanup, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import zh from "../messages/zh.json";
-import { kernelPage } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
@@ -71,7 +70,7 @@ const AGENT = {
 };
 const served = (): Routes => ({
   [`GET ${O}/agents`]: json({ agents: [AGENT] }),
-  [`GET ${O}/members`]: json(kernelPage([])),
+  [`GET ${O}/members/directory`]: json({ members: [] }),
   [`GET ${O}/agent-templates`]: json({ templates: [] }),
   [`GET ${O}/components`]: json({ components: [] }),
 });

@@ -167,9 +167,14 @@ export class TrajectoryService {
     const admin = roleAtLeast(role, "admin");
     // eval conversations are for org admins only (Ruling S1-c)
     if (q.kind === "eval" && !admin) return empty;
+    // the count, the rows and `newer` share these joins (an agent without its current version
+    // row is in none of them)
     let matching = this.db
       .selectFrom("conversations as c")
       .innerJoin("agents as a", "a.id", "c.agent_id")
+      .innerJoin("agent_versions as v", (j) =>
+        j.onRef("v.agent_id", "=", "a.id").onRef("v.version", "=", "a.current_version"),
+      )
       .where("c.org_id", "=", orgId)
       .where("c.kind", "=", q.kind ?? "chat")
       .where("a.org_id", "=", orgId)
@@ -190,9 +195,6 @@ export class TrajectoryService {
     const snapshot = matching.where(sql<boolean>`c.updated_at <= ${asOf}::timestamptz`);
     const counted = await cappedCount(this.db.db, snapshot, PAGED_TOTAL_CAP);
     const rows = await snapshot
-      .innerJoin("agent_versions as v", (j) =>
-        j.onRef("v.agent_id", "=", "a.id").onRef("v.version", "=", "a.current_version"),
-      )
       .select([
         "c.id",
         "c.agent_id",

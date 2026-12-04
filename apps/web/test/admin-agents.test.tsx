@@ -144,7 +144,7 @@ const MEMBERS = {
 
 const LIST = "/api/v1/admin/agents";
 const base: Routes = {
-  "GET /api/v1/admin/orgs": () => json(200, ORGS),
+  "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: ORGS.items }),
   [`GET ${LIST}`]: () => json(200, kernelPage(ROWS)),
   [`GET ${LIST}/ag1`]: () => json(200, { agent: DETAIL }),
   "GET /api/v1/admin/orgs/o1/members": () => json(200, MEMBERS),

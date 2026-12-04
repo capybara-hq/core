@@ -88,7 +88,7 @@ function shellRoutes(readiness: typeof READY, extra: Parameters<typeof serverRou
     [`GET ${O}/skills/s1`]: () => json(404, { error: { code: "not_found" } }),
     [`GET ${O}/agent-templates`]: () => json(200, { templates: [] }),
     [`GET ${O}/agents`]: () => json(200, { agents: [] }),
-    [`GET ${O}/members`]: () => json(200, kernelPage([])),
+    [`GET ${O}/members/directory`]: () => json(200, { members: [] }),
     [`GET ${O}/components`]: () => json(200, { components: [] }),
     [`GET ${O}/files/limits`]: () => json(200, { available: false }),
     // and the setup step /settings/models (the purposes)

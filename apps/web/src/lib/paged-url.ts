@@ -175,9 +175,3 @@ export interface SnapshotPage<T> extends Page<T> {
   /** Rows above `asOf` matching the filters (capped at 1,000). */
   newer: number;
 }
-
-/**
- * The page size of a temporary whole-list read: page 1 of {@link PAGE_SIZES}' largest. A consumer
- * outside a table (a picker, a name lookup) reads it until the kernel offers a whole-list read.
- */
-export const WHOLE_LIST_SIZE = 100;

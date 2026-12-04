@@ -42,6 +42,21 @@ export interface Member {
 }
 
 /**
+ * One member as the web's pickers and name maps need them (`GET …/members/directory`): who they
+ * are, how they show, their role (the owner count) and whether they are the org's anonymous guest
+ * (never picked as an owner or a member of an agent).
+ */
+export interface MemberDirectoryEntry {
+  accountId: string;
+  displayName: string;
+  /** Tells apart members of the same name in an owner picker. */
+  email: string | null;
+  avatarUrl: string | null;
+  role: OrgRole;
+  anonymous: boolean;
+}
+
+/**
  * 账号是不是某个组织的匿名访客（`org_anonymous_accounts`）。匿名访客没有登录方式，只能以 guest 身份
  * 代表 IM 里未绑定的人：不能被授予别的角色、成为 owner、指派为 agent 负责人、加入别的组织或被移出。
  */
@@ -172,6 +187,21 @@ export class MembersService {
   }
 
   /**
+   * Every member of the org in the compact directory shape, by join time (the web's owner pickers
+   * and member names; the members table reads {@link page}).
+   */
+  async directory(orgId: string): Promise<MemberDirectoryEntry[]> {
+    return (await this.list(orgId)).map((m) => ({
+      accountId: m.account.id,
+      displayName: m.account.displayName,
+      email: m.account.email,
+      avatarUrl: m.account.avatarUrl,
+      role: m.role,
+      anonymous: m.anonymous,
+    }));
+  }
+
+  /**
    * One page of the org's members by join time (then account id), by page number without a
    * snapshot (table pagination spec §2.3: memberships are edited in place); `q` keeps those whose
    * display name or email contains it.
@@ -186,7 +216,7 @@ export class MembersService {
     return pageOf(items, q, counted);
   }
 
-  /** The org's memberships with their accounts, those matching `q` when given. */
+  /** The org's memberships with their accounts, those matching `q` when given (not empty). */
   private matching(orgId: string, q?: string) {
     let query = this.db
       .selectFrom("memberships")
@@ -197,7 +227,8 @@ export class MembersService {
           .onRef("org_anonymous_accounts.account_id", "=", "memberships.account_id"),
       )
       .where("memberships.org_id", "=", orgId);
-    if (q !== undefined) {
+    // an empty search (the route trims it) is no search
+    if (q !== undefined && q !== "") {
       const like = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
       query = query.where(
         sql<boolean>`(accounts.display_name ILIKE ${like} ESCAPE '\\'
@@ -224,7 +255,9 @@ export class MembersService {
         ...avatarColumns(eb, "accounts", "account"),
       ])
       .orderBy("memberships.created_at")
-      .orderBy("accounts.id")
+      // the membership's column (the same value as accounts.id), so the index
+      // (org_id, created_at, account_id) serves the tie-break
+      .orderBy("memberships.account_id")
       .$if(window !== undefined, (x) =>
         x.offset(window?.offset ?? 0).limit(window?.limit ?? PAGED_TOTAL_CAP),
       )

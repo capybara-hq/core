@@ -6,7 +6,7 @@ import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { declaredPermissions, type StaticExtensionManifest } from "../src/lib/catalog";
 import { keys } from "../src/lib/query/keys";
-import { bodyOf, type Call, json, kernelPage, lastStubRoutes, stubApi } from "./support/api";
+import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 
@@ -236,7 +236,7 @@ const detailRoutes = (
     "GET /api/v1/platform/theme": () => json(200, null),
     "GET /api/v1/admin/settings": () => json(200, SETTINGS),
     // the reports name orgs: the list is read with the extension
-    "GET /api/v1/admin/orgs": () => json(200, kernelPage([ACME], { limitDefaults: {} })),
+    "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: [ACME] }),
     "PUT /api/v1/admin/settings": (c) =>
       json(200, {
         ...SETTINGS,

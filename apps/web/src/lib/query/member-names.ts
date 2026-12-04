@@ -23,13 +23,11 @@ export function useMemberNames(orgId: string, enabled = true): MemberNames {
   if (members.data !== undefined) {
     return {
       kind: "ready",
-      people: Object.fromEntries(
-        members.data.members.map((m) => [m.account.id, m.account.displayName]),
-      ),
+      people: Object.fromEntries(members.data.members.map((m) => [m.accountId, m.displayName])),
       refs: Object.fromEntries(
         members.data.members.map((m) => [
-          m.account.id,
-          { id: m.account.id, name: m.account.displayName, avatarUrl: m.account.avatarUrl },
+          m.accountId,
+          { id: m.accountId, name: m.displayName, avatarUrl: m.avatarUrl },
         ]),
       ),
     };

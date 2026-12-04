@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { renderEditAgent } from "./support/agents";
-import { bodyOf, json, kernelPage, stubApi } from "./support/api";
+import { bodyOf, json, memberDirectory, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { pickOption } from "./support/select";
 
@@ -100,10 +100,10 @@ function routes(lead = LEAD) {
     [`GET ${ORG}/agents/ag1`]: () => json(200, { agent: lead }),
     [`GET ${ORG}/agents`]: () => json(200, { agents: [lead, ANALYST, QUIET] }),
     [`GET ${ORG}/agent-templates`]: () => json(200, { templates: TEMPLATES }),
-    [`GET ${ORG}/members`]: () =>
+    [`GET ${ORG}/members/directory`]: () =>
       json(
         200,
-        kernelPage([
+        memberDirectory([
           { account: { id: "a1", displayName: "Grant", email: null }, role: "owner", joinedAt: T },
           { account: { id: "a2", displayName: "Lin", email: null }, role: "member", joinedAt: T },
         ]),

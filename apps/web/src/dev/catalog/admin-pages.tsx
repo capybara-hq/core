@@ -388,7 +388,16 @@ function seededAdmin(): QueryClient {
   const qc = seeded();
   // the gate reads the session from the cache: an admin, not the member of the member pages
   qc.setQueryData(meQuery().queryKey, ADMIN_ME);
-  qc.setQueryData(membersQuery(ORG).queryKey, { members: MEMBERS });
+  qc.setQueryData(membersQuery(ORG).queryKey, {
+    members: MEMBERS.map(({ account: a, role, anonymous }) => ({
+      accountId: a.id,
+      displayName: a.displayName,
+      email: a.email,
+      avatarUrl: a.avatarUrl,
+      role,
+      anonymous,
+    })),
+  });
   qc.setQueryData(membersPageQuery(ORG, FIRST(MEMBER_BLANK)).queryKey, firstPage(MEMBERS));
   qc.setQueryData(invitationsQuery(ORG, FIRST(NO_FILTERS)).queryKey, firstPage(INVITATIONS));
   qc.setQueryData(serviceTokensQuery(ORG).queryKey, { tokens: TOKENS });

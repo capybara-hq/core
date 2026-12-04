@@ -10,13 +10,7 @@ import type {
   DevicesNetworkView,
   DevicesOutsideSandboxView,
 } from "./org-settings";
-import {
-  type NoFilters,
-  type Page,
-  type PagedArgs,
-  pageQueryOf,
-  WHOLE_LIST_SIZE,
-} from "./paged-url";
+import { type NoFilters, type Page, type PagedArgs, pageQueryOf } from "./paged-url";
 import type { DeviceProjectReach, PermissionProfile } from "./permissions";
 import { DEFAULT_PLATFORM_NAME } from "./platform-icons";
 import type { PlatformRetention } from "./retention";
@@ -306,6 +300,12 @@ export interface AdminOrg {
   createdAt: string;
   memberCount: number;
 }
+
+/**
+ * One org as the org directory gives it (`GET /admin/orgs/directory`): what the org filters,
+ * pickers and names outside the orgs table need.
+ */
+export type AdminOrgRef = Pick<AdminOrg, "id" | "slug" | "name">;
 
 /**
  * The deployment's defaults of the per-org limits (`GET /admin/orgs`): what an org without an
@@ -715,16 +715,9 @@ export const updateAdminAccount = (id: string, patch: AccountPatch) =>
 export const listAdminOrgs = (args: PagedArgs<AdminOrgFilters>) =>
   apiFetch<AdminOrgsPage>(`/api/v1/admin/orgs?${pageQueryOf(args)}`);
 
-/**
- * The orgs as one list, for the consumers outside the orgs table (org filters and pickers, org
- * names by id).
- */
-export async function listAllAdminOrgs(): Promise<{ orgs: AdminOrg[] }> {
-  // TODO(batch-2): whole-list read pending (the maintainer decides how these consumers read every
-  // org); until then page 1 of the largest size.
-  const page = await apiFetch<AdminOrgsPage>(`/api/v1/admin/orgs?page=1&size=${WHOLE_LIST_SIZE}`);
-  return { orgs: page.items };
-}
+/** Every live org at once, compact, oldest first (the orgs table pages instead). */
+export const listAdminOrgDirectory = () =>
+  apiFetch<{ orgs: AdminOrgRef[] }>("/api/v1/admin/orgs/directory");
 
 export const getDeploymentSettings = () => apiFetch<DeploymentSettings>("/api/v1/admin/settings");
 

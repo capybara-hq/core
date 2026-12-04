@@ -261,6 +261,58 @@ describe("automations API", () => {
     }
   });
 
+  it("GET /next-runs gives every task at once, compact; all=true for admins; deleted ones left out", async () => {
+    const gone = await create(alice);
+    expect((await alice({ method: "DELETE", url: `${base()}/${gone.id}` })).statusCode).toBe(204);
+    const paused = await create(bob);
+    expect((await bob({ method: "POST", url: `${base()}/${paused.id}/pause` })).statusCode).toBe(
+      200,
+    );
+    const t = await create(alice);
+    // 120 more of alice's tasks (more than one page of the largest size; past the per-person
+    // limit the API enforces on create), one made per minute
+    await sql`INSERT INTO capybara.automations
+      SELECT (jsonb_populate_record(NULL::capybara.automations, to_jsonb(a) || jsonb_build_object(
+        'id', gen_random_uuid(), 'name', 'Clone ' || i,
+        'created_at', now() + i * interval '1 minute'))).*
+      FROM capybara.automations a, generate_series(1, 120) i WHERE a.id = ${t.id}`.execute(raw);
+    type NextRuns = { items: { id: string; status: string; nextRunAt: string | null }[] };
+    const url = `${base()}/next-runs`;
+
+    const mine = await alice({ method: "GET", url });
+    expect(mine.statusCode, mine.body).toBe(200);
+    const items = (mine.json() as NextRuns).items;
+    expect(items).toHaveLength(121);
+    expect(items.some((x) => x.id === gone.id)).toBe(false);
+    // newest first, as the list; only the fields the calendar reads
+    expect(items.at(-1)).toEqual({ id: t.id, status: "active", nextRunAt: expect.any(String) });
+    expect(Object.keys(items[0] ?? {}).sort()).toEqual(["id", "nextRunAt", "status"]);
+
+    expect(((await bob({ method: "GET", url })).json() as NextRuns).items).toEqual([
+      { id: paused.id, status: "paused", nextRunAt: null },
+    ]);
+    const all = await admin({ method: "GET", url: `${url}?all=true` });
+    expect(all.statusCode, all.body).toBe(200);
+    expect((all.json() as NextRuns).items).toHaveLength(122);
+    // all is the list's rule: a member gets 403, a guest reads only their own (none)
+    const refused = await bob({ method: "GET", url: `${url}?all=true` });
+    expect(refused.statusCode).toBe(403);
+    expect(codeOf(refused)).toBe("forbidden");
+    expect((await guest({ method: "GET", url })).json()).toEqual({ items: [] });
+    // another org's member sees none of this org's tasks
+    expect((await outsider({ method: "GET", url })).statusCode).toBe(404);
+    expect(
+      (
+        (
+          await outsider({
+            method: "GET",
+            url: `/api/v1/orgs/${otherOrgId}/automations/next-runs?all=true`,
+          })
+        ).json() as NextRuns
+      ).items,
+    ).toEqual([]);
+  });
+
   it("admin lists every task with all=true; a member may not", async () => {
     const t = await create(alice);
     let res = await admin({ method: "GET", url: base() });

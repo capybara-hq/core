@@ -13,6 +13,7 @@ import {
   json,
   kernelPage,
   lastStubRoutes,
+  memberDirectory,
   noContent,
   stubApi,
 } from "./support/api";
@@ -37,7 +38,7 @@ const msgs = { zh, en } as const;
 const ORG = "/api/v1/orgs/o1";
 const SETS = `${ORG}/eval-sets`;
 /** The member list the case page reads for the starter's name: none unless a test gives some. */
-const NO_MEMBERS = { [`GET ${ORG}/members`]: () => json(200, kernelPage([])) };
+const NO_MEMBERS = { [`GET ${ORG}/members/directory`]: () => json(200, { members: [] }) };
 const T = "2026-10-22T08:00:00.000Z";
 const E = en.evals;
 
@@ -518,10 +519,10 @@ describe("the eval case's starter", () => {
       [`GET ${SETS}/s1`]: () => json(200, { set: { ...SET, cases: CASES } }),
       [`GET ${SETS}/s1/cases/k1`]: () =>
         json(200, { case: { ...CASES[0], sourceRunId: "r1" }, trajectory: [run] }),
-      "GET /api/v1/orgs/o1/members": () =>
+      "GET /api/v1/orgs/o1/members/directory": () =>
         json(
           200,
-          kernelPage([
+          memberDirectory([
             {
               account: { id: "a1", displayName: "Grace", email: null },
               role: "admin",

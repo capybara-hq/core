@@ -1,12 +1,6 @@
 import { apiFetch } from "./api";
 import type { BudgetUsage, EffectiveBudget, ModelBudget } from "./model-budgets";
-import {
-  type NoFilters,
-  type Page,
-  type PagedArgs,
-  pageQueryOf,
-  WHOLE_LIST_SIZE,
-} from "./paged-url";
+import { type NoFilters, type Page, type PagedArgs, pageQueryOf } from "./paged-url";
 
 /** 组织内角色，由低到高（与内核 `orgs/roles.ts` 一致）。 */
 export const ORG_ROLES = ["guest", "member", "admin", "owner"] as const;
@@ -71,15 +65,23 @@ export const listMembers = (orgId: string, args: PagedArgs<MemberFilters>) =>
   apiFetch<Page<Member>>(`${org(orgId)}/members?${pageQueryOf(args)}`);
 
 /**
- * The org's members as one list, for the consumers outside the members table (owner pickers,
- * member names by id).
+ * One member as the org's directory gives them (`GET …/members/directory`): what the owner
+ * pickers, the member checklists and the member names outside the members table need.
  */
-export async function listAllMembers(orgId: string): Promise<{ members: Member[] }> {
-  // TODO(batch-2): whole-list read pending (the maintainer decides how these consumers read every
-  // member); until then page 1 of the largest size.
-  const page = await apiFetch<Page<Member>>(`${org(orgId)}/members?page=1&size=${WHOLE_LIST_SIZE}`);
-  return { members: page.items };
+export interface MemberDirectoryEntry {
+  accountId: string;
+  displayName: string;
+  /** Tells apart members of the same name in the owner picker. */
+  email: string | null;
+  avatarUrl: string | null;
+  role: OrgRole;
+  /** The org's anonymous guest: never picked as an owner or an agent's member. */
+  anonymous: boolean;
 }
+
+/** Every member of the org at once, compact, by join time (the members table pages instead). */
+export const listMemberDirectory = (orgId: string) =>
+  apiFetch<{ members: MemberDirectoryEntry[] }>(`${org(orgId)}/members/directory`);
 
 export const changeMemberRole = (orgId: string, accountId: string, role: OrgRole) =>
   apiFetch<{ accountId: string; role: OrgRole }>(

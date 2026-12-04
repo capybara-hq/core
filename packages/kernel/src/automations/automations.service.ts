@@ -125,6 +125,12 @@ export type TriggerInput =
 /** An event trigger input. */
 type EventTriggerInput = Extract<TriggerInput, { kind: "event" }>;
 
+/**
+ * A task as the web calendar's empty state needs it (`GET …/automations/next-runs`): whether it is
+ * active and when it fires next (the next planned run, or "all paused").
+ */
+export type AutomationNextRun = Pick<Automation, "id" | "status" | "nextRunAt">;
+
 /** One trigger source that serves an org, as the automation form offers it. */
 export interface EventSourceView {
   source: string;
@@ -734,6 +740,27 @@ export class AutomationsService {
       limit: opts.size,
     });
     return pageOf(await this.withLastRuns(orgId, tasks), opts, counted);
+  }
+
+  /**
+   * Every one of the actor's own live tasks, or with `all` (org admins only, else `forbidden`)
+   * every live task of the org, newest first, in the compact {@link AutomationNextRun} shape (the
+   * calendar's empty state; the task tables read {@link list}).
+   */
+  async nextRuns(
+    orgId: string,
+    actor: AutomationActor,
+    opts: { all?: boolean },
+  ): Promise<AutomationNextRun[]> {
+    const role = await this.liveRole(orgId, actor.accountId);
+    if (opts.all === true && !can(role, "automations.manage")) {
+      throw new ApiError("forbidden", "Only org admins can list every automation");
+    }
+    const tasks =
+      opts.all === true
+        ? await this.store.listForOrg(this.db.db, orgId)
+        : await this.store.listForAccount(this.db.db, orgId, actor.accountId);
+    return tasks.map((t) => ({ id: t.id, status: t.status, nextRunAt: t.nextRunAt }));
   }
 
   /**

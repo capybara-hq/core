@@ -7,9 +7,9 @@ import zh from "../messages/zh.json";
 import { addDays, dayIn, rangeBounds, startOfDay } from "../src/lib/automation-calendar";
 import { keys } from "../src/lib/query/keys";
 import type { Me } from "../src/lib/session";
-import { json, kernelPage, stubApi } from "./support/api";
+import { json, kernelPage, memberDirectory, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
-import { personAvatarSrc, personInitial } from "./support/person";
+import { personAvatarSrc } from "./support/person";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
@@ -152,11 +152,12 @@ const routes = (over: Record<string, () => unknown> = {}) => ({
     settings: { automations: { enabled: true, minIntervalMinutes: 60 } },
   }),
   [`GET ${BASE}`]: ok(kernelPage([listTask()])),
+  [`GET ${BASE}/next-runs`]: ok({ items: [listTask()] }),
   [`GET ${CAL}`]: ok(ANSWER),
   // no source directs events to me: no Acceptance rules action in the head
   [`GET ${BASE}/acceptance`]: ok({ items: [], directedDefault: "auto" }),
-  [`GET ${ORG}/members`]: ok(
-    kernelPage([
+  [`GET ${ORG}/members/directory`]: ok(
+    memberDirectory([
       {
         account: { id: ME.account.id, displayName: "Grant", email: null, avatarUrl: null },
         role: "owner",
@@ -482,8 +483,8 @@ describe("/automations?view=calendar", () => {
     const browser = expectNoFirstPaintFetch();
     const { calls } = await load("/automations?view=calendar&scope=all", { me: asRole("admin") });
     expect(calendarReads(calls)).toEqual([{ ...WEEK, timeZone: ZONE, all: "true" }]);
-    expect(calls.some((c) => c.url === `${BASE}?all=true&page=1&size=100`)).toBe(true);
-    expect(calls.some((c) => c.url === `${ORG}/members?page=1&size=100`)).toBe(true);
+    expect(calls.some((c) => c.url === `${BASE}/next-runs?all=true`)).toBe(true);
+    expect(calls.some((c) => c.url === `${ORG}/members/directory`)).toBe(true);
     await settle();
     expect(browser.map((c) => c.url)).toEqual([]);
   });
@@ -515,9 +516,9 @@ describe("/automations?view=calendar", () => {
       routes({
         [`GET ${CAL}`]: () =>
           json(200, calls.at(-1)?.url.includes("all=true") ? org : ANSWER) as never,
-        [`GET ${BASE}?all=true&page=1&size=100`]: ok(
-          kernelPage([listTask(), listTask({ id: "s2", accountId: "a2" })]),
-        ),
+        [`GET ${BASE}/next-runs?all=true`]: ok({
+          items: [listTask(), listTask({ id: "s2", accountId: "a2" })],
+        }),
       }),
     );
     await load("/automations?view=calendar", { me: asRole("admin") });
@@ -562,9 +563,9 @@ describe("/automations?view=calendar", () => {
       routes({
         [`GET ${CAL}`]: () =>
           json(200, calls.at(-1)?.url.includes("all=true") ? org : ANSWER) as never,
-        [`GET ${BASE}?all=true&page=1&size=100`]: ok(
-          kernelPage([listTask(), listTask({ id: "s2", accountId: "gone" })]),
-        ),
+        [`GET ${BASE}/next-runs?all=true`]: ok({
+          items: [listTask(), listTask({ id: "s2", accountId: "gone" })],
+        }),
       }),
     );
     await load("/automations?view=calendar", { me: asRole("admin") });
@@ -605,7 +606,9 @@ describe("/automations?view=calendar", () => {
       "/automations?view=calendar",
       routes({
         [`GET ${CAL}`]: ok({ ...ANSWER, tasks: [], items: [] }),
-        [`GET ${BASE}`]: ok(kernelPage([listTask({ nextRunAt: "2026-11-20T14:00:12.000Z" })])),
+        [`GET ${BASE}/next-runs`]: ok({
+          items: [listTask({ nextRunAt: "2026-11-20T14:00:12.000Z" })],
+        }),
       }) as never,
       { cookie: COOKIES },
     );
@@ -622,9 +625,9 @@ describe("/automations?view=calendar", () => {
       "/automations?view=calendar",
       routes({
         [`GET ${CAL}`]: ok({ ...ANSWER, tasks: [], items: [] }),
-        [`GET ${BASE}`]: ok(
-          kernelPage([listTask({ status: "paused", pauseReason: "creator", nextRunAt: null })]),
-        ),
+        [`GET ${BASE}/next-runs`]: ok({
+          items: [listTask({ status: "paused", pauseReason: "creator", nextRunAt: null })],
+        }),
       }) as never,
       { cookie: COOKIES },
     );

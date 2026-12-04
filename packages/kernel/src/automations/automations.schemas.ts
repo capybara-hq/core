@@ -155,6 +155,10 @@ export const AutomationCalendarQuery = z
     taskId: Id.optional(),
   })
   .strict();
+/** `GET …/automations/next-runs`: `all` as the list's (org admins). */
+export const AutomationNextRunsQuery = z
+  .object({ all: z.enum(["true", "false"]).optional() })
+  .strict();
 export const AutomationChatTargetsQuery = z.object({}).strict();
 export const AutomationEventSourcesQuery = z.object({}).strict();
 export const AutomationGrantableQuery = z.object({ agentId: Id }).strict();
@@ -183,6 +187,10 @@ export class AutomationListQueryDto extends createZodDto(
 export class AutomationCalendarQueryDto extends createZodDto(
   AutomationCalendarQuery,
   "AutomationCalendarQuery",
+) {}
+export class AutomationNextRunsQueryDto extends createZodDto(
+  AutomationNextRunsQuery,
+  "AutomationNextRunsQuery",
 ) {}
 export class AutomationChatTargetsQueryDto extends createZodDto(
   AutomationChatTargetsQuery,

@@ -2241,7 +2241,7 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
       json(200, { items: pending, nextOffset: null }),
     "GET /api/v1/admin/catalog/requests": () => json(200, { requests: [] }),
     "GET /api/v1/admin/marketplaces": () => json(200, { items: [], offline: false }),
-    "GET /api/v1/admin/orgs": () => json(200, ORGS),
+    "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: ORGS.items }),
     "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
     "GET /api/v1/admin/components?kind=skill": () => json(200, { components: [] }),
     "GET /api/v1/admin/components?kind=connector_template": () => json(200, { components: [] }),

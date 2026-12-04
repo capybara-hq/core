@@ -158,7 +158,7 @@ const COMPACT: Record<AutomationColumnKey, NonNullable<Column<AutomationListItem
 
 type Header = Parameters<typeof ListPage>[0]["header"];
 
-/** The calendar view: it reads my tasks as one list (its empty state's next run). */
+/** The calendar view: it reads every task of mine at once, compact (its empty state's next run). */
 function AutomationCalendar(props: Omit<Parameters<typeof AutomationCalendarView>[0], "tasks">) {
   const list = usePageQuery(automationsQuery(props.orgId));
   if (list.kind === "notFound") return <NotFound />;

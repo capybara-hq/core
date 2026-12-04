@@ -250,8 +250,22 @@ function seeded(variant: AutomationsPageVariant, zone: string): QueryClient {
   });
   qc.setQueryData(membersQuery(ORG).queryKey, {
     members: [
-      { account: { id: "a1", displayName: "Grant", email: null }, role: "owner", joinedAt: T },
-      { account: { id: "a2", displayName: "张三", email: null }, role: "member", joinedAt: T },
+      {
+        accountId: "a1",
+        displayName: "Grant",
+        email: null,
+        avatarUrl: null,
+        role: "owner",
+        anonymous: false,
+      },
+      {
+        accountId: "a2",
+        displayName: "张三",
+        email: null,
+        avatarUrl: null,
+        role: "member",
+        anonymous: false,
+      },
     ],
   });
   for (const range of ["week", "month"] as const) {

@@ -1,17 +1,17 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { getMemberBudget, listAllMembers, listMembers, type MemberFilters } from "../members";
+import { getMemberBudget, listMemberDirectory, listMembers, type MemberFilters } from "../members";
 import type { PagedArgs } from "../paged-url";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
 
 /**
- * The org's members as one list (`{ members }`): owner pickers and member names outside the
- * members table (`listAllMembers`).
+ * The org's member directory, every member at once and compact (`{ members }`): owner pickers,
+ * member checklists and member names outside the members table (`listMemberDirectory`).
  */
 export const membersQuery = (orgId: string) =>
   defineQuery({
     key: keys.org(orgId).members(),
-    fn: () => listAllMembers(orgId),
+    fn: () => listMemberDirectory(orgId),
     freshness: "orgConfig",
   });
 

@@ -6,7 +6,7 @@ import zh from "../messages/zh.json";
 import { Person } from "../src/components/Person";
 import { keys } from "../src/lib/query/keys";
 import type { Me } from "../src/lib/session";
-import { bodyOf, json, kernelPage, lastStubRoutes, stubApi } from "./support/api";
+import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 import { ME, renderPage } from "./support/render";
@@ -33,7 +33,7 @@ const meWith = (account: Partial<Me["account"]>): Me => ({
 function api(me: Me, routes: Parameters<typeof stubApi>[0] = {}) {
   return stubApi({
     "GET /api/v1/me": () => json(200, me),
-    "GET /api/v1/orgs/o1/members": () => json(200, kernelPage([])),
+    "GET /api/v1/orgs/o1/members/directory": () => json(200, { members: [] }),
     "GET /api/v1/auth/sources": () => json(200, { sources: [] }),
     ...routes,
   });

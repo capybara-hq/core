@@ -22,7 +22,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 /** The member list the detail page reads for the starter's name: none unless a test gives some. */
-const NO_MEMBERS = { "GET /api/v1/orgs/o1/members": () => json(200, { members: [] }) };
+const NO_MEMBERS = { "GET /api/v1/orgs/o1/members/directory": () => json(200, { members: [] }) };
 
 const msgs = { zh, en } as const;
 
@@ -565,7 +565,7 @@ describe("轨迹详情（TracePage）", () => {
           }),
         ),
       // a guest cannot list members: the names do not come from there
-      "GET /api/v1/orgs/o1/members": () =>
+      "GET /api/v1/orgs/o1/members/directory": () =>
         json(403, { error: { code: "auth.forbidden", message: "no" } }),
     });
     const first = await renderRouteWithCache("/trajectories/c1", lastStubRoutes());

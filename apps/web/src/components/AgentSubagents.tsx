@@ -30,7 +30,7 @@ import {
 } from "../lib/agents";
 import { ApiClientError } from "../lib/api";
 import { type OrgComponent, unavailableComponent } from "../lib/components";
-import type { Member } from "../lib/members";
+import type { MemberDirectoryEntry } from "../lib/members";
 import { useSectionDraft } from "./agent/useSectionDraft";
 
 /** The builtin tool that dispatches sub-agents. */
@@ -158,7 +158,7 @@ export interface SubagentsFormData {
   offered?: OrgComponent[] | null;
   templates: AgentTemplateView[] | null;
   agents: Agent[] | null;
-  members: Member[] | null;
+  members: MemberDirectoryEntry[] | null;
 }
 
 /** The section's draft: the `agent` tool and the `subagents` block's fields. */
@@ -250,7 +250,7 @@ export function useSubagentsForm(
   const templateList = data.templates ?? [];
   const orgAgents = data.agents ?? [];
   const names: Record<string, string> = Object.fromEntries(
-    (data.members ?? []).map((m) => [m.account.id, m.account.displayName]),
+    (data.members ?? []).map((m) => [m.accountId, m.displayName]),
   );
 
   const value = buildSubagents(initial, {

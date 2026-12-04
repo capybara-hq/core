@@ -14,7 +14,7 @@ import { activeNavOf } from "../src/components/shell/nav";
 import { SessionContext } from "../src/components/shell/session";
 import { navigateBrowser } from "../src/lib/browser";
 import type { Me } from "../src/lib/session";
-import { kernelPage } from "./support/api";
+import { memberDirectory } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { personAvatarSrc } from "./support/person";
 import { renderRouteWithCache } from "./support/query";
@@ -85,10 +85,10 @@ describe("(app) 页面模板", () => {
   /** What the agents page reads on a first load (members up: the members and the templates). */
   const agentsPage = (agents: unknown[]) => ({
     "GET /api/v1/orgs/o1/agents": () => json(200, { agents }),
-    "GET /api/v1/orgs/o1/members": () =>
+    "GET /api/v1/orgs/o1/members/directory": () =>
       json(
         200,
-        kernelPage([
+        memberDirectory([
           {
             account: {
               id: "someone-else",

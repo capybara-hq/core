@@ -78,7 +78,7 @@ const ORGS = kernelPage([{ id: "o1", name: "Acme" }], { limitDefaults: {} });
 const routes = (respond: (c: Call) => Response | Promise<Response>) => ({
   [`GET ${A}`]: respond,
   [`GET ${A}/actors`]: () => json(200, ACTORS),
-  "GET /api/v1/admin/orgs": () => json(200, ORGS),
+  "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: ORGS.items }),
 });
 const search = (c: Call) => new URL(c.url, "http://x").searchParams;
 const pageReads = (calls: Call[]) =>

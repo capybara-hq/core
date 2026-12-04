@@ -436,7 +436,7 @@ describe("/admin/themes", () => {
           }),
         ],
       }),
-    "GET /api/v1/admin/orgs": () => json(200, { orgs: [], limitDefaults: {} }),
+    "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: [] }),
     // 插件界面代码 lists the extensions with client code
     "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
     "GET /api/v1/admin/platform/icons": () => json(200, { icons: [] }),

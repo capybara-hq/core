@@ -30,7 +30,7 @@ import {
   refId,
   shiftDate,
 } from "../lib/automation-calendar";
-import type { AutomationListItem, CalendarAnswer, CalendarTask } from "../lib/automations";
+import type { AutomationNextRun, CalendarAnswer, CalendarTask } from "../lib/automations";
 import { browserTimeZone } from "../lib/automations";
 import { useRunPanelHash } from "../lib/automations-url";
 import type { PersonRef } from "../lib/people";
@@ -69,8 +69,8 @@ export function AutomationCalendarView({
   url: AutomationsUrl;
   setUrl(next: AutomationsUrl): void;
   header: Header;
-  /** My tasks (the list); null while it loads. */
-  tasks: AutomationListItem[] | null;
+  /** My tasks' status and next run (the empty state); null while they load. */
+  tasks: AutomationNextRun[] | null;
   off: boolean;
 }) {
   const t = useTranslations("automations");

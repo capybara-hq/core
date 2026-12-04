@@ -24,8 +24,6 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
-import type { HintPublisher } from "../invalidation/audiences.js";
-import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import {
   assertReadablePage,
   cappedCount,
@@ -34,6 +32,8 @@ import {
   pageOf,
   pageOffset,
 } from "../infra/paging/paged-read.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { STOP_DELETED_ORG_JOB, type StopDeletedOrgData } from "../runtime/run-deletion.js";
 import { USAGE_REPORT_QUEUE } from "../runtime/usage-report-jobs.js";
@@ -43,6 +43,9 @@ import { OrgLock } from "./org-lock.js";
 import type { OrgRole } from "./roles.js";
 
 export type Org = { id: string; slug: string; name: string; createdAt: Date };
+
+/** One org as the super admin's org pickers and names need it (`GET /admin/orgs/directory`). */
+export type OrgDirectoryEntry = Pick<Org, "id" | "slug" | "name">;
 
 /** 组织 slug：小写字母数字与 `-`，首尾不能是 `-`，1–40 个字符。 */
 export const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
@@ -214,6 +217,21 @@ export class OrgsService {
   }
 
   /**
+   * Every live org in the compact directory shape, oldest first (the super admin's org filters,
+   * pickers and names; the orgs table reads {@link page}).
+   */
+  async directory(): Promise<OrgDirectoryEntry[]> {
+    // listAll's order without its member counts (and so without reading memberships)
+    return this.db
+      .selectFrom("orgs")
+      .select(["id", "slug", "name"])
+      .where("deleted_at", "is", null)
+      .orderBy("created_at")
+      .orderBy("id")
+      .execute();
+  }
+
+  /**
    * One page of the live orgs with their member counts (the super admin's orgs list), newest first
    * (`created_at`, then id), by page number without a snapshot (table pagination spec §2.3: orgs
    * are edited in place); `q` keeps those whose name or slug contains it (case-insensitive).
@@ -225,7 +243,8 @@ export class OrgsService {
   }): Promise<Page<Org & { memberCount: number }>> {
     assertReadablePage(q.page, q.size);
     let matching = this.db.selectFrom("orgs").where("orgs.deleted_at", "is", null);
-    if (q.q !== undefined) {
+    // an empty search (the route trims it) is no search
+    if (q.q !== undefined && q.q !== "") {
       const like = `%${q.q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
       matching = matching.where(
         sql<boolean>`(orgs.name ILIKE ${like} ESCAPE '\\' OR orgs.slug ILIKE ${like} ESCAPE '\\')`,

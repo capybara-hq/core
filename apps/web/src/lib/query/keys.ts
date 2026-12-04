@@ -107,7 +107,7 @@ export const keys = {
       ],
       /** Automation lists (an invalidation prefix: mine and the org's). */
       automationsAll: (): readonly unknown[] => [...all, "automations"],
-      /** My automations (`all`: every task of the org, org admins). */
+      /** My automations' next runs (`all`: every task of the org, org admins). */
       automations: (scope: "mine" | "all"): readonly unknown[] => [...all, "automations", scope],
       /** A page of the task table (under `automations(scope)`: a task change refreshes it). */
       automationsPage: (scope: "mine" | "all", args: object): readonly unknown[] => [
@@ -351,7 +351,7 @@ export const keys = {
       extensionPages: (): readonly unknown[] => [...all, "extensionPages"],
       /** The org's client extensions for the viewer (the shell read, client extensions §9.2). */
       clientExtensions: (): readonly unknown[] => [...all, "clientExtensions"],
-      /** The org's members (the whole-list read; a prefix of every page of the table). */
+      /** The org's member directory (a prefix of every page of the members table). */
       members: (): readonly unknown[] => [...all, "members"],
       /** A page of the members table: its number, size and search. */
       membersPage: (args: object): readonly unknown[] => [...all, "members", "page", args],
@@ -795,7 +795,7 @@ export const keys = {
       adminAccountsAll: (): readonly unknown[] => [...all, "adminAccounts"],
       /** A page of the accounts list: its number and size. */
       adminAccounts: (args: object): readonly unknown[] => [...all, "adminAccounts", "page", args],
-      /** The deployment's orgs (the whole-list read; a prefix of every page of the table). */
+      /** The org directory (a prefix of every page of the orgs table). */
       adminOrgs: (): readonly unknown[] => [...all, "adminOrgs"],
       /** A page of the orgs table: its number, size and search. */
       adminOrgsPage: (args: object): readonly unknown[] => [...all, "adminOrgs", "page", args],

@@ -100,7 +100,7 @@ const common = {
       },
     ],
   }),
-  [`GET ${ORG}/members`]: ok(kernelPage([])),
+  [`GET ${ORG}/members/directory`]: ok({ members: [] }),
   [`GET ${BASE}/chat-targets`]: ok({
     items: [
       {

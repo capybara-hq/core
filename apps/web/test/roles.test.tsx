@@ -39,6 +39,7 @@ import { meQuery, readinessQuery } from "../src/lib/query/shell";
 import { dehydrateFor, prefetchRoute } from "../src/lib/server/query";
 import type { Me } from "../src/lib/session";
 import { agentFormDefaults } from "./support/agents";
+import { memberDirectory } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 import { ME, renderPage } from "./support/render";
@@ -381,7 +382,7 @@ const AGENT = (id: string, owner = "someone") => ({
 const O = "/api/v1/orgs/o1";
 /** What `/agents` reads besides the agents for members up: the members and the templates. */
 const agentsPageReads = (): Record<string, unknown> => ({
-  [`GET ${O}/members`]: { items: [], page: 1, size: 20, total: 0, totalCapped: false },
+  [`GET ${O}/members/directory`]: { members: [] },
   [`GET ${O}/agent-templates`]: { templates: [] },
   [`GET ${O}/components`]: { components: [] },
 });
@@ -463,7 +464,7 @@ describe("agents: edit, read-only and 更改所有者", () => {
       [`GET ${O}/skills`]: { skills: [] },
       [`GET ${O}/agents/x1/skills`]: { skills: [] },
       [`GET ${O}/channels`]: { channels: [] },
-      [`GET ${O}/members`]: MEMBERS,
+      [`GET ${O}/members/directory`]: memberDirectory(MEMBERS.items),
       [`POST ${O}/agents/x1/owner`]: { agent: AGENT("x1", "a2") },
     };
     resetNavigation("/agents/x1");

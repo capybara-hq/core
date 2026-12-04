@@ -10,8 +10,8 @@ import {
   getDeploymentSettings,
   getErasureRequest,
   listAdminAccounts,
+  listAdminOrgDirectory,
   listAdminOrgs,
-  listAllAdminOrgs,
   listOutboxDead,
   listPlatformAudit,
   listPlatformAuditActors,
@@ -147,11 +147,11 @@ export const erasureRequestQuery = (id: string) =>
   defineQuery({ key: d().erasureRequest(id), fn: () => getErasureRequest(id), freshness: "live" });
 
 /**
- * The deployment's orgs as one list (`{ orgs }`): the org filters, pickers and names outside the
- * orgs table (`listAllAdminOrgs`).
+ * The org directory, every live org at once and compact (`{ orgs }`): the org filters, pickers and
+ * names outside the orgs table (`listAdminOrgDirectory`).
  */
 export const adminOrgsQuery = () =>
-  defineQuery({ key: d().adminOrgs(), fn: () => listAllAdminOrgs(), freshness: "deployment" });
+  defineQuery({ key: d().adminOrgs(), fn: () => listAdminOrgDirectory(), freshness: "deployment" });
 
 /** A page of the orgs table under its search (`/admin/orgs`, `usePagedQuery`). */
 export const adminOrgsPageQuery = (args: PagedArgs<AdminOrgFilters>) =>

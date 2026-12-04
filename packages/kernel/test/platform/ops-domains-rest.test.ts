@@ -538,6 +538,11 @@ describe("evals", () => {
     expect(results.items).toMatchObject([{ id: resultId, name: "step 0", state: "done" }]);
     expect(results.total).toBe(1);
     expect(JSON.stringify(results)).not.toContain("secret candidate answer");
+    // model-visible: at most 50 rows a call, though the route's table also offers 100
+    const listResults = op("evals.list-results").input;
+    expect(listResults.safeParse({ runId: finished, size: 100 }).success).toBe(false);
+    expect(listResults.parse({ runId: finished })).toMatchObject({ page: 1, size: 20 });
+    expect(listResults.parse({ runId: finished, size: 50 })).toMatchObject({ size: 50 });
     const full = (await run("evals.get-result", { runId: finished, resultId }, c)) as {
       result: Record<string, unknown>;
     };

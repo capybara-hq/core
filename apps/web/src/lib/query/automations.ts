@@ -3,8 +3,8 @@ import {
   getAcceptanceRules,
   getAutomation,
   getAutomationCalendar,
-  listAllAutomations,
   listAutomationGrants,
+  listAutomationNextRuns,
   listAutomationRuns,
   listAutomations,
   listChatTargets,
@@ -18,13 +18,13 @@ import { defineQuery } from "./define";
 import { keys } from "./keys";
 
 /**
- * My automations as one list (`all`: every task of the org; org admins): the calendar outside the
- * task tables (`listAllAutomations`).
+ * Every one of my automations at once (`all`: every task of the org; org admins), each only its
+ * status and next run: the calendar's empty state outside the task tables (`listAutomationNextRuns`).
  */
 export const automationsQuery = (orgId: string, scope: "mine" | "all" = "mine") =>
   defineQuery({
     key: keys.org(orgId).automations(scope),
-    fn: () => listAllAutomations(orgId, scope === "all"),
+    fn: () => listAutomationNextRuns(orgId, scope === "all"),
     freshness: "live",
   });
 

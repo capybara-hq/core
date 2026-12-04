@@ -44,7 +44,7 @@ import {
   withDeclaredByNames,
 } from "../models/purposes.js";
 import { type Member, MembersService } from "../orgs/members.service.js";
-import { type Org, OrgsService } from "../orgs/orgs.service.js";
+import { type Org, type OrgDirectoryEntry, OrgsService } from "../orgs/orgs.service.js";
 import {
   type PlatformProviderState,
   ProviderRegistry,
@@ -239,6 +239,15 @@ export class AdminController {
       ...(q.q !== undefined && { q: q.q }),
     });
     return { ...page, limitDefaults: limitDefaults(this.config) };
+  }
+
+  /**
+   * Every live org at once in the compact directory shape (id, slug, name), oldest first: the org
+   * filters, pickers and names of the console; the orgs table pages `GET orgs`.
+   */
+  @Get("orgs/directory")
+  async orgDirectory(): Promise<{ orgs: OrgDirectoryEntry[] }> {
+    return { orgs: await this.orgs.directory() };
   }
 
   /**

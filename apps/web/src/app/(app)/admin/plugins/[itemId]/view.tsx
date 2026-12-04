@@ -45,7 +45,7 @@ import {
 import { PlatformExtensionTab } from "../../../../../components/plugins/PlatformExtensionTab";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { Link, useRouter, useSearchParams } from "../../../../../i18n/navigation";
-import { ADMIN_ORG_BLANK, type AdminOrg } from "../../../../../lib/admin";
+import { ADMIN_ORG_BLANK, type AdminOrgRef } from "../../../../../lib/admin";
 import { ApiClientError } from "../../../../../lib/api";
 import {
   adminIconUrl,
@@ -740,7 +740,7 @@ function OrgsTab({ item }: { item: CatalogItem }) {
 /** The address prefix of the Organizations tab's table. */
 const ORGS_PREFIX = "orgs";
 
-function useOrgColumns(): Column<AdminOrg>[] {
+function useOrgColumns(): Column<AdminOrgRef>[] {
   const t = useTranslations("catalog.admin.detail");
   return [
     { key: "name", header: t("orgColumns.name"), cell: (o) => o.name },
@@ -775,10 +775,7 @@ function NamedOrgsTable({ ids }: { ids: string[] }) {
   const oq = adminOrgsQuery();
   const orgs = useQuery({ ...oq, retryOnMount: retryOnMountOf(oq.queryKey) });
   const all = orgs.data?.orgs ?? [];
-  const rows = ids.map(
-    (id) =>
-      all.find((o) => o.id === id) ?? { id, slug: "—", name: id, createdAt: "", memberCount: 0 },
-  );
+  const rows = ids.map((id) => all.find((o) => o.id === id) ?? { id, slug: "—", name: id });
   const paged = useClientPaging(rows, { prefix: ORGS_PREFIX });
   return (
     <DataTable

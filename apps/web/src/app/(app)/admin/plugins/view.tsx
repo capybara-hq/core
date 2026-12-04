@@ -45,6 +45,7 @@ import {
   ownerOrgOf,
   shareGated,
 } from "../../../../lib/catalog";
+import { useClientPaging } from "../../../../lib/client-paging";
 import {
   CAPABILITY_TABS,
   capabilityOfPoint,
@@ -223,6 +224,9 @@ function AdminPlugins({
     capability,
     (e) => e.permissions,
   ).filter((e) => matchesSearch(needle, extensionLabel(e, lang), e.name));
+  // both tables load whole and page on the client; the filters send them back to page 1
+  const resetKey = `${capability}|${needle}`;
+  const paged = useClientPaging(rows, { resetKey });
   // The extensions needing attention, said once above the tabs (one: a link to it)
   const attention = sortedAdminExtensions(extensions ?? [], locale).filter(
     adminExtensionNeedsAttention,
@@ -357,7 +361,8 @@ function AdminPlugins({
         <DataTable<CatalogItem>
           label={t("title")}
           columns={columns}
-          rows={rows}
+          rows={paged.rows}
+          paging={paged.paging}
           rowKey={(i) => i.id}
           rowLabel={(i) => displayNameOf(i, locale)}
           rowHeight="roomy"
@@ -388,11 +393,16 @@ function AdminPlugins({
               }
             : {})}
         />
-        {deployment.length > 0 && <DeploymentExtensions extensions={deployment} />}
+        {deployment.length > 0 && (
+          <DeploymentExtensions extensions={deployment} resetKey={resetKey} />
+        )}
       </Stack>
     </ListPage>
   );
 }
+
+/** The address prefix of the deployment extensions table (`extensionsPage`, `extensionsSize`). */
+const DEPLOYMENT_PREFIX = "extensions";
 
 /**
  * Deployment extensions (a subordinate block: its heading and one DataTable): the extensions
@@ -400,12 +410,21 @@ function AdminPlugins({
  * config-declared one that runs shows its disabled switch with why it is locked; one
  * that needs the super admin shows its state. A row opens the extension's own page.
  */
-function DeploymentExtensions({ extensions }: { extensions: AdminExtension[] }) {
+function DeploymentExtensions({
+  extensions,
+  resetKey,
+}: {
+  extensions: AdminExtension[];
+  /** The list's filters: a change goes back to page 1. */
+  resetKey: string;
+}) {
   const t = useTranslations("catalog.admin.deployment");
   const tc = useTranslations("plugins.columns");
   const tx = useTranslations("admin.extensions");
   const lang = labelLocale(useLocale());
   const router = useRouter();
+  // its own address names beside the plugin table's
+  const paged = useClientPaging(extensions, { prefix: DEPLOYMENT_PREFIX, resetKey });
   const columns: Column<AdminExtension>[] = [
     {
       key: "package",
@@ -472,7 +491,8 @@ function DeploymentExtensions({ extensions }: { extensions: AdminExtension[] }) 
       <DataTable<AdminExtension>
         label={t("title")}
         columns={columns}
-        rows={extensions}
+        rows={paged.rows}
+        paging={paged.paging}
         rowKey={(e) => e.name}
         rowLabel={(e) => extensionLabel(e, lang)}
         rowHeight="roomy"

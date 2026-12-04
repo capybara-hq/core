@@ -98,7 +98,7 @@ const LIST = "/api/v1/admin/connectors";
 /** Page 1 of the unfiltered list (the page's first read). */
 const FIRST_PAGE = { page: 1, size: 20 as const, filters: { orgId: "", status: "", q: "" } };
 const base: Routes = {
-  "GET /api/v1/admin/orgs": () => json(200, ORGS),
+  "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: ORGS.items }),
   [`GET ${LIST}`]: () => json(200, kernelPage(ROWS)),
   [`GET ${LIST}/c1`]: () => json(200, { connector: DETAIL }),
 };

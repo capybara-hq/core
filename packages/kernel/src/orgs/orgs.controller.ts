@@ -13,7 +13,7 @@ import type { Page } from "../infra/paging/paged-read.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import { MemberBudgetBody } from "../models/budget-policy.js";
-import { type Member, MembersService } from "./members.service.js";
+import { type Member, type MemberDirectoryEntry, MembersService } from "./members.service.js";
 import { OrgNetworkAllowances } from "./network-allowances.service.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "./org.guard.js";
 import {
@@ -138,6 +138,19 @@ export class OrgsController {
       size: q.size,
       ...(q.q !== undefined && { q: q.q }),
     });
+  }
+
+  /**
+   * Every member at once in the compact directory shape (account id, name, email, avatar, role,
+   * anonymous), for the web's owner pickers and member names; the members table pages
+   * `GET :orgId/members`. Readable by whoever may read that list.
+   */
+  @Get(":orgId/members/directory")
+  @OrgAction("org.members.read")
+  async memberDirectory(
+    @CurrentOrg() org: OrgContext,
+  ): Promise<{ members: MemberDirectoryEntry[] }> {
+    return { members: await this.members.directory(org.orgId) };
   }
 
   /**

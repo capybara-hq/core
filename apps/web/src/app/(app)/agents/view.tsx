@@ -198,8 +198,10 @@ function AgentsTabList({
   const all = list.data.agents;
   const rows = all.filter((a) => inScope(a, filter, me.account.id) && matchesAgent(a, query));
   const ownerOf = (accountId: string): PersonRef | undefined => {
-    const a = members.data?.members.find((m) => m.account.id === accountId)?.account;
-    return a === undefined ? undefined : { id: a.id, name: a.displayName, avatarUrl: a.avatarUrl };
+    const m = members.data?.members.find((x) => x.accountId === accountId);
+    return m === undefined
+      ? undefined
+      : { id: m.accountId, name: m.displayName, avatarUrl: m.avatarUrl };
   };
   return (
     <ListPage

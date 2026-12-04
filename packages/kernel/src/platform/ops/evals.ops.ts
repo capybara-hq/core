@@ -664,9 +664,18 @@ export class EvalsOperations implements OnModuleInit {
       defineOperation({
         id: "evals.list-results",
         description:
-          "List the results of one eval run without their content (org admins): state, judge verdict, your label, drift and error code per case step. Paged by page number: page (1-based) and size (20, 50 or 100); the answer has items, page, size and total (capped at 10000, totalCapped true above). Read one result's scalar fields with evals.get-result.",
+          "List the results of one eval run without their content (org admins): state, judge verdict, your label, drift and error code per case step. Paged by page number: page (1-based) and size (20 or 50); the answer has items, page, size and total (capped at 10000, totalCapped true above). Read one result's scalar fields with evals.get-result.",
+        // model-visible: at most 50 rows a call (the route's tables also offer 100)
         input: EvalRunResultsQuery.pick({ page: true, size: true })
-          .extend({ runId: RunId })
+          .extend({
+            runId: RunId,
+            size: z.coerce
+              .number()
+              .int()
+              .refine((v) => v === 20 || v === 50, "size must be 20 or 50")
+              .default(20)
+              .describe("Rows per page: 20 or 50 (default 20)."),
+          })
           .strict(),
         example: { runId: "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f", page: 1, size: 50 },
         authz: { orgAction: "evals.manage" },

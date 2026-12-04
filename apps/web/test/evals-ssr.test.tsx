@@ -151,7 +151,7 @@ const TRAJECTORY_RUN = {
 };
 
 const ROUTES: Routes = {
-  [`GET ${O}/members`]: () => json(200, kernelPage([])),
+  [`GET ${O}/members/directory`]: () => json(200, { members: [] }),
   [`GET ${SETS}`]: () => json(200, { sets: [SET] }),
   [`GET ${O}/agents`]: () => json(200, { agents: [AGENT] }),
   [`GET ${O}/agents/ag1`]: () => json(200, { agent: AGENT }),
@@ -511,14 +511,18 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     const browser = expectNoFirstPaintFetch();
     await renderRouteWithCache("/evals/s1/cases/k1", {
       ...ROUTES,
-      [`GET ${O}/members`]: () => json(403, { error: { code: "forbidden", message: "x" } }),
+      [`GET ${O}/members/directory`]: () =>
+        json(403, { error: { code: "forbidden", message: "x" } }),
     });
     expect(screen.getByRole("tree", { name: en.trajectories.detail.waterfall })).toBeTruthy();
     await settle();
     expect(browser).toEqual([]);
     cleanup();
     stubApi(ROUTES);
-    await renderRouteWithCache("/evals/s1/cases/k1", { ...ROUTES, [`GET ${O}/members`]: failing });
+    await renderRouteWithCache("/evals/s1/cases/k1", {
+      ...ROUTES,
+      [`GET ${O}/members/directory`]: failing,
+    });
     expect(template("StatusPage")?.getAttribute("data-kind")).toBe("maintenance");
     await userEvent.setup().click(screen.getByRole("button", { name: en.errors.page.retry }));
     expect(

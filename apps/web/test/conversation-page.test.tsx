@@ -373,7 +373,7 @@ describe("the conversation page (ConversationPage)", () => {
             },
           },
         }),
-      "GET /api/v1/orgs/o1/members": () =>
+      "GET /api/v1/orgs/o1/members/directory": () =>
         json(403, { error: { code: "forbidden", message: "no" } }),
     });
     await renderChat();

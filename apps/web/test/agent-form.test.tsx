@@ -2,7 +2,7 @@ import { act, cleanup, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import { agentFormDefaults, renderNewAgent } from "./support/agents";
-import { json as apiJson, kernelPage, stubApi } from "./support/api";
+import { json as apiJson, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
@@ -112,7 +112,7 @@ describe("the agent pages render on the server (web-SSR spec §6)", () => {
   const ok = (body: unknown) => () => apiJson(200, body);
   /** What `/agents` reads besides the agents for members up (owner names, the 模板 tab). */
   const agentsPageReads = {
-    [`GET ${ORG}/members`]: ok(kernelPage([])),
+    [`GET ${ORG}/members/directory`]: ok({ members: [] }),
     [`GET ${ORG}/agent-templates`]: ok({ templates: [] }),
     [`GET ${ORG}/components`]: ok({ components: [] }),
   };

@@ -383,6 +383,8 @@ const ROUTES: Routes = {
     }),
   "GET /api/v1/admin/accounts": () =>
     json(200, kernelPage([ACCOUNT("a1", "Grant"), ACCOUNT("a2", "Alice")], { total: 21 })),
+  "GET /api/v1/admin/orgs/directory": () =>
+    json(200, { orgs: [{ id: "o2", slug: "beta", name: "Beta" }] }),
   "GET /api/v1/admin/orgs": () =>
     json(
       200,

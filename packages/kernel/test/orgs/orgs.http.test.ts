@@ -291,9 +291,74 @@ describe("组织 HTTP", () => {
       await ownerReq({ method: "GET", url: `/api/v1/orgs/${other}/members` })
     ).json() as Page;
     expect(otherList.total).toBe(2);
+    // an empty or blank search is no search
+    for (const q of ["q=", "q=%20%20"]) {
+      const res = await ownerReq({ method: "GET", url: `${url}?${q}` });
+      expect(res.statusCode, q).toBe(200);
+      expect((res.json() as Page).total, q).toBe(23);
+    }
     for (const q of ["size=10", "page=0", "page=501"]) {
       expect((await ownerReq({ method: "GET", url: `${url}?${q}` })).statusCode, q).toBe(400);
     }
+  });
+
+  it("GET /members/directory gives every member at once, compact, by join time, only the org's", async () => {
+    const ownerReq = await session("owner");
+    const id = await createOrg(ownerReq);
+    const other = await createOrg(ownerReq, "Other", "other");
+    // 120 more members (more than one page of the largest size), one joined per minute
+    await sql`INSERT INTO capybara.accounts (id, display_name, email)
+      SELECT 'acc-' || lpad(i::text, 3, '0'), 'Person ' || i, 'p' || i || '@example.org'
+      FROM generate_series(1, 120) i`.execute(raw);
+    await sql`INSERT INTO capybara.memberships (org_id, account_id, role, created_at)
+      SELECT ${id}, 'acc-' || lpad(i::text, 3, '0'), 'member', now() + i * interval '1 minute'
+      FROM generate_series(1, 120) i`.execute(raw);
+    await sql`INSERT INTO capybara.accounts (id, display_name) VALUES ('elsewhere', 'Elsewhere')`.execute(
+      raw,
+    );
+    await sql`INSERT INTO capybara.memberships (org_id, account_id, role)
+      VALUES (${other}, 'elsewhere', 'member')`.execute(raw);
+    // a removed member is gone from the directory as from the list
+    await sql`DELETE FROM capybara.memberships WHERE org_id = ${id} AND account_id = 'acc-120'`.execute(
+      raw,
+    );
+    const url = `/api/v1/orgs/${id}/members/directory`;
+    const res = await ownerReq({ method: "GET", url });
+    expect(res.statusCode, res.body).toBe(200);
+    const body = res.json() as { members: Record<string, unknown>[] };
+    expect(Object.keys(body)).toEqual(["members"]);
+    expect(body.members).toHaveLength(120);
+    expect(body.members[0]).toEqual({
+      accountId: owner.id,
+      displayName: "Owner",
+      email: null,
+      avatarUrl: null,
+      role: "owner",
+      anonymous: false,
+    });
+    expect(body.members[1]).toEqual({
+      accountId: "acc-001",
+      displayName: "Person 1",
+      email: "p1@example.org",
+      avatarUrl: null,
+      role: "member",
+      anonymous: false,
+    });
+    expect(body.members.map((m) => m.accountId).slice(1)).toEqual(
+      Array.from({ length: 119 }, (_, i) => `acc-${String(i + 1).padStart(3, "0")}`),
+    );
+    expect(body.members.some((m) => m.accountId === "elsewhere")).toBe(false);
+
+    // the list's rule: a member reads it, a guest gets 403, a non-member the org's 404
+    const { req: member } = await memberAs(id, "member", "mia");
+    expect((await member({ method: "GET", url })).statusCode).toBe(200);
+    const { req: guest } = await memberAs(id, "guest", "gus");
+    const refused = await guest({ method: "GET", url });
+    expect(refused.statusCode).toBe(403);
+    const outsider = await session("other");
+    const hidden = await outsider({ method: "GET", url });
+    expect(hidden.statusCode).toBe(404);
+    expect(errCode(hidden)).toBe("org.not_found");
   });
 
   it("member 能看成员、不能改角色（403）；owner 能改", async () => {

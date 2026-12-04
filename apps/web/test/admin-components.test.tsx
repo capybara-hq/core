@@ -115,7 +115,7 @@ const base: Routes = {
   "GET /api/v1/me": () => json(200, ME),
   [`GET /api/v1/admin/catalog/items/${ITEM}`]: noItem,
   "GET /api/v1/admin/catalog/items/i-slack": noItem,
-  "GET /api/v1/admin/orgs": () => json(200, ORGS),
+  "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: ORGS.items }),
   "GET /api/v1/admin/components?kind=skill": () => json(200, { components: SKILLS }),
   "GET /api/v1/admin/components?kind=connector_template": () =>
     json(200, { components: TEMPLATES }),
@@ -1409,14 +1409,10 @@ describe("org-owned components in the admin console (phase 3)", () => {
   it("a promoted skill its org no longer shares: 设置范围 only narrows (no other scopes, no new orgs, the owner kept)", async () => {
     await open("/admin/skills/p8", {
       ...routes,
-      "GET /api/v1/admin/orgs": () =>
-        json(
-          200,
-          kernelPage([
-            ...ORGS.items,
-            { id: "o3", slug: "gamma", name: "Gamma", memberCount: 1, createdAt: T },
-          ]),
-        ),
+      "GET /api/v1/admin/orgs/directory": () =>
+        json(200, {
+          orgs: [...ORGS.items, { id: "o3", slug: "gamma", name: "Gamma" }],
+        }),
     });
     expect(await screen.findByRole("heading", { name: "legal-voice" })).toBeTruthy();
     expect(screen.getAllByText(C.share.notShareable).length).toBeGreaterThan(0);

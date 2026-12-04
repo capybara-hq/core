@@ -387,7 +387,16 @@ export function seeded(): QueryClient {
   qc.setQueryData(agentsQuery(ORG).queryKey, { agents: AGENTS });
   qc.setQueryData(agentTemplatesQuery(ORG).queryKey, { templates: [] });
   qc.setQueryData(membersQuery(ORG).queryKey, {
-    members: [{ account: ME.account, role: "member", joinedAt: T }],
+    members: [
+      {
+        accountId: ME.account.id,
+        displayName: ME.account.displayName,
+        email: ME.account.email,
+        avatarUrl: ME.account.avatarUrl,
+        role: "member",
+        anonymous: false,
+      },
+    ],
   });
   for (const kind of ["agent_template", "skill", "connector_template"] as const) {
     qc.setQueryData(orgComponentsQuery(ORG, { kind }).queryKey, { components: [] });
