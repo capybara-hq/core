@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "name": "full-access",
+  "version": "1.2.3",
+  "publisher": "Capybara",
+  "description": "Fixture: a pinned plugin that asks for full access without a purpose"
+}
