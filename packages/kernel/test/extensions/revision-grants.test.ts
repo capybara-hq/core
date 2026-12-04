@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import { cp, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
+import { prepareRlsTestDb, startTestPostgres, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { KernelConfigSchema } from "../../src/config/schema.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
@@ -12,6 +13,8 @@ import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
 import {
   ExtensionRevisionGrants,
   effectiveKeys,
+  effectiveRealms,
+  fullAccessKey,
   type NewRevisionGrant,
   purposesDigest,
   type RevisionIdentity,
@@ -21,9 +24,10 @@ import { createLogger } from "../../src/log.js";
 import { databaseHandles } from "../helpers/database.js";
 
 /**
- * The revision grant store (plan task 1.2a): grants bound to an exact package revision, their
- * state transitions, the approved and candidate revision of an install, and the grant epoch bump
- * of every write. Shadow mode: nothing here is read by admission yet.
+ * The revision grant store (plan task 1.2a): grants bound to an exact package revision and its
+ * review generation, their state transitions, per-realm full access, the approved and candidate
+ * revision of an install, the grant epoch bump of every write, erasure and RLS. Shadow mode:
+ * nothing here is read by admission yet.
  */
 
 let pgc: TestContainer;
@@ -42,6 +46,11 @@ const purposes = [
   { key: "permissions.network:api.example.com", zh: "调用接口", en: "Calls the API" },
   { key: "table:todos", zh: "保存待办", en: "Keeps the to-dos" },
 ];
+const serverFullAccess = {
+  key: fullAccessKey("server"),
+  zh: "在内核进程中运行",
+  en: "Runs in the kernel process",
+};
 
 const grant = (
   rev: RevisionIdentity,
@@ -50,8 +59,8 @@ const grant = (
   revision: rev,
   purposes,
   reviewHash: `review-${rev.version}`,
-  orgScope: { mode: "all" },
-  authority: "super_admin",
+  approvalScope: { mode: "all" },
+  source: "review",
   publisher: { evidence: "none" },
   approvedBy: "admin",
   ...overrides,
@@ -67,32 +76,30 @@ async function seedInstall(db: ReturnType<typeof createDb>, plugin: string, vers
     VALUES (${plugin}, ${sha256}, ${version}, 'file')`.execute(db);
 }
 
-const epoch = async () =>
+const readEpoch = async (db: Parameters<ReturnType<typeof sql>["execute"]>[0]) =>
   BigInt(
     (
       await sql<{
         epoch: string;
-      }>`SELECT epoch::text AS epoch FROM capybara.extension_grant_epoch`.execute(raw)
+      }>`SELECT epoch::text AS epoch FROM capybara.extension_grant_epoch`.execute(db)
     ).rows[0]?.epoch ?? "0",
   );
 const moved = async (write: () => Promise<unknown>) => {
-  const before = await epoch();
+  const before = await readEpoch(raw);
   await write();
-  return (await epoch()) - before;
+  return (await readEpoch(raw)) - before;
 };
 
 beforeAll(async () => {
   pgc = await startTestPostgres();
   await migrate(pgc.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
-  raw = createDb(pgc.url, 3);
+  raw = createDb(pgc.url, 4);
   const handles = databaseHandles(raw, createLogger("error"));
   grants = new ExtensionRevisionGrants(handles.db, handles.txHost);
-  await sql`INSERT INTO capybara.accounts (id, display_name) VALUES ('admin', 'Admin')`.execute(
-    raw,
-  );
-  await sql`INSERT INTO capybara.orgs (id, slug, name) VALUES ('org-a', 'a', 'A'), ('org-b', 'b', 'B')`.execute(
-    raw,
-  );
+  await sql`INSERT INTO capybara.accounts (id, display_name)
+    VALUES ('admin', 'Admin'), ('leaver', 'Leaver')`.execute(raw);
+  await sql`INSERT INTO capybara.orgs (id, slug, name)
+    VALUES ('org-a', 'a', 'A'), ('org-b', 'b', 'B'), ('org-gone', 'gone', 'Gone')`.execute(raw);
 });
 afterAll(async () => {
   await raw?.destroy();
@@ -100,12 +107,13 @@ afterAll(async () => {
 });
 
 describe("record and read", () => {
-  it("round-trips a grant with sorted keys, its purposes digest and a named org scope", async () => {
+  it("round-trips a grant with sorted keys, its digest, a realm and a named scope", async () => {
     const rev = revision("roundtrip", "1.0.0");
     const stored = await grants.record(
       grant(rev, {
+        purposes: [...purposes, serverFullAccess],
         realms: { server: ["host.no-isolation", "host.no-isolation"] },
-        orgScope: { mode: "named", orgs: ["org-b", "org-a"] },
+        approvalScope: { mode: "named", orgs: ["org-b", "org-a"] },
         publisher: {
           evidence: "verified",
           identity: {
@@ -117,26 +125,53 @@ describe("record and read", () => {
     );
     expect(stored).toMatchObject({
       revision: rev,
-      keys: ["permissions.network:api.example.com", "permissions.storage", "table:todos"],
-      purposesDigest: purposesDigest(purposes),
+      generation: 1,
+      keys: [
+        fullAccessKey("server"),
+        "permissions.network:api.example.com",
+        "permissions.storage",
+        "table:todos",
+      ],
+      purposesDigest: purposesDigest([...purposes, serverFullAccess]),
       realms: { server: ["host.no-isolation"] },
-      orgScope: { mode: "named", orgs: ["org-a", "org-b"] },
+      approvalScope: { mode: "named", orgs: ["org-a", "org-b"] },
+      source: "review",
+      authority: "super_admin",
       publisherEvidence: "verified",
       state: "approved",
       disabledKeys: [],
+      retiredKeys: [],
       approvedBy: "admin",
     });
+    expect(effectiveRealms(stored)).toEqual({ server: ["host.no-isolation"] });
     expect(await grants.get(rev)).toEqual(stored);
     expect(await grants.live(rev)).toEqual(stored);
     expect(await grants.forPlugin("roundtrip")).toEqual([stored]);
   });
 
-  it("returns the stored grant for the same review and refuses another review of the revision", async () => {
+  it("returns the stored grant for the same review and refuses another review while live", async () => {
     const rev = revision("idempotent", "1.0.0");
     const first = await grants.record(grant(rev));
     expect(await grants.record(grant(rev))).toEqual(first);
     await expect(grants.record(grant(rev, { reviewHash: "other" }))).rejects.toMatchObject({
       code: "conflict",
+      message: expect.stringContaining("another review"),
+    });
+  });
+
+  it("records concurrently from two transactions with one winner and the same outcome", async () => {
+    const rev = revision("racing", "1.0.0");
+    const [a, b] = await Promise.all([grants.record(grant(rev)), grants.record(grant(rev))]);
+    expect(a).toEqual(b);
+    expect(await grants.history(rev)).toHaveLength(1);
+    const other = revision("racing", "2.0.0");
+    const results = await Promise.allSettled([
+      grants.record(grant(other, { reviewHash: "one" })),
+      grants.record(grant(other, { reviewHash: "two" })),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.find((r) => r.status === "rejected")).toMatchObject({
+      reason: { code: "conflict" },
     });
   });
 
@@ -150,9 +185,11 @@ describe("record and read", () => {
   it.each([
     ["a missing purpose language", { purposes: [{ key: "k", zh: "", en: "x" }] }],
     ["a duplicate key", { purposes: [purposes[0], purposes[0]] as NewRevisionGrant["purposes"] }],
-    ["full access without forcing keys", { realms: { server: [] } }],
-    ["an empty named scope", { orgScope: { mode: "named", orgs: [] } as const }],
-    ["continuity without a source", { authority: "continuity" } as const],
+    ["a realm without forcing keys", { realms: { server: [] } }],
+    ["a realm without its full-access key", { realms: { server: ["host.no-isolation"] } }],
+    ["a full-access key without its realm", { purposes: [...purposes, serverFullAccess] }],
+    ["an empty named scope", { approvalScope: { mode: "named", orgs: [] } as const }],
+    ["continuity without a source", { source: "continuity" } as const],
   ])("refuses %s", async (_name, overrides) => {
     await expect(
       grants.record(grant(revision("invalid", "1.0.0"), overrides as Partial<NewRevisionGrant>)),
@@ -165,24 +202,36 @@ describe("record and read", () => {
     ).rejects.toMatchObject({ code: "invalid" });
   });
 
-  it("records continuity only from a live grant of the same plugin", async () => {
+  it("carries the source grant's authority through continuity, from a live grant only", async () => {
     const source = revision("continued", "1.0.0");
-    await grants.record(grant(source));
+    await grants.record(grant(source, { source: "operator_cli", approvedBy: null }));
     const next = revision("continued", "1.1.0");
     const continued = await grants.record(
-      grant(next, { authority: "continuity", continuedFrom: source, approvedBy: null }),
+      grant(next, { source: "continuity", continuedFrom: source, approvedBy: null }),
     );
-    expect(continued.continuedFrom).toEqual(source);
+    expect(continued).toMatchObject({
+      source: "continuity",
+      authority: "operator",
+      continuedFrom: { ...source, generation: 1 },
+    });
+    const third = await grants.record(
+      grant(revision("continued", "1.2.0"), {
+        source: "continuity",
+        continuedFrom: next,
+        approvedBy: null,
+      }),
+    );
+    expect(third.authority).toBe("operator");
     await grants.revoke(source, "admin");
     await expect(
       grants.record(
-        grant(revision("continued", "1.2.0"), { authority: "continuity", continuedFrom: source }),
+        grant(revision("continued", "1.3.0"), { source: "continuity", continuedFrom: source }),
       ),
     ).rejects.toMatchObject({ code: "not_live" });
     await expect(
       grants.record(
-        grant(revision("continued", "1.3.0"), {
-          authority: "continuity",
+        grant(revision("continued", "1.4.0"), {
+          source: "continuity",
           continuedFrom: revision("elsewhere", "1.0.0"),
         }),
       ),
@@ -211,7 +260,41 @@ describe("state transitions", () => {
     expect(await grants.live(rev)).toBeUndefined();
   });
 
-  it("refuses unknown keys and any transition out of a terminal state", async () => {
+  it("revokes one full-access realm and keeps the rest of the grant serving", async () => {
+    const rev = revision("realm-revoke", "1.0.0");
+    await grants.record(
+      grant(rev, { purposes: [...purposes, serverFullAccess], realms: { server: ["x"] } }),
+    );
+    const after = await grants.revokeKeys(rev, [fullAccessKey("server")], "admin");
+    expect(after.state).toBe("partially_revoked");
+    expect(effectiveRealms(after)).toEqual({});
+    expect(effectiveKeys(after)).toHaveLength(3);
+  });
+
+  it("retires the host reason per realm and only then the realm, keeping the grant live", async () => {
+    const rev = revision("realm-retire", "1.0.0");
+    await grants.record(
+      grant(rev, {
+        purposes: [...purposes, serverFullAccess],
+        realms: { server: ["host.no-isolation", "unsupported provider contract"] },
+      }),
+    );
+    const first = await grants.retireForcing(rev, "server", "host.no-isolation", null);
+    expect(first.state).toBe("approved");
+    expect(effectiveRealms(first)).toEqual({ server: ["unsupported provider contract"] });
+    const second = await grants.retireForcing(rev, "server", "unsupported provider contract", null);
+    expect(second).toMatchObject({ state: "approved", retiredKeys: [fullAccessKey("server")] });
+    expect(effectiveRealms(second)).toEqual({});
+    expect(effectiveKeys(second)).toHaveLength(3);
+    await expect(grants.retireForcing(rev, "browser", "x", null)).rejects.toMatchObject({
+      code: "unknown_keys",
+    });
+    // Revoking the remaining keys revokes the grant; retired keys do not keep it alive.
+    const revoked = await grants.revokeKeys(rev, effectiveKeys(second), "admin");
+    expect(revoked.state).toBe("revoked");
+  });
+
+  it("refuses unknown keys and transitions out of a terminal state", async () => {
     const rev = revision("terminal", "1.0.0");
     await grants.record(grant(rev));
     await expect(grants.revokeKeys(rev, ["nope"], null)).rejects.toMatchObject({
@@ -222,23 +305,49 @@ describe("state transitions", () => {
     expect((await grants.get(rev))?.state).toBe("retired");
     await expect(grants.revoke(rev, null)).rejects.toMatchObject({ code: "terminal" });
     await expect(grants.retire(rev, null)).rejects.toMatchObject({ code: "terminal" });
-    await expect(grants.revokeKeys(rev, ["table:todos"], null)).rejects.toMatchObject({
+    await expect(grants.retireKeys(rev, ["table:todos"], null)).rejects.toMatchObject({
       code: "terminal",
     });
     await expect(grants.revoke(revision("absent", "1.0.0"), null)).rejects.toMatchObject({
       code: "not_found",
     });
-    // A retired revision is never approved again by recording it.
-    await expect(grants.record(grant(rev))).rejects.toMatchObject({ code: "conflict" });
   });
 
-  it("keeps the table consistent: an approved grant has no disabled keys", async () => {
+  it("opens the next generation for a new review after revocation, keeping the history", async () => {
+    const rev = revision("rereview", "1.0.0");
+    await grants.record(grant(rev, { reviewHash: "first" }));
+    await grants.revoke(rev, "admin");
+    const again = await grants.record(grant(rev, { reviewHash: "second" }));
+    expect(again).toMatchObject({ generation: 2, state: "approved", reviewHash: "second" });
+    expect((await grants.history(rev)).map((g) => [g.generation, g.state])).toEqual([
+      [1, "revoked"],
+      [2, "approved"],
+    ]);
+    expect(await grants.live(rev)).toEqual(again);
+  });
+
+  it("keeps the table consistent", async () => {
     const rev = revision("constraint", "1.0.0");
     await grants.record(grant(rev));
     await expect(
       sql`UPDATE capybara.extension_revision_grants SET disabled_keys = '["table:todos"]'
         WHERE plugin = 'constraint'`.execute(raw),
     ).rejects.toThrow(/check constraint/);
+    await expect(
+      sql`UPDATE capybara.extension_revision_grants SET state = 'partially_revoked',
+        disabled_keys = '["not-a-key"]' WHERE plugin = 'constraint'`.execute(raw),
+    ).rejects.toThrow(/check constraint/);
+    await expect(
+      sql`UPDATE capybara.extension_revision_grants SET realms = '{"kernel": ["x"]}'
+        WHERE plugin = 'constraint'`.execute(raw),
+    ).rejects.toThrow(/check constraint/);
+    await expect(
+      sql`INSERT INTO capybara.extension_revision_grants (plugin, version, sha512, generation, keys,
+          purposes, purposes_digest, review_hash, approval_scope, source, authority, publisher_evidence)
+        SELECT plugin, version, sha512, 2, keys, purposes, purposes_digest, 'x', approval_scope,
+          source, authority, publisher_evidence
+        FROM capybara.extension_revision_grants WHERE plugin = 'constraint'`.execute(raw),
+    ).rejects.toThrow(/extension_revision_grants_live_uq/);
   });
 });
 
@@ -257,7 +366,7 @@ describe("install revisions", () => {
     await grants.record(grant(candidate));
     await grants.promote(candidate);
     expect(await grants.installRevisions("installed")).toEqual({
-      approved: candidate,
+      approved: { ...candidate, generation: 1 },
       candidate: undefined,
     });
 
@@ -266,9 +375,25 @@ describe("install revisions", () => {
     await grants.record(grant(next));
     await grants.revoke(next, "admin");
     await expect(grants.promote(next)).rejects.toMatchObject({ code: "terminal" });
-    expect((await grants.installRevisions("installed")).approved).toEqual(candidate);
+    expect((await grants.installRevisions("installed")).approved).toEqual({
+      ...candidate,
+      generation: 1,
+    });
     await grants.setCandidate("installed", null);
     expect((await grants.installRevisions("installed")).candidate).toBeUndefined();
+  });
+
+  it("keeps a candidate another request set when promoting a different revision", async () => {
+    await seedInstall(raw, "keeps", "1.0.0");
+    const approved = revision("keeps", "1.0.0");
+    const waiting = revision("keeps", "2.0.0");
+    await grants.record(grant(approved));
+    await grants.setCandidate("keeps", waiting);
+    await grants.promote(approved);
+    expect(await grants.installRevisions("keeps")).toEqual({
+      approved: { ...approved, generation: 1 },
+      candidate: waiting,
+    });
   });
 
   it("refuses a candidate of another plugin and an approved revision without a grant", async () => {
@@ -278,7 +403,8 @@ describe("install revisions", () => {
     });
     await expect(
       sql`UPDATE capybara.extension_installs SET approved_version = '9.9.9',
-        approved_sha512 = ${hex("missing")} WHERE name = 'guarded'`.execute(raw),
+        approved_sha512 = ${hex("missing")}, approved_generation = 1
+        WHERE name = 'guarded'`.execute(raw),
     ).rejects.toThrow(/foreign key/);
     await expect(grants.setCandidate("nobody", null)).rejects.toMatchObject({ code: "not_found" });
   });
@@ -293,21 +419,85 @@ describe("grant epoch", () => {
     expect(await moved(() => grants.get(rev))).toBe(0n);
     expect(await moved(() => grants.setCandidate("epoch", rev))).toBe(1n);
     expect(await moved(() => grants.promote(rev))).toBe(1n);
+    expect(await moved(() => grants.retireKeys(rev, ["permissions.storage"], null))).toBe(1n);
     expect(await moved(() => grants.revokeKeys(rev, ["table:todos"], "admin"))).toBe(1n);
     expect(await moved(() => grants.revoke(rev, "admin"))).toBe(1n);
     const named = revision("epoch-named", "1.0.0");
     expect(
       await moved(() =>
-        grants.record(grant(named, { orgScope: { mode: "named", orgs: ["org-a"] } })),
+        grants.record(grant(named, { approvalScope: { mode: "named", orgs: ["org-a"] } })),
       ),
     ).toBe(1n);
     expect(await moved(() => grants.retire(named, null))).toBe(1n);
+  });
+
+  it("bumps for a TRUNCATE of a grant table", async () => {
+    const rollback = new Error("roll back");
+    let bumped = 0n;
+    await raw
+      .transaction()
+      .execute(async (tx) => {
+        const before = await readEpoch(tx);
+        await sql`TRUNCATE capybara.extension_revision_grant_orgs`.execute(tx);
+        bumped = (await readEpoch(tx)) - before;
+        throw rollback;
+      })
+      .catch((err: unknown) => {
+        if (err !== rollback) throw err;
+      });
+    expect(bumped).toBe(1n);
+  });
+});
+
+describe("erasure", () => {
+  it("clears an erased approver without bumping the epoch", async () => {
+    const rev = revision("erased-approver", "1.0.0");
+    await grants.record(grant(rev, { approvedBy: "leaver" }));
+    await grants.retireKeys(rev, ["table:todos"], "leaver");
+    expect(
+      await moved(() => sql`DELETE FROM capybara.accounts WHERE id = 'leaver'`.execute(raw)),
+    ).toBe(0n);
+    expect(await grants.live(rev)).toMatchObject({ approvedBy: null, stateChangedBy: null });
+  });
+
+  it("drops a deleted org from named scopes, which bumps the epoch", async () => {
+    const rev = revision("org-gone", "1.0.0");
+    await grants.record(
+      grant(rev, { approvalScope: { mode: "named", orgs: ["org-gone", "org-a"] } }),
+    );
+    expect(
+      await moved(() => sql`DELETE FROM capybara.orgs WHERE id = 'org-gone'`.execute(raw)),
+    ).toBe(1n);
+    expect((await grants.live(rev))?.approvalScope).toEqual({ mode: "named", orgs: ["org-a"] });
   });
 });
 
 describe("databases", () => {
   it("fresh: the erasure fingerprint matches the reviewed schema", async () => {
     expect(await orgCatalogDrift(kernelDb(raw))).toBeUndefined();
+  });
+
+  it("enforce: an org sees only its own named-scope rows", async () => {
+    const rev = revision("rls", "1.0.0");
+    await grants.record(grant(rev, { approvalScope: { mode: "named", orgs: ["org-a", "org-b"] } }));
+    const config = await prepareRlsTestDb(
+      KernelConfigSchema.shape.db.parse({ url: pgc.url, rls: "enforce" }),
+    );
+    const runtime = createDb(config.url, 1);
+    try {
+      const seen = await runtime.transaction().execute(async (tx) => {
+        await sql`SELECT set_config('capybara.rls', 'enforce', true),
+          set_config('capybara.scope', 'org', true),
+          set_config('capybara.org_id', 'org-a', true)`.execute(tx);
+        return (
+          await sql<{ org_id: string }>`SELECT org_id FROM capybara.extension_revision_grant_orgs
+            WHERE plugin = 'rls'`.execute(tx)
+        ).rows;
+      });
+      expect(seen).toEqual([{ org_id: "org-a" }]);
+    } finally {
+      await runtime.destroy();
+    }
   });
 
   it("inherited: an install from before 0235 has no revisions and gains a grant later", async () => {
@@ -331,14 +521,17 @@ describe("databases", () => {
         approved: undefined,
         candidate: undefined,
       });
+      const packages = await sql<{ sha512: string | null }>`
+        SELECT sha512 FROM capybara.extension_packages`.execute(db);
+      expect(packages.rows).toEqual([{ sha512: null }]);
       // The legacy snapshot stays usable (shadow mode until 1.5a).
       const snapshots = await sql<{ plugin: string }>`
         SELECT plugin FROM capybara.extension_permission_snapshots`.execute(db);
       expect(snapshots.rows).toEqual([{ plugin: "legacy" }]);
       const rev = revision("legacy", "1.0.0");
-      await store.record(grant(rev, { approvedBy: null, authority: "operator_config" }));
+      await store.record(grant(rev, { approvedBy: null, source: "operator_config" }));
       await store.promote(rev);
-      expect((await store.installRevisions("legacy")).approved).toEqual(rev);
+      expect((await store.installRevisions("legacy")).approved).toEqual({ ...rev, generation: 1 });
     } finally {
       await db.destroy();
       await pg.stop();
