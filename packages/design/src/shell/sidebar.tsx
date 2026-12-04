@@ -75,6 +75,12 @@ export type SidebarOrg = {
   role: string;
   /** The user's orgs as radio items, then "Create organization…"; empty = not a button. */
   menu: MenuItem[];
+  /**
+   * The org settings: a gear link at the end of the switcher's row (in the rail, under the
+   * initial); current when `activeNav` is `settings`. Hidden on touch devices like the other
+   * management entries (`data-desktop-only`).
+   */
+  settingsHref?: string;
 };
 
 /**
@@ -488,7 +494,16 @@ function SidebarPanel({
       {ctx.kind === "admin" ? (
         <AdminBlock back={ctx.back} rail={rail} />
       ) : ctx.org ? (
-        <OrgSwitcher org={ctx.org} rail={rail} />
+        ctx.org.settingsHref !== undefined ? (
+          <OrgBlock
+            org={ctx.org}
+            settingsHref={ctx.org.settingsHref}
+            current={p.activeNav === "settings"}
+            rail={rail}
+          />
+        ) : (
+          <OrgSwitcher org={ctx.org} rail={rail} />
+        )
       ) : null}
       {ctx.kind === "setup" ? (
         <SetupNav p={p} ctx={ctx} rail={rail} />
@@ -752,6 +767,56 @@ export function OrgSwitcher({
     </button>
   );
   return <Menu items={org.menu} trigger={button} />;
+}
+
+/**
+ * The org switcher with the org settings' gear (workspace nav spec, item #54): the full sidebar
+ * draws one row, the switcher then the gear; the rail keeps the initial with the gear under it,
+ * as the admin block keeps its back button.
+ */
+function OrgBlock({
+  org,
+  settingsHref,
+  current,
+  rail,
+}: {
+  org: SidebarOrg;
+  settingsHref: string;
+  current: boolean;
+  rail: boolean;
+}) {
+  const t = useDesignT();
+  const Link = useDesignLink();
+  const label = t("sidebar.orgSettings");
+  const gear = (
+    <Link
+      href={settingsHref}
+      className={rail ? "cb-sidebar-back" : "cb-btn cb-icon-btn cb-sidebar-org-settings"}
+      data-part="org-settings"
+      data-desktop-only=""
+      {...(rail ? {} : { "data-variant": "ghost", "data-density": "dense" })}
+      aria-label={label}
+      title={label}
+      {...(current ? { "aria-current": "page" as const } : {})}
+    >
+      <Icon name="settings" size={rail ? 14 : 16} />
+      <LinkPendingMark />
+    </Link>
+  );
+  if (!rail) {
+    return (
+      <div className="cb-sidebar-org-row">
+        <OrgSwitcher org={org} rail={false} />
+        {gear}
+      </div>
+    );
+  }
+  return (
+    <div className="cb-sidebar-context">
+      <OrgSwitcher org={org} rail />
+      <RailTip label={label}>{gear}</RailTip>
+    </div>
+  );
 }
 
 /**

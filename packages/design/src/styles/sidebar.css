@@ -115,6 +115,29 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The org switcher's row with the org settings' gear at its end (workspace nav spec, #54). */
+.cb-sidebar-org-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--cb-space-1);
+}
+.cb-sidebar-org-row > .cb-sidebar-org {
+  flex: 1;
+  min-width: 0;
+}
+.cb-sidebar-org-settings {
+  flex: none;
+  color: var(--cb-muted);
+  text-decoration: none;
+}
+.cb-sidebar-org-settings:hover {
+  color: var(--cb-ink);
+}
+.cb-sidebar-org-settings[aria-current="page"] {
+  background: var(--cb-sidebar-active);
+  color: var(--cb-ink);
+}
 /* The admin block's way back to the workspace, a dense link at the block's end (full sidebar). */
 .cb-sidebar-admin-back {
   display: inline-flex;
