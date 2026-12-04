@@ -666,6 +666,27 @@ describe("the inbox", () => {
     expect(item?.title).toBe(title);
   });
 
+  it("a request the target closes leaves the owner's inbox", async () => {
+    const ext = await external("Close a pending request");
+    await mirror(ext, [
+      {
+        type: "external_request",
+        payload: {
+          requestId: "stale-1",
+          title: "Allow mkdir?",
+          options: [{ id: "allow", label: { zh: "允许", en: "Allow" } }],
+        },
+      },
+    ]);
+    const mine = async () =>
+      (await openItems()).filter((i) => i.kind === "external_request" && i.link === `/chat/${ext}`);
+    expect(await mine()).toHaveLength(1);
+    await mirror(ext, [
+      { type: "external_request_closed", payload: { requestId: "stale-1", reason: "cancelled" } },
+    ]);
+    expect(await mine()).toEqual([]);
+  });
+
   it("deleting the conversation resolves its open request items", async () => {
     const ext = await external("Delete with a pending request");
     await mirror(ext, [

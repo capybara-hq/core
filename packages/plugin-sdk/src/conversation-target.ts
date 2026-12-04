@@ -110,7 +110,19 @@ export type ExternalEvent =
       type: "external_request";
       payload: { requestId: string; title: string; detail?: string; options: TargetOption[] };
     }
+  | {
+      /**
+       * Closes an open `external_request` the target no longer needs an answer to (its turn was
+       * stopped or interrupted, its process restarted). The kernel resolves the request's inbox
+       * item and refuses later answers; closing an unknown or answered request does nothing.
+       */
+      type: "external_request_closed";
+      payload: { requestId: string; reason: ExternalRequestCloseReason };
+    }
   | { type: "external_turn"; payload: { state: "ended" | "failed"; error?: string } };
+
+/** Why a target closed an `external_request` without an answer. */
+export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded";
 
 /** The state of an external conversation a target reports with `setExternalState`. */
 export type ExternalConversationState = "running" | "waiting" | "idle" | "ended";
@@ -248,6 +260,14 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
         payload: { requestId, title: t, ...(detail !== undefined && { detail }), options },
       };
     }
+    case "external_request_closed":
+      return {
+        type: "external_request_closed",
+        payload: {
+          requestId: id(p, "requestId", pa, EXTERNAL_EVENT_ID_RE, idChars),
+          reason: oneOf(p, "reason", pa, ["cancelled", "expired", "superseded"] as const),
+        },
+      };
     case "external_turn": {
       const state = oneOf(p, "state", pa, ["ended", "failed"] as const);
       const error = optionalBounded(p, "error", pa);

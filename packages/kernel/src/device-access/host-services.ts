@@ -473,7 +473,7 @@ export class HostServiceAccess {
       // a provider that cannot run device services never will: no retry, the stop stays owed.
       // Said once per mark: the sweep owes the delivery again every window while the machine
       // stays connected, and those deliveries log at debug only
-      if (err instanceof DeviceAccessError && err.code === "capability_missing") {
+      if (isProviderRefusal(err, "capability_missing")) {
         const fields = {
           extension: r.extension,
           orgId: r.org_id,
@@ -790,13 +790,16 @@ export class HostServiceAccess {
         a.signal,
       );
     } catch (e) {
-      if (isConsentMissing(e))
+      if (isProviderRefusal(e, "host_consent_missing"))
         throw new DeviceAccessError(
           "host_consent_missing",
           `Allow it on the machine: capybara-device services allow ${caller.extension}.${service}`,
           { cause: e },
         );
       if (e instanceof DeviceAccessError) throw e;
+      // a provider that cannot run device services, refused with its own SDK copy's class
+      if (isProviderRefusal(e, "capability_missing"))
+        throw new DeviceAccessError("capability_missing", (e as Error).message, { cause: e });
       throw deviceRefusal(e, this.log);
     }
   }
@@ -939,15 +942,19 @@ function requireHostServices(p: DeviceServiceMethods): void {
 }
 
 /**
- * A provider's refusal of a host start for want of the owner's consent: a `DeviceAccessError`
- * with `host_consent_missing`, by name and code (a provider may carry its own SDK copy).
+ * A provider's `DeviceAccessError` with `code`, matched by name and code, never `instanceof`: a
+ * provider may carry its own SDK copy (`host_consent_missing`: the owner has not allowed the
+ * service; `capability_missing`: the provider cannot run device services).
  */
-function isConsentMissing(e: unknown): boolean {
+export function isProviderRefusal(
+  e: unknown,
+  code: "host_consent_missing" | "capability_missing",
+): boolean {
   return (
     typeof e === "object" &&
     e !== null &&
     (e as { name?: unknown }).name === "DeviceAccessError" &&
-    (e as { code?: unknown }).code === "host_consent_missing"
+    (e as { code?: unknown }).code === code
   );
 }
 

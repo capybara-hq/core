@@ -17,7 +17,9 @@ import { useErrorMessage } from "../lib/use-error-message";
  * once through the conversation's `external-requests` route; the answer reaches the log as
  * `external_request_answered`, and the card then reads which option was chosen. A request someone
  * else answered first (409 `conversation.request_answered`) reads as answered too, naming the
- * option once the log's event arrives.
+ * option once the log's event arrives. A request the local agent closed without an answer
+ * (`external_request_closed`, or 409 `conversation.request_closed` before its event arrives) has no
+ * buttons and reads as expired when the agent says so, cancelled otherwise (cancelled, superseded).
  */
 export function ExternalRequestCard({
   orgId,
@@ -34,6 +36,7 @@ export function ExternalRequestCard({
   const errorMessage = useErrorMessage();
   const qc = useQueryClient();
   const [lateAnswer, setLateAnswer] = useState(false);
+  const [lateClose, setLateClose] = useState(false);
   const [pending, setPending] = useState(false);
   const { mutateAsync: post } = useAppMutation({
     fn: (optionId: string) =>
@@ -50,6 +53,8 @@ export function ExternalRequestCard({
   let state: QuestionState;
   if (item.answered !== null) {
     state = { kind: "answered", pairs: [[item.title, labelOf(item.answered.optionId)]] };
+  } else if (item.closed !== null || lateClose) {
+    state = item.closed === "expired" ? { kind: "expired" } : { kind: "cancelled" };
   } else if (lateAnswer) {
     state = { kind: "answered", pairs: [[item.title, t("answered")]] };
   } else {
@@ -64,6 +69,9 @@ export function ExternalRequestCard({
       // someone else answered first: the card says answered, the log names the option
       if (e instanceof ApiClientError && e.code === "conversation.request_answered")
         setLateAnswer(true);
+      // the local agent closed it first: the card says closed, the log names the reason
+      else if (e instanceof ApiClientError && e.code === "conversation.request_closed")
+        setLateClose(true);
       else toast.error(errorMessage(e));
     } finally {
       setPending(false);

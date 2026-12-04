@@ -2407,6 +2407,40 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     expect(document.querySelector('[data-part="question-done"]')?.textContent).toContain("Deny");
   });
 
+  it("a request the agent closed reads closed with its reason, with no buttons", async () => {
+    apiExternal("idle", [
+      ...log,
+      x(7, "external_request_closed", { requestId: "q1", reason: "cancelled" }),
+    ]);
+    await renderChat("en");
+    await screen.findByText("Run rm -rf build?");
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    const done = document.querySelector('[data-part="question-done"]') as HTMLElement;
+    expect(done.getAttribute("data-state")).toBe("cancelled");
+    expect(done.textContent).toContain("Cancelled");
+    cleanup();
+    apiExternal("idle", [
+      ...log,
+      x(7, "external_request_closed", { requestId: "q1", reason: "expired" }),
+    ]);
+    await renderChat("en");
+    await screen.findByText("Run rm -rf build?");
+    expect(document.querySelector('[data-part="question-done"]')?.textContent).toContain("Expired");
+  });
+
+  it("a 409 conversation.request_closed shows the request closed", async () => {
+    apiExternal("waiting", log, {
+      [`POST ${BASE}/external-requests/q1`]: () =>
+        json(409, { error: { code: "conversation.request_closed", message: "closed" } }),
+    });
+    await renderChat("en");
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Allow" }));
+    await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Allow" })).toBeNull());
+    expect(document.querySelector('[data-part="question-done"]')?.getAttribute("data-state")).toBe(
+      "cancelled",
+    );
+  });
+
   it("a failed turn is the error divider with the target's error text", async () => {
     apiExternal("idle", [
       log[0] as never,
