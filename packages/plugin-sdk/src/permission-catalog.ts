@@ -474,6 +474,13 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
  */
 export const ISOLATED_EXTENSION_POINTS: readonly string[] = ["trigger-source@1"];
 
+/**
+ * Whether the kernel provides the isolated client realm (the remote-rendering bridge, plan phase
+ * 5). Until it does, a client entry declaring `client.realm: "isolated"` still needs browser full
+ * access.
+ */
+export const ISOLATED_CLIENT_REALM_AVAILABLE = false;
+
 /** All matching rows for a canonical key. A supported key must match exactly one. */
 export function permissionCatalogMatches(key: string) {
   return PERMISSION_FAMILIES.flatMap((family) => {

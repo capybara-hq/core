@@ -53,22 +53,31 @@ function normalizeRepository(value: string): string {
 const normalizeWorkflow = (value: string) => value.trim().replace(/^(?:\.\/|\/)+/, "");
 
 /**
+ * The ref class continuity compares: a branch exactly, every release tag as one class (a publisher
+ * releasing from tags signs each release with a new tag ref). Other refs are kept exactly.
+ */
+export function refClass(ref: string): string {
+  const trimmed = ref.trim();
+  return trimmed.startsWith("refs/tags/") ? "refs/tags/*" : trimmed;
+}
+
+/**
  * The normalized identity of a signing certificate: the issuer and repository URLs canonical, the
- * subject rebuilt from the normalized repository, workflow and ref (so case or `.git` variants of
- * one repository compare equal), and the stable repository and owner ids kept.
+ * identity rebuilt from the normalized repository and workflow (so case or `.git` variants of one
+ * repository compare equal), the stable repository and owner ids, and the ref class. The exact ref
+ * and commit are evidence to display, not identity.
  */
 export function normalizePublisherIdentity(certificate: PublisherCertificate): PublisherIdentity {
   const repository = normalizeRepository(certificate.repository);
   const workflow = normalizeWorkflow(certificate.workflow);
-  const ref = certificate.ref.trim();
   return {
     issuer: normalizeUrl(certificate.issuer),
-    identity: `${repository}/${workflow}@${ref}`,
+    identity: `${repository}/${workflow}`,
     repository,
     repositoryId: certificate.repositoryId.trim(),
     ownerId: certificate.ownerId.trim(),
     workflow,
-    ref,
+    refClass: refClass(certificate.ref),
   };
 }
 
@@ -77,8 +86,21 @@ export function samePublisher(a: PublisherIdentity, b: PublisherIdentity): boole
   return canonicalJson(a) === canonicalJson(b);
 }
 
+/** What the review shows about a verified signature besides the identity: the exact build. */
+export interface SignatureDisplay {
+  ref: string;
+  commit: string;
+}
+
 export type PublisherEvidenceOutcome =
-  | { outcome: "accepted"; publisher: PublisherEvidence; evidenceDigest?: string }
+  | {
+      outcome: "accepted";
+      publisher: PublisherEvidence;
+      evidenceDigest?: string;
+      signature?: SignatureDisplay;
+      /** A verified signature that is not the identity this source requires, shown, not anchored. */
+      foreignIdentity?: PublisherIdentity;
+    }
   | { outcome: "refused"; reason: string };
 
 /**
@@ -98,22 +120,28 @@ export function classifyPublisherEvidence(input: {
     return { outcome: "refused", reason: "the package bytes do not match the recorded digest" };
   }
   if (input.attestation?.ok) {
-    if (
-      input.official?.policy === "require" &&
-      !isOfficialCertificate(input.attestation.verified.certificate)
-    ) {
+    const { certificate, evidenceDigest } = input.attestation.verified;
+    const identity = normalizePublisherIdentity(certificate);
+    if (input.official && !isOfficialCertificate(certificate)) {
+      // an official revision signed by anyone else never anchors continuity
+      if (input.official.policy === "require") {
+        return {
+          outcome: "refused",
+          reason:
+            "an official marketplace revision must be signed by the official release workflow",
+        };
+      }
       return {
-        outcome: "refused",
-        reason: "an official marketplace revision must be signed by the official release workflow",
+        outcome: "accepted",
+        publisher: { evidence: "pin_only" },
+        foreignIdentity: identity,
       };
     }
     return {
       outcome: "accepted",
-      publisher: {
-        evidence: "verified",
-        identity: normalizePublisherIdentity(input.attestation.verified.certificate),
-      },
-      evidenceDigest: input.attestation.verified.evidenceDigest,
+      publisher: { evidence: "verified", identity },
+      evidenceDigest,
+      signature: { ref: certificate.ref, commit: certificate.commit },
     };
   }
   if (input.official?.policy === "require") {

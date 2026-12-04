@@ -38,7 +38,8 @@ const input = (over: Partial<ReviewInput> = {}): ReviewInput => {
   return {
     revision: { plugin: "p", version: "1.0.0", sha512: sha("1") },
     set,
-    execution: executionDecision({ keys: permissionKeys(set), server: true, host: "available" }),
+    host: "available",
+    server: true,
     approvalScope: { mode: "all" },
     authority: "super_admin",
     publisher: { evidence: "none" },
@@ -90,18 +91,38 @@ describe("revisionReviewHash", () => {
     ["the authority", { authority: "operator" }],
     ["the publisher evidence", { publisher: { evidence: "pin_only" } }],
     ["the attestation digest", { evidenceDigest: "e".repeat(64) }],
-    [
-      "the execution realm",
-      {
-        execution: executionDecision({
-          keys: ["permissions.network:api.example.com"],
-          server: true,
-          host: "not_configured",
-        }),
-      },
-    ],
+    ["the host isolation", { host: "not_configured" }],
+    ["a client entry", { client: {} }],
   ])("changes with %s", (_name, over) => {
     expect(hash(over)).not.toBe(hash());
+  });
+
+  it("changes when the config schema leaves the isolated subset", () => {
+    const set = buildPermissionSet({
+      provides: [],
+      config: { deployment: [{ path: "apiKey", secret: false }] },
+      tables: [],
+      permissions: {},
+      purposes: new Map([["config.deployment:apiKey", network]]),
+    });
+    expect(hash({ set, configSchemaIsolatable: false })).not.toBe(hash({ set }));
+  });
+
+  it("changes when the previous grant's revocations change", () => {
+    const rows = grantPurposeRows(
+      setOf(),
+      executionDecision({ keys: [], server: true, host: "available" }),
+    ).rows;
+    const previous = previousOf(rows);
+    expect(
+      hash({
+        previous: {
+          ...previous,
+          state: "partially_revoked",
+          disabledKeys: ["permissions.network:api.example.com"],
+        },
+      }),
+    ).not.toBe(hash({ previous }));
   });
 
   it("changes with the previous approval", () => {
@@ -114,23 +135,31 @@ describe("revisionReviewHash", () => {
 });
 
 describe("reviewDisplay", () => {
+  it("marks a key the previous grant revoked as regranted, never retained", () => {
+    const set = setOf({ secrets: true });
+    const rows = grantPurposeRows(
+      set,
+      executionDecision({ keys: permissionKeys(set), server: true, host: "available" }),
+    ).rows;
+    const previous = {
+      ...previousOf(rows),
+      state: "partially_revoked" as const,
+      disabledKeys: ["permissions.secrets"],
+    };
+    const display = reviewDisplay(input({ set, previous }));
+    expect(display.rows.find((row) => row.key === "permissions.secrets")?.change).toBe("regranted");
+    expect(display.rows.find((row) => row.key === "execution.full-access:server")?.change).toBe(
+      "retained",
+    );
+  });
+
   it("shows each row with its risk and change against the previous approval", () => {
     const set = setOf({ secrets: true, en: "Calls the API now" });
     const previous = previousOf([
       { key: "permissions.network:api.example.com", ...network },
       { key: "permissions.storage", zh: "存储", en: "Stores" },
     ]);
-    const display = reviewDisplay(
-      input({
-        set,
-        execution: executionDecision({
-          keys: permissionKeys(set),
-          server: true,
-          host: "available",
-        }),
-        previous,
-      }),
-    );
+    const display = reviewDisplay(input({ set, previous }));
     expect(display.rows.map((row) => [row.key, row.change, row.risk])).toEqual([
       ["execution.full-access:server", "added", "fullAccess"],
       ["permissions.network:api.example.com", "purpose_changed", "sensitive"],
@@ -148,6 +177,10 @@ describe("reviewDisplay", () => {
       revision: previous.revision,
       generation: 1,
       reviewHash: "review:v1:old",
+      state: "approved",
+      disabledKeys: [],
+      retiredKeys: [],
+      retiredForcing: {},
     });
   });
 
@@ -165,7 +198,9 @@ describe("reviewDisplay", () => {
       "migration.warnings:abc",
       "permissions.network:api.example.com",
     ]);
-    expect(rows[0]).toEqual(fullAccessPurpose("server", ["host.no-isolation"]));
+    expect(rows[0]).toEqual(fullAccessPurpose("server"));
+    // one fixed sentence per realm: shrinking forcing keys keeps the row identical for continuity
+    expect(fullAccessPurpose("server").en).not.toContain("host.no-isolation");
   });
 
   it("lists declarations without a purpose", () => {

@@ -1,7 +1,11 @@
 import {
+  defineExtension,
+  ISOLATED_CLIENT_REALM_AVAILABLE,
   ISOLATED_EXTENSION_POINTS,
   PERMISSION_FAMILIES,
   PERMISSION_REALM_FIT,
+  type PluginExtensionSection,
+  staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import {
@@ -10,6 +14,9 @@ import {
   fullAccessKeys,
   HOST_NO_ISOLATION_KEY,
 } from "../../src/extensions/execution-realm.js";
+import { assertIsolatedSection } from "../../src/extensions/isolated/admission.js";
+import { permissionSetOfSection } from "../../src/extensions/package.js";
+import { permissionKeys } from "../../src/extensions/permission-set.js";
 
 /**
  * The execution decision table of the extension permission model spec ("Purpose and boundary"),
@@ -105,13 +112,10 @@ describe("executionDecision: spec rows", () => {
     });
   });
 
-  it("a client declaring the isolated realm runs isolated; in page or undeclared needs browser full access", () => {
+  it("a client needs browser full access until the kernel provides the isolated client realm", () => {
+    expect(ISOLATED_CLIENT_REALM_AVAILABLE).toBe(false);
     const keys = [...ISOLATED_KEYS, "permissions.client", "ui.component:hud"];
-    expect(
-      executionDecision({ keys, server: true, client: { realm: "isolated" }, host: "available" })
-        .browser,
-    ).toEqual({ mode: "isolated" });
-    for (const client of [{ realm: "inPage" as const }, {}]) {
+    for (const client of [{ realm: "isolated" as const }, { realm: "inPage" as const }, {}]) {
       expect(executionDecision({ keys, server: true, client, host: "available" }).browser).toEqual({
         mode: "full-access",
         forcingKeys: ["permissions.client", "ui.component:hud"],
@@ -125,6 +129,17 @@ describe("executionDecision: spec rows", () => {
       server: { mode: "none" },
       browser: { mode: "full-access", forcingKeys: ["permissions.client"] },
     });
+  });
+
+  it("a config schema outside the isolated subset forces server full access through its keys", () => {
+    const keys = ["config.deployment:apiKey", "permissions.kv"];
+    expect(executionDecision({ keys, server: true, host: "available" }).server).toEqual({
+      mode: "isolated",
+    });
+    expect(
+      executionDecision({ keys, server: true, host: "available", configSchemaIsolatable: false })
+        .server,
+    ).toEqual({ mode: "full-access", forcingKeys: ["config.deployment:apiKey"] });
   });
 
   it("a service outside the device sandbox forces device full access", () => {
@@ -185,5 +200,77 @@ describe("PERMISSION_REALM_FIT", () => {
     expect(PERMISSION_REALM_FIT["permissions.client"]).toBe("browser");
     expect(PERMISSION_REALM_FIT["ui.component"]).toBe("browser");
     expect(PERMISSION_REALM_FIT["permissions.deviceaccess.host"]).toBe("device");
+  });
+});
+
+describe("parity with today's isolated admission", () => {
+  const sectionOf = (
+    manifest: Record<string, unknown>,
+    extra: Partial<PluginExtensionSection> = {},
+  ): PluginExtensionSection =>
+    ({
+      entry: "./dist/index.mjs",
+      manifest: staticManifestOf(
+        defineExtension({
+          name: "parity",
+          version: "1.0.0",
+          sdk: "^0.1.0-rc.0",
+          provides: [],
+          permissions: {},
+          setup() {},
+          ...manifest,
+        } as never),
+      ),
+      ...extra,
+    }) as PluginExtensionSection;
+  const admitted = (section: PluginExtensionSection) => {
+    try {
+      assertIsolatedSection(section);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const decided = (section: PluginExtensionSection) =>
+    executionDecision({
+      keys: permissionKeys(permissionSetOfSection(section, [])),
+      server: true,
+      host: "available",
+    }).server.mode === "isolated";
+
+  it.each<[string, Record<string, unknown>]>([
+    ["kv", { permissions: { kv: true } }],
+    ["storage", { permissions: { storage: true } }],
+    ["network", { permissions: { network: ["api.example.com"] } }],
+    ["tools", { permissions: { tools: ["search"] } }],
+    ["inbox", { permissions: { inbox: true } }],
+    ["a trigger source", { provides: ["trigger-source@1"] }],
+    ["secrets", { permissions: { secrets: true } }],
+    ["an HTTP route", { permissions: { http: [{ method: "GET", path: "/x", access: "member" }] } }],
+    [
+      "a policy hook",
+      { permissions: { hooks: ["tool.preExecute"], policyHooks: ["tool.preExecute"] } },
+    ],
+    ["device services", { permissions: { deviceAccess: { services: ["s"] } } }],
+    ["a model provider", { provides: ["model-provider@2"] }],
+    ["a required channel", { requires: ["channel@1"] }],
+  ])("%s: the decision agrees with admission", (_name, manifest) => {
+    const section = sectionOf(manifest);
+    expect(decided(section)).toBe(admitted(section));
+  });
+
+  it("keeps the one intended divergence: a client entry beside an isolated server (plan task 1.3b)", () => {
+    const section = sectionOf({ permissions: { kv: true } }, {
+      client: { entry: "./dist/client.mjs" },
+    } as never);
+    expect(admitted(section)).toBe(false);
+    expect(
+      executionDecision({
+        keys: permissionKeys(permissionSetOfSection(section, [])),
+        server: true,
+        client: {},
+        host: "available",
+      }),
+    ).toMatchObject({ server: { mode: "isolated" }, browser: { mode: "full-access" } });
   });
 });

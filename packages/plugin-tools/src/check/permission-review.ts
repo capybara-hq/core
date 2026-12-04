@@ -2,6 +2,8 @@ import {
   describeExecution,
   type ExtensionPackage,
   executionDecision,
+  isolatedDeploymentSchema,
+  type PermissionSet,
   permissionKeys,
   permissionSetOfPackage,
 } from "@capybara-hq/kernel";
@@ -10,7 +12,8 @@ import type { Finding } from "./source.js";
 
 /**
  * The manifest lint on the shared permission catalog (extension permission model plan task 1.2e),
- * run by `capybara-plugin check` on each packed extension and by the bootstrap pin check:
+ * run by `capybara-plugin check` on each packed extension and by the bootstrap pin checks:
+ * - `perm-review` (error): the kernel cannot build the revision's permission set at all;
  * - `perm-purpose` (error): a purpose that matches no declaration;
  * - `perm-catalog` (error): a declared key that no catalog row matches exactly once (an unknown or
  *   ambiguous scope);
@@ -18,17 +21,51 @@ import type { Finding } from "./source.js";
  *   is never reviewed without saying why;
  * - `perm-purpose-missing` (warning until the enforcing cutover, task 1.5a): a declaration without
  *   a bilingual purpose; the revision would wait as "Republish with purposes";
- * - `perm-execution` (warning, informational): a revision that would not run fully isolated on a
- *   host with isolation: the realms that need full access and the declarations that force them
- *   (silence means it fits isolation).
+ * - `perm-execution` (warning, informational, always): where the revision would run on a host with
+ *   isolation: isolated, or full access per realm with the declarations that force it.
  * Mismatched runtime registration is the `perm-*` rules of `plugin-permissions.ts`.
  */
 export function permissionReviewFindings(file: string, pkg: ExtensionPackage): Finding[] {
-  const set = permissionSetOfPackage(pkg);
-  const { errors, warnings } = lintPermissionPurposes(
-    set,
-    new Map(Object.entries(set.purposes ?? {})),
-  );
+  let set: PermissionSet;
+  try {
+    set = permissionSetOfPackage(pkg);
+  } catch (err) {
+    return [
+      {
+        file,
+        line: 1,
+        rule: "perm-review",
+        message: `The kernel cannot review this extension's permissions: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      },
+    ];
+  }
+  let configSchemaIsolatable = true;
+  const schema = pkg.section.configSchemas?.deployment;
+  if (schema !== undefined) {
+    try {
+      isolatedDeploymentSchema(schema);
+    } catch {
+      configSchemaIsolatable = false;
+    }
+  } else if (pkg.section.manifest.config.deployment.length > 0) {
+    configSchemaIsolatable = false;
+  }
+  return reviewSetFindings(file, set, {
+    client: pkg.section.client !== undefined,
+    configSchemaIsolatable,
+  });
+}
+
+/** The lint of a permission set (exported for tests that need sets no manifest can produce). */
+export function reviewSetFindings(
+  file: string,
+  set: PermissionSet,
+  opts: { client: boolean; configSchemaIsolatable: boolean },
+): Finding[] {
+  const purposes = new Map(Object.entries(set.purposes ?? {}));
+  const { errors, warnings } = lintPermissionPurposes(set, purposes);
   const finding = (rule: string, message: string, severity?: "warning"): Finding => ({
     file,
     line: 1,
@@ -41,8 +78,9 @@ export function permissionReviewFindings(file: string, pkg: ExtensionPackage): F
   const decision = executionDecision({
     keys,
     server: true,
-    client: pkg.section.client === undefined ? undefined : {},
+    client: opts.client ? {} : undefined,
     host: "available",
+    configSchemaIsolatable: opts.configSchemaIsolatable,
   });
   const unknown = new Set(decision.unknownKeys);
   for (const error of errors) {
@@ -54,7 +92,6 @@ export function permissionReviewFindings(file: string, pkg: ExtensionPackage): F
       finding("perm-catalog", `No single permission catalog row matches ${key}: an unknown scope`),
     );
   }
-  const purposes = new Map(Object.entries(set.purposes ?? {}));
   for (const key of keys) {
     const [match] = permissionCatalogMatches(key);
     if (match?.risk === "fullAccess" && !purposes.has(key) && !unknown.has(key)) {
@@ -68,15 +105,9 @@ export function permissionReviewFindings(file: string, pkg: ExtensionPackage): F
   }
   for (const warning of warnings) {
     const key = warning.replace(/^Missing permission purpose: /, "");
-    const [match] = permissionCatalogMatches(key);
-    if (match?.risk === "fullAccess") continue;
+    if (permissionCatalogMatches(key)[0]?.risk === "fullAccess") continue;
     out.push(finding("perm-purpose-missing", warning, "warning"));
   }
-  const isolated = [decision.server, decision.browser, decision.device].every(
-    (placement) => placement.mode === "none" || placement.mode === "isolated",
-  );
-  if (!isolated) {
-    out.push(finding("perm-execution", `Execution: ${describeExecution(decision)}`, "warning"));
-  }
+  out.push(finding("perm-execution", `Execution: ${describeExecution(decision)}`, "warning"));
   return out;
 }

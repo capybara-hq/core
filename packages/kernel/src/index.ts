@@ -27,6 +27,7 @@ export {
   normalizePublisherIdentity,
   type PublisherEvidence,
   type PublisherEvidenceOutcome,
+  refClass,
   samePublisher,
 } from "./catalog/provenance.js";
 export { gatewayReplicasKey } from "./channels/supervisor.js";
@@ -194,6 +195,7 @@ export {
   type RegistrationKind,
   UPGRADE_WARN_THRESHOLD,
 } from "./extensions/instance.js";
+export { isolatedDeploymentSchema } from "./extensions/isolated/admission.js";
 export {
   ExtensionLifecycle,
   PLUGINS_RECONCILE_JOB,
@@ -220,6 +222,7 @@ export {
 } from "./extensions/package.js";
 export {
   blockingKeys,
+  buildPermissionSet,
   computePermissionSet,
   diffPermissions,
   type PermissionSet,

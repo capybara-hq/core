@@ -90,7 +90,8 @@ export async function readTree(
 /**
  * The manifest lint of a pinned package's extension (`check/permission-review.ts`), each finding
  * prefixed with the entry: a pin is reviewed on the same catalog as `capybara-plugin check`.
- * A package without an extension (skills only, a Claude Code plugin) has nothing to lint.
+ * A package without an extension (skills only, a Claude Code plugin) has nothing to lint; an
+ * extension the kernel cannot read is a `perm-review` error.
  */
 export async function pinReviewFindings(
   file: string,
@@ -98,15 +99,28 @@ export async function pinReviewFindings(
   bytes: Uint8Array,
 ): Promise<Finding[]> {
   const opts = { maxBytes: PACKAGES_MAX_BYTES_DEFAULT, hostSdkVersion: SDK_VERSION };
+  let plugin: Awaited<ReturnType<typeof readPluginPackage>>;
   try {
-    const plugin = await readPluginPackage(bytes, opts);
-    if (plugin.manifest.extension === undefined) return [];
-    const findings = permissionReviewFindings(file, await readExtensionPackage(bytes, opts));
-    return findings.map((f) => ({ ...f, message: `${name}: ${f.message}` }));
+    plugin = await readPluginPackage(bytes, opts);
   } catch {
-    // a package the kernel cannot read is reported by the integrity and path rules
+    // not a Capybara plugin package (a Claude Code plugin or a skills-only tree): nothing to lint
     return [];
   }
+  if (plugin.manifest.extension === undefined) return [];
+  let findings: Finding[];
+  try {
+    findings = permissionReviewFindings(file, await readExtensionPackage(bytes, opts));
+  } catch (err) {
+    findings = [
+      {
+        file,
+        line: 1,
+        rule: "perm-review",
+        message: `the kernel cannot read the extension: ${err instanceof Error ? err.message : String(err)}`,
+      },
+    ];
+  }
+  return findings.map((f) => ({ ...f, message: `${name}: ${f.message}` }));
 }
 
 const message = (e: unknown) => {

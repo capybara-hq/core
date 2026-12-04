@@ -6,12 +6,18 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import type { PublisherEvidence } from "../catalog/provenance.js";
 import { canonicalJson } from "../tools/canonical-json.js";
-import type { ExecutionDecision } from "./execution-realm.js";
-import type { PermissionSet } from "./permission-set.js";
+import {
+  type ExecutionDecision,
+  type ExecutionInput,
+  executionDecision,
+  type HostIsolation,
+} from "./execution-realm.js";
+import { type PermissionSet, permissionKeys } from "./permission-set.js";
 import { purposeRowsOf } from "./revision-approvals.js";
 import {
   type ApprovalScope,
   type ExecutionRealm,
+  effectiveKeys,
   fullAccessKey,
   type GrantAuthority,
   type PurposeRow,
@@ -33,12 +39,12 @@ import {
 /** Bump when the display's shape or the meaning of a field changes. */
 export const REVIEW_CONTRACT_VERSION = 1;
 
-/** The kernel-written purpose of full access in one realm. */
-export function fullAccessPurpose(
-  realm: ExecutionRealm,
-  forcingKeys: readonly string[],
-): PurposeRow {
-  const keys = forcingKeys.join(", ");
+/**
+ * The kernel-written purpose of full access in one realm: one fixed sentence per realm. The forcing
+ * keys are bound separately (the grant's `realms`, the display's `execution.realms`), so a
+ * continuation whose forcing keys shrink keeps an identical purpose row.
+ */
+export function fullAccessPurpose(realm: ExecutionRealm): PurposeRow {
   const zh = {
     server: "在内核进程中运行，拥有内核的权限",
     browser: "在应用页面中运行，拥有查看者的浏览器会话",
@@ -49,11 +55,7 @@ export function fullAccessPurpose(
     browser: "Runs in the app page with the viewer's browser session",
     device: "Runs outside the device sandbox as the device user",
   }[realm];
-  return {
-    key: fullAccessKey(realm),
-    zh: `${zh}（原因：${keys}）`,
-    en: `${en} (forced by ${keys})`,
-  };
+  return { key: fullAccessKey(realm), zh, en };
 }
 
 /**
@@ -67,14 +69,19 @@ export function grantPurposeRows(
 ): { rows: PurposeRow[]; missing: string[] } {
   const { rows, missing } = purposeRowsOf(set);
   const realms = Object.entries(decision.fullAccess) as [ExecutionRealm, string[]][];
-  const full = realms.map(([realm, forcing]) => fullAccessPurpose(realm, forcing));
+  const full = realms.map(([realm]) => fullAccessPurpose(realm));
   return {
     rows: [...rows, ...full].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)),
     missing,
   };
 }
 
-export type RowChange = "added" | "retained" | "purpose_changed";
+/**
+ * Against the previous approval: `added` (new, or no previous approval), `retained` (served by the
+ * previous grant with the same purpose), `purpose_changed`, or `regranted` (the previous grant had
+ * the key but revoked or retired it: confirming grants it again).
+ */
+export type RowChange = "added" | "retained" | "purpose_changed" | "regranted";
 
 export interface ReviewRow extends PurposeRow {
   family: string | null;
@@ -86,7 +93,11 @@ export interface ReviewRow extends PurposeRow {
 export interface ReviewInput {
   revision: RevisionIdentity;
   set: PermissionSet;
-  execution: ExecutionDecision;
+  /** Where the revision runs: computed here from the set, so it cannot disagree with it. */
+  host: HostIsolation;
+  server: boolean;
+  client?: ExecutionInput["client"];
+  configSchemaIsolatable?: boolean;
   approvalScope: ApprovalScope;
   authority: GrantAuthority;
   publisher: PublisherEvidence;
@@ -117,22 +128,42 @@ export interface ReviewDisplay {
   authority: GrantAuthority;
   publisher: PublisherEvidence;
   evidenceDigest: string | null;
-  previous: { revision: RevisionIdentity; generation: number; reviewHash: string } | null;
+  previous: {
+    revision: RevisionIdentity;
+    generation: number;
+    reviewHash: string;
+    state: RevisionGrant["state"];
+    disabledKeys: string[];
+    retiredKeys: string[];
+    retiredForcing: RevisionGrant["retiredForcing"];
+  } | null;
 }
 
 /** The canonical display of a review: what the approver sees, in a stable order. */
 export function reviewDisplay(input: ReviewInput): ReviewDisplay {
-  const { rows, missing } = grantPurposeRows(input.set, input.execution);
+  const execution = executionDecision({
+    keys: permissionKeys(input.set),
+    server: input.server,
+    client: input.client,
+    host: input.host,
+    ...(input.configSchemaIsolatable !== undefined && {
+      configSchemaIsolatable: input.configSchemaIsolatable,
+    }),
+  });
+  const { rows, missing } = grantPurposeRows(input.set, execution);
   const previous = input.previous;
   const before = new Map(previous?.purposes.map((row) => [row.key, row]) ?? []);
+  const serving = new Set(previous ? effectiveKeys(previous) : []);
   const reviewRows: ReviewRow[] = rows.map((row) => {
     const [match] = permissionCatalogMatches(row.key);
     const old = before.get(row.key);
     const change: RowChange = !old
       ? "added"
-      : old.zh === row.zh && old.en === row.en
-        ? "retained"
-        : "purpose_changed";
+      : !serving.has(row.key)
+        ? "regranted"
+        : old.zh === row.zh && old.en === row.en
+          ? "retained"
+          : "purpose_changed";
     return {
       ...row,
       family: match?.family ?? null,
@@ -149,13 +180,13 @@ export function reviewDisplay(input: ReviewInput): ReviewDisplay {
     missingPurposes: [...missing].sort(),
     removed: (previous?.keys ?? []).filter((key) => !current.has(key)).sort(),
     execution: {
-      kind: input.execution.kind,
-      server: input.execution.server.mode,
-      browser: input.execution.browser.mode,
-      device: input.execution.device.mode,
-      realms: input.execution.fullAccess,
+      kind: execution.kind,
+      server: execution.server.mode,
+      browser: execution.browser.mode,
+      device: execution.device.mode,
+      realms: execution.fullAccess,
     },
-    unknownKeys: [...input.execution.unknownKeys],
+    unknownKeys: [...execution.unknownKeys],
     approvalScope: {
       mode: input.approvalScope.mode,
       orgs:
@@ -169,6 +200,10 @@ export function reviewDisplay(input: ReviewInput): ReviewDisplay {
           revision: { ...previous.revision },
           generation: previous.generation,
           reviewHash: previous.reviewHash,
+          state: previous.state,
+          disabledKeys: [...previous.disabledKeys].sort(),
+          retiredKeys: [...previous.retiredKeys].sort(),
+          retiredForcing: previous.retiredForcing,
         }
       : null,
   };

@@ -105,12 +105,12 @@ describe("normalizePublisherIdentity", () => {
     const base = normalizePublisherIdentity(certificate());
     expect(base).toEqual({
       issuer: "https://token.actions.githubusercontent.com",
-      identity: "https://github.com/acme/plugins/.github/workflows/release.yml@refs/heads/main",
+      identity: "https://github.com/acme/plugins/.github/workflows/release.yml",
       repository: "https://github.com/acme/plugins",
       repositoryId: "1",
       ownerId: "2",
       workflow: ".github/workflows/release.yml",
-      ref: "refs/heads/main",
+      refClass: "refs/heads/main",
     });
     for (const variant of [
       certificate({ repository: "git+https://GitHub.com/Acme/Plugins.git" }),
@@ -123,7 +123,14 @@ describe("normalizePublisherIdentity", () => {
     }
   });
 
-  it("keeps a changed workflow, ref, repository or repository id a different publisher", () => {
+  it("treats every release tag as one ref class, and each branch exactly", () => {
+    const tag = (ref: string) => normalizePublisherIdentity(certificate({ ref }));
+    expect(samePublisher(tag("refs/tags/v1.2.3"), tag("refs/tags/v1.3.0"))).toBe(true);
+    expect(tag("refs/tags/v1.2.3").refClass).toBe("refs/tags/*");
+    expect(samePublisher(tag("refs/tags/v1.2.3"), tag("refs/heads/main"))).toBe(false);
+  });
+
+  it("keeps a changed workflow, branch, repository or repository id a different publisher", () => {
     const base = normalizePublisherIdentity(certificate());
     for (const changed of [
       certificate({ workflow: ".github/workflows/other.yml" }),
@@ -168,6 +175,7 @@ describe("classifyPublisherEvidence", () => {
       outcome: "accepted",
       publisher: { evidence: "verified", identity: normalizePublisherIdentity(certificate()) },
       evidenceDigest: "d".repeat(64),
+      signature: { ref: "refs/heads/main", commit: "0".repeat(40) },
     });
   });
 
@@ -193,6 +201,20 @@ describe("classifyPublisherEvidence", () => {
         official: { policy: "require" },
       }),
     ).toMatchObject({ outcome: "refused", reason: expect.stringContaining("no attestations") });
+  });
+
+  it("never anchors an official revision signed by someone else, even under pin-only", () => {
+    expect(
+      classifyPublisherEvidence({
+        integrity: "match",
+        attestation: { ok: true, verified: verified(certificate()) },
+        official: { policy: "pin-only" },
+      }),
+    ).toEqual({
+      outcome: "accepted",
+      publisher: { evidence: "pin_only" },
+      foreignIdentity: normalizePublisherIdentity(certificate()),
+    });
   });
 
   it("records pin-only for the official marketplace's pin-only policy, none elsewhere", () => {

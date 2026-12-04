@@ -1,5 +1,6 @@
 import {
   CLIENT_KEY,
+  ISOLATED_CLIENT_REALM_AVAILABLE,
   ISOLATED_EXTENSION_POINTS,
   PERMISSION_REALM_FIT,
   PROVIDER_CONTRACTS,
@@ -22,8 +23,11 @@ import { type ExecutionRealm, fullAccessKey } from "./revision-grants.js";
  * - A host configured without isolation: the kernel adds `host.no-isolation` to the server realm.
  * - A supervisor configured but failing: a revision that would run isolated is unavailable (fail
  *   closed, never an in-process fallback); one already forced into the server realm is unaffected.
- * - A client entry runs in the isolated client realm when it declares `isolated`; otherwise (in
- *   page, or undeclared) it needs browser full access, forced by its client declarations.
+ * - A client entry runs in the isolated client realm when it declares `isolated` and the kernel
+ *   provides that realm (`ISOLATED_CLIENT_REALM_AVAILABLE`); otherwise it needs browser full
+ *   access, forced by its client declarations.
+ * - A deployment config schema outside the isolated tier's declarative subset forces server full
+ *   access through the config keys.
  * - A service declared to run outside the device sandbox forces device full access.
  *
  * A key no catalog row matches exactly once is unknown: it is reported, and treated as forcing
@@ -45,6 +49,12 @@ export interface ExecutionInput {
   /** The revision carries a client entry, with its declared realm. */
   client?: { realm?: ClientRealm } | undefined;
   host: HostIsolation;
+  /**
+   * Whether the deployment config schema fits the isolated tier's declarative subset
+   * (`isolatedDeploymentSchema`); a schema outside it forces server full access through the
+   * config keys. Defaults to true (no config, or a supported schema).
+   */
+  configSchemaIsolatable?: boolean;
 }
 
 export type RealmPlacement =
@@ -106,6 +116,10 @@ export function executionDecision(input: ExecutionInput): ExecutionDecision {
   const forcing: Record<ExecutionRealm, string[]> = { server: [], browser: [], device: [] };
   const unknownKeys: string[] = [];
   for (const key of input.keys) {
+    if (input.configSchemaIsolatable === false && key.startsWith("config.deployment")) {
+      forcing.server.push(key);
+      continue;
+    }
     const forced = forcedRealm(key);
     if (forced === "unknown") {
       unknownKeys.push(key);
@@ -142,7 +156,7 @@ export function executionDecision(input: ExecutionInput): ExecutionDecision {
   let browser: RealmPlacement = { mode: "none" };
   if (input.client !== undefined) {
     browser =
-      input.client.realm === "isolated"
+      input.client.realm === "isolated" && ISOLATED_CLIENT_REALM_AVAILABLE
         ? { mode: "isolated" }
         : {
             mode: "full-access",

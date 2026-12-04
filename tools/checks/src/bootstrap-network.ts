@@ -14,6 +14,7 @@ import {
   parseMarketplaceManifest,
   SDK_VERSION,
 } from "@capybara-hq/plugin-sdk";
+import { pinReviewFindings } from "@capybara-hq/plugin-tools";
 import { assertNpmTarballLabel, fetchNpmTarball } from "@capybara-hq/plugin-tools/pack";
 import { integrityOf } from "@capybara-hq/plugin-tools/release";
 import type { ComposeGitContext } from "./bootstrap-compose.js";
@@ -45,6 +46,7 @@ export interface NetworkProblem {
   rule:
     | "bootstrap-npm"
     | "bootstrap-publisher"
+    | "bootstrap-permissions"
     | "bootstrap-client-code"
     | "bootstrap-marketplace"
     | "bootstrap-marketplace-url"
@@ -141,6 +143,11 @@ async function checkNpmEntry(
       rule: "bootstrap-client-code",
       message: `${e.name}: ${e.npm}@${e.version} carries client code (extension.client); a bootstrap plugin may not (its client files are kept in object storage, which a bootstrap run may not have, and the kernel refuses it): take it out of bootstrap.json`,
     });
+  }
+  // the pinned revision passes the manifest lint on the shared permission catalog (plan task 1.2e)
+  for (const f of await pinReviewFindings("bootstrap.json", e.name, r.bytes)) {
+    if (f.severity === "warning") continue;
+    out.push({ entry: e.name, rule: "bootstrap-permissions", message: f.message });
   }
   if (opts.verifyPublisher === true && out.length === 0) {
     try {

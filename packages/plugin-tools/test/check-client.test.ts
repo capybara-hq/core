@@ -7,9 +7,11 @@ import { describe, expect, it } from "vitest";
 import { clientApiVersionFindings, clientFindings } from "../src/check/client.js";
 import { checkPluginPack as checkPack } from "../src/check/plugin-pack.js";
 
-/** The pack check without the permission review's findings, which permission-review.test.ts covers. */
+/** The pack check without the permission review's warnings, which permission-review.test.ts covers. */
 const checkPluginPack = async (dirs: string[]) =>
-  (await checkPack(dirs)).filter((f) => !f.rule.startsWith("perm-"));
+  (await checkPack(dirs)).filter(
+    (f) => f.rule !== "perm-purpose-missing" && f.rule !== "perm-execution",
+  );
 
 import { clientStyleNames } from "../src/pack/client.js";
 

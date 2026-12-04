@@ -3003,6 +3003,9 @@ export function isModelError(e: unknown): e is ModelError;
 export function isNetDeniedError(e: unknown): e is NetDeniedError;
 
 // @public
+export const ISOLATED_CLIENT_REALM_AVAILABLE = false;
+
+// @public
 export const ISOLATED_EXTENSION_POINTS: readonly string[];
 
 // @public

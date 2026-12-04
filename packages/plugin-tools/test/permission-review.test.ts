@@ -1,7 +1,8 @@
 import type { ExtensionPackage } from "@capybara-hq/kernel";
+import { buildPermissionSet } from "@capybara-hq/kernel";
 import { defineExtension, staticManifestOf } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
-import { permissionReviewFindings } from "../src/check/permission-review.js";
+import { permissionReviewFindings, reviewSetFindings } from "../src/check/permission-review.js";
 
 /**
  * The manifest lint on the shared permission catalog (plan task 1.2e): red fixtures for each
@@ -42,17 +43,28 @@ const rules = (pkg: ExtensionPackage) =>
   permissionReviewFindings("plugin.json", pkg).map((f) => [f.rule, f.severity ?? "error"]);
 
 describe("permissionReviewFindings", () => {
-  it("passes a reviewed extension that fits isolation without a finding", () => {
+  it("passes a reviewed extension that fits isolation and prints that fit", () => {
     expect(
       permissionReviewFindings(
         "plugin.json",
         packageOf({ kv: { purpose }, network: [{ value: "api.example.com", purpose }] }),
       ),
-    ).toEqual([]);
+    ).toEqual([
+      {
+        file: "plugin.json",
+        line: 1,
+        rule: "perm-execution",
+        message: "Execution: server: isolated",
+        severity: "warning",
+      },
+    ]);
   });
 
   it("warns, without failing, for a declaration without a purpose (until 1.5a)", () => {
-    expect(rules(packageOf({ kv: true }))).toEqual([["perm-purpose-missing", "warning"]]);
+    expect(rules(packageOf({ kv: true }))).toEqual([
+      ["perm-purpose-missing", "warning"],
+      ["perm-execution", "warning"],
+    ]);
   });
 
   it("fails full access declared without a purpose and prints the forcing keys", () => {
@@ -86,5 +98,56 @@ describe("permissionReviewFindings", () => {
     expect(findings.find((f) => f.rule === "perm-execution")?.message).toBe(
       "Execution: server: isolated; browser: full access (forced by permissions.client)",
     );
+  });
+});
+
+describe("reviewSetFindings: sets no valid manifest produces", () => {
+  const opts = { client: false, configSchemaIsolatable: true };
+  const setWith = (purposes: [string, { zh: string; en: string }][]) =>
+    buildPermissionSet({
+      provides: [],
+      config: { deployment: [] },
+      tables: [],
+      permissions: { kv: true },
+      purposes: new Map(purposes),
+    });
+
+  it("fails a purpose that matches no declaration", () => {
+    const findings = reviewSetFindings(
+      "plugin.json",
+      setWith([
+        ["permissions.kv", purpose],
+        ["permissions.storage", purpose],
+      ]),
+      opts,
+    );
+    expect(findings.filter((f) => f.severity !== "warning").map((f) => f.rule)).toEqual([
+      "perm-purpose",
+    ]);
+  });
+
+  it("fails a key no catalog row matches", () => {
+    const set = setWith([["permissions.kv", purpose]]);
+    // a model purpose with a line break falls outside every catalog pattern
+    const odd = {
+      ...set,
+      permissions: { ...set.permissions, models: [{ purpose: "x\ny", kind: "embedding" }] },
+    };
+    const findings = reviewSetFindings("plugin.json", odd as never, opts);
+    expect(findings.filter((f) => f.severity !== "warning").map((f) => f.rule)).toContain(
+      "perm-catalog",
+    );
+  });
+});
+
+describe("permissionReviewFindings: an extension the kernel cannot review", () => {
+  it("is a perm-review error, not a crash", () => {
+    const findings = permissionReviewFindings(
+      "plugin.json",
+      packageOf({ fullAccess: { rawEgress: { purpose } } }),
+    );
+    expect(findings.map((f) => [f.rule, f.severity ?? "error"])).toEqual([
+      ["perm-review", "error"],
+    ]);
   });
 });
