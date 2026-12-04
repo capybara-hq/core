@@ -526,6 +526,19 @@ describe("the private endpoint preflight", () => {
       },
     });
     expect(loop[0]?.message).toContain("loopback");
+    // net.allowInsecureLoopback (tests and dev) admits a loopback host at runtime: no gap either
+    expect(
+      await privateEndpointGaps({
+        config: {
+          net: { allowInsecureLoopback: true, privateEndpoints: {} } as never,
+          extensionConfig: { "object-store-s3": { endpoint: "http://127.0.0.1:8333" } },
+        },
+        pins: [{ name: "object-store-s3", version: "1.2.0" }],
+        storedEndpoint: async () => undefined,
+        lookup,
+        brokered: PINS,
+      }),
+    ).toEqual([]);
   });
 
   it("has no gap for a public endpoint, an unset one, or an alias admitting the origin", async () => {

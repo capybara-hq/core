@@ -101,12 +101,12 @@ export function aliasConfigHint(alias: string, origin: string, plugin: string): 
 const defaultLookup: LookupFn = (host) => dnsLookup(host, { all: true, verbatim: true });
 
 /** The address check the runtime applies to a no-org request without an alias. */
-const NO_ALIAS_POLICY: NetPolicy = {
-  allowInsecureLoopback: false,
+const noAliasPolicy = (net: { allowInsecureLoopback?: boolean }): NetPolicy => ({
+  allowInsecureLoopback: net.allowInsecureLoopback === true,
   allowPrivateHosts: [],
   trustedOrigins: [],
   extension: { privateHint: "" },
-};
+});
 
 type Verdict =
   | { kind: "ok" }
@@ -143,9 +143,9 @@ async function verdictFor(
   try {
     const policy: NetPolicy =
       match === undefined
-        ? NO_ALIAS_POLICY
+        ? noAliasPolicy(config.net)
         : {
-            ...NO_ALIAS_POLICY,
+            ...noAliasPolicy(config.net),
             privateEndpoint: await aliasNetPolicy(
               match,
               config.extensionHost?.isolation?.engineUrl,
