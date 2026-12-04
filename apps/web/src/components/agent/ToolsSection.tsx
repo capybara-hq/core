@@ -37,6 +37,7 @@ import {
   toolTooltip,
 } from "../../lib/tool-key";
 import { useSession } from "../shell/session";
+import { useEnableAsk } from "../use-enable-ask";
 import { BUILTIN_SET, replaceDisabled, sameJson, savedDefinition } from "./definition-parts";
 import {
   SaveFeedback,
@@ -159,6 +160,8 @@ function ToolsEdit({ data }: { data: AgentFormData }) {
   const [open, setOpen] = useState<string | null>(null);
   // the connectors on offer: the active ones (none when the list could not be read)
   const apps = (data.connectors ?? []).filter((a) => a.status === "active");
+  // "Ask to turn on": the disabled ones the reader may ask an org admin to turn on (never offered)
+  const ask = useEnableAsk(orgId);
   // the connectors whose tools are read (cached): those with tools turned off and every one opened
   // since the section opened
   const [seen, setSeen] = useState<string[]>(Object.keys(saved.connectors));
@@ -362,6 +365,34 @@ function ToolsEdit({ data }: { data: AgentFormData }) {
     }
     setOpen(g.id);
   };
+  // after the groups, the connectors that are off in the org but can be asked for: the name, the
+  // status and the one action, never a group to configure
+  const offRows: ItemListRow[] = (data.connectors ?? []).flatMap((a) => {
+    if (a.status !== "disabled") return [];
+    const row = ask.rowOf({ kind: "connector", id: a.id }, a);
+    if (row === null) return [];
+    return [
+      {
+        id: `off:${a.id}`,
+        tag: { label: t("form.groupKind.connector") },
+        title: a.name,
+        meta: row.status,
+        ...(row.action !== undefined
+          ? {
+              actions: (
+                <Button
+                  density="dense"
+                  aria-label={`${row.action.label} · ${a.name}`}
+                  onClick={row.action.onSelect}
+                >
+                  {row.action.label}
+                </Button>
+              ),
+            }
+          : {}),
+      },
+    ];
+  });
   const groupRows: ItemListRow[] = groups.map((g) => ({
     id: g.id,
     tag: { label: t(`form.groupKind.${g.kind}`) },
@@ -473,7 +504,11 @@ function ToolsEdit({ data }: { data: AgentFormData }) {
                 {t("form.extensionToolsUnreadable")}
               </Text>
             )}
-            <ItemList label={t("form.groupsLabel")} rows={groupRows} empty={t("form.noGroups")} />
+            <ItemList
+              label={t("form.groupsLabel")}
+              rows={[...groupRows, ...offRows]}
+              empty={t("form.noGroups")}
+            />
           </Subsection>
         </FormSection>
         {openGroup !== null && (

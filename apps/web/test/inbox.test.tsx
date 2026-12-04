@@ -885,6 +885,59 @@ describe("inbox: my decided requests", () => {
     ).toBeTruthy();
     expect(screen.getByText("Not now.")).toBeTruthy();
   });
+
+  /** An enable request from a picker ("Ask to turn on"): a model subject, no catalog item. */
+  const enableRequest = (status: "approved" | "cancelled", over: Record<string, unknown> = {}) => ({
+    ...request("approved"),
+    status,
+    item: null,
+    enable: {
+      target: { kind: "model", id: '["ns","vision"]' },
+      subject: { kind: "model", id: '["ns","vision"]' },
+      name: "vision",
+      displayName: null,
+      cancelReason: status === "cancelled" ? "target_changed" : null,
+    },
+    ...over,
+  });
+  const RD = en.inbox.requestDecided;
+
+  it("an approved picker request names its model and leads back to the picker, not to Plugins", async () => {
+    await renderInbox({ [LIST]: () => json(200, withDecided(enableRequest("approved") as never)) });
+    expect(await screen.findByText(RD.titleApproved.replace("{name}", "vision"))).toBeTruthy();
+    expect(screen.getByRole("link", { name: RD.openSubject }).getAttribute("href")).toBe("/");
+    expect(screen.queryByRole("link", { name: RD.openItem })).toBeNull();
+  });
+
+  it("a request a switch change withdrew says Withdrawn and to ask again where it is used", async () => {
+    await renderInbox({
+      [LIST]: () => json(200, withDecided(enableRequest("cancelled") as never)),
+    });
+    expect(await screen.findByText(RD.titleCancelled.replace("{name}", "vision"))).toBeTruthy();
+    expect(screen.getByText(RD.hintCancelled)).toBeTruthy();
+    expect(screen.getByRole("link", { name: RD.openSubject }).getAttribute("href")).toBe("/");
+  });
+
+  it("a follower's redacted notice (no requester, decider or reason) shows their own subject's outcome", async () => {
+    const follower = enableRequest("approved", {
+      requestedBy: null,
+      requestedByName: null,
+      decidedBy: null,
+      reason: null,
+      enable: {
+        target: { kind: "plugin", id: "p1" },
+        subject: { kind: "connector", id: "cn2" },
+        name: "wiki-plugin",
+        displayName: null,
+        cancelReason: null,
+      },
+    });
+    await renderInbox({ [LIST]: () => json(200, withDecided(follower as never)) });
+    expect(await screen.findByText(RD.titleApproved.replace("{name}", "wiki-plugin"))).toBeTruthy();
+    expect(screen.getByRole("link", { name: RD.openSubject }).getAttribute("href")).toBe(
+      "/connectors",
+    );
+  });
 });
 
 describe("the inbox from the cache", () => {

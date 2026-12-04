@@ -27,6 +27,7 @@ import { useErrorMessage } from "../lib/use-error-message";
 import { CreateFromTemplateDialog } from "./agent/CreateFromTemplateDialog";
 import type { ComponentAction } from "./ComponentSwitch";
 import type { PluginStateLabel } from "./PluginSwitch";
+import { useEnableAsk } from "./use-enable-ask";
 
 const isDanger = (m: MenuItem): boolean => typeof m === "object" && m.danger === true;
 
@@ -122,6 +123,7 @@ export function TemplateCard({
   const [deleting, setDeleting] = useState(false);
   const [creating, setCreating] = useState(false);
   const f = templateFacts(row);
+  const ask = useEnableAsk(orgId);
   const c = row.kind === "platform" ? row.component : undefined;
   const owner: OwnerSide = row.kind === "own" ? { kind: "self" } : ownerSide(c?.owner, orgId);
   // Usable here: the org's own row, or a platform template in the usable set (on in the org)
@@ -152,6 +154,13 @@ export function TemplateCard({
   const enable = switchActions.find((a) => a.id === "enable");
   const href = templateHref(f.id);
   const state = c !== undefined && !c.on ? stateOf(c) : undefined;
+  // "Ask to turn on" for a member on an off platform template that can be asked for (an org
+  // admin has the switch itself); a pending request replaces the state with "Request sent"
+  const askRow =
+    !admin && !usable && c !== undefined
+      ? ask.rowOf({ kind: "agent_template", id: c.id }, c)
+      : null;
+  const stateLabel = askRow !== null && askRow.action === undefined ? askRow.status : state?.label;
   const shareable = detail.data?.shareable === true;
   const ownerItems: MenuItem[] = owned
     ? [
@@ -193,7 +202,7 @@ export function TemplateCard({
         meta={[
           sourceOf(f.plugin, owner),
           t("version", { version: f.version }),
-          ...(state !== undefined ? [{ label: state.label, tone: "warn" as const }] : []),
+          ...(stateLabel !== undefined ? [{ label: stateLabel, tone: "warn" as const }] : []),
         ]}
         {...(usable
           ? { primary: { label: t("create"), onSelect: () => setCreating(true) } }
@@ -205,7 +214,9 @@ export function TemplateCard({
                   ...(enable.loading === true && { loading: true }),
                 },
               }
-            : {})}
+            : askRow?.action !== undefined
+              ? { primary: { label: askRow.action.label, onSelect: askRow.action.onSelect } }
+              : {})}
         menu={menu}
       />
       {creating ? (

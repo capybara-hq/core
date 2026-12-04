@@ -47,6 +47,7 @@ import { FormError } from "../form-error";
 import { NoAccess } from "../NoAccess";
 import { useSession } from "../shell/session";
 import { useDeviceName } from "../use-device-name";
+import { useEnableAsk } from "../use-enable-ask";
 import {
   ComposerBar,
   type ComposerControl,
@@ -232,7 +233,8 @@ export function useNewConversationPage(
   const device = useDeviceChoice(orgId, devices, pickedTarget?.target.devices);
   const nameOf = useDeviceName();
   const chosenDevice = devices?.items.find((e) => e.id === device.deviceId);
-  const selection = useSelection(providers, agent, undefined, { newConversation: true });
+  const ask = useEnableAsk(orgId);
+  const selection = useSelection(providers, agent, undefined, { newConversation: true, ask });
   // the local agent's pickers on the chosen device (a pick belongs to its target and device)
   const targetChoice = useTargetChoice(
     pickedTarget === undefined ? "" : `${targetRowId(pickedTarget)}|${device.deviceId ?? ""}`,

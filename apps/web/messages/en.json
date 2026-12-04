@@ -2616,6 +2616,7 @@
       "titleCancelled": "Request withdrawn · {name}",
       "hintCancelled": "What this needs to turn on changed before an admin decided. Ask again where you use it.",
       "reason": "Reason",
+      "openSubject": "Go to where you use it",
       "openItem": "View plugin"
     },
     "setup": {
@@ -8009,6 +8010,18 @@
       "tokens": "Enter a nonnegative whole number.",
       "amount": "Enter a nonnegative amount with up to 30 integer digits and 18 decimal places.",
       "currency": "Enter a three-letter currency code."
+    }
+  },
+  "enableAsk": {
+    "off": "Off in this organization",
+    "ask": "Ask to turn on",
+    "pending": "Request sent to organization admins",
+    "offModels": "Models off in this organization",
+    "offModelsHint": "An organization admin can turn these on. They can't be chosen until then.",
+    "errors": {
+      "notFound": "This is no longer offered to your organization. The list was refreshed.",
+      "invalid": "This can't be asked for now: it may already be on, be built in, or need setup first. The list was refreshed.",
+      "stale": "What this needs to turn on has changed. The list was refreshed; ask again."
     }
   }
 }
