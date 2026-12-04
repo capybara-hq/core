@@ -5938,7 +5938,7 @@
         "unverified": "未验证",
         "noneOf": "没有{kinds}。",
         "newMark": "新增",
-        "configAfterInstall": "安装后在插件的扩展标签页配置",
+        "configAfterInstall": "安装后在插件的「扩展」标签页配置",
         "needsOAuthClient": "需要 OAuth 客户端",
         "needsOrgCredential": "需要组织凭据",
         "endpointUnchecked": "地址未检查",
@@ -5954,7 +5954,7 @@
         "endpointDetails": "地址详情",
         "orgCanChange": "组织可改",
         "collapse": "收起",
-        "configAfterEnable": "启用后在插件的扩展标签页配置",
+        "configAfterEnable": "启用后在插件的「扩展」标签页配置",
         "licenseText": "全文",
         "close": "关闭",
         "skillBody": "SKILL.md"
