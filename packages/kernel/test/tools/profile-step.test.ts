@@ -1000,6 +1000,47 @@ describe("what the profile never decides", () => {
     expect(await approvalsOf(child)).toEqual([]);
   });
 
+  it("an organization rule on Agent governs sub-agent dispatch: ask is a fixed ask, deny refuses", async () => {
+    const agentId = await createAgent({
+      subagents: {
+        inline: [{ name: "helper", description: "Helps.", instructions: "You are helper." }],
+      },
+    });
+    const dispatch = { description: "Help", prompt: "child-go", subagent_type: "helper" };
+    const children = async (root: string) =>
+      db
+        .selectFrom("conversations")
+        .select("id")
+        .where("parent_conversation_id", "=", root)
+        .execute();
+    script("org-agent", "Agent", dispatch);
+
+    // ask: Full access does not approve it, and nothing is dispatched before a human approves once
+    await db
+      .insertInto("org_tool_policies")
+      .values({ org_id: orgId, tool_key: "Agent", policy: "ask", unattended_policy: "allow" })
+      .execute();
+    const asked = await start(agentId, "org-agent ask", "full-access");
+    const ask = await pendingApproval(asked);
+    expect(ask).toMatchObject({ tool_key: "Agent", scopes: ["once"] });
+    expect(await decisionsOf(asked)).toEqual([]);
+    expect(await children(asked)).toEqual([]);
+
+    // deny: the call is refused and no sub-agent conversation exists
+    await db
+      .updateTable("org_tool_policies")
+      .set({ policy: "deny" })
+      .where("org_id", "=", orgId)
+      .where("tool_key", "=", "Agent")
+      .execute();
+    const denied = await start(agentId, "org-agent deny", "full-access");
+    await settled(denied);
+    expect(await approvalsOf(denied)).toEqual([]);
+    expect(await children(denied)).toEqual([]);
+    const [result] = await resultsOf(denied);
+    expect(result?.payload.isError).toBe(true);
+  });
+
   it("a sub-agent of a root on Approve for me: its review's usage lands in its own conversation", async () => {
     const agentId = await createAgent({
       subagents: {
