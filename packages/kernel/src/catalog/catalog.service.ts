@@ -16,10 +16,12 @@ import { captureSourceIntent, restoreSourceIntent } from "../extensions/source-i
 import { audit } from "../identity/audit.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { XactLock } from "../infra/database/xact-lock.js";
+import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import type { OfficialPublisherProof } from "../packages/official-publisher.js";
@@ -356,6 +358,7 @@ export class CatalogService {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(XactLock) private readonly xactLock: XactLock,
     @Inject(OutboxService) private readonly outbox: OutboxService,
+    @Inject(KernelEvents) private readonly events: KernelEvents,
   ) {}
 
   /** The kernel-schema handle of the current context (the transaction, else the pool). */
@@ -1027,6 +1030,7 @@ export class CatalogService {
     }
     await oweEffectWork(this.outbox, t, { itemIds: [itemId] });
     await retireCatalogDependencyEdges(t, itemId);
+    afterCommit(() => this.events.emit("catalog.org-intent-changed", {}));
     return { name: row.name };
   }
 }

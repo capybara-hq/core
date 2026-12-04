@@ -526,6 +526,7 @@ export class CatalogScopeService {
       }
     }
     if (narrowed) await this.enqueue(itemId);
+    this.scopeWriter.refreshIsolatedOrgIntent();
   }
 
   /**

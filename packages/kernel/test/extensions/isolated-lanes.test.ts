@@ -14,7 +14,10 @@ import {
   RpcByteChunk,
   type RpcHandler,
 } from "../../src/extensions/isolated/rpc.js";
-import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
+import {
+  ExtensionSandboxUnconfirmedCleanupError,
+  startExtensionSandbox,
+} from "../../src/extensions/isolated/sandbox.js";
 
 vi.mock("../../src/extensions/isolated/postgres-gate.js", () => ({
   startPostgresGate: async ({ signal }: { signal: AbortSignal }) => {
@@ -312,6 +315,33 @@ it("backs off a crashed revision without blocking a different revision", async (
   await expect(other.register()).resolves.toEqual([]);
   await vi.advanceTimersByTimeAsync(1_000);
   await expect(retry.register()).resolves.toEqual([]);
+});
+
+it("pauses unconfirmed removals while no lane supervisor is live and resumes without freeing the slot early", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const quota = new IsolatedExtensionQuota();
+  const retryRemove = vi
+    .fn(async () => {})
+    .mockRejectedValueOnce(new Error("Engine still unavailable"));
+  const previous = supervisor(quota);
+  vi.mocked(startExtensionSandbox).mockRejectedValueOnce(
+    new ExtensionSandboxUnconfirmedCleanupError(retryRemove),
+  );
+  await expect(previous.register()).rejects.toBeInstanceOf(ExtensionSandboxUnconfirmedCleanupError);
+  await previous.close();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(retryRemove).not.toHaveBeenCalled();
+  expect(quota.atCapacity("control")).toBe(true);
+
+  const replacement = supervisor(quota, "revision-b");
+  const registration = replacement.register();
+  await vi.advanceTimersByTimeAsync(250);
+  expect(retryRemove).toHaveBeenCalledTimes(1);
+  expect(quota.atCapacity("control")).toBe(true);
+
+  await vi.advanceTimersByTimeAsync(500);
+  expect(retryRemove).toHaveBeenCalledTimes(2);
+  await expect(registration).resolves.toEqual([]);
 });
 
 it("bounds each role queue and rotates admission across organizations", async () => {

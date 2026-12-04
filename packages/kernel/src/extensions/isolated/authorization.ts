@@ -70,6 +70,12 @@ interface InstanceGrants {
   orgs: Map<string | undefined, CachedGrant>;
 }
 
+interface RetainedGrant {
+  orgs: InstanceGrants["orgs"];
+  orgId: string | undefined;
+  entry: CachedGrant;
+}
+
 const MAX_GRANTS_PER_INSTANCE = 128;
 const GRANT_TTL_MS = 60_000;
 const REVALIDATION_BATCH = 8;
@@ -77,6 +83,7 @@ const REVALIDATION_BATCH = 8;
 /** Replica-local cache of authority checked against deployment and org state. */
 export class IsolatedInvocationGrants {
   private readonly instances = new Map<AbortSignal, InstanceGrants>();
+  private readonly rechecks = new Map<CachedGrant, RetainedGrant>();
   private revalidating: Promise<void> | undefined;
 
   async issue(
@@ -124,8 +131,8 @@ export class IsolatedInvocationGrants {
       };
     }
     orgs.set(orgId, entry);
-    if (Date.now() >= entry.checkedUntil && !(await this.validate(orgs, orgId, entry))) {
-      return undefined;
+    while (Date.now() >= entry.checkedUntil) {
+      if (!(await this.validate(orgs, orgId, entry))) return undefined;
     }
     if (entry.abort.signal.aborted) return undefined;
     const call = new AbortController();
@@ -151,25 +158,52 @@ export class IsolatedInvocationGrants {
     }
   }
 
+  /**
+   * A committed catalog change can alter eligibility through dependency edges. Fence the old
+   * snapshot for every affected org grant, then close only the lanes that lose eligibility.
+   */
+  refreshOrgIntent(orgId?: string): Promise<void> {
+    for (const grant of this.retained()) {
+      if (grant.orgId === undefined || (orgId !== undefined && orgId !== grant.orgId)) continue;
+      grant.entry.checkedUntil = 0;
+      delete grant.entry.pending;
+      this.rechecks.set(grant.entry, grant);
+    }
+    return this.runRechecks();
+  }
+
   /** Recheck retained grants, including idle lanes, when periodic reconciliation fires. */
   revalidate(): Promise<void> {
+    for (const grant of this.retained()) {
+      if (grant.entry.checkedUntil > 0) this.rechecks.set(grant.entry, grant);
+    }
+    return this.runRechecks();
+  }
+
+  private *retained(): Iterable<RetainedGrant> {
+    for (const { orgs } of this.instances.values()) {
+      for (const [orgId, entry] of orgs) yield { orgs, orgId, entry };
+    }
+  }
+
+  private runRechecks(): Promise<void> {
     this.revalidating ??= this.revalidateRetained().finally(() => {
       this.revalidating = undefined;
+      if (this.rechecks.size > 0) return this.runRechecks();
     });
     return this.revalidating;
   }
 
   private async revalidateRetained(): Promise<void> {
-    const entries = [...this.instances.values()].flatMap(({ orgs }) =>
-      [...orgs].map(([orgId, entry]) => ({ orgs, orgId, entry })),
-    );
-    for (let i = 0; i < entries.length; i += REVALIDATION_BATCH) {
-      await Promise.all(
-        entries.slice(i, i + REVALIDATION_BATCH).map(({ orgs, orgId, entry }) => {
-          if (entry.checkedUntil === 0 || orgs.get(orgId) !== entry) return false;
-          return this.validate(orgs, orgId, entry);
-        }),
-      );
+    while (this.rechecks.size > 0) {
+      const batch: Promise<boolean>[] = [];
+      for (const { orgs, orgId, entry } of this.rechecks.values()) {
+        this.rechecks.delete(entry);
+        if (orgs.get(orgId) !== entry) continue;
+        batch.push(this.validate(orgs, orgId, entry));
+        if (batch.length === REVALIDATION_BATCH) break;
+      }
+      await Promise.all(batch);
     }
   }
 
@@ -178,12 +212,19 @@ export class IsolatedInvocationGrants {
     orgId: string | undefined,
     entry: CachedGrant,
   ): Promise<boolean> {
+    if (entry.abort.signal.aborted || orgs.get(orgId) !== entry) return Promise.resolve(false);
     if (entry.pending) return entry.pending;
+    this.rechecks.delete(entry);
     const checkedUntil = Date.now() + GRANT_TTL_MS;
-    entry.pending = Promise.resolve()
+    const pending = Promise.resolve()
       .then(entry.check)
       .catch(() => false)
       .then((allowed) => {
+        if (entry.pending !== pending) {
+          // A catalog hint superseded this query. Share the next decision or reuse it if complete.
+          if (entry.abort.signal.aborted || orgs.get(orgId) !== entry) return false;
+          return entry.checkedUntil > Date.now() || this.validate(orgs, orgId, entry);
+        }
         delete entry.pending;
         if (entry.abort.signal.aborted) return false;
         if (allowed) {
@@ -195,6 +236,7 @@ export class IsolatedInvocationGrants {
         entry.onRevoked();
         return false;
       });
-    return entry.pending;
+    entry.pending = pending;
+    return pending;
   }
 }

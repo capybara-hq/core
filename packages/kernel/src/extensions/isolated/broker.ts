@@ -41,12 +41,20 @@ const LOG_METHODS = {
 } as const;
 
 const ACKNOWLEDGED_WRITES = new Set([
+  "bus.publish",
+  "inbox.post",
+  "inbox.resolve",
   "kv.set",
   "kv.del",
   "kv.incr",
+  "outbox.add",
+  "outbox.stage",
+  "queue.add",
   "storage.delete",
   "storage.deletePrefix",
   "storage.finishPut",
+  "triggers.emit",
+  "ui.invalidate",
 ]);
 
 interface Reader {
@@ -225,6 +233,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
       throw error;
     }
   };
+  const isCurrent = (signal: AbortSignal) => !signal.aborted && options.current();
   const fetch = async (
     urlValue: unknown,
     initValue: unknown,
@@ -232,7 +241,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     signal: AbortSignal,
   ) => {
     const url = new URL(string(urlValue));
-    if (!(await options.network(url, org)) || signal.aborted) return refuse();
+    if (!(await options.network(url, org)) || !isCurrent(signal)) return refuse();
     const init = requestInit.parse(initValue);
     return ctx.net.fetch(
       url.href,
@@ -361,15 +370,9 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
         scope,
       );
     },
-    "net.fetch": async ([url, init, requested], org, scope, signal) => {
+    "net.fetch": ([url, init, requested], org, _scope, signal) => {
       if (requested !== undefined && requested !== null) own(org, record(requested).orgId ?? org);
-      const response = await fetch(url, init, org, signal);
-      return {
-        status: response.status,
-        statusText: response.statusText,
-        headers: [...response.headers],
-        ...(response.body && { stream: openReader(scope, response.body) }),
-      };
+      return fetch(url, init, org, signal);
     },
     "storage.get": async ([supplied, key, opts], org, scope, signal) => {
       own(org, supplied);
@@ -461,7 +464,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     const org = scope.orgId;
     const name = method.slice("broker.".length);
     const run = async () => {
-      if (!options.current() || signal.aborted) return refuse();
+      if (!isCurrent(signal)) return refuse();
       if (Object.hasOwn(LOG_METHODS, name)) {
         const [message] = args;
         if (typeof message !== "string" || message.length > LOG_INPUT_MAX || args.length > 2)
@@ -472,6 +475,7 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
           if (now - at < LOG_WINDOW_MS) break;
           loggedAt.delete(loggedOrg);
         }
+        loggedAt.delete(org);
         if (loggedAt.size >= LOG_ORGS_PER_WINDOW) return;
         loggedAt.set(org, now);
         const level = LOG_METHODS[name as keyof typeof LOG_METHODS];
@@ -498,9 +502,24 @@ export function createIsolatedBroker(options: BrokerOptions): BrokerCall {
     const result = await (org === undefined
       ? asPlatform("Dispatch an isolated deployment callback", run)
       : withOrgScope(org, run));
+    if (name === "net.fetch") {
+      const response = result as Response;
+      if (!isCurrent(signal) || scope.signal?.aborted) {
+        // The request was sent under a live grant. Acknowledge it without handing over its body
+        // or potentially sensitive response headers after revocation.
+        void response.body?.cancel().catch(() => {});
+        return { status: response.status, statusText: "", headers: [] };
+      }
+      return {
+        status: response.status,
+        statusText: response.statusText,
+        headers: [...response.headers],
+        ...(response.body && { stream: openReader(scope, response.body) }),
+      };
+    }
     // The scope was checked before dispatch. Reporting a completed write as refused can cause
     // the caller to repeat it. Reads and live handles still require current authority.
-    if (!ACKNOWLEDGED_WRITES.has(name) && (!options.current() || signal.aborted)) return refuse();
+    if (!ACKNOWLEDGED_WRITES.has(name) && !isCurrent(signal)) return refuse();
     return result;
   };
 }

@@ -82,9 +82,24 @@ export class ExtensionLifecycle {
       this.host.revokeIsolatedInvocations(plugin === "?" ? {} : { plugin });
       this.trigger(`changed:${plugin}`);
     });
+    const refreshCatalogIntent = (orgId?: string) => {
+      void this.host
+        .refreshIsolatedOrgIntent(orgId)
+        .catch((err: unknown) =>
+          this.log.warn("isolated extension catalog grant refresh failed", { orgId, err }),
+        );
+    };
     await on(ISOLATED_REVOKED_TOPIC, (payload) => {
-      const { orgId, plugin } = (payload ?? {}) as IsolatedRevocation;
-      if (typeof orgId !== "string" || (plugin !== undefined && typeof plugin !== "string")) return;
+      const { catalog, orgId, plugin, origin } = (payload ?? {}) as IsolatedRevocation & {
+        catalog?: true;
+        origin?: string;
+      };
+      if (orgId !== undefined && typeof orgId !== "string") return;
+      if (catalog === true && plugin === undefined) {
+        if (origin !== this.status.replicaId) refreshCatalogIntent(orgId);
+        return;
+      }
+      if (orgId === undefined || (plugin !== undefined && typeof plugin !== "string")) return;
       this.host.revokeIsolatedInvocations(plugin === undefined ? { orgId } : { orgId, plugin });
     });
     const announce = async (scope: IsolatedRevocation) => {
@@ -93,9 +108,18 @@ export class ExtensionLifecycle {
     };
     const removeOrg = this.events.on("org.deleted", ({ orgId }) => announce({ orgId }));
     const removePlugin = this.events.on("extension.org-disabled", announce);
+    const removeCatalog = this.events.on("catalog.org-intent-changed", ({ orgId }) => {
+      refreshCatalogIntent(orgId);
+      return this.bus.publish(ISOLATED_REVOKED_TOPIC, {
+        catalog: true,
+        orgId,
+        origin: this.status.replicaId,
+      });
+    });
     this.unsubs.push(async () => {
       removeOrg();
       removePlugin();
+      removeCatalog();
     });
     await on(PLUGINS_RECONCILE_TOPIC, () => {
       void this.host
