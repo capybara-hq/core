@@ -986,10 +986,8 @@ describe("/admin/models: 模型服务", () => {
       expect(router.push).toHaveBeenCalledWith("/admin/plugins/import?staging=st1"),
     );
     expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/openai/import"))).toBe(true);
-    // the whole marketplace is one link away
-    expect(screen.getByRole("link", { name: en.models.admin.toMarket }).getAttribute("href")).toBe(
-      "/admin/plugins/market",
-    );
+    // non-empty list shows no marketplace pointer below it (only the empty state links there)
+    expect(screen.queryByRole("link", { name: en.models.admin.toMarket })).toBeNull();
   });
 
   it("a deployed service the super admin disabled has 启用 on its row (the extension page's enable)", async () => {

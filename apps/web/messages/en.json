@@ -4417,8 +4417,7 @@
         "enableLabel": "Enable {plugin}",
         "install": "Install",
         "installLabel": "Install {plugin}",
-        "notInstalled": "Not installed",
-        "marketPointer": "Other plugins are in the marketplace."
+        "notInstalled": "Not installed"
       }
     },
     "org": {
