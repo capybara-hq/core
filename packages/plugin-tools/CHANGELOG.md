@@ -1,5 +1,13 @@
 # @capybara-hq/plugin-tools
 
+## 0.1.0-rc.31
+
+### Patch Changes
+
+- 3e448c5: Continue the npm release after an individual publish fails, then report all failed packages together. Explain the manual bootstrap step when a package has no published versions.
+- Updated dependencies [64ae8d1]
+  - @capybara-hq/kernel@0.1.0-rc.142
+
 ## 0.1.0-rc.30
 
 ### Patch Changes

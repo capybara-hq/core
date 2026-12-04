@@ -16,6 +16,8 @@ import {
 } from "../catalog/requests.service.js";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { type HintPublisher, publishOrgAdminsInbox } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { roleAtLeast } from "../orgs/roles.js";
 import {
   SKILL_CHANGES_LIST_MAX,
@@ -128,6 +130,7 @@ export class InboxService {
     private readonly automations: Pick<AutomationsService, "attentionFor">,
     @Inject(InboxItemsService) private readonly items: Pick<InboxItemsService, "listOpen">,
     @Inject(AcceptanceService) private readonly acceptance: Pick<AcceptanceService, "openOffers">,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   async list(orgId: string, accountId: string): Promise<InboxView> {
@@ -259,6 +262,8 @@ export class InboxService {
       .where("dismissed_at", "is", null)
       .executeTakeFirst();
     if (r.numUpdatedRows === 0n) throw notFound;
+    // dismissed for every admin of the org: their inboxes refetch
+    publishOrgAdminsInbox(this.hints, [orgId]);
   }
 
   private async isAdmin(orgId: string, accountId: string): Promise<boolean> {

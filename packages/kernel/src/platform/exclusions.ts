@@ -856,6 +856,11 @@ export const PLATFORM_EXCLUSIONS: readonly {
     reason: "Server-sent event stream of UI invalidations",
   },
   {
+    route: "GET /api/v1/orgs/:orgId/me/stream",
+    category: "transport",
+    reason: "Server-sent event stream of inbox and request invalidations",
+  },
+  {
     route: "GET /api/v1/admin/ui/contributions",
     category: "internal",
     reason:

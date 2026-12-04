@@ -4,6 +4,7 @@ import { type Job, UnrecoverableError, type Worker } from "bullmq";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { runJob } from "../infra/queue/run-job.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import type { KernelLogger } from "../log.js";
 import { PushDelivery } from "./delivery.js";
 import { PushFanout } from "./fanout.js";
@@ -97,7 +98,13 @@ export class PushProcessor extends WorkerHost<Worker<PushJobData>> {
  * role owes jobs).
  */
 @Module({
-  imports: [PushModule, PushHostModule, ExtensionsModule],
+  imports: [
+    // invalidation hints its writers publish after their commit
+    InvalidationHintsModule,
+    PushModule,
+    PushHostModule,
+    ExtensionsModule,
+  ],
   providers: [PushDelivery, PushFanout, PushProcessor, PushStaleJob],
   exports: [PushProcessor],
 })

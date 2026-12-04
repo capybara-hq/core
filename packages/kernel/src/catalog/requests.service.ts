@@ -18,6 +18,9 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { WithLock } from "../infra/lock/with-lock.decorator.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { acctTopic } from "../invalidation/hints.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { ModelEnablement } from "../models/enablement.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { roleAtLeast } from "../orgs/roles.js";
@@ -54,6 +57,7 @@ import {
 import { assertEntryNotDeprecated, loadMarketplaceEntry } from "./marketplaces.service.js";
 import { OrgCatalogService } from "./org-catalog.service.js";
 import { PluginImport } from "./plugin-import.js";
+import { DEPLOYMENT_KINDS, publishRequestHints } from "./request-hints.js";
 import type { RequestActorOpts } from "./request-rules.js";
 import { itemsSeenBy } from "./scope-state.js";
 
@@ -251,9 +255,6 @@ const outsideCeiling = (hosts: string[]) =>
 const isUniqueViolation = (e: unknown) =>
   typeof e === "object" && e !== null && (e as { code?: unknown }).code === "23505";
 
-/** The deployment-level kinds (decided by the super admin). */
-const DEPLOYMENT_KINDS = ["access", "import"] as const;
-
 /** The org-level kinds (decided by the org admins). */
 const ORG_KINDS = ["enable", "connector_setup", "network_allowlist"] as const;
 
@@ -305,6 +306,7 @@ export class CatalogRequestsService {
     @Inject(ConnectorsService) private readonly connectors: ConnectorsService,
     @Inject(ExtensionRegistry) private readonly extensions: ExtensionRegistry,
     @Inject(ProviderRegistry) private readonly providers: ProviderRegistry,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   /** The kernel-schema handle of the current context (the transaction, else the pool). */
@@ -414,6 +416,7 @@ export class CatalogRequestsService {
       if (isUniqueViolation(e)) throw pendingExists();
       throw e;
     }
+    publishRequestHints(this.hints, [{ org_id: orgId, requested_by: actor, kind: input.kind }]);
     await audit(t, {
       actorAccountId: actor,
       ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
@@ -539,6 +542,9 @@ export class CatalogRequestsService {
         note: input.note ?? "",
       })
       .execute();
+    publishRequestHints(this.hints, [
+      { org_id: orgId, requested_by: actor, kind: "network_allowlist" },
+    ]);
     await audit(t, {
       actorAccountId: actor,
       ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
@@ -663,7 +669,7 @@ export class CatalogRequestsService {
     const stale =
       existing !== undefined &&
       (
-        await settleRequestRows(t, orgId, [existing], { kind: "reconcile" }, () => ({
+        await settleRequestRows(t, this.hints, orgId, [existing], { kind: "reconcile" }, () => ({
           actor: null,
         }))
       ).has(existing.id);
@@ -694,6 +700,9 @@ export class CatalogRequestsService {
           .where("id", "=", existing.id)
           .where("org_id", "=", orgId)
           .execute();
+        publishRequestHints(this.hints, [
+          { org_id: orgId, requested_by: existing.requested_by, kind: "enable", detail: next },
+        ]);
       }
       return { id: existing.id, created: false };
     }
@@ -718,6 +727,7 @@ export class CatalogRequestsService {
       if (isUniqueViolation(e)) throw pendingExists();
       throw e;
     }
+    publishRequestHints(this.hints, [{ org_id: orgId, requested_by: actor, kind: "enable" }]);
     await audit(t, {
       actorAccountId: actor,
       ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
@@ -828,6 +838,7 @@ export class CatalogRequestsService {
       if (isUniqueViolation(e)) throw pendingExists();
       throw e;
     }
+    publishRequestHints(this.hints, [{ org_id: orgId, requested_by: actor, kind: "import" }]);
     await audit(t, {
       actorAccountId: actor,
       ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
@@ -1032,11 +1043,18 @@ export class CatalogRequestsService {
     if (row.status !== "pending") throw alreadyDecided();
     const detail = readEnableDetail(row.detail);
     if (detail === null) throw requestNotFound();
-    const outcomes = await settleRequestRows(this.db, orgId, [row], { kind: "final" }, () => ({
-      actor,
-      actorTokenId: opts.actorTokenId,
-      auditDetail: { requestId, ...opts.auditDetail },
-    }));
+    const outcomes = await settleRequestRows(
+      this.db,
+      this.hints,
+      orgId,
+      [row],
+      { kind: "final" },
+      () => ({
+        actor,
+        actorTokenId: opts.actorTokenId,
+        auditDetail: { requestId, ...opts.auditDetail },
+      }),
+    );
     if (outcomes.get(requestId) === "approved") return null;
     const now = await resolveSubject(this.db, orgId, detail.subject ?? detail.target, true, live);
     return now.ok ? "another switch has to be turned on first" : now.error.message;
@@ -1189,7 +1207,7 @@ export class CatalogRequestsService {
     // org-filter: super admin links any org's import request (adminLock just above)
     const row = await this.db
       .selectFrom("catalog_requests")
-      .select(["org_id", "status", "entry_name"])
+      .select(["org_id", "status", "entry_name", "requested_by", "kind"])
       .where("id", "=", requestId)
       .forUpdate()
       .executeTakeFirstOrThrow();
@@ -1200,6 +1218,8 @@ export class CatalogRequestsService {
       .where("id", "=", requestId)
       .where("org_id", "=", row.org_id)
       .execute();
+    // the request views carry the pending staging (the platform inbox's and the requester's)
+    publishRequestHints(this.hints, [row]);
     await audit(this.db, {
       actorAccountId: actor,
       ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
@@ -1228,7 +1248,7 @@ export class CatalogRequestsService {
     else await this.adminLock.lockAndAuthorize(actor);
     let q = t
       .selectFrom("catalog_requests")
-      .select(["id", "org_id", "item_id", "kind", "status", "decided_by", "detail"])
+      .select(["id", "org_id", "item_id", "kind", "status", "decided_by", "detail", "requested_by"])
       .where("id", "=", requestId);
     q =
       "orgId" in side
@@ -1276,6 +1296,7 @@ export class CatalogRequestsService {
       .where("id", "=", requestId)
       .where("org_id", "=", row.org_id)
       .execute();
+    publishRequestHints(this.hints, [row]);
     await audit(t, {
       actorAccountId: actor,
       ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
@@ -1377,7 +1398,10 @@ export class CatalogRequestsService {
       .where(decidedForRequester("status", "detail"))
       .where("dismissed_at", "is", null)
       .executeTakeFirst();
-    if (r.numUpdatedRows > 0n) return;
+    // a dismissal changes only the dismissing person's inbox (no admin list shows it)
+    const dismissed = () =>
+      this.hints.publishAfterCommit([acctTopic(accountId)], { kind: "requests" });
+    if (r.numUpdatedRows > 0n) return dismissed();
     // a follower of an enable request dismisses their own copy of the notice
     const f = await this.db
       .updateTable("catalog_requests")
@@ -1395,6 +1419,7 @@ export class CatalogRequestsService {
       .where(sql<boolean>`NOT coalesce(detail -> 'dismissedBy', '[]'::jsonb) ? ${accountId}`)
       .executeTakeFirst();
     if (f.numUpdatedRows === 0n) throw requestNotFound();
+    dismissed();
   }
 
   /** 超级管理员的申请列表（`access` / `import`；`status` 缺省 pending），新的在前。 */

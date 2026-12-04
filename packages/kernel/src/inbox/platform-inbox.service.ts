@@ -6,6 +6,9 @@ import { CatalogRequestsService, type CatalogRequestView } from "../catalog/requ
 import type { ScopeSyncOp } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { PLATFORM_ADMINS_TOPIC } from "../invalidation/hints.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { PlatformNoticeDetails, PlatformNoticeKind } from "./platform-notices.js";
 
 /** The most items one platform inbox read returns. */
@@ -128,6 +131,7 @@ export class PlatformInboxService {
     >,
     @Inject(CatalogService) private readonly catalog: Pick<CatalogService, "list">,
     @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   async list(): Promise<PlatformInboxView> {
@@ -290,7 +294,11 @@ export class PlatformInboxService {
       .where("id", "=", id)
       .where("dismissed_at", "is", null)
       .executeTakeFirst();
-    if (r.numUpdatedRows > 0n) return;
+    if (r.numUpdatedRows > 0n) {
+      // dismissed for every super admin: their platform inboxes refetch
+      this.hints.publishAfterCommit([PLATFORM_ADMINS_TOPIC], { kind: "platform-inbox" });
+      return;
+    }
     const exists = await this.kdb.db
       .selectFrom("platform_notices")
       .select("id")

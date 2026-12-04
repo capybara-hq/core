@@ -22,6 +22,8 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
+import { type HintPublisher, publishPlatformCapabilities } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { ExtensionAdmin, type PublishBus } from "./admin-view.js";
@@ -120,6 +122,8 @@ export class ExtensionAdminOps {
     @Inject(SingleProviderGuard) private readonly singleProvider: SingleProviderGuard,
     /** The plugin scope sync a deploy owes (`oweDeployedExtensionSync`). */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
+    /** A platform enable, disable or new version publishes `platform-caps` after the commit. */
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -383,6 +387,7 @@ export class ExtensionAdminOps {
           .set({ desired_state: "disabled", enabled_at: null })
           .where("name", "=", name)
           .execute();
+        publishPlatformCapabilities(this.hints);
         await this.audit(actor, actorTokenId, "extension.disabled", name, row.version, row.sha256, {
           singleProvider: block,
           ...ownerDetail(opts.owner),
@@ -428,8 +433,12 @@ export class ExtensionAdminOps {
       await oweHostServicesStop(db, this.outbox, { extension: name });
       return { changed: true, state: "disabled", leftDisabled };
     }
-    // A new version of an enabled extension is a deploy: it owes its plugin's scope sync
-    if (row?.desired_state === "enabled") await oweDeployedExtensionSync(this.outbox, db, name);
+    // A new version of an enabled extension is a deploy: it owes its plugin's scope sync, and
+    // what it offers every org may change (`platform-caps`)
+    if (row?.desired_state === "enabled") {
+      publishPlatformCapabilities(this.hints);
+      await oweDeployedExtensionSync(this.outbox, db, name);
+    }
     return { changed: true, state: row?.desired_state ?? "disabled" };
   }
 
@@ -590,6 +599,8 @@ export class ExtensionAdminOps {
       })
       .where("name", "=", name)
       .execute();
+    // switched on or off for the whole platform: every org's members refetch
+    publishPlatformCapabilities(this.hints);
     if (state === "disabled") {
       await revokeSiteGrantsOfExtensionEverywhere(db, name);
       // its host services stop on every machine that runs one (local agents spec, call 5)

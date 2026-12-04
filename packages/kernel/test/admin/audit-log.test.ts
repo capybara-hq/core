@@ -288,15 +288,27 @@ describe("AuditLogService.list (platform scope)", () => {
   });
 
   it("reads through the partial index audit_events_platform_idx", async () => {
-    await seed();
-    // the planner prefers a sequential scan on a tiny table: turned off for this one plan
+    await bulk(64);
+    await bulk(4_096, "org-1");
+    const asOf = await analyzeAuditFixture();
     const plan = await explain(sql`SELECT id FROM capybara.audit_events
-        WHERE org_id IS NULL AND id <= ${"100"} ORDER BY id DESC OFFSET 20 LIMIT 20`);
+        WHERE org_id IS NULL AND id <= ${asOf} ORDER BY id DESC OFFSET 20 LIMIT 20`);
     expect(plan).toContain("audit_events_platform_idx");
   });
 });
 
-/** The plan of `query` with sequential scans off (a tiny table would otherwise be scanned). */
+/** Refresh statistics after seeding and take a snapshot bound from the actual rows. */
+async function analyzeAuditFixture(): Promise<string> {
+  await sql`ANALYZE capybara.audit_events`.execute(raw);
+  const { id } = await db()
+    .selectFrom("audit_events")
+    .select("id")
+    .orderBy("id", "desc")
+    .executeTakeFirstOrThrow();
+  return id;
+}
+
+/** The plan of `query` with sequential scans disabled only for this transaction. */
 async function explain(query: ReturnType<typeof sql>): Promise<string> {
   return raw.transaction().execute(async (trx) => {
     await sql`SET LOCAL enable_seqscan = off`.execute(trx);
@@ -502,13 +514,19 @@ describe("AuditLogService.list (org scope)", () => {
 
   it("reads through the partial index audit_events_org_id_idx", async () => {
     await seedOrgs();
+    await bulk(4_096, "org-2");
+    const asOf = await analyzeAuditFixture();
     const plan = await explain(sql`SELECT id FROM capybara.audit_events
-        WHERE org_id = ${"org-1"} AND id <= ${"100"} ORDER BY id DESC LIMIT 20`);
+        WHERE org_id = ${"org-1"} AND id <= ${asOf} ORDER BY id DESC LIMIT 20`);
     expect(plan).toContain("audit_events_org_id_idx");
   });
 
   it("filters by actor through audit_events_actor_idx, by time through an (org_id, at) index", async () => {
     await seedOrgs();
+    // Make the actor selective within both the org and platform logs.
+    await bulk(4_096, "org-1");
+    await bulk(4_096);
+    await analyzeAuditFixture();
     const actor = await explain(sql`SELECT id FROM capybara.audit_events
         WHERE org_id = ${"org-1"} AND actor_account_id = ${"acc-admin"} ORDER BY id DESC LIMIT 20`);
     expect(actor).toContain("audit_events_actor_idx");

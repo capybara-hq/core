@@ -18,6 +18,8 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import type { PushDeliverData } from "./jobs.js";
 import { PushProviderHost } from "./provider-host.js";
@@ -89,6 +91,7 @@ export class PushDelivery {
     @Optional()
     @Inject(PUSH_SEND_TIMEOUT_MS)
     private readonly timeoutMs: () => number = () => PUSH_LIMITS.sendTimeoutMs,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   /** Delivers one job (see the class). */
@@ -233,7 +236,7 @@ export class PushDelivery {
   /** The platform notice `push_auth_failed` for `plugin`, unless one is open. */
   @Transactional()
   private async recordAuthFailure(plugin: string): Promise<void> {
-    await addPushAuthNotice(this.kdb.db, plugin);
+    await addPushAuthNotice(this.kdb.db, this.hints, plugin);
   }
 
   /**

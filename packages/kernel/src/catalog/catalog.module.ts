@@ -3,6 +3,7 @@ import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { ExtensionRegistryModule } from "../extensions/registry.js";
 import { SuperAdminLockModule } from "../identity/super-admin.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { ModelEnablementModule } from "../models/enablement.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
 import { OrgSettingsModule } from "../orgs/settings.service.js";
@@ -44,6 +45,8 @@ const MAINTENANCE_QUEUE_MODULE = QueueModule.registerQueue(MAINTENANCE_QUEUE_NAM
  */
 @Module({
   imports: [
+    // invalidation hints its writers publish after their commit
+    InvalidationHintsModule,
     CatalogImportModule,
     ExtensionsModule,
     SuperAdminLockModule,

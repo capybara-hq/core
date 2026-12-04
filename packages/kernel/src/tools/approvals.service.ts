@@ -63,6 +63,8 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { WithLock } from "../infra/lock/with-lock.decorator.js";
+import { approvalTopics, type HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { ORG_ROLES, type OrgRole, roleAtLeast } from "../orgs/roles.js";
 import type { FileCardDetail } from "../platform/file-ref.js";
@@ -833,6 +835,8 @@ export class ApprovalsService {
     /** A network ask's "add to this device's list" writes the device's own network list. */
     @Inject(DevicesService)
     private readonly devices: Pick<DevicesService, "lockNetworkAddSubject" | "addNetworkHostsIn">,
+    /** Every insert and status change publishes `inbox` to whoever the approval asks. */
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
     @Optional()
     @Inject(PermissionAuthorityLock)
     private readonly permissionLocks?: PermissionAuthorityLock,
@@ -884,7 +888,7 @@ export class ApprovalsService {
       .forUpdate()
       .execute();
     if (input.supersedesOrgAsk !== undefined) {
-      await t
+      const superseded = await t
         .updateTable("approvals")
         .set({ status: "superseded", superseded_reason: "The organization’s tool policy changed" })
         .where("org_id", "=", input.orgId)
@@ -893,7 +897,9 @@ export class ApprovalsService {
         .where("kind", "=", "tool")
         .where("id", "=", input.supersedesOrgAsk)
         .where("status", "in", ["pending", "approved"])
+        .returningAll()
         .execute();
+      for (const r of superseded) this.hintApproval(toRecord(r));
     }
     await t
       .insertInto("approvals")
@@ -928,6 +934,7 @@ export class ApprovalsService {
       .where("attempt", "=", input.attempt ?? 1)
       .executeTakeFirstOrThrow();
     const rec = toRecord(row);
+    this.hintApproval(rec);
     const written = await this.eventLog.appendIn(rec.conversationId, [
       {
         type: "approval_requested",
@@ -1025,6 +1032,7 @@ export class ApprovalsService {
       return { record: toRecord(row), toSeq: null };
     }
     const rec = toRecord(inserted);
+    this.hintApproval(rec);
     const written = await this.eventLog.appendIn(rec.conversationId, [
       {
         type: "approval_requested",
@@ -1168,6 +1176,7 @@ export class ApprovalsService {
       .returningAll()
       .executeTakeFirstOrThrow();
     const rec = toRecord(row);
+    this.hintApproval(rec);
     const written = await this.eventLog.appendIn(rec.conversationId, [
       {
         type: "approval_requested",
@@ -1296,6 +1305,7 @@ export class ApprovalsService {
       .returningAll()
       .executeTakeFirstOrThrow();
     const rec = toRecord(row);
+    this.hintApproval(rec);
     const written = await this.eventLog.appendIn(rec.conversationId, [
       {
         type: "approval_requested",
@@ -1445,6 +1455,7 @@ export class ApprovalsService {
       .returningAll()
       .executeTakeFirstOrThrow();
     const rec = toRecord(row);
+    this.hintApproval(rec);
     const written = await this.eventLog.appendIn(rec.conversationId, [
       {
         type: "approval_requested",
@@ -2438,6 +2449,7 @@ export class ApprovalsService {
       .where("org_id", "=", orgId)
       .returningAll()
       .executeTakeFirstOrThrow();
+    this.hintApproval(before);
     if (approved && before.command?.permissionCandidate) {
       if (!this.permissionGrants) throw new Error("Permission grants are unavailable");
       await this.permissionGrants.issueLocked(before.command.permissionCandidate, {
@@ -3184,6 +3196,16 @@ export class ApprovalsService {
   }
 
   /**
+   * Publishes `inbox` after the commit to whoever the approval asks (account invalidation stream
+   * spec §4): its `requested_for` person, else the role topic of its `approver_role`. Called for
+   * every insert and every status change (decision, expiry, cancel, skip, supersede).
+   */
+  private hintApproval(a: Pick<ApprovalRecord, "orgId" | "requestedFor" | "approverRole">): void {
+    const topics = approvalTopics(a);
+    if (topics.length > 0) this.hints.publishAfterCommit(topics, { kind: "inbox" });
+  }
+
+  /**
    * 系统写的 `approval_decided`（超时 / 取消，处理人为 null；跳过，处理人为消息作者），在当前事务内；返回事件 seq。
    */
   private async decidedEvent(
@@ -3191,6 +3213,7 @@ export class ApprovalsService {
     decision: "expired" | "cancelled" | "skipped",
     byAccountId: string | null = null,
   ): Promise<number> {
+    this.hintApproval(a);
     const written = await this.eventLog.appendIn(a.conversationId, [
       {
         type: "approval_decided",

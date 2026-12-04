@@ -6,6 +6,7 @@ import { ConfiguredExtensionDbIdentity } from "../db/extension-db.js";
 import { DialInRelayModule } from "../dial-in/relay.module.js";
 import { SuperAdminLockModule } from "../identity/super-admin.js";
 import { InboxItemsModule } from "../inbox/inbox-items.service.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { ModelsModule } from "../models/models.module.js";
 import { OrgNetworkAllowancesModule } from "../orgs/network-allowances.service.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
@@ -47,6 +48,8 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
  */
 @Module({
   imports: [
+    // invalidation hints its writers publish after their commit
+    InvalidationHintsModule,
     ExtensionRegistryModule,
     // one provider's candidacy for a point, shared with the conversation access check
     ExtensionPointServingModule,

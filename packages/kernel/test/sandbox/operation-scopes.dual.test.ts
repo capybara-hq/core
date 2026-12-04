@@ -102,6 +102,7 @@ function replica(pool: ReturnType<typeof createDb>) {
     lock,
     new EventLog(db, { publish: async () => {} }, log, outbox, host, NO_PUSH),
     outbox,
+    { publishAfterCommit: () => undefined },
   );
   return {
     host,

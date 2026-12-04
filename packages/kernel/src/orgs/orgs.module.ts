@@ -7,6 +7,7 @@ import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { LifecycleHooksModule } from "../extensions/lifecycle-hooks.js";
 import { IdentityModule } from "../identity/identity.module.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { PlatformModule } from "../platform/platform.module.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { RuntimeModule } from "../runtime/runtime.module.js";
@@ -30,6 +31,8 @@ import { OrgSettingsModule } from "./settings.service.js";
  */
 @Module({
   imports: [
+    // invalidation hints its writers publish after their commit
+    InvalidationHintsModule,
     IdentityModule,
     ErasureModule,
     StorageModule,

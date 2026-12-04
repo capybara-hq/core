@@ -20,6 +20,8 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { packagePath } from "../packages/tgz.js";
 import { readSkillPackage, type SkillPackageFile, skillManifest } from "../skills/package.js";
@@ -240,6 +242,8 @@ export class PlatformComponents {
     @Inject(CatalogItemLock) private readonly itemLock: CatalogItemLock,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    /** The connectors a re-import relinks publish `capabilities` to their orgs. */
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {
     this.files = storage;
   }
@@ -980,7 +984,7 @@ export class PlatformComponents {
         // made move to this one, and its installs take them back (spec §5 rule 8). Their orgs are
         // not locked: nothing else writes a deleted plugin's connectors but their org's admins,
         // whose row locks this waits for without holding anything they need
-        await relinkDeletedItemConnectors(t, {
+        await relinkDeletedItemConnectors(t, this.hints, {
           itemId: plan.itemId,
           name: plan.plugin,
           ownerOrgId,

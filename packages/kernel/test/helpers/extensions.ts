@@ -230,5 +230,7 @@ export function orgConfigsFor(
     } as unknown as ExtensionAvailability,
     // no queue here: the template connector ensure an enable owes is dropped
     { add: async () => true },
+    // no invalidation hints from a hand-built service
+    { publishAfterCommit: () => undefined },
   );
 }

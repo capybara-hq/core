@@ -4,8 +4,10 @@ import { ApiError } from "../errors.js";
 import { extensionSourcesQuery } from "../extensions/plugin-items.js";
 import { audit } from "../identity/audit.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
 import { settleEnableRequests } from "./enable-requests.js";
 import { isUsable } from "./ownership.js";
+import { publishRequestHints } from "./request-hints.js";
 import { visibleTo } from "./scope.js";
 
 /**
@@ -175,10 +177,12 @@ export interface RequestActorOpts {
  * item or the org is deleted), status `cancelled` (the decider is the actor). For an item, that is
  * its own requests and the enable requests that target it or need it on (`detail.bundle`: an
  * extension, component, connector or model of it). Each one audits `catalog.request_cancelled`
- * (with the reason). Returns how many were cancelled.
+ * (with the reason) and the cancelled rows publish `requests` after the commit. Returns how many
+ * were cancelled.
  */
 export async function cancelPendingRequests(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   where: { itemId: string } | { orgId: string },
   actor: string | null,
   reason: "item_removed" | "org_deleted",
@@ -193,7 +197,7 @@ export async function cancelPendingRequests(
       .updateTable("catalog_requests")
       .set({ status: "cancelled", decided_by: actor, decided_at: sql<Date>`now()` })
       .where("id", "in", [...ids])
-      .returning(["id", "org_id", "item_id", "kind"])
+      .returning(["id", "org_id", "item_id", "kind", "requested_by", "detail"])
       .execute();
     return done;
   };
@@ -230,6 +234,7 @@ export async function cancelPendingRequests(
               .execute()
           ).map((r) => r.id),
         );
+  publishRequestHints(hints, rows);
   for (const r of rows) {
     await withOrgScope(r.org_id, () =>
       audit(db, {
@@ -250,9 +255,11 @@ export async function cancelPendingRequests(
  * pending `access` request the scope has since granted is approved with the installer as the
  * decider (null for the scope sync), audited `catalog.request_decided` with `installed: true`;
  * the pending enable requests that target the plugin are settled ({@link settleEnableRequests}).
+ * The rows written publish `requests` after the commit.
  */
 export async function resolveRequestsByInstall(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   orgId: string,
   itemId: string,
   actor: string | null,
@@ -265,8 +272,9 @@ export async function resolveRequestsByInstall(
     .where("item_id", "=", itemId)
     .where("kind", "<>", "enable")
     .where("status", "=", "pending")
-    .returning(["id", "kind"])
+    .returning(["id", "org_id", "kind", "requested_by"])
     .execute();
+  publishRequestHints(hints, rows);
   for (const r of rows) {
     await audit(db, {
       actorAccountId: actor,
@@ -277,7 +285,7 @@ export async function resolveRequestsByInstall(
       detail: { itemId, kind: r.kind, decision: "approve", installed: true },
     });
   }
-  await settleEnableRequests(db, orgId, { kind: "plugin", id: itemId }, actor, opts);
+  await settleEnableRequests(db, hints, orgId, { kind: "plugin", id: itemId }, actor, opts);
 }
 
 /** The pending `import` request linked to a staged import (its approval prepared it), if any. */
@@ -314,12 +322,14 @@ export async function hasImportRequests(db: KernelSchemaDb, stagingId: string): 
 /**
  * The confirm of a staged import, in its transaction: the pending `import` requests linked to the
  * staging are approved (decider: the confirming admin) and point at the item. Audits
- * `catalog.request_decided`. Returns the requests' orgs.
+ * `catalog.request_decided`; the rows publish `requests` (and `platform-inbox`) after the commit.
+ * Returns the requests' orgs.
  */
 // org-filter: by the staging id of the confirm's own staging row (ownStaging checked it); a platform
 // staging prepared by approving import requests links requests of several orgs, read on purpose
 export async function resolveImportRequests(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   stagingId: string,
   itemId: string,
   actor: string | null,
@@ -336,8 +346,9 @@ export async function resolveImportRequests(
     .where("staging_id", "=", stagingId)
     .where("kind", "=", "import")
     .where("status", "=", "pending")
-    .returning(["id", "org_id"])
+    .returning(["id", "org_id", "kind", "requested_by"])
     .execute();
+  publishRequestHints(hints, rows);
   for (const r of rows) {
     await audit(db, {
       actorAccountId: actor,

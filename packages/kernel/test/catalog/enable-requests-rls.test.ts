@@ -17,10 +17,17 @@ import { createDb } from "../../src/db/pool.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { acctTopic, type Hint, type HintKind } from "../../src/invalidation/hints.js";
+import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
 import { createLogger } from "../../src/log.js";
+import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { PW, type Req, session, startKernel, type TestKernel } from "../helpers/runs.js";
+import { openSse, type SseClient, type SseMessage } from "../helpers/sse.js";
+
+/** These direct calls publish no invalidation hints. */
+const NO_HINTS = { publishAfterCommit: () => undefined };
 
 // Point-of-use enable requests under db.rls=enforce: the kernel serves as the restricted runtime
 // login (prepareRlsTestDb), so every org-scoped read and write is filtered by the policies. The
@@ -39,6 +46,7 @@ let carol: Req;
 let bob: Req;
 let dave: Req;
 let carolId: string;
+let daveId: string;
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -60,13 +68,14 @@ beforeAll(async () => {
     const accounts = accountsFor(kernelDb(raw));
     const make = async (login: string) =>
       (await accounts.createLocal({ login, password: PW, displayName: login })).id;
-    const [aliceId, carolAccount, bobId, daveId] = [
+    const [aliceId, carolAccount, bobId, daveAccount] = [
       await make("alice"),
       await make("carol"),
       await make("bob"),
       await make("dave"),
     ];
     carolId = carolAccount;
+    daveId = daveAccount;
     await sql`insert into capybara.orgs (id, slug, name) values
       (${ORG_A}, 'enable-rls-a', 'A'), (${ORG_B}, 'enable-rls-b', 'B')`.execute(raw);
     await sql`insert into capybara.memberships (org_id, account_id, role) values
@@ -120,6 +129,28 @@ async function seedRequest(
   );
   return { itemId, requestId };
 }
+
+/** `login`'s account invalidation stream of `orgId` (a fresh session). */
+async function meStream(login: string, orgId: string): Promise<SseClient> {
+  const jar = cookieJar();
+  const res = await asUser(
+    k.http,
+    jar,
+  )({
+    method: "POST",
+    url: "/api/v1/auth/login",
+    payload: { login, password: PW },
+  });
+  expect(res.statusCode).toBe(200);
+  const s = await openSse(`http://127.0.0.1:${k.port}/api/v1/orgs/${orgId}/me/stream`, {
+    cookie: jar.header() as string,
+  });
+  expect(s.status).toBe(200);
+  return s;
+}
+
+const hintsOf = (msgs: SseMessage[]): HintKind[] =>
+  msgs.filter((m) => m.event === "hint").map((m) => (JSON.parse(m.data as string) as Hint).kind);
 
 describe("enable requests under db.rls=enforce", () => {
   it("a member asks and the org admin decides in their own org; the model picker projects it", async () => {
@@ -227,7 +258,7 @@ describe("enable requests under db.rls=enforce", () => {
     );
     expect(ownerView).toEqual([]);
     const n = await withOrgScope(ORG_A, () =>
-      cancelPendingRequests(kdb, { itemId }, null, "item_removed"),
+      cancelPendingRequests(kdb, NO_HINTS, { itemId }, null, "item_removed"),
     );
     expect(n).toBe(1);
     expect(await statusOf(requestId)).toBe("cancelled");
@@ -242,7 +273,7 @@ describe("enable requests under db.rls=enforce", () => {
     const kdb = k.app.get(KernelDb).db;
     // named for org A only: org B can no longer see the plugin
     await asPlatform("test a platform scope change", () =>
-      writeScope(kdb, { kind: "plugin", id: itemId, scope: "named", orgs: [ORG_A] }),
+      writeScope(kdb, NO_HINTS, { kind: "plugin", id: itemId, scope: "named", orgs: [ORG_A] }),
     );
     expect(await statusOf(requestId)).toBe("cancelled");
     expect(await statusOf(kept.requestId)).toBe("pending");
@@ -301,5 +332,28 @@ describe("enable requests under db.rls=enforce", () => {
       url: `/api/v1/orgs/${ORG_B}/catalog-requests/${id}/dismiss`,
     });
     expect(cross.statusCode, cross.body).toBe(404);
+  });
+
+  it("an admin's decision publishes requests to the requester's stream, not another org's", async () => {
+    const { requestId } = await seedRequest(ORG_A, { scope: "optional" });
+    const requester = await meStream("carol", ORG_A);
+    const elsewhere = await meStream("dave", ORG_B);
+    try {
+      const r = await alice({
+        method: "POST",
+        url: `/api/v1/orgs/${ORG_A}/catalog-requests/${requestId}/decide`,
+        payload: { approve: false },
+      });
+      expect(r.statusCode, r.body).toBe(200);
+      await requester.until((m) => hintsOf(m).length >= 1, 5_000, "the requests hint");
+      expect(hintsOf(requester.messages)).toEqual(["requests"]);
+      // a sentinel on dave's own topic arrives alone: nothing for org A reached org B's member
+      await k.app.get(InvalidationHints).publish([acctTopic(daveId)], { kind: "capabilities" });
+      await elsewhere.until((m) => hintsOf(m).length >= 1, 5_000, "the sentinel");
+      expect(hintsOf(elsewhere.messages)).toEqual(["capabilities"]);
+    } finally {
+      requester.close();
+      elsewhere.close();
+    }
   });
 });

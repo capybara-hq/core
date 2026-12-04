@@ -24,6 +24,8 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { StorageService } from "../storage/storage.service.js";
@@ -532,8 +534,9 @@ export class SkillsService {
     @Inject(PlatformComponents) private readonly platform: PlatformComponents,
     @Inject(EventLog) private readonly eventLog: EventLog,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {
-    this.catalogDeps = { db, log, eventLog };
+    this.catalogDeps = { db, log, eventLog, hints };
   }
 
   private readonly catalogDeps: ConversationCatalogDeps;
@@ -840,6 +843,7 @@ export class SkillsService {
       });
       await notifySharedUpdate(
         this.db.db,
+        this.hints,
         { kind: "skill", id: promoted },
         { name: pkg.name, from: String(version - 1), to: String(version) },
       );

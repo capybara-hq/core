@@ -52,11 +52,13 @@ The writer resolves no member lists and runs no extra queries.
 | `acct.<accountId>` | that account's streams | the row names a person: a request's requester and followers, an approval's `requested_for`, a personal `inbox_items` row's account, an automation offer's person |
 | `org-role.<orgId>.<role>` | streams of members of that org at or above `role` | the entry is addressed by role: pending catalog and connector-setup requests and org notices (`admin`), approvals with an `approver_role`, skill changes (`admin`) |
 | `org-caps.<orgId>` | all member streams of the org | committed org intent changed: plugin, component, extension, model or connector switches and scope changes that reach the org |
+| `platform-caps` | all member streams of every org | a deployment-wide capability change with no affected-org set: a platform model disable, a platform skill or agent template scope change or disable, a platform extension enable or disable, a deployment extension config change |
 | `platform-admins` | super admin streams | platform notices, deployment-stage requests and decisions |
 
 A role topic is published once per role value (`member`, `admin`, `owner`). A stream subscribes to
 every role topic at or below its member's role, so the writer never expands a role into accounts.
-Guests get only their account topic. `org-caps` and the role topics start at `member`.
+Guests get only their account topic. `org-caps`, `platform-caps` and the role topics start at
+`member`.
 
 **Topic names come only from server-side identity.** A stream builds its topics from the
 authenticated principal's account id, the membership and role the kernel verified for `:orgId`,
@@ -92,7 +94,12 @@ Each publisher is one `afterCommit(() => hints.publish(...))` call at an existin
   `catalog.service.ts`, `scope-writer.ts`) and the extension, model and connector switch writers
   publish `capabilities` on `org-caps.<orgId>`. A deployment-wide scope change publishes one hint
   per affected org from the set the writer already computed, capped at the existing org candidate
-  set.
+  set. A deployment-wide change that computes no affected-org set (a platform model disable, a
+  platform skill or agent template scope change or disable, a platform extension enable or
+  disable, a deployment extension config change) publishes `capabilities` once on
+  `platform-caps`: the hint is kind-only, so nothing leaks to an org it does not concern, such
+  writes are rare, and the web's 250 ms coalescing bounds the refetch burst. Guests do not
+  subscribe, as with `org-caps`.
 - **Platform notices:** `platform-notices.ts` publishes `platform-inbox`.
 
 `automation_attention` is computed on read, has no writer, and stays on freshness.
@@ -113,10 +120,12 @@ Each publisher is one `afterCommit(() => hints.publish(...))` call at an existin
   - **Role downgraded:** the higher role topics are unsubscribed (admin → member drops
     `org-role.<org>.admin` and `.owner`). Super admin removal drops `platform-admins`.
   - **Role upgraded, guest to member included:** the newly allowed topics are subscribed (a guest
-    gains `org-role.<org>.member` and `org-caps.<org>`). The stream sends one `capabilities`
+    gains `org-role.<org>.member`, `org-caps.<org>` and `platform-caps`). The stream sends one `capabilities`
     and one `inbox` hint so the client refetches what the new role sees.
+  - **Super admin gained:** `platform-admins` is subscribed and the stream sends one
+    `platform-inbox` hint, for the same reason.
 - **Subscriptions:** `acct.<accountId>`, the role topics up to the member's role, `org-caps.<orgId>`
-  for members and above, and `platform-admins` for a super admin. They are recomputed on each
+  and `platform-caps` for members and above, and `platform-admins` for a super admin. They are recomputed on each
   recheck as above.
 - **Connection cap:** at most `runtime.meStreamMaxPerAccount` (default 8) concurrent `me/stream`
   connections per account on one replica, a replica-local resource limit like the replica's own

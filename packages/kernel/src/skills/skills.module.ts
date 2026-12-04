@@ -4,6 +4,7 @@ import { CatalogImportModule } from "../catalog/catalog-import.module.js";
 import { AttachmentsModule } from "../conversations/attachments.module.js";
 import { EventLogModule } from "../conversations/event-log.js";
 import { DevicesModule } from "../devices/devices.module.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { StorageModule } from "../storage/storage.module.js";
@@ -20,6 +21,8 @@ import { SkillsService } from "./skills.service.js";
  */
 @Module({
   imports: [
+    // invalidation hints its writers publish after their commit
+    InvalidationHintsModule,
     StorageModule,
     OrgLockModule,
     EventLogModule,

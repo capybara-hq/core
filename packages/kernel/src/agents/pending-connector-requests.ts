@@ -1,27 +1,34 @@
 import { randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import { publishRequestHints } from "../catalog/request-hints.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { AgentDefinition } from "./definition.js";
 
 /**
  * Moves the agents' setup requests that still concern their owner (pending, or decided and not
  * dismissed) to the new owner `owner` (an owner change: `AgentsService.reassignOwner`, member
- * offboarding). Runs through `db` (the caller's transaction).
+ * offboarding). Runs through `db` (the caller's transaction); the moved rows publish `requests`
+ * after the commit to the new owner and the org's admins, and to `previousOwner` when the caller
+ * holds it (an owner change; offboarding's previous owner leaves the org, so it passes none).
  */
 export async function retargetSetupRequests(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   agentIds: readonly string[],
   owner: string,
+  previousOwner?: string,
 ): Promise<void> {
   if (agentIds.length === 0) return;
   // org-filter: the agent ids were resolved in the caller's org (owner change, offboarding) and a
   // setup request lives in its agent's org
-  await db
+  const moved = await db
     .updateTable("catalog_requests")
     .set({ requested_by: owner })
     .where("kind", "=", "connector_setup")
@@ -32,7 +39,15 @@ export async function retargetSetupRequests(
         eb.and([eb("status", "in", ["approved", "rejected"]), eb("dismissed_at", "is", null)]),
       ]),
     )
+    .returning(["org_id", "requested_by", "kind"])
     .execute();
+  publishRequestHints(
+    hints,
+    moved,
+    previousOwner !== undefined && moved.length > 0 && previousOwner !== owner
+      ? [previousOwner]
+      : [],
+  );
 }
 
 /** What {@link PendingConnectorRequests.openFor} receives: plain values, no transaction. */
@@ -63,6 +78,7 @@ export class PendingConnectorRequests {
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   /**
@@ -142,6 +158,9 @@ export class PendingConnectorRequests {
         .returning("id")
         .executeTakeFirst();
       if (inserted !== undefined) {
+        publishRequestHints(this.hints, [
+          { org_id: a.orgId, requested_by: a.requestedBy, kind: "connector_setup" },
+        ]);
         await audit(t, {
           actorAccountId: a.actor,
           ...(a.actorTokenId !== undefined && { actorTokenId: a.actorTokenId }),
@@ -170,8 +189,13 @@ export class PendingConnectorRequests {
    * request and the decided ones not dismissed move to `owner`. In the caller's transaction.
    */
   @Transactional({ propagation: "mandatory" })
-  async retargetIn(agentIds: readonly string[], owner: string): Promise<void> {
-    await retargetSetupRequests(this.kdb.db, agentIds, owner);
+  async retargetIn(
+    agentIds: readonly string[],
+    owner: string,
+    /** The owner the requests move from (it gets a `requests` hint). */
+    previousOwner?: string,
+  ): Promise<void> {
+    await retargetSetupRequests(this.kdb.db, this.hints, agentIds, owner, previousOwner);
   }
 
   /**
@@ -211,6 +235,9 @@ export class PendingConnectorRequests {
           .where("id", "=", row.id)
           .where("org_id", "=", a.orgId)
           .execute();
+        publishRequestHints(this.hints, [
+          { org_id: a.orgId, requested_by: row.requested_by, kind: "connector_setup" },
+        ]);
       }
       return;
     }
@@ -227,6 +254,9 @@ export class PendingConnectorRequests {
       .where("id", "=", row.id)
       .where("org_id", "=", a.orgId)
       .execute();
+    publishRequestHints(this.hints, [
+      { org_id: a.orgId, requested_by: row.requested_by, kind: "connector_setup" },
+    ]);
     await audit(t, {
       actorAccountId: a.actor,
       ...(a.actorTokenId !== undefined && { actorTokenId: a.actorTokenId }),

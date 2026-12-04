@@ -30,6 +30,8 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { type HintPublisher, publishCapabilities } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { EffectiveConfigs } from "./effective-config.js";
 import {
@@ -211,6 +213,7 @@ export class OrgExtensionConfigs {
     @Inject(ExtensionAvailability) private readonly availability: ExtensionAvailability,
     /** Owes the org's template connector ensure when an extension is switched on (ruling R27). */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
 
   /** The kernel-schema handle of the current transaction. */
@@ -491,7 +494,8 @@ export class OrgExtensionConfigs {
     if (!enabled) {
       await revokeSiteGrantsOfExtension(t, { orgId, extensionName: plugin });
       // a model provider switched off: requests for its models need the extension first now
-      if (before) await cancelEnableRequestsOfProvider(t, orgId, plugin, actorAccountId);
+      if (before)
+        await cancelEnableRequestsOfProvider(t, this.hints, orgId, plugin, actorAccountId);
       // its host services on the org's machines stop (local agents spec, call 5)
       await oweHostServicesStop(t, this.outbox, { orgId, extension: plugin });
     }
@@ -501,9 +505,16 @@ export class OrgExtensionConfigs {
     if (enabled && !before) {
       await oweTemplateConnectors(this.outbox, t, orgId);
       // the org's pending enable requests for this extension are settled with the write
-      await settleEnableRequests(t, orgId, { kind: "extension", id: plugin }, actorAccountId, {
-        ...(actorTokenId !== undefined && { actorTokenId }),
-      });
+      await settleEnableRequests(
+        t,
+        this.hints,
+        orgId,
+        { kind: "extension", id: plugin },
+        actorAccountId,
+        {
+          ...(actorTokenId !== undefined && { actorTokenId }),
+        },
+      );
     }
     await audit(t, {
       actorAccountId,
@@ -517,6 +528,8 @@ export class OrgExtensionConfigs {
         ...opts.auditDetail,
       },
     });
+    // the org's extension switch moved: its members' pickers refetch
+    if (enabled !== before) publishCapabilities(this.hints, [orgId]);
     const view = this.view(manifest, enabled, required, item, bundleUsable, seen);
     // Only once the root transaction committed (an outer caller's too): a rolled-back write
     // disconnects nothing
@@ -619,6 +632,7 @@ export class OrgExtensionConfigs {
       target: plugin,
       detail: { enabled: false, reason },
     });
+    publishCapabilities(this.hints, [orgId]);
     return true;
   }
 

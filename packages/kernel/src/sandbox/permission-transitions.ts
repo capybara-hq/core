@@ -7,11 +7,18 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { approvalTopics, type HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
+import { ORG_ROLES, type OrgRole } from "../orgs/roles.js";
 import {
   type AuthorityLevel,
   type AuthoritySubject,
   PermissionAuthorityLock,
 } from "./permission-authority-lock.js";
+
+const isOrgRole = (v: string | null): v is OrgRole =>
+  v !== null && (ORG_ROLES as readonly string[]).includes(v);
+
 export const PERMISSION_APPROVAL_RECHECK = "permission-approval-recheck";
 export type PermissionTransition = {
   orgId: string;
@@ -33,6 +40,7 @@ export class PermissionTransitions {
     @Inject(PermissionAuthorityLock) private readonly locks: PermissionAuthorityLock,
     @Inject(EventLog) private readonly events: EventLog,
     @Inject(OutboxService) private readonly outbox: OutboxService,
+    @Inject(InvalidationHints) private readonly hints: HintPublisher,
   ) {}
   @Transactional({ propagation: "mandatory" })
   async recordLocked(
@@ -123,6 +131,15 @@ export class PermissionTransitions {
       .orderBy("id")
       .forUpdate()
       .execute();
+    // the superseded cards leave their deciders' inboxes (one publish for all of them)
+    const asked = cards.flatMap((card) =>
+      approvalTopics({
+        orgId,
+        requestedFor: card.requested_for,
+        approverRole: isOrgRole(card.approver_role) ? card.approver_role : null,
+      }),
+    );
+    if (asked.length > 0) this.hints.publishAfterCommit(asked, { kind: "inbox" });
     for (const card of cards) {
       await this.db
         .updateTable("approvals")

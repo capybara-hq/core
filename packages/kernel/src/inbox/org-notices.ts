@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { type OwnedRef, type Owner, orgsUsing, ownerOf, ownersOf } from "../catalog/ownership.js";
 import type { KernelSchemaDb, OrgNoticeKind } from "../db/kernel-schema.js";
 import { withOrgScope } from "../infra/database/org-scope.js";
+import { type HintPublisher, publishOrgAdminsInbox } from "../invalidation/audiences.js";
 
 export type { OrgNoticeKind };
 
@@ -48,6 +49,7 @@ export async function itemDisplayName(db: KernelSchemaDb, itemId: string): Promi
 /** Writes an org notice in the caller's transaction. */
 export async function addOrgNotice<K extends keyof OrgNoticeDetails>(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   orgId: string,
   kind: K,
   detail: OrgNoticeDetails[K],
@@ -56,6 +58,8 @@ export async function addOrgNotice<K extends keyof OrgNoticeDetails>(
     .insertInto("org_notices")
     .values({ id: randomUUID(), org_id: orgId, kind, detail: JSON.stringify(detail) })
     .execute();
+  // the org's admins see it in their inbox (account invalidation stream spec §4)
+  publishOrgAdminsInbox(hints, [orgId]);
 }
 
 const OWNER_TABLE = {
@@ -70,6 +74,7 @@ const OWNER_TABLE = {
  */
 export async function notifyItemShared(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   ownerOrgId: string | null,
   ref: OwnedRef,
   name: string,
@@ -78,7 +83,7 @@ export async function notifyItemShared(
   if (ownerOrgId === null) return;
   const displayName = await refDisplayName(db, ref);
   if (orgs === "all_orgs") {
-    await addOrgNotice(db, ownerOrgId, "item_shared", {
+    await addOrgNotice(db, hints, ownerOrgId, "item_shared", {
       ref,
       name,
       displayName,
@@ -95,7 +100,7 @@ export async function notifyItemShared(
     .execute();
   const names = new Map(rows.map((r) => [r.id, r.name]));
   for (const id of targets) {
-    await addOrgNotice(db, ownerOrgId, "item_shared", {
+    await addOrgNotice(db, hints, ownerOrgId, "item_shared", {
       ref,
       name,
       displayName,
@@ -111,6 +116,7 @@ export async function notifyItemShared(
  */
 export async function notifySharedUpdate(
   db: KernelSchemaDb,
+  hints: HintPublisher,
   ref: OwnedRef,
   change: { name: string; from: string; to: string },
 ): Promise<number> {
@@ -125,7 +131,7 @@ export async function notifySharedUpdate(
   const displayName = await refDisplayName(db, ref);
   for (const o of using) {
     await withOrgScope(o.id, () =>
-      addOrgNotice(db, o.id, "shared_item_updated", {
+      addOrgNotice(db, hints, o.id, "shared_item_updated", {
         ref,
         name: change.name,
         displayName,

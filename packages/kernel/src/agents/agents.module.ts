@@ -4,6 +4,7 @@ import { DeviceProviderSelectionModule } from "../devices/device-provider-select
 import { EvalBudgetModule } from "../evals/budget.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { LifecycleHooksModule } from "../extensions/lifecycle-hooks.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { ModelsModule } from "../models/models.module.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
 import { ProvidersModule } from "../runtime/providers.js";
@@ -33,6 +34,8 @@ import { AgentTemplatesService } from "./templates.js";
  */
 @Module({
   imports: [
+    // invalidation hints its writers publish after their commit
+    InvalidationHintsModule,
     AgentLookupModule,
     DeviceProviderSelectionModule,
     // avatar uploads

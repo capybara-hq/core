@@ -90,6 +90,49 @@ describe("capybara-plugin release --marketplace", () => {
     expect(reg.requests).toContain(`/${pkgName("a").replace("/", "%2f")}`);
   }, 60_000);
 
+  it("reports publish failures together after attempting later packages", async () => {
+    const marketplace = join(root, "publish-failures.json");
+    writeFileSync(
+      marketplace,
+      JSON.stringify({
+        schemaVersion: 1,
+        name: "test",
+        plugins: ["b", "c", "d"].map((x) => entry(x, packed.get(x) as string)),
+      }),
+    );
+    const out = join(root, "out");
+    const attempts: string[] = [];
+    const onPublished = vi.fn();
+    const result = runPublish({
+      root,
+      out,
+      marketplace,
+      provenance: true,
+      dryRun: false,
+      publishedVersions: async (name) =>
+        name === pkgName("a") ? ["0.1.0"] : name === pkgName("c") ? ["0.0.1"] : [],
+      exec: async (_cmd, args) => {
+        const file = args[1]?.split("/").pop() ?? "";
+        attempts.push(file);
+        if (file.includes("rel-b-")) throw new Error("E404");
+        if (file.includes("rel-c-")) throw new Error("E403");
+      },
+      onPublished,
+    });
+    const error: unknown = await result.catch((cause: unknown) => cause);
+
+    expect(attempts).toEqual(["b", "c", "d"].map((x) => `capybara-hq-plugin-rel-${x}-0.1.0.tgz`));
+    expect(onPublished.mock.calls).toEqual([[1]]);
+    expect(String(error)).toContain("published 1, failed 2, skipped 1");
+    expect(String(error)).toContain(
+      `${pkgName("b")}@0.1.0: first publish must be bootstrapped manually (see docs)`,
+    );
+    expect(String(error)).toContain(`${pkgName("c")}@0.1.0: E403`);
+    expect(JSON.parse(await readFile(join(out, "plugins/integrity.json"), "utf8"))).toEqual([
+      expect.objectContaining({ name: pkgName("d"), version: "0.1.0" }),
+    ]);
+  });
+
   it("stops at a pack that differs from its entry, publishing nothing at all", async () => {
     const wrong = `sha512-${"C".repeat(86)}==`;
     const { run, published } = await release({
