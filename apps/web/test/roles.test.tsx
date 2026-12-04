@@ -16,9 +16,9 @@ import EvalRunWizardPage from "../src/app/(app)/evals/[setId]/run/page";
 import NewEvalSetPage from "../src/app/(app)/evals/new/page";
 import EvalsPage from "../src/app/(app)/evals/page";
 import EvalRunPage from "../src/app/(app)/evals/runs/[runId]/page";
-import ExtensionsPage from "../src/app/(app)/extensions/page";
 import PluginEnablePage from "../src/app/(app)/plugins/[itemId]/enable/page";
 import PluginItemPage from "../src/app/(app)/plugins/[itemId]/page";
+import DeploymentExtensionPage from "../src/app/(app)/plugins/extensions/[name]/page";
 import PluginsPage from "../src/app/(app)/plugins/page";
 import OrgAuditPage from "../src/app/(app)/settings/audit/page";
 import MembersPage from "../src/app/(app)/settings/members/page";
@@ -205,7 +205,6 @@ const PAGES: [string, ComponentType | RoutePage, "member" | "admin", string][] =
     "admin",
     zh.roles.need.admin,
   ],
-  ["/extensions", route("/extensions", () => ExtensionsPage({})), "member", zh.roles.need.member],
   ["/settings/tokens", route("/settings/tokens", () => TokensPage()), "admin", zh.roles.need.admin],
   [
     "/settings/audit",
@@ -238,12 +237,22 @@ const PAGES: [string, ComponentType | RoutePage, "member" | "admin", string][] =
     "member",
     zh.roles.need.member,
   ],
-  ["/plugins", route("/plugins", () => PluginsPage()), "member", zh.roles.need.member],
+  // The Plugins surface is the org admin's (org usability spec): members and guests get the
+  // no-access state and the route table reads nothing for them
+  ["/plugins", route("/plugins", () => PluginsPage()), "admin", zh.roles.need.admin],
   [
     "/plugins/i1",
     route("/plugins/i1", () => PluginItemPage(params({ itemId: "i1" }))),
-    "member",
-    zh.roles.need.member,
+    "admin",
+    zh.roles.need.admin,
+  ],
+  [
+    "/plugins/extensions/web-search",
+    route("/plugins/extensions/web-search", () =>
+      DeploymentExtensionPage(params({ name: "web-search" })),
+    ),
+    "admin",
+    zh.roles.need.admin,
   ],
   [
     "/plugins/i1/enable",

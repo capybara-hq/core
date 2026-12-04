@@ -5,7 +5,7 @@ import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, stubApi } from "./support/api";
-import { resetNavigation, router } from "./support/navigation";
+import { resetNavigation } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { expectNoFirstPaintFetch, type Routes } from "./support/server";
@@ -783,11 +783,13 @@ describe("/plugins/[itemId]: components and 补充配置", () => {
     expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({ enabled: false });
   });
 
-  it("members see the states without switches", async () => {
-    await renderRouteWithCache(`/plugins/${ITEM}`, routes(), { me: MEMBER });
-    const s = await section();
-    expect(within(s).getByText("pdf")).toBeTruthy();
-    expect(within(s).queryByRole("button")).toBeNull();
+  it("members have no plugin page: the no-access state, nothing read past the session", async () => {
+    const r = await renderRouteWithCache(`/plugins/${ITEM}`, routes(), { me: MEMBER });
+    expect(
+      document.querySelector('[data-template="StatusPage"][data-kind="no-access"]'),
+    ).not.toBeNull();
+    expect(screen.queryByRole("region", { name: C.inOrg })).toBeNull();
+    expect(r.calls.every((c) => c.url === "/api/v1/me" || c.url === `${ORG}/readiness`)).toBe(true);
   });
 
   it("an installed needs_config plugin (its extension's config waits) has no 补充配置 page link", async () => {
@@ -852,7 +854,7 @@ describe("/plugins/[itemId]: components and 补充配置", () => {
       ).toBeNull();
     });
 
-    it("a personal connector shows the viewer's own connection; a member not connected gets Connect", async () => {
+    it("a personal connector shows the viewer's own connection; not connected yet gets Connect", async () => {
       const personal = { type: "bearer", ownership: "personal" };
       const mine = connector("c1", { auth: personal });
       const theirs = connector("c2", { auth: personal, platformTemplateId: "t-jira" });
@@ -868,7 +870,7 @@ describe("/plugins/[itemId]: components and 补充配置", () => {
           }),
       };
       stubApi(r);
-      await renderRouteWithCache(`/plugins/${ITEM}`, r, { me: MEMBER });
+      await renderRouteWithCache(`/plugins/${ITEM}`, r);
       const s = await region();
       const row = (name: string) => within(s).getByText(name).closest("li") as HTMLElement;
       expect(await within(row("Conn c1")).findByText(en.connections.missing)).toBeTruthy();
@@ -881,16 +883,9 @@ describe("/plugins/[itemId]: components and 补充配置", () => {
       expect(
         within(row("Conn c2")).queryByRole("link", { name: en.connections.oauthConnect }),
       ).toBeNull();
-      // an org admin sees the same own state, without the member's Connect link
-      cleanup();
-      stubApi(r);
-      await renderRouteWithCache(`/plugins/${ITEM}`, r);
-      const admin = await region();
-      expect(await within(admin).findByText(en.connections.missing)).toBeTruthy();
-      expect(within(admin).queryByRole("link", { name: en.connections.oauthConnect })).toBeNull();
     });
 
-    it("an org admin creates the connector of a default-off template that has none; members see no action", async () => {
+    it("an org admin creates the connector of a default-off template that has none", async () => {
       const off = tplComponent("t-gh", { on: false });
       const r = {
         ...withConnectors([], [off]),
@@ -905,11 +900,6 @@ describe("/plugins/[itemId]: components and 补充配置", () => {
       await waitFor(() =>
         expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({ enabled: true }),
       );
-      cleanup();
-      stubApi(r);
-      await renderRouteWithCache(`/plugins/${ITEM}`, r, { me: MEMBER });
-      await screen.findByRole("region", { name: C.inOrg });
-      expect(screen.queryByRole("region", { name: D.title })).toBeNull();
     });
   });
 });

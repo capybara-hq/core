@@ -356,7 +356,7 @@ describe("新建渠道连接（FormPage）", () => {
     expect(await screen.findByText(`${zh.errors.channel.verify_failed}`)).toBeTruthy();
   });
 
-  it("a channel extension that is off: only the empty state pointing at 扩展, no form", async () => {
+  it("a channel extension that is off: only the empty state pointing at its Extension tab, no form", async () => {
     stubApi({
       [`GET ${BASE}/extensions`]: () =>
         json(200, { extensions: [{ ...PLUGINS[0], enabled: false }, PLUGINS[1]] }),
@@ -367,8 +367,9 @@ describe("新建渠道连接（FormPage）", () => {
     expect(f.noExtensions).toBe("先启用一个渠道扩展。");
     const empty = container.querySelector('[data-part="empty-state"]') as HTMLElement;
     expect(empty.textContent).toContain(f.noExtensions);
+    // the one channel extension's page on the Plugins surface (no canonical plugin here)
     expect(within(empty).getByRole("link", { name: f.openExtensions }).getAttribute("href")).toBe(
-      "/extensions",
+      "/plugins/extensions/fake-im",
     );
     // no form: no fields, no action row, no 新建渠道
     expect(screen.queryByRole("textbox")).toBeNull();

@@ -364,12 +364,11 @@ describe("AppFrame（(app) 布局的 App Shell）", () => {
     const menu = await openMore(nav);
     const items = within(menu).getAllByRole("menuitem");
     expect(items.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
-      // More (option B): Files, Devices, Channels (org admins), Plugins, Extensions, Evals, Settings
+      // More (option B): Files, Devices, Channels and Plugins (org admins), Evals, Settings
       [zh.nav.files, "/files"],
       [zh.nav.devices, "/devices"],
       [zh.nav.channels, "/channels"],
       [zh.nav.plugins, "/plugins"],
-      [zh.nav.extensions, "/extensions"],
       [zh.nav.evals, "/evals"],
       [zh.nav.settings, "/settings/organization"],
     ]);
@@ -650,6 +649,6 @@ describe("activeNavOf", () => {
     expect(activeNavOf("/admin/plugins")).not.toBe("new");
     expect(activeNavOf("/plugins")).toBe("plugins");
     expect(activeNavOf("/plugins/x/enable")).toBe("plugins");
-    expect(activeNavOf("/extensions")).toBe("extensions");
+    expect(activeNavOf("/plugins/extensions/web-search")).toBe("plugins");
   });
 });

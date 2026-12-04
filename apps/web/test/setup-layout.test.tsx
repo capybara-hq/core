@@ -167,10 +167,10 @@ describe("setup layout scope", () => {
       "/channels/new",
       "/channels",
       "/channels/ch1",
-      "/extensions",
       "/plugins",
       "/plugins/x",
       "/plugins/x/enable",
+      "/plugins/extensions/web-search",
       "/account/connections",
       "/settings/sandbox",
       "/settings/organization",
@@ -188,7 +188,15 @@ describe("setup layout scope", () => {
       "/devices/d1",
     ])
       expect(setupRouteOf(p), p).toBe("step");
-    for (const p of ["/agents", "/skillsx", "/chat/c1", "/settings/automations", "/settingsx"])
+    // the retired /extensions redirects to /plugins before the layout runs: no setup step of its own
+    for (const p of [
+      "/agents",
+      "/skillsx",
+      "/chat/c1",
+      "/settings/automations",
+      "/settingsx",
+      "/extensions",
+    ])
       expect(setupRouteOf(p), p).toBe("redirect");
     expect(setupRouteOf("/admin")).toBe("outside");
     expect(setupRouteOf("/admin/extensions")).toBe("outside");
@@ -662,7 +670,7 @@ describe("the checklist by role", () => {
     expect(router.replace).toHaveBeenCalledWith("/");
     expect(router.refresh).not.toHaveBeenCalled();
     // a setup step still refreshes
-    pathname.current = "/extensions";
+    pathname.current = "/plugins";
     view.update(shellOf(ME, { readiness: NOT_READY }));
     expect(router.refresh).toHaveBeenCalledTimes(1);
     expect(router.replace).toHaveBeenCalledTimes(1);

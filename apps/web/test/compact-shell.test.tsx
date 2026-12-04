@@ -341,7 +341,7 @@ describe("back closes the overlays first (Decision 25)", () => {
 });
 
 describe("management pages on touch (Task 29)", () => {
-  const MANAGEMENT = ["插件", "扩展", "渠道", "评测与运行", "组织设置"];
+  const MANAGEMENT = ["插件", "渠道", "评测与运行", "组织设置"];
   const MembersPage = () => {
     useQuery(membersQuery("o1"));
     return <p>成员页</p>;
