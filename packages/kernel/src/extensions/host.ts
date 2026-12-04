@@ -549,6 +549,8 @@ export interface DeclaredExtensionInfo {
   configValid: boolean;
   /** The plugin.json `displayName` of the module's plugin directory, if any. */
   displayName: LocalizedName | null;
+  /** The extension points the manifest provides, in declared order. */
+  provides: string[];
 }
 
 /** The extension sources of {@link ExtensionHost.load}, loaded in this order (see {@link ExtensionSource}). */
@@ -2803,6 +2805,7 @@ export class ExtensionHost {
           this.configValidity.get(name) ??
           (schema ? parseLoadGate(schema, this.extensionConfig[name] ?? {}).success : true),
         displayName: this.declaredDisplayNames.get(name) ?? null,
+        provides: extensionPointRefs(d.manifest.provides),
       };
     });
   }

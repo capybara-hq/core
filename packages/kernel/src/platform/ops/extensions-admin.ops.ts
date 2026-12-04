@@ -1,12 +1,14 @@
 import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
 import { z } from "zod";
 import {
+  AdminExtensionChannelSummaryParams,
   AdminExtensionConfigBody,
   AdminExtensionNamePathParams,
   AdminExtensionOrgCountsQuery,
   EXTENSION_ORG_COUNT_PAGE_SIZE,
 } from "../../admin/extensions.schemas.js";
 import { type CatalogItemView, CatalogService } from "../../catalog/catalog.service.js";
+import { ChannelConnectionSummaries } from "../../channels/connection-summary.js";
 import { ApiError } from "../../errors.js";
 import { ExtensionAdminOps } from "../../extensions/admin-ops.js";
 import { ExtensionAdmin } from "../../extensions/admin-view.js";
@@ -248,6 +250,8 @@ export class ExtensionsAdminOperations implements OnModuleInit {
     private readonly loginSources: Pick<LoginSourcesService, "providesIdentitySource">,
     @Inject(DirectorySyncStates)
     private readonly directoryStates: Pick<DirectorySyncStates, "listForPlugin">,
+    @Inject(ChannelConnectionSummaries)
+    private readonly channelSummaries: Pick<ChannelConnectionSummaries, "forPlugin">,
   ) {}
 
   /** The view of `name` for a precheck, or the refusal (unknown, startup-declared). */
@@ -790,6 +794,20 @@ export class ExtensionsAdminOperations implements OnModuleInit {
             viaAgent("extensions.platform-clear-config", ctx),
           );
           return { config: view };
+        },
+      }),
+      defineOperation({
+        id: "extensions.platform-channel-summary",
+        description:
+          "Summarize the channel connections of an extension that provides channel@1 across the platform (super admin): how many live connections there are, in how many orgs, and the failing ones (org, connection id and name, last error; at most 20, most recently updated first). Never a connection's config. Each org creates its connections itself (channels.create in that org).",
+        input: AdminExtensionChannelSummaryParams.strict(),
+        example: { name: "slack" },
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/extensions/:name/channel-connections/summary"],
+        confirm: "read",
+        run: async (input, ctx) => {
+          await assertExtensionNotOtherOrgs(this.kdb.db, input.name, ctx.orgId);
+          return this.channelSummaries.forPlugin(input.name);
         },
       }),
       defineOperation({

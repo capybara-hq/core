@@ -457,6 +457,11 @@ export interface AdminExtensionView {
     approvedBy: string | null;
     source: "cli" | "auto" | "web" | "bootstrap";
   } | null;
+  /**
+   * The extension points the manifest provides, in declared order (the Extension tab draws one
+   * section per point in this order); empty when the package cannot be read.
+   */
+  provides: string[];
   /** 有部署级配置字段。 */
   configurable: boolean;
   configValid: boolean;

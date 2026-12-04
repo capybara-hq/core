@@ -776,6 +776,7 @@ function fallbackView(
     displayName: null,
     version: known.version,
     source: "install",
+    provides: [],
     sha256: known.sha256,
     status: "failed",
     desired:

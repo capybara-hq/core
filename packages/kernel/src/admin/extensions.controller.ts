@@ -1,5 +1,9 @@
 import { Controller, Delete, Get, HttpCode, Inject, Param, Post, Put, Req } from "@nestjs/common";
 import { z } from "zod";
+import {
+  ChannelConnectionSummaries,
+  type ChannelConnectionSummary,
+} from "../channels/connection-summary.js";
 import { ApiError } from "../errors.js";
 import { ExtensionAdminOps } from "../extensions/admin-ops.js";
 import { ExtensionAdmin } from "../extensions/admin-view.js";
@@ -36,7 +40,11 @@ import {
   DeploymentGuidesQuery,
 } from "../setup/setup-checks.schemas.js";
 import { SetupChecksService } from "../setup/setup-checks.service.js";
-import { AdminExtensionConfigBody, AdminExtensionOrgCountsQuery } from "./extensions.schemas.js";
+import {
+  AdminExtensionChannelSummaryParams,
+  AdminExtensionConfigBody,
+  AdminExtensionOrgCountsQuery,
+} from "./extensions.schemas.js";
 
 const InstallSchema = z.object({
   /** 包存储里的包（上传 / npm 导入返回的 sha256）。 */
@@ -58,6 +66,10 @@ class ExtensionNpmImportBody extends createZodDto(NpmSchema, "ExtensionNpmImport
 /** The `:name` route parameter of the org-overrides list (decision R20). */
 const NameParams = z.object({ name: z.string().min(1).max(64) });
 class AdminExtensionNameParamsDto extends createZodDto(NameParams, "AdminExtensionNameParams") {}
+class AdminExtensionChannelSummaryParamsDto extends createZodDto(
+  AdminExtensionChannelSummaryParams,
+  "AdminExtensionChannelSummaryParams",
+) {}
 class AdminDirectoryOrgsParamsDto extends createZodDto(
   AdminDirectoryOrgsParams,
   "AdminDirectoryOrgsParams",
@@ -109,6 +121,8 @@ export class AdminExtensionsController {
     @Inject(PluginGuides) private readonly pluginGuides: PluginGuides,
     @Inject(SetupChecksService) private readonly setupChecks: SetupChecksService,
     @Inject(DirectorySyncStates) private readonly directoryStates: DirectorySyncStates,
+    @Inject(ChannelConnectionSummaries)
+    private readonly channelSummaries: ChannelConnectionSummaries,
   ) {}
 
   /**
@@ -156,6 +170,19 @@ export class AdminExtensionsController {
     @ZParam(AdminExtensionNameParamsDto) { name }: z.infer<typeof NameParams>,
   ): Promise<{ overrides: OrgOverrideSummary[] }> {
     return { overrides: await this.orgOverrides.listForPlugin(name) };
+  }
+
+  /**
+   * The extension's channel connections across orgs (multi-capability extension pages spec §3):
+   * how many, in how many orgs, and the failing ones (org, name, last error; at most 20). Never a
+   * connection's config. Connections are created per org on its channels page.
+   */
+  @Get(":name/channel-connections/summary")
+  channelSummary(
+    @ZParam(AdminExtensionChannelSummaryParamsDto)
+    { name }: z.infer<typeof AdminExtensionChannelSummaryParams>,
+  ): Promise<ChannelConnectionSummary> {
+    return this.channelSummaries.forPlugin(name);
   }
 
   /**

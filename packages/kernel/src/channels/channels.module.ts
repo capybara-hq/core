@@ -19,6 +19,7 @@ import { OrgLockModule } from "../orgs/org-lock.js";
 import { OrgsModule } from "../orgs/orgs.module.js";
 import { RuntimeModule } from "../runtime/runtime.module.js";
 import { ToolsModule } from "../tools/tools.module.js";
+import { ChannelConnectionSummaries } from "./connection-summary.js";
 import { ChannelConnections } from "./connections.service.js";
 import { ChannelInbound } from "./inbound.js";
 import {
@@ -63,6 +64,7 @@ const CHANNEL_QUEUE_MODULE = QueueModule.registerQueue(CHANNEL_QUEUE_NAME);
   providers: [
     ChannelJobs,
     ChannelConnections,
+    ChannelConnectionSummaries,
     AnonymousGuestLock,
     AnonymousGuests,
     ChannelInbound,
@@ -71,6 +73,7 @@ const CHANNEL_QUEUE_MODULE = QueueModule.registerQueue(CHANNEL_QUEUE_NAME);
   exports: [
     ChannelJobs,
     ChannelConnections,
+    ChannelConnectionSummaries,
     AnonymousGuests,
     ChannelInbound,
     ChannelOutbound,
