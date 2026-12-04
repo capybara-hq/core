@@ -1021,11 +1021,31 @@ it("relays frames and resends unacknowledged ones after reconnect", async () => 
   ).toMatchObject({ ok: false, error: { kind: "invalid" } });
 });
 
-it("resends unacknowledged events on a timer while connected, backing off", async () => {
+/** A host service with events on, a sink recording what it is sent, and fake timers. */
+async function eventsOn() {
   const { supervisor, host, consent } = await fixture({ eventResendMs: 50, watch: false });
   await serveServiceOp(supervisor, hostEnsure(), signal());
   consent.allow(KEY);
   await serveServiceOp(supervisor, hostEnsure(), signal());
+  const conn = createConnection(host.calls[0]?.env[DEVICE_SERVICE_EVENT_SOCKET_ENV] as string);
+  cleanups.push(async () => {
+    conn.destroy();
+  });
+  await new Promise<void>((resolve) => conn.once("connect", () => resolve()));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  cleanups.push(async () => {
+    vi.useRealTimers();
+  });
+  const waitForTimer = async () => {
+    while (vi.getTimerCount() === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  const ack = (seq: number) =>
+    serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq }, signal());
+  return { supervisor, conn, waitForTimer, ack };
+}
+
+it("resends a failed store on a live connection: by a probe, or at once when proven", async () => {
+  const { supervisor, conn, waitForTimer, ack } = await eventsOn();
   const sent: ServiceEventMessage[] = [];
   let onSent: (() => void) | undefined;
   const nextSend = () =>
@@ -1039,113 +1059,63 @@ it("resends unacknowledged events on a timer while connected, backing off", asyn
     wake?.();
     return true;
   });
-  const conn = createConnection(host.calls[0]?.env[DEVICE_SERVICE_EVENT_SOCKET_ENV] as string);
-  cleanups.push(async () => conn.destroy());
-  await new Promise<void>((resolve) => conn.once("connect", () => resolve()));
-
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  cleanups.push(async () => {
-    vi.useRealTimers();
-  });
-  const waitForTimer = async () => {
-    while (vi.getTimerCount() === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+  const write = async (body: string) => {
+    const delivered = nextSend();
+    conn.write(encodeServiceEventFrame({ seq: 0, body: new TextEncoder().encode(body) }));
+    await delivered;
   };
 
-  // the provider's store failed: no ack comes, and the connection stays up
-  const initial = nextSend();
-  conn.write(encodeServiceEventFrame({ seq: 0, body: new TextEncoder().encode("x") }));
-  await initial;
+  // seq 1's store fails and nothing follows: after a quiet wait, one probe
+  await write("x");
   await waitForTimer();
-  expect(sent).toHaveLength(1);
-
-  // each resend waits twice as long as the last: 50 -> 100 -> 200 ms, even with exact timers
-  for (const [index, waitMs] of [50, 100, 200].entries()) {
-    await vi.advanceTimersByTimeAsync(waitMs - 1);
-    expect(sent).toHaveLength(index + 1);
-    await vi.advanceTimersByTimeAsync(1);
-    await waitForTimer();
-    expect(sent).toHaveLength(index + 2);
-  }
-  expect(new Set(sent.map((m) => m.seq))).toEqual(new Set([1]));
-
-  // a fresh live event near the end of the 400 ms wait is not resent on that tick, only on the next
-  await vi.advanceTimersByTimeAsync(390);
-  expect(sent).toHaveLength(4);
-  const liveSecond = nextSend();
-  conn.write(encodeServiceEventFrame({ seq: 0, body: new TextEncoder().encode("y") }));
-  await liveSecond;
-  expect(sent.at(-1)).toMatchObject({ seq: 2, body: b64("y") });
-
-  await vi.advanceTimersByTimeAsync(10);
-  await waitForTimer();
-  expect(sent.slice(5).map((m) => m.seq)).toEqual([1]);
-
-  await vi.advanceTimersByTimeAsync(799);
-  expect(sent).toHaveLength(6);
-  await vi.advanceTimersByTimeAsync(1);
-  await waitForTimer();
-  expect(sent.slice(6).map((m) => m.seq)).toEqual([1, 2]);
-
-  // acknowledging the last pending event resets backoff to the base wait (50 ms, not 1600 ms)
-  await serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq: 1 }, signal());
-  await serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq: 2 }, signal());
-  const liveThird = nextSend();
-  conn.write(encodeServiceEventFrame({ seq: 0, body: new TextEncoder().encode("z") }));
-  await liveThird;
-  expect(sent.at(-1)).toMatchObject({ seq: 3, body: b64("z") });
-  // the reset wait expires first (skipping seq 3 sent during it), then seq 3 resends after 50 ms
   await vi.advanceTimersByTimeAsync(50);
   await waitForTimer();
-  expect(sent).toHaveLength(9);
-  await vi.advanceTimersByTimeAsync(49);
-  expect(sent).toHaveLength(9);
-  await vi.advanceTimersByTimeAsync(1);
+  expect(sent.map((m) => m.seq)).toEqual([1, 1]);
+  // the probe is not answered (a stalled provider): no second one, however long
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(sent).toHaveLength(2);
+
+  // the probe was stored and acknowledged; seq 2 is acknowledged too
+  await ack(1);
+  await write("y");
+  await ack(2);
+
+  // seq 3's store fails, seq 4 is acknowledged: seq 3 is proven failed, resent on the next pass
+  await write("z");
+  await write("w");
+  await ack(4);
+  await vi.advanceTimersByTimeAsync(50);
   await waitForTimer();
-  expect(sent).toHaveLength(10);
-  expect(sent.at(-1)).toMatchObject({ seq: 3, body: b64("z") });
+  expect(sent.map((m) => m.seq)).toEqual([1, 1, 2, 3, 4, 3]);
 
   // once acknowledged, resends stop
-  await serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq: 3 }, signal());
+  await ack(3);
   await vi.advanceTimersByTimeAsync(2_000);
-  expect(sent).toHaveLength(10);
+  expect(sent).toHaveLength(6);
   supervisor.setEventSink(undefined);
 });
 
-it("switching the event sink mid-pass stops the stale resend and resets backoff", async () => {
-  const { supervisor, host, consent } = await fixture({ eventResendMs: 50, watch: false });
-  await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.allow(KEY);
-  await serveServiceOp(supervisor, hostEnsure(), signal());
+it("switching the event sink mid-resend stops the stale pass and resets the wait", async () => {
+  const { supervisor, conn, waitForTimer, ack } = await eventsOn();
   const firstSink: ServiceEventMessage[] = [];
   const secondSink: ServiceEventMessage[] = [];
   let onFirst: (() => void) | undefined;
-  let switchOnFirst = false;
+  let switchOnResend = false;
+  const second = (m: ServiceEventMessage) => {
+    secondSink.push(m);
+    return true;
+  };
   supervisor.setEventSink((m) => {
     firstSink.push(m);
-    if (switchOnFirst && m.seq === 1) {
-      switchOnFirst = false;
-      supervisor.setEventSink((next) => {
-        secondSink.push(next);
-        return true;
-      });
+    if (switchOnResend && m.seq === 1) {
+      switchOnResend = false;
+      supervisor.setEventSink(second);
     }
     const wake = onFirst;
     onFirst = undefined;
     wake?.();
     return true;
   });
-  const conn = createConnection(host.calls[0]?.env[DEVICE_SERVICE_EVENT_SOCKET_ENV] as string);
-  cleanups.push(async () => conn.destroy());
-  await new Promise<void>((resolve) => conn.once("connect", () => resolve()));
-
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  cleanups.push(async () => {
-    vi.useRealTimers();
-  });
-  const waitForTimer = async () => {
-    while (vi.getTimerCount() === 0) await new Promise<void>((resolve) => setImmediate(resolve));
-  };
-
   for (const body of ["a", "b"]) {
     const delivered = new Promise<void>((resolve) => {
       onFirst = resolve;
@@ -1154,28 +1124,21 @@ it("switching the event sink mid-pass stops the stale resend and resets backoff"
     await delivered;
   }
   await waitForTimer();
-  // advance past the first 50 ms resend (seq 1 is due; seq 2 arrived during that wait) so backoff
-  // doubles to 100 ms and both seq 1 and seq 2 are due on the 100 ms tick
+  // seq 2 acknowledged: seq 1's store failed; its resend on the first sink switches sinks
+  await ack(2);
+  switchOnResend = true;
   await vi.advanceTimersByTimeAsync(50);
   await waitForTimer();
   expect(firstSink.map((m) => m.seq)).toEqual([1, 2, 1]);
+  // the new connection gets what is kept and unacknowledged, once
+  await vi.waitFor(() => expect(secondSink.map((m) => m.seq)).toEqual([1]));
 
-  // switch sinks in the middle of the 100 ms tick, right after seq 1 is sent on the old sink
-  switchOnFirst = true;
-  await vi.advanceTimersByTimeAsync(100);
+  // on the new connection the wait starts again at 50 ms: a quiet wait, then the probe
   await waitForTimer();
-  // the stale pass stopped before seq 2; the new sink got the full backlog once
-  expect(firstSink.map((m) => m.seq)).toEqual([1, 2, 1, 1]);
-  expect(secondSink.map((m) => m.seq)).toEqual([1, 2]);
-
-  // backoff on the new connection starts at 50 ms, not the old connection's 200 ms
-  await vi.advanceTimersByTimeAsync(49);
-  expect(secondSink).toHaveLength(2);
-  await vi.advanceTimersByTimeAsync(1);
+  await vi.advanceTimersByTimeAsync(50);
   await waitForTimer();
-  expect(secondSink.map((m) => m.seq)).toEqual([1, 2, 1, 2]);
+  expect(secondSink.map((m) => m.seq)).toEqual([1, 1]);
 
-  await serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq: 1 }, signal());
-  await serveServiceOp(supervisor, { op: "service.event.ack", name: KEY, seq: 2 }, signal());
+  await ack(1);
   supervisor.setEventSink(undefined);
 });

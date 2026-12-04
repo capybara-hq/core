@@ -81,7 +81,11 @@ const MAX_PUBLISH_FAILURES = 3;
 /**
  * The most `event` frames a connection may have waiting for the provider (received, not yet
  * handled): a machine sending faster than its provider handles them is closed (4400) instead of
- * growing the gateway's memory.
+ * growing the gateway's memory. A host service event (`{ op: "service.event" }`) beyond it is
+ * dropped instead, the connection kept: capybara-device keeps every such event until the provider
+ * acknowledges it and sends it again, so a dropped one is only late. The device keeps its host
+ * service events in flight below the cap (`SERVICE_EVENT_WINDOW`,
+ * `packages/device/src/services/host-events.ts`); change both together.
  */
 export const MAX_EVENTS_IN_FLIGHT = 32;
 /** How often a held connection re-checks its credential (membership, org, device). */
@@ -181,6 +185,10 @@ const closeReason = (text: string): string => {
   return out;
 };
 
+/** A host service event body (`{ op: "service.event", … }`), which the device sends again. */
+const isServiceEvent = (body: unknown): boolean =>
+  typeof body === "object" && body !== null && (body as { op?: unknown }).op === "service.event";
+
 /** Why a provider's `onClose` is called. */
 type CloseReason = "offline" | "replaced" | "revoked" | "deleted";
 
@@ -212,6 +220,8 @@ class DeviceConnection {
   private accepted: DialInServing | undefined;
   /** `event` frames received and not yet handled ({@link MAX_EVENTS_IN_FLIGHT}). */
   private eventsInFlight = 0;
+  /** A host service event beyond the cap was dropped and logged (once per connection). */
+  private serviceEventDropWarned = false;
   /** Why the connection closed, for the provider's `onClose` (offline unless set). */
   private closeReason: CloseReason = "offline";
 
@@ -438,6 +448,16 @@ class DeviceConnection {
         return;
       }
       if (this.eventsInFlight >= MAX_EVENTS_IN_FLIGHT) {
+        if (isServiceEvent(frame.body)) {
+          // the device keeps it until acknowledged and sends it again: dropping loses nothing
+          if (!this.serviceEventDropWarned) {
+            this.serviceEventDropWarned = true;
+            this.gw.log.warn("device sent more host service events than its provider handles", {
+              deviceId: this.deviceId,
+            });
+          }
+          return;
+        }
         this.gw.log.warn("device sent more events than its provider handles", {
           deviceId: this.deviceId,
         });

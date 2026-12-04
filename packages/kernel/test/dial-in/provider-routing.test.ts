@@ -353,6 +353,35 @@ describe("GET /device/connect routes by the device's provider", () => {
     expect(closed.code).toBe(DEVICE_CLOSE.protocol);
     expect(closed.reason).toContain("too many events in flight");
   });
+
+  it("drops host service events beyond the cap without closing; a later resend is handled", async () => {
+    const d = await device();
+    const machine = await FakeDialInMachine.connect({
+      url,
+      credential: d.credential,
+      hello: { revision: "r1" },
+    });
+    const release = `release-${d.deviceId}`;
+    const event = (seq: number) => ({ op: "service.event", name: "x.svc", seq, body: "" });
+    // the provider holds the first event: the rest wait, up to the cap
+    await machine.send({ hang: release });
+    for (let seq = 1; seq < MAX_EVENTS_IN_FLIGHT; seq++) await machine.send(event(seq));
+    // beyond the cap: dropped, the connection kept
+    for (let seq = 100; seq < 110; seq++) await machine.send(event(seq));
+    await redis.set(`cap:fake-dial-in:kv:${release}`, "1", "EX", 60);
+    // the device sends a dropped event again once the provider moves: it is handled
+    const handled = async () =>
+      JSON.parse((await kv(`service-seqs:${d.deviceId}`)) ?? "[]") as number[];
+    await waitFor(async () =>
+      (await handled()).length === MAX_EVENTS_IN_FLIGHT - 1 ? true : null,
+    );
+    await machine.send(event(100));
+    await waitFor(async () => ((await handled()).includes(100) ? true : null));
+    const expected = Array.from({ length: MAX_EVENTS_IN_FLIGHT - 1 }, (_, i) => i + 1);
+    expect(await handled()).toEqual([...expected, 100]);
+    expect(await Promise.race([machine.closed, Promise.resolve("open")])).toBe("open");
+    await machine.close();
+  });
 });
 
 describe("DialInHandler callbacks identify the organization, machine and connection", () => {
