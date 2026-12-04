@@ -191,3 +191,39 @@ describe("正例与解析失败", () => {
     }
   });
 });
+
+it("checks bare and inline members without treating a family as a blanket declaration", () => {
+  const dir = mkdtempSync(join(tmpdir(), "capybara-inline-permissions-"));
+  try {
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      const purpose = { en: "Read test records", zh: "读取测试记录" };
+      const covered = ["read", "list"];
+      defineExtension({
+        permissions: {
+          storage: { purpose },
+          tools: [{ covers: covered, purpose }, { value: "search", purpose }],
+          http: [{ covers: [{ method: "GET", path: "/records", access: "public" }], purpose }],
+        },
+        setup(ctx) {
+          ctx.storage.get("example");
+          ctx.http.route("GET", "/records", () => {});
+          ctx.tools.register({ name: "read" });
+          ctx.tools.register({ name: "list" });
+          ctx.tools.register({ name: "search" });
+          ctx.tools.register({ name: "write" });
+        },
+      });
+    `,
+    );
+    const findings = checkPluginPermissions([dir]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      rule: "perm-tools",
+      message: expect.stringContaining("write"),
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

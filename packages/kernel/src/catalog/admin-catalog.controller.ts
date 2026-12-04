@@ -1,4 +1,8 @@
-import type { SuggestedAppearance } from "@capybara-hq/plugin-sdk";
+import {
+  type PluginManifest,
+  type SuggestedAppearance,
+  staticPermissionDeclarations,
+} from "@capybara-hq/plugin-sdk";
 import {
   Controller,
   Delete,
@@ -115,6 +119,23 @@ class AppearanceApplyBodyDto extends createZodDto(AppearanceApplyBody, "Appearan
  * disable (previewed, then confirmed with `scopeHash`), delete. Writes re-check the super admin inside the service's lock and are
  * audited.
  */
+/** Keep the catalog UI on normalized declaration values while artifacts retain authoring rows. */
+function catalogManifestForDisplay(manifest: PluginManifest) {
+  const section = manifest.extension;
+  const { extension: _extension, ...rest } = manifest;
+  if (!section) return rest;
+  const { provides, requires, optional, permissions } = staticPermissionDeclarations(
+    section.manifest,
+  );
+  return {
+    ...rest,
+    extension: {
+      ...section,
+      manifest: { ...section.manifest, provides, requires, optional, permissions },
+    },
+  };
+}
+
 @Controller("api/v1/admin/catalog")
 @SuperAdmin()
 export class AdminCatalogController {
@@ -320,7 +341,10 @@ export class AdminCatalogController {
   @Get("items/:id")
   async get(@Param("id") id: string): Promise<
     Omit<CatalogItemDetail, "versions"> & {
-      versions: (CatalogItemDetail["versions"][number] & { client: ClientBuildSummary | null })[];
+      versions: (Omit<CatalogItemDetail["versions"][number], "manifest"> & {
+        manifest: ReturnType<typeof catalogManifestForDisplay>;
+        client: ClientBuildSummary | null;
+      })[];
       hasIcon: boolean;
       suggestedAppearance: SuggestedAppearance | null;
     }
@@ -337,6 +361,7 @@ export class AdminCatalogController {
       ...detail,
       versions: detail.versions.map((v) => ({
         ...v,
+        manifest: catalogManifestForDisplay(v.manifest),
         client: v.extensionSha256 === null ? null : (builds.get(v.extensionSha256) ?? null),
       })),
       hasIcon,

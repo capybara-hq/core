@@ -2207,8 +2207,8 @@ export interface ExtensionPermissionDeclarations extends Omit<ExtensionPermissio
     deviceAccess?: {
         services: PermissionDeclaration<string>[];
         hostServices?: PermissionDeclaration<string>[];
-        loopbackPorts?: Flag;
-        siteAccess?: Flag;
+        loopbackPorts?: PermissionFlagDeclaration;
+        siteAccess?: PermissionFlagDeclaration;
     };
     // Warning: (ae-forgotten-export) The symbol "WithPurpose" needs to be exported by the entry point index.d.ts
     //
@@ -4225,6 +4225,11 @@ export type PermissionDeclaration<T> = T | {
 
 // @public
 export type PermissionFamily = keyof typeof PERMISSION_CATALOG;
+
+// @public
+export type PermissionFlagDeclaration = boolean | {
+    purpose: PermissionPurpose;
+};
 
 // @public
 export interface PermissionKeyInput {
@@ -6827,10 +6832,6 @@ export interface WebSearchResult {
 
 // @public
 export function wrapClientCss(css: string): string;
-
-// Warnings were encountered during analysis:
-//
-// .sdk-api-tmp-XEz3sE/dts/permission-declarations.d.ts:29:9 - (ae-forgotten-export) The symbol "Flag" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

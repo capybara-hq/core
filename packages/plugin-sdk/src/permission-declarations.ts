@@ -13,7 +13,8 @@ export type PermissionDeclaration<T> =
   | { covers: T[]; purpose: PermissionPurpose };
 
 type WithPurpose<T> = T & { purpose?: PermissionPurpose };
-type Flag = boolean | { purpose: PermissionPurpose };
+/** A declared capability flag with optional inline purpose text. */
+export type PermissionFlagDeclaration = boolean | { purpose: PermissionPurpose };
 
 /** Author-facing inline declarations. The SDK normalizes these before running extension code. */
 export interface ExtensionPermissionDeclarations
@@ -41,8 +42,8 @@ export interface ExtensionPermissionDeclarations
   deviceAccess?: {
     services: PermissionDeclaration<string>[];
     hostServices?: PermissionDeclaration<string>[];
-    loopbackPorts?: Flag;
-    siteAccess?: Flag;
+    loopbackPorts?: PermissionFlagDeclaration;
+    siteAccess?: PermissionFlagDeclaration;
   };
   triggers?: { emit: PermissionDeclaration<string>[] };
   dialIn?: WithPurpose<{ protocol: string }>;
@@ -62,15 +63,15 @@ interface DeclaredLists {
 }
 
 interface DeclaredFlags {
-  secrets?: Flag;
-  storage?: Flag;
-  client?: Flag;
-  inbox?: Flag;
-  kv?: Flag;
-  lock?: Flag;
-  bus?: Flag;
-  queue?: Flag;
-  outbox?: Flag;
+  secrets?: PermissionFlagDeclaration;
+  storage?: PermissionFlagDeclaration;
+  client?: PermissionFlagDeclaration;
+  inbox?: PermissionFlagDeclaration;
+  kv?: PermissionFlagDeclaration;
+  lock?: PermissionFlagDeclaration;
+  bus?: PermissionFlagDeclaration;
+  queue?: PermissionFlagDeclaration;
+  outbox?: PermissionFlagDeclaration;
 }
 
 export type ExtensionPointDeclarations = PermissionDeclaration<ExtensionPointRef>[];

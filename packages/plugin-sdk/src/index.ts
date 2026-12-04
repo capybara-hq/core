@@ -43,6 +43,7 @@ export {
   type ExtensionPointDeclarations,
   extensionPointRefs,
   type PermissionDeclaration,
+  type PermissionFlagDeclaration,
 } from "./permission-declarations.js";
 export * from "./permissions.js";
 export * from "./platform-only.js";
