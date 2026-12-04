@@ -1261,7 +1261,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     pattern: "/plugins",
     // Org admins (members and guests have no Plugins surface and read nothing here): the catalog,
     // the org's extensions (the deployment extensions, an old `#plugin=` link), the marketplace
-    // entries (the 市场 tab; a 404 when browsing is off), the default providers and the file
+    // entries (the Marketplace tab; a 404 when browsing is off), the default providers and the file
     // previewers (sections).
     queries: ({ orgId, me }) =>
       orgId === null || !atLeast(me, "admin")
@@ -1325,7 +1325,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/plugins/[itemId]/enable",
     // Org admins: the item, the org's extensions (an extension that needs config goes on to its
-    // Sheet after the review) and the item's components (the descriptions of its skills and agent
+    // Extension tab after the review) and the item's components (the descriptions of its skills and agent
     // templates).
     queries: ({ orgId, me, params }) =>
       orgId === null || params.itemId === undefined || !atLeast(me, "admin")

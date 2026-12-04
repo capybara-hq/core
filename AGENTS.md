@@ -136,11 +136,8 @@ Each line is the rule you must not miss; the skill has the rest.
   object lists and feeds keep load-more (`web-ui-load-more`, `web-ui-table-load-more`); the new
   conversation is the workspace home at `/` (the setup layout while the org is not ready; `/chat`
   redirects there permanently with its query, maintainer decision 2026-11-07), a conversation is
-  `/chat/<id>`; the org admin manages plugins and their extensions on one Plugins surface
-  (`/plugins`, the detail's Overview and Extension tabs, `/plugins/extensions/<name>` for an
-  extension without one canonical plugin), guarded for org admins in the view gate and the route
-  table's prefetch (members and guests get the no-access state and no reads; `/extensions`
-  redirects there permanently). [writing-web-ui](.agents/skills/writing-web-ui/SKILL.md)
+  `/chat/<id>`; Plugins management (`/plugins/**`) is org admin only, gated in the view and in the
+  route-table prefetch. [writing-web-ui](.agents/skills/writing-web-ui/SKILL.md)
 - **Mobile and shells:** layout follows size classes by window width only (compact < 600, medium
   600–840, expanded ≥ 841), adapted in design templates and the shell, never in pages
   (`design-breakpoint`); control sizes take the mobile sizes at compact whatever the pointer, or
