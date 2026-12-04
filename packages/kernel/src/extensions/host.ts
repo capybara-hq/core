@@ -139,7 +139,7 @@ import {
 } from "./isolated/configured-package.js";
 import { IsolatedExtensionQuota, type IsolatedLanes } from "./isolated/lanes.js";
 import { isolatedRevision } from "./isolated/revision.js";
-import { sweepExtensionSandboxOrphans } from "./isolated/sandbox.js";
+import { probeExtensionSandbox, sweepExtensionSandboxOrphans } from "./isolated/sandbox.js";
 import {
   type ExtensionTier,
   isolatedSectionGrant,
@@ -1215,10 +1215,12 @@ export class ExtensionHost {
     this.didLoad = true;
     const p: ExtensionLoadPlan = Array.isArray(plan) ? { config: plan } : plan;
     this.installLoader = p.installs;
-    if (this.config.get().extensionHost.isolation) {
-      if ((await this.probeIsolation()) !== "available") {
+    const isolation = this.config.get().extensionHost.isolation;
+    if (isolation) {
+      await sweepExtensionSandboxOrphans(isolation.engineUrl).catch(() => {
         this.log.error("Could not sweep exited isolated extension sandboxes");
-      }
+      });
+      await this.probeIsolation();
     }
     const entries = await importEntries(
       p.config ?? [],
@@ -1343,8 +1345,11 @@ export class ExtensionHost {
   }
 
   /**
-   * Probes the isolation supervisor: its Engine must answer (the exited-sandbox sweep, which also
-   * cleans up). The positive readiness signal host-reason retirement waits for.
+   * Probes the isolation supervisor with the same read-only Engine and image checks a sandbox start
+   * runs (Linux, cgroup v2, the mandatory security options, the local runtime image): the positive
+   * readiness signal host-reason retirement waits for. Called at load and on each periodic
+   * convergence, so the reported state may lag a failure by one period (reporting only: a sandbox
+   * start runs the checks again and fails closed).
    */
   async probeIsolation(): Promise<HostIsolation> {
     const isolation = this.config.get().extensionHost.isolation;
@@ -1353,7 +1358,7 @@ export class ExtensionHost {
       return "not_configured";
     }
     try {
-      await sweepExtensionSandboxOrphans(isolation.engineUrl);
+      await probeExtensionSandbox(isolation.engineUrl, isolation.image);
       this.isolationState = "available";
     } catch {
       this.isolationState = "failing";
@@ -1361,8 +1366,14 @@ export class ExtensionHost {
     return this.isolationState;
   }
 
-  /** The newest grant of each install's revision; a failed read is no grant (today's admission). */
-  private async grantSurfaces(desired: DesiredExtension[]): Promise<Map<string, GrantSurface>> {
+  /**
+   * The newest grant of each install's revision, or undefined when the read failed: a revision
+   * already serving then keeps its admission (a read error is never a refusal), and any other
+   * revision is admitted as without a grant (today's admission).
+   */
+  private async grantSurfaces(
+    desired: DesiredExtension[],
+  ): Promise<Map<string, GrantSurface> | undefined> {
     try {
       return await readGrantSurfacesBySha256(
         kernelDb(this.deps.db),
@@ -1370,7 +1381,7 @@ export class ExtensionHost {
       );
     } catch (err) {
       this.log.warn("reading extension revision grants for admission failed", { err });
-      return new Map();
+      return undefined;
     }
   }
 
@@ -1675,8 +1686,11 @@ export class ExtensionHost {
           }
           continue;
         }
-        if (tier === "isolated") {
-          assertIsolatedSection(d.section, isolatedSectionGrant(d, grantsBySha.get(d.sha256)));
+        const serving =
+          this.registry.current(d.name)?.sha256 === d.sha256 &&
+          this.executionTier.get(d.name) === tier;
+        if (tier === "isolated" && !(grantsBySha === undefined && serving)) {
+          assertIsolatedSection(d.section, isolatedSectionGrant(d, grantsBySha?.get(d.sha256)));
         }
         tiers.set(d.name, tier);
       } catch (error) {
@@ -1684,7 +1698,7 @@ export class ExtensionHost {
         else rejected.set(d.name, errMsg(error));
       }
     }
-    void this.reportShadowExecution(electAmong, tiers, grantsBySha);
+    if (grantsBySha) this.reportShadowExecution(electAmong, tiers, grantsBySha);
     // Single-provider election: of the enabled install records providing one single-provider
     // extension point, only the earliest enabled is loaded (desired() order: enabled_at, install
     // time, name). Decided from PG alone, never from what loaded here, so every replica and every
@@ -1793,15 +1807,16 @@ export class ExtensionHost {
       } else if (current?.sha256 === d.sha256) {
         continue;
       }
-      if (tier === "trusted") {
+      // a pin-only revision (no publisher proof) is verified whatever tier its grant gives it
+      if (tier === "trusted" || publisherProofMissing(d)) {
         let verified: ExtensionTier = "refused";
         try {
           verified = await this.tierOf(loader, d, true);
         } catch {
           // The refusal below reports the failed integrity check without logging verifier internals.
         }
-        if (verified !== "trusted") {
-          const detail = "The trusted extension package did not match its verified integrity";
+        if (verified !== tier) {
+          const detail = "The extension package did not match its verified integrity";
           await this.reportAdmissionRefusal(
             d.name,
             d.sha256,
@@ -1917,7 +1932,7 @@ export class ExtensionHost {
           isolated: {
             root: c.root,
             section: c.d.section,
-            grant: isolatedSectionGrant(c.d, grantsBySha.get(c.d.sha256)),
+            grant: isolatedSectionGrant(c.d, grantsBySha?.get(c.d.sha256)),
           },
         }),
         source: "install",

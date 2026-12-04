@@ -37,6 +37,11 @@ import { GRANT_REVOKED_TOPIC } from "./revocation.js";
  * Retirement is final: a later loss of isolation does not restore the reason. The revision then
  * needs a new review before it may run in process again.
  *
+ * Grants are deployment rows, so the first ready replica retires for every replica. During a
+ * rolling change that turns isolation on, replicas still without isolation then report the
+ * revision as `hostReasonRetired` (pending review once enforcing) until they are replaced; that is
+ * the spec's rule that a host without isolation needs its reason in force.
+ *
  * Exactly one writer per grant generation: the live row is locked and re-read before writing, so
  * replicas racing on the same generation end with one retirement, one audit row and one epoch
  * bump.
