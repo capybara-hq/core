@@ -118,7 +118,7 @@ export function useSelection(
     r === null ? "—" : ((providers && findModel(providers, r)?.displayName) ?? r.model);
 
   const locale = useLocale() === "zh" ? "zh" : "en";
-  const groups = useMemo(() => {
+  const sorted = useMemo(() => {
     const list = [...(providers ?? [])];
     // The agent's provider first, and its model first within it.
     list.sort((a, b) =>
@@ -133,6 +133,7 @@ export function useSelection(
             : 0,
       );
       return {
+        provider: p,
         label: extensionLabel({ name: p.provider, displayName: p.displayName }, locale),
         items: models.map((m) => {
           const ref = { provider: p.provider, model: m.id };
@@ -163,24 +164,29 @@ export function useSelection(
     [providers],
   );
 
-  // never choosable: they are not in `groups`, so `pickModel` can never find one
-  const unavailable: PickerUnavailableItem[] =
-    opts.ask === undefined
-      ? []
-      : (providers ?? []).flatMap((p) =>
-          (p.requestableModels ?? []).flatMap((m) => {
-            const row = opts.ask?.rowOf(modelSubject(p.provider, m.id), m) ?? null;
-            if (row === null) return [];
-            return [
-              {
-                id: refId({ provider: p.provider, model: m.id }),
-                label: m.displayName || m.id,
-                status: row.status,
-                ...(row.action !== undefined ? { action: row.action } : {}),
-              },
-            ];
-          }),
-        );
+  // A provider's models the org turned off that the reader may ask for follow its choices under
+  // its label. Never choosable: `pickModel` looks only at `p.models`. Rows the reader can do
+  // nothing about (an org admin's: they switch it on themselves) are not drawn.
+  const groups: PickerProps["groups"] = sorted.flatMap(
+    ({ provider: p, label: groupLabel, items }) => {
+      const unavailable: PickerUnavailableItem[] =
+        opts.ask === undefined
+          ? []
+          : (p.requestableModels ?? []).flatMap((m) => {
+              const row = opts.ask?.rowOf(modelSubject(p.provider, m.id), m) ?? null;
+              if (row === null || row.admin === true) return [];
+              return [
+                {
+                  id: refId({ provider: p.provider, model: m.id }),
+                  label: m.displayName || m.id,
+                  status: row.status,
+                  ...(row.action !== undefined ? { action: row.action } : {}),
+                },
+              ];
+            });
+      return [{ label: groupLabel, items, ...(unavailable.length > 0 ? { unavailable } : {}) }];
+    },
+  );
 
   const modelPicker: PickerProps = {
     label: t("pickModel"),
@@ -188,7 +194,6 @@ export function useSelection(
     groups,
     ...nextNote,
     disabled: providers === undefined,
-    ...(unavailable.length > 0 ? { unavailable } : {}),
     ...(opts.ask !== undefined ? { onOpen: () => opts.ask?.refresh("models") } : {}),
     onPick: pickModel,
   };

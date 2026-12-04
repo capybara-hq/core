@@ -153,7 +153,15 @@ export type PickerProps = {
    */
   locked?: { hint: string; warning?: { label: string; onInspect(): void } };
   disabled?: boolean;
-  groups: { label?: string; items: PickerItem[] }[];
+  /**
+   * The choices by group. A group's `unavailable` rows (§6.16.3 "Unavailable rows") follow its
+   * items under the same label (a provider's models the org turned off): in the menu a two-line
+   * item (name, status) ending in the action's button-styled label, which activating the row runs,
+   * named "<action> · <name>"; without an action the row is disabled and named "<name> · <status>".
+   * In the phone sheet a row with a real button. Never choosable; the search keeps them under their
+   * group and never counts them for its threshold.
+   */
+  groups: { label?: string; items: PickerItem[]; unavailable?: PickerUnavailableItem[] }[];
   /** The note that closes the menu ("从下一条消息起生效"). */
   note?: string;
   /** One muted line at the top of the mode menu (why something does not work now), not a choice. */
@@ -163,12 +171,6 @@ export type PickerProps = {
    * that closes the menu, a ghost button in the phone sheet.
    */
   action?: { label: string; icon?: IconName; onSelect(): void };
-  /**
-   * The unavailable rows after the choices (§6.16.3 "Unavailable rows"): in the menu a two-line
-   * item (name, status) ending in the action's button-styled label, which activating the row runs;
-   * without an action the row is disabled. In the phone sheet a row with a real button.
-   */
-  unavailable?: PickerUnavailableItem[];
   /**
    * Called as the menu (or the phone sheet holding it) opens: a picker whose list other people
    * change reads it again.
@@ -202,7 +204,6 @@ export function Picker({
   groups,
   note,
   action,
-  unavailable,
   onOpen,
   onPick,
   referenceOpen,
@@ -282,23 +283,29 @@ export function Picker({
         onSelect: () => onPick(it.id),
       });
     }
-  }
-  const asks = unavailable ?? [];
-  if (asks.length > 0) {
-    // the line parts what can be chosen from what can only be asked for
-    if (entries.length > 0) entries.push({ kind: "separator" });
-    for (const u of asks) {
+    // after the group's choices, under its label: what can only be asked for
+    for (const u of g.unavailable ?? []) {
       entries.push({
         kind: "item",
         id: `unavailable:${u.id}`,
         label: u.label,
+        ...(g.label ? { keywords: g.label } : {}),
         description: u.status,
         ...(u.action
-          ? { trail: u.action.label, onSelect: u.action.onSelect }
-          : { disabled: true, onSelect: () => {} }),
+          ? {
+              trail: u.action.label,
+              accessibleName: `${u.action.label} · ${u.label}`,
+              onSelect: u.action.onSelect,
+            }
+          : {
+              accessibleName: `${u.label} · ${u.status}`,
+              disabled: true,
+              onSelect: () => {},
+            }),
       });
     }
   }
+  const asks = groups.reduce((n, g) => n + (g.unavailable?.length ?? 0), 0);
   if (action)
     entries.push(
       // the line parts the action from the items; with no items the action stands alone
@@ -330,7 +337,7 @@ export function Picker({
         ? {
             filter: {
               // the action and the unavailable rows are items too, but no choices
-              threshold: LONG_PICKER_THRESHOLD + (action ? 1 : 0) + asks.length,
+              threshold: LONG_PICKER_THRESHOLD + (action ? 1 : 0) + asks,
               label: t("composer.models.search"),
               empty: t("composer.models.noMatch"),
             },

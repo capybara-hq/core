@@ -1195,13 +1195,15 @@ span.cb-title-btn {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+.cb-options-unavailable:not(:first-child) {
   border-top: 1px solid var(--cb-line);
 }
 .cb-options-unavailable-row {
   display: flex;
   align-items: center;
   gap: var(--cb-space-3);
-  min-height: 40px;
+  min-height: var(--cb-row-default);
   padding: var(--cb-space-2);
 }
 .cb-options-unavailable-row > .cb-btn {

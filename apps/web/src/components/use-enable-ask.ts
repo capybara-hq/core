@@ -25,6 +25,11 @@ export interface Requestable {
 export interface EnableAskRow {
   status: string;
   action?: { label: string; onSelect(): void };
+  /**
+   * An org admin's row: they turn it on themselves, so it never asks. A picker menu draws no row
+   * for it; a settings list hands off to where it is switched.
+   */
+  admin?: true;
 }
 
 /**
@@ -45,17 +50,14 @@ export const enableAskKeys = (orgId: string): (readonly unknown[])[] => {
   ];
 };
 
-/** A picker's list, read again as the picker opens. */
-export type PickerList = "models" | "connectors" | "components";
+/**
+ * A picker's list, read again as the picker opens: the composer's model picker. The settings
+ * sections and the template cards have no open event; they read on mount by their freshness class.
+ */
+export type PickerList = "models";
 
-const pickerKey = (orgId: string, list: PickerList): readonly unknown[] => {
-  const k = keys.org(orgId);
-  return list === "models"
-    ? k.models()
-    : list === "connectors"
-      ? k.connectors()
-      : k.componentsAll();
-};
+const pickerKey = (orgId: string, _list: PickerList): readonly unknown[] =>
+  keys.org(orgId).models();
 
 /** Not-found codes of the kinds a picker subject can have (the kernel's member oracle). */
 const NOT_FOUND = new Set([
@@ -101,9 +103,7 @@ export function useRequestEnable(orgId: string): {
             ? t("errors.notFound")
             : code === "catalog.request_invalid"
               ? t("errors.invalid")
-              : code === "catalog.request_stale"
-                ? t("errors.stale")
-                : errorMessage(e),
+              : errorMessage(e),
         );
         await Promise.all(
           enableAskKeys(orgId).map((queryKey) => qc.invalidateQueries({ queryKey })),
@@ -121,8 +121,8 @@ export function useRequestEnable(orgId: string): {
  * The unavailable rows of the pickers, for the person reading them: `rowOf` gives an off entry's
  * status and action, or null when it shows no row (the kernel gave it no request fields: a guest,
  * or nothing anyone can ask for). A pending request (anyone's) shows "Request sent to organization
- * admins" with no action. An org admin, who switches such things on the org's own pages, gets the
- * status alone: never an ask to themselves. `refresh` reads a picker's list again (the picker
+ * admins" with no action. An org admin, who switches such things on the org's own pages, gets an
+ * `admin` row: never an ask to themselves (a menu drops it, a settings list links to the switch). `refresh` reads a picker's list again (the picker
  * opened: other people's requests and switches change it).
  */
 export function useEnableAsk(orgId: string): {
@@ -135,8 +135,9 @@ export function useEnableAsk(orgId: string): {
   const { ask, busy } = useRequestEnable(orgId);
   const rowOf = (subject: EnableTarget, entry: Requestable): EnableAskRow | null => {
     if (entry.requestable !== true) return null;
+    // an admin's row, asked for or not: they decide the request and switch it themselves
+    if (admin) return { status: t("offAdmin"), admin: true };
     if (entry.pendingRequestId != null) return { status: t("pending") };
-    if (admin) return { status: t("off") };
     return {
       status: t("off"),
       action: {

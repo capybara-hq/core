@@ -377,6 +377,8 @@ function ToolsEdit({ data }: { data: AgentFormData }) {
         tag: { label: t("form.groupKind.connector") },
         title: a.name,
         meta: row.status,
+        // an org admin turns it on on the connector's page
+        ...(row.admin === true ? { href: `/connectors/${encodeURIComponent(a.id)}` } : {}),
         ...(row.action !== undefined
           ? {
               actions: (

@@ -387,7 +387,9 @@ function OptionsGroup({
           ))}
         </div>
       )}
-      {picker.unavailable && !picker.locked ? <UnavailableRows items={picker.unavailable} /> : null}
+      {!picker.locked ? (
+        <UnavailableRows items={picker.groups.flatMap((g) => g.unavailable ?? [])} />
+      ) : null}
       {picker.action && !picker.locked ? (
         <Button
           variant="ghost"
@@ -568,22 +570,25 @@ function ModelPage({
           {...(g.label ? { heading: g.label } : { label: picker.label })}
           part={g.pinned ? "options-model-pinned" : "options-model-group"}
         >
-          <SheetOptionList
-            label={g.label ?? picker.label}
-            options={g.items.map((it) => ({
-              id: it.id,
-              label: it.label,
-              ...(it.tag ? { tag: it.tag } : {}),
-              ...(it.badge ? { badge: it.badge } : {}),
-              ...(it.badgeTone ? { badgeTone: it.badgeTone } : {}),
-              ...(it.checked ? { checked: true } : {}),
-              ...(it.disabled || picker.disabled ? { disabled: true } : {}),
-            }))}
-            onPick={pick}
-          />
+          {g.items.length > 0 ? (
+            <SheetOptionList
+              label={g.label ?? picker.label}
+              options={g.items.map((it) => ({
+                id: it.id,
+                label: it.label,
+                ...(it.tag ? { tag: it.tag } : {}),
+                ...(it.badge ? { badge: it.badge } : {}),
+                ...(it.badgeTone ? { badgeTone: it.badgeTone } : {}),
+                ...(it.checked ? { checked: true } : {}),
+                ...(it.disabled || picker.disabled ? { disabled: true } : {}),
+              }))}
+              onPick={pick}
+            />
+          ) : null}
+          {/* after the group's choices, under its heading: what can only be asked for */}
+          {g.unavailable ? <UnavailableRows items={g.unavailable} /> : null}
         </SheetGroup>
       ))}
-      {picker.unavailable ? <UnavailableRows items={picker.unavailable} /> : null}
       {/* always mounted, so a search that matches nothing is announced */}
       <div role="status" data-part="options-model-status">
         {empty ? <p className="cb-options-models-empty">{t("composer.models.noMatch")}</p> : null}

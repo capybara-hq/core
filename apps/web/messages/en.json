@@ -8014,14 +8014,14 @@
   },
   "enableAsk": {
     "off": "Off in this organization",
+    "offAdmin": "Off in this organization. Open it to turn it on.",
     "ask": "Ask to turn on",
     "pending": "Request sent to organization admins",
     "offModels": "Models off in this organization",
     "offModelsHint": "An organization admin can turn these on. They can't be chosen until then.",
     "errors": {
       "notFound": "This is no longer offered to your organization. The list was refreshed.",
-      "invalid": "This can't be asked for now: it may already be on, be built in, or need setup first. The list was refreshed.",
-      "stale": "What this needs to turn on has changed. The list was refreshed; ask again."
+      "invalid": "This can't be asked for now: it may already be on, be built in, or need setup first. The list was refreshed."
     }
   }
 }

@@ -149,10 +149,13 @@ describe("the composer's model picker", () => {
         .getAllByRole("menuitemradio")
         .map((i) => i.textContent),
     ).toEqual(["Northstar Standard"]);
-    const vision = within(menu).getByRole("menuitem", { name: "Northstar Vision" });
+    // named by what it does (the sheet button's name), under the provider's label
+    const vision = within(menu).getByRole("menuitem", { name: `${E.ask} · Northstar Vision` });
     expect(vision.textContent).toBe(`Northstar Vision${E.off}${E.ask}`);
-    // asked for already by someone: the pending state, no ask
-    const audio = within(menu).getByRole("menuitem", { name: "Northstar Audio" });
+    // asked for already by someone: the pending state, no ask, named by name and status
+    const audio = within(menu).getByRole("menuitem", {
+      name: `Northstar Audio · ${E.pending}`,
+    });
     expect(audio.textContent).toBe(`Northstar Audio${E.pending}`);
     expect(audio.hasAttribute("data-disabled")).toBe(true);
     await user.click(vision);
@@ -164,9 +167,10 @@ describe("the composer's model picker", () => {
     expect((await screen.findAllByText(E.pending)).length).toBeGreaterThan(0);
     const again = await openPicker(user);
     await vi.waitFor(() =>
-      expect(within(again).getByRole("menuitem", { name: "Northstar Vision" }).textContent).toBe(
-        `Northstar Vision${E.pending}`,
-      ),
+      expect(
+        within(again).getByRole("menuitem", { name: `Northstar Vision · ${E.pending}` })
+          .textContent,
+      ).toBe(`Northstar Vision${E.pending}`),
     );
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
@@ -177,7 +181,7 @@ describe("the composer's model picker", () => {
     renderPage(<ComposerModelPicker />, { me: MEMBER });
     const menu = await openPicker(user);
     const before = modelReads(calls);
-    await user.click(within(menu).getByRole("menuitem", { name: "Northstar Vision" }));
+    await user.click(within(menu).getByRole("menuitem", { name: `${E.ask} · Northstar Vision` }));
     await vi.waitFor(() => expect(modelReads(calls)).toBeGreaterThan(before));
   });
 
@@ -186,14 +190,15 @@ describe("the composer's model picker", () => {
     stubApi(routes(200));
     renderPage(<ComposerModelPicker />, { me: MEMBER });
     await user.click(
-      within(await openPicker(user)).getByRole("menuitem", { name: "Northstar Vision" }),
+      within(await openPicker(user)).getByRole("menuitem", { name: `${E.ask} · Northstar Vision` }),
     );
     expect((await screen.findAllByText(E.pending)).length).toBeGreaterThan(0);
     const again = await openPicker(user);
     await vi.waitFor(() =>
-      expect(within(again).getByRole("menuitem", { name: "Northstar Vision" }).textContent).toBe(
-        `Northstar Vision${E.pending}`,
-      ),
+      expect(
+        within(again).getByRole("menuitem", { name: `Northstar Vision · ${E.pending}` })
+          .textContent,
+      ).toBe(`Northstar Vision${E.pending}`),
     );
   });
 
@@ -206,15 +211,13 @@ describe("the composer's model picker", () => {
     expect(within(menu).queryByText(E.ask)).toBeNull();
   });
 
-  it("an org admin sees the status but never an ask (they switch it on themselves)", async () => {
+  it("an org admin gets no rows: never an ask to themselves, never a dead disabled row", async () => {
     const user = userEvent.setup();
     const calls = stubApi(routes());
     renderPage(<ComposerModelPicker />, { me: as("admin") });
     const menu = await openPicker(user);
-    const vision = within(menu).getByRole("menuitem", { name: "Northstar Vision" });
-    expect(vision.textContent).toBe(`Northstar Vision${E.off}`);
-    expect(vision.hasAttribute("data-disabled")).toBe(true);
-    await user.click(vision);
+    expect(within(menu).queryAllByRole("menuitem")).toEqual([]);
+    expect(within(menu).queryByText("Northstar Vision")).toBeNull();
     await settle();
     expect(asks(calls)).toHaveLength(0);
   });
@@ -238,7 +241,6 @@ describe("the composer's model picker", () => {
   it.each([
     ["model.not_found", 404, E.errors.notFound],
     ["catalog.request_invalid", 409, E.errors.invalid],
-    ["catalog.request_stale", 409, E.errors.stale],
   ])(
     "a %s refusal says so in the member's terms and reads the list again",
     async (code, status, text) => {
@@ -253,7 +255,7 @@ describe("the composer's model picker", () => {
       renderPage(<ComposerModelPicker />, { me: MEMBER });
       const menu = await openPicker(user);
       const before = modelReads(calls);
-      await user.click(within(menu).getByRole("menuitem", { name: "Northstar Vision" }));
+      await user.click(within(menu).getByRole("menuitem", { name: `${E.ask} · Northstar Vision` }));
       expect(await screen.findByText(text)).toBeTruthy();
       await vi.waitFor(() => expect(modelReads(calls)).toBeGreaterThan(before));
     },
@@ -265,12 +267,14 @@ describe("the composer's model picker", () => {
     renderPage(<ComposerModelPicker />, { me: MEMBER, locale: "zh" });
     await user.click(await screen.findByRole("button", { name: /^切换模型: / }));
     const menu = screen.getByRole("menu");
-    expect(within(menu).getByRole("menuitem", { name: "Northstar Vision" }).textContent).toBe(
-      `Northstar Vision${zh.enableAsk.off}${zh.enableAsk.ask}`,
-    );
-    expect(within(menu).getByRole("menuitem", { name: "Northstar Audio" }).textContent).toBe(
-      `Northstar Audio${zh.enableAsk.pending}`,
-    );
+    expect(
+      within(menu).getByRole("menuitem", { name: `${zh.enableAsk.ask} · Northstar Vision` })
+        .textContent,
+    ).toBe(`Northstar Vision${zh.enableAsk.off}${zh.enableAsk.ask}`);
+    expect(
+      within(menu).getByRole("menuitem", { name: `Northstar Audio · ${zh.enableAsk.pending}` })
+        .textContent,
+    ).toBe(`Northstar Audio${zh.enableAsk.pending}`);
   });
 });
 
@@ -361,14 +365,18 @@ describe("the agent page's pickers (connectors in Tools, models in Model)", () =
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 
-  it("Tools: an org admin's off connector shows its status without an ask; a guest's list has no such row", async () => {
+  it("Tools: an org admin's off connector links to its page without an ask; a guest's list has no such row", async () => {
     const r = pageRoutes([connector("cn1", "Tracker"), off]);
     stubApi(r);
     await renderEditAgent({ routes: r, section: "tools", me: as("admin") });
     const list = await screen.findByRole("list", { name: en.agents.form.groupsLabel });
     const row = within(list).getByText("Wiki").closest("li") as HTMLElement;
-    expect(within(row).getByText(E.off)).toBeTruthy();
+    // the status and a handoff to the connector's page, where an admin turns it on
+    expect(within(row).getByText(E.offAdmin)).toBeTruthy();
     expect(within(row).queryByRole("button")).toBeNull();
+    expect(within(row).getByRole("link", { name: "Wiki" }).getAttribute("href")).toBe(
+      "/connectors/cn2",
+    );
     cleanup();
     // the kernel sends a guest no request fields: the disabled connector is not offered at all
     const { requestable: _r, pendingRequestId: _p, ...plain } = off;
@@ -377,6 +385,21 @@ describe("the agent page's pickers (connectors in Tools, models in Model)", () =
     await renderEditAgent({ routes: g, section: "tools", me: MEMBER });
     const guestList = await screen.findByRole("list", { name: en.agents.form.groupsLabel });
     expect(within(guestList).queryByText("Wiki")).toBeNull();
+  });
+
+  it("Model: an org admin's off model links to the org's Models settings, without an ask", async () => {
+    const r = pageRoutes([]);
+    const calls = stubApi(r);
+    await renderEditAgent({ routes: r, section: "model", me: as("admin") });
+    const list = await screen.findByRole("list", { name: E.offModels });
+    const vision = within(list).getByText("Northstar Vision").closest("li") as HTMLElement;
+    expect(within(vision).getByText(E.offAdmin)).toBeTruthy();
+    expect(within(vision).queryByRole("button")).toBeNull();
+    expect(
+      within(vision).getByRole("link", { name: "Northstar Vision" }).getAttribute("href"),
+    ).toBe("/settings/models");
+    await settle();
+    expect(asks(calls)).toHaveLength(0);
   });
 
   it("Model: the off models are listed under the selects with the ask, never as options", async () => {
@@ -472,14 +495,31 @@ describe("the agent templates (members' new agent from a template)", () => {
 });
 
 describe("the member's decision notices lead back to where the thing is used", () => {
-  it("enableSubjectHref: the model picker, the connectors, the template, the skills; no plugin page", () => {
-    expect(enableSubjectHref(modelSubject("ns", "vision"))).toBe("/");
-    expect(enableSubjectHref({ kind: "connector", id: "cn2" })).toBe("/connectors");
-    expect(enableSubjectHref({ kind: "agent_template", id: "t 2" })).toBe(
+  it("enableSubjectHref: the model picker, the connectors, the skills; no plugin page", () => {
+    for (const status of ["approved", "rejected", "cancelled"] as const) {
+      expect(enableSubjectHref(modelSubject("ns", "vision"), status)).toBe("/");
+      expect(enableSubjectHref({ kind: "connector", id: "cn2" }, status)).toBe("/connectors");
+      expect(enableSubjectHref({ kind: "skill", id: "s1" }, status)).toBe("/skills");
+      expect(enableSubjectHref({ kind: "plugin", id: "p1" }, status)).toBeNull();
+      expect(enableSubjectHref({ kind: "extension", id: "x" }, status)).toBeNull();
+    }
+  });
+
+  it("an approved agent template links to its page", () => {
+    expect(enableSubjectHref({ kind: "agent_template", id: "t 2" }, "approved")).toBe(
       "/agents/templates/t%202",
     );
-    expect(enableSubjectHref({ kind: "skill", id: "s1" })).toBe("/skills");
-    expect(enableSubjectHref({ kind: "plugin", id: "p1" })).toBeNull();
-    expect(enableSubjectHref({ kind: "extension", id: "x" })).toBeNull();
+  });
+
+  it("a rejected agent template links to the templates tab (its page 404s while not usable)", () => {
+    expect(enableSubjectHref({ kind: "agent_template", id: "t2" }, "rejected")).toBe(
+      "/agents?tab=templates",
+    );
+  });
+
+  it("a cancelled agent template links to the templates tab, where its card asks again", () => {
+    expect(enableSubjectHref({ kind: "agent_template", id: "t2" }, "cancelled")).toBe(
+      "/agents?tab=templates",
+    );
   });
 });

@@ -40,6 +40,8 @@ import { ModelReadOnly } from "./ModelReadOnly";
 import { useSectionDraft } from "./useSectionDraft";
 
 type Params = Record<string, ParamValue>;
+/** Where an org admin switches the org's models. */
+const ORG_MODELS = "/settings/models";
 type ParamField = "modelParams" | "fallbackParams";
 /** Per params field: key → error text. */
 type FieldErrors = Record<ParamField, Record<string, string>>;
@@ -108,6 +110,8 @@ function ModelEdit({ data }: { data: AgentFormData }) {
           id: `${p.provider}/${m.id}`,
           title: name,
           meta: row.status,
+          // an org admin turns it on on the org's Models settings page
+          ...(row.admin === true ? { href: ORG_MODELS } : {}),
           ...(row.action !== undefined
             ? {
                 actions: (
