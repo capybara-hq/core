@@ -1,5 +1,14 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.167
+
+### Patch Changes
+
+- cc8f2c4: Refresh official plugin and Compose pins for the supervised extension promotion.
+- Updated dependencies [5d52f5d]
+- Updated dependencies [cc8f2c4]
+  - @capybara-hq/kernel@0.1.0-rc.139
+
 ## 0.1.0-rc.166
 
 ### Minor Changes
