@@ -1,22 +1,14 @@
-import { request } from "node:http";
 import pg from "pg";
 import { now } from "./clock.js";
-import type { InFlight } from "./driver.js";
 import { engineGet } from "./environment.js";
+import type { HostSnapshot, MetricPoint } from "./host-metrics.js";
 
 /**
- * Resource and saturation sampling during one arm. Until the isolated host exports the §7 metrics
- * (task 1.2c), everything here is measured from outside the kernel: process CPU and memory, the
- * PostgreSQL backends of the arm's database, the sandbox containers on the dedicated Engine
- * (count, memory and CPU) and their launches from the Engine's event stream, and the harness's
- * own in-flight counts per replica and workload.
+ * Resource sampling during one arm, once a second: process CPU and memory, the PostgreSQL backends
+ * of the arm's database, the sandbox containers on the dedicated Engine (count, memory and CPU),
+ * and a snapshot of the isolated host's own §7 metrics (queue time, lanes, lane starts, cold
+ * waits, rejections), which the report reads for the steady window (`host-metrics.ts`).
  */
-
-/** A sandbox launch as the Engine saw it: container create to start. */
-export interface Launch {
-  startedAt: number;
-  endedAt: number;
-}
 
 export interface MonitorResult {
   kernel: { cpuCores: number; rssPeakBytes: number; rssMeanBytes: number };
@@ -28,9 +20,8 @@ export interface MonitorResult {
     meanCpuCores: number;
     peakCpuCores: number;
   };
-  launches: Launch[];
-  /** In-flight samples per `replica:workload`. */
-  inFlight: Record<string, number[]>;
+  /** Snapshots of the isolated host's metrics, one per tick and one at stop. */
+  host: HostSnapshot[];
 }
 
 const SANDBOX_FILTER = encodeURIComponent(
@@ -42,53 +33,12 @@ interface Stats {
   cpu_stats?: { cpu_usage?: { total_usage?: number } };
 }
 
-/** Follows the Engine's container events; pairs create and start by container id. */
-function followLaunches(socket: string, launches: Launch[]): () => void {
-  const created = new Map<string, number>();
-  const filters = encodeURIComponent(
-    JSON.stringify({
-      type: ["container"],
-      event: ["create", "start"],
-      label: ["com.capybara.extension-sandbox=1"],
-    }),
-  );
-  const req = request({ socketPath: socket, path: `/v1.44/events?filters=${filters}` }, (res) => {
-    let buffered = "";
-    res.on("data", (chunk: Buffer) => {
-      buffered += chunk.toString("utf8");
-      let line = buffered.indexOf("\n");
-      while (line >= 0) {
-        const text = buffered.slice(0, line).trim();
-        buffered = buffered.slice(line + 1);
-        line = buffered.indexOf("\n");
-        if (!text) continue;
-        try {
-          const event = JSON.parse(text) as { Action?: string; id?: string; timeNano?: number };
-          if (!event.id || event.timeNano === undefined) continue;
-          const at = event.timeNano / 1e6;
-          if (event.Action === "create") created.set(event.id, at);
-          else if (event.Action === "start") {
-            const startedAt = created.get(event.id);
-            created.delete(event.id);
-            if (startedAt !== undefined) launches.push({ startedAt, endedAt: at });
-          }
-        } catch {
-          // A partial or foreign line: the next one is independent.
-        }
-      }
-    });
-    res.on("error", () => {});
-  });
-  req.on("error", () => {});
-  req.end();
-  return () => req.destroy();
-}
-
 export function startMonitor(opts: {
   adminUrl: string;
   database: string;
-  inFlight: InFlight;
   engineSocket?: string | undefined;
+  /** Reads the isolated host's metrics (absent: none are sampled). */
+  hostMetrics?: { collect(): Promise<MetricPoint[]> } | undefined;
   intervalMs?: number;
 }): { stop(): Promise<MonitorResult> } {
   const interval = opts.intervalMs ?? 1_000;
@@ -100,15 +50,13 @@ export function startMonitor(opts: {
   const counts: number[] = [];
   const memory: number[] = [];
   const cpu: number[] = [];
-  const inFlight: Record<string, number[]> = {};
-  const launches: Launch[] = [];
+  const host: HostSnapshot[] = [];
   const previousCpu = new Map<string, { at: number; usage: number }>();
   const client = new pg.Client({ connectionString: opts.adminUrl });
   const connected = client.connect().then(
     () => true,
     () => false,
   );
-  const unfollow = opts.engineSocket ? followLaunches(opts.engineSocket, launches) : () => {};
   let busy = false;
 
   const sampleEngine = async (socket: string) => {
@@ -135,19 +83,18 @@ export function startMonitor(opts: {
     cpu.push(cores);
   };
 
+  const sampleHost = async () => {
+    if (!opts.hostMetrics) return;
+    const at = now();
+    host.push({ at, points: await opts.hostMetrics.collect() });
+  };
+
   const tick = async () => {
     if (busy) return;
     busy = true;
     try {
       rss.push(process.memoryUsage().rss);
-      for (const [key, value] of opts.inFlight.snapshot()) {
-        let series = inFlight[key];
-        if (!series) {
-          series = [];
-          inFlight[key] = series;
-        }
-        series.push(value);
-      }
+      await sampleHost();
       if (await connected) {
         const rows = await client.query<{ login: string; n: number }>(
           "SELECT usename AS login, count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 GROUP BY usename",
@@ -177,7 +124,7 @@ export function startMonitor(opts: {
   return {
     async stop() {
       clearInterval(timer);
-      unfollow();
+      await sampleHost().catch(() => {});
       const cpuUsed = process.cpuUsage(cpuStart);
       const elapsed = Math.max(1, now() - wallStart);
       await client.end().catch(() => {});
@@ -197,8 +144,7 @@ export function startMonitor(opts: {
             peakCpuCores: peak(cpu),
           },
         }),
-        launches,
-        inFlight,
+        host,
       };
     },
   };

@@ -174,6 +174,15 @@ export class GrantEpoch {
     return this.now() - this.readAt < this.options.maxAgeMs ? this.epoch : undefined;
   }
 
+  /**
+   * Seconds since the start of the last successful read, while polling; undefined before the
+   * first read or when stopped (the `grant_epoch_lag` gauge).
+   */
+  lagSeconds(): number | undefined {
+    if (!this.running || this.readAt === Number.NEGATIVE_INFINITY) return undefined;
+    return Math.max(0, this.now() - this.readAt) / 1000;
+  }
+
   /** The fresh epoch, reading PostgreSQL first when needed; undefined when that read fails. */
   async ensureFresh(): Promise<string | undefined> {
     return this.fresh() ?? (await this.refresh());

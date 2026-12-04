@@ -1,0 +1,804 @@
+import {
+  createServer as createHttpServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http";
+import { createServer as createHttpsServer } from "node:https";
+import { type AddressInfo, connect as netConnect, type Socket } from "node:net";
+import { configUrlFetch, NetDeniedError as SdkNetDeniedError } from "@capybara-hq/plugin-sdk";
+import { Agent, buildConnector } from "undici";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { envOverrides } from "../../src/config/env.js";
+import { resolveConfig } from "../../src/config/load.js";
+import { KernelConfigSchema } from "../../src/config/schema.js";
+import { createExtensionNet } from "../../src/ctx/net.js";
+import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import {
+  aliasEnvLines,
+  type BrokeredEndpointPin,
+  PrivateEndpointMissingError,
+  platformUrlGaps,
+  privateEndpointGaps,
+  s3Target,
+  urlFields,
+} from "../../src/net/private-endpoint-preflight.js";
+import type { PrivateEndpoint } from "../../src/net/private-endpoints.js";
+import { proxyAgent } from "../../src/net/proxy.js";
+import type { LookupFn } from "../../src/net/public-address.js";
+import { selfSigned } from "../net/self-signed.js";
+
+// net.privateEndpoints (extension permission model spec, "Egress, configuration and secret
+// custody"; pulled forward from plan 3.1c for P1.2b): an alias admits exactly its plugins, origin,
+// path prefix and methods for requests made outside an organization. Hostnames resolve through a
+// fake DNS table; every checked connection goes to the local fake servers (the dispatcher seam),
+// recording the addresses the kernel pinned. No database: the org allowances are a fake.
+
+const NAMES = ["gw.internal", "other.internal", "public.example", "meta.internal", "loop.internal"];
+const { cert, key } = selfSigned(NAMES, ["127.0.0.1"]);
+
+const DNS: Record<string, string> = {
+  "gw.internal": "10.9.0.1",
+  "other.internal": "10.9.0.2",
+  "engine.internal": "10.9.0.1",
+  "data.gw.internal": "10.9.0.1",
+  "public.example": "93.184.216.34",
+  "meta.internal": "169.254.169.254",
+  "loop.internal": "127.0.0.1",
+};
+const lookup: LookupFn = async (host) => {
+  const address = DNS[host];
+  if (address === undefined) throw new Error(`no such host ${host}`);
+  return [{ address, family: 4 }];
+};
+
+type Handler = (req: IncomingMessage, res: ServerResponse) => void;
+const ok: Handler = (_req, res) => res.end("ok");
+let handler: Handler = ok;
+const seen: string[] = [];
+const serve = (req: IncomingMessage, res: ServerResponse) => {
+  seen.push(`${req.method} ${req.headers.host}${req.url}`);
+  handler(req, res);
+};
+
+let httpServer: Server;
+let tlsServer: Server;
+let proxy: Server;
+let httpPort: number;
+let tlsPort: number;
+let proxyPort: number;
+const connects: string[] = [];
+const pinned: string[][] = [];
+
+const listen = async (s: Server) => {
+  await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+  return (s.address() as AddressInfo).port;
+};
+const close = async (s: Server) => {
+  s.closeAllConnections();
+  await new Promise((r) => s.close(r));
+};
+
+type TestConfig = {
+  net: {
+    allowInsecureLoopback: boolean;
+    httpsProxy?: string;
+    noProxy: string[];
+    privateEndpoints: Record<string, PrivateEndpoint>;
+  };
+  extensionHost?: { isolation?: { engineUrl: string } };
+};
+let cfg: TestConfig;
+const config = { get: () => cfg } as unknown as KernelConfigService;
+const allowances = {
+  policyFor: async () => ({ allowPrivateHosts: [] as string[], trustedOrigins: [] as string[] }),
+};
+const warnings: Record<string, unknown>[] = [];
+
+function toLocalServers(): Agent {
+  const connect = buildConnector({ ca: cert });
+  return new Agent({ connect: (opts, cb) => connect({ ...opts, hostname: "127.0.0.1" }, cb) });
+}
+
+function makeNet(plugin = "anthropic") {
+  return createExtensionNet({
+    config,
+    allowances,
+    log: { warn: (_msg, fields) => warnings.push(fields ?? {}) },
+    plugin,
+    signal: new AbortController().signal,
+    seams: {
+      lookup,
+      dispatcherFor: (ips) => {
+        pinned.push(ips);
+        return toLocalServers();
+      },
+      proxyDispatcherFor: (u) => proxyAgent(u, { ca: cert }),
+    },
+  });
+}
+
+const alias = (over: Partial<PrivateEndpoint> = {}): PrivateEndpoint => ({
+  origin: `http://gw.internal:${httpPort}`,
+  pathPrefix: "/",
+  plugins: ["anthropic"],
+  allowLoopback: false,
+  ...over,
+});
+
+async function refused(p: Promise<unknown>): Promise<SdkNetDeniedError> {
+  const e = await p.then(
+    () => undefined,
+    (err: unknown) => err,
+  );
+  expect(e).toBeInstanceOf(SdkNetDeniedError);
+  return e as SdkNetDeniedError;
+}
+
+beforeAll(async () => {
+  httpServer = createHttpServer(serve);
+  httpPort = await listen(httpServer);
+  tlsServer = createHttpsServer({ cert, key }, serve);
+  tlsPort = await listen(tlsServer);
+  // a CONNECT proxy that "resolves" every target to the TLS server
+  proxy = createHttpServer((_req, res) => res.writeHead(405).end());
+  proxy.on("connect", (req: IncomingMessage, client: Socket, head: Buffer) => {
+    connects.push(req.url ?? "");
+    const upstream = netConnect(tlsPort, "127.0.0.1", () => {
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length > 0) upstream.write(head);
+      upstream.pipe(client);
+      client.pipe(upstream);
+    });
+    upstream.on("error", () => client.destroy());
+    client.on("error", () => upstream.destroy());
+  });
+  proxyPort = await listen(proxy);
+});
+
+afterAll(async () => {
+  await Promise.all([close(httpServer), close(tlsServer), close(proxy)]);
+});
+
+beforeEach(() => {
+  handler = ok;
+  seen.length = 0;
+  connects.length = 0;
+  pinned.length = 0;
+  warnings.length = 0;
+  cfg = {
+    net: {
+      allowInsecureLoopback: false,
+      noProxy: [],
+      privateEndpoints: { "llm-gateway": alias() },
+    },
+  };
+});
+
+describe("ctx.net.fetch: net.privateEndpoints", () => {
+  it("admits the granted plugin to the alias origin over http, pinned to the checked address", async () => {
+    const res = await makeNet().fetch(`http://gw.internal:${httpPort}/v1/messages`, {
+      method: "POST",
+      body: "{}",
+    });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("ok");
+    expect(pinned).toEqual([["10.9.0.1"]]);
+    expect(seen).toEqual([`POST gw.internal:${httpPort}/v1/messages`]);
+  });
+
+  it("refuses another plugin, naming the alias config that would admit it", async () => {
+    const e = await refused(makeNet("openai").fetch(`http://gw.internal:${httpPort}/v1`));
+    // plain http to a host no alias admits for this plugin: the refusal names the alias too
+    expect(e.code).toBe("net.insecure_url");
+    expect(e.message).toContain(
+      `CAPYBARA_NET__PRIVATE_ENDPOINTS__OPENAI__ORIGIN=http://gw.internal:${httpPort}`,
+    );
+    const https = await refused(makeNet("openai").fetch(`https://gw.internal:${tlsPort}/v1`));
+    expect(https.code).toBe("net.private_address");
+    expect(https.message).toContain(
+      `CAPYBARA_NET__PRIVATE_ENDPOINTS__OPENAI__ORIGIN=https://gw.internal:${tlsPort}`,
+    );
+    expect(https.message).toContain(
+      `CAPYBARA_NET__PRIVATE_ENDPOINTS__OPENAI__PLUGINS='["openai"]'`,
+    );
+    expect(seen).toEqual([]);
+  });
+
+  it("refuses the same host on another port or scheme", async () => {
+    await refused(makeNet().fetch(`https://gw.internal:${tlsPort}/v1`));
+    await refused(makeNet().fetch(`http://other.internal:${httpPort}/v1`));
+    expect(seen).toEqual([]);
+  });
+
+  it("enforces the path prefix and methods, encoded separators included", async () => {
+    cfg.net.privateEndpoints = {
+      "llm-gateway": alias({ pathPrefix: "/v1", methods: ["GET", "POST"] }),
+    };
+    const net = makeNet();
+    expect((await net.fetch(`http://gw.internal:${httpPort}/v1`)).status).toBe(200);
+    expect((await net.fetch(`http://gw.internal:${httpPort}/v1/models`)).status).toBe(200);
+    for (const path of [
+      "/v10",
+      "/admin",
+      "/v1%2f..%2fadmin",
+      "/v1/..%5cadmin",
+      "/v1/..;/admin",
+      "/v1;x/models",
+      "/v1/%252e%252e/admin",
+      "/v1/%2e%2e%3b/admin",
+    ]) {
+      const e = await refused(net.fetch(`http://gw.internal:${httpPort}${path}`));
+      expect(e.code).toBe("net.private_address");
+      expect(e.message).not.toContain("admin");
+    }
+    // dot segments are resolved by the URL parser before the prefix check
+    await refused(net.fetch(`http://gw.internal:${httpPort}/v1/../admin`));
+    // a `_method` query parameter (Rails, Laravel, Symfony) could too
+    await refused(
+      net.fetch(`http://gw.internal:${httpPort}/v1?_method=DELETE`, { method: "POST" }),
+    );
+    await refused(net.fetch(`http://gw.internal:${httpPort}/v1?x=1&_METHOD=put`));
+    // a method-override header could make a backend run another method
+    await refused(
+      net.fetch(`http://gw.internal:${httpPort}/v1`, {
+        method: "POST",
+        headers: { "X-HTTP-Method-Override": "DELETE" },
+      }),
+    );
+    expect((await net.fetch(`http://gw.internal:${httpPort}/v1`, { method: "post" })).status).toBe(
+      200,
+    );
+    const del = await refused(net.fetch(`http://gw.internal:${httpPort}/v1`, { method: "DELETE" }));
+    expect(del.message).toContain("llm-gateway");
+    expect(warnings.at(-1)).toMatchObject({ plugin: "anthropic", code: "net.private_address" });
+    expect(seen).toEqual([
+      `GET gw.internal:${httpPort}/v1`,
+      `GET gw.internal:${httpPort}/v1/models`,
+      `POST gw.internal:${httpPort}/v1`,
+    ]);
+  });
+
+  it("never follows a redirect off the origin", async () => {
+    handler = (_req, res) =>
+      res.writeHead(302, { location: `http://other.internal:${httpPort}/x` }).end();
+    const net = makeNet();
+    const e = await refused(net.fetch(`http://gw.internal:${httpPort}/a`));
+    expect(e.code).toBe("net.redirect");
+    const res = await net.fetch(`http://gw.internal:${httpPort}/a`, { redirect: "manual" });
+    expect(res.status).toBe(302);
+    // following it by hand is a new request, judged on its own: not the alias origin
+    handler = ok;
+    await refused(net.fetch(res.headers.get("location") as string));
+    expect(seen).toEqual([`GET gw.internal:${httpPort}/a`, `GET gw.internal:${httpPort}/a`]);
+  });
+
+  it("keeps link-local, metadata and loopback closed unless the alias allows loopback", async () => {
+    cfg.net.privateEndpoints = {
+      meta: alias({ origin: `http://meta.internal:${httpPort}` }),
+      loop: alias({ origin: `http://loop.internal:${httpPort}` }),
+    };
+    const meta = await refused(makeNet().fetch(`http://meta.internal:${httpPort}/`));
+    expect(meta.message).toContain("link-local or cloud metadata");
+    const loop = await refused(makeNet().fetch(`http://loop.internal:${httpPort}/`));
+    expect(loop.message).toContain("loopback");
+    cfg.net.privateEndpoints = {
+      loop: alias({ origin: `http://loop.internal:${httpPort}`, allowLoopback: true }),
+    };
+    expect((await makeNet().fetch(`http://loop.internal:${httpPort}/`)).status).toBe(200);
+    expect(pinned).toEqual([["127.0.0.1"]]);
+  });
+
+  it("never admits an alias on the isolation Engine API's port, whatever its host", async () => {
+    // another host entirely (the Engine may answer on any private address of its host)
+    cfg.extensionHost = { isolation: { engineUrl: `http://engine.internal:${httpPort}` } };
+    const e = await refused(makeNet().fetch(`http://gw.internal:${httpPort}/`));
+    expect(e.message).toContain("isolation Engine API");
+    // loopback with allowLoopback on that port: refused too
+    cfg.net.privateEndpoints = {
+      loop: alias({ origin: `http://loop.internal:${httpPort}`, allowLoopback: true }),
+    };
+    expect((await refused(makeNet().fetch(`http://loop.internal:${httpPort}/`))).message).toContain(
+      "isolation Engine API",
+    );
+    // the Engine on another port: the alias is admitted
+    cfg.net.privateEndpoints = { "llm-gateway": alias() };
+    cfg.extensionHost = { isolation: { engineUrl: `http://engine.internal:${httpPort + 1}` } };
+    expect((await makeNet().fetch(`http://gw.internal:${httpPort}/`)).status).toBe(200);
+    expect(seen).toHaveLength(1);
+  });
+
+  it("leaves org-bound requests to the org's allowances", async () => {
+    const e = await refused(
+      makeNet().fetch(`http://gw.internal:${httpPort}/v1`, undefined, { orgId: "org-1" }),
+    );
+    expect(e.code).toBe("net.insecure_url");
+    cfg.net.privateEndpoints = {
+      "llm-gateway": alias({ origin: `https://gw.internal:${tlsPort}` }),
+    };
+    const tls = await refused(
+      makeNet().fetch(`https://gw.internal:${tlsPort}/v1`, undefined, { orgId: "org-1" }),
+    );
+    expect(tls.code).toBe("net.private_address");
+    expect(seen).toEqual([]);
+  });
+
+  it("configUrlFetch: the platform URL reaches the alias without orgId; an org URL does not", async () => {
+    const platform = `http://gw.internal:${httpPort}/v1`;
+    // an org without an override: the effective URL is the platform's, the call is org-bound
+    const own = configUrlFetch(makeNet(), { url: platform, platform, orgId: "org-1" });
+    expect((await own(`${platform}/messages`, { method: "POST" })).status).toBe(200);
+    // an org's own URL (even another path on the same origin) carries its orgId: no alias
+    const org = configUrlFetch(makeNet(), {
+      url: `http://gw.internal:${httpPort}/other`,
+      platform,
+      orgId: "org-1",
+    });
+    expect((await refused(org(`http://gw.internal:${httpPort}/other/x`))).code).toBe(
+      "net.insecure_url",
+    );
+    expect(seen).toEqual([`POST gw.internal:${httpPort}/v1/messages`]);
+  });
+
+  it("bypasses net.httpsProxy for an alias origin, without a net.noProxy entry", async () => {
+    cfg.net.httpsProxy = `http://127.0.0.1:${proxyPort}`;
+    cfg.net.privateEndpoints = {
+      "llm-gateway": alias({ origin: `https://gw.internal:${tlsPort}` }),
+    };
+    const res = await makeNet().fetch(`https://gw.internal:${tlsPort}/v1`);
+    expect(res.status).toBe(200);
+    expect(connects).toEqual([]);
+    expect(pinned).toEqual([["10.9.0.1"]]);
+    // any other https host still tunnels through the proxy
+    expect((await makeNet().fetch(`https://public.example:${tlsPort}/x`)).status).toBe(200);
+    expect(connects).toEqual([`public.example:${tlsPort}`]);
+  });
+});
+
+describe("net.privateEndpoints config", () => {
+  const parse = (net: unknown, extra: Record<string, unknown> = {}) =>
+    KernelConfigSchema.safeParse({
+      db: { url: "postgres://u:p@localhost/db" },
+      redis: { url: "redis://localhost:6379" },
+      masterKey: Buffer.alloc(32, 1).toString("base64"),
+      net,
+      ...extra,
+    });
+  const endpoint = (over: Record<string, unknown> = {}) => ({
+    privateEndpoints: {
+      "object-store": {
+        origin: "http://minio.internal:9000",
+        plugins: ["object-store-s3"],
+        ...over,
+      },
+    },
+  });
+
+  it("accepts an alias and fills its defaults", () => {
+    const r = parse(endpoint());
+    expect(r.success).toBe(true);
+    expect(r.data?.net.privateEndpoints["object-store"]).toEqual({
+      origin: "http://minio.internal:9000",
+      pathPrefix: "/",
+      plugins: ["object-store-s3"],
+      allowLoopback: false,
+    });
+  });
+
+  it.each([
+    ["a path in the origin", { origin: "https://gw.internal/v1" }],
+    ["credentials", { origin: "https://u:p@gw.internal" }],
+    ["another scheme", { origin: "ftp://gw.internal" }],
+    ["a metadata address", { origin: "http://169.254.169.254" }],
+    ["a loopback origin without allowLoopback", { origin: "http://127.0.0.1:9000" }],
+    ["localhost without allowLoopback", { origin: "http://localhost:9000" }],
+    ["a mapped loopback IPv6 without allowLoopback", { origin: "http://[::ffff:127.0.0.1]:9000" }],
+    ["a prefix with dot segments", { pathPrefix: "/v1/../admin" }],
+    ["an encoded prefix", { pathPrefix: "/v1%2f" }],
+    ["no plugins", { plugins: [] }],
+    ["an unknown method", { methods: ["TRACE"] }],
+  ])("refuses %s", (_name, over) => {
+    expect(parse(endpoint(over)).success).toBe(false);
+  });
+
+  it("accepts loopback with allowLoopback", () => {
+    expect(parse(endpoint({ origin: "http://localhost:9000", allowLoopback: true })).success).toBe(
+      true,
+    );
+  });
+
+  it("refuses an upper-case or dotted alias name", () => {
+    for (const name of ["Object", "object.store", "-x"]) {
+      const r = parse({
+        privateEndpoints: { [name]: { origin: "https://gw.internal", plugins: ["a"] } },
+      });
+      expect(r.success).toBe(false);
+    }
+  });
+
+  it("refuses an alias on the isolation Engine API's port on any host, not on another port", () => {
+    const raw = (engineUrl: string) => ({
+      db: { url: "postgres://u:p@localhost/db" },
+      redis: { url: "redis://localhost:6379" },
+      masterKey: Buffer.alloc(32, 1).toString("base64"),
+      net: endpoint(),
+      extensionHost: {
+        isolation: {
+          engineUrl,
+          image: `sha256:${"a".repeat(64)}`,
+          socketDir: "/run/x",
+          postgresSocket: "/run/pg",
+        },
+      },
+    });
+    expect(() => resolveConfig(raw("http://supervisor.internal:9000/"), {})).toThrow(
+      /net\.privateEndpoints\.object-store\.origin: must not use port 9000 of the extension isolation Engine API/,
+    );
+    expect(() => resolveConfig(raw("http://minio.internal:2375/"), {})).not.toThrow();
+  });
+
+  it("maps the env alias segment to kebab case", () => {
+    expect(
+      envOverrides({
+        CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN: "http://seaweedfs-s3:8333",
+        CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__PLUGINS: '["object-store-s3"]',
+        CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ALLOW_LOOPBACK: "true",
+      }),
+    ).toEqual({
+      net: {
+        privateEndpoints: {
+          "object-store": {
+            origin: "http://seaweedfs-s3:8333",
+            plugins: ["object-store-s3"],
+            allowLoopback: true,
+          },
+        },
+      },
+    });
+  });
+});
+
+describe("the private endpoint preflight", () => {
+  const PINS: BrokeredEndpointPin[] = [
+    {
+      plugin: "object-store-s3",
+      alias: "object-store",
+      methods: ["GET", "PUT"],
+      target: s3Target,
+      ctxNetFrom: "1.2.0",
+    },
+  ];
+  const ep = (over: Partial<PrivateEndpoint> & { origin: string }): PrivateEndpoint => ({
+    pathPrefix: "/",
+    plugins: ["object-store-s3"],
+    allowLoopback: false,
+    ...over,
+  });
+  const gaps = (o: {
+    endpoint?: string;
+    bucket?: string;
+    forcePathStyle?: boolean;
+    stored?: Record<string, unknown>;
+    version?: string;
+    privateEndpoints?: Record<string, PrivateEndpoint>;
+    allowInsecureLoopback?: boolean;
+  }) =>
+    privateEndpointGaps({
+      config: {
+        net: {
+          allowInsecureLoopback: o.allowInsecureLoopback ?? false,
+          privateEndpoints: o.privateEndpoints ?? {},
+        } as never,
+        extensionConfig:
+          o.endpoint === undefined
+            ? {}
+            : {
+                "object-store-s3": {
+                  endpoint: o.endpoint,
+                  bucket: o.bucket ?? "data",
+                  forcePathStyle: o.forcePathStyle ?? true,
+                },
+              },
+      },
+      pins: [{ name: "object-store-s3", version: o.version ?? "1.1.0" }],
+      storedConfig: async () => o.stored,
+      lookup,
+      brokered: PINS,
+    });
+
+  it("warns before the ctx.net build and blocks from it, naming the alias config", async () => {
+    const [warn] = await gaps({ endpoint: "http://gw.internal:8333" });
+    expect(warn).toMatchObject({
+      plugin: "object-store-s3",
+      kind: "missing",
+      origin: "http://gw.internal:8333",
+      ctxNet: false,
+      blocking: false,
+    });
+    expect(warn?.message).toContain(
+      "CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN=http://gw.internal:8333",
+    );
+    expect(warn?.message).toContain("docs/deploy/upgrade.md#private-endpoints-for-plugin-egress");
+    expect(warn?.env).toBe(
+      aliasEnvLines("object-store", "http://gw.internal:8333", "object-store-s3"),
+    );
+    const [block] = await gaps({ endpoint: "http://gw.internal:8333", version: "1.2.0" });
+    expect(block).toMatchObject({ ctxNet: true, blocking: true });
+    expect(new PrivateEndpointMissingError([block as never]).message).toContain(
+      "bootstrap refused before installing anything",
+    );
+  });
+
+  it("reads the config stored in PG under the file and env values", async () => {
+    expect(await gaps({ stored: { endpoint: "http://10.1.2.3:9000", bucket: "b" } })).toMatchObject(
+      [{ origin: "http://10.1.2.3:9000" }],
+    );
+  });
+
+  it("judges the bucket host of virtual-hosted S3, path style for an IP literal", async () => {
+    // forcePathStyle off: requests go to data.gw.internal, another origin than the endpoint's
+    const alias = { "object-store": ep({ origin: "http://gw.internal:8333" }) };
+    const [g] = await gaps({
+      endpoint: "http://gw.internal:8333",
+      forcePathStyle: false,
+      privateEndpoints: alias,
+    });
+    expect(g).toMatchObject({ kind: "missing", origin: "http://data.gw.internal:8333" });
+    expect(
+      await gaps({
+        endpoint: "http://gw.internal:8333",
+        forcePathStyle: false,
+        privateEndpoints: { "object-store": ep({ origin: "http://data.gw.internal:8333" }) },
+      }),
+    ).toEqual([]);
+    // an IP-literal endpoint stays path style (as the AWS SDK does)
+    expect(
+      await gaps({
+        endpoint: "http://10.9.0.1:8333",
+        forcePathStyle: false,
+        privateEndpoints: { "object-store": ep({ origin: "http://10.9.0.1:8333" }) },
+      }),
+    ).toEqual([]);
+  });
+
+  it("checks the endpoint's own path and bucket against the alias prefix", async () => {
+    const at = (pathPrefix: string) =>
+      gaps({
+        endpoint: "http://gw.internal:8333/s3/",
+        version: "1.2.0",
+        privateEndpoints: { "object-store": ep({ origin: "http://gw.internal:8333", pathPrefix }) },
+      });
+    expect(await at("/s3")).toEqual([]);
+    expect(await at("/s3/data")).toEqual([]);
+    const [narrow] = await at("/other");
+    expect(narrow).toMatchObject({ kind: "narrow", alias: "object-store", blocking: true });
+    expect(narrow?.env).toBe("CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__PATH_PREFIX=/s3/data");
+  });
+
+  it("blocks plain http without an alias, even to a public host", async () => {
+    const [g] = await gaps({ endpoint: "http://public.example:8333", version: "1.2.0" });
+    expect(g).toMatchObject({ kind: "missing", blocking: true });
+    expect(g?.message).toContain("uses plain http");
+  });
+
+  it("only warns about a host that does not resolve here, even for the ctx.net build", async () => {
+    const [g] = await gaps({ endpoint: "https://unknown.example", version: "1.2.0" });
+    expect(g).toMatchObject({ kind: "unresolved", ctxNet: true, blocking: false });
+    expect(g?.message).toContain("does not resolve where this check runs");
+  });
+
+  it("names the settings that widen a too narrow alias", async () => {
+    const [methods] = await gaps({
+      endpoint: "http://gw.internal:8333",
+      version: "1.2.0",
+      privateEndpoints: {
+        "object-store": ep({ origin: "http://gw.internal:8333", methods: ["GET"] }),
+      },
+    });
+    expect(methods).toMatchObject({ kind: "narrow", blocking: true });
+    expect(methods?.message).toContain(
+      "not admitted by the net.privateEndpoints alias object-store",
+    );
+    expect(methods?.env).toBe(
+      `CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__METHODS='["GET","PUT"]'`,
+    );
+  });
+
+  it("reports an address the alias may not reach, with allowLoopback when that fixes it", async () => {
+    const [loop] = await gaps({
+      endpoint: "http://loop.internal:8333",
+      version: "1.2.0",
+      privateEndpoints: { "object-store": ep({ origin: "http://loop.internal:8333" }) },
+    });
+    expect(loop).toMatchObject({ kind: "address", blocking: true });
+    expect(loop?.env).toBe("CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ALLOW_LOOPBACK=true");
+    const [meta] = await gaps({
+      endpoint: "http://meta.internal:8333",
+      version: "1.2.0",
+      privateEndpoints: { "object-store": ep({ origin: "http://meta.internal:8333" }) },
+    });
+    expect(meta).toMatchObject({ kind: "address", env: "" });
+    // net.allowInsecureLoopback (tests and dev) admits a loopback host at runtime: no gap
+    expect(
+      await gaps({
+        endpoint: "http://127.0.0.1:8333",
+        version: "1.2.0",
+        allowInsecureLoopback: true,
+      }),
+    ).toEqual([]);
+  });
+
+  it("checks each method under the alias that admits it", async () => {
+    // GET through an alias allowing loopback, PUT through one that does not: PUT is refused
+    const [g] = await gaps({
+      endpoint: "http://loop.internal:8333",
+      version: "1.2.0",
+      privateEndpoints: {
+        reads: ep({ origin: "http://loop.internal:8333", methods: ["GET"], allowLoopback: true }),
+        writes: ep({ origin: "http://loop.internal:8333", methods: ["PUT"] }),
+      },
+    });
+    expect(g).toMatchObject({ kind: "address", alias: "writes" });
+    expect(
+      await gaps({
+        endpoint: "http://loop.internal:8333",
+        version: "1.2.0",
+        privateEndpoints: {
+          reads: ep({ origin: "http://loop.internal:8333", methods: ["GET"], allowLoopback: true }),
+          writes: ep({
+            origin: "http://loop.internal:8333",
+            methods: ["PUT"],
+            allowLoopback: true,
+          }),
+        },
+      }),
+    ).toEqual([]);
+  });
+
+  it("refuses an alias on the Engine's port as an address gap", async () => {
+    const [g] = await privateEndpointGaps({
+      config: {
+        net: {
+          privateEndpoints: { "object-store": ep({ origin: "http://gw.internal:2375" }) },
+        } as never,
+        extensionConfig: {
+          "object-store-s3": {
+            endpoint: "http://gw.internal:2375",
+            bucket: "d",
+            forcePathStyle: true,
+          },
+        },
+        extensionHost: { isolation: { engineUrl: "http://engine.internal:2375" } as never },
+      },
+      pins: [{ name: "object-store-s3", version: "1.2.0" }],
+      storedConfig: async () => undefined,
+      lookup,
+      brokered: PINS,
+    });
+    expect(g).toMatchObject({ kind: "address", blocking: true, env: "" });
+    expect(g?.message).toContain("isolation Engine API");
+  });
+
+  it("has no gap for a public endpoint, an unset one, or an alias admitting the origin", async () => {
+    expect(await gaps({ endpoint: "https://public.example" })).toEqual([]);
+    expect(await gaps({})).toEqual([]);
+    expect(
+      await gaps({
+        endpoint: "http://gw.internal:8333/",
+        privateEndpoints: { "object-store": ep({ origin: "http://gw.internal:8333" }) },
+      }),
+    ).toEqual([]);
+  });
+
+  it("still reports an alias granted to another plugin", async () => {
+    expect(
+      await gaps({
+        endpoint: "http://gw.internal:8333",
+        privateEndpoints: {
+          other: ep({ origin: "http://gw.internal:8333", plugins: ["anthropic"] }),
+        },
+      }),
+    ).toHaveLength(1);
+  });
+});
+
+describe("the generic platform URL check (warnings only)", () => {
+  // a deployment schema like openai-compatible's: endpoints[].baseUrl, plus anthropic-like baseUrl
+  const schema = {
+    type: "object",
+    properties: {
+      baseUrl: { type: "string", format: "uri" },
+      endpoints: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { name: { type: "string" }, baseUrl: { $ref: "#/$defs/url" } },
+        },
+      },
+      label: { type: "string" },
+    },
+    $defs: { url: { type: "string", format: "uri" } },
+  };
+  const scan = (
+    config: Record<string, unknown>,
+    o: {
+      stored?: Record<string, unknown>;
+      privateEndpoints?: Record<string, PrivateEndpoint>;
+    } = {},
+  ) =>
+    platformUrlGaps({
+      config: {
+        net: { privateEndpoints: o.privateEndpoints ?? {} } as never,
+        extensionConfig: { gateway: config },
+      },
+      extensions: [{ name: "gateway", version: "1.0.0", schema, stored: o.stored }],
+      lookup,
+    });
+
+  it("finds URL fields by the schema's url format, through arrays and $refs", () => {
+    expect(
+      urlFields(schema, {
+        baseUrl: "https://a.example",
+        label: "https://not-a-url-field.example",
+        endpoints: [{ name: "x", baseUrl: "http://b.example" }],
+      }),
+    ).toEqual([
+      { path: "baseUrl", url: "https://a.example" },
+      { path: "endpoints[0].baseUrl", url: "http://b.example" },
+    ]);
+  });
+
+  it("flags private, plain http, loopback and unresolvable URLs; public https passes", async () => {
+    const gaps = await scan({
+      baseUrl: "https://public.example/v1",
+      endpoints: [
+        { baseUrl: "https://gw.internal/v1" },
+        { baseUrl: "http://public.example:8080/v1" },
+        { baseUrl: "http://loop.internal:4000" },
+        { baseUrl: "https://unknown.example" },
+      ],
+    });
+    expect(gaps.map((g) => [g.field, g.kind, g.blocking, g.ctxNet])).toEqual([
+      ["endpoints[0].baseUrl", "missing", false, null],
+      ["endpoints[1].baseUrl", "missing", false, null],
+      ["endpoints[2].baseUrl", "missing", false, null],
+      ["endpoints[3].baseUrl", "unresolved", false, null],
+    ]);
+    expect(gaps[1]?.message).toContain("uses plain http");
+    expect(gaps[0]?.env).toBe(aliasEnvLines("gateway", "https://gw.internal", "gateway"));
+    expect(gaps[0]?.message).toContain("platform setting endpoints[0].baseUrl");
+  });
+
+  it("passes a URL an alias admits, reads PG under the file value, skips brokered pins", async () => {
+    expect(
+      await scan(
+        { baseUrl: "https://gw.internal/v1" },
+        {
+          privateEndpoints: {
+            gw: {
+              origin: "https://gw.internal",
+              pathPrefix: "/",
+              plugins: ["gateway"],
+              allowLoopback: false,
+            },
+          },
+        },
+      ),
+    ).toEqual([]);
+    expect(await scan({}, { stored: { baseUrl: "https://gw.internal/v1" } })).toHaveLength(1);
+    expect(
+      await platformUrlGaps({
+        config: { net: { privateEndpoints: {} } as never, extensionConfig: {} },
+        extensions: [
+          {
+            name: "object-store-s3",
+            version: "1",
+            schema: { type: "object", properties: { endpoint: { type: "string", format: "uri" } } },
+            stored: { endpoint: "http://10.0.0.1:9000" },
+          },
+        ],
+        lookup,
+      }),
+    ).toEqual([]);
+  });
+});

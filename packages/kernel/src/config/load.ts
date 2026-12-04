@@ -1,4 +1,5 @@
 import { webhookBaseUrlProblem } from "../channels/webhook-url.js";
+import { privateEndpointEngineProblem } from "../net/private-endpoints.js";
 import { envOverrides } from "./env.js";
 import { fileSource } from "./file-source.js";
 import { createNacosSource, type NacosSourceOptions } from "./nacos-source.js";
@@ -149,6 +150,8 @@ export function resolveConfig(
   if (webhookProblem !== null) {
     throw new ConfigError(`invalid configuration:\n  - channels.webhookBaseUrl: ${webhookProblem}`);
   }
+  const engineProblem = privateEndpointEngineProblem(result.data);
+  if (engineProblem !== null) throw new ConfigError(`invalid configuration:\n  - ${engineProblem}`);
   return result.data;
 }
 

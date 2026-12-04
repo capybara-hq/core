@@ -56,30 +56,6 @@ export interface DriverResult {
   offered: OfferedLoad & { heavyConcurrency: number };
 }
 
-/** In-flight calls per replica and workload, for the saturation estimate. */
-export class InFlight {
-  private readonly counts = new Map<string, number>();
-
-  key(replica: number, workload: Workload): string {
-    return `${replica}:${workload}`;
-  }
-
-  enter(replica: number, workload: Workload): () => void {
-    const key = this.key(replica, workload);
-    this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
-    let left = false;
-    return () => {
-      if (left) return;
-      left = true;
-      this.counts.set(key, (this.counts.get(key) ?? 1) - 1);
-    };
-  }
-
-  snapshot(): Map<string, number> {
-    return new Map(this.counts);
-  }
-}
-
 function reasonOf(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
   if (typeof code === "string" && code !== "") return code;
@@ -103,7 +79,6 @@ export async function drive(opts: {
   members: number;
   heavyPrincipals: number;
   seed: number;
-  inFlight: InFlight;
 }): Promise<DriverResult> {
   const { arm, infra, profile } = opts;
   const random = seededRandom(opts.seed);
@@ -148,14 +123,12 @@ export async function drive(opts: {
     replica: number,
     kind: SampleKind,
   ): Promise<Sample> => {
-    const leave = opts.inFlight.enter(replica, workload);
     const account =
       principal === "heavy" ? (heavyAccounts[member] as string) : (accounts[member] as string);
     const at = phase;
     const issuedAt = now();
     const started = performance.now();
     const settle = (fields: Partial<Sample> & { ok: boolean }): Sample => {
-      leave();
       const sample: Sample = {
         arm: arm.kind,
         phase: at,

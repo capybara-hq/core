@@ -10,8 +10,28 @@ import {
 import { z } from "zod";
 import { AllowedProfilesSchema } from "../conversations/permission-profiles.schemas.js";
 import { LOG_FORMATS, LOG_LEVELS } from "../log.js";
+import {
+  PRIVATE_ENDPOINT_ALIAS_RE,
+  PRIVATE_ENDPOINT_METHODS,
+  privateEndpointOriginProblem,
+  privateEndpointPathPrefixProblem,
+} from "../net/private-endpoints.js";
 import { noProxyEntryProblem, proxyUrlProblem } from "../net/proxy.js";
-import { privateHostEntryProblem } from "../net/public-address.js";
+import {
+  isLoopbackAddress,
+  isLoopbackHost,
+  normalizeHost,
+  privateHostEntryProblem,
+} from "../net/public-address.js";
+import {
+  CAPACITY_FIELD_NAMES,
+  CAPACITY_FIELDS,
+  CAPACITY_PRESETS,
+  type CapacityField,
+  capacityDescription,
+  DEFAULT_CAPACITY_PRESET,
+  noteConfigFallback,
+} from "./capacity-presets.js";
 
 /** 配置字段的元信息：是否可热更新、是否敏感、说明。 */
 export interface FieldMeta {
@@ -25,15 +45,64 @@ export interface FieldMeta {
  * 构造给 Zod 4 `.meta()` 使用的字段元信息。
  * 用法：`z.string().meta(meta({ secret: true, description: "..." }))`。
  */
-/** Defaults of `extensionHost.capacity`, also used where a hand-built config leaves it out. */
-export const EXTENSION_CAPACITY_DEFAULTS = {
-  grantEpochMaxAgeMs: 3000,
-  grantCacheEntries: 10_000,
-} as const;
-
 export function meta(opts: FieldMeta): FieldMeta {
   return { ...opts };
 }
+
+/**
+ * `extensionHost.capacity` (platform-only: kernel config is never org-overridable). Every field is
+ * optional: unset means the preset's value (`resolveCapacity`). An invalid value never fails
+ * startup or a hot reload: it is caught per field, noted for the config service's warning and
+ * resolved from the preset. An unknown key is dropped with a warning and the valid explicit fields
+ * stay; only a section that is not an object at all falls back whole.
+ */
+const capacityShape = {
+  preset: z
+    .enum(CAPACITY_PRESETS)
+    .optional()
+    .catch(() => {
+      noteConfigFallback("extensionHost.capacity.preset");
+      return undefined;
+    })
+    .meta(
+      meta({
+        description: `Capacity preset that sets every default under extensionHost.capacity: dev (laptops and CI), standard (up to 10k members; exactly the isolated host's limits before presets existed) or large (10k to 100k members). Unset or invalid means ${DEFAULT_CAPACITY_PRESET}; a field set explicitly wins over its preset value. Changing it needs a restart`,
+      }),
+    ),
+  ...(Object.fromEntries(
+    CAPACITY_FIELD_NAMES.map((field) => [
+      field,
+      z
+        .number()
+        .int()
+        .min(CAPACITY_FIELDS[field].min)
+        .max(CAPACITY_FIELDS[field].max)
+        .optional()
+        .catch(() => {
+          noteConfigFallback(`extensionHost.capacity.${field}`);
+          return undefined;
+        })
+        .meta(meta({ hot: CAPACITY_FIELDS[field].hot, description: capacityDescription(field) })),
+    ]),
+  ) as {
+    [K in CapacityField]: z.ZodCatch<z.ZodOptional<z.ZodNumber>>;
+  }),
+};
+const capacityLenient = z.object(capacityShape);
+const capacitySchema = z
+  .strictObject(capacityShape)
+  .catch((ctx) => {
+    const input = ctx.value;
+    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+      noteConfigFallback("extensionHost.capacity");
+      return {} as never;
+    }
+    for (const key of Object.keys(input)) {
+      if (!Object.hasOwn(capacityShape, key)) noteConfigFallback(`extensionHost.capacity.${key}`);
+    }
+    return capacityLenient.parse(input) as never;
+  })
+  .prefault({} as never);
 
 /** 校验 base64 主密钥解码后恰为 32 字节。 */
 function isValidMasterKey(value: string): boolean {
@@ -617,33 +686,7 @@ export const KernelConfigSchema = z.strictObject({
             ),
         })
         .optional(),
-      capacity: z
-        .strictObject({
-          grantEpochMaxAgeMs: z
-            .number()
-            .int()
-            .min(1500)
-            .max(3500)
-            .default(EXTENSION_CAPACITY_DEFAULTS.grantEpochMaxAgeMs)
-            .meta(
-              meta({
-                description:
-                  "Milliseconds a replica trusts its cached isolated extension grants after its last successful read of the grant epoch (read every second); when the epoch is older, new isolated calls wait for a fresh read and are refused if it fails. Kept below the 4 s fence deadline, which leaves 1 s of slack under the 5 s revocation bound",
-              }),
-            ),
-          grantCacheEntries: z
-            .number()
-            .int()
-            .positive()
-            .default(EXTENSION_CAPACITY_DEFAULTS.grantCacheEntries)
-            .meta(
-              meta({
-                description:
-                  "Maximum isolated extension grants (one per running extension instance and org) each replica caches; the least recently used idle grant is evicted first, and a call is refused when every cached grant is in use",
-              }),
-            ),
-        })
-        .prefault({} as never),
+      capacity: capacitySchema,
       drainSeconds: z
         .number()
         .int()
@@ -697,6 +740,43 @@ export const KernelConfigSchema = z.strictObject({
           meta({
             description:
               "Seconds between periodic reconciles of each replica's loaded extensions against the installed state in PostgreSQL",
+          }),
+        ),
+    })
+    .prefault({} as never),
+  metrics: z
+    .strictObject({
+      orgLabelMinMembers: z
+        .number()
+        .int()
+        .positive()
+        .default(1000)
+        .catch(() => {
+          noteConfigFallback("metrics.orgLabelMinMembers");
+          return 1000;
+        })
+        .meta(
+          meta({
+            hot: true,
+            description:
+              'Members an org needs before kernel metrics that carry an org label (the isolated extension host\'s) name it; smaller orgs report as org="other". Read at the next label refresh (every 5 minutes per replica)',
+          }),
+        ),
+      orgLabelMaxOrgs: z
+        .number()
+        .int()
+        .min(0)
+        .max(200)
+        .default(20)
+        .catch(() => {
+          noteConfigFallback("metrics.orgLabelMaxOrgs");
+          return 20;
+        })
+        .meta(
+          meta({
+            hot: true,
+            description:
+              'At most this many orgs, the largest by member count among those at or above orgLabelMinMembers, get their own org label; every other org reports as org="other", which bounds the label set at orgLabelMaxOrgs + 2 values (with "other" and "none" for deployment work). 0 labels no org',
           }),
         ),
     })
@@ -890,7 +970,7 @@ export const KernelConfigSchema = z.strictObject({
         .meta(
           meta({
             description:
-              "Testing only: lift every loopback and unspecified-address refusal for extensions' ctx.net.fetch (127.0.0.0/8, ::1, 0.0.0.0/8, ::), including plain http to them (fake servers in test stacks). Link-local and cloud metadata addresses stay refused. Never set it in production",
+              "Testing only: lift every loopback and unspecified-address refusal for extensions' ctx.net.fetch (127.0.0.0/8, ::1, 0.0.0.0/8, ::), including plain http to them (fake servers in test stacks). Link-local and cloud metadata addresses stay refused. It also lifts the loopback refusal for the extension isolation Engine API's port, so never set it where the Engine listens on loopback. Never set it in production",
           }),
         ),
       allowPrivateHosts: z
@@ -938,7 +1018,54 @@ export const KernelConfigSchema = z.strictObject({
         .meta(
           meta({
             description:
-              "Hostnames or IP addresses that bypass net.httpsProxy (an entry also matches its subdomains; a leading dot is allowed). These hosts are resolved locally and must resolve to public addresses unless listed in net.allowPrivateHosts (the kernel's own requests) or in an organization's allowed internal endpoints (ctx.net.fetch). List an organization's allowed internal https hosts here when net.httpsProxy is set, otherwise the proxy resolves them and the allowances do not apply",
+              "Hostnames or IP addresses that bypass net.httpsProxy (an entry also matches its subdomains; a leading dot is allowed). These hosts are resolved locally and must resolve to public addresses unless listed in net.allowPrivateHosts (the kernel's own requests) or in an organization's allowed internal endpoints (ctx.net.fetch). List an organization's allowed internal https hosts here when net.httpsProxy is set, otherwise the proxy resolves them and the allowances do not apply. net.privateEndpoints origins need no entry: alias requests always bypass the proxy",
+          }),
+        ),
+      privateEndpoints: z
+        .record(
+          z
+            .string()
+            .regex(PRIVATE_ENDPOINT_ALIAS_RE, "must be a lower-case alias such as llm-gateway"),
+          z.strictObject({
+            origin: z.string().superRefine((value, ctx) => {
+              const problem = privateEndpointOriginProblem(value);
+              if (problem !== undefined) ctx.addIssue({ code: "custom", message: problem });
+            }),
+            pathPrefix: z
+              .string()
+              .max(512)
+              .superRefine((value, ctx) => {
+                const problem = privateEndpointPathPrefixProblem(value);
+                if (problem !== undefined) ctx.addIssue({ code: "custom", message: problem });
+              })
+              .default("/"),
+            methods: z.array(z.enum(PRIVATE_ENDPOINT_METHODS)).min(1).optional(),
+            plugins: z.array(z.string().regex(EXTENSION_NAME_RE)).min(1).max(100),
+            allowLoopback: z.boolean().default(false),
+          }),
+        )
+        .superRefine((endpoints, ctx) => {
+          for (const [alias, e] of Object.entries(endpoints)) {
+            if (privateEndpointOriginProblem(e.origin) !== undefined) continue;
+            const host = normalizeHost(new URL(e.origin).hostname);
+            const loopback = isLoopbackHost(host) || (isIP(host) !== 0 && isLoopbackAddress(host));
+            if (loopback && !e.allowLoopback) {
+              ctx.addIssue({
+                code: "custom",
+                path: [alias, "origin"],
+                message: "a loopback origin needs allowLoopback: true",
+              });
+            }
+          }
+          if (Object.keys(endpoints).length > 50) {
+            ctx.addIssue({ code: "custom", message: "at most 50 private endpoints" });
+          }
+        })
+        .default({})
+        .meta(
+          meta({
+            description:
+              'Named private destinations that extensions\' ctx.net.fetch requests made outside an organization may reach, e.g. {"llm-gateway":{"origin":"https://llm.corp.internal:8443","pathPrefix":"/v1","methods":["GET","POST"],"plugins":["anthropic","openai"]}} for a model provider pointed at an internal gateway. A request is admitted when it comes from a listed plugin (its extension name), carries no organization, and goes to exactly the origin (scheme, host and port; http allowed when the origin says http) under pathPrefix (default /; under a narrower prefix, encoded slashes or percent signs, ; parameters and encoded dot segments are refused) with one of methods (unset: any; when set, method-override headers and a _method query parameter are refused). Its host is still resolved and checked and the connection pinned to the checked addresses; link-local and cloud metadata addresses stay refused, loopback unless allowLoopback, and no alias may use the port of the extension isolation Engine API (extensionHost.isolation.engineUrl) on any host. Alias requests never use net.httpsProxy, so no net.noProxy entry is needed. Redirects are not followed. An organization\'s own URLs use its allowed internal endpoints, never an alias. Loopback, link-local, metadata and the Engine are judged on the resolved addresses at request time',
           }),
         ),
     })

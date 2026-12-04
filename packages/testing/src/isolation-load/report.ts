@@ -1,31 +1,21 @@
+import type { CapacityConfig, IsolatedCapacity } from "@capybara-hq/kernel";
 import type { ArmKind } from "./arm.js";
 import type { DriverResult, Sample } from "./driver.js";
+import { type BucketSummary, type HostMetricsReport, hostMetricsReport } from "./host-metrics.js";
 import type { Workload } from "./infra.js";
 import type { OfferedLoad } from "./load-model.js";
-import type { Launch, MonitorResult } from "./monitor.js";
+import type { MonitorResult } from "./monitor.js";
 import type { Budgets } from "./profile.js";
 import type { RevocationResult } from "./revocation.js";
 import { type Added, added, round, type Summary, summarize } from "./stats.js";
 
 export const WORKLOAD_NAMES: readonly Workload[] = ["model", "channel", "connector"];
 
-/**
- * Today's isolated host limits, the baseline this profile measures (isolation capacity spec
- * "Problem", `packages/kernel/src/extensions/isolated/lanes.ts`, `postgres-gate.ts`,
- * `authorization.ts`). The saturation estimate below uses the lane key and per-lane call limit.
- */
-export const BASELINE_LIMITS = {
-  servingLanesPerExtensionPerReplica: 4,
-  laneKey: "one lane per (role, mode, org)",
-  callsPerLane: 8,
-  callsPerExtensionPerReplica: 32,
-  waitersPerExtension: 32,
-  waitersPerLaneKey: 4,
-  admissionWaitMs: 15_000,
-  laneFramesPerSecond: 102,
-  postgresSessionsPerOrgLane: 2,
-  grantTtlMs: 60_000,
-} as const;
+/** The capacity the isolated arm ran with: the config given and the limits it resolved to. */
+export interface CapacityReport {
+  config: CapacityConfig;
+  resolved: IsolatedCapacity;
+}
 
 export type BudgetStatus = "PASS" | "MISS" | "SKIPPED";
 
@@ -51,24 +41,13 @@ export interface WorkloadReport {
   failures: number;
 }
 
-export interface SaturationReport {
-  /** Serving lanes for this key: today one per (role, mode, org) per replica. */
-  lanes: number;
-  peakInFlight: number;
-  meanInFlight: number;
-  /** In-flight over lanes x calls per lane, capped at 1. */
-  peakUtilization: number;
-  meanUtilization: number;
-  /** In-flight beyond lanes x calls per lane: admissions waiting. */
-  peakWaiters: number;
-}
-
 export interface ArmReport {
   kind: ArmKind;
   replicas: number;
   window: { start: string; end: string };
   samples: { total: number; ok: number; failed: number; cold: number; fenced: number };
   workloads: Record<Workload, WorkloadReport>;
+  /** Calls that failed as the harness saw them, by error code (`overloaded`, `refused`, ...). */
   rejections: {
     total: number;
     byReason: Record<string, number>;
@@ -78,10 +57,12 @@ export interface ArmReport {
   heavy: { calls: number; failures: number; latency: Summary };
   /** Other members' warm connector p95 without and with the heavy principals running. */
   fairness: { withoutHeavyP95: number | null; withHeavyP95: number | null; rise: number | null };
-  saturation: Record<string, SaturationReport>;
-  coldWait: { calls: number; total: number; ratio: number | null };
-  laneStarts: Summary;
-  resources: Omit<MonitorResult, "inFlight" | "launches">;
+  /**
+   * The isolated host's own §7 metrics over the steady window (queue time, saturation, lane
+   * starts, cold waits, rejections by reason); absent for the in-process arm.
+   */
+  host?: HostMetricsReport | undefined;
+  resources: Omit<MonitorResult, "host">;
 }
 
 /** Isolated minus in-process, percentile by percentile. */
@@ -116,7 +97,8 @@ export interface IsolationLoadReport {
     cold: { bursts: number; burstSize: number };
     seed: number;
   };
-  baseline: typeof BASELINE_LIMITS;
+  /** The isolated arm's `extensionHost.capacity` (absent on a skipped run). */
+  capacity?: CapacityReport;
   arms: Partial<Record<ArmKind, ArmReport>>;
   overhead?: Overhead;
   revocation: RevocationResult;
@@ -128,34 +110,6 @@ const steady = (sample: Sample) => sample.phase !== "warmup";
 
 function latencies(samples: Sample[], pick: (sample: Sample) => number | undefined): number[] {
   return samples.map(pick).filter((value): value is number => value !== undefined);
-}
-
-function saturation(series: number[]): SaturationReport {
-  const lanes = 1;
-  const capacity = lanes * BASELINE_LIMITS.callsPerLane;
-  const peak = series.reduce((max, value) => Math.max(max, value), 0);
-  const mean = series.length === 0 ? 0 : series.reduce((a, b) => a + b, 0) / series.length;
-  return {
-    lanes,
-    peakInFlight: peak,
-    meanInFlight: round(mean) ?? 0,
-    peakUtilization: round(Math.min(1, peak / capacity)) ?? 0,
-    meanUtilization:
-      round(
-        series.length === 0
-          ? 0
-          : series.reduce((sum, value) => sum + Math.min(1, value / capacity), 0) / series.length,
-      ) ?? 0,
-    peakWaiters: Math.max(0, peak - capacity),
-  };
-}
-
-/** A call waited on a lane start when a sandbox launch began before its handler started. */
-function waitedOnLaunch(sample: Sample, launches: Launch[]): boolean {
-  const until = sample.issuedAt + (sample.dispatchMs ?? sample.latencyMs);
-  return launches.some(
-    (launch) => launch.startedAt >= sample.issuedAt && launch.startedAt <= until,
-  );
 }
 
 export function armReport(
@@ -205,15 +159,8 @@ export function armReport(
     ).p95;
   const withoutHeavyP95 = others("steady-a");
   const withHeavyP95 = others("steady-b");
-  const saturationByKey: Record<string, SaturationReport> = {};
-  for (const [key, series] of Object.entries(monitor.inFlight)) {
-    saturationByKey[key] = saturation(series);
-  }
-  const inWindow = monitor.launches.filter(
-    (launch) => launch.startedAt >= driven.window.start && launch.startedAt <= driven.window.end,
-  );
-  const coldWaits = measured.filter((s) => waitedOnLaunch(s, inWindow)).length;
-  const { inFlight: _inFlight, launches, ...resources } = monitor;
+  const host = kind === "isolated" ? hostMetricsReport(monitor.host, driven.window) : undefined;
+  const { host: _snapshots, ...resources } = monitor;
   return {
     kind,
     replicas,
@@ -256,13 +203,7 @@ export function armReport(
           ? null
           : round(withHeavyP95 / withoutHeavyP95 - 1),
     },
-    saturation: saturationByKey,
-    coldWait: {
-      calls: coldWaits,
-      total: measured.length,
-      ratio: measured.length === 0 ? null : round(coldWaits / measured.length),
-    },
-    laneStarts: summarize(launches.map((launch) => launch.endedAt - launch.startedAt)),
+    ...(host && { host }),
     resources,
   };
 }
@@ -360,12 +301,8 @@ export function evaluateBudgets(input: {
       "Rejected isolated calls at target load",
       budgets.rejections,
       "count",
-      isolated?.rejections.total,
-      isolated && isolated.rejections.total > 0
-        ? Object.entries(isolated.rejections.byReason)
-            .map(([reason, count]) => `${reason}: ${count}`)
-            .join(", ")
-        : undefined,
+      isolated?.host ? isolated.host.rejections.total : isolated?.rejections.total,
+      rejectionNote(isolated),
     ),
     atMost(
       "heavy-principal",
@@ -417,24 +354,24 @@ export function evaluateBudgets(input: {
       "Calls that waited on a lane start",
       budgets.coldWaitRatio,
       "ratio",
-      isolated?.coldWait.ratio,
-      "upper bound: any launch during a call's dispatch counts",
+      isolated?.host?.coldWait.ratio,
+      "capybara.isolation.cold_wait over calls admitted to a serving lane",
     ),
     atMost(
       "lane-start-p95",
-      "Lane start p95 (Engine create to start)",
+      "Lane start p95 (admission to initialize)",
       budgets.laneStartP95Ms,
       "ms",
-      isolated?.laneStarts.p95,
-      "lower bound: excludes staging, attach and initialize",
+      isolated?.host?.laneStarts.seconds.p95,
+      "capybara.isolation.lane_start_seconds, bucket upper bound",
     ),
     atMost(
       "lane-start-p99",
-      "Lane start p99 (Engine create to start)",
+      "Lane start p99 (admission to initialize)",
       budgets.laneStartP99Ms,
       "ms",
-      isolated?.laneStarts.p99,
-      "lower bound: excludes staging, attach and initialize",
+      isolated?.host?.laneStarts.seconds.p99,
+      "capybara.isolation.lane_start_seconds, bucket upper bound",
     ),
     atMost(
       "model-first-delta",
@@ -452,6 +389,23 @@ export function evaluateBudgets(input: {
     ),
   );
   return results;
+}
+
+function reasons(byReason: Record<string, number>): string {
+  return Object.entries(byReason)
+    .map(([reason, count]) => `${reason}: ${count}`)
+    .join(", ");
+}
+
+/** The host's refusal reasons when its metrics are there, else the failed calls' codes. */
+function rejectionNote(isolated: ArmReport | undefined): string | undefined {
+  if (!isolated) return undefined;
+  if (isolated.host) {
+    return isolated.host.rejections.total > 0
+      ? `${reasons(isolated.host.rejections.byReason)} (capybara.isolation.rejections)`
+      : undefined;
+  }
+  return isolated.rejections.total > 0 ? reasons(isolated.rejections.byReason) : undefined;
 }
 
 /** Why the run produced no usable data, if it did not: the only case that fails the run. */
@@ -500,6 +454,12 @@ export function renderMarkdown(report: IsolationLoadReport): string {
     `- Host: ${report.host.platform}/${report.host.arch}, ${report.host.cpus} CPUs, ${mib(report.host.memoryBytes)}, Node ${report.host.node}`,
     `- Isolation: ${report.isolation.available ? `real supervisor, guard and per-lane PostgreSQL gate (image ${report.isolation.image})` : `not run (${report.isolation.reason})`}`,
   );
+  if (report.capacity) {
+    const c = report.capacity.resolved;
+    lines.push(
+      `- Capacity: \`${JSON.stringify(report.capacity.config)}\` -> preset ${c.preset}: ${c.servingLanes} serving lanes x ${c.callsPerLane} calls, ${c.maxQueued} queued (${c.maxQueuedPerLane} per lane key), ${c.preflightsPerOrg} preflights per org, ${c.maxQueueWaitMs} ms queue wait, ${c.ingressFramesPerSecond} frames/s ingress`,
+    );
+  }
   if (load) {
     lines.push(
       `- Load: ${load.org}, ${load.members} members (Zipf) plus ${load.heavyPrincipals} heavy principal(s) x ${load.offered.heavyConcurrency}; ${load.replicas} replicas; ${load.durationMs / 1000} s steady per arm after ${load.warmupMs / 1000} s warm-up`,
@@ -522,7 +482,7 @@ export function renderMarkdown(report: IsolationLoadReport): string {
   const isolated = report.arms.isolated;
   lines.push("", "## Latency by workload", "");
   lines.push(
-    "| Workload | Arm | Calls | Failed | Warm p50 | Warm p95 | Warm p99 | Queue p95 |",
+    "| Workload | Arm | Calls | Failed | Warm p50 | Warm p95 | Warm p99 | Dispatch p95 |",
     "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
   );
   for (const workload of WORKLOAD_NAMES) {
@@ -544,7 +504,7 @@ export function renderMarkdown(report: IsolationLoadReport): string {
       "| --- | ---: | ---: | ---: |",
       `| Connector call, warm | ${ms(o.warm.p50)} | ${ms(o.warm.p95)} | ${ms(o.warm.p99)} |`,
       `| Connector call, cold grant | ${ms(o.cold.p50)} | ${ms(o.cold.p95)} | ${ms(o.cold.p99)} |`,
-      `| Queue time (issue to handler start), connector | ${ms(o.queue.p50)} | ${ms(o.queue.p95)} | ${ms(o.queue.p99)} |`,
+      `| Dispatch (issue to handler start), connector | ${ms(o.queue.p50)} | ${ms(o.queue.p95)} | ${ms(o.queue.p99)} |`,
       `| Model stream, warm | ${ms(o.byWorkload.model.warm.p50)} | ${ms(o.byWorkload.model.warm.p95)} | ${ms(o.byWorkload.model.warm.p99)} |`,
       `| Model time to first delta | ${ms(o.modelFirstDelta.p50)} | ${ms(o.modelFirstDelta.p95)} | ${ms(o.modelFirstDelta.p99)} |`,
       `| Channel relay, warm | ${ms(o.byWorkload.channel.warm.p50)} | ${ms(o.byWorkload.channel.warm.p95)} | ${ms(o.byWorkload.channel.warm.p99)} |`,
@@ -553,22 +513,41 @@ export function renderMarkdown(report: IsolationLoadReport): string {
     );
   }
   if (isolated) {
-    lines.push(
-      "",
-      "## Saturation (isolated arm)",
-      "",
-      "| Replica:workload | Lanes | Peak in flight | Mean in flight | Peak utilization | Mean utilization | Peak waiters |",
-      "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
-    );
-    for (const [key, s] of Object.entries(isolated.saturation).sort()) {
+    const host = isolated.host;
+    lines.push("", "## Isolated host metrics (§7, steady window)", "");
+    if (!host) {
+      lines.push("No isolated host metrics were recorded in the steady window.");
+    } else {
+      const bucket = (b: BucketSummary) =>
+        `${b.count} | ${ms(b.mean)} | ${ms(b.p50)} | ${ms(b.p95)} | ${ms(b.p99)}`;
       lines.push(
-        `| ${key} | ${s.lanes} | ${s.peakInFlight} | ${s.meanInFlight} | ${ratio(s.peakUtilization)} | ${ratio(s.meanUtilization)} | ${s.peakWaiters} |`,
+        "| Histogram | Count | Mean | p50 | p95 | p99 |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+        `| Queue time (\`capybara.isolation.queue_seconds\`) | ${bucket(host.queue)} |`,
+        `| Call overhead, warm (\`call_overhead_seconds\`) | ${bucket(host.overhead.warm)} |`,
+        `| Call overhead, cold | ${bucket(host.overhead.cold)} |`,
+        `| Lane start (\`lane_start_seconds\`) | ${bucket(host.laneStarts.seconds)} |`,
+        "",
+        "Percentiles are bucket upper bounds.",
+        "",
+        "| Plugin | Peak lanes | Mean lanes | Peak busy lanes | Peak utilization | Mean utilization |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+      );
+      for (const [plugin, sat] of Object.entries(host.saturation).sort()) {
+        lines.push(
+          `| ${plugin} | ${sat.peakLanes} | ${sat.meanLanes} | ${sat.peakBusyLanes} | ${ratio(sat.peakUtilization)} | ${ratio(sat.meanUtilization)} |`,
+        );
+      }
+      lines.push(
+        "",
+        `Rejections (\`capybara.isolation.rejections\`): ${host.rejections.total}${host.rejections.total ? ` (${reasons(host.rejections.byReason)})` : ""}. Lane starts: ${host.laneStarts.total}${host.laneStarts.total ? ` (${reasons(host.laneStarts.byReason)})` : ""}. Cold-wait: ${host.coldWait.calls} of ${host.coldWait.total} admitted calls. Stream frames: ${host.streamFrames}.`,
+        `Lane exits: ${reasons(host.laneExits) || "none"}. Failed lane starts: ${reasons(host.laneStartFailures) || "none"}.`,
       );
     }
-    const reasons = Object.entries(isolated.rejections.byReason);
+    const failed = Object.entries(isolated.rejections.byReason);
     lines.push(
       "",
-      `Rejections: ${isolated.rejections.total}${reasons.length ? ` (${reasons.map(([r, n]) => `${r}: ${n}`).join(", ")})` : ""}. Cold-wait: ${isolated.coldWait.calls} of ${isolated.coldWait.total} calls. Lane starts: ${isolated.laneStarts.count}, p95 ${ms(isolated.laneStarts.p95)}.`,
+      `Failed calls as the harness saw them: ${isolated.rejections.total}${failed.length ? ` (${reasons(isolated.rejections.byReason)})` : ""}.`,
       `Heavy principal: ${isolated.heavy.calls} calls, ${isolated.heavy.failures} failed; other members' connector p95 ${ms(isolated.fairness.withoutHeavyP95)} without, ${ms(isolated.fairness.withHeavyP95)} with it.`,
     );
   }

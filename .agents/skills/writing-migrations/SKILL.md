@@ -7,6 +7,19 @@ description: 'Use when adding or changing a SQL migration in core (kernel packag
 
 Migrations are plain SQL files. `pnpm check:migrations` (also part of `pnpm check`) checks them statement by statement; the rule ids in the table below are the ids it reports. The rules are those of `capybara-plugin check` (`@capybara-hq/plugin-tools`), so an extension's migrations follow the same table; writing an official plugin's migrations is covered by [writing-migrations in capybara-hq/plugins](https://github.com/capybara-hq/plugins/tree/main/.agents/skills/writing-migrations).
 
+## Rules from AGENTS.md
+
+AGENTS.md keeps one line per rule below and points here; this is the full text a change in this area must keep and a reviewer applies.
+
+- **Migrations:** plain SQL `NNNN_<snake_desc>.sql`, `IF [NOT] EXISTS`, applied files are immutable,
+  kernel schema `capybara`, extension schema `plugin_<name>`; a kernel table with `org_id` ships its
+  RLS policy (`org_scope` through `rls_admits(org_id)`) and enables and forces RLS in the same
+  migration (`check:org-filter` and the schema drift test). Plugin RLS activation follows the
+  two-org enforce tests. With `db.extensionsUrl` set, each plugin schema and its journal belong
+  to its dedicated extension login. Only the one-shot operator provisions roles and transfers
+  schema ownership. The one-shot migrator validates and transfers existing schema ownership
+  under the schema migration lock. Split extension migrations provide a schema-local `rls_admits`.
+
 ## Naming
 
 `NNNN_<snake_desc>.sql`: four digits, then lower-case letters / digits / underscores; files run in numeric order. Example: `0002_add_label.sql`. A non-conforming name reports `naming`.

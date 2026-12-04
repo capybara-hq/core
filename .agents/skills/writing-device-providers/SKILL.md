@@ -1,6 +1,6 @@
 ---
 name: writing-device-providers
-description: 'Use when changing the kernel side of device-provider@1 or anything that drives a sandbox from the kernel: the contract as the kernel relies on it (devices, file system versus instance lifecycle, gone versus ordinary errors, abort, in-sandbox time limits, killTagged, exec tags, list / scan), permissionSupport v2 (boundary operation / instance), the device sandbox and its network (effectiveDeviceSandbox, open-public and the closed address classes, the fake-IP DNS fallback, no limits.mode, update, limitsApplyAt), protected write chains and the reserved staging prefix, per-call escalation, the SandboxService lifecycle keyed by device id (leases, holder records, path leases, fencing generation, idle suspension, inactivity destruction, rebuild and notices), the socket proxy config and compose sandbox profile core ships, and kernel tests on the device-fake fixture. To write a device provider extension (sandbox-docker, sandbox-e2b) see writing-device-providers in capybara-hq/plugins.'
+description: 'Use when changing the kernel side of device-provider@1 or anything that drives a sandbox from the kernel: the contract as the kernel relies on it (devices, file system versus instance lifecycle, gone versus ordinary errors, abort, in-sandbox time limits, killTagged, exec tags, list / scan), permissionSupport v2 (boundary operation / instance), the device sandbox and its network (effectiveDeviceSandbox, open-public and the closed address classes, the fake-IP DNS fallback, no limits.mode, update, limitsApplyAt), protected write chains and the reserved staging prefix, per-call escalation, the SandboxService lifecycle keyed by device id (leases, holder records, path leases, fencing generation, idle suspension, inactivity destruction, rebuild and notices), the socket proxy config and compose sandbox profile core ships, and kernel tests on the device-fake fixture. To write a device provider extension (device-docker, device-e2b) see writing-device-providers in capybara-hq/plugins.'
 ---
 
 # Sandboxes: the kernel side of `device-provider@1`
@@ -17,9 +17,69 @@ specifics and tests) is in [writing-device-providers in capybara-hq/plugins](htt
 Implementations:
 
 - `packages/kernel/test/fixtures/plugins/device-fake`: the minimal shape (a local directory + `/bin/sh`, **no isolation, for tests only**); every kernel sandbox test runs on it.
-- The official [`sandbox-docker`](https://github.com/capybara-hq/plugins/tree/main/plugins/sandbox-docker) (one container per device, runc or gVisor's runsc, Docker only through
-  a socket proxy, an egress proxy container per instance) and [`sandbox-e2b`](https://github.com/capybara-hq/plugins/tree/main/plugins/sandbox-e2b) (E2B cloud or self-hosted)
+- The official [`device-docker`](https://github.com/capybara-hq/plugins/tree/main/plugins/device-docker) (one container per device, runc or gVisor's runsc, Docker only through
+  a socket proxy, an egress proxy container per instance) and [`device-e2b`](https://github.com/capybara-hq/plugins/tree/main/plugins/device-e2b) (E2B cloud or self-hosted)
   plugins in capybara-hq/plugins; their READMEs list every platform trade-off.
+
+## Rules from AGENTS.md
+
+AGENTS.md keeps one line per rule below and points here; this is the full text a change in this area must keep and a reviewer applies.
+
+- **Device access (`ctx.deviceAccess`):** only the conversation's owner on their own personal
+  device; a device service launch passes the command review as it runs and fails closed; a loopback
+  grant is per conversation and per port, owner-only, and expires with the conversation or after 24
+  hours. Viewer tickets are single use. Remote site actions use the owner's device and a declared
+  `permissions.deviceAccess.siteAccess` capability. The kernel binds a one-time approval to the
+  exact action, canonical origin and tool call. Explicit web approval may remember one action for
+  that origin and root conversation for up to 24 hours. Unattended runs never use these approvals
+  or grants. A viewer stream starts with the kernel's viewer context message (the
+  ticket's conversation and its root), never one from the panel; stream frames never pass through
+  Redis or PG; a deleted conversation is refused, and only the kernel's conversation-deleted
+  notice (owed in the deleting transaction, kept owed until the device's services ack it or the
+  restore window passes) reaches its device. Host services (`DeviceServiceSpec.host`, listed in
+  `permissions.deviceAccess.hostServices`) run unsandboxed, only for platform plugins (an
+  org-owned one is refused at import and at admission), only on the owner's own personal machine,
+  under the host gate (outside-sandbox work allowed for the device and project reach `machine`
+  under the platform and org caps: `host_gate_closed` otherwise) and
+  after the owner's on-machine consent to the exact files digest
+  (`capybara-device services allow <ext>.<service>`), never the command review; each new process
+  is audited `device.host_service.started`; only the host methods reach them (the ordinary
+  service path refuses host specs and names); a tool handler passes `{ call, deviceId }` and acts
+  for the conversation's owner (`not_owner` for anyone else), unattended runs included (they rest
+  on the consent); before a conversation exists a page action or query passes the kernel-issued
+  person handle (`DevicePersonScope`), never one built by the extension; where one runs is state
+  (`device_host_services`, intent first); switching the plugin off, the gate closing (a reach
+  cap below `machine`, outside-sandbox work off), the device's deletion, its person's removal
+  and their account's disabling owe its stop in the same transaction until the machine confirms
+  it, also after a reconnect (a sweep owes it again while the machine stays connected); only a
+  deleted device's stop is settled unconfirmed, because `capybara-device` stops every host
+  service on each terminal end (4003, 401, replaced, a new login, stop, drain, SIGTERM / SIGINT)
+  and keeps them only across a network loss; host services never get the conversation-deleted
+  notice.
+  [browser use spec](../../../docs/superpowers/specs/2026-11-23-browser-use-design.md),
+  [local agents spec](../../../docs/superpowers/specs/2026-12-01-local-agents-design.md)
+- **Sandboxes:** work happens in devices (one instance + a file system kept until the device is
+  deleted); a device is made on a chosen device provider (`device-provider@1`) and stays bound to
+  it for life, with no demotion: a provider that is not loaded or not on in the org makes the device
+  unavailable and changes nothing. The provider decides how operations are confined and reports it
+  (`report`); writes stay in the project and workspace (an operation scope names the project root
+  and write roots, reads are the provider's rule); the network (the open public internet, or an
+  allowlist) is one kernel setting per device under the org and platform ceilings, and every
+  provider enforces allowlists; private ranges, metadata and host services stay closed, except a loopback port granted to a device
+  service for one conversation (`loopback-port`, decided like an outside-sandbox escalation and
+  bounded by the device's outside-sandbox setting); minimal
+  environment. The org can narrow the platform's allowed permission profiles and project reach.
+  Restricted project reach also closes outside-sandbox and dependent loopback access. A profile
+  chooses who approves ordinary approvals addressed to the person (person, review model, nobody).
+  Fixed org asks require one-time human approval, and the profile never decides another role's
+  approval or secure input;
+  running outside the sandbox is a per-call escalation bounded by the device's outside-sandbox
+  setting; every command and every write outside the workspace passes the command review, a kernel
+  step that fails closed (a host service launch is admitted by the gate and the consent digest
+  instead, audited; a local agent's own commands are its own permission mode's); abort must kill
+  the command; locking, suspension, destruction and the per-provider sweeps are the kernel's;
+  suspension covers sandboxed work, not host services; never publish the socket proxy on a host
+  address.
 
 ## Contract: `device-provider@1` (`packages/plugin-sdk/src/device-provider.ts`)
 
@@ -91,7 +151,7 @@ unavailableReason? }`. A report of any other shape reads unprobed and admits not
 - **`boundary: "operation"`** (a dial-in machine such as device-local's, a future Linux-runtime cloud provider): every operation gets its own
   restricted scope (`restricted` set), per-operation hosts are possible, and `outsideSandbox` says whether the runtime can
   run the escalated pair (`filesystem: device` + `network: environment`, recognized by `isFullExecutionScope`).
-- **`boundary: "instance"`** (`sandbox-docker`, `sandbox-e2b`): the container or microVM is the sandbox. `restricted: null`
+- **`boundary: "instance"`** (`device-docker`, `device-e2b`): the container or microVM is the sandbox. `restricted: null`
   is supported here: the scope is the whole instance, the provider's outer network is the sandbox network,
   `perOperationHosts` and `outsideSandbox` are `false` (a cloud device has no outside and no per-call host grants: a network
   ask offers only "add to this device's list", see **Network asks** below). All three profiles are offered; they differ only in who approves.
@@ -619,7 +679,7 @@ The kernel owns it; the extension implements only primitives. **Do not do schedu
   A holder that was not there for the rebuild (the parent, or a sibling sub-agent, on its next call) also sees "recreated": the kernel keeps the
   instance each agent conversation last used (`capk:sandbox-seen:<env>:<holder conv>`, its `created_at`, TTL `destroyAfterInactiveDays` + 1 day)
   and reports a change once.
-  An instance is named by its handle **and** the row's `created_at` (set by the fenced write after each `create`): sandbox-docker's handle is the instance
+  An instance is named by its handle **and** the row's `created_at` (set by the fenced write after each `create`): device-docker's handle is the instance
   name, the same after a rebuild, so the handle alone would make every holder rebuild in turn and wipe the instance the previous one had just built.
 - **Takeover per holder**: each holder records itself in `capk:sandbox-holders:<env>` (TTL `maxCommandSeconds` + 10 min) before its provider calls,
   refreshes the record before every `exec`, and deletes it **before** releasing its lease. The operations a holder admits carry its lease token as
@@ -698,7 +758,7 @@ The kernel owns it; the extension implements only primitives. **Do not do schedu
 - **Transparent recovery**: a suspended instance is `resume`d on next use; on `gone` or after the instance was destroyed, a new instance is created on the kept file system
   (`restarted: true`, processes are gone, files stay) and the tool result carries an English notice. After a file reset each conversation's next use is told the files were
   reset instead (`filesReset: true`, `SANDBOX_FILES_RESET_NOTICE`): the seen key records `<created_at>:<fs_resets>`, a count of resets the kernel keeps itself, because a
-  provider may give the new file system the old id (sandbox-docker's volumes are named after the device; the fake does it with `setFakeFileSystemIdsByName`). A file system gone at the provider is never replaced: `fs_status = 'lost'` and `device.files_lost` until reset.
+  provider may give the new file system the old id (device-docker's volumes are named after the device; the fake does it with `setFakeFileSystemIdsByName`). A file system gone at the provider is never replaced: `fs_status = 'lost'` and `device.files_lost` until reset.
 - **Provider per device**: a device is bound to its provider (`devices.provider`) for life
   (`DeviceProviders.forDevice`, never another provider in its place). A use needs that provider loaded **and** on in the
   device's org (`DeviceProviderSelection.isOnInOrg`, read at every use; an in-process provider a test registers is on wherever it is registered);
@@ -733,18 +793,18 @@ The kernel owns it; the extension implements only primitives. **Do not do schedu
 ## Security
 
 - **Docker's socket proxy** (`docker/sandbox-proxy/haproxy.cfg`, the one config core ships; `docker/compose.yaml` inlines it as `configs.sandbox-proxy-haproxy.content`,
-  kept equal line for line by `pnpm check:compose-haproxy`): allows only the endpoints `sandbox-docker` uses, containers / volumes are recognized only by names starting with `cap-`,
+  kept equal line for line by `pnpm check:compose-haproxy`): allows only the endpoints `device-docker` uses, containers / volumes are recognized only by names starting with `cap-`,
   and request bodies are rejected by regex for privileged mode, `Binds`, `CapAdd`, non-ASCII keys (Go folds key names by Unicode, `Bindſ` = `Binds`) and so on. **This is only a backstop;
   the main defense is network position**: anything that can reach the proxy can nearly control Docker. **Never publish the proxy on any host address (127.0.0.1 included)**;
   in production, put it only on the internal network where the kernel runs, and do not attach sandboxes to that network. The dev compose publishes it on `127.0.0.1:2375` for the local machine only (Ruling M13); in that case never set the plugin's
   `openEgress: "direct"` (a direct open sandbox can reach the host loopback through `host.docker.internal`); the default `"proxy"` refuses private addresses.
 - **The device program's control socket is local and owner-only** (`<machineDir>/run/<hash>.sock`, mode 0600, made only in 0700 directories owned by the user; see `packages/device/README.md`): it never listens on a network address and carries no credential, so it is not a remote surface of the kernel.
-- **The proxy config has a copy in capybara-hq/plugins**: the `sandbox-docker` tests start a real HAProxy from `plugins/sandbox-docker/test/sandbox-proxy/haproxy.cfg` in that repository.
+- **The proxy config has a copy in capybara-hq/plugins**: the `device-docker` tests start a real HAProxy from `plugins/device-docker/test/sandbox-proxy/haproxy.cfg` in that repository.
   `pnpm check:bootstrap --network` (rule `bootstrap-haproxy`) requires that copy, at the bootstrap manifest's `marketplace.commit`, to equal core's `docker/sandbox-proxy/haproxy.cfg` byte for byte.
   A change to the proxy rules therefore lands in both repositories: in capybara-hq/plugins with a violating case against the real proxy (proving it is rejected), then here with the
   `marketplace.commit` bump.
 - **Sandbox images**: the compose `sandbox` profile builds `capybara-sandbox` and `capybara-sandbox-egress` from git contexts
-  `https://github.com/capybara-hq/plugins.git#<marketplace.commit>:plugins/sandbox-docker/image` (and `…:plugins/sandbox-docker/egress-proxy`), pinned to the same commit
+  `https://github.com/capybara-hq/plugins.git#<marketplace.commit>:plugins/device-docker/image` (and `…:plugins/device-docker/egress-proxy`), pinned to the same commit
   (rule `bootstrap-compose-ref` of `pnpm check:bootstrap`). The images themselves (container hardening, the egress proxy that blocks DNS rebinding by checking every resolved IP)
   are the plugin's; see its skill.
 - **SDK runtime files** (`SANDBOX_RUNTIME_SOURCE`: `native-files.py`, `linux-sandbox.py`). Two consumers with different
@@ -837,7 +897,7 @@ suite in `@capybara-hq/testing` checks it):
   root, no capabilities, only the step's host paths mounted at the same paths). Spec:
   `docs/superpowers/specs/2026-11-23-docker-device-without-host-python-design.md`.
 - **Cloud providers must ship with the kernel.** A cloud provider that still reports `permissionSupport` version 1 or
-  reads `limits.mode` reads unprobed against an R3 kernel and admits nothing: release `sandbox-docker` / `sandbox-e2b`
+  reads `limits.mode` reads unprobed against an R3 kernel and admits nothing: release `device-docker` / `device-e2b`
   with support v2 (`boundary: "instance"`) together with the kernel and its bootstrap pins.
 - **Public addresses that lead inward** (hairpin NAT to the router's WAN address, a VPN routing public ranges inward,
   an operator NAT64 prefix) are not closed: the classes are decided on the address. Such a machine needs an owner

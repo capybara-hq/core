@@ -104,6 +104,7 @@ import type {
   AutomationUnattendedAsk,
   TaskRun,
 } from "./types.js";
+import { isReviewHoldKey } from "./unattended.js";
 
 export {
   type GrantContext,
@@ -153,6 +154,7 @@ export interface AutomationAttention {
    * `missing_grants` only: tool keys the latest run was refused and the task has no grant for now,
    * `connection:<slug>` (connect that connector), or `network:<host>` (a domain the run was
    * refused: the task has no grant for it, or the org's network allowlist no longer admits it).
+   * Never a `review:<class>` entry: a call the command review held shows on the task run only.
    */
   missing: string[];
   /** The subset of `missing` the creator cannot pre-approve (the tool needs a higher role). */
@@ -1242,7 +1244,8 @@ export class AutomationsService {
         });
       }
       const have = granted.get(task.id);
-      const refused = run.missing_grants;
+      // a call the command review held shows on the task run only: nothing here to approve
+      const refused = run.missing_grants.filter((k) => !isReviewHoldKey(k));
       // a refused tool granted since drops out, unless its grant no longer matches the tool's
       // definition (stale: it would be refused again); a refused domain granted since drops out
       // while the org's network allowlist admits it (network ask-to-allow spec §8.3)

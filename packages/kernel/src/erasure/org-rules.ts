@@ -82,6 +82,7 @@ export const rowRules: OrgRule[] = [
   rule("extension_org_configs", "plugin, org_id"),
   rule("extension_org_overrides", "plugin, org_id"),
   rule("extension_revision_grant_orgs", "plugin, version, sha512, generation, org_id"),
+  rule("extension_usage", "org_id, plugin, hour, counter"),
   rule("file_previewers", "org_id, plugin, previewer_id"),
   rule("inbox_items", "id"),
   rule("invitations", "id"),

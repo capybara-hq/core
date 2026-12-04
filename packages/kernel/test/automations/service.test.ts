@@ -828,7 +828,8 @@ describe("AutomationsService.calendar", () => {
     });
     await store.updateRun(db, run?.id ?? "", {
       error: "The model failed",
-      missingGrants: ["Bash"],
+      // a held review class is listed on the task page; the calendar counts grantable refusals
+      missingGrants: ["Bash", "review:command"],
     });
     return run?.id;
   };

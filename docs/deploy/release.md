@@ -278,7 +278,9 @@ bind sources and launches each sandbox before returning its ID.
 
 #### Promotion and rollback gates
 
-Run the [host preflight](README.md#host-preflight) before scheduling the isolation window.
+Run the [host preflight](README.md#host-preflight) before scheduling the isolation window. On a
+RHEL 8 or Anolis OS 8 host, [`docker/isolation-host/setup.sh`](../../docker/isolation-host/README.md)
+prepares the host and runs it (`precheck` before any change, `preflight` after).
 
 - On releases with the first admission model, pins shipped in the kernel's bootstrap manifest
   (`packages/kernel/bootstrap.json`) run trusted when their reviewed bytes match. Other official

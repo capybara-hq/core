@@ -12,11 +12,19 @@ import { TITLE_QUEUE } from "../conversations/titles.js";
 import { SERVICE_EVENTS_QUEUE } from "../device-access/service-events.js";
 import { EVAL_QUEUE_NAME } from "../evals/jobs.js";
 import { LIFECYCLE_QUEUE } from "../extensions/lifecycle-hooks.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { type LiveReplica, ReplicaPresence } from "../infra/presence/replica-presence.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import {
+  BROKERED_ENDPOINT_PINS,
+  enabledExtensionsForScan,
+  platformUrlGaps,
+  privateEndpointGaps,
+  storedDeploymentConfig,
+} from "../net/private-endpoint-preflight.js";
 import { PUSH_QUEUE } from "../push/jobs.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { RUN_QUEUE_NAME, SUBAGENT_RUN_QUEUE_NAME } from "../runtime/run-jobs.js";
@@ -124,6 +132,24 @@ export interface AdminHealth {
   } | null;
   /** Up to ten recent retention blockers, oldest due first. Recovery holds are expected. */
   retentionBlockers: { workId: string; orgId: string | null; reason: string }[] | null;
+  /**
+   * Installed bootstrap plugins whose private platform endpoint no `net.privateEndpoints` alias
+   * grants to them (`net/private-endpoint-preflight.ts`); `blocking`: the installed version
+   * reaches it through `ctx.net`, so it is unreachable now. `message` names the config to add.
+   */
+  privateEndpointGaps:
+    | {
+        plugin: string;
+        kind: "missing" | "narrow" | "address" | "unresolved";
+        origin: string;
+        alias: string;
+        ctxNet: boolean | null;
+        field?: string;
+        blocking: boolean;
+        message: string;
+        env: string;
+      }[]
+    | null;
   unavailable: AdminHealthSource[];
 }
 
@@ -167,6 +193,7 @@ export class AdminHealthService {
     @Inject(REDIS) private readonly redis: Pick<Redis, "zcount" | "status">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
     @Inject(DeviceProviders) private readonly providers: Pick<DeviceProviders, "forDevice">,
+    @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Inject(getQueueToken(RUN_QUEUE_NAME)) runs: Queue,
     @Inject(getQueueToken(SUBAGENT_RUN_QUEUE_NAME)) subagentRuns: Queue,
     @Inject(getQueueToken(CHANNEL_QUEUE_NAME)) channels: Queue,
@@ -209,7 +236,14 @@ export class AdminHealthService {
     const redisRead = within(this.readRedis(), HEALTH_READ_TIMEOUT_MS);
     // org-filter: deployment-wide counts of live channels, devices and sandbox instances
     const dbRead = asPlatform("read deployment health counts", () => this.readDb());
-    const [r, d] = await Promise.allSettled([redisRead, within(dbRead, HEALTH_READ_TIMEOUT_MS)]);
+    const [r, d, g] = await Promise.allSettled([
+      redisRead,
+      within(dbRead, HEALTH_READ_TIMEOUT_MS),
+      within(this.readPrivateEndpointGaps(), HEALTH_READ_TIMEOUT_MS),
+    ]);
+    if (g.status === "rejected") {
+      this.log.warn("admin health: cannot check private endpoints", { err: g.reason });
+    }
     const unavailable: AdminHealthSource[] = [];
     const redis = r.status === "fulfilled" ? r.value : null;
     if (r.status === "rejected") {
@@ -300,6 +334,7 @@ export class AdminHealthService {
       devices: { online: devicesOnline, dialIn, byProvider: devicesByProvider },
       sandboxes,
       retentionBlockers: db?.retentionBlockers ?? null,
+      privateEndpointGaps: g.status === "fulfilled" ? g.value : null,
       unavailable,
     };
   }
@@ -335,6 +370,48 @@ export class AdminHealthService {
       ),
     ]);
     return { replicas, queues };
+  }
+
+  /** The installed brokered pins' private endpoint gaps (resolves their hosts). */
+  /**
+   * The private endpoint gaps: the installed brokered pins (`privateEndpointGaps`) and every URL
+   * field of an enabled extension (`platformUrlGaps`). Resolves their hosts.
+   */
+  private async readPrivateEndpointGaps(): Promise<
+    NonNullable<AdminHealth["privateEndpointGaps"]>
+  > {
+    const db = this.db.db;
+    const config = this.config.get();
+    const installed = await db
+      .selectFrom("extension_installs")
+      .select(["name", "version"])
+      .where(
+        "name",
+        "in",
+        BROKERED_ENDPOINT_PINS.map((p) => p.plugin),
+      )
+      .execute();
+    const [pinned, generic] = await Promise.all([
+      privateEndpointGaps({
+        config,
+        pins: installed,
+        storedConfig: (plugin) => storedDeploymentConfig(db, plugin),
+      }),
+      enabledExtensionsForScan(db).then((extensions) => platformUrlGaps({ config, extensions })),
+    ]);
+    return [...pinned, ...generic].map(
+      ({ plugin, kind, origin, alias, ctxNet, field, blocking, message, env }) => ({
+        plugin,
+        kind,
+        origin,
+        alias,
+        ctxNet,
+        ...(field !== undefined && { field }),
+        blocking,
+        message,
+        env,
+      }),
+    );
   }
 
   private async readDb(): Promise<DbFacts> {

@@ -4483,6 +4483,9 @@ export interface ProjectReachAuthority {
 }
 
 // @public
+export function projectReachNeedsUpdate(support: SandboxProjectReachSupport, ceiling: DeviceProjectReach): boolean;
+
+// @public
 export interface PromptInfo {
     arguments: {
         name: string;
@@ -5046,6 +5049,7 @@ export interface SandboxPermissionSupport {
         readonly loopbackPorts?: boolean;
     };
     readonly outsideSandbox: boolean;
+    readonly projectReach?: SandboxProjectReachSupport;
     readonly restricted: {
         readonly filesystem: true;
         readonly network: true;
@@ -5073,6 +5077,12 @@ export interface SandboxPreparationScope {
     readonly purpose: "skills" | "attachments";
     readonly tag: string;
     readonly writeRoots: readonly string[];
+}
+
+// @public
+export interface SandboxProjectReachSupport {
+    readonly enforces: boolean;
+    readonly owner: DeviceProjectReach;
 }
 
 // @public

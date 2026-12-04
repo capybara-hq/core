@@ -1847,7 +1847,7 @@ export interface ExtensionAdmissionRefusalsTable {
   sha256: string;
 }
 
-/** 0238: the persisted database mode (one row); only the one-shot conversion writes `split`. */
+/** 0239: the persisted database mode (one row); only the one-shot conversion writes `split`. */
 export interface DatabaseModeTable {
   singleton: Generated<boolean>;
   mode: "single" | "split";
@@ -1855,7 +1855,7 @@ export interface DatabaseModeTable {
 }
 
 /**
- * 0238: the desired state of an extension's dedicated login in split mode. The login name is
+ * 0239: the desired state of an extension's dedicated login in split mode. The login name is
  * derived from the database and `name`, never stored. Sealed with the master keyring, AAD
  * `extensionDbLoginAad(name, login, revision)`.
  */
@@ -1875,7 +1875,7 @@ export interface ExtensionDbLoginsTable {
   updated_at: Ts;
 }
 
-/** 0238: the super admin's confirmed purge of an extension's data, bound to the login row's generation. */
+/** 0239: the super admin's confirmed purge of an extension's data, bound to the login row's generation. */
 export interface ExtensionDataPurgesTable {
   name: string;
   generation: number;
@@ -1906,6 +1906,25 @@ export interface ExtensionGrantEpochTable {
   /** bigint; pg returns it as a string. */
   epoch: Generated<string>;
   changed_at: Generated<Date>;
+}
+
+/**
+ * Isolated extension usage counters (migration 0238): one row per org, plugin, hour and counter,
+ * incremented by each replica's 10 s flush (`extensions/isolated/usage.ts`).
+ */
+export interface ExtensionUsageTable {
+  org_id: string;
+  plugin: string;
+  hour: Ts;
+  counter: string;
+  /** bigint; pg returns it as a string. */
+  amount: Int8;
+}
+
+/** The flush batches already applied (migration 0238): makes a retried batch count once. */
+export interface ExtensionUsageBatchesTable {
+  id: string;
+  flushed_at: Generated<Date>;
 }
 
 export interface ExtensionReplicaStatusTable {
@@ -2597,6 +2616,8 @@ export interface KernelDatabase {
   extension_revision_grant_orgs: ExtensionRevisionGrantOrgsTable;
   extension_replica_status: ExtensionReplicaStatusTable;
   extension_grant_epoch: ExtensionGrantEpochTable;
+  extension_usage: ExtensionUsageTable;
+  extension_usage_batches: ExtensionUsageBatchesTable;
   extension_name_owners: ExtensionNameOwnersTable;
   extension_handoff_tables: ExtensionHandoffTablesTable;
   extension_admission_refusals: ExtensionAdmissionRefusalsTable;
