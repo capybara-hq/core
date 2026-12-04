@@ -1,14 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { UI_PARTS, type UiPartSpec } from "@capybara-hq/plugin-sdk";
-import {
-  type Finding,
-  isParseError,
-  listSourceFiles,
-  type Node,
-  parseFile,
-  walk,
-} from "./source.js";
+import { type Finding, isParseError, type Node, parseFile, walk } from "./source.js";
 
 export type { Finding };
 
@@ -153,6 +146,26 @@ function literalsOf(value: Node | null | undefined): string[] | undefined {
   return undefined;
 }
 
+const PART_NEEDLE = Buffer.from("data-cap-part");
+
+/** Sorted `.tsx` files under `dir`, skipping `node_modules` and an optional top-level directory. */
+function listTsxFiles(dir: string, skipTop?: string): string[] {
+  if (!existsSync(dir)) return [];
+  const out: string[] = [];
+  const visit = (d: string, depth: number) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (e.isDirectory()) {
+        if (e.name === "node_modules" || (depth === 0 && e.name === skipTop)) continue;
+        visit(join(d, e.name), depth + 1);
+      } else if (e.isFile() && e.name.endsWith(".tsx")) {
+        out.push(join(d, e.name));
+      }
+    }
+  };
+  visit(dir, 0);
+  return out.sort();
+}
+
 /**
  * Every `data-cap-part` JSX attribute under the scanned trees, and every `"data-cap-part"` key of an
  * object literal there (props spread onto an element); a non-literal value is reported. Props that
@@ -162,10 +175,10 @@ function collectRenders(root: string, out: Finding[]): Render[] {
   const renders: Render[] = [];
   for (const dir of SCAN_DIRS) {
     const base = join(root, dir);
-    for (const { file } of listSourceFiles(base)) {
-      if (!file.endsWith(".tsx")) continue;
-      if (dir.startsWith("apps/web") && relative(base, file).split(sep)[0] === "dev") continue;
-      const p = parseFile(file);
+    for (const file of listTsxFiles(base, dir.startsWith("apps/web") ? "dev" : undefined)) {
+      const buf = readFileSync(file);
+      if (!buf.includes(PART_NEEDLE)) continue;
+      const p = parseFile(file, buf.toString("utf8"));
       if (isParseError(p)) {
         out.push(p);
         continue;

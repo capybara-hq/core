@@ -124,8 +124,8 @@ describe("attention is a yellow text mark", () => {
 describe("the login dither is greyscale", () => {
   it("draws no accent squares", () => {
     const { container } = render(<Dither side="left" seed={7} />);
-    expect(container.querySelectorAll("rect").length).toBeGreaterThan(0);
-    expect(container.querySelector("rect[data-accent]")).toBeNull();
+    expect((container.querySelector("path")?.getAttribute("d") ?? "").length).toBeGreaterThan(0);
+    expect(container.querySelector("[data-accent]")).toBeNull();
     expect(style("display.css")).not.toContain("data-accent");
   });
 });

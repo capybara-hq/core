@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
@@ -24,6 +24,7 @@ import {
   tryChangedFiles,
   verifySteps,
 } from "../src/verify.ts";
+import { runVerifyCli } from "../src/verify-cli.ts";
 
 const basePlan: Plan = {
   reason: "test",
@@ -392,20 +393,30 @@ exec "${realGit}" "$@"
 `,
         { mode: 0o755 },
       );
-      const r = spawnSync(
-        join(root, "node_modules", ".bin", "tsx"),
-        ["tools/dev/src/verify-cli.ts", "--fast", "--plan-only", "--json"],
-        {
-          cwd: root,
+      const out: string[] = [];
+      const err: string[] = [];
+      const logSpy = vi.spyOn(console, "log").mockImplementation((...a) => {
+        out.push(a.map(String).join(" "));
+      });
+      const errSpy = vi.spyOn(console, "error").mockImplementation((...a) => {
+        err.push(a.map(String).join(" "));
+      });
+      let status: number;
+      try {
+        status = runVerifyCli(["--fast", "--plan-only", "--json"], {
+          root,
           env: {
             ...process.env,
             PATH: `${dir}:${process.env.PATH ?? ""}`,
             CAP_VERIFY_GIT_LOG: log,
             CAP_VERIFY_HIDE_REMOTES: hideRemotes ? "1" : "0",
           },
-          encoding: "utf8",
-        },
-      );
+        });
+      } finally {
+        logSpy.mockRestore();
+        errSpy.mockRestore();
+      }
+      const r = { status, stdout: out.join("\n"), stderr: err.join("\n") };
       const calls = existsSync(log) ? readFileSync(log, "utf8") : "";
       return { r, calls };
     } finally {

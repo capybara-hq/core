@@ -31,11 +31,10 @@ type RouteOpts = Parameters<typeof renderPage>[1] & {
 
 const APP = join(import.meta.dirname, "../../src/app");
 
-/**
- * What `page.tsx` of `path` returns, as Next calls it (params and search params as promises). The
- * page is found by the route table's pattern under `(app)` or `(auth)`.
- */
-async function pageOf(path: string): Promise<ReactNode> {
+function pageFileOf(path: string): {
+  file: string;
+  match: NonNullable<ReturnType<typeof matchRoute>>;
+} {
   const match = matchRoute(path);
   if (match === null) throw new Error(`no route serves ${path}`);
   const dir = match.entry.pattern === "/" ? "" : match.entry.pattern;
@@ -43,6 +42,23 @@ async function pageOf(path: string): Promise<ReactNode> {
     .map((group) => join(APP, group, dir, "page.tsx"))
     .find((f) => existsSync(f));
   if (file === undefined) throw new Error(`no page.tsx for ${match.entry.pattern}`);
+  return { file, match };
+}
+
+/**
+ * Preloads each route's `page.tsx` module (in `beforeAll`, outside the 5s per-test timeout) so the
+ * first test hitting a route does not pay Vite's cold transform under parallel load.
+ */
+export async function preloadRoute(...paths: string[]): Promise<void> {
+  await Promise.all(paths.map((path) => import(/* @vite-ignore */ pageFileOf(path).file)));
+}
+
+/**
+ * What `page.tsx` of `path` returns, as Next calls it (params and search params as promises). The
+ * page is found by the route table's pattern under `(app)` or `(auth)`.
+ */
+async function pageOf(path: string): Promise<ReactNode> {
+  const { file, match } = pageFileOf(path);
   const { default: Page } = (await import(/* @vite-ignore */ file)) as {
     default: (props: unknown) => ReactNode | Promise<ReactNode>;
   };

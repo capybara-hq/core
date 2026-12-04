@@ -77,14 +77,17 @@ export interface ParsedFile {
   lineText(line: number): string;
 }
 
-/** 解析一个文件；语法错误时返回 Finding（rule: parse-error），检查不能因解析失败而静默放过。 */
-export function parseFile(file: string): ParsedFile | Finding {
-  const source = readFileSync(file, "utf8");
+/** Parses one file (using `givenSource` when already read); returns a `parse-error` finding on syntax errors. */
+export function parseFile(file: string, givenSource?: string): ParsedFile | Finding {
+  const source = givenSource ?? readFileSync(file, "utf8");
   const result = parseSync(file, source);
   const first = result.errors[0];
-  const starts = [0];
-  for (let i = 0; i < source.length; i++) if (source[i] === "\n") starts.push(i + 1);
+  let starts: number[] | undefined;
   const lineOf = (offset: number): number => {
+    if (starts === undefined) {
+      starts = [0];
+      for (let i = 0; i < source.length; i++) if (source.charCodeAt(i) === 10) starts.push(i + 1);
+    }
     let lo = 0;
     let hi = starts.length - 1;
     while (lo < hi) {
@@ -94,7 +97,7 @@ export function parseFile(file: string): ParsedFile | Finding {
     }
     return lo + 1;
   };
-  const lines = source.split("\n");
+  let lines: string[] | undefined;
   if (first) {
     const label = first.labels?.[0];
     return {
@@ -110,11 +113,14 @@ export function parseFile(file: string): ParsedFile | Finding {
     program: result.program as unknown as Node,
     comments: result.comments,
     lineOf,
-    lineText: (n) => lines[n - 1] ?? "",
+    lineText: (n) => {
+      lines ??= source.split("\n");
+      return lines[n - 1] ?? "";
+    },
   };
 }
 
-/** 判断 parseFile 的结果是不是解析失败。 */
+/** Reports whether `parseFile` failed to parse the file. */
 export function isParseError(x: ParsedFile | Finding): x is Finding {
   return "rule" in x;
 }
@@ -122,7 +128,7 @@ export function isParseError(x: ParsedFile | Finding): x is Finding {
 const isNode = (v: unknown): v is Node =>
   typeof v === "object" && v !== null && typeof (v as Node).type === "string";
 
-/** 深度优先遍历 AST；visit 收到节点、父节点与它在父节点上的属性名。 */
+/** Depth-first AST walk; `visit` receives the node, its parent, and the property name on its parent. */
 export function walk(
   node: unknown,
   visit: (n: Node, parent: Node | null, key: string) => void,
@@ -130,13 +136,14 @@ export function walk(
   key = "",
 ): void {
   if (Array.isArray(node)) {
-    for (const item of node) walk(item, visit, parent, key);
+    for (let i = 0; i < node.length; i++) walk(node[i], visit, parent, key);
     return;
   }
   if (!isNode(node)) return;
   visit(node, parent, key);
-  for (const [k, v] of Object.entries(node)) {
+  for (const k in node) {
     if (k === "type" || k === "start" || k === "end") continue;
+    const v = node[k];
     if (typeof v === "object" && v !== null) walk(v, visit, node, k);
   }
 }

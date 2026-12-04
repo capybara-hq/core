@@ -1,12 +1,12 @@
 import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import enCatalog from "../messages/en.json";
 import zhCatalog from "../messages/zh.json";
 import { withProductName } from "../src/i18n/product";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
-import { renderAuthRouteWithCache } from "./support/query";
+import { preloadRoute, renderAuthRouteWithCache } from "./support/query";
 
 // The link page (login extensions spec §5): a third-party sign-in without a linked account.
 
@@ -45,6 +45,7 @@ function linkAt(routes: Parameters<typeof stubApi>[0], opts: { locale?: "zh" | "
 const fill = (s: string, values: Record<string, string>) =>
   Object.entries(values).reduce((acc, [k, v]) => acc.replace(`{${k}}`, v), s);
 
+beforeAll(() => preloadRoute(PAGE));
 beforeEach(() => {
   resetNavigation(PAGE);
   navigateBrowser.mockReset();
