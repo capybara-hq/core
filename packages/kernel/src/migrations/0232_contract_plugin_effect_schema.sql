@@ -9,15 +9,19 @@ LOCK TABLE outbox, plugin_install_components IN SHARE MODE;
 DO $$
 DECLARE
   switches_cutover timestamptz;
+  effects_cutover timestamptz;
 BEGIN
   SELECT applied_at INTO STRICT switches_cutover FROM _migrations
   WHERE name = '0228_extension_org_switches.sql';
+  SELECT applied_at INTO STRICT effects_cutover FROM _migrations
+  WHERE name = '0231_plugin_effect_work.sql';
 
   IF EXISTS (SELECT 1 FROM extension_org_configs WHERE updated_at >= switches_cutover) THEN
     RAISE EXCEPTION '0232 blocked: extension_org_configs was written after 0228'
       USING HINT = 'Stop legacy writers and reconcile these switches before retrying. See the plugin schema contract upgrade guide.';
   END IF;
 
+  -- 0231 clears these artifacts in a same-init upgrade. Between releases they detect old writers.
   IF EXISTS (SELECT 1 FROM outbox WHERE queue = 'cap-kernel-plugin-scope') THEN
     RAISE EXCEPTION '0232 blocked: cap-kernel-plugin-scope work remains in the outbox'
       USING HINT = 'Stop legacy writers and reconcile the remaining work before retrying.';
@@ -30,16 +34,16 @@ BEGIN
 
   IF to_regclass('capybara.plugin_scope_sync_failures') IS NOT NULL THEN
     LOCK TABLE plugin_scope_sync_failures IN ACCESS EXCLUSIVE MODE;
-    IF EXISTS (SELECT 1 FROM plugin_scope_sync_failures) THEN
-      RAISE EXCEPTION '0232 blocked: plugin_scope_sync_failures is not empty'
-        USING HINT = 'Back up the database and drain the converted failure snapshots as described in the upgrade guide.';
+    IF EXISTS (SELECT 1 FROM plugin_scope_sync_failures WHERE failed_at >= effects_cutover) THEN
+      RAISE EXCEPTION '0232 blocked: plugin_scope_sync_failures was written after 0231'
+        USING HINT = 'Stop legacy writers and reconcile the unconverted failures before retrying.';
     END IF;
   END IF;
 END
 $$;
 
--- capybara:allow-destructive 0228 converted eligible switches and the stopped-role guard rejects later legacy writes; keep row metadata and policy
+-- capybara:allow-destructive 0228 converted eligible switches and the guard rejects later legacy writes; keep row metadata and policy
 ALTER TABLE extension_org_configs DROP COLUMN IF EXISTS enabled;
 
--- capybara:allow-destructive 0231 converted failure state to the effects ledger; the contract guard requires the legacy relation to be empty
+-- capybara:allow-destructive 0231 converted failure state to the effects ledger; the guard rejects failure snapshots written after the conversion
 DROP TABLE IF EXISTS plugin_scope_sync_failures;

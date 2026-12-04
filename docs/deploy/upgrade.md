@@ -83,61 +83,31 @@ database dump, and start the previous images.
 
 ### Plugin schema contract
 
-Migration `0232_contract_plugin_effect_schema.sql` drops the legacy
-`extension_org_configs.enabled` column and `plugin_scope_sync_failures` table after the
-0228 switch conversion and the 0231 effect conversion. Keep the existing PostgreSQL, Redis
-and object storage. Current switches, org overrides, credentials, effect ownership and jobs
-in the new queue carry forward.
+Upgrade to rc.166 before rolling out rc.167. The [plugin effect delivery](#plugin-effect-delivery)
+maintenance window applies to 0231. It converts failure records and retains the old snapshots for
+one release. Migration `0232_contract_plugin_effect_schema.sql` in rc.167 drops the legacy
+`extension_org_configs.enabled` column and `plugin_scope_sync_failures` table. Current switches,
+org overrides, credentials, effect ownership and jobs in the new queue carry forward.
 
-1. Pull the new images and stop every API, worker and gateway replica and other kernel
-   writer. Take a full PostgreSQL dump before running migrations or draining records. Use
-   the [RLS backup and restore instructions](README.md#upgrade-to-migration-0226) to ensure
-   the dump includes every row. Keep all roles stopped through migration.
-2. Split-role deployments set `CAPYBARA_DB__MIGRATION_URL` to `capybara_owner` for
-   `init` or `capybara migrate`. Use that owner login for the SQL below. Keep
-   `CAPYBARA_DB__URL` on `capybara_runtime`, `db.rls=enforce`, and the existing `cap_ext_*`
-   logins for serving. Single-login deployments with `db.rls=off` use their existing login
-   for SQL, migration and startup.
-3. If `plugin_scope_sync_failures` contains snapshots, apply 0231 first with the A3 image
-   while the roles are stopped. An empty legacy failure table can pass directly through
-   0231 and 0232 in the same init. After confirming 0231 is recorded in
-   `capybara._migrations`, drain only the snapshots known to precede the 0231 conversion.
-   The database dump retains their original data. The current ledger can contain a newer
-   outcome for the same pair and must stay in place.
+From rc.166, use the [normal rolling upgrade](#how-an-upgrade-runs) without a maintenance window.
+Pull the new images, run the new image's `init` or `capybara migrate` and `capybara bootstrap`,
+then roll the serving roles. The drops are catalog changes and take brief locks. The migration
+waits at most five seconds to acquire a lock. While rc.166 and rc.167 coexist, erasure work on
+rc.166 pauses with `schema-drift` until those replicas are replaced. The current replicas resume
+the work through the normal erasure queue.
 
-   ```sql
-   BEGIN;
-   SET LOCAL lock_timeout = '5s';
-   SET LOCAL capybara.scope = 'platform';
-   DELETE FROM capybara.plugin_scope_sync_failures AS legacy
-   USING capybara._migrations AS cutover
-   WHERE cutover.name = '0231_plugin_effect_work.sql'
-     AND legacy.failed_at < cutover.applied_at;
-   COMMIT;
-   ```
+Split-role deployments set `CAPYBARA_DB__MIGRATION_URL` to `capybara_owner` for init or migration.
+Keep `CAPYBARA_DB__URL` on `capybara_runtime`, `db.rls=enforce`, and the existing `cap_ext_*`
+logins for serving. Single-login deployments with `db.rls=off` use their existing login for
+migration, bootstrap and serving. Keep the existing PostgreSQL, Redis and object storage.
 
-   The migration aborts if the failure table still contains any rows, if the old queue
-   still has outbox rows (including dead rows), if an old extension ownership row remains,
-   or if legacy extension config was written after 0228. Preserve these records and
-   reconcile the effects or switch intent before retrying. Check for an old writer that
-   was left running. Pending work in the new effect queue can remain. The new worker
-   consumes only that queue, so old Redis entries do not require a Redis flush.
-4. With Compose, run the first command before taking the dump and the last two after the
-   drain check. Wait for `init` to exit successfully before starting services.
-
-   ```sh
-   docker compose stop api worker gateway
-   # Take the full PostgreSQL dump and complete the drain check here.
-   docker compose up --no-deps --force-recreate --exit-code-from init init
-   docker compose up -d
-   ```
-
-   For direct deployments, run the new image's `capybara migrate` and `capybara bootstrap`
-   before starting the new roles together. Confirm that the new kernel can read org
-   Plugins and Extension settings and that the worker continues settling current effects.
-
-To roll back, stop the new roles and other writers, restore the full pre-upgrade dump and
-start the previous images with their corresponding database credentials.
+If you skip rc.166, follow the earlier 0228 and 0231 maintenance-window instructions. With writers
+stopped and the full PostgreSQL dump taken, init can apply the migrations in order in one run.
+0232 discards snapshots older than 0231 because their failure state was already converted. The
+guard aborts if there are failure writes at or after 0231, legacy switch writes at or after 0228,
+old outbox rows (including dead ones), or retired extension ownership rows. If a guard fires,
+preserve the records, stop the old writer and reconcile the affected intent or effects before
+retrying.
 
 ### PostgreSQL runtime connections
 

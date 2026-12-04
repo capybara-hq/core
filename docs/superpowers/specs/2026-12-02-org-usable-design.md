@@ -213,18 +213,20 @@ effect failure surfaces as `install_failed` on the plugin and in the existing ad
 
 ## SQL cutover
 
-Take a full `pg_dump` after stopping all kernel roles and other writers. Apply the next free
-kernel migration to the existing database, then start the new roles together. Keep PostgreSQL,
-Redis and storage. The rollout has one authority at a time. Rollback uses the dump and previous
-images. A2 widens the component kind check and converts the extension switches once in SQL while all
-kernel roles are stopped. Its new readers and writers start together and use only the new
-switch rows. A3 converts the effects records before the new worker starts. A4 drops the
-unused column and failure table in 0232. During the stopped-role window, 0232 refuses
-later writes to the old switch column and remaining legacy failure, ownership or outbox
-rows. Keep the converted failures in the current ledger. Drain the old failure snapshots
-only after backup and conversion. A deployment that skips intermediate releases applies
-the migrations in order and can pause after A3 to drain these snapshots. The
-[upgrade guide](../../deploy/upgrade.md#plugin-schema-contract) covers both database login modes.
+For A2 and A3, take a full `pg_dump` after stopping all kernel roles and other writers.
+Migrate the existing database, then start the new roles together. Keep PostgreSQL, Redis and
+storage. Rollback uses the dump and previous images. A2 widens the component kind check and
+converts the extension switches once in SQL. Its new readers and writers start together. A3
+ships in rc.166, converts the effect records before the new worker starts, and keeps the old
+failure snapshots for one release.
+
+A4 ships in rc.167 and drops the retired switch column and failure table in 0232. It refuses a
+legacy switch write at or after 0228, a failure write at or after 0231, or obsolete ownership and
+outbox rows. Older failure snapshots were already converted. The catalog-only drops allow a
+rolling upgrade from rc.166. Erasure pauses on those older replicas when the schema fingerprint
+changes and resumes on the new replicas. A deployment that skips rc.166 still stops its old
+writers for 0228 and 0231. The migrations can run in order within that window. The
+[upgrade guide](../../deploy/upgrade.md#plugin-schema-contract) covers both login modes.
 
 - The A2 migration creates the deployment dependency projection. The kernel resolves and
   backfills existing versions before any new role serves reads. It writes the completion

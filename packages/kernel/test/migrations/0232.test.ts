@@ -18,7 +18,7 @@ const install = "10000000-0000-4000-b000-000000000001";
 
 async function withLegacyDb(
   before: string,
-  body: (url: string, db: ReturnType<typeof createDb>, dir: string) => Promise<void>,
+  body: (url: string, db: ReturnType<typeof createDb>) => Promise<void>,
 ): Promise<void> {
   const pg = await startTestPostgres();
   const db = createDb(pg.url, 1);
@@ -37,7 +37,7 @@ async function withLegacyDb(
       VALUES ('10000000-0000-4000-a000-000000000001', 'fixture', 'Test', '', '1.0.0', 'optional')`.execute(
       db,
     );
-    await body(pg.url, db, dir);
+    await body(pg.url, db);
   } finally {
     await db.destroy();
     await pg.stop();
@@ -80,11 +80,11 @@ it("refuses each undrained legacy writer or queue artifact before dropping eithe
     await reject(/extension_org_configs.*after 0228/);
     await sql`UPDATE capybara.extension_org_configs SET updated_at = '2000-01-01Z'`.execute(raw);
 
-    await sql`INSERT INTO capybara.plugin_scope_sync_failures (item_id, org_id, op, code, message)
-      VALUES (${item}, 'one', 'install', 'catalog.not_deployed', 'Historical failure')`.execute(
-      raw,
-    );
-    await reject(/plugin_scope_sync_failures.*not empty/);
+    await sql`INSERT INTO capybara.plugin_scope_sync_failures
+        (item_id, org_id, op, code, message, failed_at)
+      SELECT ${item}, 'one', 'install', 'catalog.not_deployed', 'Late failure', applied_at
+      FROM capybara._migrations WHERE name = '0231_plugin_effect_work.sql'`.execute(raw);
+    await reject(/plugin_scope_sync_failures.*after 0231/);
     await sql`DELETE FROM capybara.plugin_scope_sync_failures`.execute(raw);
 
     await sql`INSERT INTO capybara.outbox (queue, job_name, job_id, data, dead_at)
@@ -113,7 +113,7 @@ it("refuses each undrained legacy writer or queue artifact before dropping eithe
 });
 
 it("preserves converted switches, overrides and owed effects when the schema owner contracts under split roles", async () => {
-  await withLegacyDb("0228", async (url, raw, dir) => {
+  await withLegacyDb("0228", async (url, raw) => {
     await sql`INSERT INTO capybara.extension_org_configs (plugin, org_id, enabled)
       VALUES ('standalone', 'one', true), ('standalone', 'two', false);
       INSERT INTO capybara.extension_org_overrides (plugin, org_id, config)
@@ -126,47 +126,32 @@ it("preserves converted switches, overrides and owed effects when the schema own
         'Legacy failure', '2001-01-01T00:00:00Z');
       INSERT INTO capybara.plugin_install_components (install_id, kind, ref, created)
       VALUES ('10000000-0000-4000-b000-000000000001', 'connector', 'kept', true)`.execute(raw);
-    const files = await readdir(KERNEL_MIGRATIONS_DIR);
-    for (const file of files) {
-      if (/^\d{4}_.*\.sql$/.test(file) && file >= "0228" && file < contract) {
-        await cp(join(KERNEL_MIGRATIONS_DIR, file), join(dir, file));
-      }
-    }
-    await migrate(url, { schema: "capybara", dir });
-    const db = kernelDb(raw);
-    const applied = await db.selectFrom("plugin_installs").selectAll().execute();
-    const work = await db.selectFrom("plugin_effect_work").selectAll().execute();
-    const owed = await db.selectFrom("outbox").selectAll().execute();
-    expect(applied).toMatchObject([
-      {
-        id: install,
-        status: "install_failed",
-        version: "1.0.0",
-        error: { operation: "uninstall", code: "catalog.not_deployed" },
-      },
-    ]);
-    expect(work).toMatchObject([{ item_id: item, org_id: "one", state: "pending" }]);
-    expect(owed).toMatchObject([{ job_name: "plugin-effect" }]);
-
-    const drained = await sql<{ item_id: string }>`
-      DELETE FROM capybara.plugin_scope_sync_failures AS legacy
-      USING capybara._migrations AS cutover
-      WHERE cutover.name = '0231_plugin_effect_work.sql'
-        AND legacy.failed_at < cutover.applied_at
-      RETURNING legacy.item_id
-    `.execute(raw);
-    expect(drained.rows).toEqual([{ item_id: item }]);
-
     const config = await prepareRlsTestDb(
       KernelConfigSchema.shape.db.parse({ url, rls: "enforce" }),
     );
+    const db = kernelDb(raw);
     expect((await legacySchema(raw)).rows).toEqual([
       { failures: false, enabled: false, applied: true },
     ]);
     expect(await orgCatalogDrift(db)).toBeUndefined();
-    expect(await db.selectFrom("plugin_installs").selectAll().execute()).toEqual(applied);
-    expect(await db.selectFrom("plugin_effect_work").selectAll().execute()).toEqual(work);
-    expect(await db.selectFrom("outbox").selectAll().execute()).toEqual(owed);
+    expect(await db.selectFrom("plugin_installs").selectAll().execute()).toMatchObject([
+      {
+        id: install,
+        status: "install_failed",
+        version: "1.0.0",
+        error: {
+          operation: "uninstall",
+          code: "catalog.not_deployed",
+          attemptedAt: "2001-01-01T00:00:00.000Z",
+        },
+      },
+    ]);
+    expect(await db.selectFrom("plugin_effect_work").selectAll().execute()).toMatchObject([
+      { item_id: item, org_id: "one", state: "pending" },
+    ]);
+    expect(await db.selectFrom("outbox").selectAll().execute()).toMatchObject([
+      { job_name: "plugin-effect", job_id: `${item}-one-1` },
+    ]);
     expect(
       await db.selectFrom("plugin_install_components").select(["ref", "created"]).execute(),
     ).toEqual([{ ref: "kept", created: true }]);
