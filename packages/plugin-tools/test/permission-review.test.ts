@@ -185,15 +185,27 @@ describe("pinReviewFindings", () => {
         version: "1.0.0",
         publisher: "T",
         description: "Ext",
-        extension: { entry: "./dist/index.mjs" },
+        extension: {
+          entry: "./dist/index.mjs",
+          manifest: staticManifestOf(
+            defineExtension({
+              name: "ext",
+              version: "1.0.0",
+              sdk: "^0.1.0-rc.0",
+              provides: [],
+              permissions: {},
+              setup() {},
+            }),
+          ),
+        },
       }),
+      "dist/index.mjs": "export default {};\n",
     });
-    expect(await pinReviewFindings("bootstrap.json", "ext", bytes)).toEqual([
-      expect.objectContaining({
-        rule: "perm-review",
-        message: expect.stringContaining("ext: the kernel cannot read"),
-      }),
-    ]);
+    const findings = await pinReviewFindings("bootstrap.json", "ext", bytes);
+    expect(findings).toEqual([expect.objectContaining({ rule: "perm-review" })]);
+    // the manifest reads fine: it is the extension read that refuses the missing package.json
+    expect(findings[0]?.message).toContain("ext: the kernel cannot read the extension");
+    expect(findings[0]?.message).toContain("package.json not found");
   });
 
   it("reports a Capybara package the kernel cannot read, never skipping it", async () => {

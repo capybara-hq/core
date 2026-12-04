@@ -99,12 +99,11 @@ export async function pinReviewFindings(
   name: string,
   bytes: Uint8Array,
 ): Promise<Finding[]> {
-  // size limits are the deployment's (`packages.maxBytes`), not a permission question: a pin the
-  // deployment admits is linted whatever its size
+  // the archive size limit is the deployment's (`packages.maxBytes`), not a permission question:
+  // a pin the deployment admits is linted whatever its size. The unpacked size and entry limits
+  // stay the kernel's defaults, so a decompression bomb is refused, never unpacked
   const opts = {
     maxBytes: Math.max(PACKAGES_MAX_BYTES_DEFAULT, bytes.byteLength),
-    maxUnpackedBytes: Number.MAX_SAFE_INTEGER,
-    maxEntries: Number.MAX_SAFE_INTEGER,
     hostSdkVersion: SDK_VERSION,
   };
   const failed = (what: string, err: unknown): Finding[] => [
@@ -248,13 +247,15 @@ export async function syncBootstrapExtra(
           ...(token !== undefined && token !== "" && { token }),
         });
         const actual = integrityOf(r.bytes);
-        findings.push(...(await pinReviewFindings(opts.file, e.name, r.bytes)));
         if (r.distIntegrity !== e.integrity || actual !== e.integrity) {
           add(
             "bootstrap-extra-integrity",
             `${e.name}: ${e.npm}@${e.version} on the registry is ${actual} (dist ${r.distIntegrity ?? "none"}), not the pinned ${e.integrity}`,
           );
+          // bytes that are not the pin are never unpacked
+          continue;
         }
+        findings.push(...(await pinReviewFindings(opts.file, e.name, r.bytes)));
       } catch (err) {
         add("bootstrap-extra-integrity", `${e.name}: ${message(err)}`);
       }
