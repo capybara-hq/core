@@ -13,6 +13,8 @@ import {
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
+import { getQueueToken } from "@nestjs/bullmq";
+import type { Queue } from "bullmq";
 import type { Redis } from "ioredis";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AutomationStore } from "../../src/automations/store.js";
@@ -26,7 +28,12 @@ import {
   repoAllowed,
 } from "../../src/git/gateway.js";
 import { MAX_COMMAND_BYTES, MAX_COMMANDS, pktLine } from "../../src/git/pkt-line.js";
-import { gitFetchKey } from "../../src/git/run-end.js";
+import {
+  GIT_FETCH_AUDIT_JOB,
+  GitRunEnd,
+  gitFetchAuditJobId,
+  gitFetchKey,
+} from "../../src/git/run-end.js";
 import {
   type GitTicketRequest,
   GitTickets,
@@ -37,6 +44,7 @@ import {
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { REDIS } from "../../src/infra/tokens.js";
 import { createLogger } from "../../src/log.js";
+import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { RunFinish } from "../../src/runtime/run-finish.js";
 import { type ConnectorAuth, Credentials } from "../../src/tools/credentials.js";
 import { gitAskKey } from "../../src/tools/git-asks.js";
@@ -1042,8 +1050,24 @@ describe("run end, audit and revocation", () => {
     expect(await redis.ttl(gitFetchKey(runId))).toBeGreaterThan(0);
     expect(await auditRows("git.fetch", runId)).toHaveLength(0);
 
+    // the run's end owes the summary as an outbox job (this app runs no worker to take it)
     await finishRun(conversationId, runId, "completed");
-    await expect.poll(async () => (await auditRows("git.fetch", runId)).length).toBe(2);
+    const queue = k.app.get<Queue>(getQueueToken(MAINTENANCE_QUEUE_NAME));
+    await expect
+      .poll(async () => (await queue.getJob(gitFetchAuditJobId(runId)))?.name)
+      .toBe(GIT_FETCH_AUDIT_JOB);
+    expect((await queue.getJob(gitFetchAuditJobId(runId)))?.data).toEqual({ runId });
+    expect(await auditRows("git.fetch", runId)).toHaveLength(0);
+    expect(await redis.exists(gitFetchKey(runId))).toBe(1);
+
+    // the job's body writes the rows, then drops the counters
+    await withOrgScope(orgId, () => k.app.get(GitRunEnd).writeFetchSummaries(runId));
+    expect(await auditRows("git.fetch", runId)).toHaveLength(2);
+    expect(await redis.exists(gitFetchKey(runId))).toBe(0);
+    // a redelivery after a crash between the insert and the delete writes no second summary
+    await redis.hset(gitFetchKey(runId), "github.com/acme/app|n", "1");
+    await withOrgScope(orgId, () => k.app.get(GitRunEnd).writeFetchSummaries(runId));
+    expect(await auditRows("git.fetch", runId)).toHaveLength(2);
     expect(await redis.exists(gitFetchKey(runId))).toBe(0);
     const rows = await auditRows("git.fetch", runId);
     const app = rows.find((r) => r.target === "github.com/acme/app");
