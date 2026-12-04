@@ -8095,7 +8095,7 @@
     "offModelsHint": "An organization admin can turn these on. They can't be chosen until then.",
     "errors": {
       "notFound": "This is no longer offered to your organization. The list was refreshed.",
-      "invalid": "This can't be asked for now: it may already be on, be built in, or need setup first. The list was refreshed."
+      "invalid": "This can't be asked for now: it may already be on, be built in, need setup first, or its provider may be unavailable at the moment (try again later). The list was refreshed."
     }
   },
   "leaveGuard": {

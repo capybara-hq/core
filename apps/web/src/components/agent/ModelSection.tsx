@@ -120,6 +120,7 @@ function ModelEdit({ data }: { data: AgentFormData }) {
                   <Button
                     density="dense"
                     aria-label={`${row.action.label} · ${name}`}
+                    loading={row.action.loading}
                     onClick={row.action.onSelect}
                   >
                     {row.action.label}

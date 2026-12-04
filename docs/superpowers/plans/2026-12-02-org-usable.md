@@ -141,7 +141,6 @@ check in `tools/checks/README.md` and demonstrate a red violating fixture first.
   `pnpm check:i18n`, `pnpm check:web-api-parity`, `pnpm check:platform-ops` and Platform
   parity tests. Update the named AGENTS.md lines and area skills with implementation.
 
-
 ## Scheduled right after Part B
 
 - [ ] Account-scoped invalidation stream ([#1336](https://github.com/capybara-hq/core/issues/1336)):

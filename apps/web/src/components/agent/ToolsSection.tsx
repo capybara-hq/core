@@ -385,6 +385,7 @@ function ToolsEdit({ data }: { data: AgentFormData }) {
                 <Button
                   density="dense"
                   aria-label={`${row.action.label} · ${a.name}`}
+                  loading={row.action.loading}
                   onClick={row.action.onSelect}
                 >
                   {row.action.label}

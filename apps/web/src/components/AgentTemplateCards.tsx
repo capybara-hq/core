@@ -215,7 +215,13 @@ export function TemplateCard({
                 },
               }
             : askRow?.action !== undefined
-              ? { primary: { label: askRow.action.label, onSelect: askRow.action.onSelect } }
+              ? {
+                  primary: {
+                    label: askRow.action.label,
+                    onSelect: askRow.action.onSelect,
+                    ...(askRow.action.loading && { loading: true }),
+                  },
+                }
               : {})}
         menu={menu}
       />

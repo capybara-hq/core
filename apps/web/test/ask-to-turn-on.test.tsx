@@ -365,6 +365,56 @@ describe("the agent page's pickers (connectors in Tools, models in Model)", () =
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 
+  it("Tools: the ask shows loading while it runs, then focus moves to the row's status, never the page", async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const base = pageRoutes([connector("cn1", "Tracker"), off]);
+    const r: Routes = {
+      ...base,
+      [`POST ${ORG}/catalog-requests/enable`]: async (c) => {
+        await held;
+        return (base[`POST ${ORG}/catalog-requests/enable`] as (c: Call) => Response)(c);
+      },
+    };
+    stubApi(r);
+    await renderEditAgent({ routes: r, section: "tools", me: MEMBER });
+    const list = await screen.findByRole("list", { name: en.agents.form.groupsLabel });
+    const button = within(list).getByRole("button", { name: `${E.ask} · Wiki` });
+    await userEvent.setup().click(button);
+    await vi.waitFor(() => expect(button.getAttribute("aria-busy")).toBe("true"));
+    await act(async () => release());
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe(E.pending));
+    expect(document.activeElement?.getAttribute("tabindex")).toBe("-1");
+    expect(document.activeElement?.closest("li")?.textContent).toContain("Wiki");
+  });
+
+  it("Model: after the ask, focus moves to the row's status", async () => {
+    let asked = false;
+    const base = pageRoutes([]);
+    const r: Routes = {
+      ...base,
+      [`GET ${ORG}/models`]: () => json(200, asked ? providers({ vision: "rq1" }) : providers()),
+      [`POST ${ORG}/catalog-requests/enable`]: () => {
+        asked = true;
+        return json(201, { request: request() });
+      },
+    };
+    stubApi(r);
+    await renderEditAgent({ routes: r, section: "model", me: MEMBER });
+    const list = await screen.findByRole("list", { name: E.offModels });
+    await userEvent
+      .setup()
+      .click(within(list).getByRole("button", { name: `${E.ask} · Northstar Vision` }));
+    await vi.waitFor(() =>
+      expect(document.activeElement?.closest("li")?.textContent).toBe(
+        `Northstar Vision${E.pending}`,
+      ),
+    );
+    expect(document.activeElement?.textContent).toBe(E.pending);
+  });
+
   it("Tools: an org admin's off connector links to its page without an ask; a guest's list has no such row", async () => {
     const r = pageRoutes([connector("cn1", "Tracker"), off]);
     stubApi(r);
@@ -475,6 +525,12 @@ describe("the agent templates (members' new agent from a template)", () => {
     expect(bodyOf(asks(calls)[0])).toEqual({ subject: { kind: "agent_template", id: "t2" } });
     await vi.waitFor(async () => expect(within(await card()).getByText(E.pending)).toBeTruthy());
     expect(within(await card()).queryByRole("button", { name: E.ask })).toBeNull();
+    // the ask went from under the focus: it stays in the card, on its next control (its View link)
+    await vi.waitFor(async () => {
+      const writer = await card();
+      expect(writer.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement?.getAttribute("href")).toBe("/agents/templates/t2");
+    });
   });
 
   it("without request fields (nothing to ask for) the member's card has no ask; an admin keeps the switch", async () => {

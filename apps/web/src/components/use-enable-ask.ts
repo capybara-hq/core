@@ -24,7 +24,8 @@ export interface Requestable {
 /** An unavailable row of a picker: why it cannot be chosen and the one thing to do about it. */
 export interface EnableAskRow {
   status: string;
-  action?: { label: string; onSelect(): void };
+  /** The ask; `loading` while this subject's request is on its way (a second press does nothing). */
+  action?: { label: string; onSelect(): void; loading: boolean };
   /**
    * An org admin's row: they turn it on themselves, so it never asks. A picker menu draws no row
    * for it; a settings list hands off to where it is switched.
@@ -122,8 +123,9 @@ export function useRequestEnable(orgId: string): {
  * status and action, or null when it shows no row (the kernel gave it no request fields: a guest,
  * or nothing anyone can ask for). A pending request (anyone's) shows "Request sent to organization
  * admins" with no action. An org admin, who switches such things on the org's own pages, gets an
- * `admin` row: never an ask to themselves (a menu drops it, a settings list links to the switch). `refresh` reads a picker's list again (the picker
- * opened: other people's requests and switches change it).
+ * `admin` row: never an ask to themselves (a menu drops it, a settings list links to the switch).
+ * `refresh` reads a picker's list again (the picker opened: other people's requests and switches
+ * change it).
  */
 export function useEnableAsk(orgId: string): {
   rowOf(subject: EnableTarget, entry: Requestable): EnableAskRow | null;
@@ -142,6 +144,7 @@ export function useEnableAsk(orgId: string): {
       status: t("off"),
       action: {
         label: t("ask"),
+        loading: busy === subject.id,
         onSelect: () => {
           if (busy === null) void ask(subject);
         },
