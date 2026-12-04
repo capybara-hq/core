@@ -1,10 +1,27 @@
 import { expect, it, vi } from "vitest";
-import { IsolatedInvocationGrants } from "../../src/extensions/isolated/authorization.js";
+import {
+  GRANT_FULL_REVALIDATION_MS,
+  type GrantEpochView,
+  IsolatedInvocationGrants,
+} from "../../src/extensions/isolated/authorization.js";
 
 const instance = () => new AbortController();
 
+/** A grant cache over a controllable epoch: fresh at "1" unless the test changes it. */
+function epochGrants(capacity = 10_000) {
+  const state: { epoch: string | undefined; clock: number } = { epoch: "1", clock: 0 };
+  const read = vi.fn(async () => state.epoch);
+  const epochs: GrantEpochView = {
+    start: () => {},
+    fresh: () => state.epoch,
+    ensureFresh: read,
+  };
+  const grants = new IsolatedInvocationGrants(epochs, capacity, () => state.clock);
+  return { grants, state, read };
+}
+
 it("issues one grant for the callback and revokes only the affected org or plugin", async () => {
-  const grants = new IsolatedInvocationGrants();
+  const grants = epochGrants().grants;
   const check = vi.fn(async () => true);
   const first = instance().signal;
   const second = instance().signal;
@@ -25,7 +42,7 @@ it("issues one grant for the callback and revokes only the affected org or plugi
 });
 
 it("refuses admission when revocation arrives during the database check", async () => {
-  const grants = new IsolatedInvocationGrants();
+  const grants = epochGrants().grants;
   let resolve!: (value: boolean) => void;
   const pending = new Promise<boolean>((done) => {
     resolve = done;
@@ -42,7 +59,7 @@ it("refuses admission when revocation arrives during the database check", async 
 });
 
 it("revalidates live grants on reconcile when the notification was missed", async () => {
-  const grants = new IsolatedInvocationGrants();
+  const grants = epochGrants().grants;
   const check = vi.fn(async () => true);
   const grant = await grants.issue({ plugin: "first" }, check, undefined, instance().signal);
   check.mockRejectedValue(new Error("Authority unavailable"));
@@ -53,7 +70,7 @@ it("revalidates live grants on reconcile when the notification was missed", asyn
 });
 
 it("coalesces cold admission and reuses an idle grant for the same instance and org", async () => {
-  const grants = new IsolatedInvocationGrants();
+  const grants = epochGrants().grants;
   const generation = instance();
   const check = vi.fn(async () => true);
   const scope = { plugin: "first", orgId: "org-a" };
@@ -72,7 +89,7 @@ it("coalesces cold admission and reuses an idle grant for the same instance and 
 });
 
 it("revalidates idle grants and denies a new callback after permission loss", async () => {
-  const grants = new IsolatedInvocationGrants();
+  const grants = epochGrants().grants;
   const generation = instance();
   const check = vi.fn(async () => true);
   const scope = { plugin: "first", orgId: "org-a" };
@@ -85,7 +102,7 @@ it("revalidates idle grants and denies a new callback after permission loss", as
 });
 
 it("forces a cold read after a cached grant is revoked over the bus", async () => {
-  const grants = new IsolatedInvocationGrants();
+  const grants = epochGrants().grants;
   const generation = instance();
   const check = vi.fn(async () => true);
   const scope = { plugin: "first", orgId: "org-a" };
@@ -98,7 +115,7 @@ it("forces a cold read after a cached grant is revoked over the bus", async () =
 });
 
 it("fences an older catalog check and leaves other orgs and deployment grants current", async () => {
-  const grants = new IsolatedInvocationGrants();
+  const grants = epochGrants().grants;
   const generation = instance().signal;
   const check = vi.fn<() => Promise<boolean>>();
   let finishOldCheck!: (allowed: boolean) => void;
@@ -137,7 +154,7 @@ it("fences an older catalog check and leaves other orgs and deployment grants cu
 });
 
 it("keeps an eligible org callback running while its catalog intent is refreshed", async () => {
-  const grants = new IsolatedInvocationGrants();
+  const grants = epochGrants().grants;
   const generation = instance().signal;
   const check = vi.fn(async () => true);
   const onRevoked = vi.fn();
@@ -159,7 +176,7 @@ it("keeps an eligible org callback running while its catalog intent is refreshed
 it.each([true, false])(
   "uses the fresh catalog decision for a fenced admission when fresh finishes first: %s",
   async (freshFirst) => {
-    const grants = new IsolatedInvocationGrants();
+    const grants = epochGrants().grants;
     const generation = instance().signal;
     let finishOld!: (allowed: boolean) => void;
     let finishFresh!: (allowed: boolean) => void;
@@ -201,3 +218,233 @@ it.each([true, false])(
     grant?.release();
   },
 );
+
+it("treats every cached grant as stale once the epoch advances and closes lost grants", async () => {
+  const { grants, state } = epochGrants();
+  const generation = instance().signal;
+  const check = vi.fn(async () => true);
+  const onRevoked = vi.fn();
+  const scope = { plugin: "first", orgId: "org-a" };
+  const issue = () => grants.issue(scope, check, onRevoked, generation);
+  const active = await issue();
+  (await issue())?.release();
+  expect(check).toHaveBeenCalledTimes(1);
+
+  // A revocation committed and no bus hint arrived: only the epoch moved.
+  check.mockResolvedValue(false);
+  state.epoch = "2";
+  await grants.epochChanged();
+  expect(active?.signal.aborted).toBe(true);
+  expect(onRevoked).toHaveBeenCalledOnce();
+  await expect(issue()).resolves.toBeUndefined();
+});
+
+it("rechecks a cached grant at the next admission after the epoch advances", async () => {
+  const { grants, state } = epochGrants();
+  const generation = instance().signal;
+  const check = vi.fn(async () => true);
+  const issue = () => grants.issue({ plugin: "first" }, check, undefined, generation);
+  (await issue())?.release();
+  state.epoch = "2";
+  (await issue())?.release();
+  expect(check).toHaveBeenCalledTimes(2);
+  (await issue())?.release();
+  expect(check).toHaveBeenCalledTimes(2);
+});
+
+it("refuses admission when the epoch cannot be confirmed and keeps running calls", async () => {
+  const { grants, state, read } = epochGrants();
+  const generation = instance().signal;
+  const check = vi.fn(async () => true);
+  const onRevoked = vi.fn();
+  const issue = () =>
+    grants.issue({ plugin: "first", orgId: "org-a" }, check, onRevoked, generation);
+  const active = await issue();
+  state.epoch = undefined;
+  await expect(issue()).resolves.toBeUndefined();
+  expect(read).toHaveBeenCalled();
+  expect(active?.signal.aborted).toBe(false);
+  expect(onRevoked).not.toHaveBeenCalled();
+  state.epoch = "1";
+  await expect(issue()).resolves.toBeDefined();
+  expect(check).toHaveBeenCalledTimes(1);
+});
+
+it("fences every cached grant without retiring lanes when the epoch expires", async () => {
+  const { grants } = epochGrants();
+  const generation = instance().signal;
+  const check = vi.fn(async () => true);
+  const onRevoked = vi.fn();
+  const active = await grants.issue(
+    { plugin: "first", orgId: "org-a" },
+    check,
+    onRevoked,
+    generation,
+  );
+  grants.fenceAll();
+  expect(active?.signal.aborted).toBe(true);
+  expect(onRevoked).not.toHaveBeenCalled();
+  await expect(
+    grants.issue({ plugin: "first", orgId: "org-a" }, check, onRevoked, generation),
+  ).resolves.toBeDefined();
+  expect(check).toHaveBeenCalledTimes(2);
+});
+
+it("rechecks a grant after the full revalidation backstop even at the same epoch", async () => {
+  const { grants, state } = epochGrants();
+  const generation = instance().signal;
+  const check = vi.fn(async () => true);
+  const issue = () => grants.issue({ plugin: "first" }, check, undefined, generation);
+  (await issue())?.release();
+  state.clock += GRANT_FULL_REVALIDATION_MS - 1;
+  (await issue())?.release();
+  expect(check).toHaveBeenCalledTimes(1);
+  state.clock += 1;
+  (await issue())?.release();
+  expect(check).toHaveBeenCalledTimes(2);
+});
+
+it("evicts the least recently used idle grant across instances and refuses when all are busy", async () => {
+  const { grants } = epochGrants(2);
+  const check = vi.fn(async () => true);
+  const first = instance().signal;
+  const second = instance().signal;
+  const a = await grants.issue({ plugin: "first", orgId: "org-a" }, check, undefined, first);
+  const b = await grants.issue({ plugin: "second", orgId: "org-b" }, check, undefined, second);
+  await expect(
+    grants.issue({ plugin: "first", orgId: "org-c" }, check, undefined, first),
+  ).resolves.toBeUndefined();
+  a?.release();
+  const c = await grants.issue({ plugin: "first", orgId: "org-c" }, check, undefined, first);
+  expect(c?.signal.aborted).toBe(false);
+  expect(b?.signal.aborted).toBe(false);
+  // org-a was evicted: its next admission is a cold check.
+  b?.release();
+  (await grants.issue({ plugin: "first", orgId: "org-a" }, check, undefined, first))?.release();
+  expect(check).toHaveBeenCalledTimes(4);
+});
+
+it("never trusts an allowed result whose check started before the epoch advanced", async () => {
+  const { grants, state } = epochGrants();
+  const generation = instance().signal;
+  let finish!: (allowed: boolean) => void;
+  const check = vi
+    .fn<() => Promise<boolean>>()
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValue(false);
+  const onRevoked = vi.fn();
+  const issued = grants.issue({ plugin: "first", orgId: "org-a" }, check, onRevoked, generation);
+  await Promise.resolve();
+  // The check read a snapshot from before the revocation; the revocation then committed.
+  state.epoch = "2";
+  finish(true);
+  await expect(issued).resolves.toBeUndefined();
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(onRevoked).toHaveBeenCalledOnce();
+});
+
+it("rechecks a superseded catalog check at the new epoch instead of reusing it", async () => {
+  const { grants, state } = epochGrants();
+  const generation = instance().signal;
+  const finishers: ((allowed: boolean) => void)[] = [];
+  const check = vi.fn(
+    () =>
+      new Promise<boolean>((resolve) => {
+        finishers.push(resolve);
+      }),
+  );
+  const issued = grants.issue({ plugin: "first", orgId: "org-a" }, check, undefined, generation);
+  await Promise.resolve();
+  const refreshed = grants.refreshOrgIntent("org-a");
+  await Promise.resolve();
+  expect(check).toHaveBeenCalledTimes(2);
+  // The fresh check also started before the epoch moved: its "allowed" is stale too.
+  state.epoch = "2";
+  finishers[1]?.(true);
+  finishers[0]?.(true);
+  await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(3));
+  finishers[2]?.(false);
+  await refreshed;
+  await expect(issued).resolves.toBeUndefined();
+});
+
+it("aborts in-flight calls not confirmed at the current epoch by the settle deadline", async () => {
+  const { grants, state } = epochGrants();
+  const generation = instance().signal;
+  const confirmed = vi.fn(async () => true);
+  const hanging = vi.fn(async () => true);
+  const kept = await grants.issue(
+    { plugin: "first", orgId: "org-a" },
+    confirmed,
+    undefined,
+    generation,
+  );
+  const stuck = await grants.issue(
+    { plugin: "first", orgId: "org-b" },
+    hanging,
+    undefined,
+    generation,
+  );
+  const idle = await grants.issue(
+    { plugin: "first", orgId: "org-c" },
+    confirmed,
+    undefined,
+    generation,
+  );
+  idle?.release();
+  hanging.mockImplementation(() => new Promise(() => {}));
+  state.epoch = "2";
+  void grants.epochChanged();
+  await vi.waitFor(() => expect(confirmed).toHaveBeenCalledTimes(3));
+  grants.fenceStale();
+  expect(kept?.signal.aborted).toBe(false);
+  expect(stuck?.signal.aborted).toBe(true);
+  // Idle grants are not rechecked eagerly on an epoch change: only by their next admission.
+  expect(confirmed).toHaveBeenCalledTimes(3);
+});
+
+it("does not evict a grant whose admission is still waiting for its check", async () => {
+  const { grants } = epochGrants(1);
+  const generation = instance().signal;
+  let finish!: (allowed: boolean) => void;
+  const slow = vi.fn(
+    () =>
+      new Promise<boolean>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const waiting = grants.issue({ plugin: "first", orgId: "org-a" }, slow, undefined, generation);
+  await expect(
+    grants.issue({ plugin: "first", orgId: "org-b" }, async () => true, undefined, generation),
+  ).resolves.toBeUndefined();
+  finish(true);
+  await expect(waiting).resolves.toBeDefined();
+});
+
+it("fences a grant whose check fails without retiring its lanes", async () => {
+  const { grants, state } = epochGrants();
+  const generation = instance().signal;
+  const check = vi.fn(async () => true);
+  const onRevoked = vi.fn();
+  const scope = { plugin: "first", orgId: "org-a" };
+  const active = await grants.issue(scope, check, onRevoked, generation);
+  check.mockRejectedValueOnce(new Error("Connection reset"));
+  state.epoch = "2";
+  await grants.epochChanged();
+  expect(active?.signal.aborted).toBe(true);
+  expect(onRevoked).not.toHaveBeenCalled();
+  const again = await grants.issue(scope, check, onRevoked, generation);
+  expect(again?.signal.aborted).toBe(false);
+  again?.release();
+  check.mockResolvedValue(false);
+  state.epoch = "3";
+  await grants.epochChanged();
+  expect(onRevoked).not.toHaveBeenCalled();
+  await expect(grants.issue(scope, check, onRevoked, generation)).resolves.toBeUndefined();
+  expect(onRevoked).toHaveBeenCalledOnce();
+});

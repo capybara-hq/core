@@ -25,6 +25,12 @@ export interface FieldMeta {
  * 构造给 Zod 4 `.meta()` 使用的字段元信息。
  * 用法：`z.string().meta(meta({ secret: true, description: "..." }))`。
  */
+/** Defaults of `extensionHost.capacity`, also used where a hand-built config leaves it out. */
+export const EXTENSION_CAPACITY_DEFAULTS = {
+  grantEpochMaxAgeMs: 3000,
+  grantCacheEntries: 10_000,
+} as const;
+
 export function meta(opts: FieldMeta): FieldMeta {
   return { ...opts };
 }
@@ -594,6 +600,33 @@ export const KernelConfigSchema = z.strictObject({
             ),
         })
         .optional(),
+      capacity: z
+        .strictObject({
+          grantEpochMaxAgeMs: z
+            .number()
+            .int()
+            .min(1500)
+            .max(4000)
+            .default(EXTENSION_CAPACITY_DEFAULTS.grantEpochMaxAgeMs)
+            .meta(
+              meta({
+                description:
+                  "Milliseconds a replica trusts its cached isolated extension grants after its last successful read of the grant epoch (read every second); when the epoch is older, new isolated calls wait for a fresh read and are refused if it fails. Kept below the 5 s revocation bound",
+              }),
+            ),
+          grantCacheEntries: z
+            .number()
+            .int()
+            .positive()
+            .default(EXTENSION_CAPACITY_DEFAULTS.grantCacheEntries)
+            .meta(
+              meta({
+                description:
+                  "Maximum isolated extension grants (one per running extension instance and org) each replica caches; the least recently used idle grant is evicted first, and a call is refused when every cached grant is in use",
+              }),
+            ),
+        })
+        .prefault({} as never),
       drainSeconds: z
         .number()
         .int()

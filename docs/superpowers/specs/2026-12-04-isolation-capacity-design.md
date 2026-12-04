@@ -49,22 +49,29 @@ notification.
 Required change to `packages/kernel/src/extensions/isolated/authorization.ts`:
 
 - Add a deployment **grant epoch**: one row in a kernel table (`extension_grant_epoch`, no
-  `org_id`), incremented in the same transaction as every revocation, partial revocation,
-  revision retirement and org disable that affects an extension grant. The commit hint names the
-  affected scope, as today.
-- Each replica reads the epoch from PostgreSQL once per second. That is a single-row primary-key
-  read per replica, under `asPlatform`, with a `// org-filter: deployment-wide` marker. Reading
-  PostgreSQL, not a Redis mirror, means a lost hint or a lost Redis write cannot hide a
-  revocation. When the epoch changes, the replica fences the scopes named by a received hint,
-  or every cached entry if it got no hint for that epoch, and requires a fresh decision before
-  the next admission.
+  `org_id`). Deferred constraint triggers advance it at commit, once per transaction, on every
+  committed change to a table the grant check reads, so every revocation, partial revocation,
+  revision retirement and org disable bumps it in its own transaction without code of its own.
+  Updates that change only audit columns do not bump; TRUNCATE bumps through a statement
+  trigger. A guard test compiles the check and fails on a read table without the trigger.
+- Each replica reads the epoch from PostgreSQL once per second, on a one-connection pool of its
+  own with `statement_timeout`, `lock_timeout` and a client timeout equal to the read timeout
+  (`grantEpochMaxAgeMs` minus the poll interval). The row has no `org_id`, so the read is
+  unscoped. Reading PostgreSQL, not a Redis mirror, means a lost hint or a lost Redis write
+  cannot hide a revocation. When the epoch changes, every cached grant is stale for admission;
+  grants with calls in flight are rechecked at once, and calls not confirmed at the new epoch are
+  aborted at the revocation bound counted from the last read that saw the old epoch. Idle
+  grants are rechecked by their next admission.
 - A cached grant is valid only while the replica's last successful epoch read is younger than
-  `grantEpochMaxAgeMs` (default 3 s). If epoch reads fail for longer, the replica refuses
-  admissions that rely on cached grants (fail closed) until it reads the epoch again.
+  `grantEpochMaxAgeMs` (default 3 s). If epoch reads fail, the replica refuses admissions (fail
+  closed) until it reads the epoch again, and fences in-flight grants 5 s after the last
+  successful read started. A failed grant check fences that grant without retiring its lanes;
+  only a denying decision retires them.
 - `GRANT_TTL_MS` goes away. A periodic full revalidation (default every 5 min) stays as a
   backstop against epoch bookkeeping bugs, not as the revocation path.
 - Test: a dual-replica container test drops the hint on the sibling, revokes, and asserts
-  refusal there within 5 s, while an unaffected org keeps serving.
+  refusal and the abort of an in-flight call there within 5 s, while an unaffected org keeps
+  serving; an epoch outage refuses and fences within 5 s.
 
 This lands in roadmap step C1, independent of the capacity work, and before #1373's enforcement
 cutover relies on the 5 s bound.
@@ -413,7 +420,7 @@ take the traffic through ordinary load balancing.
   single `onUnauthorized`-style retry rules, channels reconnect under the lease, and a model
   stream is a provider failure with no RPC-level replay.
 - **Grant cache: required change to `authorization.ts`.** See "Required change: grant epoch"
-  above. In addition, the cache becomes a per-replica LRU keyed `(revision, mode, org)` with
+  above. In addition, the cache becomes a per-replica LRU keyed by extension instance and org with
   capacity `grantCacheEntries` (default 10,000, about 2 MiB), replacing the 128-org cap per
   instance. Cold reads stay coalesced per key, as today.
 - **Revocation fan-out.** One hint per revocation. Each replica scans only its own lane groups

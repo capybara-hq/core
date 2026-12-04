@@ -61,8 +61,13 @@ interface CachedGrant {
   check: () => Promise<boolean>;
   onRevoked: () => void;
   pending?: Promise<boolean>;
-  checkedUntil: number;
+  /** The grant epoch known when the last successful check started; undefined until checked. */
+  epoch: string | undefined;
+  /** When the last successful check started, for the periodic full revalidation backstop. */
+  checkedAt: number;
   calls: number;
+  /** Admissions waiting in {@link IsolatedInvocationGrants.issue}: the entry is not idle. */
+  admitting: number;
 }
 
 interface InstanceGrants {
@@ -76,15 +81,41 @@ interface RetainedGrant {
   entry: CachedGrant;
 }
 
-const MAX_GRANTS_PER_INSTANCE = 128;
-const GRANT_TTL_MS = 60_000;
-const REVALIDATION_BATCH = 8;
+/**
+ * The epoch source the cache depends on ({@link GrantEpoch} in production). `fresh` answers only
+ * while the last successful epoch read is younger than the configured maximum age.
+ */
+export interface GrantEpochView {
+  start(): void;
+  fresh(): string | undefined;
+  ensureFresh(): Promise<string | undefined>;
+}
 
-/** Replica-local cache of authority checked against deployment and org state. */
+/** A grant checked at the current epoch is still rechecked after this long (backstop only). */
+export const GRANT_FULL_REVALIDATION_MS = 5 * 60_000;
+const REVALIDATION_BATCH = 8;
+const IN_FLIGHT_RECHECK_BATCH = 64;
+
+/**
+ * Replica-local cache of authority checked against deployment and org state.
+ *
+ * A cached grant is valid only while it was checked at the current grant epoch and the epoch was
+ * read successfully within its maximum age. When the epoch cannot be confirmed, new admissions
+ * wait for a fresh read and are refused if it fails (fail closed). Bus hints still fence affected
+ * grants at once; the epoch covers hints that never arrive.
+ */
 export class IsolatedInvocationGrants {
   private readonly instances = new Map<AbortSignal, InstanceGrants>();
   private readonly rechecks = new Map<CachedGrant, RetainedGrant>();
+  /** Every cached grant across instances, least recently used first. */
+  private readonly lru = new Map<CachedGrant, RetainedGrant>();
   private revalidating: Promise<void> | undefined;
+
+  constructor(
+    private readonly epochs: GrantEpochView,
+    private readonly capacity: number,
+    private readonly now: () => number = () => performance.now(),
+  ) {}
 
   async issue(
     { plugin, orgId }: IsolatedRevocation,
@@ -93,6 +124,11 @@ export class IsolatedInvocationGrants {
     instance: AbortSignal,
   ): Promise<IsolatedInvocationGrant | undefined> {
     if (instance.aborted) return undefined;
+    this.epochs.start();
+    // No await when the epoch is fresh: the grant entry must exist before a revocation can race it.
+    if (this.epochs.fresh() === undefined) {
+      if ((await this.epochs.ensureFresh()) === undefined || instance.aborted) return undefined;
+    }
     let bucket = this.instances.get(instance);
     if (!bucket) {
       bucket = { plugin, orgs: new Map() };
@@ -102,7 +138,11 @@ export class IsolatedInvocationGrants {
         "abort",
         () => {
           this.instances.delete(instance);
-          for (const grant of orgs.values()) grant.abort.abort();
+          for (const grant of orgs.values()) {
+            this.lru.delete(grant);
+            this.rechecks.delete(grant);
+            grant.abort.abort();
+          }
           orgs.clear();
         },
         { once: true },
@@ -112,29 +152,32 @@ export class IsolatedInvocationGrants {
     let entry = orgs.get(orgId);
     if (entry) {
       // Move it to the back so an idle least recently used grant is the first eviction candidate.
-      orgs.delete(orgId);
+      this.lru.delete(entry);
     } else {
-      if (orgs.size >= MAX_GRANTS_PER_INSTANCE) {
-        for (const [key, idle] of orgs) {
-          if (idle.calls !== 0 || idle.pending) continue;
-          orgs.delete(key);
-          break;
-        }
-        if (orgs.size >= MAX_GRANTS_PER_INSTANCE) return undefined;
-      }
+      if (this.lru.size >= this.capacity && !this.evictIdle()) return undefined;
       entry = {
         abort: new AbortController(),
         check,
         onRevoked: onRevoked ?? (() => {}),
-        checkedUntil: 0,
+        epoch: undefined,
+        checkedAt: Number.NEGATIVE_INFINITY,
         calls: 0,
+        admitting: 0,
       };
+      orgs.set(orgId, entry);
     }
-    orgs.set(orgId, entry);
-    while (Date.now() >= entry.checkedUntil) {
-      if (!(await this.validate(orgs, orgId, entry))) return undefined;
+    this.lru.set(entry, { orgs, orgId, entry });
+    entry.admitting += 1;
+    try {
+      for (;;) {
+        const epoch = this.epochs.fresh() ?? (await this.epochs.ensureFresh());
+        if (epoch === undefined || entry.abort.signal.aborted) return undefined;
+        if (this.valid(entry, epoch)) break;
+        if (!(await this.validate(orgs, orgId, entry))) return undefined;
+      }
+    } finally {
+      entry.admitting -= 1;
     }
-    if (entry.abort.signal.aborted) return undefined;
     const call = new AbortController();
     entry.calls += 1;
     return {
@@ -152,7 +195,7 @@ export class IsolatedInvocationGrants {
       if (plugin !== undefined && plugin !== bucket.plugin) continue;
       for (const [key, entry] of bucket.orgs) {
         if (orgId !== undefined && orgId !== key) continue;
-        bucket.orgs.delete(key);
+        this.drop(bucket.orgs, key, entry);
         entry.abort.abort();
       }
     }
@@ -165,7 +208,7 @@ export class IsolatedInvocationGrants {
   refreshOrgIntent(orgId?: string): Promise<void> {
     for (const grant of this.retained()) {
       if (grant.orgId === undefined || (orgId !== undefined && orgId !== grant.orgId)) continue;
-      grant.entry.checkedUntil = 0;
+      grant.entry.epoch = undefined;
       delete grant.entry.pending;
       this.rechecks.set(grant.entry, grant);
     }
@@ -175,9 +218,76 @@ export class IsolatedInvocationGrants {
   /** Recheck retained grants, including idle lanes, when periodic reconciliation fires. */
   revalidate(): Promise<void> {
     for (const grant of this.retained()) {
-      if (grant.entry.checkedUntil > 0) this.rechecks.set(grant.entry, grant);
+      if (grant.entry.epoch !== undefined) this.rechecks.set(grant.entry, grant);
     }
     return this.runRechecks();
+  }
+
+  /**
+   * The grant epoch advanced: some committed change may have revoked any cached grant. Every
+   * entry is stale for admission already ({@link valid} compares epochs), so idle entries are
+   * rechecked lazily by their next admission or the periodic reconcile. Entries with calls in
+   * flight are rechecked now, all together, so a call whose grant is gone is aborted quickly;
+   * {@link fenceStale} aborts the ones still unconfirmed at the settle deadline.
+   */
+  async epochChanged(): Promise<void> {
+    const inFlight = [...this.retained()].filter(({ entry }) => entry.calls > 0);
+    for (let start = 0; start < inFlight.length; start += IN_FLIGHT_RECHECK_BATCH) {
+      await Promise.all(
+        inFlight.slice(start, start + IN_FLIGHT_RECHECK_BATCH).map(({ orgs, orgId, entry }) => {
+          // A check started before the change cannot confirm the new epoch: supersede it.
+          delete entry.pending;
+          return this.validate(orgs, orgId, entry);
+        }),
+      );
+    }
+  }
+
+  /**
+   * The settle deadline after an epoch change: abort calls whose grant was not confirmed at the
+   * current epoch, so no call outlives a revocation by more than the bound. Lanes stay up; the
+   * next admission checks PostgreSQL again.
+   */
+  fenceStale(): void {
+    const epoch = this.epochs.fresh();
+    for (const { orgs, orgId, entry } of [...this.retained()]) {
+      if (entry.calls === 0 || (epoch !== undefined && this.valid(entry, epoch))) continue;
+      this.drop(orgs, orgId, entry);
+      entry.abort.abort();
+    }
+  }
+
+  /**
+   * The epoch has not been confirmed for the whole revocation bound. Fence every cached grant:
+   * in-flight calls are cancelled and the next admission checks PostgreSQL again. Lanes stay up,
+   * because nothing is known to be revoked.
+   */
+  fenceAll(): void {
+    this.revoke({});
+  }
+
+  private valid(entry: CachedGrant, epoch: string): boolean {
+    return (
+      entry.pending === undefined &&
+      entry.epoch === epoch &&
+      this.now() - entry.checkedAt < GRANT_FULL_REVALIDATION_MS
+    );
+  }
+
+  private evictIdle(): boolean {
+    for (const { orgs, orgId, entry } of this.lru.values()) {
+      if (entry.calls !== 0 || entry.admitting !== 0 || entry.pending) continue;
+      this.drop(orgs, orgId, entry);
+      entry.abort.abort();
+      return true;
+    }
+    return false;
+  }
+
+  private drop(orgs: InstanceGrants["orgs"], orgId: string | undefined, entry: CachedGrant): void {
+    if (orgs.get(orgId) === entry) orgs.delete(orgId);
+    this.lru.delete(entry);
+    this.rechecks.delete(entry);
   }
 
   private *retained(): Iterable<RetainedGrant> {
@@ -215,27 +325,51 @@ export class IsolatedInvocationGrants {
     if (entry.abort.signal.aborted || orgs.get(orgId) !== entry) return Promise.resolve(false);
     if (entry.pending) return entry.pending;
     this.rechecks.delete(entry);
-    const checkedUntil = Date.now() + GRANT_TTL_MS;
-    const pending = Promise.resolve()
-      .then(entry.check)
-      .catch(() => false)
-      .then((allowed) => {
-        if (entry.pending !== pending) {
-          // A catalog hint superseded this query. Share the next decision or reuse it if complete.
-          if (entry.abort.signal.aborted || orgs.get(orgId) !== entry) return false;
-          return entry.checkedUntil > Date.now() || this.validate(orgs, orgId, entry);
-        }
-        delete entry.pending;
-        if (entry.abort.signal.aborted) return false;
-        if (allowed) {
-          entry.checkedUntil = checkedUntil;
-          return true;
-        }
-        orgs.delete(orgId);
-        entry.abort.abort();
-        entry.onRevoked();
+    const run = async (epoch: string | undefined): Promise<boolean> => {
+      // The epoch is captured before the query starts. A revocation committed after the query's
+      // snapshot advances the epoch past this value, so the result is never trusted beyond it.
+      const checkedAt = this.now();
+      let failed = false;
+      const allowed =
+        epoch !== undefined &&
+        (await Promise.resolve()
+          .then(entry.check)
+          .catch(() => {
+            failed = true;
+            return false;
+          }));
+      if (entry.pending !== pending) {
+        // A catalog hint superseded this query. Share the next decision or reuse it if complete.
+        if (entry.abort.signal.aborted || orgs.get(orgId) !== entry) return false;
+        const current = this.epochs.fresh();
+        return (
+          (current !== undefined && this.valid(entry, current)) || this.validate(orgs, orgId, entry)
+        );
+      }
+      delete entry.pending;
+      if (entry.abort.signal.aborted) return false;
+      if (epoch === undefined) {
+        // The epoch could not be confirmed: refuse this admission but keep the lane, since
+        // nothing is known to be revoked.
+        entry.epoch = undefined;
         return false;
-      });
+      }
+      if (allowed) {
+        entry.epoch = epoch;
+        entry.checkedAt = checkedAt;
+        return true;
+      }
+      // Denied or not checkable: fence the grant (calls abort, the next admission checks again).
+      // Only a decision that denies retires the lanes; a failed query (a transient database error
+      // during any catalog write's recheck) is not a revocation.
+      this.drop(orgs, orgId, entry);
+      entry.abort.abort();
+      if (!failed) entry.onRevoked();
+      return false;
+    };
+    // Start the query in this tick when the epoch is fresh, so concurrent callers coalesce on it.
+    const known = this.epochs.fresh();
+    const pending = known !== undefined ? run(known) : this.epochs.ensureFresh().then(run);
     entry.pending = pending;
     return pending;
   }
