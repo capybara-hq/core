@@ -53,10 +53,12 @@ reference for Part 4 and are deleted in Task 12.
 ## Review Focus
 
 1. **A sync that crashes mid-run** (replica killed while holding the lock) must not show 同步中
-   forever. A reader treats `running_since` older than the lock TTL as stale. Test in Task 1.
+   forever. A reader treats `running_since` older than the lock TTL as stale unless the run's lock
+   is still held (a long run renews it). Test in Task 1.
 2. **An extension's error message containing a token** (a plugin echoing `xoxb-…` in its error)
    must never be stored or shown verbatim from config. Store the message truncated to 500 chars,
-   with any value of the org's secret config fields replaced by `***`. Test in Task 1.
+   with any value of the org's secret config fields and of the platform's running deployment
+   config replaced by `***`. Test in Task 1.
 3. **A package with no `capability` hints** (every plugin until Part 3 ships) must draw one 配置
    section with all fields, not an empty page. Test in Task 8.
 4. **A hint naming a point the extension does not provide** must be rejected by the packer and
@@ -87,12 +89,13 @@ reference for Part 4 and are deleted in Task 12.
   - `type DirectorySyncOutcome = "synced" | "partial" | "removal_blocked" | "failed"`
   - `type DirectorySyncErrorCode = "list_failed" | "page_limit" | "cursor_loop" | "timeout" | "member_failures" | "changed_during_sync" | "no_longer_eligible"`
   - `interface DirectorySyncState { orgId: string; plugin: string; runningSince: string | null; running: boolean; lastStartedAt: string | null; lastFinishedAt: string | null; lastTrigger: DirectorySyncTrigger | null; lastOutcome: DirectorySyncOutcome | null; lastCounts: { added: number; removed: number; failed: number; total: number; skippedLastOwner: number } | null; lastErrorCode: DirectorySyncErrorCode | null; lastError: string | null; lastSuccessAt: string | null; consecutiveFailures: number; people: number }`
-  - `class DirectorySyncStates` (`@Injectable`): `markStarted(orgId, plugin, trigger, now): Promise<void>`, `markFinished(orgId, plugin, result: { outcome; counts; errorCode?; error? }, now): Promise<void>` (`@Transactional()`, called in the transaction that writes the `org.directory.synced` audit row), `get(orgId, plugin, now): Promise<DirectorySyncState | null>` (computes `running` against the lock TTL and `people` from `memberships.source = 'directory:<plugin>'`), `listForPlugin(plugin, { cursor, attention }): Promise<{ items: DirectorySyncOrgRow[]; next: string | null }>` (inside `asPlatform`).
+  - `class DirectorySyncStates` (`@Injectable`): `markStarted(orgId, plugin, trigger, now): Promise<Date>` (returns the run's start), `markFinished(orgId, plugin, startedAt, result: { outcome; counts; errorCode?; error? }, now): Promise<boolean>` (`@Transactional()`, called in the transaction that writes the `org.directory.synced` audit row; writes only while the row's `last_started_at` is `startedAt`, false when a newer run took over), `get(orgId, plugin, now): Promise<DirectorySyncState | null>` (`running` while `running_since` is set and younger than the lock TTL or the run's lock is still held; `people` from `memberships.source = 'directory:<plugin>'`), `listForPlugin(plugin, { cursor, attention }): Promise<{ items: DirectorySyncOrgRow[]; next: string | null }>` (inside `asPlatform`).
   - `function redactSyncError(message: string, secrets: readonly string[]): string`: truncates to
     500 chars and replaces each secret value with `***`.
 
-- [ ] **Step 1: Write the migration** with the columns exactly as in spec §3 (`org_id uuid NOT NULL
-  REFERENCES capybara.orgs(id) ON DELETE CASCADE`, `plugin text NOT NULL`, …,
+- [ ] **Step 1: Write the migration** with the columns exactly as in spec §3 (`org_id text NOT NULL
+  REFERENCES orgs(id) ON DELETE CASCADE`: `orgs.id` is text and kernel migrations use unqualified
+  names, `plugin text NOT NULL`, …,
   `PRIMARY KEY (org_id, plugin)`). Add the `org_scope` policy through `rls_admits(org_id)`, and
   `ENABLE` + `FORCE ROW LEVEL SECURITY`.
 - [ ] **Step 2: Write the failing tests** in `directory-sync.test.ts` with the fake directory
@@ -107,9 +110,16 @@ reference for Part 4 and are deleted in Task 12.
   - `records removal_blocked`: the mass-removal guard case gives `lastOutcome: "removal_blocked"`.
   - `silent skips write nothing`: `configured()` returns false, so `get()` returns null.
   - `stale running_since reads as not running`: `markStarted` with `now` minus the lock TTL minus
-    1 s gives `running: false`.
+    1 s gives `running: false` (unless the run's lock is still held).
+  - Added after review: a run that lost its lock does not overwrite a newer run's state; a lost
+    lock during the listing records `partial`; a throw after `markStarted` records the outcome
+    outside the failed transaction; a copy org echoing the platform's secret stores it masked;
+    `redactSyncError` unit tests (`directory-sync-redact.test.ts`, in `unit-tests.json`).
 - [ ] **Step 3: Write the failing RLS test** `directory-sync-state.rls.test.ts`: org B's scope reads
-  no row of org A; the schema drift test passes.
+  no row of org A, nor does a read without a scope; `listForPlugin` reads every enabled org under
+  `asPlatform`; the schema drift test passes. The org erasure catalog (`src/erasure/org-rules.ts`,
+  the fingerprint in `org-catalog.ts`) gains the table, with a test in
+  `test/erasure/org-batches.test.ts`.
 - [ ] **Step 4: Run them.** `pnpm exec vitest run packages/kernel/test/orgs/directory-sync.test.ts packages/kernel/test/orgs/directory-sync-state.rls.test.ts`.
   Expected: FAIL (no table, no `DirectorySyncStates`).
 - [ ] **Step 5: Implement** `directory-sync-state.ts`. Wire it into `DirectorySync`:
@@ -136,18 +146,22 @@ intent first, no process state), Tests.
 - Modify: `packages/kernel/src/platform/ops/extensions.ops.ts`,
   `packages/kernel/src/platform/ops/extensions-admin.ops.ts`,
   `packages/kernel/src/platform/route-schemas.ts`
-- Test: `packages/kernel/test/orgs/directory-sync.http.test.ts` (new),
+- Test: the route tests live in `packages/kernel/test/orgs/directory-sync.test.ts` (folded in: a
+  new kernel-booting file with five tests or fewer fails `test-small-app-file`),
   `packages/kernel/test/platform/platform-parity.test.ts` (existing, must stay green)
 
 **Interfaces:**
 - Consumes: `DirectorySyncStates.get`, `.listForPlugin` (Task 1).
 - Produces:
-  - `GET /api/v1/orgs/:orgId/extensions/:extension/directory` → `DirectorySyncState | { state: null }`,
+  - `GET /api/v1/orgs/:orgId/extensions/:extension/directory` →
+    `{ state: DirectorySyncState | null }` (null before the first recorded run),
     `@OrgAction("org.members.manage")`.
   - `GET /api/v1/admin/extensions/:name/directory/orgs?cursor=&attention=1` →
     `{ items: DirectorySyncOrgRow[]; next: string | null }`, super admin.
     `DirectorySyncOrgRow = { orgId; orgName; config: { kind: "platform" } | { kind: "own"; since: string }; people: number; lastFinishedAt: string | null; lastOutcome: DirectorySyncOutcome | null; lastErrorCode; lastError }`.
-    `attention=1` keeps rows whose outcome is `failed`, `partial` or `removal_blocked`.
+    `attention=1` keeps rows whose outcome is `failed`, `partial` or `removal_blocked`. Unknown
+    extension → 404 `extension.not_found`; a cursor that is not a previous `next` → 400; orgs
+    sharing a name page by id.
   - Platform operations `extensions.directory-status` (org) and
     `extensions.platform-directory-status` (super admin), from these schemas.
 
@@ -157,7 +171,7 @@ intent first, no process state), Tests.
   - `super admin lists orgs with attention filter`: three orgs (synced, failed, partial) give two
     rows with `attention=1`.
   - `config kind is own when the org saved a copy`
-- [ ] **Step 2: Run them.** `pnpm exec vitest run packages/kernel/test/orgs/directory-sync.http.test.ts`.
+- [ ] **Step 2: Run them.** `pnpm exec vitest run packages/kernel/test/orgs/directory-sync.test.ts`.
   Expected: FAIL (404).
 - [ ] **Step 3: Implement** the routes and the two operations. The admin route runs inside
   `asPlatform("directory sync status across orgs")` with the marker. Register any new error code.
@@ -174,20 +188,22 @@ AGENTS.md rules: Platform tool, Kernel, Multi-replica discipline (org scope / `a
   `GET :name/channel-connections/summary`)
 - Modify: `packages/kernel/src/admin/extensions.schemas.ts`, `packages/kernel/src/extensions/admin-view.ts`
 - Modify: `packages/kernel/src/platform/ops/extensions-admin.ops.ts`
-- Test: `packages/kernel/test/admin/extension-channel-summary.http.test.ts` (new),
-  `packages/kernel/test/admin/extensions.http.test.ts` (existing: assert `provides`)
+- Test: folded into `packages/kernel/test/channels/webhook.test.ts` (summary and `provides`; a new
+  small kernel-booting file fails `test-small-app-file`)
 
 **Interfaces:**
 - Produces:
   - `GET /api/v1/admin/extensions/:name/channel-connections/summary` →
     `{ connections: number; orgs: number; failing: { orgId; orgName; connectionId; name; lastError: string | null }[] }`
-    (deployment-wide, at most 20 failing rows).
+    (deployment-wide, at most 20 failing rows). Failing = `last_error` set on a connection not
+    switched off: nothing writes the status `error`. Unknown extension → 404 `extension.not_found`.
   - `AdminExtension.provides: string[]`: the manifest's points in declared order.
   - The Platform operation `extensions.platform-channel-summary`.
 
 - [ ] **Step 1: Write the failing tests**:
-  - `summary counts connections across orgs`: 3 connections in 2 orgs, one failed, gives
-    `{ connections: 3, orgs: 2, failing: [one row] }`.
+  - `summary counts connections across orgs`: 3 connections in 2 orgs, one active with a last
+    error (webhook mode, so no replica connects it and clears the error) and one disabled with a
+    stale error, gives `{ connections: 3, orgs: 2, failing: [the active one] }`.
   - `admin view lists provides in manifest order`: the fake channel extension gives
     `provides: ["channel@1", …]`.
 - [ ] **Step 2: Run them.** Expected: FAIL.
@@ -225,7 +241,7 @@ AGENTS.md rules: Web UI.
 
 **Files:**
 - Modify: `packages/plugin-sdk/src/config-ui.ts` (`ConfigUiHints.capability`,
-  `validateConfigUi`, new `fieldCapabilities`)
+  `validateConfigUi`, new `fieldExtensionPoints`)
 - Modify: `packages/plugin-sdk/src/setup-guide.ts` (`PluginSetupGuide.capability`),
   `packages/plugin-sdk/src/plugin-manifest.ts` (parse and cross-check)
 - Modify: `packages/plugin-tools/src/pack/config-schemas.ts` (pass `provides`)
@@ -246,17 +262,19 @@ AGENTS.md rules: Web UI.
     `capability is only allowed on a top-level field of the config`;
     `capability must be a point id or a non-empty array of point ids`;
     `capability "${id}" is not a point this extension provides` (only when `provides` is given).
-  - `fieldCapabilities(schema: JsonSchema): Record<string, string[]>`: top-level key to its
-    capabilities, `[]` when unhinted.
+  - `fieldExtensionPoints(schema: JsonSchema): Record<string, string[]>`: top-level key to its
+    capabilities, `[]` when unhinted; entries that are not point ids are dropped. (Named
+    `fieldCapabilities` in the first draft: `check:terms` refuses "capability" in SDK identifiers.)
   - `PluginSetupGuide.capability?: string`. The manifest parser reports
-    `setupGuides[i].capability "${id}" is not a point this extension provides`.
+    `setupGuides[i].capability "${id}" is not a point this extension provides` when the manifest
+    has an extension (a source `plugin.json` has none: pack checks the manifest it writes).
 
 - [ ] **Step 1: Write the failing tests**:
   - `accepts capability on top-level deployment fields`
   - `rejects capability on a nested field`
   - `rejects capability at the connection level`
   - `rejects a point not provided`
-  - `fieldCapabilities groups keys`: Slack's shape gives
+  - `fieldExtensionPoints groups keys`: Slack's shape gives
     `{ apiUrl: ["channel@1","directory@1"], clientId: ["identity-source@1"], directory: ["directory@1"] }`.
   - `manifest rejects a guide capability not provided`
   - Packer: `pack refuses a hint naming an unprovided point`
@@ -302,7 +320,7 @@ Mapping (from spec §6 and the current config):
 Telegram provides one point, so it needs no hint.
 
 - [ ] **Step 1: Write the failing test** `every deployment field names a provided capability`:
-  `fieldCapabilities(configJsonSchema(SlackDeployment))` equals the table. Same for Lark.
+  `fieldExtensionPoints(configJsonSchema(SlackDeployment))` equals the table. Same for Lark.
 - [ ] **Step 2: Run it.** Expected: FAIL.
 - [ ] **Step 3: Add the hints and guide keys.**
 - [ ] **Step 4: Run** the plugin tests and `capybara-plugin check`. Expected: PASS.
@@ -379,7 +397,10 @@ AGENTS.md rules: Plugins and the catalog. The plugins repo's own writing-plugins
   - `findNestedBoxes` finds nothing; no `ContentSection` on the tab
 - [ ] **Step 2: Run them.** `pnpm exec vitest run apps/web/test/platform-extension-capabilities.test.tsx`.
   Expected: FAIL.
-- [ ] **Step 3: Implement**, following `pages/proto-extension-slack-page`. Replicas become an
+- [ ] **Step 3: Implement**, following `pages/proto-extension-slack-page`. `ChannelCard` (and any
+  channel state shown here) still treats `status === "error"` as failing: nothing writes that
+  status, so read failing as `lastError` set on a connection that is not disabled, as the summary
+  does. Replicas become an
   `ItemList` in a `Disclosure`; `UiDropped` and client code move to the end of 扩展详情. Add the
   zh / en copy from the prototype.
 - [ ] **Step 4: Run** the tests, `pnpm check:web-ui` and `pnpm check:i18n`. Expected: PASS / clean.
@@ -406,7 +427,9 @@ branching in the page).
   - `failed sync shows the reason, 立即同步 and the raw detail behind a disclosure`
   - `choosing own value in 通讯录 takes one copy of every overridable field` (Review Focus 5)
 - [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Implement**, following `pages/proto-extension-slack-org`. 立即同步 invalidates
+- [ ] **Step 3: Implement**, following `pages/proto-extension-slack-org`. This org's connection rows
+  use the same failing rule as Task 8 (`lastError` on a connection not disabled, not
+  `status === "error"`). 立即同步 invalidates
   `directoryStateQuery`. The query is `live` while `running` is true.
 - [ ] **Step 4: Run** the tests and `pnpm check:web-ui`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(web): split the org Extension tab by capability`.
