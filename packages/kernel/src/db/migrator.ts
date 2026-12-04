@@ -30,6 +30,13 @@ export async function lockMigrationSchema(
   ]);
 }
 
+/** Releases a session-scope `lockMigrationSchema`. */
+export async function unlockMigrationSchema(client: pg.ClientBase, schema: string): Promise<void> {
+  await client.query("select pg_catalog.pg_advisory_unlock(pg_catalog.hashtext($1))", [
+    `capybara-migrate:${schema}`,
+  ]);
+}
+
 /** A held two-key lock conflicts only with sessions in the same database. */
 export async function assertSameMigrationDatabase(
   owner: pg.ClientBase,

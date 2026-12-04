@@ -40,6 +40,15 @@ export interface RunOptions {
   log?: (line: string) => void;
 }
 
+/**
+ * Why the isolated arm does not run yet: split database mode refuses isolated extensions
+ * (`isolated_auth`) and single mode gives them no dedicated login, until the isolated gate
+ * authenticates to PostgreSQL for the child (extension login provisioning plan, task 3b).
+ * Re-enable with task 3b: set this to `undefined` (and drop the workflow's allowance).
+ */
+export const ISOLATED_ARM_GATED: string | undefined =
+  "the isolated arm is off until the isolated gate authenticates for the child (isolated_auth; re-enable with task 3b)";
+
 export interface RunResult {
   report: IsolationLoadReport;
   /** Set when the harness itself failed to produce data: the CLI exits non-zero. */
@@ -148,6 +157,9 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
   let isolationReason: string | undefined;
   if (options.controlOnly) {
     isolationReason = "control arm only (--control-only)";
+  } else if (ISOLATED_ARM_GATED !== undefined) {
+    // re-enable with task 3b
+    isolationReason = ISOLATED_ARM_GATED;
   } else {
     const probe = await probeIsolationProfile(options.env, options.platform);
     if (!probe.ok) {
