@@ -999,6 +999,25 @@ describe("/admin/plugins/extensions/[name]: the Extension tab's content", () => 
   });
 });
 
+/**
+ * The Extension tab's blocks in document order (layout A): the deployment status, the deployment
+ * configuration, the extension details; and whether a facts list stands before the first.
+ */
+function extensionTabOrder() {
+  const status = document.getElementById("extension-status") as HTMLElement;
+  const config = document.getElementById("extension-config") as HTMLElement;
+  const details = screen
+    .getByRole("heading", { name: en.plugins.extensionTab.details.title })
+    .closest("section") as HTMLElement;
+  const before = (a: Node, b: Node) =>
+    (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  const facts = [...document.querySelectorAll('[data-part="key-value"], dl')];
+  return {
+    ordered: before(status, config) && before(config, details),
+    factsBefore: facts.filter((f) => before(f, status)).length,
+  };
+}
+
 describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", () => {
   const CONFIG_PATH = "/api/v1/admin/extensions/crm-ext/config";
   const own = plugin({ name: "crm-ext", canonicalItemId: ITEM_ID, sourceItemIds: [ITEM_ID] });
@@ -1073,6 +1092,16 @@ describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", ()
       }),
     ).toBeTruthy();
     expect((await screen.findByLabelText("baseUrl")) as HTMLInputElement).toBeTruthy();
+  });
+
+  it("layout A: deployment status, then configuration, then the extension details; no plugin facts above", async () => {
+    itemRoutes();
+    await open();
+    await screen.findByLabelText("baseUrl");
+    expect(extensionTabOrder()).toEqual({ ordered: true, factsBefore: 0 });
+    // the plugin's facts stay on its other tabs
+    expect(screen.queryByText(en.catalog.admin.detail.fields.publisher)).toBeNull();
+    expect(screen.queryByText(en.catalog.admin.detail.fields.orgs)).toBeNull();
   });
 
   it("unsaved deployment configuration: switching tabs asks first", async () => {
@@ -1290,6 +1319,14 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     await vi.waitFor(() =>
       expect(calls.some((c) => c.url.endsWith("/demo/disable") && c.method === "POST")).toBe(true),
     );
+  });
+
+  it("layout A on the deployment extension page: status, configuration, then details, no facts above", async () => {
+    detailRoutes(plugin());
+    await renderRouteWithCache(detailPage(), lastStubRoutes());
+    await screen.findByRole("switch");
+    await vi.waitFor(() => expect(document.getElementById("extension-config")).not.toBeNull());
+    expect(extensionTabOrder()).toEqual({ ordered: true, factsBefore: 0 });
   });
 
   it("the page's sections have unique ids", async () => {

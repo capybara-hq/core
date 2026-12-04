@@ -165,13 +165,16 @@ function PluginDetailRead({
           value: initialTab,
           onChange: () => {},
         }}
-        // The facts (the description over a KeyValue of nine), then the tab: the contents'
-        // sections, or the Extension tab's switch section and its facts
-        loading={{
-          facts: { rows: 9, keyWidth: "10ch", lead: true },
-          content:
-            initialTab === "extension" ? EXTENSION_TAB_SHAPE : [{ kind: "list" }, { kind: "list" }],
-        }}
+        // The facts (the description over a KeyValue of nine), then the contents' sections; the
+        // Extension tab leads with its switch section and keeps its facts below (layout A)
+        loading={
+          initialTab === "extension"
+            ? { content: EXTENSION_TAB_SHAPE }
+            : {
+                facts: { rows: 9, keyWidth: "10ch", lead: true },
+                content: [{ kind: "list" }, { kind: "list" }],
+              }
+        }
       />
     );
   }
@@ -454,49 +457,60 @@ function PluginDetail({
               }
             : {}),
         }}
-        facts={
-          <Stack gap={12}>
-            {/* The full description (the head's line would cut it), then the facts */}
-            {description !== "" && (
-              <Text variant="prose" tone="muted" pre>
-                {description}
-              </Text>
-            )}
-            <KeyValue
-              keyWidth="10ch"
-              rows={[
-                { k: t("detail.fields.package"), v: item.packageName ?? "—" },
-                { k: t("detail.fields.source"), v: sourceLabel(item) },
-                ...(latest?.sourceDetail
-                  ? [{ k: t("detail.fields.origin"), v: origin(latest.sourceDetail) }]
-                  : []),
-                { k: t("detail.fields.publisher"), v: item.publisher || "—" },
-                {
-                  k: t("detail.fields.owner"),
-                  v:
-                    owner === null
-                      ? tc("owner.platform")
-                      : t("detail.ownerValue", { org: owner.name }),
-                },
-                { k: t("detail.fields.scope"), v: scopeLabel(item) },
-                { k: t("detail.fields.orgs"), v: String(item.enabledOrgs) },
-                {
-                  k: t("detail.fields.permissions"),
-                  v:
-                    ext === undefined
-                      ? t("detail.permissions.none")
-                      : item.pending
-                        ? t("detail.permissions.pending", { n: permissionCount })
-                        : t("detail.permissions.confirmed", { n: permissionCount }),
-                },
-                { k: t("detail.fields.updated"), v: <DateTime value={item.updatedAt} /> },
-                ...(license !== undefined
-                  ? [{ k: td("admin.review.facts.license"), v: <LicenseFact license={license} /> }]
-                  : []),
-              ]}
-            />
-          </Stack>
-        }
+        // Layout A: the Extension tab leads with its deployment controls, so the plugin's facts
+        // stay on the other tabs
+        {...(active === "extension" || waiting
+          ? {}
+          : {
+              facts: (
+                <Stack gap={12}>
+                  {/* The full description (the head's line would cut it), then the facts */}
+                  {description !== "" && (
+                    <Text variant="prose" tone="muted" pre>
+                      {description}
+                    </Text>
+                  )}
+                  <KeyValue
+                    keyWidth="10ch"
+                    rows={[
+                      { k: t("detail.fields.package"), v: item.packageName ?? "—" },
+                      { k: t("detail.fields.source"), v: sourceLabel(item) },
+                      ...(latest?.sourceDetail
+                        ? [{ k: t("detail.fields.origin"), v: origin(latest.sourceDetail) }]
+                        : []),
+                      { k: t("detail.fields.publisher"), v: item.publisher || "—" },
+                      {
+                        k: t("detail.fields.owner"),
+                        v:
+                          owner === null
+                            ? tc("owner.platform")
+                            : t("detail.ownerValue", { org: owner.name }),
+                      },
+                      { k: t("detail.fields.scope"), v: scopeLabel(item) },
+                      { k: t("detail.fields.orgs"), v: String(item.enabledOrgs) },
+                      {
+                        k: t("detail.fields.permissions"),
+                        v:
+                          ext === undefined
+                            ? t("detail.permissions.none")
+                            : item.pending
+                              ? t("detail.permissions.pending", { n: permissionCount })
+                              : t("detail.permissions.confirmed", { n: permissionCount }),
+                      },
+                      { k: t("detail.fields.updated"), v: <DateTime value={item.updatedAt} /> },
+                      ...(license !== undefined
+                        ? [
+                            {
+                              k: td("admin.review.facts.license"),
+                              v: <LicenseFact license={license} />,
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
+                </Stack>
+              ),
+            })}
         tabs={{
           label: t("detail.tabsLabel"),
           items: TABS.filter((x) => x !== "extension" || own !== undefined || waiting).map((x) => ({
