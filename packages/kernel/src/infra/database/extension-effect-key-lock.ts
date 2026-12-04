@@ -30,7 +30,7 @@ export async function tryLockRetiredKey(db: TransactionExecutor, keyId: string):
 export async function handoffKeysInUse(
   db: QueryExecutorProvider,
   keyIds: readonly string[],
-  identity: Pick<ExtensionDbIdentity, "resolve">,
+  identity: Pick<ExtensionDbIdentity, "login">,
 ): Promise<Set<string>> {
   if (keyIds.length === 0) return new Set();
   await sql`set local lock_timeout = '500ms'`.execute(db);
@@ -60,7 +60,7 @@ export async function handoffKeysInUse(
   for (const { schema, oid, ordinary, owner, login } of tables) {
     const plugin = schema.slice(prefix.length).replaceAll("_", "-");
     if (!EXTENSION_NAME_RE.test(plugin) || pluginSchemaName(plugin) !== schema) continue;
-    const extension = identity.resolve(plugin);
+    const extension = identity.login(plugin);
     if (!ordinary || (extension.separate ? owner === extension.login : owner !== login)) {
       throw new Error("Cannot verify extension effect handoff owner during key retirement");
     }

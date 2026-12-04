@@ -3,9 +3,19 @@ import { type QueryExecutorProvider, sql } from "kysely";
 import pg from "pg";
 import { pluginSchemaName } from "../ctx/create-ctx.js";
 import { type ExtensionDbConnection, extensionDbPool } from "../db/extension-db.js";
+import { withExtensionCredential } from "../db/extension-db-pool.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { migrate } from "../db/migrator.js";
 import { pgConnectOptions } from "../db/pool.js";
+
+/** An extension connection, or a function resolving it when it is first needed. */
+export type ExtensionDbSource = ExtensionDbConnection | (() => Promise<ExtensionDbConnection>);
+
+function connectionOf(
+  source: ExtensionDbSource | undefined,
+): Promise<ExtensionDbConnection | undefined> {
+  return typeof source === "function" ? source() : Promise.resolve(source);
+}
 
 /** 插件迁移完成（kernel bus 主题，频道 `cap:kernel:plugins.migrated`，payload `{ plugin, sha256 }`）。 */
 export const PLUGINS_MIGRATED_TOPIC = "plugins.migrated";
@@ -18,8 +28,16 @@ export interface MigrateLockDeps {
   db: KernelSchemaDb;
   /** 迁移用独立连接（不走连接池）。 */
   dbUrl: string;
-  /** The schema migrations authenticate independently of the install record lock. */
-  extensionDb?: ExtensionDbConnection;
+  /**
+   * The schema migrations authenticate independently of the install record lock. A function is
+   * called only when a migration runs (split mode unseals the extension's password then).
+   */
+  extensionDb?: ExtensionDbSource;
+  /**
+   * Split mode: the extension's current and pending credentials, re-read when PostgreSQL refuses
+   * the password (`28P01`), so the migration retries once with the one that authenticates.
+   */
+  extensionCandidates?: () => Promise<ExtensionDbConnection[]>;
   connectTimeoutMs?: number | undefined;
   /** 发布 `plugins.migrated`（kernel bus）。 */
   bus: { publish(topic: string, payload: unknown): Promise<void> };
@@ -78,21 +96,30 @@ export async function ensureMigrated(
     if (dir !== undefined) {
       const timeout = d.timeoutMs === undefined ? undefined : AbortSignal.timeout(d.timeoutMs);
       const signals = [d.signal, timeout].filter((x): x is AbortSignal => x !== undefined);
-      try {
-        await migrate(
-          d.extensionDb?.url ?? d.dbUrl,
+      const extensionDb = await connectionOf(d.extensionDb);
+      const run = (connection: ExtensionDbConnection | undefined) =>
+        migrate(
+          connection?.url ?? d.dbUrl,
           { schema: pluginSchemaName(name), dir },
           {
             connectTimeoutMs: d.connectTimeoutMs,
             signal: signals.length > 0 ? AbortSignal.any(signals) : undefined,
-            extensionLogin: d.extensionDb?.separate ? d.extensionDb.login : undefined,
-            extensionDedicated: d.extensionDb?.dedicated,
+            extensionLogin: connection?.separate ? connection.login : undefined,
+            extensionDedicated: connection?.dedicated,
             ...(d.timeoutMs !== undefined && {
               statementTimeoutMs: d.timeoutMs,
               lockTimeoutMs: Math.min(d.timeoutMs, MIGRATION_LOCK_TIMEOUT_MS),
             }),
           },
         );
+      try {
+        if (extensionDb) {
+          await withExtensionCredential(extensionDb, d.extensionCandidates, run, {
+            connectTimeoutMs: d.connectTimeoutMs,
+          });
+        } else {
+          await run(undefined);
+        }
       } catch (e) {
         if (timeout?.aborted && !d.signal?.aborted) {
           throw new Error(
@@ -137,10 +164,11 @@ export async function unrunMigrations(
   db: KernelSchemaDb,
   name: string,
   files: { file: string; sql: string }[],
-  identity?: ExtensionDbConnection,
+  source?: ExtensionDbSource,
   connectTimeoutMs?: number,
 ): Promise<string[]> {
   if (files.length === 0) return [];
+  const identity = await connectionOf(source);
   if (!identity?.separate) return readUnrunMigrations(db, name, files);
   const pool = extensionDbPool(identity, name, {
     rls: "off",

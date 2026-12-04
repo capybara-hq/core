@@ -2579,7 +2579,7 @@ async function assertDowngradable(
     db,
     p.name,
     migrationSql,
-    identity.resolve(p.name),
+    () => identity.resolve(p.name),
     connectTimeoutMs,
   );
   if (unrun.length > 0) {

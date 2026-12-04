@@ -151,7 +151,10 @@ export async function prepareRlsTestConfig(
       }),
     );
   }
-  return { ...sized, db: await prepareRlsTestDb(sized.db) };
+  return {
+    ...sized,
+    db: await prepareRlsTestDb(sized.db, undefined, { masterKey: sized.masterKey }),
+  };
 }
 
 const silent = () => createLogger("error", { write: () => {} });

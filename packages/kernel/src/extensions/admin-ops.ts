@@ -367,7 +367,7 @@ export class ExtensionAdminOps {
         db,
         name,
         target.migrationSql,
-        this.extensionDbIdentity.resolve(name),
+        () => this.extensionDbIdentity.resolve(name),
         this.config.get().db.connectTimeoutMs,
       );
       if (unrun.length > 0) {

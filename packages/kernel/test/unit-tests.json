@@ -47,6 +47,7 @@
   "ctx/durable-envelope.test.ts",
   "ctx/device-provider-check.test.ts",
   "ctx/net-private-endpoints.test.ts",
+  "db/extension-db-login.test.ts",
   "device-access/provider-refusal.test.ts",
   "devices/label.test.ts",
   "devices/project-paths.test.ts",

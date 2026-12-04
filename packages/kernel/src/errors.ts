@@ -163,6 +163,11 @@ export const ERROR_CODES = {
   "extension.downgrade_unsupported": 409,
   "extension.not_disabled": 409,
   /**
+   * Split database mode: the extension's login row (`extension_db_logins`) is not `ready`, so the
+   * kernel has no password to connect as it. Never falls back to another login.
+   */
+  "extension.db_login_not_ready": 409,
+  /**
    * Another enabled extension provides a single-provider extension point this one provides
    * (details `[{ extensionPoint, enabled: { name, displayName } }]`): disable it first.
    */

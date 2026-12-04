@@ -62,8 +62,6 @@ describe("capybara migrate: PostgreSQL version check", () => {
       {
         ...testEnv(pg.url),
         CAPYBARA_DB__MODE: "split",
-        CAPYBARA_DB__EXTENSIONS_URL: "postgres://capybara_extensions@127.0.0.1:1/unused",
-        CAPYBARA_DB__EXTENSION_CREDENTIALS_DIR: "/nonexistent",
       },
       { serverVersion },
     );

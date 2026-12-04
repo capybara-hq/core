@@ -230,6 +230,73 @@ export const pushTokenAad = (registrationId: string) => `capybara:push-token:${r
 export const extensionDbLoginAad = (name: string, login: string, revision: number) =>
   `capybara:extension-db-login:${name}:${login}:${revision}`;
 
+/** A kernel-generated extension database password: 32 random bytes, base64url. */
+export function generateExtensionDbPassword(): string {
+  return randomBytes(32).toString("base64url");
+}
+
+/** Where a sealed extension database password belongs; the login is derived from both names. */
+export interface ExtensionDbPasswordSlot {
+  /** `current_database()` of the Capybara database. */
+  database: string;
+  /** The canonical extension name. */
+  name: string;
+  /** The password revision (`password_revision` or `pending_revision`), 1 or more. */
+  revision: number;
+}
+
+/** A sealed password and the id of the master key it is sealed with, as the row stores them. */
+export interface SealedExtensionDbPassword {
+  sealed: Buffer;
+  masterKeyId: string;
+}
+
+function slotAad(slot: ExtensionDbPasswordSlot): string {
+  if (!Number.isSafeInteger(slot.revision) || slot.revision < 1) {
+    throw new RangeError("An extension database password revision must be a positive integer");
+  }
+  return extensionDbLoginAad(
+    slot.name,
+    extensionLoginName(slot.database, slot.name),
+    slot.revision,
+  );
+}
+
+/**
+ * Seals an extension database password with the current master key under
+ * {@link extensionDbLoginAad}, bound to the extension, its derived login and the revision.
+ */
+export function sealExtensionDbPassword(
+  keyring: Keyring,
+  slot: ExtensionDbPasswordSlot,
+  password: string,
+): SealedExtensionDbPassword {
+  const plain = Buffer.from(password, "utf8");
+  try {
+    const { data, masterKeyId } = keyring.wrap(plain, slotAad(slot));
+    return { sealed: data, masterKeyId };
+  } finally {
+    plain.fill(0);
+  }
+}
+
+/**
+ * Unseals a password sealed by {@link sealExtensionDbPassword}. A row moved to another extension,
+ * database or revision, or sealed with a key the keyring lacks, fails without naming the value.
+ */
+export function unsealExtensionDbPassword(
+  keyring: Keyring,
+  slot: ExtensionDbPasswordSlot,
+  sealed: { sealed: Uint8Array; masterKeyId: string },
+): string {
+  const plain = keyring.unwrap(sealed.masterKeyId, Buffer.from(sealed.sealed), slotAad(slot));
+  try {
+    return plain.toString("utf8");
+  } finally {
+    plain.fill(0);
+  }
+}
+
 type RewrapHandles = { db: Pick<KernelDb, "db">; txHost: Pick<TransactionHost, "run"> };
 
 /** What the AAD of a rewrapped row may depend on besides the row itself. */

@@ -63,6 +63,11 @@ import {
   extensionDbIdentity,
   extensionDbPool,
 } from "../db/extension-db.js";
+import {
+  type ExtensionDbCredentials,
+  type ExtensionDbPoolControl,
+  withExtensionCredential,
+} from "../db/extension-db-pool.js";
 import { ensureLocalExtensionHandoff } from "../db/extension-handoff-schema.js";
 import { transferKnownExtensionSchemas } from "../db/extension-schema-transfer.js";
 import { kernelDb } from "../db/kernel-schema.js";
@@ -137,6 +142,7 @@ import { IsolatedExtensionQuota, type IsolatedLanes } from "./isolated/lanes.js"
 import { IsolationObserver, OrgLabels, observeGrantEpochLag } from "./isolated/metrics.js";
 import { isolatedRevision } from "./isolated/revision.js";
 import { sweepExtensionSandboxOrphans } from "./isolated/sandbox.js";
+import { assertIsolatedDatabaseAuth } from "./isolated/split-auth.js";
 import {
   type ExtensionTier,
   publisherProofMissing,
@@ -428,9 +434,23 @@ function warnPending(log: KernelDeps["log"], p: PendingExtension): void {
 }
 
 /**
- * 跑单个插件的迁移（`migrationsDir` 为迁移目录的绝对路径；没有迁移时为 undefined）；返回已应用的文件，
- * 无迁移时返回 undefined。迁移器在会话上持有按 schema 的咨询锁：多副本同时启动时只有一个在执行，其余等它结束后
- * 发现都已应用。
+ * The identity of a host built without dependency injection: single mode as configured. Split
+ * mode needs the kernel's sealed logins (`ConfiguredExtensionDbIdentity`), so it fails here.
+ */
+function singleModeIdentity(db: KernelConfig["db"]): ExtensionDbIdentity {
+  if (db.mode === "split") {
+    throw new Error(
+      "An extension host in split database mode needs the kernel's ConfiguredExtensionDbIdentity",
+    );
+  }
+  return extensionDbIdentity(db);
+}
+
+/**
+ * Runs one extension's migrations (`migrationsDir` is the absolute migrations directory, undefined
+ * when there are none) and returns the applied files, or undefined without migrations. The
+ * migrator holds a per-schema advisory lock on its session: when several replicas start at once,
+ * one runs them and the others then find them all applied.
  */
 async function migratePlugin(
   connection: ExtensionDbConnection,
@@ -650,7 +670,8 @@ export class ExtensionHost {
       SDK_VERSION,
     );
     for (const manifest of ordered) assertSecretsReachable(manifest);
-    const identity = opts.extensionIdentity ?? extensionDbIdentity({ url: opts.dbUrl });
+    const identity =
+      opts.extensionIdentity ?? extensionDbIdentity({ url: opts.dbUrl, mode: "single" });
     if (opts.extensionProvisioning?.extensionProvisioningUrl) {
       await transferKnownExtensionSchemas(
         opts.extensionProvisioning.extensionProvisioningUrl,
@@ -678,7 +699,7 @@ export class ExtensionHost {
     const out: { plugin: string; schema: string; applied: string[] }[] = [];
     for (const manifest of toMigrate) {
       const name = manifest.name;
-      const target = identity.resolve(name);
+      const target = await identity.resolve(name);
       const source = isolation.get(name);
       if (source) {
         assertIsolatedSection(source.section);
@@ -773,6 +794,8 @@ export class ExtensionHost {
   private readonly quota = new Map<string, IsolatedExtensionQuota>();
   private readonly isolatedAuthority = new WeakMap<ExtensionInstance, AbortController>();
   private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
+  /** This replica's live `ctx.db` pools by extension, for the `extension-db-login-changed` hint. */
+  private readonly dbPools = new Map<string, Set<ExtensionDbPoolControl>>();
   private readonly isolatedGrants: IsolatedInvocationGrants;
   /** The permission leases of this replica's instances (revocation, plan task 1.3e). */
   private readonly revisionLeases: RevisionLeases;
@@ -952,7 +975,7 @@ export class ExtensionHost {
     /** Tests only: `ctx.net`'s DNS and dispatcher seams (`EXTENSION_NET_SEAMS`). */
     @Optional() @Inject(EXTENSION_NET_SEAMS) netSeams?: ExtensionNetSeams,
     @Inject(ConfiguredExtensionDbIdentity)
-    private readonly dbIdentity: ExtensionDbIdentity = extensionDbIdentity(config.get().db),
+    private readonly dbIdentity: ExtensionDbIdentity = singleModeIdentity(config.get().db),
     /**
      * Shadow revision approvals (plan task 1.2b): reported at start, never refusing. Absent in a
      * hand-built host, which then reports nothing.
@@ -2417,7 +2440,16 @@ export class ExtensionHost {
     }
     if (a.isolated) {
       try {
-        const identity = this.dbIdentity.resolve(name);
+        assertIsolatedDatabaseAuth(this.dbIdentity.mode);
+      } catch (error) {
+        return failSoft("setup_failed", error, {
+          action:
+            "Isolated extensions cannot run in split database mode yet; remove the extension or run with db.mode single.",
+          refuseDeclaration: true,
+        });
+      }
+      try {
+        const identity = await this.dbIdentity.resolve(name);
         if (!identity.dedicated) {
           throw new Error("Isolated extension migrations require the dedicated login");
         }
@@ -2431,18 +2463,28 @@ export class ExtensionHost {
     }
     const migrating: Promise<unknown> = a.migrate
       ? a.migrate()
-      : migratePlugin(
-          this.dbIdentity.resolve(name),
-          manifest,
-          a.migrationsDir,
-          this.deps.connectTimeoutMs,
-          a.isolated
+      : this.dbIdentity.resolve(name).then((identity) => {
+          const signal = a.isolated
             ? AbortSignal.any([
                 this.abort.signal,
                 AbortSignal.timeout(this.config.get().extensionHost.migrationTimeoutSeconds * 1000),
               ])
-            : this.abort.signal,
-        );
+            : this.abort.signal;
+          // a refused password tries the current, then the pending one, once (28P01 seam)
+          return withExtensionCredential(
+            identity,
+            this.dbIdentity.mode === "split" ? () => this.dbIdentity.candidates(name) : undefined,
+            (connection) =>
+              migratePlugin(
+                connection,
+                manifest,
+                a.migrationsDir,
+                this.deps.connectTimeoutMs,
+                signal,
+              ),
+            { connectTimeoutMs: this.deps.connectTimeoutMs },
+          );
+        });
     this.migrating = migrating;
     try {
       if ((await migrating) === "busy") {
@@ -2809,6 +2851,54 @@ export class ExtensionHost {
   }
 
   /**
+   * The `extension-db-login-changed` hint: this replica's pools of the extension open new
+   * connections with the promoted password; the old pools drain as their sessions finish.
+   */
+  refreshExtensionDbLogin(name: string, revision: number): void {
+    for (const pool of this.dbPools.get(name) ?? []) {
+      pool.refresh(revision).catch((err: unknown) => {
+        this.log.warn("cannot refresh the extension database login", { plugin: name, err });
+      });
+    }
+  }
+
+  /** A `ctx.db` pool that follows the extension's login rotations (hint and `28P01`). */
+  private openExtensionDb(identity: ExtensionDbConnection, name: string) {
+    return extensionDbPool(
+      identity,
+      name,
+      this.config.get().db,
+      (err) => this.log.warn("extension database pool error", { plugin: name, err }),
+      // single mode never rotates: its pools stay exactly as before
+      this.dbIdentity.mode === "split" ? this.dbCredentials(name) : undefined,
+    );
+  }
+
+  /** The rotation source of one extension's split-mode pool, tracked for the hint once used. */
+  private dbCredentials(name: string): ExtensionDbCredentials {
+    return {
+      candidates: () => this.dbIdentity.candidates(name),
+      track: (pool) => {
+        let pools = this.dbPools.get(name);
+        if (!pools) {
+          pools = new Set();
+          this.dbPools.set(name, pools);
+        }
+        pools.add(pool);
+        return () => {
+          pools.delete(pool);
+          if (pools.size === 0 && this.dbPools.get(name) === pools) this.dbPools.delete(name);
+        };
+      },
+    };
+  }
+
+  /** Tests only: how many live pools of `name` this replica tracks for the hint. */
+  trackedDbPools(name: string): number {
+    return this.dbPools.get(name)?.size ?? 0;
+  }
+
+  /**
    * Build a new generation. Track its context during setup so shutdown can close it immediately.
    * A reload deadline closes incomplete setup and any late instance that reaches registration.
    */
@@ -2821,11 +2911,10 @@ export class ExtensionHost {
     let lanes: IsolatedLanes | undefined;
     const authority = spec.isolated ? new AbortController() : undefined;
     const name = spec.manifest.name;
-    const identity = this.dbIdentity.resolve(name);
-    const extensionDb = extensionDbPool(identity, name, this.config.get().db, (err) =>
-      this.log.warn("extension database pool error", { plugin: name, err }),
-    );
+    let extensionDb: ReturnType<typeof extensionDbPool> | undefined;
     const p = (async () => {
+      const identity = await this.dbIdentity.resolve(name);
+      extensionDb = this.openExtensionDb(identity, name);
       let manifest = spec.manifest;
       if (spec.isolated && authority) {
         const isolation = this.config.get().extensionHost.isolation;
@@ -2968,7 +3057,7 @@ export class ExtensionHost {
       return active;
     })().catch(async (error: unknown) => {
       authority?.abort();
-      if (!ctx) await extensionDb.destroy();
+      if (!ctx) await extensionDb?.destroy();
       throw error;
     });
     if (timeoutMs === undefined) return p.then((inst) => this.logUiResolution(inst));

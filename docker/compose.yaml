@@ -126,7 +126,6 @@ services:
       CAPYBARA_DB_LEGACY_ROLE: ${CAPYBARA_DB_LEGACY_ROLE:-capybara}
       CAPYBARA_DB_OWNER_PASSWORD: ${CAPYBARA_DB_OWNER_PASSWORD:-}
       CAPYBARA_DB_RUNTIME_PASSWORD: ${CAPYBARA_DB_RUNTIME_PASSWORD:-}
-      CAPYBARA_DB_EXTENSIONS_PASSWORD: ${CAPYBARA_DB_EXTENSIONS_PASSWORD:-}
       CAPYBARA_DB_PROVISIONER_PASSWORD: ${CAPYBARA_DB_PROVISIONER_PASSWORD:-}
       CAPYBARA_DB_PROVISIONER_CONNECTION_LIMIT: ${CAPYBARA_DB_PROVISIONER_CONNECTION_LIMIT:-}
     volumes:
@@ -142,14 +141,12 @@ services:
         \getenv legacy_role CAPYBARA_DB_LEGACY_ROLE
         \getenv owner_pw CAPYBARA_DB_OWNER_PASSWORD
         \getenv runtime_pw CAPYBARA_DB_RUNTIME_PASSWORD
-        \getenv extensions_pw CAPYBARA_DB_EXTENSIONS_PASSWORD
         \getenv provisioner_pw CAPYBARA_DB_PROVISIONER_PASSWORD
         \getenv provisioner_limit CAPYBARA_DB_PROVISIONER_CONNECTION_LIMIT
         BEGIN;
         SELECT pg_catalog.set_config('capybara.bootstrap_legacy_role', :'legacy_role', true) IS NOT NULL AS configured \gset
         SELECT pg_catalog.set_config('capybara.bootstrap_owner_password', :'owner_pw', true) IS NOT NULL AS configured \gset
         SELECT pg_catalog.set_config('capybara.bootstrap_runtime_password', :'runtime_pw', true) IS NOT NULL AS configured \gset
-        SELECT pg_catalog.set_config('capybara.bootstrap_extensions_password', :'extensions_pw', true) IS NOT NULL AS configured \gset
         SELECT pg_catalog.set_config('capybara.bootstrap_provisioner_password', :'provisioner_pw', true) IS NOT NULL AS configured \gset
         SELECT pg_catalog.set_config('capybara.bootstrap_provisioner_connection_limit', :'provisioner_limit', true) IS NOT NULL AS configured \gset
         PSQL

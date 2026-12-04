@@ -168,7 +168,10 @@ function withScopedConnections(
   const initialize = initializeScope(mode, !!scopeStore);
   return {
     ...(pool.Client ? { Client: pool.Client } : {}),
-    options: pool.options,
+    // read per connection: an extension pool moves to a rotated password's options
+    get options() {
+      return pool.options;
+    },
     end: () => pool.end(),
     async connect() {
       const client = await pool.connect();

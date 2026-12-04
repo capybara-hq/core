@@ -62,6 +62,7 @@ export async function runMigrate(
       return 1;
     }
     const results = await migrateAll(config, {
+      onSecrets: (values) => log.addSecrets(values),
       onPending: (pending) => {
         log.warn(
           "extensions awaiting permission approval were not migrated; run `capybara extensions review`",

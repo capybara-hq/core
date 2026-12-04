@@ -21,6 +21,7 @@ import {
   enforceTestRls,
   prepareRlsTestDb,
   registerTestExtensionNames,
+  TEST_MASTER_KEY,
   testDbModeEnv,
 } from "./rls-test-db.js";
 
@@ -410,21 +411,25 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
         }),
       );
     }
-    const replicaDb =
-      enforceTestRls() || explicitEnforce
-        ? await prepareRlsTestDb(
-            KernelConfigSchema.shape.db.parse({
-              url: db.url,
-              poolMax: 3,
-              connectTimeoutMs: 30_000,
-              ...fixtureDb,
-            }),
-          )
-        : undefined;
+    const prepareDb = enforceTestRls() || explicitEnforce;
+    // The replicas unseal the prepared database's extension logins with its sealing key.
+    const masterKey = prepareDb ? TEST_MASTER_KEY : randomBytes(32).toString("base64");
+    const replicaDb = prepareDb
+      ? await prepareRlsTestDb(
+          KernelConfigSchema.shape.db.parse({
+            url: db.url,
+            poolMax: 3,
+            connectTimeoutMs: 30_000,
+            ...fixtureDb,
+          }),
+          undefined,
+          { masterKey },
+        )
+      : undefined;
     const config = {
       dbUrl: replicaDb?.url ?? db.url,
       redisUrl,
-      masterKey: randomBytes(32).toString("base64"),
+      masterKey,
       extensions: opts.extensions,
       ...(opts.bootstrap !== undefined && {
         bootstrap: {
