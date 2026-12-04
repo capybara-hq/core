@@ -56,7 +56,6 @@ export class PublisherProofRecheckJob {
     const db = this.kdb.db;
     if ((await officialPublisherProofMode(db)) === "pin-only") return { recorded: 0, failed: 0 };
     const retryBefore = new Date(Date.now() - PUBLISHER_PROOF_RETRY_MS).toISOString();
-    // org-filter: deployment-wide catalog revisions of platform installs (no org_id column)
     const rows = await db
       .selectFrom("extension_installs")
       .innerJoin("catalog_items", "catalog_items.id", "extension_installs.catalog_item_id")
