@@ -422,12 +422,15 @@ export async function setupInstance(
     /** 已建好 ctx、setup 进行中时回调（宿主据此在 close() 时立即关闭它）。 */
     onCtx?: (ctx: KernelExtensionContext | undefined) => void;
     extensionDb?: ReturnType<typeof extensionDbPool>;
+    /** The instance runs in the kernel process (default); false for an isolated instance. */
+    inProcess?: boolean;
   },
 ): Promise<ExtensionInstance> {
   const live = new LiveConfig(input.config);
   const ctx = createExtensionContext(deps.kernel, manifest, live, deps.objectStore, {
     sha256: input.sha256,
     ...(input.extensionDb && { db: input.extensionDb }),
+    ...(input.inProcess !== undefined && { inProcess: input.inProcess }),
   });
   input.onCtx?.(ctx);
   try {

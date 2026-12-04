@@ -35,6 +35,7 @@
   "extensions/lifecycle-hooks.dual.test.ts",
   "extensions/lifecycle.dual.test.ts",
   "extensions/m7-segment2.dual.test.ts",
+  "extensions/revocation.dual.test.ts",
   "extensions/permission-client.test.ts",
   "files/blob-sweep.dual.test.ts",
   "files/finalize.dual.test.ts",

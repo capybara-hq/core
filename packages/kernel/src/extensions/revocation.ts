@@ -1,0 +1,205 @@
+import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
+import { Inject, Injectable, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
+import { audit } from "../identity/audit.js";
+import { afterCommit } from "../infra/database/after-commit.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
+import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
+import type { KernelLogger } from "../log.js";
+import { ExtensionHost } from "./host.js";
+import {
+  ExtensionRevisionGrants,
+  type RevisionGrant,
+  RevisionGrantError,
+  type RevisionIdentity,
+} from "./revision-grants.js";
+import { type RevocationView, revocationView } from "./revocation-leases.js";
+
+export {
+  classifyKey,
+  type KeyClass,
+  type LeaseState,
+  PermissionLease,
+  RevisionLeases,
+  type RevocationView,
+  realmAfterRevocation,
+  revocationView,
+} from "./revocation-leases.js";
+
+/**
+ * Revoking revision grants (extension permission model spec 2026-12-04, "Revocation, audit and
+ * people"; plan task 1.3e).
+ *
+ * The grant state and its audit change in one transaction; the store's write advances the grant
+ * epoch in the same transaction (migration 0234 triggers). After the commit this replica fences
+ * its leases of the plugin at once (the local fence) and publishes {@link GRANT_REVOKED_TOPIC} to
+ * the others. The hint is only the fast path: a replica that misses it sees the epoch change and
+ * revalidates its leases within the 5 s bound (`grant-epoch.ts`). On each replica the leases then:
+ * - withdraw the registrations of revoked registration keys (routes, tools, providers, hooks,
+ *   views, setup checks); a required policy mount stays expected, so its calls fail closed;
+ * - refuse `ctx` operations of revoked capability keys with `ExtensionPermissionError` and abort
+ *   the handles that relied on them; unaffected keys keep serving;
+ * - for revoked server full access, refuse the in-process generation's `ctx` and converge: the
+ *   generation is unloaded, and an isolated one starts when the remaining grant fits the sandbox
+ *   (otherwise it waits for a new review).
+ *
+ * Plugin data stays; durable effects keep their delivery-time authority checks.
+ */
+
+/** The fan-out hint after a committed revocation: `{ plugin }`. Losing it is harmless. */
+export const GRANT_REVOKED_TOPIC = "kernel.extensions.grant-revoked";
+
+export interface RevocationActor {
+  /** The acting account; null for the kernel or an operator command. */
+  accountId: string | null;
+  tokenId?: string;
+  reason?: string;
+}
+
+export interface RevocationOutcome {
+  grant: RevisionGrant;
+  /** Keys withdrawn by this revocation (not already revoked or retired before). */
+  withdrawn: string[];
+  view: RevocationView;
+}
+
+@Injectable()
+export class ExtensionRevocations implements OnModuleInit, OnModuleDestroy {
+  private unsubscribe: (() => Promise<void>) | undefined;
+
+  constructor(
+    @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(ExtensionRevisionGrants) private readonly grants: ExtensionRevisionGrants,
+    @Inject(ExtensionHost) private readonly host: Pick<ExtensionHost, "fenceRevocation">,
+    @Inject(KERNEL_BUS)
+    private readonly bus: Pick<ExtensionContext["bus"], "publish" | "subscribe">,
+    @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
+  ) {}
+
+  /** Every replica takes the hints of the others (and its own, a no-op after the local fence). */
+  async onModuleInit(): Promise<void> {
+    try {
+      this.unsubscribe = await this.bus.subscribe(GRANT_REVOKED_TOPIC, (payload) => {
+        const plugin = (payload as { plugin?: unknown } | null)?.plugin;
+        if (typeof plugin !== "string") return;
+        this.fence(plugin);
+      });
+    } catch (err) {
+      // the grant epoch still fences every lease within the bound
+      this.log.warn("cannot subscribe to grant revocation hints", { err });
+    }
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    const unsubscribe = this.unsubscribe;
+    this.unsubscribe = undefined;
+    await unsubscribe?.().catch(() => {});
+  }
+
+  /** Revokes keys of a revision's live grant (**Partially revoked** while others still serve). */
+  @Transactional()
+  async revokeKeys(
+    revision: RevisionIdentity,
+    keys: readonly string[],
+    by: RevocationActor,
+  ): Promise<RevocationOutcome> {
+    const before = await this.lockLive(revision);
+    const after = await this.grants.revokeKeys(revision, keys, by.accountId);
+    return this.record(before, after, by);
+  }
+
+  /** Revokes a revision's live grant entirely. */
+  @Transactional()
+  async revoke(revision: RevisionIdentity, by: RevocationActor): Promise<RevocationOutcome> {
+    const before = await this.lockLive(revision);
+    const after = await this.grants.revoke(revision, by.accountId);
+    return this.record(before, after, by);
+  }
+
+  /** The newest grant of a revision with its withdrawn keys and serving surface. */
+  async view(revision: RevisionIdentity): Promise<RevocationView | undefined> {
+    const grant = await this.grants.get(revision);
+    return grant ? revocationView(grant) : undefined;
+  }
+
+  /** The live grant, locked for this transaction so the audit diff matches the write. */
+  private async lockLive(revision: RevisionIdentity): Promise<RevisionGrant> {
+    await this.kdb.db
+      .selectFrom("extension_revision_grants")
+      .select("generation")
+      .where("plugin", "=", revision.plugin)
+      .where("version", "=", revision.version)
+      .where("sha512", "=", revision.sha512)
+      .where("state", "in", ["approved", "partially_revoked"])
+      .forNoKeyUpdate()
+      .execute();
+    const live = await this.grants.live(revision);
+    if (live) return live;
+    const newest = await this.grants.get(revision);
+    throw newest
+      ? new RevisionGrantError(
+          "terminal",
+          `The grant of ${revision.plugin}@${revision.version} is ${newest.state}`,
+        )
+      : new RevisionGrantError("not_found", `${revision.plugin}@${revision.version} has no grant`);
+  }
+
+  private async record(
+    before: RevisionGrant,
+    after: RevisionGrant,
+    by: RevocationActor,
+  ): Promise<RevocationOutcome> {
+    const was = new Set(revocationView(before).withdrawn);
+    const view = revocationView(after);
+    const withdrawn = view.withdrawn.filter((key) => !was.has(key));
+    const { plugin, version, sha512 } = after.revision;
+    await audit(this.kdb.db, {
+      actorAccountId: by.accountId,
+      ...(by.tokenId !== undefined && { actorTokenId: by.tokenId }),
+      action: "extension.grant_revoked",
+      target: plugin,
+      detail: {
+        plugin,
+        version,
+        sha512,
+        generation: after.generation,
+        previousState: before.state,
+        state: after.state,
+        keys: withdrawn,
+        registrations: view.registrations.filter((key) => !was.has(key)),
+        capabilities: view.capabilities.filter((key) => !was.has(key)),
+        fullAccess: view.fullAccess,
+        serving: view.serving,
+        scope: after.approvalScope,
+        purposesDigest: after.purposesDigest,
+        reviewHash: after.reviewHash,
+        publisherEvidence: after.publisherEvidence,
+        ...(after.publisher !== null && { publisher: after.publisher }),
+        ...(by.reason !== undefined && { reason: by.reason }),
+      },
+    });
+    afterCommit(async () => {
+      // The local fence first: this replica revalidates its leases of the plugin at once.
+      await this.host
+        .fenceRevocation(plugin)
+        .catch((err: unknown) => this.log.warn("grant revocation fence failed", { plugin, err }));
+      try {
+        await this.bus.publish(GRANT_REVOKED_TOPIC, { plugin });
+      } catch (err) {
+        this.log.warn("cannot publish a grant revocation hint; the grant epoch fences replicas", {
+          plugin,
+          err,
+        });
+      }
+    });
+    return { grant: after, withdrawn, view };
+  }
+
+  private fence(plugin: string): void {
+    void this.host
+      .fenceRevocation(plugin)
+      .catch((err: unknown) => this.log.warn("grant revocation fence failed", { plugin, err }));
+  }
+}

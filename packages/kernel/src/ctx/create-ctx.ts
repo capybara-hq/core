@@ -4,15 +4,22 @@ import type {
   ExtensionOutboxEffect,
 } from "@capybara-hq/plugin-sdk";
 import {
+  AGENTS_KEY,
   type AgentsCtx,
   type AvailableHook,
   CONVERSATION_TARGET_EXTENSION_POINT,
+  CONVERSATIONS_KEY,
   type ConversationsCtx,
   CtxReadError,
+  DEVICE_ACCESS_KEY_PREFIX,
+  DEVICE_HOST_KEY_PREFIX,
+  DEVICE_LOOPBACK_PORTS_KEY,
   DEVICE_PROVIDER_EXTENSION_POINT,
+  DEVICE_SITE_ACCESS_KEY,
   type DeviceAccessCtx,
   DeviceAccessError,
   type DevicesCtx,
+  DIAL_IN_KEY_PREFIX,
   type DialInChannel,
   type EmbedClaims,
   type ExtensionContext,
@@ -26,15 +33,19 @@ import {
   type FilePreviewProvider,
   type HookHandler,
   type HttpAccess,
+  INBOX_KEY,
   type InboxCtx,
   InboxError,
   type InboxPost,
   type Logger,
   type ObjectStore,
+  PEOPLE_KEY,
   type PeopleCtx,
+  POLICY_HOOK_KEY_PREFIX,
   type RouteCaller,
   resolveUiSlots,
   SETUP_CHECK_ID_RE,
+  SETUP_CHECK_KEY_PREFIX,
   SETUP_GUIDE_PLACES,
   type SetupCheckArgs,
   type SetupCheckDefinition,
@@ -42,10 +53,13 @@ import {
   type ToolHandler,
   type ToolSpec,
   type ToolWatcher,
+  TRIGGERS_KEY_PREFIX,
   type TriggerCause,
   TriggerError,
   type TriggerEvent,
   type TriggersCtx,
+  UI_COMPONENT_KEY_PREFIX,
+  UI_VIEW_KEY_PREFIX,
   type UiSlotSpec,
   validateFilePreviewProvider,
   validateToolSpec,
@@ -65,6 +79,7 @@ import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { checkHookRegistration, type RegisteredHook } from "../extensions/hooks.js";
 import { RegistrationLedger } from "../extensions/ledger.js";
+import type { LeaseOptions, PermissionLease } from "../extensions/revocation-leases.js";
 import { audit } from "../identity/audit.js";
 import type { InboxItemsService } from "../inbox/inbox-items.service.js";
 import { appendEffect } from "../infra/database/extension-handoff.js";
@@ -198,6 +213,14 @@ export interface KernelDeps {
    * (`streamExternalText` drops its hint).
    */
   externalConversations?: () => ExternalConversationsBackend | undefined;
+  /**
+   * The replica's permission leases (`RevisionLeases`, plan task 1.3e): an instance loaded from a
+   * package holds one, and `ctx` refuses the keys its revision grant no longer serves. Absent (a
+   * ctx built alone in a test, the CLI): nothing is refused for a revocation.
+   */
+  leases?: { open(opts: LeaseOptions): PermissionLease | undefined };
+  /** Called after revoked registrations were withdrawn, so derived tables (routes) rebuild. */
+  registrationsChanged?: () => void;
   runWorkers: boolean;
   /** 内核 logger（`debug` 可选：插件 Logger 没有它，测试可不给）。 */
   log: Logger & { debug?(msg: string, fields?: Record<string, unknown>): void };
@@ -529,6 +552,8 @@ export function createExtensionContext(
     sha256: string | null;
     // biome-ignore lint/suspicious/noExplicitAny: The extension supplies its own schema types.
     db?: Kysely<any>;
+    /** The instance runs in the kernel process (default); false for an isolated instance. */
+    inProcess?: boolean;
   } = { sha256: null },
 ): KernelExtensionContext {
   const name = manifest.name;
@@ -560,18 +585,58 @@ export function createExtensionContext(
     audits.add(p);
     throw new ExtensionPermissionError(name, item);
   };
+  // Revocation (plan task 1.3e): the lease of this instance's revision grant. A capability key
+  // the grant no longer serves is refused (ExtensionPermissionError, audited like any denial) and
+  // the handles opened under it are aborted; unaffected keys keep serving.
+  const lease = deps.leases?.open({
+    plugin: name,
+    sha256: identity.sha256,
+    inProcess: identity.inProcess ?? true,
+  });
+  const revoked = async (key: string): Promise<void> => {
+    if (lease && !(await lease.check(key))) deny(`revoked ${key}`);
+  };
+  /** Refused only when every one of `keys` is refused (a call that may use any of them). */
+  const revokedAll = async (keys: readonly string[], item: string): Promise<void> => {
+    if (!lease || keys.length === 0) return;
+    for (const key of keys) if (await lease.check(key)) return;
+    deny(`revoked ${item}`);
+  };
+  /** The instance's signal, also aborted when `key` is revoked or the lease is fenced. */
+  const leaseSignal = (key: string): AbortSignal =>
+    lease ? AbortSignal.any([lifecycle.signal, lease.signal(key)]) : lifecycle.signal;
+  /** Every async method of `api` checks its key first. */
+  const leased = <T extends object>(api: T, key: string): T =>
+    lease
+      ? new Proxy(api, {
+          get(target, prop, receiver) {
+            const value: unknown = Reflect.get(target, prop, receiver);
+            if (typeof value !== "function") return value;
+            return async (...args: unknown[]) => {
+              await revoked(key);
+              return (value as (...a: unknown[]) => unknown).apply(target, args);
+            };
+          },
+        })
+      : api;
   // 只暴露插件契约中的 get / set（KernelSecrets 的 delete 仅供内核使用）
   const secretsApi = perms.secrets
-    ? (({ get, set }) => ({ get, set }))(createSecrets(deps.db, deps.keyring, name))
+    ? leased(
+        (({ get, set }) => ({ get, set }))(createSecrets(deps.db, deps.keyring, name)),
+        "permissions.secrets",
+      )
     : undefined;
   // ctx.storage：经已加载的 object-store@1 提供方（按调用时取；依赖排序保证提供方先于本插件 setup），
   // 键加前缀 plugins/<name>/<orgId>/。没有提供方时各方法 reject storage.unavailable
   // （宿主不会加载这样的插件，见 approvals.ts；单独构造 ctx 的测试会走到这里）
   const storageApi: ExtensionStorage | undefined = perms.storage
-    ? new PrefixedStorage({
-        provider: objectStore,
-        plugins: async () => [name],
-      }).forPlugin(name)
+    ? leased(
+        new PrefixedStorage({
+          provider: objectStore,
+          plugins: async () => [name],
+        }).forPlugin(name),
+        "permissions.storage",
+      )
     : undefined;
   // ctx.models: only with permissions.models; each broker accepts only the purposes declared there
   // with its kind (embedding: spec B §5.4; image_generation: image generation spec §5.5), aborted
@@ -580,26 +645,36 @@ export function createExtensionContext(
   const declaredModels = Object.freeze(
     structuredClone(perms.models ?? []).map((m) => Object.freeze(m)),
   );
+  /** The permission key of a declared model purpose (undefined: not declared, the broker refuses). */
+  const modelKey = (req: unknown): string | undefined => {
+    const purpose = (req as { purpose?: unknown } | null)?.purpose;
+    const declared = declaredModels.find((d) => d.purpose === purpose);
+    return declared ? `permissions.models:${declared.purpose} (${declared.kind})` : undefined;
+  };
   const modelsApi: ExtensionModels | undefined =
     declaredModels.length > 0
       ? {
           embed: async (req) => {
             if (!deps.models) throw new Error(`plugin ${name}: ctx.models is not available`);
+            const key = modelKey(req);
+            if (key !== undefined) await revoked(key);
             return deps.models.embeddings.embed(
               name,
               declaredModels,
               req,
-              lifecycle.signal,
+              key === undefined ? lifecycle.signal : leaseSignal(key),
               deps.hooks,
             );
           },
           generateImage: async (req) => {
             if (!deps.models) throw new Error(`plugin ${name}: ctx.models is not available`);
+            const key = modelKey(req);
+            if (key !== undefined) await revoked(key);
             return deps.models.images.generateForExtension(
               name,
               declaredModels,
               req,
-              lifecycle.signal,
+              key === undefined ? lifecycle.signal : leaseSignal(key),
               deps.hooks,
             );
           },
@@ -620,6 +695,8 @@ export function createExtensionContext(
             if (typeof orgId !== "string" || orgId === "" || typeof purpose !== "string") {
               throw new ApiError("validation_failed", "describe needs orgId and purpose strings");
             }
+            const key = modelKey(req);
+            if (key !== undefined) await revoked(key);
             const target = { orgId, purpose };
             return withOrgScope(orgId, () =>
               kind === "image_generation"
@@ -636,11 +713,13 @@ export function createExtensionContext(
   const dialInApi: DialInChannel | undefined = perms.dialIn
     ? (() => {
         const access = deps.dialIn;
+        const dialInKey = `${DIAL_IN_KEY_PREFIX}${perms.dialIn?.protocol}`;
         const inServedOrg = async <T>(
           deviceId: string,
           run: (dialIn: NonNullable<typeof access>) => Promise<T>,
         ): Promise<T> => {
           if (!access) throw new Error(`plugin ${name}: ctx.dialIn is not available`);
+          await revoked(dialInKey);
           const orgId =
             typeof deviceId === "string" ? await access.servedOrg(name, deviceId) : undefined;
           if (orgId === undefined) {
@@ -657,8 +736,8 @@ export function createExtensionContext(
           request: (deviceId, frame, opts) =>
             inServedOrg(deviceId, (dialIn) => {
               const signal = opts?.signal
-                ? AbortSignal.any([lifecycle.signal, opts.signal])
-                : lifecycle.signal;
+                ? AbortSignal.any([leaseSignal(dialInKey), opts.signal])
+                : leaseSignal(dialInKey);
               // Only the options an extension may pass, excluding the kernel's connection fences.
               return dialIn.request(deviceId, frame, {
                 timeoutMs: Number(opts?.timeoutMs),
@@ -678,13 +757,18 @@ export function createExtensionContext(
             inServedOrg(deviceId, async (dialIn) => {
               if (!(opts?.signal instanceof AbortSignal))
                 throw new TypeError(`plugin ${name}: ctx.dialIn.openStream needs opts.signal`);
-              const signal = AbortSignal.any([lifecycle.signal, opts.signal]);
+              // the stream closes when the instance stops or its dial-in permission is revoked
+              const held = leaseSignal(dialInKey);
+              const signal = AbortSignal.any([held, opts.signal]);
               const stream = await dialIn.openStream(deviceId, body, signal);
-              const onEnd = () => stream.close("extension stopped");
-              if (lifecycle.signal.aborted) onEnd();
+              const onEnd = () =>
+                stream.close(
+                  lifecycle.signal.aborted ? "extension stopped" : "extension permission revoked",
+                );
+              if (held.aborted) onEnd();
               else {
-                lifecycle.signal.addEventListener("abort", onEnd, { once: true });
-                void stream.closed.then(() => lifecycle.signal.removeEventListener("abort", onEnd));
+                held.addEventListener("abort", onEnd, { once: true });
+                void stream.closed.then(() => held.removeEventListener("abort", onEnd));
               }
               return stream;
             }),
@@ -770,25 +854,73 @@ export function createExtensionContext(
             );
           return b;
         };
+        // revocation: a call naming a service needs that service's key; the others need any of
+        // the services still granted (plan task 1.3e)
+        const serviceKeys = caller.services.map((svc) => `${DEVICE_ACCESS_KEY_PREFIX}${svc}`);
+        const service = (svc: unknown) => revoked(`${DEVICE_ACCESS_KEY_PREFIX}${String(svc)}`);
+        const host = (svc: unknown) => revoked(`${DEVICE_HOST_KEY_PREFIX}${String(svc)}`);
+        const anyService = () => revokedAll(serviceKeys, "permissions.deviceaccess");
+        const nameOf = (spec: unknown) => (spec as { name?: unknown } | null)?.name;
+        const serviceOf = (req: unknown) => (req as { service?: unknown } | null)?.service;
         return {
-          ensureService: async (call, spec) => backend().ensureService(caller, call, spec),
-          request: async (call, req) => backend().request(caller, call, req),
-          reportBlockedHosts: (call, hosts, opts) =>
-            backend().reportBlockedHosts(caller, call, hosts, opts),
-          streamTicket: async (scope) => backend().streamTicket(caller, scope),
-          addNetworkHosts: async (scope) => backend().addNetworkHosts(caller, scope),
-          answerHandoff: async (scope) => backend().answerHandoff(caller, scope),
-          grantLoopbackPort: async (scope) => backend().grantLoopbackPort(caller, scope),
+          ensureService: async (call, spec) => {
+            await service(nameOf(spec));
+            return backend().ensureService(caller, call, spec);
+          },
+          request: async (call, req) => {
+            await service(serviceOf(req));
+            return backend().request(caller, call, req);
+          },
+          reportBlockedHosts: async (call, hosts, opts) => {
+            await anyService();
+            return backend().reportBlockedHosts(caller, call, hosts, opts);
+          },
+          streamTicket: async (scope) => {
+            await anyService();
+            return backend().streamTicket(caller, scope);
+          },
+          addNetworkHosts: async (scope) => {
+            await anyService();
+            return backend().addNetworkHosts(caller, scope);
+          },
+          answerHandoff: async (scope) => {
+            await anyService();
+            return backend().answerHandoff(caller, scope);
+          },
+          grantLoopbackPort: async (scope) => {
+            await revoked(DEVICE_LOOPBACK_PORTS_KEY);
+            return backend().grantLoopbackPort(caller, scope);
+          },
+          // withdrawing a grant stays possible after the permission is revoked
           revokeLoopbackPort: async (scope) => backend().revokeLoopbackPort(caller, scope),
-          loopbackPorts: async (scope) => backend().loopbackPorts(caller, scope),
-          requestSiteAccess: (call, ask) => backend().requestSiteAccess(caller, call, ask),
-          siteGrants: async (scope) => backend().siteGrants(caller, scope),
+          loopbackPorts: async (scope) => {
+            await revoked(DEVICE_LOOPBACK_PORTS_KEY);
+            return backend().loopbackPorts(caller, scope);
+          },
+          requestSiteAccess: async (call, ask) => {
+            await revoked(DEVICE_SITE_ACCESS_KEY);
+            return backend().requestSiteAccess(caller, call, ask);
+          },
+          siteGrants: async (scope) => {
+            await revoked(DEVICE_SITE_ACCESS_KEY);
+            return backend().siteGrants(caller, scope);
+          },
           revokeSiteGrant: async (scope) => backend().revokeSiteGrant(caller, scope),
           // host services: the approved manifest's hostServices, on the person's own machine
-          ensureHostService: async (at, spec) => backend().ensureHostService(caller, at, spec),
-          hostRequest: async (at, req) => backend().hostRequest(caller, at, req),
+          ensureHostService: async (at, spec) => {
+            await host(nameOf(spec));
+            return backend().ensureHostService(caller, at, spec);
+          },
+          hostRequest: async (at, req) => {
+            await host(serviceOf(req));
+            return backend().hostRequest(caller, at, req);
+          },
+          // stopping stays possible after the permission is revoked
           stopHostService: async (at, service) => backend().stopHostService(caller, at, service),
-          personalDevices: async (args) => backend().personalDevices(caller, args),
+          personalDevices: async (args) => {
+            await anyService();
+            return backend().personalDevices(caller, args);
+          },
           // during setup only, for a host service of the approved manifest: the deliveries
           // (ServiceEvents, worker role) call it on whichever replica takes the job
           onServiceEvent: (service, handler) => {
@@ -860,6 +992,7 @@ export function createExtensionContext(
     return { status: "staged", idempotencyKey: key };
   };
   const addOutbox = (async (effect: ExtensionOutboxEffect, options: DurableEffectOptions) => {
+    await revoked("permissions.outbox");
     const snapshot = structuredClone(effect);
     if (!snapshot?.orgId || typeof snapshot.orgId !== "string") {
       throw new Error("An extension outbox effect requires an org id");
@@ -885,6 +1018,7 @@ export function createExtensionContext(
             const snap = snapshotTriggerEvent(event);
             if (typeof snap.orgId !== "string" || snap.orgId === "")
               throw new TriggerError("invalid_event", "invalid event: missing_org_id");
+            await revoked(`${TRIGGERS_KEY_PREFIX}${String(snap.type)}`);
             return durable(snap.orgId, { kind: "trigger", data: snap }, options);
           }) as TriggersCtx["emit"],
           // a handle bound to this extension and the call's run, in the call's org (the service
@@ -892,6 +1026,10 @@ export function createExtensionContext(
           causeOf: async (call) => {
             const b = deps.triggers?.();
             if (!b) throw new Error("Trigger events are not available in this process.");
+            await revokedAll(
+              (perms.triggers?.emit ?? []).map((type) => `${TRIGGERS_KEY_PREFIX}${type}`),
+              "permissions.triggers",
+            );
             const orgId: unknown =
               typeof call === "object" && call !== null ? (call as { orgId?: unknown }).orgId : "";
             if (typeof orgId !== "string" || orgId === "")
@@ -911,6 +1049,7 @@ export function createExtensionContext(
   const inboxApi: InboxCtx | undefined = perms.inbox
     ? ({
         post: (async (p: InboxPost, options?: DurableEffectOptions) => {
+          await revoked(INBOX_KEY);
           let snap: InboxPost;
           try {
             snap = structuredClone(p);
@@ -929,6 +1068,7 @@ export function createExtensionContext(
         resolve: async (args) => {
           const b = deps.inbox?.();
           if (!b) throw new Error("The inbox is not available in this process.");
+          await revoked(INBOX_KEY);
           const orgId = (args as { orgId?: unknown } | null)?.orgId;
           const itemId = (args as { itemId?: unknown } | null)?.itemId;
           if (typeof orgId !== "string" || orgId === "" || typeof itemId !== "string")
@@ -954,6 +1094,7 @@ export function createExtensionContext(
   const agentsApi: AgentsCtx | undefined = perms.agents
     ? ({
         usableBy: async (args) => {
+          await revoked(AGENTS_KEY);
           const a = readArgs(args);
           if (typeof a.accountId !== "string" || a.accountId === "")
             throw new CtxReadError("invalid_args", "accountId is required");
@@ -977,6 +1118,7 @@ export function createExtensionContext(
       ? ({
           bySubject: async (args) => {
             if (!perms.conversations) deny("permissions.conversations");
+            await revoked(CONVERSATIONS_KEY);
             const a = readArgs(args);
             const s = a.subject as { kind?: unknown; id?: unknown } | null;
             if (
@@ -1030,6 +1172,7 @@ export function createExtensionContext(
   const peopleApi: PeopleCtx | undefined = perms.people
     ? ({
         get: async (args) => {
+          await revoked(PEOPLE_KEY);
           const a = readArgs(args);
           const ids = a.accountIds;
           if (!Array.isArray(ids))
@@ -1037,6 +1180,7 @@ export function createExtensionContext(
           return withOrgScope(a.orgId, () => readsBackend().peopleGet(name, a.orgId, [...ids]));
         },
         search: async (args) => {
+          await revoked(PEOPLE_KEY);
           const a = readArgs(args);
           return withOrgScope(a.orgId, () =>
             readsBackend().peopleSearch(
@@ -1107,19 +1251,88 @@ export function createExtensionContext(
     [...uiSlots].filter(([, s]) => s.id === "platform.page").map(([id]) => id),
   );
 
+  /**
+   * Withdraws the registrations of revoked registration keys (plan task 1.3e): new dispatch finds
+   * them gone. Their ledger entries stay (their dispose is then a no-op). A withdrawn policy hook
+   * leaves its mount expected by deployment state, so its calls fail closed.
+   */
+  const withdraw = (keys: readonly string[]): void => {
+    let changed = false;
+    const drop = <T>(list: T[], match: (item: T) => boolean) => {
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (match(list[i] as T)) {
+          list.splice(i, 1);
+          changed = true;
+        }
+      }
+    };
+    const remove = <K, V>(map: Map<K, V>, key: K) => {
+      if (map.delete(key)) changed = true;
+    };
+    for (const key of keys) {
+      const http = /^permissions\.http(?:\.[a-z]+)?:(\S+) (.+)$/.exec(key);
+      if (http) {
+        const [, method, path] = http;
+        const access = declaredRoutes.get(`${method} ${path}`);
+        const full =
+          access === "member" || access === "admin"
+            ? `/plugins/${name}/orgs/:orgId${path}`
+            : `/plugins/${name}${path}`;
+        drop(routes, (r) => r.method === method && r.path === full);
+      } else if (key.startsWith("permissions.tools:")) {
+        const tool = key.slice("permissions.tools:".length);
+        drop(registeredTools, (t) => t.spec.name === tool);
+      } else if (key.startsWith(POLICY_HOOK_KEY_PREFIX)) {
+        const mount = key.slice(POLICY_HOOK_KEY_PREFIX.length);
+        drop(registeredHooks, (h) => h.mount === mount && h.mode === "policy");
+      } else if (key.startsWith("permissions.hooks:")) {
+        const mount = key.slice("permissions.hooks:".length);
+        drop(registeredHooks, (h) => h.mount === mount && h.mode !== "policy");
+      } else if (key.startsWith(UI_VIEW_KEY_PREFIX) || key.startsWith(UI_COMPONENT_KEY_PREFIX)) {
+        const id = key.slice(key.indexOf(":") + 1);
+        remove(uiReg.views, id);
+        remove(uiReg.actions, id);
+        remove(uiReg.queries, id);
+      } else if (key.startsWith("ui.query:")) {
+        remove(uiReg.queries, key.slice("ui.query:".length));
+      } else if (key.startsWith("ui.action:")) {
+        remove(uiReg.actions, key.slice("ui.action:".length));
+      } else if (key.startsWith(SETUP_CHECK_KEY_PREFIX)) {
+        remove(setupChecks, key.slice(SETUP_CHECK_KEY_PREFIX.length));
+      } else if (key.startsWith("provides:")) {
+        remove(provided, key.slice("provides:".length) as ExtensionPointRef);
+      } else if (key.startsWith(DEVICE_HOST_KEY_PREFIX)) {
+        remove(serviceEventHandlers, key.slice(DEVICE_HOST_KEY_PREFIX.length));
+      }
+    }
+    if (changed) {
+      deps.log.warn("extension registrations withdrawn: their permission was revoked", {
+        plugin: name,
+        keys: [...keys],
+      });
+      deps.registrationsChanged?.();
+    }
+  };
+  // Registrations made during setup are withdrawn at seal time if already revoked; later
+  // revocations withdraw as the lease sees them.
+  lease?.onRefused((keys) => {
+    if (toolsSealed) withdraw(keys);
+  });
+
   const ctx: Omit<KernelExtensionContext, GatedKey> = {
-    kv: createKv(deps.redis, name),
+    kv: leased(createKv(deps.redis, name), "permissions.kv"),
     lock: {
       // 取到的租约记账：实例撤销时释放仍持有的；插件自己 release 时销账
       async acquire(key, opts) {
-        const lease = await lock.acquire(key, opts);
-        if (!lease) return null;
-        const settle = ledger.add({ kind: "lease", key, dispose: () => lease.release() });
+        await revoked("permissions.lock");
+        const held = await lock.acquire(key, opts);
+        if (!held) return null;
+        const settle = ledger.add({ kind: "lease", key, dispose: () => held.release() });
         return {
-          renew: () => lease.renew(),
+          renew: () => held.renew(),
           async release() {
             settle();
-            await lease.release();
+            await held.release();
           },
         };
       },
@@ -1134,8 +1347,12 @@ export function createExtensionContext(
           },
         },
     bus: {
-      publish: bus.publish,
+      async publish(topic, payload) {
+        await revoked("permissions.bus");
+        return bus.publish(topic, payload);
+      },
       async subscribe(topic, handler) {
+        await revoked("permissions.bus");
         const closedError = () =>
           new Error(`plugin ${name}: ctx is closed; bus.subscribe is not allowed after close`);
         if (closing || ledger.sealed) throw closedError();
@@ -1161,7 +1378,10 @@ export function createExtensionContext(
           dispose: () => queue.stopWorker(qname, drainDeadline),
         });
       },
-      add: queue.add,
+      add: (async (...args: Parameters<typeof queue.add>) => {
+        await revoked("permissions.queue");
+        return queue.add(...args);
+      }) as typeof queue.add,
     },
     db: guardDb(
       (identity.db ?? deps.db).withSchema(pluginSchemaName(name)),
@@ -1447,11 +1667,13 @@ export function createExtensionContext(
     sealTools() {
       toolsSealed = true;
       uiReg.seal();
+      if (lease) withdraw(lease.refusedKeys());
     },
     /** 幂等：重复 / 并发调用共享同一次关闭。 */
     close() {
       closing ??= (async () => {
         if (!lifecycle.signal.aborted) lifecycle.abort();
+        lease?.close();
         await ledger.disposeAll((r, err) =>
           deps.log.warn("plugin registration dispose failed", {
             plugin: name,

@@ -34,6 +34,7 @@ import { PluginIcons } from "./plugin-icons.js";
 import { ExtensionPointDefaults } from "./point-defaults.js";
 import { ExtensionPointServingModule } from "./point-serving.js";
 import { ExtensionRegistryModule } from "./registry.js";
+import { ExtensionRevocations } from "./revocation.js";
 import { SingleProviderGuard } from "./single-provider.js";
 import { ReplicaStatusStore } from "./sources.js";
 import { ExtensionStateModule } from "./state.module.js";
@@ -86,6 +87,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ExtensionEffects,
     ExtensionEffectKeys,
     ExtensionLifecycle,
+    ExtensionRevocations,
     ExtensionAdmin,
     ExtensionAdminOps,
     ExtensionDisplayNames,
@@ -109,6 +111,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ExtensionEffects,
     ExtensionEffectKeys,
     ExtensionLifecycle,
+    ExtensionRevocations,
     ExtensionAdmin,
     ExtensionAdminOps,
     ExtensionDisplayNames,

@@ -159,6 +159,12 @@ import {
 } from "./resolve.js";
 import { ExtensionRevisionApprovals } from "./revision-approvals.js";
 import {
+  leaseStateOf,
+  RevisionLeases,
+  readGrantSurfaceBySha256,
+  realmAfterRevocation,
+} from "./revocation-leases.js";
+import {
   type ExtensionLoadStatus,
   type ExtensionSource,
   type PendingReason,
@@ -761,6 +767,8 @@ export class ExtensionHost {
   private readonly isolatedAuthority = new WeakMap<ExtensionInstance, AbortController>();
   private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
   private readonly isolatedGrants: IsolatedInvocationGrants;
+  /** The permission leases of this replica's instances (revocation, plan task 1.3e). */
+  private readonly revisionLeases: RevisionLeases;
   /** This replica's view of the deployment grant epoch; polls only once an isolated grant was issued. */
   private readonly grantEpoch: GrantEpoch;
   private readonly epochReader: ReturnType<typeof grantEpochReader>;
@@ -964,15 +972,39 @@ export class ExtensionHost {
           .catch((err: unknown) =>
             this.log.warn("isolated extension grant revalidation failed", { err }),
           );
+        void this.revisionLeases
+          .epochChanged()
+          .catch((err: unknown) =>
+            this.log.warn("extension permission lease revalidation failed", { err }),
+          );
       },
-      onSettleDeadline: () => this.isolatedGrants.fenceStale(),
+      onSettleDeadline: () => {
+        this.isolatedGrants.fenceStale();
+        this.revisionLeases.fenceStale();
+      },
       onExpired: () => {
         this.log.warn("isolated extension grants fenced: the grant epoch could not be read");
         this.isolatedGrants.fenceAll();
+        this.revisionLeases.fenceAll();
       },
       onFault: (err) => this.log.warn("reading the extension grant epoch failed", { err }),
     });
     this.isolatedGrants = new IsolatedInvocationGrants(this.grantEpoch, capacity.grantCacheEntries);
+    const grantReads = kernelDb(kdb.pool);
+    this.revisionLeases = new RevisionLeases({
+      epochs: this.grantEpoch,
+      read: async (sha256) => leaseStateOf(await readGrantSurfaceBySha256(grantReads, sha256)),
+      onFullAccessRevoked: (plugin) => {
+        this.log.warn("extension full access revoked: unloading its in-process generation", {
+          plugin,
+        });
+        void this.converge().catch((err: unknown) =>
+          this.log.error("converging after a full-access revocation failed", { plugin, err }),
+        );
+      },
+      onFault: (plugin, err) =>
+        this.log.warn("reading an extension's revision grant failed", { plugin, err }),
+    });
     this.deps = {
       db: kdb.pool,
       dbUrl: c.db.url,
@@ -1039,6 +1071,8 @@ export class ExtensionHost {
         }
       },
       locks,
+      leases: this.revisionLeases,
+      registrationsChanged: () => this.registry.registrationsChanged(),
       runWorkers: c.roles.includes("worker"),
       log,
     };
@@ -1409,10 +1443,25 @@ export class ExtensionHost {
     verifyBytes: boolean,
   ): Promise<ExtensionTier> {
     const fixtures = this.options[KERNEL_FIXTURE_TRUST];
-    if (fixtures === true || fixtures?.installDigests.includes(revision.sha256)) {
-      return Promise.resolve("trusted");
-    }
-    return loader.tier?.(revision, verifyBytes) ?? Promise.resolve("isolated");
+    const tier =
+      fixtures === true || fixtures?.installDigests.includes(revision.sha256)
+        ? Promise.resolve<ExtensionTier>("trusted")
+        : (loader.tier?.(revision, verifyBytes) ?? Promise.resolve<ExtensionTier>("isolated"));
+    return tier.then((t) => (t === "trusted" ? this.afterFullAccessRevocation(revision) : t));
+  }
+
+  /**
+   * A trusted (in-process) revision whose grant no longer serves server full access (plan task
+   * 1.3e): it runs isolated when the remaining grant fits the sandbox, and otherwise waits for a
+   * new review (the throw becomes the revision's admission refusal).
+   */
+  private async afterFullAccessRevocation(revision: DesiredExtension): Promise<ExtensionTier> {
+    const grant = await readGrantSurfaceBySha256(kernelDb(this.deps.db), revision.sha256);
+    if (!grant || !leaseStateOf(grant).realmsRevoked.includes("server")) return "trusted";
+    if (realmAfterRevocation(grant, "server") === "isolated") return "isolated";
+    throw new Error(
+      "Full access for the server realm was revoked and the remaining grant still needs it; the revision waits for a new review",
+    );
   }
 
   /**
@@ -2404,6 +2453,14 @@ export class ExtensionHost {
     }
   }
 
+  /**
+   * A committed grant revocation (the local fence after the commit, or a sibling's hint): this
+   * replica's leases of the plugin revalidate now (plan task 1.3e).
+   */
+  fenceRevocation(plugin: string): Promise<void> {
+    return this.revisionLeases.fence(plugin);
+  }
+
   refreshIsolatedOrgIntent(orgId?: string): Promise<void> {
     return this.isolatedGrants.refreshOrgIntent(orgId);
   }
@@ -2762,6 +2819,7 @@ export class ExtensionHost {
         configHash: spec.configHash,
         permissions: spec.permissions,
         extensionDb,
+        inProcess: !spec.isolated,
         onCtx: (c) => {
           if (c) ctx = c;
           if (c || this.settingUp === ctx) this.settingUp = c;
