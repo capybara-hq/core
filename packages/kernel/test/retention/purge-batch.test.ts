@@ -156,21 +156,6 @@ it("keeps detail while the usage delivery is owed by Postgres or queued in Redis
   expect(await batch()).toBe("done");
 });
 
-it("uses the existing parent key when there is no event ownership column", async () => {
-  const rollback = new Error("restore the expanded fixture");
-  await expect(
-    db.transaction().execute(async (tx) => {
-      await sql`ALTER TABLE capybara.conversation_events DROP COLUMN org_id CASCADE`.execute(tx);
-      await sql`INSERT INTO capybara.conversation_events (conversation_id,seq,type,payload)
-      VALUES (${target.conversationId},1,'user_message','{}')`.execute(tx);
-      const prepared = await prepareConversationBatch(tx, target, reports);
-      expect(await purgeConversationBatch(tx, target, prepared)).toBe("more");
-      expect(await purgeConversationBatch(tx, target, undefined)).toBe("done");
-      throw rollback;
-    }),
-  ).rejects.toBe(rollback);
-});
-
 it("removes grants before their approval and waits for existing attachment cleanup", async () => {
   await sql`INSERT INTO capybara.runs (id,conversation_id,agent_version,trigger_account_id,status)
     VALUES ('owner-run',${target.conversationId},1,'owner','completed')`.execute(raw);
@@ -210,7 +195,7 @@ it("removes grants before their approval and waits for existing attachment clean
   expect(await db.selectFrom("approvals").select("id").execute()).toEqual([]);
 });
 
-it("removes event detail under an enforced tenant policy after ownership backfill", async () => {
+it("removes event detail under an enforced tenant policy", async () => {
   const rollback = new Error("restore the enforcement fixture");
   await expect(
     db.transaction().execute(async (tx) => {

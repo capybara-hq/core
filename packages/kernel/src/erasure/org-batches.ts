@@ -85,15 +85,9 @@ const globalChecks: OrgRule[] = [
         AND data->'payload'->>'orgId' = (SELECT id FROM subject))
     )`,
   },
-  {
-    table: "conversation_events",
-    order: "conversation_id, seq",
-    predicate:
-      "org_id IS NULL AND conversation_id IN (SELECT id FROM capybara.conversations WHERE org_id = (SELECT id FROM subject))",
-  },
 ];
 function globalBlocker(db: KernelSchemaDb, orgId: string) {
-  // org-filter: deployment-wide read checks FK survivors, detached jobs and legacy event ownership
+  // org-filter: deployment-wide read checks FK survivors and detached jobs
   return asPlatform("check org erasure dependencies", () =>
     firstRemaining(db, orgId, globalChecks),
   );

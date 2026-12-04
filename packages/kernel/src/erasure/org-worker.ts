@@ -208,23 +208,6 @@ export class OrgErasure {
   }
 
   private async roots(work: ErasureRow, orgId: string, deletedAt: Date) {
-    // org-filter: deployment-wide visibility for rows predating conversation event ownership.
-    const legacy = await asPlatform(
-      "verify org conversation ownership backfill before purging",
-      () =>
-        this.db
-          .selectFrom("conversation_events as e")
-          .innerJoin("conversations as c", "c.id", "e.conversation_id")
-          .select("e.seq")
-          .where("c.org_id", "=", orgId)
-          .where("e.org_id", "is", null)
-          .limit(1)
-          .executeTakeFirst(),
-    );
-    if (legacy) {
-      await this.defer(work, "event-ownership-backfill");
-      return;
-    }
     const root = await this.db
       .selectFrom("conversations")
       .select(["id", "account_id"])

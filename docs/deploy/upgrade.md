@@ -2,8 +2,7 @@
 
 Read the release notes of every version between yours and the target first. While Capybara is on
 0.x, the plugin SDK and the HTTP API may change in breaking ways, and the release notes say how to
-migrate. Follow the [pre-release cleanup notes](../releases/pre-release-cleanup.md) when
-upgrading a 0.1.0 release candidate through the history and schema cutover.
+migrate.
 
 ## How an upgrade runs
 
@@ -25,108 +24,6 @@ are replaced. Follow the release notes when a version requires a maintenance win
 Extension upgrades need no restart and are separate from kernel upgrades. Install the new version from
 the admin console or with `capybara extensions install`. See
 [.agents/skills/writing-extensions](../../.agents/skills/writing-extensions/SKILL.md).
-
-### Conversation event backfill before 0219
-
-If migration `0219_event_org_constraint_check.sql` is pending and your database has conversation
-events without an organization, upgrade to **0.1.0-rc.159** first. This also applies to a database
-with events that has yet to apply 0215. Fresh databases and databases that finished the backfill
-can proceed directly.
-
-1. Run the rc.159 migration and bootstrap, then roll onto rc.159. Drain the replicas that were
-   running before 0215.
-2. Keep at least one rc.159 worker running so `EventOrgBackfillJob` can complete its batches.
-3. From a PostgreSQL session that can see all conversation events, verify this returns zero.
-
-   ```sql
-   SELECT count(*) FROM capybara.conversation_events WHERE org_id IS NULL;
-   ```
-
-Run the target release's migration only after the count is zero. `capybara migrate` checks before
-applying pending files. Migration 0219 also refuses remaining NULL rows.
-
-### Organization extension switches
-
-An upgrade that applies `0228_extension_org_switches.sql` and
-`0229_catalog_dependency_edges.sql` requires a maintenance window.
-Pull the new images, stop the API, worker and gateway and any other kernel writers, and
-take a full PostgreSQL dump using the [RLS backup instructions](README.md#upgrade-to-migration-0226).
-With all old roles stopped, run migration and bootstrap using the new image, then start the new
-roles together. Keep the existing PostgreSQL database,
-Redis and object storage. The migration copies eligible extension switches into the component
-switch table. Migration also backfills the resolved dependency edges before startup. The new
-roles use these records immediately. The unused legacy column remains until the contract
-migration.
-
-Split-role deployments keep `db.rls=enforce`, `CAPYBARA_DB__URL` on `capybara_runtime`, and
-the existing `cap_ext_*` extension logins. Set `CAPYBARA_DB__MIGRATION_URL` to the
-`capybara_owner` connection for `capybara migrate`. The command applies the kernel migrations
-and backfills the dependency projection before returning. Follow the
-[split-role deployment instructions](README.md#row-level-security-dbrls) for bootstrap and startup.
-Single-login deployments with `db.rls=off` use their existing login for these commands.
-
-For rollback, stop the new roles and other writers, restore the pre-upgrade dump, and
-start the previous images. The retained column contains the pre-upgrade snapshot and
-does not track changes after the upgrade.
-
-### Plugin effect delivery
-
-`0231_plugin_effect_work.sql` requires the same maintenance window and database identities as
-the organization extension switch migration. Pull the new images and stop all kernel roles and
-other writers. Before starting `init`, take a full PostgreSQL dump. Follow the
-[RLS backup and restore instructions](README.md#upgrade-to-migration-0226) for
-`pg_dump --enable-row-security` or a backup role with `BYPASSRLS`, and verify that the dump
-includes all rows.
-
-For Compose, run the first command before taking the dump, then run the last two commands in
-order. Wait for `init` to succeed before starting the services.
-
-```sh
-docker compose stop api worker gateway
-# Take the full PostgreSQL dump here.
-docker compose up --no-deps --force-recreate --exit-code-from init init
-docker compose up -d
-```
-
-For a direct deployment, run `capybara migrate` and `capybara bootstrap` with the new image
-while the old roles are stopped, then start the new roles together. Split-role deployments use
-`capybara_owner` for migration and retain `capybara_runtime`, `cap_ext_*` and
-`db.rls=enforce` for serving. Single-login deployments use their existing login.
-
-The migration consolidates install ownership and records the latest setup failure.
-It re-owes affected pairs from PostgreSQL intent and ownership, including work
-previously sent to the old Redis queue, and removes the old queue's outbox entries, including dead ones.
-Keep the existing Redis service and object storage. The new worker consumes the
-plugin effect queue. For rollback, stop the new roles, restore the pre-upgrade
-database dump, and start the previous images.
-
-### Plugin schema contract
-
-Upgrade to rc.166 before rolling out rc.167. The [plugin effect delivery](#plugin-effect-delivery)
-maintenance window applies to 0231. It converts failure records and retains the old snapshots for
-one release. Migration `0232_contract_plugin_effect_schema.sql` in rc.167 drops the legacy
-`extension_org_configs.enabled` column and `plugin_scope_sync_failures` table. Current switches,
-org overrides, credentials, effect ownership and jobs in the new queue carry forward.
-
-From rc.166, use the [normal rolling upgrade](#how-an-upgrade-runs) without a maintenance window.
-Pull the new images, run the new image's `init` or `capybara migrate` and `capybara bootstrap`,
-then roll the serving roles. The drops are catalog changes and take brief locks. The migration
-waits at most five seconds to acquire a lock. While rc.166 and rc.167 coexist, erasure work on
-rc.166 pauses with `schema-drift` until those replicas are replaced. The current replicas resume
-the work through the normal erasure queue.
-
-Split-role deployments set `CAPYBARA_DB__MIGRATION_URL` to `capybara_owner` for init or migration.
-Keep `CAPYBARA_DB__URL` on `capybara_runtime`, `db.rls=enforce`, and the existing `cap_ext_*`
-logins for serving. Single-login deployments with `db.rls=off` use their existing login for
-migration, bootstrap and serving. Keep the existing PostgreSQL, Redis and object storage.
-
-If you skip rc.166, follow the earlier 0228 and 0231 maintenance-window instructions. With writers
-stopped and the full PostgreSQL dump taken, init can apply the migrations in order in one run.
-0232 discards snapshots older than 0231 because their failure state was already converted. The
-guard aborts if there are failure writes at or after 0231, legacy switch writes at or after 0228,
-old outbox rows (including dead ones), or retired extension ownership rows. If a guard fires,
-preserve the records, stop the old writer and reconcile the affected intent or effects before
-retrying.
 
 ### Extension admission
 
