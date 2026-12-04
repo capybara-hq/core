@@ -122,24 +122,14 @@ const NAV: readonly {
     section: "more",
     desktopOnly: true,
   },
-  // Plugins (what the platform offers this org): members browse and ask, org admins switch them
+  // Plugins: the org admin's one management surface for plugins and their extensions (org
+  // usability spec); members ask where they use a capability, never here
   {
     id: "plugins",
     key: "plugins",
     href: "/plugins",
-    audience: "member",
+    audience: "admin",
     icon: "catalog",
-    section: "more",
-    desktopOnly: true,
-  },
-  // Extensions: members see their state (the kernel's org.extensions.read projection), org admins
-  // also switch and configure them (org.extensions.manage)
-  {
-    id: "extensions",
-    key: "extensions",
-    href: "/extensions",
-    audience: "member",
-    icon: "extension",
     section: "more",
     desktopOnly: true,
   },
@@ -229,7 +219,6 @@ export function activeNavOf(pathname: string): string {
   if (under(pathname, "/evals") || under(pathname, "/trajectories")) return "evals";
   if (under(pathname, "/admin")) return "admin";
   if (under(pathname, "/plugins")) return "plugins";
-  if (under(pathname, "/extensions")) return "extensions";
   if (under(pathname, "/devices")) return "devices";
   if (under(pathname, "/automations")) return "automations";
   if (under(pathname, "/files")) return "files";

@@ -85,15 +85,7 @@ export const NAV_FIXTURE: FixtureNavItem[] = [
     label: "插件",
     href: "/plugins",
     icon: "catalog",
-    audience: "member",
-    place: "more",
-  },
-  {
-    id: "extensions",
-    label: "扩展",
-    href: "/extensions",
-    icon: "extension",
-    audience: "member",
+    audience: "admin",
     place: "more",
   },
   {

@@ -54,7 +54,11 @@ export const PAGE_ROUTES = [
   "pages/org-tokens",
   "pages/org-automations",
   "pages/org-audit",
-  "pages/org-extensions",
+  "pages/org-plugins",
+  // the Plugins surface's detail: Overview, the Extension tab, a deployment extension's page
+  "pages/org-plugin",
+  "pages/org-plugin-extension",
+  "pages/org-deployment-extension",
   "pages/org-trajectories",
   "pages/org-evals",
   "pages/org-eval-set",

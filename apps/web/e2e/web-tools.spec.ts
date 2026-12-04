@@ -9,6 +9,7 @@ import {
   startChat,
   zh,
 } from "./support/chat";
+import { openExtensionTab } from "./support/nav";
 import { selectOption } from "./support/select";
 import { signIn } from "./support/sign-in";
 
@@ -23,30 +24,21 @@ import { signIn } from "./support/sign-in";
 const pd = zh.extensions.pointDefaults;
 
 /**
- * Sets the org token of a fake web provider and switches it on: on the org 扩展 page its row opens a
- * Sheet with the overridable fields; saving the token gives the org its own copy; with the Sheet
- * closed, the row's switch turns it on.
+ * Sets the org token of a fake web provider and switches it on, on its Extension tab of the Plugins
+ * surface: saving the token in the organization configuration gives the org its own copy, then the
+ * extension's switch turns it on.
  */
 async function enableWebProvider(page: Page, plugin: string) {
-  const row = page
-    .getByRole("row")
-    .filter({ hasText: plugin })
-    .filter({
-      has: page.getByRole("switch", {
-        name: zh.extensions.enableLabel.replace("{plugin}", plugin),
-        exact: true,
-      }),
-    });
-  await row.click();
-  const sheet = page.getByRole("dialog", { name: plugin, exact: true });
-  await sheet.getByLabel(/^token/).fill(`${plugin}-token`);
-  await sheet.getByRole("button", { name: zh.extensions.overrides.saveLabel }).click();
-  await expect(sheet.getByText(zh.extensions.overrides.ownConfig)).toBeVisible();
-  // the Sheet covers the list: close it before using the row's switch
-  await page.keyboard.press("Escape");
-  await expect(sheet).toBeHidden();
-  const enable = row.getByRole("switch", {
-    name: zh.extensions.enableLabel.replace("{plugin}", plugin),
+  await openExtensionTab(page, plugin);
+  const config = page.getByRole("region", {
+    name: zh.plugins.extensionTab.config.title,
+    exact: true,
+  });
+  await config.getByLabel(/^token/).fill(`${plugin}-token`);
+  await config.getByRole("button", { name: zh.extensions.overrides.saveLabel }).click();
+  await expect(config.getByText(zh.extensions.overrides.ownConfig)).toBeVisible();
+  const enable = page.getByRole("switch", {
+    name: zh.plugins.extensionTab.status.switchLabel.replace("{name}", plugin),
     exact: true,
   });
   await expect(enable).toBeEnabled();
@@ -59,11 +51,12 @@ test("web tools: two providers → default provider per point → WebFetch in th
 }) => {
   await signIn(page);
 
-  // 1. Enable both fake web providers (each configured with a token)
-  await page.goto("/extensions");
-  await expect(page.locator('[data-template="ListPage"]')).toBeVisible();
+  // 1. Enable both fake web providers (each configured with a token), then the default
+  //    providers on the Plugins list
   await enableWebProvider(page, "fake-web");
   await enableWebProvider(page, "fake-web-2");
+  await page.goto("/plugins");
+  await expect(page.locator('[data-template="ListPage"]')).toBeVisible();
 
   // 2. Default providers: two candidates per point and none stored → "not selected"; pick one
   const defaults = page.getByRole("region", { name: pd.title, exact: true });

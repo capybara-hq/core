@@ -9,10 +9,9 @@ const concrete = (pattern: string) =>
   pattern.replace(/\[\.\.\.(\w+)\]/g, "x/y").replace(/\[(\w+)\]/g, "x");
 
 describe("desktopOnly routes", () => {
-  it("pins the seven prefixes", () => {
+  it("pins the six prefixes", () => {
     expect([...DESKTOP_ONLY_PREFIXES]).toEqual([
       "/plugins",
-      "/extensions",
       "/channels",
       "/settings",
       "/evals",
@@ -54,7 +53,7 @@ describe("desktopOnly routes", () => {
   it.each([
     "/plugins",
     "/plugins/x/enable",
-    "/extensions",
+    "/plugins/extensions/web-search",
     "/channels/new",
     "/settings/members",
     "/settings/organization",

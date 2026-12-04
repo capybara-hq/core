@@ -1,26 +1,39 @@
 "use client";
 
 import {
+  CellTitle,
+  type Column,
+  DataTable,
+  initialOf,
   ListPage,
   type MenuItem,
   ObjectCard,
   Stack,
+  Switch,
   Text,
+  TextLink,
   versionLabel,
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useState } from "react";
-import { useCatalogErrorLines, useOwnerLabel } from "../../../components/CatalogParts";
+import { useEffect, useState } from "react";
+import { useCatalogErrorLines } from "../../../components/CatalogParts";
 import { ErrorFrame } from "../../../components/ErrorFrame";
+import { FilePreviewersSection } from "../../../components/FilePreviewersSection";
 import { NoAccess } from "../../../components/NoAccess";
 import { OrgPluginUploadDialog } from "../../../components/OrgPluginUploadDialog";
-import { cardActions, usePluginActions, usePluginState } from "../../../components/PluginSwitch";
 import { useComponentsLabel } from "../../../components/PluginsHead";
+import { PointDefaultsSection } from "../../../components/PointDefaultsSection";
+import { useExtensionAvailability } from "../../../components/plugins/ExtensionTab";
+import { PluginStatusText, usePluginStatus } from "../../../components/plugins/PluginStatus";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
+import {
+  type OrgExtensionRow,
+  useOrgExtensionActions,
+} from "../../../components/useOrgExtensionActions";
+import { useRouter } from "../../../i18n/navigation";
 import { issueLines } from "../../../lib/api";
 import {
-  descriptionOf,
   displayNameOf,
   entryDeprecated,
   groupMarketplaceEntries,
@@ -30,8 +43,16 @@ import {
   ownedBy,
   requestMarketplaceEntry,
 } from "../../../lib/catalog";
-import { canUpdateOrg } from "../../../lib/org-settings";
+import { matchesSearch } from "../../../lib/extension-capabilities";
+import { listedInOrg, type OrgExtension } from "../../../lib/extensions";
+import { useHashItem } from "../../../lib/hash-item";
+import {
+  canonicalItemOf,
+  deploymentExtensionHref,
+  extensionHref,
+} from "../../../lib/plugin-surface";
 import { orgCatalogQuery, orgMarketplaceEntriesQuery } from "../../../lib/query/catalog";
+import { orgExtensionsQuery } from "../../../lib/query/channels";
 import { retryOnMountOf } from "../../../lib/query/client";
 import { useAppMutation } from "../../../lib/query/mutation";
 import { usePageQuery } from "../../../lib/query/page-query";
@@ -41,20 +62,24 @@ import { useErrorMessage } from "../../../lib/use-error-message";
 import NotFound from "../not-found";
 
 /**
- * `/plugins`: the org's 插件 page (spec §9; members up, read-only for members). The plugins the
- * platform offers this org, as object rows: name, chips (内置, Claude Code), components, scope,
- * the state in the org (已启用 / 未启用 / 需要配置 / 已启用 · 平台统一 / 未开放，可申请 / 已申请，
- * 等待处理) and the actions of {@link usePluginActions}. Org admins also get the 市场 tab (spec
- * §5.1): the marketplaces' entries, read-only, with 申请安装; it is left out while the entries
- * cannot be read (the deployment turned `orgMarketplaceBrowse` off: a 404), and the head's
- * 上传插件包 (a `.tgz` plugin package, or a skill `.zip`; see OrgPluginUploadDialog). The org's own
- * uploads carry 本组织上传; one waiting for the super admin reads 等待超级管理员确认 (a pending new
- * version: 新版本 x 等待超级管理员确认) and org admins can 撤回 it. From the query cache
- * (the layout prefetched the catalog, and for org admins the extensions and the entries, on a
- * first load).
+ * `/plugins`: the org admin's one Plugins surface (org usability spec "One Plugins management
+ * surface"; members and guests get the no-access state, and the route table prefetches nothing for
+ * them). A record list (ListPage + DataTable) of the plugins the platform offers this org: Package
+ * (icon, name, what it brings), Availability (built in, all organizations, the organization's
+ * choice, this organization's upload) and Status (a builtin row's disabled switch, "Built in · locked on";
+ * Enabled / Off; Setup failed links to the detail with the error; a pending request). A row opens
+ * the plugin's detail, where Overview owns the plugin's switch and the Extension tab the
+ * extension's. Under it, Deployment extensions: the extensions without a single canonical plugin
+ * (declared in the deployment's config, or shipped by several plugins), each opening its own page
+ * (`/plugins/extensions/<name>`); then the org's default providers, its file previewers and a
+ * pointer to the arrangement of extension UI (Org settings → Appearance). The head keeps Upload and the
+ * Marketplace tab (spec §5.1; left out while the deployment keeps the entries from orgs). An old link to
+ * an extension (`#plugin=<name>`, the retired `/extensions` page's Sheet, which redirects here)
+ * goes on to that extension's tab. From the query cache (the layout prefetched the catalog, the
+ * extensions and the entries on a first load).
  */
 export default function PluginsView({ staging }: { staging: string | null }) {
-  const ws = useWorkspace({ min: "member", setup: "step" });
+  const ws = useWorkspace({ min: "admin", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return <Plugins orgId={ws.orgId} me={ws.me} staging={staging} />;
@@ -64,36 +89,25 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("plugins");
-  const tc = useTranslations("catalog");
-  const locale = useLocale();
-  const admin = canUpdateOrg(me);
-  const stateOf = usePluginState();
-  const componentsLabel = useComponentsLabel();
-  const ownerLabel = useOwnerLabel(orgId);
   const [tab, setTab] = useState<"plugins" | "market">("plugins");
-  const [uploading, setUploading] = useState(staging !== null && canUpdateOrg(me));
+  const [search, setSearch] = useState("");
+  const [uploading, setUploading] = useState(staging !== null);
   const list = usePageQuery(orgCatalogQuery(orgId));
+  const eq = orgExtensionsQuery(orgId);
+  const extensions = useQuery({ ...eq, retryOnMount: retryOnMountOf(eq.queryKey) });
+  useExtensionHashRedirect(extensions.data?.extensions);
   const [source, setSource] = useState("");
-  // Org admins: the entries (the Marketplace tab). The unfiltered read gives the count and the source
-  // options; the grid reads the chosen source.
+  // The entries (the Marketplace tab). The unfiltered read gives the count and the source options;
+  // the grid reads the chosen source.
   const mq = orgMarketplaceEntriesQuery(orgId, "", "");
-  const market = useQuery({
-    ...mq,
-    enabled: admin,
-    retry: false,
-    retryOnMount: retryOnMountOf(mq.queryKey),
-  });
+  const market = useQuery({ ...mq, retry: false, retryOnMount: retryOnMountOf(mq.queryKey) });
   // The sources the entries come from, by name; the filter shows with two or more. A chosen
   // source that is no longer among them reads as all.
   const sources = market.data === undefined ? [] : sourcesOf(market.data.items);
   const chosen = sources.length > 1 && sources.some((o) => o.id === source) ? source : "";
   const fq = orgMarketplaceEntriesQuery(orgId, chosen, "");
-  const filtered = useQuery({
-    ...fq,
-    enabled: admin && chosen !== "",
-    retry: false,
-  });
-  const { actionsOf, dialog, error } = usePluginActions({ orgId, admin });
+  const filtered = useQuery({ ...fq, enabled: chosen !== "", retry: false });
+  const columns = useColumnHeaders();
   if (list.kind === "notFound") return <NotFound />;
   if (list.kind === "error") return <ErrorFrame reset={list.retry} />;
   const items = list.kind === "ready" ? list.data.items : [];
@@ -113,24 +127,23 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
     chosen !== "" && filtered.data !== undefined
       ? groupMarketplaceEntries(filtered.data.items)
       : entries;
-  const showMarket = admin && entries !== undefined;
+  const showMarket = entries !== undefined;
   const active = showMarket && tab === "market" ? "market" : "plugins";
 
   const header = {
     path: [...scope, pw("plugins")],
     title: t("title"),
     description: t("description"),
-    // 上传插件包 (org admins, spec §14): a .tgz plugin package, or a skill .zip
-    ...(admin
-      ? {
-          actions: [
-            {
-              label: t("upload.action"),
-              variant: "primary" as const,
-              onSelect: () => setUploading(true),
-            },
-          ],
-        }
+    // Upload (spec §14): a .tgz plugin package, or a skill .zip
+    actions: [
+      {
+        label: t("upload.action"),
+        variant: "primary" as const,
+        onSelect: () => setUploading(true),
+      },
+    ],
+    ...(active === "plugins"
+      ? { search: { label: t("search"), value: search, onChange: setSearch } }
       : {}),
     ...(showMarket
       ? {
@@ -152,7 +165,8 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
         }
       : {}),
   };
-  if (list.kind === "loading") return <ListPage header={header} variant="cards" loading />;
+  if (list.kind === "loading")
+    return <ListPage header={header} loading={{ table: { label: t("title"), columns } }} />;
   const upload = uploading && (
     <OrgPluginUploadDialog
       orgId={orgId}
@@ -178,66 +192,229 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
       </>
     );
   }
-  const callout =
-    error !== undefined
-      ? {
-          tone: "fail" as const,
-          children: (
-            <Stack gap={4}>
-              <Text tone="fail">{error.message}</Text>
-              {error.extra.map((m) => (
-                <Text key={m} variant="small" tone="fail">
-                  {m}
-                </Text>
-              ))}
-            </Stack>
-          ),
-        }
-      : undefined;
-  // The owner and the scope: 本组织 / the owner org / 平台, the same owner the chip names
-  const scopeText = (i: OrgCatalogItem) =>
-    i.builtin
-      ? tc("scope.all")
-      : t("meta.scope", { owner: ownerLabel(i.owner), scope: tc(`scope.${i.scope}`) });
   return (
     <>
-      <ListPage
+      <PluginList
+        orgId={orgId}
         header={header}
-        variant="cards"
-        listLabel={t("title")}
-        {...(callout ? { callout } : {})}
-        {...(items.length === 0 ? { empty: { text: t("empty") } } : {})}
-      >
-        {items.map((i) => {
-          const name = displayNameOf(i, locale);
-          const upgrade = admin ? (i.installed?.upgradeAvailable ?? null) : null;
-          return (
-            <ObjectCard
-              key={i.id}
-              avatar={{ image: i.icon ?? null }}
-              title={name}
-              href={`/plugins/${encodeURIComponent(i.id)}`}
-              chips={[
-                ...(i.builtin ? [{ label: tc("admin.chips.builtin") }] : []),
-                ...(i.sourceFormat === "claude-code"
-                  ? [{ label: tc("admin.chips.claudeCode") }]
-                  : []),
-                ...(upgrade !== null
-                  ? [{ label: t("chips.upgrade", { version: versionLabel(upgrade) }) }]
-                  : []),
-                ...(ownedBy(i, orgId) ? [{ label: t("chips.ownUpload") }] : []),
-              ]}
-              description={descriptionOf(i, locale)}
-              meta={[componentsLabel(i.componentCounts), scopeText(i)]}
-              state={stateOf(i)}
-              {...cardActions(actionsOf(i))}
-            />
-          );
-        })}
-      </ListPage>
-      {dialog}
+        items={items}
+        extensions={extensions.data?.extensions}
+        search={search}
+        clearSearch={() => setSearch("")}
+      />
       {upload}
     </>
+  );
+}
+
+/** The plugin table's column headers (the loading shape draws the same ones). */
+function useColumnHeaders(): Column<never>[] {
+  const t = useTranslations("plugins.columns");
+  return [
+    { key: "package", header: t("package"), width: 320, cell: () => null },
+    { key: "availability", header: t("availability"), cell: () => null },
+    { key: "status", header: t("status"), cell: () => null },
+  ];
+}
+
+/**
+ * An old link to an extension (the `#plugin=<name>` of the retired `/extensions` page's Sheet,
+ * kept by the redirect) goes on to the extension's tab once the extensions are read.
+ */
+function useExtensionHashRedirect(extensions: readonly OrgExtension[] | undefined) {
+  const hash = useHashItem("plugin");
+  const router = useRouter();
+  const target = hash.id === null ? undefined : extensions?.find((e) => e.plugin === hash.id);
+  const href = target === undefined ? null : extensionHref(target);
+  useEffect(() => {
+    if (href !== null) router.replace(href);
+  }, [href, router]);
+}
+
+function PluginList({
+  orgId,
+  header,
+  items,
+  extensions,
+  search,
+  clearSearch,
+}: {
+  orgId: string;
+  header: Parameters<typeof ListPage>[0]["header"];
+  items: OrgCatalogItem[];
+  extensions: OrgExtension[] | undefined;
+  search: string;
+  clearSearch(): void;
+}) {
+  const t = useTranslations("plugins");
+  const tc = useTranslations("plugins.columns");
+  const locale = useLocale();
+  const router = useRouter();
+  const componentsLabel = useComponentsLabel();
+  const query = search.trim();
+  const availability = (i: OrgCatalogItem) =>
+    i.builtin
+      ? t("availability.builtin")
+      : ownedBy(i, orgId)
+        ? t("availability.ownUpload")
+        : i.scope === "all"
+          ? t("availability.all")
+          : t("availability.choice");
+  const statusOf = usePluginStatus();
+  // The plugin's own extension (the one its detail's Extension tab manages), by item
+  const own = new Map(
+    (extensions ?? []).flatMap((e) => {
+      const item = canonicalItemOf(e);
+      return item === null ? [] : [[item, e] as const];
+    }),
+  );
+  const status = (i: OrgCatalogItem) => statusOf(i, own.get(i.id));
+  // What needs the org admin first (a failed setup, needs configuration, an extension turned off),
+  // then the rest in the kernel's order
+  const shown = items
+    .filter((i) => matchesSearch(query, displayNameOf(i, locale), i.name))
+    .map((i, at) => ({ i, at, rank: status(i).rank === 0 ? 0 : 1 }))
+    .sort((a, b) => a.rank - b.rank || a.at - b.at)
+    .map((r) => r.i);
+  const columns: Column<OrgCatalogItem>[] = [
+    {
+      key: "package",
+      header: tc("package"),
+      width: 320,
+      cell: (i) => {
+        const name = displayNameOf(i, locale);
+        const upgrade = i.installed?.upgradeAvailable ?? null;
+        return (
+          <CellTitle
+            title={name}
+            initial={initialOf(name)}
+            image={i.icon ?? null}
+            description={[
+              componentsLabel(i.componentCounts),
+              ...(upgrade !== null ? [t("chips.upgrade", { version: versionLabel(upgrade) })] : []),
+            ].join(" · ")}
+          />
+        );
+      },
+    },
+    { key: "availability", header: tc("availability"), cell: availability },
+    {
+      key: "status",
+      header: tc("status"),
+      // its links (setup failed, needs configuration, extension off) go to their own place
+      interactive: true,
+      cell: (i) => <PluginStatusText status={status(i)} name={displayNameOf(i, locale)} />,
+    },
+  ];
+  // Extensions without a single canonical plugin in this list
+  const listed = new Set(items.map((i) => i.id));
+  const deployment = (extensions ?? []).filter((e) => {
+    if (!listedInOrg(e)) return false;
+    const item = canonicalItemOf(e);
+    return item === null || !listed.has(item);
+  });
+  return (
+    <ListPage header={header}>
+      <Stack gap={24}>
+        <DataTable<OrgCatalogItem>
+          label={t("title")}
+          columns={columns}
+          rows={shown}
+          rowKey={(i) => i.id}
+          rowLabel={(i) => displayNameOf(i, locale)}
+          rowHeight="roomy"
+          onOpen={(i) => router.push(`/plugins/${encodeURIComponent(i.id)}`)}
+          empty={{ title: t("empty") }}
+          {...(query !== "" && items.length > 0
+            ? { noResults: { description: t("noResults", { query }), onClear: clearSearch } }
+            : {})}
+        />
+        {deployment.length > 0 && (
+          <DeploymentExtensions orgId={orgId} extensions={deployment} search={query} />
+        )}
+        {query === "" && <PointDefaultsSection orgId={orgId} />}
+        {query === "" && <FilePreviewersSection orgId={orgId} />}
+        {query === "" && (
+          <Stack direction="row" gap={12} align="center" wrap>
+            <Text variant="prose" tone="muted">
+              {t("arrangementPointer")}
+            </Text>
+            <TextLink href="/settings/appearance">{t("arrangementLink")}</TextLink>
+          </Stack>
+        )}
+      </Stack>
+    </ListPage>
+  );
+}
+
+/**
+ * Deployment extensions (a subordinate block: its heading and one DataTable): the extensions
+ * without a single canonical plugin, with where they come from and their state; a locked one says
+ * it is managed in the deployment's settings. A row opens the extension's own page.
+ */
+function DeploymentExtensions({
+  orgId,
+  extensions,
+  search,
+}: {
+  orgId: string;
+  extensions: OrgExtension[];
+  search: string;
+}) {
+  const t = useTranslations("plugins");
+  const tc = useTranslations("plugins.columns");
+  const router = useRouter();
+  const availabilityOf = useExtensionAvailability();
+  const { rows } = useOrgExtensionActions({ orgId, canEdit: true, extensions, onOpen: () => {} });
+  const shown = rows.filter((r) => matchesSearch(search, r.label, r.ext.plugin));
+  if (shown.length === 0) return null;
+  const columns: Column<OrgExtensionRow>[] = [
+    {
+      key: "package",
+      header: tc("package"),
+      width: 320,
+      cell: (r) => (
+        <CellTitle
+          title={r.label}
+          initial={initialOf(r.label)}
+          image={r.ext.icon ?? null}
+          description={`${r.ext.plugin} · ${versionLabel(r.ext.version)}`}
+          mono
+        />
+      ),
+    },
+    { key: "availability", header: tc("availability"), cell: (r) => availabilityOf(r.ext) },
+    {
+      key: "status",
+      header: tc("status"),
+      // a locked one is managed by the deployment, unless the org has to configure it here
+      cell: (r) =>
+        r.locked && !r.unavailable && !r.needsConfig ? (
+          <Text tone="muted">{t("status.managed")}</Text>
+        ) : (
+          <Text tone={r.state.tone}>{r.state.label}</Text>
+        ),
+    },
+  ];
+  return (
+    <Stack gap={8}>
+      <Text variant="h2" as="h2">
+        {t("deployment.title")}
+      </Text>
+      <Text variant="prose" tone="muted">
+        {t("deployment.description")}
+      </Text>
+      <DataTable<OrgExtensionRow>
+        label={t("deployment.title")}
+        columns={columns}
+        rows={shown}
+        rowKey={(r) => r.ext.plugin}
+        rowLabel={(r) => r.label}
+        rowHeight="roomy"
+        onOpen={(r) => router.push(deploymentExtensionHref(r.ext.plugin))}
+        empty={{ title: t("deployment.title") }}
+      />
+    </Stack>
   );
 }
 
@@ -251,13 +428,13 @@ const sourcesOf = (items: MarketplaceEntry[]) =>
 const keyOf = (e: MarketplaceEntry) => `${e.sourceId}/${e.name}/${e.version ?? ""}`;
 
 /**
- * The 市场 tab (org admins, spec §5.1 rule 3): the marketplaces' plugins, one row per plugin of a
- * marketplace at its latest version, read-only; 申请安装 asks the super admin to bring the
+ * The Marketplace tab (org admins, spec §5.1 rule 3): the marketplaces' plugins, one row per plugin of a
+ * marketplace at its latest version, read-only; Request install asks the super admin to bring the
  * latest in (approving runs the import review with this org as the scope), and the row menu's
- * 其他版本 asks for another version (a deprecated one reads 已废弃 and cannot be asked for;
+ * Other versions asks for another version (a deprecated one reads Deprecated and cannot be asked for;
  * prereleases sit there while a stable version can be asked for). A version asked for in this
- * visit reads 已申请，等待处理 (the latest) or 已申请 <version>，等待处理; a plugin the deployment
- * has imported reads 已安装.
+ * visit reads Requested (the latest) or Requested <version>; a plugin the deployment
+ * has imported reads Installed.
  */
 function Market({
   orgId,

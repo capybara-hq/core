@@ -451,6 +451,13 @@ export interface AdminExtensionView {
   enabledOrgs?: number;
   /** Shipped with the deployment (a builtin plugin or a required bootstrap plugin). */
   builtin: boolean;
+  /**
+   * The catalog item whose detail owns the extension's tab on the platform's Plugins surface: its
+   * one live source item; null without one (declared in the startup config) or with several.
+   */
+  canonicalItemId: string | null;
+  /** Every live source item of the extension (`extension_catalog_sources`), by id. */
+  sourceItemIds: string[];
   /** Where the install record came from (`bootstrap` for the bootstrap step); null for config-declared. */
   installSource: "npm" | "file" | "catalog" | "bootstrap" | null;
   /**

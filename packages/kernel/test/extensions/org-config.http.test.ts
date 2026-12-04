@@ -411,6 +411,15 @@ describe.skipIf(benchmark)("org extension HTTP", () => {
       const out = await list();
       expect(out.map((e) => e.plugin)).toEqual(["orgcfg", "fake-web"]);
       expect(out[0]).toMatchObject({ catalogItem: { scope: "named" }, switchable: true });
+      // one visible source: its plugin's detail owns the extension's tab
+      const named = (
+        await db
+          .selectFrom("extension_catalog_sources")
+          .select("item_id")
+          .where("plugin", "=", "orgcfg")
+          .executeTakeFirstOrThrow()
+      ).item_id;
+      expect(out[0]).toMatchObject({ canonicalItemId: named, sourceItemIds: [named] });
       await db
         .updateTable("catalog_items")
         .set({ scope: "optional" })
@@ -474,7 +483,15 @@ describe.skipIf(benchmark)("org extension HTTP", () => {
       });
       expect(direct.statusCode).toBe(200);
       expect(direct.json()).toMatchObject({
-        extension: { plugin: "fixture", enabled: true, catalogItem: null, switchable: true },
+        extension: {
+          plugin: "fixture",
+          enabled: true,
+          catalogItem: null,
+          switchable: true,
+          // declared in the startup config: no source, no canonical plugin
+          canonicalItemId: null,
+          sourceItemIds: [],
+        },
       });
     });
 
@@ -519,7 +536,7 @@ describe.skipIf(benchmark)("org extension HTTP", () => {
     it("an extension sourced from several items: a builtin item locks it on, an all one does not; any item offered makes it visible", async () => {
       const req = await session("owner");
       const orgId = await createOrg(req);
-      await seedItem("orgcfg", "optional", [], false, "orgcfg-a");
+      const optionalId = await seedItem("orgcfg", "optional", [], false, "orgcfg-a");
       const allId = await seedItem("orgcfg", "all", [], false, "orgcfg-b");
       const entry = async () =>
         (
@@ -527,7 +544,12 @@ describe.skipIf(benchmark)("org extension HTTP", () => {
             extensions: Record<string, unknown>[];
           }
         ).extensions.find((e) => e.plugin === "orgcfg");
-      expect(await entry()).toMatchObject({ switchable: true });
+      // several visible sources: no canonical plugin, every source listed
+      expect(await entry()).toMatchObject({
+        switchable: true,
+        canonicalItemId: null,
+        sourceItemIds: [optionalId, allId].sort(),
+      });
       await db
         .updateTable("catalog_items")
         .set({ builtin: true })
@@ -543,11 +565,13 @@ describe.skipIf(benchmark)("org extension HTTP", () => {
       expect(await entry()).toMatchObject({ switchable: false, catalogItem: { scope: "all" } });
       // named without the org + optional: visible through the optional one
       await seedItem("fixture", "named", [], false, "fixture-a");
-      await seedItem("fixture", "optional", [], false, "fixture-b");
+      const offered = await seedItem("fixture", "optional", [], false, "fixture-b");
       const again = await req({ method: "GET", url: `/api/v1/orgs/${orgId}/extensions` });
-      expect(
-        (again.json() as { extensions: { plugin: string }[] }).extensions.map((e) => e.plugin),
-      ).toContain("fixture");
+      const fixture = (again.json() as { extensions: Record<string, unknown>[] }).extensions.find(
+        (e) => e.plugin === "fixture",
+      );
+      // the hidden source is not the org's: the one it sees is canonical
+      expect(fixture).toMatchObject({ canonicalItemId: offered, sourceItemIds: [offered] });
     });
 
     it("optional, not installed: enabled:false writes nothing, enabled:true is extension.plugin_not_installed", async () => {

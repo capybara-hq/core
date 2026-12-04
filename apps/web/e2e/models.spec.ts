@@ -60,7 +60,7 @@ test("admin model pricing and eval defaults carry into organization settings", a
   await hydrated(page);
   await page
     .getByRole("list", { name: M.admin.setup.title })
-    .getByRole("link", { name: MODEL_FAKE })
+    .getByRole("link", { name: MODEL_FAKE, exact: true })
     .click();
   await expect(page).toHaveURL(new RegExp(`${ADMIN_MODELS}$`));
   await expect(page.locator('[data-template="DetailPage"]')).toBeVisible();
@@ -139,7 +139,7 @@ test("the compact model list opens the provider detail and missing providers sho
   await hydrated(page);
 
   const list = page.getByRole("list", { name: M.admin.setup.title });
-  const provider = list.getByRole("link", { name: MODEL_FAKE });
+  const provider = list.getByRole("link", { name: MODEL_FAKE, exact: true });
   await expect(provider).toBeVisible();
   await provider.click();
   await expect(page).toHaveURL(new RegExp(`${ADMIN_MODELS}$`));
@@ -160,7 +160,7 @@ test("the compact organization model list opens a separate detail with its organ
   await hydrated(page);
 
   const list = page.getByRole("list", { name: M.org.providers.title });
-  await list.getByRole("link", { name: MODEL_FAKE }).click();
+  await list.getByRole("link", { name: MODEL_FAKE, exact: true }).click();
   await expect(page).toHaveURL(/\/settings\/models\/model-fake$/);
   await expect(list).toHaveCount(0);
   await expect(page.getByRole("heading", { level: 1, name: MODEL_FAKE })).toBeVisible();

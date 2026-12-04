@@ -2221,7 +2221,6 @@
     "settings": "Organization settings",
     "admin": "Admin console",
     "plugins": "Plugins",
-    "extensions": "Extensions",
     "automations": "Automations",
     "files": "Files"
   },
@@ -2255,7 +2254,6 @@
       "files": "Files",
       "conversations": "Conversations",
       "inbox": "Inbox",
-      "extensions": "Extensions",
       "plugins": "Plugins",
       "devices": "Devices",
       "channels": "Channels",
@@ -3350,7 +3348,7 @@
       "pluginLabel": "Extension",
       "pluginPlaceholder": "Choose an extension",
       "noExtensions": "Enable a channel extension first.",
-      "openExtensions": "Open extensions",
+      "openExtensions": "Open in Plugins",
       "noChannelPluginSuperAdmin": "The platform has no channel plugin yet. Import one from the plugin market, then come back to connect it.",
       "noChannelPluginAskSuperAdmin": "The platform has no channel plugin yet. Ask a super admin to import one from the plugin market.",
       "openMarket": "Open the plugin market",
@@ -3516,8 +3514,8 @@
     "forceDisable": "Disable anyway",
     "switchOff": {
       "title": "Turn off {name}?",
-      "body": "This organization can no longer use what it provides (models, tools, channels…). The plugin stays installed and its config is kept; turn it on again at any time.",
-      "confirm": "Turn off",
+      "body": "This organization will lose access to the features this extension provides. The plugin stays installed and settings are kept.",
+      "confirm": "Turn off extension",
       "cancel": "Cancel"
     },
     "permissions": "Permissions",
@@ -3609,7 +3607,6 @@
     },
     "description": "The extensions of the plugins installed in this organization. Fill in organization-level config (such as this organization's own API key) here; enable more on the Plugins page.",
     "platformHint": "Enabled for every organization by the platform · cannot be turned off here",
-    "openPlugins": "Open Plugins to view or request it",
     "needsConfig": "Needs config",
     "needsAdmin": "Waiting for an admin",
     "configure": "Set up",
@@ -3618,9 +3615,6 @@
     "search": "Search extensions",
     "emptyTab": "No extensions of this kind",
     "noResults": "No extension name contains \"{query}\".",
-    "arrangementPointer": "Replacing, showing, hiding and ordering extension UI is set on the organization's Appearance settings.",
-    "arrangementLink": "UI placement is in Org settings → Appearance",
-    "stateTitle": "State",
     "capabilitiesTitle": "Capabilities",
     "permissionsNone": "None",
     "tabs": {
@@ -3631,12 +3625,6 @@
       "deviceProvider": "Device providers",
       "storage": "Storage",
       "tools": "Tools and UI"
-    },
-    "columns": {
-      "name": "Extension",
-      "capabilities": "Capabilities",
-      "state": "State",
-      "switch": "On"
     },
     "capability": {
       "model": "Models",
@@ -3705,7 +3693,8 @@
       "loadFailed": "The configuration cannot be loaded.",
       "retry": "Retry"
     },
-    "appearanceTitle": "Appearance"
+    "appearanceTitle": "Appearance",
+    "forceDisableLabel": "Disable {name} anyway"
   },
   "identities": {
     "title": "Linked accounts",
@@ -4444,8 +4433,8 @@
         "orgFixable": "No model service is ready in this organization yet. Turn one on or finish its configuration so agents can answer.",
         "enableLabel": "Turn on {plugin} for this organization",
         "configure": "Configure",
-        "configureLabel": "Configure {plugin}",
-        "morePlugins": "Enable more model services on the Plugins page"
+        "morePlugins": "Enable more model services on the Plugins page",
+        "configureLabel": "Configure {plugin}"
       }
     },
     "capability": {
@@ -5989,7 +5978,7 @@
         "endpointDetails": "Address details",
         "orgCanChange": "Org can change",
         "collapse": "Less",
-        "configAfterEnable": "Set up on the Extensions page after enabling",
+        "configAfterEnable": "Set up on the plugin's Extension tab after enabling",
         "licenseText": "Full text",
         "close": "Close",
         "skillBody": "SKILL.md"
@@ -6225,7 +6214,10 @@
         "tabs": {
           "overview": "Overview"
         },
-        "setup": { "pending": "Pending", "install_failed": "Failed" },
+        "setup": {
+          "pending": "Pending",
+          "install_failed": "Failed"
+        },
         "fields": {
           "setup": "Setup",
           "publisher": "Publisher",
@@ -6665,7 +6657,7 @@
   },
   "plugins": {
     "title": "Plugins",
-    "description": "Plugins the platform offers this organization, and the ones it asked for. Turning a plugin on turns on all its components.",
+    "description": "The plugins the platform offers this organization and the ones it asked for. Open one to turn it on or off, set up its extension and see its components.",
     "empty": "The platform has not offered any plugins to this organization yet.",
     "tabs": {
       "plugins": "Plugins",
@@ -6719,7 +6711,7 @@
       "disabled": "Disabled with the plugin",
       "disabledNote": "Settings and credentials are kept.",
       "kept": "Kept",
-      "confirm": "Turn off",
+      "confirm": "Disable plugin",
       "cancel": "Cancel",
       "stale": "What this removes changed; review it again before confirming.",
       "uses": "Loses: {names}"
@@ -6738,7 +6730,12 @@
       "requestedVersion": "Requested {version}, waiting"
     },
     "detail": {
-      "installs": "This organization's install"
+      "installs": "This organization's install",
+      "tabsLabel": "Plugin views",
+      "tabs": {
+        "overview": "Overview",
+        "extension": "Extension"
+      }
     },
     "upload": {
       "action": "Upload plugin package",
@@ -6761,7 +6758,6 @@
       "scopeOnly": "This organization only"
     },
     "owned": {
-      "title": "This organization's plugin",
       "shareable": "Shareable",
       "shareableHelp": "When on, the super admin can show or offer this plugin to other organizations. Turning it off does not affect organizations it is already offered to.",
       "pendingWithdraw": "Withdrawing deletes the version waiting for confirmation."
@@ -6777,6 +6773,82 @@
       "cancel": "Cancel",
       "done": "\"{name}\" deleted.",
       "doneTransferred": "\"{name}\" deleted; other organizations still use it, so it is now platform-owned."
+    },
+    "search": "Search plugins",
+    "noResults": "No plugin name contains \"{query}\".",
+    "columns": {
+      "package": "Package",
+      "availability": "Availability",
+      "status": "Status"
+    },
+    "availability": {
+      "builtin": "Built in",
+      "all": "All organizations",
+      "choice": "Organization choice",
+      "ownUpload": "Uploaded by this organization",
+      "required": "Required by the deployment",
+      "deployment": "Deployment"
+    },
+    "status": {
+      "locked": "Built in · locked on",
+      "lockedLabel": "{name} is built in and always on",
+      "setupFailed": "Setup failed",
+      "settingUp": "Setting up",
+      "enabled": "Enabled",
+      "managed": "Managed in deployment settings",
+      "needsConfig": "Needs configuration",
+      "extensionOff": "Extension off"
+    },
+    "deployment": {
+      "title": "Deployment extensions",
+      "description": "Extensions the deployment provides without a single plugin of their own: declared in its configuration, or shipped by several plugins.",
+      "subtitle": "Deployment extension"
+    },
+    "arrangementPointer": "Replacing, showing, hiding and ordering extension UI is set on the organization's Appearance settings.",
+    "arrangementLink": "UI placement is in Org settings → Appearance",
+    "bundle": {
+      "title": "Plugin",
+      "description": "Turning the plugin on installs it in this organization with all its components; turning it off uninstalls it.",
+      "switchLabel": "Use {name} in this organization",
+      "locked": "Built in: always on in every organization.",
+      "setupFailed": "Setup failed in this organization",
+      "setupFailedNext": "This organization's install below shows the error and how to clean it up.",
+      "lockedByPlatform": "The platform keeps this plugin on for this organization; it cannot be turned off here."
+    },
+    "details": {
+      "title": "Plugin details",
+      "extension": "Extension",
+      "sharedExtension": "Shared by several plugins · open its page"
+    },
+    "extensionTab": {
+      "status": {
+        "title": "Extension status",
+        "description": "Controls what this extension provides here: {capabilities}.",
+        "descriptionNone": "Controls what this extension provides in this organization.",
+        "switchLabel": "Use the {name} extension in this organization"
+      },
+      "config": {
+        "title": "Organization configuration",
+        "description": "Follow the platform's settings, or keep this organization's own copy of the fields it may change."
+      },
+      "details": {
+        "title": "Extension details",
+        "capabilities": "Capabilities",
+        "permissions": "Permissions",
+        "permissionsNone": "None",
+        "availability": "Availability",
+        "name": "Extension",
+        "version": "Version"
+      },
+      "directory": {
+        "title": "Directory"
+      },
+      "openOverview": "Open Overview",
+      "setupFailed": "Setup failed in this organization. Overview shows the error and the clean-up.",
+      "pluginOff": "The plugin is off in this organization. Turn it on in Overview first; this tab never installs it.",
+      "required": "Required by the deployment: always on in every organization.",
+      "stopped": "Stopped in this organization. The plugin stays installed and settings are kept.",
+      "openPlugin": "Open the plugin to turn it on or request it"
     }
   },
   "adminItems": {
@@ -8012,5 +8084,11 @@
       "amount": "Enter a nonnegative amount with up to 30 integer digits and 18 decimal places.",
       "currency": "Enter a three-letter currency code."
     }
+  },
+  "leaveGuard": {
+    "title": "Discard unsaved changes?",
+    "body": "This page has changes that are not saved. Keep editing, or discard them and leave.",
+    "keep": "Keep editing",
+    "discard": "Discard changes"
   }
 }

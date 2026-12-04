@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { newAgent } from "./support/chat";
-import { mainNavLink } from "./support/nav";
+import { mainNavLink, openExtensionTab } from "./support/nav";
 import { selectOption } from "./support/select";
 import { signIn } from "./support/sign-in";
 
@@ -62,21 +62,19 @@ test("IM binding: enable fake channel → create connection → sign in and conf
 }) => {
   await signIn(page);
 
-  // 1. The org's 扩展 page: fake-im is pending configuration (its switch is read-only); its row opens
-  //    a Sheet with the overridable fields; saving them gives the org its own directory URL; the
-  //    Sheet is closed (it covers the list) and the row's switch is turned on
-  await page.goto("/extensions");
-  await expect(page.locator('[data-template="ListPage"]')).toBeVisible();
-  const row = page.getByRole("row").filter({ hasText: "fake-im" });
-  await row.click();
-  const sheet = page.getByRole("dialog", { name: "fake-im", exact: true });
-  await sheet.getByRole("textbox", { name: /^directoryUrl/ }).fill(im.book("acme").url);
-  await sheet.getByRole("button", { name: zh.extensions.overrides.saveLabel }).click();
-  await expect(sheet.getByText(zh.extensions.overrides.ownConfig)).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(sheet).toBeHidden();
-  const enable = row.getByRole("switch", {
-    name: zh.extensions.enableLabel.replace("{plugin}", "fake-im"),
+  // 1. fake-im's Extension tab on the Plugins surface: the organization configuration holds the
+  //    overridable fields; saving them gives the org its own directory URL; then the extension's
+  //    switch turns it on
+  await openExtensionTab(page, "fake-im");
+  const config = page.getByRole("region", {
+    name: zh.plugins.extensionTab.config.title,
+    exact: true,
+  });
+  await config.getByRole("textbox", { name: /^directoryUrl/ }).fill(im.book("acme").url);
+  await config.getByRole("button", { name: zh.extensions.overrides.saveLabel }).click();
+  await expect(config.getByText(zh.extensions.overrides.ownConfig)).toBeVisible();
+  const enable = page.getByRole("switch", {
+    name: zh.plugins.extensionTab.status.switchLabel.replace("{name}", "fake-im"),
   });
   await expect(enable).toBeEnabled();
   await enable.click();

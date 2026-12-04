@@ -20,7 +20,7 @@ import type { Me } from "../src/lib/session";
 import { bodyOf, json, lastStubRoutes, stubApi as stubApiOnly } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
-import { ME } from "./support/render";
+import { ME, renderPage } from "./support/render";
 import { expectNoFirstPaintFetch, type Routes } from "./support/server";
 import { NOT_READY } from "./support/shell";
 import { stubWindowWidth } from "./support/width";
@@ -55,6 +55,9 @@ const ADMIN_DEFAULTS: Routes = {
   // entries (org admins; the 市场 tab)
   "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
   "GET /api/v1/orgs/o1/marketplaces/entries": () => json(200, { items: [] }),
+  // The Plugins list's sections (org admins): the default providers and the file previewers
+  "GET /api/v1/orgs/o1/extension-points": () => json(200, { points: [] }),
+  "GET /api/v1/orgs/o1/file-previewers": () => json(200, { items: [] }),
   "GET /api/v1/orgs/o1/plugin-installs": () => json(200, { installs: [] }),
   // The org plugin detail's components in the org (their switches)
   "GET /api/v1/orgs/o1/components": () => json(200, { components: [] }),
@@ -204,17 +207,6 @@ async function renderHeld(path: string, routes: Routes, held: string) {
 
 const escapeRe = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** A row of the org 插件 list, found by its name link. */
-const rowOf = (list: HTMLElement, name: string) =>
-  within(list)
-    .getAllByRole("listitem")
-    .find((r) => within(r).queryByRole("link", { name }) !== null) as HTMLElement;
-/** The row's buttons and links other than its name and its menu trigger. */
-const actionsOf = (row: HTMLElement, name: string) =>
-  [...within(row).queryAllByRole("button"), ...within(row).queryAllByRole("link")]
-    .filter((e) => !e.hasAttribute("aria-haspopup"))
-    .map((e) => e.textContent ?? "")
-    .filter((label) => label !== name);
 const PREVIEW = {
   installId: "i1",
   name: "crm",
@@ -228,497 +220,288 @@ const PREVIEW = {
 const LONG =
   "Use when a meeting ends.\nIt writes the minutes, lists the decisions and the follow-ups, and names who owns each one, so nothing said in the room is lost on the way out of it.";
 
-describe("/plugins: states and actions follow the scope and the switch", () => {
-  it.each(LOCALES)("org admins: each state and its action (%s)", async (locale) => {
+/** The plugin table's row of `name` (its Package cell's title). */
+const tableRow = (table: HTMLElement, name: string) =>
+  within(table).getByText(name, { exact: true }).closest("tr") as HTMLElement;
+/** The detail's switch of the plugin itself (the Overview's BundleSection). */
+const bundleSwitch = (locale: "zh" | "en", name: string) =>
+  screen.findByRole("switch", { name: fill(msgs[locale].plugins.bundle.switchLabel, { name }) });
+/** The catalog detail of `item` (no extension unless given). */
+const detailOf = (item: Record<string, unknown>, extension: string | null = null) =>
+  json(200, {
+    item,
+    hasIcon: false,
+    extension,
+    templates: [],
+    dependencies: [],
+    skills: [],
+    agents: [],
+  });
+/** `/plugins/<ID>` as a first load (`?tab=` when given, also in the address). */
+const renderDetail = (opts: RenderOpts = {}, tab?: string) => {
+  params.current = { itemId: ID };
+  const path = `/plugins/${ID}${tab !== undefined ? `?tab=${tab}` : ""}`;
+  window.history.replaceState(null, "", path);
+  return renderRouteWithCache(path, lastStubRoutes(), opts);
+};
+const ON = { pluginInstallId: "i1", version: "1.0.0", upgradeAvailable: null };
+
+describe("/plugins: the org admin's table of plugins", () => {
+  it.each(LOCALES)("org admins: each row's availability and status (%s)", async (locale) => {
     const p = msgs[locale].plugins;
     const items = [
       orgItem({ id: "a", name: "off" }),
-      orgItem({
-        id: "b",
-        name: "builtin",
-        builtin: true,
-        scope: "all",
-        state: "on",
-        switchable: false,
-      }),
+      orgItem({ id: "b", name: "builtin", builtin: true, scope: "all", state: "on" }),
       orgItem({ id: "c", name: "everyone", scope: "all", state: "on", switchable: true }),
-      orgItem({
-        id: "d",
-        name: "on",
-        state: "on",
-        installed: { pluginInstallId: "i1", version: "1.0.0", upgradeAvailable: null },
-      }),
-      orgItem({
-        id: "e",
-        name: "offered",
-        scope: "named",
-        state: "not_offered",
-        switchable: false,
-      }),
+      orgItem({ id: "d", name: "on", state: "on", installed: ON }),
+      orgItem({ id: "e", name: "offered", scope: "named", state: "not_offered" }),
       orgItem({
         id: "f",
         name: "asked",
         scope: "named",
         state: "not_offered",
-        switchable: false,
         request: { id: "r1", kind: "access", createdAt: "2026-10-22T00:00:00.000Z" },
       }),
-      orgItem({
-        id: "g",
-        name: "needs",
-        state: "needs_config",
-        componentCounts: { extension: 0, skills: 0, connectorTemplates: 1, agentTemplates: 0 },
-      }),
-      orgItem({
-        id: "h",
-        name: "broken",
-        state: "needs_config",
-        installed: { pluginInstallId: "i2", version: "1.0.0", upgradeAvailable: null },
-        componentCounts: { extension: 1, skills: 0, connectorTemplates: 0, agentTemplates: 0 },
-      }),
-      orgItem({
-        id: "k",
-        name: "worker",
-        componentCounts: { extension: 1, skills: 0, connectorTemplates: 0, agentTemplates: 0 },
-      }),
+      orgItem({ id: "g", name: "needs", state: "needs_config" }),
+      orgItem({ id: "h", name: "broken", state: "needs_config", installed: ON }),
+      orgItem({ id: "k", name: "failed", state: "on", installed: ON, setup: "install_failed" }),
+      orgItem({ id: "m", name: "mine", owner: { kind: "org", orgId: "o1", name: "Acme" } }),
     ];
     stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items }) });
     await renderPlugins({ locale });
     expect(template("ListPage")).not.toBeNull();
-    const list = await screen.findByRole("list", { name: p.title });
-    const row = (name: string) => rowOf(list, name);
-    expect(within(row("off")).getByText(p.state.off)).toBeTruthy();
-    expect(actionsOf(row("off"), "off")).toEqual([p.action.enable]);
-    // A builtin plugin: on for every org, no switch
-    expect(within(row("builtin")).getByText(p.state.platform)).toBeTruthy();
-    expect(actionsOf(row("builtin"), "builtin")).toEqual([]);
-    // An `all` plugin is on by default and the org may turn it off (the 停用 menu, like any on one)
-    expect(within(row("everyone")).getByText(p.state.platformDefault)).toBeTruthy();
-    expect(within(row("everyone")).queryByText(p.state.platform)).toBeNull();
-    expect(within(row("everyone")).getByRole("button", { name: RAW_MORE[locale] })).toBeTruthy();
-    expect(within(row("builtin")).getByText(msgs[locale].catalog.admin.chips.builtin)).toBeTruthy();
-    expect(within(row("on")).getByText(p.state.on)).toBeTruthy();
-    // 停用 sits in the row's menu (a destructive action)
-    expect(actionsOf(row("on"), "on")).toEqual([]);
-    expect(within(row("on")).getByRole("button", { name: RAW_MORE[locale] })).toBeTruthy();
-    expect(within(row("offered")).getByText(p.state.not_offered)).toBeTruthy();
-    expect(actionsOf(row("offered"), "offered")).toEqual([p.action.request]);
-    expect(within(row("asked")).getByText(p.state.requested)).toBeTruthy();
-    expect(actionsOf(row("asked"), "asked")).toEqual([]);
-    const needsConfig = { zh: "需要配置", en: "Needs configuration" }[locale];
-    // A plugin's state never reads needs configuration (spec §5.6): not installed it is off, and a plugin with
-    // connector templates goes through its review page first
-    expect(within(row("needs")).getByText(p.state.off)).toBeTruthy();
-    expect(within(row("needs")).queryByText(needsConfig)).toBeNull();
-    expect(
-      within(row("needs")).getByRole("link", { name: p.action.enable }).getAttribute("href"),
-    ).toBe("/plugins/g/enable");
-    // installed with an invalid extension config it is on (the extensions page shows needs setup)
-    expect(within(row("broken")).getByText(p.state.on)).toBeTruthy();
-    expect(within(row("broken")).queryByText(needsConfig)).toBeNull();
-    expect(within(row("broken")).getByRole("button", { name: RAW_MORE[locale] })).toBeTruthy();
-    // a plugin with an extension is reviewed before it comes on
-    expect(
-      within(row("worker")).getByRole("link", { name: p.action.enable }).getAttribute("href"),
-    ).toBe("/plugins/k/enable");
-  });
-
-  it("启用 an optional plugin without input sends the switch { enabled: true }", async () => {
-    const p = zh.plugins;
-    let on = false;
-    const calls = stubApi({
-      [`GET ${ORG}/catalog`]: () =>
-        json(200, { items: [orgItem({ state: on ? "on" : "off", name: "notes" })] }),
-      [`PUT ${ORG}/catalog/${ID}/switch`]: () => {
-        on = true;
-        return json(200, { item: orgItem({ state: "on", name: "notes" }) });
-      },
+    const table = await screen.findByRole("table", { name: p.title });
+    const has = (name: string, text: string) =>
+      expect(within(tableRow(table, name)).getByText(text)).toBeTruthy();
+    has("off", p.state.off);
+    has("off", p.availability.choice);
+    // A builtin plugin: on in every org, its switch drawn disabled with why
+    has("builtin", p.availability.builtin);
+    has("builtin", p.status.locked);
+    const locked = within(tableRow(table, "builtin")).getByRole("switch", {
+      name: fill(p.status.lockedLabel, { name: "builtin" }),
     });
-    await renderPlugins({ locale: "zh" });
-    const list = await screen.findByRole("list", { name: p.title });
-    await userEvent
-      .setup()
-      .click(within(rowOf(list, "notes")).getByRole("button", { name: p.action.enable }));
-    await waitFor(() =>
-      expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({ enabled: true }),
-    );
-    expect(await within(rowOf(list, "notes")).findByText(p.state.on)).toBeTruthy();
-  });
-
-  it("the direct switch toasts what arrived with Undo, which switches off without the skills dialog", async () => {
-    const p = zh.plugins;
-    let on = false;
-    const skills = ["a", "b", "c", "d"].map((n) => ({
-      id: n,
-      scope: "org",
-      agentId: null,
-      name: n,
-      description: "",
-      currentVersion: 1,
-      createdBy: "a1",
-      createdAt: "2026-11-07T00:00:00.000Z",
-      updatedAt: "2026-11-07T00:00:00.000Z",
-      origin: "platform",
-      plugin: "notes",
-    }));
-    const counts = { extension: 0, skills: 4, connectorTemplates: 0, agentTemplates: 0 };
-    const calls = stubApi({
-      [`GET ${ORG}/catalog`]: () =>
-        json(200, {
-          items: [orgItem({ state: on ? "on" : "off", name: "notes", componentCounts: counts })],
-        }),
-      [`GET ${ORG}/skills`]: () => json(200, { skills }),
-      [`PUT ${ORG}/catalog/${ID}/switch`]: (c) => {
-        on = (bodyOf(c) as { enabled: boolean }).enabled;
-        return json(200, { item: orgItem({ state: on ? "on" : "off", name: "notes" }) });
-      },
-    });
-    await renderPlugins({ locale: "zh" });
-    const list = await screen.findByRole("list", { name: p.title });
-    const user = userEvent.setup();
-    await user.click(within(rowOf(list, "notes")).getByRole("button", { name: p.action.enable }));
+    expect(locked.getAttribute("aria-checked")).toBe("true");
+    expect((locked as HTMLButtonElement).disabled).toBe(true);
+    has("everyone", p.availability.all);
+    has("everyone", p.status.enabled);
+    has("on", p.status.enabled);
+    has("offered", p.state.not_offered);
+    has("asked", p.state.requested);
+    // Needs configuration only once installed (not installed it is off); it links to the
+    // plugin, where its Extension tab holds the configuration
+    has("needs", p.state.off);
     expect(
-      await screen.findByText(
-        fill(p.toast.enabledWith, { name: "notes", what: fill(p.toast.part.skills, { n: 4 }) }),
-      ),
-    ).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: p.toast.undo }));
-    await waitFor(() =>
-      expect(calls.filter((c) => c.method === "PUT").map(bodyOf)).toEqual([
-        { enabled: true },
-        { enabled: false },
-      ]),
-    );
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(await screen.findByText(fill(p.toast.disabled, { name: "notes" }))).toBeTruthy();
+      within(tableRow(table, "broken"))
+        .getByRole("link", { name: p.status.needsConfig })
+        .getAttribute("href"),
+    ).toBe("/plugins/h");
+    // A failed setup links to the detail, where the install shows the error
+    const failed = within(tableRow(table, "failed")).getByRole("link", {
+      name: p.status.setupFailed,
+    });
+    expect(failed.getAttribute("href")).toBe("/plugins/k");
+    has("mine", p.availability.ownUpload);
+    // only the one switch of the builtin row: the actions live on the detail
+    expect(within(table).getAllByRole("switch")).toHaveLength(1);
+    expect(within(table).queryByRole("button", { name: p.action.enable })).toBeNull();
   });
 
-  it("turning off with nothing to lose is the intro sentence and the two buttons", async () => {
-    const p = en.plugins;
+  it("a row opens the plugin's detail", async () => {
     stubApi({
-      [`GET ${ORG}/catalog`]: () =>
-        json(200, {
-          items: [
-            orgItem({
-              name: "crm",
-              state: "on",
-              installed: { pluginInstallId: "i1", version: "1.0.0", upgradeAvailable: null },
-            }),
-          ],
-        }),
-      [`PUT ${ORG}/catalog/${ID}/switch`]: () =>
-        json(200, {
-          preview: { ...PREVIEW, components: [], kept: [], agents: [] },
-          confirm: "h1",
-        }),
+      [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem({ id: "a", name: "notes" })] }),
     });
     await renderPlugins();
-    const list = await screen.findByRole("list", { name: p.title });
-    const user = userEvent.setup();
-    await user.click(within(rowOf(list, "crm")).getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: p.action.disable }));
-    const dialog = await screen.findByRole("dialog");
-    // the components go offline, the config is kept (extension switch spec 2026-12-02 §3.4)
-    expect(within(dialog).getByText(p.switchOff.intro)).toBeTruthy();
-    expect(within(dialog).queryAllByRole("heading", { level: 3 })).toHaveLength(0);
-    expect(within(dialog).getByRole("button", { name: p.switchOff.cancel })).toBeTruthy();
-    expect(within(dialog).getByRole("button", { name: p.switchOff.confirm })).toBeTruthy();
+    const table = await screen.findByRole("table", { name: en.plugins.title });
+    await userEvent.setup().click(within(tableRow(table, "notes")).getByText("notes"));
+    expect(router.push).toHaveBeenCalledWith("/plugins/a");
   });
 
   it.each(LOCALES)(
-    "the owner follows the item's owner in the chip and the meta line: 本组织, another org, 平台 (%s)",
+    "rows needing attention come first: needs configuration and an extension turned off link to the Extension tab (%s)",
     async (locale) => {
       const p = msgs[locale].plugins;
-      const c = msgs[locale].catalog;
-      const items = [
-        orgItem({ id: "a", name: "minutes", owner: { kind: "org", orgId: "o1", name: "Acme" } }),
-        orgItem({ id: "b", name: "shared", owner: { kind: "org", orgId: "o2", name: "Beta" } }),
-        orgItem({ id: "c", name: "plain", owner: { kind: "platform" } }),
-      ];
-      stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items }) });
+      const own = (plugin: string, itemId: string, over: Record<string, unknown>) => ({
+        plugin,
+        version: "1.0.0",
+        enabled: true,
+        configurable: true,
+        permissions: [],
+        provides: [],
+        needsConfig: false,
+        available: true,
+        switchable: true,
+        catalogItem: { itemId, scope: "optional" },
+        canonicalItemId: itemId,
+        sourceItemIds: [itemId],
+        pluginUsable: true,
+        ...over,
+      });
+      stubApi({
+        [`GET ${ORG}/catalog`]: () =>
+          json(200, {
+            items: [
+              orgItem({ id: "a", name: "fine", state: "on", installed: ON }),
+              orgItem({ id: "b", name: "stopped", state: "on", installed: ON }),
+              orgItem({ id: "c", name: "unset", state: "on", installed: ON }),
+            ],
+          }),
+        [`GET ${ORG}/extensions`]: () =>
+          json(200, {
+            extensions: [
+              own("fine-ext", "a", {}),
+              own("stopped-ext", "b", { enabled: false }),
+              own("unset-ext", "c", { needsConfig: true, overrideState: "following" }),
+            ],
+          }),
+      });
       await renderPlugins({ locale });
-      const list = await screen.findByRole("list", { name: p.title });
-      const meta = (name: string) =>
-        rowOf(list, name).querySelector(".cb-object-card-meta")?.textContent ?? "";
-      const scope = c.scope.optional;
-      expect(within(rowOf(list, "minutes")).getByText(p.chips.ownUpload)).toBeTruthy();
-      expect(meta("minutes")).toContain(fill(p.meta.scope, { owner: c.owner.self, scope }));
-      expect(meta("minutes")).not.toContain(c.owner.platform);
-      expect(meta("shared")).toContain(fill(p.meta.scope, { owner: "Beta", scope }));
-      expect(within(rowOf(list, "shared")).queryByText(p.chips.ownUpload)).toBeNull();
-      expect(meta("plain")).toContain(fill(p.meta.scope, { owner: c.owner.platform, scope }));
+      const table = await screen.findByRole("table", { name: p.title });
+      const rows = within(table).getAllByRole("row");
+      const at = (name: string) => rows.indexOf(tableRow(table, name));
+      expect(at("fine")).toBeGreaterThan(at("stopped"));
+      expect(at("fine")).toBeGreaterThan(at("unset"));
+      const link = (row: string, name: string) =>
+        within(tableRow(table, row)).getByRole("link", { name }).getAttribute("href");
+      expect(link("stopped", p.status.extensionOff)).toBe("/plugins/b?tab=extension");
+      expect(link("unset", p.status.needsConfig)).toBe("/plugins/c?tab=extension");
+      expect(within(tableRow(table, "fine")).getByText(p.status.enabled)).toBeTruthy();
+      // a status link goes to its own place, never through the row's open
+      await userEvent
+        .setup()
+        .click(within(tableRow(table, "unset")).getByText(p.status.needsConfig));
+      expect(router.push).not.toHaveBeenCalledWith("/plugins/c");
     },
   );
 
-  it("启用 shows its pending state and cannot be pressed again until the switch answers", async () => {
-    const p = zh.plugins;
-    let answer: () => void = () => {};
-    const held = new Promise<void>((r) => {
-      answer = r;
-    });
-    let on = false;
-    const calls = stubApi({
-      [`GET ${ORG}/catalog`]: () =>
-        json(200, { items: [orgItem({ state: on ? "on" : "off", name: "notes" })] }),
-      [`PUT ${ORG}/catalog/${ID}/switch`]: async () => {
-        await held;
-        on = true;
-        return json(200, { item: orgItem({ state: "on", name: "notes" }) });
-      },
-    });
-    await renderPlugins({ locale: "zh" });
-    const list = await screen.findByRole("list", { name: p.title });
-    const user = userEvent.setup();
-    const button = within(rowOf(list, "notes")).getByRole("button", { name: p.action.enable });
-    await user.click(button);
-    await waitFor(() => expect(button.getAttribute("aria-busy")).toBe("true"));
-    expect((button as HTMLButtonElement).disabled).toBe(true);
-    await user.click(button);
-    expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1);
-    await act(async () => answer());
-    expect(await within(rowOf(list, "notes")).findByText(p.state.on)).toBeTruthy();
-  });
-
-  it("停用 from the row menu shows the pending state on the menu button while the preview loads", async () => {
-    const p = zh.plugins;
-    let answer: () => void = () => {};
-    const held = new Promise<void>((r) => {
-      answer = r;
-    });
-    stubApi({
-      [`GET ${ORG}/catalog`]: () =>
-        json(200, {
-          items: [
-            orgItem({
-              state: "on",
-              name: "crm",
-              installed: { pluginInstallId: "i1", version: "1.0.0", upgradeAvailable: null },
-            }),
-          ],
-        }),
-      [`PUT ${ORG}/catalog/${ID}/switch`]: async () => {
-        await held;
-        return json(200, { preview: PREVIEW, confirm: "h".repeat(64) });
-      },
-    });
-    await renderPlugins({ locale: "zh" });
-    const list = await screen.findByRole("list", { name: p.title });
-    const user = userEvent.setup();
-    const more = within(rowOf(list, "crm")).getByRole("button", { name: RAW_MORE.zh });
-    await user.click(more);
-    await user.click(await screen.findByRole("menuitem", { name: p.action.disable }));
-    await waitFor(() => expect(more.getAttribute("aria-busy")).toBe("true"));
-    expect((more as HTMLButtonElement).disabled).toBe(true);
-    await act(async () => answer());
-    expect(await screen.findByRole("dialog")).toBeTruthy();
-    await waitFor(() => expect(more.getAttribute("aria-busy")).toBeNull());
-  });
-
-  it("停用 shows what the switch-off takes away, the agents included, then confirms with its hash", async () => {
-    const p = en.plugins;
-    const calls = stubApi({
-      [`GET ${ORG}/catalog`]: () =>
-        json(200, {
-          items: [
-            orgItem({
-              name: "crm",
-              state: "on",
-              installed: { pluginInstallId: "i1", version: "1.0.0", upgradeAvailable: null },
-            }),
-          ],
-        }),
-      [`PUT ${ORG}/catalog/${ID}/switch`]: (c) =>
-        (bodyOf(c) as { confirm?: string }).confirm === undefined
-          ? json(200, { preview: PREVIEW, confirm: "h1" })
-          : json(200, { item: orgItem({ name: "crm", state: "off" }) }),
-    });
+  it("the appearance pointer links to the organization's Appearance settings", async () => {
+    stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem({ id: "a" })] }) });
     await renderPlugins();
-    const list = await screen.findByRole("list", { name: p.title });
-    const user = userEvent.setup();
-    await user.click(within(rowOf(list, "crm")).getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: p.action.disable }));
-    const dialog = await screen.findByRole("dialog");
-    // the impact as titled groups of rows: 受影响的智能体, 将移除 (no character markers)
+    expect(await screen.findByText(en.plugins.arrangementPointer)).toBeTruthy();
     expect(
-      within(dialog)
-        .getAllByRole("heading", { level: 3 })
-        .map((h) => h.textContent),
-    ).toEqual(expect.arrayContaining([p.switchOff.agents, p.switchOff.removed]));
-    const agents = within(dialog).getByRole("list", { name: p.switchOff.agents });
-    expect(within(agents).getByText("Sales bot")).toBeTruthy();
-    const removed = within(dialog).getByRole("list", { name: p.switchOff.removed });
-    const notes = within(removed).getByText("notes").closest("li") as HTMLElement;
-    expect(within(notes).getByText(en.catalog.plugins.componentKind.skill)).toBeTruthy();
-    expect(dialog.textContent).not.toMatch(/[·−] /);
-    expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1);
-    await user.click(within(dialog).getByRole("button", { name: p.switchOff.confirm }));
-    await waitFor(() =>
-      expect(bodyOf(calls.filter((c) => c.method === "PUT")[1])).toEqual({
-        enabled: false,
-        confirm: "h1",
-      }),
-    );
-    expect(bodyOf(calls.filter((c) => c.method === "PUT")[0])).toEqual({ enabled: false });
+      screen.getByRole("link", { name: en.plugins.arrangementLink }).getAttribute("href"),
+    ).toMatch(/\/settings\/appearance$/);
   });
 
-  it("停用 lists the plugin's connectors as disabled with it (settings kept), not removed", async () => {
-    const p = en.plugins;
-    const preview = {
-      ...PREVIEW,
-      components: [
-        { kind: "connector", ref: "docs", created: true },
-        { kind: "skill", ref: "notes", created: true },
-      ],
-      kept: [
-        { kind: "connector", ref: "docs", reason: "disabled_with_plugin" },
-        { kind: "extension", ref: "crm", reason: "pre_existing" },
-      ],
-    };
+  it("the search filters the rows by name", async () => {
     stubApi({
       [`GET ${ORG}/catalog`]: () =>
         json(200, {
-          items: [
-            orgItem({
-              name: "crm",
-              state: "on",
-              installed: { pluginInstallId: "i1", version: "1.0.0", upgradeAvailable: null },
-            }),
-          ],
+          items: [orgItem({ id: "a", name: "notes" }), orgItem({ id: "b", name: "crm" })],
         }),
-      [`PUT ${ORG}/catalog/${ID}/switch`]: () => json(200, { preview, confirm: "h1" }),
     });
     await renderPlugins();
-    const list = await screen.findByRole("list", { name: p.title });
-    const user = userEvent.setup();
-    await user.click(within(rowOf(list, "crm")).getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: p.action.disable }));
-    const dialog = await screen.findByRole("dialog");
-    // the connector is kept but switched off with the plugin, with the reason; the skill is removed
-    const disabled = within(dialog).getByRole("list", { name: p.switchOff.disabled });
-    expect(within(disabled).getByText("docs")).toBeTruthy();
-    expect(within(dialog).getByText(p.switchOff.disabledNote)).toBeTruthy();
-    expect(
-      within(disabled).getByText(en.catalog.plugins.report.reason.disabled_with_plugin),
-    ).toBeTruthy();
-    const removed = within(dialog).getByRole("list", { name: p.switchOff.removed });
-    expect(within(removed).queryByText("docs")).toBeNull();
-    expect(within(removed).getByText("notes")).toBeTruthy();
+    const table = await screen.findByRole("table", { name: en.plugins.title });
+    await userEvent.setup().type(screen.getByRole("searchbox", { name: en.plugins.search }), "crm");
+    await waitFor(() => expect(within(table).queryByText("notes")).toBeNull());
+    expect(within(table).getByText("crm")).toBeTruthy();
   });
 
-  it("停用 of a plugin with skills says every agent loses them: confirmed first without an install, in the preview with one", async () => {
-    const p = zh.plugins;
-    const skill = (id: string, name: string, over: Record<string, unknown> = {}) => ({
-      id,
-      scope: "org",
-      agentId: null,
-      name,
-      description: "",
-      currentVersion: 1,
-      createdBy: "a1",
-      createdAt: "2026-11-07T00:00:00.000Z",
-      updatedAt: "2026-11-07T00:00:00.000Z",
-      origin: "platform",
-      plugin: "superpowers",
-      ...over,
-    });
-    const skills = [
-      skill("s1", "brainstorming"),
-      skill("s2", "writing-plans"),
-      skill("s3", "csv", { plugin: "other" }),
-      skill("s4", "guide", { builtin: true }),
-    ];
-    const calls = stubApi({
-      [`GET ${ORG}/catalog`]: () =>
-        json(200, { items: [orgItem({ name: "superpowers", state: "on", installed: null })] }),
-      [`GET ${ORG}/skills`]: () => json(200, { skills }),
-      [`PUT ${ORG}/catalog/${ID}/switch`]: () =>
-        json(200, { item: orgItem({ name: "superpowers", state: "off" }) }),
-    });
-    await renderPlugins({ locale: "zh" });
-    const list = await screen.findByRole("list", { name: p.title });
-    const user = userEvent.setup();
-    await user.click(within(rowOf(list, "superpowers")).getByRole("button", { name: RAW_MORE.zh }));
-    await user.click(await screen.findByRole("menuitem", { name: p.action.disable }));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("它的 2 个技能将从所有智能体中移除。")).toBeTruthy();
-    expect(calls.filter((c) => c.method === "PUT")).toHaveLength(0);
-    await user.click(within(dialog).getByRole("button", { name: p.switchOff.confirm }));
-    await waitFor(() =>
-      expect(bodyOf(calls.filter((c) => c.method === "PUT")[0])).toEqual({ enabled: false }),
-    );
-    cleanup();
-    vi.unstubAllGlobals();
+  it.each(LOCALES)(
+    "Deployment extensions: an extension without a canonical plugin, a row opens its own page (%s)",
+    async (locale) => {
+      const p = msgs[locale].plugins;
+      const ext = (over: Record<string, unknown>) => ({
+        plugin: "x",
+        displayName: null,
+        version: "1.0.0",
+        enabled: true,
+        configurable: false,
+        permissions: [],
+        provides: [],
+        needsConfig: false,
+        available: true,
+        switchable: true,
+        ...over,
+      });
+      stubApi({
+        [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem({ name: "notes" })] }),
+        [`GET ${ORG}/extensions`]: () =>
+          json(200, {
+            extensions: [
+              // declared in the deployment's config: no catalog item
+              ext({ plugin: "sso", catalogItem: null, pluginUsable: null }),
+              // required, no plugin of its own: managed in the deployment's settings
+              ext({ plugin: "store", catalogItem: null, required: true, switchable: false }),
+              // required, but the org must configure it: that is said, not hidden as managed
+              ext({
+                plugin: "vault",
+                catalogItem: null,
+                required: true,
+                switchable: false,
+                needsConfig: true,
+                overrideState: "following",
+              }),
+              // the listed plugin's own extension: on its detail, not here
+              ext({
+                plugin: "notes-ext",
+                catalogItem: { itemId: ID, scope: "optional" },
+                canonicalItemId: ID,
+                pluginUsable: true,
+              }),
+            ],
+          }),
+      });
+      await renderPlugins({ locale });
+      const table = await screen.findByRole("table", { name: p.deployment.title });
+      expect(within(table).getAllByRole("row")).toHaveLength(4);
+      expect(
+        within(tableRow(table, "vault")).getByText(msgs[locale].extensions.needsConfig),
+      ).toBeTruthy();
+      expect(within(tableRow(table, "vault")).queryByText(p.status.managed)).toBeNull();
+      expect(within(table).queryByText("notes-ext")).toBeNull();
+      expect(within(tableRow(table, "store")).getByText(p.status.managed)).toBeTruthy();
+      expect(within(tableRow(table, "store")).getByText(p.availability.required)).toBeTruthy();
+      expect(within(tableRow(table, "sso")).getByText(p.availability.deployment)).toBeTruthy();
+      await userEvent.setup().click(within(table).getByText("sso", { exact: true }));
+      expect(router.push).toHaveBeenCalledWith("/plugins/extensions/sso");
+    },
+  );
 
+  it("an old #plugin=<name> link (the retired /extensions Sheet) goes on to the extension's tab", async () => {
     stubApi({
-      [`GET ${ORG}/catalog`]: () =>
+      [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem({ name: "crm" })] }),
+      [`GET ${ORG}/extensions`]: () =>
         json(200, {
-          items: [
-            orgItem({
-              name: "superpowers",
-              state: "on",
-              installed: { pluginInstallId: "i1", version: "1.0.0", upgradeAvailable: null },
-            }),
+          extensions: [
+            {
+              plugin: "crm",
+              version: "1.0.0",
+              enabled: true,
+              configurable: false,
+              permissions: [],
+              provides: [],
+              needsConfig: false,
+              catalogItem: { itemId: ID, scope: "optional" },
+              canonicalItemId: ID,
+              switchable: true,
+              pluginUsable: true,
+            },
           ],
         }),
-      [`GET ${ORG}/skills`]: () => json(200, { skills }),
-      [`PUT ${ORG}/catalog/${ID}/switch`]: () => json(200, { preview: PREVIEW, confirm: "h1" }),
     });
-    await renderPlugins({ locale: "zh" });
-    const again = await screen.findByRole("list", { name: p.title });
-    await user.click(
-      within(rowOf(again, "superpowers")).getByRole("button", { name: RAW_MORE.zh }),
-    );
-    await user.click(await screen.findByRole("menuitem", { name: p.action.disable }));
-    const preview = await screen.findByRole("dialog");
-    expect(within(preview).getByText("它的 2 个技能将从所有智能体中移除。")).toBeTruthy();
-    expect(within(preview).getByRole("list", { name: p.switchOff.removed })).toBeTruthy();
-  });
-
-  it("members see the rows without switch actions; 申请启用 only on an optional plugin that is off", async () => {
-    const p = en.plugins;
-    const calls = stubApi({
-      [`GET ${ORG}/catalog`]: () =>
-        json(200, {
-          items: [
-            orgItem({ id: "a", name: "off", switchable: false }),
-            orgItem({ id: "b", name: "builtin", builtin: true, scope: "all", state: "on" }),
-            orgItem({ id: "c", name: "on", state: "on" }),
-            orgItem({ id: "d", name: "offered", scope: "named", state: "not_offered" }),
-          ],
-        }),
-      [`POST ${ORG}/catalog/a/requests`]: () => json(201, { request: { id: "r1" } }),
-    });
-    await renderPlugins({ me: MEMBER });
-    const list = await screen.findByRole("list", { name: p.title });
-    for (const name of ["builtin", "on", "offered"]) {
-      expect(actionsOf(rowOf(list, name), name)).toEqual([]);
-    }
-    expect(actionsOf(rowOf(list, "off"), "off")).toEqual([p.action.requestEnable]);
-    await userEvent
-      .setup()
-      .click(within(rowOf(list, "off")).getByRole("button", { name: p.action.requestEnable }));
-    await waitFor(() =>
-      expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({ kind: "enable" }),
-    );
-  });
-
-  it("org admins: 申请 asks for a plugin that is not offered (access)", async () => {
-    const p = en.plugins;
-    const calls = stubApi({
-      [`GET ${ORG}/catalog`]: () =>
-        json(200, {
-          items: [orgItem({ name: "offered", scope: "named", state: "not_offered" })],
-        }),
-      [`POST ${ORG}/catalog/${ID}/requests`]: () => json(201, { request: { id: "r1" } }),
-    });
+    window.history.replaceState(null, "", "/plugins#plugin=crm");
     await renderPlugins();
-    const list = await screen.findByRole("list", { name: p.title });
-    await userEvent
-      .setup()
-      .click(within(rowOf(list, "offered")).getByRole("button", { name: p.action.request }));
     await waitFor(() =>
-      expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({ kind: "access" }),
+      expect(router.replace).toHaveBeenCalledWith(`/plugins/${ID}?tab=extension`),
     );
+  });
+
+  it.each([
+    ["member", MEMBER],
+    ["guest", { ...ME, memberships: [{ ...ME.memberships[0], role: "guest" }] } as Me],
+  ] as const)("a %s gets the no-access state and the route reads nothing", async (_, me) => {
+    const browser = stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem()] }) });
+    const { calls } = await renderPlugins({ me });
+    expect((await screen.findAllByText(en.roles.noAccess.title)).length).toBeGreaterThan(0);
+    await settle();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("tab")).toBeNull();
+    // neither the route table (the server phase) nor the view reads the Plugins surface
+    const surface = (c: { url: string }) =>
+      /\/(catalog|extensions|marketplaces|extension-points|file-previewers)/.test(c.url);
+    expect(calls.filter(surface)).toEqual([]);
+    expect(browser.filter(surface)).toEqual([]);
   });
 
   it("org admins: a 市场 row's mark is the icon the kernel gives, else the initial", async () => {
@@ -761,7 +544,6 @@ describe("/plugins: states and actions follow the scope and the switch", () => {
     expect(src("jina")).toBe(icon);
     expect(src("plain")).toBeNull();
   });
-
   it("org admins: the 市场 tab lists the entries with 申请安装; it is hidden when browsing is off", async () => {
     const p = en.plugins;
     const entry = {
@@ -800,14 +582,14 @@ describe("/plugins: states and actions follow the scope and the switch", () => {
     expect(await within(list).findByText(p.state.requested)).toBeTruthy();
     cleanup();
     vi.unstubAllGlobals();
-    // orgMarketplaceBrowse off: the entries route is a 404 and there is no 市场 tab
+    // orgMarketplaceBrowse off: the entries route is a 404 and there is no Marketplace tab
     stubApi({
       [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem()] }),
       [`GET ${ORG}/marketplaces/entries`]: () =>
         json(404, { error: { code: "not_found", message: "x" } }),
     });
     await renderPlugins();
-    await screen.findByRole("list", { name: p.title });
+    await screen.findByRole("table", { name: p.title });
     await settle();
     expect(screen.queryByRole("tab", { name: new RegExp(p.tabs.market) })).toBeNull();
   });
@@ -960,18 +742,325 @@ describe("/plugins: states and actions follow the scope and the switch", () => {
     await settle();
     expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
+});
 
-  it("members get no 市场 tab and read no entries", async () => {
-    const calls = stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem()] }) });
-    await renderPlugins({ me: MEMBER });
-    await screen.findByRole("list", { name: en.plugins.title });
+describe("/plugins/[itemId]: the Overview's plugin switch", () => {
+  it("switching an optional plugin on without input sends the switch { enabled: true }", async () => {
+    let on = false;
+    const calls = stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        detailOf(orgItem({ state: on ? "on" : "off", name: "notes", installed: on ? ON : null })),
+      [`PUT ${ORG}/catalog/${ID}/switch`]: () => {
+        on = true;
+        return json(200, { item: orgItem({ state: "on", name: "notes" }) });
+      },
+    });
+    await renderDetail({ locale: "zh" });
+    const toggle = await bundleSwitch("zh", "notes");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await userEvent.setup().click(toggle);
+    await waitFor(() =>
+      expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({ enabled: true }),
+    );
+    await waitFor(async () =>
+      expect((await bundleSwitch("zh", "notes")).getAttribute("aria-checked")).toBe("true"),
+    );
+  });
+
+  it("a plugin with an extension or connector templates goes through its review page first", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        detailOf(
+          orgItem({
+            name: "worker",
+            componentCounts: { extension: 1, skills: 0, connectorTemplates: 0, agentTemplates: 0 },
+          }),
+        ),
+    });
+    await renderDetail();
+    await userEvent.setup().click(await bundleSwitch("en", "worker"));
+    expect(router.push).toHaveBeenCalledWith(`/plugins/${ID}/enable`);
+  });
+
+  it("the direct switch toasts what arrived with Undo, which switches off without the skills dialog", async () => {
+    const p = zh.plugins;
+    let on = false;
+    const skills = ["a", "b", "c", "d"].map((n) => ({
+      id: n,
+      scope: "org",
+      agentId: null,
+      name: n,
+      description: "",
+      currentVersion: 1,
+      createdBy: "a1",
+      createdAt: "2026-11-07T00:00:00.000Z",
+      updatedAt: "2026-11-07T00:00:00.000Z",
+      origin: "platform",
+      plugin: "notes",
+    }));
+    const counts = { extension: 0, skills: 4, connectorTemplates: 0, agentTemplates: 0 };
+    const calls = stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        detailOf(orgItem({ state: on ? "on" : "off", name: "notes", componentCounts: counts })),
+      [`GET ${ORG}/skills`]: () => json(200, { skills }),
+      [`PUT ${ORG}/catalog/${ID}/switch`]: (c) => {
+        on = (bodyOf(c) as { enabled: boolean }).enabled;
+        return json(200, { item: orgItem({ state: on ? "on" : "off", name: "notes" }) });
+      },
+    });
+    await renderDetail({ locale: "zh" });
+    const user = userEvent.setup();
+    await user.click(await bundleSwitch("zh", "notes"));
+    expect(
+      await screen.findByText(
+        fill(p.toast.enabledWith, { name: "notes", what: fill(p.toast.part.skills, { n: 4 }) }),
+      ),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: p.toast.undo }));
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === "PUT").map(bodyOf)).toEqual([
+        { enabled: true },
+        { enabled: false },
+      ]),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(await screen.findByText(fill(p.toast.disabled, { name: "notes" }))).toBeTruthy();
+  });
+
+  it("the switch waits while its call runs and cannot be pressed again until it answers", async () => {
+    let answer: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      answer = r;
+    });
+    let on = false;
+    const calls = stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        detailOf(orgItem({ state: on ? "on" : "off", name: "notes" })),
+      [`PUT ${ORG}/catalog/${ID}/switch`]: async () => {
+        await held;
+        on = true;
+        return json(200, { item: orgItem({ state: "on", name: "notes" }) });
+      },
+    });
+    await renderDetail({ locale: "zh" });
+    const user = userEvent.setup();
+    const toggle = await bundleSwitch("zh", "notes");
+    await user.click(toggle);
+    await waitFor(() => expect((toggle as HTMLButtonElement).disabled).toBe(true));
+    await user.click(toggle);
+    expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1);
+    await act(async () => answer());
+    await waitFor(async () =>
+      expect((await bundleSwitch("zh", "notes")).getAttribute("aria-checked")).toBe("true"),
+    );
+  });
+
+  it("turning off with nothing to lose is the intro sentence and the two buttons", async () => {
+    const p = en.plugins;
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        detailOf(orgItem({ name: "crm", state: "on", installed: ON })),
+      [`PUT ${ORG}/catalog/${ID}/switch`]: () =>
+        json(200, {
+          preview: { ...PREVIEW, components: [], kept: [], agents: [] },
+          confirm: "h1",
+        }),
+    });
+    await renderDetail();
+    await userEvent.setup().click(await bundleSwitch("en", "crm"));
+    const dialog = await screen.findByRole("dialog");
+    // the components go offline, the config is kept (extension switch spec 2026-12-02 §3.4)
+    expect(within(dialog).getByText(p.switchOff.intro)).toBeTruthy();
+    expect(within(dialog).queryAllByRole("heading", { level: 3 })).toHaveLength(0);
+    expect(within(dialog).getByRole("button", { name: p.switchOff.cancel })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: p.switchOff.confirm })).toBeTruthy();
+    // the spec's bundle action words
+    expect(msgs.en.plugins.switchOff.confirm).toBe("Disable plugin");
+    expect(msgs.zh.plugins.switchOff.confirm).toBe("停用插件");
+  });
+
+  it("switching off shows what it takes away, the agents included, then confirms with its hash", async () => {
+    const p = en.plugins;
+    const calls = stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        detailOf(orgItem({ name: "crm", state: "on", installed: ON })),
+      [`PUT ${ORG}/catalog/${ID}/switch`]: (c) =>
+        (bodyOf(c) as { confirm?: string }).confirm === undefined
+          ? json(200, { preview: PREVIEW, confirm: "h1" })
+          : json(200, { item: orgItem({ name: "crm", state: "off" }) }),
+    });
+    await renderDetail();
+    const user = userEvent.setup();
+    await user.click(await bundleSwitch("en", "crm"));
+    const dialog = await screen.findByRole("dialog");
+    // the impact as titled groups of rows: "Agents affected", "Removed" (no character markers)
+    expect(
+      within(dialog)
+        .getAllByRole("heading", { level: 3 })
+        .map((h) => h.textContent),
+    ).toEqual(expect.arrayContaining([p.switchOff.agents, p.switchOff.removed]));
+    const agents = within(dialog).getByRole("list", { name: p.switchOff.agents });
+    expect(within(agents).getByText("Sales bot")).toBeTruthy();
+    const removed = within(dialog).getByRole("list", { name: p.switchOff.removed });
+    const notes = within(removed).getByText("notes").closest("li") as HTMLElement;
+    expect(within(notes).getByText(en.catalog.plugins.componentKind.skill)).toBeTruthy();
+    expect(dialog.textContent).not.toMatch(/[·−] /);
+    expect(calls.filter((c) => c.method === "PUT")).toHaveLength(1);
+    await user.click(within(dialog).getByRole("button", { name: p.switchOff.confirm }));
+    await waitFor(() =>
+      expect(bodyOf(calls.filter((c) => c.method === "PUT")[1])).toEqual({
+        enabled: false,
+        confirm: "h1",
+      }),
+    );
+    expect(bodyOf(calls.filter((c) => c.method === "PUT")[0])).toEqual({ enabled: false });
+  });
+
+  it("switching off lists the plugin's connectors as disabled with it (settings kept), not removed", async () => {
+    const p = en.plugins;
+    const preview = {
+      ...PREVIEW,
+      components: [
+        { kind: "connector", ref: "docs", created: true },
+        { kind: "skill", ref: "notes", created: true },
+      ],
+      kept: [
+        { kind: "connector", ref: "docs", reason: "disabled_with_plugin" },
+        { kind: "extension", ref: "crm", reason: "pre_existing" },
+      ],
+    };
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        detailOf(orgItem({ name: "crm", state: "on", installed: ON })),
+      [`PUT ${ORG}/catalog/${ID}/switch`]: () => json(200, { preview, confirm: "h1" }),
+    });
+    await renderDetail();
+    await userEvent.setup().click(await bundleSwitch("en", "crm"));
+    const dialog = await screen.findByRole("dialog");
+    const disabled = within(dialog).getByRole("list", { name: p.switchOff.disabled });
+    expect(within(disabled).getByText("docs")).toBeTruthy();
+    expect(within(dialog).getByText(p.switchOff.disabledNote)).toBeTruthy();
+    expect(
+      within(disabled).getByText(en.catalog.plugins.report.reason.disabled_with_plugin),
+    ).toBeTruthy();
+    const removed = within(dialog).getByRole("list", { name: p.switchOff.removed });
+    expect(within(removed).queryByText("docs")).toBeNull();
+    expect(within(removed).getByText("notes")).toBeTruthy();
+  });
+
+  it("switching off a plugin with skills says every agent loses them: confirmed first without an install, in the preview with one", async () => {
+    const p = zh.plugins;
+    const skill = (id: string, name: string, over: Record<string, unknown> = {}) => ({
+      id,
+      scope: "org",
+      agentId: null,
+      name,
+      description: "",
+      currentVersion: 1,
+      createdBy: "a1",
+      createdAt: "2026-11-07T00:00:00.000Z",
+      updatedAt: "2026-11-07T00:00:00.000Z",
+      origin: "platform",
+      plugin: "superpowers",
+      ...over,
+    });
+    const skills = [
+      skill("s1", "brainstorming"),
+      skill("s2", "writing-plans"),
+      skill("s3", "csv", { plugin: "other" }),
+      skill("s4", "guide", { builtin: true }),
+    ];
+    const calls = stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        detailOf(orgItem({ name: "superpowers", state: "on", installed: null })),
+      [`GET ${ORG}/skills`]: () => json(200, { skills }),
+      [`PUT ${ORG}/catalog/${ID}/switch`]: () =>
+        json(200, { item: orgItem({ name: "superpowers", state: "off" }) }),
+    });
+    await renderDetail({ locale: "zh" });
+    const user = userEvent.setup();
+    await user.click(await bundleSwitch("zh", "superpowers"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("它的 2 个技能将从所有智能体中移除。")).toBeTruthy();
+    expect(calls.filter((c) => c.method === "PUT")).toHaveLength(0);
+    await user.click(within(dialog).getByRole("button", { name: p.switchOff.confirm }));
+    await waitFor(() =>
+      expect(bodyOf(calls.filter((c) => c.method === "PUT")[0])).toEqual({ enabled: false }),
+    );
+    cleanup();
+    vi.unstubAllGlobals();
+
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        detailOf(orgItem({ name: "superpowers", state: "on", installed: ON })),
+      [`GET ${ORG}/skills`]: () => json(200, { skills }),
+      [`PUT ${ORG}/catalog/${ID}/switch`]: () => json(200, { preview: PREVIEW, confirm: "h1" }),
+    });
+    await renderDetail({ locale: "zh" });
+    await user.click(await bundleSwitch("zh", "superpowers"));
+    const preview = await screen.findByRole("dialog");
+    expect(within(preview).getByText("它的 2 个技能将从所有智能体中移除。")).toBeTruthy();
+    expect(within(preview).getByRole("list", { name: p.switchOff.removed })).toBeTruthy();
+  });
+
+  it.each(LOCALES)(
+    "a builtin plugin's switch is on, disabled, and says why (%s)",
+    async (locale) => {
+      const p = msgs[locale].plugins;
+      const calls = stubApi({
+        [`GET ${ORG}/catalog/${ID}`]: () =>
+          detailOf(
+            orgItem({ name: "core", builtin: true, scope: "all", state: "on", switchable: false }),
+          ),
+      });
+      await renderDetail({ locale });
+      const toggle = await bundleSwitch(locale, "core");
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      expect((toggle as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.getByText(p.bundle.locked)).toBeTruthy();
+      await userEvent.setup().click(toggle);
+      expect(calls.some((c) => c.method === "PUT")).toBe(false);
+    },
+  );
+
+  it.each(LOCALES)("a failed setup says so and points to the install (%s)", async (locale) => {
+    const p = msgs[locale].plugins;
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        detailOf(orgItem({ name: "crm", state: "on", installed: ON, setup: "install_failed" })),
+    });
+    await renderDetail({ locale });
+    expect(await screen.findByText(p.bundle.setupFailed)).toBeTruthy();
+    expect(screen.getByText(p.bundle.setupFailedNext)).toBeTruthy();
+  });
+
+  it("org admins: 申请 asks for a plugin that is not offered (access)", async () => {
+    const p = en.plugins;
+    const calls = stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        detailOf(
+          orgItem({ name: "offered", scope: "named", state: "not_offered", switchable: false }),
+        ),
+      [`POST ${ORG}/catalog/${ID}/requests`]: () => json(201, { request: { id: "r1" } }),
+    });
+    await renderDetail();
+    expect(((await bundleSwitch("en", "offered")) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.setup().click(screen.getByRole("button", { name: p.action.request }));
+    await waitFor(() =>
+      expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({ kind: "access" }),
+    );
+  });
+
+  it("a member gets the no-access state and reads no item", async () => {
+    const browser = stubApi({ [`GET ${ORG}/catalog/${ID}`]: () => detailOf(orgItem()) });
+    const { calls } = await renderDetail({ me: MEMBER });
+    expect((await screen.findAllByText(en.roles.noAccess.title)).length).toBeGreaterThan(0);
     await settle();
-    expect(screen.queryByRole("tab")).toBeNull();
-    expect(calls.some((c) => c.url.includes("marketplaces"))).toBe(false);
+    expect([...calls, ...browser].filter((c) => c.url.includes("/catalog"))).toEqual([]);
   });
 });
 
-describe("/extensions: the switch acts on the extension only", () => {
+describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
   const EXT = {
     plugin: "crm",
     displayName: null,
@@ -980,22 +1069,49 @@ describe("/extensions: the switch acts on the extension only", () => {
     configurable: false,
     permissions: [],
     provides: [],
+    needsConfig: false,
     catalogItem: { itemId: ID, scope: "optional" },
+    canonicalItemId: ID,
     switchable: true,
+    pluginUsable: true,
   };
+  const item = (over: Record<string, unknown> = {}) =>
+    detailOf(orgItem({ name: "crm", state: "on", installed: ON, ...over }), "crm");
+  const extSwitch = (locale: "zh" | "en" = "en") =>
+    screen.findByRole("switch", {
+      name: fill(msgs[locale].plugins.extensionTab.status.switchLabel, { name: "crm" }),
+    });
+
+  it("the tab row has Overview and Extension; the Extension tab is the switch, then the details", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => item(),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+    });
+    await renderDetail({}, "extension");
+    expect(await extSwitch()).toBeTruthy();
+    expect(screen.getByRole("tab", { name: en.plugins.detail.tabs.overview })).toBeTruthy();
+    expect(
+      screen
+        .getByRole("tab", { name: en.plugins.detail.tabs.extension })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(
+      screen.getByRole("heading", { name: en.plugins.extensionTab.details.title }),
+    ).toBeTruthy();
+    // the tab never installs the plugin: the plugin's own section is Overview's
+    expect(screen.queryByRole("region", { name: en.plugins.bundle.title })).toBeNull();
+    expect(screen.getAllByRole("switch")).toHaveLength(1);
+  });
 
   it("switching an extension off asks first, with no plugin preview, then writes the switch alone", async () => {
     const calls = stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => item(),
       [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
       [`PUT ${ORG}/extensions/crm`]: () => json(200, { extension: { ...EXT, enabled: false } }),
-      [`GET ${ORG}/extension-points`]: () => json(200, { points: [] }),
-      [`GET ${ORG}/file-previewers`]: () => json(200, { items: [] }),
-      [`GET ${ORG}/ui/arrangement`]: () => json(200, { slots: [] }),
     });
-    await renderRouteWithCache("/extensions", lastStubRoutes());
-    expect(template("ListPage")).not.toBeNull();
+    await renderDetail({}, "extension");
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("switch", { name: "Enable crm" }));
+    await user.click(await extSwitch());
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(en.extensions.switchOff.body)).toBeTruthy();
     expect(within(dialog).queryByText(/Sales bot/)).toBeNull();
@@ -1004,12 +1120,15 @@ describe("/extensions: the switch acts on the extension only", () => {
     await waitFor(() =>
       expect(calls.filter((c) => c.method === "PUT").map(bodyOf)).toEqual([{ enabled: false }]),
     );
+    expect(calls.some((c) => c.url.includes("/catalog/") && c.method === "PUT")).toBe(false);
   });
 
   it.each(LOCALES)(
-    "a required extension reads 已启用 · 平台统一 and its switch is read-only (%s)",
+    "a required extension's switch is read-only and says it is required (%s)",
     async (locale) => {
       const calls = stubApi({
+        [`GET ${ORG}/catalog/${ID}`]: () =>
+          item({ builtin: true, scope: "all", switchable: false }),
         [`GET ${ORG}/extensions`]: () =>
           json(200, {
             extensions: [
@@ -1017,20 +1136,17 @@ describe("/extensions: the switch acts on the extension only", () => {
                 ...EXT,
                 required: true,
                 catalogItem: { itemId: ID, scope: "all" },
+                canonicalItemId: ID,
                 switchable: false,
+                pluginUsable: null,
               },
             ],
           }),
-        [`GET ${ORG}/extension-points`]: () => json(200, { points: [] }),
-        [`GET ${ORG}/file-previewers`]: () => json(200, { items: [] }),
-        [`GET ${ORG}/ui/arrangement`]: () => json(200, { slots: [] }),
       });
-      await renderRouteWithCache("/extensions", lastStubRoutes(), { locale });
-      expect(await screen.findByText(msgs[locale].plugins.state.platform)).toBeTruthy();
-      const toggle = screen.getByRole("switch");
-      expect(
-        toggle.hasAttribute("disabled") || toggle.getAttribute("aria-disabled") === "true",
-      ).toBe(true);
+      await renderDetail({ locale }, "extension");
+      const toggle = await extSwitch(locale);
+      expect((toggle as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.getByText(msgs[locale].plugins.extensionTab.required)).toBeTruthy();
       await userEvent.setup().click(toggle);
       expect(calls.some((c) => c.method === "PUT")).toBe(false);
     },
@@ -1040,20 +1156,193 @@ describe("/extensions: the switch acts on the extension only", () => {
     "an extension of an `all` plugin that is not builtin has a working switch (%s)",
     async (locale) => {
       stubApi({
+        [`GET ${ORG}/catalog/${ID}`]: () => item({ scope: "all" }),
         [`GET ${ORG}/extensions`]: () =>
           json(200, {
-            extensions: [{ ...EXT, catalogItem: { itemId: ID, scope: "all" }, switchable: true }],
+            extensions: [
+              { ...EXT, catalogItem: { itemId: ID, scope: "all" }, canonicalItemId: ID },
+            ],
           }),
-        [`GET ${ORG}/extension-points`]: () => json(200, { points: [] }),
-        [`GET ${ORG}/file-previewers`]: () => json(200, { items: [] }),
-        [`GET ${ORG}/ui/arrangement`]: () => json(200, { slots: [] }),
       });
-      await renderRouteWithCache("/extensions", lastStubRoutes(), { locale });
-      const toggle = await screen.findByRole("switch");
-      expect(toggle.hasAttribute("disabled")).toBe(false);
-      expect(toggle.getAttribute("aria-disabled")).not.toBe("true");
+      await renderDetail({ locale }, "extension");
+      const toggle = await extSwitch(locale);
+      expect((toggle as HTMLButtonElement).disabled).toBe(false);
     },
   );
+
+  it.each(LOCALES)("with the plugin off the switch waits for Overview (%s)", async (locale) => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => item({ state: "off", installed: null }),
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, { extensions: [{ ...EXT, enabled: false, pluginUsable: false }] }),
+    });
+    await renderDetail({ locale }, "extension");
+    expect(((await extSwitch(locale)) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(msgs[locale].plugins.extensionTab.pluginOff)).toBeTruthy();
+  });
+
+  it.each(LOCALES)(
+    "Overview says when the extension needs configuration or is off, linking to the tab (%s)",
+    async (locale) => {
+      const p = msgs[locale].plugins;
+      let ext: Record<string, unknown> = { ...EXT, enabled: false };
+      stubApi({
+        [`GET ${ORG}/catalog/${ID}`]: () => item(),
+        [`GET ${ORG}/extensions`]: () => json(200, { extensions: [ext] }),
+      });
+      await renderDetail({ locale });
+      const off = await screen.findByRole("link", { name: p.status.extensionOff });
+      expect(off.getAttribute("href")).toBe(`/plugins/${ID}?tab=extension`);
+      cleanup();
+      ext = { ...EXT, needsConfig: true };
+      await renderDetail({ locale });
+      const needs = await screen.findByRole("link", { name: p.status.needsConfig });
+      expect(needs.getAttribute("href")).toBe(`/plugins/${ID}?tab=extension`);
+    },
+  );
+
+  it("a plugin the platform keeps on (not built in) says why its switch is locked", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => item({ switchable: false }),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+    });
+    await renderDetail({});
+    const toggle = await bundleSwitch("en", "crm");
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(en.plugins.bundle.lockedByPlatform)).toBeTruthy();
+  });
+
+  it("?tab=extension never paints Overview first while the extensions are on the way", async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => item(),
+      [`GET ${ORG}/extensions`]: async () => {
+        await held;
+        return json(200, { extensions: [EXT] });
+      },
+    });
+    params.current = { itemId: ID };
+    window.history.replaceState(null, "", `/plugins/${ID}?tab=extension`);
+    await renderRouteEmptyCache(`/plugins/${ID}?tab=extension`, lastStubRoutes(), {});
+    await waitFor(() => expect(document.querySelector('[aria-busy="true"]')).not.toBeNull());
+    expect(screen.queryByRole("region", { name: en.plugins.bundle.title })).toBeNull();
+    release();
+    expect(await extSwitch()).toBeTruthy();
+  });
+
+  it("unsaved org configuration: switching to Overview asks first; its form was prefetched", async () => {
+    const OVR = `${ORG}/extensions/crm/overrides`;
+    const configurable = { ...EXT, configurable: true, overrideState: "following" };
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => item(),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [configurable] }),
+      [`GET ${OVR}`]: () =>
+        json(200, {
+          state: "following",
+          valid: true,
+          issues: [],
+          fields: [{ path: "baseUrl", secret: false, platform: { value: "https://p.example" } }],
+        }),
+    });
+    const { calls } = await renderDetail({}, "extension");
+    // the route table read the form's data on the server
+    expect(
+      calls.some((c) => c.method === "GET" && c.url.endsWith("/extensions/crm/overrides")),
+    ).toBe(true);
+    const user = userEvent.setup();
+    const field = (await screen.findByLabelText("baseUrl")) as HTMLInputElement;
+    await user.clear(field);
+    await user.type(field, "https://org.example");
+    await user.click(screen.getByRole("tab", { name: en.plugins.detail.tabs.overview }));
+    const dialog = await screen.findByRole("dialog", { name: en.leaveGuard.title });
+    await user.click(within(dialog).getByRole("button", { name: en.leaveGuard.keep }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect((screen.getByLabelText("baseUrl") as HTMLInputElement).value).toBe(
+      "https://org.example",
+    );
+    await user.click(screen.getByRole("tab", { name: en.plugins.detail.tabs.overview }));
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: en.leaveGuard.discard,
+      }),
+    );
+    expect(await bundleSwitch("en", "crm")).toBeTruthy();
+  });
+
+  it("the switch and its confirmation name the extension by its plugin's display name, the id only in the facts", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        item({ displayName: { en: "CRM Suite", zh: "CRM 套件" } }),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+    });
+    await renderDetail({}, "extension");
+    const toggle = await screen.findByRole("switch", {
+      name: fill(en.plugins.extensionTab.status.switchLabel, { name: "CRM Suite" }),
+    });
+    const facts = screen.getByRole("region", { name: en.plugins.extensionTab.details.title });
+    expect(within(facts).getByText("crm", { exact: true })).toBeTruthy();
+    await userEvent.setup().click(toggle);
+    expect(
+      await screen.findByRole("dialog", {
+        name: fill(en.extensions.switchOff.title, { name: "CRM Suite" }),
+      }),
+    ).toBeTruthy();
+  });
+
+  it("a deployment extension's switch uses its display name", async () => {
+    stubApi({
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, {
+          extensions: [
+            {
+              ...EXT,
+              plugin: "dir-sso",
+              displayName: { en: "Directory sign-in", zh: "通讯录登录" },
+              catalogItem: null,
+              canonicalItemId: null,
+              pluginUsable: null,
+            },
+          ],
+        }),
+    });
+    await renderRouteWithCache("/plugins/extensions/dir-sso", lastStubRoutes(), { locale: "zh" });
+    expect(
+      await screen.findByRole("switch", {
+        name: fill(zh.plugins.extensionTab.status.switchLabel, { name: "通讯录登录" }),
+      }),
+    ).toBeTruthy();
+  });
+
+  it("an extension several plugins ship has no tab here: the facts link to its own page", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => item(),
+      // the kernel's sources: this plugin is one of two, so neither owns the tab
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, {
+          extensions: [
+            { ...EXT, pluginUsable: null, canonicalItemId: null, sourceItemIds: [ID, "other"] },
+          ],
+        }),
+    });
+    await renderDetail({}, "extension");
+    const link = await screen.findByRole("link", { name: en.plugins.details.sharedExtension });
+    expect(link.getAttribute("href")).toBe("/plugins/extensions/crm");
+    expect(screen.queryByRole("tab")).toBeNull();
+  });
+
+  it("the one source plugin owns the tab and shows no link to a separate page", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => item(),
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, { extensions: [{ ...EXT, canonicalItemId: ID, sourceItemIds: [ID] }] }),
+    });
+    await renderDetail({}, "overview");
+    expect(await screen.findByRole("tab", { name: en.plugins.detail.tabs.extension })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: en.plugins.details.sharedExtension })).toBeNull();
+  });
 });
 
 const extension = (over: Record<string, unknown> = {}) => ({
@@ -2049,15 +2338,10 @@ describe("descriptions in the UI language (descriptionZh)", () => {
   );
 
   it.each(LOCALES)(
-    "the workspace list and plugin page show the description in the UI language (%s)",
+    "the plugin page shows the description in the UI language (%s)",
     async (locale) => {
       const want = locale === "zh" ? "PDF 助手" : "PDF helpers";
       const zhItem = orgItem({ descriptionZh: "PDF 助手" });
-      stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [zhItem] }) });
-      await renderPlugins({ locale });
-      expect(await screen.findByText(want)).toBeTruthy();
-      cleanup();
-      vi.unstubAllGlobals();
       params.current = { itemId: ID };
       stubApi({
         [`GET ${ORG}/catalog/${ID}`]: () =>
@@ -2180,6 +2464,9 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
     // the extension: what it provides and, since it needs config, the note
     expect(screen.getByText("tools@1")).toBeTruthy();
     expect(screen.getByText(r.configAfterEnable)).toBeTruthy();
+    // the next step names the plugin's Extension tab (the Extensions page is retired)
+    expect(en.catalog.admin.review.configAfterEnable).toContain("Extension tab");
+    expect(zh.catalog.admin.review.configAfterEnable).toContain("「扩展」标签页");
     // the dependencies are installed with it
     expect(screen.getByText(c.dependenciesWith)).toBeTruthy();
     expect(screen.getByText("crm-core")).toBeTruthy();
@@ -2205,7 +2492,8 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
     expect(screen.getByText(t.needsConfigNote)).toBeTruthy();
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     await userEvent.setup().click(screen.getByRole("button", { name: t.submit }));
-    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/extensions#plugin=github"));
+    // an extension without a canonical plugin goes on to its own page on the Plugins surface
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/plugins/extensions/github"));
     const put = bodyOf(calls.find((c) => c.method === "PUT") as Parameters<typeof bodyOf>[0]);
     expect(put).toEqual({ enabled: true });
   });
@@ -2387,7 +2675,7 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
     expect(switchInputs(calls)).toBeUndefined();
   });
 
-  it("an installed extension that still needs config sends the person on to its Sheet", async () => {
+  it("an installed extension that still needs config sends the person on to its Extension tab", async () => {
     params.current = { itemId: ID };
     const t = en.catalog.org.install;
     stubApi({
@@ -2415,6 +2703,10 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
               provides: [],
               overrideState: "following",
               needsConfig: true,
+              catalogItem: { itemId: ID, scope: "optional" },
+              canonicalItemId: ID,
+              switchable: true,
+              pluginUsable: true,
             },
           ],
         }),
@@ -2423,7 +2715,8 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
     });
     await renderInstall();
     await userEvent.setup().click(await screen.findByRole("button", { name: t.submit }));
-    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/extensions#plugin=crm"));
+    // its plugin's Extension tab, where the org configuration is
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith(`/plugins/${ID}?tab=extension`));
   });
 });
 
@@ -3884,43 +4177,78 @@ describe("inbox: catalog_request", () => {
   });
 });
 
-describe("/extensions: switching on refused by the plugin", () => {
-  it.each(LOCALES)(
-    "approval_required shows the translated reason and a link to 插件 (%s)",
-    async (locale) => {
-      const m = msgs[locale];
-      stubApi({
-        [`GET ${ORG}/file-previewers`]: () => json(200, { items: [] }),
-        [`GET ${ORG}/ui/arrangement`]: () => json(200, { slots: [] }),
-        [`GET ${ORG}/extension-points`]: () => json(200, { points: [] }),
-        [`GET ${ORG}/extensions`]: () =>
-          json(200, {
-            extensions: [
-              {
-                plugin: "crm-core",
-                version: "1.0.0",
-                enabled: false,
-                configurable: false,
-                permissions: [],
-                provides: [],
-              },
-            ],
-          }),
-        [`PUT ${ORG}/extensions/crm-core`]: () =>
-          json(403, { error: { code: "catalog.approval_required", message: "x" } }),
-      });
-      await renderRouteWithCache("/extensions", lastStubRoutes(), { locale });
-      await userEvent.setup().click(
-        await screen.findByRole("switch", {
-          name: fill(m.extensions.enableLabel, { plugin: "crm-core" }),
+describe("/plugins/extensions/[name]: switching on refused by the plugin", () => {
+  it.each(LOCALES)("approval_required shows the translated reason (%s)", async (locale) => {
+    const m = msgs[locale];
+    stubApi({
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, {
+          extensions: [
+            {
+              plugin: "crm-core",
+              version: "1.0.0",
+              enabled: false,
+              configurable: false,
+              permissions: [],
+              provides: [],
+              needsConfig: false,
+              catalogItem: null,
+              switchable: true,
+            },
+          ],
         }),
-      );
-      expect(await screen.findByText(`${m.errors.catalog.approval_required}`)).toBeTruthy();
-      expect(
-        screen.getByRole("link", { name: m.extensions.openPlugins }).getAttribute("href"),
-      ).toBe("/plugins");
-    },
-  );
+      [`PUT ${ORG}/extensions/crm-core`]: () =>
+        json(403, { error: { code: "catalog.approval_required", message: "x" } }),
+    });
+    await renderRouteWithCache("/plugins/extensions/crm-core", lastStubRoutes(), { locale });
+    expect(template("DetailPage")).not.toBeNull();
+    // a deployment extension: no plugin switch of its own, only the extension's
+    expect(screen.getAllByRole("switch")).toHaveLength(1);
+    await userEvent.setup().click(
+      await screen.findByRole("switch", {
+        name: fill(m.plugins.extensionTab.status.switchLabel, { name: "crm-core" }),
+      }),
+    );
+    expect(await screen.findByText(`${m.errors.catalog.approval_required}`)).toBeTruthy();
+    // the next step: the plugin page, where the plugin is turned on or requested
+    const link = screen.getByRole("link", { name: m.plugins.extensionTab.openPlugin });
+    expect(link.getAttribute("href")).toMatch(/\/plugins$/);
+  });
+
+  it("a refusal by one of several source plugins links to that plugin's page", async () => {
+    const m = msgs.en;
+    stubApi({
+      [`GET ${ORG}/extensions`]: () =>
+        json(200, {
+          extensions: [
+            {
+              plugin: "crm-core",
+              version: "1.0.0",
+              enabled: false,
+              configurable: false,
+              permissions: [],
+              provides: [],
+              needsConfig: false,
+              catalogItem: { itemId: "crm", scope: "optional" },
+              canonicalItemId: null,
+              sourceItemIds: ["crm", "crm-pro"],
+              pluginUsable: null,
+              switchable: true,
+            },
+          ],
+        }),
+      [`PUT ${ORG}/extensions/crm-core`]: () =>
+        json(409, { error: { code: "extension.plugin_not_installed", message: "x" } }),
+    });
+    await renderRouteWithCache("/plugins/extensions/crm-core", lastStubRoutes(), { locale: "en" });
+    await userEvent.setup().click(
+      await screen.findByRole("switch", {
+        name: fill(m.plugins.extensionTab.status.switchLabel, { name: "crm-core" }),
+      }),
+    );
+    const link = await screen.findByRole("link", { name: m.plugins.extensionTab.openPlugin });
+    expect(link.getAttribute("href")).toMatch(/\/plugins\/crm$/);
+  });
 });
 
 describe("安装向导的默认 slug", () => {
@@ -4447,15 +4775,6 @@ describe("phase A1: the org plugin page and skill conflicts", () => {
     agents: [],
   };
 
-  it("plugin page: members read no installs", async () => {
-    params.current = { itemId: ID };
-    const calls = stubApi({ [`GET ${ORG}/catalog/${ID}`]: () => json(200, DETAIL) });
-    await renderItem({ me: MEMBER });
-    await screen.findByText(en.catalog.components.skills);
-    await settle();
-    expect(calls.some((c) => c.url.endsWith("/plugin-installs"))).toBe(false);
-  });
-
   it("plugin page: the description and the publisher are the page's facts, once", async () => {
     params.current = { itemId: ID };
     stubApi({
@@ -4465,7 +4784,7 @@ describe("phase A1: the org plugin page and skill conflicts", () => {
           item: { ...DETAIL.item, description: "Takes notes. Keeps them tidy." },
         }),
     });
-    await renderItem({ me: MEMBER });
+    await renderItem();
     await screen.findByText(en.catalog.components.skills);
     expect(screen.getAllByText(en.catalog.org.detail.fields.publisher)).toHaveLength(1);
     expect(screen.getAllByText("Acme")).toHaveLength(1);
@@ -4481,7 +4800,7 @@ describe("phase A1: the org plugin page and skill conflicts", () => {
       [`GET ${ORG}/catalog/${ID}`]: () =>
         json(200, { ...DETAIL, agents: ["agents/reviewer.md", "agents/tester.md"] }),
     });
-    await renderItem({ me: MEMBER });
+    await renderItem();
     const list = await screen.findByRole("list", { name: en.catalog.components.agentTemplates });
     expect(
       within(list)
@@ -5136,6 +5455,9 @@ describe("/plugins and /plugins/[itemId] render on the server (web-SSR spec §6)
     [`GET ${ORG}/connectors`]: () => json(200, { connectors: [] }),
     [`GET ${ORG}/marketplaces/entries`]: () => json(200, { items: [] }),
     [`GET ${ORG}/plugin-installs`]: () => json(200, { installs: [] }),
+    // the list's sections: the default providers and the file previewers
+    [`GET ${ORG}/extension-points`]: () => json(200, { points: [] }),
+    [`GET ${ORG}/file-previewers`]: () => json(200, { items: [] }),
     // the plugin's components in the org
     [`GET ${ORG}/components`]: () => json(200, { components: [] }),
   };
@@ -5148,7 +5470,7 @@ describe("/plugins and /plugins/[itemId] render on the server (web-SSR spec §6)
   it("/plugins: a first render from the hydrated cache makes no browser read; it is a setup step", async () => {
     const browser = expectNoFirstPaintFetch();
     await renderRouteWithCache("/plugins", routes, { readiness: NOT_READY });
-    expect(within(screen.getByRole("list", { name: en.plugins.title })).getByText("pdf-tools"));
+    expect(within(screen.getByRole("table", { name: en.plugins.title })).getByText("pdf-tools"));
     await settle();
     expect(browser).toEqual([]);
     expect(router.replace).not.toHaveBeenCalled();
@@ -5205,13 +5527,12 @@ describe("/plugins and /plugins/[itemId] render on the server (web-SSR spec §6)
     });
     expect(document.querySelector("[aria-busy='true']")).not.toBeNull();
     expect(screen.queryByRole("heading", { level: 1, name: "crm" })).toBeNull();
-    // one column, no tab row (one view): the facts block (the description over three rows) and
-    // the five component sections; no inspector, no generic cards
+    // one column (layout A): the plugin's switch section, the facts (three rows), then the
+    // component sections; no tab row until the extension is known, no inspector
     const page = template("DetailPage") as HTMLElement;
     expect(page.querySelector('[data-part="page-tabs"]')).toBeNull();
-    expect(page.querySelectorAll('[data-part="loading-card"]')).toHaveLength(0);
     expect(page.querySelectorAll('[data-part="loading-inspector-row"]')).toHaveLength(0);
-    const facts = page.querySelector('[data-part="detail-facts"] [data-part="loading-key-value"]');
+    const facts = page.querySelector('[data-part="loading-key-value"]');
     expect(facts?.querySelectorAll('[data-part="key-value-row"]')).toHaveLength(3);
     await release();
     expect(await screen.findByRole("heading", { level: 1, name: "crm" })).toBeTruthy();
@@ -5242,19 +5563,17 @@ describe("/plugins and /plugins/[itemId] render on the server (web-SSR spec §6)
     expect(document.body.textContent).toBe("");
   });
 
-  it("a member asking to turn it on invalidates the catalog and the item: the item is read again", async () => {
+  it("asking for access invalidates the catalog and the item: the item is read again", async () => {
     params.current = { itemId: ID };
+    const offered = orgItem({ name: "crm", scope: "named", state: "not_offered" });
     const calls = stubApi({
-      [`GET ${ORG}/catalog/${ID}`]: () =>
-        json(200, { ...detail, extension: null, item: orgItem({ name: "crm" }) }),
+      [`GET ${ORG}/catalog/${ID}`]: () => json(200, { ...detail, extension: null, item: offered }),
       [`POST ${ORG}/catalog/${ID}/requests`]: () =>
         json(201, { request: { id: "r1" }, created: true }),
     });
-    const { client } = await renderItem({ me: MEMBER });
+    const { client } = await renderItem();
     client.setQueryData(["org", "o1", "catalog"], { items: [orgItem()] });
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: en.plugins.action.requestEnable }));
+    await userEvent.setup().click(screen.getByRole("button", { name: en.plugins.action.request }));
     await vi.waitFor(() =>
       expect(calls.filter((c) => c.method === "GET").map((c) => c.url)).toEqual([
         `${ORG}/catalog/${ID}`,
@@ -5763,8 +6082,8 @@ const cardName = (name: string) =>
     (e) => e.textContent === name,
   ) ?? null;
 
-describe("/plugins: cards without a configure action, market source filter", () => {
-  it("an on plugin with overridable config shows no 配置 and no 组织配置, nor does a needs-config one (it is configured on 扩展)", async () => {
+describe("/plugins: rows without a configure action, market source filter", () => {
+  it("a plugin whose extension needs configuration has no configure button in its row, only its status linking to its Extension tab", async () => {
     const p = en.plugins;
     const ext = (itemId: string, name: string) => ({
       plugin: name,
@@ -5776,7 +6095,9 @@ describe("/plugins: cards without a configure action, market source filter", () 
       overrideState: "following",
       needsConfig: true,
       catalogItem: { itemId, scope: "optional" },
+      canonicalItemId: itemId,
       switchable: true,
+      pluginUsable: true,
     });
     stubApi({
       [`GET ${ORG}/catalog`]: () =>
@@ -5812,11 +6133,21 @@ describe("/plugins: cards without a configure action, market source filter", () 
         json(200, { extensions: [ext("i", "cfg-on"), ext("g", "needs")] }),
     });
     await renderPlugins({ locale: "en" });
-    const list = await screen.findByRole("list", { name: p.title });
-    const on = rowOf(list, "cfg-on");
-    expect(actionsOf(on, "cfg-on")).toEqual([]);
-    expect(within(on).queryByRole("link", { name: /config/i })).toBeNull();
-    expect(actionsOf(rowOf(list, "needs"), "needs")).toEqual([]);
+    const table = await screen.findByRole("table", { name: p.title });
+    for (const [name, id] of [
+      ["cfg-on", "i"],
+      ["needs", "g"],
+    ] as const) {
+      const row = tableRow(table, name);
+      expect(within(row).queryAllByRole("button")).toEqual([]);
+      // the one link is the status: needs configuration, on the plugin's Extension tab
+      const links = within(row).getAllByRole("link");
+      expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
+        [p.status.needsConfig, `/plugins/${id}?tab=extension`],
+      ]);
+    }
+    // their extensions belong to these plugins: no Deployment extensions section
+    expect(screen.queryByRole("table", { name: p.deployment.title })).toBeNull();
   });
 
   it("the org market filters by source derived from the entries", async () => {
@@ -5905,5 +6236,21 @@ describe("/plugins: cards without a configure action, market source filter", () 
     await waitFor(() => expect(cardName("jina")).toBeNull());
     expect(cardName("brainstorm")).toBeNull();
     expect(await screen.findByText(/boom|went wrong|error/i)).toBeTruthy();
+  });
+});
+
+describe("dev catalog: the Plugins surface's detail pages draw from the seeded cache", () => {
+  it.each([
+    ["plugin", "region", en.plugins.bundle.title],
+    ["plugin-extension", "region", en.plugins.extensionTab.status.title],
+    ["deployment-extension", "region", en.plugins.extensionTab.config.title],
+  ] as const)("pages/org-%s", async (page, role, name) => {
+    const { AdminPageCatalog } = await import("../src/dev/catalog/admin-pages");
+    const calls = expectNoFirstPaintFetch();
+    renderPage(<AdminPageCatalog page={page} />, { locale: "en" });
+    expect(await screen.findByRole(role, { name })).toBeTruthy();
+    expect(template("DetailPage")).not.toBeNull();
+    // everything the page draws is in the seeded cache
+    expect(calls).toEqual([]);
   });
 });

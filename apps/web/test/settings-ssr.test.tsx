@@ -113,6 +113,8 @@ const ROUTES: Routes = {
   [`GET ${O}/models/catalog`]: () => json(200, { providers: [] }),
   [`GET ${O}/plugin-installs`]: () => json(200, { installs: [] }),
   [`GET ${O}/extensions`]: () => json(200, { extensions: [] }),
+  [`GET ${O}/catalog`]: () => json(200, { items: [] }),
+  [`GET ${O}/marketplaces/entries`]: () => json(200, { items: [] }),
   [`GET ${O}/file-previewers`]: () => json(200, { items: [] }),
   [`GET ${O}/ui/arrangement`]: () => json(200, { slots: [] }),
   [`GET ${O}/extension-points`]: () => json(200, { points: [] }),
@@ -508,45 +510,44 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     await vi.waitFor(() => expect(document.querySelector("[aria-busy='true']")).toBeNull());
   });
 
-  it("/extensions: a first render from the hydrated cache makes no browser read", async () => {
+  it("/plugins: a first render from the hydrated cache makes no browser read", async () => {
     const browser = expectNoFirstPaintFetch();
-    await renderRouteWithCache("/extensions", {
+    await renderRouteWithCache("/plugins", {
       ...ROUTES,
       [`GET ${O}/extensions`]: () => json(200, { extensions: [EXTENSION] }),
       [`GET ${O}/file-previewers`]: () => json(200, { items: [PREVIEWER] }),
-      [`GET ${O}/ui/arrangement`]: () => json(200, { slots: [] }),
     });
+    // an extension without a canonical plugin is a deployment extension's row
     expect(screen.getByRole("row", { name: /Todo/ })).toBeTruthy();
     expect(screen.getByRole("switch", { name: /Markdown/ })).toBeTruthy();
     await settle();
     expect(browser).toEqual([]);
   });
 
-  it("/extensions: previewers the kernel fails only hide their block (not read again on mount)", async () => {
+  it("/plugins: previewers the kernel fails only hide their block (not read again on mount)", async () => {
     const browser = expectNoFirstPaintFetch();
-    await renderRouteWithCache("/extensions", {
+    await renderRouteWithCache("/plugins", {
       ...ROUTES,
       [`GET ${O}/file-previewers`]: failing,
-      [`GET ${O}/ui/arrangement`]: () => json(200, { slots: [] }),
     });
-    expect(screen.getByText(en.extensions.empty)).toBeTruthy();
+    expect(screen.getByText(en.plugins.empty)).toBeTruthy();
     await settle();
     expect(browser).toEqual([]);
   });
 
-  it("/extensions: an empty cache shows the template's loading state, then the data", async () => {
-    const { release } = await renderHeld("/extensions", `GET ${O}/extensions`);
-    await expectLoading("ListPage", en.extensions.empty);
+  it("/plugins: an empty cache shows the template's loading state, then the data", async () => {
+    const { release } = await renderHeld("/plugins", `GET ${O}/catalog`);
+    await expectLoading("ListPage", en.plugins.empty);
     await release();
-    expect(await screen.findByText(en.extensions.empty)).toBeTruthy();
+    expect(await screen.findByText(en.plugins.empty)).toBeTruthy();
     await vi.waitFor(() => expect(document.querySelector("[aria-busy='true']")).toBeNull());
   });
 
-  it("/extensions: disabling an extension writes it into the cache and invalidates what it brings", async () => {
+  it("/plugins/extensions/[name]: turning an extension off writes it into the cache and invalidates what it brings", async () => {
+    resetNavigation("/plugins/extensions/todo");
     const routes: Routes = {
       ...ROUTES,
       [`GET ${O}/extensions`]: () => json(200, { extensions: [EXTENSION] }),
-      [`GET ${O}/file-previewers`]: () => json(200, { items: [PREVIEWER] }),
     };
     const calls = stubApi({
       ...routes,
@@ -560,27 +561,27 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       [`PUT ${O}/extensions/todo`]: () =>
         json(200, { extension: { ...EXTENSION, enabled: false } }),
     });
-    const { client } = await renderRouteWithCache("/extensions", routes);
+    const { client } = await renderRouteWithCache("/plugins/extensions/todo", routes);
     // the models and purposes are cached (as after a visit to /settings/models)
     client.setQueryData(["org", "o1", "models"], { providers: [] });
     client.setQueryData(["org", "o1", "orgPurposes"], { purposes: [] });
     const user = userEvent.setup();
-    await user.click(
-      screen.getByRole("switch", { name: en.extensions.enableLabel.replace("{plugin}", "Todo") }),
-    );
+    const sw = screen.getByRole("switch", {
+      name: en.plugins.extensionTab.status.switchLabel.replace("{name}", "Todo"),
+    });
+    await user.click(sw);
     // switching off asks first (extension switch spec 2026-12-02 §3.4)
     const ask = await screen.findByRole("dialog");
+    expect(within(ask).getByText(en.extensions.switchOff.body)).toBeTruthy();
     await user.click(within(ask).getByRole("button", { name: en.extensions.switchOff.confirm }));
-    await vi.waitFor(() => expect(screen.getByText(en.extensions.disabled)).toBeTruthy());
-    // the list is not read again (the answer is the extension); the shown readiness,
-    // previewers and default providers are, and the cached models and purposes are stale
-    // (界面位置 lives on 组织设置 › 外观: not shown here, so not read)
-    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
-      `PUT ${O}/extensions/todo`,
-      `GET ${O}/readiness`,
-      `GET ${O}/file-previewers`,
-      `GET ${O}/extension-points`,
-    ]);
+    await vi.waitFor(() => expect(sw.getAttribute("aria-checked")).toBe("false"));
+    expect(screen.getByText(en.plugins.extensionTab.stopped)).toBeTruthy();
+    // the list is not read again (the answer is the extension); the shown readiness is, and the
+    // cached models and purposes are stale
+    const urls = calls.map((c) => `${c.method} ${c.url}`);
+    expect(urls[0]).toBe(`PUT ${O}/extensions/todo`);
+    expect(urls).toContain(`GET ${O}/readiness`);
+    expect(urls).not.toContain(`GET ${O}/extensions`);
     expect(client.getQueryState(["org", "o1", "models"])?.isInvalidated).toBe(true);
     expect(client.getQueryState(["org", "o1", "orgPurposes"])?.isInvalidated).toBe(true);
   });
@@ -593,8 +594,9 @@ const ROUTE_GATES: [string, "member" | "admin", boolean][] = [
   ["/settings/sandbox", "member", true],
   ["/settings/members", "member", true],
   ["/settings/models", "admin", true],
-  // a setup step since the 2026-11-07 acceptance: connecting a channel needs its extension on
-  ["/extensions", "member", true],
+  // a setup step since the 2026-11-07 acceptance: connecting a channel needs its extension on;
+  // the Plugins surface is the org admin's (org usability spec)
+  ["/plugins", "admin", true],
   ["/settings/tokens", "admin", true],
   ["/settings/audit", "admin", true],
 ];

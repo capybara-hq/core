@@ -65,6 +65,26 @@ describe("next.config redirects", () => {
     }
   });
 
+  it("the org's Extensions page moved into the Plugins surface for good, query kept (308)", async () => {
+    const redirects = (await config.redirects()) as Redirect[];
+    expect(redirects).toContainEqual({
+      source: "/extensions",
+      destination: "/plugins",
+      permanent: true,
+    });
+    expect(redirects).toContainEqual({
+      source: "/:locale(zh|en)/extensions",
+      destination: "/:locale/plugins",
+      permanent: true,
+    });
+    // the admin console's extensions keep their own page; nothing else under /extensions moves
+    expect(redirects.filter((r) => r.source.includes("extensions"))).toHaveLength(2);
+    // no page answers there any more: the redirect is the only answer
+    const app = join(dirname(fileURLToPath(import.meta.url)), "../src/app/(app)");
+    expect(existsSync(join(app, "extensions"))).toBe(false);
+    expect(existsSync(join(app, "plugins/extensions/[name]/page.tsx"))).toBe(true);
+  });
+
   it("keeps the connector install redirect", async () => {
     const redirects = (await config.redirects()) as Redirect[];
     expect(redirects.some((r) => r.source === "/:locale(zh|en)/apps/new")).toBe(true);

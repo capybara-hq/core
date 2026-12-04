@@ -301,7 +301,7 @@ describe("/admin/extensions (ListPage + DataTable by capability, details in a Sh
           .some((l) => l.getAttribute("href") === "/admin/extensions/demo"),
       ).toBe(true);
       // 状态's first line is the state itself, no 状态 key repeating the heading
-      expect(within(sheet).queryByText(m.stateTitle, { selector: "dt" })).toBeNull();
+      expect(within(sheet).queryByText(p.detail.sections.status, { selector: "dt" })).toBeNull();
       const stateRegion = within(sheet).getByRole("region", { name: p.detail.sections.status });
       expect(
         stateRegion.querySelector('[data-part="subsection-body"]')?.firstElementChild?.textContent,

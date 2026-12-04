@@ -3,9 +3,9 @@
 import {
   Badge,
   Button,
-  Card,
   ContentSection,
   DetailPage,
+  FormSection,
   ItemList,
   type ItemListRow,
   KeyValue,
@@ -14,6 +14,7 @@ import {
   Stack,
   SwitchField,
   Text,
+  TextLink,
   useToast,
   versionLabel,
 } from "@capybara-hq/design";
@@ -24,12 +25,15 @@ import { ComponentSection, useOwnerLabel } from "../../../../components/CatalogP
 import { ComponentSwitchList, useComponentSwitch } from "../../../../components/ComponentSwitch";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { FormError } from "../../../../components/form-error";
+import { useLeaveGuard } from "../../../../components/LeaveGuard";
 import { NoAccess } from "../../../../components/NoAccess";
 import { OwnedItemDeleteDialog } from "../../../../components/OwnedItemDeleteDialog";
 import { PluginInstallsSection } from "../../../../components/PluginInstallCards";
 import { usePluginActions, usePluginState } from "../../../../components/PluginSwitch";
 import { fromOrgDetail } from "../../../../components/plugin-contents/from-org";
 import { PluginContents } from "../../../../components/plugin-contents/PluginContents";
+import { OrgExtensionTab } from "../../../../components/plugins/ExtensionTab";
+import { PluginStatusText, usePluginStatus } from "../../../../components/plugins/PluginStatus";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useRouter } from "../../../../i18n/navigation";
 import {
@@ -43,8 +47,14 @@ import {
 } from "../../../../lib/catalog";
 import { componentLabel } from "../../../../lib/components";
 import { personalConnectors } from "../../../../lib/connectors";
-import { lockWhileRunning } from "../../../../lib/header-actions";
-import { canUpdateOrg } from "../../../../lib/org-settings";
+import { extensionLabel, labelLocale } from "../../../../lib/extension-label";
+import type { OrgExtension } from "../../../../lib/extensions";
+import {
+  canonicalItemOf,
+  deploymentExtensionHref,
+  type PluginDetailTab,
+  parsePluginDetailTab,
+} from "../../../../lib/plugin-surface";
 import { orgCatalogItemQuery } from "../../../../lib/query/catalog";
 import { orgExtensionsQuery } from "../../../../lib/query/channels";
 import { retryOnMountOf } from "../../../../lib/query/client";
@@ -54,30 +64,50 @@ import { keys } from "../../../../lib/query/keys";
 import { useAppMutation } from "../../../../lib/query/mutation";
 import { usePageQuery } from "../../../../lib/query/page-query";
 import { useWorkspace } from "../../../../lib/query/workspace";
-import type { Me } from "../../../../lib/session";
+import { useUrlTab } from "../../../../lib/url-tab";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 import NotFound from "../../not-found";
 
 /**
- * `/plugins/[itemId]`: a plugin from the org's view (DetailPage). Summary, its state in the org
- * with the actions of the 插件 page (启用 / 组织配置 / 停用 with its preview / 申请; members
- * 申请启用), for org admins this org's installs of it (status, components, upgrade, clean-up; see
- * PluginInstallsSection), then the latest version's components (its extension, skills, connector
- * templates with endpoint and auth, dependencies installed with it). The org's own plugin (spec
- * §14) is marked 本组织上传 and has the 可共享 switch and 删除 (org admins, the head's ⋯ menu;
- * members see the state). One centred column: the full description first, the actions in the
- * head, the icon (an `<img>` through the kernel route) and the facts as a KeyValue. From the query cache (the layout prefetched it
- * on a first load); a missing item is the not-found state. An action invalidates the item, which
- * is read again.
+ * `/plugins/[itemId]`: a plugin of the org admin's Plugins surface (org usability spec, layout A:
+ * the nameplate, then the tabs, one column, the switch and its configuration first, the facts
+ * after). Overview: the plugin's own switch (turning it on goes through the review page when the plugin
+ * brings an extension or connector templates; turning it off opens the uninstall preview; a builtin plugin's
+ * switch is disabled with why; a plugin not offered to the org asks for access), the org's own
+ * upload's Shareable switch, the setup state (a failed setup says so and the install below shows the
+ * error and the clean-up), then the plugin's facts, this org's installs, connectors, components
+ * and the latest version's contents. Extension (`?tab=extension`, only when the plugin is the
+ * extension's one canonical plugin): {@link OrgExtensionTab}, the extension's own switch and the
+ * org configuration; it never installs the plugin. An extension several plugins ship is managed
+ * on its own page, which the facts link to. Members and guests get the no-access state. From the
+ * query cache (the layout prefetched it on a first load); a missing item is the not-found state.
  */
-export default function PluginItemView({ itemId }: { itemId: string }) {
-  const ws = useWorkspace({ min: "member", setup: "step" });
+export default function PluginItemView({ itemId, tab }: { itemId: string; tab: PluginDetailTab }) {
+  const ws = useWorkspace({ min: "admin", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <CatalogItem key={itemId} orgId={ws.orgId} itemId={itemId} me={ws.me} />;
+  return (
+    <CatalogItem
+      key={itemId}
+      orgId={ws.orgId}
+      itemId={itemId}
+      superAdmin={ws.me.account.isSuperAdmin}
+      initialTab={tab}
+    />
+  );
 }
 
-function CatalogItem({ orgId, itemId, me }: { orgId: string; itemId: string; me: Me }) {
+function CatalogItem({
+  orgId,
+  itemId,
+  superAdmin,
+  initialTab,
+}: {
+  orgId: string;
+  itemId: string;
+  superAdmin: boolean;
+  initialTab: PluginDetailTab;
+}) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const read = usePageQuery(orgCatalogItemQuery(orgId, itemId));
@@ -87,14 +117,11 @@ function CatalogItem({ orgId, itemId, me }: { orgId: string; itemId: string; me:
     return (
       <DetailPage
         header={{ path: [...scope, pw("plugins", "/plugins")], title: "" }}
-        // One column, no tab row (one view): the facts (the description over publisher, owner and
-        // status) and the five component sections (extension, skills, agent templates, connector
-        // templates, dependencies)
+        // One column: the switch's section, the facts, then the component sections
         loading={{
-          facts: { rows: 3, keyWidth: "10ch", lead: true },
           content: [
-            { kind: "list" },
-            { kind: "list" },
+            { kind: "card", card: { field: { control: "switch" } } },
+            { kind: "key-value", rows: 3 },
             { kind: "list" },
             { kind: "list" },
             { kind: "list" },
@@ -103,86 +130,183 @@ function CatalogItem({ orgId, itemId, me }: { orgId: string; itemId: string; me:
       />
     );
   }
-  return <CatalogItemDetail orgId={orgId} detail={read.data} me={me} />;
+  return (
+    <CatalogItemDetail
+      orgId={orgId}
+      detail={read.data}
+      superAdmin={superAdmin}
+      initialTab={initialTab}
+    />
+  );
 }
 
 function CatalogItemDetail({
   orgId,
   detail,
-  me,
+  superAdmin,
+  initialTab,
 }: {
   orgId: string;
   detail: OrgCatalogDetail;
-  me: Me;
+  superAdmin: boolean;
+  initialTab: PluginDetailTab;
 }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
-  const t = useTranslations("catalog.org");
-  const locale = useLocale();
-  const stateOf = usePluginState();
-  const item = detail.item;
-  const admin = canUpdateOrg(me);
-  const { actionsOf, dialog, error, busy } = usePluginActions({ orgId, admin });
-  const actions = actionsOf(item);
-  const owned = ownedBy(item, orgId);
+  const t = useTranslations("plugins");
   const tcm = useTranslations("common");
+  const locale = useLocale();
   const router = useRouter();
+  const item = detail.item;
+  const owned = ownedBy(item, orgId);
   const [deleting, setDeleting] = useState(false);
-  const ownerLabel = useOwnerLabel(orgId);
-  const tp = useTranslations("plugins");
-
-  // The head's actions: the safe ones as buttons (drawn pending while they run); 停用 and the
-  // org's own plugin's 删除 in the ⋯ menu (destructive items, spec §6.7)
-  const menu = [
-    ...actions
-      .filter((a) => a.danger === true)
-      .map((a) => ({
-        label: a.label,
-        danger: true,
-        onSelect: a.onSelect ?? (() => {}),
-      })),
-    ...(owned && admin
-      ? [{ label: tp("action.delete"), danger: true, onSelect: () => setDeleting(true) }]
-      : []),
-  ];
-  const headActions = [
-    ...actions
-      .filter((a) => a.danger !== true)
-      .map((a) =>
-        a.href !== undefined
-          ? { label: a.label, variant: "default" as const, href: a.href }
-          : {
-              label: a.label,
-              variant: "default" as const,
-              ...(a.loading === true ? { loading: true } : {}),
-              onSelect: () => a.onSelect?.(),
-            },
-      ),
-    ...(menu.length > 0 ? [{ label: tcm("moreActions"), menu }] : []),
-  ];
-  const description = descriptionOf(item, locale);
-  const state = stateOf(item);
+  const [tab, setTab] = useUrlTab<PluginDetailTab>(initialTab, parsePluginDetailTab, "overview");
+  const eq = orgExtensionsQuery(orgId);
+  const extensions = useQuery({ ...eq, retryOnMount: retryOnMountOf(eq.queryKey) });
+  const own =
+    detail.extension === null
+      ? undefined
+      : extensions.data?.extensions.find((e) => e.plugin === detail.extension);
+  // The Extension tab belongs to the extension's one canonical plugin
+  const canonical = own !== undefined && canonicalItemOf(own) === item.id;
+  const active: PluginDetailTab = canonical ? tab : "overview";
+  // The switch, its confirmation and the head speak of the extension by a human name: its own
+  // display name, else its plugin's (the raw id stays in the details' Extension fact)
+  const named =
+    own === undefined || own.displayName != null || item.displayName === null
+      ? own
+      : { ...own, displayName: item.displayName };
+  const name = displayNameOf(item, locale);
+  const href = `/plugins/${encodeURIComponent(item.id)}`;
+  // Unsaved org configuration on the Extension tab: a tab switch or a link out asks first
+  const guard = useLeaveGuard();
+  // `?tab=extension` while the extensions are on the way: the tab's shape, never Overview first
+  const waiting =
+    tab === "extension" &&
+    detail.extension !== null &&
+    extensions.data === undefined &&
+    !extensions.isError;
   return (
     <DetailPage
       header={{
-        path: [...scope, pw("plugins", "/plugins"), { label: displayNameOf(item, locale) }],
+        path: [...scope, pw("plugins", "/plugins"), { label: name }],
         avatar: (
           <ObjectMark
             size={40}
-            text={displayNameOf(item, locale)}
+            text={name}
             image={detail.hasIcon ? orgIconUrl(orgId, item.id) : null}
           />
         ),
-        title: displayNameOf(item, locale),
+        title: name,
         count: versionLabel(item.latestVersion),
-        ...(owned && { status: <Badge>{tp("chips.ownUpload")}</Badge> }),
-        // while one runs (a switch-off preview from the menu too) the other buttons wait
-        ...(headActions.length > 0 ? { actions: lockWhileRunning(headActions, busy) } : {}),
+        ...(owned && { status: <Badge>{t("chips.ownUpload")}</Badge> }),
+        // The org's own plugin's Delete, in the More menu (a destructive item, spec §6.7)
+        ...(owned
+          ? {
+              actions: [
+                {
+                  label: tcm("moreActions"),
+                  menu: [
+                    { label: t("action.delete"), danger: true, onSelect: () => setDeleting(true) },
+                  ],
+                },
+              ],
+            }
+          : {}),
       }}
-      facts={
+      {...(canonical
+        ? {
+            tabs: {
+              label: t("detail.tabsLabel"),
+              items: [
+                { id: "overview", label: t("detail.tabs.overview") },
+                { id: "extension", label: t("detail.tabs.extension") },
+              ],
+              value: active,
+              onChange: (x: string) => guard.attempt(() => setTab(parsePluginDetailTab(x))),
+            },
+          }
+        : {})}
+      {...(waiting
+        ? {
+            loading: {
+              content: [
+                { kind: "card" as const, card: { field: { control: "switch" as const } } },
+                { kind: "key-value" as const, rows: 5 },
+              ],
+            },
+          }
+        : {})}
+    >
+      {active === "extension" && named !== undefined ? (
+        <OrgExtensionTab
+          orgId={orgId}
+          extension={named}
+          label={extensionLabel(
+            { name: named.plugin, displayName: named.displayName },
+            labelLocale(locale),
+          )}
+          superAdmin={superAdmin}
+          setupFailed={item.setup === "install_failed"}
+          overviewHref={href}
+          onDirty={guard.setDirty}
+        />
+      ) : (
+        <Overview
+          orgId={orgId}
+          detail={detail}
+          own={canonical ? own : undefined}
+          shared={
+            own !== undefined && !canonical && (own.sourceItemIds ?? []).length > 1
+              ? own
+              : undefined
+          }
+        />
+      )}
+      {guard.dialog}
+      {deleting && (
+        <OwnedItemDeleteDialog
+          orgId={orgId}
+          itemId={item.id}
+          name={name}
+          onClose={() => setDeleting(false)}
+          onDeleted={() => router.push("/plugins")}
+        />
+      )}
+    </DetailPage>
+  );
+}
+
+/**
+ * The Overview tab: the plugin's switch section first, then its facts, this org's installs, the
+ * connectors made from its templates, its components and the latest version's contents.
+ */
+function Overview({
+  orgId,
+  detail,
+  own,
+  shared,
+}: {
+  orgId: string;
+  detail: OrgCatalogDetail;
+  /** Its own extension (the Extension tab's), when it is the extension's canonical plugin. */
+  own: OrgExtension | undefined;
+  /** Its extension when several plugins ship it (kernel `sourceItemIds`): managed on its own page. */
+  shared: OrgExtension | undefined;
+}) {
+  const t = useTranslations("catalog.org");
+  const tp = useTranslations("plugins");
+  const locale = useLocale();
+  const statusOf = usePluginStatus();
+  const ownerLabel = useOwnerLabel(orgId);
+  const item = detail.item;
+  const description = descriptionOf(item, locale);
+  const status = statusOf(item, own);
+  return (
+    <Stack gap={24}>
+      <BundleSection orgId={orgId} item={item} />
+      <ContentSection title={tp("details.title")}>
         <Stack gap={12}>
-          {/* The full description (the head's line would cut it), then the facts; the version is
-              the head's */}
           {description !== "" && (
             <Text variant="prose" tone="muted" pre>
               {description}
@@ -193,39 +317,113 @@ function CatalogItemDetail({
             rows={[
               { k: t("detail.fields.publisher"), v: item.publisher || "—" },
               { k: t("detail.fields.owner"), v: ownerLabel(item.owner) },
-              { k: t("detail.fields.status"), v: <Text tone={state.tone}>{state.label}</Text> },
-              ...(admin && item.setup !== undefined
+              {
+                k: t("detail.fields.status"),
+                v: <PluginStatusText status={status} name={displayNameOf(item, locale)} />,
+              },
+              ...(item.setup !== undefined
+                ? [{ k: t("detail.fields.setup"), v: t(`detail.setup.${item.setup}`) }]
+                : []),
+              ...(shared !== undefined
                 ? [
                     {
-                      k: t("detail.fields.setup"),
-                      v: t(`detail.setup.${item.setup}`),
+                      k: tp("details.extension"),
+                      v: (
+                        <TextLink href={deploymentExtensionHref(shared.plugin)}>
+                          {tp("details.sharedExtension")}
+                        </TextLink>
+                      ),
                     },
                   ]
                 : []),
             ]}
           />
         </Stack>
-      }
-    >
-      <Stack gap={16}>
+      </ContentSection>
+      <PluginInstallsSection orgId={orgId} itemId={item.id} />
+      <OrgConnectorsSection orgId={orgId} itemId={item.id} />
+      <OrgComponentsSection orgId={orgId} itemId={item.id} />
+      <OrgContents orgId={orgId} detail={detail} />
+    </Stack>
+  );
+}
+
+/**
+ * The plugin's own switch (the bundle: switching it on installs the plugin in the org, through
+ * the review page when it asks for one; off opens the uninstall preview), its state lines (built in
+ * and locked, setup failed, a pending request, not offered with Request) and, for the org's own
+ * upload, the Shareable switch.
+ */
+function BundleSection({ orgId, item }: { orgId: string; item: OrgCatalogItem }) {
+  const t = useTranslations("plugins");
+  const locale = useLocale();
+  const router = useRouter();
+  const stateOf = usePluginState();
+  const { actionsOf, dialog, error, busy } = usePluginActions({ orgId, admin: true });
+  const actions = actionsOf(item);
+  const enable = actions.find((a) => a.id === "enable");
+  const disable = actions.find((a) => a.id === "disable");
+  const request = actions.find((a) => a.id === "request");
+  const on = item.state === "on" || (item.state === "needs_config" && item.installed !== null);
+  const canSwitch = on ? disable !== undefined : enable !== undefined;
+  const change = (next: boolean) => {
+    const a = next ? enable : disable;
+    if (a?.href !== undefined) router.push(a.href);
+    else a?.onSelect?.();
+  };
+  const state = stateOf(item);
+  const lines: { text: string; tone: "muted" | "warn" | "fail" }[] = [
+    ...(item.builtin ? [{ text: t("bundle.locked"), tone: "muted" as const }] : []),
+    // on, not built in, and still not switchable here: the platform keeps it on for the org
+    ...(!item.builtin && on && disable === undefined && item.request === null
+      ? [{ text: t("bundle.lockedByPlatform"), tone: "muted" as const }]
+      : []),
+    ...(item.setup === "install_failed"
+      ? [
+          { text: t("bundle.setupFailed"), tone: "fail" as const },
+          { text: t("bundle.setupFailedNext"), tone: "muted" as const },
+        ]
+      : []),
+    ...(!item.builtin && !canSwitch && (item.request !== null || !on)
+      ? [
+          {
+            text: state.label,
+            tone: state.tone === "warn" ? ("warn" as const) : ("muted" as const),
+          },
+        ]
+      : []),
+  ];
+  return (
+    <FormSection id="plugin-status" title={t("bundle.title")} description={t("bundle.description")}>
+      <Stack gap={12}>
         {error !== undefined && <FormError message={error.message} extra={error.extra} />}
-        {dialog}
-        {owned && <OwnedSection orgId={orgId} item={item} admin={admin} />}
-        {admin && <PluginInstallsSection orgId={orgId} itemId={item.id} />}
-        <OrgConnectorsSection orgId={orgId} itemId={item.id} admin={admin} />
-        <OrgComponentsSection orgId={orgId} itemId={item.id} admin={admin} />
-        <OrgContents orgId={orgId} detail={detail} />
-      </Stack>
-      {deleting && (
-        <OwnedItemDeleteDialog
-          orgId={orgId}
-          itemId={item.id}
-          name={displayNameOf(item, locale)}
-          onClose={() => setDeleting(false)}
-          onDeleted={() => router.push("/plugins")}
+        <SwitchField
+          label={t("bundle.switchLabel", { name: displayNameOf(item, locale) })}
+          checked={on}
+          disabled={!canSwitch || busy}
+          onChange={change}
         />
-      )}
-    </DetailPage>
+        {lines.map((l) => (
+          <Text
+            key={l.text}
+            variant="prose"
+            tone={l.tone}
+            {...(l.tone === "fail" ? { icon: "circle-x" as const } : {})}
+          >
+            {l.text}
+          </Text>
+        ))}
+        {request?.onSelect !== undefined && (
+          <Stack direction="row">
+            <Button loading={request.loading === true} onClick={request.onSelect}>
+              {request.label}
+            </Button>
+          </Stack>
+        )}
+        {ownedBy(item, orgId) && <Shareable orgId={orgId} item={item} />}
+      </Stack>
+      {dialog}
+    </FormSection>
   );
 }
 
@@ -234,15 +432,7 @@ function CatalogItemDetail({
  * one's state and, for org admins, its own switch (a component of an `all` plugin or scope has
  * none). A section: nothing while it loads, a line when it failed.
  */
-function OrgComponentsSection({
-  orgId,
-  itemId,
-  admin,
-}: {
-  orgId: string;
-  itemId: string;
-  admin: boolean;
-}) {
+function OrgComponentsSection({ orgId, itemId }: { orgId: string; itemId: string }) {
   const t = useTranslations("orgComponents");
   const q = orgComponentsQuery(orgId, { itemId });
   const read = useQuery({ ...q, retryOnMount: retryOnMountOf(q.queryKey) });
@@ -251,7 +441,7 @@ function OrgComponentsSection({
   }
   return (
     <ComponentSection title={t("inOrg")} count={read.data.components.length} empty={t("noneInOrg")}>
-      <ComponentSwitchList orgId={orgId} admin={admin} components={read.data.components} />
+      <ComponentSwitchList orgId={orgId} admin components={read.data.components} />
     </ComponentSection>
   );
 }
@@ -282,15 +472,7 @@ function OrgContents({ orgId, detail }: { orgId: string; detail: OrgCatalogDetai
  * template with no connector (the connectors page's create-from-template action: the switch-on,
  * which makes it as an install would). Nothing to show: the section is left out.
  */
-function OrgConnectorsSection({
-  orgId,
-  itemId,
-  admin,
-}: {
-  orgId: string;
-  itemId: string;
-  admin: boolean;
-}) {
+function OrgConnectorsSection({ orgId, itemId }: { orgId: string; itemId: string }) {
   const t = useTranslations("catalog.org.detail.connectors");
   const tco = useTranslations("connectors");
   const tn = useTranslations("connections");
@@ -299,7 +481,10 @@ function OrgConnectorsSection({
   const components = useQuery({ ...cq, retryOnMount: retryOnMountOf(cq.queryKey) });
   const lq = connectorsQuery(orgId);
   const connectors = useQuery({ ...lq, retryOnMount: retryOnMountOf(lq.queryKey) });
-  const { actionsOf, createConnectorOf, dialog, error } = useComponentSwitch({ orgId, admin });
+  const { actionsOf, createConnectorOf, dialog, error } = useComponentSwitch({
+    orgId,
+    admin: true,
+  });
   const templates = (components.data?.components ?? []).filter(
     (c) => c.kind === "connector_template" && c.itemId === itemId,
   );
@@ -342,11 +527,10 @@ function OrgConnectorsSection({
                   : mine === "missing"
                     ? { label: tn("missing"), tone: "accent" as const }
                     : { label: t("available") },
-          // A member connects on the connector's page (its connect flow and credential sheet)
-          ...(mine === "missing" &&
-            !admin && {
-              actions: <LinkButton href={href}>{tn("oauthConnect")}</LinkButton>,
-            }),
+          // Connecting happens on the connector's page (its connect flow and credential sheet)
+          ...(mine === "missing" && {
+            actions: <LinkButton href={href}>{tn("oauthConnect")}</LinkButton>,
+          }),
         };
       });
     }
@@ -379,19 +563,11 @@ function OrgConnectorsSection({
 }
 
 /**
- * The org's own plugin (spec §14, P3-17 to P3-19): the 可共享 switch with its help text (its 删除,
- * which opens {@link OwnedItemDeleteDialog} with the preview, is the head's ⋯ menu item). Members
- * see the switch's state, without acting.
+ * The org's own plugin (spec §14, P3-17 to P3-19): the Shareable switch with its help text, inside the
+ * plugin's switch section (its Delete, which opens {@link OwnedItemDeleteDialog} with the preview, is
+ * the head's ⋯ menu item).
  */
-function OwnedSection({
-  orgId,
-  item,
-  admin,
-}: {
-  orgId: string;
-  item: OrgCatalogItem;
-  admin: boolean;
-}) {
+function Shareable({ orgId, item }: { orgId: string; item: OrgCatalogItem }) {
   const t = useTranslations("plugins");
   const locale = useLocale();
   const toast = useToast();
@@ -417,19 +593,17 @@ function OwnedSection({
     }
   };
   return (
-    <Card title={t("owned.title")}>
-      <Stack gap={8}>
-        <SwitchField
-          label={t("owned.shareable")}
-          checked={item.shareable}
-          onChange={(next) => void toggle(next)}
-          disabled={!admin || share.isPending}
-        />
-        <Text variant="prose" tone="muted">
-          {t("owned.shareableHelp")}
-        </Text>
-        {error !== undefined && <FormError message={error} />}
-      </Stack>
-    </Card>
+    <Stack gap={8}>
+      <SwitchField
+        label={t("owned.shareable")}
+        checked={item.shareable}
+        onChange={(next) => void toggle(next)}
+        disabled={share.isPending}
+      />
+      <Text variant="prose" tone="muted">
+        {t("owned.shareableHelp")}
+      </Text>
+      {error !== undefined && <FormError message={error} />}
+    </Stack>
   );
 }

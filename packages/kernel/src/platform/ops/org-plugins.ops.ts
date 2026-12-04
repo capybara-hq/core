@@ -408,7 +408,7 @@ export class OrgPluginsOperations implements OnModuleInit {
       defineOperation({
         id: "plugins.apply-appearance",
         description:
-          "Apply a plugin's suggested appearance in this org (org admins; the Extensions page's \"Apply this plugin's appearance\" action), for a plugin whose extension is on here: in one step, its theme becomes the org's default theme (whether members may pick their own stays as it is) and each component it suggests replaces the built-in block of its slot (shell.brand, conversation.empty, conversation.composer.frame) in the org's arrangement. The card shows exactly what changes; a theme that is not on in the org refuses the whole call, a component that is not available is skipped.",
+          "Apply a plugin's suggested appearance in this org (org admins; the \"Apply this plugin's appearance\" action on the plugin's Extension tab in Plugins), for a plugin whose extension is on here: in one step, its theme becomes the org's default theme (whether members may pick their own stays as it is) and each component it suggests replaces the built-in block of its slot (shell.brand, conversation.empty, conversation.composer.frame) in the org's arrangement. The card shows exactly what changes; a theme that is not on in the org refuses the whole call, a component that is not available is skipped.",
         input: z.object({ extension: OrgExtensionParams.shape.extension }).strict(),
         example: { extension: "theme-cyberpunk" },
         authz: { orgAction: "org.update" },

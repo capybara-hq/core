@@ -27,3 +27,18 @@ export async function mainNavLink(page: Page, name: string): Promise<Locator> {
 export async function hydrated(page: Page): Promise<void> {
   await expect(page.locator('[data-part="sidebar"][data-responsive="true"]')).toHaveCount(0);
 }
+
+/**
+ * Opens an extension's Extension tab on the Plugins surface (org admins): the old `#plugin=<name>`
+ * link on `/plugins` goes on to its plugin's `?tab=extension`, or to `/plugins/extensions/<name>`
+ * for an extension without one canonical plugin (the e2e fixtures are declared in the startup
+ * config), so a spec never needs the catalog item's id.
+ */
+export async function openExtensionTab(page: Page, name: string): Promise<void> {
+  await page.goto(`/plugins#plugin=${encodeURIComponent(name)}`);
+  await expect(page).toHaveURL(
+    new RegExp(`/plugins/(extensions/${name}|[^/?#]+\\?tab=extension)$`),
+  );
+  await expect(page.locator('[data-template="DetailPage"]')).toBeVisible();
+  await hydrated(page);
+}

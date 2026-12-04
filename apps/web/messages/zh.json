@@ -2209,7 +2209,6 @@
     "settings": "组织设置",
     "admin": "管理后台",
     "plugins": "插件",
-    "extensions": "扩展",
     "automations": "自动化",
     "files": "文件"
   },
@@ -2243,7 +2242,6 @@
       "files": "文件",
       "conversations": "会话",
       "inbox": "收件箱",
-      "extensions": "扩展",
       "plugins": "插件",
       "devices": "设备",
       "channels": "渠道",
@@ -3338,7 +3336,7 @@
       "pluginLabel": "扩展",
       "pluginPlaceholder": "选择扩展",
       "noExtensions": "先启用一个渠道扩展。",
-      "openExtensions": "打开扩展页",
+      "openExtensions": "在插件页打开",
       "noChannelPluginSuperAdmin": "平台还没有渠道插件。先从插件市场导入一个渠道插件，再回来连接。",
       "noChannelPluginAskSuperAdmin": "平台还没有渠道插件。请联系超级管理员从插件市场导入一个。",
       "openMarket": "打开插件市场",
@@ -3504,8 +3502,8 @@
     "forceDisable": "仍然停用",
     "switchOff": {
       "title": "停用 {name}？",
-      "body": "本组织将不能使用它的能力（模型、工具、渠道等）。插件仍然安装，配置保留，随时可以重新启用。",
-      "confirm": "停用",
+      "body": "本组织将无法使用此扩展提供的功能。插件仍然安装，配置会保留。",
+      "confirm": "停用扩展",
       "cancel": "取消"
     },
     "permissions": "权限",
@@ -3597,7 +3595,6 @@
     },
     "description": "本组织已安装的插件带来的扩展。组织级配置（例如本组织自己的 API Key）在这里填；更多扩展在插件页启用。",
     "platformHint": "平台为所有组织启用 · 组织不能停用",
-    "openPlugins": "去插件页查看或申请",
     "needsConfig": "待配置",
     "needsAdmin": "待管理员配置",
     "configure": "配置",
@@ -3606,9 +3603,6 @@
     "search": "搜索扩展",
     "emptyTab": "这一类没有扩展",
     "noResults": "没有名称包含「{query}」的扩展。",
-    "arrangementPointer": "扩展界面的替换、显示、隐藏和顺序在组织设置的外观页调整。",
-    "arrangementLink": "界面位置在 组织设置 → 外观",
-    "stateTitle": "状态",
     "capabilitiesTitle": "能力",
     "permissionsNone": "无",
     "tabs": {
@@ -3619,12 +3613,6 @@
       "deviceProvider": "设备提供方",
       "storage": "存储",
       "tools": "工具与界面"
-    },
-    "columns": {
-      "name": "扩展",
-      "capabilities": "能力",
-      "state": "状态",
-      "switch": "启用"
     },
     "capability": {
       "model": "模型",
@@ -3693,7 +3681,8 @@
       "loadFailed": "无法读取配置。",
       "retry": "重试"
     },
-    "appearanceTitle": "外观"
+    "appearanceTitle": "外观",
+    "forceDisableLabel": "仍然停用 {name}"
   },
   "identities": {
     "title": "已绑定账号",
@@ -4432,8 +4421,8 @@
         "orgFixable": "本组织还没有可用的模型服务。启用一个服务或补全它的配置，智能体才能回答。",
         "enableLabel": "在本组织启用 {plugin}",
         "configure": "配置",
-        "configureLabel": "配置 {plugin}",
-        "morePlugins": "在插件页启用更多模型服务"
+        "morePlugins": "在插件页启用更多模型服务",
+        "configureLabel": "配置 {plugin}"
       }
     },
     "capability": {
@@ -5977,7 +5966,7 @@
         "endpointDetails": "地址详情",
         "orgCanChange": "组织可改",
         "collapse": "收起",
-        "configAfterEnable": "启用后在「扩展」页配置",
+        "configAfterEnable": "启用后在插件的「扩展」标签页配置",
         "licenseText": "全文",
         "close": "关闭",
         "skillBody": "SKILL.md"
@@ -6213,7 +6202,10 @@
         "tabs": {
           "overview": "概要"
         },
-        "setup": { "pending": "等待处理", "install_failed": "失败" },
+        "setup": {
+          "pending": "等待处理",
+          "install_failed": "失败"
+        },
         "fields": {
           "setup": "设置",
           "publisher": "发布者",
@@ -6653,7 +6645,7 @@
   },
   "plugins": {
     "title": "插件",
-    "description": "平台提供给本组织的插件，和本组织申请到的。启用插件会启用它带的全部组件。",
+    "description": "平台提供给本组织的插件，和本组织申请到的。打开一个插件即可启用或停用它、配置它的扩展、查看它的组件。",
     "empty": "平台还没有向本组织提供插件。",
     "tabs": {
       "plugins": "插件",
@@ -6707,7 +6699,7 @@
       "disabled": "随插件停用",
       "disabledNote": "配置和凭据保留。",
       "kept": "保留",
-      "confirm": "停用",
+      "confirm": "停用插件",
       "cancel": "取消",
       "stale": "要移除的内容已变化，请再看一遍后确认。",
       "uses": "停用后将无法再用：{names}"
@@ -6726,7 +6718,12 @@
       "requestedVersion": "已申请 {version}，等待处理"
     },
     "detail": {
-      "installs": "本组织的安装"
+      "installs": "本组织的安装",
+      "tabsLabel": "插件视图",
+      "tabs": {
+        "overview": "概览",
+        "extension": "扩展"
+      }
     },
     "upload": {
       "action": "上传插件包",
@@ -6749,7 +6746,6 @@
       "scopeOnly": "仅本组织"
     },
     "owned": {
-      "title": "本组织的插件",
       "shareable": "可共享",
       "shareableHelp": "开启后，超级管理员可以向其他组织展示或开放此插件。关闭不影响已开放的组织。",
       "pendingWithdraw": "撤回会删除等待确认的版本。"
@@ -6765,6 +6761,82 @@
       "cancel": "取消",
       "done": "已删除「{name}」。",
       "doneTransferred": "已删除「{name}」，其他组织仍在使用，它已转为平台所有。"
+    },
+    "search": "搜索插件",
+    "noResults": "没有名称包含「{query}」的插件。",
+    "columns": {
+      "package": "插件包",
+      "availability": "可用范围",
+      "status": "状态"
+    },
+    "availability": {
+      "builtin": "内置",
+      "all": "全部组织",
+      "choice": "由组织选择",
+      "ownUpload": "本组织上传",
+      "required": "部署必需",
+      "deployment": "部署提供"
+    },
+    "status": {
+      "locked": "内置 · 始终启用",
+      "lockedLabel": "{name} 为内置插件，始终启用",
+      "setupFailed": "设置失败",
+      "settingUp": "正在设置",
+      "enabled": "已启用",
+      "managed": "由部署设置管理",
+      "needsConfig": "需要配置",
+      "extensionOff": "扩展已停用"
+    },
+    "deployment": {
+      "title": "部署扩展",
+      "description": "部署直接提供、不属于单个插件的扩展：在部署配置中声明，或由多个插件提供。",
+      "subtitle": "部署扩展"
+    },
+    "arrangementPointer": "扩展界面的替换、显示、隐藏和顺序在组织设置的外观页调整。",
+    "arrangementLink": "界面位置在 组织设置 → 外观",
+    "bundle": {
+      "title": "插件",
+      "description": "启用插件会把它连同全部组件安装到本组织；停用即卸载。",
+      "switchLabel": "在本组织使用 {name}",
+      "locked": "内置插件：在所有组织中始终启用。",
+      "setupFailed": "未能为此组织完成设置",
+      "setupFailedNext": "下方本组织的安装中有错误详情和清理方法。",
+      "lockedByPlatform": "平台为本组织保持启用此插件，此处不能停用。"
+    },
+    "details": {
+      "title": "插件详情",
+      "extension": "扩展",
+      "sharedExtension": "由多个插件提供 · 打开它的页面"
+    },
+    "extensionTab": {
+      "status": {
+        "title": "扩展状态",
+        "description": "控制此扩展在本组织提供的功能：{capabilities}。",
+        "descriptionNone": "控制此扩展在本组织提供的功能。",
+        "switchLabel": "在本组织使用 {name} 扩展"
+      },
+      "config": {
+        "title": "组织配置",
+        "description": "跟随平台设置，或为本组织保存一份可修改字段的配置。"
+      },
+      "details": {
+        "title": "扩展详情",
+        "capabilities": "能力",
+        "permissions": "权限",
+        "permissionsNone": "无",
+        "availability": "可用范围",
+        "name": "扩展",
+        "version": "版本"
+      },
+      "directory": {
+        "title": "通讯录"
+      },
+      "openOverview": "打开概览",
+      "setupFailed": "未能为此组织完成设置。概览中有错误详情和清理方法。",
+      "pluginOff": "本组织未启用此插件。请先在概览中启用；此处不会安装插件。",
+      "required": "部署必需：在所有组织中始终启用。",
+      "stopped": "已在本组织停用。插件仍然安装，配置会保留。",
+      "openPlugin": "打开插件以启用或申请"
     }
   },
   "adminItems": {
@@ -8000,5 +8072,11 @@
       "amount": "请输入非负金额（整数最多 30 位，小数最多 18 位）。",
       "currency": "请输入三位字母币种代码。"
     }
+  },
+  "leaveGuard": {
+    "title": "放弃未保存的修改？",
+    "body": "这个页面还有没保存的修改。可以继续编辑，或者放弃修改并离开。",
+    "keep": "继续编辑",
+    "discard": "放弃修改"
   }
 }

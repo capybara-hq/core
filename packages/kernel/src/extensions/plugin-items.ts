@@ -78,3 +78,15 @@ export function pluginPathItem(
   const [only] = items;
   return only === undefined || itemLocked(only) ? null : only.id;
 }
+
+/**
+ * The source fields of an extension view from its live source items the viewer can see: the
+ * canonical item when there is exactly one, and every source id (sorted).
+ */
+export function sourceFields(visible: readonly Pick<ExtensionPluginItem, "id">[]): {
+  canonicalItemId: string | null;
+  sourceItemIds: string[];
+} {
+  const ids = [...new Set(visible.map((item) => item.id))].sort();
+  return { canonicalItemId: ids.length === 1 ? (ids[0] ?? null) : null, sourceItemIds: ids };
+}

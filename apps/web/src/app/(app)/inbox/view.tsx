@@ -84,6 +84,7 @@ import {
   type OrgNotice,
   type PersonalInboxItem,
 } from "../../../lib/inbox";
+import { roleAtLeast } from "../../../lib/members";
 import { networkGrantHost } from "../../../lib/network-hosts";
 import { entryOfRequest } from "../../../lib/pending-connectors";
 import { approvalQuery } from "../../../lib/query/conversation";
@@ -107,21 +108,24 @@ export default function InboxPageView() {
   const ws = useWorkspace();
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <InboxView orgId={ws.orgId} />;
+  return <InboxView orgId={ws.orgId} admin={roleAtLeast(ws.role, "admin")} />;
 }
 
-function InboxView({ orgId }: { orgId: string }) {
+function InboxView({ orgId, admin }: { orgId: string; admin: boolean }) {
   const read = usePageQuery(inboxQuery(orgId));
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
-  return <Inbox orgId={orgId} inbox={read.kind === "ready" ? read.data : null} />;
+  return <Inbox orgId={orgId} admin={admin} inbox={read.kind === "ready" ? read.data : null} />;
 }
 
 function Inbox({
   orgId,
+  admin,
   inbox,
 }: {
   orgId: string;
+  /** An org admin: a decided request links to the plugin on the Plugins surface. */
+  admin: boolean;
   /** `null` while it loads. */
   inbox: { items: InboxItem[]; truncated?: boolean } | null;
 }) {
@@ -481,6 +485,7 @@ function Inbox({
                       : active.type === "catalog_request_decided"
                         ? decidedRequestDetail({
                             request: active.request,
+                            admin,
                             pending: noticePending,
                             onDismiss: () => void dismissDecided(active.request),
                             tdd,
@@ -1431,7 +1436,7 @@ function directoryRequestDetail({
         </Text>
         {subject.id !== null && (
           <Text>
-            <Link href={`/plugins/${subject.id}`}>{td("openItem")}</Link>
+            <Link href={`/plugins/${encodeURIComponent(subject.id)}`}>{td("openItem")}</Link>
           </Text>
         )}
       </Stack>
@@ -1745,6 +1750,7 @@ function setupDecidedDetail({
 /** My request, decided: approved (it is usable now) or rejected with the reason; dismiss. */
 function decidedRequestDetail({
   request,
+  admin,
   pending,
   onDismiss,
   tdd,
@@ -1752,6 +1758,8 @@ function decidedRequestDetail({
   locale,
 }: {
   request: CatalogRequest;
+  /** Only org admins have the Plugins surface the decided item links to. */
+  admin: boolean;
   pending: boolean;
   onDismiss(): void;
   tdd: Translate;
@@ -1797,7 +1805,7 @@ function decidedRequestDetail({
             <Text variant="prose">{request.reason}</Text>
           </Stack>
         )}
-        {subject.id !== null && (
+        {admin && subject.id !== null && (
           <Text>
             <Link href={`/plugins/${encodeURIComponent(subject.id)}`}>{tdd("openItem")}</Link>
           </Text>
