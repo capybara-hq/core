@@ -592,9 +592,11 @@ export function renderMarkdown(report: IsolationLoadReport): string {
     `Sibling-replica revocation: ${
       revocation.status === "skipped"
         ? `SKIPPED (${revocation.reason})`
-        : revocation.latencyMs === null
-          ? `no refusal within ${Math.round(revocation.waitedMs)} ms`
-          : `${ms(revocation.latencyMs)} (${revocation.reason ?? "refused"})`
+        : `${
+            revocation.latencyMs === null
+              ? `no refusal within ${Math.round(revocation.waitedMs)} ms${revocation.reason ? ` (last error: ${revocation.reason})` : ""}`
+              : `${ms(revocation.latencyMs)} (${revocation.reason ?? "refused"})`
+          }, grant epoch ${revocation.epoch.before} -> ${revocation.epoch.after}`
     }.`,
   );
   if (report.notes.length > 0) {

@@ -74,8 +74,9 @@ export interface Arm {
   /** Switches a workload's extension off in the org through the org admin route on `replica`. */
   disable(replica: number, workload: Workload): Promise<void>;
   /**
-   * Drops the catalog hints the replica would act on (its grant refresh and remote revocation),
-   * as if the hint was lost. Used by the sibling-replica revocation check.
+   * Drops the catalog hints the replica would act on (its grant refresh and remote revocation)
+   * and its periodic grant revalidation, as if the hint was lost and no reconcile ran: only the
+   * grant epoch can still revoke there. Used by the sibling-replica revocation check.
    */
   dropHints(replica: number): void;
   close(): Promise<void>;
@@ -272,6 +273,7 @@ export async function startArm(opts: {
         Object.assign(host, {
           revokeIsolatedInvocations: () => {},
           refreshIsolatedOrgIntent: async () => {},
+          revalidateIsolatedInvocations: async () => {},
         });
       },
       close,

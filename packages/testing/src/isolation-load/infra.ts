@@ -54,6 +54,9 @@ const HAPROXY_CONFIG = fileURLToPath(
 const GUARD_MAIN = fileURLToPath(
   new URL("../../../kernel/src/extensions/isolated/engine-proxy-main.ts", import.meta.url),
 );
+// tsx reads only a tsconfig under the child's cwd; without the repository's the kernel sources it
+// imports lose experimentalDecorators (as in dual-replica.ts).
+const REPO_TSCONFIG = fileURLToPath(new URL("../../../../tsconfig.base.json", import.meta.url));
 /** The guard's fixed listening port (`engine-proxy-main.ts`). */
 export const GUARD_PORT = 2376;
 
@@ -83,6 +86,7 @@ async function startGuard(profile: IsolationProfile): Promise<ChildProcess> {
     {
       env: {
         PATH: process.env.PATH ?? "/usr/bin:/bin",
+        TSX_TSCONFIG_PATH: REPO_TSCONFIG,
         EXTENSION_ENGINE_SOCKET: profile.engineSocket,
         EXTENSION_ENGINE_SOCKET_GID: String(gid),
         EXTENSION_RUNTIME_IMAGE_ID: profile.image,
