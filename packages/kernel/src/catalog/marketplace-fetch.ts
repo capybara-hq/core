@@ -9,6 +9,7 @@ import { isLoopback, readCapped } from "../packages/npm.js";
 import {
   fetchOfficialPublisher,
   type OfficialNpmRevision,
+  OfficialPublisherError,
   type OfficialPublisherProof,
 } from "../packages/official-publisher.js";
 
@@ -33,8 +34,16 @@ export async function requireMarketplacePublisher(
     throw new ApiError(
       "marketplace.publisher_unverified",
       `Cannot verify the official publisher for ${revision.name}@${revision.version}: ${reason}`,
+      undefined,
+      { cause: error },
     );
   }
+}
+
+/** Whether a {@link requireMarketplacePublisher} failure was a network or registry hiccup. */
+export function publisherCheckTransient(error: unknown): boolean {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return cause instanceof OfficialPublisherError && cause.transient;
 }
 
 /**

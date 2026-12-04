@@ -181,11 +181,15 @@ revision; upgrade it from the official marketplace"*.
   Every replica then admits the revision to the trusted tier on its next convergence (within
   `extensionHost.reconcileIntervalSeconds`). A revision whose attestations are missing (versions
   published with a token, before trusted publishing), signed by another identity or made for
-  another SHA-512 stays refused; the job checks it again after 6 hours. Package bytes that do not
-  match the recorded integrity are always refused. Under the super admin's `pin-only` publisher
-  proof choice the job fetches nothing.
+  another SHA-512 stays refused; the job checks it again after 6 hours. A network or registry
+  failure (timeout, refused connection, HTTP 5xx) is retried on the next tick. Package bytes that
+  do not match the recorded integrity are always refused.
 - **Manual fallback:** upgrade the plugin from the official marketplace (`Admin → Plugins`) to a
   revision published by the release workflow; the upgrade records its proof.
+- **Under `pin-only`:** the job fetches nothing and upgrades record no proof, so these revisions
+  stay refused (status detail *"Publisher proof missing for this revision; pin-only admission
+  records none"*). Switch the official publisher proof setting back to `require` to let the kernel
+  verify them.
 
 ### PostgreSQL runtime connections
 

@@ -1,7 +1,10 @@
 import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
-import { requireMarketplacePublisher } from "../catalog/marketplace-fetch.js";
+import {
+  publisherCheckTransient,
+  requireMarketplacePublisher,
+} from "../catalog/marketplace-fetch.js";
 import {
   OFFICIAL_MARKETPLACE_ID,
   officialPublisherProofMode,
@@ -16,7 +19,11 @@ import { PLUGINS_RECONCILE_TOPIC } from "./lifecycle-topics.js";
 
 export const PUBLISHER_PROOF_RECHECK_JOB = "extension-publisher-proof-recheck";
 const PUBLISHER_PROOF_RECHECK_PERIOD_MS = 15 * 60_000;
-/** A failed check is not fetched again before this long: the registry's answer rarely changes. */
+/**
+ * A definite failure (no provenance, another signer, digest or name) is not fetched again before
+ * this long: the registry's answer rarely changes. A transient one (network, timeout, 5xx) is
+ * retried on the next tick.
+ */
 export const PUBLISHER_PROOF_RETRY_MS = 6 * 60 * 60_000;
 /** Revisions checked per tick (each is one bounded attestation fetch). */
 const PUBLISHER_PROOF_BATCH = 20;
@@ -31,8 +38,8 @@ const PUBLISHER_PROOF_BATCH = 20;
  * missing, so a concurrent upgrade or a second run changes nothing). Every replica then admits the
  * revision on its next convergence. A revision that cannot be verified (no attestations, other
  * signer, other digest) keeps being refused with the "publisher proof missing" reason; the failure
- * is recorded and retried after {@link PUBLISHER_PROOF_RETRY_MS}. Under the super admin's pin-only
- * choice nothing is fetched.
+ * is recorded and retried after {@link PUBLISHER_PROOF_RETRY_MS}, a network or registry hiccup on
+ * the next tick. Under the super admin's pin-only choice nothing is fetched.
  */
 @Injectable()
 export class PublisherProofRecheckJob {
@@ -55,7 +62,7 @@ export class PublisherProofRecheckJob {
   async run(stop?: AbortSignal): Promise<{ recorded: number; failed: number }> {
     const db = this.kdb.db;
     if ((await officialPublisherProofMode(db)) === "pin-only") return { recorded: 0, failed: 0 };
-    const retryBefore = new Date(Date.now() - PUBLISHER_PROOF_RETRY_MS).toISOString();
+    const now = Date.now();
     const rows = await db
       .selectFrom("extension_installs")
       .innerJoin("catalog_items", "catalog_items.id", "extension_installs.catalog_item_id")
@@ -78,7 +85,7 @@ export class PublisherProofRecheckJob {
       .where("catalog_items.package_name", "is not", null)
       .where(sql<boolean>`NOT (coalesce(revision.source_detail, '{}'::jsonb) ? 'publisherProof')`)
       .where(
-        sql<boolean>`coalesce(revision.source_detail -> 'publisherProofCheck' ->> 'failedAt', '') < ${retryBefore}`,
+        sql<boolean>`coalesce(revision.source_detail -> 'publisherProofCheck' ->> 'retryAt', '') <= ${new Date(now).toISOString()}`,
       )
       .orderBy("revision.item_id")
       .limit(PUBLISHER_PROOF_BATCH)
@@ -102,13 +109,27 @@ export class PublisherProofRecheckJob {
         if (stop?.aborted) break;
         failed += 1;
         const reason = err instanceof Error ? err.message : String(err);
+        const transient = publisherCheckTransient(err);
         this.log.warn("cannot verify the official publisher of an installed revision", {
           plugin: revision.name,
           version: revision.version,
           reason,
+          transient,
         });
-        detail = { publisherProofCheck: { failedAt: new Date().toISOString(), reason } };
+        const failedAt = Date.now();
+        detail = {
+          publisherProofCheck: {
+            failedAt: new Date(failedAt).toISOString(),
+            reason,
+            transient,
+            retryAt: new Date(
+              transient ? failedAt : failedAt + PUBLISHER_PROOF_RETRY_MS,
+            ).toISOString(),
+          },
+        };
       }
+      // One conditional statement is its own transaction: nothing else is written with it, and the
+      // condition keeps a proof an upgrade or another pass recorded meanwhile.
       await db
         .updateTable("catalog_item_versions")
         .set({

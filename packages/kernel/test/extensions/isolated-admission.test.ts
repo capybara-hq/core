@@ -8,7 +8,9 @@ import {
 } from "../../src/extensions/isolated/admission.js";
 import {
   installedExtensionTier,
+  PUBLISHER_PROOF_MISSING,
   publisherProofMissing,
+  publisherProofRefusal,
 } from "../../src/extensions/isolated/tier.js";
 
 it("only trusts publisher evidence for the exact approved official version", () => {
@@ -129,4 +131,15 @@ it("names a missing publisher proof only for official marketplace revisions with
   ).toBe(false);
   expect(publisherProofMissing({ ...revision, marketplaceId: "acme" })).toBe(false);
   expect(publisherProofMissing({ ...revision, source: "file" })).toBe(false);
+});
+
+it("advises an upgrade for a missing proof only when the platform requires publisher proof", () => {
+  const required = publisherProofRefusal("require");
+  expect(required.detail).toBe(PUBLISHER_PROOF_MISSING);
+  expect(required.action).toMatch(/rechecks .* automatically/);
+  expect(required.action).toMatch(/upgrade it from the official marketplace/);
+  const pinOnly = publisherProofRefusal("pin-only");
+  expect(pinOnly.detail).not.toMatch(/upgrade/);
+  expect(pinOnly.action).toMatch(/record no proof/);
+  expect(pinOnly.action).toMatch(/require/);
 });

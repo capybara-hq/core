@@ -1535,8 +1535,15 @@ describe("publisher proofs of official installs imported before they were record
       .executeTakeFirstOrThrow();
     expect(failure.source_detail).toMatchObject({
       registry: reg.url,
-      publisherProofCheck: { reason: expect.stringContaining("no provenance") },
+      publisherProofCheck: { reason: expect.stringContaining("no provenance"), transient: false },
     });
+    const mismatch = await db
+      .selectFrom("catalog_item_versions")
+      .innerJoin("catalog_items", "catalog_items.id", "catalog_item_versions.item_id")
+      .select("catalog_item_versions.source_detail")
+      .where("catalog_items.name", "=", "proof-mismatch")
+      .executeTakeFirstOrThrow();
+    expect(mismatch.source_detail).toMatchObject({ publisherProofCheck: { transient: false } });
 
     // A second pass fetches nothing: the proof is recorded, the failures wait for their retry.
     const fetched = reg.requests.length;
@@ -1552,6 +1559,39 @@ describe("publisher proofs of official installs imported before they were record
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  it("retries a network failure on the next tick instead of after the definite-failure window", async () => {
+    const live = k.app.get(KernelConfigService);
+    // Nothing listens on the discard port: the connection is refused.
+    const unreachable = {
+      get: () => ({
+        ...live.get(),
+        packages: { ...live.get().packages, npmRegistry: "http://127.0.0.1:9" },
+      }),
+    } as KernelConfigService;
+    const offline = new PublisherProofRecheckJob(
+      k.app.get(KernelDb),
+      { publish },
+      unreachable,
+      k.app.get(LockService),
+      createLogger("debug", { write: () => {} }),
+    );
+    expect(await offline.run()).toEqual({ recorded: 0, failed: 3 });
+    const checks = await db
+      .selectFrom("catalog_item_versions")
+      .select("source_detail")
+      .where("source", "=", "marketplace")
+      .execute();
+    for (const { source_detail } of checks) {
+      const check = (source_detail as { publisherProofCheck: Record<string, unknown> })
+        .publisherProofCheck;
+      expect(check).toMatchObject({ transient: true });
+      expect(check.retryAt).toBe(check.failedAt);
+    }
+    // The next tick with the registry back records the proof right away.
+    expect(await job.run()).toEqual({ recorded: 1, failed: 2 });
+    expect(await tier("proof-signed")).toBe("trusted");
   });
 
   it("fetches nothing under the super admin's pin-only choice", async () => {

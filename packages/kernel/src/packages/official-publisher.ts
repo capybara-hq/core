@@ -8,6 +8,7 @@ import type { NpmFetchConfig } from "./npm.js";
 import npmPublishKeys from "./npm-publish-keys.json" with { type: "json" };
 import {
   fetchNpmAttestations,
+  isTransientAttestationsFailure,
   PROVENANCE_TIMEOUT_MS,
   type Provenance,
   SLSA_PROVENANCE_V1,
@@ -207,11 +208,32 @@ export async function fetchOfficialPublisher(
   signal?: AbortSignal,
 ): Promise<OfficialPublisherProof> {
   const timeout = AbortSignal.timeout(PROVENANCE_TIMEOUT_MS);
-  const attestations = await fetchNpmAttestations(
-    cfg,
-    revision.name,
-    revision.version,
-    signal ? AbortSignal.any([signal, timeout]) : timeout,
-  );
-  return verifyOfficialPublisher(attestations, revision);
+  let attestations: unknown;
+  try {
+    attestations = await fetchNpmAttestations(
+      cfg,
+      revision.name,
+      revision.version,
+      signal ? AbortSignal.any([signal, timeout]) : timeout,
+    );
+  } catch (e) {
+    throw new OfficialPublisherError(e, isTransientAttestationsFailure(e));
+  }
+  try {
+    return verifyOfficialPublisher(attestations, revision);
+  } catch (e) {
+    // Verification is deterministic for the fetched evidence: another signer, digest or name.
+    throw new OfficialPublisherError(e, false);
+  }
+}
+
+/** A failed publisher check; `transient` failures (network, timeout, 5xx) may pass on a retry soon. */
+export class OfficialPublisherError extends Error {
+  constructor(
+    cause: unknown,
+    readonly transient: boolean,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "OfficialPublisherError";
+  }
 }
