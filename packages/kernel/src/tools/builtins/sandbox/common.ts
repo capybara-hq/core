@@ -530,7 +530,7 @@ export function admissionUnavailableText(cause: PermissionAvailabilityCause): st
   if (cause.kind === "provider-outdated")
     return `This device's sandbox plugin (${cause.plugin} ${cause.version}) cannot run device tools under a permission profile, so nothing ran. A super admin updates the plugin on the Plugins page; until then, continue without the device, or ask the user to start a new conversation on another device.`;
   if (cause.kind === "device-update")
-    return `This device's program is too old to keep work within the organization's project reach limit (${cause.projectReach}), so nothing ran. Ask the device's owner to update the device program (capybara-device) on that computer and reconnect it; until then, continue without the device.`;
+    return `This device's program is too old to keep work within the platform or organization's project reach limit (${cause.projectReach}), so nothing ran. Ask the device's owner to update the device program (capybara-device) on that computer and reconnect it; until then, continue without the device.`;
   return "This device's runtime cannot enforce its sandbox, so nothing ran. Ask the device's owner to update its device program (or a super admin to update its device plugin), or continue without the device.";
 }
 /**
