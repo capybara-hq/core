@@ -131,8 +131,8 @@ export class IsolatedInvocationGrants {
       };
     }
     orgs.set(orgId, entry);
-    if (Date.now() >= entry.checkedUntil && !(await this.validate(orgs, orgId, entry))) {
-      return undefined;
+    while (Date.now() >= entry.checkedUntil) {
+      if (!(await this.validate(orgs, orgId, entry))) return undefined;
     }
     if (entry.abort.signal.aborted) return undefined;
     const call = new AbortController();
@@ -212,13 +212,19 @@ export class IsolatedInvocationGrants {
     orgId: string | undefined,
     entry: CachedGrant,
   ): Promise<boolean> {
+    if (entry.abort.signal.aborted || orgs.get(orgId) !== entry) return Promise.resolve(false);
     if (entry.pending) return entry.pending;
+    this.rechecks.delete(entry);
     const checkedUntil = Date.now() + GRANT_TTL_MS;
     const pending = Promise.resolve()
       .then(entry.check)
       .catch(() => false)
       .then((allowed) => {
-        if (entry.pending !== pending) return false;
+        if (entry.pending !== pending) {
+          // A catalog hint superseded this query. Share the next decision or reuse it if complete.
+          if (entry.abort.signal.aborted || orgs.get(orgId) !== entry) return false;
+          return entry.checkedUntil > Date.now() || this.validate(orgs, orgId, entry);
+        }
         delete entry.pending;
         if (entry.abort.signal.aborted) return false;
         if (allowed) {

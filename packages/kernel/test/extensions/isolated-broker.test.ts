@@ -1,6 +1,7 @@
 import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import type { ExtensionEffects } from "../../src/ctx/durable-effects.service.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
@@ -15,6 +16,9 @@ const owe = vi.fn(async () => {});
 const emit = vi.fn(async () => {});
 const post = vi.fn(async () => {});
 const publish = vi.fn(async () => {});
+const resolveInbox = vi.fn(async () => {});
+const prepare = vi.fn(async () => {});
+const invalidate = vi.fn(async () => {});
 const allow = vi.fn(() => true);
 const network = vi.fn(async () => false);
 const fetcher = vi.fn<ExtensionContext["net"]["fetch"]>(async () => new Response(null));
@@ -38,7 +42,8 @@ const ctx = {
   hasEffectQueue: (name: string) => name === "registered",
   outbox: { add: owe },
   bus: { publish },
-  inbox: { post },
+  inbox: { post, resolve: resolveInbox },
+  ui: { invalidate },
   triggers: { emit },
 } as unknown as KernelExtensionContext;
 const org: Invocation = { mode: "org", orgId: "org-a" };
@@ -54,9 +59,7 @@ beforeEach(() => {
     plugin: "isolated-fixture",
     current: allow,
     network,
-    effects: () => {
-      throw new Error("No effects in this fixture");
-    },
+    effects: () => ({ prepare }) as unknown as ExtensionEffects,
     keys: () => {
       throw new Error("No keyring in this fixture");
     },
@@ -123,6 +126,13 @@ it.each([
   { method: "inbox.post", args: [{ orgId: "org-a" }, { idempotencyKey: "post" }], apply: post },
   { method: "triggers.emit", args: [{ orgId: "org-a" }, { idempotencyKey: "emit" }], apply: emit },
   { method: "outbox.add", args: [{ orgId: "org-a" }, { idempotencyKey: "add" }], apply: owe },
+  { method: "inbox.resolve", args: [{ orgId: "org-a" }], apply: resolveInbox },
+  {
+    method: "outbox.stage",
+    args: [{ kind: "queue", orgId: "org-a", queue: "registered", data: {} }, "stage"],
+    apply: prepare,
+  },
+  { method: "ui.invalidate", args: [{ orgId: "org-a" }], apply: invalidate },
 ])(
   "acknowledges a completed $method effect when the grant is revoked",
   async ({ method, args, apply }) => {

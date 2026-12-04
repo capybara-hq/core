@@ -43,15 +43,18 @@ const LOG_METHODS = {
 const ACKNOWLEDGED_WRITES = new Set([
   "bus.publish",
   "inbox.post",
+  "inbox.resolve",
   "kv.set",
   "kv.del",
   "kv.incr",
   "outbox.add",
+  "outbox.stage",
   "queue.add",
   "storage.delete",
   "storage.deletePrefix",
   "storage.finishPut",
   "triggers.emit",
+  "ui.invalidate",
 ]);
 
 interface Reader {

@@ -155,3 +155,49 @@ it("keeps an eligible org callback running while its catalog intent is refreshed
   active?.release();
   next?.release();
 });
+
+it.each([true, false])(
+  "uses the fresh catalog decision for a fenced admission when fresh finishes first: %s",
+  async (freshFirst) => {
+    const grants = new IsolatedInvocationGrants();
+    const generation = instance().signal;
+    let finishOld!: (allowed: boolean) => void;
+    let finishFresh!: (allowed: boolean) => void;
+    const check = vi
+      .fn<() => Promise<boolean>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishOld = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishFresh = resolve;
+          }),
+      );
+    const issue = () =>
+      grants.issue({ plugin: "first", orgId: "org-a" }, check, undefined, generation);
+    const original = issue();
+    await Promise.resolve();
+    const refresh = grants.refreshOrgIntent();
+    await Promise.resolve();
+    expect(check).toHaveBeenCalledTimes(2);
+
+    if (freshFirst) {
+      finishFresh(true);
+      await refresh;
+      finishOld(false);
+    } else {
+      finishOld(false);
+      finishFresh(true);
+      await refresh;
+    }
+
+    const grant = await original;
+    expect(grant?.signal.aborted).toBe(false);
+    expect(check).toHaveBeenCalledTimes(2);
+    grant?.release();
+  },
+);
