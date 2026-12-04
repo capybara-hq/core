@@ -4,7 +4,10 @@ import {
   parseExtensionPoint,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
-import { settleEnableRequests } from "../catalog/enable-requests.js";
+import {
+  cancelEnableRequestsOfProvider,
+  settleEnableRequests,
+} from "../catalog/enable-requests.js";
 import { orgUsable } from "../catalog/org-intent.js";
 import {
   assertItemInstallable,
@@ -465,6 +468,8 @@ export class OrgExtensionConfigs {
     const enabled = await isExtensionEnabled(t, orgId, plugin);
     if (!enabled) {
       await revokeSiteGrantsOfExtension(t, { orgId, extensionName: plugin });
+      // a model provider switched off: requests for its models need the extension first now
+      if (before) await cancelEnableRequestsOfProvider(t, orgId, plugin, actorAccountId);
       // its host services on the org's machines stop (local agents spec, call 5)
       await oweHostServicesStop(t, this.outbox, { orgId, extension: plugin });
     }

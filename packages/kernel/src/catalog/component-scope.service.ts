@@ -954,7 +954,10 @@ export class ComponentScopeService {
       }
     }
     if (sw !== body.enabled) {
-      await this.scopeWriter.setOrgSwitch({ kind, id: c.id }, orgId, body.enabled, actor);
+      await this.scopeWriter.setOrgSwitch({ kind, id: c.id }, orgId, body.enabled, actor, {
+        ...(actorTokenId !== undefined && { actorTokenId }),
+        ...(auditDetail !== undefined && { auditDetail }),
+      });
       await audit(this.db, {
         actorAccountId: actor,
         ...(actorTokenId !== undefined && { actorTokenId }),

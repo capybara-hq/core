@@ -686,7 +686,13 @@ export class OrgCatalogService {
         );
       }
     }
-    await this.scopeWriter.setOrgSwitch({ kind: "plugin", id: itemId }, orgId, enabled, actor);
+    await this.scopeWriter.setOrgSwitch(
+      { kind: "plugin", id: itemId },
+      orgId,
+      enabled,
+      actor,
+      opts,
+    );
     await audit(this.db, {
       actorAccountId: actor,
       ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),

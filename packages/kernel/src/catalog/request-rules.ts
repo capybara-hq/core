@@ -171,8 +171,10 @@ export interface RequestActorOpts {
 
 /**
  * Cancels catalog requests still pending in the caller's transaction (`db` is its handle; when the
- * item or the org is deleted), status `cancelled` (the decider is the actor). Each one audits
- * `catalog.request_cancelled` (with the reason). Returns how many were cancelled.
+ * item or the org is deleted), status `cancelled` (the decider is the actor). For an item, that is
+ * its own requests and the enable requests that target it or need it on (`detail.bundle`: an
+ * extension, component, connector or model of it). Each one audits `catalog.request_cancelled`
+ * (with the reason). Returns how many were cancelled.
  */
 export async function cancelPendingRequests(
   db: KernelSchemaDb,
@@ -186,7 +188,14 @@ export async function cancelPendingRequests(
     .set({ status: "cancelled", decided_by: actor, decided_at: sql<Date>`now()` })
     .where("status", "=", "pending");
   q =
-    "itemId" in where ? q.where("item_id", "=", where.itemId) : q.where("org_id", "=", where.orgId);
+    "itemId" in where
+      ? q.where((eb) =>
+          eb.or([
+            eb("item_id", "=", where.itemId),
+            sql<boolean>`(kind = 'enable' AND (detail ->> 'bundle' = ${where.itemId} OR detail -> 'target' ->> 'id' = ${where.itemId}))`,
+          ]),
+        )
+      : q.where("org_id", "=", where.orgId);
   const rows = await q.returning(["id", "org_id", "item_id", "kind"]).execute();
   for (const r of rows) {
     await audit(db, {

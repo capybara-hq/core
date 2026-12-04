@@ -12,7 +12,12 @@ import { XactLock } from "../infra/database/xact-lock.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import type { ComponentKind } from "./component-state.js";
 import { EFFECT_CANDIDATES_LOCK, oweEffectWork } from "./effect-work.js";
-import { cancelEnableRequestsOfBundle, settleEnableRequests } from "./enable-requests.js";
+import {
+  cancelEnableRequestsOfBundle,
+  reconcileEnableRequestsOf,
+  settleEnableRequests,
+} from "./enable-requests.js";
+import type { RequestActorOpts } from "./request-rules.js";
 import type { PluginScope } from "./scope.js";
 
 export const COMPONENT_SCOPE_TABLE = {
@@ -187,6 +192,8 @@ export class ScopeWriter {
     if (change.kind === "connector_template") {
       await this.oweConnectorTemplate(change.id, { previousOrgs });
     }
+    // pending enable requests that target it, or need the plugin, are checked again
+    await reconcileEnableRequestsOf(db, { kind: change.kind, id: change.id }, null);
   }
 
   /** Persist deployment enablement after platform confirmation. */
@@ -199,6 +206,7 @@ export class ScopeWriter {
       .where("id", "=", subject.id)
       .execute();
     if (subject.kind === "connector_template") await this.oweConnectorTemplate(subject.id, {});
+    await reconcileEnableRequestsOf(this.kdb.db, subject, null);
   }
 
   /**
@@ -213,6 +221,8 @@ export class ScopeWriter {
     orgId: string,
     enabled: boolean,
     actor: string | null,
+    /** The token and audit detail of the write, for the settled requests' audit. */
+    opts: RequestActorOpts = {},
   ): Promise<void> {
     const db = this.kdb.db;
     const values = { org_id: orgId, enabled, updated_by: actor };
@@ -245,15 +255,16 @@ export class ScopeWriter {
           .execute();
       }
       await oweEffectWork(this.outbox, db, { itemIds: [subject.id], orgId, previousOrgs: [orgId] });
-      if (enabled) await settleEnableRequests(db, orgId, { kind: "plugin", id: subject.id }, actor);
-      else await cancelEnableRequestsOfBundle(db, orgId, subject.id, actor);
+      if (enabled) {
+        await settleEnableRequests(db, orgId, { kind: "plugin", id: subject.id }, actor, opts);
+      } else await cancelEnableRequestsOfBundle(db, orgId, subject.id, actor);
     } else {
       await writeComponentSwitch(db, { kind: subject.kind, id: subject.id }, orgId, enabled, actor);
       if (subject.kind === "connector_template") {
         await this.oweConnectorTemplate(subject.id, { orgId, previousOrgs: [orgId] });
       }
       if (enabled && subject.kind !== "theme") {
-        await settleEnableRequests(db, orgId, { kind: subject.kind, id: subject.id }, actor);
+        await settleEnableRequests(db, orgId, { kind: subject.kind, id: subject.id }, actor, opts);
       }
     }
   }

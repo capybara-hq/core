@@ -7,10 +7,11 @@
 --
 -- Runs as the kernel owner (the migrator's session has no `capybara.rls = enforce`, so the
 -- `org_scope` policy admits every row); the runtime role keeps its grants on the table and the
--- existing policy; no table is added. catalog_requests is small (requests people file by hand),
--- so the plain CREATE INDEX statements below hold their SHARE lock for a moment only: no
--- maintenance window is needed. The lock wait is bounded so a busy table fails the migration
--- instead of queueing writers behind it.
+-- existing policy; no table is added. catalog_requests is small (requests people file by hand):
+-- re-adding the check constraint takes an ACCESS EXCLUSIVE lock and scans the table, and the
+-- plain CREATE INDEX statements hold a SHARE lock while they build; at this size each lasts a
+-- moment, so no maintenance window is needed. The lock wait is bounded so a busy table fails the
+-- migration instead of queueing writers behind it.
 SET LOCAL lock_timeout = '5s';
 
 -- Legacy enable rows (a member asking for a plugin) target that plugin. Idempotent: only rows
@@ -55,3 +56,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS catalog_requests_pending_enable_uq
 
 -- capybara:allow-destructive replaced by catalog_requests_pending_item_kind_uq and catalog_requests_pending_enable_uq above, created in this transaction
 DROP INDEX IF EXISTS catalog_requests_pending_item_uq;
+
+-- The requester's inbox notices: decided requests, now including enable requests a switch change
+-- cancelled (`cancelReason: target_changed`); the 0077 index covers approved and rejected only.
+CREATE INDEX IF NOT EXISTS catalog_requests_requester_decided_idx
+  ON catalog_requests (org_id, requested_by)
+  WHERE status IN ('approved', 'rejected', 'cancelled');

@@ -72,13 +72,16 @@ export const sameTarget = (a: EnableTarget, b: EnableTarget): boolean =>
  * the member pointed at (equal to `target` when the subject is its own switch; legacy rows have
  * none and count as their target); `bundle`, the plugin an extension or component target needs
  * on (switching that plugin off makes the request stale); `cancelReason`, set when a switch change
- * cancelled the pending request.
+ * cancelled the pending request; `followers`, other members who asked for the same switch (they
+ * get the decision notice too); `dismissedBy`, the followers who dismissed that notice.
  */
 export interface EnableRequestDetail {
   target: EnableTarget;
   subject?: EnableTarget;
   bundle?: string | null;
   cancelReason?: "target_changed";
+  followers?: string[];
+  dismissedBy?: string[];
 }
 
 /** Reads an `enable` request's detail; null when it carries no valid target. */

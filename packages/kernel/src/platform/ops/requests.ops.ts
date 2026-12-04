@@ -157,6 +157,14 @@ export class RequestsOperations implements OnModuleInit {
             next: "This org does not see that plugin. Check the id with plugins.list.",
           },
           {
+            code: "extension.not_found",
+            next: "This org does not see that extension. Check the name with extensions.list.",
+          },
+          {
+            code: "connector.not_found",
+            next: "No such connector in this org. Check the id with connectors.list.",
+          },
+          {
             code: "component.not_found",
             next: "This org does not see that component. Check the id with the component lists.",
           },

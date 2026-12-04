@@ -300,12 +300,29 @@ describe("resolving the owning switch", () => {
 });
 
 describe("stale targets", () => {
-  it("the target turned on by another path cancels an indirect request and notifies the member", async () => {
+  it("the target turned on by another path approves an indirect request whose subject is usable now", async () => {
     const itemId = await importSkill(env);
     const skill = await skillOf("pdf-tools");
     const id = (await askToEnable(env.mem, { kind: "skill", id: skill.id })).json().request
       .id as string;
-    // the org admin switches the plugin on from its page: the skill may need its own switch next
+    // the org admin switches the plugin on from its page: the skill follows it, nothing else needed
+    expect((await install(env.boss, env, itemId)).statusCode).toBe(201);
+    expect(await requestRow(id)).toMatchObject({ status: "approved", decided_by: env.bossId });
+    const notices = await inbox(env.mem, "catalog_request_decided");
+    expect(notices.map((i) => [i.id, i.request.status])).toEqual([[id, "approved"]]);
+  });
+
+  it("the target turned on by another path cancels an indirect request that needs another switch now", async () => {
+    const itemId = await importSkill(env);
+    const skill = await skillOf("pdf-tools");
+    // the org switched the skill off earlier: with the plugin on it still needs its own switch
+    await env.db
+      .insertInto("component_org_switches")
+      .values({ kind: "skill", component_id: skill.id, org_id: env.orgId, enabled: false })
+      .execute();
+    const r = await askToEnable(env.mem, { kind: "skill", id: skill.id });
+    expect(r.json().request.enable.target).toEqual({ kind: "plugin", id: itemId });
+    const id = r.json().request.id as string;
     expect((await install(env.boss, env, itemId)).statusCode).toBe(201);
     const row = await requestRow(id);
     expect(row.status).toBe("cancelled");
@@ -320,6 +337,9 @@ describe("stale targets", () => {
       url: `/api/v1/orgs/${env.orgId}/catalog-requests/${id}/dismiss`,
     });
     expect(dismiss.statusCode, dismiss.body).toBe(204);
+    // asking again targets the skill's own switch
+    const again = await askToEnable(env.mem, { kind: "skill", id: skill.id });
+    expect(again.json().request.enable.target).toEqual({ kind: "skill", id: skill.id });
   });
 
   it("the target turned on by another path approves a direct request", async () => {
@@ -353,7 +373,7 @@ describe("stale targets", () => {
     expect(again.json().request.enable.target).toEqual({ kind: "plugin", id: itemId });
   });
 
-  it("a target that is no longer the owning switch at decision is refused and cancelled", async () => {
+  it("a subject usable already at decision is approved, not refused", async () => {
     const itemId = await importSkill(env);
     expect((await install(env.boss, env, itemId)).statusCode).toBe(201);
     const skill = await skillOf("pdf-tools");
@@ -367,6 +387,25 @@ describe("stale targets", () => {
       .where("kind", "=", "skill")
       .where("component_id", "=", skill.id)
       .where("org_id", "=", env.orgId)
+      .execute();
+    const r = await decide(env.boss, id, true);
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json().request.status).toBe("approved");
+  });
+
+  it("a target that is no longer the owning switch at decision is refused and cancelled", async () => {
+    const itemId = await importSkill(env);
+    const skill = await skillOf("pdf-tools");
+    const id = (await askToEnable(env.mem, { kind: "skill", id: skill.id })).json().request
+      .id as string;
+    // behind the writers' back: the plugin came on, and the skill was switched off
+    await env.db
+      .insertInto("catalog_item_org_switches")
+      .values({ item_id: itemId, org_id: env.orgId, enabled: true })
+      .execute();
+    await env.db
+      .insertInto("component_org_switches")
+      .values({ kind: "skill", component_id: skill.id, org_id: env.orgId, enabled: false })
       .execute();
     const r = await decide(env.boss, id, true);
     expect(r.statusCode, r.body).toBe(409);
@@ -432,12 +471,13 @@ describe("models and connectors", () => {
     const req = r.json().request as EnableView;
     expect(req.enable).toMatchObject({ target: { kind: "model", id }, name: "fake-1" });
     expect((await read(env.mem))?.requestableModels[0]?.pendingRequestId).toBe(req.id);
-    // a model the org has on is not requestable
+    // a name the provider does not list is not found, exactly like a platform-disabled model
     const unknown = await askToEnable(env.mem, {
       kind: "model",
       id: encodeModelId("model-fake", "nope"),
     });
-    expect(unknown.statusCode, unknown.body).toBe(409);
+    expect(unknown.statusCode, unknown.body).toBe(404);
+    expect(unknown.json().error.code).toBe("model.not_found");
     const ok = await decide(env.boss, req.id, true);
     expect(ok.statusCode, ok.body).toBe(200);
     expect(ok.json().request.status).toBe("approved");

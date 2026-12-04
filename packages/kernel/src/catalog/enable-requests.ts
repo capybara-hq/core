@@ -1,12 +1,17 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError, type ErrorCode } from "../errors.js";
-import { isExtensionEnabled, requiredExtensions } from "../extensions/enabled.js";
-import { pluginItemsOf, pluginPathItem } from "../extensions/plugin-items.js";
+import { enabledExtensionsQuery, requiredExtensions } from "../extensions/enabled.js";
+import {
+  type ExtensionPluginItem,
+  pluginItemsOf,
+  pluginPathItem,
+} from "../extensions/plugin-items.js";
 import { audit } from "../identity/audit.js";
 import { can, type OrgRole } from "../orgs/roles.js";
 import {
   type ComponentKind,
+  type ComponentRow,
   componentLocked,
   componentOffered,
   componentOn,
@@ -17,6 +22,7 @@ import {
   pluginFactsOf,
   switchOf,
 } from "./component-state.js";
+import { currentEnableDecision } from "./enable-decision.js";
 import {
   decodeModelId,
   type EnableTarget,
@@ -27,21 +33,52 @@ import {
 import { orgPluginDirectIntent, orgSees, orgUsable } from "./org-intent.js";
 import type { RequestActorOpts } from "./request-rules.js";
 import { requestable } from "./scope.js";
-import { itemsSeenBy } from "./scope-state.js";
 
 /**
  * Point-of-use enable requests (org-usable spec 2026-12-02, "Members and guests"): the owning
- * switch of a picker subject in one org, the pending request for a target, and the settlement of
- * pending requests when a switch writer changes their target. Database reads only (no Nest
- * service), so the picker projections of other modules (connectors, models, components) resolve
- * subjects the same way the request service does. The request service adds the checks that need
- * the deployment's live state (a loaded extension, a model a provider lists).
+ * switch of picker subjects in one org (set-based, one round of queries per kind), the pending
+ * request for a target, and the settlement of pending requests when a switch writer changes their
+ * target. Database reads only (no Nest service), so the picker projections of other modules
+ * (connectors, models, components) resolve subjects the same way the request service does; what a
+ * model provider lists comes in as a {@link ModelListing} read once by the caller.
  */
 
-/** A subject resolved to the switch that turns it on: the target, and the plugin it needs on. */
+/**
+ * A subject resolved to the switch that turns it on (the target, and the plugin it needs on), or
+ * refused. `on`: refused because the subject is usable already (or is coming on with its plugin).
+ */
 export type EnableResolution =
   | { ok: true; target: EnableTarget; bundle: string | null }
-  | { ok: false; error: ApiError };
+  | { ok: false; error: ApiError; on?: true };
+
+/**
+ * The org's model catalog as its providers list it (`ProviderRegistry.catalog`): per provider the
+ * status and the models the platform left on, with the ones the org disabled.
+ */
+export type ModelListing = ReadonlyMap<
+  string,
+  { status: string; listed: ReadonlySet<string>; disabled: ReadonlySet<string> }
+>;
+
+/** Builds a {@link ModelListing} from `ProviderRegistry.catalog(orgId)`. */
+export function modelListingOf(
+  catalog: readonly {
+    provider: string;
+    status: string;
+    models: readonly { id: string; disabled?: boolean }[];
+  }[],
+): ModelListing {
+  return new Map(
+    catalog.map((p) => [
+      p.provider,
+      {
+        status: p.status,
+        listed: new Set(p.models.map((m) => m.id)),
+        disabled: new Set(p.models.filter((m) => m.disabled === true).map((m) => m.id)),
+      },
+    ]),
+  );
+}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -49,244 +86,461 @@ const refuse = (code: ErrorCode, message: string): EnableResolution => ({
   ok: false,
   error: new ApiError(code, message),
 });
-const alreadyOn = (what: string) =>
-  refuse(
+const alreadyOn = (what: string): EnableResolution => ({
+  ok: false,
+  on: true,
+  error: new ApiError(
     "catalog.request_invalid",
     `This ${what} is already on in this organization; there is nothing to ask for`,
-  );
+  ),
+});
 const blocked = (what: string) =>
   refuse(
     "catalog.item_disabled",
     `The super admin disabled this ${what} on the platform; an org admin cannot turn it on`,
   );
 const pluginNotFound = () => refuse("catalog.item_not_found", "Catalog item not found");
+const extensionNotFound = (name: string) =>
+  refuse("extension.not_found", `Extension ${name} not found`);
+const modelNotFound = () => refuse("model.not_found", "Model not found");
 
 /**
- * The owning switch of a plugin in the org: refused when the org cannot see it (hidden by scope,
+ * The owning switch of plugins in the org: refused when the org cannot see one (hidden by scope,
  * an unshared plugin of another org, or disabled for a member), disabled by the super admin, not
  * offered to the org (an org admin asks the super admin for access instead), builtin, already
- * usable, or switched on with a dependency the org lacks.
+ * usable, or switched on with a dependency the org lacks. Two queries for any number of ids.
  */
-export async function resolvePlugin(
+export async function resolvePlugins(
   db: KernelSchemaDb,
   orgId: string,
-  itemId: string,
+  ids: readonly string[],
   isAdmin: boolean,
-): Promise<EnableResolution> {
-  if (!UUID_RE.test(itemId)) return pluginNotFound();
-  const item = await orgSees(db, orgId, isAdmin)
-    .select([
-      "item.id",
-      "item.scope",
-      "item.builtin",
-      "item.disabled",
-      "item.shown_to_others",
-      "item.owner_org_id",
-      "item.shareable",
-      "named.item_id as namedItemId",
-    ])
-    .select((eb) => orgUsable(db, orgId, eb.ref("item.id")).as("usable"))
-    .where("item.id", "=", itemId)
-    .executeTakeFirst();
-  if (!item) return pluginNotFound();
-  if (item.disabled) return blocked("plugin");
-  if (item.usable) return alreadyOn("plugin");
-  if (requestable(item, item.namedItemId !== null)) {
-    return refuse(
-      "catalog.request_invalid",
-      "This plugin is not offered to this organization; an org admin can ask the super admin for access",
-    );
-  }
-  if (item.builtin && item.owner_org_id === null) {
-    return refuse(
-      "catalog.request_invalid",
-      "This plugin is built in: an org admin cannot switch it on or off",
-    );
-  }
-  const direct = await orgPluginDirectIntent(db, orgId)
-    .where("item.id", "=", itemId)
-    .executeTakeFirst();
-  if (direct?.directIntent === true) {
-    return refuse(
-      "catalog.request_invalid",
-      "This plugin is switched on in this organization but a plugin it depends on is not available; ask the super admin",
-    );
-  }
-  return { ok: true, target: { kind: "plugin", id: itemId }, bundle: null };
-}
-
-/**
- * The owning switch of an extension (by name): the extension's own switch, or its plugin when
- * the plugin it comes with is off in the org. Unknown or hidden -> `extension.not_found`; a
- * required, built-in or already enabled one -> already on; a disabled source -> blocked.
- */
-export async function resolveExtension(
-  db: KernelSchemaDb,
-  orgId: string,
-  name: string,
-  isAdmin: boolean,
-): Promise<EnableResolution> {
-  const notFound = refuse("extension.not_found", `Extension ${name} not found`);
-  const items = (await pluginItemsOf(db, [name])).get(name);
-  const installed = await db
-    .selectFrom("extension_installs")
-    .select("name")
-    .where("name", "=", name)
-    .executeTakeFirst();
-  if (items === undefined && installed === undefined) return notFound;
-  const required = (await requiredExtensions(db)).has(name);
-  // the org sees it under its catalog items' visibility (extensionVisibleTo, without the import
-  // cycle through the extension services)
-  if (!required && items !== undefined) {
-    const seen = await itemsSeenBy(
-      db,
-      orgId,
-      items.map((item) => item.id),
-      "offered",
-    );
-    if (seen.size === 0) return notFound;
-  }
-  if (required || (await isExtensionEnabled(db, orgId, name))) return alreadyOn("extension");
-  if ((items ?? []).some((item) => item.disabled)) return blocked("extension's plugin");
-  const pathItem = pluginPathItem(items, required);
-  if (pathItem !== null) {
-    const usable = await db
-      .selectNoFrom(orgUsable(db, orgId, pathItem).as("usable"))
-      .executeTakeFirstOrThrow();
-    if (!usable.usable) return resolvePlugin(db, orgId, pathItem, isAdmin);
-  }
-  return { ok: true, target: { kind: "extension", id: name }, bundle: pathItem };
-}
-
-/**
- * The owning switch of a platform skill, agent template or connector template: the component's
- * org switch, or its plugin while a component that follows its plugin has that plugin off.
- */
-export async function resolveComponent(
-  db: KernelSchemaDb,
-  orgId: string,
-  kind: Exclude<ComponentKind, "theme">,
-  id: string,
-  isAdmin: boolean,
-): Promise<EnableResolution> {
-  const notFound = refuse("component.not_found", "Component not found");
-  const [c] = await loadComponents(db, kind, { ids: [id] });
-  if (!c) return notFound;
-  // an org-owned component of another org that its owner does not share
-  if (c.ownerOrgId !== null && c.ownerOrgId !== orgId && !c.shareable) return notFound;
-  const st = await loadScopeState(db, kind, [c], orgId);
-  const p = pluginFactsOf(st, c.itemId, orgId);
-  const listed = listedIn(st, c.id, orgId);
-  const on = componentOn(c, p, listed, switchOf(st, c.id, orgId));
-  const stopped = c.disabled || (p?.live === true && p.disabled);
-  const offered = componentOffered(
-    { ...c, disabled: false },
-    p && { ...p, disabled: false },
-    listed,
+): Promise<Map<string, EnableResolution>> {
+  const out = new Map<string, EnableResolution>();
+  const valid = [...new Set(ids)].filter((id) => UUID_RE.test(id));
+  const items =
+    valid.length === 0
+      ? []
+      : await orgSees(db, orgId, isAdmin)
+          .select([
+            "item.id",
+            "item.scope",
+            "item.builtin",
+            "item.disabled",
+            "item.shown_to_others",
+            "item.owner_org_id",
+            "item.shareable",
+            "named.item_id as namedItemId",
+          ])
+          .select((eb) => orgUsable(db, orgId, eb.ref("item.id")).as("usable"))
+          .where("item.id", "in", valid)
+          .execute();
+  const candidates = items.filter(
+    (i) => !i.disabled && !i.usable && !requestable(i, i.namedItemId !== null),
   );
-  if (!on && !offered) return notFound;
-  if (on) return alreadyOn(kind.replace("_", " "));
-  if (stopped) return blocked(kind.replace("_", " "));
-  if (componentLocked(c, p)) return alreadyOn(kind.replace("_", " "));
-  if (!componentPluginOn(c, p) && c.itemId !== null) {
-    return resolvePlugin(db, orgId, c.itemId, isAdmin);
+  const direct = new Set(
+    candidates.length === 0
+      ? []
+      : (
+          await orgPluginDirectIntent(db, orgId)
+            .select("item.id")
+            .where(
+              "item.id",
+              "in",
+              candidates.map((i) => i.id),
+            )
+            .execute()
+        )
+          .filter((r) => r.directIntent)
+          .map((r) => r.id),
+  );
+  const byId = new Map(items.map((i) => [i.id, i]));
+  for (const id of ids) {
+    const item = byId.get(id);
+    if (!item) out.set(id, pluginNotFound());
+    else if (item.disabled) out.set(id, blocked("plugin"));
+    else if (item.usable) out.set(id, alreadyOn("plugin"));
+    else if (requestable(item, item.namedItemId !== null)) {
+      out.set(
+        id,
+        refuse(
+          "catalog.request_invalid",
+          "This plugin is not offered to this organization; an org admin can ask the super admin for access",
+        ),
+      );
+    } else if (item.builtin && item.owner_org_id === null) {
+      out.set(
+        id,
+        refuse("catalog.request_invalid", "This plugin is built in: an org admin cannot switch it"),
+      );
+    } else if (direct.has(id)) {
+      out.set(
+        id,
+        refuse(
+          "catalog.request_invalid",
+          "This plugin is switched on in this organization but a plugin it depends on is not available; ask the super admin",
+        ),
+      );
+    } else out.set(id, { ok: true, target: { kind: "plugin", id }, bundle: null });
   }
+  return out;
+}
+
+/** The plugin ids among `ids` that are usable in the org (one query). */
+async function usablePlugins(
+  db: KernelSchemaDb,
+  orgId: string,
+  ids: readonly string[],
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const rows = await db
+    .selectFrom("catalog_items")
+    .select("id")
+    .where("id", "in", [...new Set(ids)])
+    .where(({ ref }) => orgUsable(db, orgId, ref("id")))
+    .execute();
+  return new Set(rows.map((r) => r.id));
+}
+
+/** What the extension resolver reads once per batch. */
+interface ExtensionFacts {
+  items: Map<string, ExtensionPluginItem[]>;
+  installed: Set<string>;
+  required: Set<string>;
+  enabled: Set<string>;
+  /** The source items the reader's catalog view shows (a member's hides disabled ones). */
+  seen: Set<string>;
+  usable: Set<string>;
+}
+
+async function extensionFacts(
+  db: KernelSchemaDb,
+  orgId: string,
+  names: readonly string[],
+  isAdmin: boolean,
+): Promise<ExtensionFacts> {
+  const items = await pluginItemsOf(db, names);
+  const itemIds = [...new Set([...items.values()].flat().map((i) => i.id))];
+  const [installed, required, enabled, seen, usable] = await Promise.all([
+    names.length === 0
+      ? Promise.resolve([])
+      : db.selectFrom("extension_installs").select("name").where("name", "in", names).execute(),
+    requiredExtensions(db),
+    enabledExtensionsQuery(db, orgId).execute(),
+    itemIds.length === 0
+      ? Promise.resolve([])
+      : orgSees(db, orgId, isAdmin, "offered")
+          .select("item.id")
+          .where("item.id", "in", itemIds)
+          .execute(),
+    usablePlugins(db, orgId, itemIds),
+  ]);
   return {
-    ok: true,
-    target: { kind, id: c.id },
-    bundle: c.scopeMode === "follow" ? c.itemId : null,
+    items,
+    installed: new Set(installed.map((r) => r.name)),
+    required,
+    enabled: new Set(enabled.map((r) => r.plugin)),
+    seen: new Set(seen.map((r) => r.id)),
+    usable,
   };
 }
 
 /**
- * The owning switch of an org connector: its plugin while a plugin switch-off disabled it and the
- * plugin is still off, else the connector's own status.
+ * The owning switch of extensions (by name): the extension's own switch, or its plugin when the
+ * plugin it comes with is off in the org. Unknown or hidden from the reader -> `extension.not_found`
+ * (a member's view hides a disabled source, as `resolvePlugins` does); required, built-in or
+ * already enabled -> already on; a disabled source -> blocked (org admins).
  */
-export async function resolveConnector(
+async function resolveExtensions(
   db: KernelSchemaDb,
   orgId: string,
-  id: string,
+  names: readonly string[],
   isAdmin: boolean,
-): Promise<EnableResolution> {
-  const notFound = refuse("connector.not_found", "Connector not found");
-  if (!UUID_RE.test(id)) return notFound;
-  const row = await db
-    .selectFrom("connectors")
-    .select(["id", "status", "disabled_by_plugin_id"])
-    .where("id", "=", id)
-    .where("org_id", "=", orgId)
-    .where("deleted_at", "is", null)
-    .executeTakeFirst();
-  if (!row) return notFound;
-  if (row.status === "active") return alreadyOn("connector");
-  if (row.disabled_by_plugin_id !== null) {
-    const usable = await db
-      .selectNoFrom(orgUsable(db, orgId, row.disabled_by_plugin_id).as("usable"))
-      .executeTakeFirstOrThrow();
-    if (!usable.usable) return resolvePlugin(db, orgId, row.disabled_by_plugin_id, isAdmin);
+): Promise<Map<string, EnableResolution>> {
+  const out = new Map<string, EnableResolution>();
+  if (names.length === 0) return out;
+  const f = await extensionFacts(db, orgId, names, isAdmin);
+  const viaPlugin = new Map<string, string>();
+  for (const name of names) {
+    const items = f.items.get(name);
+    const required = f.required.has(name);
+    if (items === undefined && !f.installed.has(name)) {
+      out.set(name, extensionNotFound(name));
+      continue;
+    }
+    if (!required && items !== undefined) {
+      const visible = items.filter((i) => f.seen.has(i.id));
+      // a member sees no disabled source at all: one disabled source hides the extension
+      if (visible.length === 0 || (!isAdmin && items.some((i) => i.disabled))) {
+        out.set(name, extensionNotFound(name));
+        continue;
+      }
+    }
+    if (required || f.enabled.has(name)) {
+      out.set(name, alreadyOn("extension"));
+      continue;
+    }
+    if ((items ?? []).some((i) => i.disabled)) {
+      out.set(name, blocked("extension's plugin"));
+      continue;
+    }
+    const pathItem = pluginPathItem(items, required);
+    if (pathItem !== null && !f.usable.has(pathItem)) viaPlugin.set(name, pathItem);
+    else out.set(name, { ok: true, target: { kind: "extension", id: name }, bundle: pathItem });
   }
-  return { ok: true, target: { kind: "connector", id: row.id }, bundle: null };
+  const plugins = await resolvePlugins(db, orgId, [...viaPlugin.values()], isAdmin);
+  for (const [name, item] of viaPlugin) out.set(name, plugins.get(item) ?? pluginNotFound());
+  return out;
 }
 
 /**
- * The owning switch of a model (`["<provider>","<model>"]`): the provider extension (or its
- * plugin) while it is off in the org, else the org's own disabled list. A model the platform
- * disabled is hidden from the org (`model.not_found`); one neither list disables is already on.
- * Whether the provider lists the model is the request service's check.
+ * The owning switch of platform skills, agent templates or connector templates of one kind: the
+ * component's org switch, or its plugin while a component that follows its plugin has that plugin
+ * off. One component read and one scope state read per kind.
  */
-export async function resolveModel(
+async function resolveComponents(
   db: KernelSchemaDb,
   orgId: string,
-  id: string,
+  kind: Exclude<ComponentKind, "theme">,
+  ids: readonly string[],
   isAdmin: boolean,
-): Promise<EnableResolution> {
-  const ref = decodeModelId(id);
-  const notFound = refuse("model.not_found", "Model not found");
-  if (ref === null) return notFound;
-  const platformOff = await db
-    .selectFrom("model_disabled")
-    .select("model")
-    .where("org_id", "is", null)
-    .where("provider", "=", ref.provider)
-    .where("model", "=", ref.model)
-    .executeTakeFirst();
-  if (platformOff) return notFound;
-  if (!(await isExtensionEnabled(db, orgId, ref.provider))) {
-    const ext = await resolveExtension(db, orgId, ref.provider, isAdmin);
-    return ext.ok || ext.error.code !== "extension.not_found" ? ext : notFound;
+): Promise<Map<string, EnableResolution>> {
+  const out = new Map<string, EnableResolution>();
+  if (ids.length === 0) return out;
+  const comps = await loadComponents(db, kind, { ids: [...new Set(ids)] });
+  const st = await loadScopeState(db, kind, comps, orgId);
+  const byId = new Map<string, ComponentRow>(comps.map((c) => [c.id, c]));
+  const what = kind.replace("_", " ");
+  const viaPlugin = new Map<string, string>();
+  for (const id of ids) {
+    const c = byId.get(id);
+    // missing, or an org-owned component of another org that its owner does not share
+    if (!c || (c.ownerOrgId !== null && c.ownerOrgId !== orgId && !c.shareable)) {
+      out.set(id, refuse("component.not_found", "Component not found"));
+      continue;
+    }
+    const p = pluginFactsOf(st, c.itemId, orgId);
+    const listed = listedIn(st, c.id, orgId);
+    const on = componentOn(c, p, listed, switchOf(st, c.id, orgId));
+    const stopped = c.disabled || (p?.live === true && p.disabled);
+    const offered = componentOffered(
+      { ...c, disabled: false },
+      p && { ...p, disabled: false },
+      listed,
+    );
+    if (!on && !offered) out.set(id, refuse("component.not_found", "Component not found"));
+    else if (on || componentLocked(c, p)) out.set(id, alreadyOn(what));
+    else if (stopped) {
+      out.set(id, isAdmin ? blocked(what) : refuse("component.not_found", "Component not found"));
+    } else if (!componentPluginOn(c, p) && c.itemId !== null) viaPlugin.set(id, c.itemId);
+    else {
+      out.set(id, {
+        ok: true,
+        target: { kind, id: c.id },
+        bundle: c.scopeMode === "follow" ? c.itemId : null,
+      });
+    }
   }
-  const orgOff = await db
-    .selectFrom("model_disabled")
-    .select("model")
-    .where("org_id", "=", orgId)
-    .where("provider", "=", ref.provider)
-    .where("model", "=", ref.model)
-    .executeTakeFirst();
-  if (!orgOff) return alreadyOn("model");
-  return { ok: true, target: { kind: "model", id }, bundle: null };
+  const plugins = await resolvePlugins(db, orgId, [...viaPlugin.values()], isAdmin);
+  for (const [id, item] of viaPlugin) out.set(id, plugins.get(item) ?? pluginNotFound());
+  return out;
 }
 
-/** The owning switch of any picker subject in the org (see the per-kind resolvers). */
-export function resolveSubject(
+/**
+ * The owning switch of org connectors: a connector a plugin switch-off disabled resolves to that
+ * plugin while it is off, and counts as coming on once the plugin is usable again (its effects
+ * switch it back on); any other disabled connector is its own switch. One connector read.
+ */
+async function resolveConnectors(
+  db: KernelSchemaDb,
+  orgId: string,
+  ids: readonly string[],
+  isAdmin: boolean,
+): Promise<Map<string, EnableResolution>> {
+  const out = new Map<string, EnableResolution>();
+  const valid = [...new Set(ids)].filter((id) => UUID_RE.test(id));
+  const rows =
+    valid.length === 0
+      ? []
+      : await db
+          .selectFrom("connectors")
+          .select(["id", "status", "disabled_by_plugin_id", "catalog_item_id"])
+          .where("id", "in", valid)
+          .where("org_id", "=", orgId)
+          .where("deleted_at", "is", null)
+          .execute();
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const markers = rows.flatMap((r) =>
+    r.status === "disabled" && r.disabled_by_plugin_id !== null ? [r.disabled_by_plugin_id] : [],
+  );
+  const usable = await usablePlugins(db, orgId, markers);
+  const viaPlugin = new Map<string, string>();
+  for (const id of ids) {
+    const row = byId.get(id);
+    if (!row) out.set(id, refuse("connector.not_found", "Connector not found"));
+    else if (row.status === "active") out.set(id, alreadyOn("connector"));
+    else if (row.disabled_by_plugin_id !== null) {
+      if (usable.has(row.disabled_by_plugin_id)) out.set(id, alreadyOn("connector"));
+      else viaPlugin.set(id, row.disabled_by_plugin_id);
+    } else {
+      out.set(id, {
+        ok: true,
+        target: { kind: "connector", id: row.id },
+        bundle: row.catalog_item_id,
+      });
+    }
+  }
+  const plugins = await resolvePlugins(db, orgId, [...viaPlugin.values()], isAdmin);
+  for (const [id, item] of viaPlugin) out.set(id, plugins.get(item) ?? pluginNotFound());
+  return out;
+}
+
+/**
+ * The owning switch of models (`["<provider>","<model>"]`): the provider extension (or its plugin)
+ * while it is off in the org, else the org's own disabled list. A name the provider does not list
+ * and a model the platform disabled get the same `model.not_found`. With `listing` (what the
+ * providers list for the org) the provider's state is checked too: one that needs configuration
+ * or failed to list is refused as unavailable; without it (a settlement inside a writer's
+ * transaction) only the disabled lists decide.
+ */
+async function resolveModels(
+  db: KernelSchemaDb,
+  orgId: string,
+  ids: readonly string[],
+  isAdmin: boolean,
+  listing: ModelListing | undefined,
+): Promise<Map<string, EnableResolution>> {
+  const out = new Map<string, EnableResolution>();
+  const refs = new Map<string, { provider: string; model: string }>();
+  for (const id of ids) {
+    const ref = decodeModelId(id);
+    if (ref === null) out.set(id, modelNotFound());
+    else refs.set(id, ref);
+  }
+  if (refs.size === 0) return out;
+  const providers = [...new Set([...refs.values()].map((r) => r.provider))];
+  const [disabledRows, facts] = await Promise.all([
+    db
+      .selectFrom("model_disabled")
+      .select(["org_id", "provider", "model"])
+      .where("provider", "in", providers)
+      .where((eb) => eb.or([eb("org_id", "is", null), eb("org_id", "=", orgId)]))
+      .execute(),
+    extensionFacts(db, orgId, providers, isAdmin),
+  ]);
+  const platformOff = new Set(
+    disabledRows.filter((r) => r.org_id === null).map((r) => `${r.provider}\u0000${r.model}`),
+  );
+  const orgOff = new Set(
+    disabledRows.filter((r) => r.org_id !== null).map((r) => `${r.provider}\u0000${r.model}`),
+  );
+  const offProviders = providers.filter((p) => !facts.enabled.has(p));
+  const exts = await resolveExtensions(db, orgId, offProviders, isAdmin);
+  for (const [id, ref] of refs) {
+    const key = `${ref.provider}\u0000${ref.model}`;
+    if (platformOff.has(key)) {
+      out.set(id, modelNotFound());
+      continue;
+    }
+    if (!facts.enabled.has(ref.provider)) {
+      // the provider is off: its switch (or its plugin's) comes first; what it lists is unknown
+      const ext = exts.get(ref.provider);
+      out.set(
+        id,
+        ext === undefined || (!ext.ok && ext.error.code === "extension.not_found")
+          ? modelNotFound()
+          : ext,
+      );
+      continue;
+    }
+    const listed = listing?.get(ref.provider);
+    if (listing !== undefined) {
+      if (listed === undefined) {
+        out.set(id, modelNotFound());
+        continue;
+      }
+      if (listed.status === "needs_config") {
+        out.set(
+          id,
+          refuse(
+            "catalog.request_invalid",
+            "This model's provider needs configuration in this organization first; ask an org admin to configure it",
+          ),
+        );
+        continue;
+      }
+      if (listed.status !== "ok") {
+        out.set(
+          id,
+          refuse(
+            "catalog.request_invalid",
+            "This model's provider is unavailable right now (its model list failed); try again later",
+          ),
+        );
+        continue;
+      }
+      if (!listed.listed.has(ref.model)) {
+        out.set(id, modelNotFound());
+        continue;
+      }
+    }
+    if (!orgOff.has(key)) out.set(id, alreadyOn("model"));
+    else {
+      out.set(id, {
+        ok: true,
+        target: { kind: "model", id },
+        bundle: pluginPathItem(facts.items.get(ref.provider), facts.required.has(ref.provider)),
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * The owning switch of picker subjects in the org, by {@link targetKey}: one round of queries per
+ * kind present, whatever the number of subjects (see the per-kind resolvers).
+ */
+export async function resolveSubjects(
+  db: KernelSchemaDb,
+  orgId: string,
+  subjects: readonly EnableTarget[],
+  isAdmin: boolean,
+  live: { models?: ModelListing } = {},
+): Promise<Map<string, EnableResolution>> {
+  const ids = (kind: EnableTarget["kind"]) =>
+    subjects.filter((s) => s.kind === kind).map((s) => s.id);
+  const parts: [EnableTarget["kind"], Promise<Map<string, EnableResolution>>][] = [
+    ["plugin", resolvePlugins(db, orgId, ids("plugin"), isAdmin)],
+    ["extension", resolveExtensions(db, orgId, ids("extension"), isAdmin)],
+    ["skill", resolveComponents(db, orgId, "skill", ids("skill"), isAdmin)],
+    [
+      "agent_template",
+      resolveComponents(db, orgId, "agent_template", ids("agent_template"), isAdmin),
+    ],
+    [
+      "connector_template",
+      resolveComponents(db, orgId, "connector_template", ids("connector_template"), isAdmin),
+    ],
+    ["connector", resolveConnectors(db, orgId, ids("connector"), isAdmin)],
+    ["model", resolveModels(db, orgId, ids("model"), isAdmin, live.models)],
+  ];
+  const out = new Map<string, EnableResolution>();
+  for (const [kind, part] of parts) {
+    for (const [id, r] of await part) out.set(targetKey({ kind, id }), r);
+  }
+  return out;
+}
+
+/** The owning switch of one picker subject (see {@link resolveSubjects}). */
+export async function resolveSubject(
   db: KernelSchemaDb,
   orgId: string,
   subject: EnableTarget,
   isAdmin: boolean,
+  live: { models?: ModelListing } = {},
 ): Promise<EnableResolution> {
-  switch (subject.kind) {
-    case "plugin":
-      return resolvePlugin(db, orgId, subject.id, isAdmin);
-    case "extension":
-      return resolveExtension(db, orgId, subject.id, isAdmin);
-    case "skill":
-    case "agent_template":
-    case "connector_template":
-      return resolveComponent(db, orgId, subject.kind, subject.id, isAdmin);
-    case "connector":
-      return resolveConnector(db, orgId, subject.id, isAdmin);
-    case "model":
-      return resolveModel(db, orgId, subject.id, isAdmin);
-  }
+  const r = (await resolveSubjects(db, orgId, [subject], isAdmin, live)).get(targetKey(subject));
+  return r ?? refuse("catalog.request_invalid", "Unknown subject");
 }
 
 /** The org's pending enable requests for `targets`, by {@link targetKey}. */
@@ -331,48 +585,49 @@ export interface RequestableFields {
  * The picker projection (org-usable spec "Members and guests"): for each subject the caller may
  * ask an org admin to turn on (the role has `catalog.request` and the subject resolves to a
  * switch), its {@link RequestableFields}, by {@link targetKey} of the subject. Subjects that are
- * hidden, blocked, unshared, built in or already on are absent, so nothing reveals them.
+ * hidden, blocked, unshared, built in or already on are absent, so nothing reveals them. Set-based:
+ * one round of queries per kind and one pending lookup.
  */
 export async function requestableSubjects(
   db: KernelSchemaDb,
   orgId: string,
   role: OrgRole,
   subjects: readonly EnableTarget[],
+  live: { models?: ModelListing } = {},
 ): Promise<Map<string, RequestableFields>> {
   const out = new Map<string, RequestableFields>();
   if (subjects.length === 0 || !can(role, "catalog.request")) return out;
-  const isAdmin = can(role, "catalog.decide");
-  const resolved: { subject: EnableTarget; target: EnableTarget }[] = [];
-  for (const subject of subjects) {
-    const r = await resolveSubject(db, orgId, subject, isAdmin);
-    if (r.ok) resolved.push({ subject, target: r.target });
+  const resolved = await resolveSubjects(db, orgId, subjects, can(role, "catalog.decide"), live);
+  const targets = new Map<string, EnableTarget>();
+  for (const s of subjects) {
+    const r = resolved.get(targetKey(s));
+    if (r?.ok) targets.set(targetKey(s), r.target);
   }
-  const pending = await pendingEnableRequests(
-    db,
-    orgId,
-    resolved.map((r) => r.target),
-  );
-  for (const { subject, target } of resolved) {
-    out.set(targetKey(subject), {
-      requestable: true,
-      pendingRequestId: pending.get(targetKey(target)) ?? null,
-    });
+  const pending = await pendingEnableRequests(db, orgId, [...targets.values()]);
+  for (const [key, target] of targets) {
+    out.set(key, { requestable: true, pendingRequestId: pending.get(targetKey(target)) ?? null });
   }
   return out;
 }
 
+const decided = () =>
+  new ApiError("catalog.request_decided", "This request has already been decided");
+
 /**
  * A switch writer turned `target` on in the org, in its transaction: the org's pending enable
- * requests for that target are settled. A request whose subject is the target itself is approved
- * (decider: the writer's actor; null for the kernel); one whose subject needed the target only on
- * the way (a plugin turned on for an extension, a skill or a connector of it) is cancelled with
- * `cancelReason: "target_changed"`: the subject may need another switch now, which the requester
- * asks for again. The requester sees both in the inbox. Audits each.
+ * requests for that target are settled (rows locked FOR UPDATE). With an org admin's approval in
+ * scope ({@link currentEnableDecision}) for this target, that request must still be pending (else
+ * `catalog.request_decided`, which rolls the write back) and is approved here as the admin's
+ * decision. Every other request is checked against its subject: a subject that is the target, or
+ * that is usable now (or coming on with its plugin), is approved (decider: the writer's actor;
+ * null for the kernel); one that needs another switch now is cancelled with
+ * `cancelReason: "target_changed"`, and its requester asks again. The requester and followers
+ * see both in the inbox. Audits each. Returns the ids it settled.
  *
- * Called by: `ScopeWriter.setOrgSwitch` (plugin and component switches), `OrgExtensionConfigs`
- * (the extension switch), `ModelEnablement.setOrg` (org models switched back on) and
- * `ConnectorsService` (a connector set active, by an org admin, the platform or a plugin
- * switch-on).
+ * Called by: `ScopeWriter.setOrgSwitch` (plugin and component switches), `resolveRequestsByInstall`
+ * (installs), `OrgExtensionConfigs` (the extension switch), `ModelEnablement.setOrg` (org models
+ * switched back on) and `ConnectorsService` (a connector set active, by an org admin, the platform
+ * or a plugin switch-on).
  */
 export async function settleEnableRequests(
   db: KernelSchemaDb,
@@ -380,66 +635,104 @@ export async function settleEnableRequests(
   target: EnableTarget,
   actor: string | null,
   opts: RequestActorOpts = {},
-): Promise<void> {
+): Promise<string[]> {
+  const decision = currentEnableDecision();
+  const deciding =
+    decision !== undefined &&
+    decision.orgId === orgId &&
+    !decision.approved &&
+    sameTarget(decision.target, target)
+      ? decision
+      : undefined;
   const rows = await db
-    .updateTable("catalog_requests")
-    .set({
-      status: sql`CASE WHEN detail -> 'subject' IS NULL OR detail -> 'subject' = detail -> 'target' THEN 'approved' ELSE 'cancelled' END`,
-      detail: sql`CASE WHEN detail -> 'subject' IS NULL OR detail -> 'subject' = detail -> 'target' THEN detail ELSE detail || '{"cancelReason":"target_changed"}'::jsonb END`,
-      decided_by: actor,
-      decided_at: sql<Date>`now()`,
-    })
+    .selectFrom("catalog_requests")
+    .select(["id", "detail", "item_id"])
     .where("org_id", "=", orgId)
     .where("kind", "=", "enable")
     .where("status", "=", "pending")
     .where(sql<boolean>`detail -> 'target' ->> 'kind' = ${target.kind}`)
     .where(sql<boolean>`detail -> 'target' ->> 'id' = ${target.id}`)
-    .returning(["id", "status", "item_id"])
+    .orderBy("id")
+    .forUpdate()
     .execute();
+  if (deciding !== undefined && !rows.some((r) => r.id === deciding.requestId)) throw decided();
+  const indirect = rows.filter((r) => r.id !== deciding?.requestId && !subjectIsTarget(r.detail));
+  const resolved = await resolveSubjects(
+    db,
+    orgId,
+    indirect.flatMap((r) => {
+      const d = readEnableDetail(r.detail);
+      return d?.subject ? [d.subject] : [];
+    }),
+    true,
+  );
+  const settled: string[] = [];
   for (const r of rows) {
+    const d = readEnableDetail(r.detail);
+    let approve = true;
+    if (r.id !== deciding?.requestId && !subjectIsTarget(r.detail) && d?.subject) {
+      const now = resolved.get(targetKey(d.subject));
+      approve = now !== undefined && !now.ok && now.on === true;
+    }
+    const byDecision = r.id === deciding?.requestId;
+    const decider = byDecision ? deciding.actor : actor;
+    await db
+      .updateTable("catalog_requests")
+      .set({
+        status: approve ? "approved" : "cancelled",
+        ...(!approve && { detail: sql`detail || '{"cancelReason":"target_changed"}'::jsonb` }),
+        decided_by: decider,
+        decided_at: sql<Date>`now()`,
+      })
+      .where("id", "=", r.id)
+      .where("org_id", "=", orgId)
+      .execute();
+    const tokenId = byDecision ? deciding.actorTokenId : opts.actorTokenId;
     await audit(db, {
-      actorAccountId: actor,
-      ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
+      actorAccountId: decider,
+      ...(tokenId !== undefined && { actorTokenId: tokenId }),
       orgId,
-      action: r.status === "approved" ? "catalog.request_decided" : "catalog.request_cancelled",
+      action: approve ? "catalog.request_decided" : "catalog.request_cancelled",
       target: r.id,
       detail: {
         itemId: r.item_id,
         kind: "enable",
         target,
-        ...(r.status === "approved"
-          ? { decision: "approve", switched: true }
+        ...(approve
+          ? { decision: "approve", ...(!byDecision && { switched: true }) }
           : { reason: "target_changed" }),
-        ...opts.auditDetail,
+        ...(byDecision ? deciding.auditDetail : opts.auditDetail),
       },
     });
+    if (byDecision) deciding.approved = true;
+    settled.push(r.id);
   }
+  return settled;
 }
 
-/**
- * A plugin was switched off in the org, in the writer's transaction: pending enable requests for
- * an extension or a component that needed that plugin on (`detail.bundle`) are stale (the plugin
- * is their owning switch now) and are cancelled with `cancelReason: "target_changed"`. Audits each.
- * Called by `ScopeWriter.setOrgSwitch` (plugin off).
- */
-export async function cancelEnableRequestsOfBundle(
+/** Cancels the pending enable requests `where` selects in the org (rows the caller chose). */
+async function cancelEnableWhere(
   db: KernelSchemaDb,
   orgId: string,
-  itemId: string,
+  where: ReturnType<typeof sql<boolean>>,
   actor: string | null,
+  reason: "target_changed" | "connector_removed",
 ): Promise<void> {
   const rows = await db
     .updateTable("catalog_requests")
     .set({
       status: "cancelled",
-      detail: sql`detail || '{"cancelReason":"target_changed"}'::jsonb`,
+      // a removed connector is gone: no "ask again" notice
+      ...(reason === "target_changed" && {
+        detail: sql`detail || '{"cancelReason":"target_changed"}'::jsonb`,
+      }),
       decided_by: actor,
       decided_at: sql<Date>`now()`,
     })
     .where("org_id", "=", orgId)
     .where("kind", "=", "enable")
     .where("status", "=", "pending")
-    .where(sql<boolean>`detail ->> 'bundle' = ${itemId}`)
+    .where(where)
     .returning(["id", "detail"])
     .execute();
   for (const r of rows) {
@@ -448,12 +741,139 @@ export async function cancelEnableRequestsOfBundle(
       orgId,
       action: "catalog.request_cancelled",
       target: r.id,
-      detail: {
-        kind: "enable",
-        target: readEnableDetail(r.detail)?.target ?? null,
-        reason: "target_changed",
-      },
+      detail: { kind: "enable", target: readEnableDetail(r.detail)?.target ?? null, reason },
     });
+  }
+}
+
+/**
+ * A plugin was switched off in the org, in the writer's transaction: pending enable requests for
+ * an extension, a component, a connector or a model that needed that plugin on (`detail.bundle`)
+ * are stale (the plugin is their owning switch now) and are cancelled with
+ * `cancelReason: "target_changed"`. Called by `ScopeWriter.setOrgSwitch` (plugin off).
+ */
+export function cancelEnableRequestsOfBundle(
+  db: KernelSchemaDb,
+  orgId: string,
+  itemId: string,
+  actor: string | null,
+): Promise<void> {
+  return cancelEnableWhere(
+    db,
+    orgId,
+    sql<boolean>`detail ->> 'bundle' = ${itemId}`,
+    actor,
+    "target_changed",
+  );
+}
+
+/**
+ * A model provider extension was switched off in the org, in the writer's transaction: pending
+ * requests for its models are stale (the extension is their owning switch now). Called by
+ * `OrgExtensionConfigs` (extension off).
+ */
+export function cancelEnableRequestsOfProvider(
+  db: KernelSchemaDb,
+  orgId: string,
+  provider: string,
+  actor: string | null,
+): Promise<void> {
+  return cancelEnableWhere(
+    db,
+    orgId,
+    sql<boolean>`detail -> 'target' ->> 'kind' = 'model' AND (detail -> 'target' ->> 'id')::jsonb ->> 0 = ${provider}`,
+    actor,
+    "target_changed",
+  );
+}
+
+/**
+ * A connector was disabled by its plugin's switch-off (`target_changed`: the plugin is its owning
+ * switch now) or removed (`connector_removed`, no notice), in the writer's transaction: pending
+ * requests for it are cancelled. Called by `ConnectorsService.disableWithPluginIn` and `removeIn`.
+ */
+export function cancelEnableRequestsOfConnector(
+  db: KernelSchemaDb,
+  orgId: string,
+  connectorId: string,
+  actor: string | null,
+  reason: "target_changed" | "connector_removed",
+): Promise<void> {
+  return cancelEnableWhere(
+    db,
+    orgId,
+    sql<boolean>`detail -> 'target' ->> 'kind' = 'connector' AND detail -> 'target' ->> 'id' = ${connectorId}`,
+    actor,
+    reason,
+  );
+}
+
+/**
+ * The platform changed a plugin's or a component's scope or disabled flag, in its transaction:
+ * the pending enable requests of every org that target it, or that need the plugin on
+ * (`detail.bundle`), are checked against their subjects again. A subject usable now approves the
+ * request; one whose owning switch is still the stored target keeps it pending; any other outcome
+ * (hidden, blocked, another switch first) cancels it with `cancelReason: "target_changed"`.
+ * Called by `ScopeWriter.replaceScope` and `ScopeWriter.setDisabled`.
+ */
+export async function reconcileEnableRequestsOf(
+  db: KernelSchemaDb,
+  subject: { kind: "plugin" | ComponentKind; id: string },
+  actor: string | null,
+): Promise<void> {
+  if (subject.kind === "theme") return;
+  // org-filter: deployment-wide: a platform scope change re-checks the requests of every org
+  const rows = await db
+    .selectFrom("catalog_requests")
+    .select(["id", "org_id", "detail"])
+    .where("kind", "=", "enable")
+    .where("status", "=", "pending")
+    .where((eb) =>
+      eb.or([
+        sql<boolean>`(detail -> 'target' ->> 'kind' = ${subject.kind} AND detail -> 'target' ->> 'id' = ${subject.id})`,
+        ...(subject.kind === "plugin" ? [sql<boolean>`detail ->> 'bundle' = ${subject.id}`] : []),
+      ]),
+    )
+    .orderBy("id")
+    .forUpdate()
+    .execute();
+  const byOrg = new Map<string, typeof rows>();
+  for (const r of rows) byOrg.set(r.org_id, [...(byOrg.get(r.org_id) ?? []), r]);
+  for (const [orgId, list] of byOrg) {
+    const subjects = list.flatMap((r) => {
+      const d = readEnableDetail(r.detail);
+      return d ? [d.subject ?? d.target] : [];
+    });
+    const resolved = await resolveSubjects(db, orgId, subjects, true);
+    for (const r of list) {
+      const d = readEnableDetail(r.detail);
+      if (d === null) continue;
+      const now = resolved.get(targetKey(d.subject ?? d.target));
+      if (now?.ok && sameTarget(now.target, d.target)) continue;
+      const approve = now !== undefined && !now.ok && now.on === true;
+      await db
+        .updateTable("catalog_requests")
+        .set({
+          status: approve ? "approved" : "cancelled",
+          ...(!approve && { detail: sql`detail || '{"cancelReason":"target_changed"}'::jsonb` }),
+          decided_by: actor,
+          decided_at: sql<Date>`now()`,
+        })
+        .where("id", "=", r.id)
+        .where("org_id", "=", orgId)
+        .execute();
+      await audit(db, {
+        actorAccountId: actor,
+        orgId,
+        action: approve ? "catalog.request_decided" : "catalog.request_cancelled",
+        target: r.id,
+        detail: {
+          kind: "enable",
+          target: d.target,
+          ...(approve ? { decision: "approve", switched: true } : { reason: "target_changed" }),
+        },
+      });
+    }
   }
 }
 

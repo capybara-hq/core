@@ -14,6 +14,7 @@ import { sql } from "kysely";
 import { z } from "zod";
 import { connectorTemplateState } from "../catalog/component-state.js";
 import {
+  cancelEnableRequestsOfConnector,
   type RequestableFields,
   requestableSubjects,
   settleEnableRequests,
@@ -1984,6 +1985,8 @@ export class ConnectorsService {
       .where("org_id", "=", orgId)
       .where("deleted_at", "is", null)
       .execute();
+    // its plugin is its owning switch now: a pending request for the connector is stale
+    await cancelEnableRequestsOfConnector(this.db, orgId, connectorId, null, "target_changed");
   }
 
   /** Owe a listing before changing the row's status and legacy last-update timestamp. */
@@ -2152,6 +2155,13 @@ export class ConnectorsService {
       .where("id", "=", connectorId)
       .where("org_id", "=", orgId)
       .execute();
+    await cancelEnableRequestsOfConnector(
+      t,
+      orgId,
+      connectorId,
+      actorAccountId,
+      "connector_removed",
+    );
     await this.credentials.clearConnector(orgId, connectorId);
     // 授权绑定连接器 id（软删除不触发外键级联）：一并删掉，不留给任何后来的连接器
     await t

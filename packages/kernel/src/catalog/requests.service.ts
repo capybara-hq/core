@@ -34,7 +34,8 @@ import { CatalogService, type MarketplaceImportResult } from "./catalog.service.
 import { CatalogScopeService } from "./catalog-scope.service.js";
 import { ComponentScopeService } from "./component-scope.service.js";
 import { loadComponents } from "./component-state.js";
-import { resolveSubject } from "./enable-requests.js";
+import { type EnableDecision, withEnableDecision } from "./enable-decision.js";
+import { type ModelListing, modelListingOf, resolveSubject } from "./enable-requests.js";
 import {
   decodeModelId,
   type EnableRequestDetail,
@@ -538,11 +539,13 @@ export class CatalogRequestsService {
    * first). The kernel resolves the subject's owning switch in the org ({@link resolveSubject}): an
    * off plugin, a stopped extension, a switched-off skill, agent template or connector template, a
    * model the org disabled, or a disabled connector. Hidden (scope, an unshared plugin of another
-   * org) -> the kind's not-found code; disabled by the super admin -> `catalog.item_disabled`; not
-   * offered, built in or already on -> `catalog.request_invalid`; a plugin or extension that cannot
-   * run on the platform now -> `catalog.request_invalid`. A pending request for the same switch is
-   * returned as is (anyone's: one request per switch; `created` false). Audits
-   * `catalog.requested`.
+   * org, a model its provider does not list or the platform disabled) -> the kind's not-found code;
+   * disabled by the super admin -> `catalog.item_disabled` (org admins; a member gets not-found);
+   * not offered, built in, already on, a provider unavailable or needing configuration ->
+   * `catalog.request_invalid`; a plugin or extension that cannot run on the platform now ->
+   * `catalog.request_invalid`. A pending request for the same switch is returned (`created`
+   * false): to another member redacted ({@link redactFor}), and that member becomes a follower
+   * who gets the decision notice too. Audits `catalog.requested`.
    */
   async requestEnable(
     orgId: string,
@@ -552,17 +555,26 @@ export class CatalogRequestsService {
   ): Promise<{ request: CatalogRequestView; created: boolean }> {
     await this.authorize(orgId, actor, "catalog.request");
     const isAdmin = await this.isOrgAdmin(orgId, actor);
-    const resolved = await resolveSubject(this.db, orgId, input.subject, isAdmin);
+    const live = await this.liveFor(orgId, [input.subject]);
+    const resolved = await resolveSubject(this.db, orgId, input.subject, isAdmin, live);
     if (!resolved.ok) throw resolved.error;
     await this.assertTargetLive(orgId, actor, resolved.target);
-    const { id, created } = await this.writeEnableRequest(orgId, actor, isAdmin, input, opts);
-    return { request: await this.view(id), created };
+    const { id, created } = await this.writeEnableRequest(orgId, actor, isAdmin, input, live, opts);
+    return { request: redactFor(await this.view(id), actor), created };
+  }
+
+  /** What the providers list for the org, read once when a subject is a model. */
+  private async liveFor(
+    orgId: string,
+    subjects: readonly EnableTarget[],
+  ): Promise<{ models?: ModelListing }> {
+    if (!subjects.some((s) => s.kind === "model")) return {};
+    return { models: modelListingOf(await this.providers.catalog(orgId)) };
   }
 
   /**
    * The checks of a target that need the deployment's live state: a plugin whose extension
-   * cannot run on the platform now, an extension that is not loaded, a model its provider does not
-   * list for the org (or a provider that needs configuration there).
+   * cannot run on the platform now, an extension that is not loaded.
    */
   private async assertTargetLive(orgId: string, actor: string, target: EnableTarget) {
     if (target.kind === "plugin") {
@@ -576,29 +588,11 @@ export class CatalogRequestsService {
       }
       return;
     }
-    if (target.kind === "extension") {
-      if (this.extensions.current(target.id) === undefined) {
-        throw new ApiError(
-          "catalog.request_invalid",
-          `Extension ${target.id} cannot run on the platform now; only the super admin can fix that`,
-        );
-      }
-      return;
-    }
-    if (target.kind === "model") {
-      const ref = decodeModelId(target.id);
-      const provider = (await this.providers.catalog(orgId)).find(
-        (p) => p.provider === ref?.provider,
+    if (target.kind === "extension" && this.extensions.current(target.id) === undefined) {
+      throw new ApiError(
+        "catalog.request_invalid",
+        `Extension ${target.id} cannot run on the platform now; only the super admin can fix that`,
       );
-      if (provider?.status === "needs_config") {
-        throw new ApiError(
-          "catalog.request_invalid",
-          "This model's provider needs configuration in this organization first; ask an org admin to configure it",
-        );
-      }
-      if (!provider?.models.some((m) => m.id === ref?.model && m.disabled === true)) {
-        throw new ApiError("model.not_found", "Model not found");
-      }
     }
   }
 
@@ -608,24 +602,41 @@ export class CatalogRequestsService {
     actor: string,
     isAdmin: boolean,
     input: EnableRequestInput,
+    live: { models?: ModelListing },
     opts: RequestActorOpts,
   ): Promise<{ id: string; created: boolean }> {
     const t = this.db;
     await this.orgLock.lockAndAuthorize(orgId, actor, "catalog.request");
     // resolved again under the org row lock (the switch writers take it too)
-    const resolved = await resolveSubject(t, orgId, input.subject, isAdmin);
+    const resolved = await resolveSubject(t, orgId, input.subject, isAdmin, live);
     if (!resolved.ok) throw resolved.error;
     const { target, bundle } = resolved;
     const existing = await t
       .selectFrom("catalog_requests")
-      .select("id")
+      .select(["id", "requested_by"])
       .where("org_id", "=", orgId)
       .where("kind", "=", "enable")
       .where("status", "=", "pending")
       .where(sql<boolean>`detail -> 'target' ->> 'kind' = ${target.kind}`)
       .where(sql<boolean>`detail -> 'target' ->> 'id' = ${target.id}`)
+      .forUpdate()
       .executeTakeFirst();
-    if (existing) return { id: existing.id, created: false };
+    if (existing) {
+      // another member asking for the same switch follows the request (deduped): the decision
+      // or a cancellation reaches them in the inbox too
+      if (existing.requested_by !== actor) {
+        await t
+          .updateTable("catalog_requests")
+          .set({
+            detail: sql`jsonb_set(detail, '{followers}', coalesce(detail -> 'followers', '[]'::jsonb) || to_jsonb(${actor}::text))`,
+          })
+          .where("id", "=", existing.id)
+          .where("org_id", "=", orgId)
+          .where(sql<boolean>`NOT coalesce(detail -> 'followers', '[]'::jsonb) ? ${actor}`)
+          .execute();
+      }
+      return { id: existing.id, created: false };
+    }
     const detail: EnableRequestDetail = { target, subject: input.subject, bundle };
     const id = randomUUID();
     try {
@@ -793,26 +804,53 @@ export class CatalogRequestsService {
     opts: RequestActorOpts = {},
   ): Promise<CatalogRequestView> {
     if (!UUID_RE.test(requestId)) throw requestNotFound();
-    let applied = false;
     if (decision.approve) {
       const detail = await this.pendingOrgRequest(orgId, actor, requestId);
       // a network request is approved inside the decision (writeDecision), under the row lock
-      if (detail !== null) {
-        // The stored target must still be the subject's owning switch (spec: checked again at
-        // decision); a stale one is cancelled so the member can ask for what is needed now
-        const subject = detail.subject ?? detail.target;
-        const resolved = await resolveSubject(this.db, orgId, subject, true);
-        if (!resolved.ok || !sameTarget(resolved.target, detail.target)) {
-          await this.cancelStale(orgId, actor, requestId, opts);
-          throw enableStale(
-            resolved.ok ? "another switch has to be turned on first" : resolved.error.message,
-          );
-        }
-        await this.applyEnable(orgId, actor, requestId, detail.target, opts);
-        applied = true;
-      }
+      if (detail !== null) return this.approveEnable(orgId, actor, requestId, detail, opts);
     }
-    await this.writeDecision(requestId, actor, decision, opts, { orgId, applied });
+    await this.writeDecision(requestId, actor, decision, opts, { orgId });
+    return this.view(requestId);
+  }
+
+  /**
+   * Approves an enable request (spec: checked again at decision). While the stored target is
+   * still the subject's owning switch, its ordinary writer is called with the approval in scope
+   * ({@link withEnableDecision}): the writer's own transaction re-checks the request is pending
+   * (FOR UPDATE) and records the approval with the switch write, so a concurrent reject or second
+   * approval either commits first (this one fails with `catalog.request_decided` and its write
+   * rolls back) or after (it finds the request decided). When the writer has nothing to write, or
+   * the target is no longer the owning switch, {@link finishEnable} decides under the row lock: a
+   * subject usable now is approved; one that needs another switch is cancelled and the admin gets
+   * `catalog.request_stale`.
+   */
+  private async approveEnable(
+    orgId: string,
+    actor: string,
+    requestId: string,
+    detail: EnableRequestDetail,
+    opts: RequestActorOpts,
+  ): Promise<CatalogRequestView> {
+    const subject = detail.subject ?? detail.target;
+    const live = await this.liveFor(orgId, [subject]);
+    const resolved = await resolveSubject(this.db, orgId, subject, true, live);
+    if (resolved.ok && sameTarget(resolved.target, detail.target)) {
+      const d: EnableDecision = {
+        orgId,
+        requestId,
+        target: detail.target,
+        actor,
+        actorTokenId: opts.actorTokenId,
+        auditDetail: { requestId, ...opts.auditDetail },
+        approved: false,
+      };
+      await withEnableDecision(d, () =>
+        this.applyEnable(orgId, actor, requestId, detail.target, opts),
+      );
+      if (d.approved) return this.view(requestId);
+    }
+    const outcome = await this.finishEnable(orgId, actor, requestId, live, opts);
+    if (outcome !== null) throw enableStale(outcome);
     return this.view(requestId);
   }
 
@@ -891,38 +929,61 @@ export class CatalogRequestsService {
     }
   }
 
-  /** Cancels a pending enable request whose target is no longer its subject's owning switch. */
+  /**
+   * Decides an enable request whose writer recorded nothing, under the org row lock and the
+   * request row FOR UPDATE: decided meanwhile -> `catalog.request_decided`; the subject usable
+   * now -> approved; otherwise cancelled (`target_changed`, the member asks again). Returns why it
+   * was cancelled, else null.
+   */
   @Transactional()
-  private async cancelStale(
+  private async finishEnable(
     orgId: string,
     actor: string,
     requestId: string,
+    live: { models?: ModelListing },
     opts: RequestActorOpts,
-  ): Promise<void> {
+  ): Promise<string | null> {
     await this.orgLock.lockAndAuthorize(orgId, actor, "catalog.decide");
-    const r = await this.db
+    const row = await this.db
+      .selectFrom("catalog_requests")
+      .select(["status", "detail", "item_id"])
+      .where("id", "=", requestId)
+      .where("org_id", "=", orgId)
+      .where("kind", "=", "enable")
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row) throw requestNotFound();
+    if (row.status !== "pending") throw alreadyDecided();
+    const detail = readEnableDetail(row.detail);
+    if (detail === null) throw requestNotFound();
+    const now = await resolveSubject(this.db, orgId, detail.subject ?? detail.target, true, live);
+    const approve = !now.ok && now.on === true;
+    await this.db
       .updateTable("catalog_requests")
       .set({
-        status: "cancelled",
-        detail: sql`detail || '{"cancelReason":"target_changed"}'::jsonb`,
+        status: approve ? "approved" : "cancelled",
+        ...(!approve && { detail: sql`detail || '{"cancelReason":"target_changed"}'::jsonb` }),
         decided_by: actor,
         decided_at: sql<Date>`now()`,
       })
       .where("id", "=", requestId)
       .where("org_id", "=", orgId)
-      .where("kind", "=", "enable")
-      .where("status", "=", "pending")
-      .returning("item_id")
-      .executeTakeFirst();
-    if (!r) return;
+      .execute();
     await audit(this.db, {
       actorAccountId: actor,
       ...(opts.actorTokenId !== undefined && { actorTokenId: opts.actorTokenId }),
       orgId,
-      action: "catalog.request_cancelled",
+      action: approve ? "catalog.request_decided" : "catalog.request_cancelled",
       target: requestId,
-      detail: { itemId: r.item_id, kind: "enable", reason: "target_changed", ...opts.auditDetail },
+      detail: {
+        itemId: row.item_id,
+        kind: "enable",
+        ...(approve ? { decision: "approve" } : { reason: "target_changed" }),
+        ...opts.auditDetail,
+      },
     });
+    if (approve) return null;
+    return now.ok ? "another switch has to be turned on first" : now.error.message;
   }
 
   /**
@@ -1104,7 +1165,7 @@ export class CatalogRequestsService {
     actor: string,
     decision: CatalogDecision,
     opts: RequestActorOpts,
-    side: { orgId: string; applied?: boolean } | { deployment: true; grantItem?: string },
+    side: { orgId: string } | { deployment: true; grantItem?: string },
   ): Promise<void> {
     const t = this.db;
     if ("orgId" in side) await this.orgLock.lockAndAuthorize(side.orgId, actor, "catalog.decide");
@@ -1119,17 +1180,7 @@ export class CatalogRequestsService {
         : q.where("kind", "in", [...DEPLOYMENT_KINDS]);
     const row = await q.forUpdate().executeTakeFirst();
     if (!row) throw requestNotFound();
-    // This approval's own switch write settled the request in its transaction: approved when
-    // the subject is the target, cancelled (`target_changed`) by this actor when the subject
-    // needed the target on the way; the admin's decision approves it either way
-    const settledByThis =
-      "orgId" in side &&
-      side.applied === true &&
-      row.kind === "enable" &&
-      row.status === "cancelled" &&
-      row.decided_by === actor &&
-      readEnableDetail(row.detail)?.cancelReason === "target_changed";
-    if (row.status !== "pending" && !settledByThis) {
+    if (row.status !== "pending") {
       // The switch-on of this approval already resolved it (the install approves pending requests)
       if (decision.approve && row.kind === "enable" && row.status === "approved") return;
       throw alreadyDecided();
@@ -1163,7 +1214,6 @@ export class CatalogRequestsService {
         status: decision.approve ? "approved" : "rejected",
         reason: decision.approve ? null : (decision.reason ?? null),
         ...(grantItem !== undefined && { item_id: grantItem }),
-        ...(settledByThis && { detail: sql`detail - 'cancelReason'` }),
         decided_by: actor,
         decided_at: sql<Date>`now()`,
       })
@@ -1267,10 +1317,26 @@ export class CatalogRequestsService {
       .where("id", "=", requestId)
       .where("org_id", "=", orgId)
       .where("requested_by", "=", accountId)
+      .where("status", "in", DECIDED_STATUSES)
       .where(decidedForRequester("status", "detail"))
       .where("dismissed_at", "is", null)
       .executeTakeFirst();
-    if (r.numUpdatedRows === 0n) throw requestNotFound();
+    if (r.numUpdatedRows > 0n) return;
+    // a follower of an enable request dismisses their own copy of the notice
+    const f = await this.db
+      .updateTable("catalog_requests")
+      .set({
+        detail: sql`jsonb_set(detail, '{dismissedBy}', coalesce(detail -> 'dismissedBy', '[]'::jsonb) || to_jsonb(${accountId}::text))`,
+      })
+      .where("id", "=", requestId)
+      .where("org_id", "=", orgId)
+      .where("kind", "=", "enable")
+      .where("status", "in", DECIDED_STATUSES)
+      .where(decidedForRequester("status", "detail"))
+      .where(sql<boolean>`detail -> 'followers' ? ${accountId}`)
+      .where(sql<boolean>`NOT coalesce(detail -> 'dismissedBy', '[]'::jsonb) ? ${accountId}`)
+      .executeTakeFirst();
+    if (f.numUpdatedRows === 0n) throw requestNotFound();
   }
 
   /** 超级管理员的申请列表（`access` / `import`；`status` 缺省 pending），新的在前。 */
@@ -1338,16 +1404,43 @@ export class CatalogRequestsService {
 
   /** The inbox: the account's decided requests in the org it has not dismissed, newest first. */
   async listDecidedForRequester(orgId: string, accountId: string): Promise<CatalogRequestView[]> {
-    const rows = await this.baseQuery()
-      .where("r.org_id", "=", orgId)
-      .where("r.requested_by", "=", accountId)
-      .where(decidedForRequester("r.status", "r.detail"))
-      .where("r.dismissed_at", "is", null)
-      .orderBy("r.decided_at", "desc")
-      .orderBy("r.id")
-      .limit(CATALOG_REQUESTS_LIST_MAX)
-      .execute();
-    return this.toViews(rows);
+    // the requester's own (the partial requester index: status among the decided ones), then the
+    // enable requests the account follows, redacted ({@link redactFor})
+    const [own, followed] = await Promise.all([
+      this.baseQuery()
+        .where("r.org_id", "=", orgId)
+        .where("r.requested_by", "=", accountId)
+        .where("r.status", "in", DECIDED_STATUSES)
+        .where(decidedForRequester("r.status", "r.detail"))
+        .where("r.dismissed_at", "is", null)
+        .orderBy("r.decided_at", "desc")
+        .orderBy("r.id")
+        .limit(CATALOG_REQUESTS_LIST_MAX)
+        .execute(),
+      this.baseQuery()
+        .where("r.org_id", "=", orgId)
+        .where("r.kind", "=", "enable")
+        .where("r.status", "in", DECIDED_STATUSES)
+        .where(decidedForRequester("r.status", "r.detail"))
+        .where(sql<boolean>`r.detail -> 'followers' ? ${accountId}`)
+        .where(sql<boolean>`NOT coalesce(r.detail -> 'dismissedBy', '[]'::jsonb) ? ${accountId}`)
+        .orderBy("r.decided_at", "desc")
+        .orderBy("r.id")
+        .limit(CATALOG_REQUESTS_LIST_MAX)
+        .execute(),
+    ]);
+    const views = (await this.toViews([...own, ...followed])).map((v) => redactFor(v, accountId));
+    return views
+      .sort((a, b) =>
+        (b.decidedAt ?? "") < (a.decidedAt ?? "")
+          ? -1
+          : (b.decidedAt ?? "") > (a.decidedAt ?? "")
+            ? 1
+            : a.id < b.id
+              ? -1
+              : 1,
+      )
+      .slice(0, CATALOG_REQUESTS_LIST_MAX);
   }
 
   /**
@@ -1604,6 +1697,27 @@ function enableFields(
  * The requests a requester sees decided in the inbox: approved, rejected, and enable requests a
  * switch change cancelled (`cancelReason: "target_changed"`: they ask again for what is needed).
  */
+/** The statuses a requester's inbox notice can have (the requester index's predicate). */
+const DECIDED_STATUSES: CatalogRequestStatus[] = ["approved", "rejected", "cancelled"];
+
+/**
+ * A request as another member sees it (a follower of an enable request, or the member a duplicate
+ * ask returns it to): what it asks for and its state, never the requester, their note or the
+ * decider. The requester sees it whole.
+ */
+export function redactFor(view: CatalogRequestView, viewer: string): CatalogRequestView {
+  if (view.requestedBy === viewer) return view;
+  return {
+    ...view,
+    requestedBy: null,
+    requestedByName: null,
+    requestedByAvatarUrl: null,
+    note: "",
+    reason: null,
+    decidedBy: null,
+  };
+}
+
 function decidedForRequester(status: "status" | "r.status", detail: "detail" | "r.detail") {
   return sql<boolean>`(${sql.ref(status)} IN ('approved', 'rejected') OR (${sql.ref(status)} = 'cancelled' AND ${sql.ref(detail)} ->> 'cancelReason' = 'target_changed'))`;
 }

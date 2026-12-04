@@ -1,5 +1,6 @@
 import { Inject, Injectable, Module } from "@nestjs/common";
 import {
+  type ModelListing,
   type RequestableFields,
   requestableSubjects,
   settleEnableRequests,
@@ -124,18 +125,20 @@ export class ModelEnablement {
   /**
    * The picker projection of models the org disabled (org-usable spec "Members and guests"): for
    * each `{ provider, model }` whose owning switch a reader of `role` may ask an org admin to turn
-   * on, `requestable: true` and the org's pending request for it, by {@link modelKey}.
+   * on, `requestable: true` and the org's pending request for it, by {@link modelKey}. `listing`
+   * is what the providers list for the org (read once by the caller). Set-based.
    */
   async requestable(
     orgId: string,
     role: OrgRole,
     models: readonly { provider: string; model: string }[],
+    listing: ModelListing,
   ): Promise<Map<string, RequestableFields>> {
     const subjects = models.map((m) => ({
       kind: "model" as const,
       id: encodeModelId(m.provider, m.model),
     }));
-    const fields = await requestableSubjects(this.db, orgId, role, subjects);
+    const fields = await requestableSubjects(this.db, orgId, role, subjects, { models: listing });
     const out = new Map<string, RequestableFields>();
     for (const m of models) {
       const f = fields.get(targetKey({ kind: "model", id: encodeModelId(m.provider, m.model) }));
