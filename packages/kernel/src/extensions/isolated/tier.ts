@@ -236,6 +236,28 @@ function coveredForcing(
 }
 
 /**
+ * Per full-access realm of a decision, the forcing keys a grant does not cover: its realm key must
+ * still serve and each forcing key must be reviewed and not retired. Empty when the grant covers
+ * every realm. The single realm-coverage rule (the shadow execution decision, and the revision
+ * approvals' shadow decision of plan task 1.3a).
+ */
+export function uncoveredForcing(
+  decision: Pick<ExecutionDecision, "fullAccess">,
+  grant: GrantSurface | undefined,
+): Partial<Record<ExecutionRealm, string[]>> {
+  const covered = coveredForcing(grant);
+  const uncovered: Partial<Record<ExecutionRealm, string[]>> = {};
+  for (const realm of EXECUTION_REALMS) {
+    const forcing = decision.fullAccess[realm];
+    if (!forcing) continue;
+    const have = new Set(covered[realm] ?? []);
+    const missing = forcing.filter((key) => !have.has(key));
+    if (missing.length > 0) uncovered[realm] = missing;
+  }
+  return uncovered;
+}
+
+/**
  * The shadow execution decision of one installed revision (plan task 1.3b; rollout fence "shadow
  * mode until 1.5a"): computed and reported, never refused. `keys` are the revision's canonical
  * permission keys; `grant` is its newest grant generation (any state), if any.
@@ -257,15 +279,7 @@ export function shadowExecution(input: {
     host,
     configSchemaIsolatable: deploymentConfigIsolatable(section),
   });
-  const covered = coveredForcing(grant);
-  const uncovered: Partial<Record<ExecutionRealm, string[]>> = {};
-  for (const realm of EXECUTION_REALMS) {
-    const forcing = decision.fullAccess[realm];
-    if (!forcing) continue;
-    const have = new Set(covered[realm] ?? []);
-    const missing = forcing.filter((key) => !have.has(key));
-    if (missing.length > 0) uncovered[realm] = missing;
-  }
+  const uncovered = uncoveredForcing(decision, grant);
   const live = grant !== undefined && isLive(grant.state);
   const serverForcing = live ? (grant.realms.server ?? []) : [];
   const retiredServer = grant?.retiredForcing.server ?? [];
