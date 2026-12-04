@@ -36,6 +36,7 @@ import { HOST_DIGEST_RE, type HostConsentStore } from "./host-consent.js";
 import {
   HostServiceEvents,
   SERVICE_EVENT_SOCKET_NAME,
+  type ServiceEventRestart,
   type ServiceEventSink,
 } from "./host-events.js";
 import { HOST_NETWORK_KEY } from "./host-launcher.js";
@@ -532,10 +533,11 @@ export class ServiceSupervisor {
   /**
    * The current connection's sender of host service events (`{ op: "service.event", name, seq,
    * body }`), or undefined while disconnected: a new sender is first given every event the
-   * provider has not acknowledged yet, in seq order per service.
+   * provider has not acknowledged yet, in seq order per service. `restart` closes that
+   * connection so the program reconnects (used when the provider stops acknowledging).
    */
-  setEventSink(sink: ServiceEventSink | undefined): void {
-    this.hostEvents.setSink(sink);
+  setEventSink(sink: ServiceEventSink | undefined, restart?: ServiceEventRestart): void {
+    this.hostEvents.setSink(sink, restart);
   }
 
   /** Drops `sink` if it is still the current sender (its connection closed). */

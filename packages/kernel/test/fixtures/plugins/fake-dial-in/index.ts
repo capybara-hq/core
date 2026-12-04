@@ -54,7 +54,9 @@ import {
  * kept as `frame:<deviceId>` and the reason of the last close as `closed:<deviceId>` (one hour),
  * for the tests to read; the connection info (`{ machineId, connectionId }`) of the last
  * `onHello`, `onFrame` and `onClose` as `hello-connection:`, `frame-connection:` and
- * `closed-connection:<deviceId>`; an event `{ hang: true }` is never finished.
+ * `closed-connection:<deviceId>`; an event `{ hang: true }` is never finished, one with
+ * `{ hang: "<key>" }` finishes once the kv key is set. The seqs of `{ op: "service.event" }`
+ * bodies are appended to `service-seqs:<deviceId>` (a JSON array) in the order handled.
  *
  * The public route `POST /plugins/fake-dial-in/request` (body `{ deviceId, body, timeoutMs? }`)
  * is a test seam: it calls `ctx.dialIn.request` on the replica that serves it, with the HTTP
@@ -381,6 +383,16 @@ export default defineExtension({
           });
           // a provider that never finishes handling (the gateway bounds the backlog)
           if (isRecord(frame) && frame.hang === true) await new Promise(() => {});
+          if (isRecord(frame) && typeof frame.hang === "string") {
+            while (!(await ctx.kv.get(frame.hang)))
+              await new Promise((resolve) => setTimeout(resolve, 20));
+          }
+          if (isRecord(frame) && frame.op === "service.event") {
+            const seqs = JSON.parse((await ctx.kv.get(`service-seqs:${deviceId}`)) ?? "[]");
+            await ctx.kv.set(`service-seqs:${deviceId}`, JSON.stringify([...seqs, frame.seq]), {
+              ttlSeconds: HELLO_TTL_SECONDS,
+            });
+          }
           if (!isRecord(frame) || typeof frame.revision !== "string") return;
           const hello = await readHello(deviceId);
           await writeHello(deviceId, {

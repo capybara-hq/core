@@ -29,6 +29,9 @@ export interface ServiceEventMessage {
 /** Sends one message on the current connection; false when none is ready (kept for a resend). */
 export type ServiceEventSink = (m: ServiceEventMessage) => boolean;
 
+/** Closes the current connection so the program reconnects (and the events go again). */
+export type ServiceEventRestart = () => void;
+
 /** A pending event's file name: the seq, zero padded so names sort in seq order. */
 const fileOf = (seq: number) => String(seq).padStart(16, "0");
 const EVENT_FILE_RE = /^\d{16}$/;
@@ -49,24 +52,32 @@ function keptAt(seqs: number[], seq: number): number {
   return -1;
 }
 
-/** The first wait of the resend timer; it doubles while probes go unanswered. */
-export const SERVICE_EVENT_RESEND_MS = 5_000;
 /**
- * The longest wait of the resend timer: ten failed stores in a row are still resent well within
- * the kernel's five minutes before it skips a missing seq (`SERVICE_EVENTS_STALL_MS`).
+ * The wait of the resend timer: ten failed stores in a row are still resent well within the
+ * kernel's five minutes before it skips a missing seq (`SERVICE_EVENTS_STALL_MS`).
  */
-const RESEND_MAX_MS = 20_000;
+export const SERVICE_EVENT_RESEND_MS = 5_000;
 /**
  * Most host service event frames the device has sent on one connection that the dial-in gateway
  * may still hold (not proven handled, see {@link HostServiceEvents}), across all services. The
- * gateway closes a connection with more than `MAX_EVENTS_IN_FLIGHT` (32,
- * `packages/kernel/src/dial-in/gateway.ts`) event frames waiting for its provider; with the frame
- * being acknowledged (the provider acknowledges an event while the gateway still counts it), host
- * service events put at most this many plus one there. Ordinary sends and resends stop one short
+ * gateway keeps at most `MAX_EVENTS_IN_FLIGHT` (32, `packages/kernel/src/dial-in/gateway.ts`)
+ * event frames waiting for its provider (a host service event beyond it is dropped, other events
+ * close the connection); with the frame being acknowledged (the provider acknowledges an event
+ * while the gateway still counts it), host service events put at most this many plus one there. Ordinary sends and resends stop one short
  * of it (so at most `SERVICE_EVENT_WINDOW - 1` events are in flight); the last place is the single
  * probe. The rest of the cap is room for the device's other events (policy changes).
  */
 export const SERVICE_EVENT_WINDOW = 16;
+/**
+ * How long a probe may stay unanswered before the connection is closed and opened again, so every
+ * event not acknowledged goes again from the oldest. An unanswered probe means the provider failed
+ * every store since (a deployment outage) or is stalled; the device cannot tell which, and a
+ * reconnect recovers both. It doubles per such reconnect without an acknowledgement in between
+ * (up to {@link SERVICE_EVENT_RESTART_MAX_MS}), so a long outage does not reconnect every minute.
+ */
+export const SERVICE_EVENT_RESTART_MS = 60_000;
+/** The longest wait before an unanswered probe closes the connection. */
+const SERVICE_EVENT_RESTART_MAX_MS = 480_000;
 
 /**
  * The events of host services (local agents spec, Part 1): each host service gets a unix socket
@@ -101,13 +112,20 @@ export const SERVICE_EVENT_WINDOW = 16;
  * proven (a failed store with nothing after it, a whole window of failed stores, or a stalled
  * provider), one probe goes: the newest such event again, in the window's last place. Its ack,
  * whichever copy it answers, proves every other event in flight, and the next pass resends those
- * whose stores failed. No second probe goes until the first is proven, and the wait doubles per
- * probe up to {@link RESEND_MAX_MS}, so a stalled provider gets one extra frame however long it
- * stalls. An ack resets the wait. The kernel stores each seq once.
+ * whose stores failed. One probe at a time: it ends when the probed event is acknowledged (any
+ * copy) or proven handled. The wait never grows: every resend needs an ack first. The kernel
+ * stores each seq once.
  *
- * One limit: an ack of a frame from the previous connection, still being handled when this one
- * started, is credited to this connection's copy of the event; that may hide one frame, once per
- * reconnect (at most one more than the bound above).
+ * A probe unanswered for {@link SERVICE_EVENT_RESTART_MS} with no acknowledgement at all meanwhile
+ * (a deployment outage longer than a wait, or a stalled provider) closes the connection
+ * ({@link ServiceEventRestart}); the next connection starts again from the oldest kept event, and
+ * the gateway's queue of the old one is gone.
+ *
+ * The bound is the device's own discipline, not what keeps the connection open: the gateway drops
+ * a host service event beyond its cap instead of closing (the event is kept here and goes again).
+ * So a bound that slips does no harm: an ack of a frame from the previous connection, handled
+ * after this one started, is credited to this connection's copy of the event and may prove
+ * frames still waiting, which are then resent early; any excess is dropped and sent again later.
  */
 export class HostServiceEvents {
   private sink: ServiceEventSink | undefined;
@@ -126,8 +144,13 @@ export class HostServiceEvents {
   private sendNo = 0;
   /** The highest send number acknowledged on this connection: every earlier frame was handled. */
   private ackedSendNo = 0;
-  /** The send number of the probe while it is not proven. */
+  /** The probe while it is pending: its send number and event. */
   private probeSendNo: number | undefined;
+  private probeKey: string | undefined;
+  /** Closes the connection once a probe stays unanswered ({@link SERVICE_EVENT_RESTART_MS}). */
+  private restartTimer: NodeJS.Timeout | undefined;
+  private restartMs = SERVICE_EVENT_RESTART_MS;
+  private restart: ServiceEventRestart | undefined;
   /** The timer epoch of the last acknowledgement: a wait is quiet when none came during it. */
   private ackEpoch = -1;
   /** Events whose frame the connection refused, warned about once per connection. */
@@ -142,8 +165,7 @@ export class HostServiceEvents {
   /** Accepts per service, one at a time (the numbering). */
   private readonly accepting = new Map<string, Promise<void>>();
   private timer: NodeJS.Timeout | undefined;
-  private readonly baseMs: number;
-  private delayMs: number;
+  private readonly resendMs: number;
   /** Incremented on every `setSink` so an in-flight pass for an older connection cannot interfere. */
   private connectionGen = 0;
   /** Incremented each time a resend wait is armed; a tick resends only events sent before its epoch. */
@@ -158,26 +180,28 @@ export class HostServiceEvents {
     private readonly warn?: (line: string) => void,
     opts: { resendMs?: number } = {},
   ) {
-    this.baseMs = opts.resendMs ?? SERVICE_EVENT_RESEND_MS;
-    this.delayMs = this.baseMs;
+    this.resendMs = opts.resendMs ?? SERVICE_EVENT_RESEND_MS;
   }
 
-  /** The current connection's sender (undefined while disconnected); a new one gets the backlog. */
-  setSink(sink: ServiceEventSink | undefined): void {
+  /**
+   * The current connection's sender (undefined while disconnected); a new one gets the backlog.
+   * `restart` closes that connection (without it, the events restart on the same one).
+   */
+  setSink(sink: ServiceEventSink | undefined, restart?: ServiceEventRestart): void {
     ++this.connectionGen;
     this.sink = sink;
+    this.restart = restart;
     this.ticking = false;
     this.needsSchedule = false;
     this.inFlight.clear();
     this.unproven.clear();
     this.sendNo = 0;
     this.ackedSendNo = 0;
-    this.probeSendNo = undefined;
+    this.clearProbe();
     this.ackEpoch = -1;
     this.refusedWarned.clear();
     clearTimeout(this.timer);
     this.timer = undefined;
-    this.delayMs = this.baseMs;
     this.epoch = 0;
     if (sink) this.fill();
   }
@@ -209,15 +233,16 @@ export class HostServiceEvents {
       throw new RangeError("service.event.ack seq must be a non-negative safe integer");
     const kept = await this.index();
     await rm(join(this.root, name, fileOf(seq)), { force: true });
-    this.prove(`${name}/${seq}`);
+    const key = `${name}/${seq}`;
+    this.prove(key);
+    // the probed event is stored, whichever copy was acknowledged: the probe is answered (its
+    // frame stays counted until proven)
+    if (key === this.probeKey) this.clearProbe();
     this.forget(kept, name, seq);
-    if (this.sink) {
-      this.ackEpoch = this.epoch;
-      if (this.delayMs > this.baseMs) {
-        this.delayMs = this.baseMs;
-        if (this.timer && !this.ticking) this.schedule();
-      }
-    }
+    // the deployment stores events again: the wait for a restart starts over at the first one
+    this.restartMs = SERVICE_EVENT_RESTART_MS;
+    if (this.restartTimer) this.armRestart();
+    if (this.sink) this.ackEpoch = this.epoch;
     // a place in the window is free
     this.fill();
   }
@@ -241,8 +266,35 @@ export class HostServiceEvents {
       if (no > credited) break;
       this.unproven.delete(no);
     }
-    if (this.probeSendNo !== undefined && !this.unproven.has(this.probeSendNo))
-      this.probeSendNo = undefined;
+    if (this.probeSendNo !== undefined && !this.unproven.has(this.probeSendNo)) this.clearProbe();
+  }
+
+  /** No probe pending (and no restart waiting for one). */
+  private clearProbe(): void {
+    this.probeSendNo = undefined;
+    this.probeKey = undefined;
+    clearTimeout(this.restartTimer);
+    this.restartTimer = undefined;
+  }
+
+  /** (Re)starts the wait after which a probe still unanswered closes the connection. */
+  private armRestart(): void {
+    const gen = this.connectionGen;
+    clearTimeout(this.restartTimer);
+    this.restartTimer = setTimeout(() => this.restartConnection(gen), this.restartMs);
+    this.restartTimer.unref?.();
+  }
+
+  /** The probe stayed unanswered: the connection goes again, the next wait for it is longer. */
+  private restartConnection(gen: number): void {
+    this.restartTimer = undefined;
+    if (this.connectionGen !== gen || !this.sink || this.probeSendNo === undefined) return;
+    this.warn?.(
+      `No host service event was acknowledged for ${Math.round(this.restartMs / 1000)} s; reconnecting to send them again`,
+    );
+    this.restartMs = Math.min(this.restartMs * 2, SERVICE_EVENT_RESTART_MAX_MS);
+    if (this.restart) this.restart();
+    else this.setSink(this.sink);
   }
 
   /** Room for one more ordinary send (the window's last place is the probe's). */
@@ -395,7 +447,7 @@ export class HostServiceEvents {
     const gen = this.connectionGen;
     this.epoch++;
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => void this.tick(gen), this.delayMs);
+    this.timer = setTimeout(() => void this.tick(gen), this.resendMs);
     this.timer.unref?.();
   }
 
@@ -412,9 +464,8 @@ export class HostServiceEvents {
       const result = await this.resendProven(gen);
       if (this.connectionGen !== gen || !this.sink) return;
       if (result.sent === 0 && !result.refused && quiet) {
-        const probed = await this.probe(gen, epoch);
+        await this.probe(gen, epoch);
         if (this.connectionGen !== gen || !this.sink) return;
-        if (probed) this.delayMs = Math.min(this.delayMs * 2, RESEND_MAX_MS);
       }
       pending = result.refused || this.inFlight.size > 0;
     } catch (error) {
@@ -448,19 +499,20 @@ export class HostServiceEvents {
    * After a quiet wait, resends the newest event in flight whose last copy is not proven and was
    * sent before the wait, in the window's last place; one probe at a time.
    */
-  private async probe(gen: number, epoch: number): Promise<boolean> {
-    if (this.probeSendNo !== undefined || this.unproven.size >= SERVICE_EVENT_WINDOW) return false;
+  private async probe(gen: number, epoch: number): Promise<void> {
+    if (this.probeSendNo !== undefined || this.unproven.size >= SERVICE_EVENT_WINDOW) return;
     let newest: [string, { epoch: number; copies: number[] }] | undefined;
     for (const [key, entry] of this.inFlight) {
       const last = entry.copies.at(-1) ?? 0;
       if (!this.unproven.has(last) || entry.epoch >= epoch) continue;
       if (!newest || last > (newest[1].copies.at(-1) ?? 0)) newest = [key, entry];
     }
-    if (!newest) return false;
+    if (!newest) return;
     const result = await this.resend(gen, newest[0], newest[1]);
-    if (result !== "sent") return false;
+    if (result !== "sent") return;
     this.probeSendNo = this.sendNo;
-    return true;
+    this.probeKey = newest[0];
+    this.armRestart();
   }
 
   /** Sends `key` again if it is still in flight as `entry` (not acknowledged meanwhile). */

@@ -6,6 +6,8 @@ import { encodeServiceEventFrame } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   HostServiceEvents,
+  SERVICE_EVENT_RESEND_MS,
+  SERVICE_EVENT_RESTART_MS,
   SERVICE_EVENT_WINDOW,
   type ServiceEventMessage,
 } from "../src/services/host-events.js";
@@ -176,12 +178,19 @@ const FRAME_BOUND = SERVICE_EVENT_WINDOW + 1;
  * A fake dial-in gateway with its provider, as the kernel runs them: frames wait in order and are
  * handled one at a time; handling stores the event and awaits the device's ack. `failStore`: the
  * store of each listed seq fails once; `alwaysFail`: every time; `loseAck`: stored once, that ack
- * never arrives. Counts the frames waiting, duplicates included, with the one being handled, at
- * every send.
+ * never arrives; `down`: every store fails while it returns true (a deployment outage); `cap`: a
+ * frame arriving while that many wait is dropped (the kernel's cap for host service events).
+ * Counts the frames waiting, duplicates included, with the one being handled, at every send.
  */
 function gateway(
   e: HostServiceEvents,
-  o: { failStore?: number[]; alwaysFail?: string[]; loseAck?: number[] } = {},
+  o: {
+    failStore?: number[];
+    alwaysFail?: string[];
+    loseAck?: number[];
+    down?: () => boolean;
+    cap?: number;
+  } = {},
 ) {
   const queue: ServiceEventMessage[] = [];
   const sent: ServiceEventMessage[] = [];
@@ -191,8 +200,13 @@ function gateway(
   const loseAck = new Set(o.loseAck ?? []);
   let handling = 0;
   let maxFrames = 0;
+  let dropped = 0;
   const sink = (m: ServiceEventMessage) => {
     sent.push(m);
+    if (o.cap !== undefined && queue.length + handling >= o.cap) {
+      dropped++;
+      return true;
+    }
     queue.push(m);
     maxFrames = Math.max(maxFrames, queue.length + handling);
     return true;
@@ -202,7 +216,7 @@ function gateway(
     if (!m) return;
     handling = 1;
     try {
-      if (alwaysFail.has(`${m.name}/${m.seq}`) || failStore.delete(m.seq)) return;
+      if (o.down?.() || alwaysFail.has(`${m.name}/${m.seq}`) || failStore.delete(m.seq)) return;
       stored.add(`${m.name}/${m.seq}`);
       if (loseAck.delete(m.seq)) return;
       await e.ack(m.name, m.seq);
@@ -210,7 +224,15 @@ function gateway(
       handling = 0;
     }
   };
-  return { queue, sent, stored, sink, handleOne, maxFrames: () => maxFrames };
+  return {
+    queue,
+    sent,
+    stored,
+    sink,
+    handleOne,
+    maxFrames: () => maxFrames,
+    dropped: () => dropped,
+  };
 }
 
 /** Real I/O (the device reads kept events from disk) gets a turn while timers are fake. */
@@ -218,12 +240,13 @@ const io = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /** With fake timers: handles frames until `done`, advancing the clock whenever none waits. */
 async function run(
-  g: ReturnType<typeof gateway>,
+  gw: ReturnType<typeof gateway> | (() => ReturnType<typeof gateway>),
   done: () => Promise<boolean>,
   stepMs = 10,
 ): Promise<void> {
   for (let i = 0; i < 100_000; i++) {
     if (await done()) return;
+    const g = typeof gw === "function" ? gw() : gw;
     if (g.queue.length > 0) await g.handleOne();
     else {
       await io();
@@ -361,4 +384,118 @@ it("lost acks are recovered on the live connection, the last one by the probe", 
   expect(seqsOf(g.sent, A).filter((s) => s === 3)).toHaveLength(2);
   expect(seqsOf(g.sent, A).filter((s) => s === 30)).toHaveLength(2);
   expect(g.maxFrames()).toBeLessThanOrEqual(FRAME_BOUND);
+});
+
+type Gateway = ReturnType<typeof gateway>;
+
+/**
+ * Connections that the device closes when a probe stays unanswered: each restart drops the old
+ * gateway (its queue goes with the connection) and opens a new one after a reconnect backoff.
+ */
+function connections(e: HostServiceEvents, o: Parameters<typeof gateway>[1] = {}) {
+  const all: Gateway[] = [];
+  const open = () => {
+    const g = gateway(e, o);
+    all.push(g);
+    e.setSink(g.sink, () => {
+      e.clearSink(g.sink);
+      setTimeout(open, 1_000);
+    });
+  };
+  open();
+  return { current: () => all.at(-1) as Gateway, all };
+}
+
+/** Writes live events of `name` to its event socket (outside the events' directory). */
+async function liveWriter(e: HostServiceEvents, name: string) {
+  const socketPath = join(await root(), "e");
+  const server = await e.listen(name, socketPath);
+  cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const conn = createConnection(socketPath);
+  cleanups.push(async () => {
+    conn.destroy();
+  });
+  await new Promise<void>((resolve) => conn.once("connect", () => resolve()));
+  return (body: string) =>
+    conn.write(encodeServiceEventFrame({ seq: 0, body: new TextEncoder().encode(body) }));
+}
+
+it("a deployment outage that outlasts the probe is recovered by a reconnect (one event)", async () => {
+  const dir = await root();
+  await seedBacklog(dir, A, 1);
+  fakeTimers();
+  const e = events50(dir, SERVICE_EVENT_RESEND_MS);
+  const start = Date.now();
+  // the store fails for 12 s: the first send and the first probe both fail
+  const c = connections(e, { down: () => Date.now() - start < 12_000 });
+  await run(c.current, allAcked(dir, A), 100);
+  expect(c.all.length).toBe(2);
+  expect(Date.now() - start).toBeLessThan(SERVICE_EVENT_RESTART_MS + 20_000);
+});
+
+it("a deployment outage of two minutes delivers a whole backlog once it ends", async () => {
+  const dir = await root();
+  await seedBacklog(dir, A, 40);
+  await seedBacklog(dir, B, 10);
+  fakeTimers();
+  const e = events50(dir, SERVICE_EVENT_RESEND_MS);
+  const start = Date.now();
+  const c = connections(e, { down: () => Date.now() - start < 120_000 });
+  await run(c.current, allAcked(dir, A, B), 100);
+  // reconnects after 60 s, then 120 s of quiet: delivered within the kernel's 5 minute gap skip
+  expect(c.all.length).toBeGreaterThanOrEqual(2);
+  expect(Date.now() - start).toBeLessThan(300_000);
+  // no reconnect loop: one minute, then two, between reconnects
+  expect(c.all.length).toBeLessThanOrEqual(3);
+  for (const name of [A, B]) {
+    const stored = c.all.flatMap((g) => [...g.stored].filter((k) => k.startsWith(`${name}/`)));
+    expect(new Set(stored).size).toBe(name === A ? 40 : 10);
+  }
+  for (const g of c.all) expect(g.maxFrames()).toBeLessThanOrEqual(FRAME_BOUND);
+});
+
+it("two separate single failed stores on a quiet service are both recovered", async () => {
+  const dir = await root();
+  fakeTimers();
+  const e = events50(dir);
+  const write = await liveWriter(e, A);
+  const c = connections(e, { failStore: [1, 2] });
+  // the first fails, is probed, and the probe's ack is credited to the first copy
+  write("one");
+  await run(c.current, async () => c.current().sent.length === 1);
+  await run(c.current, async () => c.current().stored.has(`${A}/1`));
+  await run(c.current, allAcked(dir, A));
+  // a second failure later on the same connection is probed too
+  write("two");
+  await run(c.current, async () => c.current().sent.length === 3);
+  await run(c.current, async () => c.current().stored.has(`${A}/2`));
+  await run(c.current, allAcked(dir, A));
+  expect(c.all).toHaveLength(1);
+  expect(seqsOf(c.current().sent, A)).toEqual([1, 1, 2, 2]);
+});
+
+it("frames the gateway drops beyond its cap are sent again later", async () => {
+  const dir = await root();
+  const names = Array.from({ length: 20 }, (_, i) => `agents.s${String(i).padStart(2, "0")}`);
+  for (const name of names) await seedBacklog(dir, name, 3);
+  fakeTimers();
+  const e = events50(dir);
+  // the previous connection: its last frame is being handled as the connection drops
+  const old = gateway(e);
+  e.setSink(old.sink);
+  await vi.waitFor(() => expect(old.queue).toHaveLength(IN_FLIGHT));
+  const late = old.queue.at(-1) as ServiceEventMessage;
+  e.clearSink(old.sink);
+  // a cap below what a late ack can let through, so frames are dropped
+  const g = gateway(e, { cap: IN_FLIGHT });
+  e.setSink(g.sink);
+  await vi.waitFor(() => expect(g.queue).toHaveLength(IN_FLIGHT));
+  // the old connection's ack lands now and is credited to the new copy (proving too much)
+  await e.ack(late.name, late.seq);
+  await run(g, allAcked(dir, ...names));
+  expect(g.dropped()).toBeGreaterThan(0);
+  for (const name of names) {
+    const firsts = [...new Set(seqsOf(g.sent, name))];
+    expect(firsts).toEqual([...firsts].sort((a, b) => a - b));
+  }
 });
