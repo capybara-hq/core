@@ -8,6 +8,7 @@ import {
   pluginPathItem,
 } from "../extensions/plugin-items.js";
 import { audit } from "../identity/audit.js";
+import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { can, type OrgRole } from "../orgs/roles.js";
 import {
   type ComponentKind,
@@ -822,58 +823,70 @@ export async function reconcileEnableRequestsOf(
   actor: string | null,
 ): Promise<void> {
   if (subject.kind === "theme") return;
-  // org-filter: deployment-wide: a platform scope change re-checks the requests of every org
-  const rows = await db
-    .selectFrom("catalog_requests")
-    .select(["id", "org_id", "detail"])
-    .where("kind", "=", "enable")
-    .where("status", "=", "pending")
-    .where((eb) =>
-      eb.or([
-        sql<boolean>`(detail -> 'target' ->> 'kind' = ${subject.kind} AND detail -> 'target' ->> 'id' = ${subject.id})`,
-        ...(subject.kind === "plugin" ? [sql<boolean>`detail ->> 'bundle' = ${subject.id}`] : []),
-      ]),
-    )
-    .orderBy("id")
-    .forUpdate()
-    .execute();
+  const kind = subject.kind;
+  const rows = await asPlatform(
+    "find every org's enable requests a platform scope change affects",
+    async () => {
+      // org-filter: deployment-wide: a platform scope change re-checks the requests of every org
+      const found = await db
+        .selectFrom("catalog_requests")
+        .select(["id", "org_id", "detail"])
+        .where("kind", "=", "enable")
+        .where("status", "=", "pending")
+        .where((eb) =>
+          eb.or([
+            sql<boolean>`(detail -> 'target' ->> 'kind' = ${kind} AND detail -> 'target' ->> 'id' = ${subject.id})`,
+            ...(kind === "plugin" ? [sql<boolean>`detail ->> 'bundle' = ${subject.id}`] : []),
+          ]),
+        )
+        .orderBy("id")
+        .forUpdate()
+        .execute();
+      return found;
+    },
+  );
   const byOrg = new Map<string, typeof rows>();
   for (const r of rows) byOrg.set(r.org_id, [...(byOrg.get(r.org_id) ?? []), r]);
   for (const [orgId, list] of byOrg) {
-    const subjects = list.flatMap((r) => {
-      const d = readEnableDetail(r.detail);
-      return d ? [d.subject ?? d.target] : [];
-    });
-    const resolved = await resolveSubjects(db, orgId, subjects, true);
-    for (const r of list) {
-      const d = readEnableDetail(r.detail);
-      if (d === null) continue;
-      const now = resolved.get(targetKey(d.subject ?? d.target));
-      if (now?.ok && sameTarget(now.target, d.target)) continue;
-      const approve = now !== undefined && !now.ok && now.on === true;
-      await db
-        .updateTable("catalog_requests")
-        .set({
-          status: approve ? "approved" : "cancelled",
-          ...(!approve && { detail: sql`detail || '{"cancelReason":"target_changed"}'::jsonb` }),
-          decided_by: actor,
-          decided_at: sql<Date>`now()`,
-        })
-        .where("id", "=", r.id)
-        .where("org_id", "=", orgId)
-        .execute();
-      await audit(db, {
-        actorAccountId: actor,
-        orgId,
-        action: approve ? "catalog.request_decided" : "catalog.request_cancelled",
-        target: r.id,
-        detail: {
-          kind: "enable",
-          target: d.target,
-          ...(approve ? { decision: "approve", switched: true } : { reason: "target_changed" }),
-        },
+    // each org's requests are checked and written in that org's scope
+    await withOrgScope(orgId, async () => {
+      const subjects = list.flatMap((r) => {
+        const d = readEnableDetail(r.detail);
+        return d ? [d.subject ?? d.target] : [];
       });
-    }
+      const resolved = await resolveSubjects(db, orgId, subjects, true);
+      for (const r of list) {
+        const d = readEnableDetail(r.detail);
+        if (d === null) continue;
+        const now = resolved.get(targetKey(d.subject ?? d.target));
+        if (now?.ok && sameTarget(now.target, d.target)) continue;
+        const approve = now !== undefined && !now.ok && now.on === true;
+        await db
+          .updateTable("catalog_requests")
+          .set({
+            status: approve ? "approved" : "cancelled",
+            ...(!approve && {
+              detail: sql`detail || '{"cancelReason":"target_changed"}'::jsonb`,
+            }),
+            decided_by: actor,
+            decided_at: sql<Date>`now()`,
+          })
+          .where("id", "=", r.id)
+          .where("org_id", "=", orgId)
+          .execute();
+        await audit(db, {
+          actorAccountId: actor,
+          orgId,
+          action: approve ? "catalog.request_decided" : "catalog.request_cancelled",
+          target: r.id,
+          detail: {
+            kind: "enable",
+            target: d.target,
+            ...(approve ? { decision: "approve", switched: true } : { reason: "target_changed" }),
+          },
+        });
+      }
+    });
   }
 }
 
