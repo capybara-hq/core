@@ -115,6 +115,7 @@ describe("planFromFiles: docs-only fast path", () => {
     [[".github/workflows/visual-update.yml", ".github/workflows/reference-update.yml"]],
     [[".github/workflows/merge-queue.yml"]],
     [[".github/workflows/pr-event.yml"]],
+    [[".github/workflows/isolation-load.yml"]],
     [[]],
     [["", "  "]],
   ])("%j runs nothing", (files) => {

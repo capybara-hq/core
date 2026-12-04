@@ -21,7 +21,7 @@ sync. The rules for each custom check are in [tools/checks/README.md](../checks/
   | `docker`: builds the four images for linux/amd64 (loaded, never pushed), then `docker/test/compose-smoke.sh` | by diff (~15 min) | anything in the dependency closure of `apps/capybara` (kernel, plugin-sdk, testing); files of `apps/web` and `packages/design` other than what only `next build` reads (`src/`, `test/`, `e2e/`, `visual/`, `reference/`, `compare/`, `messages/`, `playwright*.config.ts`: the `web` job builds those; `package.json`, `next.config.mjs`, `server.mjs`, `public/` and the rest run it), `packages/kernel/bootstrap.json` (the compose init downloads its npm pins) and `plugins/model-fake` / `packages/plugin-tools` (the smoke test packs model-fake with it and installs it); `docker/**`, the Dockerfiles and `.dockerignore` belong to no package, so they run everything. Layer cache: GitHub Actions cache, written only on `main` |
 
 - **Run everything** when the diff touches root `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `vitest.config.*`, `tsconfig*.json`, `biome.json`, `.github/**` (except the files below that no PR check reads), `tools/ci/**`, `packages/testing/**`, any file that is neither a doc nor inside a workspace package (e.g. `docker/**`, `tools/fixtures/**`, `commitlint.config.ts`), or when the diff can't be computed.
-- **Docs-only** diffs (`.github/CODEOWNERS` and the workflows `cla.yml`, `community.yml`, `pr-event.yml`, `merge-queue.yml`, `visual-update.yml`, `reference-update.yml` (`GITHUB_NO_TESTS`), `docs/**` except `docs/config.md`, `docs/design/spec.md` and `docs/design/tokens.json`, `*.md` outside packages, `.gitignore`, `.agents/**`, `.claude/**` except hooks and `settings.json`) skip test / web / e2e / visual / docker.
+- **Docs-only** diffs (`.github/CODEOWNERS` and the workflows `cla.yml`, `community.yml`, `pr-event.yml`, `merge-queue.yml`, `visual-update.yml`, `reference-update.yml`, `isolation-load.yml` (`GITHUB_NO_TESTS`), `docs/**` except `docs/config.md`, `docs/design/spec.md` and `docs/design/tokens.json`, `*.md` outside packages, `.gitignore`, `.agents/**`, `.claude/**` except hooks and `settings.json`) skip test / web / e2e / visual / docker.
 - Files outside packages that tests read are mapped in `EXTRA_INPUTS` in `affected.ts` (`.github/workflows/release.yml` -> `tools/release`; `.claude/hooks/**`, `.claude/settings.json` -> `tools/worktree`; `docs/config.md` -> `tools/checks`; `docs/design/tokens.json` -> `tools/checks`, `packages/design` and `apps/web`; `docs/design/spec.md` -> `packages/design` and `apps/web`; an entry may name several packages); add an entry when a new test reads such a file.
 
 - **`pnpm verify --fast`** (`tools/dev/src/verify.ts`, `fastSteps`) is the local, advisory mirror of the cheap static part: lint, typecheck, `pnpm check`, the `ci` job's PR-only `check:english-comments` and `check:applied-migrations` plus commitlint against the local upstream `main` (resolved with `git rev-parse`, never fetched; a missing ref is a warning and those steps are skipped), and the vitest projects `kernel-unit`, `tools`, `design`, `plugin-client` and `web`. It never starts a container, computes no plan and fetches nothing; about 70 s on a dev Mac (70 s on 2026-11-25 with `web`, against 57 s before it joined and 47 s for the step set before core#842). The jsdom projects `design` and `web` run in the `vmForks` pool (a vm context per file in a reused worker instead of a new process: alone on 2026-11-25, web 31 s → 17 s, design 13.7 s → 6 s); `check:api-changeset` stays a manual local step (`pnpm check:api-changeset --base origin/main`).
@@ -57,6 +57,34 @@ The `changes` job decides "run everything" itself, before the plan script, when 
 `tools/ci/**` or `.github/workflows/ci.yml`: those can change the plan, so the script is not
 trusted to judge them. Every other `.github/` file goes to the script (`GITHUB_NO_TESTS`,
 `EXTRA_INPUTS`).
+
+## The isolation-load job (advisory)
+
+The separate `.github/workflows/isolation-load.yml` runs the isolated extension host for real,
+which no other job and none of our hosts (cgroup v1, kernel 4.18) can do: plan task 1.4g of the
+[isolation capacity design](../../docs/superpowers/specs/2026-12-04-isolation-capacity-design.md).
+On `ubuntu-24.04` (cgroup v2) it starts a second, dedicated dockerd with `userns-remap` (its own
+socket `/run/cil-docker/docker.sock` in the runner's `docker` group, data root, exec root and
+containerd namespaces, no bridge), builds the `extension-runtime` target of
+`docker/kernel.Dockerfile` and loads it there, prepares the guard state directory, then runs the
+harness self-test (`packages/testing/test/isolation-load.container.test.ts` with
+`CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1`, so a missing profile fails instead of skipping) and the
+guard's container test, and the isolation-load `ci` profile with both arms at the profile's 5
+minute steady window (the harness starts the guard and HAProxy itself, as production runs them;
+see [its README](../../packages/testing/src/isolation-load/README.md)). `report.md` goes to the
+job summary; the report, samples and kernel and Engine logs are the `isolation-load` artifact.
+
+- **Triggers:** pushes to `main`, `workflow_dispatch`, and PRs (not drafts) that touch
+  `packages/kernel/src/extensions/isolated/**`, `packages/testing/src/isolation-load/**`,
+  `packages/testing/fixtures/extensions/isolation-load-*/**`, `packages/testing/test/isolation-load*.ts`,
+  `docker/extension-engine-proxy/**`, `docker/compose.extension-isolation.yaml`,
+  `docker/extension-sandbox-entry.mjs`, `docker/kernel.Dockerfile` or the workflow itself. It is
+  not in the `affected.ts` plan: GitHub's path filter decides, and the workflow file is in
+  `GITHUB_NO_TESTS`, so editing it reruns nothing in `ci.yml`.
+- **Advisory until task 4.3a** (the D4 hard gate): not part of `ci-ok` and not a required status.
+  Budget misses never fail it (the harness exits 0 on a completed run). It fails visibly when the
+  harness breaks (exit 1), when the report is skipped or lacks an arm or the revocation check, or
+  when a self-test fails.
 
 The separate `sigstore-root.yml` workflow checks the bundled publisher trust material every
 Monday and on manual dispatch. It reports TUF changes and coverage gaps within 30 days.
