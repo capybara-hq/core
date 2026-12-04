@@ -46,12 +46,17 @@ function toPath(key: string): string[] {
   const segs = key.slice(PREFIX.length).split("__");
   const path = segs.map(snakeToCamel);
   if (path[0] === "extensionConfig" && segs.length > 1) path[1] = snakeToKebab(segs[1] as string);
+  // a net.privateEndpoints alias is lower-case kebab like an extension name: OBJECT_STORE -> object-store
+  if (path[0] === "net" && path[1] === "privateEndpoints" && segs.length > 2) {
+    path[2] = snakeToKebab(segs[2] as string);
+  }
   return path;
 }
 
 /**
  * 把 `CAPYBARA_A__B_C=x` 形式的环境变量转成嵌套对象 `{ a: { bC: x } }`。
- * Under `extensionConfig` the second segment is the extension name, converted snake -> kebab.
+ * Under `extensionConfig` the second segment is the extension name, converted snake -> kebab;
+ * under `net.privateEndpoints` the third segment is the alias, converted the same way.
  * 同时存在 `CAPYBARA_X`（标量）与 `CAPYBARA_X__Y`（嵌套）时抛 ConfigError。
  */
 export function envOverrides(env: NodeJS.ProcessEnv): Record<string, unknown> {

@@ -1182,6 +1182,36 @@ describe("/admin 概览（OverviewPage）", () => {
     );
   });
 
+  it("shows a bootstrap plugin's private endpoint that needs a net.privateEndpoints alias", async () => {
+    const env =
+      "CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN=http://minio.internal:9000\nCAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__PLUGINS='[\"object-store-s3\"]'";
+    stubApi(
+      overviewRoutes({
+        "GET /api/v1/admin/overview/health": () =>
+          json(200, {
+            ...HEALTH,
+            privateEndpointGaps: [
+              {
+                plugin: "object-store-s3",
+                origin: "http://minio.internal:9000",
+                alias: "object-store",
+                blocking: true,
+                message: "object-store-s3's platform endpoint ...",
+                env,
+              },
+            ],
+          }),
+      }),
+    );
+    await renderRouteWithCache("/admin", lastStubRoutes());
+    expect(
+      await screen.findByText(
+        /object-store-s3 cannot reach its endpoint http:\/\/minio\.internal:9000/,
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(/CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN/)).toBeTruthy();
+  });
+
   /** The 用量 section once loaded. */
   const usageBox = async (title: string) =>
     vi.waitFor(

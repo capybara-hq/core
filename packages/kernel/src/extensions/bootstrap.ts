@@ -27,6 +27,14 @@ import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import {
+  BROKERED_ENDPOINT_PINS,
+  BROKERED_ENDPOINT_PINS_SEAM,
+  type BrokeredEndpointPin,
+  PrivateEndpointMissingError,
+  privateEndpointGaps,
+  storedDeploymentField,
+} from "../net/private-endpoint-preflight.js";
 import { PackageTgzError, unpackPackageTgz } from "../packages/tgz.js";
 import { ExtensionAdminOps } from "./admin-ops.js";
 import { writeSnapshot } from "./approvals.js";
@@ -249,6 +257,10 @@ export class BootstrapService {
     @Optional()
     @Inject(BOOTSTRAP_LOCK_TTL)
     private readonly lockTtlMs: number = BOOTSTRAP_LOCK_TTL_MS,
+    /** Tests only: the brokered pins the private endpoint preflight checks. */
+    @Optional()
+    @Inject(BROKERED_ENDPOINT_PINS_SEAM)
+    private readonly brokeredPins: readonly BrokeredEndpointPin[] = BROKERED_ENDPOINT_PINS,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -363,6 +375,8 @@ export class BootstrapService {
         const traces = await this.extraManifestTraces();
         if (hasExtraManifestTraces(traces)) throw new BootstrapExtraMismatchError(traces);
       }
+      // Before anything is obtained or written: a brokered pin's private endpoint needs its alias
+      await this.preflightPrivateEndpoints(o.manifest);
       const fromExtra = new Set(o.manifest.extra?.plugins);
       const deferBuiltin = o.deferBuiltin === true;
       const isDeferred = (e: MergedBootstrapEntry) => deferBuiltin && e.builtin === true;
@@ -441,6 +455,35 @@ export class BootstrapService {
       this.log.info("bootstrap completed", { manifestSha256, results });
       return { manifestSha256, results };
     });
+  }
+
+  /**
+   * The private endpoint preflight (`net/private-endpoint-preflight.ts`): a pin moving to its
+   * `ctx.net` build while its private platform endpoint has no `net.privateEndpoints` alias throws
+   * {@link PrivateEndpointMissingError} before anything is written; a pin that is not yet that
+   * build only warns, naming the alias to add.
+   */
+  private async preflightPrivateEndpoints(manifest: MergedBootstrapManifest): Promise<void> {
+    const gaps = await privateEndpointGaps({
+      config: this.config(),
+      pins: manifest.plugins.map((e) => ({ name: e.name, version: e.version })),
+      storedEndpoint: (plugin, field) => storedDeploymentField(this.db, plugin, field),
+      brokered: this.brokeredPins,
+    });
+    for (const g of gaps) {
+      if (g.blocking) continue;
+      this.log.warn(
+        "bootstrap: a plugin's private platform endpoint has no net.privateEndpoints alias",
+        {
+          plugin: g.plugin,
+          origin: g.origin,
+          alias: g.alias,
+          hint: g.message,
+        },
+      );
+    }
+    const blocking = gaps.filter((g) => g.blocking);
+    if (blocking.length > 0) throw new PrivateEndpointMissingError(blocking);
   }
 
   /**

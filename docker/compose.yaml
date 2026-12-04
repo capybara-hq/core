@@ -64,6 +64,12 @@ x-kernel-env: &kernel-env
   # Browsers upload and download attachments with presigned URLs signed for this address: the web
   # origin, where web proxies /capybara/** to seaweedfs-s3 (path-style URLs; see the web service).
   CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__PUBLIC_ENDPOINT: ${CAPYBARA_PUBLIC_URL:-http://localhost:${CAPYBARA_WEB_PORT:-3000}}
+  # The bundled object store is on the internal compose network: a private address, which
+  # extensions reach only through a net.privateEndpoints alias granted to them (the object-store-s3
+  # build that routes through ctx.net needs it; docs/deploy/upgrade.md#private-endpoints-for-plugin-egress).
+  # Keep the origin equal to the endpoint above when you change it.
+  CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN: http://seaweedfs-s3:8333
+  CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__PLUGINS: '["object-store-s3"]'
 
   # An unset value selects the bundled proxy. An explicitly empty value leaves the plugin unconfigured.
   CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__ENDPOINT: "${CAPYBARA_DEVICE_DOCKER_ENDPOINT-tcp://sandbox-proxy:2375}"

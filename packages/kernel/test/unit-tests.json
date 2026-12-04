@@ -45,6 +45,7 @@
   "conversations/prompt-suggestion-request.test.ts",
   "ctx/durable-envelope.test.ts",
   "ctx/device-provider-check.test.ts",
+  "ctx/net-private-endpoints.test.ts",
   "device-access/provider-refusal.test.ts",
   "devices/label.test.ts",
   "devices/project-paths.test.ts",

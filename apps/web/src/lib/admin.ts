@@ -149,6 +149,19 @@ export interface AdminHealthQueue {
 /** A source the kernel could not read right now (its numbers are null). */
 export type AdminHealthSource = "redis" | "database";
 
+/**
+ * An installed bootstrap plugin whose private platform endpoint no `net.privateEndpoints` alias
+ * grants to it; `blocking`: the installed version is unreachable without it. `env`: the lines to set.
+ */
+export interface AdminPrivateEndpointGap {
+  plugin: string;
+  origin: string;
+  alias: string;
+  blocking: boolean;
+  message: string;
+  env: string;
+}
+
 export interface AdminRetentionBlocker {
   workId: string;
   orgId: string | null;
@@ -163,6 +176,7 @@ export interface AdminRetentionBlocker {
  */
 export interface AdminHealth {
   retentionBlockers: AdminRetentionBlocker[] | null;
+  privateEndpointGaps: AdminPrivateEndpointGap[] | null;
   kernel: { version: string };
   /** Live replicas, oldest start first. */
   replicas: AdminHealthReplica[] | null;

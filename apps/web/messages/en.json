@@ -4597,6 +4597,11 @@
           "worker": "worker",
           "gateway": "gateway"
         },
+        "privateEndpoints": {
+          "title": "Private endpoints",
+          "blocking": "{plugin} cannot reach its endpoint {origin}: it is a private address and no net.privateEndpoints alias grants it to {plugin}. Add the alias {alias} with the lines below and restart.",
+          "upcoming": "{plugin}'s endpoint {origin} is a private address with no net.privateEndpoints alias. The next {plugin} version reaches it through the kernel's guarded client and needs the alias {alias}: add it with the lines below before upgrading."
+        },
         "retention": {
           "title": "Blocked retention work",
           "workId": "Work ID",
