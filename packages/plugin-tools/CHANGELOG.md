@@ -1,5 +1,23 @@
 # @capybara-hq/plugin-tools
 
+## 0.1.0-rc.32
+
+### Patch Changes
+
+- 8729ba1: Remove the unused configuration and secret-store extension points and direct provider lookup from the extension context. The kernel consumes extension points through its service APIs. Manifest dependencies control lifecycle ordering.
+- 7df9ba8: Warn in capybara-plugin check about extension server calls that bypass ctx.net, including calls in bundled dependencies.
+- Updated dependencies [8729ba1]
+- Updated dependencies [7a2ee68]
+- Updated dependencies [be0cffe]
+- Updated dependencies [4fc9a2f]
+- Updated dependencies [96215d3]
+- Updated dependencies [6b86813]
+- Updated dependencies [5277601]
+- Updated dependencies [79e815a]
+- Updated dependencies [02187bb]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.102
+  - @capybara-hq/kernel@0.1.0-rc.144
+
 ## 0.1.0-rc.31
 
 ### Patch Changes

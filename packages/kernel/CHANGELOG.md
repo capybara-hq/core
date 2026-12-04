@@ -1,5 +1,47 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.144
+
+### Minor Changes
+
+- 8729ba1: Remove the unused configuration and secret-store extension points and direct provider lookup from the extension context. The kernel consumes extension points through its service APIs. Manifest dependencies control lifecycle ordering.
+- 4fc9a2f: Isolated extension grants follow a deployment grant epoch instead of a 60 s TTL: a revocation
+  reaches every replica within 5 s even when its bus hint is lost, and a replica that cannot read
+  the epoch refuses new isolated calls. New settings `extensionHost.capacity.grantEpochMaxAgeMs`
+  and `extensionHost.capacity.grantCacheEntries`; migration 0234 adds `extension_grant_epoch`.
+- 79e815a: Add the revision grant store: migration 0235 creates `extension_revision_grants` (one admin
+  approval per exact package revision, keyed by plugin, version and sha512) with its named org
+  scope, and adds the approved and candidate revision to `extension_installs`. Shadow mode: the
+  legacy permission snapshots still govern admission, and grant writes advance the grant epoch.
+- 02187bb: Shadow revision approvals: each installed revision is resolved against its own revision grant and
+  the enforcing start gate is computed and logged, while the legacy permission snapshots keep
+  governing admission (nothing is refused). Package archives now record their sha512 at ingest, and
+  a worker job backfills packages stored earlier. Promotion records a continuity grant under the
+  grant store's rules.
+
+### Patch Changes
+
+- be0cffe: The grant epoch fences in-flight isolated grants at 4 s instead of exactly at the 5 s revocation
+  bound, leaving 1 s for timer and event-loop lag under load; `extensionHost.capacity.grantEpochMaxAgeMs`
+  now accepts at most 3500 ms.
+- 96215d3: Page the remaining admin and org tables by number. The platform accounts, agents, connectors and
+  orgs routes, the org's members, invitations, automations, trajectories, an eval set's runs, an eval
+  run's results and the security page's tools take `page` and `size` (20, 50, 100) instead of
+  `after` / `limit` and answer the total (counted up to 10,000); trajectories and an eval set's runs
+  also take `asOf` (a snapshot that keeps pages still while rows arrive) and answer the rows newer than
+  it. The admin orgs and members routes take `q` (empty or blank: no search). Pickers and name
+  lookups read new compact whole lists instead: `GET /orgs/:orgId/members/directory`,
+  `GET /admin/orgs/directory` and `GET /orgs/:orgId/automations/next-runs`. The pages draw pagination from 600 and infinite
+  scroll below, keep the page and size in the address, and put the admin agents, connectors and
+  trajectories filters in the shared filter row. DataTable no longer takes
+  the load-more props: a table pages with `paging`.
+- 6b86813: Run the public URL setup check on platform extension configuration pages.
+- 5277601: Report extension admission refusals once per revision and diagnose missing provisioned handoffs once per outage across replicas.
+  Keep one audit row when a worker replays a recorded policy denial.
+- Updated dependencies [8729ba1]
+- Updated dependencies [7a2ee68]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.102
+
 ## 0.1.0-rc.143
 
 ### Patch Changes

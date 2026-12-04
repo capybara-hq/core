@@ -1,5 +1,32 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.64
+
+### Patch Changes
+
+- a28380c: Align the admin agent and connector details with their facts. Fold long agent instructions and
+  group skills by source. Add a searchable, filterable and paged connector tool table.
+- 6cba9fc: A page head without tabs no longer draws a tab row that holds only the search. From 600 the search
+  leads the filter row above the content, 240 wide, followed by the filters and the clear button, all
+  start-aligned and wrapping: on a ListPage without tabs and without a scope (the platform audit log,
+  the orgs and accounts tables) and on a SettingsPage without section tabs (the org audit log,
+  members). A page with a search and no filters gets a row of the search alone. Pages with tabs or a
+  scope, and every page below 600, are unchanged.
+- 96215d3: Page the remaining admin and org tables by number. The platform accounts, agents, connectors and
+  orgs routes, the org's members, invitations, automations, trajectories, an eval set's runs, an eval
+  run's results and the security page's tools take `page` and `size` (20, 50, 100) instead of
+  `after` / `limit` and answer the total (counted up to 10,000); trajectories and an eval set's runs
+  also take `asOf` (a snapshot that keeps pages still while rows arrive) and answer the rows newer than
+  it. The admin orgs and members routes take `q` (empty or blank: no search). Pickers and name
+  lookups read new compact whole lists instead: `GET /orgs/:orgId/members/directory`,
+  `GET /admin/orgs/directory` and `GET /orgs/:orgId/automations/next-runs`. The pages draw pagination from 600 and infinite
+  scroll below, keep the page and size in the address, and put the admin agents, connectors and
+  trajectories filters in the shared filter row. DataTable no longer takes
+  the load-more props: a table pages with `paging`.
+- 805988e: Pagination draws its per-page select `dense`, as its previous / next buttons, so the three controls
+  share one height (24, and 44 under the mobile sizes); the icon buttons no longer shrink in a narrow
+  row.
+
 ## 0.2.0-rc.63
 
 ### Patch Changes

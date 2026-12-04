@@ -1,5 +1,12 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.102
+
+### Minor Changes
+
+- 8729ba1: Remove the unused configuration and secret-store extension points and direct provider lookup from the extension context. The kernel consumes extension points through its service APIs. Manifest dependencies control lifecycle ordering.
+- 7a2ee68: Add a versioned extension permission catalog and optional inline bilingual purposes to extension declarations. Derive permission keys and risk rows from the shared catalog, and report missing purposes as lint warnings during rollout. Document model-fake's declared permissions.
+
 ## 0.1.0-rc.101
 
 ### Minor Changes
