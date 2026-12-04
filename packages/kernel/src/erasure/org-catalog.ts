@@ -1,7 +1,7 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 
-// PostgreSQL 17 after 0231. Re-review the ownership map before updating this fingerprint.
+// PostgreSQL 17 after 0232. Re-review the ownership map before updating this fingerprint.
 // It includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -32,5 +32,5 @@ WITH catalog AS (
 )
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
-  return rows[0]?.fingerprint === "b1f087cb2ef17b0d3f1a53f4f3099ef6" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "d14c7d273dd0ffd58e26d01d3ceb95a4" ? undefined : "schema-drift";
 }

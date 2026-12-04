@@ -19,6 +19,8 @@ export interface KernelEventMap {
    * drop their long connections at once (the supervisor's periodic re-check is the fallback).
    */
   "extension.org-disabled": { orgId: string; plugin: string };
+  /** A committed catalog write may have removed access through an org's dependency graph. */
+  "catalog.org-intent-changed": { orgId?: string };
   /**
    * A person decided a tool call approval (after the commit, exactly once: only the decision that
    * changed it from pending). The decision's transaction resumed the run and, for a conversation

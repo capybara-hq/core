@@ -21,4 +21,5 @@ export const STALE_RECONCILE_PERIODS = 3;
  */
 export const PLUGIN_DEPLOYMENT_CONFIG_TOPIC = "plugin-deployment-config";
 
+/** Revokes a direct grant or refreshes org grants when catalog eligibility may have changed. */
 export const ISOLATED_REVOKED_TOPIC = "plugins.isolated-revoked";

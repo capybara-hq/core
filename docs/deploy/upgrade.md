@@ -81,6 +81,34 @@ Keep the existing Redis service and object storage. The new worker consumes the
 plugin effect queue. For rollback, stop the new roles, restore the pre-upgrade
 database dump, and start the previous images.
 
+### Plugin schema contract
+
+Upgrade to rc.166 before rolling out rc.167. The [plugin effect delivery](#plugin-effect-delivery)
+maintenance window applies to 0231. It converts failure records and retains the old snapshots for
+one release. Migration `0232_contract_plugin_effect_schema.sql` in rc.167 drops the legacy
+`extension_org_configs.enabled` column and `plugin_scope_sync_failures` table. Current switches,
+org overrides, credentials, effect ownership and jobs in the new queue carry forward.
+
+From rc.166, use the [normal rolling upgrade](#how-an-upgrade-runs) without a maintenance window.
+Pull the new images, run the new image's `init` or `capybara migrate` and `capybara bootstrap`,
+then roll the serving roles. The drops are catalog changes and take brief locks. The migration
+waits at most five seconds to acquire a lock. While rc.166 and rc.167 coexist, erasure work on
+rc.166 pauses with `schema-drift` until those replicas are replaced. The current replicas resume
+the work through the normal erasure queue.
+
+Split-role deployments set `CAPYBARA_DB__MIGRATION_URL` to `capybara_owner` for init or migration.
+Keep `CAPYBARA_DB__URL` on `capybara_runtime`, `db.rls=enforce`, and the existing `cap_ext_*`
+logins for serving. Single-login deployments with `db.rls=off` use their existing login for
+migration, bootstrap and serving. Keep the existing PostgreSQL, Redis and object storage.
+
+If you skip rc.166, follow the earlier 0228 and 0231 maintenance-window instructions. With writers
+stopped and the full PostgreSQL dump taken, init can apply the migrations in order in one run.
+0232 discards snapshots older than 0231 because their failure state was already converted. The
+guard aborts if there are failure writes at or after 0231, legacy switch writes at or after 0228,
+old outbox rows (including dead ones), or retired extension ownership rows. If a guard fires,
+preserve the records, stop the old writer and reconcile the affected intent or effects before
+retrying.
+
 ### PostgreSQL runtime connections
 
 The kernel overrides PostgreSQL's server setting with `jit=off` for its runtime pool connections.

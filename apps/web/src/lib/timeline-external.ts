@@ -12,7 +12,8 @@ import type { ExternalRequestItem, TimelineEntry, TimelineTool } from "./timelin
  *   same id updates that row in place (status, detail, duration). The activities between two
  *   messages become one process block.
  * - `external_request` is an `external-request` entry; `external_request_answered` fills its
- *   answer. `external_turn` with `state: "failed"` is an `external-turn` entry (the error
+ *   answer, `external_request_closed` the reason the target closed it without one (the first of
+ *   the two stands, as in the kernel). `external_turn` with `state: "failed"` is an `external-turn` entry (the error
  *   divider); an ended turn draws nothing.
  *
  * Nothing here is model-visible and no event has a run: the entries carry no step.
@@ -85,6 +86,7 @@ export function buildExternalTimeline(events: readonly ConversationEvent[]): Tim
           ...(e.payload.detail !== undefined ? { detail: e.payload.detail } : {}),
           options: e.payload.options,
           answered: null,
+          closed: null,
         };
         requests.set(item.requestId, item);
         out.push({ kind: "external-request", key: `ext-req:${item.requestId}`, item });
@@ -92,8 +94,14 @@ export function buildExternalTimeline(events: readonly ConversationEvent[]): Tim
       }
       case "external_request_answered": {
         const item = requests.get(e.payload.requestId);
-        if (item !== undefined && item.answered === null)
+        if (item !== undefined && item.answered === null && item.closed === null)
           item.answered = { optionId: e.payload.optionId, byAccountId: e.payload.byAccountId };
+        break;
+      }
+      case "external_request_closed": {
+        const item = requests.get(e.payload.requestId);
+        if (item !== undefined && item.answered === null && item.closed === null)
+          item.closed = e.payload.reason;
         break;
       }
       case "external_turn":

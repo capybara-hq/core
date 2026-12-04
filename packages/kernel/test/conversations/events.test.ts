@@ -407,6 +407,10 @@ describe("external conversation events", () => {
       payload: { requestId: "r1", optionId: "yes", byAccountId: "acc-1" },
     },
     {
+      type: "external_request_closed",
+      payload: { requestId: "r2", reason: "superseded" },
+    },
+    {
       type: "external_turn",
       payload: { state: "failed", error: "The local agent is unavailable" },
     },
@@ -446,6 +450,9 @@ describe("external conversation events", () => {
       }),
     ).toBe(false);
     expect(bad({ type: "external_turn", payload: { state: "running" } })).toBe(false);
+    expect(
+      bad({ type: "external_request_closed", payload: { requestId: "r", reason: "answered" } }),
+    ).toBe(false);
   });
 
   it("request building and the compaction transcript skip them (not model-visible)", () => {

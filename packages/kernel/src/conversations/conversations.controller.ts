@@ -920,8 +920,9 @@ export class ConversationsController {
   /**
    * The person's answer to a local agent's request (`external_request`, local agents spec Part 2,
    * call 8): 202 `{ event }`, the `external_request_answered` written once (the first answer wins;
-   * a second → 409 `conversation.request_answered`) and the target's `answer` owed. An unknown
-   * request → 404 `conversation.request_not_found`; an option it does not offer → 400.
+   * a second → 409 `conversation.request_answered`; one the target closed → 409
+   * `conversation.request_closed`) and the target's `answer` owed. An unknown request → 404
+   * `conversation.request_not_found`; an option it does not offer → 400.
    */
   @Post(":id/external-requests/:requestId")
   @HttpCode(202)

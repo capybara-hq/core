@@ -529,6 +529,7 @@ export class CatalogScopeService {
     // other orgs' pending enable requests for it (the share gate hides it from them now)
     await reconcileEnableRequestsOf(this.db, { kind: "plugin", id: itemId }, actor);
     if (narrowed) await this.enqueue(itemId);
+    this.scopeWriter.refreshIsolatedOrgIntent();
   }
 
   /**
