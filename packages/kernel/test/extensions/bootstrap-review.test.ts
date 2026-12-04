@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
@@ -8,11 +9,18 @@ import type { KernelConfig } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { ExtensionBlobs } from "../../src/extensions/blobs.js";
 import {
   BootstrapReviewError,
   BootstrapReviewService,
 } from "../../src/extensions/bootstrap-review.js";
+import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
+import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { XactLock } from "../../src/infra/database/xact-lock.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { truncateTables } from "../helpers/db.js";
@@ -235,5 +243,124 @@ describe("bootstrap review and approve", () => {
     expect(banner).toMatchObject({ level: "warn" });
     expect(String((banner?.granted as string[] | undefined)?.[0])).toMatch(/^rv-alpha@1\.0\.0/);
     expect(gateLogs(logs)).toEqual([]);
+  });
+});
+
+describe("revocation, offline archives and config-declared extensions", () => {
+  it("makes a hash taken before a revocation stale; only a new CLI review reopens it", async () => {
+    const { k } = await boot();
+    const { service, inputs, review: r } = await review(k);
+    await asPlatform("test approves", () => service.approve(inputs, r.hash, "cli"));
+    const alpha = (await review(k)).review.entries.find((e) => e.name === "rv-alpha");
+    await asPlatform("test revokes", () =>
+      k.app
+        .get(ExtensionRevisionGrants)
+        .revoke({ plugin: "rv-alpha", version: "1.0.0", sha512: alpha?.sha512 as string }, null),
+    );
+    await expect(
+      asPlatform("test approves", () => service.approve(inputs, r.hash, "cli")),
+    ).rejects.toSatisfy((e) => e instanceof BootstrapReviewError && e.code === "stale");
+    const after = await review(k);
+    expect(after.review.entries.find((e) => e.name === "rv-alpha")?.status).toBe("revoked");
+    // a preseed of the new hash never revives it
+    const preseed = await asPlatform("test approves", () =>
+      service.approve(after.inputs, after.review.hash, "config"),
+    );
+    expect(preseed.granted).toEqual([]);
+    expect(preseed.skipped.map((x) => [x.name, x.reason])).toEqual([
+      ["rv-alpha", expect.stringMatching(/only `capybara bootstrap approve --review-hash`/)],
+    ]);
+    // the operator's review of the new hash does: a new generation
+    const cli = await asPlatform("test approves", () =>
+      service.approve(after.inputs, after.review.hash, "cli"),
+    );
+    expect(cli.granted).toEqual([{ name: "rv-alpha", version: "1.0.0", generation: 2 }]);
+  });
+
+  it("reads a pin from the offline directory, and refuses to approve an incomplete review", async () => {
+    const { k } = await boot();
+    const other = await bootstrapFixture([
+      {
+        bytes: await pluginTgz({ manifest: { name: "rv-gamma", version: "1.0.0" }, extension: {} }),
+        required: true,
+      },
+    ]);
+    try {
+      const service = k.app.get(BootstrapReviewService);
+      const offline = await asPlatform("test reviews", async () => {
+        const inputs = await service.collect({
+          manifest: other.manifest,
+          dir: other.dir,
+          network: false,
+          declared: false,
+        });
+        return { inputs, review: await service.review(inputs) };
+      });
+      expect(offline.review.entries.map((e) => [e.name, e.status])).toEqual([
+        ["rv-gamma", "approvable"],
+      ]);
+      const missing = await asPlatform("test reviews", async () => {
+        const inputs = await service.collect({
+          manifest: other.manifest,
+          network: false,
+          declared: false,
+        });
+        return { inputs, review: await service.review(inputs) };
+      });
+      expect(missing.review.complete).toBe(false);
+      expect(missing.review.hash).not.toBe(offline.review.hash);
+      expect((await service.gate(missing.review)).command).toBe("capybara bootstrap review");
+      await expect(
+        asPlatform("test approves", () =>
+          service.approve(missing.inputs, missing.review.hash, "cli"),
+        ),
+      ).rejects.toSatisfy((e) => e instanceof BootstrapReviewError && e.code === "incomplete");
+    } finally {
+      await other.cleanup();
+    }
+  });
+
+  it("reviews a config-declared archive by its sha512 and gates it like a required revision", async () => {
+    const { k } = await boot();
+    const tgz = await pluginTgz({
+      manifest: { name: "rv-declared", version: "2.0.0" },
+      extension: {},
+    });
+    const archive = join(extensionsDir, "rv-declared-2.0.0.tgz");
+    await writeFile(archive, tgz);
+    const real = k.app.get(KernelConfigService);
+    const service = new BootstrapReviewService(
+      k.app.get(KernelDb),
+      k.app.get(TransactionHost),
+      k.app.get(XactLock),
+      k.app.get(ExtensionRevisionGrants),
+      k.app.get(ExtensionRevisionApprovals),
+      k.app.get(ExtensionBlobs),
+      { get: () => ({ ...real.get(), extensions: [archive] }) } as unknown as KernelConfigService,
+      createLogger("error"),
+    );
+    const run = () =>
+      asPlatform("test reviews", async () => {
+        const inputs = await service.collect({ network: false, declared: true });
+        return { inputs, review: await service.review(inputs) };
+      });
+    const before = await run();
+    expect(before.review.entries).toMatchObject([
+      {
+        name: "rv-declared",
+        version: "2.0.0",
+        origin: "config",
+        scope: "all",
+        status: "approvable",
+        sha512: createHash("sha512").update(tgz).digest("hex"),
+      },
+    ]);
+    expect((await service.gate(before.review)).missingRequired).toContain("rv-declared@2.0.0");
+    await asPlatform("test approves", () =>
+      service.approve(before.inputs, before.review.hash, "cli"),
+    );
+    const after = await run();
+    expect(after.review.entries[0]?.status).toBe("granted");
+    expect((await service.gate(after.review)).missingRequired).not.toContain("rv-declared@2.0.0");
   });
 });

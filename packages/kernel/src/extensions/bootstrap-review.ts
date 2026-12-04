@@ -119,6 +119,11 @@ export interface BootstrapReviewEntry {
   reviewHash?: string;
   /** The live grant's generation, when granted. */
   generation?: number;
+  /**
+   * The newest grant when it is no longer live (revoked or retired): bound by the batch hash, so a
+   * hash taken before a revocation cannot reopen the revision without a new review.
+   */
+  terminal?: { generation: number; state: string };
   problem?: string;
 }
 
@@ -217,6 +222,7 @@ export function bootstrapBatchHash(
     | "scope"
     | "status"
     | "reviewHash"
+    | "terminal"
   >[],
 ): string {
   const body = canonicalJson({
@@ -238,6 +244,8 @@ export function bootstrapBatchHash(
             ? "unavailable"
             : "extension",
       reviewHash: e.reviewHash ?? null,
+      // a revoked or retired grant is part of what the operator reviews again
+      terminal: e.terminal ?? null,
     })),
   });
   return `bootstrap:v${BOOTSTRAP_REVIEW_CONTRACT}:${createHash("sha256").update(body).digest("hex")}`;
@@ -459,9 +467,18 @@ export class BootstrapReviewService {
     const live = await this.grants.live(revision);
     if (live)
       return { ...base, status: "granted", display, reviewHash, generation: live.generation };
-    const status: BootstrapEntryStatus = (await this.grants.get(revision))
-      ? "revoked"
-      : display.missingPurposes.length > 0
+    const newest = await this.grants.get(revision);
+    if (newest) {
+      return {
+        ...base,
+        status: "revoked",
+        display,
+        reviewHash,
+        terminal: { generation: newest.generation, state: newest.state },
+      };
+    }
+    const status: BootstrapEntryStatus =
+      display.missingPurposes.length > 0
         ? "missing_purposes"
         : !display.execution.confirmable
           ? "unconfirmable"
@@ -607,7 +624,8 @@ export class BootstrapReviewService {
     dir?: string | undefined;
     declared: boolean;
     resolveFrom?: string | undefined;
-  }): Promise<BootstrapStartGate | undefined> {
+  }): Promise<(BootstrapStartGate & { granted: number }) | undefined> {
+    let granted = 0;
     try {
       const inputs = await this.collect({ ...o, network: false });
       let review = await this.review(inputs);
@@ -617,6 +635,7 @@ export class BootstrapReviewService {
         const done = await asPlatform("apply the bootstrap review preseed", () =>
           this.approve(inputs, review.hash, "config"),
         );
+        granted += done.granted.length;
         this.log.info("bootstrap review: preseeded approval applied (operator config)", {
           hash: review.hash,
           granted: done.granted.map((g) => `${g.name}@${g.version}`),
@@ -628,6 +647,7 @@ export class BootstrapReviewService {
         const done = await asPlatform("auto-approve the bootstrap batch", () =>
           this.autoApprove(inputs),
         );
+        granted += done.granted.length;
         if (done.granted.length > 0) {
           this.log.warn(
             "extensionPermissions.autoApprove is ON: these revisions were granted without review, full access included; never enable this in production",
@@ -653,7 +673,7 @@ export class BootstrapReviewService {
           },
         );
       }
-      return gate;
+      return { ...gate, granted };
     } catch (err) {
       this.log.warn("bootstrap review: the shadow start gate could not be computed", { err });
       return undefined;

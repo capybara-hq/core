@@ -406,13 +406,19 @@ export class KernelLifecycle
     // The bootstrap review's start gate (shadow mode until plan task 1.5a): a matching
     // `bootstrap.approvedReviews` preseed and `autoApprove` grant the batch; a missing required
     // approval is logged with the batch hash and the command, and never refuses the start
-    await this.bootstrapReview.atStart({
+    const reviewed = await this.bootstrapReview.atStart({
       manifest: opts.bootstrap !== undefined && !mismatch ? await this.manifest() : undefined,
       dir: opts.bootstrap?.dir,
       declared: !opts[KERNEL_FIXTURE_TRUST],
       resolveFrom: opts.resolveFrom,
     });
     this.checkpoint();
+    if (reviewed !== undefined && reviewed.granted > 0) {
+      // Grants made now (a preseed, autoApprove) reach admission in this start: an extra-manifest
+      // pin's tier reads them (#1371)
+      await this.extensionLifecycle.reconcile("bootstrap-review");
+      this.checkpoint();
+    }
     // The extra manifest's defaults (the platform default theme), at every start whether or not
     // the step ran in it (compose's `init` usually ran it): its themes exist only once the second
     // pass imported them. A no-op once applied or once a super admin chose; never fails the start

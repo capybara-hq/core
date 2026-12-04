@@ -54,6 +54,14 @@ describe("bootstrap batch hash", () => {
     expect(bootstrapBatchHash("available", granted)).toBe(hash);
   });
 
+  it("changes when a revision's grant is revoked or retired", () => {
+    const revoked = [
+      { ...entry(), status: "revoked" as const, terminal: { generation: 1, state: "revoked" } },
+      batch[1] as BootstrapReviewEntry,
+    ];
+    expect(bootstrapBatchHash("available", revoked)).not.toBe(hash);
+  });
+
   it.each([
     ["the host profile", () => bootstrapBatchHash("not_configured", batch)],
     ["the order", () => bootstrapBatchHash("available", [...batch].reverse())],
@@ -195,17 +203,14 @@ describe("#1371: an extra-manifest sign-in pin under the common review", () => {
         state: "approved",
         ...over,
       }) as unknown as RevisionGrant;
-    const tier = (g: RevisionGrant | undefined, bytes = blobs) =>
-      installedExtensionTier(
-        desired,
-        async () => manifest,
-        bytes,
-        true,
-        async (rev) => {
+    const tier = (g: RevisionGrant | undefined, bytes = blobs, isolationConfigured = true) =>
+      installedExtensionTier(desired, async () => manifest, bytes, true, {
+        grants: async (rev) => {
           expect(rev).toEqual({ plugin: "fake-signin", version: "1.0.0", sha512 });
           return g;
         },
-      );
+        isolationConfigured: () => isolationConfigured,
+      });
 
     expect(await tier(undefined)).toBe("isolated");
     expect(await tier(grant({}))).toBe("isolated");
@@ -226,6 +231,11 @@ describe("#1371: an extra-manifest sign-in pin under the common review", () => {
         get: async () => new Uint8Array([1]),
       }),
     ).toBe("refused");
+    // full access forced only by a missing supervisor: trusted on such a host, but no longer
+    // once a supervisor is configured
+    const hostOnly = grant({ server: ["host.no-isolation"] });
+    expect(await tier(hostOnly, blobs, false)).toBe("trusted");
+    expect(await tier(hostOnly, blobs, true)).toBe("isolated");
     // without the grant lookup (another caller) nothing changes: isolated
     expect(await installedExtensionTier(desired, async () => manifest, blobs, true)).toBe(
       "isolated",
