@@ -36,6 +36,7 @@ import {
   missingExtraManifestMessage,
   syncExtraMarketplaces,
 } from "../extensions/bootstrap-extra.js";
+import { BootstrapReviewService } from "../extensions/bootstrap-review.js";
 import { ExtensionHost } from "../extensions/host.js";
 import { ExtensionInstalls } from "../extensions/installs.js";
 import {
@@ -161,6 +162,7 @@ export class KernelLifecycle
     @Inject(ReplicaStatusStore) private readonly replicaStatus: ReplicaStatusStore,
     @Inject(BootstrapService) private readonly bootstrap: BootstrapService,
     @Inject(BootstrapDefaultsService) private readonly bootstrapDefaults: BootstrapDefaultsService,
+    @Inject(BootstrapReviewService) private readonly bootstrapReview: BootstrapReviewService,
     @Inject(MarketplacesService) private readonly marketplaces: MarketplacesService,
     @Inject(PluginImport) private readonly pluginImport: PluginImport,
     @Inject(PlatformPluginUpdater) private readonly pluginUpdater: PlatformPluginUpdater,
@@ -401,6 +403,16 @@ export class KernelLifecycle
       await this.extensionLifecycle.reconcile("bootstrap");
       this.checkpoint();
     }
+    // The bootstrap review's start gate (shadow mode until plan task 1.5a): a matching
+    // `bootstrap.approvedReviews` preseed and `autoApprove` grant the batch; a missing required
+    // approval is logged with the batch hash and the command, and never refuses the start
+    await this.bootstrapReview.atStart({
+      manifest: opts.bootstrap !== undefined && !mismatch ? await this.manifest() : undefined,
+      dir: opts.bootstrap?.dir,
+      declared: !opts[KERNEL_FIXTURE_TRUST],
+      resolveFrom: opts.resolveFrom,
+    });
+    this.checkpoint();
     // The extra manifest's defaults (the platform default theme), at every start whether or not
     // the step ran in it (compose's `init` usually ran it): its themes exist only once the second
     // pass imported them. A no-op once applied or once a super admin chose; never fails the start

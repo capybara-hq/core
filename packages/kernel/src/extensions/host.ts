@@ -1661,13 +1661,16 @@ export class ExtensionHost {
     // revoked realm or grant) moves or refuses nothing; 1.3e's afterRevocation does that once
     // enforcing. Its bytes were verified at admission and a package sha256 never changes.
     const serving = this.servingTier(revision);
+    // An extra-manifest pin placed by its grant (#1371) likewise keeps its serving tier
+    const cause =
+      publisherProofMissing(revision)
+        ? "pin_only_grant"
+        : revision.source === "bootstrap"
+          ? "extra_pin_grant"
+          : undefined;
     if (
-      publisherProofMissing(revision) &&
-      keepsServingAdmission({
-        serving,
-        enforced: this.revisionLeases.enforced,
-        cause: "pin_only_grant",
-      })
+      cause !== undefined &&
+      keepsServingAdmission({ serving, enforced: this.revisionLeases.enforced, cause })
     ) {
       return Promise.resolve(serving as ExtensionTier);
     }

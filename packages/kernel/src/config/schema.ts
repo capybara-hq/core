@@ -112,6 +112,8 @@ function isValidMasterKey(value: string): boolean {
 
 /** Schemes an app redirect URI never uses: the consent page navigates to it. */
 const UNSAFE_REDIRECT_RE = /^\s*(?:javascript|data|vbscript|file):/i;
+/** A bootstrap batch review hash (`extensions/bootstrap-review.ts`): `bootstrap:v1:<sha256 hex>`. */
+export const BOOTSTRAP_REVIEW_HASH_RE = /^bootstrap:v1:[0-9a-f]{64}$/;
 
 /** `sandbox.limits.maxCommandSeconds` 的默认值。 */
 export const DEFAULT_MAX_COMMAND_SECONDS = 7200;
@@ -816,6 +818,20 @@ export const KernelConfigSchema = z.strictObject({
               "Path of a bootstrap-extra.v1 manifest, resolved against the working directory like bootstrap.dir, that is merged with the built-in bootstrap manifest (extra plugins and marketplaces for a distribution). Absent by default",
           }),
         ),
+      approvedReviews: z
+        .array(
+          z.string().regex(BOOTSTRAP_REVIEW_HASH_RE, {
+            message: "a bootstrap review hash looks like bootstrap:v1:<64 lowercase hex>",
+          }),
+        )
+        .max(64)
+        .default([])
+        .meta(
+          meta({
+            description:
+              "Bootstrap review hashes the operator approves in advance (printed by `capybara bootstrap review --print-review`, published in the release notes for the shipped pins). When the review of this deployment's bootstrap pins and config-declared extensions has one of these hashes, `capybara bootstrap approve` and the kernel start grant its revisions, audited as operator (config). A hash only becomes consent once it is recorded here; a stale hash grants nothing",
+          }),
+        ),
     })
     .prefault({} as never),
   catalog: z
@@ -1061,7 +1077,7 @@ export const KernelConfigSchema = z.strictObject({
         .meta(
           meta({
             description:
-              "Approve extension permissions automatically at startup (development and trials only). When false, an extension that is new or whose upgrade asks for more permissions is not loaded until an admin runs `capybara extensions approve <name>`",
+              "Approve extension permissions automatically at startup (development and trials only), including declared full access: each grant is audited with source auto and the start logs a banner naming the approved revisions and realms. Refused (the configuration does not load) in the official images and with NODE_ENV=production. When false, an extension that is new or whose upgrade asks for more permissions is not loaded until an admin approves it (`capybara extensions approve <name>`, `capybara bootstrap approve`)",
           }),
         ),
     })
