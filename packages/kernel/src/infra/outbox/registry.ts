@@ -168,6 +168,15 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
+  // `git/run-end.ts` GIT_FETCH_AUDIT_JOB: owed by a run's terminal transaction when the run counted
+  // git fetches (`RunFinish`), under `gitFetchAuditJobId`
+  "git-fetch-audit": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "Writes the run's git.fetch rows only when it has none yet, then drops its counters; a repeat finds rows or no counters",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: { attempts: 5, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
+  },
   "permission-approval-recheck": {
     queue: "cap-kernel-maintenance",
     idempotent:

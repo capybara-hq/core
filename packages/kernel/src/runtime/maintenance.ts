@@ -52,6 +52,8 @@ import {
   type HashOrgData,
 } from "../files/hash-job.js";
 import { FileLibraryJobsModule } from "../files/library-jobs.module.js";
+import { GitModule } from "../git/git.module.js";
+import { GIT_FETCH_AUDIT_JOB, type GitFetchAuditJobData, GitRunEnd } from "../git/run-end.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { configuredProcessor } from "../infra/queue/configured-processor.js";
@@ -133,7 +135,7 @@ export const MAINTENANCE_CONCURRENCY = 5;
  * `platform-icon-delete` →
  * {@link PlatformIconObjects}, `device-conversation-notice` → {@link ConversationNoticeDelivery},
  * `idle-compaction` → {@link IdleCompactionJob}, `device-loopback-refresh` → {@link LoopbackGrants}, `device-host-services-stop` →
- * {@link HostServiceAccess}). The name of a periodic job (a `@LockedCron` / `@LockedInterval` job,
+ * {@link HostServiceAccess}, `git-fetch-audit` → {@link GitRunEnd}). The name of a periodic job (a `@LockedCron` / `@LockedInterval` job,
  * such as `sandbox-suspend-idle`) runs that job's body once ({@link ScheduledRuns.runNow}), as the
  * maintenance handlers did when those jobs were schedulers on this queue: an operator's or a
  * test's one-off run, not a second schedule (decision R23 of the Nest kernel spec). Any other
@@ -185,6 +187,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     private readonly hostServices: Pick<HostServiceAccess, "deliverOwedStops">,
     @Inject(RetentionWorker) private readonly retention: Pick<RetentionWorker, "run">,
     @Inject(ErasureWorker) private readonly erasure: Pick<ErasureWorker, "run">,
+    @Inject(GitRunEnd) private readonly gitRunEnd: Pick<GitRunEnd, "writeFetchSummaries">,
   ) {
     super();
   }
@@ -411,6 +414,14 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         );
         return;
       }
+      // a finished run's `git.fetch` summaries, owed by its terminal transaction (git spec §9)
+      case GIT_FETCH_AUDIT_JOB: {
+        const { runId } = job.data as GitFetchAuditJobData;
+        await this.inOwnerScope(job, resolveRunOrg(this.db.db, runId), () =>
+          this.gitRunEnd.writeFetchSummaries(runId),
+        );
+        return;
+      }
       default:
         if (await this.scheduled.runNow(job.name)) return;
         // never completed unrun: in a rolling deploy an old worker meets a job a newer replica
@@ -464,6 +475,8 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     ConversationNoticesModule,
     // a switched-off extension's host services stop
     ExtensionDeviceAccessModule,
+    // a finished run's git fetch summaries
+    GitModule,
     QueueModule.registerQueue(MAINTENANCE_QUEUE_NAME),
   ],
   providers: [
