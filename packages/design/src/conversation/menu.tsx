@@ -39,6 +39,12 @@ export type ConvMenuItem = {
    * to two lines and takes it as its accessible description.
    */
   description?: string;
+  /**
+   * With a `description`: a button-styled label at the row's end naming what activating the row
+   * does ("Ask to turn on", a picker's unavailable row, §6.16.3); part of the item's accessible
+   * description. The row stays the one control.
+   */
+  trail?: string;
   /** An attention mark after the tag, as a `warn` Badge ("Open"). */
   badge?: string;
   /** The badge's tone: `fail` for a danger mark; default `warn`. */
@@ -384,7 +390,7 @@ function DescribedItem({
       disabled={e.disabled}
       onSelect={() => e.onSelect()}
       aria-labelledby={e.tag ? `${id}-label ${id}-tag` : `${id}-label`}
-      aria-describedby={`${id}-desc`}
+      aria-describedby={e.trail ? `${id}-desc ${id}-trail` : `${id}-desc`}
       {...(listbox
         ? { role: "option", "aria-selected": e.checked === true, "data-value": e.id }
         : e.checked !== undefined
@@ -408,6 +414,11 @@ function DescribedItem({
           {e.description}
         </span>
       </span>
+      {e.trail ? (
+        <span className="cb-cmenu-trail" data-part="menu-trail" id={`${id}-trail`}>
+          {e.trail}
+        </span>
+      ) : null}
       {e.checked && e.checkMark !== false ? <Icon name="check" size={16} /> : null}
     </RM.Item>
   );

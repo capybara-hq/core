@@ -121,6 +121,22 @@ export type PickerItem = {
   description?: string;
 };
 
+/**
+ * Something the person cannot choose but may ask about (§6.16.3 "Unavailable rows"): a model the
+ * org turned off that an org admin can turn on. Drawn after the choices, never choosable.
+ */
+export type PickerUnavailableItem = {
+  id: string;
+  label: string;
+  /**
+   * Why it cannot be chosen, under the label ("Off in this organization"; "Request sent to
+   * organization admins" once asked).
+   */
+  status: string;
+  /** The one thing the person can do about it ("Ask to turn on"); absent: the row only explains. */
+  action?: { label: string; onSelect(): void };
+};
+
 export type PickerProps = {
   /** What the picker chooses, its accessible name ("切换模型"). */
   label: string;
@@ -147,6 +163,17 @@ export type PickerProps = {
    * that closes the menu, a ghost button in the phone sheet.
    */
   action?: { label: string; icon?: IconName; onSelect(): void };
+  /**
+   * The unavailable rows after the choices (§6.16.3 "Unavailable rows"): in the menu a two-line
+   * item (name, status) ending in the action's button-styled label, which activating the row runs;
+   * without an action the row is disabled. In the phone sheet a row with a real button.
+   */
+  unavailable?: PickerUnavailableItem[];
+  /**
+   * Called as the menu (or the phone sheet holding it) opens: a picker whose list other people
+   * change reads it again.
+   */
+  onOpen?(): void;
   onPick(id: string): void;
   /** The reference set only: the menu drawn open in place. */
   referenceOpen?: boolean;
@@ -175,6 +202,8 @@ export function Picker({
   groups,
   note,
   action,
+  unavailable,
+  onOpen,
   onPick,
   referenceOpen,
   searchable,
@@ -254,6 +283,22 @@ export function Picker({
       });
     }
   }
+  const asks = unavailable ?? [];
+  if (asks.length > 0) {
+    // the line parts what can be chosen from what can only be asked for
+    if (entries.length > 0) entries.push({ kind: "separator" });
+    for (const u of asks) {
+      entries.push({
+        kind: "item",
+        id: `unavailable:${u.id}`,
+        label: u.label,
+        description: u.status,
+        ...(u.action
+          ? { trail: u.action.label, onSelect: u.action.onSelect }
+          : { disabled: true, onSelect: () => {} }),
+      });
+    }
+  }
   if (action)
     entries.push(
       // the line parts the action from the items; with no items the action stands alone
@@ -277,12 +322,15 @@ export function Picker({
       side="top"
       align={align}
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (o) onOpen?.();
+      }}
       {...(searchable
         ? {
             filter: {
-              // the action is an item too, but no model
-              threshold: LONG_PICKER_THRESHOLD + (action ? 1 : 0),
+              // the action and the unavailable rows are items too, but no choices
+              threshold: LONG_PICKER_THRESHOLD + (action ? 1 : 0) + asks.length,
               label: t("composer.models.search"),
               empty: t("composer.models.noMatch"),
             },

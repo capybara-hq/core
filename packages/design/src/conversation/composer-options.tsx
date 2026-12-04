@@ -18,7 +18,7 @@ import { SheetGroup, SheetRow } from "../overlays/sheet-parts";
 import { useOverlayHistory } from "../overlays/use-overlay-history";
 import { useDesignT } from "../provider";
 import { useMobileSizes } from "../shell/touch";
-import type { PickerProps } from "./composer";
+import type { PickerProps, PickerUnavailableItem } from "./composer";
 import {
   arrangePickerGroups,
   filterPickerGroups,
@@ -86,6 +86,8 @@ export function ComposerOptions({
   const setOpen = (o: boolean) => {
     setOpenState(o);
     if (!o) setPage("options");
+    // the sheet holds every picker: each one whose list others change reads it again
+    if (o && !open) for (const p of [device, permission, model, effort]) p?.onOpen?.();
   };
   // Back closes the open sheet first on a compact touch window (mobile app plan Decision 25).
   const history = useOverlayHistory(open, () => setOpen(false));
@@ -385,6 +387,7 @@ function OptionsGroup({
           ))}
         </div>
       )}
+      {picker.unavailable && !picker.locked ? <UnavailableRows items={picker.unavailable} /> : null}
       {picker.action && !picker.locked ? (
         <Button
           variant="ghost"
@@ -398,6 +401,50 @@ function OptionsGroup({
       ) : null}
       {picker.note && !picker.locked ? <p className="cb-options-note">{picker.note}</p> : null}
     </section>
+  );
+}
+
+/**
+ * A picker's unavailable rows in the sheet (§6.16.3 "Unavailable rows"): after the choices, each
+ * its name, its status and at most one real button (named by its label and the row's name), which
+ * keeps the sheet open: the row's status changes in place once the action is done.
+ */
+function UnavailableRows({ items }: { items: PickerUnavailableItem[] }): JSX.Element | null {
+  const id = useId();
+  if (items.length === 0) return null;
+  return (
+    <ul className="cb-options-unavailable" data-part="options-unavailable">
+      {items.map((it, i) => {
+        // by position: an item id may hold any character (a model's provider and name)
+        const rowId = `${id}-${i}`;
+        return (
+          <li
+            key={it.id}
+            className="cb-options-unavailable-row"
+            data-part="options-unavailable-row"
+          >
+            <span className="cb-options-body">
+              <span className="cb-options-text" id={`${rowId}-label`}>
+                {it.label}
+              </span>
+              <span className="cb-options-desc" data-part="options-desc" id={`${rowId}-status`}>
+                {it.status}
+              </span>
+            </span>
+            {it.action ? (
+              <Button
+                density="dense"
+                aria-label={`${it.action.label} · ${it.label}`}
+                aria-describedby={`${rowId}-status`}
+                onClick={it.action.onSelect}
+              >
+                {it.action.label}
+              </Button>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -536,6 +583,7 @@ function ModelPage({
           />
         </SheetGroup>
       ))}
+      {picker.unavailable ? <UnavailableRows items={picker.unavailable} /> : null}
       {/* always mounted, so a search that matches nothing is announced */}
       <div role="status" data-part="options-model-status">
         {empty ? <p className="cb-options-models-empty">{t("composer.models.noMatch")}</p> : null}
