@@ -155,7 +155,9 @@ describe("loadCliObjectStore", () => {
   it("uses a verified official install record once its permissions are approved", async () => {
     const s3 = await installedStore("store-inst");
     const pending = await loadCliObjectStore(await cliOf([], [], false, [s3]), log, syncDir);
-    expect(pending).toMatchObject({ reason: "store-inst awaits permission approval (missing_grant)" });
+    expect(pending).toMatchObject({
+      reason: "store-inst awaits permission approval (missing_grant)",
+    });
     const approved = await loadCliObjectStore(
       await cliOf([], ["store-inst"], false, [s3]),
       log,
