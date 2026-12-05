@@ -20,6 +20,7 @@ import { OUTBOX_RELAY_JOB } from "../../src/infra/outbox/outbox.relay.js";
 import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
+import { importReviewConfirmation } from "../helpers/catalog-review.js";
 import { accountsFor } from "../helpers/identity.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import {
@@ -97,7 +98,7 @@ async function importPlugin(name: string): Promise<string> {
   const c = await root({
     method: "POST",
     url: `/api/v1/admin/catalog/imports/${r.json().stagingId}/confirm`,
-    payload: { reviewHash: r.json().review.reviewHash },
+    payload: { ...importReviewConfirmation(r.json().review) },
   });
   expect(c.statusCode, c.body).toBe(201);
   return (c.json() as { item: { id: string } }).item.id;

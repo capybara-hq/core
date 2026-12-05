@@ -19,6 +19,7 @@ import type { FastifyReply } from "fastify";
 import { z } from "zod";
 import { type ClientBuildSummary, ClientBuilds } from "../client/client-builds.service.js";
 import { ApiError } from "../errors.js";
+import { PermissionApproveBody } from "../extensions/permissions.schemas.js";
 import { PluginGuides, type RenderedSetupGuide } from "../extensions/plugin-guides.js";
 import { PluginIcons } from "../extensions/plugin-icons.js";
 import {
@@ -34,6 +35,7 @@ import {
   AdminCatalogGuideQuery,
   CatalogImportUpdateBody,
   CatalogItemsQuery,
+  CatalogStagedReviewQuery,
   CatalogUpdateBody,
   CatalogUpdatePreviewBody,
   CatalogDisabledBody as DisabledBody,
@@ -81,15 +83,20 @@ const ConfirmBody = z
   })
   .strict();
 
-const ConfirmPermissionsBody = z.object({ permissionsHash: Hash }).strict();
-
-import { refuseTokenAcknowledgement } from "../extensions/ack-token.js";
+import {
+  refuseTokenAcknowledgement,
+  refuseTokenGrantConfirmation,
+} from "../extensions/ack-token.js";
 
 const actorOpts = (actor: ReturnType<typeof requireUser>): ActorOpts => {
   const tokenId = patTokenId(actor);
   return tokenId !== undefined ? { actorTokenId: tokenId } : {};
 };
 
+class CatalogStagedReviewQueryDto extends createZodDto(
+  CatalogStagedReviewQuery,
+  "CatalogStagedReviewQuery",
+) {}
 class CatalogImportConfirmBody extends createZodDto(ConfirmBody, "CatalogImportConfirmBody") {}
 class CatalogGitImportBody extends createZodDto(GitBody, "CatalogGitImportBody") {}
 class AdminCatalogGuideQueryDto extends createZodDto(
@@ -101,7 +108,7 @@ class CatalogNpmImportBody extends createZodDto(NpmBody, "CatalogNpmImportBody")
 class CatalogScopePreviewBody extends createZodDto(ScopePreviewBody, "CatalogScopePreviewBody") {}
 class CatalogScopeBody extends createZodDto(ScopeBody, "CatalogScopeBody") {}
 class CatalogConfirmPermissionsBody extends createZodDto(
-  ConfirmPermissionsBody,
+  PermissionApproveBody,
   "CatalogConfirmPermissionsBody",
 ) {}
 class CatalogShownBody extends createZodDto(ShownBody, "CatalogShownBody") {}
@@ -240,12 +247,18 @@ export class AdminCatalogController {
    * `plugin.staging_not_found`.
    */
   @Get("imports/:stagingId")
-  staged(@Param("stagingId") stagingId: string): Promise<{
+  staged(
+    @Param("stagingId") stagingId: string,
+    @ZQuery(CatalogStagedReviewQueryDto) query: z.infer<typeof CatalogStagedReviewQuery>,
+  ): Promise<{
     stagingId: string;
     review: PluginReview;
     permissionsMismatch?: PermissionsMismatch;
   }> {
-    return this.pluginImport.staged(stagingId);
+    return this.pluginImport.staged(stagingId, undefined, {
+      ...(query.scope !== undefined && { scope: query.scope }),
+      ...(query.orgs !== undefined && { orgs: query.orgs }),
+    });
   }
 
   /**
@@ -258,7 +271,8 @@ export class AdminCatalogController {
    * by sha256). An unknown field (the removed `deployExtension`) -> 400 `validation_failed`. A foreseeable failure (a downgrade to a version with
    * unrun migrations) is a 409 `extension.downgrade_unsupported` before anything is written.
    * Staging missing or expired -> 404 `plugin.staging_not_found`; `reviewHash` differs or the
-   * extension on the deployment changed -> 409 `plugin.review_stale`. The removed `pinnedSuggestions`
+   * extension on the deployment changed -> 409 `plugin.review_stale`. Missing required or invalid
+   * full-access acknowledgement -> 409 `plugin.full_access_ack_invalid`. The removed `pinnedSuggestions`
    * is an unknown field (400 `validation_failed`).
    */
   @Post("imports/:stagingId/confirm")
@@ -269,7 +283,7 @@ export class AdminCatalogController {
     @ZBody(CatalogImportConfirmBody) body: z.infer<typeof ConfirmBody>,
   ): Promise<PluginConfirmResult> {
     const actor = requireUser(principal);
-    refuseTokenAcknowledgement(patTokenId(actor), body.fullAccessAcknowledgement);
+    refuseTokenGrantConfirmation(patTokenId(actor), body.fullAccessAcknowledgement);
     return this.scope.confirmImport(
       actor.account.id,
       stagingId,
@@ -301,7 +315,8 @@ export class AdminCatalogController {
    * Imports the staged version and updates the platform plugin to it, confirmed with the import
    * review's `reviewHash` and the update preview's `diffHash` (201 `{ item, update }`). Stale review
    * -> 409 `plugin.review_stale`, stale preview -> 409 `plugin.upgrade_stale`, another update
-   * running -> 409 `plugin.install_in_progress`: nothing written. The update failing after the
+   * running -> 409 `plugin.install_in_progress`, missing required or invalid full-access
+   * acknowledgement -> 409 `plugin.full_access_ack_invalid`: nothing written. If the update fails after the
    * import -> 409 `plugin.imported_not_updated` (the version stays in the catalog, the platform on
    * its version, the extension's approval put back; details name the cause).
    */
@@ -313,7 +328,7 @@ export class AdminCatalogController {
     @ZBody(CatalogImportUpdateBodyDto) body: z.infer<typeof CatalogImportUpdateBody>,
   ): Promise<PlatformImportUpdateResult> {
     const actor = requireUser(principal);
-    refuseTokenAcknowledgement(patTokenId(actor), body.fullAccessAcknowledgement);
+    refuseTokenGrantConfirmation(patTokenId(actor), body.fullAccessAcknowledgement);
     return this.importUpdate.confirm(actor.account.id, stagingId, body, actorOpts(actor));
   }
 
@@ -510,26 +525,23 @@ export class AdminCatalogController {
     );
   }
 
-  /**
-   * Confirms the item's extension permissions (the admin's 待确认; body `{ permissionsHash }` from
-   * the item view): approves the current permission set (snapshot source `web`) and installs and
-   * enables an extension that was never deployed. A changed set -> 409 `extension.approval_stale`;
-   * nothing to confirm returns 409 `extension.not_pending`. Returns the updated item.
-   */
+  /** Reviews the pending extension revision even when its catalog package is not installed. */
+  @Get("items/:id/permission-review")
+  permissionReview(@Param("id") id: string) {
+    return this.scope.permissionReview(id);
+  }
+
+  /** Confirms the reviewed revision with a super admin session before installing or enabling it. */
   @Post("items/:id/confirm")
   @HttpCode(200)
   confirmPermissions(
     @CurrentPrincipal() principal: Principal,
     @Param("id") id: string,
-    @ZBody(CatalogConfirmPermissionsBody) body: z.infer<typeof ConfirmPermissionsBody>,
+    @ZBody(CatalogConfirmPermissionsBody) body: z.infer<typeof PermissionApproveBody>,
   ): Promise<CatalogItemView> {
     const actor = requireUser(principal);
-    return this.scope.confirmPermissions(
-      actor.account.id,
-      id,
-      body.permissionsHash,
-      actorOpts(actor),
-    );
+    refuseTokenGrantConfirmation(patTokenId(actor), body.fullAccessAcknowledgement);
+    return this.scope.confirmPermissions(actor.account.id, id, body);
   }
 
   /**
@@ -573,7 +585,8 @@ export class AdminCatalogController {
    * Audits `plugin.platform_updated`. The preview and update require an applied org version.
    * With `fullAccessAcknowledgement` (the preview's `extension.review`: its `hash` and exactly its
    * `acknowledge`) the update also approves the target revision in its transaction (result
-   * `grant`); a wrong one -> 409 `plugin.full_access_ack_invalid` before anything is written.
+   * `grant`). A missing required or invalid acknowledgement returns 409
+   * `plugin.full_access_ack_invalid` before anything is written.
    */
   @Put("items/:id/update")
   update(

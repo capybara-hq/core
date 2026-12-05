@@ -10,6 +10,7 @@ import { ExtensionHost } from "../../src/extensions/host.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { StorageService } from "../../src/storage/storage.service.js";
+import { importReviewConfirmation, updateReviewConfirmation } from "../helpers/catalog-review.js";
 import { drainOutbox } from "../helpers/outbox.js";
 import { lifePkg, pluginTgz } from "../helpers/plugin-packages.js";
 import { createOrg, enableConnectorExtensions, type Req, waitFor } from "../helpers/runs.js";
@@ -154,8 +155,8 @@ const stagingExists = async (stagingId: string) =>
     .where("id", "=", stagingId)
     .executeTakeFirst()) !== undefined;
 
-/** Prepares the import of `bytes`: `{ stagingId, reviewHash }`. */
-async function stage(bytes: Uint8Array): Promise<{ stagingId: string; reviewHash: string }> {
+/** Prepares the import of `bytes` and builds its confirmation body. */
+async function stage(bytes: Uint8Array) {
   const r = await env.root({
     method: "POST",
     url: "/api/v1/admin/catalog/import/file",
@@ -163,7 +164,8 @@ async function stage(bytes: Uint8Array): Promise<{ stagingId: string; reviewHash
     payload: Buffer.from(bytes),
   });
   expect(r.statusCode, r.body).toBe(200);
-  return { stagingId: r.json().stagingId, reviewHash: r.json().review.reviewHash };
+  const { stagingId, review } = r.json() as { stagingId: string; review: { reviewHash: string } };
+  return { stagingId, confirmation: importReviewConfirmation(review) };
 }
 
 const previewReq = (stagingId: string, req = env.root) =>
@@ -265,7 +267,7 @@ async function uploaded(req: Req, orgId: string, bytes: Uint8Array): Promise<str
   const c = await req({
     method: "POST",
     url: `${base}/${prepared.stagingId}/confirm`,
-    payload: { reviewHash: prepared.review.reviewHash },
+    payload: { ...importReviewConfirmation(prepared.review) },
   });
   expect(c.statusCode, c.body).toBe(201);
   expect((c.json() as { outcome: string }).outcome).toBe("installed");
@@ -435,7 +437,7 @@ describe("platform import and update (one wizard)", () => {
     expect(await extensionRow("iu-ok")).toMatchObject({ version: "1.0.0" });
     expect(await itemRow(item)).toMatchObject({ platform_synced_version: "1.0.0" });
 
-    const r = await confirm(st.stagingId, { reviewHash: st.reviewHash, diffHash: p.diffHash });
+    const r = await confirm(st.stagingId, { ...st.confirmation, diffHash: p.diffHash });
     expect(r.statusCode, r.body).toBe(201);
     expect(r.json().update).toMatchObject({ version: "2.0.0" });
     expect(r.json().item).toMatchObject({ id: item, latestVersion: "2.0.0" });
@@ -452,7 +454,7 @@ describe("platform import and update (one wizard)", () => {
     const st = await stage(await lifePkg({ name: "iu-stale", version: "2.0.0" }));
     const p = await previewOk(st.stagingId);
     const staleDiff = await confirm(st.stagingId, {
-      reviewHash: st.reviewHash,
+      ...st.confirmation,
       diffHash: "0".repeat(64),
     });
     expect(staleDiff.statusCode, staleDiff.body).toBe(409);
@@ -467,7 +469,7 @@ describe("platform import and update (one wizard)", () => {
     expect(await extensionRow("iu-stale")).toMatchObject({ version: "1.0.0" });
     expect(await stagingExists(st.stagingId)).toBe(true);
     // the same staging still confirms
-    const ok = await confirm(st.stagingId, { reviewHash: st.reviewHash, diffHash: p.diffHash });
+    const ok = await confirm(st.stagingId, { ...st.confirmation, diffHash: p.diffHash });
     expect(ok.statusCode, ok.body).toBe(201);
   });
 
@@ -480,7 +482,7 @@ describe("platform import and update (one wizard)", () => {
     vi.spyOn(PlatformComponents.prototype, "applySyncIn").mockRejectedValueOnce(
       new Error("injected sync failure"),
     );
-    const r = await confirm(st.stagingId, { reviewHash: st.reviewHash, diffHash: p.diffHash });
+    const r = await confirm(st.stagingId, { ...st.confirmation, diffHash: p.diffHash });
     expect(r.statusCode, r.body).toBe(409);
     expect(r.json().error.code).toBe("plugin.imported_not_updated");
     expect(r.json().error.details[0]).toMatchObject({
@@ -505,7 +507,7 @@ describe("platform import and update (one wizard)", () => {
     const done = await env.root({
       method: "PUT",
       url: `/api/v1/admin/catalog/items/${item}/update`,
-      payload: { version: "2.0.0", diffHash: again.json().diffHash },
+      payload: { version: "2.0.0", ...updateReviewConfirmation(again.json()) },
     });
     expect(done.statusCode, done.body).toBe(200);
     expect(await itemRow(item)).toMatchObject({ platform_synced_version: "2.0.0" });
@@ -524,7 +526,7 @@ describe("platform import and update (one wizard)", () => {
       code: "plugin.upgrade_target_invalid",
       details: [{ reason: "not_installed" }],
     });
-    const c = await confirm(st.stagingId, { reviewHash: st.reviewHash, diffHash: "x" });
+    const c = await confirm(st.stagingId, { ...st.confirmation, diffHash: "x" });
     expect(c.statusCode, c.body).toBe(409);
     expect(await stagingExists(st.stagingId)).toBe(true);
     const boss = await previewReq(st.stagingId, env.boss);
@@ -655,7 +657,7 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
     const c = await env.root({
       method: "POST",
       url: `/api/v1/admin/catalog/imports/${p.json().stagingId}/confirm`,
-      payload: { reviewHash: p.json().review.reviewHash, scope: "all" },
+      payload: { ...importReviewConfirmation(p.json().review), scope: "all" },
     });
     expect(c.statusCode, c.body).toBe(201);
     const itemId = (c.json() as { item: { id: string } }).item.id;
@@ -683,10 +685,15 @@ describe("plugin scope syncs are owed (transactional outbox §8.1)", () => {
       ),
     });
     expect(p.statusCode, p.body).toBe(200);
+    const scoped = await env.root({
+      method: "GET",
+      url: `/api/v1/admin/catalog/imports/${p.json().stagingId}?scope=all`,
+    });
+    expect(scoped.statusCode, scoped.body).toBe(200);
     const c = await env.root({
       method: "POST",
       url: `/api/v1/admin/catalog/imports/${p.json().stagingId}/confirm`,
-      payload: { reviewHash: p.json().review.reviewHash, scope: "all" },
+      payload: { ...importReviewConfirmation(scoped.json().review), scope: "all" },
     });
     expect(c.statusCode, c.body).toBe(201);
     expect((c.json() as { deploy: { result: string } }).deploy.result).toBe("enabled");

@@ -43,6 +43,7 @@ import { truncateTables } from "../helpers/db.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
+import { approveBody } from "../helpers/permissions.js";
 import { bootstrapFixture, lifePkg, packFake, pluginTgz } from "../helpers/plugin-packages.js";
 import {
   buildKernel,
@@ -287,12 +288,15 @@ describe("a fresh deployment", () => {
       ),
     ).toEqual([]);
     // nothing to confirm: the bootstrap step's snapshot stands, with its audit as the trail
-    const ext = await admin({ method: "GET", url: "/api/v1/admin/extensions/alpha" });
+    const ext = await admin({
+      method: "GET",
+      url: `/api/v1/admin/catalog/items/${alpha?.id}/permission-review`,
+    });
     expect(ext.statusCode, ext.body).toBe(200);
     const again = await admin({
       method: "POST",
       url: `/api/v1/admin/catalog/items/${alpha?.id}/confirm`,
-      payload: { permissionsHash: ext.json().reviewHash },
+      payload: approveBody(ext.json()),
     });
     expect(again.statusCode, again.body).toBe(409);
     expect(again.json().error.code).toBe("extension.not_pending");
@@ -586,10 +590,16 @@ describe("a builtin plugin moved off its pin (core#1226)", () => {
     const alpha = (await catalogItems(admin)).find((i) => i.name === "alpha");
     expect(alpha).toMatchObject({ builtin: true, pending: true });
     expect(alpha?.permissionsHash).toEqual(expect.any(String));
+    const reviewed = await admin({
+      method: "GET",
+      url: `/api/v1/admin/catalog/items/${alpha?.id}/permission-review`,
+    });
+    expect(reviewed.statusCode, reviewed.body).toBe(200);
+    expect(reviewed.json().revision.version).toBe("1.2.0");
     const ok = await admin({
       method: "POST",
       url: `/api/v1/admin/catalog/items/${alpha?.id}/confirm`,
-      payload: { permissionsHash: alpha?.permissionsHash },
+      payload: approveBody(reviewed.json()),
     });
     expect(ok.statusCode, ok.body).toBe(200);
     expect(ok.json()).toMatchObject({ pending: false, builtin: true });
@@ -1862,8 +1872,8 @@ describe("config-declared names and the lock", () => {
           await new Promise((r) => setTimeout(r, 6_000));
           return k.app.get(PluginImport).prepare(...a);
         },
-        confirm: (...a: Parameters<PluginImport["confirm"]>) =>
-          k.app.get(PluginImport).confirm(...a),
+        confirmBootstrap: (...a: Parameters<PluginImport["confirmBootstrap"]>) =>
+          k.app.get(PluginImport).confirmBootstrap(...a),
         prepareGit: (...a: Parameters<PluginImport["prepareGit"]>) =>
           k.app.get(PluginImport).prepareGit(...a),
       };
@@ -1902,8 +1912,8 @@ describe("config-declared names and the lock", () => {
           await new Promise((r) => setTimeout(r, 1_500));
           return k.app.get(PluginImport).prepare(...a);
         },
-        confirm: (...a: Parameters<PluginImport["confirm"]>) =>
-          k.app.get(PluginImport).confirm(...a),
+        confirmBootstrap: (...a: Parameters<PluginImport["confirmBootstrap"]>) =>
+          k.app.get(PluginImport).confirmBootstrap(...a),
         prepareGit: (...a: Parameters<PluginImport["prepareGit"]>) =>
           k.app.get(PluginImport).prepareGit(...a),
       };

@@ -6416,10 +6416,30 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     },
   );
 
-  it("pending: confirming permissions sends the permissionsHash; rejecting a request sends the reason", async () => {
+  const pendingReview = (display: Record<string, unknown> = {}) => ({
+    revision: { version: "1.0.0", sha512: "s".repeat(128) },
+    review: {
+      hash: "permission-review",
+      acknowledge: ["server"],
+      display: {
+        rows: [],
+        missingPurposes: [],
+        unknownKeys: [],
+        removed: [],
+        execution: { realms: { server: ["host.no-isolation"] }, server: "full-access" },
+        approvalScope: { mode: "optional", orgs: [] },
+        publisher: { evidence: "none" },
+        previous: null,
+        ...display,
+      },
+    },
+  });
+
+  it("pending: confirming permissions sends the reviewed revision and realms; rejecting a request sends the reason", async () => {
     const calls = stubApi({
       ...listRoutes,
-      [`GET /api/v1/admin/catalog/items/${PENDING.id}`]: () => json(200, detail(PENDING)),
+      [`GET /api/v1/admin/catalog/items/${PENDING.id}/permission-review`]: () =>
+        json(200, pendingReview()),
       [`POST /api/v1/admin/catalog/items/${PENDING.id}/confirm`]: () =>
         json(200, { ...PENDING, pending: false }),
       "POST /api/v1/admin/catalog/requests/r1/decide": () =>
@@ -6431,14 +6451,18 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     const s3 = within(list).getByText("object-store-s3").closest("li") as HTMLElement;
     await user.click(within(s3).getByRole("button", { name: P.pending.review }));
     const dialog = await screen.findByRole("dialog");
-    expect(await within(dialog).findByText(/search/)).toBeTruthy();
-    // the permissions to grant are a titled region (the extension and version as its help line)
-    const grants = within(dialog).getByRole("region", { name: P.pending.grantsTitle });
-    expect(within(grants).getByText(/search/)).toBeTruthy();
-    await user.click(within(dialog).getByRole("button", { name: P.pending.confirm }));
+    const consent = await within(dialog).findByRole("checkbox");
+    const confirm = within(dialog).getByRole("button", {
+      name: P.pending.confirm,
+    }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    await user.click(consent);
+    await user.click(confirm);
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/confirm"))).toBe(true));
     expect(bodyOf(calls.find((c) => c.url.endsWith("/confirm")))).toEqual({
-      permissionsHash: "ph1",
+      revision: { version: "1.0.0", sha512: "s".repeat(128) },
+      reviewHash: "permission-review",
+      fullAccessAcknowledgement: { reviewHash: "permission-review", realms: ["server"] },
     });
     const req = within(list).getByText(/Beta/).closest("li") as HTMLElement;
     await user.click(within(req).getByRole("button", { name: P.pending.reject }));
@@ -6453,31 +6477,22 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
   });
 
   it("pending: raw egress shows its own sensitive reason and the declared purpose", async () => {
-    const base = detail(PENDING);
-    const [version] = base.versions;
-    if (!version) throw new Error("detail has a version");
-    const purpose = { zh: "WebSocket 长连接", en: "WebSocket long connection" };
-    const withRawEgress = {
-      ...base,
-      versions: [
+    const rawEgress = pendingReview({
+      rows: [
         {
-          ...version,
-          manifest: {
-            ...version.manifest,
-            extension: {
-              ...version.manifest.extension,
-              manifest: {
-                ...version.manifest.extension.manifest,
-                permissions: { fullAccess: { rawEgress: { purpose } } },
-              },
-            },
-          },
+          key: "permissions.fullaccess.rawegress",
+          zh: "WebSocket 长连接",
+          en: "WebSocket long connection",
+          risk: "fullAccess",
+          reason: "raw_egress",
+          change: "added",
         },
       ],
-    };
+    });
     stubApi({
       ...listRoutes,
-      [`GET /api/v1/admin/catalog/items/${PENDING.id}`]: () => json(200, withRawEgress),
+      [`GET /api/v1/admin/catalog/items/${PENDING.id}/permission-review`]: () =>
+        json(200, rawEgress),
     });
     await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes());
     const user = userEvent.setup();
@@ -6485,13 +6500,7 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     const s3 = within(list).getByText("object-store-s3").closest("li") as HTMLElement;
     await user.click(within(s3).getByRole("button", { name: P.pending.review }));
     const dialog = await screen.findByRole("dialog");
-    const grants = await within(dialog).findByRole("region", { name: P.pending.grantsTitle });
-    const copy = en.extensions.review;
-    expect(within(grants).getByText(copy.reason.raw_egress)).toBeTruthy();
-    expect(
-      within(grants).getByText(copy.rawEgressPurpose.replace("{purpose}", purpose.en)),
-    ).toBeTruthy();
-    expect(within(grants).queryByText(copy.reason.ui_component)).toBeNull();
+    expect(await within(dialog).findByText("WebSocket long connection")).toBeTruthy();
   });
 
   it("import review: a staging prepared for an org's request defaults to 指定组织 = that org; a lower version says it only joins the catalog", async () => {

@@ -418,6 +418,8 @@ export class CatalogAdminOperations implements OnModuleInit {
         example: { stagingId: "3f1c2a9e-5b7d-4e21-9c0a-1d2e3f4a5b6c" },
         authz: { superAdmin: true },
         mirrors: ["GET /api/v1/admin/catalog/imports/:stagingId"],
+        // The person chooses and reviews a custom scope in the import wizard.
+        omits: ["scope", "orgs"],
         confirm: "read",
         errors: [
           {

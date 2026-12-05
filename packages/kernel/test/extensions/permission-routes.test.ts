@@ -274,7 +274,7 @@ describe("private endpoints in the catalog import review (#1536)", () => {
       stagingId: string;
       review: {
         reviewHash: string;
-        extension: { revision: { hash: string }; privateEndpoints: unknown };
+        extension: { revision: { hash: string; acknowledge: string[] }; privateEndpoints: unknown };
       };
     };
     // the alias is not configured for this plugin: declared, no origin
@@ -318,7 +318,13 @@ describe("private endpoints in the catalog import review (#1536)", () => {
       const confirmed = await admin({
         method: "POST",
         url: `/api/v1/admin/catalog/imports/${stagingId}/confirm`,
-        payload: { reviewHash: review.reviewHash },
+        payload: {
+          reviewHash: review.reviewHash,
+          fullAccessAcknowledgement: {
+            reviewHash: review.extension.revision.hash,
+            realms: review.extension.revision.acknowledge,
+          },
+        },
       });
       expect(confirmed.statusCode, confirmed.body).toBe(201);
     } finally {
@@ -351,7 +357,7 @@ describe("review and approve", () => {
     });
   });
 
-  it("refuses an acknowledgement of a blocked review, writing nothing; a plain approval keeps the legacy snapshot (#1512)", async () => {
+  it("refuses an acknowledgement of a blocked review, writing nothing (#1512)", async () => {
     const { sha512: digest } = await installed("pr-blocked", "1.0.0", true);
     const view = await getReview("pr-blocked");
     expect(view.review.blocked).toContain("missing purposes");
@@ -377,10 +383,6 @@ describe("review and approve", () => {
         .where("plugin", "=", "pr-blocked")
         .execute(),
     ).toEqual([]);
-    // without an acknowledgement: the legacy snapshot (shadow mode), the grant skipped
-    const plain = await approve({});
-    expect(plain.statusCode, plain.body).toBe(200);
-    expect(plain.json()).toMatchObject({ grant: { status: "skipped" } });
   });
 
   it("refuses another revision, another review and a wrong acknowledgement, writing nothing", async () => {
@@ -413,7 +415,7 @@ describe("review and approve", () => {
     ).toEqual([]);
   });
 
-  it("records the grant and the legacy snapshot; without the acknowledgement only the snapshot", async () => {
+  it("refuses a missing acknowledgement without writing a grant or legacy snapshot", async () => {
     await installed("pr-approve");
     const view = await getReview("pr-approve");
     const { fullAccessAcknowledgement: _, ...withoutAck } = approveBody(view);
@@ -422,17 +424,15 @@ describe("review and approve", () => {
       url: approveUrl("pr-approve"),
       payload: withoutAck,
     });
-    expect(first.statusCode, first.body).toBe(200);
-    expect(first.json()).toMatchObject({
-      grant: { status: "skipped", reason: expect.stringContaining("acknowledged review") },
-    });
+    expect(first.statusCode, first.body).toBe(409);
+    expect(first.json()).toMatchObject({ error: { code: "plugin.full_access_ack_invalid" } });
     expect(
       await db
         .selectFrom("extension_permission_snapshots")
         .select("plugin")
         .where("plugin", "=", "pr-approve")
         .execute(),
-    ).toHaveLength(1);
+    ).toEqual([]);
     const second = await admin({
       method: "POST",
       url: approveUrl("pr-approve"),
@@ -747,7 +747,13 @@ describe("catalog: the org disclosure and the scope edit", () => {
       payload: Buffer.from(await tgz("pr-catalog")),
     });
     expect(prepared.statusCode, prepared.body).toBe(200);
-    const { stagingId, review } = prepared.json();
+    const { stagingId } = prepared.json();
+    const scoped = await admin({
+      method: "GET",
+      url: `/api/v1/admin/catalog/imports/${stagingId}?scope=named&orgs=${orgA}`,
+    });
+    expect(scoped.statusCode, scoped.body).toBe(200);
+    const { review } = scoped.json();
     const confirmed = await admin({
       method: "POST",
       url: `/api/v1/admin/catalog/imports/${stagingId}/confirm`,

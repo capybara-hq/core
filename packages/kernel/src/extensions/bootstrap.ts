@@ -225,13 +225,13 @@ export const BOOTSTRAP_LOCK_TTL = Symbol("BOOTSTRAP_LOCK_TTL");
 const LOCK_RETRY_MS = 500;
 
 /** What a run imports a declarative entry or an entry's catalog version with. */
-export type BootstrapImports = Pick<PluginImport, "prepare" | "prepareGit" | "confirm">;
+export type BootstrapImports = Pick<PluginImport, "prepare" | "prepareGit" | "confirmBootstrap">;
 
 /**
  * What a run moves the platform to a raised pin with, with or without an extension (the
  * platform plugin update, acting as the kernel).
  */
-export type BootstrapUpdater = Pick<PlatformPluginUpdater, "preview" | "update">;
+export type BootstrapUpdater = Pick<PlatformPluginUpdater, "preview" | "updateBootstrap">;
 
 /** A git entry's import: its files (unpacked from the verified pack) and where they came from. */
 interface GitEntryImport {
@@ -848,7 +848,7 @@ export class BootstrapService {
     for (let attempt = 1; ; attempt++) {
       const preview = await updater.preview(itemId, version);
       try {
-        await updater.update(null, itemId, { version, diffHash: preview.diffHash });
+        await updater.updateBootstrap(itemId, { version, diffHash: preview.diffHash });
         return;
       } catch (err) {
         if (attempt >= 3 || !(err instanceof ApiError) || err.code !== "plugin.upgrade_stale") {
@@ -1037,7 +1037,7 @@ export class BootstrapService {
         git !== undefined
           ? await this.prepareGitEntry(e, git, source, imports)
           : await imports.prepare(null, bytes, source);
-      await imports.confirm(null, stagingId, {
+      await imports.confirmBootstrap(stagingId, {
         reviewHash: review.reviewHash,
         scope: e.scope ?? "optional",
         ...(updateFollows && { updateFollows: true }),
@@ -1075,7 +1075,7 @@ export class BootstrapService {
       }
       throw err;
     }
-    const r = await imports.confirm(null, staged.stagingId, {
+    const r = await imports.confirmBootstrap(staged.stagingId, {
       reviewHash: staged.review.reviewHash,
       enable,
       scope: e.scope ?? "optional",

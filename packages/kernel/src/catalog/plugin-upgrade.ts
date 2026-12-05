@@ -11,6 +11,7 @@ import type { KernelSchemaDb, SkillManifest } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { ExtensionAdminOps } from "../extensions/admin-ops.js";
 import { ExtensionBlobs } from "../extensions/blobs.js";
+import { PluginInstallLock } from "../extensions/locks.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../extensions/package.js";
 import type { PermissionSet } from "../extensions/permission-set.js";
 import { blockingKeys, diffPermissions } from "../extensions/permission-set.js";
@@ -20,6 +21,7 @@ import { ExtensionPermissions, type PreparedApproval } from "../extensions/permi
 import { PluginGuides, type TemplateGuideChange } from "../extensions/plugin-guides.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import {
+  assertReviewConfirmable,
   checkAcknowledgement,
   type FullAccessAcknowledgement,
   type RevisionReview,
@@ -336,6 +338,8 @@ interface Pre {
   publisherProof?: OfficialPublisherProof;
   /** The target revision's approval, written at the end of the transaction (#1512). */
   approval?: PreparedApproval;
+  /** Rechecks a target that required no acknowledgement before the extension moved. */
+  recheckConsent?: () => Promise<void>;
 }
 
 /** A connector the update creates from a template it turns on in an org. */
@@ -474,6 +478,7 @@ export class PlatformPluginUpdater {
     @Inject(KernelEvents) private readonly events: KernelEvents,
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
     @Inject(CatalogItemLock) private readonly itemLock: CatalogItemLock,
+    @Inject(PluginInstallLock) private readonly installLock: PluginInstallLock,
     @Inject(OrgLock) private readonly orgLock: OrgLock,
     @Inject(LockService) private readonly locks: LockService,
     @Inject(StorageService) private readonly storage: StorageService,
@@ -497,7 +502,11 @@ export class PlatformPluginUpdater {
     @Inject(ExtensionPermissions)
     private readonly permissions: Pick<
       ExtensionPermissions,
-      "reviewTarget" | "prepareApproval" | "approvePrepared" | "notifyApproved"
+      | "reviewTarget"
+      | "prepareTargetReview"
+      | "prepareApproval"
+      | "approvePrepared"
+      | "notifyApproved"
     >,
   ) {}
 
@@ -790,13 +799,11 @@ export class PlatformPluginUpdater {
     input: PlatformUpdateInput,
     opts: { actorTokenId?: string; auditDetail?: Record<string, unknown> } = {},
   ): Promise<PlatformUpdateResult> {
-    return this.updateLocked(actor, itemId, input, opts, undefined, true);
+    return this.updateLocked(actor, itemId, input, opts, undefined, "reviewed-import");
   }
 
   /**
-   * Runs an update confirmed with the preview's `diffHash` (see the class comment). `actor`
-   * null: the kernel itself (the bootstrap step raising a pinned plugin without an extension): no
-   * super admin is re-checked and the audits name no account.
+   * Runs an update confirmed with the preview's `diffHash` (see the class comment).
    */
   async update(
     actor: string | null,
@@ -808,13 +815,23 @@ export class PlatformPluginUpdater {
     return this.locked(itemId, () => this.updateLocked(actor, itemId, input, opts));
   }
 
+  /** Applies a bootstrap pin whose extension is reviewed by the bootstrap batch. */
+  async updateBootstrap(
+    itemId: string,
+    input: Omit<PlatformUpdateInput, "fullAccessAcknowledgement">,
+  ) {
+    return this.withItemLock(itemId, () =>
+      this.updateLocked(null, itemId, input, {}, undefined, "bootstrap"),
+    );
+  }
+
   private async updateLocked(
     actor: string | null,
     itemId: string,
     input: PlatformUpdateInput,
     opts: { actorTokenId?: string; auditDetail?: Record<string, unknown> },
     owner?: OwnerMode,
-    verifiedDuringImport = false,
+    mode: "standalone" | "reviewed-import" | "bootstrap" = "standalone",
   ): Promise<PlatformUpdateResult> {
     // Storage is read and written here, before any transaction (see the class comment)
     const checked = await this.diff(itemId, input.version, {
@@ -824,36 +841,48 @@ export class PlatformPluginUpdater {
     // A combined import/update already rechecked the proof before approval. Bootstrap
     // authorizes its own revision through the reviewed pin, without an attestation lookup.
     const publisherProof =
-      actor !== null && owner === undefined && !verifiedDuringImport
+      actor !== null && owner === undefined && mode === "standalone"
         ? await this.verifyStoredPublisher(checked.to)
         : undefined;
     const ext = checked.extension;
+    if (owner !== undefined && ext?.sha256) {
+      throw new ApiError(
+        "catalog.org_upload_code",
+        "Remove the extension before uploading to an organization, or ask a super admin to import the package on the platform.",
+      );
+    }
     const ack = input.fullAccessAcknowledgement;
     // the evidence the update records: the proof it just verified is written in its transaction
     const publisher: PublisherEvidence | undefined =
       publisherProof !== undefined
         ? { evidence: "verified", identity: officialPublisherIdentity() }
         : undefined;
-    // A full-access acknowledgement is checked against the target revision's review before
-    // anything is written (#1512); only a person's update approves in the flow
-    if (ack !== undefined) {
-      if (actor === null || owner !== undefined || !ext || ext.sha256 === null || ext.to === null) {
-        throw ackInvalid("this update installs no extension revision to acknowledge");
-      }
-      const review = await this.permissions.reviewTarget(
-        checked.name,
-        { version: ext.to, sha256: ext.sha256, catalogItemId: itemId },
-        { publisher },
-      );
-      if (review.blocked !== undefined) {
-        throw new ApiError(
-          "extension.permission_review_blocked",
-          `The permission review of extension ${checked.name} cannot be approved: ${review.blocked}`,
-          [{ reason: review.blocked }],
-        );
-      }
-      checkAcknowledgement(review, ack);
+    // Check the standalone review or recheck the combined import's live grant before installing.
+    const reviewTarget =
+      mode !== "bootstrap" && owner === undefined && ext?.sha256 && ext.to !== null
+        ? { version: ext.to, sha256: ext.sha256, catalogItemId: itemId }
+        : undefined;
+    if (ack !== undefined && (actor === null || reviewTarget === undefined)) {
+      throw ackInvalid("this update installs no extension revision to acknowledge");
     }
+    const rebuildReview =
+      reviewTarget === undefined
+        ? undefined
+        : await this.permissions.prepareTargetReview(checked.name, reviewTarget, { publisher });
+    const checkTargetConsent =
+      rebuildReview &&
+      (async () => {
+        const review = await rebuildReview();
+        assertReviewConfirmable(review);
+        checkAcknowledgement(review, ack);
+        if (mode === "reviewed-import" && review.consent.kind !== "granted") {
+          throw new ApiError(
+            "plugin.review_stale",
+            `The confirmed revision of ${checked.name} no longer has a covering grant; review it again`,
+          );
+        }
+      });
+    await checkTargetConsent?.();
     const prepared = await this.platform.prepareSync(itemId, input.version);
     // The extension admin re-checks the actor: a super admin, or for an owner update the owner
     // org's admin (and audits it with `ownerOrgId`)
@@ -884,7 +913,11 @@ export class PlatformPluginUpdater {
           ext.sha256,
           actor,
           opts.actorTokenId,
-          { catalogItemId: itemId, ...(opsOwner && { owner: opsOwner }) },
+          {
+            catalogItemId: itemId,
+            ...(opsOwner && { owner: opsOwner }),
+            ...(checkTargetConsent && { checkTargetConsent }),
+          },
         );
         extensionMoved = true;
         // A new version newly providing a held single-provider point: left disabled by the install
@@ -919,6 +952,7 @@ export class PlatformPluginUpdater {
           createOrgs: [...new Set(checked.creates.map((c) => c.orgId))],
           ...(publisherProof !== undefined && { publisherProof }),
           ...(approval !== undefined && { approval }),
+          ...(ack === undefined && checkTargetConsent && { recheckConsent: checkTargetConsent }),
         },
         prepared,
         owner,
@@ -1086,11 +1120,24 @@ export class PlatformPluginUpdater {
       .executeTakeFirst();
     if (!named) throw itemNotFound();
     await this.itemLock.lock(named.name);
+    if (pre.recheckConsent !== undefined) {
+      // Take the item row before the install lock, like ExtensionAdminOps.install.
+      const item = await this.db
+        .selectFrom("catalog_items")
+        .select("id")
+        .where("id", "=", itemId)
+        .where("deleted_at", "is", null)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!item) throw itemNotFound();
+      await this.installLock.lock(named.name);
+    }
     const diff = await this.diff(itemId, input.version, {
       pre,
       ...(owner && { owner }),
     });
     if (diff.diffHash !== input.diffHash) throw stale();
+    await pre.recheckConsent?.();
     const t = this.db;
 
     if (pre.publisherProof !== undefined) {

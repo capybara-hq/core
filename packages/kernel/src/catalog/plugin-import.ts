@@ -20,6 +20,7 @@ import { checkClientFiles } from "../client/client-files.js";
 import { ConfiguredExtensionDbIdentity, type ExtensionDbIdentity } from "../db/extension-db.js";
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
+import { refuseTokenGrantConfirmation } from "../extensions/ack-token.js";
 import { ExtensionAdminOps, type InstallView } from "../extensions/admin-ops.js";
 import { ExtensionAdmin } from "../extensions/admin-view.js";
 import { writeSnapshot } from "../extensions/approvals.js";
@@ -54,6 +55,7 @@ import {
 import { ExtensionRegistry } from "../extensions/registry.js";
 import type { ApprovalScope } from "../extensions/revision-grants.js";
 import {
+  assertReviewConfirmable,
   checkAcknowledgement,
   type FullAccessAcknowledgement,
   type RevisionGrantOutcome,
@@ -143,7 +145,7 @@ import {
 } from "./plugin-package.js";
 import type { PublisherEvidence } from "./provenance.js";
 import { OFFICIAL_MARKETPLACE_ID, officialPublisherProofMode } from "./publisher-policy.js";
-import { hasImportRequests, importRequestOf, resolveImportRequests } from "./request-rules.js";
+import { hasImportRequests, importRequestOrgs, resolveImportRequests } from "./request-rules.js";
 import { assertNameNotReserved } from "./reserved-names.js";
 import type { PluginScope } from "./scope.js";
 import { addScopeOrg } from "./scope-orgs.js";
@@ -455,6 +457,39 @@ export interface ExtensionDeployResult {
   note?: string;
 }
 
+interface PluginConfirmInput {
+  reviewHash: string;
+  /**
+   * Enable the extension after installing it (default true). false keeps the install record's
+   * desired state (a new install stays disabled), for the bootstrap step's upgrades of a
+   * plugin a super admin may have disabled.
+   */
+  enable?: boolean;
+  /** The new item's scope (default `optional`). */
+  scope?: PluginScope;
+  /** The orgs of a `named` scope. */
+  orgs?: string[];
+  /** An org upload's new item: shared with other orgs by its owner (default false, P3-16). */
+  shareable?: boolean;
+  /** The per-realm full-access acknowledgement of the extension's review (plan task 1.3d). */
+  fullAccessAcknowledgement?: FullAccessAcknowledgement | undefined;
+  /**
+   * Deploy the extension after the commit (default true). false (the platform's import and
+   * update, `PlatformImportUpdate`) leaves the deployment to the platform update that follows,
+   * which moves the extension with its own rollback; the approval written is returned in
+   * `approval`.
+   */
+  deploy?: boolean;
+  /**
+   * A platform update of the item to this version follows the confirm (`PlatformImportUpdate`,
+   * an org's own version applied at once by `OrgPluginUploads`): the update owes the item's
+   * scope sync with its own commit, so this commit owes none. A sync owed here would run while
+   * the update moves the extension, converge the orgs to the old version, and turn the
+   * update's reviewed diff stale before its commit.
+   */
+  updateFollows?: boolean;
+}
+
 /** The result of {@link PluginImport.confirm}. */
 export interface PluginConfirmResult {
   item: CatalogItemView;
@@ -522,9 +557,12 @@ export interface PreviousSnapshot {
   source: "auto" | "web" | "cli" | "bootstrap";
 }
 
+type ImportActorOpts = ActorOpts & { operator?: true };
+
 /** What prepare stages for confirm (`plugin_import_staging.manifest`). */
 interface StagedPlugin {
   itemId: string;
+  operator?: true;
   packageName: string | null;
   version: string;
   contentDigest: string;
@@ -727,7 +765,7 @@ export class PluginImport {
     actor: string | null,
     bytes: Uint8Array,
     source: PluginImportSource,
-    opts: ActorOpts & {
+    opts: ImportActorOpts & {
       expect?: PluginPrepareExpect;
       fallback?: { name: string; version?: string; publisher: string };
       provenance?: ReviewProvenance;
@@ -767,7 +805,7 @@ export class PluginImport {
     actor: string | null,
     files: Map<string, Uint8Array>,
     source: PluginImportSource,
-    opts: ActorOpts & {
+    opts: ImportActorOpts & {
       expect?: PluginPrepareExpect;
       /**
        * `version` is the entry's version, else derived from the commit (spec §5.3); `entryVersion`
@@ -857,7 +895,7 @@ export class PluginImport {
     pkg: PluginContents,
     tgz: { bytes?: Uint8Array; size: number },
     source: PluginImportSource,
-    opts: ActorOpts & {
+    opts: ImportActorOpts & {
       expect?: PluginPrepareExpect;
       provenance?: ReviewProvenance;
       /** The translation report: the plugin is a translated Claude Code plugin. */
@@ -877,6 +915,12 @@ export class PluginImport {
   }> {
     const maxBytes = this.config.get().packages.maxBytes;
     const owner = opts.owner;
+    if (
+      opts.operator &&
+      (actor !== null || opts.actorTokenId !== undefined || source.kind === "bootstrap")
+    ) {
+      throw new ApiError("forbidden", "An operator import must run through the operator CLI");
+    }
     if (owner !== undefined && source.kind !== "file") {
       throw new Error("an org upload is a file (ruling P3-7)");
     }
@@ -978,6 +1022,7 @@ export class PluginImport {
           pkg: ext,
           set: permissionSetOfPackage(ext),
           approvalScope: await this.itemApprovalScope(existing?.id),
+          authority: opts.operator ? "operator" : "super_admin",
           publisher: opts.publisher?.evidence ?? { evidence: "none" },
           evidenceDigest: opts.publisher?.digest,
         });
@@ -1098,6 +1143,7 @@ export class PluginImport {
     const replacements = manifest.suggestedAppearance?.replacements;
     const staged: StagedPlugin = {
       itemId,
+      ...(opts.operator && { operator: true }),
       packageName,
       version,
       contentDigest: pkg.contentDigest,
@@ -1214,7 +1260,7 @@ export class PluginImport {
   async prepareNpm(
     actor: string | null,
     input: { package: string; version?: string },
-    opts: ActorOpts = {},
+    opts: ImportActorOpts = {},
   ): Promise<{ stagingId: string; review: PluginReview }> {
     const got = await this.installs.fetchNpm(input);
     const revision = { package: input.package, version: got.version, integrity: got.integrity };
@@ -1242,6 +1288,7 @@ export class PluginImport {
   async staged(
     stagingId: string,
     owner?: ImportOwner,
+    target: Pick<PluginConfirmInput, "scope" | "orgs"> = {},
   ): Promise<{
     stagingId: string;
     review: PluginReview;
@@ -1257,10 +1304,15 @@ export class PluginImport {
       .where(ownStaging(owner))
       .executeTakeFirst();
     if (!row) throw notFound();
-    const mismatch = (row.manifest as StagedPlugin).permissionsMismatch;
+    const staged = row.manifest as StagedPlugin;
+    const mismatch = staged.permissionsMismatch;
+    const raw = row.review as PluginReview;
+    const nextScope = await this.importScope(stagingId, raw.name, target, owner);
     return {
       stagingId: row.id,
-      review: this.withPrivateEndpoints(row.review as PluginReview),
+      review: this.withPrivateEndpoints(
+        await this.reviewAtScope(raw, staged, nextScope.approval, staged.operator === true),
+      ),
       ...(mismatch !== undefined && mismatch !== null && { permissionsMismatch: mismatch }),
     };
   }
@@ -1349,68 +1401,33 @@ export class PluginImport {
   async confirm(
     actor: string | null,
     stagingId: string,
-    input: {
-      reviewHash: string;
-      /**
-       * Enable the extension after installing it (default true). false keeps the install record's
-       * desired state (a new install stays disabled), for the bootstrap step's upgrades of a
-       * plugin a super admin may have disabled.
-       */
-      enable?: boolean;
-      /** The new item's scope (default `optional`). */
-      scope?: PluginScope;
-      /** The orgs of a `named` scope. */
-      orgs?: string[];
-      /** An org upload's new item: shared with other orgs by its owner (default false, P3-16). */
-      shareable?: boolean;
-      /** The per-realm full-access acknowledgement of the extension's review (plan task 1.3d). */
-      fullAccessAcknowledgement?: FullAccessAcknowledgement | undefined;
-      /**
-       * Deploy the extension after the commit (default true). false (the platform's import and
-       * update, `PlatformImportUpdate`) leaves the deployment to the platform update that follows,
-       * which moves the extension with its own rollback; the approval written is returned in
-       * `approval`.
-       */
-      deploy?: boolean;
-      /**
-       * A platform update of the item to this version follows the confirm (`PlatformImportUpdate`,
-       * an org's own version applied at once by `OrgPluginUploads`): the update owes the item's
-       * scope sync with its own commit, so this commit owes none. A sync owed here would run while
-       * the update moves the extension, converge the orgs to the old version, and turn the
-       * update's reviewed diff stale before its commit.
-       */
-      updateFollows?: boolean;
-    },
-    opts: ActorOpts & { owner?: ImportOwner } = {},
+    input: PluginConfirmInput,
+    opts: ImportActorOpts & { owner?: ImportOwner } = {},
+  ): Promise<PluginConfirmResult> {
+    return this.confirmStaging(actor, stagingId, input, opts, false);
+  }
+
+  /** Records a pinned candidate for the separate bootstrap batch approval. */
+  confirmBootstrap(
+    stagingId: string,
+    input: Pick<PluginConfirmInput, "reviewHash" | "scope" | "enable" | "updateFollows">,
+  ): Promise<PluginConfirmResult> {
+    return this.confirmStaging(null, stagingId, input, {}, true);
+  }
+
+  private async confirmStaging(
+    actor: string | null,
+    stagingId: string,
+    input: PluginConfirmInput,
+    opts: ImportActorOpts & { owner?: ImportOwner },
+    bootstrap: boolean,
   ): Promise<PluginConfirmResult> {
     if (!UUID_RE.test(stagingId)) throw notFound();
     const owner = opts.owner;
+    if (owner === undefined)
+      refuseTokenGrantConfirmation(opts.actorTokenId, input.fullAccessAcknowledgement);
     if (owner !== undefined && (input.scope !== undefined || input.orgs !== undefined)) {
       throw new Error("an org upload's scope is its owner's");
-    }
-    // A staging prepared by approving an org's `import` request defaults to that org (spec §5.1
-    // rule 3); the admin may still choose any scope
-    const linked =
-      input.scope === undefined && owner === undefined
-        ? await importRequestOf(this.db, stagingId)
-        : undefined;
-    const scope =
-      owner !== undefined
-        ? "named"
-        : (input.scope ?? (linked !== undefined ? "named" : "optional"));
-    const orgs =
-      owner !== undefined
-        ? [owner.orgId]
-        : (input.orgs ?? (linked !== undefined ? [linked.orgId] : undefined));
-    if (input.orgs !== undefined && scope !== "named") {
-      throw new ApiError("validation_failed", "orgs: only allowed with scope named", [
-        { path: "orgs", message: "only allowed with scope named" },
-      ]);
-    }
-    if (scope === "named" && (orgs ?? []).length === 0) {
-      throw new ApiError("validation_failed", "orgs: scope named needs at least one organization", [
-        { path: "orgs", message: "scope named needs at least one organization" },
-      ]);
     }
     // org-filter: ownStaging(owner) pins the row to the caller's org (org_id NULL for the platform)
     const row = await this.db
@@ -1421,12 +1438,38 @@ export class PluginImport {
       .where(ownStaging(owner))
       .executeTakeFirst();
     if (!row) throw notFound();
-    const review = row.review as PluginReview;
+    const raw = row.review as PluginReview;
     const staged = row.manifest as StagedPlugin;
     const src = row.source as PluginImportSource;
+    if (bootstrap !== (src.kind === "bootstrap")) throw notFound();
+    const manifest = staged.manifest;
+    if (owner !== undefined) assertDeclarativeUpload(manifest);
+    const { scope, orgs, approval } = await this.importScope(stagingId, raw.name, input, owner);
+    const reviewed = raw.extension;
+    const stored =
+      reviewed && (reviewed.action !== "keep" || reviewed.revision !== undefined)
+        ? await this.readStored(reviewed.sha256)
+        : undefined;
+    const review = await this.reviewAtScope(
+      raw,
+      staged,
+      approval,
+      staged.operator === true,
+      stored,
+    );
     if (input.reviewHash !== review.reviewHash) throw reviewStale(review);
     const permissionReview = review.extension?.revision;
     if (permissionReview !== undefined) {
+      if (
+        (opts.operator === true) !== (staged.operator === true) ||
+        (actor === null) !== (opts.operator === true)
+      ) {
+        throw new ApiError(
+          "forbidden",
+          "Confirm the import in the same authorization flow that prepared it",
+        );
+      }
+      assertReviewConfirmable(permissionReview);
       checkAcknowledgement(permissionReview, input.fullAccessAcknowledgement);
     } else if (input.fullAccessAcknowledgement !== undefined) {
       throw new ApiError(
@@ -1466,18 +1509,6 @@ export class PluginImport {
         if (canonicalJson(verified) !== canonicalJson(publisherProof)) throw reviewStale(review);
       }
     }
-    const manifest = staged.manifest;
-    if (owner !== undefined) assertDeclarativeUpload(manifest);
-    const reviewed = review.extension;
-    // Read the stored package outside the transaction unless it was already installed as is
-    // A keep reads the package only for the revision grant: unreadable, the confirm still records
-    // the version (the grant is skipped and the result says why)
-    const stored =
-      reviewed && reviewed.action !== "keep"
-        ? await this.readStored(reviewed.sha256)
-        : reviewed?.revision !== undefined
-          ? await this.readStored(reviewed.sha256).catch(() => undefined)
-          : undefined;
     // The platform components of the item's first usable version: planned and their files copied
     // (keyed by content) before the transaction, their rows written in it
     const prepared =
@@ -1538,6 +1569,77 @@ export class PluginImport {
       deploy,
       ...grant,
     };
+  }
+
+  private async importScope(
+    stagingId: string,
+    name: string,
+    target: Pick<PluginConfirmInput, "scope" | "orgs">,
+    owner: ImportOwner | undefined,
+  ): Promise<{ scope: PluginScope; orgs: string[]; approval: ApprovalScope }> {
+    const linked = owner === undefined ? await importRequestOrgs(this.db, stagingId) : [];
+    const scope = owner ? "named" : (target.scope ?? (linked.length ? "named" : "optional"));
+    if (target.orgs !== undefined && scope !== "named") {
+      throw new ApiError("validation_failed", "orgs: only allowed with scope named", [
+        { path: "orgs", message: "only allowed with scope named" },
+      ]);
+    }
+    const orgs = owner
+      ? [owner.orgId]
+      : scope === "named"
+        ? [...new Set([...(target.orgs ?? []), ...linked])].sort()
+        : [];
+    if (scope === "named" && orgs.length === 0) {
+      throw new ApiError("validation_failed", "orgs: scope named needs at least one organization", [
+        { path: "orgs", message: "scope named needs at least one organization" },
+      ]);
+    }
+    const existing = await this.db
+      .selectFrom("catalog_items")
+      .select("id")
+      .where("name", "=", name)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    const itemScope: ApprovalScope = existing
+      ? await this.itemApprovalScope(existing.id)
+      : scope === "named"
+        ? { mode: "named", orgs }
+        : { mode: scope };
+    const approval: ApprovalScope =
+      existing && itemScope.mode === "named" && linked.length
+        ? { mode: "named", orgs: [...new Set([...itemScope.orgs, ...linked])].sort() }
+        : itemScope;
+    return { scope, orgs, approval };
+  }
+
+  private async reviewAtScope(
+    review: PluginReview,
+    staged: StagedPlugin,
+    approvalScope: ApprovalScope,
+    operator: boolean,
+    stored?: ExtensionPackage,
+  ): Promise<PluginReview> {
+    const extension = review.extension;
+    const current = extension?.revision;
+    if (
+      !extension ||
+      !current ||
+      canonicalJson(current.preparedScope) === canonicalJson(approvalScope)
+    ) {
+      return review;
+    }
+    const pkg = stored ?? (await this.readStored(extension.sha256));
+    const revision = await this.revisionReviews.prepare({
+      revision: current.revision,
+      pkg,
+      set: permissionSetOfPackage(pkg),
+      approvalScope,
+      publisher: current.publisher,
+      evidenceDigest: current.evidenceDigest ?? undefined,
+      authority: operator ? "operator" : "super_admin",
+    });
+    const next = { ...review, extension: { ...extension, revision } };
+    return { ...next, reviewHash: pluginReviewHash(next, staged.files) };
   }
 
   /**
@@ -1619,7 +1721,7 @@ export class PluginImport {
     },
     scope: { scope: PluginScope; orgs: string[]; owner?: ImportOwner; shareable?: boolean },
     stored: ExtensionPackage | undefined,
-    opts: ActorOpts,
+    opts: ImportActorOpts,
     prepared: PreparedSync | undefined,
     /** A platform update follows and owes the scope sync (see `confirm`'s `updateFollows`). */
     updateFollows: boolean,
@@ -1852,21 +1954,23 @@ export class PluginImport {
     // the legacy snapshot, which keeps governing admission)
     let grant: RevisionGrantOutcome | undefined;
     if (now?.revision !== undefined) {
-      if (stored === undefined) {
-        grant = { status: "skipped", reason: "the stored package cannot be read" };
-      } else {
-        const outcome = await this.revisionReviews.confirm({
-          actor,
-          actorTokenId: opts.actorTokenId,
-          prepared: now.revision,
-          pkg: stored,
-          set: permissionSetOfPackage(stored),
-          approvalScope: await this.itemApprovalScope(itemId),
-          ack,
-        });
-        if (outcome === "stale") throw stale();
-        grant = outcome;
-      }
+      if (stored === undefined) throw stale();
+      const approvalScope = await this.itemApprovalScope(itemId);
+      if (canonicalJson(approvalScope) !== canonicalJson(now.revision.preparedScope)) throw stale();
+      const outcome = await this.revisionReviews.confirm({
+        actor,
+        actorTokenId: opts.actorTokenId,
+        prepared: now.revision,
+        pkg: stored,
+        set: permissionSetOfPackage(stored),
+        approvalScope,
+        ack,
+        requireConfirmable: true,
+        replaceScope: true,
+        ...(opts.operator && { operator: true }),
+      });
+      if (outcome === "stale") throw stale();
+      grant = outcome;
     }
     if (owner !== undefined && created) await markVersionApplied(t, itemId, staged.version);
     if (created) {

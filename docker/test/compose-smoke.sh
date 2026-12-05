@@ -503,8 +503,15 @@ st="$(curl -sS -o "$TMP/body" -w '%{http_code}' -X POST -b "$JAR" -c "$JAR" \
   --data-binary "@$TMP/pkg/${TGZ#./}" "$WEB/api/v1/admin/catalog/import/file")" || st=0
 [ "$st" = "200" ] || fail "upload model-fake through web: $st $(cat "$TMP/body")"
 STAGING="$(json_get stagingId)"
-REVIEW_HASH="$(json_get review.reviewHash)"
-out="$(api POST "/api/v1/admin/catalog/imports/$STAGING/confirm" "{\"reviewHash\":\"$REVIEW_HASH\"}")"
+CONFIRM_BODY="$(node -e '
+const { review } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+const revision = review.extension.revision;
+console.log(JSON.stringify({
+  reviewHash: review.reviewHash,
+  fullAccessAcknowledgement: { reviewHash: revision.hash, realms: revision.acknowledge },
+}));
+' "$TMP/body")"
+out="$(api POST "/api/v1/admin/catalog/imports/$STAGING/confirm" "$CONFIRM_BODY")"
 [ "${out%% *}" = "201" ] || fail "confirm the model-fake import: $out"
 # The approval owed the reconcile of its database login; the worker provisions it
 st=""

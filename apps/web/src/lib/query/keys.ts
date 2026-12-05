@@ -919,7 +919,18 @@ export const keys = {
       /** One catalog item with its versions. */
       catalogItem: (itemId: string): readonly unknown[] => [...all, "catalogItem", itemId],
       /** A staged plugin import's review. */
-      stagedImport: (stagingId: string): readonly unknown[] => [...all, "stagedImport", stagingId],
+      catalogPermissionReview: (itemId: string): readonly unknown[] => [
+        ...all,
+        "catalogItem",
+        itemId,
+        "permissionReview",
+      ],
+      stagedImport: (stagingId: string, target?: object): readonly unknown[] => [
+        ...all,
+        "stagedImport",
+        stagingId,
+        ...(target === undefined ? [] : [target]),
+      ],
       /** The platform update a staged new version of an installed plugin applies. */
       stagedUpdatePreview: (stagingId: string): readonly unknown[] => [
         ...all,

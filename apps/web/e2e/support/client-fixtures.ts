@@ -70,11 +70,21 @@ async function importPlugin(api: APIRequestContext, name: string, tgzEnv: string
     expect(staged.ok(), await staged.text()).toBe(true);
     const { stagingId, review } = (await staged.json()) as {
       stagingId: string;
-      review: { reviewHash: string };
+      review: {
+        reviewHash: string;
+        extension?: { revision?: { hash: string; acknowledge: string[] } };
+      };
     };
+    const revision = review.extension?.revision;
     const confirmed = await api.post(`/api/v1/admin/catalog/imports/${stagingId}/confirm`, {
       headers: CSRF,
-      data: { reviewHash: review.reviewHash, scope: "optional" },
+      data: {
+        reviewHash: review.reviewHash,
+        scope: "optional",
+        ...(revision?.acknowledge.length && {
+          fullAccessAcknowledgement: { reviewHash: revision.hash, realms: revision.acknowledge },
+        }),
+      },
     });
     // a concurrent worker may have imported it meanwhile
     if (confirmed.status() !== 201 && !(await items()).some((i) => i.name === name)) {
@@ -85,9 +95,21 @@ async function importPlugin(api: APIRequestContext, name: string, tgzEnv: string
   expect(item, `${name} in the catalog`).toBeDefined();
   // the sensitive permission set (client code, components) waits for the super admin
   if (item?.pending === true && item.permissionsHash !== null) {
+    const loaded = await api.get(`/api/v1/admin/catalog/items/${item.id}/permission-review`);
+    expect(loaded.ok(), await loaded.text()).toBe(true);
+    const { revision, review } = (await loaded.json()) as {
+      revision: { version: string; sha512: string };
+      review: { hash: string; acknowledge: string[] };
+    };
     const r = await api.post(`/api/v1/admin/catalog/items/${item.id}/confirm`, {
       headers: CSRF,
-      data: { permissionsHash: item.permissionsHash },
+      data: {
+        revision,
+        reviewHash: review.hash,
+        ...(review.acknowledge.length && {
+          fullAccessAcknowledgement: { reviewHash: review.hash, realms: review.acknowledge },
+        }),
+      },
     });
     expect(r.ok(), await r.text()).toBe(true);
   }

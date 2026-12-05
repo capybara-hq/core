@@ -89,6 +89,8 @@ export type InstallView = AdminExtensionView & { leftDisabled?: SingleProviderNo
 type InstallOptions = {
   catalogItemId?: string;
   liveItem?: true;
+  /** Checks catalog update consent under the item and install locks, before changing the install. */
+  checkTargetConsent?: () => Promise<void>;
   owner?: ExtensionOpsOwner;
   /** Selects a verified bootstrap installation, including restoration during rollback. */
   bootstrap?: true;
@@ -299,6 +301,7 @@ export class ExtensionAdminOps {
       }
     }
     const row = await this.lockRow(name);
+    await opts.checkTargetConsent?.();
     // Blob metadata records the first upload of these bytes. Admission follows this install
     // and, for a catalog install, the exact catalog revision selected by its caller.
     const catalogRevision =

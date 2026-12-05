@@ -29,7 +29,7 @@ class PermissionRevokeBodyDto extends createZodDto(
   "ExtensionPermissionRevokeBody",
 ) {}
 
-import { refuseTokenAcknowledgement } from "./ack-token.js";
+import { refuseTokenGrantConfirmation } from "./ack-token.js";
 
 const actorOpts = (actor: ReturnType<typeof requireUser>) => {
   const tokenId = patTokenId(actor);
@@ -64,8 +64,8 @@ export class ExtensionPermissionsController {
   /**
    * A person approves that review (a human security consent: no Platform operation): the revision
    * grant and the legacy approval in one transaction. Another revision or review -> 409
-   * `extension.permission_review_stale`; a wrong full-access acknowledgement -> 409
-   * `plugin.full_access_ack_invalid`; a missing one -> 200 with the grant skipped (until 1.5a).
+   * `extension.permission_review_stale`; an invalid or missing required acknowledgement ->
+   * 409 `plugin.full_access_ack_invalid`.
    */
   @Post("extension-permissions/:name/approve")
   @HttpCode(200)
@@ -75,7 +75,7 @@ export class ExtensionPermissionsController {
     @ZBody(PermissionApproveBodyDto) body: z.infer<typeof PermissionApproveBody>,
   ): Promise<PermissionApproveResult> {
     const actor = requireUser(principal);
-    refuseTokenAcknowledgement(patTokenId(actor), body.fullAccessAcknowledgement);
+    refuseTokenGrantConfirmation(patTokenId(actor), body.fullAccessAcknowledgement);
     return this.permissions.approve(actor.account.id, name, body, actorOpts(actor));
   }
 

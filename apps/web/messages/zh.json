@@ -6474,6 +6474,7 @@
         "broadened": "新增或扩大的权限",
         "publisherChanged": "发布者或其验证状态已变更。",
         "scopeWidened": "可以使用插件的组织范围已扩大（{scope}）。",
+        "withdrawn": "已撤销（不变）",
         "purposeChanged": "用途已变更",
         "removed": "已移除的权限",
         "unchanged": "权限、发布者和适用组织都与上次批准时相同。",

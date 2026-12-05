@@ -32,8 +32,10 @@ import { getPermissionInventory } from "../admin-permission-inventory";
 import { PLATFORM_AUDIT_BLANK, type PlatformAuditFilters } from "../audit-filters";
 import {
   getCatalogItem,
+  getCatalogPermissionReview,
   getStagedImport,
   getStagedUpdatePreview,
+  type ImportScopeTarget,
   listCatalogItems,
   listDeploymentRequests,
   listMarketplaceEntries,
@@ -394,11 +396,18 @@ export const catalogItemQuery = (itemId: string) =>
     freshness: "deployment",
   });
 
-/** A staged import's review (`plugin.staging_not_found` once expired or confirmed). */
-export const stagedImportQuery = (stagingId: string) =>
+export const catalogPermissionReviewQuery = (itemId: string) =>
   defineQuery({
-    key: d().stagedImport(stagingId),
-    fn: () => getStagedImport(stagingId),
+    key: d().catalogPermissionReview(itemId),
+    fn: () => getCatalogPermissionReview(itemId),
+    freshness: "deployment",
+  });
+
+/** A staged import's review (`plugin.staging_not_found` once expired or confirmed). */
+export const stagedImportQuery = (stagingId: string, target?: ImportScopeTarget) =>
+  defineQuery({
+    key: d().stagedImport(stagingId, target),
+    fn: () => getStagedImport(stagingId, target),
     freshness: "deployment",
   });
 

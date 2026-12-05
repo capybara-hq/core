@@ -27,6 +27,7 @@ interface ProbeConfig {
   usageHoldOnce?: boolean;
 }
 
+const fixturePurpose = { en: "Exercises organization hooks in tests", zh: "验证组织钩子" };
 const TTL = { ttlSeconds: 600 };
 
 /**
@@ -42,21 +43,26 @@ export default defineExtension({
   sdk: "^0.1.0-rc.0",
   provides: [],
   permissions: {
-    hooks: [
-      "model.request",
-      "model.response",
-      "tool.preExecute",
-      "tool.postExecute",
-      "usage.report",
-    ],
-    policyHooks: ["model.request", "tool.preExecute"],
+    hooks: (
+      [
+        "model.request",
+        "model.response",
+        "tool.preExecute",
+        "tool.postExecute",
+        "usage.report",
+      ] as const
+    ).map((value) => ({ value, purpose: fixturePurpose })),
+    policyHooks: (["model.request", "tool.preExecute"] as const).map((value) => ({
+      value,
+      purpose: fixturePurpose,
+    })),
     http: [
-      { method: "GET", path: "/counts", access: "public" },
-      { method: "POST", path: "/config", access: "public" },
-      { method: "GET", path: "/usage", access: "public" },
-      { method: "GET", path: "/whoami", access: "public" },
+      { method: "GET", path: "/counts", access: "public", purpose: fixturePurpose },
+      { method: "POST", path: "/config", access: "public", purpose: fixturePurpose },
+      { method: "GET", path: "/usage", access: "public", purpose: fixturePurpose },
+      { method: "GET", path: "/whoami", access: "public", purpose: fixturePurpose },
     ],
-    tools: ["probe_echo"],
+    tools: [{ value: "probe_echo", purpose: fixturePurpose }],
   },
   setup(ctx: ExtensionContext) {
     /** This plugin instance (per replica): lets a test tell which replica holds a delivery. */

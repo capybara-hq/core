@@ -14,6 +14,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { readDeploymentPrivateEndpointGaps } from "../net/private-endpoint-preflight.js";
 import { type PrivateEndpointReview, privateEndpointReview } from "../net/private-endpoints.js";
+import { refuseTokenGrantConfirmation } from "./ack-token.js";
 import { ExtensionAdmin, type LegacyApprovalSubject } from "./admin-view.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { IsolationStatusReader } from "./isolated/status.js";
@@ -45,6 +46,7 @@ import {
   type RevisionIdentity,
 } from "./revision-grants.js";
 import {
+  assertReviewConfirmable,
   checkAcknowledgement,
   type FullAccessAcknowledgement,
   type RevisionReview,
@@ -82,20 +84,6 @@ const stale = (name: string) =>
     "extension.permission_review_stale",
     `The permission review of extension ${name} is out of date (its revision, the approved grant, the host isolation or the scope changed); review it again`,
   );
-
-/**
- * A review blocked by missing purposes or unknown keys mints no grant: a full-access
- * acknowledgement of it (the approve route's, the catalog item update's) is refused rather than
- * writing the legacy approval alone (409 `extension.permission_review_blocked`).
- */
-function refuseBlocked(name: string, review: RevisionReview): void {
-  if (review.blocked === undefined) return;
-  throw new ApiError(
-    "extension.permission_review_blocked",
-    `The permission review of extension ${name} cannot be approved: ${review.blocked}`,
-    [{ reason: review.blocked }],
-  );
-}
 
 /** An approval prepared by `prepareApproval`, written by `approvePrepared`. */
 export interface PreparedApproval {
@@ -278,6 +266,7 @@ export class ExtensionPermissions {
     },
     opts: { actorTokenId?: string } = {},
   ): Promise<PermissionApproveResult> {
+    refuseTokenGrantConfirmation(opts.actorTokenId, body.fullAccessAcknowledgement);
     const installed = await this.installed(name);
     if (
       installed.revision.version !== body.revision.version ||
@@ -287,9 +276,7 @@ export class ExtensionPermissions {
     }
     const prepared = await this.prepare(installed, false);
     if (prepared.hash !== body.reviewHash) throw stale(name);
-    // an acknowledgement of a blocked review would write the legacy approval with no grant; a
-    // plain approval of it keeps writing the legacy snapshot, which governs until 1.5a
-    if (body.fullAccessAcknowledgement !== undefined) refuseBlocked(name, prepared);
+    assertReviewConfirmable(prepared);
     checkAcknowledgement(prepared, body.fullAccessAcknowledgement);
     const legacy = await this.admin.legacySubject(name);
     if (!legacy) {
@@ -382,6 +369,20 @@ export class ExtensionPermissions {
     return { ...review, warnings, privateEndpoints };
   }
 
+  /** Loads the update target once, so its review can be rebuilt under the install lock. */
+  async prepareTargetReview(
+    name: string,
+    target: { version: string; sha256: string; catalogItemId: string },
+    opts: { publisher?: PublisherEvidence | undefined } = {},
+  ): Promise<() => Promise<RevisionReview>> {
+    const revision = await this.revisionOf(name, target, opts.publisher);
+    return async () =>
+      this.prepare(
+        { ...revision, approvalScope: await this.itemScope(target.catalogItemId) },
+        false,
+      );
+  }
+
   /**
    * A person's approval of the install's current revision, prepared outside a transaction for a
    * caller that writes it inside its own ({@link approvePrepared}): the catalog item update after
@@ -397,7 +398,7 @@ export class ExtensionPermissions {
     const installed = await this.installed(name, opts.publisher);
     if (installed.sha256 !== sha256) throw stale(name);
     const prepared = await this.prepare(installed, false);
-    refuseBlocked(name, prepared);
+    assertReviewConfirmable(prepared);
     checkAcknowledgement(prepared, ack);
     const legacy = await this.admin.legacySubject(name);
     if (!legacy) {
@@ -468,6 +469,8 @@ export class ExtensionPermissions {
       approvalScope: installed.approvalScope,
       ack,
       operator,
+      requireConfirmable: true,
+      replaceScope: true,
     });
     if (outcome === "stale") throw stale(name);
     if (legacy && actor !== null) {

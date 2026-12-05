@@ -1,13 +1,16 @@
 import { createHash } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import type { z } from "zod";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { ExtensionAdminOps } from "../extensions/admin-ops.js";
-import { ExtensionAdmin } from "../extensions/admin-view.js";
 import { approvedGrant } from "../extensions/full-access-disclosure.js";
+import type { PermissionApproveBody } from "../extensions/permissions.schemas.js";
+import { ExtensionPermissions } from "../extensions/permissions.service.js";
 import { scopeWider } from "../extensions/revision-approvals.js";
 import { type ApprovalScope, ExtensionRevisionGrants } from "../extensions/revision-grants.js";
+import { assertReviewConfirmable, checkAcknowledgement } from "../extensions/revision-review.js";
 import { audit } from "../identity/audit.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
 import { notifyItemShared } from "../inbox/org-notices.js";
@@ -199,7 +202,7 @@ export class CatalogScopeService {
     @Inject(CatalogService) private readonly catalog: CatalogService,
     @Inject(PluginImport) private readonly pluginImport: PluginImport,
     @Inject(PluginInstaller) private readonly installer: PluginInstaller,
-    @Inject(ExtensionAdmin) private readonly extensions: ExtensionAdmin,
+    @Inject(ExtensionPermissions) private readonly permissions: ExtensionPermissions,
     @Inject(ExtensionAdminOps) private readonly ops: ExtensionAdminOps,
     @Inject(PluginScopeSync) private readonly sync: PluginScopeSync,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
@@ -227,84 +230,102 @@ export class CatalogScopeService {
     return this.pluginImport.confirm(actor, stagingId, input, opts);
   }
 
-  /**
-   * Confirms the permissions of an item's extension (the admin's 待确认): approves the current
-   * permission set with snapshot source `web` (`permissionsHash` is the item view's, the extension
-   * review digest; a changed set -> 409 `extension.approval_stale`); an extension that was never
-   * deployed (no install record) is installed and enabled first (the package is in the package
-   * store from the import). Nothing waiting (a covered snapshot, whether a person approved it or
-   * the bootstrap step wrote it for the pinned version; an item without an extension) -> 409
-   * `extension.not_pending`. The item's scope sync is owed by the
-   * approval of an enabled extension, or by the enable.
-   */
+  /** The pending catalog revision's permission review, including a package not installed yet. */
+  async permissionReview(itemId: string) {
+    const { name, version, sha256 } = await this.permissionTarget(itemId);
+    const review = await this.permissions.reviewTarget(name, {
+      version,
+      sha256,
+      catalogItemId: itemId,
+    });
+    return {
+      revision: { version: review.revision.version, sha512: review.revision.sha512 },
+      review: {
+        hash: review.hash,
+        consent: review.consent,
+        acknowledge: review.acknowledge,
+        ...(review.blocked !== undefined && { blocked: review.blocked }),
+        display: review.display,
+      },
+    };
+  }
+
+  /** Installs the reviewed catalog package when necessary, approves its revision, then enables it. */
   async confirmPermissions(
     actor: string,
     itemId: string,
-    permissionsHash: string,
-    opts: ActorOpts = {},
+    body: z.infer<typeof PermissionApproveBody>,
   ): Promise<CatalogItemView> {
+    const { name, version, sha256 } = await this.permissionTarget(itemId);
+    const current = await this.db
+      .selectFrom("extension_installs")
+      .select(["sha256", "desired_state", "catalog_item_id"])
+      .where("name", "=", name)
+      .executeTakeFirst();
+    if (
+      current?.sha256 === sha256 &&
+      current?.desired_state === "enabled" &&
+      !(await this.catalog.get(itemId)).item.pending
+    ) {
+      throw new ApiError(
+        "extension.not_pending",
+        `Plugin ${name} has no extension waiting for confirmation`,
+      );
+    }
+    const rebuild = await this.permissions.prepareTargetReview(name, {
+      version,
+      sha256,
+      catalogItemId: itemId,
+    });
+    const checkTargetConsent = async () => {
+      const review = await rebuild();
+      if (
+        (await this.permissionTarget(itemId)).sha256 !== sha256 ||
+        review.hash !== body.reviewHash ||
+        review.revision.version !== body.revision.version ||
+        review.revision.sha512 !== body.revision.sha512
+      ) {
+        throw new ApiError(
+          "extension.permission_review_stale",
+          `Review the current revision of extension ${name} again`,
+        );
+      }
+      assertReviewConfirmable(review);
+      checkAcknowledgement(review, body.fullAccessAcknowledgement);
+    };
+    await checkTargetConsent();
+    if (current?.sha256 !== sha256 || current.catalog_item_id !== itemId) {
+      await this.ops.install(name, sha256, actor, undefined, {
+        catalogItemId: itemId,
+        liveItem: true,
+        checkTargetConsent,
+      });
+    }
+    await this.permissions.approve(actor, name, body);
+    if (current?.desired_state !== "enabled") await this.ops.enableUnlessOccupied(name, actor);
+    return (await this.catalog.get(itemId)).item;
+  }
+
+  private async permissionTarget(itemId: string) {
     if (!UUID_RE.test(itemId)) throw notFound();
     const item = await this.db
-      .selectFrom("catalog_items")
-      .select(["id", "name", "latest_version", "owner_org_id", "scope"])
-      .where("id", "=", itemId)
-      .where("deleted_at", "is", null)
+      .selectFrom("catalog_items as c")
+      .leftJoin("catalog_item_versions as v", (join) =>
+        join.onRef("v.item_id", "=", "c.id").onRef("v.version", "=", "c.latest_version"),
+      )
+      .leftJoin("extension_installs as i", "i.name", "c.name")
+      .leftJoin("extension_packages as p", (join) =>
+        join.on("p.sha256", "=", sql<string>`coalesce(i.sha256, v.extension_sha256)`),
+      )
+      .select(["c.name", "c.owner_org_id", "p.version", "p.sha256"])
+      .where("c.id", "=", itemId)
+      .where("c.deleted_at", "is", null)
       .executeTakeFirst();
     if (!item) throw notFound();
-    if (item.owner_org_id !== null) {
-      throw new ApiError(
-        "extension.not_pending",
-        `Plugin ${item.name} has no extension to confirm`,
-      );
+    if (item.owner_org_id !== null || !item.version || !item.sha256) {
+      throw new ApiError("extension.not_pending", `Plugin ${item.name} has no extension to review`);
     }
-    const version = await this.db
-      .selectFrom("catalog_item_versions")
-      .select("extension_sha256")
-      .where("item_id", "=", itemId)
-      .where("version", "=", item.latest_version)
-      .executeTakeFirst();
-    const sha256 = version?.extension_sha256 ?? null;
-    if (sha256 === null) {
-      throw new ApiError(
-        "extension.not_pending",
-        `Plugin ${item.name} has no extension to confirm`,
-      );
-    }
-    const stale = () =>
-      new ApiError(
-        "extension.approval_stale",
-        `The permissions of ${item.name} changed since they were reviewed; review them again`,
-      );
-    const installed = await this.extensions
-      .get(item.name, { allowUnreadable: true })
-      .then(() => true)
-      .catch((e: unknown) => {
-        if (e instanceof ApiError && e.code === "extension.not_found") return false;
-        throw e;
-      });
-    if (!installed) {
-      if ((await this.extensions.packageReviewHash(sha256)) !== permissionsHash) throw stale();
-      await this.ops.install(item.name, sha256, actor, opts.actorTokenId, {
-        catalogItemId: itemId,
-      });
-    }
-    const current = await this.extensions.get(item.name);
-    // A disabled install is what an earlier confirm that stopped before the enable left behind
-    const disabled = current.desired?.state === "disabled";
-    try {
-      await this.extensions.approve(
-        actor,
-        item.name,
-        { sha256: current.sha256, reviewHash: permissionsHash },
-        opts,
-      );
-    } catch (e) {
-      // Already approved but not enabled yet: carry on to the enable; else nothing to confirm
-      if (!disabled || !(e instanceof ApiError && e.code === "extension.not_pending")) throw e;
-    }
-    // An occupied single-provider point leaves it installed disabled (the admin view says why)
-    if (disabled) await this.ops.enableUnlessOccupied(item.name, actor, opts.actorTokenId);
-    return (await this.catalog.get(itemId)).item;
+    return { name: item.name, version: item.version, sha256: item.sha256 };
   }
 
   /** The preview of a scope change or a disable (nothing written). */
