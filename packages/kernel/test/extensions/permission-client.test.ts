@@ -151,17 +151,25 @@ describe("capybara extensions review", () => {
     await pg?.stop();
   });
 
-  it("capybara extensions review marks client keys (sensitive)", async () => {
+  it("routes a configured client revision to bootstrap review with its keys and browser full access", async () => {
     pg = await startTestPostgres();
     const dir = await mkdtemp(join(tmpdir(), "capybara-client-review-"));
     onTestFinished(() => rm(dir, { recursive: true, force: true }));
     const archive = await writeStaticReviewFixture(CLIENT_A, dir);
-    const review = await runCli(["extensions", "review"], pg.url, [archive]);
+    const pending = await runCli(["extensions", "review"], pg.url, [archive]);
+    expect(pending.code, pending.stderr).toBe(0);
+    expect(pending.stdout).toContain("client-a 0.1.0: awaiting approval");
+    expect(pending.stdout).toContain("capybara bootstrap approve --review-hash");
+
+    const review = await runCli(["bootstrap", "review"], pg.url, [archive]);
     expect(review.code, review.stderr).toBe(0);
-    const lines = review.stdout.split("\n");
-    expect(review.stdout).toContain("client-a 0.1.0: awaiting approval (new extension)");
-    expect(lines).toContain("  + permissions.client  (sensitive)");
-    expect(lines).toContain("  + ui.component:hud  (sensitive)");
+    expect(review.stdout).toContain("client-a 0.1.0 (config-declared;");
+    expect(review.stdout).toContain("sensitive  permissions.client:");
+    expect(review.stdout).toContain("standard  ui.component:hud:");
+    expect(review.stdout).toContain("FULL ACCESS browser");
+    expect(review.stdout).toMatch(
+      /capybara bootstrap approve --review-hash bootstrap:v\d+:[a-f0-9]+/,
+    );
   });
 });
 
