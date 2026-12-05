@@ -106,6 +106,7 @@ function plugin(over: View = {}): View {
     sha256: SHA,
     status: "enabled",
     desired: { version: "1.0.0", sha256: SHA, state: "enabled" },
+    provides: [],
     replicas: [
       {
         replicaId: "web-1-111-aaaaaa",
@@ -550,25 +551,19 @@ describe("/admin/plugins/extensions/[name]: the Extension tab's content", () => 
       });
       expect(toggle.getAttribute("aria-checked")).toBe("true");
       expect(screen.getByRole("heading", { name: tt.status.title })).toBeTruthy();
-      expect(screen.getByRole("heading", { name: tt.config.title })).toBeTruthy();
+      // no deployment config and no capability with a panel: no capability section
+      expect(document.querySelector('[id^="capability-"]')).toBeNull();
       // no approval waiting: no permission review section
       expect(screen.queryByRole("heading", { name: tt.permissions.title })).toBeNull();
-      // the facts: running replicas "2 / 2", the source, the digest
+      // 运行状态: the replicas "2 / 2 healthy", the list folded while none is in trouble; the (english-comments-ok: zh UI label)
+      // facts keep the source and the digest
       expect(screen.getByText(tt.details.replicas)).toBeTruthy();
-      expect(screen.getByText(fill(tt.details.replicasValue, { ok: 2, n: 2 }))).toBeTruthy();
+      expect(screen.getByText(fill(tt.replicasHealthy, { ok: 2, n: 2 }))).toBeTruthy();
       expect(screen.getByText(SHA.slice(0, 16))).toBeTruthy();
-      const replicas = screen.getByRole("table", { name: p.detail.replicasTitle });
-      // every replica runs the extension's version: no version column
       expect(
-        within(replicas)
-          .getAllByRole("columnheader")
-          .map((h) => h.textContent),
-      ).toEqual([
-        p.detail.replicaColumns.replica,
-        p.detail.replicaColumns.state,
-        p.detail.replicaColumns.reason,
-        p.detail.replicaColumns.heartbeat,
-      ]);
+        screen.getByRole("button", { name: p.detail.replicasTitle, expanded: false }),
+      ).toBeTruthy();
+      expect(screen.queryByRole("list", { name: p.detail.replicasTitle })).toBeNull();
       // permissions folded into one line, approved when; the review opens from it
       expect(screen.getAllByText(new RegExp(escapeRe(p.approve.via.web))).length).toBeGreaterThan(
         0,
@@ -586,7 +581,7 @@ describe("/admin/plugins/extensions/[name]: the Extension tab's content", () => 
     },
   );
 
-  it("diverged replicas read out of step in the facts", async () => {
+  it("diverged replicas read as healthy of all in the status, the list open", async () => {
     detailRoutes(
       plugin({
         status: "failed",
@@ -598,9 +593,10 @@ describe("/admin/plugins/extensions/[name]: the Extension tab's content", () => 
     );
     await renderRouteWithCache(detailPage(), lastStubRoutes());
     expect(
-      await screen.findByText(
-        fill(en.admin.extensions.tab.details.replicasDiverged, { ok: 1, n: 2 }),
-      ),
+      await screen.findByText(fill(en.admin.extensions.tab.replicasHealthy, { ok: 1, n: 2 })),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("list", { name: en.admin.extensions.detail.replicasTitle }),
     ).toBeTruthy();
   });
 
@@ -1035,7 +1031,8 @@ describe("/admin/plugins/extensions/[name]: the Extension tab's content", () => 
  */
 function extensionTabOrder() {
   const status = document.getElementById("extension-status") as HTMLElement;
-  const config = document.getElementById("extension-config") as HTMLElement;
+  // the first capability section; without one, status then details
+  const config = document.querySelector('[id^="capability-"]') ?? null;
   const details = screen
     .getByRole("heading", { name: en.plugins.extensionTab.details.title })
     .closest("section") as HTMLElement;
@@ -1043,7 +1040,8 @@ function extensionTabOrder() {
     (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
   const facts = [...document.querySelectorAll('[data-part="key-value"], dl')];
   return {
-    ordered: before(status, config) && before(config, details),
+    ordered:
+      config === null ? before(status, details) : before(status, config) && before(config, details),
     factsBefore: facts.filter((f) => before(f, status)).length,
   };
 }
@@ -1288,7 +1286,10 @@ describe("platform setup guides on the extension page (place extension-deploymen
     params.current = { name: "demo" };
     detailRoutes(plugin(), { [`GET ${GUIDES}`]: () => json(200, { guides: [] }) });
     await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale: "en" });
-    expect(await screen.findByText(en.admin.extensions.config.none)).toBeTruthy();
+    // no deployment config: no section says so, the page goes from the status to the details
+    await screen.findByRole("heading", { name: en.plugins.extensionTab.details.title });
+    expect(screen.queryByText(en.admin.extensions.config.none)).toBeNull();
+    expect(document.querySelector('[id^="capability-"]')).toBeNull();
     expect(screen.queryByText(en.setupGuide.title)).toBeNull();
   });
 });
@@ -1402,7 +1403,7 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     detailRoutes(plugin());
     await renderRouteWithCache(detailPage(), lastStubRoutes());
     await screen.findByRole("switch");
-    await vi.waitFor(() => expect(document.getElementById("extension-config")).not.toBeNull());
+    await screen.findByRole("heading", { name: en.plugins.extensionTab.details.title });
     expect(extensionTabOrder()).toEqual({ ordered: true, factsBefore: 0 });
   });
 
@@ -1445,36 +1446,30 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
       await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale });
       const p = msgs[locale].admin.extensions;
       const reason = p.detail.replicaReason.setup_failed;
-      const alert = await screen.findByText(
-        fill(p.detail.failedReplica, { replica: "web-2-222-bbbbbb", reason }),
-      );
-      expect(alert).toBeTruthy();
-      // inside the status section's box the failures are the fail line (spec §6.19)
-      const callout = alert.closest('[data-part="callout"]') as HTMLElement;
-      expect(callout.getAttribute("data-tone")).toBe("fail");
-      expect(callout.getAttribute("data-framed")).toBe("false");
-      expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
-      // the raw text is one click away, never inline
-      expect(screen.queryByText(/connect ECONNREFUSED/)).toBeNull();
-      await userEvent.setup().click(screen.getByRole("button", { name: p.detail.rawDetail }));
-      expect(screen.getByText("connect ECONNREFUSED")).toBeTruthy();
-      const serving = fill(p.detail.stillServing, { version: "v1.0.0" });
-      expect(screen.getAllByText(serving).length).toBeGreaterThan(0);
-      const replicas = screen.getByRole("table", { name: p.detail.replicasTitle });
+      // the failed-replica lines fold into the replicas list, open on trouble (spec §5)
+      const replicas = await screen.findByRole("list", { name: p.detail.replicasTitle });
+      expect(
+        screen.queryByText(fill(p.detail.failedReplica, { replica: "web-2-222-bbbbbb", reason })),
+      ).toBeNull();
       expect(within(replicas).getByText("web-1-111-aaaaaa")).toBeTruthy();
       expect(within(replicas).getByText("web-2-222-bbbbbb")).toBeTruthy();
-      // the reason column: the localized reason only; 副本 / 版本 / 状态 / 心跳 fit their content
-      expect(within(replicas).getByText(reason)).toBeTruthy();
-      expect(within(replicas).queryByText(/ECONNREFUSED/)).toBeNull();
+      const failed = within(replicas)
+        .getAllByRole("listitem")
+        .find((li) => (li.textContent ?? "").includes("web-2-222-bbbbbb")) as HTMLElement;
+      expect(failed.getAttribute("data-invalid")).toBe("true");
+      expect(within(failed).getByText(p.status.failed)).toBeTruthy();
+      // the meta: the localized reason only, the versions, the heartbeat
+      expect(within(failed).getByText(reason)).toBeTruthy();
       expect(within(replicas).queryByText(/setup_failed/)).toBeNull();
-      const heads = within(replicas).getAllByRole("columnheader");
-      expect(heads.map((h) => h.getAttribute("data-fit"))).toEqual([
-        "true",
-        "true",
-        "true",
-        null,
-        "true",
-      ]);
+      const serving = fill(p.detail.stillServing, { version: "v1.0.0" });
+      expect(failed.textContent).toContain(serving);
+      // the raw text is one click away, never inline
+      expect(screen.queryByText(/connect ECONNREFUSED/)).toBeNull();
+      await userEvent
+        .setup()
+        .click(within(failed).getByRole("button", { name: p.detail.rawDetail }));
+      expect(screen.getByText("connect ECONNREFUSED")).toBeTruthy();
+      expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     },
   );
 
@@ -1813,7 +1808,7 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
       await vi.waitFor(() => expect(polls).toBe(1));
       // a failure: the last data (converging) stays, no error page
       expect(screen.getByText(p.detail.converging)).toBeTruthy();
-      expect(screen.getByRole("table", { name: p.detail.replicasTitle })).toBeTruthy();
+      expect(screen.getByRole("button", { name: p.detail.replicasTitle })).toBeTruthy();
       await vi.advanceTimersByTimeAsync(3100);
       await vi.waitFor(() => expect(screen.queryByText(p.detail.converging)).toBeNull());
       // the list is not read again: only this extension is polled

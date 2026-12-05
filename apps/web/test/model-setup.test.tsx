@@ -874,6 +874,7 @@ describe("/admin/models: 模型服务", () => {
   const deployed = (over: Record<string, unknown> = {}) => ({
     name: "anthropic",
     displayName: { zh: "Anthropic 模型", en: "Anthropic models" },
+    provides: ["model-provider@2"],
     icon: null,
     version: "0.1.0",
     source: "install",

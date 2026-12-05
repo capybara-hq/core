@@ -973,6 +973,13 @@ describe("the skills pages render on the server (web-SSR spec §6)", () => {
     await renderRouteWithCache("/skills", routes);
     expect(screen.getByRole("list", { name: en.skills.listLabel })).toBeTruthy();
     expect(screen.getByText("pdf-tools")).toBeTruthy();
+    // one of the Customize pages: the section nav beside it, no Skills | Connectors head tabs
+    const nav = document.querySelector('[data-part="settings-nav"]') as HTMLElement;
+    expect(
+      within(nav).getByRole("link", { name: en.nav.skills }).getAttribute("aria-current"),
+    ).toBe("page");
+    expect(within(nav).getByRole("link", { name: en.nav.connectors })).toBeTruthy();
+    expect(document.querySelector('[data-part="page-header-tabs"]')).toBeNull();
     await settle();
     expect(browser).toEqual([]);
   });

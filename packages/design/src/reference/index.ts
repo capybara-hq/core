@@ -15,6 +15,7 @@ export {
   describeCompactViolation,
   findCompactViolations,
 } from "./compact";
+export { describeMixedSection, findMixedSections, type MixedSection } from "./sections";
 export {
   checkSpecTables,
   missingStates,

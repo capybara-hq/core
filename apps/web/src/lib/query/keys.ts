@@ -271,6 +271,8 @@ export const keys = {
         "orgExtensionOverrides",
         name,
       ],
+      /** The org's directory sync state of one extension. */
+      directoryState: (name: string): readonly unknown[] => [...all, "directoryState", name],
       /** The org's `org-default` extension points: candidates, stored and effective default. */
       extensionPointDefaults: (): readonly unknown[] => [...all, "extensionPointDefaults"],
       /** Whether each `org-default` point has a provider for the org now (the web tools). */
@@ -906,6 +908,10 @@ export const keys = {
         "extensionOrgOverrides",
         name,
       ],
+      /** One extension's channel connections across orgs. */
+      channelSummary: (name: string): readonly unknown[] => [...all, "channelSummary", name],
+      /** Every org's directory sync state of one extension. */
+      directoryOrgs: (name: string): readonly unknown[] => [...all, "directoryOrgs", name],
       /** The catalog's items. */
       catalog: (): readonly unknown[] => [...all, "catalog"],
       /** Every catalog item read (an invalidation prefix). */

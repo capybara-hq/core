@@ -3,11 +3,24 @@
 import { Field, RadioGroup, Select, StatusMark } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import type { Agent } from "../lib/agents";
-import type { ChannelStatus, UnboundPolicy } from "../lib/channels";
+import {
+  type ChannelConnection,
+  type ChannelStatus,
+  channelFailing,
+  type UnboundPolicy,
+} from "../lib/channels";
 
-/** 渠道连接的状态标记（`error` 为长连接最近一次失败）。 */
-export function ChannelStatusMark({ status }: { status: ChannelStatus }) {
+/**
+ * A channel connection's status mark: failing (`channelFailing`: a last error on a connection not
+ * switched off, its status still `active` while the supervisor retries) reads as an error.
+ */
+export function ChannelStatusMark({
+  connection,
+}: {
+  connection: Pick<ChannelConnection, "status" | "lastError">;
+}) {
   const t = useTranslations("channels.status");
+  const status: ChannelStatus = channelFailing(connection) ? "error" : connection.status;
   return (
     <StatusMark
       status={status === "active" ? "success" : status === "error" ? "failed" : "cancelled"}

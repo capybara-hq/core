@@ -182,10 +182,12 @@ this org only and does not affect other orgs.
   org enters its own values. Why: once a copy exists the org controls the other overridable fields
   (an endpoint, a base URL), and a platform key that stayed effective in the copy, copied or
   following, would be sent wherever the org points it, which hands the platform's key to the org.
-  The first save that creates a copy must therefore be valid on its own: if a required secret field
-  is empty in it, the save is refused with the field named (the form asks for the org's key in the
-  same save; the org never lands in `needs_config` by editing). The cost, accepted: an org that only
-  wants to change a non-secret field must bring its own key.
+  The first save that creates a copy may leave a required secret empty **(revised 2026-12-05,
+  maintainer; multi-capability extension pages spec §8.1)**: the copy is stored incomplete and the
+  org is `needs_config` for the extension until it enters its own key, so the kernel does not call
+  the extension for that org meanwhile (§6). The form still asks for the key; a save is refused only
+  for values it sends that are invalid. The cost, accepted: an org that only wants to change a
+  non-secret field must bring its own key before the extension works for it again.
 - Org-only fields are stored as today (`extension_org_configs.config` and org secrets); they are not
   part of the copy and are unaffected by following, diff or reset.
 - Choosing which models an org uses (design B §5.3) is **not** a config edit and never makes a copy

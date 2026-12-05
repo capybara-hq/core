@@ -2,7 +2,6 @@
 
 import {
   Button,
-  ContentSection,
   FormSection,
   KeyValue,
   Stack,
@@ -11,25 +10,46 @@ import {
   Text,
   TextLink,
 } from "@capybara-hq/design";
+import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import type { ReactNode } from "react";
+import { type ReactNode, useCallback, useMemo } from "react";
+import {
+  type CapabilityGroup,
+  capabilitySections,
+  hasPanel,
+  pointName,
+  sectionIdOf,
+  topKey,
+} from "../../lib/capability-sections";
 import { capabilitiesIn } from "../../lib/extension-capabilities";
-import { capabilityGroups, type OrgExtension, provides } from "../../lib/extensions";
+import { capabilityGroups, type OrgExtension, type OrgOverrideView } from "../../lib/extensions";
+import type { JsonSchema } from "../../lib/json-schema";
 import { adminDeploymentExtensionHref } from "../../lib/plugin-surface";
+import { orgExtensionOverridesQuery } from "../../lib/query/channels";
+import { retryOnMountOf } from "../../lib/query/client";
 import { ApplyAppearanceAction } from "../ApplyAppearance";
+import { fieldsSchema } from "../config-form/deployment";
 import { useCapabilityLabel } from "../ExtensionTabs";
 import { FormError } from "../form-error";
 import { OrgOverrideSection } from "../OrgOverrideSection";
 import { PermissionReview } from "../PermissionReview";
 import { PermissionSummary } from "../PermissionSummary";
 import { type OrgExtensionRow, useOrgExtensionActions } from "../useOrgExtensionActions";
+import { CapabilityFrame, useDirtySections } from "./capability-frame";
+import { CAPABILITY_PANELS, type OrgCapabilityParts } from "./capability-panels";
+import {
+  sectionOfIn,
+  useCapabilityTitle,
+  useOrgCapabilityDescription,
+} from "./ExtensionCapabilitySection";
 
 /**
  * The Extension tab of the Plugins surface (org usability spec "One Plugins management surface",
- * layout A): one column, the extension's switch and its configuration first, then its facts. The
+ * layout A; multi-capability extension pages spec §1): one column, the extension's switch first, then
+ * one section per capability (its panel and the org's copy of its fields), then its facts. The
  * parts are shared with the platform's Extension tab: {@link ExtensionStatusSection} (the switch
- * and the lines that explain its state), {@link ExtensionConfigSection} (the configuration form's
- * section) and {@link ExtensionDetailsFacts} (capabilities, permissions, availability).
+ * and the lines that explain its state), {@link ExtensionConfigSection} (a titled section frame)
+ * and {@link ExtensionDetailsFacts} (capabilities, permissions, availability).
  * {@link OrgExtensionTab} puts them together for an org admin.
  */
 
@@ -133,8 +153,9 @@ export function ExtensionConfigSection({
 }
 
 /**
- * The extension's facts under its controls: capabilities in the reader's words, the permissions
- * folded into one line that opens the full blocks, and where it is available.
+ * The extension's facts under its controls, a `FormSection` like the tab's other sections (one
+ * section kind per tab, multi-capability extension pages spec §5): capabilities in the reader's
+ * words, the permissions folded into one line that opens the full blocks, and where it is available.
  */
 export function ExtensionDetailsFacts({
   capabilities,
@@ -149,25 +170,26 @@ export function ExtensionDetailsFacts({
   capabilities: string[];
   /** Where it is available (the org's view; the platform's facts say where it comes from). */
   availability?: string;
-  version: string;
+  /** The version (the org's view; the platform's 运行状态 says it). (english-comments-ok: zh UI label) */
+  version?: string;
   /** The extension's id (mono), when its display name is shown elsewhere. */
   name: string;
   /** Left out where the viewer may not read them. */
   permissions?: Pick<OrgExtension, "plugin" | "permissions" | "client">;
   /** The permissions fact drawn by the caller (the platform's, with its approval). */
   permissionsView?: ReactNode;
-  /** More facts after the permissions (the platform's source, replicas, package). */
+  /** More facts after the permissions (the platform's source, desired state, package digest). */
   facts?: { k: string; v: ReactNode; mono?: boolean }[];
-  /** Blocks under the facts (the platform's replicas table, client code, UI left out). */
+  /** Blocks under the facts, unboxed (the platform's UI left out and client code lists). */
   children?: ReactNode;
 }) {
   const t = useTranslations("plugins.extensionTab.details");
   const groups = permissions?.permissions ?? [];
   return (
-    <ContentSection title={t("title")}>
+    <FormSection id="extension-details" title={t("title")}>
       <Stack gap={16}>
         <KeyValue
-          keyWidth="14ch"
+          keyWidth="10ch"
           rows={[
             {
               k: t("capabilities"),
@@ -198,12 +220,12 @@ export function ExtensionDetailsFacts({
             ...facts,
             ...(availability !== undefined ? [{ k: t("availability"), v: availability }] : []),
             { k: t("name"), v: name, mono: true },
-            { k: t("version"), v: version, mono: true },
+            ...(version !== undefined ? [{ k: t("version"), v: version, mono: true }] : []),
           ]}
         />
         {children}
       </Stack>
-    </ContentSection>
+    </FormSection>
   );
 }
 
@@ -300,12 +322,16 @@ export function useExtensionCapabilities(): (e: OrgExtension) => string[] {
 }
 
 /**
- * An org admin's Extension tab for one extension: the extension's own switch (switching off asks
- * first: the org loses what it provides, the plugin stays installed and settings are kept; it never
- * installs or removes the plugin), the org configuration (follow the platform or keep the org's own
- * copy: take, save, reset), directory sync and the plugin's appearance, then its details. A stopped
- * extension stays here while its plugin is on; a plugin that is off is switched on in Overview
- * first; needing configuration or a failed setup says the next step.
+ * An org admin's Extension tab for one extension (multi-capability extension pages spec §1, §2):
+ * one column of `FormSection`s. 扩展状态 holds the extension's own switch (switching off asks
+ * first: the org loses what it provides, the plugin stays installed and settings are kept; it
+ * never installs or removes the plugin) and the plugin's appearance; then one section per
+ * provided capability (`CAPABILITY_PANELS[point].org`: this org's channel connections, one
+ * read-only 登录 line, the directory sync state with 立即同步), each with the org's follow / own
+ * choice for its own overridable fields (still one copy of every overridable field); then 扩展详情.
+ * A stopped extension stays here while its plugin is on; a plugin that is off is switched on in
+ * Overview first; needing configuration or a failed setup says the next step.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 export function OrgExtensionTab({
   orgId,
@@ -352,7 +378,19 @@ export function OrgExtensionTab({
     t,
     te,
   });
-  const directory = provides(ext, "directory");
+  // The sections: the org copy's fields grouped by their capability hint
+  const oq = orgExtensionOverridesQuery(orgId, ext.plugin);
+  const overrides = useQuery({
+    ...oq,
+    enabled: row.overrides,
+    retryOnMount: retryOnMountOf(oq.queryKey),
+  }).data;
+  const groups = useMemo(
+    () => orgSections(row.overrides ? overrides : undefined, ext.provides),
+    [row.overrides, overrides, ext.provides],
+  );
+  const dirtyOf = useDirtySections(onDirty);
+  const active = !row.unavailable && ext.enabled;
   return (
     <Stack gap={24}>
       <ExtensionStatusSection
@@ -377,23 +415,6 @@ export function OrgExtensionTab({
           ),
         })}
       >
-        {!row.unavailable && directory && ext.enabled && (
-          <Subsection title={t("directory.title")} variant="divided">
-            <Stack gap={8} align="start">
-              <Text variant="prose" tone="muted">
-                {te("syncHint")}
-              </Text>
-              <Button
-                loading={busy === "sync"}
-                disabled={busy !== undefined}
-                aria-label={te("syncLabel", { plugin: label })}
-                onClick={actions.rowProps(row).onSync}
-              >
-                {te("sync")}
-              </Button>
-            </Stack>
-          </Subsection>
-        )}
         {ext.enabled && !row.unavailable && ext.suggestedAppearance != null && (
           <Subsection title={te("appearanceTitle")} variant="divided">
             <ApplyAppearanceAction
@@ -404,11 +425,23 @@ export function OrgExtensionTab({
           </Subsection>
         )}
       </ExtensionStatusSection>
-      {row.overrides && (
-        <ExtensionConfigSection description={t("config.description")}>
-          <OrgOverrideSection orgId={orgId} plugin={ext.plugin} onDirty={onDirty ?? ignoreDirty} />
-        </ExtensionConfigSection>
-      )}
+      {groups.map((g) => (
+        <OrgCapabilitySection
+          key={g.id}
+          orgId={orgId}
+          ext={ext}
+          label={label}
+          group={g}
+          groups={groups}
+          schema={overrides?.schema ?? null}
+          overrides={row.overrides}
+          active={active}
+          onSync={actions.rowProps(row).onSync}
+          syncing={busy === "sync"}
+          busy={busy !== undefined}
+          onDirty={dirtyOf}
+        />
+      ))}
       <ExtensionDetailsFacts
         capabilities={capabilities}
         availability={availabilityOf(ext)}
@@ -419,6 +452,93 @@ export function OrgExtensionTab({
       {actions.switchOffDialog}
     </Stack>
   );
+}
+
+/**
+ * The org tab's sections: the org copy form's top-level fields (only the overridable ones the
+ * view lists) grouped by their capability hint; the points with a panel show without fields too.
+ */
+export function orgSections(
+  view: OrgOverrideView | undefined,
+  provides: readonly string[],
+): CapabilityGroup[] {
+  if (view === undefined) return capabilitySections(null, provides);
+  const own = new Set(view.fields.map((f) => topKey(f.path)));
+  const schema =
+    view.schema ?? fieldsSchema(view.fields.map((f) => ({ path: f.path, secret: f.secret })));
+  const groups = capabilitySections(schema, provides)
+    .map((g) => ({ ...g, fields: g.fields.filter((k) => own.has(k)) }))
+    .filter((g) => g.fields.length > 0 || hasPanel(g.id));
+  // A copy whose fields the kernel cannot list (the platform config unknown): one section without
+  // fields still draws the copy, so the org can clear it
+  if (view.state === "copy" && own.size === 0) {
+    const only = provides.length === 1 ? (provides[0] as string) : undefined;
+    const id = only !== undefined && !hasPanel(only) ? only : "config";
+    return [...groups.filter((g) => g.id !== id), { id, fields: [] }];
+  }
+  return groups;
+}
+
+/** One capability section of the org tab: its panel, else its title, sentence and fields. */
+function OrgCapabilitySection({
+  orgId,
+  ext,
+  label,
+  group,
+  groups,
+  schema,
+  overrides,
+  active,
+  onSync,
+  syncing,
+  busy,
+  onDirty,
+}: {
+  orgId: string;
+  ext: OrgExtension;
+  label: string;
+  group: CapabilityGroup;
+  groups: readonly CapabilityGroup[];
+  schema: JsonSchema | null;
+  overrides: boolean;
+  active: boolean;
+  onSync(): Promise<boolean>;
+  syncing: boolean;
+  busy: boolean;
+  onDirty(sectionId: string, dirty: boolean): void;
+}) {
+  const titleOf = useCapabilityTitle();
+  const describe = useOrgCapabilityDescription();
+  const id = sectionIdOf(group.id);
+  const report = useCallback((d: boolean) => onDirty(id, d), [id, onDirty]);
+  // without fields and without a panel: the section of a copy whose fields are unknown
+  const copyOnly = group.fields.length === 0 && !hasPanel(group.id);
+  const fields =
+    overrides && (group.fields.length > 0 || copyOnly) ? (
+      <OrgOverrideSection
+        orgId={orgId}
+        plugin={ext.plugin}
+        onDirty={report}
+        {...(!copyOnly && { fields: group.fields, sectionOf: sectionOfIn(groups, titleOf) })}
+        spansSections={groups.filter((g) => g.fields.length > 0).length > 1}
+      />
+    ) : null;
+  const parts: OrgCapabilityParts = {
+    orgId,
+    ext,
+    label,
+    group,
+    title: titleOf(group.id),
+    description: describe({ group, schema, label }),
+    fields,
+    active,
+    onSync,
+    syncing,
+    busy,
+  };
+  const Panel = CAPABILITY_PANELS[pointName(group.id)]?.org;
+  if (Panel !== undefined) return <Panel {...parts} />;
+  return <CapabilityFrame parts={parts}>{fields}</CapabilityFrame>;
 }
 
 type T = ReturnType<typeof useTranslations>;
@@ -481,6 +601,3 @@ function statusLines({
     lines.push({ text: row.overrides ? te("configFirstHint") : te("needsConfig"), tone: "warn" });
   return lines;
 }
-
-/** No guard on the page: the form's edits are its own. */
-const ignoreDirty = () => {};

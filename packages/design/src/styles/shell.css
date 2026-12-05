@@ -30,9 +30,10 @@
   border-color: var(--cb-line-strong);
   background: var(--cb-hover);
 }
+/* The open-in-page link is a dense icon button: 24 square, 44 under MOBILE_SIZE_QUERY. */
 .cb-sheet-open {
-  width: 24px;
-  height: 24px;
+  width: var(--cb-control-dense);
+  height: var(--cb-control-dense);
   padding: 0;
   border-color: transparent;
   color: var(--cb-muted);

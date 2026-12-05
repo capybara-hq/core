@@ -168,13 +168,17 @@ describe("the drawer from the menu button", () => {
     // no management entry anywhere in the drawer
     for (const label of ["插件", "扩展", "渠道", "评测与运行", "组织设置", "管理后台"])
       expect(within(panel).queryByRole("link", { name: label })).toBeNull();
+    // Customize is a first-level row (workspace nav spec §5)
+    expect(within(panel).getByRole("link", { name: "个性化" }).getAttribute("href")).toBe(
+      "/skills",
+    );
     await userEvent.click(within(panel).getByRole("button", { name: "更多" }));
     const level = document.querySelector('[data-part="drawer-level"]') as HTMLElement;
     expect(
       within(level)
         .getAllByRole("link")
         .map((a) => a.getAttribute("href")),
-    ).toEqual(["/skills", "/files", "/devices"]);
+    ).toEqual(["/files", "/devices"]);
   });
 
   it("最近会话 reads my newest conversations by time, each with its agent and state", async () => {
@@ -342,6 +346,8 @@ describe("back closes the overlays first (Decision 25)", () => {
 
 describe("management pages on touch (Task 29)", () => {
   const MANAGEMENT = ["插件", "渠道", "评测与运行", "组织设置"];
+  // the More flyout's management entry (Channels, Plugins and the org settings left it)
+  const MORE_MANAGEMENT = ["评测与运行"];
   const MembersPage = () => {
     useQuery(membersQuery("o1"));
     return <p>成员页</p>;
@@ -354,11 +360,15 @@ describe("management pages on touch (Task 29)", () => {
     expect(
       document.querySelector('[data-part="admin-entry"]')?.hasAttribute("data-desktop-only"),
     ).toBe(true);
-    // the More flyout: the management items are flagged, skills / connectors / devices are not
+    // the org settings' gear after the org switcher
+    expect(
+      document.querySelector('[data-part="org-settings"]')?.hasAttribute("data-desktop-only"),
+    ).toBe(true);
+    // the More flyout: the management items are flagged, files / devices are not
     const toggle = document.querySelector('[data-part="more-toggle"]') as HTMLElement;
     await userEvent.click(toggle);
     const menu = document.querySelector('[role="menu"]') as HTMLElement;
-    for (const label of MANAGEMENT) {
+    for (const label of MORE_MANAGEMENT) {
       const item = within(menu).getByRole("menuitem", { name: label });
       expect(item.hasAttribute("data-desktop-only"), label).toBe(true);
     }

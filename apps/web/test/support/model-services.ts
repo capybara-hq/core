@@ -25,6 +25,7 @@ export function modelServiceExtension(
     sensitive: false,
     warnings: [],
     snapshot: null,
+    provides: ["model-provider@2"],
     configurable: true,
     configValid: true,
     removable: true,

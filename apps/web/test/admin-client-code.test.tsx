@@ -55,6 +55,7 @@ const CLIENT = {
 function ext(over: Record<string, unknown> = {}) {
   return {
     name: "theme-neon",
+    provides: [],
     displayName: { en: "Neon theme", zh: "霓虹主题" },
     version: "1.0.0",
     source: "install",
@@ -269,14 +270,17 @@ describe("client code on the extension's page (/admin/plugins/extensions/[name])
     expect(screen.getByText(C.running)).toBeTruthy();
     expect(screen.getByText(SHA.slice(0, 12))).toBeTruthy();
     expect(screen.getByText("2 files · 2.5 KB")).toBeTruthy();
-    const files = screen.getByRole("table", { name: C.filesTitle });
+    const files = screen.getByRole("list", { name: C.filesTitle });
     expect(within(files).getByText("client.mjs")).toBeTruthy();
     expect(within(files).getByText("styles/neon.css")).toBeTruthy();
-    const reports = screen.getByRole("table", { name: C.reportsTitle });
-    const row = within(reports).getByRole("row", { name: /Cannot read properties/ });
+    const reports = screen.getByRole("list", { name: C.reportsTitle });
+    const row = within(reports)
+      .getAllByRole("listitem")
+      .find((li) => /Cannot read properties/.test(li.textContent ?? ""));
+    if (row === undefined) throw new Error("no report row");
     expect(within(row).getByText(C.kind.render)).toBeTruthy();
-    expect(within(row).getByText("brand")).toBeTruthy();
-    expect(within(row).getByText("4")).toBeTruthy();
+    expect(row.textContent).toContain("brand");
+    expect(row.textContent).toContain("4");
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: C.stop }));
     await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
@@ -306,14 +310,20 @@ describe("client code on the extension's page (/admin/plugins/extensions/[name])
       }),
     );
     await renderRouteWithCache("/admin/plugins/extensions/theme-neon", lastStubRoutes());
-    const reports = await screen.findByRole("table", { name: C.reportsTitle });
-    const rowOf = (text: string) => within(reports).getByRole("row", { name: new RegExp(text) });
+    const reports = await screen.findByRole("list", { name: C.reportsTitle });
+    const rowOf = (text: string) => {
+      const row = within(reports)
+        .getAllByRole("listitem")
+        .find((li) => (li.textContent ?? "").includes(text));
+      if (row === undefined) throw new Error(`no row ${text}`);
+      return row;
+    };
     // the org list was read on the server with the extension (reports name orgs)
     expect(calls.some((c) => c.url.startsWith("/api/v1/admin/orgs"))).toBe(false);
-    expect(within(rowOf("failed in brand")).getByText("Acme")).toBeTruthy();
-    expect(within(rowOf("failed in brand")).queryByText("o1")).toBeNull();
-    expect(within(rowOf("failed in hud")).getByText(C.deletedOrg)).toBeTruthy();
-    expect(within(rowOf("failed in page")).getByText(C.adminPages)).toBeTruthy();
+    expect(rowOf("failed in brand").textContent).toContain("Acme");
+    expect(rowOf("failed in brand").textContent).not.toContain("o1");
+    expect(rowOf("failed in hud").textContent).toContain(C.deletedOrg);
+    expect(rowOf("failed in page").textContent).toContain(C.adminPages);
   });
 
   it("Resume client code takes a stopped plugin out of the list; no reports shows the empty line (zh)", async () => {

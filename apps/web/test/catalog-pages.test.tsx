@@ -4063,6 +4063,7 @@ describe("/admin/plugins and marketplace entries", () => {
     const extension = (state: "enabled" | "disabled") => ({
       name: "sandbox-docker",
       displayName: { zh: "Docker 沙箱", en: "Docker sandbox" },
+      provides: ["device-provider@1"],
       version: "1.0.0",
       source: "install",
       installSource: "bootstrap",
@@ -6630,7 +6631,7 @@ describe("dev catalog: the Plugins surface's detail pages draw from the seeded c
   it.each([
     ["plugin", "region", en.plugins.bundle.title],
     ["plugin-extension", "region", en.plugins.extensionTab.status.title],
-    ["deployment-extension", "region", en.plugins.extensionTab.config.title],
+    ["deployment-extension", "region", en.extensionCapability.title["identity-source"]],
   ] as const)("pages/org-%s", async (page, role, name) => {
     const { AdminPageCatalog } = await import("../src/dev/catalog/admin-pages");
     const calls = expectNoFirstPaintFetch();

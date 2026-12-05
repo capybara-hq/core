@@ -25,13 +25,14 @@ const pd = zh.extensions.pointDefaults;
 
 /**
  * Sets the org token of a fake web provider and switches it on, on its Extension tab of the Plugins
- * surface: saving the token in the organization configuration gives the org its own copy, then the
- * extension's switch turns it on.
+ * surface: the provider covers two points and leaves its fields unhinted, so they sit in the 配置
+ * section; saving the token there gives the org its own copy, then the extension's switch turns it
+ * on. (english-comments-ok: zh UI label)
  */
 async function enableWebProvider(page: Page, plugin: string) {
   await openExtensionTab(page, plugin);
   const config = page.getByRole("region", {
-    name: zh.plugins.extensionTab.config.title,
+    name: zh.extensionCapability.title.config,
     exact: true,
   });
   await config.getByLabel(/^token/).fill(`${plugin}-token`);

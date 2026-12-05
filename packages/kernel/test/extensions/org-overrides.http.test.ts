@@ -386,21 +386,6 @@ describe("org copies of overridable config", () => {
     }
   });
 
-  it("2. a first save that changes the endpoint but leaves the required secret empty is refused, naming it; nothing stored", async () => {
-    const res = await save(orgA, { baseUrl: "https://o.example" });
-    expect(res.statusCode, res.body).toBe(400);
-    expect(res.json().error.code).toBe("extension.config_invalid");
-    expect(res.json().error.details.map((d: { path: string }) => d.path)).toEqual(["apiKey"]);
-    expect(await db.selectFrom("extension_org_overrides").selectAll().execute()).toEqual([]);
-    expect(
-      await db
-        .selectFrom("secrets")
-        .select("key")
-        .where("key", "like", "plugin-override:%")
-        .execute(),
-    ).toEqual([]);
-  });
-
   it("3. a save with the org's own key makes a copy; the effective config is the copy's, other orgs keep the platform's", async () => {
     const res = await save(orgA, { baseUrl: "https://o.example", apiKey: OK });
     expect(res.statusCode, res.body).toBe(200);
@@ -737,6 +722,50 @@ describe("org copies of overridable config", () => {
       source: "platform",
       config: { baseUrl: "https://env.example", apiKey: PK },
     });
+  });
+
+  it("2. a first save that leaves the required secret empty makes an incomplete copy: the org needs config, the extension is not called there, the platform key never shows", async () => {
+    const orgE = await createOrg(owner, "Epsilon");
+    const on = await owner({
+      method: "PUT",
+      url: `/api/v1/orgs/${orgE}/extensions/orglevels`,
+      payload: { enabled: true },
+    });
+    expect(on.statusCode, on.body).toBe(200);
+    expect(await orgRow(orgE)).toMatchObject({ overrideState: "following", needsConfig: false });
+    // a sent value is still validated
+    const bad = await save(orgE, { baseUrl: "not a url" });
+    expect(bad.statusCode, bad.body).toBe(400);
+    expect(bad.json().error.details.map((d: { path: string }) => d.path)).toEqual(["baseUrl"]);
+    expect(bad.body).not.toContain(PK);
+
+    const res = await save(orgE, { baseUrl: "https://e.example" });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.body).not.toContain(PK);
+    const v = res.json() as OverrideView;
+    expect(v).toMatchObject({ state: "copy", valid: false });
+    expect(v.issues.map((i) => i.path)).toEqual(["apiKey"]);
+    // the secret starts empty in the copy: the platform's key is never taken into it
+    expect(field(v, "apiKey")).toEqual({
+      path: "apiKey",
+      secret: true,
+      platform: { set: true },
+      org: { set: false },
+    });
+    const view = await getOverrides(orgE);
+    expect(JSON.stringify(view)).not.toContain(PK);
+    // the effective config is incomplete: the org needs config (org-bound-calls.http.test.ts
+    // proves such an org gets no call), and its issues name no value
+    const eff = await effectiveForOrg(orgE);
+    expect(eff.ok).toBe(false);
+    expect(JSON.stringify(eff)).not.toContain(PK);
+    expect(await orgRow(orgE)).toMatchObject({ overrideState: "copy", needsConfig: true });
+
+    // giving the key completes it
+    const done = await save(orgE, { apiKey: OK });
+    expect(done.statusCode, done.body).toBe(200);
+    expect((done.json() as OverrideView).valid).toBe(true);
+    expect(await orgRow(orgE)).toMatchObject({ needsConfig: false });
   });
 
   it("no org or admin response carried a secret value", () => {

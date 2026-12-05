@@ -150,7 +150,9 @@ describe("the route table", () => {
     const seeded = () => {
       const qc = makeQueryClient();
       qc.setQueryData(deployment.extensions(), {
-        extensions: [{ name: "demo", canonicalItemId: "item-1", permissions: [], client: null }],
+        extensions: [
+          { name: "demo", canonicalItemId: "item-1", permissions: [], provides: [], client: null },
+        ],
         drainSeconds: 30,
       });
       return qc;

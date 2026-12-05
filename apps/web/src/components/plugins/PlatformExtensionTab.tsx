@@ -3,14 +3,16 @@
 import {
   Button,
   Callout,
-  type Column,
   DangerConfirm,
-  DataTable,
   Dialog,
   Disclosure,
   formatDateTime,
   formatRelative,
+  ItemList,
+  ItemListItem,
+  KeyValue,
   LinkButton,
+  Skeleton,
   Stack,
   Text,
   useNow,
@@ -20,10 +22,11 @@ import {
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "../../i18n/navigation";
 import {
   type AdminExtension,
+  clearExtensionConfig,
   disableExtension,
   displaySource,
   type ExtensionReplica,
@@ -36,13 +39,14 @@ import {
 } from "../../lib/admin-extensions";
 import { isPendingRevision } from "../../lib/admin-permission-inventory";
 import { ApiClientError } from "../../lib/api";
-import { capabilitiesIn, capabilityOfPoint, pointsOf } from "../../lib/extension-capabilities";
+import { capabilitySections, pointName } from "../../lib/capability-sections";
+import { capabilitiesIn, capabilityOfPoint } from "../../lib/extension-capabilities";
 import { extensionLabel, labelLocale } from "../../lib/extension-label";
 import { adminExtensionHref } from "../../lib/plugin-surface";
 import {
   adminExtensionOrgCountsQuery,
   extensionChangeKeys,
-  loginSourcesQuery,
+  extensionConfigQuery,
   permissionInventoryQuery,
 } from "../../lib/query/admin";
 import { retryOnMountOf } from "../../lib/query/client";
@@ -53,13 +57,15 @@ import { useErrorMessage } from "../../lib/use-error-message";
 import { AdminClientCode } from "../AdminClientCode";
 import { AdminExtensionPermissions, useAdminExtensionLive } from "../AdminExtensionPanels";
 import { ExtensionStatusMark } from "../AdminExtensionParts";
-import { ExtensionDeploymentConfig } from "../ExtensionDeploymentConfig";
+import { deploymentForm } from "../config-form/deployment";
 import { useCapabilityLabel } from "../ExtensionTabs";
 import { FormError } from "../form-error";
-import { LoginSourceSection } from "../LoginSourceSection";
 import { PermissionReview } from "../PermissionReview";
 import { PermissionSummary } from "../PermissionSummary";
 import { SetupGuideSection } from "../SetupGuideSection";
+import { useDirtySections } from "./capability-frame";
+import { DirectoryOrgsSection } from "./DirectoryOrgs";
+import { ExtensionCapabilitySection } from "./ExtensionCapabilitySection";
 import {
   DbLoginNotice,
   DELETE_DATA_PARAM,
@@ -96,30 +102,33 @@ const PENDING_STATUS: Partial<
 };
 
 /**
- * The super admin's Extension tab (org usability spec "Super admin", layout A): one column, the
- * deployment controls first, then the facts.
+ * The super admin's Extension tab (org usability spec "Super admin", layout A; multi-capability
+ * extension pages spec §1): one column of `FormSection`s, the controls first, then the facts.
  *
- * - **Deployment status**: the design switch says whether the platform runs the extension (the
- *   desired state; enabling and disabling stay the `/api/v1/admin/extensions/:name` actions, and turning
- *   it off asks first with the drain time limit). Required and config-declared extensions
- *   keep a disabled switch and say why (a built-in one that is not required switches as usual). The lines under it say the running state, a
- *   single-provider block or conflict (linking to the other extension), a package that cannot be
- *   read, converging replicas (with Refresh) and each failed replica (the raw text one click away);
- *   Upgrade opens the import page and Uninstall (only while disabled) is confirmed by typing the
- *   name. In split database mode a login that keeps the extension off says "Database login not
- *   ready" with its cause and Retry, and "Uninstall and delete data" (typed by the name, also from
- *   the Platform handoff link `?deleteData=1`) turns it off, deletes the plugins shipping it,
+ * - **运行状态**: the design switch says whether the platform runs the extension (the desired
+ *   state; enabling and disabling stay the `/api/v1/admin/extensions/:name` actions, and turning it
+ *   off asks first with the drain time limit). Required and config-declared extensions keep a
+ *   disabled switch and say why. Then the state, the replicas (`2 / 3 正常`) and their list (open
+ *   only when a replica failed, waits or runs another version, decision 5), the lines that explain
+ *   a single-provider block, a conflict or a package that cannot be read, Upgrade, Uninstall (only
+ *   while disabled), and 清空配置 (every stored field, so it lives here and not in a section).
+ *   In split database mode a login that keeps the extension off says "Database login not ready"
+ *   with its cause and Retry, and "Uninstall and delete data" (typed by the name, also from the
+ *   Platform handoff link `?deleteData=1`) turns it off, deletes the plugins shipping it,
  *   uninstalls it and confirms the data purge.
- * - **Permissions**, while an approval waits: the review and its approval (sensitive items
- *   acknowledged first).
- * - **Deployment configuration**: the one config form, its save and clear, the orgs holding their
- *   own copy; unsaved edits report through `onDirty` (the page's leave guard). Then an identity
- *   source's sign-in section and the platform setup guides with their live checks.
- * - **Extension details**: capabilities, permissions (approved when, folded review), source,
- *   running replicas ("2 / 2"), version, package digest and the desired state when it differs;
- *   then the replicas table, the interfaces the platform left out and the client code.
+ * - **权限确认**, while an approval waits: the review and its approval.
+ * - **One section per provided capability** in the manifest's order (`ExtensionCapabilitySection`):
+ *   its kernel-owned state, its own deployment fields with their own save (decision 1), where it
+ *   is used; then **共用设置** (fields several capabilities read). A package whose fields carry no
+ *   hint draws them in one 配置 section. Unsaved edits of any section report through `onDirty`.
+ * - The platform setup guides (their capability is not in the guides the kernel renders yet).
+ * - **扩展详情**: capabilities, permissions (approved when, folded review), source, the extension
+ *   id, the package digest, the database login (split database mode) and the desired state when
+ *   it differs; then the interfaces the platform
+ *   left out and the client code.
  *
  * Platform scope and org diagnostics stay on the plugin's Overview and Organizations tabs.
+ * english-comments-ok: quotes the zh UI labels the spec names.
  */
 export function PlatformExtensionTab({
   extension,
@@ -127,14 +136,17 @@ export function PlatformExtensionTab({
   orgId,
   label,
   onDirty,
+  orgsHref = null,
 }: {
   extension: AdminExtension;
   drainSeconds: number;
   /** The super admin's current org (what an extension change invalidates there). */
   orgId: string | null;
   label: string;
-  /** The deployment configuration has unsaved edits (the page guards leaving it). */
+  /** Some section has unsaved edits (the page guards leaving it); a stable function. */
   onDirty?: (dirty: boolean) => void;
+  /** The plugin's 组织 tab (every org's directory row); null on a deployment extension's page. (english-comments-ok: zh UI label) */
+  orgsHref?: string | null;
 }) {
   const t = useTranslations("admin.extensions");
   const tt = useTranslations("admin.extensions.tab");
@@ -155,7 +167,28 @@ export function PlatformExtensionTab({
   const pending = entry !== undefined && isPendingRevision(entry) ? entry : undefined;
   // An approval waits: the status says so, or the permissions grew past the approved snapshot
   const approval = p.status === "pending_approval" || p.added.length > 0;
-  const replicas = replicaSummary(p);
+  // The sections: the config form's top-level fields grouped by their capability hint
+  const fq = extensionConfigQuery(p.name);
+  const configRead = useQuery({
+    ...fq,
+    enabled: p.configurable,
+    retryOnMount: retryOnMountOf(fq.queryKey),
+  });
+  const config = configRead.data;
+  const schema = useMemo(
+    () => (config?.configurable && config.fields.length > 0 ? deploymentForm(config).schema : null),
+    [config],
+  );
+  const groups = useMemo(() => capabilitySections(schema, p.provides), [schema, p.provides]);
+  const dirtyOf = useDirtySections(onDirty);
+  // `…#capability-identity-source` (the 登录 Sheet's link): the section comes into view once (english-comments-ok: zh UI label)
+  // the sections are drawn
+  const sectionCount = groups.length;
+  useEffect(() => {
+    const id = window.location.hash.slice(1);
+    if (sectionCount === 0 || !id.startsWith("capability-")) return;
+    document.getElementById(id)?.scrollIntoView({ block: "start" });
+  }, [sectionCount]);
   const desiredState = p.desired?.state;
   const desiredDiffers =
     desiredState === undefined
@@ -178,6 +211,7 @@ export function PlatformExtensionTab({
         moving={moving}
         orgsNeedingConfig={orgsNeedingConfig}
         capabilities={capabilities}
+        stored={config?.fields.some((f) => f.source === "db") === true}
         {...changed}
       />
       {approval && (
@@ -189,39 +223,52 @@ export function PlatformExtensionTab({
           <AdminExtensionPermissions plugin={p} />
         </ExtensionConfigSection>
       )}
-      {p.configurable && (
+      {p.configurable && config === undefined && (
+        // the sections come from the config's schema: until it is read, one section waits for it
         <ExtensionConfigSection
-          id="extension-config"
+          id="capability-config"
           title={tt("config.title")}
           description={tt("config.description")}
         >
-          <PlatformConfig
-            extension={p}
-            drainSeconds={drainSeconds}
-            orgId={orgId}
-            onDirty={onDirty}
-          />
+          {configRead.isError ? (
+            <Stack gap={8}>
+              <FormError message={t("loadFailed")} />
+              <Stack direction="row">
+                <Button density="dense" onClick={() => void configRead.refetch()}>
+                  {t("retry")}
+                </Button>
+              </Stack>
+            </Stack>
+          ) : (
+            <Skeleton rows={4} />
+          )}
         </ExtensionConfigSection>
       )}
-      {pointsOf(p.permissions).includes("identity-source") && <LoginSection plugin={p} />}
+      {groups.flatMap((g) => [
+        <ExtensionCapabilitySection
+          key={g.id}
+          extension={p}
+          group={g}
+          groups={groups}
+          schema={schema}
+          label={label}
+          drainSeconds={drainSeconds}
+          orgId={orgId}
+          orgsHref={orgsHref}
+          onDirty={dirtyOf}
+        />,
+        // no 组织 tab (a deployment extension's page): every org's sync right after 通讯录 (english-comments-ok: zh UI label)
+        ...(orgsHref === null && pointName(g.id) === "directory"
+          ? [<DirectoryOrgsSection key={`${g.id}-orgs`} plugin={p.name} label={label} />]
+          : []),
+      ])}
       <DeploymentGuides name={p.name} />
       <ExtensionDetailsFacts
         capabilities={capabilities}
         name={p.name}
-        version={versionLabel(p.version)}
         permissionsView={<PermissionsFact extension={p} approval={approval} />}
         facts={[
           { k: tt("details.source"), v: source },
-          {
-            k: tt("details.replicas"),
-            v:
-              replicas.total === 0
-                ? t("replicas.none")
-                : tt(replicas.consistent ? "details.replicasValue" : "details.replicasDiverged", {
-                    ok: replicas.inSync,
-                    n: replicas.total,
-                  }),
-          },
           ...(desiredDiffers
             ? [
                 {
@@ -240,7 +287,6 @@ export function PlatformExtensionTab({
             : []),
         ]}
       >
-        <Replicas extension={p} />
         <UiDropped dropped={p.uiDropped} />
         <AdminClientCode plugin={p} />
       </ExtensionDetailsFacts>
@@ -259,6 +305,7 @@ function DeploymentStatus({
   moving,
   orgsNeedingConfig,
   capabilities,
+  stored,
   orgId,
   onChanged,
   onRefresh,
@@ -269,6 +316,8 @@ function DeploymentStatus({
   moving: boolean;
   orgsNeedingConfig: number | undefined;
   capabilities: string[];
+  /** Deployment config is saved here (values or secrets): 清空配置 is offered. (english-comments-ok: zh UI label) */
+  stored: boolean;
 } & ReturnType<typeof useAdminExtensionLive>["changed"]) {
   const t = useTranslations("admin.extensions");
   const tt = useTranslations("admin.extensions.tab");
@@ -287,9 +336,11 @@ function DeploymentStatus({
     installed && p.dbLogin !== undefined && p.removable && !p.required && p.builtin !== true;
   // the Platform handoff link opens the confirmation (opening it never deletes anything)
   const askDelete = useSearchParams().get(DELETE_DATA_PARAM) === "1";
-  const [confirm, setConfirm] = useState<"disable" | "uninstall" | "deleteData" | null>(
+  const [confirm, setConfirm] = useState<"disable" | "uninstall" | "deleteData" | "clear" | null>(
     canDeleteData && askDelete ? "deleteData" : null,
   );
+  const qc = useQueryClient();
+  const tc = useTranslations("admin.extensions.config");
   /** An enable the kernel refused for a single-provider point (before the list caught up). */
   const [refused, setRefused] = useState<SingleProviderBlock>();
   const desiredState = p.desired?.state;
@@ -339,8 +390,22 @@ function DeploymentStatus({
       setBusy(false);
     }
   };
-  const reasonText = useReasonText();
-  const { failed } = replicaSummary(p);
+  // Clearing the stored deployment config (every field, not one section's); the answer is the
+  // config as it is now
+  const clear = useAppMutation({
+    fn: () => clearExtensionConfig(p.name),
+    invalidates: () => [
+      keys.deployment().extensionOrgOverrides(p.name),
+      keys.deployment().extensions(),
+      keys.deployment().catalog(),
+      keys.deployment().adminModels(),
+      keys.deployment().deploymentChecksOf(p.name),
+      keys.deployment().loginSources(),
+      ...extensionChangeKeys(orgId),
+    ],
+    onSuccess: (next) => qc.setQueryData(extensionConfigQuery(p.name).queryKey, next),
+  });
+  const replicas = replicaSummary(p);
   const lines: StatusLine[] = [];
   if (p.error !== undefined)
     lines.push({ text: t("detail.packageError", { error: p.error }), tone: "fail" });
@@ -403,12 +468,24 @@ function DeploymentStatus({
           </>
         }
       >
-        <Stack direction="row" gap={8} align="center">
-          <Text variant="small" tone="muted">
-            {tt("state")}
-          </Text>
-          <ExtensionStatusMark status={p.status} orgsNeedingConfig={orgsNeedingConfig} />
-        </Stack>
+        <KeyValue
+          keyWidth="10ch"
+          rows={[
+            {
+              k: tt("stateKey"),
+              v: <ExtensionStatusMark status={p.status} orgsNeedingConfig={orgsNeedingConfig} />,
+            },
+            {
+              k: tt("details.replicas"),
+              v:
+                replicas.total === 0
+                  ? t("replicas.none")
+                  : tt("replicasHealthy", { ok: replicas.inSync, n: replicas.total }),
+            },
+            { k: tt("version"), v: versionLabel(p.version), mono: true },
+          ]}
+        />
+        <Replicas extension={p} />
         {moving && (
           <Stack direction="row" gap={8} align="center">
             <Text variant="prose" tone="muted">
@@ -418,35 +495,6 @@ function DeploymentStatus({
               {t("detail.refresh")}
             </Button>
           </Stack>
-        )}
-        {failed.length > 0 && (
-          <Callout tone="fail">
-            <Stack gap={8}>
-              {failed.map((r) => (
-                <Stack key={r.replicaId} gap={4}>
-                  <Text tone="fail">
-                    {t("detail.failedReplica", {
-                      replica: r.replicaId,
-                      reason: reasonText(r.reason) ?? "—",
-                    })}
-                  </Text>
-                  {r.servingVersion && (
-                    <Text variant="small" tone="muted">
-                      {t("detail.stillServing", { version: versionLabel(r.servingVersion) })}
-                    </Text>
-                  )}
-                  {/* the raw text, one click away (never inline, spec §6.24) */}
-                  {r.detail !== null && r.detail !== "" && (
-                    <Disclosure summary={t("detail.rawDetail")}>
-                      <Text variant="small" tone="muted" pre>
-                        {r.detail}
-                      </Text>
-                    </Disclosure>
-                  )}
-                </Stack>
-              ))}
-            </Stack>
-          </Callout>
         )}
         {installed && (
           <Stack gap={8}>
@@ -469,6 +517,16 @@ function DeploymentStatus({
                 {t("detail.uninstallNeedsDisable")}
               </Text>
             )}
+          </Stack>
+        )}
+        {stored && (
+          <Stack gap={4} align="start">
+            <Button disabled={busy || clear.isPending} onClick={() => setConfirm("clear")}>
+              {tc("clear")}
+            </Button>
+            <Text variant="small" tone="muted">
+              {tt("clearHint")}
+            </Text>
           </Stack>
         )}
       </ExtensionStatusSection>
@@ -496,6 +554,21 @@ function DeploymentStatus({
           </Text>
         </Stack>
       </Dialog>
+      <DangerConfirm
+        open={confirm === "clear"}
+        onOpenChange={(open) => {
+          if (!open) setConfirm(null);
+        }}
+        title={tc("clearConfirm.title", { name: p.name })}
+        description={tc("clearConfirm.hint")}
+        confirmName={p.name}
+        confirmLabel={tc("clearConfirm.confirm")}
+        onConfirm={async () => {
+          await clear.mutateAsync(undefined);
+          setConfirm(null);
+          toast.success(tc("cleared"));
+        }}
+      />
       <DangerConfirm
         open={confirm === "uninstall"}
         onOpenChange={(open) => {
@@ -536,44 +609,6 @@ function useReasonText(): (code: string | null) => string | null {
       : t.has(`detail.replicaReason.${code}`)
         ? t(`detail.replicaReason.${code}`)
         : code;
-}
-
-/**
- * The deployment configuration: the form with its save and clear, the orgs holding their own copy;
- * a save changes the extension's state, the org's readiness, the platform guide checks and the
- * login methods (an identity source may start or stop waiting for its config).
- */
-function PlatformConfig({
-  extension: p,
-  drainSeconds,
-  orgId,
-  onDirty,
-}: {
-  extension: AdminExtension;
-  drainSeconds: number;
-  orgId: string | null;
-  onDirty: ((dirty: boolean) => void) | undefined;
-}) {
-  const qc = useQueryClient();
-  return (
-    <ExtensionDeploymentConfig
-      name={p.name}
-      drainSeconds={drainSeconds}
-      pending={p.status === "pending_config"}
-      onChanged={() => {
-        for (const queryKey of [
-          keys.deployment().extensions(),
-          keys.deployment().catalog(),
-          keys.deployment().adminModels(),
-          ...extensionChangeKeys(orgId),
-          keys.deployment().deploymentChecksOf(p.name),
-          keys.deployment().loginSources(),
-        ])
-          void qc.invalidateQueries({ queryKey });
-      }}
-      {...(onDirty !== undefined ? { onDirty } : {})}
-    />
-  );
 }
 
 /** The permissions fact: when they were approved, then the folded review. */
@@ -620,7 +655,12 @@ function PermissionsFact({
   );
 }
 
-/** Each replica's state, version (when they differ), the reason and the heartbeat. */
+/**
+ * The replicas as a list in a `Disclosure` (spec §5): each replica's state word, then its reason,
+ * the version it runs when they differ (and the one it still serves) and its heartbeat; a failed
+ * replica's raw text one click away. Open only when a replica failed, waits or runs another
+ * version (decision 5).
+ */
 function Replicas({ extension: p }: { extension: AdminExtension }) {
   const t = useTranslations("admin.extensions");
   const reasonText = useReasonText();
@@ -632,75 +672,63 @@ function Replicas({ extension: p }: { extension: AdminExtension }) {
     const status = REPLICA_STATUS[r.state];
     return status !== undefined ? t(`status.${status}`) : r.state;
   };
-  // the version column only when a replica runs another version than the extension's
+  if (p.replicas.length === 0) return null;
   const versionsDiffer = p.replicas.some(
     (r) => r.version !== p.version || Boolean(r.servingVersion),
   );
-  const columns: Column<ExtensionReplica>[] = [
-    {
-      key: "replica",
-      header: t("detail.replicaColumns.replica"),
-      fit: true,
-      cell: (r) => r.replicaId,
-    },
-    ...(versionsDiffer
-      ? [
-          {
-            key: "version",
-            header: t("detail.replicaColumns.version"),
-            tone: "muted" as const,
-            fit: true,
-            cell: (r: ExtensionReplica) =>
-              r.servingVersion ? (
-                <Stack gap={4}>
-                  <Text>{versionLabel(r.version)}</Text>
-                  <Text variant="small" tone="muted">
-                    {t("detail.stillServing", { version: versionLabel(r.servingVersion) })}
-                  </Text>
-                </Stack>
-              ) : (
-                versionLabel(r.version)
-              ),
-          },
-        ]
-      : []),
-    {
-      key: "state",
-      header: t("detail.replicaColumns.state"),
-      fit: true,
-      cell: (r) => {
-        const word = replicaWord(r);
-        return r.state === "failed" ? <Text tone="fail">{word}</Text> : word;
-      },
-    },
-    {
-      key: "reason",
-      header: t("detail.replicaColumns.reason"),
-      tone: "muted",
-      wrap: true,
-      cell: (r) => reasonText(r.reason) ?? "—",
-    },
-    {
-      key: "heartbeat",
-      header: t("detail.replicaColumns.heartbeat"),
-      tone: "muted",
-      fit: true,
-      cell: (r) => <RelativeTime value={r.heartbeatAt} />,
-    },
-  ];
+  const trouble =
+    versionsDiffer || p.replicas.some((r) => r.state === "failed" || r.state === "pending");
   return (
-    <Stack gap={8}>
-      <Text variant="small" tone="muted">
-        {t("detail.replicasTitle")}
-      </Text>
-      <DataTable
-        label={t("detail.replicasTitle")}
-        columns={columns}
-        rows={p.replicas}
-        rowKey={(r) => r.replicaId}
-        empty={{ title: t("detail.noReplicas") }}
-      />
-    </Stack>
+    <Disclosure summary={t("detail.replicasTitle")} defaultOpen={trouble}>
+      <ItemList label={t("detail.replicasTitle")}>
+        {p.replicas.map((r) => {
+          const reason = reasonText(r.reason);
+          return (
+            <ItemListItem
+              key={r.replicaId}
+              title={r.replicaId}
+              marks={
+                <Text variant="small" tone={r.state === "failed" ? "fail" : "muted"}>
+                  {replicaWord(r)}
+                </Text>
+              }
+              invalid={r.state === "failed"}
+              meta={[
+                ...(reason !== null
+                  ? [
+                      <Text key="reason" variant="small" tone="muted">
+                        {reason}
+                      </Text>,
+                    ]
+                  : []),
+                ...(versionsDiffer
+                  ? [
+                      <Text key="version" variant="small" tone="muted">
+                        {versionLabel(r.version)}
+                        {r.servingVersion
+                          ? ` · ${t("detail.stillServing", { version: versionLabel(r.servingVersion) })}`
+                          : ""}
+                      </Text>,
+                    ]
+                  : []),
+                <Text key="heartbeat" variant="small" tone="muted">
+                  {t("detail.heartbeat")} <RelativeTime value={r.heartbeatAt} />
+                </Text>,
+              ]}
+            >
+              {/* the raw text, one click away (never inline, spec §6.24) */}
+              {r.detail !== null && r.detail !== "" ? (
+                <Disclosure summary={t("detail.rawDetail")}>
+                  <Text variant="small" tone="muted" pre>
+                    {r.detail}
+                  </Text>
+                </Disclosure>
+              ) : undefined}
+            </ItemListItem>
+          );
+        })}
+      </ItemList>
+    </Disclosure>
   );
 }
 
@@ -710,7 +738,7 @@ function RelativeTime({ value }: { value: string }) {
   const now = useNow();
   const timeZone = useTimeZone();
   return (
-    <Text tone="muted" title={formatDateTime(value, "full", timeZone)}>
+    <Text variant="small" tone="muted" title={formatDateTime(value, "full", timeZone)}>
       {formatRelative(value, locale, now)}
     </Text>
   );
@@ -723,48 +751,23 @@ function RelativeTime({ value }: { value: string }) {
 function UiDropped({ dropped }: { dropped: AdminExtension["uiDropped"] | undefined }) {
   const t = useTranslations("admin.extensions.uiDropped");
   if (dropped === undefined || dropped.length === 0) return null;
-  const columns: Column<AdminExtension["uiDropped"][number]>[] = [
-    { key: "id", header: t("columns.id"), fit: true, cell: (d) => d.id },
-    { key: "slot", header: t("columns.slot"), tone: "muted", fit: true, cell: (d) => d.ref },
-    {
-      key: "reason",
-      header: t("columns.reason"),
-      tone: "muted",
-      wrap: true,
-      cell: (d) => (d.reason === "unknown-slot" ? t("unknownSlot") : t("unsupportedVersion")),
-    },
-  ];
   return (
     <Stack gap={8}>
       <Text variant="small" tone="muted">
         {t("title")}
       </Text>
       <Text variant="prose">{t("description")}</Text>
-      <DataTable
+      <ItemList
         label={t("title")}
-        columns={columns}
-        rows={dropped}
-        rowKey={(d) => `${d.id}/${d.ref}`}
+        rows={dropped.map((d) => ({
+          id: `${d.id}/${d.ref}`,
+          title: d.id,
+          code: d.ref,
+          meta: d.reason === "unknown-slot" ? t("unknownSlot") : t("unsupportedVersion"),
+        }))}
       />
     </Stack>
   );
-}
-
-/**
- * Sign-in of an identity source: its entry in the login methods. An extension waiting for its
- * deployment config is not loaded, so the list may not hold it yet: the section then shows only the
- * switch, off, with the hint to fill in the config first.
- */
-function LoginSection({ plugin }: { plugin: AdminExtension }) {
-  const q = loginSourcesQuery();
-  const read = useQuery({ ...q, retryOnMount: retryOnMountOf(q.queryKey) });
-  if (read.isPending) return <LoginSourceSection source="loading" />;
-  if (read.isError) {
-    return <LoginSourceSection source={{ error: read.error, retry: () => void read.refetch() }} />;
-  }
-  const source = read.data.items.find((s) => s.plugin === plugin.name);
-  if (source !== undefined) return <LoginSourceSection source={source} />;
-  return plugin.status === "pending_config" ? <LoginSourceSection source={null} /> : null;
 }
 
 /**

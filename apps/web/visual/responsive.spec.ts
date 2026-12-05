@@ -95,6 +95,10 @@ for (const theme of THEMES) {
 
       for (const p of ADMIN_PAGES) {
         test(`org ${p}`, async ({ page }) => {
+          if (p.startsWith("slack-")) {
+            // The Slack fixture shows its directory sync as an age, which otherwise changes hourly.
+            await page.clock.setFixedTime(new Date("2026-12-04T12:00:00Z"));
+          }
           await open(page, orgRoute(p), theme);
           await expect(page).toHaveScreenshot(`responsive-org-${p}-${width}-${theme}.png`, {
             fullPage: true,
@@ -111,8 +115,9 @@ for (const theme of THEMES) {
 
       for (const p of SUPER_ADMIN_PAGES) {
         test(`platform ${p}`, async ({ page }) => {
-          if (p === "plugin-extension" || p === "deployment-extension") {
-            // These fixtures show a replica heartbeat as an age, which otherwise changes daily.
+          if (p === "plugin-extension" || p === "deployment-extension" || p.startsWith("slack-")) {
+            // These fixtures show a replica heartbeat or a directory sync as an age, which otherwise
+            // changes with the day.
             await page.clock.setFixedTime(new Date("2026-12-04T12:00:00Z"));
           }
           await open(page, platformRoute(p), theme);
@@ -160,7 +165,15 @@ for (const touch of [true, false]) {
       for (const p of SUPER_ADMIN_PAGES) {
         test(`platform ${p}`, async ({ page }) => {
           await open(page, platformRoute(p), "dark");
-          const small = await findSmallTargets(page);
+          // A page with an open Sheet: the sheet covers the page at 390, so its own controls are
+          // probed once its slide-in has ended; the page under it is its own route.
+          const sheet = p.endsWith("-sheet");
+          if (sheet) {
+            await page.waitForFunction(() =>
+              document.getAnimations().every((a) => a.playState !== "running"),
+            );
+          }
+          const small = await findSmallTargets(page, sheet ? ".cb-sheet" : undefined);
           expect(small.out, "controls without a 44 x 44 hit box").toEqual([]);
           const overflow = await page.evaluate(
             () => document.documentElement.scrollWidth - document.documentElement.clientWidth,

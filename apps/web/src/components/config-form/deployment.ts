@@ -87,7 +87,8 @@ export function deploymentForm(view: DeploymentConfigView): DeploymentForm {
 /**
  * The `PUT` body: writable fields whose value changed against `baseline` (a cleared field is
  * `null`); a secret field is sent only when replaced (its value) or cleared (`null`); records drawn
- * per item are left to `secretEntries`.
+ * per item are left to `secretEntries`. With `fields` (one capability section's top-level keys)
+ * only the paths under those keys are sent: a section saves its own fields alone.
  */
 export function deploymentBody(
   view: DeploymentConfigView,
@@ -95,12 +96,14 @@ export function deploymentBody(
   baseline: unknown,
   value: unknown,
   entries: ConfigSecretEntry[],
+  fields?: readonly string[],
 ): { values: Obj; secretEntries: SecretEntry[] } {
   const perItem = allItemSecretPaths(tree);
   const values: Obj = {};
   const writable = new Set<string>();
   for (const f of view.fields) {
     if (f.readonly) continue;
+    if (fields !== undefined && !fields.includes(f.path.split(".")[0] ?? f.path)) continue;
     writable.add(f.path);
     if (perItem.has(f.path)) continue;
     const now = getPath(value, f.path);

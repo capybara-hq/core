@@ -65,6 +65,7 @@ const group = (category: string, items: string[]) => ({
 /** An installed identity source extension as `/api/v1/admin/extensions` lists it. */
 const extension = (name: string, over: Record<string, unknown> = {}) => ({
   name,
+  provides: ["identity-source@1"],
   version: "1.0.0",
   source: "install",
   sha256: SHA,
@@ -245,7 +246,10 @@ describe("登录 on an identity source's extension page", () => {
   });
 
   it("an extension that is no identity source has no 登录 section and reads no methods", async () => {
-    const calls = routes(null, extension("demo", { permissions: [group("tools", ["echo"])] }));
+    const calls = routes(
+      null,
+      extension("demo", { permissions: [group("tools", ["echo"])], provides: [] }),
+    );
     resetNavigation("/admin/plugins/extensions/demo");
     await renderRouteWithCache("/admin/plugins/extensions/demo", lastStubRoutes(), {
       locale: "en",
@@ -310,13 +314,14 @@ describe("登录方式 on /admin/settings", () => {
       .getAllByRole("group")
       .map((g) => g.getAttribute("aria-label"));
 
-  it("lists the enabled methods in order, each linking to its extension page", async () => {
+  it("lists the enabled methods in order, each opening its 登录 Sheet in place", async () => {
     routes();
     const { section } = await render();
     expect(ordered(section)).toEqual(["Slack", "Lark", "Google"]);
-    expect(within(section).getByRole("link", { name: "Lark" }).getAttribute("href")).toBe(
-      "/admin/plugins/extensions/lark",
-    );
+    expect(
+      within(section).getByRole("button", { name: fill(M.openLabel, { name: "Lark" }) }),
+    ).toBeTruthy();
+    expect(within(section).queryByRole("link", { name: "Lark" })).toBeNull();
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 
@@ -342,12 +347,13 @@ describe("登录方式 on /admin/settings", () => {
     routes();
     const { section } = await render();
     const others = within(section).getByRole("list", { name: M.others });
-    expect(within(others).getByRole("link", { name: "Github" }).getAttribute("href")).toBe(
-      "/admin/plugins/extensions/github",
-    );
+    // each opens its Sheet; none moves
+    expect(
+      within(others).getByRole("button", { name: fill(M.openLabel, { name: "Github" }) }),
+    ).toBeTruthy();
     expect(within(others).getByText(M.off)).toBeTruthy();
     expect(within(others).getByText(M.needsConfig)).toBeTruthy();
-    expect(within(others).queryByRole("button")).toBeNull();
+    expect(within(others).queryByRole("button", { name: /Move/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Move Github/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Move Okta/ })).toBeNull();
   });
