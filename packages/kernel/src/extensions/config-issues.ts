@@ -63,3 +63,37 @@ export function toIssues(error: z.ZodError, messages?: Record<string, unknown>):
     };
   });
 }
+
+/** The value at an issue's segments; undefined when any step is missing. */
+function valueAt(value: unknown, segments: readonly (string | number)[]): unknown {
+  let cur: unknown = value;
+  for (const s of segments) {
+    if (typeof cur !== "object" || cur === null) return undefined;
+    cur = (cur as Record<string | number, unknown>)[s];
+  }
+  return cur;
+}
+
+/** The issue path and a touched path are the same field, or one lies inside the other. */
+const related = (a: string, b: string): boolean =>
+  a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
+
+/**
+ * A save of some fields (one capability section) leaves the rest as they are: an issue that only
+ * says a value is missing (nothing at its path in `value`) on a path the save did not touch is not
+ * the save's error. The config stays incomplete (pending configuration / `needsConfig`) until
+ * that value is given. Root issues and issues on present values always count, and so does every
+ * issue on a touched path: a sent value that is invalid (or a cleared required one) still fails.
+ */
+export function withoutUntouchedMissing(
+  issues: readonly ConfigIssue[],
+  value: unknown,
+  touched: readonly string[],
+): ConfigIssue[] {
+  return issues.filter(
+    (i) =>
+      i.path === "" ||
+      valueAt(value, i.segments) !== undefined ||
+      touched.some((p) => related(i.path, p)),
+  );
+}

@@ -30,7 +30,7 @@ import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { KERNEL_APP_OPTIONS } from "../lifecycle/tokens.js";
 import type { KernelLogger } from "../log.js";
 import type { PublishBus } from "./admin-view.js";
-import { type ConfigIssue, toIssues } from "./config-issues.js";
+import { type ConfigIssue, toIssues, withoutUntouchedMissing } from "./config-issues.js";
 import {
   checkConfigUi,
   configMessages,
@@ -253,8 +253,10 @@ export class ExtensionDeploymentConfigService {
    * Saves some fields: `values` keyed by field dot path, `null` = clear (back to the default),
    * omitted = unchanged.
    * - Unknown to the deployment -> `extension.not_found`; no deployment config, unknown field, or
-   *   invalid after merging (except a problem in a read-only startup-config field itself) ->
-   *   `extension.config_invalid` (details carry only paths and messages);
+   *   invalid after merging -> `extension.config_invalid` (details carry only paths and
+   *   messages), except a problem in a read-only startup-config field itself and a value missing
+   *   on a path the save did not touch (one capability section saved while another is
+   *   incomplete): those are saved and the extension stays pending configuration;
    * - a field present in the startup config (file / Nacos / env) -> 409 `extension.config_readonly`.
    * `secretEntries` change single keys of secret records some `x-ui.secrets[].path` names
    * ({@link SecretEntry}; spec §4.3): applied under the same locks to the decrypted record, which
@@ -517,15 +519,17 @@ export class ExtensionDeploymentConfigService {
     const touched = new Set([...Object.keys(values), ...secretEntries.map((e) => e.path)]);
     if (info.schema) {
       // overridable fields may stay empty on the platform (spec A §5.4a)
-      const r = parseLoadGate(
-        info.schema as z.ZodTypeAny,
-        mergeDeploymentConfig(next, fileValue, fieldPaths),
-      );
+      const merged = mergeDeploymentConfig(next, fileValue, fieldPaths);
+      const r = parseLoadGate(info.schema as z.ZodTypeAny, merged);
       if (!r.success) {
-        // 启动配置里只读字段自己的问题这里改不了（照样保存，插件保持待配置），其余拒绝
-        const issues = toIssues(r.error, this.messagesOf(plugin, info)).filter(
-          (i) => i.path === "" || fieldSource(sources, i.path) === undefined,
-        );
+        // Neither blocks the save; the extension stays pending configuration: a problem in a
+        // read-only startup field (only the startup config can change it), and a value missing
+        // on a path this save did not touch (another section's field, saved on its own).
+        const issues = withoutUntouchedMissing(
+          toIssues(r.error, this.messagesOf(plugin, info)),
+          merged,
+          [...touched],
+        ).filter((i) => i.path === "" || fieldSource(sources, i.path) === undefined);
         if (issues.length > 0) {
           throw new ApiError(
             "extension.config_invalid",

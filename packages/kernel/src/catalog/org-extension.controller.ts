@@ -198,9 +198,10 @@ export class OrgExtensionOverridesController {
   }
 
   /**
-   * Saves overridable fields; the first save makes the copy, which must be valid on its own (the
-   * org's own secrets in the same save). A read-only, hidden or unknown field -> 400
-   * `extension.field_not_overridable`; invalid -> 400 `extension.config_invalid`.
+   * Saves overridable fields; the first save makes the copy (its secrets start empty). A copy may
+   * be saved incomplete (values missing on paths the save did not touch): the org then needs
+   * configuration. A read-only, hidden or unknown field -> 400 `extension.field_not_overridable`;
+   * an invalid value sent -> 400 `extension.config_invalid`.
    */
   @Put()
   @OrgAction("org.extensions.manage")

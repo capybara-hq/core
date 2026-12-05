@@ -343,6 +343,32 @@ describe("部署级插件配置入 PG（审查重点 5）", () => {
     expect(await db.selectFrom("extension_deployment_configs").selectAll().execute()).toEqual([]);
   });
 
+  it("a section save leaves a missing required field it did not touch: saved, the extension stays pending and is never set up", async () => {
+    // endpoint (required) is unset; this save touches only limits.burst
+    const res = await put({ "limits.burst": 7 });
+    expect(res.statusCode, res.body).toBe(200);
+    const v = res.json() as ConfigView;
+    expect(v.valid).toBe(false);
+    expect(v.issues.map((i) => i.path)).toEqual(["endpoint"]);
+    expect(field(v, "limits.burst")).toMatchObject({ source: "db", value: 7 });
+    const ext = await admin({ method: "GET", url: "/api/v1/admin/extensions/deploycfg" });
+    expect(ext.json()).toMatchObject({ status: "pending_config", configValid: false });
+    expect(deploycfgProbe().setups).toBe(0);
+    // a sent value is still validated: an invalid one fails, and so does clearing a required one
+    const bad = await put({ "limits.burst": "not-a-number-xyz" });
+    expect(bad.statusCode, bad.body).toBe(400);
+    expect(bad.json().error.details.map((d: { path: string }) => d.path)).toEqual(["limits.burst"]);
+    const cleared = await put({ endpoint: null });
+    expect(cleared.statusCode, cleared.body).toBe(400);
+    expect(cleared.json().error.details.map((d: { path: string }) => d.path)).toEqual(["endpoint"]);
+    // back to nothing stored, as the next test expects
+    await db.deleteFrom("extension_deployment_configs").execute();
+    await db
+      .deleteFrom("audit_events")
+      .where("action", "=", "extension.deployment_config_updated")
+      .execute();
+  });
+
   it("补上必填字段后不重启即加载；密钥只存 secrets（_deployment），响应、审计与日志里都没有值", async () => {
     const res = await put({ endpoint: "https://one.example", token: TOKEN });
     expect(res.statusCode, res.body).toBe(200);
@@ -591,11 +617,15 @@ describe("部署级插件配置入 PG（审查重点 5）", () => {
     const url = "/api/v1/admin/extensions/orglevels/config";
     const putOrg = (values: Record<string, unknown>) =>
       admin({ method: "PUT", url, payload: { values } });
-    // platform-only fields stay required: saving without host is refused
+    // platform-only fields stay required to load: a save that leaves host empty is stored, but
+    // the extension stays pending configuration until host is given
     const missingHost = await putOrg({ limit: 7 });
-    expect(missingHost.statusCode, missingHost.body).toBe(400);
-    expect(missingHost.json().error.code).toBe("extension.config_invalid");
-    expect(missingHost.json().error.details.map((d: { path: string }) => d.path)).toEqual(["host"]);
+    expect(missingHost.statusCode, missingHost.body).toBe(200);
+    expect(missingHost.json()).toMatchObject({ valid: false });
+    expect(missingHost.json().issues.map((d: { path: string }) => d.path)).toEqual(["host"]);
+    expect(k?.app.get(ExtensionHost).current("orglevels")).toBeUndefined();
+    const pending = await admin({ method: "GET", url: "/api/v1/admin/extensions/orglevels" });
+    expect(pending.json()).toMatchObject({ status: "pending_config", configValid: false });
 
     const saved = await putOrg({ host: "h" });
     expect(saved.statusCode, saved.body).toBe(200);
@@ -605,7 +635,7 @@ describe("部署级插件配置入 PG（审查重点 5）", () => {
       "orglevels loaded",
     );
     // ctx.config is the relaxed parse: the overridable fields are absent
-    expect(k?.app.get(ExtensionHost).current("orglevels")?.config).toEqual({ host: "h", limit: 5 });
+    expect(k?.app.get(ExtensionHost).current("orglevels")?.config).toEqual({ host: "h", limit: 7 });
     await waitFor(async () => {
       const r = await admin({ method: "GET", url: "/api/v1/admin/extensions/orglevels" });
       return r.json().status === "enabled";

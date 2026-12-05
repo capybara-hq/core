@@ -297,6 +297,44 @@ permission groups.
 - Login method rows show their state for enabled ones too (已显示); the "others" list keeps 未开启 /
   待配置 / 未运行.
 
+### 8. Saving one section while another is incomplete (maintainer, 2026-12-05)
+
+Saves are per section (decision 1), so a save must not fail on a section it did not touch.
+
+#### 8.1 The rule
+
+- **Deployment config** (`PUT /api/v1/admin/extensions/:name/config`): a value missing on a path
+  the save did not touch is not an error. The save is stored and the extension stays pending
+  configuration (`pending_config`, never set up) until that value is given, as with a problem in a
+  read-only startup field.
+- **Org copy** (`PUT …/overrides`, `POST …/overrides/take`): the same rule. The first save creates
+  the copy from the platform's non-secret values plus the values sent, its secrets empty (a platform
+  secret never enters a copy, layering spec A §5.4); a copy missing a required secret, or another
+  section's value, is stored and the org is `needsConfig` until it is given.
+- Never weakened: every issue on a path the save touches (an invalid value sent, a required value
+  cleared), root issues (refinements, unknown keys) and issues on values present still fail with
+  400 `extension.config_invalid`. One helper decides it for both levels
+  (`withoutUntouchedMissing`, `extensions/config-issues.ts`).
+
+#### 8.2 Invariants
+
+1. While an org's effective config is incomplete or invalid, the extension is `needsConfig` there
+   and the kernel makes no org-bound call for that org: no tool, `ctx.ui` view or action, point
+   resolution (web search, web fetch), hook (policy hooks deny) or directory sync (manual sync 409,
+   scheduled sync skips the org). While the deployment config is incomplete the extension is not
+   loaded at all. Proven by `org-bound-calls.http.test.ts`, whose incomplete org copy is now made
+   through the API.
+2. A platform secret never reaches an org: a copy's secrets start empty, the org views give `set`
+   only, and issues carry paths and generated messages, never values
+   (`org-overrides.http.test.ts`).
+
+#### 8.3 The web
+
+A failed save's issues on another section's fields are listed above the form with the field's
+label and the section's title: a sent value can still produce them (a refinement over several
+fields). Inside one section the form still asks for a required secret that is empty, so a save from
+the section that draws it brings the key.
+
 ## What changes, by package
 
 | Package | Change |
@@ -417,6 +455,10 @@ the plugins.
 
 ## AGENTS.md rules touched
 
+- **Config / Extensions**: §8 keeps both lines' wording ("invalid extension config never fails
+  startup"; "an org whose effective config is invalid gets no call (`needsConfig`)") and relies on
+  them: a section saved while another is incomplete leaves the extension pending configuration or
+  the org `needsConfig`. The detail is in the writing-extensions skill.
 - **Web UI**: adds that an extension's tabs are split by capability and that a page of
   `FormSection`s never mixes in `ContentSection` (with the jsdom guard). The DataTable paging rule
   applies to the directory columns on the plugin's 组织 tab. Admin-only gating of `/admin/plugins/**` is unchanged.

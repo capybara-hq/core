@@ -15,7 +15,7 @@ import { type HintPublisher, publishCapabilities } from "../invalidation/audienc
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
-import { type ConfigIssue, toIssues } from "./config-issues.js";
+import { type ConfigIssue, toIssues, withoutUntouchedMissing } from "./config-issues.js";
 import { configMessages, type JsonSchema, safeConfigFormSchema } from "./config-json-schema.js";
 import { applySecretEntries, type SecretEntry } from "./deployment-config.js";
 import { deleteDeep, setDeep } from "./deployment-config-store.js";
@@ -164,8 +164,10 @@ export class OrgOverrides {
    * secret fields too, as in the platform form) and secret record entries. The first save creates
    * the copy from the platform's non-secret overridable values plus `values` (secret fields start
    * empty). A path that is not an overridable field of the schema (platform-only, unknown) ->
-   * 400 `extension.field_not_overridable`; an invalid result (an empty required secret included)
-   * -> 400 `extension.config_invalid`, nothing written. Audits `extension.org_override_saved`.
+   * 400 `extension.field_not_overridable`; an invalid result -> 400 `extension.config_invalid`,
+   * nothing written, except values missing on paths the save did not touch (a required secret the
+   * new copy does not hold yet, another section's field): the copy is saved incomplete and the org
+   * needs configuration until they are given. Audits `extension.org_override_saved`.
    */
   async save(
     orgId: string,
@@ -243,7 +245,7 @@ export class OrgOverrides {
         else copy.secrets[e.path] = v;
       }
     }
-    const merged = this.validated(plugin, run, platform, copy);
+    const merged = this.validated(plugin, run, platform, copy, touchedPaths(values, secretEntries));
     // a secret is compared only with the copy's own previous value, never with the platform's
     // (an audit that said "unchanged" would tell the org its key equals the platform's, A §5.5);
     // on a first save every touched secret counts as changed
@@ -340,7 +342,8 @@ export class OrgOverrides {
       if (v === undefined) deleteDeep(copy.config, p);
       else setDeep(copy.config, p, structuredClone(v));
     }
-    this.validated(plugin, run, platform, copy);
+    // a copy may already be incomplete (saved section by section): only the taken paths count
+    this.validated(plugin, run, platform, copy, paths);
     await t
       .updateTable("extension_org_overrides")
       .set({
@@ -453,16 +456,35 @@ export class OrgOverrides {
   }
 
   /** The merged copy validated with the full schema; invalid -> 400 `extension.config_invalid`. */
-  private validated(plugin: string, run: Running, platform: unknown, copy: StoredCopy): Obj {
+  /**
+   * The copy merged over the platform config. An invalid result -> 400
+   * `extension.config_invalid`, except values missing on paths this save did not touch: the copy
+   * is saved incomplete (a secret the platform holds starts empty in a new copy, another section's
+   * field) and the org needs configuration (`needsConfig`) until they are given.
+   */
+  private validated(
+    plugin: string,
+    run: Running,
+    platform: unknown,
+    copy: StoredCopy,
+    touched: readonly string[],
+  ): Obj {
     const schema = run.schema as z.ZodTypeAny;
     const merged = mergeCopy(schema, platform, copy);
     const r = schema.safeParse(merged);
     if (!r.success) {
-      throw new ApiError(
-        "extension.config_invalid",
-        `Invalid organization copy of the configuration of extension ${plugin}`,
-        orgIssues(toIssues(r.error, this.messagesOf(plugin, run)), run.levels),
+      const issues = withoutUntouchedMissing(
+        toIssues(r.error, this.messagesOf(plugin, run)),
+        merged,
+        touched,
       );
+      if (issues.length > 0) {
+        throw new ApiError(
+          "extension.config_invalid",
+          `Invalid organization copy of the configuration of extension ${plugin}`,
+          orgIssues(issues, run.levels),
+        );
+      }
     }
     return merged;
   }
