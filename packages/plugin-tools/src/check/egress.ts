@@ -171,7 +171,7 @@ function finding(file: string, line: number, what: string): Finding {
     file,
     line,
     rule: "extension-raw-egress",
-    message: `\`${what}\` can bypass ctx.net. Declare permissions.fullAccess.rawEgress (accepted once full access ships, plan 1.3b), or route through ctx.net.`,
+    message: `\`${what}\` can bypass ctx.net. Route it through ctx.net, or declare permissions.fullAccess.rawEgress with a purpose.`,
   };
 }
 

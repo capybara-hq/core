@@ -192,6 +192,20 @@ describe("readExtensionPackage: valid packages", () => {
     ]);
   });
 
+  it("accepts raw egress and records it with its purpose in the permission set", async () => {
+    const purpose = { en: "Test raw egress", zh: "测试原始网络访问" };
+    const extension = section({
+      manifest: manifest({ permissions: { fullAccess: { rawEgress: { purpose } } } }),
+    });
+    const pkg = await readExtensionPackage(
+      await tgz(base({ plugin: pluginJson({ extension }) })),
+      OPTS,
+    );
+    const set = permissionSetOfPackage(pkg);
+    expect(set.permissions.fullAccess).toEqual({ rawEgress: { purpose } });
+    expect(permissionKeys(set)).toContain("permissions.fullaccess.rawegress");
+  });
+
   it("returns sha256, size, package.json, the file list and the migration SQL", async () => {
     const bytes = await tgz(
       base({
@@ -540,17 +554,6 @@ describe("readPluginPackage", () => {
 });
 
 describe("readExtensionPackage: invalid packages", () => {
-  it("refuses full access before legacy approval can accept the package", async () => {
-    const fullAccess = {
-      rawEgress: { purpose: { en: "Test raw egress", zh: "测试原始网络访问" } },
-    };
-    const extension = section({ manifest: manifest({ permissions: { fullAccess } }) });
-    await rejects(
-      await tgz(base({ plugin: pluginJson({ extension }) })),
-      /permissions\.fullAccess is not yet supported by extension approval/,
-    );
-  });
-
   it("有 postinstall", async () => {
     await rejects(
       await tgz(base({ pkg: pkgJson({ scripts: { postinstall: "node x.js" } }) })),

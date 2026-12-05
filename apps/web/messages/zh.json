@@ -3546,7 +3546,8 @@
       "inbox": "个人收件箱事项",
       "agents": "成员可用的智能体",
       "conversations": "自有主题的对话",
-      "people": "成员的姓名与头像"
+      "people": "成员的姓名与头像",
+      "fullAccess": "完全访问"
     },
     "configFirstHint": "需在下方填写本组织自己的配置副本，此扩展才能在本组织使用",
     "sync": "立即同步",
@@ -3559,6 +3560,8 @@
       "loopbackItem": "设备上的本地端口（回环）",
       "siteAccessItem": "经批准的网站操作",
       "hostServiceItem": "在主人的电脑上以沙箱外方式运行 {service}",
+      "rawEgressItem": "绕过平台网络网关的原始网络连接",
+      "rawEgressPurpose": "原始网络连接：{purpose}",
       "added": "新增的权限",
       "removed": "减少的权限",
       "none": "没有声明任何权限。",
@@ -3582,7 +3585,8 @@
         "device_access": "在会话的设备里运行自己的常驻服务",
         "device_loopback_ports": "其设备服务可被授权访问本人设备上的本地端口",
         "device_host_service": "其设备服务可在本人的电脑上以沙箱外方式运行",
-        "device_site_access": "其设备服务可请求运行脚本或读写网站数据，由对话的权限配置决定是否批准"
+        "device_site_access": "其设备服务可请求运行脚本或读写网站数据，由对话的权限配置决定是否批准",
+        "raw_egress": "自行建立网络连接，不经过平台的网络规则（服务端完全访问）"
       },
       "warnings": "迁移警告",
       "warningsHint": "扩展迁移只能做增量变更：新旧版本会在不同副本上同时运行，破坏性迁移可能让旧版本出错或丢数据。",
