@@ -48,7 +48,6 @@ describe("bootstrap with two replicas starting together", () => {
       extensions: [MODEL_FAKE],
       bootstrap: fx,
       config: {
-        extensionPermissions: { autoApprove: false },
         packages: { npmRegistry: reg.url },
         extensionHost: { dir: extensionsDir, reconcileIntervalSeconds: 2 },
       },

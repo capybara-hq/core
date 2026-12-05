@@ -104,6 +104,22 @@ beforeAll(async () => {
     db,
     "capybara.extension_replica_status, capybara.extension_installs, capybara.extension_blobs, capybara.extension_packages, capybara.extension_permission_snapshots, capybara.audit_events, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
   );
+  const config = (autoApprove: boolean) =>
+    runConfig(
+      { pg: pgc.url, redis: rd.url },
+      {
+        roles: ["api", "worker"],
+        extensions: [MODEL_FAKE, PERM_A, PERM_DEP, SANDBOX_FAKE],
+        extensionPermissions: { autoApprove },
+        extensionHost: { dir: pluginsDir },
+        packages: { maxBytes: MAX_BYTES },
+      },
+    );
+  const boot = { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest };
+  // The config-declared extensions and the required bootstrap pin must be granted for the kernel
+  // to serve: a first start grants them automatically (a test deployment). The install records
+  // come after, and the kernel under test approves nothing by itself, so they wait for a person.
+  await (await startKernel(config(true), boot)).close();
   demo = await pluginTgz({ manifest: { name: "demo-pkg" }, extension: {} });
   demoHash = sha(demo);
   await installPkg("demo-pkg", demo, "enabled");
@@ -117,19 +133,21 @@ beforeAll(async () => {
     await pluginTgz({ manifest: { name: "demo-late" }, extension: {} }),
     "enabled",
   );
-  k = await startKernel(
-    runConfig(
-      { pg: pgc.url, redis: rd.url },
-      {
-        roles: ["api", "worker"],
-        extensions: [MODEL_FAKE, PERM_A, PERM_DEP, SANDBOX_FAKE],
-        extensionPermissions: { autoApprove: false },
-        extensionHost: { dir: pluginsDir },
-        packages: { maxBytes: MAX_BYTES },
+  await installPkg(
+    "demo-device",
+    await pluginTgz({
+      manifest: { name: "demo-device" },
+      extension: {
+        manifest: { provides: ["device-provider@1"] },
+        entry: [
+          'import { defineExtension } from "@capybara-hq/plugin-sdk";',
+          'export default defineExtension({ name: "demo-device", version: "1.0.0", sdk: "^0.1.0-rc.0", provides: ["device-provider@1"], permissions: {}, setup() {} });',
+        ].join("\n"),
       },
-    ),
-    { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest },
+    }),
+    "disabled",
   );
+  k = await startKernel(config(false), boot);
   const accounts = accountsFor(db);
   await accounts.createLocal({
     login: "root",
@@ -169,6 +187,7 @@ describe("Deployment extension views", () => {
     const all = await list();
     expect([...all.keys()].sort()).toEqual(
       [
+        "demo-device",
         "demo-late",
         "demo-off",
         "demo-pkg",
@@ -208,17 +227,27 @@ describe("Deployment extension views", () => {
     expect((store as View & { warnings: unknown[] }).warnings).toEqual([]);
 
     const sandbox = all.get("device-fake") as View;
+    // granted at the first start; it waits only for its deployment config
     expect(sandbox).toMatchObject({
       source: "config",
-      status: "pending_approval",
+      status: "pending_config",
       sensitive: true,
       removable: false,
     });
     expect(sandbox.permissions.find((g) => g.category === "provides")?.sensitive).toBe(true);
-    expect(sandbox.added).toContain("provides:device-provider@1");
-    // added 逐项带敏感标记与原因码：界面只渲染，不自己判定
-    const addedItems = (sandbox as View & { addedItems: unknown[] }).addedItems;
-    expect(addedItems).toHaveLength(sandbox.added.length);
+    // its grant covers it: nothing is added
+    expect(sandbox.added).toEqual([]);
+    // Each added item carries its sensitivity and reason code: the UI only renders them. A
+    // pending install record that provides device-provider@1 has it added.
+    const device = all.get("demo-device") as View;
+    expect(device).toMatchObject({
+      source: "install",
+      status: "pending_approval",
+      sensitive: true,
+    });
+    expect(device.added).toContain("provides:device-provider@1");
+    const addedItems = (device as View & { addedItems: unknown[] }).addedItems;
+    expect(addedItems).toHaveLength(device.added.length);
     expect(addedItems).toContainEqual({
       value: "provides:device-provider@1",
       sensitive: true,
@@ -227,7 +256,7 @@ describe("Deployment extension views", () => {
 
     expect(all.get("model-fake")).toMatchObject({
       source: "config",
-      status: "pending_approval",
+      status: "enabled",
       sensitive: false,
     });
 
