@@ -47,6 +47,9 @@ git checkout '<release-tag>'
 cd docker
 {
   echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
+  echo "CAPYBARA_DB_OWNER_PASSWORD=$(openssl rand -hex 24)"         # the database logins
+  echo "CAPYBARA_DB_RUNTIME_PASSWORD=$(openssl rand -hex 24)"
+  echo "CAPYBARA_DB_PROVISIONER_PASSWORD=$(openssl rand -hex 24)"
   echo "CAPYBARA_MASTER_KEY=$(openssl rand -base64 32)"   # encrypts stored secrets: back it up
   echo "CAPYBARA_S3_ACCESS_KEY=$(openssl rand -hex 24)"
   echo "CAPYBARA_S3_SECRET_KEY=$(openssl rand -hex 24)"

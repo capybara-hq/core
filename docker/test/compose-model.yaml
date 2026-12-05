@@ -15,7 +15,7 @@ services:
   gateway:
     environment: *model-config
   smoke-model:
-    image: capybara-api:test
+    image: capybara-api:${CAPYBARA_VERSION:-test}
     entrypoint: ["node", "/tmp/compose-model.mjs"]
     configs:
       - source: smoke-model

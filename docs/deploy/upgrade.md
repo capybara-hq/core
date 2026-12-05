@@ -229,22 +229,59 @@ docker compose run --rm init && docker compose up -d
 Compare your `.env` with the new `.env.example` before `up`. If you pinned `CAPYBARA_VERSION` in
 `.env`, change or remove it: a pinned value wins over the compose default. Running new images with an
 old compose file (only setting `CAPYBARA_VERSION`) works when the release notes say the compose file
-didn't change; otherwise take the compose file of the release too.
+didn't change; otherwise take the compose file of the release too. `db-roles.sql` sits beside
+`compose.yaml` and moves with it: `docker compose run --rm init` runs the `db-roles` service first.
+
+**Existing Compose deployments in single-login mode.** Since split roles with `db.rls` enforce
+became the Compose default, `compose.yaml` needs three more values in `.env`, and the first `up`
+with it converts a database the earlier default ran with one login (the `capybara` superuser):
+
+1. Add the three login passwords to `.env` (`config` fails without them, naming each):
+
+   ```bash
+   {
+     echo "CAPYBARA_DB_OWNER_PASSWORD=$(openssl rand -hex 24)"
+     echo "CAPYBARA_DB_RUNTIME_PASSWORD=$(openssl rand -hex 24)"
+     echo "CAPYBARA_DB_PROVISIONER_PASSWORD=$(openssl rand -hex 24)"
+   } >> .env
+   ```
+
+2. Take a backup (`docker compose exec -T postgres pg_dump -U capybara -Fc capybara > backup.dump`):
+   the conversion cannot be undone in place.
+3. Stop the writers, then start the new release:
+
+   ```bash
+   docker compose pull
+   docker compose stop api worker gateway
+   docker compose up -d
+   ```
+
+   That `up` runs `db-roles` (creates `capybara_owner`, `capybara_runtime` and
+   `capybara_provisioner`, moves the kernel objects to the owner and closes the bundled `postgres`
+   database to PUBLIC), then `init`: `capybara migrate` converts the database to split roles as the
+   bundled superuser (below), and the reconcile gives every extension its own ready login. Check
+   `docker compose logs init` for `<extension>: ready` lines and for warnings. Every later `up`
+   runs both again: `db-roles` only validates and `migrate` finds the database converted.
+
+The database needs PostgreSQL 16 or newer for split roles (the bundled image is 17). Keep the
+passwords: later starts leave them in the database as they are, so a changed value in `.env` alone
+breaks the connections. To keep the superuser out of later `init` runs, set
+`CAPYBARA_DB__EXTENSION_PROVISIONING_URL=` (empty) in `.env` once the database is converted.
 
 **Split database roles: init converts once, then reconciles every login.** In split mode
 (`db.mode: split`, PostgreSQL 16 or newer) `init` needs `CAPYBARA_DB__PROVISIONER_URL` (the
 `capybara_provisioner` login) and `CAPYBARA_DB__MIGRATION_URL` (`capybara_owner`); the worker needs
-the provisioner URL too, `api` and `gateway` never get it. Store them in the root-owned Compose
-`.env` with mode `0600`: a URL supplied with `docker compose run -e` applies only to that
-container, and the following `up -d` runs `init` again. Every run of `init` ends with
-`capybara extensions db-login reconcile`, which reconciles each extension login desired active, one
-at a time, so the replicas start with every login ready (a `db-roles.sql` rerun takes the relay's
-grants on plugin schemas away, and this step puts them back). It prints one line per extension. A
-login that is not ready is a warning: that extension stays off until its login is ready, the others
-serve, and `init` still succeeds. Only a required bootstrap extension whose login is not ready
-fails `init`.
+the provisioner URL too, `api` and `gateway` never get it. The Compose file builds them from the
+passwords in the root-owned `.env` (mode `0600`); keep any URL you supply yourself there too: a URL
+given with `docker compose run -e` applies only to that container, and the following `up -d` runs
+`init` again. Every run of `init` ends with `capybara extensions db-login reconcile`, which
+reconciles each extension login desired active, one at a time, so the replicas start with every
+login ready. It prints one line per extension. A login that is not ready is a warning: that
+extension stays off until its login is ready, the others serve, and `init` still succeeds. Only a
+required bootstrap extension whose login is not ready fails `init`.
 
-Moving a deployment from one login to split roles is a supported transition, run once by `init`:
+Moving a deployment from one login to split roles is a supported transition, run once by `init`
+(the bundled Compose deployment: the three steps above; any other deployment:)
 
 1. Stop the writers (`docker compose stop api worker gateway`): replicas of the old release keep
    using the old logins.
