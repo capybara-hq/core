@@ -1,5 +1,102 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.62
+
+### Minor Changes
+
+- 58b6c8f: The one-shot schema transfer becomes the conversion from one login to split roles
+  (`convertToSplitRoles`, run by `capybara migrate` with `db.extensionProvisioningUrl`, a superuser,
+  and `db.provisionerUrl`). In one transaction under the schema migration lock it creates each known
+  extension's login or adopts the existing `cap_ext_*` role whose comment marks it, grants it to the
+  provisioner `WITH ADMIN TRUE, INHERIT FALSE, SET TRUE`, revokes other roles' memberships in and
+  database privileges other roles granted an adopted login, transfers plugin schemas, hands handoff tables to the provisioner, writes
+  `extension_db_logins` rows with owed reconciles and records the `split` marker; a database already
+  in split mode is left alone. It never reads password files. The operator provisioning path
+  (`provisionExtensionRole`, `createProvisionedExtensionSchema`, `provisionExtensionHandoff`) and
+  `db.extensionEffectRelayLogin` are removed. `capybara extensions db-login reconcile` (new) reconciles
+  every active login one at a time; it exits 1 only when a required bootstrap extension's login is
+  not ready and warns about any other (that extension stays off). Compose `init` runs it after
+  `bootstrap approve`. `capybara migrate` and the reconcile need `db.provisionerUrl` in split mode.
+  Split mode's preflight also refuses any database of the cluster, the Capybara one included, that
+  grants `CONNECT` to PUBLIC, naming the exact `REVOKE` statements. `capybara migrate` in split mode
+  leaves extensions whose login is not ready to the host. `@capybara-hq/testing` revokes PUBLIC
+  `CONNECT` on the test databases it creates. The reconcile refuses (`role_attributes`) a login
+  another role than the provisioner is a member of, and `db-roles.sql` no longer grants `CONNECT` to
+  extension logins.
+- f1aa334: Split database mode now provisions extension logins itself. Approving or enabling an extension
+  desires its login active; disabling it or uninstalling it while keeping its data desires it
+  disabled. Each change bumps the login's generation and owes the `cap-extension-db-reconcile` job
+  (`extension-db-reconcile-<name>-<generation>`) in the same transaction. The worker's reconcile
+  brings the login, its schema and the provisioner-owned handoff table to the current desired state
+  through `capybara_provisioner`, under the extension's lock. It records the handoff table's OID and
+  owner, and only then marks the login ready. The worker role therefore requires `db.provisionerUrl`
+  in split mode; `api` and `gateway` never need it. An extension whose login is not ready stays off,
+  with the cause in its replica status (`reason: db_login`) and in the admin view's `dbLogin`.
+  `capybara extensions db-login rotate <name>` rotates a password intent first and recovers from a
+  crash before the promotion. The relay claims only from the recorded handoff relation; a missing
+  or replaced table raises the health alert and owes a repair. A refused password retries at most
+  once per extension every 30 seconds on a replica, and when neither password works the reconcile
+  re-asserts the verifier (`extension.db_login.verifier_reasserted`). Data is purged only with a
+  super admin's confirmation bound to the login's generation, after the owed handoff rows settle.
+  Migration `0242` adds the reconcile and handoff columns. `@capybara-hq/testing` provisions test
+  logins through the provisioner and returns its URL with the split-mode config.
+- 5eff441: Split database mode keeps extension passwords sealed in PostgreSQL instead of operator files.
+  `db.mode: split` alone declares split mode: `db.extensionsUrl`, `db.extensionCredentialsDir` and
+  the shared `capybara_extensions` login are removed (`db-roles.sql` no longer creates it or takes
+  `capybara.bootstrap_extensions_password` / `CAPYBARA_DB_EXTENSIONS_PASSWORD`). Each extension
+  connects as its derived `cap_ext_…` login on the host, port, database and parameters of `db.url`,
+  with the password of its `ready` row in `extension_db_logins`, sealed under the master keyring and
+  bound to the extension, login and revision (`capybara secrets rewrap` covers it). An extension
+  without a ready row is refused with `extension.db_login_not_ready`, never another login. Pools
+  follow a rotation through the `extension-db-login-changed` hint, or on `28P01` retry once with the
+  current then the pending password. `@capybara-hq/testing` provisions
+  test logins as sealed rows (`prepareRlsTestDb(db, inspect, { masterKey })`, `TEST_MASTER_KEY`).
+
+### Patch Changes
+
+- 86da5a5: The isolated tier's PostgreSQL gate authenticates upstream for the child, so a sandboxed
+  extension never holds a database password. The child proves itself to its lane's gate with a
+  single-use token the kernel issues over the private RPC (`gate.token`, only during a live call);
+  the gate logs in by SCRAM-SHA-256 with the login's sealed password, verifies the server's
+  signature, and refuses trust, cleartext, MD5 and other methods. `initialize` and the child's
+  endpoint carry no password. A promoted password reaches the gate through the
+  `extension-db-login-changed` hint (open sessions finish); a refused password re-reads the current
+  then the pending one once. Split mode no longer refuses isolated extensions (`isolated_auth` is
+  gone).
+  `startPostgresContainer({ socketDir })` initializes local socket logins with SCRAM-SHA-256, so
+  the isolation-load harness's isolated arm runs again through the gate.
+- 04c2143: Groundwork for automatic extension login provisioning. New config `db.mode` (`single` or `split`,
+  default `single`) is read by every process and checked against the mode persisted in the database
+  (`capybara.database_mode`, written by the one-shot transfer to split roles): a mismatch is refused,
+  and so is going back from split to single. An existing deployment with dedicated extension logins must
+  set `db.mode: split` and run its first `capybara migrate` after upgrading with
+  `db.extensionProvisioningUrl`, which writes the marker. New config `db.provisionerUrl` (secret) is
+  refused in single mode. Split extension logins need PostgreSQL 16 or newer: `capybara migrate`,
+  `init` and serving startup refuse split mode on older servers. On PostgreSQL 16+ `db-roles.sql`
+  creates `capybara_provisioner` (`CREATEROLE NOINHERIT`, its own validator, password from
+  `capybara.bootstrap_provisioner_password` / `CAPYBARA_DB_PROVISIONER_PASSWORD`); on 15 it keeps
+  preparing only the owner and runtime logins and refuses a provisioner. It revokes
+  `CONNECT` on the database from PUBLIC with explicit grants to the Capybara roles, and gives the
+  runtime login SELECT only on `capybara.database_mode`. Migration 0241
+  adds `extension_db_logins` and `extension_data_purges`; `capybara secrets rewrap` also rewraps the
+  sealed extension database passwords.
+- 794c5fb: `prepareRlsTestDb` provisions each registered extension's login through the worker's reconcile
+  path (`ExtensionDbLoginReconciler`, as init's pass runs it) with the test database's own
+  non-superuser provisioner, so the enforce suites and the plugins' two-org enforce tests run on
+  logins made exactly as in production: the reconcile seals the first password, provisions the
+  login, its schema and the provisioner-owned handoff table, records them and audits the login. The
+  reconciles take their lock in database 0 of the run's shared Valkey (one container per worker
+  process when sharing is off), never in a test kernel's Redis.
+- Updated dependencies [36e7bb4]
+- Updated dependencies [58b6c8f]
+- Updated dependencies [86da5a5]
+- Updated dependencies [b4539d0]
+- Updated dependencies [f1aa334]
+- Updated dependencies [04c2143]
+- Updated dependencies [5eff441]
+  - @capybara-hq/kernel@0.1.0-rc.151
+  - @capybara-hq/plugin-tools@0.1.0-rc.36
+
 ## 0.1.0-rc.61
 
 ### Minor Changes
