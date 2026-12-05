@@ -8,7 +8,8 @@ export default defineExtension(
     version: "0.1.0",
     sdk: "^0.1.0-rc.0",
     provides: ["counter@1"],
-    // bad name / empty 在规格校验时即被拒，无需声明；late 在 setup 之后注册（被封存拒绝）
+    // bad name / empty are refused by the spec check, so they need no declaration; late registers
+    // after setup (refused once the registry is sealed)
     permissions: { tools: ["echo", "second"] },
     setup(ctx: ExtensionContext) {
       (globalThis as { __probeCtx?: ExtensionContext }).__probeCtx = ctx;
@@ -28,9 +29,9 @@ export default defineExtension(
         }
       };
       attempt(() => ctx.tools.register(spec("echo"), handler));
-      attempt(() => ctx.tools.register(spec("echo"), handler)); // 重复
-      attempt(() => ctx.tools.register(spec("bad name"), handler)); // 非法名
-      attempt(() => ctx.tools.register(spec("empty", " "), handler)); // 空描述
+      attempt(() => ctx.tools.register(spec("echo"), handler)); // a duplicate
+      attempt(() => ctx.tools.register(spec("bad name"), handler)); // an invalid name
+      attempt(() => ctx.tools.register(spec("empty", " "), handler)); // an empty description
       attempt(() => ctx.tools.register(spec("second"), handler));
       // display-only presentation is validated too: a key argument that is not an input property
       attempt(() => ctx.tools.register({ ...spec("echo"), keyArgs: ["missing"] }, handler));

@@ -57,7 +57,7 @@ export default defineExtension(
       probe.setups += 1;
       probe.ctx = ctx;
       const setupsAtLoad = probe.setups;
-      // 密钥只用于打码测试：日志里出现的值必须被打码
+      // the secret is only for the redaction test: its value must be redacted in the log
       ctx.log.info("deploycfg setup", { token: (ctx.config as { token?: string }).token });
       ctx.http.route("GET", "/state", async () => {
         const { token, ...rest } = ctx.config as z.infer<typeof DeploycfgSchema>;
