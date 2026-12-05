@@ -299,6 +299,10 @@ Decision log:
   `PUT` stays `org.extensions.manage`). `/plugins` keeps no section or pointer for it. The
   platform has no previewer order of its own (the order is per org; `/admin` has no such
   section).
+- 2026-12-05 maintainer: a section's tab row beside a section nav spans the content column with
+  its divider on every such page (组织设置 › 模型's 模型 / 用途默认, the 个性化 pages): one rule in
+  the design templates (`.cb-settings-tabs`, shared by `SettingsPage` and `ListPage.sectionNav`),
+  not per page.
 
 Delivered (#54, tracker summary):
 

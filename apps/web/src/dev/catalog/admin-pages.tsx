@@ -13,6 +13,7 @@ import AppearanceSettingsView from "../../app/(app)/settings/appearance/view";
 import AuditView from "../../app/(app)/settings/audit/view";
 import AutomationSettingsView from "../../app/(app)/settings/automations/view";
 import MembersView from "../../app/(app)/settings/members/view";
+import OrgModelsView from "../../app/(app)/settings/models/view";
 import TokensView from "../../app/(app)/settings/tokens/view";
 import TrajectoriesView from "../../app/(app)/trajectories/view";
 import { pathLevel } from "../../components/shell/levels";
@@ -51,6 +52,7 @@ import {
   orgExtensionsQuery,
 } from "../../lib/query/channels";
 import { orgComponentsQuery } from "../../lib/query/components";
+import { allModelsQuery } from "../../lib/query/conversation";
 import { directoryStateQuery } from "../../lib/query/directory";
 import {
   type EvalRunState,
@@ -63,8 +65,10 @@ import {
 import { membersPageQuery, membersQuery } from "../../lib/query/members";
 import {
   invitationsQuery,
+  modelsCatalogQuery,
   orgAuditActorsQuery,
   orgAuditQuery,
+  orgPurposesQuery,
   pluginInstallsQuery,
   serviceTokensQuery,
 } from "../../lib/query/settings";
@@ -442,6 +446,10 @@ function seededAdmin(): QueryClient {
     valid: true,
   });
   qc.setQueryData(orgCatalogQuery(ORG).queryKey, { items: PLUGIN_CATALOG });
+  // 组织设置 › 模型: its section tabs (模型 / 用途默认) over an org without providers yet
+  qc.setQueryData(orgPurposesQuery(ORG).queryKey, { purposes: [] });
+  qc.setQueryData(allModelsQuery(ORG).queryKey, { providers: [] });
+  qc.setQueryData(modelsCatalogQuery(ORG).queryKey, { providers: [] });
   qc.setQueryData(orgMarketplaceEntriesQuery(ORG, "", "").queryKey, { items: [] });
   qc.setQueryData(
     trajectoriesQuery(ORG, FIRST(TRAJECTORY_BLANK)).queryKey,
@@ -472,6 +480,7 @@ const ROUTE: Record<AdminPage, string> = {
   audit: "/settings/audit",
   plugins: "/plugins",
   appearance: "/settings/appearance",
+  models: "/settings/models",
   plugin: `/plugins/${DETAIL_ITEM}`,
   "plugin-extension": `/plugins/${DETAIL_ITEM}`,
   "deployment-extension": "/plugins/extensions/directory-sso",
@@ -501,6 +510,8 @@ function Page({ page }: { page: AdminPage }) {
       return <PluginsView staging={null} />;
     case "appearance":
       return <AppearanceSettingsView />;
+    case "models":
+      return <OrgModelsView />;
     case "plugin":
       return <PluginItemView itemId={DETAIL_ITEM} tab="overview" />;
     case "plugin-extension":

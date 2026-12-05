@@ -300,6 +300,53 @@ describe("SettingsPage with section tabs (item #54, option A)", () => {
   });
 });
 
+// Maintainer 2026-12-05: in any page with a section nav on the left, a section's tab row spans
+// the content column with its divider. Both templates draw it as one `.cb-settings-tabs` row whose
+// direct child is the tablist, which the stylesheet stretches across the row.
+describe("section tab rows beside a section nav span the content column", () => {
+  const tabs = [
+    { id: "a", label: "模型" },
+    { id: "b", label: "用途默认" },
+  ];
+  const nav = [{ group: "组织", items: [{ id: "m", label: "模型", href: "/settings/models" }] }];
+  const pages: [string, ReactElement][] = [
+    [
+      "SettingsPage",
+      <SettingsPage key="s" header={head({ tabs, search: undefined })} nav={nav} activeNav="m">
+        <div data-testid="table" />
+      </SettingsPage>,
+    ],
+    [
+      "ListPage with a section nav",
+      <ListPage key="l" header={head({ tabs })} sectionNav={{ nav, active: "m" }}>
+        <div data-testid="table" />
+      </ListPage>,
+    ],
+  ];
+
+  it.each(pages)("%s: the tablist is the tab row's only child, in the content column", (_n, ui) => {
+    for (const w of [720, 1280]) {
+      const { container } = renderAtClass(w, ui);
+      const tabRow = container.querySelector('[data-part="settings-tabs"]') as HTMLElement;
+      expect(tabRow.closest(".cb-settings-content")).not.toBeNull();
+      expect([...tabRow.children].map((c) => c.getAttribute("role"))).toEqual(["tablist"]);
+      expect(tabRow.firstElementChild?.classList.contains("cb-tabs")).toBe(true);
+      cleanup();
+    }
+  });
+
+  it("the stylesheet stretches the tablist across its row", () => {
+    const rules = parseCss(css("templates.css")).filter((r) => r.at === null);
+    expect(rules.find((r) => r.selector === ".cb-settings-tabs")?.decls).toMatchObject({
+      display: "flex",
+    });
+    expect(rules.find((r) => r.selector === ".cb-settings-tabs > .cb-tabs")?.decls).toMatchObject({
+      flex: "1 1 auto",
+      "min-width": "0",
+    });
+  });
+});
+
 describe("the row's search", () => {
   it("is the toolbar search's 240 wide; the compact head line counts as a tab row below 600", () => {
     const rules = parseCss(css("templates.css")).filter((r) => r.at === null);
