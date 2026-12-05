@@ -199,31 +199,25 @@ describe("review and approve", () => {
     });
   });
 
-  it("refuses to approve a blocked review, with or without the acknowledgement, writing nothing (#1512)", async () => {
+  it("refuses an acknowledgement of a blocked review, writing nothing; a plain approval keeps the legacy snapshot (#1512)", async () => {
     const { sha512: digest } = await installed("pr-blocked", "1.0.0", true);
     const view = await getReview("pr-blocked");
     expect(view.review.blocked).toContain("missing purposes");
-    for (const extra of [
-      {},
-      {
-        fullAccessAcknowledgement: {
-          reviewHash: view.review.hash,
-          realms: view.review.acknowledge,
-        },
-      },
-    ]) {
-      const res = await admin({
+    const approve = (extra: Record<string, unknown>) =>
+      admin({
         method: "POST",
-        url: `/api/v1/admin/extension-permissions/pr-blocked/approve`,
+        url: "/api/v1/admin/extension-permissions/pr-blocked/approve",
         payload: {
           revision: { version: "1.0.0", sha512: digest },
           reviewHash: view.review.hash,
           ...extra,
         },
       });
-      expect(res.statusCode, res.body).toBe(409);
-      expect(res.json()).toMatchObject({ error: { code: "extension.permission_review_blocked" } });
-    }
+    const res = await approve({
+      fullAccessAcknowledgement: { reviewHash: view.review.hash, realms: view.review.acknowledge },
+    });
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json()).toMatchObject({ error: { code: "extension.permission_review_blocked" } });
     expect(
       await db
         .selectFrom("extension_revision_grants")
@@ -231,6 +225,10 @@ describe("review and approve", () => {
         .where("plugin", "=", "pr-blocked")
         .execute(),
     ).toEqual([]);
+    // without an acknowledgement: the legacy snapshot (shadow mode), the grant skipped
+    const plain = await approve({});
+    expect(plain.statusCode, plain.body).toBe(200);
+    expect(plain.json()).toMatchObject({ grant: { status: "skipped" } });
   });
 
   it("refuses another revision, another review and a wrong acknowledgement, writing nothing", async () => {

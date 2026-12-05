@@ -173,10 +173,12 @@ update (`imports/:stagingId/update`) and the import confirm already take.
   Extension tab (whose callout leads to the confirm page) when its result's extension still needs
   the legacy approval or `permissionReviewPending` (the moved revision's review is not a
   continuation and this update recorded no grant).
-- **Blocked reviews.** A review blocked by missing purposes or unknown keys mints no grant, so
-  approving it is refused (409 `extension.permission_review_blocked`): the update's
-  acknowledgement and the confirm page's approve, with or without an acknowledgement. (The import
-  confirm keeps completing a blocked import with its grant skipped.)
+- **Blocked reviews.** A review blocked by missing purposes or unknown keys mints no grant, so a
+  full-access acknowledgement of it is refused (409 `extension.permission_review_blocked`) on the
+  update and on the approve route. A plain approve (no acknowledgement) of a blocked review keeps
+  writing the legacy snapshot with the grant skipped: it governs admission until plan task 1.5a,
+  and the fake extensions and purpose-less plugins rely on it. (The import confirm keeps
+  completing a blocked import with its grant skipped.)
   Approving permissions stays a human security consent: no agent or unattended path writes a
   grant. `imports/:stagingId/update` and `imports/:stagingId/confirm` stay `human-only`
   exclusions.

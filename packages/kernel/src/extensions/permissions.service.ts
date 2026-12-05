@@ -83,9 +83,9 @@ const stale = (name: string) =>
   );
 
 /**
- * A review blocked by missing purposes or unknown keys mints no grant: a person's approval of it
- * (the confirm page, the catalog item update's acknowledgement) is refused rather than writing the
- * legacy approval alone (409 `extension.permission_review_blocked`).
+ * A review blocked by missing purposes or unknown keys mints no grant: a full-access
+ * acknowledgement of it (the approve route's, the catalog item update's) is refused rather than
+ * writing the legacy approval alone (409 `extension.permission_review_blocked`).
  */
 function refuseBlocked(name: string, review: RevisionReview): void {
   if (review.blocked === undefined) return;
@@ -281,7 +281,9 @@ export class ExtensionPermissions {
     }
     const prepared = await this.prepare(installed, false);
     if (prepared.hash !== body.reviewHash) throw stale(name);
-    refuseBlocked(name, prepared);
+    // an acknowledgement of a blocked review would write the legacy approval with no grant; a
+    // plain approval of it keeps writing the legacy snapshot, which governs until 1.5a
+    if (body.fullAccessAcknowledgement !== undefined) refuseBlocked(name, prepared);
     checkAcknowledgement(prepared, body.fullAccessAcknowledgement);
     const legacy = await this.admin.legacySubject(name);
     if (!legacy) {

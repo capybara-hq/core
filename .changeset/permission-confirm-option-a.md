@@ -9,6 +9,7 @@ held-back revisions straight to it. The kernel's review answers each realm's `pl
 `PUT /api/v1/admin/catalog/items/:id/update` takes `fullAccessAcknowledgement`, approving the
 target revision in the update's transaction (更新到 asks for it when the target needs full access;
 the Platform tool never sends it, and a personal access token carrying an acknowledgement is
-refused with `extension.full_access_ack_token_refused` on every route that takes one; approving a
-blocked review is refused with `extension.permission_review_blocked`). The design `ActionRow` gains `consent` and `note`; a compact
-object row's meta line no longer starts with a stray separator.
+refused with `extension.full_access_ack_token_refused` on every route that takes one; an
+acknowledgement of a blocked review is refused with `extension.permission_review_blocked`). The
+design `ActionRow` gains `consent` and `note`; a compact object row's meta line no longer starts
+with a stray separator.
