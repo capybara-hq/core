@@ -4589,9 +4589,7 @@ describe("/admin/plugins/pending: held-back revisions lead straight to the confi
     status,
     decision: {
       status,
-      legacy: "approved",
       wouldServe: false,
-      diverges: true,
       missingPurposes: [],
       ...decision,
     },

@@ -115,12 +115,6 @@ function ShadowDetail({ row, t }: { row: PermissionInventoryEntry; t: T }) {
   return (
     <Stack gap={4}>
       <Text>{t(row.decision.wouldServe ? "wouldServe" : "wouldWait")}</Text>
-      <Text tone="muted">
-        {t("legacy", {
-          status: t(row.decision.legacy === "approved" ? "legacyApproved" : "legacyPending"),
-        })}
-      </Text>
-      {row.decision.diverges && <Text tone="warn">{t("differs")}</Text>}
       {row.executions.map((execution) => (
         <Stack key={execution.replicaId} gap={4}>
           <Text tone="muted">

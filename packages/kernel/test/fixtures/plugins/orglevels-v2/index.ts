@@ -1,4 +1,5 @@
 import { defineExtension, platformOnly, secret } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 import { z } from "zod";
 
 /**
@@ -8,25 +9,27 @@ import { z } from "zod";
  * "!", `tags` splits into an array), so a config parsed twice shows it. Packed and installed as an
  * upgrade of `orglevels`.
  */
-export default defineExtension({
-  name: "orglevels",
-  version: "0.2.0",
-  sdk: "^0.1.0-rc.0",
-  provides: [],
-  permissions: {},
-  config: {
-    deployment: z.object({
-      host: platformOnly(z.string().transform((s) => `${s}!`)),
-      tags: platformOnly(
-        z
-          .string()
-          .default("a,b")
-          .transform((s) => s.split(",")),
-      ),
-      limit: z.number().default(5),
-      baseUrl: platformOnly(z.string().url()),
-      apiKey: secret(z.string().min(12)),
-    }),
-  },
-  setup() {},
-});
+export default defineExtension(
+  withFixturePurposes({
+    name: "orglevels",
+    version: "0.2.0",
+    sdk: "^0.1.0-rc.0",
+    provides: [],
+    permissions: {},
+    config: {
+      deployment: z.object({
+        host: platformOnly(z.string().transform((s) => `${s}!`)),
+        tags: platformOnly(
+          z
+            .string()
+            .default("a,b")
+            .transform((s) => s.split(",")),
+        ),
+        limit: z.number().default(5),
+        baseUrl: platformOnly(z.string().url()),
+        apiKey: secret(z.string().min(12)),
+      }),
+    },
+    setup() {},
+  }),
+);

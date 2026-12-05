@@ -5,7 +5,7 @@ import type { RouteSchemas } from "../platform/route-schemas.js";
 import type { ExecutionDecision, RealmPlacement } from "./execution-realm.js";
 import type { ShadowPlacement } from "./isolated/tier.js";
 import type { ReviewDisplay } from "./review-hash.js";
-import type { ShadowGrantStatus, ShadowRevisionDecision } from "./revision-approvals.js";
+import type { RevisionDecision, RevisionGrantStatus } from "./revision-approvals.js";
 import type {
   ApprovalScope,
   ExecutionRealm,
@@ -197,9 +197,9 @@ export interface PermissionInventoryEntry {
   source: string;
   catalogItemId: string | null;
   required: boolean;
-  /** The shadow decision of the installed revision (status, keys, would serve). */
-  status: ShadowGrantStatus;
-  decision: ShadowRevisionDecision;
+  /** The admission decision of the installed revision (status, keys, would serve). */
+  status: RevisionGrantStatus;
+  decision: RevisionDecision;
   /** The installed revision's own grant (any state), if it ever had one. */
   grant: PermissionGrantSummary | null;
   /** The install's approved revision when it is another one (an upgrade waiting for review). */
@@ -212,7 +212,7 @@ export interface PermissionInventoryEntry {
 
 export interface PermissionInventory {
   entries: PermissionInventoryEntry[];
-  /** Required installs the enforcing start gate (1.5a) would refuse. */
+  /** Required installs without a serving grant: the start gate refuses to serve. */
   missingRequired: string[];
 }
 

@@ -477,9 +477,7 @@ const ORGS_PAGE = pagedUrlOf({}, ADMIN_ORG_BLANK);
 
 const decision = (status: PermissionStatus, wouldServe: boolean) => ({
   status,
-  legacy: "approved" as const,
   wouldServe,
-  diverges: !wouldServe,
   missingPurposes: status === "missing_purposes" ? ["permissions.tools:summarize"] : [],
 });
 

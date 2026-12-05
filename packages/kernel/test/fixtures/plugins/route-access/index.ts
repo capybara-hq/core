@@ -1,4 +1,5 @@
 import { defineExtension } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 import { z } from "zod";
 
 /** Every handler call, in order (single-replica tests in the same process). */
@@ -20,56 +21,58 @@ export const routeAccessCalls = (): string[] => {
  * - `GET /items`, `POST /items`: member (mounted at `/plugins/route-access/orgs/:orgId/items`);
  * - `GET /settings`: admin.
  */
-export default defineExtension({
-  name: "route-access",
-  version: "0.1.0",
-  sdk: "^0.1.0-rc.0",
-  provides: [],
-  ui: [
-    {
-      id: "page",
-      title: { zh: "页面", en: "Page" },
-      slot: "org.page",
-      kind: "embed",
-      path: "/ui/page",
-    },
-  ],
-  permissions: {
-    http: [
-      { method: "GET", path: "/ping", access: "public" },
-      { method: "POST", path: "/hook", access: "public" },
-      { method: "GET", path: "/ui/page", access: "public" },
-      { method: "GET", path: "/ui/data", access: "embed" },
-      { method: "POST", path: "/ui/data", access: "embed" },
-      { method: "GET", path: "/items", access: "member" },
-      { method: "POST", path: "/items", access: "member" },
-      { method: "GET", path: "/settings", access: "admin" },
+export default defineExtension(
+  withFixturePurposes({
+    name: "route-access",
+    version: "0.1.0",
+    sdk: "^0.1.0-rc.0",
+    provides: [],
+    ui: [
+      {
+        id: "page",
+        title: { zh: "页面", en: "Page" },
+        slot: "org.page",
+        kind: "embed",
+        path: "/ui/page",
+      },
     ],
-    ui: { embeds: ["page"] },
-  },
-  config: {
-    deployment: z.object({ baseUrl: z.string() }),
-  },
-  setup(ctx) {
-    const routes = [
-      ["GET", "/ping"],
-      ["POST", "/hook"],
-      ["GET", "/ui/page"],
-      ["GET", "/ui/data"],
-      ["POST", "/ui/data"],
-      ["GET", "/items"],
-      ["POST", "/items"],
-      ["GET", "/settings"],
-    ] as const;
-    for (const [method, path] of routes) {
-      ctx.http.route(method, path, async (req, caller) => {
-        routeAccessCalls().push(`${method} ${path}`);
-        return Response.json({
-          caller,
-          auth: req.headers.get("authorization"),
-          cookie: req.headers.get("cookie"),
+    permissions: {
+      http: [
+        { method: "GET", path: "/ping", access: "public" },
+        { method: "POST", path: "/hook", access: "public" },
+        { method: "GET", path: "/ui/page", access: "public" },
+        { method: "GET", path: "/ui/data", access: "embed" },
+        { method: "POST", path: "/ui/data", access: "embed" },
+        { method: "GET", path: "/items", access: "member" },
+        { method: "POST", path: "/items", access: "member" },
+        { method: "GET", path: "/settings", access: "admin" },
+      ],
+      ui: { embeds: ["page"] },
+    },
+    config: {
+      deployment: z.object({ baseUrl: z.string() }),
+    },
+    setup(ctx) {
+      const routes = [
+        ["GET", "/ping"],
+        ["POST", "/hook"],
+        ["GET", "/ui/page"],
+        ["GET", "/ui/data"],
+        ["POST", "/ui/data"],
+        ["GET", "/items"],
+        ["POST", "/items"],
+        ["GET", "/settings"],
+      ] as const;
+      for (const [method, path] of routes) {
+        ctx.http.route(method, path, async (req, caller) => {
+          routeAccessCalls().push(`${method} ${path}`);
+          return Response.json({
+            caller,
+            auth: req.headers.get("authorization"),
+            cookie: req.headers.get("cookie"),
+          });
         });
-      });
-    }
-  },
-});
+      }
+    },
+  }),
+);

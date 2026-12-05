@@ -1,4 +1,5 @@
 import { defineExtension, platformOnly } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 import { z } from "zod";
 
 /**
@@ -18,12 +19,14 @@ export const OrgrefinedDeploymentSchema = z
   });
 
 /** Test plugin whose deployment schema is refined; it registers nothing. */
-export default defineExtension({
-  name: "orgrefined",
-  version: "0.1.0",
-  sdk: "^0.1.0-rc.0",
-  provides: [],
-  permissions: {},
-  config: { deployment: OrgrefinedDeploymentSchema },
-  setup() {},
-});
+export default defineExtension(
+  withFixturePurposes({
+    name: "orgrefined",
+    version: "0.1.0",
+    sdk: "^0.1.0-rc.0",
+    provides: [],
+    permissions: {},
+    config: { deployment: OrgrefinedDeploymentSchema },
+    setup() {},
+  }),
+);
