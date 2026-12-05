@@ -74,7 +74,14 @@ export const PLATFORM_EXCLUSIONS: readonly {
   {
     route: "POST /api/v1/admin/extensions/:name/approve",
     category: "human-only",
-    reason: "Approves an extension's permission manifest, a trust decision",
+    reason:
+      "Human security consent (superseded by POST /api/v1/admin/extension-permissions/:name/approve, removed with the web confirm page of plan task 1.4d): approves an extension's legacy permission snapshot",
+  },
+  {
+    route: "POST /api/v1/admin/extension-permissions/:name/approve",
+    category: "human-only",
+    reason:
+      "Human security consent: a person approves an extension revision's permission review, full access included with one acknowledgement per realm; refused unattended",
   },
   {
     route: "POST /api/v1/admin/extensions/:name/install",
@@ -161,13 +168,14 @@ export const PLATFORM_EXCLUSIONS: readonly {
   {
     route: "POST /api/v1/admin/catalog/imports/:stagingId/confirm",
     category: "human-only",
-    reason: "Confirms an import review, an approval decision by the super admin",
+    reason:
+      "Human security consent: confirms an import review and its revision's permissions, full access with one acknowledgement per realm",
   },
   {
     route: "POST /api/v1/admin/catalog/imports/:stagingId/update",
     category: "human-only",
     reason:
-      "Confirms an import review together with the platform update it applies, an approval decision by the super admin",
+      "Human security consent: confirms an import review and its revision's permissions together with the platform update it applies, full access with one acknowledgement per realm",
   },
   {
     route: "GET /api/v1/admin/catalog/items/:id/icon",

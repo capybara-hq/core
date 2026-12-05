@@ -3,9 +3,11 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
+import { readFullAccessDisclosure } from "../extensions/full-access-disclosure.js";
 import { templateGuideOf } from "../extensions/plugin-guides.js";
 import { PluginIcons } from "../extensions/plugin-icons.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
+import { ExtensionRevisionGrants } from "../extensions/revision-grants.js";
 import { ExtensionAvailability } from "../extensions/unavailable.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -107,6 +109,9 @@ export class OrgCatalogService {
     /** The effective config of an extension for the org: a wanted plugin whose config is not valid needs input. */
     @Inject(EffectiveConfigs) private readonly effective: Pick<EffectiveConfigs, "get">,
     @Inject(PluginIcons) private readonly icons: PluginIcons,
+    /** The approved revision's grant, for the org admins' full-access disclosure (1.4a). */
+    @Inject(ExtensionRevisionGrants)
+    private readonly grants: Pick<ExtensionRevisionGrants, "live">,
   ) {}
 
   /** The kernel-schema handle of the current context (the transaction, else the pool). */
@@ -351,11 +356,18 @@ export class OrgCatalogService {
         throw e;
       });
     // Each template's icon on the org's routes (its own, else the plugin's)
+    const isAdmin = await this.isOrgAdmin(orgId, accountId);
     const icons = await this.icons.ofItemTemplates(
       itemId,
       templates.map((t) => t.id),
-      { kind: "org", orgId, isAdmin: await this.isOrgAdmin(orgId, accountId) },
+      { kind: "org", orgId, isAdmin },
     );
+    // only the org's admins see it, and only for an item offered to this org (not a named item
+    // merely shown to it)
+    const fullAccessDisclosure =
+      isAdmin && m.extension && item.state !== "not_offered"
+        ? await readFullAccessDisclosure(this.db, this.grants, m.name)
+        : null;
     const iconOf = (templateId: string) => icons.get(templateId) ?? null;
     return {
       item,
@@ -377,6 +389,7 @@ export class OrgCatalogService {
       skills: (m.skills ?? []).map((s) => packagePath(s.path)),
       agents: (m.agents ?? []).map((a) => packagePath(a.path)),
       ...(Object.keys(agentConnectorNeeds).length > 0 && { agentConnectorNeeds }),
+      fullAccessDisclosure,
     };
   }
 

@@ -30,6 +30,7 @@ import {
 } from "./locks.js";
 import { OrgExtensionConfigs } from "./org-config.js";
 import { OrgOverrides } from "./org-overrides.js";
+import { ExtensionPermissions } from "./permissions.service.js";
 import { PluginGuides } from "./plugin-guides.js";
 import { PluginIcons } from "./plugin-icons.js";
 import { ExtensionPointDefaults } from "./point-defaults.js";
@@ -90,6 +91,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ExtensionEffectKeys,
     ExtensionLifecycle,
     ExtensionRevocations,
+    ExtensionPermissions,
     HostReasonRetirement,
     ExtensionAdmin,
     ExtensionAdminOps,
@@ -116,6 +118,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ExtensionEffectKeys,
     ExtensionLifecycle,
     ExtensionRevocations,
+    ExtensionPermissions,
     HostReasonRetirement,
     ExtensionAdmin,
     ExtensionAdminOps,

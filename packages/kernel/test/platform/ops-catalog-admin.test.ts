@@ -274,7 +274,7 @@ describe("the platform catalog (super admin)", () => {
     ).toMatch(/preview again/);
   });
 
-  it("set-scope run, past the precheck: a write-time conflict never names another org's plugin", async () => {
+  it("set-scope only narrows: a widening is not applied, hands off, and never names another org's plugin", async () => {
     const item = await importSkill(env);
     await setScope(env, item, "named", [env.orgId]);
     // org2's own plugin brings a skill of the same name, installed there
@@ -299,18 +299,25 @@ describe("the platform catalog (super admin)", () => {
     )) as { scopeHash: string; conflicts: { plugins: number }[] };
     expect(p.conflicts).toMatchObject([{ plugins: 1 }]);
     expect(JSON.stringify(p)).not.toContain("gamma-secret-plugin");
-    // the run without its precheck (skipped on a timeout, or a change in between)
-    const e = await failure(
-      run(
-        "plugins.set-scope",
-        { itemId: item, scope: "named", orgs: [org2], scopeHash: p.scopeHash },
-        c,
-      ),
-    );
-    expect(e.message).toContain("plugin.skill_conflict");
-    expect(e.message).toContain(ORG2_NAME);
-    expect(e.message).toContain("1 plugin(s)");
-    expect(e.message).not.toContain("gamma-secret-plugin");
+    // the run without its precheck: reaching org2 widens the scope, which the Platform tool never
+    // applies (plan task 1.4a); the person widens it in the admin console
+    const input = { itemId: item, scope: "named", orgs: [org2], scopeHash: p.scopeHash };
+    const result = (await run("plugins.set-scope", input, c)) as {
+      applied: boolean;
+      code?: string;
+    };
+    expect(result).toMatchObject({ applied: false, code: "plugin.scope_widening_not_allowed" });
+    expect(JSON.stringify(result)).not.toContain("gamma-secret-plugin");
+    expect(ops.get("plugins.set-scope")?.handoff?.(input as never, result, c)).toMatchObject({
+      target: { type: "link", url: `/admin/plugins/${item}` },
+    });
+    // nothing changed
+    const still = (await run(
+      "plugins.scope-preview",
+      { itemId: item, scope: "named", orgs: [env.orgId] },
+      c,
+    )) as { affected: unknown[] };
+    expect(still.affected).toEqual([]);
   });
 
   it("set-shown refuses a plugin an org owns, the conversation org's own included", async () => {

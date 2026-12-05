@@ -139,6 +139,34 @@ describe("parseCli", () => {
       yes: true,
     });
     expect(parseCli(["extensions", "approve", "-y", "todo"])).toMatchObject({ yes: true });
+    // an install record's revision review: its hash and each full-access realm (plan task 1.4a)
+    const hash = `review:v1:${"0".repeat(64)}`;
+    expect(
+      parseCli([
+        "extensions",
+        "approve",
+        "todo",
+        "--review-hash",
+        hash,
+        "--acknowledge-full-access",
+        "server, device",
+      ]),
+    ).toEqual({
+      command: "extensions-approve",
+      name: "todo",
+      yes: false,
+      reviewHash: hash,
+      acknowledgeFullAccess: ["server", "device"],
+    });
+    expect(() =>
+      parseCli(["extensions", "approve", "todo", "--acknowledge-full-access", "kernel"]),
+    ).toThrow(/server, browser and device/);
+    expect(() => parseCli(["extensions", "review", "--acknowledge-full-access", "server"])).toThrow(
+      /only valid for extensions approve/,
+    );
+    expect(() => parseCli(["extensions", "review", "--review-hash", hash])).toThrow(
+      /only valid for bootstrap approve and extensions approve/,
+    );
     expect(() => parseCli(["extensions"])).toThrow(/missing extensions command/);
     expect(() => parseCli(["extensions", "remove", "x"])).toThrow(/unknown extensions command/);
     expect(() => parseCli(["extensions", "approve"])).toThrow(/extension name/);

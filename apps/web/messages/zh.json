@@ -315,6 +315,10 @@
       "required": "这是部署必需的扩展（引导插件）：在每个组织都启用，不能停用或卸载。",
       "name_conflict": "这个扩展名之前属于另一个 npm 包，不能被别的包接手。",
       "approval_stale": "审阅之后扩展包或权限已经变化，请刷新后重新审阅。",
+      "permission_review_stale": "权限审阅已过期：版本、它的批准、主机隔离或范围有变化，请重新审阅。",
+      "permission_review_unavailable": "这个扩展的权限审阅暂不可用（包摘要尚未记录，或包无法读取）。",
+      "permission_keys_unknown": "其中有权限不属于这个版本的批准，或不能单独撤回。",
+      "permission_grant_not_found": "这个版本没有可撤回的批准。",
       "not_pending": "这个扩展不需要批准。",
       "package_unavailable": "扩展包读不到（可能已损坏或超过大小上限）。",
       "package_not_found": "扩展包不存在，请重新上传。",
@@ -638,6 +642,7 @@
       "switch_stale": "影响在你确认前变了，请重新查看后再确认。",
       "builtin": "内置插件的范围不能更改，也不能停用。",
       "scope_stale": "影响在你确认前变了，请重新预览后再确认。",
+      "scope_widening_not_allowed": "扩大插件的使用范围要在管理后台操作，不能通过助手或令牌。",
       "imported_not_updated": "新版本已加入插件的版本列表，但平台更新失败，平台仍在原版本。可在插件页再次更新。"
     },
     "lock": {

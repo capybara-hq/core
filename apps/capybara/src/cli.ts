@@ -148,7 +148,19 @@ export async function main(
       case "extensions-review":
         return runExtensionsReview(log, env, io);
       case "extensions-approve":
-        return runExtensionsApprove({ name: cmd.name, yes: cmd.yes }, log, env, io);
+        return runExtensionsApprove(
+          {
+            name: cmd.name,
+            yes: cmd.yes,
+            ...(cmd.reviewHash !== undefined && { reviewHash: cmd.reviewHash }),
+            ...(cmd.acknowledgeFullAccess !== undefined && {
+              acknowledgeFullAccess: cmd.acknowledgeFullAccess,
+            }),
+          },
+          log,
+          env,
+          io,
+        );
       case "extensions-list":
         return runExtensionsList(log, env, io);
       case "extensions-install":

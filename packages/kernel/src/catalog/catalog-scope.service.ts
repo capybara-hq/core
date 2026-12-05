@@ -5,6 +5,9 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { ExtensionAdminOps } from "../extensions/admin-ops.js";
 import { ExtensionAdmin } from "../extensions/admin-view.js";
+import { approvedGrant } from "../extensions/full-access-disclosure.js";
+import { scopeWider } from "../extensions/revision-approvals.js";
+import { type ApprovalScope, ExtensionRevisionGrants } from "../extensions/revision-grants.js";
 import { audit } from "../identity/audit.js";
 import { SuperAdminLock } from "../identity/super-admin.js";
 import { notifyItemShared } from "../inbox/org-notices.js";
@@ -97,6 +100,12 @@ export interface ScopePreview {
    */
   themes?: ThemePreview[];
   scopeHash: string;
+  /**
+   * The target scope reaches orgs the live grant of the plugin's approved extension revision was
+   * not approved for (plan task 1.4a): its approval scope; absent otherwise. A review of the
+   * revision for the wider scope is needed (shown in shadow mode, refused from 1.5a).
+   */
+  grantScope?: { mode: ApprovalScope["mode"]; orgs: string[] };
 }
 
 /** A scope change (`orgs` only with `named`) or a disable. */
@@ -195,6 +204,9 @@ export class CatalogScopeService {
     @Inject(PluginScopeSync) private readonly sync: PluginScopeSync,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(InvalidationHints) private readonly hints: HintPublisher,
+    /** The approved extension revision's grant: a scope beyond its approval scope is shown (1.4a). */
+    @Inject(ExtensionRevisionGrants)
+    private readonly grants: Pick<ExtensionRevisionGrants, "live">,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -298,7 +310,19 @@ export class CatalogScopeService {
   /** The preview of a scope change or a disable (nothing written). */
   async preview(itemId: string, target: ScopeTarget): Promise<ScopePreview> {
     const item = await this.item(itemId, false);
-    return this.compute(item, await this.targetOf(item, target));
+    const t = await this.targetOf(item, target);
+    const p = await this.compute(item, t);
+    const grant = await approvedGrant(this.db, this.grants, item.name);
+    return grant &&
+      scopeWider({ mode: t.scope, orgs: t.orgs } as ApprovalScope, grant.approvalScope)
+      ? {
+          ...p,
+          grantScope: {
+            mode: grant.approvalScope.mode,
+            orgs: grant.approvalScope.mode === "named" ? [...grant.approvalScope.orgs] : [],
+          },
+        }
+      : p;
   }
 
   /** Changes the scope after its preview (`scopeHash`); returns the item. */
@@ -306,7 +330,13 @@ export class CatalogScopeService {
     actor: string,
     itemId: string,
     body: { scope: PluginScope; orgs?: string[]; scopeHash: string },
-    opts: ActorOpts = {},
+    opts: ActorOpts & {
+      /**
+       * A Platform or token write may only narrow (AGENTS.md "Platform tool"): a scope reaching orgs
+       * the current one does not -> 403 `plugin.scope_widening_not_allowed`; widen on the web.
+       */
+      onlyNarrows?: boolean;
+    } = {},
   ): Promise<CatalogItemView> {
     if (!UUID_RE.test(itemId)) throw notFound();
     const target = { scope: body.scope, ...(body.orgs !== undefined && { orgs: body.orgs }) };
@@ -387,12 +417,24 @@ export class CatalogScopeService {
     itemId: string,
     target: { scope: PluginScope; orgs?: string[] },
     hash: string,
-    opts: ActorOpts,
+    opts: ActorOpts & { onlyNarrows?: boolean },
   ): Promise<void> {
     await this.scopeWriter.platformChange(actor, { kind: "scope", hash }, async () => {
       const item = await this.item(itemId, true);
       const t = await this.targetOf(item, target);
       const from = await this.listed(itemId);
+      if (
+        opts.onlyNarrows &&
+        scopeWider(
+          { mode: t.scope, orgs: t.orgs } as ApprovalScope,
+          { mode: item.scope, orgs: from } as ApprovalScope,
+        )
+      ) {
+        throw new ApiError(
+          "plugin.scope_widening_not_allowed",
+          `This change widens who can use plugin ${item.name}; widen a plugin's scope in the admin console`,
+        );
+      }
       // The owner stays listed (P3-17); widening goes through the share gate (P3-16)
       assertOwnerListed(item, t);
       assertShareableTarget(item, { scope: item.scope, orgs: from }, t);

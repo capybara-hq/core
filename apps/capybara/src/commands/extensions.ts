@@ -140,21 +140,30 @@ export async function runExtensionsReview(
       ).flatMap((d) => (d.action === "pending" ? [d.pending] : []));
       const out: string[] = [];
       for (const p of pending) out.push(...describePending(p));
-      for (const v of await cli.admin.list()) {
-        if (v.source !== "install") continue;
-        if (v.error !== undefined) {
-          out.push(`${v.name} ${v.version}: cannot review: ${unreadable(v)}`);
-          continue;
+      // install records: each revision without a serving grant (or still pending the legacy
+      // approval) with its permission review as the operator approves it (plan task 1.4a)
+      const legacyPending = new Set(
+        (await cli.admin.list())
+          .filter((v) => v.source === "install" && v.error === undefined && installPending(v))
+          .map((v) => v.name),
+      );
+      const serving = new Set(["granted", "partially_revoked", "scope_exceeds_grant"]);
+      for (const entry of (await cli.permissions.inventory()).entries) {
+        if (serving.has(entry.status) && !legacyPending.has(entry.plugin)) continue;
+        try {
+          const review = await cli.permissions.review(entry.plugin, { operator: true });
+          out.push(
+            ...describeReview(review),
+            `  Approve: ${approveCommand(entry.plugin, review)}`,
+            "",
+          );
+        } catch (e) {
+          out.push(`${entry.plugin} ${entry.revision.version}: cannot review: ${errMsg(e)}`);
         }
-        if (!installPending(v)) continue;
-        out.push(
-          `${v.name} ${v.version}: awaiting approval (${v.snapshot ? "permissions added since the approved snapshot" : "new extension"}; installed package ${v.sha256?.slice(0, 16)})`,
-          ...v.added.map((k) => `  + ${mark(k)}`),
-          ...v.removed.map((k) => `  - ${k}`),
-        );
       }
       if (out.length === 0) out.push("No extensions await permission approval.");
-      else out.push("", "Approve with: capybara extensions approve <name>");
+      else if (pending.length > 0)
+        out.push("Approve a configured extension with: capybara extensions approve <name>");
       // 部署配置问题（C10）：不合法的插件内核不加载（待配置），配好后不重启即加载
       const configLines: string[] = [];
       for (const p of cli.inspected) {
@@ -196,7 +205,12 @@ export async function runExtensionsReview(
  * blocked by a dependency pending approval (prints the blocking providers).
  */
 export async function runExtensionsApprove(
-  opts: { name: string; yes: boolean },
+  opts: {
+    name: string;
+    yes: boolean;
+    reviewHash?: string;
+    acknowledgeFullAccess?: ("server" | "browser" | "device")[];
+  },
   log: KernelLogger,
   env: NodeJS.ProcessEnv,
   io: ExtensionsIo = defaultIo(),
@@ -212,7 +226,7 @@ export async function runExtensionsApprove(
       let name: string;
       let version: string;
       let permissions: Parameters<typeof permissionKeys>[0];
-      let sha256: string | null = null;
+      const sha256: string | null = null;
       if (target) {
         ({ name, version } = target.manifest);
         permissions = target.permissions;
@@ -227,16 +241,7 @@ export async function runExtensionsApprove(
             `plugin "${opts.name}" is neither configured nor installed (${known.join(", ") || "none"})`,
           );
         }
-        name = install.name;
-        version = install.version;
-        sha256 = install.sha256;
-        try {
-          permissions = await cli.packageSet(install.sha256);
-        } catch (e) {
-          return fail(
-            `cannot read the package of ${name} ${version}: ${errMsg(e).includes("object storage is not available") ? OBJECT_STORE_HINT : errMsg(e)}`,
-          );
-        }
+        return approveInstall(cli, opts, install, snapshots, io, log, fail);
       }
       const snap = snapshots.get(name);
       const { added, removed } = diffPermissions(snap?.permissions, permissions);
@@ -455,4 +460,132 @@ export async function runExtensionsState(
     io.stderr.write(`capybara: extensions ${opts.action} failed: ${errMsg(e)}\n`);
     return 1;
   }
+}
+
+/**
+ * `capybara extensions approve <name>` for an install record (plan task 1.4a): prints the
+ * permission review of its installed revision as the operator approves it, then records an
+ * `operator_cli` revision grant for exactly that review (`--review-hash`, printed here and by
+ * `extensions review`), full access with each realm acknowledged (`--acknowledge-full-access`),
+ * and writes the legacy snapshot, which governs admission until the enforcing cutover (1.5a).
+ */
+async function approveInstall(
+  cli: ExtensionCli,
+  opts: {
+    name: string;
+    yes: boolean;
+    reviewHash?: string;
+    acknowledgeFullAccess?: ("server" | "browser" | "device")[];
+  },
+  install: { name: string; version: string; sha256: string },
+  snapshots: Awaited<ReturnType<typeof declaredSnapshots>>,
+  io: ExtensionsIo,
+  log: KernelLogger,
+  fail: (msg: string) => number,
+): Promise<number> {
+  const { name, version, sha256 } = install;
+  let review: Awaited<ReturnType<ExtensionCli["permissions"]["review"]>>;
+  let permissions: Parameters<typeof permissionKeys>[0];
+  try {
+    review = await cli.permissions.review(name, { operator: true });
+    permissions = await cli.packageSet(sha256);
+  } catch (e) {
+    return fail(
+      `cannot review ${name} ${version}: ${errMsg(e).includes("object storage is not available") ? OBJECT_STORE_HINT : errMsg(e)}`,
+    );
+  }
+  io.stdout.write(`${describeReview(review).join("\n")}\n`);
+  const command = approveCommand(name, review);
+  if (opts.reviewHash === undefined) {
+    return fail(`review the permissions above, then approve exactly this review: ${command}`);
+  }
+  const needed = review.review.acknowledge;
+  const given = [...new Set(opts.acknowledgeFullAccess ?? [])].sort();
+  if (needed.join() !== given.join()) {
+    return fail(
+      needed.length > 0
+        ? `this review needs full access acknowledged for ${needed.join(", ")}: ${command}`
+        : "this review needs no full-access acknowledgement; drop --acknowledge-full-access",
+    );
+  }
+  if (!opts.yes) {
+    io.stdout.write(`Approve these permissions for ${name} as the operator? [y/N] `);
+    const answer = (await readLine(io.stdin))?.trim().toLowerCase();
+    if (answer !== "y" && answer !== "yes") {
+      io.stdout.write("\nNot approved.\n");
+      return 1;
+    }
+  }
+  const grant = await cli.permissions.approveAsOperator(name, {
+    revision: review.revision,
+    reviewHash: opts.reviewHash,
+    ...(needed.length > 0 && {
+      fullAccessAcknowledgement: { reviewHash: opts.reviewHash, realms: needed },
+    }),
+  });
+  // the legacy snapshot, which governs admission until 1.5a
+  const snap = snapshots.get(name);
+  const { added, removed } = diffPermissions(snap?.permissions, permissions);
+  if (!snap || blockingKeys(added).length > 0) {
+    await cli.approvals.approve(name, version, permissions, {
+      source: "cli",
+      audit: { added, removed, sha256 },
+    });
+  }
+  log.info("plugin permissions approved", { plugin: name, version, grant: grant.status });
+  const sent = await cli.publishChanged(name);
+  io.stdout.write(
+    `Approved ${name} ${version} (revision grant: ${grant.status === "skipped" ? `not recorded, ${grant.reason}` : grant.status}). ${sent ? "Running replicas load it without a restart." : "Running replicas pick it up on their next periodic reconcile (could not notify them now)."}\n`,
+  );
+  return 0;
+}
+
+/** The lines of a revision review as the CLI prints it. */
+function describeReview(
+  review: Awaited<ReturnType<ExtensionCli["permissions"]["review"]>>,
+): string[] {
+  const { display, consent, acknowledge, hash } = review.review;
+  const lines = [
+    `${review.plugin} ${review.revision.version} (sha512 ${review.revision.sha512.slice(0, 16)}…), publisher evidence: ${display.publisher.evidence}`,
+    consent.kind === "review"
+      ? `Needs a review: ${consent.reason}`
+      : consent.kind === "continuity"
+        ? "Continues the approved grant (same verified publisher, nothing new)"
+        : `Already granted (generation ${consent.generation})`,
+    ...display.rows.map(
+      (row) =>
+        `  ${CHANGE_MARK[row.change] ?? " "} ${row.key} [${row.risk ?? "unknown"}]: ${row.en}`,
+    ),
+    ...display.removed.map((key) => `  - ${key}`),
+    ...display.missingPurposes.map((key) => `  ? ${key} (no purpose)`),
+  ];
+  if (review.review.blocked !== undefined) {
+    lines.push(
+      `No revision grant can be recorded (${review.review.blocked}); approving writes the legacy approval only.`,
+    );
+  }
+  for (const realm of acknowledge) {
+    lines.push(
+      `FULL ACCESS (${realm}): ${(display.execution.realms[realm] ?? []).join(", ")}. Org scope cannot confine it.`,
+    );
+  }
+  lines.push(`Review hash: ${hash}`);
+  return lines;
+}
+
+const CHANGE_MARK: Record<string, string> = {
+  added: "+",
+  broadened: "+",
+  regranted: "+",
+  purpose_changed: "~",
+  retained: " ",
+};
+
+/** The exact approve command for a review. */
+function approveCommand(
+  name: string,
+  review: Awaited<ReturnType<ExtensionCli["permissions"]["review"]>>,
+): string {
+  const ack = review.review.acknowledge;
+  return `capybara extensions approve ${name} --review-hash ${review.review.hash}${ack.length > 0 ? ` --acknowledge-full-access ${ack.join(",")}` : ""}`;
 }
