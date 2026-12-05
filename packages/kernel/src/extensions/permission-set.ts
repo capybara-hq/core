@@ -330,27 +330,4 @@ export function permissionKeys(set: PermissionSet): string[] {
   return catalogPermissionKeys(set);
 }
 
-/**
- * 新增项里需要批准（卡加载）的部分：除 `ui.view:*` 与 `setup.check:*` 之外的全部。视图只是把插件已有的数据交给
- * 内核组件来画，不给插件新能力（spec §4.1）；setup checks get only data the extension already gets
- * for the same target (setup guides v2 §10.2). An upgrade adding either loads as usual and the
- * snapshot takes them.
- */
-export function blockingKeys(added: readonly string[]): string[] {
-  return added.filter(
-    (k) => !k.startsWith(UI_VIEW_KEY_PREFIX) && !k.startsWith(SETUP_CHECK_KEY_PREFIX),
-  );
-}
-
-/** 两份权限集合的差异（按 {@link permissionKeys}）；`prev` 为空（无快照）时全部算新增。 */
-export function diffPermissions(
-  prev: PermissionSet | undefined,
-  next: PermissionSet,
-): { added: string[]; removed: string[] } {
-  const a = new Set(prev ? permissionKeys(prev) : []);
-  const b = new Set(permissionKeys(next));
-  return {
-    added: [...b].filter((k) => !a.has(k)),
-    removed: [...a].filter((k) => !b.has(k)),
-  };
-}
+export { blockingKeys, diffPermissions } from "./permission-diff.js";

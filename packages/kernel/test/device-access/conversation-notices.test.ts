@@ -24,7 +24,7 @@ import {
   type DeviceAccessCaller,
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
-import { queryDeclaredDeviceServices } from "../../src/extensions/deployed-snapshots.js";
+import { queryDeclaredDeviceServices } from "../../src/extensions/approved-permissions.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
