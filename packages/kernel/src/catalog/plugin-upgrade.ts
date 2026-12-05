@@ -42,6 +42,7 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { HintPublisher } from "../invalidation/audiences.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
+import type { PrivateEndpointReview } from "../net/private-endpoints.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import type { OfficialPublisherProof } from "../packages/official-publisher.js";
 import { sha512Hex } from "../packages/provenance.js";
@@ -185,6 +186,8 @@ export type TargetReview = Pick<
 > & {
   /** The target package's risky migration statements, read before acknowledging. */
   warnings: PackageWarning[];
+  /** The target's private endpoint aliases as the deployment configures them (#1536). */
+  privateEndpoints: PrivateEndpointReview;
 };
 
 /** `POST /api/v1/admin/catalog/items/:id/update/preview`. */
@@ -551,6 +554,7 @@ export class PlatformPluginUpdater {
         consent: r.consent,
         ...(r.blocked !== undefined && { blocked: r.blocked }),
         warnings: r.warnings,
+        privateEndpoints: r.privateEndpoints,
         // what the person reads before acknowledging: the same display the confirm page shows
         display: r.display,
       };

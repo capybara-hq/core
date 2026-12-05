@@ -235,6 +235,88 @@ describe("private endpoints beside the review", () => {
   });
 });
 
+describe("private endpoints in the catalog import review (#1536)", () => {
+  it("carries the aliases as configured now, outside the review hash", async () => {
+    const bytes = await pluginTgz({
+      manifest: { name: "pr-alias-cat", version: "1.0.0" },
+      packageName: "@acme/plugin-pr-alias-cat",
+      extension: {
+        entry: "export default {}",
+        manifest: {
+          permissions: {
+            net: {
+              privateEndpoints: [
+                { alias: "object-store", purpose: { zh: "访问内部存储", en: "Reach the store" } },
+              ],
+            },
+          },
+        } as never,
+      },
+    });
+    const prepared = await admin({
+      method: "POST",
+      url: "/api/v1/admin/catalog/import/file",
+      headers: { "content-type": "application/octet-stream" },
+      payload: Buffer.from(bytes),
+    });
+    expect(prepared.statusCode, prepared.body).toBe(200);
+    const { stagingId, review } = prepared.json() as {
+      stagingId: string;
+      review: {
+        reviewHash: string;
+        extension: { revision: { hash: string }; privateEndpoints: unknown };
+      };
+    };
+    // the alias is not configured for this plugin: declared, no origin
+    expect(review.extension.privateEndpoints).toEqual({
+      declared: [{ alias: "object-store", origin: null }],
+      undeclared: [],
+    });
+    // the operator configures the alias for it, and lists it under another alias (net config is
+    // read at every review; not hot, so the read is substituted here)
+    const config = k.app.get(KernelConfigService);
+    const before = config.get();
+    const spy = vi.spyOn(config, "get").mockReturnValue({
+      ...before,
+      net: {
+        ...before.net,
+        privateEndpoints: {
+          ...(before.net.privateEndpoints ?? {}),
+          "object-store": {
+            origin: "http://store.internal:9000",
+            plugins: ["pr-alias", "pr-alias-cat"],
+          },
+          legacy: { origin: "http://legacy.internal:80", plugins: ["pr-alias-cat"] },
+        },
+      },
+    } as never);
+    try {
+      const reopened = await admin({
+        method: "GET",
+        url: `/api/v1/admin/catalog/imports/${stagingId}`,
+      });
+      expect(reopened.statusCode, reopened.body).toBe(200);
+      const again = reopened.json().review as typeof review;
+      expect(again.extension.privateEndpoints).toEqual({
+        declared: [{ alias: "object-store", origin: "http://store.internal:9000" }],
+        undeclared: [{ alias: "legacy", origin: "http://legacy.internal:80" }],
+      });
+      // deployment config, not part of the review: both hashes stay the same
+      expect(again.reviewHash).toBe(review.reviewHash);
+      expect(again.extension.revision.hash).toBe(review.extension.revision.hash);
+      // and the staged review still confirms with the hash the person read
+      const confirmed = await admin({
+        method: "POST",
+        url: `/api/v1/admin/catalog/imports/${stagingId}/confirm`,
+        payload: { reviewHash: review.reviewHash },
+      });
+      expect(confirmed.statusCode, confirmed.body).toBe(201);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
 describe("review and approve", () => {
   it("reviews the installed revision and hands the Platform tool off to the confirm page", async () => {
     const { sha512: digest } = await installed("pr-review");

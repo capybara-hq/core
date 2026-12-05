@@ -13,7 +13,7 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { readDeploymentPrivateEndpointGaps } from "../net/private-endpoint-preflight.js";
-import { privateEndpointReview } from "../net/private-endpoints.js";
+import { type PrivateEndpointReview, privateEndpointReview } from "../net/private-endpoints.js";
 import { ExtensionAdmin, type LegacyApprovalSubject } from "./admin-view.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { IsolationStatusReader } from "./isolated/status.js";
@@ -362,7 +362,9 @@ export class ExtensionPermissions {
     name: string,
     target: { version: string; sha256: string; catalogItemId: string },
     opts: { publisher?: PublisherEvidence | undefined } = {},
-  ): Promise<RevisionReview & { warnings: PackageWarning[] }> {
+  ): Promise<
+    RevisionReview & { warnings: PackageWarning[]; privateEndpoints: PrivateEndpointReview }
+  > {
     const revision = await this.revisionOf(name, target, opts.publisher);
     const review = await this.prepare(revision, false);
     // the target's risky migration statements, which the person reads before acknowledging (the
@@ -371,7 +373,13 @@ export class ExtensionPermissions {
       revision.pkg.migrationSql,
       revision.pkg.section.manifest.name,
     );
-    return { ...review, warnings };
+    // the private endpoint aliases as this deployment configures them (display, not hashed)
+    const privateEndpoints = privateEndpointReview(
+      name,
+      permissionKeys(revision.set),
+      this.config.get().net.privateEndpoints ?? {},
+    );
+    return { ...review, warnings, privateEndpoints };
   }
 
   /**
