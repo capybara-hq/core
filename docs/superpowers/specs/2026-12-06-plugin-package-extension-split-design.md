@@ -2,8 +2,10 @@
 
 Acceptance item #55. Tracking issue: core#1530. Refs #1509, #1510.
 
-Status: design, for maintainer review. No shipped page, kernel or SDK change in this PR; it adds
-this document and a `/dev/ui` prototype (`apps/web/src/dev/catalog/package-extension-prototype.tsx`).
+Status: approved by the maintainer on 2026-12-06 (core#1532, decisions below). Plan:
+`docs/superpowers/plans/2026-12-06-plugin-package-extension-split.md`. The design PR added this
+document and a `/dev/ui` prototype (`apps/web/src/dev/catalog/package-extension-prototype.tsx`);
+its 模型 view (`pages/proto-pkg-platform-models`) is not part of the approved design (decision 7).
 
 ## Intent
 
@@ -219,9 +221,8 @@ Aligned with the permission model (2026-12-04) and confirm page (option A, 2026-
 |---|---|---|
 | Package 组件 › extension row | Extension tab | extension page |
 | Package list status links (已停用, 待配置) | `?tab=extension` | extension page |
-| 模型 › a model service › Sheet › 打开扩展页 | page, forwarding to the tab | extension page (no forward) |
-| 组织 › 模型 (`settings/models/[plugin]`, `OrgModelProviders`) | Extension tab | org extension page |
-| 部署设置 › 登录方式 › 登录 Sheet | tab `#capability-identity-source` | extension page `#capability-identity-source` |
+| 模型 pages (`admin/models`, `ModelServiceSheet`, `settings/models/[plugin]`, `OrgModelProviders`) | page or Extension tab | **no change to these files** (decision 7); their links go through the shared helpers, which now return the extension page |
+| 部署设置 › 登录方式 › 登录 Sheet | tab `#capability-identity-source` | no change to `LoginMethodSheet` or the settings page; `adminExtensionHref` now returns the extension page, anchor kept |
 | 渠道 › 接入渠道 with no channel extension on, a connection's extension link | Extension tab | org extension page (`#capability-channel`) |
 | 通讯录 (org directory state) | Extension tab | org extension page `#capability-directory` |
 | 设备 (device providers), object store, web search | Extension tab or page | extension page |
@@ -229,7 +230,11 @@ Aligned with the permission model (2026-12-04) and confirm page (option A, 2026-
 | 待确认 / inventory | Extension tab | confirm page (actionable) or package 权限 tab |
 
 The capability Sheets (模型服务, 登录) stay as they are (multi-capability spec §4): one capability's
-section plus 打开扩展页.
+section plus 打开扩展页. No entry needs a page edit of its own: every caller builds its link with
+`adminExtensionHref` / `extensionHref` / the deployment helpers, or opens the page that stops
+forwarding, so changing `lib/plugin-surface.ts` moves them all. The pages that change are the four
+plugin and extension pages and the plugin list's status links (`PluginStatus`, which builds
+`?tab=extension` itself).
 
 ### 6. Routes
 
@@ -264,9 +269,12 @@ No kernel change is needed for the split, and no migration:
 
 Two small kernel changes come from the issues this design settles, not from the split:
 
-- **#1509:** carry `capability?: string` on each rendered setup guide in the admin and org
-  extension views and their Platform operations, copied from the manifest guide
-  (`PluginSetupGuide.capability`). Absent: the guide stays in 接入指南.
+- **#1509:** carry `capability: string | null` on each rendered setup guide
+  (`RenderedSetupGuide` in `extensions/plugin-guides.ts`), copied from the manifest guide
+  (`PluginSetupGuide.capability`, in the SDK since 0.1.0-rc.105, so no SDK change), served by
+  `GET /api/v1/admin/extensions/:name/guides` and its Platform operation, and mirrored in the web's
+  `lib/setup-guides.ts`. Null: the guide stays in 接入指南. `extension-deployment` guides are platform
+  only; the org extension page draws no deployment guides, so the org views need no field.
 - **#1510:** nothing. With one name (配置) for every field outside a single-capability section on
   both levels, the org page no longer needs to know whether the platform schema carries hints;
   the proposed `hinted` flag is not needed.
@@ -283,35 +291,51 @@ Two small kernel changes come from the issues this design settles, not from the 
 - **Declared permissions on the extension page.** Rejected: they belong to the revision, not to
   the running process; the extension page shows the grant it runs under and links there.
 
-## Open questions (with recommendations)
+- **Package tab name 组织.** Rejected (decision 1): the tab shows the scope only once per-org
+  runtime state moves to the extension page.
+- **Exempt only the extension page from "Columns by count".** Rejected (decision 2): it needs a
+  page-level choice; the rule is per template.
+- **卸载扩展 and 清空配置 in 运行状态.** Rejected (decision 3): destructive page-level actions go in
+  the head's ⋯ menu.
+- **A 权限 tab for members.** Rejected (decision 4).
+- **A read-only org 版本 tab for platform plugins.** Rejected (decision 5).
+- **One status title on both levels.** Rejected (decision 6).
+- **A changed entry from 模型 (the prototype's Sheet → 打开扩展页 flow, or any edit of the models
+  pages).** Rejected (decision 7): the models pages stay as they are.
 
-1. **Tab name 范围 or 组织** for the package page. Recommend **范围**: it now shows the scope only;
-   per-org runtime state moved to the extension page.
-2. **DetailPage always stacked** (affects other detail pages) or exempt only the extension page.
-   Recommend **all DetailPages**: a page-kind rule, no page prop, and the same reason applies.
-3. **卸载扩展 and 清空配置** in the extension head's ⋯ or kept in 运行状态. Recommend the **⋯ menu**:
-   destructive page-level actions, as 删除 on the package page (spec §6.7); 卸载 stays disabled with
-   its reason while the extension runs.
-4. **Members' package 权限 tab.** Recommend **none**, matching the kernel's member projection.
-5. **Org 版本 tab for platform plugins** (read-only list). Recommend **none**: the org cannot
-   act on it; 概览 names the version the platform manages.
-6. **Rename 运行状态 / 扩展状态** to one word on both levels. Recommend keeping the two: the platform
-   switch runs processes, the org switch only enables the extension in the org.
+## Decisions (maintainer, 2026-12-06)
+
+The maintainer reviewed the prototype and took the recommendation on every open question:
+
+1. The package tab is **范围**.
+2. **Every DetailPage stacks its `FormSection`s** at every count (a template rule, §3).
+3. **卸载扩展 and 清空配置** are in the extension page head's **⋯ menu**; 卸载 stays disabled with its
+   reason while the extension runs.
+4. Members get **no 权限 tab** on the package page.
+5. The org package page has **no read-only 版本 tab** for platform plugins (only own uploads).
+6. **运行状态** (platform) and **扩展状态** (org) keep their two titles.
+7. 「模型这个不用调整吧，现状就 ok」: **no change to the models pages**. The extension page is reached
+   from the package's 组件 row and the other entries of §5 through the shared helpers; no other
+   entry needs a page edit either (§5).
+
+Decision log:
+
+- 2026-12-06: design merged (core#1532, d8dc06893); decisions 1–7 as above. The full-width tab row
+  inside section-nav layouts is a separate generic fix (core#1533), outside this design.
 
 ## Rollout
 
-1. This PR: the spec and the `/dev/ui` prototype (`pages/proto-pkg-*`, no visual spec).
-2. A plan in `docs/superpowers/plans/` after review.
-3. Implementation, web only plus the #1509 kernel field: (a) design: DetailPage stacked; (b) web:
-   the extension pages for every extension, the skeleton (配置 name, guides in sections), the
-   package tabs (权限, 范围), redirects and hrefs, member read views; (c) kernel: the guide
-   `capability` field and its Platform operation. Then the prototype is removed.
+1. core#1532: the spec and the `/dev/ui` prototype (`pages/proto-pkg-*`, no visual spec).
+2. The plan `docs/superpowers/plans/2026-12-06-plugin-package-extension-split.md`, after
+   core#1533 (it touches the `/plugins` pages) merges.
+3. Implementation in the plan's waves: K (the guide `capability` field), D (DetailPage stacks),
+   W-platform, W-org, then hrefs, redirects and wording. The last web wave removes the prototype.
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
 
 ## Test plan
 
 - Prototype: rendered with headless Chromium at 1280, 720 and 390 for the super admin, org admin
-  and member views, including the 模型 Sheet entry and five extensions (Slack, Jina, OpenAI,
+  and member views, and five extensions (Slack, Jina, OpenAI,
   OpenAPI, a no-point extension).
 - Implementation: jsdom for the redirect of `?tab=extension` on both levels, the hrefs, the
   skeleton order from fixtures (no name branches: a fixture extension with a made-up name and
