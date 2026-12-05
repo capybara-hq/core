@@ -175,6 +175,50 @@ export interface AdminExtension {
    * `extension.single_provider_enabled`, same details) until that one is disabled.
    */
   enableBlocked?: SingleProviderBlock;
+  /**
+   * Split database mode only (absent otherwise): the extension's dedicated database login (kernel
+   * `AdminExtensionView.dbLogin`); null while it has none yet.
+   */
+  dbLogin?: ExtensionDbLogin | null;
+}
+
+/**
+ * An extension's dedicated database login (kernel `extension_db_logins`, split database mode).
+ * The extension starts only while it is desired `active` and `ready`.
+ */
+export interface ExtensionDbLogin {
+  desired: "active" | "disabled" | "purged";
+  state: "pending" | "ready" | "disabled" | "failed";
+  /** The cause of `failed` (a provisioner code, `isolated_auth`, `purge_unconfirmed`) or `purge_settling`. */
+  errorCode: string | null;
+  generation: number;
+  provisionedAt: string | null;
+}
+
+/** An uninstalled extension whose data the deployment keeps (kernel `DataKeptExtension`). */
+export interface DataKeptExtension {
+  name: string;
+  dbLogin: ExtensionDbLogin;
+}
+
+/** What stands in the way of "uninstall and delete data" (kernel `ExtensionDeleteDataBlocker`). */
+export type DeleteDataBlocker =
+  | { reason: "declared" }
+  | { reason: "required" }
+  | {
+      reason: "catalog";
+      itemId: string;
+      name: string;
+      displayName: LocalizedName | null;
+      owner: { kind: "platform" } | { kind: "org"; orgId: string; name: string | null };
+      builtin: boolean;
+    };
+
+/** What the confirmation shows before anything is sent (kernel `DeleteDataPreflight`). */
+export interface DeleteDataPreflight {
+  blockers: DeleteDataBlocker[];
+  installed: boolean;
+  enabled: boolean;
 }
 
 /**
@@ -286,12 +330,19 @@ const post = (body?: unknown): RequestInit => ({
   ...(body !== undefined && { body: JSON.stringify(body) }),
 });
 
-/** 全部插件；`drainSeconds`：停用 / 升级时在途工具调用最多等待的秒数。 */
 /** A single extension (polled while the detail page converges); 409 `extension.package_unavailable` when the package cannot be read. */
 export const getAdminExtension = (name: string) => apiFetch<AdminExtension>(one(name));
 
+/**
+ * Every extension; `drainSeconds`: how long in-flight tool calls drain on a disable or upgrade;
+ * `dataKept` (split database mode): uninstalled extensions whose data is kept.
+ */
 export const listAdminExtensions = () =>
-  apiFetch<{ extensions: AdminExtension[]; drainSeconds: number }>(base);
+  apiFetch<{
+    extensions: AdminExtension[];
+    drainSeconds: number;
+    dataKept?: DataKeptExtension[];
+  }>(base);
 
 export const adminExtensionNeedsAttention = (p: AdminExtension): boolean =>
   p.status !== "enabled" && p.status !== "disabled";
@@ -322,6 +373,18 @@ export const enableExtension = (name: string) =>
 export const disableExtension = (name: string) =>
   apiFetch<AdminExtension>(`${one(name)}/disable`, post());
 export const uninstallExtension = (name: string) => apiFetch<void>(one(name), { method: "DELETE" });
+/** Retries the extension's database login reconcile (split database mode). */
+export const retryExtensionDbLogin = (name: string) =>
+  apiFetch<{ generation: number }>(`${one(name)}/db-login/retry`, post());
+/**
+ * "Uninstall and delete data" (split database mode, a human session only), confirmed with the
+ * extension's name: turns the extension off, uninstalls it and confirms the data purge.
+ */
+export const deleteExtensionData = (name: string) =>
+  apiFetch<{ generation: number }>(`${one(name)}/delete-data`, post({ confirm: name }));
+/** What "uninstall and delete data" would do and what blocks it (read only). */
+export const getDeleteDataPreflight = (name: string) =>
+  apiFetch<DeleteDataPreflight>(`${one(name)}/delete-data`);
 
 export const getExtensionConfig = (name: string) =>
   apiFetch<DeploymentConfigView>(`${one(name)}/config`);

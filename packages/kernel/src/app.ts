@@ -6,6 +6,7 @@ import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import type { ConfigSource } from "./config/load.js";
 import type { KernelConfig } from "./config/schema.js";
 import type { ConfigSourceKind } from "./config/sources.js";
+import { provisionerUrlProblem } from "./db/database-mode.js";
 import { GitGateway } from "./git/gateway.js";
 import { createKernelAdapter } from "./http/adapter.js";
 import { createHttpApp, type KernelHttp } from "./http/app.js";
@@ -80,6 +81,8 @@ export async function buildKernelApp(
   options: KernelAppOptions = {},
 ): Promise<NestFastifyApplication> {
   validatePermissionConfigActivation(options.permissionConfigActivation);
+  const provisioner = provisionerUrlProblem(config);
+  if (provisioner !== undefined) throw new Error(provisioner);
   const logger = options.logger ?? createConfiguredLogger(config);
   const app = await NestFactory.create<NestFastifyApplication>(
     KernelModule.forRoot(config, { ...options, logger }),

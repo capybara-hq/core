@@ -29,6 +29,7 @@ import { DeviceSiteGrantsModule } from "../device-access/site-grants.module.js";
 import { ErasureModule } from "../erasure/erasure.module.js";
 import { ErasureSweep } from "../erasure/sweep.job.js";
 import { EvalWorkersModule } from "../evals/evals.module.js";
+import { ExtensionDbReconcileWorkersModule } from "../extensions/db-login-reconcile.processor.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { PluginsReconcileJob } from "../extensions/lifecycle.js";
 import { LifecycleHookWorkersModule } from "../extensions/lifecycle-hooks.js";
@@ -115,6 +116,8 @@ export class WorkerModule {
         DeviceServiceEventWorkersModule,
         // owed conversation target calls (`cap-external-calls`)
         ExternalCallWorkersModule,
+        // extension login reconciles owed by the desired-state writers (`cap-extension-db-reconcile`)
+        ExtensionDbReconcileWorkersModule,
         // the domains the fixed-period jobs call
         RuntimeModule,
         RunJobsModule,

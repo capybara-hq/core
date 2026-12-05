@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
 import { PLUGIN_MANIFEST_FILE, SDK_VERSION } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import type { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -17,6 +17,7 @@ import { canonicalJson } from "../tools/canonical-json.js";
 import { ExtensionBlobs } from "./blobs.js";
 import type { MergedBootstrapEntry, MergedBootstrapManifest } from "./bootstrap-extra.js";
 import { resolveBootstrapPackages, scanOfflineDir } from "./bootstrap-packages.js";
+import { ExtensionDbLogins } from "./db-logins.js";
 import type { HostIsolation } from "./execution-realm.js";
 import { deploymentConfigIsolatable } from "./isolated/admission.js";
 import { readConfiguredExtensionPackage } from "./isolated/configured-package.js";
@@ -402,6 +403,10 @@ export class BootstrapReviewService {
     @Inject(ExtensionBlobs) private readonly blobs: Pick<ExtensionBlobs, "get">,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
+    /** A minted grant wants the extension's login active (split mode, enabled installs). */
+    @Optional()
+    @Inject(ExtensionDbLogins)
+    private readonly dbLogins?: Pick<ExtensionDbLogins, "desireOnGrant">,
   ) {}
 
   /** The host profile the review is computed for: whether the isolation supervisor is configured. */
@@ -722,6 +727,7 @@ export class BootstrapReviewService {
         }
         throw err;
       }
+      await this.dbLogins?.desireOnGrant(e.name);
       await audit(this.kdb.db, {
         action: "extension.permissions_approved",
         target: e.name,

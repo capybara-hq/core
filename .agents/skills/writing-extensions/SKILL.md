@@ -29,9 +29,11 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
   model providers. Failed isolation refuses activation. Lifecycle changes never restart. Migrations
   expand during replica overlap and contract in a later release after old readers and writers are
   fenced and queued work is drained or transferred. Split `ctx.db` pools authenticate directly as
-  the resolved extension login and are bounded per active instance, with its schema followed by
+  the resolved extension login, whose kernel-generated password is sealed in PostgreSQL and
+  rotated intent first, and are bounded per active instance, with its schema followed by
   `public` in `search_path`. The host closes them with the instance. Never change roles on a shared
-  connection.
+  connection. In split mode an extension without a ready login stays off. The isolated child never
+  holds a database password: the gate authenticates for it with per-connection lane tokens.
   Bootstrap plugins are pinned in `packages/kernel/bootstrap.json`
   (required ones are `builtin`; `builtin: true` entries are builtin but imported after the
   extensions load and may fail without stopping the start; the required / builtin set is exactly
@@ -97,7 +99,10 @@ Only truly read-only constants (such as regex tables or fixed lookup tables) are
   plugins. The approval snapshot gates permissions. The sandbox enforces process, database and
   network boundaries. The isolated tier cannot register policy hooks, model providers, dynamic HTTP
   routes, client bundles, embeds or unsupported points. It uses a dedicated database identity and
-  obtains outbound network access through `ctx.net`.
+  obtains outbound network access through `ctx.net`. The child never holds a database password:
+  its lane's gate (`isolated/postgres-gate.ts`) admits single-use lane tokens from the host
+  (`gate.token`) and logs in upstream by SCRAM-SHA-256 with the password the host keeps
+  (`isolated/gate-credential.ts`, which follows rotations like a `ctx.db` pool).
   [Extension isolation design](../../../docs/superpowers/specs/2026-12-03-extension-isolation-design.md)
 - **Isolation is the boundary; full access is a reviewed exception.** In the isolated tier the
   sandbox enforces what the manifest declares. A revision that runs in process (or in the page, or
@@ -281,7 +286,7 @@ The `sdk` range is validated by the kernel against `SDK_VERSION` (equal to the p
 | Item | Purpose | Notes |
 |---|---|---|
 | `ctx.kv` | **Temporary, expiring** state: rate-limit counters, short caches, idempotency keys | `set` / `incr` must carry `{ ttlSeconds }`; `incr` adds only 1 each time, there is no `incrBy`. **Do not put durable data (business counters, accounting) in kv**: it is gone when the TTL is up, and dual-writing with db cannot guarantee consistency |
-| `ctx.db` | Durable data | Kysely, already switched to this extension's schema; write table names **without** a schema prefix; tables are created by `migrations/`, see `.agents/skills/writing-migrations`. Raw SQL does not go through `withSchema`. Use the query builder or qualify raw SQL with your own schema to work in both split and single-URL deployments. With `db.extensionsUrl` set, each split pool authenticates as its provisioned dedicated plugin login. It uses the extension schema followed by `public` for pgvector and carries the caller's org scope. |
+| `ctx.db` | Durable data | Kysely, already switched to this extension's schema; write table names **without** a schema prefix; tables are created by `migrations/`, see `.agents/skills/writing-migrations`. Raw SQL does not go through `withSchema`. Use the query builder or qualify raw SQL with your own schema to work in both split and single-URL deployments. In split database mode (`db.mode: split`) each pool authenticates as the extension's dedicated login, on the endpoint of `db.url`, with its kernel-generated password sealed in `extension_db_logins` (no ready row: `extension.db_login_not_ready`); the pool follows a rotation through the `extension-db-login-changed` hint or, when that is lost, a `28P01` retry with the current then the pending password. It uses the extension schema followed by `public` for pgvector and carries the caller's org scope. |
 | `ctx.queue` | Delayed / asynchronous / periodic jobs | `define(name, handler)` is registered in `setup`; `add(name, data, { delayMs, jobId })`; a job may run on any replica, and delivery is **at-least-once** (retried on failure, at most 3 times), so the handler must be idempotent (see below); names and jobId contain no `:` |
 | `ctx.outbox` | Durable queued jobs and inbox resolutions | `add(effect, { idempotencyKey, tx? })` accepts a registered own queue or a resolution by recipient and post key. Pass the live extension transaction when a domain write owes work. Transactional calls return a staged receipt. A committed handoff is delivered by the kernel worker. Keep queue handlers idempotent |
 | `ctx.lock` | Mutual exclusion | `acquire(key, { ttlMs })` returns a lease or `null`; long jobs must `renew()`, and `release()` when done |

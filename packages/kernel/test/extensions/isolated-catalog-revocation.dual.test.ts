@@ -56,11 +56,11 @@ it("refuses the next warm isolated callback on another replica after the catalog
   const apps: Awaited<ReturnType<typeof startKernelApp>>[] = [];
   const callbacks: (() => Promise<string>)[] = [];
   const resolve = ConfiguredExtensionDbIdentity.prototype.resolve;
-  vi.spyOn(ConfiguredExtensionDbIdentity.prototype, "resolve").mockImplementation(function (
+  vi.spyOn(ConfiguredExtensionDbIdentity.prototype, "resolve").mockImplementation(async function (
     this: ConfiguredExtensionDbIdentity,
     plugin,
   ) {
-    const resolved = resolve.call(this, plugin);
+    const resolved = await resolve.call(this, plugin);
     return plugin === name ? { ...resolved, dedicated: true } : resolved;
   });
   // Substitute the sandbox adapter, keeping the real host's grant cache and scoped SQL.

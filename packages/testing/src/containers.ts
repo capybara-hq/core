@@ -119,12 +119,37 @@ export function isDisposableTestDatabase(url: string): boolean {
 }
 
 /**
+ * Revokes CONNECT from PUBLIC on every database of a fresh test server that accepts connections
+ * (`postgres` and the default one): split-mode kernels refuse a cluster with a database open to
+ * PUBLIC, since extension logins are cluster-wide roles. The superuser test login still connects.
+ */
+async function closePublicConnect(adminUrl: string): Promise<void> {
+  const client = new pg.Client({ connectionString: adminUrl });
+  await client.connect();
+  try {
+    await client.query(`
+      DO $revoke$
+      DECLARE target name;
+      BEGIN
+        FOR target IN
+          SELECT datname FROM pg_catalog.pg_database WHERE NOT datistemplate AND datallowconn
+        LOOP
+          EXECUTE format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', target);
+        END LOOP;
+      END
+      $revoke$`);
+  } finally {
+    await client.end();
+  }
+}
+
+/**
  * Start a throwaway PostgreSQL 17 container (`TEST_PG_IMAGE` unless `image` names another, e.g.
  * plain `postgres:17` to test a server without pgvector). `tuned` is for the run-wide shared
  * instance: many files connect at once (raise `max_connections`), and durability is irrelevant for
  * tests (no fsync). `socketDir` binds a host directory (writable by the container's postgres
  * user) over the server's Unix socket directory, so host processes can also reach it through
- * `<socketDir>/.s.PGSQL.5432` (Linux hosts).
+ * `<socketDir>/.s.PGSQL.5432` (Linux hosts); local logins then need a password (SCRAM-SHA-256).
  */
 export async function startPostgresContainer(
   opts: { tuned?: boolean; image?: string; socketDir?: string } = {},
@@ -132,6 +157,9 @@ export async function startPostgresContainer(
   const image = new PostgreSqlContainer(opts.image ?? TEST_PG_IMAGE);
   if (opts.socketDir !== undefined) {
     image.withBindMounts([{ source: opts.socketDir, target: "/var/run/postgresql" }]);
+    // A socket host processes reach asks for passwords, as the isolation host requires; the
+    // isolated gate refuses an upstream that trusts local logins.
+    image.withEnvironment({ POSTGRES_INITDB_ARGS: "--auth-local=scram-sha-256" });
   }
   if (opts.tuned) {
     image.withCommand([
@@ -148,6 +176,7 @@ export async function startPostgresContainer(
   }
   const container = await withStartSlot(() => image.start());
   const url = container.getConnectionUri();
+  await closePublicConnect(url);
   disposableDatabases.add(url);
   return {
     url,
@@ -194,7 +223,12 @@ export async function createFreshDatabase(
       await client.end();
     }
   };
-  await admin(`CREATE DATABASE ${name}`);
+  // Split-mode kernels refuse a cluster with a database open to PUBLIC (extension logins are
+  // cluster-wide); the superuser test login connects regardless. The database accepts no
+  // connection until PUBLIC's CONNECT is gone, so a concurrent preflight never sees it open.
+  await admin(`CREATE DATABASE ${name} WITH ALLOW_CONNECTIONS false`);
+  await admin(`REVOKE CONNECT ON DATABASE ${name} FROM PUBLIC`);
+  await admin(`ALTER DATABASE ${name} WITH ALLOW_CONNECTIONS true`);
   const url = new URL(adminUrl);
   url.pathname = `/${name}`;
   const databaseUrl = url.toString();

@@ -63,14 +63,25 @@ import {
   extensionDbIdentity,
   extensionDbPool,
 } from "../db/extension-db.js";
+import {
+  CredentialRecoveryBound,
+  type ExtensionCredentialRecovery,
+  type ExtensionDbCredentials,
+  type ExtensionDbPoolControl,
+  withExtensionCredential,
+} from "../db/extension-db-pool.js";
 import { ensureLocalExtensionHandoff } from "../db/extension-handoff-schema.js";
-import { transferKnownExtensionSchemas } from "../db/extension-schema-transfer.js";
+import {
+  convertToSplitRoles,
+  type SplitConversionReport,
+} from "../db/extension-login-conversion.js";
 import { kernelDb } from "../db/kernel-schema.js";
 import { migrate } from "../db/migrator.js";
 import { createDb } from "../db/pool.js";
 import type { ServiceEventsBackend } from "../device-access/service-events.js";
 import { DEVICE_ACCESS_BACKEND, SERVICE_EVENTS_BACKEND } from "../device-access/token.js";
 import { DialInAccess } from "../dial-in/access.js";
+import { ApiError } from "../errors.js";
 import type { PluginRouteTable } from "../http/plugin-dispatch.js";
 import { INBOX_ITEMS_BACKEND } from "../inbox/token.js";
 import { waitWithin } from "../infra/close-within.js";
@@ -108,6 +119,13 @@ import { ExtensionBlobIntegrityError } from "./blobs.js";
 import { deploymentConfigHash } from "./config-hash.js";
 import { type ConfigIssue, toIssues } from "./config-issues.js";
 import { configFormSchema, describeConfigUiProblems } from "./config-json-schema.js";
+import {
+  DB_LOGIN_DEGRADED,
+  dbLoginFailureOf,
+  dbLoginGate,
+  readExtensionDbLoginState,
+} from "./db-login-state.js";
+import { ExtensionDbLogins } from "./db-logins.js";
 import { EffectiveConfigs } from "./effective-config.js";
 import type { HostIsolation } from "./execution-realm.js";
 import { GrantEpoch, grantEpochReader, grantEpochReadTimeoutMs } from "./grant-epoch.js";
@@ -446,9 +464,28 @@ function warnPending(log: KernelDeps["log"], p: PendingExtension): void {
 }
 
 /**
- * 跑单个插件的迁移（`migrationsDir` 为迁移目录的绝对路径；没有迁移时为 undefined）；返回已应用的文件，
- * 无迁移时返回 undefined。迁移器在会话上持有按 schema 的咨询锁：多副本同时启动时只有一个在执行，其余等它结束后
- * 发现都已应用。
+ * The identity of a host built without dependency injection: single mode as configured. Split
+ * mode needs the kernel's sealed logins (`ConfiguredExtensionDbIdentity`), so it fails here.
+ */
+function singleModeIdentity(db: KernelConfig["db"]): ExtensionDbIdentity {
+  if (db.mode === "split") {
+    throw new Error(
+      "An extension host in split database mode needs the kernel's ConfiguredExtensionDbIdentity",
+    );
+  }
+  return extensionDbIdentity(db);
+}
+
+/** The split-mode refusal of a login that is not ready (`extension.db_login_not_ready`). */
+function isLoginNotReady(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "extension.db_login_not_ready";
+}
+
+/**
+ * Runs one extension's migrations (`migrationsDir` is the absolute migrations directory, undefined
+ * when there are none) and returns the applied files, or undefined without migrations. The
+ * migrator holds a per-schema advisory lock on its session: when several replicas start at once,
+ * one runs them and the others then find them all applied.
  */
 async function migratePlugin(
   connection: ExtensionDbConnection,
@@ -657,6 +694,13 @@ export class ExtensionHost {
       maxPackageBytes?: number;
       autoApprove?: boolean;
       onPending?: (pending: PendingExtension[]) => void;
+      /** The one-shot conversion to split roles ran (`extensionProvisioning` with its URL). */
+      onConversion?: (report: SplitConversionReport) => void;
+      /**
+       * Split mode: extensions whose login is not ready yet, not migrated here; the host migrates
+       * each once the reconcile made its login ready.
+       */
+      onLoginPending?: (plugins: string[]) => void;
     },
   ): Promise<{ plugin: string; schema: string; applied: string[] }[]> {
     const from = resolvePath(opts.resolveFrom ?? process.cwd());
@@ -676,15 +720,11 @@ export class ExtensionHost {
       SDK_VERSION,
     );
     for (const manifest of ordered) assertSecretsReachable(manifest);
-    const identity = opts.extensionIdentity ?? extensionDbIdentity({ url: opts.dbUrl });
+    const identity =
+      opts.extensionIdentity ?? extensionDbIdentity({ url: opts.dbUrl, mode: "single" });
     if (opts.extensionProvisioning?.extensionProvisioningUrl) {
-      await transferKnownExtensionSchemas(
-        opts.extensionProvisioning.extensionProvisioningUrl,
-        identity,
-        dirs.keys(),
-        opts.connectTimeoutMs,
-        opts.extensionProvisioning,
-      );
+      const report = await convertToSplitRoles(opts.extensionProvisioning, dirs.keys());
+      opts.onConversion?.(report);
     }
     let toMigrate = ordered;
     if (!opts.autoApprove && ordered.length > 0) {
@@ -702,9 +742,18 @@ export class ExtensionHost {
       toMigrate = ordered.filter((m) => !skip.has(m.name));
     }
     const out: { plugin: string; schema: string; applied: string[] }[] = [];
+    const waiting: string[] = [];
     for (const manifest of toMigrate) {
       const name = manifest.name;
-      const target = identity.resolve(name);
+      let target: ExtensionDbConnection;
+      try {
+        target = await identity.resolve(name);
+      } catch (error) {
+        // the start gate's rule: no migration before the login is ready, never another login
+        if (identity.mode !== "split" || !isLoginNotReady(error)) throw error;
+        waiting.push(name);
+        continue;
+      }
       const source = isolation.get(name);
       if (source) {
         assertIsolatedSection(source.section);
@@ -723,6 +772,7 @@ export class ExtensionHost {
       );
       if (r) out.push({ plugin: manifest.name, ...r });
     }
+    if (waiting.length > 0) opts.onLoginPending?.(waiting);
     return out;
   }
 
@@ -799,6 +849,11 @@ export class ExtensionHost {
   private readonly quota = new Map<string, IsolatedExtensionQuota>();
   private readonly isolatedAuthority = new WeakMap<ExtensionInstance, AbortController>();
   private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
+  /** This replica's live `ctx.db` pools by extension, for the `extension-db-login-changed` hint. */
+  private readonly dbPools = new Map<string, Set<ExtensionDbPoolControl>>();
+  /** The `28P01` path's bound on this replica (per replica by design) and who is degraded here. */
+  private readonly credentialRecoveries = new CredentialRecoveryBound();
+  private readonly degradedLogins = new Set<string>();
   private readonly isolatedGrants: IsolatedInvocationGrants;
   /** The permission leases of this replica's instances (revocation, plan task 1.3e). */
   private readonly revisionLeases: RevisionLeases;
@@ -978,7 +1033,7 @@ export class ExtensionHost {
     /** Tests only: `ctx.net`'s DNS and dispatcher seams (`EXTENSION_NET_SEAMS`). */
     @Optional() @Inject(EXTENSION_NET_SEAMS) netSeams?: ExtensionNetSeams,
     @Inject(ConfiguredExtensionDbIdentity)
-    private readonly dbIdentity: ExtensionDbIdentity = extensionDbIdentity(config.get().db),
+    private readonly dbIdentity: ExtensionDbIdentity = singleModeIdentity(config.get().db),
     /**
      * Shadow revision approvals (plan task 1.2b): reported at start, never refusing. Absent in a
      * hand-built host, which then reports nothing.
@@ -988,6 +1043,10 @@ export class ExtensionHost {
     private readonly revisionApprovals?: Pick<ExtensionRevisionApprovals, "startGate">,
     /** Kernel tests only: enforce revocation before plan task 1.5a (`REVOCATION_ENFORCEMENT`). */
     @Optional() @Inject(REVOCATION_ENFORCEMENT) revocationEnforcement?: boolean,
+    /** Split mode: the `28P01` path owes the reconcile that re-asserts a changed verifier. */
+    @Optional()
+    @Inject(ExtensionDbLogins)
+    private readonly dbLogins?: Pick<ExtensionDbLogins, "oweVerifierReassert">,
   ) {
     const c = config.get();
     this.hooks = new HookRegistry({
@@ -2528,7 +2587,7 @@ export class ExtensionHost {
       } else {
         this.logFailure(name, a.sha256, reason, e, { version: manifest.version });
       }
-      await this.writeStatus({ ...base, state: "failed", reason, detail });
+      await this.writeStatus({ ...base, state: "failed", reason, detail, ...dbLoginFailureOf(e) });
       if (a.fatal && a.isolated && admission?.refuseDeclaration) {
         throw new Error(`Configured extension ${name} was refused: ${errMsg(e)}`, { cause: e });
       }
@@ -2661,6 +2720,17 @@ export class ExtensionHost {
       this.reportSecrets(schema, config);
     }
     if (this.closed) throw new Error(CLOSED_DURING_LOAD);
+    // The start gate (split mode): without a ready login the extension stays off, before its
+    // migration step, with the cause in its status; it never falls back to another login
+    const gate =
+      this.dbIdentity.mode === "split"
+        ? dbLoginGate(await readExtensionDbLoginState(kernelDb(this.deps.db), name))
+        : undefined;
+    if (gate) {
+      retryLater();
+      await this.writeStatus({ ...base, ...gate });
+      return undefined;
+    }
     // The isolated runner must be available before an isolated revision can migrate or activate.
     if (a.isolated && !this.config.get().extensionHost.isolation) {
       return failSoft(
@@ -2674,7 +2744,7 @@ export class ExtensionHost {
     }
     if (a.isolated) {
       try {
-        const identity = this.dbIdentity.resolve(name);
+        const identity = await this.dbIdentity.resolve(name);
         if (!identity.dedicated) {
           throw new Error("Isolated extension migrations require the dedicated login");
         }
@@ -2688,18 +2758,31 @@ export class ExtensionHost {
     }
     const migrating: Promise<unknown> = a.migrate
       ? a.migrate()
-      : migratePlugin(
-          this.dbIdentity.resolve(name),
-          manifest,
-          a.migrationsDir,
-          this.deps.connectTimeoutMs,
-          a.isolated
+      : this.dbIdentity.resolve(name).then((identity) => {
+          const signal = a.isolated
             ? AbortSignal.any([
                 this.abort.signal,
                 AbortSignal.timeout(this.config.get().extensionHost.migrationTimeoutSeconds * 1000),
               ])
-            : this.abort.signal,
-        );
+            : this.abort.signal;
+          // a refused password tries the current, then the pending one, once (28P01 seam)
+          return withExtensionCredential(
+            identity,
+            this.dbIdentity.mode === "split" ? () => this.dbIdentity.candidates(name) : undefined,
+            (connection) =>
+              migratePlugin(
+                connection,
+                manifest,
+                a.migrationsDir,
+                this.deps.connectTimeoutMs,
+                signal,
+              ),
+            {
+              connectTimeoutMs: this.deps.connectTimeoutMs,
+              ...(this.dbIdentity.mode === "split" && { recovery: this.credentialRecovery(name) }),
+            },
+          );
+        });
     this.migrating = migrating;
     try {
       if ((await migrating) === "busy") {
@@ -3067,6 +3150,89 @@ export class ExtensionHost {
   }
 
   /**
+   * The `extension-db-login-changed` hint: this replica's pools of the extension open new
+   * connections with the promoted password; the old pools drain as their sessions finish.
+   */
+  refreshExtensionDbLogin(name: string, revision: number): void {
+    for (const pool of this.dbPools.get(name) ?? []) {
+      pool.refresh(revision).catch((err: unknown) => {
+        this.log.warn("cannot refresh the extension database login", { plugin: name, err });
+      });
+    }
+  }
+
+  /** A `ctx.db` pool that follows the extension's login rotations (hint and `28P01`). */
+  private openExtensionDb(identity: ExtensionDbConnection, name: string) {
+    return extensionDbPool(
+      identity,
+      name,
+      this.config.get().db,
+      (err) => this.log.warn("extension database pool error", { plugin: name, err }),
+      // single mode never rotates: its pools stay exactly as before
+      this.dbIdentity.mode === "split" ? this.dbCredentials(name) : undefined,
+    );
+  }
+
+  /** The rotation source of one extension's split-mode pool, tracked for the hint once used. */
+  private dbCredentials(name: string): ExtensionDbCredentials {
+    return {
+      candidates: () => this.dbIdentity.candidates(name),
+      recovery: this.credentialRecovery(name),
+      track: (pool) => {
+        let pools = this.dbPools.get(name);
+        if (!pools) {
+          pools = new Set();
+          this.dbPools.set(name, pools);
+        }
+        pools.add(pool);
+        return () => {
+          pools.delete(pool);
+          if (pools.size === 0 && this.dbPools.get(name) === pools) this.dbPools.delete(name);
+        };
+      },
+    };
+  }
+
+  /**
+   * The bounds of the `28P01` path for `name` on this replica: one recovery per 30 s with jitter
+   * (past it the extension is noted degraded in this replica's status), and when neither password
+   * works one owed reconcile that re-asserts the verifier (deduplicated by generation).
+   */
+  credentialRecovery(name: string): ExtensionCredentialRecovery {
+    return {
+      admit: () => this.credentialRecoveries.admit(name),
+      degraded: () => {
+        if (this.degradedLogins.has(name)) return;
+        this.degradedLogins.add(name);
+        this.log.warn("extension database login refused again within the recovery bound", {
+          plugin: name,
+        });
+        this.status.note(name, DB_LOGIN_DEGRADED).catch(() => {});
+      },
+      exhausted: async () => {
+        try {
+          if (await this.dbLogins?.oweVerifierReassert(name)) {
+            this.log.warn("extension database login refused both passwords; reconcile owed", {
+              plugin: name,
+            });
+          }
+        } catch (err) {
+          this.log.warn("cannot owe the extension database login reconcile", { plugin: name, err });
+        }
+      },
+      recovered: () => {
+        if (!this.degradedLogins.delete(name)) return;
+        this.status.clearNote(name, DB_LOGIN_DEGRADED).catch(() => {});
+      },
+    };
+  }
+
+  /** Tests only: how many live pools of `name` this replica tracks for the hint. */
+  trackedDbPools(name: string): number {
+    return this.dbPools.get(name)?.size ?? 0;
+  }
+
+  /**
    * Build a new generation. Track its context during setup so shutdown can close it immediately.
    * A reload deadline closes incomplete setup and any late instance that reaches registration.
    */
@@ -3079,11 +3245,10 @@ export class ExtensionHost {
     let lanes: IsolatedLanes | undefined;
     const authority = spec.isolated ? new AbortController() : undefined;
     const name = spec.manifest.name;
-    const identity = this.dbIdentity.resolve(name);
-    const extensionDb = extensionDbPool(identity, name, this.config.get().db, (err) =>
-      this.log.warn("extension database pool error", { plugin: name, err }),
-    );
+    let extensionDb: ReturnType<typeof extensionDbPool> | undefined;
     const p = (async () => {
+      const identity = await this.dbIdentity.resolve(name);
+      extensionDb = this.openExtensionDb(identity, name);
       let manifest = spec.manifest;
       if (spec.isolated && authority) {
         const isolation = this.config.get().extensionHost.isolation;
@@ -3135,6 +3300,8 @@ export class ExtensionHost {
           section: spec.isolated.section,
           grant: await this.isolatedGrantFor(spec),
           identity,
+          // the revision's gate follows rotations: the hint and the 28P01 path re-read the row
+          credentials: this.dbIdentity.mode === "split" ? this.dbCredentials(name) : undefined,
           sandbox: {
             engineUrl: isolation.engineUrl,
             image: isolation.image,
@@ -3164,6 +3331,13 @@ export class ExtensionHost {
                   : `Isolated sandbox failed to start. Retry is delayed by ${retryAfterMs} ms.`,
               )
               .catch(() => {});
+          },
+          onGateRefusal: (reason, suppressed) => {
+            this.log.warn("Isolated PostgreSQL gate refused an upstream login", {
+              plugin: name,
+              reason,
+              suppressed,
+            });
           },
           cleanupFault: () => {
             this.log.error("Isolated extension sandbox removal could not be confirmed", {
@@ -3227,7 +3401,7 @@ export class ExtensionHost {
       return active;
     })().catch(async (error: unknown) => {
       authority?.abort();
-      if (!ctx) await extensionDb.destroy();
+      if (!ctx) await extensionDb?.destroy();
       throw error;
     });
     if (timeoutMs === undefined) return p.then((inst) => this.logUiResolution(inst));

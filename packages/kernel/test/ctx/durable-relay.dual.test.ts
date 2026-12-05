@@ -23,6 +23,7 @@ import { ExtensionEffectRelay } from "../../src/ctx/durable-relay.js";
 import { pluginSchemaName } from "../../src/db/extension-db.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { EXTENSION_DB_RECONCILE_QUEUE } from "../../src/extensions/db-login-jobs.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import {
@@ -79,7 +80,11 @@ beforeAll(async () => {
   );
   const opts: TestKernelOptions = {
     overrides: [
-      { provide: OUTBOX_DISPATCH_FAILS, useValue: (queue: string) => queue === PUSH_QUEUE },
+      {
+        provide: OUTBOX_DISPATCH_FAILS,
+        // the login repairs the relay owes stay owed: these cases move handoff tables themselves
+        useValue: (queue: string) => queue === PUSH_QUEUE || queue === EXTENSION_DB_RECONCILE_QUEUE,
+      },
     ],
   };
   a = await startKernel(config, opts);
@@ -468,14 +473,26 @@ it("records terminal cancellations for staged and queued effects when their org 
 
 it("keeps scanning owed effects on a replica where the extension was unloaded", async () => {
   const { id } = await stage();
+  const schema = pluginSchemaName(PLUGIN);
+  const recorded = await db
+    .selectFrom("extension_handoff_tables")
+    .select(["handoff_oid", "handoff_owner"])
+    .where("schema_name", "=", schema)
+    .executeTakeFirstOrThrow();
   // Simulate a table created by an older replica without an inventory record.
-  await db
-    .deleteFrom("extension_handoff_tables")
-    .where("schema_name", "=", pluginSchemaName(PLUGIN))
-    .execute();
+  await db.deleteFrom("extension_handoff_tables").where("schema_name", "=", schema).execute();
   const host = b.app.get(ExtensionHost);
   expect(await host.unload(PLUGIN)).toContain(PLUGIN);
   try {
+    await tick(b);
+    // Split mode claims only from the relation the reconcile recorded: none yet, so nothing
+    expect(await handoffs()).toContainEqual(expect.objectContaining({ id, attempts: 0 }));
+    // what the reconcile records again (it is owed now)
+    await db
+      .updateTable("extension_handoff_tables")
+      .set({ handoff_oid: recorded.handoff_oid, handoff_owner: recorded.handoff_owner })
+      .where("schema_name", "=", schema)
+      .execute();
     await tick(b);
     expect(await handoffs()).toContainEqual(
       expect.objectContaining({

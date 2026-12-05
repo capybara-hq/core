@@ -8,6 +8,7 @@ import { TitlesModule } from "../conversations/titles.js";
 import { DeviceServiceEventsModule } from "../device-access/service-events.js";
 import { ErasureModule } from "../erasure/erasure.module.js";
 import { EvalsModule } from "../evals/evals.module.js";
+import { ExtensionDbReconcileQueueModule } from "../extensions/db-login-jobs.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { LifecycleHooksModule } from "../extensions/lifecycle-hooks.js";
 import { IdentityModule } from "../identity/identity.module.js";
@@ -66,6 +67,7 @@ import { AdminUsageService } from "./usage.service.js";
     ConnectorToolsQueueModule,
     ToolWatchQueueModule,
     TemplateConnectorsQueueModule,
+    ExtensionDbReconcileQueueModule,
     // the device service events queue the overview counts
     DeviceServiceEventsModule,
     // the external conversation calls queue the overview counts

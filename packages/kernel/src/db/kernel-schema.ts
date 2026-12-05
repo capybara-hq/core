@@ -1877,11 +1877,63 @@ export interface ExtensionRevisionGrantOrgsTable {
 export interface ExtensionHandoffTablesTable {
   schema_name: string;
   missing: Generated<boolean>;
+  /** 0242: the provisioned handoff relation's OID (split mode; recorded by the reconcile). */
+  handoff_oid: ColumnType<
+    string | null,
+    string | number | null | undefined,
+    string | number | null
+  >;
+  /** 0242: its owner when recorded (`capybara_provisioner`). */
+  handoff_owner: string | null;
 }
 
 export interface ExtensionAdmissionRefusalsTable {
   plugin: string;
   sha256: string;
+}
+
+/** 0241: the persisted database mode (one row); only the one-shot conversion writes `split`. */
+export interface DatabaseModeTable {
+  singleton: Generated<boolean>;
+  mode: "single" | "split";
+  changed_at: Ts;
+}
+
+/**
+ * 0241: the desired state of an extension's dedicated login in split mode. The login name is
+ * derived from the database and `name`, never stored. Sealed with the master keyring, AAD
+ * `extensionDbLoginAad(name, login, revision)`.
+ */
+export interface ExtensionDbLoginsTable {
+  name: string;
+  desired: "active" | "disabled" | "purged";
+  generation: Generated<number>;
+  password_revision: Generated<number>;
+  password_master_key_id: string | null;
+  password_sealed: Buffer | null;
+  pending_revision: number | null;
+  pending_master_key_id: string | null;
+  pending_password_sealed: Buffer | null;
+  state: Generated<"pending" | "ready" | "disabled" | "failed">;
+  error_code: string | null;
+  provisioned_at: TsNullable;
+  updated_at: Ts;
+  /** 0242: the generation the last finished reconcile ran at (none outstanding when equal). */
+  reconciled_generation: Generated<number>;
+  /** 0242: the generation at which `desired` last changed. */
+  desired_generation: Generated<number>;
+}
+
+/** 0241: the super admin's confirmed purge of an extension's data, bound to the login row's generation. */
+export interface ExtensionDataPurgesTable {
+  name: string;
+  generation: number;
+  /** 0242: the generation the purge was confirmed at (`generation` moves on; this stays). */
+  confirmed_generation: number | null;
+  /** The confirming super admin; cleared by account erasure (the audit event remains). */
+  requested_by: string | null;
+  confirmed_at: Ts;
+  audit_id: string;
 }
 
 /** Which npm package owns an extension name (Ruling P3): written on first install, kept on uninstall. */
@@ -2634,6 +2686,9 @@ export interface KernelDatabase {
   extension_name_owners: ExtensionNameOwnersTable;
   extension_handoff_tables: ExtensionHandoffTablesTable;
   extension_admission_refusals: ExtensionAdmissionRefusalsTable;
+  database_mode: DatabaseModeTable;
+  extension_db_logins: ExtensionDbLoginsTable;
+  extension_data_purges: ExtensionDataPurgesTable;
   extension_deployment_configs: ExtensionDeploymentConfigsTable;
   catalog_items: CatalogItemsTable;
   catalog_item_versions: CatalogItemVersionsTable;

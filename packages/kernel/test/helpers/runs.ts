@@ -1,6 +1,10 @@
 import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
-import { prepareRlsTestDb, registerTestExtensionNames } from "@capybara-hq/testing";
+import {
+  prepareRlsTestDb,
+  registerTestExtensionNames,
+  testDbModeConfig,
+} from "@capybara-hq/testing";
 import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import { type Kysely, sql } from "kysely";
 import { expect } from "vitest";
@@ -110,7 +114,14 @@ export function runConfig(
 ): KernelConfig {
   const { db, runtime, marketplaces, ...rest } = overrides;
   return KernelConfigSchema.parse({
-    db: { url: urls.pg, poolMax: 5, connectTimeoutMs: TEST_PG_CONNECT_TIMEOUT_MS, ...db },
+    db: {
+      url: urls.pg,
+      poolMax: 5,
+      connectTimeoutMs: TEST_PG_CONNECT_TIMEOUT_MS,
+      // a database prepared for split roles needs the matching db.mode
+      ...testDbModeConfig(db?.url ?? urls.pg),
+      ...db,
+    },
     redis: { url: urls.redis },
     masterKey: Buffer.alloc(32, 7).toString("base64"),
     http: { port: 0 },
@@ -140,7 +151,10 @@ export async function prepareRlsTestConfig(
       }),
     );
   }
-  return { ...sized, db: await prepareRlsTestDb(sized.db) };
+  return {
+    ...sized,
+    db: await prepareRlsTestDb(sized.db, undefined, { masterKey: sized.masterKey }),
+  };
 }
 
 const silent = () => createLogger("error", { write: () => {} });

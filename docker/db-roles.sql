@@ -5,11 +5,28 @@ SELECT pg_advisory_xact_lock(hashtext('capybara-migrate:capybara'));
 DO $roles$
 DECLARE
   identity record;
+  legacy_role text := coalesce(nullif(current_setting('capybara.bootstrap_legacy_role', true), ''), 'capybara');
+  provisioner_limit int := coalesce(
+    nullif(current_setting('capybara.bootstrap_provisioner_connection_limit', true), '')::int, 16
+  );
+  -- The provisioner and split extension logins need PostgreSQL 16: from 16 on, CREATEROLE reaches
+  -- only the roles the provisioner holds ADMIN on. On 15 it reaches every non-superuser role, the
+  -- kernel's included. Owner and runtime logins (one login for extensions) work on 15.
+  split_capable boolean := current_setting('server_version_num')::int >= 160000;
 BEGIN
+  IF NOT split_capable AND (
+    coalesce(current_setting('capybara.bootstrap_provisioner_password', true), '') <> ''
+    OR EXISTS (SELECT FROM pg_roles WHERE rolname = 'capybara_provisioner')
+  ) THEN
+    RAISE EXCEPTION 'capybara_provisioner and split extension logins need PostgreSQL 16 or newer (server is %); upgrade PostgreSQL or leave capybara.bootstrap_provisioner_password unset to prepare only the owner and runtime logins',
+      current_setting('server_version');
+  END IF;
+  IF provisioner_limit NOT BETWEEN 1 AND 1000 THEN
+    RAISE EXCEPTION 'capybara.bootstrap_provisioner_connection_limit must be between 1 and 1000';
+  END IF;
   FOR identity IN SELECT * FROM (VALUES
     ('capybara_owner', current_setting('capybara.bootstrap_owner_password', true)),
-    ('capybara_runtime', current_setting('capybara.bootstrap_runtime_password', true)),
-    ('capybara_extensions', current_setting('capybara.bootstrap_extensions_password', true))
+    ('capybara_runtime', current_setting('capybara.bootstrap_runtime_password', true))
   ) AS roles(name, password)
   LOOP
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = identity.name) THEN
@@ -38,10 +55,46 @@ BEGIN
     END IF;
   END LOOP;
 
-  EXECUTE format('REVOKE CREATE, TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
+  -- The provisioner may create roles. Those get no CONNECT through PUBLIC, only explicit grants.
+  IF split_capable AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'capybara_provisioner') THEN
+    IF coalesce(current_setting('capybara.bootstrap_provisioner_password', true), '') = '' THEN
+      RAISE EXCEPTION 'Missing bootstrap password for %', 'capybara_provisioner';
+    END IF;
+    EXECUTE format(
+      'CREATE ROLE capybara_provisioner LOGIN NOSUPERUSER CREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS NOINHERIT CONNECTION LIMIT %s',
+      provisioner_limit
+    );
+    BEGIN
+      EXECUTE format(
+        'ALTER ROLE capybara_provisioner PASSWORD %L',
+        current_setting('capybara.bootstrap_provisioner_password', true)
+      );
+    EXCEPTION WHEN query_canceled OR assert_failure OR OTHERS THEN
+      -- The failing SQL statement can contain the cleartext password.
+      RAISE EXCEPTION 'Could not set bootstrap password for %', 'capybara_provisioner' USING ERRCODE = SQLSTATE;
+    END;
+  END IF;
+
+  EXECUTE format('REVOKE CONNECT, CREATE, TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
   EXECUTE format('GRANT CONNECT, CREATE, TEMPORARY ON DATABASE %I TO capybara_owner', current_database());
   EXECUTE format('GRANT CONNECT ON DATABASE %I TO capybara_runtime', current_database());
-  EXECUTE format('GRANT CONNECT, CREATE ON DATABASE %I TO capybara_extensions', current_database());
+  IF split_capable THEN
+    EXECUTE format('GRANT CONNECT, CREATE ON DATABASE %I TO capybara_provisioner', current_database());
+    -- The provisioner grants CONNECT to each login it creates, and revokes it as the grantor on
+    -- purge. temp_file_limit, a role default of every login, is a superuser-only parameter.
+    EXECUTE format('GRANT CONNECT ON DATABASE %I TO capybara_provisioner WITH GRANT OPTION', current_database());
+    GRANT SET ON PARAMETER temp_file_limit TO capybara_provisioner;
+    -- Nothing an extension creates in its schema can capture a provisioner call.
+    ALTER ROLE capybara_provisioner SET search_path TO pg_catalog, pg_temp;
+  END IF;
+  -- The previous application login relied on PUBLIC's CONNECT. Dedicated extension logins get
+  -- none here: a login the provisioner administers has its CONNECT from the provisioner (a grant
+  -- by another role would block its purge and its reconcile refuses it), and a login it does not
+  -- administer is either a file-era login of an older release, which already holds the operator's
+  -- explicit grant until the conversion replaces it, or an orphan that must not be reopened.
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname = legacy_role) THEN
+    EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), legacy_role);
+  END IF;
 
   IF has_database_privilege('capybara_runtime', current_database(), 'CREATE,TEMPORARY') THEN
     RAISE EXCEPTION 'The kernel runtime must not have database CREATE or TEMPORARY';
@@ -51,10 +104,8 @@ $roles$;
 
 ALTER ROLE capybara_owner SET search_path TO capybara, public;
 ALTER ROLE capybara_runtime SET search_path TO capybara, public;
-ALTER ROLE capybara_extensions SET search_path TO public;
 
 REVOKE CREATE ON SCHEMA public FROM PUBLIC, capybara_runtime;
-GRANT USAGE ON SCHEMA public TO capybara_extensions;
 
 DO $vector$
 BEGIN
@@ -70,8 +121,9 @@ BEGIN
 END
 $vector$;
 
--- Require an extension member for each independent object in public. Internal objects, such
--- as the array type generated for vector, follow their owning object's catalog dependency.
+-- Require an extension member for each independent object in public that extension logins
+-- reach through PUBLIC. Internal objects, such as the array type generated for vector, follow
+-- their owning object's catalog dependency.
 DO $inventory$
 DECLARE
   unexpected text;
@@ -91,23 +143,23 @@ BEGIN
         extension.extname <> 'vector' AND CASE namespace.classid
           WHEN 'pg_class'::regclass THEN
             CASE (SELECT relkind FROM pg_class WHERE oid = namespace.objid)
-              WHEN 'S' THEN has_sequence_privilege('capybara_extensions', namespace.objid, 'USAGE,SELECT,UPDATE')
-              ELSE has_table_privilege('capybara_extensions', namespace.objid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-                OR has_any_column_privilege('capybara_extensions', namespace.objid, 'SELECT,INSERT,UPDATE,REFERENCES')
+              WHEN 'S' THEN has_sequence_privilege('public', namespace.objid, 'USAGE,SELECT,UPDATE')
+              ELSE has_table_privilege('public', namespace.objid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                OR has_any_column_privilege('public', namespace.objid, 'SELECT,INSERT,UPDATE,REFERENCES')
             END
-          WHEN 'pg_proc'::regclass THEN has_function_privilege('capybara_extensions', namespace.objid, 'EXECUTE')
-          WHEN 'pg_type'::regclass THEN has_type_privilege('capybara_extensions', namespace.objid, 'USAGE')
+          WHEN 'pg_proc'::regclass THEN has_function_privilege('public', namespace.objid, 'EXECUTE')
+          WHEN 'pg_type'::regclass THEN has_type_privilege('public', namespace.objid, 'USAGE')
           WHEN 'pg_operator'::regclass THEN has_function_privilege(
-            'capybara_extensions', (SELECT oprcode::oid FROM pg_operator WHERE oid = namespace.objid), 'EXECUTE'
+            'public', (SELECT oprcode::oid FROM pg_operator WHERE oid = namespace.objid), 'EXECUTE'
           )
           ELSE true
         END
       )
     );
   IF unexpected IS NOT NULL THEN
-    RAISE EXCEPTION 'Unexpected public objects for the extension login: %', unexpected;
+    RAISE EXCEPTION 'Unexpected public objects for extension logins: %', unexpected;
   END IF;
-  IF has_schema_privilege('capybara_extensions', 'public', 'CREATE')
+  IF has_schema_privilege('public', 'public', 'CREATE')
     OR has_schema_privilege('capybara_runtime', 'public', 'CREATE') THEN
     RAISE EXCEPTION 'Serving logins must not have CREATE on public';
   END IF;
@@ -223,12 +275,30 @@ CREATE TABLE IF NOT EXISTS capybara._migrations (
   applied_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE capybara._migrations OWNER TO capybara_owner;
+-- The persisted database mode, as migration 0241 defines it. Only the one-shot conversion
+-- writes it, so it is provisioned here too and runtime gets SELECT only.
+CREATE TABLE IF NOT EXISTS capybara.database_mode (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  mode text NOT NULL CHECK (mode IN ('single', 'split')),
+  changed_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE capybara.database_mode OWNER TO capybara_owner;
 
 
-REVOKE ALL ON SCHEMA capybara FROM PUBLIC, capybara_extensions, capybara_runtime;
-REVOKE ALL ON ALL TABLES IN SCHEMA capybara FROM PUBLIC, capybara_extensions, capybara_runtime;
-REVOKE ALL ON ALL SEQUENCES IN SCHEMA capybara FROM PUBLIC, capybara_extensions, capybara_runtime;
-REVOKE ALL ON ALL ROUTINES IN SCHEMA capybara FROM PUBLIC, capybara_extensions, capybara_runtime;
+REVOKE ALL ON SCHEMA capybara FROM PUBLIC, capybara_runtime;
+REVOKE ALL ON ALL TABLES IN SCHEMA capybara FROM PUBLIC, capybara_runtime;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA capybara FROM PUBLIC, capybara_runtime;
+REVOKE ALL ON ALL ROUTINES IN SCHEMA capybara FROM PUBLIC, capybara_runtime;
+DO $provisioner_revoke$
+BEGIN
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'capybara_provisioner') THEN
+    REVOKE ALL ON SCHEMA capybara FROM capybara_provisioner;
+    REVOKE ALL ON ALL TABLES IN SCHEMA capybara FROM capybara_provisioner;
+    REVOKE ALL ON ALL SEQUENCES IN SCHEMA capybara FROM capybara_provisioner;
+    REVOKE ALL ON ALL ROUTINES IN SCHEMA capybara FROM capybara_provisioner;
+  END IF;
+END
+$provisioner_revoke$;
 
 GRANT USAGE ON SCHEMA capybara TO capybara_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA capybara TO capybara_runtime;
@@ -236,8 +306,10 @@ GRANT USAGE ON ALL SEQUENCES IN SCHEMA capybara TO capybara_runtime;
 GRANT EXECUTE ON ALL ROUTINES IN SCHEMA capybara TO capybara_runtime;
 REVOKE ALL ON capybara._migrations FROM capybara_runtime;
 REVOKE ALL (name, checksum, applied_at) ON capybara._migrations
-  FROM PUBLIC, capybara_extensions, capybara_runtime;
+  FROM PUBLIC, capybara_runtime;
 GRANT SELECT ON capybara._migrations TO capybara_runtime;
+REVOKE ALL ON capybara.database_mode FROM capybara_runtime;
+GRANT SELECT ON capybara.database_mode TO capybara_runtime;
 
 -- PostgreSQL grants EXECUTE on new routines to PUBLIC by default. That default is global for
 -- the creating role, so revoke it globally before granting runtime execution in capybara.
@@ -265,3 +337,138 @@ BEGIN
   END LOOP;
 END
 $plugins$;
+
+-- The provisioner's own validator, on PostgreSQL 16 or newer. The one above for the other roles
+-- rejects CREATEROLE and any membership; the provisioner needs CREATEROLE and holds memberships
+-- in the logins it administers.
+DO $provisioner$
+DECLARE
+  provisioner oid := to_regrole('capybara_provisioner');
+  bound int := coalesce(
+    nullif(current_setting('capybara.bootstrap_provisioner_connection_limit', true), '')::int, 16
+  );
+  connlimit int;
+  unexpected text;
+BEGIN
+  IF current_setting('server_version_num')::int < 160000 THEN
+    RETURN;
+  END IF;
+  IF EXISTS (
+    SELECT FROM pg_roles r WHERE r.oid = provisioner AND (
+      NOT r.rolcanlogin OR NOT r.rolcreaterole OR
+      r.rolsuper OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls OR r.rolinherit
+    )
+  ) THEN
+    RAISE EXCEPTION 'Unexpected attributes for capybara_provisioner';
+  END IF;
+  -- Validated like the other attributes, not re-asserted.
+  SELECT rolconnlimit INTO connlimit FROM pg_roles WHERE oid = provisioner;
+  IF connlimit NOT BETWEEN 1 AND bound THEN
+    RAISE EXCEPTION 'capybara_provisioner has connection limit % (rolconnlimit), expected 1 to % (capybara.bootstrap_provisioner_connection_limit)',
+      connlimit, bound;
+  END IF;
+
+  -- Member only of restricted, marked dedicated extension logins, never inheriting their
+  -- privileges, and grantor only of memberships in those logins.
+  SELECT string_agg(DISTINCT pg_get_userbyid(m.roleid), ', ') INTO unexpected
+  FROM pg_auth_members m
+  JOIN pg_roles target ON target.oid = m.roleid
+  WHERE (m.member = provisioner OR m.grantor = provisioner) AND (
+    target.rolname !~ '^cap_ext_[0-9a-f]{40}$'
+    OR target.rolsuper OR target.rolcreaterole OR target.rolcreatedb OR target.rolreplication
+    OR target.rolbypassrls
+    OR NOT coalesce(starts_with(shobj_description(target.oid, 'pg_authid'),
+      'Capybara extension login for '), false)
+    OR (m.member = provisioner AND m.inherit_option)
+  );
+  IF unexpected IS NOT NULL THEN
+    RAISE EXCEPTION 'Unexpected memberships for capybara_provisioner: %', unexpected;
+  END IF;
+  -- No other role acts as the provisioner or inherits its privileges. A non-superuser bootstrap
+  -- administrator keeps the ADMIN-only membership PostgreSQL grants to the creator of a role.
+  SELECT string_agg(DISTINCT pg_get_userbyid(m.member), ', ') INTO unexpected
+  FROM pg_auth_members m
+  WHERE m.roleid = provisioner AND (m.inherit_option OR m.set_option);
+  IF unexpected IS NOT NULL THEN
+    RAISE EXCEPTION 'Unexpected members of capybara_provisioner: %', unexpected;
+  END IF;
+
+  -- It owns nothing but the handoff tables of extension schemas, and nothing in another database.
+  SELECT string_agg(DISTINCT format('objects in database %s', db.datname), ', ') INTO unexpected
+  FROM pg_shdepend d JOIN pg_database db ON db.oid = d.dbid
+  WHERE d.refclassid = 'pg_authid'::regclass AND d.refobjid = provisioner AND d.deptype = 'o'
+    AND d.dbid <> 0 AND db.datname <> current_database();
+  IF unexpected IS NOT NULL THEN
+    RAISE EXCEPTION 'Unexpected objects owned by capybara_provisioner: %', unexpected;
+  END IF;
+  SELECT string_agg(pg_describe_object(d.classid, d.objid, d.objsubid), ', ') INTO unexpected
+  FROM pg_shdepend d
+  LEFT JOIN pg_class c ON d.classid = 'pg_class'::regclass AND c.oid = d.objid
+  LEFT JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE d.refclassid = 'pg_authid'::regclass AND d.refobjid = provisioner AND d.deptype = 'o'
+    AND (d.dbid = 0 OR d.dbid = (SELECT oid FROM pg_database WHERE datname = current_database()))
+    AND NOT (
+      c.relkind IS NOT DISTINCT FROM 'r' AND c.relname = '_capybara_effect_handoff'
+      AND n.nspname LIKE 'plugin\_%'
+    );
+  IF unexpected IS NOT NULL THEN
+    RAISE EXCEPTION 'Unexpected objects owned by capybara_provisioner: %', unexpected;
+  END IF;
+
+  IF has_schema_privilege(provisioner, 'capybara', 'USAGE')
+    OR has_schema_privilege(provisioner, 'capybara', 'CREATE')
+    OR EXISTS (
+      SELECT FROM pg_class c
+      WHERE c.relnamespace = 'capybara'::regnamespace AND CASE
+        WHEN c.relkind = 'S' THEN has_sequence_privilege(provisioner, c.oid, 'USAGE,SELECT,UPDATE')
+        WHEN c.relkind IN ('r', 'p', 'v', 'm', 'f') THEN
+          has_table_privilege(provisioner, c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+          OR has_any_column_privilege(provisioner, c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
+        ELSE false
+      END
+    )
+    OR EXISTS (
+      SELECT FROM pg_proc p
+      WHERE p.pronamespace = 'capybara'::regnamespace
+        AND has_function_privilege(provisioner, p.oid, 'EXECUTE')
+    ) THEN
+    RAISE EXCEPTION 'capybara_provisioner must have no privileges on the capybara schema';
+  END IF;
+
+  IF NOT has_database_privilege(provisioner, current_database(), 'CONNECT WITH GRANT OPTION')
+    OR NOT has_database_privilege(provisioner, current_database(), 'CREATE')
+    OR NOT has_parameter_privilege(provisioner, 'temp_file_limit', 'SET') THEN
+    RAISE EXCEPTION 'capybara_provisioner needs CONNECT (with grant option) and CREATE on the database and SET on temp_file_limit';
+  END IF;
+  IF EXISTS (
+    SELECT FROM pg_database d
+    CROSS JOIN LATERAL aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) acl
+    WHERE d.datname = current_database() AND acl.grantee = 0 AND acl.privilege_type = 'CONNECT'
+  ) THEN
+    RAISE EXCEPTION 'PUBLIC must not have CONNECT on the database';
+  END IF;
+END
+$provisioner$;
+
+-- Split roles also need every other database of the cluster closed to PUBLIC: extension logins
+-- are cluster-wide roles, and the kernel's split-mode preflight refuses to start while any
+-- database that accepts connections still grants CONNECT to PUBLIC. This script closes only the
+-- Capybara database; the others belong to their administrators, so it names them here.
+DO $cluster$
+DECLARE
+  target name;
+BEGIN
+  FOR target IN
+    SELECT d.datname FROM pg_database d
+    WHERE NOT d.datistemplate AND d.datallowconn AND d.datname <> current_database()
+      AND EXISTS (
+        SELECT FROM aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) acl
+        WHERE acl.grantee = 0 AND acl.privilege_type = 'CONNECT'
+      )
+    ORDER BY d.datname
+  LOOP
+    RAISE WARNING 'Database % still grants CONNECT to PUBLIC; split roles refuse to start until its administrator grants CONNECT to the roles that use it and runs: REVOKE CONNECT ON DATABASE % FROM PUBLIC;',
+      quote_ident(target), quote_ident(target);
+  END LOOP;
+END
+$cluster$;

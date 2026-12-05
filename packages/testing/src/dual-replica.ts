@@ -17,7 +17,13 @@ import {
   startTestRedis,
   type TestContainer,
 } from "./containers.js";
-import { enforceTestRls, prepareRlsTestDb, registerTestExtensionNames } from "./rls-test-db.js";
+import {
+  enforceTestRls,
+  prepareRlsTestDb,
+  registerTestExtensionNames,
+  TEST_MASTER_KEY,
+  testDbModeEnv,
+} from "./rls-test-db.js";
 
 /** 双副本测试工具的选项。 */
 export interface DualReplicaOptions {
@@ -132,6 +138,11 @@ export interface Harness {
   startExtraReplica(roles: string[]): Promise<ExtraReplicaHandle>;
   /** 本 harness 独占数据库的连接串，测试可直接连上去查表。 */
   dbUrl: string;
+  /**
+   * The `CAPYBARA_DB__*` variables a spawned `capybara` command needs besides `CAPYBARA_DB__URL`
+   * = `dbUrl`: the split-mode fields when the database was prepared for split roles, else none.
+   */
+  dbEnv: Record<string, string>;
   /** The Redis the replicas share (tests may read kernel keys from it). */
   redisUrl: string;
   /**
@@ -400,21 +411,25 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
         }),
       );
     }
-    const replicaDb =
-      enforceTestRls() || explicitEnforce
-        ? await prepareRlsTestDb(
-            KernelConfigSchema.shape.db.parse({
-              url: db.url,
-              poolMax: 3,
-              connectTimeoutMs: 30_000,
-              ...fixtureDb,
-            }),
-          )
-        : undefined;
+    const prepareDb = enforceTestRls() || explicitEnforce;
+    // The replicas unseal the prepared database's extension logins with its sealing key.
+    const masterKey = prepareDb ? TEST_MASTER_KEY : randomBytes(32).toString("base64");
+    const replicaDb = prepareDb
+      ? await prepareRlsTestDb(
+          KernelConfigSchema.shape.db.parse({
+            url: db.url,
+            poolMax: 3,
+            connectTimeoutMs: 30_000,
+            ...fixtureDb,
+          }),
+          undefined,
+          { masterKey },
+        )
+      : undefined;
     const config = {
       dbUrl: replicaDb?.url ?? db.url,
       redisUrl,
-      masterKey: randomBytes(32).toString("base64"),
+      masterKey,
       extensions: opts.extensions,
       ...(opts.bootstrap !== undefined && {
         bootstrap: {
@@ -481,6 +496,7 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
     return {
       replicas,
       dbUrl: db.url,
+      dbEnv: testDbModeEnv(db.url),
       redisUrl,
       stop,
       kill,

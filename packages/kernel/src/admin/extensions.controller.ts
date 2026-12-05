@@ -8,6 +8,12 @@ import { ApiError } from "../errors.js";
 import { ExtensionAdminOps } from "../extensions/admin-ops.js";
 import { ExtensionAdmin } from "../extensions/admin-view.js";
 import {
+  type DataKeptExtension,
+  type DeleteDataPreflight,
+  ExtensionDataPurge,
+} from "../extensions/data-purge.js";
+import { ExtensionDbLogins } from "../extensions/db-logins.js";
+import {
   type DeploymentConfigView,
   ExtensionDeploymentConfigService,
 } from "../extensions/deployment-config.js";
@@ -20,6 +26,7 @@ import {
   type Principal,
   patTokenId,
   requireUser,
+  SessionOnly,
   SuperAdmin,
 } from "../identity/principal.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -43,6 +50,8 @@ import { SetupChecksService } from "../setup/setup-checks.service.js";
 import {
   AdminExtensionChannelSummaryParams,
   AdminExtensionConfigBody,
+  AdminExtensionDeleteDataBody,
+  AdminExtensionNamePathParams,
   AdminExtensionOrgCountsQuery,
 } from "./extensions.schemas.js";
 
@@ -63,6 +72,14 @@ class ExtensionOrgCountsQuery extends createZodDto(
   "ExtensionOrgCountsQuery",
 ) {}
 class ExtensionNpmImportBody extends createZodDto(NpmSchema, "ExtensionNpmImportBody") {}
+class ExtensionDeleteDataBody extends createZodDto(
+  AdminExtensionDeleteDataBody,
+  "ExtensionDeleteDataBody",
+) {}
+class AdminExtensionPathParamsDto extends createZodDto(
+  AdminExtensionNamePathParams,
+  "AdminExtensionPathParams",
+) {}
 /** The `:name` route parameter of the org-overrides list (decision R20). */
 const NameParams = z.object({ name: z.string().min(1).max(64) });
 class AdminExtensionNameParamsDto extends createZodDto(NameParams, "AdminExtensionNameParams") {}
@@ -120,20 +137,30 @@ export class AdminExtensionsController {
     @Inject(OrgOverrides) private readonly orgOverrides: OrgOverrides,
     @Inject(PluginGuides) private readonly pluginGuides: PluginGuides,
     @Inject(SetupChecksService) private readonly setupChecks: SetupChecksService,
+    @Inject(ExtensionDbLogins) private readonly dbLogins: ExtensionDbLogins,
+    @Inject(ExtensionDataPurge) private readonly dataPurge: ExtensionDataPurge,
     @Inject(DirectorySyncStates) private readonly directoryStates: DirectorySyncStates,
     @Inject(ChannelConnectionSummaries)
     private readonly channelSummaries: ChannelConnectionSummaries,
   ) {}
 
   /**
-   * 部署上的全部插件（内置、配置声明、安装记录）及其状态、权限与快照；`drainSeconds` 为停用 / 升级时
-   * 在途工具调用最多等待的秒数（`extensionHost.drainSeconds`，界面提示用）。
+   * Every extension on the deployment (built in, config-declared, install records) with its state,
+   * permissions and snapshot; `drainSeconds` is how long in-flight tool calls may drain on a
+   * disable or upgrade (`extensionHost.drainSeconds`, for the UI's hint). `dataKept` (split
+   * database mode; empty otherwise): uninstalled extensions whose data the deployment still keeps,
+   * with their login state (a data purge in progress included).
    */
   @Get()
-  async list(): Promise<{ extensions: AdminExtensionView[]; drainSeconds: number }> {
+  async list(): Promise<{
+    extensions: AdminExtensionView[];
+    drainSeconds: number;
+    dataKept: DataKeptExtension[];
+  }> {
     return {
       extensions: await this.admin.list(),
       drainSeconds: this.kernelConfig.get().extensionHost.drainSeconds,
+      dataKept: await this.dataPurge.dataKept(),
     };
   }
 
@@ -349,6 +376,57 @@ export class AdminExtensionsController {
   ): Promise<AdminExtensionView> {
     const actor = requireUser(principal);
     return this.ops.disable(name, actor.account.id, patTokenId(actor));
+  }
+
+  /**
+   * Split database mode: retries the extension's login reconcile (a new generation, one owed
+   * reconcile; audited `extension.db_login.retry_requested`). No login row -> 404
+   * `extension.db_login_not_found`; single mode -> 409 `extension.db_login_unavailable`.
+   */
+  @Post(":name/db-login/retry")
+  @HttpCode(200)
+  retryDbLogin(
+    @CurrentPrincipal() principal: Principal,
+    @ZParam(AdminExtensionPathParamsDto) { name }: z.infer<typeof AdminExtensionNamePathParams>,
+  ): Promise<{ generation: number }> {
+    const actor = requireUser(principal);
+    return this.dbLogins.retry(name, actor.account.id, patTokenId(actor));
+  }
+
+  /**
+   * What "uninstall and delete data" would do and what blocks it (split database mode, read
+   * only): declared, required, or each live catalog item of any owner still offering it; whether
+   * it is installed and on. Unknown -> 404 `extension.not_found`.
+   */
+  @Get(":name/delete-data")
+  deleteDataPreflight(
+    @ZParam(AdminExtensionPathParamsDto) { name }: z.infer<typeof AdminExtensionNamePathParams>,
+  ): Promise<DeleteDataPreflight> {
+    return this.dataPurge.preflight(name);
+  }
+
+  /**
+   * "Uninstall and delete data" (split database mode), confirmed by the super admin in a human
+   * session with the extension's name typed (`confirm`; a different name -> 400): turns the
+   * extension off, then uninstalls it and writes the purge confirmation together; the worker
+   * drops the schema and the login afterwards ({@link ExtensionDataPurge}). 202 with the
+   * confirmation's generation. Anything the preflight lists -> 409 `extension.purge_blocked`
+   * before anything changes (catalog plugins are deleted through their own flow first); a
+   * failure after the disable -> 409 `extension.purge_incomplete` (run it again to resume).
+   */
+  @Post(":name/delete-data")
+  @SessionOnly()
+  @HttpCode(202)
+  deleteData(
+    @CurrentPrincipal() principal: Principal,
+    @ZParam(AdminExtensionPathParamsDto) { name }: z.infer<typeof AdminExtensionNamePathParams>,
+    @ZBody(ExtensionDeleteDataBody) body: z.infer<typeof AdminExtensionDeleteDataBody>,
+  ): Promise<{ generation: number }> {
+    return this.dataPurge.uninstallAndDeleteData(
+      name,
+      requireUser(principal).account.id,
+      body.confirm,
+    );
   }
 
   /** Uninstall (must be disabled first, otherwise 409 `extension.not_disabled`); data is kept. */

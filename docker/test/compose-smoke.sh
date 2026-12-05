@@ -88,7 +88,7 @@ CAPYBARA_PUBLIC_URL=http://localhost:$WEB_PORT
 POSTGRES_PASSWORD=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
 CAPYBARA_DB_OWNER_PASSWORD=$OWNER_PASSWORD
 CAPYBARA_DB_RUNTIME_PASSWORD=$(hex 24)
-CAPYBARA_DB_EXTENSIONS_PASSWORD=$(hex 24)
+CAPYBARA_DB_PROVISIONER_PASSWORD=$(hex 24)
 CAPYBARA_DB__MIGRATION_URL=postgres://capybara_owner:$OWNER_PASSWORD@postgres:5432/capybara
 CAPYBARA_MASTER_KEY=$(head -c 32 /dev/urandom | base64)
 CAPYBARA_S3_ACCESS_KEY=$(hex 12)
@@ -104,16 +104,19 @@ printf 'services:\n  postgres:\n    image: postgres:14\n' >"$TMP/pg14.yaml"
 echo "==> compose config: published ports and networks"
 CAPYBARA_DB__MIGRATION_URL=postgres://migration-probe@postgres/capybara \
   CAPYBARA_DB__EXTENSION_PROVISIONING_URL=postgres://provisioning-probe@postgres/capybara \
+  CAPYBARA_DB__PROVISIONER_URL=postgres://provisioner-probe@postgres/capybara \
   dc config --format json >"$TMP/config.json"
 node -e '
 const assert = require("node:assert/strict");
 const { services } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-for (const [key, login] of [
-  ["CAPYBARA_DB__MIGRATION_URL", "migration-probe"],
-  ["CAPYBARA_DB__EXTENSION_PROVISIONING_URL", "provisioning-probe"],
+for (const [key, login, roles] of [
+  ["CAPYBARA_DB__MIGRATION_URL", "migration-probe", ["api", "worker", "gateway", "web"]],
+  ["CAPYBARA_DB__EXTENSION_PROVISIONING_URL", "provisioning-probe", ["api", "worker", "gateway", "web"]],
+  // the worker reconciles extension logins too; api, gateway and web never get the URL
+  ["CAPYBARA_DB__PROVISIONER_URL", "provisioner-probe", ["api", "gateway", "web"]],
 ]) {
   assert.equal(services.init.environment[key], `postgres://${login}@postgres/capybara`);
-  for (const role of ["api", "worker", "gateway", "web"]) {
+  for (const role of roles) {
     assert.equal(Object.hasOwn(services[role].environment ?? {}, key), false, `${role} receives ${key}`);
   }
 }

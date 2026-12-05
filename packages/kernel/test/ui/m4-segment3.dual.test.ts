@@ -423,6 +423,8 @@ function runCli(
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("CAPYBARA_")) env[k] = v;
   Object.assign(env, {
     CAPYBARA_DB__URL: h.dbUrl,
+    // the split-mode fields when the harness prepared its database for split roles
+    ...h.dbEnv,
     CAPYBARA_REDIS__URL: "redis://127.0.0.1:1",
     CAPYBARA_MASTER_KEY: Buffer.alloc(32, 7).toString("base64"),
     CAPYBARA_EXTENSIONS: JSON.stringify(plugins),

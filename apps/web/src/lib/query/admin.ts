@@ -19,6 +19,7 @@ import {
 import {
   extensionOrgCounts,
   getAdminExtension,
+  getDeleteDataPreflight,
   getExtensionConfig,
   getExtensionPermissionReview,
   listAdminExtensions,
@@ -248,6 +249,17 @@ export const adminPurposesQuery = () =>
     key: d().adminPurposes(),
     fn: () => listAdminPurposes(),
     freshness: "deployment",
+  });
+
+/**
+ * What "uninstall and delete data" of `name` would do and what blocks it (the confirmation reads
+ * it when it opens; a plugin's delete invalidates the extensions prefix it lives under).
+ */
+export const adminDeleteDataPreflightQuery = (name: string) =>
+  defineQuery({
+    key: d().extensionDeleteData(name),
+    fn: () => getDeleteDataPreflight(name),
+    freshness: "live",
   });
 
 /** The deployment's extensions (`{ extensions, drainSeconds }`). */

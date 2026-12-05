@@ -14,6 +14,7 @@ import { ExtensionBlobs } from "./blobs.js";
 import { BootstrapService } from "./bootstrap.js";
 import { BootstrapReviewService } from "./bootstrap-review.js";
 import { type ConfigIssue, toIssues } from "./config-issues.js";
+import { ExtensionDbLogins } from "./db-logins.js";
 import {
   mergeDeploymentConfig,
   readStoredDeploymentConfig,
@@ -65,6 +66,8 @@ export interface ExtensionCli {
   approvals: ExtensionApprovals;
   /** The revision review and operator approval of an install (plan task 1.4a). */
   permissions: ExtensionPermissions;
+  /** Split mode: the extension logins' desired state (`capybara extensions db-login rotate`). */
+  dbLogins: ExtensionDbLogins;
   /** The bootstrap step (`capybara bootstrap`), under the same `lock:bootstrap` as the kernel. */
   bootstrap: BootstrapService;
   /** The bootstrap review and its approval (`capybara bootstrap review | approve`). */
@@ -176,6 +179,7 @@ export async function openExtensionCli(
     ops: app.get(ExtensionAdminOps),
     approvals: app.get(ExtensionApprovals),
     permissions: app.get(ExtensionPermissions),
+    dbLogins: app.get(ExtensionDbLogins),
     bootstrap: app.get(BootstrapService),
     bootstrapReview: app.get(BootstrapReviewService),
     remember: (sha256, bytes) => blobs.remember(sha256, bytes),

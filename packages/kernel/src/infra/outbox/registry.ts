@@ -482,6 +482,24 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
+  // `extensions/db-login-jobs.ts` EXTENSION_DB_RECONCILE_JOB: owed by every writer of an
+  // extension login's desired state or generation (`ExtensionDbLogins`, the reconcile's purge
+  // settling), under `extension-db-reconcile-<name>-<generation>` (provisioning spec)
+  "extension-db-reconcile": {
+    queue: "cap-extension-db-reconcile",
+    idempotent:
+      "Re-reads the login row under the extension's lock and converges the role, schema and handoff to its current desired state, so a duplicate or stale job repeats the same idempotent steps",
+    processedIn: "packages/kernel/src/extensions/db-login-reconcile.processor.ts",
+    // 10 attempts, 5 s doubling (9 waits, about 43 minutes) for retryable outcomes: a migration holding the
+    // schema lock, surviving sessions, a lost provisioner connection; each generation has its own
+    // id, so finished and failed jobs are removed
+    opts: {
+      attempts: 10,
+      backoff: { type: "exponential", delay: 5_000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
   // `catalog/template-connector-jobs.ts` TEMPLATE_CONNECTORS_JOB: owed by an install's commit
   // (`PluginInstaller.markInstalled`) and an org switching an extension on
   // (`OrgExtensionConfigs.put`), under `templateConnectorsJobId` (ruling R27)

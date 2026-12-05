@@ -314,9 +314,13 @@ prepares the host and runs it (`precheck` before any change, `preflight` after).
   sets added p95 targets of 5 ms for warm cached grants and 20 ms for cold grants at
   32 calls. Report either miss as an advisory benchmark alert.
 - Stop ingress and fence old serving replicas before running init on the released image. Store
-  `CAPYBARA_DB__MIGRATION_URL` and `CAPYBARA_DB__EXTENSION_PROVISIONING_URL` in the protected,
-  root-owned Compose `.env` with mode `0600`. Keep both URLs out of `compose.override.yaml` and
-  the shared `x-kernel-env` block. The base file passes them only to init. Keep real Collab
+  `CAPYBARA_DB__MIGRATION_URL`, `CAPYBARA_DB__PROVISIONER_URL` and, for the one run that converts
+  the database to split roles, `CAPYBARA_DB__EXTENSION_PROVISIONING_URL` in the protected,
+  root-owned Compose `.env` with mode `0600`. Keep them out of `compose.override.yaml` and the
+  shared `x-kernel-env` block. The base file passes them only to init (the provisioner URL also
+  belongs to the worker); init ends by reconciling every active extension login. Split-mode extension
+  logins have no password files or shared login: their passwords are sealed in
+  `extension_db_logins`, and `CAPYBARA_DB__MODE=split` alone selects split mode. Keep real Collab
   reminder, escalation and expiry jobs. Ensure any deployment moving to the Collab contract
   has already verified its legacy drain and fenced old writers. Start the new replicas, then
   check readiness, trusted providers and an isolated tool in two orgs.

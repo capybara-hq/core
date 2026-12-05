@@ -1,4 +1,4 @@
-import { Kysely } from "kysely";
+import { Kysely, type PostgresPool } from "kysely";
 import pg from "pg";
 import { unscopedQueryCheck } from "../infra/database/org-scope.js";
 import {
@@ -56,9 +56,53 @@ export function createDb(
   } = {},
   // biome-ignore lint/suspicious/noExplicitAny: 内核不持有表结构类型，由调用方自行收窄
 ): Kysely<any> {
-  const rls = opts.rls ?? "off";
+  const pool = createPgPool(url, poolMax, onError, opts);
+  return createDbOnPool(opts.closeActiveOnDestroy ? disposablePool(pool) : pool, opts.rls);
+}
+
+/** Options of a node-postgres pool made by {@link createPgPool}. */
+export type PgPoolOptions = {
+  connectTimeoutMs?: number | undefined;
+  idleTimeoutMs?: number | undefined;
+  onClientError?: ((err: Error) => void) | undefined;
+  onConnect?: (client: pg.ClientBase) => Promise<void>;
+  /**
+   * Each new connection's password, asked for when the server requests it. The URL then names
+   * only the login, database, port and socket directory (`?host=`), and carries no password.
+   */
+  password?: () => Promise<string>;
+};
+
+/** The target of a pool whose password is a function: node-postgres lets a URL's empty password win. */
+function passwordFunctionTarget(url: string, password: () => Promise<string>): pg.PoolConfig {
+  const parsed = new URL(url);
+  const params = [...parsed.searchParams.keys()];
+  if (
+    !["postgres:", "postgresql:"].includes(parsed.protocol) ||
+    parsed.password ||
+    !parsed.username ||
+    params.some((key) => key !== "host")
+  ) {
+    throw new Error("A pool with a password function needs a plain URL without a password");
+  }
+  return {
+    user: decodeURIComponent(parsed.username),
+    database: decodeURIComponent(parsed.pathname.slice(1)),
+    host: parsed.searchParams.get("host") ?? parsed.hostname,
+    ...(parsed.port && { port: Number(parsed.port) }),
+    password,
+  };
+}
+
+/** A node-postgres pool with the kernel's connect options and error listeners (see {@link createDb}). */
+export function createPgPool(
+  url: string,
+  poolMax: number,
+  onError: (err: Error) => void,
+  opts: PgPoolOptions = {},
+): pg.Pool {
   const pool = new pg.Pool({
-    connectionString: url,
+    ...(opts.password ? passwordFunctionTarget(url, opts.password) : { connectionString: url }),
     max: poolMax,
     ...pgConnectOptions(opts),
     ...(opts.idleTimeoutMs !== undefined && { idleTimeoutMillis: opts.idleTimeoutMs }),
@@ -68,14 +112,17 @@ export function createDb(
   });
   pool.on("error", onError);
   pool.on("connect", (client) => client.on("error", opts.onClientError ?? onError));
+  return pool;
+}
+
+/** A Kysely instance over a Kysely-compatible pool, carrying the `db.rls` scope like {@link createDb}. */
+export function createDbOnPool(
+  pool: PostgresPool,
+  rls: RlsMode = "off",
+  // biome-ignore lint/suspicious/noExplicitAny: the kernel holds no table types; callers narrow it
+): Kysely<any> {
   return new Kysely({
-    dialect: new ScopedPostgresDialect(
-      {
-        pool: opts.closeActiveOnDestroy ? disposablePool(pool) : pool,
-      },
-      rls,
-      rls !== "off",
-    ),
+    dialect: new ScopedPostgresDialect({ pool }, rls, rls !== "off"),
     plugins: rls !== "off" && unscopedQueryCheck() ? [captureUnscopedQueryOrigins] : [],
   });
 }

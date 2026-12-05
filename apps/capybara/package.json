@@ -35,6 +35,7 @@
   },
   "devDependencies": {
     "@capybara-hq/testing": "workspace:*",
+    "kysely": "^0.29.6",
     "tsx": "^4.23.15"
   }
 }

@@ -22,11 +22,10 @@ anything. The development VM for Ubuntu is a different setup:
   `git clone --depth 1 --branch v<version> https://github.com/capybara-hq/core.git`. The `compose`
   phase copies that release's overlays and refuses a checkout whose version differs from
   `CAPYBARA_VERSION` in the deployment's `.env`.
-- Split database roles with dedicated extension logins, in either model: file credentials
-  (`db.extensionsUrl` with `db.extensionCredentialsDir`,
-  [Prepare separate PostgreSQL logins](../../docs/deploy/README.md#prepare-separate-postgresql-logins)),
-  or provisioned logins (`db.mode: split`, the
-  [provisioning design](../../docs/superpowers/specs/2026-12-05-extension-login-provisioning-design.md)).
+- Split database roles with dedicated extension logins: `db.mode: split`, with the kernel's
+  sealed extension logins
+  ([Prepare separate PostgreSQL logins](../../docs/deploy/README.md#prepare-separate-postgresql-logins),
+  the [provisioning design](../../docs/superpowers/specs/2026-12-05-extension-login-provisioning-design.md)).
   `precheck` reads them from the running api container's environment (else the Compose model)
   and a mounted `CAPYBARA_CONFIG_FILE`; it cannot see Nacos and then only warns. The design
   keeps isolated extensions refused in `db.mode: split` until the gate authenticates them. The
@@ -140,7 +139,9 @@ reach the registry, use `--image-source default`. `CAPYBARA_IMAGE_PREFIX` in `.e
 
 `extensionHost.isolation.postgresSocket` is the upstream PostgreSQL Unix socket. The serving
 roles mount its directory read-only at the same path; each sandbox gets only a per-lane gate
-socket in `stage` that pins its login and database.
+socket in `stage` that pins its login and database. The sandbox holds no database password: it
+proves itself to the gate with a single-use token of its lane, and the gate logs in upstream by
+SCRAM-SHA-256 with the password the kernel keeps sealed (no TLS on the Unix socket).
 
 - The socket must not accept password-less logins. The official PostgreSQL image initializes
   `local all all trust`, which would make anything that reaches the socket a database superuser.

@@ -5,6 +5,7 @@ export type EffectFailureCode =
   | "signature_invalid"
   | "scope_mismatch"
   | "handoff_missing"
+  | "handoff_foreign"
   | "handoff_changed"
   | "org_disabled"
   | "permission_revoked"

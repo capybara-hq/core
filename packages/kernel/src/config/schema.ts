@@ -450,7 +450,16 @@ export const KernelConfigSchema = z.strictObject({
             description: "PostgreSQL owner connection URL for capybara migrate only",
           }),
         ),
-      extensionsUrl: z
+      mode: z
+        .enum(["single", "split"])
+        .default("single")
+        .meta(
+          meta({
+            description:
+              "Database role mode, read by every process: single runs extensions on the runtime login, split gives each extension a dedicated login on the endpoint of db.url, with a kernel-generated password sealed in PostgreSQL. Startup refuses a mode that differs from the one persisted in the database, and split needs PostgreSQL 16 or newer.",
+          }),
+        ),
+      provisionerUrl: z
         .string()
         .min(1)
         .optional()
@@ -458,16 +467,7 @@ export const KernelConfigSchema = z.strictObject({
           meta({
             secret: true,
             description:
-              "PostgreSQL endpoint and former shared login name for dedicated extension database identities",
-          }),
-        ),
-      extensionCredentialsDir: z
-        .string()
-        .min(1)
-        .optional()
-        .meta(
-          meta({
-            description: "Directory of operator-managed per-extension PostgreSQL password files",
+              "PostgreSQL connection URL of the capybara_provisioner login that manages extension logins in split mode, for init and the worker role only; required by the worker role in split mode",
           }),
         ),
       extensionProvisioningUrl: z
@@ -478,7 +478,7 @@ export const KernelConfigSchema = z.strictObject({
           meta({
             secret: true,
             description:
-              "PostgreSQL administration URL for one-shot extension database provisioning only",
+              "PostgreSQL bootstrap administrator (superuser) URL for the one-shot conversion from one login to split roles, read only by capybara migrate in init; split mode only",
           }),
         ),
       extensionConnectionLimit: z
@@ -527,16 +527,6 @@ export const KernelConfigSchema = z.strictObject({
           meta({
             description:
               "Temporary file budget for each dedicated extension database session in KiB",
-          }),
-        ),
-      extensionEffectRelayLogin: z
-        .string()
-        .min(1)
-        .optional()
-        .meta(
-          meta({
-            description:
-              "PostgreSQL runtime login granted access to extension handoffs by the one-shot schema transfer, default capybara_runtime",
           }),
         ),
       extensionPoolMax: z
@@ -592,6 +582,23 @@ export const KernelConfigSchema = z.strictObject({
               "PostgreSQL row-level security mode where off leaves scope unset, scoped sets transaction-local scope while policies admit all rows, and enforce filters by transaction-local scope. Enforce requires the split database roles, the owner migration, and enabled and forced org policies at startup. Both scoped modes require session-capable connections, with ordinary standalone queries sharing a round trip with their scope setup.",
           }),
         ),
+    })
+    .superRefine((db, ctx) => {
+      if (db.mode === "single" && db.provisionerUrl !== undefined)
+        ctx.addIssue({
+          code: "custom",
+          path: ["provisionerUrl"],
+          message: "db.provisionerUrl is only used when db.mode is split",
+        });
+      // db.provisionerUrl is required by the worker role in split mode (checked at the kernel
+      // build, which knows the roles: provisionerUrlProblem) and by init (plan task 5).
+      if (db.mode === "split" && !URL.canParse(db.url))
+        ctx.addIssue({
+          code: "custom",
+          path: ["url"],
+          message:
+            "db.url must be a postgres:// URL in split mode: extension logins connect to its endpoint",
+        });
     })
     .prefault({} as never),
   redis: z

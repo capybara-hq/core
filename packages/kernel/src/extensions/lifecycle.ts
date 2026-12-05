@@ -1,5 +1,9 @@
 import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
+import {
+  EXTENSION_DB_LOGIN_CHANGED_TOPIC,
+  parseExtensionDbLoginChanged,
+} from "../db/extension-db.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { LockService } from "../infra/lock/lock.service.js";
@@ -81,7 +85,7 @@ export class ExtensionLifecycle {
     private readonly isolation?: Pick<ReplicaIsolationStore, "write" | "prune">,
   ) {}
 
-  /** 订阅三个主题（订阅失败只记 error：周期任务的消息同样收不到时，下次启动再来）。 */
+  /** Subscribes to the lifecycle topics (a failed subscription is only logged; the next start retries). */
   async start(): Promise<void> {
     this.started = true;
     const on = async (topic: string, handler: (payload: unknown) => void) => {
@@ -147,6 +151,11 @@ export class ExtensionLifecycle {
       this.trigger("periodic");
     });
     await on(PLUGINS_MIGRATED_TOPIC, (p) => this.trigger(`migrated:${pluginOf(p)}`));
+    // a lost hint is covered by the 28P01 path of each pool
+    await on(EXTENSION_DB_LOGIN_CHANGED_TOPIC, (p) => {
+      const change = parseExtensionDbLoginChanged(p);
+      if (change) this.host.refreshExtensionDbLogin(change.name, change.revision);
+    });
     await on(PLUGIN_DEPLOYMENT_CONFIG_TOPIC, (p) => {
       this.applyConfig(pluginOf(p)).catch((err: unknown) =>
         this.log.error("applying a plugin deployment config change failed", {

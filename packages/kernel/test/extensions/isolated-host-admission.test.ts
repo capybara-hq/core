@@ -3,7 +3,12 @@ import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import {
+  prepareRlsTestDb,
+  registerTestExtensionNames,
+  startTestPostgres,
+  startTestRedis,
+} from "@capybara-hq/testing";
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
 import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
@@ -118,6 +123,73 @@ throw new Error("The fixture must be supervised before execution");`,
   }
 });
 
+it("activates an isolated declaration in split database mode on its provisioned login", async () => {
+  const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  const root = await mkdtemp(join(tmpdir(), "capybara-isolated-split-"));
+  const archive = join(root, "fixture.tgz");
+  const evaluated = join(root, "evaluated");
+  const name = "isolated-split";
+  const revision = vi
+    .mocked(isolatedRevision)
+    .mockImplementation(async ({ manifest }) => ({ ...manifest, setup() {} }));
+  revision.mockClear();
+  let app: Awaited<ReturnType<typeof startKernelApp>> | undefined;
+  try {
+    await writeFile(
+      archive,
+      await pluginTgz({
+        manifest: { name },
+        extension: {
+          entry: `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(evaluated)}, "loaded");`,
+        },
+      }),
+    );
+    await registerTestExtensionNames([name]);
+    const base = runConfig(
+      { pg: postgres.url, redis: redis.url },
+      {
+        extensions: [archive],
+        extensionHost: {
+          dir: join(root, "cache"),
+          isolation: {
+            engineUrl: "http://127.0.0.1:1",
+            postgresSocket: join(root, "postgres"),
+            socketDir: join(root, "sockets"),
+            image: `sha256:${"0".repeat(64)}`,
+          },
+        },
+        roles: ["api"],
+      },
+    );
+    const config = { ...base, db: await prepareRlsTestDb({ ...base.db, rls: "enforce" }) };
+    expect(config.db.mode).toBe("split");
+    app = await startKernelApp(config, { env: {} }, { signals: new EventEmitter() });
+    // the gate authenticates for the child now: no isolated_auth refusal
+    expect(app.get(ExtensionRegistry).current(name)?.manifest).toMatchObject({ name });
+    expect(revision).toHaveBeenCalledTimes(1);
+    const options = revision.mock.calls[0]?.[0];
+    expect(options?.identity).toMatchObject({ dedicated: true, separate: true, revision: 1 });
+    // the revision's gate credential follows the login's rotations through the host
+    await expect(options?.credentials?.candidates()).resolves.toEqual([options?.identity]);
+    // and the host's rotation hint reaches what it tracks (the revision's gate credential)
+    const host = app.get(ExtensionHost);
+    const tracked = host.trackedDbPools(name);
+    const control = { revision: 1, refresh: vi.fn(async () => {}) };
+    const untrack = options?.credentials?.track?.(control);
+    expect(host.trackedDbPools(name)).toBe(tracked + 1);
+    host.refreshExtensionDbLogin(name, 2);
+    expect(control.refresh).toHaveBeenCalledWith(2);
+    untrack?.();
+    expect(host.trackedDbPools(name)).toBe(tracked);
+    await expect(readFile(evaluated)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    if (app) await closeKernelApp(app);
+    revision.mockReset();
+    await Promise.all([postgres.stop(), redis.stop(), rm(root, { recursive: true, force: true })]);
+  }
+});
+
 it("starts the kernel when a declared extension's sandbox fails and retries on reconcile", async () => {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-isolated-retry-"));
@@ -126,8 +198,8 @@ it("starts the kernel when a declared extension's sandbox fails and retries on r
   const resolve = ConfiguredExtensionDbIdentity.prototype.resolve;
   const identity = vi
     .spyOn(ConfiguredExtensionDbIdentity.prototype, "resolve")
-    .mockImplementation(function (this: ConfiguredExtensionDbIdentity, plugin) {
-      const resolved = resolve.call(this, plugin);
+    .mockImplementation(async function (this: ConfiguredExtensionDbIdentity, plugin) {
+      const resolved = await resolve.call(this, plugin);
       return plugin === name ? { ...resolved, dedicated: true } : resolved;
     });
   let engineReady = false;

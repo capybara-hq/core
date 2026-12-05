@@ -171,6 +171,7 @@ const rules: Rule[] = [
     "plugin,version,sha512,generation",
   ),
   clear("extension_packages", "uploaded_by", deployment, "sha256"),
+  clear("extension_data_purges", "requested_by", deployment, "name"),
   clear("extension_org_configs", "updated_by"),
   clear("extension_org_overrides", "created_by"),
   clear("extension_org_overrides", "updated_by"),

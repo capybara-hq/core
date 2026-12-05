@@ -7,6 +7,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { ExtensionDbLogins } from "./db-logins.js";
 import { ExtensionHost } from "./host.js";
 import {
   ExtensionRevisionGrants,
@@ -14,7 +15,12 @@ import {
   RevisionGrantError,
   type RevisionIdentity,
 } from "./revision-grants.js";
-import { type RevocationView, revocationView, unrevocableKeys } from "./revocation-leases.js";
+import {
+  REVOCATION_ENFORCED,
+  type RevocationView,
+  revocationView,
+  unrevocableKeys,
+} from "./revocation-leases.js";
 
 export {
   classifyKey,
@@ -82,6 +88,8 @@ export class ExtensionRevocations {
     @Inject(KERNEL_BUS)
     private readonly bus: Pick<ExtensionContext["bus"], "publish" | "subscribe">,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
+    /** Enforcing only (plan task 1.5a): a whole-grant revocation disables the extension's login. */
+    @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "desire">,
   ) {}
 
   /**
@@ -205,6 +213,13 @@ export class ExtensionRevocations {
         ...(by.reason !== undefined && { reason: by.reason }),
       },
     });
+    // Split mode: a whole-grant revocation disables the extension's login, only once enforcement
+    // is on (plan task 1.5a); in shadow mode a revocation never disables it. No key withdraws
+    // database use on its own (`ctx.db` needs no key, and table keys are revoked only with the
+    // whole grant).
+    if (REVOCATION_ENFORCED && after.state === "revoked") {
+      await this.dbLogins.desire(plugin, "disabled");
+    }
     afterCommit(async () => {
       // The local fence first: this replica revalidates its leases of the plugin at once.
       await this.host

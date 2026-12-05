@@ -27,6 +27,7 @@ import {
   type ExtensionDbConnection,
   pluginSchemaName,
 } from "../../db/extension-db.js";
+import type { ExtensionDbCredentials } from "../../db/extension-db-pool.js";
 import { assertSameMigrationDatabase } from "../../db/migrator.js";
 import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import type { RlsMode } from "../../infra/database/scoped-dialect.js";
@@ -42,6 +43,7 @@ import {
 import type { IsolatedInvocationGrant } from "./authorization.js";
 import { type BrokerOptions, createIsolatedBroker } from "./broker.js";
 import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
+import { IsolatedDbCredential, refusalWarnings } from "./gate-credential.js";
 import {
   type Invocation,
   type IsolatedExtensionQuota,
@@ -50,6 +52,7 @@ import {
   type ServingRole,
 } from "./lanes.js";
 import type { IsolationObserver } from "./metrics.js";
+import type { GateRefusal } from "./postgres-gate.js";
 import { IsolatedRpcError } from "./rpc.js";
 import { type ExtensionSandboxOptions, SANDBOX_POSTGRES_DIR } from "./sandbox.js";
 
@@ -142,8 +145,8 @@ function callbackList(value: unknown, tools: readonly string[]): ChildCallback[]
   return checked.data as unknown as ChildCallback[];
 }
 
-/** Remap the transport to the sole PostgreSQL socket mounted in the sandbox. */
-function socketUrl(url: string, socket: string, directory: string): string {
+/** Remap the transport to a PostgreSQL socket directory, keeping the login and database only. */
+function socketUrl(url: string, socket: string, directory: string): URL {
   const port = /^\.s\.PGSQL\.([1-9][0-9]{0,4})$/.exec(basename(socket))?.[1];
   if (!port || Number(port) > 65_535)
     throw new Error("Invalid isolated extension PostgreSQL socket");
@@ -159,6 +162,13 @@ function socketUrl(url: string, socket: string, directory: string): string {
   parsed.port = port;
   parsed.search = "";
   parsed.searchParams.set("host", directory);
+  return parsed;
+}
+
+/** The child's endpoint: its lane's gate socket in the sandbox, without a password. */
+function childSocketUrl(url: string, socket: string): string {
+  const parsed = socketUrl(url, socket, SANDBOX_POSTGRES_DIR);
+  parsed.password = "";
   return parsed.href;
 }
 
@@ -170,11 +180,21 @@ interface RevisionOptions {
   grant?: IsolatedSectionGrant | undefined;
   sandbox: Omit<ExtensionSandboxOptions, "signal" | "stagingDir" | "sandboxId">;
   identity: ExtensionDbConnection;
+  /**
+   * Split mode: where the login's credentials are re-read. The revision's gate credential follows
+   * the rotation hint and the `28P01` path through it.
+   */
+  credentials?: ExtensionDbCredentials | undefined;
   socketDir: string;
   runtimeUrl: string;
   signal: AbortSignal;
   quota: IsolatedExtensionQuota;
   cleanupFault: () => void;
+  /**
+   * A lane's gate refused an upstream login (the reason only, never the secret). Rate-limited per
+   * revision and reason; `suppressed` counts the refusals not reported since the last call.
+   */
+  onGateRefusal?: ((reason: GateRefusal, suppressed: number) => void) | undefined;
   onCrash?: ((retryAfterMs: number, cause: "exited" | "start_failed") => void) | undefined;
   onLanes?: ((lanes: IsolatedLanes) => void) | undefined;
   /** Metrics and usage counters of this revision. */
@@ -188,7 +208,7 @@ interface RevisionOptions {
 
 async function verifyDatabase(options: RevisionOptions, socket: string): Promise<void> {
   const connection = new pg.Client({
-    connectionString: socketUrl(options.identity.url, socket, dirname(socket)),
+    connectionString: socketUrl(options.identity.url, socket, dirname(socket)).href,
     connectionTimeoutMillis: 2_000,
     query_timeout: 2_000,
   });
@@ -222,13 +242,9 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
   }
   await verifyDatabase(options, socket);
   const database = new URL(identity.url);
-  const childUrl = socketUrl(identity.url, socket, SANDBOX_POSTGRES_DIR);
-  const databaseSecrets = [
-    identity.url,
-    childUrl,
-    database.password,
-    decodeURIComponent(database.password),
-  ];
+  // The password stays in the host: the gate logs in upstream with it, the child gets tokens.
+  const childUrl = childSocketUrl(identity.url, socket);
+  const databaseSecrets = [identity.url, database.password, decodeURIComponent(database.password)];
   const deployment = section.configSchemas?.deployment;
   const config =
     deployment === undefined
@@ -236,12 +252,17 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       : {
           deployment: isolatedDeploymentSchema(deployment),
         };
+  // one limiter per revision, shared by its lanes' gates
+  const gateRefusal = options.onGateRefusal && refusalWarnings(options.onGateRefusal);
   let lanes: IsolatedLanes | undefined;
+  let gateCredential: IsolatedDbCredential | undefined;
   return {
     ...manifest,
     ...(config && { config }),
     async setup(base) {
       const ctx = base as KernelExtensionContext;
+      const credential = new IsolatedDbCredential(identity.login, identity, options.credentials);
+      gateCredential = credential;
       const instance = new IsolatedLanes({
         sandbox,
         revision: options.revision,
@@ -253,12 +274,14 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
           login: identity.login,
           url: childUrl,
           database: decodeURIComponent(database.pathname.slice(1)),
+          source: credential,
         },
         rls: options.rls,
         signal: AbortSignal.any([options.signal, ctx.signal]),
         quota: options.quota,
         cleanupFault: options.cleanupFault,
         ...(options.onCrash && { onCrash: options.onCrash }),
+        ...(gateRefusal && { onGateRefusal: gateRefusal }),
         observer: options.observer,
         broker: createIsolatedBroker({
           ...options.broker,
@@ -285,8 +308,9 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       ctx.ledger.add({
         kind: "isolated.lanes",
         key: manifest.name,
-        dispose: () => instance.close(),
+        dispose: () => instance.close().finally(() => credential.close()),
       });
+      credential.open();
       const descriptors = callbackList(
         await instance.register(),
         manifest.permissions?.tools ?? [],
@@ -305,7 +329,11 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       }
     },
     async dispose() {
-      await lanes?.close();
+      try {
+        await lanes?.close();
+      } finally {
+        gateCredential?.close();
+      }
     },
   };
 }

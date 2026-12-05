@@ -11,6 +11,7 @@ import { PROMPT_SUGGESTION_QUEUE } from "../conversations/prompt-suggestions.js"
 import { TITLE_QUEUE } from "../conversations/titles.js";
 import { SERVICE_EVENTS_QUEUE } from "../device-access/service-events.js";
 import { EVAL_QUEUE_NAME } from "../evals/jobs.js";
+import { EXTENSION_DB_RECONCILE_QUEUE } from "../extensions/db-login-jobs.js";
 import { LIFECYCLE_QUEUE } from "../extensions/lifecycle-hooks.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -46,6 +47,7 @@ export const KERNEL_QUEUE_NAMES = [
   TEMPLATE_CONNECTORS_QUEUE,
   SERVICE_EVENTS_QUEUE,
   EXTERNAL_CALLS_QUEUE,
+  EXTENSION_DB_RECONCILE_QUEUE,
 ] as const;
 
 /** How long each source's reads may take before the answer marks it unavailable. */
@@ -204,6 +206,7 @@ export class AdminHealthService {
     @Inject(getQueueToken(TEMPLATE_CONNECTORS_QUEUE)) templateConnectors: Queue,
     @Inject(getQueueToken(SERVICE_EVENTS_QUEUE)) serviceEvents: Queue,
     @Inject(getQueueToken(EXTERNAL_CALLS_QUEUE)) externalCalls: Queue,
+    @Inject(getQueueToken(EXTENSION_DB_RECONCILE_QUEUE)) extensionDbReconcile: Queue,
   ) {
     // the order of KERNEL_QUEUE_NAMES
     this.queues = [
@@ -223,6 +226,7 @@ export class AdminHealthService {
       templateConnectors,
       serviceEvents,
       externalCalls,
+      extensionDbReconcile,
     ];
   }
 

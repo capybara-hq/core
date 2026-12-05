@@ -15,10 +15,14 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
   kernel schema `capybara`, extension schema `plugin_<name>`; a kernel table with `org_id` ships its
   RLS policy (`org_scope` through `rls_admits(org_id)`) and enables and forces RLS in the same
   migration (`check:org-filter` and the schema drift test). Plugin RLS activation follows the
-  two-org enforce tests. With `db.extensionsUrl` set, each plugin schema and its journal belong
-  to its dedicated extension login. Only the one-shot operator provisions roles and transfers
-  schema ownership. The one-shot migrator validates and transfers existing schema ownership
-  under the schema migration lock. Split extension migrations provide a schema-local `rls_admits`.
+  two-org enforce tests. In split mode (`db.mode: split`) each plugin schema and its journal
+  belong to its dedicated extension login, which the worker's reconcile provisions through
+  `capybara_provisioner` (PostgreSQL 16+ `CREATEROLE`, acting only on roles it holds ADMIN on),
+  intent first, under the extension lock and the schema migration lock; disable and purge end the
+  login's sessions before they take the schema lock. The provisioner owns each handoff table.
+  Only the one-shot conversion (the bootstrap administrator) adopts or creates the logins of
+  existing schemas and transfers existing schema ownership, under the schema migration lock.
+  Split extension migrations provide a schema-local `rls_admits`.
 
 ## Naming
 
@@ -32,7 +36,7 @@ Location: kernel `packages/kernel/src/migrations/` (schema `capybara`); extensio
 
 ## Which schema a migration runs in
 
-The migrator wraps each file in a transaction and runs `set local search_path to <that schema>, public`. So **table names carry no schema prefix**. In a split deployment extension SQL and journal reads authenticate as the resolved extension login, while the kernel owner runs core migrations. With the separate login configured, the extension migration session has platform scope and provides a local `rls_admits(org_id)` for dark plugin policies. The one-shot operator pre-provisions each selected plugin schema, then transfers legacy objects and journals under the same schema lock. A dedicated extension login has no database CREATE privilege. Its schema must already exist before migration.
+The migrator wraps each file in a transaction and runs `set local search_path to <that schema>, public`. So **table names carry no schema prefix**. In a split deployment (`db.mode: split`) extension SQL and journal reads authenticate as the resolved extension login, while the kernel owner runs core migrations. The extension migration session has platform scope and provides a local `rls_admits(org_id)` for dark plugin policies. The worker's login reconcile creates each plugin schema, owned by its login, before the extension migrates (an extension whose login is not ready is not migrated and stays off); only the one-shot conversion transfers legacy objects and journals, under the same schema lock. A dedicated extension login has no database CREATE privilege. Its schema must already exist before migration.
 
 **Transactions and locks.** A migration file is plain SQL run by the migrator, not kernel code: the kernel's `@Transactional` / `KernelDb` conventions (`.agents/skills/writing-kernel-api`) do not reach it, and it must not control transactions itself (rule `transaction-control` below). The migrator runs on its own `pg` client and holds a session-level `pg_advisory_lock` per schema (`capybara-migrate:<schema>`; extensions: `capybara.plugin-migrate:<name>`, `extensions/migrate-lock.ts`) while it applies files, so concurrent migrators (an init Job, starting replicas) wait instead of running twice. These two runners are the only session-level advisory locks the kernel keeps (listed exceptions of `kc-lock` in `check:kernel-conventions`); kernel code serializes with `FOR UPDATE`, a `*Lock` provider over `pg_advisory_xact_lock` (decision R9 of the Nest kernel spec) or `LockService`. Note that `public` comes second: a name not found in this schema resolves to the same-named object in `public`, so do not depend on anything in `public`, and do not give a table the same name as an existing object in `public`.
 
