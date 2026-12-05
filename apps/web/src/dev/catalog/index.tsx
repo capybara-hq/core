@@ -9,6 +9,7 @@ import { CollabPrototypeCatalog, type CollabPrototypeView } from "./collab-proto
 import { ComponentsCatalog } from "./components";
 import { MemberPageCatalog } from "./member-pages";
 import { OverlayCatalog } from "./overlays";
+import { PackagePrototypeCatalog, type PackagePrototypeView } from "./package-extension-prototype";
 import { RefHydrating } from "./ref-block";
 import { ReferenceCatalog } from "./reference";
 import {
@@ -64,6 +65,12 @@ function CatalogContent({ route }: { route: string }) {
   if (route.startsWith("pages/collab-") && isPageRoute(route))
     return (
       <CollabPrototypeCatalog view={route.slice("pages/collab-".length) as CollabPrototypeView} />
+    );
+  if (route.startsWith("pages/proto-pkg-") && isPageRoute(route))
+    return (
+      <PackagePrototypeCatalog
+        view={route.slice("pages/proto-pkg-".length) as PackagePrototypeView}
+      />
     );
   if (route.startsWith("pages/member-") && isPageRoute(route))
     return <MemberPageCatalog page={route.slice("pages/member-".length) as MemberPage} />;
