@@ -30,7 +30,12 @@ import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { KERNEL_APP_OPTIONS } from "../lifecycle/tokens.js";
 import type { KernelLogger } from "../log.js";
 import type { PublishBus } from "./admin-view.js";
-import { type ConfigIssue, toIssues, withoutUntouchedMissing } from "./config-issues.js";
+import {
+  type ConfigIssue,
+  issuePaths,
+  toIssues,
+  withoutUntouchedMissing,
+} from "./config-issues.js";
 import {
   checkConfigUi,
   configMessages,
@@ -519,16 +524,22 @@ export class ExtensionDeploymentConfigService {
     const touched = new Set([...Object.keys(values), ...secretEntries.map((e) => e.path)]);
     if (info.schema) {
       // overridable fields may stay empty on the platform (spec A §5.4a)
+      const schema = info.schema as z.ZodTypeAny;
       const merged = mergeDeploymentConfig(next, fileValue, fieldPaths);
-      const r = parseLoadGate(info.schema as z.ZodTypeAny, merged);
+      const r = parseLoadGate(schema, merged);
       if (!r.success) {
+        // What failed before this save: a value it leaves missing there is not its error
+        const was = parseLoadGate(schema, mergeDeploymentConfig(before, fileValue, fieldPaths));
+        const already = was.success ? new Set<string>() : issuePaths(was.error.issues);
         // Neither blocks the save; the extension stays pending configuration: a problem in a
-        // read-only startup field (only the startup config can change it), and a value missing
-        // on a path this save did not touch (another section's field, saved on its own).
-        const issues = withoutUntouchedMissing(
-          toIssues(r.error, this.messagesOf(plugin, info)),
-          merged,
-          [...touched],
+        // read-only startup field (only the startup config can change it), and a value that
+        // was already missing on a path this save did not touch (another section's field,
+        // saved on its own). A config that loaded keeps loading: nothing new is let through.
+        const issues = toIssues(
+          {
+            issues: withoutUntouchedMissing(schema, r.error.issues, merged, [...touched], already),
+          },
+          this.messagesOf(plugin, info),
         ).filter((i) => i.path === "" || fieldSource(sources, i.path) === undefined);
         if (issues.length > 0) {
           throw new ApiError(

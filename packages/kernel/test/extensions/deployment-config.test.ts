@@ -10,6 +10,7 @@ import {
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
+import { type ZodTypeAny, z } from "zod";
 import { loadConfigWithSources, resolveConfig } from "../../src/config/load.js";
 import { extensionConfigSources } from "../../src/config/sources.js";
 import { createKeyring, createSecrets } from "../../src/ctx/secrets.js";
@@ -367,6 +368,108 @@ describe("部署级插件配置入 PG（审查重点 5）", () => {
       .deleteFrom("audit_events")
       .where("action", "=", "extension.deployment_config_updated")
       .execute();
+  });
+
+  describe("section saves against a fixed schema (no module on this replica)", () => {
+    const rootId = async () =>
+      (
+        await db
+          .selectFrom("accounts")
+          .select("id")
+          .where("display_name", "=", "R")
+          .executeTakeFirstOrThrow()
+      ).id;
+    const service = (schema: ZodTypeAny, fields: string[]) =>
+      schemaOverride(async () => ({
+        version: "1.0.0",
+        schema,
+        fields: fields.map((path) => ({ path, secret: false, hot: false })),
+      }));
+    const refused = async (p: Promise<unknown>): Promise<string[]> => {
+      const err = (await p.then(
+        () => undefined,
+        (e: unknown) => e,
+      )) as { code?: string; details?: { path: string }[] } | undefined;
+      expect(err?.code).toBe("extension.config_invalid");
+      return (err?.details ?? []).map((d) => d.path);
+    };
+    const cleanup = async (plugins: string[]) => {
+      await db.deleteFrom("extension_deployment_configs").where("plugin", "in", plugins).execute();
+      await db.deleteFrom("audit_events").where("target", "in", plugins).execute();
+    };
+    const stored = async (plugin: string) =>
+      (
+        await db
+          .selectFrom("extension_deployment_configs")
+          .select("config")
+          .where("plugin", "=", plugin)
+          .executeTakeFirst()
+      )?.config;
+    afterAll(() => cleanup(["loadedx", "pendingx", "refinex", "pipex"]));
+    const OAUTH = z.object({
+      endpoint: z.string(),
+      oauth: z.object({ clientId: z.string(), clientSecret: z.string() }).optional(),
+    });
+    const OAUTH_FIELDS = ["endpoint", "oauth.clientId", "oauth.clientSecret"];
+
+    it("a config that parses never becomes unparseable: a partial optional object is refused", async () => {
+      const svc = service(OAUTH, OAUTH_FIELDS);
+      const actor = await rootId();
+      await svc.put("loadedx", { endpoint: "https://e.example" }, actor);
+      expect(await stored("loadedx")).toEqual({ endpoint: "https://e.example" });
+      expect(await refused(svc.put("loadedx", { "oauth.clientId": "c1" }, actor))).toEqual([
+        "oauth.clientSecret",
+      ]);
+      await cleanup(["loadedx"]);
+    });
+
+    it("a pending extension's section save still succeeds while another value stays missing", async () => {
+      const svc = service(OAUTH, OAUTH_FIELDS);
+      const actor = await rootId();
+      // endpoint was missing before and is still: the oauth section saves
+      await svc.put("pendingx", { "oauth.clientId": "c1", "oauth.clientSecret": "s" }, actor);
+      expect(await stored("pendingx")).toEqual({ oauth: { clientId: "c1", clientSecret: "s" } });
+      // a value missing only because of this save is still its error
+      await cleanup(["pendingx"]);
+      expect(await refused(svc.put("pendingx", { "oauth.clientId": "c1" }, actor))).toEqual([
+        "oauth.clientSecret",
+      ]);
+      await cleanup(["pendingx"]);
+    });
+
+    it("a refinement over an incomplete object is checked once the object is complete (zod 4)", async () => {
+      const schema = z
+        .object({ endpoint: z.string(), a: z.number(), b: z.number() })
+        .refine((x) => x.a < x.b, { path: ["b"] });
+      const svc = service(schema, ["endpoint", "a", "b"]);
+      const actor = await rootId();
+      // endpoint is missing: zod skips the object's refinement, so a >= b is not reported yet
+      await svc.put("refinex", { a: 5, b: 1 }, actor);
+      expect(await stored("refinex")).toEqual({ a: 5, b: 1 });
+      // once complete, the refinement runs and refuses the save that completes it
+      expect(await refused(svc.put("refinex", { endpoint: "https://e.example" }, actor))).toEqual([
+        "b",
+      ]);
+      await cleanup(["refinex"]);
+    });
+
+    it("a pipe or transform root filters nothing: an invalid sent value is never read as missing", async () => {
+      const schema = z
+        .object({ a: z.string() })
+        .transform((x) => ({ b: x.a }))
+        .pipe(z.object({ b: z.string().url() }));
+      const svc = service(schema, ["a"]);
+      const actor = await rootId();
+      expect(await refused(svc.put("pipex", { a: "not a url" }, actor))).toEqual(["b"]);
+      expect(
+        await db
+          .selectFrom("extension_deployment_configs")
+          .where("plugin", "=", "pipex")
+          .selectAll()
+          .execute(),
+      ).toEqual([]);
+      await cleanup(["pipex"]);
+    });
   });
 
   it("补上必填字段后不重启即加载；密钥只存 secrets（_deployment），响应、审计与日志里都没有值", async () => {

@@ -307,18 +307,30 @@ Saves are per section (decision 1), so a save must not fail on a section it did 
 
 #### 8.1 The rule
 
-- **Deployment config** (`PUT /api/v1/admin/extensions/:name/config`): a value missing on a path
-  the save did not touch is not an error. The save is stored and the extension stays pending
-  configuration (`pending_config`, never set up) until that value is given, as with a problem in a
-  read-only startup field.
+- **Deployment config** (`PUT /api/v1/admin/extensions/:name/config`): a declared field that was
+  already missing before the save (`invalid_type` with nothing at that input path, failing in the
+  parse of the config as it was), on a path the save did not touch, is not an error. The save is
+  stored and the extension stays pending configuration (`pending_config`, never set up) until that
+  value is given, as with a problem in a read-only startup field. A save never makes a config that
+  loads unloadable: a value missing only because of the save (half of an optional object) fails.
 - **Org copy** (`PUT …/overrides`, `POST …/overrides/take`): the same rule. The first save creates
   the copy from the platform's non-secret values plus the values sent, its secrets empty (a platform
-  secret never enters a copy, layering spec A §5.4); a copy missing a required secret, or another
-  section's value, is stored and the org is `needsConfig` until it is given.
+  secret never enters a copy, layering spec A §5.4). The rule is applied against the copy before
+  the save (the stored copy, or that seed): a copy missing a required secret, or another section's
+  value, is stored and the org is `needsConfig` until it is given; a copy that was valid stays
+  valid.
 - Never weakened: every issue on a path the save touches (an invalid value sent, a required value
   cleared), root issues (refinements, unknown keys) and issues on values present still fail with
-  400 `extension.config_invalid`. One helper decides it for both levels
-  (`withoutUntouchedMissing`, `extensions/config-issues.ts`).
+  400 `extension.config_invalid`. A root with a pipe or a transform filters nothing (its issue
+  paths may be output paths). One helper decides it for both levels (`withoutUntouchedMissing`,
+  `extensions/config-issues.ts`).
+- zod 4 skips an object's (or the root's) `.refine` / `.superRefine` while one of its fields has an
+  issue: a refinement over an incomplete object is checked once the object is complete (by the save
+  that completes it). Since a loaded config never becomes incomplete, this never lets an invalid
+  value reach a running extension.
+- Within one section the kernel does not enforce that the section is complete; the web form asks
+  for its required values (8.3). The Platform tool still asks the person for every required secret
+  the copy does not hold (`extensions.save-org-config`).
 
 #### 8.2 Invariants
 

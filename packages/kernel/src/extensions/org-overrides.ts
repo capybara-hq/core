@@ -15,7 +15,12 @@ import { type HintPublisher, publishCapabilities } from "../invalidation/audienc
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
-import { type ConfigIssue, toIssues, withoutUntouchedMissing } from "./config-issues.js";
+import {
+  type ConfigIssue,
+  issuePaths,
+  toIssues,
+  withoutUntouchedMissing,
+} from "./config-issues.js";
 import { configMessages, type JsonSchema, safeConfigFormSchema } from "./config-json-schema.js";
 import { applySecretEntries, type SecretEntry } from "./deployment-config.js";
 import { deleteDeep, setDeep } from "./deployment-config-store.js";
@@ -221,9 +226,11 @@ export class OrgOverrides {
     const prior: StoredCopy | undefined = row
       ? { config: structuredClone(row.config), secrets: await this.readSecrets(orgId, plugin) }
       : undefined;
-    const copy: StoredCopy = prior
-      ? structuredClone(prior)
-      : { config: platformOverrideValues(schema, platform), secrets: {} };
+    const baseline: StoredCopy = prior ?? {
+      config: platformOverrideValues(schema, platform),
+      secrets: {},
+    };
+    const copy: StoredCopy = structuredClone(baseline);
     for (const [path, v] of Object.entries(values)) {
       if (fields.get(path)) {
         if (v === null) delete copy.secrets[path];
@@ -245,7 +252,14 @@ export class OrgOverrides {
         else copy.secrets[e.path] = v;
       }
     }
-    const merged = this.validated(plugin, run, platform, copy, touchedPaths(values, secretEntries));
+    const merged = this.validated(
+      plugin,
+      run,
+      platform,
+      baseline,
+      copy,
+      touchedPaths(values, secretEntries),
+    );
     // a secret is compared only with the copy's own previous value, never with the platform's
     // (an audit that said "unchanged" would tell the org its key equals the platform's, A §5.5);
     // on a first save every touched secret counts as changed
@@ -330,10 +344,11 @@ export class OrgOverrides {
     await this.orgLock.lockFor(orgId, actor.accountId, "org.extensions.manage");
     const row = await this.lockedRow(orgId, plugin);
     if (!row) throw noCopy(plugin);
-    const copy: StoredCopy = {
+    const baseline: StoredCopy = {
       config: structuredClone(row.config),
       secrets: await this.readSecrets(orgId, plugin),
     };
+    const copy: StoredCopy = structuredClone(baseline);
     const platform = await this.host.rawDeploymentConfig(plugin);
     const changed: string[] = [];
     for (const p of [...new Set(paths)]) {
@@ -343,7 +358,7 @@ export class OrgOverrides {
       else setDeep(copy.config, p, structuredClone(v));
     }
     // a copy may already be incomplete (saved section by section): only the taken paths count
-    this.validated(plugin, run, platform, copy, paths);
+    this.validated(plugin, run, platform, baseline, copy, paths);
     await t
       .updateTable("extension_org_overrides")
       .set({
@@ -455,17 +470,18 @@ export class OrgOverrides {
     return out;
   }
 
-  /** The merged copy validated with the full schema; invalid -> 400 `extension.config_invalid`. */
   /**
-   * The copy merged over the platform config. An invalid result -> 400
-   * `extension.config_invalid`, except values missing on paths this save did not touch: the copy
-   * is saved incomplete (a secret the platform holds starts empty in a new copy, another section's
-   * field) and the org needs configuration (`needsConfig`) until they are given.
+   * The copy merged over the platform config, validated with the full schema. An invalid result
+   * -> 400 `extension.config_invalid`, except values that were already missing in `baseline` (the
+   * copy before this save: the stored one, or a new copy's seed, whose secrets start empty) on
+   * paths this save did not touch: the copy is saved incomplete and the org needs configuration
+   * (`needsConfig`) until they are given. A copy that was valid stays valid.
    */
   private validated(
     plugin: string,
     run: Running,
     platform: unknown,
+    baseline: StoredCopy,
     copy: StoredCopy,
     touched: readonly string[],
   ): Obj {
@@ -473,10 +489,11 @@ export class OrgOverrides {
     const merged = mergeCopy(schema, platform, copy);
     const r = schema.safeParse(merged);
     if (!r.success) {
-      const issues = withoutUntouchedMissing(
-        toIssues(r.error, this.messagesOf(plugin, run)),
-        merged,
-        touched,
+      const was = schema.safeParse(mergeCopy(schema, platform, baseline));
+      const already = was.success ? new Set<string>() : issuePaths(was.error.issues);
+      const issues = toIssues(
+        { issues: withoutUntouchedMissing(schema, r.error.issues, merged, touched, already) },
+        this.messagesOf(plugin, run),
       );
       if (issues.length > 0) {
         throw new ApiError(

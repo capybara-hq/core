@@ -1,4 +1,5 @@
 import type { core, z } from "zod";
+import { configFields } from "../config/fields.js";
 
 /** 校验失败的单条原因：只含路径与按 issue 类型生成的说明，不回显字段值。 */
 export interface ConfigIssue {
@@ -51,7 +52,10 @@ function messageKeyOf(i: core.$ZodIssue, messages?: Record<string, unknown>): st
  * The issues of a failed config parse. `messages` is the root `x-ui.messages` of the schema's
  * form JSON Schema (`configMessages`): custom issues naming one of its keys get `messageKey`.
  */
-export function toIssues(error: z.ZodError, messages?: Record<string, unknown>): ConfigIssue[] {
+export function toIssues(
+  error: Pick<z.ZodError, "issues">,
+  messages?: Record<string, unknown>,
+): ConfigIssue[] {
   return error.issues.map((i) => {
     const segments = i.path.map((s) => (typeof s === "number" ? s : String(s)));
     const messageKey = messageKeyOf(i, messages);
@@ -64,12 +68,12 @@ export function toIssues(error: z.ZodError, messages?: Record<string, unknown>):
   });
 }
 
-/** The value at an issue's segments; undefined when any step is missing. */
-function valueAt(value: unknown, segments: readonly (string | number)[]): unknown {
+/** The value at a path's segments; undefined when any step is missing. */
+function valueAt(value: unknown, segments: readonly PropertyKey[]): unknown {
   let cur: unknown = value;
   for (const s of segments) {
     if (typeof cur !== "object" || cur === null) return undefined;
-    cur = (cur as Record<string | number, unknown>)[s];
+    cur = (cur as Record<PropertyKey, unknown>)[s];
   }
   return cur;
 }
@@ -78,22 +82,61 @@ function valueAt(value: unknown, segments: readonly (string | number)[]): unknow
 const related = (a: string, b: string): boolean =>
   a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
 
+const WRAPPERS = new Set(["optional", "default", "prefault", "nullable", "readonly", "catch"]);
+
 /**
- * A save of some fields (one capability section) leaves the rest as they are: an issue that only
- * says a value is missing (nothing at its path in `value`) on a path the save did not touch is not
- * the save's error. The config stays incomplete (pending configuration / `needsConfig`) until
- * that value is given. Root issues and issues on present values always count, and so does every
- * issue on a touched path: a sent value that is invalid (or a cleared required one) still fails.
+ * The root is an object under wrappers only (no pipe, no transform): its issue paths are paths of
+ * the input, so "nothing at this path in the input" means the value is missing. A refinement on the
+ * object adds no wrapper (zod 4 checks live on the object).
+ */
+function plainObjectRoot(schema: core.$ZodType): boolean {
+  let node = schema;
+  for (let depth = 0; depth < 16 && WRAPPERS.has(node._zod.def.type); depth++) {
+    node = (node._zod.def as unknown as { innerType: core.$ZodType }).innerType;
+  }
+  return node._zod.def.type === "object";
+}
+
+/** Every declared input path: the leaf fields and the objects above them. */
+function declaredPaths(schema: core.$ZodType): Set<string> {
+  const out = new Set<string>();
+  for (const f of configFields(schema)) {
+    const parts = f.path.split(".");
+    for (let i = 1; i <= parts.length; i++) out.add(parts.slice(0, i).join("."));
+  }
+  return out;
+}
+
+/** The joined paths of a parse's issues (`""` for the root). */
+export function issuePaths(issues: readonly core.$ZodIssue[]): Set<string> {
+  return new Set(issues.map((i) => i.path.map(String).join(".")));
+}
+
+/**
+ * A save of some fields (one capability section) leaves the rest as they are: the issues it may
+ * leave behind are the ones that only say a declared field is missing (`invalid_type` with nothing
+ * at that input path) on a path the save did not touch and that `already` failed before the save
+ * (`issuePaths` of the parse of the config as it was). So a save never makes a config that parsed
+ * unparseable, and a sent value that is invalid, a cleared required value, a root issue and an
+ * issue on a value present always count. A root with a pipe or a transform filters nothing (its
+ * issue paths may be output paths). The issues returned are the save's errors.
  */
 export function withoutUntouchedMissing(
-  issues: readonly ConfigIssue[],
+  schema: core.$ZodType,
+  issues: readonly core.$ZodIssue[],
   value: unknown,
   touched: readonly string[],
-): ConfigIssue[] {
-  return issues.filter(
-    (i) =>
-      i.path === "" ||
-      valueAt(value, i.segments) !== undefined ||
-      touched.some((p) => related(i.path, p)),
-  );
+  already: ReadonlySet<string>,
+): core.$ZodIssue[] {
+  if (!plainObjectRoot(schema)) return [...issues];
+  const declared = declaredPaths(schema);
+  return issues.filter((i) => {
+    const path = i.path.map(String).join(".");
+    const missing =
+      i.code === "invalid_type" &&
+      path !== "" &&
+      declared.has(path) &&
+      valueAt(value, i.path) === undefined;
+    return !(missing && already.has(path) && !touched.some((p) => related(path, p)));
+  });
 }
