@@ -36,6 +36,7 @@ interface Installed {
 async function installedStore(
   name: string,
   extra: Record<string, unknown> = {},
+  setup = 'ctx.provide("object-store@1", { kind: "fake" });',
 ): Promise<Installed> {
   const npmName = `@capybara-hq/plugin-${name}`;
   const bytes = await pluginTgz({
@@ -45,7 +46,7 @@ async function installedStore(
       manifest: { provides: ["object-store@1"], ...extra },
       entry: [
         'import { defineExtension } from "@capybara-hq/plugin-sdk";',
-        `export default defineExtension({ name: ${JSON.stringify(name)}, version: "1.0.0", sdk: "^0.1.0-rc.0", provides: ["object-store@1"], permissions: {}, setup(ctx) { ctx.provide("object-store@1", { kind: "fake" }); } });`,
+        `export default defineExtension({ name: ${JSON.stringify(name)}, version: "1.0.0", sdk: "^0.1.0-rc.0", provides: ["object-store@1"], permissions: {}, setup(ctx) { ${setup} } });`,
       ].join("\n"),
     },
   });
@@ -128,7 +129,8 @@ async function cliOf(
     config: {
       extensionPermissions: { autoApprove },
       packages: { maxBytes: 16 * 1024 * 1024 },
-    } as ExtensionCli["config"],
+      net: { privateEndpoints: {} },
+    } as unknown as ExtensionCli["config"],
     installs: {
       desired: async () => installed.map((i) => i.desired),
     } as unknown as ExtensionCli["installs"],
@@ -172,6 +174,22 @@ describe("loadCliObjectStore", () => {
     expect((await loadCliObjectStore(await cliOf([], [], true, [s3]), log, syncDir)).store).toEqual(
       { kind: "fake" },
     );
+  });
+
+  it("gives the provider the kernel's guarded ctx.net for the platform (object-store-s3 rc.15+)", async () => {
+    const s3 = await installedStore(
+      "store-net",
+      {},
+      'ctx.provide("object-store@1", { kind: typeof ctx.net.fetch, probe: (u) => ctx.net.fetch(u) });',
+    );
+    const r = await loadCliObjectStore(await cliOf([], ["store-net"], false, [s3]), log, syncDir);
+    const store = r.store as unknown as { kind: string; probe(u: string): Promise<Response> };
+    expect(store.kind).toBe("function");
+    // the same policy as a replica: a private endpoint without an alias granted to it is refused
+    await expect(store.probe("http://10.20.30.40/bucket/key")).rejects.toMatchObject({
+      name: "NetDeniedError",
+      message: expect.stringMatching(/net\.privateEndpoints|private/),
+    });
   });
 
   it("refuses an unverified package even with automatic approval", async () => {
