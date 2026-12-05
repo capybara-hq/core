@@ -1184,6 +1184,10 @@ describe("admin plugin detail: components and the platform update", () => {
                   publisher: { evidence: "none" },
                   previous: null,
                 },
+                privateEndpoints: {
+                  declared: [],
+                  undeclared: [{ alias: "minio", origin: "http://minio.internal:9000" }],
+                },
                 warnings: [
                   {
                     kind: "destructive_migration",
@@ -1229,6 +1233,15 @@ describe("admin plugin detail: components and the platform update", () => {
     expect(within(dialog).getByText(en.catalog.admin.permissionReview.placementTitle)).toBeTruthy();
     expect(within(dialog).getByText("Reads the API token")).toBeTruthy();
     expect(within(dialog).getByText("DROP TABLE plugin_x.old")).toBeTruthy();
+    // an alias that lists the plugin without its declaring it: warned, never a block (#1536)
+    expect(
+      within(dialog).getByText(
+        fill(en.catalog.admin.permissionReview.privateEndpoint.undeclared, {
+          alias: "minio",
+          origin: "http://minio.internal:9000",
+        }),
+      ),
+    ).toBeTruthy();
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     const confirm = within(dialog).getByRole("button", { name: en.catalog.update.confirm });
     expect(confirm).toHaveProperty("disabled", true);

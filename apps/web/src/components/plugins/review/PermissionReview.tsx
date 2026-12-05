@@ -24,6 +24,8 @@ import {
   ISOLATION_GUIDANCE,
   ISOLATION_HOST_CHECK,
   type PermissionReviewRow,
+  PRIVATE_ENDPOINT_FAMILY,
+  type PrivateEndpointReview,
   type PurposeGroup,
   permissionReviewModel,
   permissionUpgradeDiff,
@@ -42,6 +44,10 @@ type ReviewProps = {
   isolation?: ExtensionPermissionReview["isolation"] | undefined;
   version?: string | undefined;
   clientFiles?: { path: string; size: number }[] | undefined;
+  /** The private endpoint aliases as the deployment configures them (#1536). */
+  privateEndpoints?: PrivateEndpointReview | undefined;
+  /** The plugin the aliases must list (the config key to set names it). */
+  plugin?: string | undefined;
 };
 
 /** One part of the review: a titled block the frame draws as a card or as a section. */
@@ -104,6 +110,8 @@ function usePermissionReviewParts({
   isolation,
   version,
   clientFiles,
+  privateEndpoints,
+  plugin,
 }: ReviewProps): { blocked: ReactNode; parts: ReviewPart[] } {
   const t = useTranslations("catalog.admin.permissionReview");
   const zh = useLocale().startsWith("zh");
@@ -192,12 +200,20 @@ function usePermissionReviewParts({
       ),
     });
   }
-  if (model.attention.length > 0) {
+  const undeclared = privateEndpoints?.undeclared ?? [];
+  if (model.attention.length > 0 || undeclared.length > 0) {
     parts.push({
       id: "attention",
       title: t("attentionTitle"),
       body: (
         <Stack gap={16}>
+          {/* an alias that lists the plugin without its declaring it: admitted in shadow mode
+              only; a warning, never a block on the confirm */}
+          {undeclared.map((e) => (
+            <Callout key={e.alias} tone="warn">
+              {t("privateEndpoint.undeclared", { alias: e.alias, origin: e.origin })}
+            </Callout>
+          ))}
           {model.attention.map((tier) => (
             <Subsection key={tier.risk} title={tierTitle(tier)} count={tier.count}>
               <GroupList
@@ -205,6 +221,8 @@ function usePermissionReviewParts({
                 groups={tier.groups}
                 familyLabel={familyLabel}
                 zh={zh}
+                privateEndpoints={privateEndpoints}
+                plugin={plugin}
               />
             </Subsection>
           ))}
@@ -377,11 +395,15 @@ function GroupList({
   groups,
   familyLabel,
   zh,
+  privateEndpoints,
+  plugin,
 }: {
   label: string;
   groups: PurposeGroup[];
   familyLabel: (family: string | null) => string;
   zh: boolean;
+  privateEndpoints?: PrivateEndpointReview | undefined;
+  plugin?: string | undefined;
 }) {
   const t = useTranslations("catalog.admin.permissionReview");
   return (
@@ -399,16 +421,64 @@ function GroupList({
                 {group.reason}
               </Text>
             )}
-            <Stack direction="row" gap={8} wrap>
-              {group.keys.map((key) => (
-                <Text key={key} variant="small" tone="faint">
-                  {key}
-                </Text>
-              ))}
-            </Stack>
+            {group.family === PRIVATE_ENDPOINT_FAMILY && privateEndpoints !== undefined ? (
+              <PrivateEndpointLines
+                aliases={group.keys}
+                review={privateEndpoints}
+                plugin={plugin}
+              />
+            ) : (
+              <Stack direction="row" gap={8} wrap>
+                {group.keys.map((key) => (
+                  <Text key={key} variant="small" tone="faint">
+                    {key}
+                  </Text>
+                ))}
+              </Stack>
+            )}
           </Stack>
         </ItemListItem>
       ))}
     </ItemList>
+  );
+}
+
+/**
+ * Each declared private endpoint alias with the origin this deployment configures for the plugin,
+ * or how to configure it (#1536). The origin is deployment config: the approval does not bind it.
+ */
+function PrivateEndpointLines({
+  aliases,
+  review,
+  plugin,
+}: {
+  aliases: string[];
+  review: PrivateEndpointReview;
+  plugin: string | undefined;
+}) {
+  const t = useTranslations("catalog.admin.permissionReview.privateEndpoint");
+  return (
+    <Stack gap={4}>
+      {aliases.map((alias) => {
+        const origin = review.declared.find((d) => d.alias === alias)?.origin ?? null;
+        return origin !== null ? (
+          <Text key={alias} variant="small">
+            {t("configured", { alias, origin })}
+          </Text>
+        ) : (
+          <Stack key={alias} gap={0}>
+            <Text variant="small" tone="warn">
+              {t("notConfigured", { alias })}
+            </Text>
+            <Text variant="small" tone="muted">
+              {t("configKey", { alias, plugin: plugin ?? "" })}
+            </Text>
+          </Stack>
+        );
+      })}
+      <Text variant="prose" tone="muted">
+        {t("originNote")}
+      </Text>
+    </Stack>
   );
 }

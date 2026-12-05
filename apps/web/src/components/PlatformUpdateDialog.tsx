@@ -210,6 +210,8 @@ export function PlatformUpdateDialog({
             <PermissionReviewSections
               review={review}
               version={preview?.extension?.to ?? undefined}
+              privateEndpoints={target?.privateEndpoints}
+              plugin={preview?.name}
             />
             {warnings.length > 0 && (
               <LegacyPermissionDetails

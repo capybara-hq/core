@@ -517,6 +517,7 @@ describe("客户端代码 with sizes in the reviews", () => {
       revision: { version: "2.0.0", sha512: "b".repeat(128) },
       isolation: "not_configured",
       placement: { server: "full-access", browser: "full-access", device: "none" },
+      privateEndpoints: { declared: [], undeclared: [] },
       clientFiles: [
         { path: "./dist/client/client.mjs", size: 2048 },
         { path: "./dist/client/styles/neon.css", size: 512 },
