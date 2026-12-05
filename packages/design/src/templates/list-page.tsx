@@ -423,6 +423,7 @@ export function ListPage({
                     className="cb-list-filters cb-list-scope"
                     data-part="list-scope"
                     data-filters={hasFilters ? "true" : undefined}
+                    data-search={search ? "true" : undefined}
                   >
                     {search ? (
                       <div className="cb-list-search" data-part="list-search">

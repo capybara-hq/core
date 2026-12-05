@@ -174,6 +174,13 @@ describe("ListPage: a head with tabs or a scope", () => {
     const scopeRow = container.querySelector('[data-part="list-scope"]') as HTMLElement;
     expect(scopeRow.firstElementChild?.getAttribute("data-part")).toBe("list-search");
     expect(within(scopeRow).getByRole("radiogroup", { name: "范围" })).toBeTruthy();
+    // one row: the search beside the scope, not above it
+    expect(scopeRow.getAttribute("data-search")).toBe("true");
+    const rules = parseCss(css("templates.css")).filter((r) => r.at === null);
+    expect(
+      rules.find((r) => r.selector.split(/,\s*/).includes('.cb-list-scope[data-search="true"]'))
+        ?.decls,
+    ).toMatchObject({ display: "flex", "flex-wrap": "wrap" });
     expect(screen.getAllByRole("searchbox")).toHaveLength(1);
   });
 

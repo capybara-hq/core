@@ -933,8 +933,10 @@ a.cb-item-list-title:hover {
 .cb-list-filters .cb-tabs {
   border-bottom: 0;
 }
-/* A scope with field filters (ListPage `scope` + `filters`): one row, the filters after the scope. */
-.cb-list-scope[data-filters="true"] {
+/* A scope with the search or field filters (ListPage `scope` + `search` / `filters`): one row, the
+   search first, then the scope, then the filters. */
+.cb-list-scope[data-filters="true"],
+.cb-list-scope[data-search="true"] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
