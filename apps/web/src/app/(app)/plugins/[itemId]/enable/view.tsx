@@ -1,6 +1,6 @@
 "use client";
 
-import { WizardPage } from "@capybara-hq/design";
+import { Stack, WizardPage } from "@capybara-hq/design";
 import {
   CatalogInstallWizard,
   useCatalogInstall,
@@ -9,6 +9,7 @@ import { ErrorFrame } from "../../../../../components/ErrorFrame";
 import { NoAccess } from "../../../../../components/NoAccess";
 import { useWorkspace } from "../../../../../lib/query/workspace";
 import NotFound from "../../../not-found";
+import { FullAccessDisclosureSection } from "./FullAccessDisclosureSection";
 
 /**
  * `/plugins/[itemId]/enable`: the input a plugin asks for before it is switched on (its connector
@@ -27,6 +28,8 @@ function Install({ orgId, itemId }: { orgId: string; itemId: string }) {
   const read = useCatalogInstall(orgId, itemId);
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
+  const detail = read.kind === "ready" ? read.data.detail : undefined;
+  const disclosure = detail?.item.scope === "optional" ? detail.fullAccessDisclosure : null;
   return (
     <CatalogInstallWizard
       orgId={orgId}
@@ -40,7 +43,14 @@ function Install({ orgId, itemId }: { orgId: string; itemId: string }) {
           actionRow={v.actionRow}
           {...(v.wizardLoading ? { loading: v.wizardLoading } : {})}
         >
-          {v.body}
+          {disclosure == null ? (
+            v.body
+          ) : (
+            <Stack gap={24}>
+              <FullAccessDisclosureSection disclosure={disclosure} />
+              {v.body}
+            </Stack>
+          )}
         </WizardPage>
       )}
     />

@@ -2429,6 +2429,44 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
       [`PUT ${ORG}/catalog/${ID}/switch`]: answer,
     });
 
+  it.each([
+    { scope: "optional", approved: true, visible: true },
+    { scope: "optional", approved: false, visible: false },
+    { scope: "all", approved: true, visible: false },
+  ])(
+    "shows the disclosure only for an optional plugin with an approval ($scope, $approved)",
+    async ({ scope, approved, visible }) => {
+      params.current = { itemId: ID };
+      const copy = en.pluginFullAccessDisclosure;
+      const calls = stubReview([], {
+        item: orgItem({ scope }),
+        extension: "pdf-tools",
+        fullAccessDisclosure: approved
+          ? {
+              approvedRevision: { version: "2.0.0" },
+              realms: ["browser", "device"],
+              reasons: ["client_code", "device_host"],
+              approverAuthority: "super_admin",
+              approvedAt: "2026-12-05T00:00:00.000Z",
+            }
+          : null,
+      });
+      await renderInstall();
+      await screen.findByRole("button", { name: en.catalog.org.install.submit });
+      if (visible) {
+        const region = screen.getByRole("region", { name: copy.title });
+        expect(within(region).getByText("v2.0.0")).toBeTruthy();
+        expect(within(region).getByText(copy.reason.client_code)).toBeTruthy();
+        expect(within(region).getByText(copy.reason.device_host)).toBeTruthy();
+        expect(within(region).getByText(copy.authority.super_admin)).toBeTruthy();
+        expect(within(region).queryByRole("checkbox")).toBeNull();
+      } else {
+        expect(screen.queryByRole("region", { name: copy.title })).toBeNull();
+      }
+      expect(calls.some((call) => call.method === "PUT")).toBe(false);
+    },
+  );
+
   it("enabling is one review page: the templates it creates with their needs and icons, 启用 and no input", async () => {
     params.current = { itemId: ID };
     const t = en.catalog.org.install;

@@ -5712,6 +5712,30 @@
     "invalidHint": "Ask the org admin who invited you to send a new invitation.",
     "goHome": "Go to {product}"
   },
+  "pluginFullAccessDisclosure": {
+    "title": "Approved full access",
+    "revision": "Approved version",
+    "realms": "Runs with full access in",
+    "realm": {
+      "server": "Server",
+      "browser": "Browser",
+      "device": "Device"
+    },
+    "approvedBy": "Approved by",
+    "authority": {
+      "super_admin": "Super administrator",
+      "operator": "Platform operator",
+      "auto": "Automatic approval"
+    },
+    "approvedAt": "Approved at",
+    "reason": {
+      "host_no_isolation": "The host has no isolation supervisor, so the extension runs in the platform server process.",
+      "provider_contract": "A capability provided by the extension requires access to the platform server process.",
+      "client_code": "The extension runs code in the platform’s browser page with access to that page.",
+      "device_host": "The extension runs a service on the device outside its sandbox.",
+      "declared": "The extension declares a capability that requires the platform server process’s privileges."
+    }
+  },
   "catalog": {
     "scope": {
       "all": "All orgs",
