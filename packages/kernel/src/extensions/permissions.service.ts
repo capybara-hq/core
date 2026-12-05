@@ -382,6 +382,20 @@ export class ExtensionPermissions {
     return { ...review, warnings, privateEndpoints };
   }
 
+  /** Loads the update target once, so its review can be rebuilt under the install lock. */
+  async prepareTargetReview(
+    name: string,
+    target: { version: string; sha256: string; catalogItemId: string },
+    opts: { publisher?: PublisherEvidence | undefined } = {},
+  ): Promise<() => Promise<RevisionReview>> {
+    const revision = await this.revisionOf(name, target, opts.publisher);
+    return async () =>
+      this.prepare(
+        { ...revision, approvalScope: await this.itemScope(target.catalogItemId) },
+        false,
+      );
+  }
+
   /**
    * A person's approval of the install's current revision, prepared outside a transaction for a
    * caller that writes it inside its own ({@link approvePrepared}): the catalog item update after

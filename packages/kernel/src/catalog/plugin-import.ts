@@ -455,6 +455,39 @@ export interface ExtensionDeployResult {
   note?: string;
 }
 
+interface PluginConfirmInput {
+  reviewHash: string;
+  /**
+   * Enable the extension after installing it (default true). false keeps the install record's
+   * desired state (a new install stays disabled), for the bootstrap step's upgrades of a
+   * plugin a super admin may have disabled.
+   */
+  enable?: boolean;
+  /** The new item's scope (default `optional`). */
+  scope?: PluginScope;
+  /** The orgs of a `named` scope. */
+  orgs?: string[];
+  /** An org upload's new item: shared with other orgs by its owner (default false, P3-16). */
+  shareable?: boolean;
+  /** The per-realm full-access acknowledgement of the extension's review (plan task 1.3d). */
+  fullAccessAcknowledgement?: FullAccessAcknowledgement | undefined;
+  /**
+   * Deploy the extension after the commit (default true). false (the platform's import and
+   * update, `PlatformImportUpdate`) leaves the deployment to the platform update that follows,
+   * which moves the extension with its own rollback; the approval written is returned in
+   * `approval`.
+   */
+  deploy?: boolean;
+  /**
+   * A platform update of the item to this version follows the confirm (`PlatformImportUpdate`,
+   * an org's own version applied at once by `OrgPluginUploads`): the update owes the item's
+   * scope sync with its own commit, so this commit owes none. A sync owed here would run while
+   * the update moves the extension, converge the orgs to the old version, and turn the
+   * update's reviewed diff stale before its commit.
+   */
+  updateFollows?: boolean;
+}
+
 /** The result of {@link PluginImport.confirm}. */
 export interface PluginConfirmResult {
   item: CatalogItemView;
@@ -1349,39 +1382,26 @@ export class PluginImport {
   async confirm(
     actor: string | null,
     stagingId: string,
-    input: {
-      reviewHash: string;
-      /**
-       * Enable the extension after installing it (default true). false keeps the install record's
-       * desired state (a new install stays disabled), for the bootstrap step's upgrades of a
-       * plugin a super admin may have disabled.
-       */
-      enable?: boolean;
-      /** The new item's scope (default `optional`). */
-      scope?: PluginScope;
-      /** The orgs of a `named` scope. */
-      orgs?: string[];
-      /** An org upload's new item: shared with other orgs by its owner (default false, P3-16). */
-      shareable?: boolean;
-      /** The per-realm full-access acknowledgement of the extension's review (plan task 1.3d). */
-      fullAccessAcknowledgement?: FullAccessAcknowledgement | undefined;
-      /**
-       * Deploy the extension after the commit (default true). false (the platform's import and
-       * update, `PlatformImportUpdate`) leaves the deployment to the platform update that follows,
-       * which moves the extension with its own rollback; the approval written is returned in
-       * `approval`.
-       */
-      deploy?: boolean;
-      /**
-       * A platform update of the item to this version follows the confirm (`PlatformImportUpdate`,
-       * an org's own version applied at once by `OrgPluginUploads`): the update owes the item's
-       * scope sync with its own commit, so this commit owes none. A sync owed here would run while
-       * the update moves the extension, converge the orgs to the old version, and turn the
-       * update's reviewed diff stale before its commit.
-       */
-      updateFollows?: boolean;
-    },
+    input: PluginConfirmInput,
     opts: ActorOpts & { owner?: ImportOwner } = {},
+  ): Promise<PluginConfirmResult> {
+    return this.confirmStaging(actor, stagingId, input, opts, false);
+  }
+
+  /** Records a pinned candidate for the separate bootstrap batch approval. */
+  confirmBootstrap(
+    stagingId: string,
+    input: Pick<PluginConfirmInput, "reviewHash" | "scope" | "enable" | "updateFollows">,
+  ): Promise<PluginConfirmResult> {
+    return this.confirmStaging(null, stagingId, input, {}, true);
+  }
+
+  private async confirmStaging(
+    actor: string | null,
+    stagingId: string,
+    input: PluginConfirmInput,
+    opts: ActorOpts & { owner?: ImportOwner },
+    bootstrap: boolean,
   ): Promise<PluginConfirmResult> {
     if (!UUID_RE.test(stagingId)) throw notFound();
     const owner = opts.owner;
@@ -1424,7 +1444,10 @@ export class PluginImport {
     const review = row.review as PluginReview;
     const staged = row.manifest as StagedPlugin;
     const src = row.source as PluginImportSource;
+    if (bootstrap !== (src.kind === "bootstrap")) throw notFound();
     if (input.reviewHash !== review.reviewHash) throw reviewStale(review);
+    const manifest = staged.manifest;
+    if (owner !== undefined) assertDeclarativeUpload(manifest);
     const permissionReview = review.extension?.revision;
     if (permissionReview !== undefined) {
       checkAcknowledgement(permissionReview, input.fullAccessAcknowledgement);
@@ -1466,18 +1489,12 @@ export class PluginImport {
         if (canonicalJson(verified) !== canonicalJson(publisherProof)) throw reviewStale(review);
       }
     }
-    const manifest = staged.manifest;
-    if (owner !== undefined) assertDeclarativeUpload(manifest);
     const reviewed = review.extension;
-    // Read the stored package outside the transaction unless it was already installed as is
-    // A keep reads the package only for the revision grant: unreadable, the confirm still records
-    // the version (the grant is skipped and the result says why)
+    // A kept revision still needs its package to recheck the grant at the final item scope.
     const stored =
-      reviewed && reviewed.action !== "keep"
+      reviewed && (reviewed.action !== "keep" || reviewed.revision !== undefined)
         ? await this.readStored(reviewed.sha256)
-        : reviewed?.revision !== undefined
-          ? await this.readStored(reviewed.sha256).catch(() => undefined)
-          : undefined;
+        : undefined;
     // The platform components of the item's first usable version: planned and their files copied
     // (keyed by content) before the transaction, their rows written in it
     const prepared =
@@ -1852,21 +1869,18 @@ export class PluginImport {
     // the legacy snapshot, which keeps governing admission)
     let grant: RevisionGrantOutcome | undefined;
     if (now?.revision !== undefined) {
-      if (stored === undefined) {
-        grant = { status: "skipped", reason: "the stored package cannot be read" };
-      } else {
-        const outcome = await this.revisionReviews.confirm({
-          actor,
-          actorTokenId: opts.actorTokenId,
-          prepared: now.revision,
-          pkg: stored,
-          set: permissionSetOfPackage(stored),
-          approvalScope: await this.itemApprovalScope(itemId),
-          ack,
-        });
-        if (outcome === "stale") throw stale();
-        grant = outcome;
-      }
+      if (stored === undefined) throw stale();
+      const outcome = await this.revisionReviews.confirm({
+        actor,
+        actorTokenId: opts.actorTokenId,
+        prepared: now.revision,
+        pkg: stored,
+        set: permissionSetOfPackage(stored),
+        approvalScope: await this.itemApprovalScope(itemId),
+        ack,
+      });
+      if (outcome === "stale") throw stale();
+      grant = outcome;
     }
     if (owner !== undefined && created) await markVersionApplied(t, itemId, staged.version);
     if (created) {

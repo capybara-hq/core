@@ -21,6 +21,7 @@ import { StorageService } from "../../src/storage/storage.service.js";
 import { ConnectorsService } from "../../src/tools/connectors.service.js";
 import { ToolDrift } from "../../src/tools/drift.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
+import { updateReviewConfirmation } from "../helpers/catalog-review.js";
 import { drainOutbox } from "../helpers/outbox.js";
 import { lifePkg, pluginTgz } from "../helpers/plugin-packages.js";
 import { createOrgWithProviders, enableExtensions, waitFor } from "../helpers/runs.js";
@@ -97,7 +98,7 @@ const confirm = (itemId: string, body: Record<string, unknown>, req = env.root) 
 /** Previews and confirms an update to `version`; returns the preview. */
 async function updateTo(itemId: string, version: string): Promise<PlatformUpdatePreview> {
   const p = await previewOk(itemId, version);
-  const r = await confirm(itemId, { version, diffHash: p.diffHash });
+  const r = await confirm(itemId, { version, ...updateReviewConfirmation(p) });
   expect(r.statusCode, r.body).toBe(200);
   return p;
 }
@@ -951,7 +952,7 @@ describe("platform plugin update: the extension (fix round 1)", () => {
       // the permission review the target revision gets once installed (#1512)
       review: expect.objectContaining({ hash: expect.stringMatching(/^review:v1:/) }),
     });
-    const r = await confirm(item, { version: "1.0.0", diffHash: p.diffHash });
+    const r = await confirm(item, { version: "1.0.0", ...updateReviewConfirmation(p) });
     expect(r.statusCode, r.body).toBe(200);
     expect(r.json().extension).toMatchObject({ from: "2.0.0", to: "1.0.0" });
     expect(await extensionRow("upd-move")).toMatchObject({ sha256: sha(v1), version: "1.0.0" });
@@ -1042,11 +1043,12 @@ describe("platform plugin update: the extension (fix round 1)", () => {
       });
     // without extensionPermissions.autoApprove (the test kernels turn it on) it waits for approval
     const realGet = KernelConfigService.prototype.get;
-    const noAuto = vi.spyOn(KernelConfigService.prototype, "get").mockImplementation(function (
+    let autoApprove = false;
+    vi.spyOn(KernelConfigService.prototype, "get").mockImplementation(function (
       this: KernelConfigService,
     ) {
       const c = realGet.call(this);
-      return { ...c, extensionPermissions: { ...c.extensionPermissions, autoApprove: false } };
+      return { ...c, extensionPermissions: { ...c.extensionPermissions, autoApprove } };
     });
     const p = await previewOk(item, "2.0.0");
     expect(p.extension).toEqual({
@@ -1056,19 +1058,20 @@ describe("platform plugin update: the extension (fix round 1)", () => {
       needsApproval: true,
       review: expect.objectContaining({ consent: { kind: "review", reason: expect.any(String) } }),
     });
-    noAuto.mockRestore();
+    autoApprove = true;
     expect((await previewOk(item, "2.0.0")).extension?.needsApproval).toBe(false);
+    autoApprove = false;
     stillLoaded.mockRestore();
     vi.spyOn(PlatformComponents.prototype, "applySyncIn").mockRejectedValueOnce(
       new Error("injected sync failure"),
     );
-    const failed = await confirm(item, { version: "2.0.0", diffHash: p.diffHash });
+    const failed = await confirm(item, { version: "2.0.0", ...updateReviewConfirmation(p) });
     expect(failed.statusCode, failed.body).toBe(502);
     expect(failed.json().error.details[0]).toMatchObject({ step: "components", rolledBack: true });
     expect(await extensionRow("upd-add")).toBeUndefined();
     expect(await syncedVersion(item)).toBe("1.0.0");
-    vi.restoreAllMocks();
-    const ok = await confirm(item, { version: "2.0.0", diffHash: p.diffHash });
+    const retry = await previewOk(item, "2.0.0");
+    const ok = await confirm(item, { version: "2.0.0", ...updateReviewConfirmation(retry) });
     expect(ok.statusCode, ok.body).toBe(200);
     expect(await extensionRow("upd-add")).toMatchObject({
       sha256: sha(d2),
@@ -1088,9 +1091,9 @@ describe("platform plugin update: the extension (fix round 1)", () => {
     await sql`DELETE FROM plugin_upd_down._migrations`.execute(env.db);
     const p = await previewOk(item, "1.0.0");
     expect(p.extension).toMatchObject({ from: "2.0.0", to: "1.0.0" });
-    const r = await confirm(item, { version: "1.0.0", diffHash: p.diffHash });
+    const r = await confirm(item, { version: "1.0.0", ...updateReviewConfirmation(p) });
     expect(r.statusCode, r.body).toBe(409);
-    expect(r.json().error.code).toBe("extension.downgrade_unsupported");
+    expect(r.json().error, r.body).toMatchObject({ code: "extension.downgrade_unsupported" });
     expect(await extensionRow("upd-down")).toMatchObject({ sha256: sha(v2) });
     expect(await syncedVersion(item)).toBe("2.0.0");
   });

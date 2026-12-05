@@ -34,6 +34,7 @@ import {
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { packPackageTgz, unpackPackageTgz } from "../../src/packages/tgz.js";
+import { importReviewConfirmation } from "../helpers/catalog-review.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
@@ -423,7 +424,7 @@ describe("git entries of the extra bootstrap manifest", () => {
     const ok = await admin({
       method: "POST",
       url: `/api/v1/admin/catalog/imports/${imp.json().stagingId}/confirm`,
-      payload: { reviewHash: imp.json().review.reviewHash },
+      payload: { ...importReviewConfirmation(imp.json().review) },
     });
     expect(ok.statusCode, ok.body).toBe(201);
     // the same item gets the version (another source would be catalog.name_conflict)

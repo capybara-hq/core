@@ -28,6 +28,7 @@ import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { asPlatform, withUnscopedQueryCheck } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { StorageService } from "../../src/storage/storage.service.js";
+import { importReviewConfirmation } from "../helpers/catalog-review.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -256,7 +257,7 @@ async function prepared(bytes: Uint8Array): Promise<{ stagingId: string; review:
 /** prepare -> confirm; returns the confirm response body. */
 async function imported(bytes: Uint8Array) {
   const s = await prepared(bytes);
-  const res = await confirm(admin, s.stagingId, { reviewHash: s.review.reviewHash });
+  const res = await confirm(admin, s.stagingId, { ...importReviewConfirmation(s.review) });
   expect(res.statusCode, res.body).toBe(201);
   return res.json();
 }
@@ -296,7 +297,7 @@ describe("one import flow for every plugin", () => {
     });
     expect(s.review.extension).toBeUndefined();
     const res = await confirm(admin, s.stagingId, {
-      reviewHash: s.review.reviewHash,
+      ...importReviewConfirmation(s.review),
     });
     expect(res.statusCode, res.body).toBe(201);
     expect(res.json().deploy).toBeNull();
@@ -334,7 +335,9 @@ describe("one import flow for every plugin", () => {
     });
     const staged = await prepared(zhPlugin);
     expect(staged.review).toMatchObject({ description: "Read PDFs", descriptionZh: "读取 PDF" });
-    const res = await confirm(admin, staged.stagingId, { reviewHash: staged.review.reviewHash });
+    const res = await confirm(admin, staged.stagingId, {
+      ...importReviewConfirmation(staged.review),
+    });
     expect(res.statusCode, res.body).toBe(201);
     const body = res.json();
     expect(body.item).toMatchObject({ description: "Read PDFs", descriptionZh: "读取 PDF" });
@@ -355,7 +358,7 @@ describe("one import flow for every plugin", () => {
       }),
     );
     expect(s.review).toMatchObject({ description: "Read PDFs", descriptionZh: null });
-    const next = await confirm(admin, s.stagingId, { reviewHash: s.review.reviewHash });
+    const next = await confirm(admin, s.stagingId, { ...importReviewConfirmation(s.review) });
     expect(next.json().item).toMatchObject({ description: "Read PDFs", descriptionZh: null });
   });
 
@@ -375,7 +378,7 @@ describe("one import flow for every plugin", () => {
     const icon = s.review.connectorTemplates[0]?.icon ?? "";
     expect(Buffer.from(icon.split(",")[1] as string, "base64").toString()).toContain("<svg");
     const res = await confirm(admin, s.stagingId, {
-      reviewHash: s.review.reviewHash,
+      ...importReviewConfirmation(s.review),
     });
     expect(res.statusCode, res.body).toBe(201);
     const v = await db
@@ -413,7 +416,7 @@ describe("one import flow for every plugin", () => {
       .executeTakeFirstOrThrow();
     expect(pkg).toEqual({ name: "beta", source: "catalog" });
     const res = await confirm(admin, s.stagingId, {
-      reviewHash: s.review.reviewHash,
+      ...importReviewConfirmation(s.review),
     });
     expect(res.statusCode, res.body).toBe(201);
     const v = await db
@@ -493,7 +496,7 @@ describe("one import flow for every plugin", () => {
       extension: { sha256: sha256(bytes), action: "install" },
     });
     const res = await confirm(admin, s.stagingId, {
-      reviewHash: s.review.reviewHash,
+      ...importReviewConfirmation(s.review),
     });
     expect(res.statusCode, res.body).toBe(201);
     expect(res.json().item).toMatchObject({
@@ -523,7 +526,7 @@ describe("one import flow for every plugin", () => {
     expect(gone.json().error.code).toBe("plugin.staging_not_found");
     // Confirm works once
     const again = await confirm(admin, s.stagingId, {
-      reviewHash: s.review.reviewHash,
+      ...importReviewConfirmation(s.review),
     });
     expect(again.statusCode).toBe(404);
     expect(again.json().error.code).toBe("plugin.staging_not_found");
@@ -594,7 +597,7 @@ describe("one import flow for every plugin", () => {
       contentDigest: digest.contentDigest,
     });
     const res = await confirm(admin, s.stagingId, {
-      reviewHash: s.review.reviewHash,
+      ...importReviewConfirmation(s.review),
     });
     expect(res.statusCode, res.body).toBe(201);
     expect(res.json().item).toMatchObject({
@@ -626,11 +629,11 @@ describe("one import flow for every plugin", () => {
     const a = await prepared(bytes);
     const b = await prepared(bytes);
     const ok = await confirm(admin, a.stagingId, {
-      reviewHash: a.review.reviewHash,
+      ...importReviewConfirmation(a.review),
     });
     expect(ok.statusCode, ok.body).toBe(201);
     const late = await confirm(admin, b.stagingId, {
-      reviewHash: b.review.reviewHash,
+      ...importReviewConfirmation(b.review),
     });
     expect(late.statusCode, late.body).toBe(409);
     expect(late.json().error.code).toBe("catalog.version_exists");
@@ -695,7 +698,7 @@ describe("deploying the extension at confirm", () => {
       currentVersion: "1.0.0",
     });
     const kept = await confirm(admin, keep.stagingId, {
-      reviewHash: keep.review.reviewHash,
+      ...importReviewConfirmation(keep.review),
     });
     expect(kept.statusCode, kept.body).toBe(201);
     expect(kept.json().deploy).toBeNull();
@@ -705,7 +708,7 @@ describe("deploying the extension at confirm", () => {
     const up = await prepared(pkgs["eps@1.1.0"] as Uint8Array);
     expect(up.review.extension).toMatchObject({ action: "upgrade", currentVersion: "1.0.0" });
     const res = await confirm(admin, up.stagingId, {
-      reviewHash: up.review.reviewHash,
+      ...importReviewConfirmation(up.review),
     });
     expect(res.statusCode, res.body).toBe(201);
     expect(res.json().deploy).toMatchObject({ name: "eps", action: "upgrade", result: "enabled" });
@@ -740,7 +743,7 @@ describe("deploying the extension at confirm", () => {
     });
     try {
       const res = await confirm(admin, s.stagingId, {
-        reviewHash: s.review.reviewHash,
+        ...importReviewConfirmation(s.review),
       });
       expect(res.statusCode, res.body).toBe(201);
       expect(res.json().deploy).toEqual(
@@ -819,7 +822,7 @@ describe("deploying the extension at confirm", () => {
       deployed: true,
       currentVersion: "2.0.0",
     });
-    const res = await confirm(admin, s.stagingId, { reviewHash: s.review.reviewHash });
+    const res = await confirm(admin, s.stagingId, { ...importReviewConfirmation(s.review) });
     expect(res.statusCode, res.body).toBe(201);
     expect(res.json().deploy).toBeNull();
     expect(res.json().item).toMatchObject({ versions: ["2.0.0", "1.0.0"], latestVersion: "2.0.0" });
@@ -842,7 +845,7 @@ describe("deploying the extension at confirm", () => {
       .ingestFile(adminId, pkgs["beta@1.0.0"] as Uint8Array);
     await installDeploymentExtension("beta", rv.sha256);
     const res = await confirm(admin, s.stagingId, {
-      reviewHash: s.review.reviewHash,
+      ...importReviewConfirmation(s.review),
     });
     expect(res.statusCode).toBe(409);
     expect(res.json().error.code).toBe("plugin.review_stale");
@@ -864,7 +867,7 @@ describe("confirm installs the extension and stores the scope", () => {
 
   it("without deployExtension: the extension is installed and enabled, the scope is optional", async () => {
     const s = await prepared(pkgs["beta@1.0.0"] as Uint8Array);
-    const res = await confirm(admin, s.stagingId, { reviewHash: s.review.reviewHash });
+    const res = await confirm(admin, s.stagingId, { ...importReviewConfirmation(s.review) });
     expect(res.statusCode, res.body).toBe(201);
     expect(res.json().deploy).toMatchObject({ name: "beta", action: "install", result: "enabled" });
     expect(res.json().item).toMatchObject({
@@ -889,28 +892,28 @@ describe("confirm installs the extension and stores the scope", () => {
   it("scope named with orgs: the list is stored; orgs without named or unknown orgs are 400", async () => {
     const s = await prepared(await skillPlugin("named-skills"));
     const without = await confirm(admin, s.stagingId, {
-      reviewHash: s.review.reviewHash,
+      ...importReviewConfirmation(s.review),
       scope: "optional",
       orgs: [ORG_A],
     });
     expect(without.statusCode, without.body).toBe(400);
     expect(without.json().error.code).toBe("validation_failed");
     const unknown = await confirm(admin, s.stagingId, {
-      reviewHash: s.review.reviewHash,
+      ...importReviewConfirmation(s.review),
       scope: "named",
       orgs: ["org-nowhere"],
     });
     expect(unknown.statusCode, unknown.body).toBe(400);
     expect(unknown.json().error.code).toBe("validation_failed");
     const empty = await confirm(admin, s.stagingId, {
-      reviewHash: s.review.reviewHash,
+      ...importReviewConfirmation(s.review),
       scope: "named",
       orgs: [],
     });
     expect(empty.statusCode, empty.body).toBe(400);
     expect(empty.json().error.code).toBe("validation_failed");
     const res = await confirm(admin, s.stagingId, {
-      reviewHash: s.review.reviewHash,
+      ...importReviewConfirmation(s.review),
       scope: "named",
       orgs: [ORG_A],
     });
@@ -928,7 +931,7 @@ describe("confirm installs the extension and stores the scope", () => {
   it("the old deployExtension field is an unknown key: 400 validation_failed", async () => {
     const s = await prepared(await skillPlugin("old-field"));
     const res = await confirm(admin, s.stagingId, {
-      reviewHash: s.review.reviewHash,
+      ...importReviewConfirmation(s.review),
       deployExtension: false,
     });
     expect(res.statusCode, res.body).toBe(400);
@@ -1092,7 +1095,7 @@ describe("npm source", () => {
     });
     expect(s.review.provenanceWarning).toBeUndefined();
     const c = await confirm(admin, s.stagingId, {
-      reviewHash: s.review.reviewHash,
+      ...importReviewConfirmation(s.review),
     });
     expect(c.statusCode, c.body).toBe(201);
     const v = await db
@@ -1165,7 +1168,7 @@ describe("staging cleanup (maintenance job app-staging-cleanup)", () => {
       .set({ expires_at: sql<Date>`now() - interval '1 minute'` as unknown as Date })
       .execute();
     const res = await confirm(admin, s.stagingId, {
-      reviewHash: s.review.reviewHash,
+      ...importReviewConfirmation(s.review),
     });
     expect(res.statusCode).toBe(404);
     expect(res.json().error.code).toBe("plugin.staging_not_found");

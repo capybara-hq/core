@@ -140,9 +140,8 @@ What ships today; the enforcing cutover (plan task 1.5a) is not current behaviou
   carries the approved grant's authority and records `extension.full_access_continued`.
   `pin_only` evidence gets the same review and never continues.
 - **Acknowledgement.** A review grant that confers full access needs one explicit acknowledgement
-  per realm bound to the review hash (`fullAccessAcknowledgement`). A wrong one is refused (409
-  `plugin.full_access_ack_invalid`); a missing one records no grant while the legacy approval
-  still completes (shadow mode).
+  per realm bound to the review hash (`fullAccessAcknowledgement`). A missing or invalid
+  acknowledgement refuses the confirmation (409 `plugin.full_access_ack_invalid`).
 - **Where grants come from:** the catalog import and import-and-update confirms and `POST
   /api/v1/admin/extension-permissions/:name/approve` (a super admin; the grant and the legacy
   snapshot in one transaction), `capybara extensions approve <name> --review-hash <hash>

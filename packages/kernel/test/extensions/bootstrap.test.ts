@@ -1862,8 +1862,8 @@ describe("config-declared names and the lock", () => {
           await new Promise((r) => setTimeout(r, 6_000));
           return k.app.get(PluginImport).prepare(...a);
         },
-        confirm: (...a: Parameters<PluginImport["confirm"]>) =>
-          k.app.get(PluginImport).confirm(...a),
+        confirmBootstrap: (...a: Parameters<PluginImport["confirmBootstrap"]>) =>
+          k.app.get(PluginImport).confirmBootstrap(...a),
         prepareGit: (...a: Parameters<PluginImport["prepareGit"]>) =>
           k.app.get(PluginImport).prepareGit(...a),
       };
@@ -1902,8 +1902,8 @@ describe("config-declared names and the lock", () => {
           await new Promise((r) => setTimeout(r, 1_500));
           return k.app.get(PluginImport).prepare(...a);
         },
-        confirm: (...a: Parameters<PluginImport["confirm"]>) =>
-          k.app.get(PluginImport).confirm(...a),
+        confirmBootstrap: (...a: Parameters<PluginImport["confirmBootstrap"]>) =>
+          k.app.get(PluginImport).confirmBootstrap(...a),
         prepareGit: (...a: Parameters<PluginImport["prepareGit"]>) =>
           k.app.get(PluginImport).prepareGit(...a),
       };

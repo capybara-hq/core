@@ -36,6 +36,7 @@ import type { KernelOverride } from "../../src/overrides.js";
 import { packagePath } from "../../src/packages/tgz.js";
 import { SkillsService } from "../../src/skills/skills.service.js";
 import { StorageService } from "../../src/storage/storage.service.js";
+import { importReviewConfirmation } from "../helpers/catalog-review.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -331,7 +332,7 @@ export async function importPlugin(env: OrgEnv, bytes: Uint8Array): Promise<stri
   const c = await env.root({
     method: "POST",
     url: `/api/v1/admin/catalog/imports/${r.json().stagingId}/confirm`,
-    payload: { reviewHash: r.json().review.reviewHash },
+    payload: importReviewConfirmation(r.json().review),
   });
   expect(c.statusCode, c.body).toBe(201);
   const done = c.json() as { item: { id: string }; deploy?: unknown };

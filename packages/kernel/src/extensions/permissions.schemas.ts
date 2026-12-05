@@ -72,9 +72,8 @@ export const FullAccessAcknowledgementBody = z
  * `POST …/:name/approve`: confirms the review `GET …/:name/review` returned for `revision`. The
  * install must still run that revision and the review must still hash to `reviewHash` (else 409
  * `extension.permission_review_stale`). A review that confers full access records its revision
- * grant only with `fullAccessAcknowledgement` naming exactly its realms: a wrong one is refused
- * (409 `plugin.full_access_ack_invalid`), a missing one returns 200 with the grant `skipped`
- * (shadow mode; refused from plan task 1.5a). The legacy approval is written either way until 1.5a.
+ * grant only with `fullAccessAcknowledgement` naming exactly its realms. A missing or invalid
+ * acknowledgement is refused (409 `plugin.full_access_ack_invalid`).
  */
 export const PermissionApproveBody = z
   .object({

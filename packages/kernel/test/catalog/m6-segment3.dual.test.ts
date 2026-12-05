@@ -25,6 +25,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { enabledExtensionsQuery, isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { approveConfiguredFixture } from "../helpers/approve-configured-fixture.js";
+import { importReviewConfirmation } from "../helpers/catalog-review.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -414,7 +415,7 @@ describe("M6 第三段双副本验收（平台目录）", () => {
   /** Confirms a staged import (prepare response) on replica `i`; returns the confirm body. */
   const confirmImport = (i: 0 | 1, staged: Json) =>
     ok("root", i, "POST", `/api/v1/admin/catalog/imports/${staged.stagingId as string}/confirm`, {
-      reviewHash: (staged.review as { reviewHash: string }).reviewHash,
+      ...importReviewConfirmation(staged.review as { reviewHash: string }),
     });
 
   let orgId = "";

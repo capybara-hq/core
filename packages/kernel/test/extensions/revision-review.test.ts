@@ -256,11 +256,14 @@ describe("checkAcknowledgement (1.3d)", () => {
     }
   };
 
-  it("accepts the exact realms for the review's hash, and an absent one until 1.5a", () => {
+  it("accepts the exact realms for the review's hash", () => {
     expect(code(() => checkAcknowledgement(r, { reviewHash: r.hash, realms: ["server"] }))).toBe(
       "ok",
     );
-    expect(code(() => checkAcknowledgement(r, undefined))).toBe("ok");
+  });
+
+  it("refuses an absent acknowledgement when the review needs full access", () => {
+    expect(code(() => checkAcknowledgement(r, undefined))).toBe("plugin.full_access_ack_invalid");
   });
 
   it.each([

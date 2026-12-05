@@ -48,6 +48,7 @@ import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interva
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { KERNEL_VERSION } from "../../src/version.js";
+import { importReviewConfirmation } from "../helpers/catalog-review.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
 import { legacyTgz, pluginTgz } from "../helpers/plugin-packages.js";
@@ -266,7 +267,7 @@ async function importAndConfirm(id: string, name: string, version?: string) {
   const c = await admin({
     method: "POST",
     url: `/api/v1/admin/catalog/imports/${res.json().stagingId}/confirm`,
-    payload: { reviewHash: res.json().review.reviewHash },
+    payload: importReviewConfirmation(res.json().review),
   });
   expect(c.statusCode, c.body).toBe(201);
   return { prepared: res.json(), confirmed: c.json() };
@@ -714,7 +715,7 @@ describe("从清单引入", () => {
         admin({
           method: "POST",
           url: `/api/v1/admin/catalog/imports/${prepared.json().stagingId}/confirm`,
-          payload: { reviewHash: prepared.json().review.reviewHash },
+          payload: importReviewConfirmation(prepared.json().review),
         });
       expect((await setMode("require")).statusCode).toBe(200);
       const refused = await confirm();
@@ -807,7 +808,7 @@ describe("从清单引入", () => {
     await asPlatform("stage an older catalog version without publisher evidence", async () => {
       const staging = await pluginImport.prepareNpm(actor.id, { package: pkg, version: "2.0.0" });
       await pluginImport.confirm(actor.id, staging.stagingId, {
-        reviewHash: staging.review.reviewHash,
+        ...importReviewConfirmation(staging.review),
         deploy: false,
       });
     });

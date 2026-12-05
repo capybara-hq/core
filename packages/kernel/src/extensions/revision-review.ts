@@ -233,31 +233,38 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
   };
 }
 
-/**
- * Checks a full-access acknowledgement sent with a confirm against the prepared review (1.3d).
- * Absent is allowed until plan task 1.5a (the grant is skipped); present, it must name the
- * review's hash and exactly the realms the review needs acknowledged, else 409
- * `plugin.full_access_ack_invalid`.
- */
+function acknowledgementInvalid(why: string): ApiError {
+  return new ApiError(
+    "plugin.full_access_ack_invalid",
+    `The full-access acknowledgement does not match this review: ${why}; review it again and acknowledge each realm`,
+    [{ reason: why }],
+  );
+}
+
+function requireAcknowledgedRealms(
+  needed: readonly ExecutionRealm[],
+  given: readonly ExecutionRealm[],
+): void {
+  const missing = needed.filter((realm) => !given.includes(realm));
+  if (missing.length > 0) {
+    throw acknowledgementInvalid(`full access for ${missing.join(", ")} is not acknowledged`);
+  }
+}
+
+/** Requires an acknowledgement bound to the prepared review and naming exactly its realms. */
 export function checkAcknowledgement(
   review: RevisionReview,
   ack: FullAccessAcknowledgement | undefined,
 ): void {
-  if (ack === undefined) return;
-  const invalid = (why: string) =>
-    new ApiError(
-      "plugin.full_access_ack_invalid",
-      `The full-access acknowledgement does not match this review: ${why}; review it again and acknowledge each realm`,
-      [{ reason: why }],
-    );
-  if (ack.reviewHash !== review.hash) throw invalid("it was given for another review");
-  const given = [...new Set(ack.realms)].sort();
-  const needed = review.acknowledge;
-  const missing = needed.filter((realm) => !given.includes(realm));
-  const extra = given.filter((realm) => !needed.includes(realm));
-  if (missing.length > 0)
-    throw invalid(`full access for ${missing.join(", ")} is not acknowledged`);
-  if (extra.length > 0) throw invalid(`${extra.join(", ")} needs no full-access acknowledgement`);
+  if (ack !== undefined && ack.reviewHash !== review.hash) {
+    throw acknowledgementInvalid("it was given for another review");
+  }
+  const given = [...new Set(ack?.realms ?? [])].sort();
+  requireAcknowledgedRealms(review.acknowledge, given);
+  const extra = given.filter((realm) => !review.acknowledge.includes(realm));
+  if (extra.length > 0) {
+    throw acknowledgementInvalid(`${extra.join(", ")} needs no full-access acknowledgement`);
+  }
 }
 
 /** Prepare and confirm of revision reviews, and the grant a confirmation records. */
@@ -304,8 +311,8 @@ export class RevisionReviews {
   /**
    * At confirm, in the confirm's transaction (under the extension's install lock): rechecks the
    * prepared review against the current previous grant and host, then records the grant for the
-   * chosen scope. Returns `stale` when the review no longer holds; never throws for a grant that
-   * cannot be recorded in shadow mode (the outcome says why).
+   * chosen scope. Returns `stale` when the review no longer holds. Missing acknowledgement
+   * rejects the entire confirmation.
    */
   @Transactional({ propagation: "mandatory" })
   async confirm(input: {
@@ -341,9 +348,11 @@ export class RevisionReviews {
     if (again.hash !== prepared.hash) return "stale";
     const chosen = buildRevisionReview({ ...base, approvalScope: input.approvalScope });
     // A kept grant the person saw must still be there: revoked since prepare, the review is stale
-    // (checked at the prepared scope: a scope widened at confirm is a review its acknowledgement
-    // does not cover, skipped below, not a stale review)
+    // (checked at the prepared scope, before checking acknowledgement for the final scope).
     if (prepared.consent.kind === "granted" && again.consent.kind !== "granted") return "stale";
+    checkAcknowledgement(prepared, input.ack);
+    // A scope chosen at confirm can turn a kept grant or continuation into a fresh review.
+    requireAcknowledgedRealms(chosen.acknowledge, input.ack?.realms ?? []);
     if (chosen.consent.kind === "granted") {
       return { status: "kept", generation: chosen.consent.generation };
     }
@@ -356,21 +365,6 @@ export class RevisionReviews {
     const decision = executionDecision({ ...revisionExecutionInput(input.pkg, input.set), host });
     const { rows } = grantPurposeRows(input.set, decision);
     const continuing = chosen.consent.kind === "continuity" && previous !== undefined;
-    // The acknowledgement binds the prepared hash; the scope chosen after it does not widen what
-    // full access reaches (org scope cannot confine it)
-    // A review grant needs every realm it confers acknowledged. The acknowledgement was checked
-    // against the prepared review; the scope chosen at confirm can still turn a continuation into
-    // a review (a wider scope), whose realms it then does not cover: no grant until 1.5a
-    if (!continuing) {
-      const acknowledged = new Set(input.ack?.realms ?? []);
-      const missing = chosen.acknowledge.filter((realm) => !acknowledged.has(realm));
-      if (missing.length > 0) {
-        return {
-          status: "skipped",
-          reason: `waits for an acknowledged review: full access for ${missing.join(", ")}`,
-        };
-      }
-    }
     let grant: RevisionGrant;
     try {
       grant = await this.grants.record({

@@ -8,6 +8,7 @@ import { CatalogItemPathParams } from "../../catalog/org-catalog.schemas.js";
 import { OrgCatalogService } from "../../catalog/org-catalog.service.js";
 import { PluginInstaller, uninstallPreviewHash } from "../../catalog/plugin-install.js";
 import { PlatformPluginUpdater } from "../../catalog/plugin-upgrade.js";
+import { ApiError } from "../../errors.js";
 import { OrgExtensionConfigs, type OrgExtensionView } from "../../extensions/org-config.js";
 import { ExtensionAvailability } from "../../extensions/unavailable.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
@@ -476,12 +477,24 @@ export class PluginsOperations implements OnModuleInit {
         },
         run: async (input, ctx) => {
           await assertNotOtherOrgs(this.kdb.db, input.itemId, ctx.orgId);
-          return this.updater.update(
-            ctx.actorAccountId,
-            input.itemId,
-            { version: input.version, diffHash: input.diffHash },
-            { auditDetail: viaAgent("plugins.update", ctx) },
-          );
+          try {
+            return await this.updater.update(
+              ctx.actorAccountId,
+              input.itemId,
+              { version: input.version, diffHash: input.diffHash },
+              { auditDetail: viaAgent("plugins.update", ctx) },
+            );
+          } catch (error) {
+            if (!(error instanceof ApiError) || error.code !== "plugin.full_access_ack_invalid") {
+              throw error;
+            }
+            return {
+              updated: false,
+              permissionReviewPending: true,
+              reason: error.code,
+              next: "Open the plugin's Versions tab and confirm the update in the admin console.",
+            };
+          }
         },
         // An extension revision that needs approval (the legacy snapshot, or a permission review
         // under the grant model) waits for the person: the extension's page leads to its
@@ -490,6 +503,7 @@ export class PluginsOperations implements OnModuleInit {
           const r = result as {
             extension?: { needsApproval?: boolean } | null;
             permissionReviewPending?: boolean;
+            updated?: boolean;
           } | null;
           return r?.extension?.needsApproval === true || r?.permissionReviewPending === true
             ? {
@@ -500,7 +514,7 @@ export class PluginsOperations implements OnModuleInit {
                 },
                 target: {
                   type: "link",
-                  url: `/admin/plugins/${encodeURIComponent(input.itemId)}?tab=extension`,
+                  url: `/admin/plugins/${encodeURIComponent(input.itemId)}?tab=${r.updated === false ? "versions" : "extension"}`,
                 },
               }
             : null;

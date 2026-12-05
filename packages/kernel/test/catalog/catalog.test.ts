@@ -24,6 +24,7 @@ import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { StorageService } from "../../src/storage/storage.service.js";
+import { importReviewConfirmation } from "../helpers/catalog-review.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -155,18 +156,18 @@ const prepareFile = (req: Req, bytes: Uint8Array) =>
   });
 const prepareNpm = (req: Req, body: Record<string, unknown>) =>
   req({ method: "POST", url: "/api/v1/admin/catalog/import/npm", payload: body });
-const confirm = (req: Req, stagingId: string, reviewHash: string) =>
+const confirm = (req: Req, stagingId: string, review: { reviewHash: string }) =>
   req({
     method: "POST",
     url: `/api/v1/admin/catalog/imports/${stagingId}/confirm`,
-    payload: { reviewHash },
+    payload: importReviewConfirmation(review),
   });
 
 /** prepare (file or npm response) -> confirm; returns the item. */
 async function confirmed(prepared: Awaited<ReturnType<Req>>) {
   expect(prepared.statusCode, prepared.body).toBe(200);
   const s = prepared.json();
-  const res = await confirm(admin, s.stagingId, s.review.reviewHash);
+  const res = await confirm(admin, s.stagingId, s.review);
   expect(res.statusCode, res.body).toBe(201);
   return res.json().item;
 }
@@ -253,7 +254,7 @@ describe("items", () => {
     const [pa, pb] = await Promise.all([prepareFile(admin, a), prepareFile(admin, b)]);
     expect([pa.statusCode, pb.statusCode]).toEqual([200, 200]);
     const res = await Promise.all(
-      [pa, pb].map((p) => confirm(admin, p.json().stagingId, p.json().review.reviewHash)),
+      [pa, pb].map((p) => confirm(admin, p.json().stagingId, p.json().review)),
     );
     expect(res.map((r) => r.statusCode).sort()).toEqual([201, 409]);
     expect(res.find((r) => r.statusCode === 409)?.json().error.code).toBe("catalog.version_exists");

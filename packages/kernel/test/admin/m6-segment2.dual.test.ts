@@ -204,6 +204,7 @@ describe("M6 第二段双副本验收（管理后台与免重启插件生命周�
         const src = await readFile(srcPath, "utf8");
         const next = src
           .replace('version: "0.1.0"', 'version: "0.2.0"')
+          .replace('covers: ["items"]', 'covers: ["items", "item_tags"]')
           .replace("`List updated (", `\`${V2_MARK} (`);
         expect(next).toContain(V2_MARK);
         expect(next).toContain('version: "0.2.0"');

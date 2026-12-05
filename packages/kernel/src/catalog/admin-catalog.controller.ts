@@ -258,7 +258,8 @@ export class AdminCatalogController {
    * by sha256). An unknown field (the removed `deployExtension`) -> 400 `validation_failed`. A foreseeable failure (a downgrade to a version with
    * unrun migrations) is a 409 `extension.downgrade_unsupported` before anything is written.
    * Staging missing or expired -> 404 `plugin.staging_not_found`; `reviewHash` differs or the
-   * extension on the deployment changed -> 409 `plugin.review_stale`. The removed `pinnedSuggestions`
+   * extension on the deployment changed -> 409 `plugin.review_stale`. Missing required or invalid
+   * full-access acknowledgement -> 409 `plugin.full_access_ack_invalid`. The removed `pinnedSuggestions`
    * is an unknown field (400 `validation_failed`).
    */
   @Post("imports/:stagingId/confirm")
@@ -301,7 +302,8 @@ export class AdminCatalogController {
    * Imports the staged version and updates the platform plugin to it, confirmed with the import
    * review's `reviewHash` and the update preview's `diffHash` (201 `{ item, update }`). Stale review
    * -> 409 `plugin.review_stale`, stale preview -> 409 `plugin.upgrade_stale`, another update
-   * running -> 409 `plugin.install_in_progress`: nothing written. The update failing after the
+   * running -> 409 `plugin.install_in_progress`, missing required or invalid full-access
+   * acknowledgement -> 409 `plugin.full_access_ack_invalid`: nothing written. If the update fails after the
    * import -> 409 `plugin.imported_not_updated` (the version stays in the catalog, the platform on
    * its version, the extension's approval put back; details name the cause).
    */
@@ -573,7 +575,8 @@ export class AdminCatalogController {
    * Audits `plugin.platform_updated`. The preview and update require an applied org version.
    * With `fullAccessAcknowledgement` (the preview's `extension.review`: its `hash` and exactly its
    * `acknowledge`) the update also approves the target revision in its transaction (result
-   * `grant`); a wrong one -> 409 `plugin.full_access_ack_invalid` before anything is written.
+   * `grant`). A missing required or invalid acknowledgement returns 409
+   * `plugin.full_access_ack_invalid` before anything is written.
    */
   @Put("items/:id/update")
   update(
