@@ -24,12 +24,12 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { enabledExtensionsQuery, isExtensionEnabled } from "../../src/extensions/enabled.js";
+import { approveConfiguredFixture } from "../helpers/approve-configured-fixture.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { bootstrapFixture, packFake } from "../helpers/plugin-packages.js";
-import { revisionApprovalBody } from "../helpers/revision-approval.js";
 import { enableExtensions, eventsOf, PW, waitFor, waitForTerminal } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
 import { bundlePlugin, mcpTemplate, SVG_ICON, skillPlugin, templatePlugin } from "./packages.js";
@@ -231,11 +231,6 @@ describe("M6 第三段双副本验收（平台目录）", () => {
   const errCode = (r: { json: Json }) => (r.json.error as { code?: string } | undefined)?.code;
   const view = async (name: string, i: 0 | 1 = 0) =>
     (await ok("root", i, "GET", `/api/v1/admin/extensions/${name}`)) as unknown as PluginView;
-  const approve = async (i: 0 | 1, name: string) => {
-    const url = `/api/v1/admin/extension-permissions/${name}`;
-    const review = await ok("root", i, "GET", `${url}/review`);
-    await ok("root", i, "POST", `${url}/approve`, revisionApprovalBody(review));
-  };
   const replicaIndex = (replicaId: string): 0 | 1 | undefined => {
     const pid = Number(/-(\d+)-[0-9a-f]{6}$/.exec(replicaId)?.[1]);
     return pid === h.replicas[0].pid ? 0 : pid === h.replicas[1].pid ? 1 : undefined;
@@ -475,8 +470,8 @@ describe("M6 第三段双副本验收（平台目录）", () => {
 
   it("1. 导入：npm 模板、文件技能、官方清单插件、B 刷新企业清单；integrity 篡改被拒且什么都没写", async () => {
     // 配置声明的插件待批准（autoApprove 关闭），先批准
-    await approve(0, "model-fake");
-    await approve(1, "fake-connector");
+    await approveConfiguredFixture(db, h.redisUrl, MODEL_FAKE);
+    await approveConfiguredFixture(db, h.redisUrl, CONNECTOR);
     await waitFor(() => loadedOnBoth("model-fake"), 30_000, "model-fake on both", 100);
     await waitFor(() => loadedOnBoth("fake-connector"), 30_000, "fake-connector on both", 100);
 

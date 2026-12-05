@@ -14,12 +14,9 @@ import {
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { PLUGINS_CHANGED_TOPIC } from "../../src/extensions/admin-view.js";
-import { writeSnapshot } from "../../src/extensions/approvals.js";
-import { ExtensionHost } from "../../src/extensions/host.js";
+import { approveConfiguredFixture } from "../helpers/approve-configured-fixture.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -198,13 +195,7 @@ describe("插件生命周期双副本验收", () => {
     // Startup-config extensions are approved by the operator and both replicas converge.
     const mf = (await ok(0, "GET", "/api/v1/admin/extensions/model-fake")) as unknown as View;
     expect(mf.status).toBe("pending_approval");
-    const [declared] = await ExtensionHost.inspect([MODEL_FAKE], {
-      [KERNEL_FIXTURE_TRUST]: true,
-    });
-    if (!declared) throw new Error("The model-fake startup declaration is missing");
-    const { name, version } = declared.manifest;
-    await writeSnapshot(db, name, version, declared.permissions, { source: "cli" });
-    await redis.publish(`cap:kernel:${PLUGINS_CHANGED_TOPIC}`, JSON.stringify({ plugin: name }));
+    await approveConfiguredFixture(db, h.redisUrl, MODEL_FAKE);
     await waitFor(
       async () => {
         const v = (await ok(1, "GET", "/api/v1/admin/extensions/model-fake")) as unknown as View;

@@ -21,6 +21,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { PLUGIN_UNLOADED_TOOL_ERROR } from "../../src/extensions/inflight.js";
 import { fakeSandboxMeta } from "../fixtures/plugins/device-fake/index.js";
+import { approveConfiguredFixture } from "../helpers/approve-configured-fixture.js";
 import { anonymousGuestsFor } from "../helpers/channels.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -324,7 +325,7 @@ describe("M6 第二段双副本验收（管理后台与免重启插件生命周�
       required: true,
       status: "pending_config",
     });
-    await approve(1, "model-fake");
+    await approveConfiguredFixture(db, h.redisUrl, MODEL_FAKE);
 
     const sb = (await ok(0, "POST", "/api/v1/admin/extensions/packages/file", sandboxPkg)) as {
       sha256: string;
@@ -576,7 +577,7 @@ describe("M6 第二段双副本验收（管理后台与免重启插件生命周�
         : undefined;
     };
     expect(await state(0)).toBe(503);
-    await approve(0, "deploycfg");
+    await approveConfiguredFixture(db, h.redisUrl, DEPLOYCFG);
     const [a0, b0] = await waitFor(
       () => both((s) => s.config.region === "eu"),
       30_000,
