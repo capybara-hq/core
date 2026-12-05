@@ -483,11 +483,15 @@ export class PluginsOperations implements OnModuleInit {
             { auditDetail: viaAgent("plugins.update", ctx) },
           );
         },
-        // An extension revision that needs approval waits for the person: the plugin's Extension
-        // tab leads to its confirm page
-        handoff: (input, result) =>
-          (result as { extension?: { needsApproval?: boolean } | null } | null)?.extension
-            ?.needsApproval
+        // An extension revision that needs approval (the legacy snapshot, or a permission review
+        // under the grant model) waits for the person: the plugin's Extension tab leads to its
+        // confirm page
+        handoff: (input, result) => {
+          const r = result as {
+            extension?: { needsApproval?: boolean } | null;
+            permissionReviewPending?: boolean;
+          } | null;
+          return r?.extension?.needsApproval === true || r?.permissionReviewPending === true
             ? {
                 kind: "handoff",
                 title: {
@@ -499,7 +503,8 @@ export class PluginsOperations implements OnModuleInit {
                   url: `/admin/plugins/${encodeURIComponent(input.itemId)}?tab=extension`,
                 },
               }
-            : null,
+            : null;
+        },
       }),
     ]);
   }

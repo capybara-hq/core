@@ -14,6 +14,7 @@ import { ExtensionBlobs } from "../extensions/blobs.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../extensions/package.js";
 import type { PermissionSet } from "../extensions/permission-set.js";
 import { blockingKeys, diffPermissions } from "../extensions/permission-set.js";
+import type { PackageWarning } from "../extensions/permission-view.js";
 import type { PermissionApproveResult } from "../extensions/permissions.schemas.js";
 import { ExtensionPermissions, type PreparedApproval } from "../extensions/permissions.service.js";
 import { PluginGuides, type TemplateGuideChange } from "../extensions/plugin-guides.js";
@@ -96,6 +97,7 @@ import { isUsable } from "./ownership.js";
 import { PlanStale, PlatformComponents, type PreparedSync } from "./platform-components.js";
 import { catalogSkillNames, PluginInstaller } from "./plugin-install.js";
 import { assertDeclarativeUpload } from "./plugin-package.js";
+import { officialPublisherIdentity, type PublisherEvidence } from "./provenance.js";
 import { OFFICIAL_MARKETPLACE_ID, officialPublisherProofMode } from "./publisher-policy.js";
 import type { PluginScope } from "./scope.js";
 import { PluginScopeSync } from "./scope-sync.js";
@@ -177,7 +179,13 @@ export interface PlatformUpdateConnectorOrg {
 }
 
 /** The permission review of an update's target revision, as its preview shows it. */
-export type TargetReview = Pick<RevisionReview, "hash" | "acknowledge" | "consent" | "blocked">;
+export type TargetReview = Pick<
+  RevisionReview,
+  "hash" | "acknowledge" | "consent" | "blocked" | "display"
+> & {
+  /** The target package's risky migration statements, read before acknowledging. */
+  warnings: PackageWarning[];
+};
 
 /** `POST /api/v1/admin/catalog/items/:id/update/preview`. */
 export interface PlatformUpdatePreview {
@@ -253,6 +261,11 @@ export interface PlatformUpdateResult {
    * first) or `extension.single_provider_required` (a required plugin holds it: no replacing).
    */
   extensionLeftDisabled?: SingleProviderNote;
+  /**
+   * The moved extension revision still waits for a person's permission review (no grant recorded
+   * by this update, and its review is not a continuation): the confirm page is where it goes next.
+   */
+  permissionReviewPending?: true;
   /**
    * What the update did with the target revision's grant when it was sent a full-access
    * acknowledgement (#1512): approved in the update's transaction, as the confirm page would.
@@ -491,11 +504,25 @@ export class PlatformPluginUpdater {
 
   /** The update preview (see the class comment); writes nothing. */
   async preview(itemId: string, version: string): Promise<PlatformUpdatePreview> {
-    const preview = await this.previewWithoutReview(itemId, version);
-    const review = await this.targetReview(itemId, preview.name, preview.extension);
+    const d = await this.diff(itemId, version);
+    const preview = await this.withGuideChanges(d);
+    const review = await this.targetReview(itemId, d, await this.expectedPublisher(d.to));
     return review === undefined
       ? preview
       : { ...preview, extension: preview.extension && { ...preview.extension, review } };
+  }
+
+  /**
+   * The publisher evidence an update to `to` records: verified when it is an official marketplace
+   * revision the update must prove (the proof is written in its transaction, so the stored row
+   * does not carry it yet); otherwise what the stored row says (undefined).
+   */
+  private async expectedPublisher(to: VersionRow): Promise<PublisherEvidence | undefined> {
+    if (to.source !== "marketplace" || !to.source_ref?.startsWith(`${OFFICIAL_MARKETPLACE_ID}:`)) {
+      return undefined;
+    }
+    if ((await officialPublisherProofMode(this.db)) === "pin-only") return undefined;
+    return { evidence: "verified", identity: officialPublisherIdentity() };
   }
 
   /**
@@ -505,45 +532,32 @@ export class PlatformPluginUpdater {
    */
   private async targetReview(
     itemId: string,
-    name: string,
-    ext: PlatformUpdatePreview["extension"],
+    d: UpdateDiff,
+    publisher: PublisherEvidence | undefined,
   ): Promise<TargetReview | undefined> {
-    const sha256 = ext?.to != null ? await this.targetSha(itemId, ext.to) : null;
-    if (!ext?.to || sha256 === null) return undefined;
+    // the package the diff installs (never looked up by version: a `+git.<sha12>` re-import shares
+    // its manifest version with the original)
+    const ext = d.extension;
+    if (!ext?.to || !ext.sha256) return undefined;
     try {
-      const r = await this.permissions.reviewTarget(name, {
-        version: ext.to,
-        sha256,
-        catalogItemId: itemId,
-      });
+      const r = await this.permissions.reviewTarget(
+        d.name,
+        { version: ext.to, sha256: ext.sha256, catalogItemId: itemId },
+        { publisher },
+      );
       return {
         hash: r.hash,
         acknowledge: r.acknowledge,
         consent: r.consent,
         ...(r.blocked !== undefined && { blocked: r.blocked }),
+        warnings: r.warnings,
+        // what the person reads before acknowledging: the same display the confirm page shows
+        display: r.display,
       };
     } catch (e) {
       if (e instanceof ApiError) return undefined;
       throw e;
     }
-  }
-
-  /** The extension package of an item version, by the version's (extension) version. */
-  private async targetSha(itemId: string, version: string): Promise<string | null> {
-    const row = await this.db
-      .selectFrom("catalog_item_versions")
-      .select("extension_sha256")
-      .where("item_id", "=", itemId)
-      .where("version", "=", version)
-      .executeTakeFirst();
-    return row?.extension_sha256 ?? null;
-  }
-
-  private async previewWithoutReview(
-    itemId: string,
-    version: string,
-  ): Promise<PlatformUpdatePreview> {
-    return this.withGuideChanges(await this.diff(itemId, version));
   }
 
   /**
@@ -811,17 +825,29 @@ export class PlatformPluginUpdater {
         : undefined;
     const ext = checked.extension;
     const ack = input.fullAccessAcknowledgement;
+    // the evidence the update records: the proof it just verified is written in its transaction
+    const publisher: PublisherEvidence | undefined =
+      publisherProof !== undefined
+        ? { evidence: "verified", identity: officialPublisherIdentity() }
+        : undefined;
     // A full-access acknowledgement is checked against the target revision's review before
     // anything is written (#1512); only a person's update approves in the flow
     if (ack !== undefined) {
       if (actor === null || owner !== undefined || !ext || ext.sha256 === null || ext.to === null) {
         throw ackInvalid("this update installs no extension revision to acknowledge");
       }
-      const review = await this.permissions.reviewTarget(checked.name, {
-        version: ext.to,
-        sha256: ext.sha256,
-        catalogItemId: itemId,
-      });
+      const review = await this.permissions.reviewTarget(
+        checked.name,
+        { version: ext.to, sha256: ext.sha256, catalogItemId: itemId },
+        { publisher },
+      );
+      if (review.blocked !== undefined) {
+        throw new ApiError(
+          "extension.permission_review_blocked",
+          `The permission review of extension ${checked.name} cannot be approved: ${review.blocked}`,
+          [{ reason: review.blocked }],
+        );
+      }
       checkAcknowledgement(review, ack);
     }
     const prepared = await this.platform.prepareSync(itemId, input.version);
@@ -834,6 +860,8 @@ export class PlatformPluginUpdater {
     let leftDisabled: SingleProviderNote | undefined;
     /** A removal: the extension was enabled before it (put back enabled on failure). */
     let removedEnabled = false;
+    let result: PlatformUpdateResult;
+    let granted = false;
     try {
       if (ext?.sha256 === null) {
         // The target drops the extension (P3-12'): disabled (drained), then uninstalled
@@ -873,7 +901,7 @@ export class PlatformPluginUpdater {
       // transaction: it reads the stored package); written at the end of the update's transaction
       const approval =
         ack !== undefined && actor !== null && ext?.sha256
-          ? await this.permissions.prepareApproval(checked.name, ext.sha256, ack)
+          ? await this.permissions.prepareApproval(checked.name, ext.sha256, ack, { publisher })
           : undefined;
       step = "components";
       const { diff, grant } = await this.commit(
@@ -891,8 +919,8 @@ export class PlatformPluginUpdater {
         prepared,
         owner,
       );
-      if (grant !== undefined) await this.permissions.notifyApproved(checked.name);
-      return {
+      granted = grant !== undefined;
+      result = {
         itemId,
         version: diff.to.version,
         components: diff.components,
@@ -953,6 +981,17 @@ export class PlatformPluginUpdater {
         ],
       );
     }
+    // After the commit and outside the put-back's reach: hints and display reads only
+    if (granted) await this.permissions.notifyApproved(checked.name);
+    else if (actor !== null && owner === undefined && ext?.sha256 && ext.to !== null) {
+      // the moved revision still waits for a person's review: the Platform handoff says so
+      const pending = await this.permissions
+        .reviewTarget(checked.name, { version: ext.to, sha256: ext.sha256, catalogItemId: itemId })
+        .then((r) => r.consent.kind === "review")
+        .catch(() => false);
+      if (pending) result = { ...result, permissionReviewPending: true };
+    }
+    return result;
   }
 
   /** `plugin.platform_update_failed`, in a transaction of its own. */

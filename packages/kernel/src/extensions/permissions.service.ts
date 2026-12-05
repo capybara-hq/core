@@ -24,6 +24,7 @@ import {
   reviewPackageClient,
 } from "./package.js";
 import type { PermissionSet } from "./permission-set.js";
+import { migrationWarnings, type PackageWarning } from "./permission-view.js";
 import type {
   IsolationStatus,
   PermissionApproveResult,
@@ -80,6 +81,20 @@ const stale = (name: string) =>
     "extension.permission_review_stale",
     `The permission review of extension ${name} is out of date (its revision, the approved grant, the host isolation or the scope changed); review it again`,
   );
+
+/**
+ * A review blocked by missing purposes or unknown keys mints no grant: a person's approval of it
+ * (the confirm page, the catalog item update's acknowledgement) is refused rather than writing the
+ * legacy approval alone (409 `extension.permission_review_blocked`).
+ */
+function refuseBlocked(name: string, review: RevisionReview): void {
+  if (review.blocked === undefined) return;
+  throw new ApiError(
+    "extension.permission_review_blocked",
+    `The permission review of extension ${name} cannot be approved: ${review.blocked}`,
+    [{ reason: review.blocked }],
+  );
+}
 
 /** An approval prepared by `prepareApproval`, written by `approvePrepared`. */
 export interface PreparedApproval {
@@ -266,6 +281,7 @@ export class ExtensionPermissions {
     }
     const prepared = await this.prepare(installed, false);
     if (prepared.hash !== body.reviewHash) throw stale(name);
+    refuseBlocked(name, prepared);
     checkAcknowledgement(prepared, body.fullAccessAcknowledgement);
     const legacy = await this.admin.legacySubject(name);
     if (!legacy) {
@@ -337,8 +353,17 @@ export class ExtensionPermissions {
   async reviewTarget(
     name: string,
     target: { version: string; sha256: string; catalogItemId: string },
-  ): Promise<RevisionReview> {
-    return this.prepare(await this.revisionOf(name, target), false);
+    opts: { publisher?: PublisherEvidence | undefined } = {},
+  ): Promise<RevisionReview & { warnings: PackageWarning[] }> {
+    const revision = await this.revisionOf(name, target, opts.publisher);
+    const review = await this.prepare(revision, false);
+    // the target's risky migration statements, which the person reads before acknowledging (the
+    // confirm page shows the installed revision's the same way)
+    const warnings = migrationWarnings(
+      revision.pkg.migrationSql,
+      revision.pkg.section.manifest.name,
+    );
+    return { ...review, warnings };
   }
 
   /**
@@ -351,10 +376,12 @@ export class ExtensionPermissions {
     name: string,
     sha256: string,
     ack: FullAccessAcknowledgement,
+    opts: { publisher?: PublisherEvidence | undefined } = {},
   ): Promise<PreparedApproval> {
-    const installed = await this.installed(name);
+    const installed = await this.installed(name, opts.publisher);
     if (installed.sha256 !== sha256) throw stale(name);
     const prepared = await this.prepare(installed, false);
+    refuseBlocked(name, prepared);
     checkAcknowledgement(prepared, ack);
     const legacy = await this.admin.legacySubject(name);
     if (!legacy) {
@@ -522,7 +549,10 @@ export class ExtensionPermissions {
   }
 
   /** The install's current revision, read for a review (outside any transaction). */
-  private async installed(name: string): Promise<InstalledRevision> {
+  private async installed(
+    name: string,
+    publisher?: PublisherEvidence | undefined,
+  ): Promise<InstalledRevision> {
     const db = this.kdb.db;
     const row = await db
       .selectFrom("extension_installs as i")
@@ -549,7 +579,7 @@ export class ExtensionPermissions {
       pkg,
       set: permissionSetOfPackage(pkg),
       approvalScope: await this.itemScope(row.catalog_item_id),
-      publisher: await this.publisherOf(row.catalog_item_id, row.version, row.sha256),
+      publisher: publisher ?? (await this.publisherOf(row.catalog_item_id, row.sha256)),
     };
   }
 
@@ -561,6 +591,7 @@ export class ExtensionPermissions {
   private async revisionOf(
     name: string,
     target: { version: string; sha256: string; catalogItemId: string },
+    publisher?: PublisherEvidence | undefined,
   ): Promise<InstalledRevision> {
     const row = await this.kdb.db
       .selectFrom("extension_packages")
@@ -586,7 +617,7 @@ export class ExtensionPermissions {
       pkg,
       set: permissionSetOfPackage(pkg),
       approvalScope: await this.itemScope(target.catalogItemId),
-      publisher: await this.publisherOf(target.catalogItemId, target.version, target.sha256),
+      publisher: publisher ?? (await this.publisherOf(target.catalogItemId, target.sha256)),
     };
   }
 
@@ -613,25 +644,23 @@ export class ExtensionPermissions {
   }
 
   /**
-   * A revision's publisher evidence as the catalog recorded it for that item version: the official
+   * A revision's publisher evidence as the catalog recorded it for that package: the official
    * proof (the official identity), an official revision under the pin-only policy (`pin_only`,
    * #1368), else `none` (the review shows it; continuity needs a verified publisher). Read from the
    * version row itself, so a disabled install and a revision not installed yet read the same
    * evidence as an enabled install.
    */
-  private async publisherOf(
-    itemId: string | null,
-    version: string,
-    sha256: string,
-  ): Promise<PublisherEvidence> {
+  private async publisherOf(itemId: string | null, sha256: string): Promise<PublisherEvidence> {
     if (itemId === null) return { evidence: "none" };
+    // by the package, not the version: a re-import recorded as `<version>+git.<sha12>` installs
+    // under the package's own version
     const row = await this.kdb.db
       .selectFrom("catalog_items as c")
       .innerJoin("catalog_item_versions as v", "v.item_id", "c.id")
       .select(["c.marketplace_id", "v.source", "v.source_detail"])
       .where("c.id", "=", itemId)
-      .where("v.version", "=", version)
       .where("v.extension_sha256", "=", sha256)
+      .orderBy("v.imported_at", "desc")
       .executeTakeFirst();
     if (row?.marketplace_id !== OFFICIAL_MARKETPLACE_ID || row.source !== "marketplace") {
       return { evidence: "none" };
