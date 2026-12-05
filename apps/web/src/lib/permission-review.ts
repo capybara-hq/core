@@ -39,7 +39,7 @@ export interface PermissionReviewRow {
   family?: string | null;
   risk: ReviewRisk | null;
   reason: string | null;
-  change: "added" | "retained" | "purpose_changed" | "regranted" | "broadened";
+  change: "added" | "retained" | "purpose_changed" | "regranted" | "broadened" | "withdrawn";
 }
 
 export interface RevisionPermissionReview {
@@ -160,6 +160,7 @@ export function permissionUpgradeDiff(display: RevisionPermissionReview["display
         before.approvalScope.mode === "named" &&
         approvalScope.orgs.some((org) => !before.approvalScope.orgs.includes(org))),
     changed: display.rows.filter(({ change }) => change === "purpose_changed"),
+    withdrawn: display.rows.filter(({ change }) => change === "withdrawn"),
     removed: display.removed,
   };
 }
@@ -247,6 +248,9 @@ export function realmRows(
   for (const realm of REVIEW_REALMS) {
     const forcing = display.execution.realms[realm];
     const mode: RealmPlacement =
+      (rows.get(`execution.full-access:${realm}`)?.change === "withdrawn"
+        ? "unavailable"
+        : undefined) ??
       placement?.[realm] ??
       display.execution[realm] ??
       (forcing !== undefined ? "full-access" : "none");
@@ -308,7 +312,9 @@ export function permissionReviewModel(
   review: RevisionPermissionReview,
   placement?: ReviewPlacement,
 ): PermissionReviewModel {
-  const rows = review.display.rows.filter((row) => !row.key.startsWith(FULL_ACCESS_ROW));
+  const rows = review.display.rows.filter(
+    (row) => row.change !== "withdrawn" && !row.key.startsWith(FULL_ACCESS_ROW),
+  );
   const attention: RiskTier[] = [];
   const quiet: RiskTier[] = [];
   for (const risk of REVIEW_RISKS) {

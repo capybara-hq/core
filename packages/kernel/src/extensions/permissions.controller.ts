@@ -29,7 +29,7 @@ class PermissionRevokeBodyDto extends createZodDto(
   "ExtensionPermissionRevokeBody",
 ) {}
 
-import { refuseTokenAcknowledgement } from "./ack-token.js";
+import { refuseTokenGrantConfirmation } from "./ack-token.js";
 
 const actorOpts = (actor: ReturnType<typeof requireUser>) => {
   const tokenId = patTokenId(actor);
@@ -75,7 +75,7 @@ export class ExtensionPermissionsController {
     @ZBody(PermissionApproveBodyDto) body: z.infer<typeof PermissionApproveBody>,
   ): Promise<PermissionApproveResult> {
     const actor = requireUser(principal);
-    refuseTokenAcknowledgement(patTokenId(actor), body.fullAccessAcknowledgement);
+    refuseTokenGrantConfirmation(patTokenId(actor), body.fullAccessAcknowledgement);
     return this.permissions.approve(actor.account.id, name, body, actorOpts(actor));
   }
 

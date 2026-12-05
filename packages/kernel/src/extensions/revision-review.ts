@@ -7,6 +7,7 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { refuseTokenGrantConfirmation } from "./ack-token.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import {
@@ -31,6 +32,7 @@ import {
   continuityProblem,
   type ExecutionRealm,
   ExtensionRevisionGrants,
+  effectiveRealms,
   isLive,
   type NewRevisionGrant,
   type RevisionGrant,
@@ -56,11 +58,9 @@ import {
  * or replaced, the host's isolation, the evidence) makes the review stale. The grant binds the
  * display with the scope actually chosen.
  *
- * Shadow mode until plan task 1.5a: the grant is minted and the decisions computed while the
- * legacy snapshot keeps governing admission, so a confirmation that cannot mint a grant still
- * completes the import; the result says why. A full-access review grant needs one explicit
- * acknowledgement per affected realm bound to the review hash (1.3d): a missing one only skips the
- * grant until 1.5a, a wrong one (another hash, a missing or extra realm) refuses the confirm.
+ * A full-access review needs one explicit acknowledgement per affected realm bound to the review
+ * hash. An invalid acknowledgement or a blocked person-reviewed revision refuses confirmation.
+ * Widening the current revision's scope preserves its withdrawn keys and forcing reasons.
  */
 
 export interface RevisionReview {
@@ -212,6 +212,7 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
     publisher: input.publisher,
     evidenceDigest: input.evidenceDigest,
     previous: scopeWidened ? own : previous,
+    preserveWithdrawals: scopeWidened,
   });
   const blocked =
     display.missingPurposes.length > 0
@@ -229,7 +230,7 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
     consent,
     acknowledge:
       consent.kind === "review"
-        ? (Object.keys(decision.fullAccess) as ExecutionRealm[]).sort()
+        ? (Object.keys(display.execution.realms) as ExecutionRealm[]).sort()
         : [],
     ...(blocked !== undefined && { blocked }),
   };
@@ -378,6 +379,7 @@ export class RevisionReviews {
       }
     }
     if (chosen.blocked !== undefined) return { status: "skipped", reason: chosen.blocked };
+    refuseTokenGrantConfirmation(input.actorTokenId, input.ack);
     const decision = executionDecision({ ...revisionExecutionInput(input.pkg, input.set), host });
     const { rows } = grantPurposeRows(input.set, decision);
     const continuing = chosen.consent.kind === "continuity" && previous !== undefined;
@@ -394,7 +396,6 @@ export class RevisionReviews {
     };
     const replaced =
       input.replaceScope &&
-      input.actorTokenId === undefined &&
       own &&
       isLive(own.state) &&
       scopeWider(input.approvalScope, own.approvalScope)
@@ -403,7 +404,7 @@ export class RevisionReviews {
     let grant: RevisionGrant;
     try {
       grant = replaced
-        ? await this.grants.replaceApprovalScope(record, replaced)
+        ? await this.grants.replaceApprovalScope(record, replaced, input.actorTokenId)
         : await this.grants.record(record);
     } catch (err) {
       if (err instanceof RevisionGrantError) {
@@ -451,6 +452,7 @@ export class RevisionReviews {
         ...(replaced && {
           supersedesGeneration: replaced.generation,
           approvalScope: grant.approvalScope,
+          realms: effectiveRealms(grant),
         }),
       },
     });

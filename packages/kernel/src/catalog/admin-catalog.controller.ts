@@ -83,7 +83,10 @@ const ConfirmBody = z
   })
   .strict();
 
-import { refuseTokenAcknowledgement } from "../extensions/ack-token.js";
+import {
+  refuseTokenAcknowledgement,
+  refuseTokenGrantConfirmation,
+} from "../extensions/ack-token.js";
 
 const actorOpts = (actor: ReturnType<typeof requireUser>): ActorOpts => {
   const tokenId = patTokenId(actor);
@@ -280,7 +283,7 @@ export class AdminCatalogController {
     @ZBody(CatalogImportConfirmBody) body: z.infer<typeof ConfirmBody>,
   ): Promise<PluginConfirmResult> {
     const actor = requireUser(principal);
-    refuseTokenAcknowledgement(patTokenId(actor), body.fullAccessAcknowledgement);
+    refuseTokenGrantConfirmation(patTokenId(actor), body.fullAccessAcknowledgement);
     return this.scope.confirmImport(
       actor.account.id,
       stagingId,
@@ -325,7 +328,7 @@ export class AdminCatalogController {
     @ZBody(CatalogImportUpdateBodyDto) body: z.infer<typeof CatalogImportUpdateBody>,
   ): Promise<PlatformImportUpdateResult> {
     const actor = requireUser(principal);
-    refuseTokenAcknowledgement(patTokenId(actor), body.fullAccessAcknowledgement);
+    refuseTokenGrantConfirmation(patTokenId(actor), body.fullAccessAcknowledgement);
     return this.importUpdate.confirm(actor.account.id, stagingId, body, actorOpts(actor));
   }
 
@@ -537,11 +540,7 @@ export class AdminCatalogController {
     @ZBody(CatalogConfirmPermissionsBody) body: z.infer<typeof PermissionApproveBody>,
   ): Promise<CatalogItemView> {
     const actor = requireUser(principal);
-    const tokenId = patTokenId(actor);
-    refuseTokenAcknowledgement(tokenId, body.fullAccessAcknowledgement);
-    if (tokenId !== undefined) {
-      throw new ApiError("forbidden", "Confirm catalog extension permissions in the admin console");
-    }
+    refuseTokenGrantConfirmation(patTokenId(actor), body.fullAccessAcknowledgement);
     return this.scope.confirmPermissions(actor.account.id, id, body);
   }
 

@@ -128,7 +128,9 @@ export function effectiveKeys(
  * The full-access realms a live grant still covers, each with its remaining forcing keys: a realm
  * whose key was revoked or retired, or whose forcing keys were all retired, is gone.
  */
-export function effectiveRealms(grant: RevisionGrant): Partial<Record<ExecutionRealm, string[]>> {
+export function effectiveRealms(
+  grant: Pick<RevisionGrant, "keys" | "disabledKeys" | "retiredKeys" | "realms" | "retiredForcing">,
+): Partial<Record<ExecutionRealm, string[]>> {
   const keys = new Set(effectiveKeys(grant));
   const realms: Partial<Record<ExecutionRealm, string[]>> = {};
   for (const realm of EXECUTION_REALMS) {
@@ -399,14 +401,15 @@ export class ExtensionRevisionGrants {
   async replaceApprovalScope(
     input: NewRevisionGrant,
     expected: RevisionGrant,
+    actorTokenId?: string,
   ): Promise<RevisionGrant> {
-    const live = await this.requireLive(input.revision);
-    const previous = await this.withOrgs(live);
     const human = input.source === "review" && input.approvedBy !== null;
     const operator = input.source === "operator_cli" && input.approvedBy === null;
-    if (!human && !operator) {
+    if (actorTokenId !== undefined || (!human && !operator)) {
       throw new RevisionGrantError("invalid", "Replacing a live scope grant needs human consent");
     }
+    const live = await this.requireLive(input.revision);
+    const previous = await this.withOrgs(live);
     if (
       canonicalJson(previous.revision) !== canonicalJson(expected.revision) ||
       previous.generation !== expected.generation ||
@@ -807,6 +810,12 @@ export class ExtensionRevisionGrants {
     const row = await this.liveRow(revision, "update");
     if (row) return row;
     const newest = await this.get(revision);
+    // A row lock can wait out a scope replacement and reject the retired generation.
+    // Read again with a fresh statement snapshot to lock the live successor.
+    if (newest) {
+      const successor = await this.liveRow(revision, "update");
+      if (successor) return successor;
+    }
     throw newest
       ? new RevisionGrantError(
           "terminal",

@@ -181,6 +181,12 @@ function usePermissionReviewParts({
               {purpose(row)}
             </Text>
           ))}
+          {diff.withdrawn.length > 0 && <Text variant="h3">{t("withdrawn")}</Text>}
+          {diff.withdrawn.map((row) => (
+            <Text key={row.key} variant="prose">
+              {purpose(row)}
+            </Text>
+          ))}
           {diff.removed.length > 0 && <Text variant="h3">{t("removed")}</Text>}
           {diff.removed.map((key) => (
             <Text key={key} variant="small" pre>
@@ -191,6 +197,7 @@ function usePermissionReviewParts({
             !diff.publisherChanged &&
             !diff.scopeWidened &&
             diff.changed.length === 0 &&
+            diff.withdrawn.length === 0 &&
             diff.removed.length === 0 && (
               <Text variant="prose" tone="muted">
                 {t("unchanged")}

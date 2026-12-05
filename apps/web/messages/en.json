@@ -6486,6 +6486,7 @@
         "broadened": "New or broadened access",
         "publisherChanged": "The publisher or its verification changed.",
         "scopeWidened": "The plugin is now offered to a wider set of organizations ({scope}).",
+        "withdrawn": "Revoked (unchanged)",
         "purposeChanged": "Changed purposes",
         "removed": "Removed permissions",
         "unchanged": "The reviewed permissions, publisher and organization scope are unchanged.",

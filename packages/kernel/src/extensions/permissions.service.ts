@@ -14,6 +14,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { readDeploymentPrivateEndpointGaps } from "../net/private-endpoint-preflight.js";
 import { type PrivateEndpointReview, privateEndpointReview } from "../net/private-endpoints.js";
+import { refuseTokenGrantConfirmation } from "./ack-token.js";
 import { ExtensionAdmin, type LegacyApprovalSubject } from "./admin-view.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { IsolationStatusReader } from "./isolated/status.js";
@@ -265,6 +266,7 @@ export class ExtensionPermissions {
     },
     opts: { actorTokenId?: string } = {},
   ): Promise<PermissionApproveResult> {
+    refuseTokenGrantConfirmation(opts.actorTokenId, body.fullAccessAcknowledgement);
     const installed = await this.installed(name);
     if (
       installed.revision.version !== body.revision.version ||

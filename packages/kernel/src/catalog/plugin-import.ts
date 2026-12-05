@@ -20,6 +20,7 @@ import { checkClientFiles } from "../client/client-files.js";
 import { ConfiguredExtensionDbIdentity, type ExtensionDbIdentity } from "../db/extension-db.js";
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
+import { refuseTokenGrantConfirmation } from "../extensions/ack-token.js";
 import { ExtensionAdminOps, type InstallView } from "../extensions/admin-ops.js";
 import { ExtensionAdmin } from "../extensions/admin-view.js";
 import { writeSnapshot } from "../extensions/approvals.js";
@@ -556,9 +557,12 @@ export interface PreviousSnapshot {
   source: "auto" | "web" | "cli" | "bootstrap";
 }
 
+type ImportActorOpts = ActorOpts & { operator?: true };
+
 /** What prepare stages for confirm (`plugin_import_staging.manifest`). */
 interface StagedPlugin {
   itemId: string;
+  operator?: true;
   packageName: string | null;
   version: string;
   contentDigest: string;
@@ -761,7 +765,7 @@ export class PluginImport {
     actor: string | null,
     bytes: Uint8Array,
     source: PluginImportSource,
-    opts: ActorOpts & {
+    opts: ImportActorOpts & {
       expect?: PluginPrepareExpect;
       fallback?: { name: string; version?: string; publisher: string };
       provenance?: ReviewProvenance;
@@ -801,7 +805,7 @@ export class PluginImport {
     actor: string | null,
     files: Map<string, Uint8Array>,
     source: PluginImportSource,
-    opts: ActorOpts & {
+    opts: ImportActorOpts & {
       expect?: PluginPrepareExpect;
       /**
        * `version` is the entry's version, else derived from the commit (spec §5.3); `entryVersion`
@@ -891,7 +895,7 @@ export class PluginImport {
     pkg: PluginContents,
     tgz: { bytes?: Uint8Array; size: number },
     source: PluginImportSource,
-    opts: ActorOpts & {
+    opts: ImportActorOpts & {
       expect?: PluginPrepareExpect;
       provenance?: ReviewProvenance;
       /** The translation report: the plugin is a translated Claude Code plugin. */
@@ -911,6 +915,12 @@ export class PluginImport {
   }> {
     const maxBytes = this.config.get().packages.maxBytes;
     const owner = opts.owner;
+    if (
+      opts.operator &&
+      (actor !== null || opts.actorTokenId !== undefined || source.kind === "bootstrap")
+    ) {
+      throw new ApiError("forbidden", "An operator import must run through the operator CLI");
+    }
     if (owner !== undefined && source.kind !== "file") {
       throw new Error("an org upload is a file (ruling P3-7)");
     }
@@ -1012,7 +1022,7 @@ export class PluginImport {
           pkg: ext,
           set: permissionSetOfPackage(ext),
           approvalScope: await this.itemApprovalScope(existing?.id),
-          authority: actor === null ? "operator" : "super_admin",
+          authority: opts.operator ? "operator" : "super_admin",
           publisher: opts.publisher?.evidence ?? { evidence: "none" },
           evidenceDigest: opts.publisher?.digest,
         });
@@ -1133,6 +1143,7 @@ export class PluginImport {
     const replacements = manifest.suggestedAppearance?.replacements;
     const staged: StagedPlugin = {
       itemId,
+      ...(opts.operator && { operator: true }),
       packageName,
       version,
       contentDigest: pkg.contentDigest,
@@ -1249,7 +1260,7 @@ export class PluginImport {
   async prepareNpm(
     actor: string | null,
     input: { package: string; version?: string },
-    opts: ActorOpts = {},
+    opts: ImportActorOpts = {},
   ): Promise<{ stagingId: string; review: PluginReview }> {
     const got = await this.installs.fetchNpm(input);
     const revision = { package: input.package, version: got.version, integrity: got.integrity };
@@ -1287,7 +1298,7 @@ export class PluginImport {
     // org-filter: ownStaging(owner) pins the row to the caller's org (org_id NULL for the platform)
     const row = await this.db
       .selectFrom("plugin_import_staging")
-      .select(["id", "review", "manifest", "created_by"])
+      .select(["id", "review", "manifest"])
       .where("id", "=", stagingId)
       .where("expires_at", ">", sql<Date>`now()`)
       .where(ownStaging(owner))
@@ -1300,7 +1311,7 @@ export class PluginImport {
     return {
       stagingId: row.id,
       review: this.withPrivateEndpoints(
-        await this.reviewAtScope(raw, staged, nextScope.approval, row.created_by === null),
+        await this.reviewAtScope(raw, staged, nextScope.approval, staged.operator === true),
       ),
       ...(mismatch !== undefined && mismatch !== null && { permissionsMismatch: mismatch }),
     };
@@ -1391,7 +1402,7 @@ export class PluginImport {
     actor: string | null,
     stagingId: string,
     input: PluginConfirmInput,
-    opts: ActorOpts & { owner?: ImportOwner } = {},
+    opts: ImportActorOpts & { owner?: ImportOwner } = {},
   ): Promise<PluginConfirmResult> {
     return this.confirmStaging(actor, stagingId, input, opts, false);
   }
@@ -1408,11 +1419,13 @@ export class PluginImport {
     actor: string | null,
     stagingId: string,
     input: PluginConfirmInput,
-    opts: ActorOpts & { owner?: ImportOwner },
+    opts: ImportActorOpts & { owner?: ImportOwner },
     bootstrap: boolean,
   ): Promise<PluginConfirmResult> {
     if (!UUID_RE.test(stagingId)) throw notFound();
     const owner = opts.owner;
+    if (owner === undefined)
+      refuseTokenGrantConfirmation(opts.actorTokenId, input.fullAccessAcknowledgement);
     if (owner !== undefined && (input.scope !== undefined || input.orgs !== undefined)) {
       throw new Error("an org upload's scope is its owner's");
     }
@@ -1437,10 +1450,25 @@ export class PluginImport {
       reviewed && (reviewed.action !== "keep" || reviewed.revision !== undefined)
         ? await this.readStored(reviewed.sha256)
         : undefined;
-    const review = await this.reviewAtScope(raw, staged, approval, row.created_by === null, stored);
+    const review = await this.reviewAtScope(
+      raw,
+      staged,
+      approval,
+      staged.operator === true,
+      stored,
+    );
     if (input.reviewHash !== review.reviewHash) throw reviewStale(review);
     const permissionReview = review.extension?.revision;
     if (permissionReview !== undefined) {
+      if (
+        (opts.operator === true) !== (staged.operator === true) ||
+        (actor === null) !== (opts.operator === true)
+      ) {
+        throw new ApiError(
+          "forbidden",
+          "Confirm the import in the same authorization flow that prepared it",
+        );
+      }
       assertReviewConfirmable(permissionReview);
       checkAcknowledgement(permissionReview, input.fullAccessAcknowledgement);
     } else if (input.fullAccessAcknowledgement !== undefined) {
@@ -1693,7 +1721,7 @@ export class PluginImport {
     },
     scope: { scope: PluginScope; orgs: string[]; owner?: ImportOwner; shareable?: boolean },
     stored: ExtensionPackage | undefined,
-    opts: ActorOpts,
+    opts: ImportActorOpts,
     prepared: PreparedSync | undefined,
     /** A platform update follows and owes the scope sync (see `confirm`'s `updateFollows`). */
     updateFollows: boolean,
@@ -1939,7 +1967,7 @@ export class PluginImport {
         ack,
         requireConfirmable: true,
         replaceScope: true,
-        ...(actor === null && { operator: true }),
+        ...(opts.operator && { operator: true }),
       });
       if (outcome === "stale") throw stale();
       grant = outcome;

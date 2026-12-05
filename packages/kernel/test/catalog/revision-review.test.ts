@@ -26,6 +26,7 @@ import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { ExtensionDbLogins } from "../../src/extensions/db-logins.js";
 import { executionDecision } from "../../src/extensions/execution-realm.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
+import { IsolationStatusReader } from "../../src/extensions/isolated/status.js";
 import { PluginInstallLock } from "../../src/extensions/locks.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import { permissionKeys } from "../../src/extensions/permission-set.js";
@@ -409,16 +410,23 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     const bytes = await tgz(name, "1.0.0");
     const importer = k.app.get(PluginImport);
     const prepared = await asPlatform("prepare the operator's import", () =>
-      importer.prepare(null, bytes, { kind: "file", ref: "cli" }),
+      importer.prepare(null, bytes, { kind: "file", ref: "cli" }, { operator: true }),
     );
     const revision = prepared.review.extension?.revision;
     expect(revision?.display.authority).toBe("operator");
     if (!revision) throw new Error("The fixture has an extension");
+    const body = {
+      reviewHash: prepared.review.reviewHash,
+      fullAccessAcknowledgement: { reviewHash: revision.hash, realms: revision.acknowledge },
+    };
+    await expect(
+      asPlatform("refuse an implicit operator import", () =>
+        importer.confirm(null, prepared.stagingId, body),
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    expect(await grantRows(name)).toEqual([]);
     const confirmed = await asPlatform("confirm the operator's import", () =>
-      importer.confirm(null, prepared.stagingId, {
-        reviewHash: prepared.review.reviewHash,
-        fullAccessAcknowledgement: { reviewHash: revision.hash, realms: revision.acknowledge },
-      }),
+      importer.confirm(null, prepared.stagingId, body, { operator: true }),
     );
     expect(confirmed.grant).toMatchObject({ status: "granted" });
     expect(await grantRows(name)).toEqual([
@@ -890,8 +898,7 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
         reviewHash: staged.review.reviewHash,
       },
     );
-    expect(missing.statusCode, missing.body).toBe(409);
-    expect(missing.json()).toMatchObject({ error: { code: "plugin.full_access_ack_invalid" } });
+    expect(missing.statusCode, missing.body).toBe(403);
     await prepareAndGrant("rr-tok-item", "1.1.0");
     const itemId = await catalogOnly("rr-tok-item", "1.0.0");
     // the catalog item update and the confirm page's approve
@@ -910,6 +917,66 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
       }),
     );
     expect((await grantRows("rr-tok")).length).toBe(0);
+  });
+
+  it("refuses a token that would issue a grant without full access, including after revocation", async () => {
+    const name = "rr-pat-isolated";
+    await prepareAndGrant(name, "1.0.0");
+    const [initial] = await grantRows(name);
+    if (!initial) throw new Error("Expected the fixture's original revision grant");
+    const rev = { plugin: name, version: initial.version, sha512: initial.sha512 };
+    await k.app.get(ExtensionRevisionGrants).revoke(rev, adminId);
+    const tokenResponse = await admin({
+      method: "POST",
+      url: "/api/v1/me/tokens",
+      payload: { name: "isolated review" },
+    });
+    expect([200, 201]).toContain(tokenResponse.statusCode);
+    const headers = { authorization: `Bearer ${tokenResponse.json().token}` };
+    const profile = vi
+      .spyOn(k.app.get(IsolationStatusReader), "reviewProfile")
+      .mockResolvedValue("available");
+    try {
+      const installed = await k.http.inject({
+        method: "GET",
+        url: `/api/v1/admin/extension-permissions/${name}/review`,
+        headers,
+      });
+      expect(installed.statusCode, installed.body).toBe(200);
+      expect(installed.json().review.acknowledge).toEqual([]);
+      const approve = await k.http.inject({
+        method: "POST",
+        url: `/api/v1/admin/extension-permissions/${name}/approve`,
+        payload: { revision: installed.json().revision, reviewHash: installed.json().review.hash },
+        headers,
+      });
+      expect(approve.statusCode, approve.body).toBe(403);
+      expect(await grantRows(name)).toEqual([
+        expect.objectContaining({ generation: 1, state: "revoked" }),
+      ]);
+
+      const staged = await prepare(await tgz(name, "1.1.0"));
+      expect(staged.permission.acknowledge).toEqual([]);
+      const url = `/api/v1/admin/catalog/imports/${staged.stagingId}`;
+      const preview = await k.http.inject({ method: "GET", url: `${url}/update-preview`, headers });
+      expect(preview.statusCode, preview.body).toBe(200);
+      for (const action of ["confirm", "update"]) {
+        const refused = await k.http.inject({
+          method: "POST",
+          url: `${url}/${action}`,
+          payload: {
+            reviewHash: staged.review.reviewHash,
+            ...(action === "update" && { diffHash: preview.json().diffHash }),
+          },
+          headers,
+        });
+        expect(refused.statusCode, refused.body).toBe(403);
+      }
+      expect((await grantRows(name)).map((row) => row.version)).toEqual(["1.0.0"]);
+      expect(await installRow(name)).toMatchObject({ version: "1.0.0" });
+    } finally {
+      profile.mockRestore();
+    }
   });
 
   it("hands off an update that needs full-access consent without applying it", async () => {
@@ -1375,7 +1442,7 @@ describe("continuity and pin-only evidence", () => {
     });
   });
 
-  it("lets only one concurrent confirmation replace a live generation", async () => {
+  it("preserves withdrawals when one concurrent confirmation replaces a live generation", async () => {
     const name = "rr-scope-race";
     const bytes = await tgz(name, "1.0.0");
     const initial = await prepare(bytes);
@@ -1393,6 +1460,9 @@ describe("continuity and pin-only evidence", () => {
     });
     const r = { revision: initial.permission.revision, pkg, set: permissionSetOfPackage(pkg) };
     const reviews = k.app.get(RevisionReviews);
+    await k.app
+      .get(ExtensionRevisionGrants)
+      .revokeKeys(r.revision, ["execution.full-access:server"], adminId);
     const approvalScope = { mode: "all" } as const;
     const prepared = await reviews.prepare({
       revision: r.revision,
@@ -1401,7 +1471,15 @@ describe("continuity and pin-only evidence", () => {
       approvalScope,
       publisher: { evidence: "none" },
     });
-    expect(prepared.acknowledge).toEqual(["server"]);
+    expect(prepared.acknowledge).toEqual([]);
+    expect(prepared.display.execution.realms).toEqual({});
+    expect(prepared.display.execution.server).toBe("unavailable");
+    expect(prepared.display.rows).toContainEqual(
+      expect.objectContaining({
+        key: "execution.full-access:server",
+        change: "withdrawn",
+      }),
+    );
     const replace = () =>
       asPlatform("confirm the wider revision scope", () =>
         k.app.get(TransactionHost).run(async () => {
@@ -1412,7 +1490,7 @@ describe("continuity and pin-only evidence", () => {
             pkg: r.pkg,
             set: r.set,
             approvalScope,
-            ack: { reviewHash: prepared.hash, realms: prepared.acknowledge },
+            ack: undefined,
             requireConfirmable: true,
             replaceScope: true,
           });
@@ -1424,7 +1502,12 @@ describe("continuity and pin-only evidence", () => {
     );
     expect(await grantRows(name)).toEqual([
       expect.objectContaining({ generation: 1, state: "retired", approval_scope: "optional" }),
-      expect.objectContaining({ generation: 2, state: "approved", approval_scope: "all" }),
+      expect.objectContaining({
+        generation: 2,
+        state: "partially_revoked",
+        approval_scope: "all",
+        disabled_keys: ["execution.full-access:server"],
+      }),
     ]);
     expect(await installRow(name)).toMatchObject({ approved_generation: 2 });
     const audits = await asPlatform("read the review-grant audit", () =>
@@ -1437,7 +1520,12 @@ describe("continuity and pin-only evidence", () => {
     );
     expect(audits).toHaveLength(2);
     expect(audits).toContainEqual({
-      detail: expect.objectContaining({ supersedesGeneration: 1, generation: 2 }),
+      detail: expect.objectContaining({
+        supersedesGeneration: 1,
+        generation: 2,
+        realms: {},
+        acknowledged: [],
+      }),
     });
   });
 

@@ -83,9 +83,15 @@ export function grantPurposeRows(
  * previous grant with the same purpose), `purpose_changed`, `regranted` (the previous grant had
  * the key but revoked or retired it: confirming grants it again), or `broadened` (a full-access
  * realm the previous grant still serves, now forced by a key it does not cover, such as a retired
- * `host.no-isolation` coming back).
+ * `host.no-isolation` coming back), or `withdrawn` (a scope review preserves the withdrawal).
  */
-export type RowChange = "added" | "retained" | "purpose_changed" | "regranted" | "broadened";
+export type RowChange =
+  | "added"
+  | "retained"
+  | "purpose_changed"
+  | "regranted"
+  | "broadened"
+  | "withdrawn";
 
 export interface ReviewRow extends PurposeRow {
   family: string | null;
@@ -111,6 +117,8 @@ export interface ReviewInput {
   evidenceDigest?: string | undefined;
   /** The live grant of the install's approved revision, if any. */
   previous?: RevisionGrant | undefined;
+  /** A wider scope of the same live revision does not restore withdrawn permissions. */
+  preserveWithdrawals?: boolean;
 }
 
 export interface ReviewDisplay {
@@ -181,23 +189,43 @@ export function reviewDisplay(input: ReviewInput): ReviewDisplay {
   const fullAccessRealm = new Map(
     EXECUTION_REALMS.map((realm) => [fullAccessKey(realm), realm] as const),
   );
+  const withdrawals = input.preserveWithdrawals ? previous : undefined;
+  const withdrawn = new Set([
+    ...(withdrawals?.disabledKeys ?? []),
+    ...(withdrawals?.retiredKeys ?? []),
+  ]);
+  const realms = withdrawals
+    ? effectiveRealms({
+        keys: rows.map(({ key }) => key),
+        realms: execution.fullAccess,
+        disabledKeys: withdrawals.disabledKeys,
+        retiredKeys: withdrawals.retiredKeys,
+        retiredForcing: withdrawals.retiredForcing,
+      })
+    : execution.fullAccess;
+  const mode = (realm: ExecutionRealm) =>
+    execution[realm].mode === "full-access" && realms[realm] === undefined
+      ? "unavailable"
+      : execution[realm].mode;
   const reviewRows: ReviewRow[] = rows.map((row) => {
     const [match] = permissionCatalogMatches(row.key);
     const old = before.get(row.key);
     const realm = fullAccessRealm.get(row.key);
     const covered = new Set(realm ? (previousRealms[realm] ?? []) : []);
     const broadened =
-      realm !== undefined &&
-      (execution.fullAccess[realm] ?? []).some((forcing) => !covered.has(forcing));
-    const change: RowChange = !old
-      ? "added"
-      : !serving.has(row.key)
-        ? "regranted"
-        : broadened
-          ? "broadened"
-          : old.zh === row.zh && old.en === row.en
-            ? "retained"
-            : "purpose_changed";
+      realm !== undefined && (realms[realm] ?? []).some((forcing) => !covered.has(forcing));
+    const change: RowChange =
+      withdrawn.has(row.key) || (realm !== undefined && realms[realm] === undefined)
+        ? "withdrawn"
+        : !old
+          ? "added"
+          : !serving.has(row.key)
+            ? "regranted"
+            : broadened
+              ? "broadened"
+              : old.zh === row.zh && old.en === row.en
+                ? "retained"
+                : "purpose_changed";
     return {
       ...row,
       family: match?.family ?? null,
@@ -216,10 +244,10 @@ export function reviewDisplay(input: ReviewInput): ReviewDisplay {
     removed: (previous?.keys ?? []).filter((key) => !current.has(key)).sort(),
     execution: {
       kind: execution.kind,
-      server: execution.server.mode,
-      browser: execution.browser.mode,
-      device: execution.device.mode,
-      realms: execution.fullAccess,
+      server: mode("server"),
+      browser: mode("browser"),
+      device: mode("device"),
+      realms,
       confirmable: execution.confirmable,
     },
     unknownKeys: [...execution.unknownKeys],

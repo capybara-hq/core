@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   type PermissionReviewRow,
   permissionReviewModel,
+  permissionUpgradeDiff,
   type RevisionPermissionReview,
   shortKey,
 } from "../src/lib/permission-review";
@@ -115,6 +116,33 @@ describe("permissionReviewModel", () => {
       review([], { device: ["permissions.deviceaccess.host:svc"] }),
     ).realms;
     expect(device.map((r) => r.realm)).toEqual(["server", "browser", "device"]);
+  });
+
+  it("displays withdrawn permissions in the changes and excludes them from the serving tiers", () => {
+    const server = {
+      ...row("execution.full-access:server", "execution.full-access", "fullAccess"),
+      change: "withdrawn" as const,
+    };
+    const secrets = {
+      ...row("permissions.secrets", "permissions.secrets", "sensitive"),
+      change: "withdrawn" as const,
+    };
+    const r = review([server, secrets], {});
+    r.display.previous = {
+      approvalScope: { mode: "named", orgs: ["a"] },
+      publisher: { evidence: "none" },
+    };
+    const model = permissionReviewModel(r, {
+      server: "full-access",
+      browser: "none",
+      device: "none",
+    });
+    expect(model.realms[0]).toMatchObject({ realm: "server", placement: "unavailable" });
+    expect(model.attention).toEqual([]);
+    expect(permissionUpgradeDiff(r.display)).toMatchObject({
+      withdrawn: [server, secrets],
+      broadened: [],
+    });
   });
 
   it("shortKey drops the family prefix only", () => {

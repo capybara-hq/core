@@ -16,3 +16,14 @@ export function refuseTokenAcknowledgement(
     "A personal access token cannot acknowledge full access: acknowledge full access in the web console (the permission confirm page or the plugin's update dialog), signed in as a super admin",
   );
 }
+
+/** Grant confirmation requires a person signed into the admin console. */
+export function refuseTokenGrantConfirmation(tokenId: string | undefined, ack: unknown): void {
+  refuseTokenAcknowledgement(tokenId, ack);
+  if (tokenId !== undefined) {
+    throw new ApiError(
+      "forbidden",
+      "Confirm extension permissions in the admin console, signed in as a super admin",
+    );
+  }
+}
