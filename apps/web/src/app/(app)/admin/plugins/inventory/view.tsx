@@ -20,6 +20,7 @@ import {
   inventoryPluginHref,
   type PermissionInventoryEntry,
 } from "../../../../../lib/admin-permission-inventory";
+import { adminExtensionHref } from "../../../../../lib/plugin-surface";
 import { permissionInventoryQuery } from "../../../../../lib/query/admin";
 import { usePageQuery } from "../../../../../lib/query/page-query";
 import { useAdmin } from "../../../../../lib/query/workspace";
@@ -148,6 +149,18 @@ function ShadowDetail({ row, t }: { row: PermissionInventoryEntry; t: T }) {
       ))}
       {withdrawn.length > 0 && (
         <Disclosure summary={t("withdrawn", { count: withdrawn.length })} defaultOpen>
+          {/* Inventory has no enforcement flag. Remove this note when 1.5a enforces revocation. */}
+          <Stack gap={4}>
+            <Text tone="warn">{t("shadowRevocation")}</Text>
+            {!row.required && (
+              <LinkButton
+                href={adminExtensionHref({ name: row.plugin, canonicalItemId: row.catalogItemId })}
+                density="dense"
+              >
+                {t("disableExtension")}
+              </LinkButton>
+            )}
+          </Stack>
           <CodeBlock text={withdrawn.join("\n")} />
           {row.grant?.serving.length ? (
             <>

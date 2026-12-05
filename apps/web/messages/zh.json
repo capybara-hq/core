@@ -6176,6 +6176,8 @@
         "unsupportedHost": "宿主机不受支持",
         "artifact": "版本详情",
         "source": "来源：{source}",
+        "shadowRevocation": "权限撤销目前处于影子模式。平台仍按原有审批决定扩展能否运行。",
+        "disableExtension": "前往扩展设置停用",
         "serving": "仍有效的权限",
         "withdrawn": "已撤销 {count} 项权限",
         "status": {

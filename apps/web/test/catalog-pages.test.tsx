@@ -4318,6 +4318,14 @@ describe("permission inventory views", () => {
     expect(screen.getByText("host.no-isolation")).toBeTruthy();
     expect(screen.getByText("Partially revoked")).toBeTruthy();
     expect(screen.getByText("permissions.tools:publish_ticket")).toBeTruthy();
+    expect(
+      screen.getByText(/The platform still uses the previous approval to decide what runs\./),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole("link", { name: "Open extension settings to disable it" })
+        .getAttribute("href"),
+    ).toBe("/admin/plugins/extensions/ticket-triage");
     expect(screen.getByText("permissions.tools:read_ticket")).toBeTruthy();
   });
 

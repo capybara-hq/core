@@ -44,6 +44,11 @@ for (const [locale, messages] of [
           await expect(
             page.getByText(copy.status.partially_revoked, { exact: true }),
           ).toBeVisible();
+          await expect(page.getByText(copy.shadowRevocation, { exact: true })).toBeVisible();
+          await expect(page.getByRole("link", { name: copy.disableExtension })).toHaveAttribute(
+            "href",
+            "/admin/plugins/extensions/ticket-triage",
+          );
           await expect(
             page.getByText("permissions.tools:publish_ticket", { exact: true }),
           ).toBeVisible();

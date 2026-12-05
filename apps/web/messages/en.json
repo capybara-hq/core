@@ -6188,6 +6188,8 @@
         "unsupportedHost": "Unsupported host",
         "artifact": "Revision details",
         "source": "Source: {source}",
+        "shadowRevocation": "Revocation is in shadow mode. The platform still uses the previous approval to decide what runs.",
+        "disableExtension": "Open extension settings to disable it",
         "serving": "Remaining permissions",
         "withdrawn": "{count, plural, one {# withdrawn key} other {# withdrawn keys}}",
         "status": {
