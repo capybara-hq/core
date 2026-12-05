@@ -14,7 +14,8 @@ granted an adopted login, transfers plugin schemas, hands handoff tables to the 
 in split mode is left alone. It never reads password files. The operator provisioning path
 (`provisionExtensionRole`, `createProvisionedExtensionSchema`, `provisionExtensionHandoff`) and
 `db.extensionEffectRelayLogin` are removed. `capybara extensions db-login reconcile` (new) reconciles
-every active login one at a time and exits 1 unless all are ready; Compose `init` runs it after
+every active login one at a time; it exits 1 only when a required bootstrap extension's login is
+not ready and warns about any other (that extension stays off). Compose `init` runs it after
 `bootstrap approve`. `capybara migrate` and the reconcile need `db.provisionerUrl` in split mode.
 Split mode's preflight also refuses any database of the cluster, the Capybara one included, that
 grants `CONNECT` to PUBLIC, naming the exact `REVOKE` statements. `capybara migrate` in split mode

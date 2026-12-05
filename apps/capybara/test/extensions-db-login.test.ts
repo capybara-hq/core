@@ -88,7 +88,7 @@ it("seals the next revision as pending, owes the reconcile and refuses a second 
   expect(unknown.stderr).toMatch(/no active database login/);
 });
 
-it("reconciles every active login at init, applies the pending rotation and prints no password", async () => {
+it("reconciles every active login at init, fails only for a required bootstrap extension and prints no password", async () => {
   const reconcileEnv = {
     ...env,
     CAPYBARA_DB__PROVISIONER_URL: provisionerUrl,
@@ -108,7 +108,8 @@ it("reconciles every active login at init, applies the pending rotation and prin
     .executeTakeFirstOrThrow();
   expect(ready.stdout).not.toContain(Buffer.from(sealed.password_sealed ?? []).toString("base64"));
 
-  // a login another hand changed fails alone; the others are still reconciled; exit 1
+  // a login another hand changed fails alone and the others are still reconciled. An optional
+  // extension only warns (exit 0, it stays off); a required bootstrap extension fails init.
   const database = new URL(pg.url).pathname.slice(1);
   const login = extensionLoginName(database, NAME);
   const marker = await sql<{ comment: string }>`
@@ -117,17 +118,61 @@ it("reconciles every active login at init, applies the pending rotation and prin
     .then((r) => r.rows[0]?.comment ?? "");
   await sql`comment on role ${sql.id(login)} is 'not ours'`.execute(admin);
   try {
-    const failed = await runCliInProcess(["extensions", "db-login", "reconcile"], reconcileEnv);
-    expect(failed.code).toBe(1);
-    expect(failed.stdout).toContain(`${NAME}: failed: role_marker`);
-    expect(failed.stdout).toContain(`${OTHER}: ready`);
-    expect(failed.stdout).toMatch(new RegExp(`active extension logins are not ready: ${NAME}\\.`));
+    const optional = await runCliInProcess(["extensions", "db-login", "reconcile"], reconcileEnv);
+    expect(optional.code, optional.stderr).toBe(0);
+    expect(optional.stdout).toContain(`${NAME}: failed: role_marker`);
+    expect(optional.stdout).toContain(`${OTHER}: ready`);
+    expect(optional.stderr).toContain(
+      `capybara: warning: the database login of extension ${NAME} is not ready (failed: role_marker); it stays off`,
+    );
+
+    // the same failure on a required bootstrap install
+    const digest = "c".repeat(64);
+    await kernelDb(admin)
+      .insertInto("extension_packages")
+      .values({
+        sha256: digest,
+        name: NAME,
+        package_name: `@test/${NAME}`,
+        version: "1.0.0",
+        size: 1,
+        section: JSON.stringify({}),
+        blob_store: "pg",
+        source: "file",
+        source_ref: "fixture",
+      })
+      .execute();
+    await kernelDb(admin)
+      .insertInto("extension_installs")
+      .values({
+        name: NAME,
+        sha256: digest,
+        version: "1.0.0",
+        source: "bootstrap",
+        desired_state: "enabled",
+        required: true,
+      })
+      .execute();
+    try {
+      const required = await runCliInProcess(["extensions", "db-login", "reconcile"], reconcileEnv);
+      expect(required.code).toBe(1);
+      expect(required.stdout).toContain(
+        `${NAME}: failed: role_marker (required bootstrap extension)`,
+      );
+      expect(required.stdout).toContain(`${OTHER}: ready`);
+      expect(required.stderr).toContain(
+        `the database login of required bootstrap extension ${NAME} (failed: role_marker) is not ready`,
+      );
+    } finally {
+      await kernelDb(admin).deleteFrom("extension_installs").where("name", "=", NAME).execute();
+      await kernelDb(admin).deleteFrom("extension_packages").where("sha256", "=", digest).execute();
+    }
   } finally {
     await sql`comment on role ${sql.id(login)} is ${sql.lit(marker)}`.execute(admin);
   }
-  expect((await runCliInProcess(["extensions", "db-login", "reconcile"], reconcileEnv)).code).toBe(
-    0,
-  );
+  const recovered = await runCliInProcess(["extensions", "db-login", "reconcile"], reconcileEnv);
+  expect(recovered.code, recovered.stderr).toBe(0);
+  expect(recovered.stdout).toMatch(/Every active extension login is ready \(\d+\)/);
 
   // init in split mode needs the provisioner URL
   const missing = await runCliInProcess(["extensions", "db-login", "reconcile"], {

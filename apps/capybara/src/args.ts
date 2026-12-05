@@ -120,7 +120,8 @@ export const USAGE = `Usage:
                                                and promotes it (refused while one is pending)
   capybara extensions db-login reconcile       Split database mode (init): reconcile every login
                                                desired active through db.provisionerUrl, one at
-                                               a time; exits 1 unless every one is ready
+                                               a time; exits 1 only when a required bootstrap
+                                               extension's login is not ready (others: warning)
                                                The extensions commands write PostgreSQL, then
                                                notify running replicas over Redis (they apply
                                                the change without a restart)

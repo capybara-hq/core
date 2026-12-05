@@ -425,9 +425,11 @@ extension every 30 seconds on a replica; when both fail, the worker re-asserts t
 desired active is reconciled through the provisioner, one extension at a time, with a few retries
 for transient failures. The first `up` therefore serves with every builtin extension's login
 ready, and grants a `db-roles.sql` rerun took away (the relay's on plugin schemas) are restored.
-It prints `<extension>: ready` or `<extension>: failed: <code>` per extension and exits non-zero
-when one is not ready; that extension stays off, the others serve, and the super admin retries it
-from the Extension tab (or the next `init` does).
+It prints `<extension>: ready` or `<extension>: failed: <code>` per extension. A login that is
+not ready is a warning naming the extension and its cause: that extension stays off (the start
+gate), the others serve, and the super admin retries it from the Extension tab (or the next `init`
+does). `init` fails only when a required bootstrap extension's login is not ready, since the
+kernel does not serve without it; one broken optional extension never blocks `up`.
 
 The database persists its mode, and only the conversion below writes `split`: every process
 refuses to start when `CAPYBARA_DB__MODE` differs from it, and a converted database never goes
@@ -464,7 +466,9 @@ releases before this one did) to split roles. It is a one-time step:
    schema, writes the `extension_db_logins` rows (desired `active` for a declared extension or an
    enabled install, `disabled` otherwise) with their owed reconciles, and records `split`. Then
    `init` reconciles every active login: each gets a fresh password sealed in PostgreSQL, so any
-   password from before (a password file) stops working. A role of the derived name with another
+   password from before (a password file) stops working. A database without the mode marker (one
+migrated by a release before the marker existed, prod included) counts as one login, so its first
+`init` on this release converts it. A role of the derived name with another
    marker, an object of an unexpected owner in a plugin schema, or a handoff relation that is not a
    plain table of the administrator, a previous kernel login or the provisioner stops the
    conversion with nothing changed; review the named object first. A database already in split

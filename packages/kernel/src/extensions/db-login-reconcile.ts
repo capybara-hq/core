@@ -55,10 +55,12 @@ export type ExtensionDbReconcileOutcome =
  * reconcile's outcome, or `error` when every attempt threw (the row stays as it was and the
  * worker's job, when one is owed, tries again).
  */
-export type InitReconcileResult = { name: string; attempts: number } & (
-  | ExtensionDbReconcileOutcome
-  | { outcome: "error"; message: string }
-);
+export type InitReconcileResult = {
+  name: string;
+  attempts: number;
+  /** A required bootstrap install (`extension_installs.required`): the kernel must not serve without it. */
+  required: boolean;
+} & (ExtensionDbReconcileOutcome | { outcome: "error"; message: string });
 
 type LoginRow = ExtensionDbLoginRow & {
   desired: "active" | "disabled" | "purged";
@@ -140,7 +142,8 @@ export class ExtensionDbLoginReconciler {
    * grants a db-roles.sql rerun revoked are restored. A retryable failure (a thrown error) is
    * retried up to `attempts` times in all, `backoffMs` doubling between tries; a typed failure is
    * recorded on the row by the reconcile and reported. One extension's failure never stops the
-   * others. Never a password in the results.
+   * others. Each result says whether the extension is a required bootstrap install, which init
+   * needs ready (provisioning ruling R31). Never a password in the results.
    */
   async reconcileAllActive(
     opts: {
@@ -151,23 +154,25 @@ export class ExtensionDbLoginReconciler {
   ): Promise<InitReconcileResult[]> {
     const attempts = Math.max(1, opts.attempts ?? 3);
     const rows = await this.db
-      .selectFrom("extension_db_logins")
-      .select("name")
-      .where("desired", "=", "active")
-      .orderBy("name")
+      .selectFrom("extension_db_logins as l")
+      .leftJoin("extension_installs as i", "i.name", "l.name")
+      .select(["l.name", sql<boolean>`coalesce(i.required, false)`.as("required")])
+      .where("l.desired", "=", "active")
+      .orderBy("l.name")
       .execute();
     const results: InitReconcileResult[] = [];
-    for (const { name } of rows) {
+    for (const { name, required } of rows) {
       let result: InitReconcileResult | undefined;
       for (let attempt = 1; result === undefined; attempt++) {
         try {
           const outcome = await this.reconcile(name);
-          result = { name, attempts: attempt, ...outcome };
+          result = { name, attempts: attempt, required, ...outcome };
         } catch (error) {
           if (attempt >= attempts) {
             result = {
               name,
               attempts: attempt,
+              required,
               outcome: "error",
               message: error instanceof Error ? error.message : String(error),
             };

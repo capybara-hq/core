@@ -239,9 +239,10 @@ the provisioner URL too, `api` and `gateway` never get it. Store them in the roo
 container, and the following `up -d` runs `init` again. Every run of `init` ends with
 `capybara extensions db-login reconcile`, which reconciles each extension login desired active, one
 at a time, so the replicas start with every login ready (a `db-roles.sql` rerun takes the relay's
-grants on plugin schemas away, and this step puts them back). It prints one line per extension and
-exits non-zero when one is not ready; that extension stays off until its login is ready, the others
-serve.
+grants on plugin schemas away, and this step puts them back). It prints one line per extension. A
+login that is not ready is a warning: that extension stays off until its login is ready, the others
+serve, and `init` still succeeds. Only a required bootstrap extension whose login is not ready
+fails `init`.
 
 Moving a deployment from one login to split roles is a supported transition, run once by `init`:
 

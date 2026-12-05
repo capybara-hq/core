@@ -319,8 +319,9 @@ services:
         fi
         # Split roles: reconcile every extension login desired active, one at a time, so the
         # replicas start with each login ready (the conversion's logins get fresh sealed passwords).
-        # A login that is not ready keeps only its extension off; init still exits non-zero after
-        # the admin step, with each failed extension and its code printed. Single mode: nothing.
+        # Another extension whose login is not ready is a warning: it stays off, the others serve.
+        # Only a required bootstrap extension's login that is not ready fails init (after the admin
+        # step), since the kernel does not serve without it. Single mode: nothing to do.
         logins=0
         node /app/bin/capybara.mjs extensions db-login reconcile || logins=$$?
         pw=/run/secrets/admin_password

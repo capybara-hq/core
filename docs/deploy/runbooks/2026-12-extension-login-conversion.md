@@ -33,6 +33,11 @@ docker compose exec -T postgres psql -X -U <admin> -d <db> -v ON_ERROR_STOP=1
 
 ## What changes, in one paragraph
 
+Prod's database has **no `capybara.database_mode` marker yet** (the releases before this one did
+not have it; the table arrives with this release's migrations and starts as `single`). That is why
+the first `init` of the new release, with the bootstrap administrator URL, runs the conversion. Once
+it has written `split`, every later `init` converts nothing, even with the URL still set.
+
 One `init` of the new release, run with the bootstrap administrator URL, converts the database:
 under the schema migration lock and in one transaction it adopts each existing `cap_ext_<40 hex>`
 role whose comment reads `Capybara extension login for <db>/<extension>`, grants it to
@@ -230,12 +235,20 @@ What it does, in order:
 3. `capybara extensions db-login reconcile`: every active login, one at a time: verify the role,
    seal a fresh password and apply its SCRAM verifier, grant `CONNECT` as the provisioner, re-assert
    role defaults, schema grants and the handoff table, record the handoff, mark the row `ready`.
-   One line per extension (`<name>: ready`, or `<name>: failed: <code>`), then a summary.
+   One line per extension (`<name>: ready`, or `<name>: failed: <code>`), then a summary. A login
+   that is not ready prints a `capybara: warning: the database login of extension <name> is not
+   ready (failed: <code>)` line on stderr and does not fail `init`: that extension stays off, the
+   others serve. Only a required bootstrap extension whose login is not ready fails `init`: an
+   install with `extension_installs.required` (today `object-store-s3`, the one pin with
+   `required: true`; the `builtin` pins `skills-core` and `file-preview` only warn).
 4. `admin create --if-none` (nothing to do on prod).
 
-`init` exits 0 only when every active login is ready. If it exits non-zero, read section 11 before
-anything else; the database is converted either way once step 1 finished (a failure inside the
-conversion itself rolls it back completely and leaves the marker at `single`).
+`init` exits non-zero when a step fails or a required bootstrap extension's login is not ready.
+Read section 11 before anything else; the database is converted either way once step 1 finished
+(a failure inside the conversion itself rolls it back completely and leaves the marker at
+`single`). **Exit 0 does not mean every login is ready**: grep the log for warnings
+(`grep -E 'warning|failed:' <backup>/init.log`) and treat each named extension as section 11 says
+before `up`, or accept that it stays off until fixed.
 
 ## 6. Verify
 
@@ -246,8 +259,13 @@ SELECT mode FROM capybara.database_mode;                              -- split
 -- every active login is ready; disabled ones turn disabled once the worker runs (section 7)
 SELECT name, desired, state, error_code, password_revision
 FROM capybara.extension_db_logins ORDER BY name;
-SELECT count(*) FROM capybara.extension_db_logins
-WHERE desired = 'active' AND state <> 'ready';                        -- 0
+-- the logins that are not ready, required bootstrap ones first: a required one means init failed;
+-- any other one is an extension that stays off (init only warned) until section 11 fixes it.
+-- Expected: no rows.
+SELECT l.name, coalesce(i.required, false) AS required, l.state, l.error_code
+FROM capybara.extension_db_logins l LEFT JOIN capybara.extension_installs i ON i.name = l.name
+WHERE l.desired = 'active' AND l.state <> 'ready'
+ORDER BY required DESC, l.name;
 
 -- no extension login holds a database privilege from another grantor than the provisioner
 SELECT r.rolname, pg_get_userbyid(a.grantor) AS grantor, a.privilege_type
@@ -287,7 +305,8 @@ docker compose run --rm --no-deps -T --entrypoint psql postgres \
 ```sh
 docker compose up -d                 # runs init once more: converts nothing, reconciles again
 docker compose ps
-docker compose logs --since 10m init | tail -n 40     # "Every active extension login is ready"
+docker compose logs --since 10m init | tail -n 40     # "Every active extension login is ready",
+                                                      # no "warning: the database login of"
 ```
 
 Then check that the extensions load and the relay claims:
@@ -389,8 +408,10 @@ stopped in step 2.
 
 ## 11. A login that is not ready: `failed: <code>`
 
-`init` prints `<name>: failed: <code>` (and the row has `state = 'failed'`, `error_code = <code>`).
-That extension stays off; the others serve. After fixing the cause, retry from the admin
+`init` prints `<name>: failed: <code>` and a warning (the row has `state = 'failed'`,
+`error_code = <code>`). That extension stays off; the others serve, and `init` still exits 0,
+unless the extension is a required bootstrap one (`(required bootstrap extension)` in its line):
+then `init` exits non-zero and `up` waits for it, so fix it first. After fixing the cause, retry from the admin
 extension page (Database login not ready, Retry) or rerun
 `docker compose run --rm init`. Codes:
 
