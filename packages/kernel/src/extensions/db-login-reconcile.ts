@@ -138,12 +138,12 @@ export class ExtensionDbLoginReconciler {
   /**
    * Init's synchronous pass (provisioning spec, "Bootstrap at init"): reconciles every login
    * desired `active`, one extension at a time (concurrent `GRANT CONNECT`s on the database hit
-   * "tuple concurrently updated"), so the first replicas serve with every login ready and the
-   * grants a db-roles.sql rerun revoked are restored. A retryable failure (a thrown error) is
-   * retried up to `attempts` times in all, `backoffMs` doubling between tries; a typed failure is
-   * recorded on the row by the reconcile and reported. One extension's failure never stops the
-   * others. Each result says whether the extension is a required bootstrap install, which init
-   * needs ready (provisioning ruling R31). Never a password in the results.
+   * "tuple concurrently updated"), so the first replicas serve with every login ready and grants
+   * another hand revoked are restored (db-roles.sql reruns keep the relay's). A retryable failure
+   * (a thrown error) is retried up to `attempts` times in all, `backoffMs` doubling between tries;
+   * a typed failure is recorded on the row by the reconcile and reported. One extension's failure
+   * never stops the others. Each result says whether the extension is a required bootstrap
+   * install, which init needs ready (provisioning ruling R31). Never a password in the results.
    */
   async reconcileAllActive(
     opts: {

@@ -608,10 +608,10 @@ describe("extension login provisioner operations (PostgreSQL 17, no superuser)",
   it("purges only after owed rows settle, then drops the schema, the role and its CONNECT", async () => {
     await provision("zeta");
     const login = loginOf("zeta");
-    // db-roles.sql reruns accept the provisioned logins and leave their CONNECT to the provisioner.
-    // They revoke the relay's access to every plugin schema; the next run re-asserts it.
+    // db-roles.sql reruns accept the provisioned logins, leave their CONNECT to the provisioner
+    // and the relay's grants on the schema and its handoff table: the next run changes nothing.
     await configure();
-    expect(await provision("zeta")).toMatchObject({ changed: true });
+    expect(await provision("zeta")).toMatchObject({ changed: false });
     const extension = await connect(login, "zeta-password");
     await extension.query(`create table plugin_zeta.data (id int);
       insert into plugin_zeta.data values (1);
