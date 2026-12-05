@@ -310,6 +310,8 @@ export interface LifePkgOptions {
   skills?: string[];
   /** An svg icon (`icon.svg`, declared as the plugin's `icon`). */
   icon?: string;
+  /** `false`: no generated fixture purposes (a test of how a revision without them is reviewed). */
+  purposes?: boolean;
 }
 
 /**
@@ -476,6 +478,7 @@ export default defineExtension({
       manifest: staticManifestOf(real) as unknown as Record<string, unknown>,
       entry,
       ...(migrations.length > 0 && { section: { migrations: "./migrations" } }),
+      ...(o.purposes === false && { purposes: false }),
     },
   });
 }

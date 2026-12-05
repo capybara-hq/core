@@ -26,7 +26,7 @@ const FIXTURE_PURPOSE_ZH = /^\s*测试夹具：/;
  * - `perm-purpose-missing` (warning until the enforcing cutover, task 1.5a): a declaration without
  *   a bilingual purpose; the revision would wait as "Republish with purposes";
  * - `perm-purpose-fixture` (error, published packages only): a purpose generated for test fixtures
- *   (`@capybara-hq/testing`'s `withFixturePurposes`, "Test fixture: …" / "测试夹具：…") in a
+ *   (`@capybara-hq/testing`'s `withFixturePurposes`, "Test fixture: …" or its Chinese form) in a
  *   package that is not private: it would reach a real review;
  * - `perm-execution` (warning, informational, always): where the revision would run on a host with
  *   isolation: isolated, or full access per realm with the declarations that force it.
