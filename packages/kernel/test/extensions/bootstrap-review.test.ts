@@ -13,6 +13,7 @@ import { ExtensionBlobs } from "../../src/extensions/blobs.js";
 import {
   BootstrapReviewError,
   BootstrapReviewService,
+  BootstrapStartGateError,
   bootstrapPinInputs,
   freshBootstrapReview,
 } from "../../src/extensions/bootstrap-review.js";
@@ -31,10 +32,11 @@ import { bootstrapFixture, pluginTgz } from "../helpers/plugin-packages.js";
 import { buildKernel, runConfig, type TestKernel } from "../helpers/runs.js";
 
 /**
- * `capybara bootstrap review | approve` and the shadow start gate (plan task 1.3c): offline
- * approval from the bootstrap directory, a stale hash refused, the `bootstrap.approvedReviews`
- * preseed audited as operator (config), `autoApprove` granting with source auto, and a start gate
- * that reports a missing required approval without ever refusing the start.
+ * `capybara bootstrap review | approve` and the start gate (plan tasks 1.3c, 1.5a): offline approval
+ * from the bootstrap directory, a stale hash refused, the `bootstrap.approvedReviews` preseed
+ * audited as operator (config), `autoApprove` granting with source auto, and a start gate that
+ * refuses to serve while a required revision has no grant. The kernels declare no config
+ * extensions, so the batch is the manifest's pins.
  */
 
 let pgc: TestContainer;
@@ -45,29 +47,45 @@ let extensionsDir: string;
 let fx: { dir: string; manifest: BootstrapManifest; cleanup(): Promise<void> };
 const kernels: TestKernel[] = [];
 
-async function boot(
-  overrides: Record<string, unknown> = {},
-): Promise<{ k: TestKernel; logs: Record<string, unknown>[] }> {
+/**
+ * Starts a kernel. A start the gate refuses (a required pin without a grant) is returned as
+ * `refused`, with an unstarted kernel on the same database to drive the review services: the
+ * bootstrap step ran before the gate, so the installs and packages are there.
+ */
+async function boot(overrides: Record<string, unknown> = {}): Promise<{
+  k: TestKernel;
+  logs: Record<string, unknown>[];
+  refused?: BootstrapStartGateError;
+}> {
   const logs: Record<string, unknown>[] = [];
   const config: KernelConfig = runConfig(
     { pg: pgc.url, redis: rd.url },
     {
       roles: ["api", "worker"],
+      extensions: [],
       extensionHost: { dir: extensionsDir },
       extensionPermissions: { autoApprove: false },
       log: { level: "info" },
       ...overrides,
     },
   );
-  const k = await buildKernel(config, {
-    env: {},
-    logger: createLogger("info", { write: (line) => logs.push(JSON.parse(line)) }),
-    bootstrap: { dir: fx.dir },
-    bootstrapManifest: fx.manifest,
-  });
-  kernels.push(k);
-  // The shadow gate never refuses: a required pin without a grant still starts
-  await k.start();
+  const build = async () => {
+    const k = await buildKernel(config, {
+      env: {},
+      logger: createLogger("info", { write: (line) => logs.push(JSON.parse(line)) }),
+      bootstrap: { dir: fx.dir },
+      bootstrapManifest: fx.manifest,
+    });
+    kernels.push(k);
+    return k;
+  };
+  const k = await build();
+  try {
+    await k.start();
+  } catch (err) {
+    if (!(err instanceof BootstrapStartGateError)) throw err;
+    return { k: await build(), logs, refused: err };
+  }
   return { k, logs };
 }
 
@@ -136,8 +154,9 @@ beforeEach(async () => {
 });
 
 describe("bootstrap review and approve", () => {
-  it("starts with a missing required approval, logged with the hash and the command (shadow)", async () => {
-    const { k, logs } = await boot();
+  it("refuses to start with a missing required approval, logged with the hash and the command", async () => {
+    const { k, logs, refused } = await boot();
+    expect(refused).toBeInstanceOf(BootstrapStartGateError);
     const { review: r } = await review(k);
     expect(r.complete).toBe(true);
     expect(r.entries.map((e) => [e.name, e.status, e.required])).toEqual([
@@ -157,12 +176,12 @@ describe("bootstrap review and approve", () => {
     expect(pure.hash).toBe(r.hash);
     const [gate] = gateLogs(logs);
     expect(gate).toMatchObject({
-      level: "warn",
+      level: "error",
       missingRequired: ["rv-alpha@1.0.0"],
       hash: r.hash,
       command: `capybara bootstrap approve --review-hash ${r.hash}`,
     });
-    expect(k.port).toBeDefined();
+    expect(refused?.message).toContain(`capybara bootstrap approve --review-hash ${r.hash}`);
     expect(await grants()).toEqual([]);
   });
 
