@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import semver from "semver";
 import type { PublisherEvidence } from "../catalog/provenance.js";
 import { ApiError } from "../errors.js";
@@ -6,6 +6,7 @@ import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { ExtensionDbLogins } from "./db-logins.js";
 import { executionDecision, type HostIsolation } from "./execution-realm.js";
 import { deploymentConfigIsolatable } from "./isolated/admission.js";
 import { IsolationStatusReader } from "./isolated/status.js";
@@ -237,6 +238,10 @@ export class RevisionReviews {
     /** The host profile a review binds (plan task 1.4j): configured or not. */
     @Inject(IsolationStatusReader)
     private readonly isolation: Pick<IsolationStatusReader, "reviewProfile">,
+    /** A minted grant wants the extension's login active (split mode, enabled installs). */
+    @Optional()
+    @Inject(ExtensionDbLogins)
+    private readonly dbLogins?: Pick<ExtensionDbLogins, "desireOnGrant">,
   ) {}
 
   /** The live grant of the install's approved revision, if any. */
@@ -355,6 +360,7 @@ export class RevisionReviews {
       if (err instanceof RevisionGrantError) return { status: "skipped", reason: err.message };
       throw err;
     }
+    await this.dbLogins?.desireOnGrant(grant.revision.plugin);
     const fullAccess = Object.keys(grant.realms) as ExecutionRealm[];
     const detail = {
       plugin: grant.revision.plugin,
