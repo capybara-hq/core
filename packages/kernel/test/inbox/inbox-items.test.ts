@@ -6,12 +6,9 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ExtensionEffectKeys } from "../../src/ctx/durable-keys.js";
 import { ExtensionEffectRelay } from "../../src/ctx/durable-relay.js";
-import { extensionDbIdentity } from "../../src/db/extension-db.js";
-import { provisionExtensionHandoff } from "../../src/db/extension-handoff-schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { InboxItemsService } from "../../src/inbox/inbox-items.service.js";
@@ -87,22 +84,7 @@ beforeAll(async () => {
       },
     ),
   );
-  if (config.db.mode === "split") {
-    const admin = new pg.Client({ connectionString: pgc.url });
-    try {
-      await admin.connect();
-      await admin.query("begin");
-      await provisionExtensionHandoff(
-        admin,
-        "plugin_fake_trigger_source",
-        extensionDbIdentity(config.db).login(PLUGIN).login,
-        "capybara_runtime",
-      );
-      await admin.query("commit");
-    } finally {
-      await admin.end();
-    }
-  }
+  // split mode: the RLS fixture provisions the handoff through the provisioner and records it
   k = await startKernel(config, {
     logger: createLogger("warn", {
       write: (line) => {
