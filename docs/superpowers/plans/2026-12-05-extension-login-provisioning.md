@@ -30,8 +30,8 @@ Testcontainers.
 - **Wave 1:** task 1.
 - **Wave 2:** tasks 2 and 3 in parallel.
 - **Wave 3:** task 4 and task 3b in parallel. Task 3b moved here because it and task 3 both edit
-  the isolated tier. It depends on task 3's async identity, and it gets its own review. Until it
-  lands, split mode refuses isolated extensions (`isolated_auth`).
+  the isolated tier. It depends on task 3's async identity, and it gets its own review. Task 3
+  refused isolated extensions in split mode (`isolated_auth`); task 3b lifted that refusal (#1482).
 - **Wave 4:** task 5, then task 6. Both touch `init` and migrate, so they run in sequence.
 - **Wave 5:** task 7, the Compose default PR that closes #1175.
 
@@ -114,13 +114,13 @@ Task 7 follows on `main`.
 
 ### 3b. Isolated tier: the gate authenticates for the child (trust boundary, own review)
 
-- [ ] `postgres-gate.ts`: the child authenticates to the gate with a per-lane, per-connection
+- [x] `postgres-gate.ts`: the child authenticates to the gate with a per-lane, per-connection
   token from the host. The gate performs SCRAM upstream with the password the host hands it, then
   relays. Remove the password from `revision.ts` `childUrl`, `lanes.ts` `initialize` and
   `child-session.ts`. Rotation pushes the new password to the gate.
-- [ ] Until this lands, the start gate refuses isolated extensions in split mode
-  (`failed: isolated_auth`).
-- [ ] Tests: the child's environment and messages carry no password; a rotation keeps the lane
+- [x] Task 3's interim `isolated_auth` refusal of isolated extensions in split mode is removed:
+  split mode runs the isolated tier through the gate.
+- [x] Tests: the child's environment and messages carry no password; a rotation keeps the lane
   working; a forged or replayed token is refused.
 
 ### 4. Desired state, reconcile and the start gate (multi-replica)

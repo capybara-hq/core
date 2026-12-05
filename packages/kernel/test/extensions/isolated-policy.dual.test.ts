@@ -200,7 +200,17 @@ it("both replicas enforce an approved policy through startup, reclassification a
         sandbox: { engineUrl: "http://engine-proxy", image: "test", packageRoot: root },
         entry: "index.mjs",
         manifest: staticManifest,
-        credential: { login: "unused", url: "postgresql:///db", database: "db" },
+        credential: {
+          login: "unused",
+          url: "postgresql:///db",
+          database: "db",
+          source: {
+            current: () => {
+              throw new Error("Deployment lanes open no database gate");
+            },
+            recover: async () => undefined,
+          },
+        },
         socketDir: root,
         rls: "enforce",
         revision: digest,

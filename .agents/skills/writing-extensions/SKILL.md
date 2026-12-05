@@ -91,7 +91,10 @@ Only truly read-only constants (such as regex tables or fixed lookup tables) are
   plugins. The approval snapshot gates permissions. The sandbox enforces process, database and
   network boundaries. The isolated tier cannot register policy hooks, model providers, dynamic HTTP
   routes, client bundles, embeds or unsupported points. It uses a dedicated database identity and
-  obtains outbound network access through `ctx.net`.
+  obtains outbound network access through `ctx.net`. The child never holds a database password:
+  its lane's gate (`isolated/postgres-gate.ts`) admits single-use lane tokens from the host
+  (`gate.token`) and logs in upstream by SCRAM-SHA-256 with the password the host keeps
+  (`isolated/gate-credential.ts`, which follows rotations like a `ctx.db` pool).
   [Extension isolation design](../../../docs/superpowers/specs/2026-12-03-extension-isolation-design.md)
 - **The permission manifest, allowlists and approval are governance, not a sandbox**: what the manifest really blocks is the resources the kernel holds (`ctx.secrets`, `ctx.storage`, tools, routes, extension point consumption, UI); the rest (network domains and so on) is only transparency and audit. Before approving, review the extension as code that can do anything (source, publisher, migration SQL).
 - Review only looks at the static manifest and migration SQL in the package and does not execute extension code; statements in a migration that write outside the extension's own schema, change permissions / roles, create functions / triggers or control transactions (`foreign_schema`), destructive statements (`destructive_migration`) and `DO` blocks (`dynamic_sql`) are listed as sensitive warnings (not rejected). **The digest of the warnings counts toward the permission snapshot** (permission key `migration.warnings:<digest>`, Ruling P4): a new version whose permissions are unchanged but whose migration warnings changed (such as a newly added `GRANT`) also needs re-approval.
