@@ -2,7 +2,7 @@
 // every connection of the org but sees the config of only the ones they made, connects agents
 // they own, changes only their own connections and never sets the unbound policy or webhook
 // inbound; the org's channelsMemberConnect switch stops new member connections (removal stays),
-// and an API token may only turn it off. Members also read the 插件 page (catalog, extensions,
+// and an API token may only turn it off. Members also read the Plugins page (catalog, extensions,
 // projected; spec §4.2).
 import { fileURLToPath } from "node:url";
 import {
