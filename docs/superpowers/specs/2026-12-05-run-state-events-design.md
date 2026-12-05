@@ -81,21 +81,56 @@ because:
 ### 2.3 Drafts written with every delta
 
 `streamSink` stops holding the draft in memory. Each delta's draft write and its publish go out as
-one Redis `MULTI` on the bus connection (`ctx/bus.ts` publishes on the same client):
+one Redis `MULTI` on the bus connection (`ctx/bus.ts` publishes on the same client).
 
-- `text`, `thinking` and `tool_input` deltas use `APPEND` on per-channel string keys:
-  `capk:run-draft:<runId>:<step>:text`, `:thinking`, `:tool:<callId>`.
-- `tool_start`, `tool_base` and `tool_base_verdict` use `HSET` on `capk:run-draft:<runId>:<step>:tools`.
-- `step_reset` deletes the step's keys.
-- Every write refreshes the TTL with `EXPIRE`, then `PUBLISH`.
+**Keys.** Every key of a run's draft carries the hash tag `{<runId>}`, so all of them hash to one
+slot and stay in one slot on a Redis cluster:
 
-Redis runs a `MULTI` in order, so a reader that has seen a delta at `offset` N gets a draft of at
-least N plus the delta's length. `DRAFT_FLUSH_MS`, the trailing timers and the held map go away.
-Redis still gets one round trip per delta, as it does today.
+| Key | Type | Written by |
+|---|---|---|
+| `capk:run-draft:{<runId>}:step` | string, the current step number (the pointer) | every delta's `MULTI` (`SET`) |
+| `capk:run-draft:{<runId>}:<step>:text` | string | `text` deltas (`APPEND`) |
+| `capk:run-draft:{<runId>}:<step>:thinking` | string | `thinking` deltas (`APPEND`) |
+| `capk:run-draft:{<runId>}:<step>:tools` | hash: call id to `{ name, base?, verdict?, truncated? }`, in first-seen order | `tool_start`, `tool_base`, `tool_base_verdict` (`HSET`) |
+| `capk:run-draft:{<runId>}:<step>:tool:<callId>` | string, the call's input | `tool_input` deltas (`APPEND`) |
+
+**Writes.**
+
+- Each delta's `MULTI` holds, in order:
+  - its write (`APPEND` or `HSET`);
+  - `SET` of the step pointer;
+  - `EXPIRE` of the keys it touched and of the pointer;
+  - `PUBLISH` of the delta.
+- `step_reset` and `step_end` delete the step's keys in the same `MULTI` as their publish, or alone
+  when nothing is published.
+- The `capk:run-draft-steps:<runId>` set is gone. The pointer replaces it, because a run streams one
+  step at a time.
+
+**Reads.** `RunDrafts.read` runs one Lua script with the pointer as its declared key. The script:
+
+- reads the pointer;
+- reads that step's `text`, `thinking` and `tools`;
+- reads the `tool:<callId>` input of each call the `tools` hash names.
+
+Redis runs a script atomically, so the reader never sees a pointer from one delta and a channel from
+another. The script reads keys it derives from the pointer and the hash. Those keys share the
+pointer's `{<runId>}` tag, which a cluster requires, so they are always in the same slot. A `MULTI`
+cannot do this because its reads depend on earlier reads.
+
+**What this guarantees.** Redis runs a `MULTI` in order. So a reader that has seen a delta at
+`offset` N gets a draft of at least N plus the delta's length.
+
+**What goes away.** `DRAFT_FLUSH_MS`, the trailing timers and the held map. Redis still gets one
+round trip per delta, as it does today.
+
+**Naming rules.** The braces and colons are fine. These keys are not BullMQ queue names, so the
+no-`:` rule for queue names and job ids does not apply. BullMQ uses its own `bull:` prefix, so its
+keys never collide with `capk:`. The throttler already hash-tags its keys the same way
+(`throttler:{<key>}:…`, `infra/throttler/redis-throttler-storage.ts`).
 
 The `RunDraft` shape that `GET …/runs/:runId/draft` and the stream's `event: draft` frame return
-does not change. `RunDrafts.read` assembles it from the keys. The kernel keeps `DRAFT_TOOL_INPUT_MAX`
-by tracking the step's byte count in the sink. Past the cap, it still only publishes.
+does not change. The kernel keeps `DRAFT_TOOL_INPUT_MAX` by tracking the step's byte count in the
+sink. Past the cap, it still only publishes and marks the call `truncated` in the hash.
 
 ### 2.4 `changed: tree`: the tree moved, read it now
 
@@ -171,7 +206,9 @@ The `pending` count of a view's own unsent POST stays: that is the view's own re
   - A message to a stopped sub-agent writes one `message_held` across repeated `ensureRun` calls,
     and the parent's restart writes `run_queued` past it.
 - Drafts (unit, on a real Redis in the container project): after every published delta, a read
-  from a second client covers the delta's end. `step_reset` empties the step.
+  from a second client covers the delta's end. `step_reset` empties the step. A read racing a
+  burst of deltas across a step change never returns the new step's pointer with the old step's
+  text. Every key of a run maps to one cluster slot (`CLUSTER KEYSLOT` equality, unit).
 - Dual-replica (`container`): the worker on replica A, the viewer's stream on replica B. The
   viewer sees `run_queued` before `run_started`. A gap read on B covers the delta B saw.
 - `changed: tree`: a grandchild's run end publishes on the root's topic after the commit, and a
@@ -181,17 +218,20 @@ The `pending` count of a view's own unsent POST stays: that is the view's own re
   with no clock input; `live-drafts` does one read per gap; `useAgentTree` reads on `changed: tree`
   and not on progress.
 
-## 7. Open questions
+## 7. Decisions (formerly open questions)
 
-1. **Names.** Is `message_held` acceptable instead of the review's `message_rejected`, and is it
-   acceptable to drop `message_queued` (see 2.2)?
-2. **Why a run waits.** Should a run that the quota keeps waiting also record why? For example,
-   `run_queued` followed by a `run_deferred { reason: "org_limit" | "member_limit" }`, at most once
-   per reason, so the web can say "waiting for a free run slot". This spec leaves it out. The worker
-   would write it from the requeue path, under its conversation lease.
-3. **Draft keys.** This spec makes the draft the delta's own write (2.3). The cheaper alternative
-   batches the publishes into the flush window, which makes streaming text land in 200 ms chunks.
-   Is per-delta `APPEND` acceptable?
+The maintainer decided these on 2026-12-05.
+
+1. **Names.** `message_held` replaces the review's `message_rejected`, and `message_queued` is
+   dropped (section 2.2).
+2. **Why a run waits.** There is no `run_deferred` log event. If the reason for a wait is wanted
+   later, it goes in a `runs` column (PG state), announced by a `changed` hint, never in the log.
+3. **Draft keys.** A per-delta `APPEND` is accepted. The draft is read atomically with one Lua
+   script through a step pointer written in each delta's `MULTI`. The keys are hash-tagged
+   `{<runId>}` for a possible Redis cluster (section 2.3).
+
+The shared run helper is `insertRunIn` (section 2.1). The sidebar hint spec (#1452) builds on it and
+merges after this one.
 
 ## AGENTS.md rules touched
 
