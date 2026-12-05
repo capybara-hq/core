@@ -11,6 +11,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { HookNeedsConfigError } from "../../src/extensions/hooks.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_JOBS } from "../../src/infra/outbox/registry.js";
@@ -922,16 +923,14 @@ describe("UsageReporter (standalone, own Valkey)", () => {
 
   it("a plugin disabled at deployment level is no target: the job completes, no error log", async () => {
     const sha = "a".repeat(64);
-    const snapshot = (plugin: string) => ({
-      plugin,
-      version: "1.0.0",
-      permissions: JSON.stringify({ permissions: { hooks: ["usage.report"] } }),
-      source: "auto" as const,
-    });
+    const sha512 = "a".repeat(128);
+    const subscribers = ["gone", "gone-cfg"];
+    const grants = k.app.get(ExtensionRevisionGrants);
     await db
       .insertInto("extension_packages")
       .values({
         sha256: sha,
+        sha512,
         name: "gone",
         package_name: "@test/gone",
         version: "1.0.0",
@@ -949,20 +948,33 @@ describe("UsageReporter (standalone, own Valkey)", () => {
         sha256: sha,
         version: "1.0.0",
         source: "file",
-        desired_state: "disabled",
+        desired_state: "enabled",
       })
       .execute();
-    await db
-      .insertInto("extension_permission_snapshots")
-      .values([snapshot("gone"), snapshot("gone-cfg")])
-      .execute();
+    for (const plugin of subscribers) {
+      await grants.record({
+        revision: { plugin, version: "1.0.0", sha512 },
+        purposes: [
+          {
+            key: "permissions.hooks:usage.report",
+            en: "Observe model usage reports",
+            zh: "监听模型用量报告",
+          },
+        ],
+        reviewHash: `${plugin}-usage-review`,
+        approvalScope: { mode: "all" },
+        source: "operator_config",
+        publisher: { evidence: "none" },
+        approvedBy: null,
+      });
+    }
     const status = (plugin: string, source: "install" | "config") => ({
       replica_id: "replica-x",
       plugin,
       version: "1.0.0",
       sha256: null,
       source,
-      state: "unloaded" as const,
+      state: "loaded" as const,
       reason: null,
       detail: null,
       http_replica_id: null,
@@ -971,7 +983,7 @@ describe("UsageReporter (standalone, own Valkey)", () => {
       .insertInto("extension_replica_status")
       .values([status("gone", "install"), status("gone-cfg", "config")])
       .execute();
-    for (const plugin of ["gone", "gone-cfg"]) {
+    for (const plugin of subscribers) {
       await db
         .insertInto("component_org_switches")
         .values({
@@ -984,13 +996,27 @@ describe("UsageReporter (standalone, own Valkey)", () => {
         .execute();
     }
     try {
+      const enabled = await queryUsageSubscribers(db, orgId);
+      expect(enabled.has("gone")).toBe(true);
+      expect(enabled.has("gone-cfg")).toBe(true);
+      await db
+        .updateTable("extension_installs")
+        .set({ desired_state: "disabled" })
+        .where("name", "=", "gone")
+        .execute();
+      await db
+        .updateTable("extension_replica_status")
+        .set({ state: "unloaded" })
+        .where("replica_id", "=", "replica-x")
+        .where("plugin", "=", "gone-cfg")
+        .execute();
       const subs = await queryUsageSubscribers(db, orgId);
       expect(subs.has("gone")).toBe(false);
       expect(subs.has("gone-cfg")).toBe(false);
       // a config-declared plugin loaded on a replica is a subscriber
       expect(subs.has("hooks-probe")).toBe(true);
       const errors: unknown[] = [];
-      const only = new Set(["gone", "gone-cfg"]);
+      const only = new Set(subscribers);
       const r = usageReporterFor({
         pool: raw,
         redisUrl: rd2.url,
@@ -1016,16 +1042,13 @@ describe("UsageReporter (standalone, own Valkey)", () => {
       await db
         .deleteFrom("component_org_switches")
         .where("kind", "=", "extension")
-        .where("component_id", "in", ["gone", "gone-cfg"])
+        .where("component_id", "in", subscribers)
         .execute();
       await db
         .deleteFrom("extension_replica_status")
         .where("replica_id", "=", "replica-x")
         .execute();
-      await db
-        .deleteFrom("extension_permission_snapshots")
-        .where("plugin", "in", ["gone", "gone-cfg"])
-        .execute();
+      await db.deleteFrom("extension_revision_grants").where("plugin", "in", subscribers).execute();
       await db.deleteFrom("extension_installs").where("name", "=", "gone").execute();
       await db.deleteFrom("extension_packages").where("sha256", "=", sha).execute();
     }

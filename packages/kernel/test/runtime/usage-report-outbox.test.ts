@@ -10,6 +10,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { PLUGINS_CHANGED_TOPIC } from "../../src/extensions/lifecycle-topics.js";
+import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import {
   USAGE_SUBSCRIBERS_CLOCK,
   USAGE_SUBSCRIBERS_TTL_MS,
@@ -183,22 +184,28 @@ async function writeUsage(k: TestKernel, conv: string, key: string): Promise<Con
   return e;
 }
 
-/** A subscriber in deployment state only: an approved manifest with the hook, declared by config. */
-async function ghostSubscriber(on: boolean): Promise<void> {
-  if (!on) {
-    await db.deleteFrom("extension_replica_status").where("plugin", "=", "ghost").execute();
-    await db.deleteFrom("extension_permission_snapshots").where("plugin", "=", "ghost").execute();
-    return;
-  }
-  await db
-    .insertInto("extension_permission_snapshots")
-    .values({
-      plugin: "ghost",
-      version: "1.0.0",
-      permissions: JSON.stringify({ permissions: { hooks: ["usage.report"] } }),
-      source: "auto",
-    })
-    .execute();
+async function removeGhostSubscriber(): Promise<void> {
+  await db.deleteFrom("extension_replica_status").where("plugin", "=", "ghost").execute();
+  await db.deleteFrom("extension_revision_grants").where("plugin", "=", "ghost").execute();
+}
+
+/** A config-declared subscriber with a live grant and a serving replica elsewhere. */
+async function grantGhostSubscriber(kernel: TestKernel): Promise<void> {
+  await kernel.app.get(ExtensionRevisionGrants).record({
+    revision: { plugin: "ghost", version: "1.0.0", sha512: "a".repeat(128) },
+    purposes: [
+      {
+        key: "permissions.hooks:usage.report",
+        en: "Observe model usage reports",
+        zh: "监听模型用量报告",
+      },
+    ],
+    reviewHash: "ghost-usage-review",
+    approvalScope: { mode: "all" },
+    source: "operator_config",
+    publisher: { evidence: "none" },
+    approvedBy: null,
+  });
   await db
     .insertInto("extension_replica_status")
     .values({
@@ -233,7 +240,7 @@ describe("no subscriber, then one", () => {
 
   afterAll(async () => {
     await plain?.close();
-    await ghostSubscriber(false);
+    await removeGhostSubscriber();
     await db.deleteFrom("outbox").where("job_name", "=", "usage-report").execute();
   });
 
@@ -252,7 +259,7 @@ describe("no subscriber, then one", () => {
     const conv = await createConv(owner, orgId, agentId);
     const subs = plain.app.get(UsageSubscribers);
     expect(await subs.any()).toBe(false);
-    await ghostSubscriber(true);
+    await grantGhostSubscriber(plain);
     // this replica still has "no subscriber" cached (no PLUGINS_CHANGED was published)
     const early = await writeUsage(plain, conv, "early");
     expect(await owedOf(conv)).toEqual([]);
@@ -271,7 +278,7 @@ describe("no subscriber, then one", () => {
     ]);
     expect(await marker(usageReportJobId(conv, next.seq))).toBeUndefined();
     // PLUGINS_CHANGED clears the cache at once: the subscriber's removal counts for the next event
-    await ghostSubscriber(false);
+    await removeGhostSubscriber();
     expect(await subs.any()).toBe(true);
     await plain.app.get(KERNEL_BUS).publish(PLUGINS_CHANGED_TOPIC, { plugin: "ghost" });
     await waitFor(async () => !(await subs.any()), 5_000, "the cache cleared by PLUGINS_CHANGED");
