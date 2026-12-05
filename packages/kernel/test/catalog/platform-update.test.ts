@@ -948,6 +948,8 @@ describe("platform plugin update: the extension (fix round 1)", () => {
       to: "1.0.0",
       orgs: [env.orgId],
       needsApproval: false,
+      // the permission review the target revision gets once installed (#1512)
+      review: expect.objectContaining({ hash: expect.stringMatching(/^review:v1:/) }),
     });
     const r = await confirm(item, { version: "1.0.0", diffHash: p.diffHash });
     expect(r.statusCode, r.body).toBe(200);
@@ -1045,7 +1047,13 @@ describe("platform plugin update: the extension (fix round 1)", () => {
       return { ...c, extensionPermissions: { ...c.extensionPermissions, autoApprove: false } };
     });
     const p = await previewOk(item, "2.0.0");
-    expect(p.extension).toEqual({ from: null, to: "2.0.0", orgs: [], needsApproval: true });
+    expect(p.extension).toEqual({
+      from: null,
+      to: "2.0.0",
+      orgs: [],
+      needsApproval: true,
+      review: expect.objectContaining({ consent: { kind: "review", reason: expect.any(String) } }),
+    });
     noAuto.mockRestore();
     expect((await previewOk(item, "2.0.0")).extension?.needsApproval).toBe(false);
     stillLoaded.mockRestore();

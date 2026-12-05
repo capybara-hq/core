@@ -441,6 +441,9 @@ export class PluginsOperations implements OnModuleInit {
         authz: { superAdmin: true },
         mirrors: ["PUT /api/v1/admin/catalog/items/:id/update"],
         renames: { itemId: "id" },
+        // Acknowledging full access is a human security consent: only the person's own request
+        // on the web sends it, never an agent (#1512)
+        omits: ["fullAccessAcknowledgement"],
         confirm: "platform",
         errors: [
           {
@@ -479,6 +482,28 @@ export class PluginsOperations implements OnModuleInit {
             { version: input.version, diffHash: input.diffHash },
             { auditDetail: viaAgent("plugins.update", ctx) },
           );
+        },
+        // An extension revision that needs approval (the legacy snapshot, or a permission review
+        // under the grant model) waits for the person: the plugin's Extension tab leads to its
+        // confirm page
+        handoff: (input, result) => {
+          const r = result as {
+            extension?: { needsApproval?: boolean } | null;
+            permissionReviewPending?: boolean;
+          } | null;
+          return r?.extension?.needsApproval === true || r?.permissionReviewPending === true
+            ? {
+                kind: "handoff",
+                title: {
+                  zh: "确认扩展的权限",
+                  en: "Confirm the extension's permissions",
+                },
+                target: {
+                  type: "link",
+                  url: `/admin/plugins/${encodeURIComponent(input.itemId)}?tab=extension`,
+                },
+              }
+            : null;
         },
       }),
     ]);

@@ -149,6 +149,12 @@ export interface PostgresGateOptions {
   credential: GateCredentialSource;
   /** A refused upstream login, for the host's warning log (the reason only, never the secret). */
   onRefusal?: (reason: GateRefusal) => void;
+  /**
+   * Tests only: the number of connection slots the lane's sessions hold, after each change. A
+   * closed session holds its slot until its backend cancel request finished, so a test that
+   * reconnects at the cap waits for a slot first.
+   */
+  onSlots?: (held: number) => void;
   signal?: AbortSignal;
 }
 
@@ -703,8 +709,12 @@ export async function startPostgresGate(options: PostgresGateOptions): Promise<P
       client.destroy();
       return;
     }
-    const close = forwardSession(client, options, tokens, () => sessions.delete(close));
+    const close = forwardSession(client, options, tokens, () => {
+      sessions.delete(close);
+      options.onSlots?.(sessions.size);
+    });
     sessions.add(close);
+    options.onSlots?.(sessions.size);
   });
   server.maxConnections = MAX_CONNECTIONS;
   let stopping: Promise<void> | undefined;

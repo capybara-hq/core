@@ -25,7 +25,12 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { HookRegistry } from "../../src/extensions/hooks.js";
-import { PLUGIN_UNLOADED_TOOL_ERROR } from "../../src/extensions/inflight.js";
+import {
+  ExtensionUnloadedError,
+  PLUGIN_UNLOADED_TOOL_ERROR,
+  PLUGIN_WITHDRAWN_TOOL_ERROR,
+  RegistrationWithdrawnError,
+} from "../../src/extensions/inflight.js";
 import { sha256Hex } from "../../src/identity/hash.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
@@ -348,6 +353,12 @@ beforeEach(async () => {
     plugin__probe__throws: async () => {
       throw new Error("internal detail with token abc");
     },
+    plugin__probe__withdrawn: async () => {
+      throw new RegistrationWithdrawnError("probe", "permissions.tools:withdrawn");
+    },
+    plugin__probe__unloaded: async () => {
+      throw new ExtensionUnloadedError("probe");
+    },
   };
   resolved = [
     pluginTool("echo", "allow", ECHO_SCHEMA),
@@ -358,6 +369,8 @@ beforeEach(async () => {
     pluginTool("big"),
     pluginTool("ctx"),
     pluginTool("throws"),
+    pluginTool("withdrawn"),
+    pluginTool("unloaded"),
     pluginTool("starting"),
     pluginTool("startingAfterSend"),
     appTool("docs", connectorId, "read"),
@@ -1272,6 +1285,18 @@ describe("ToolPipeline.runStep", () => {
     expect(seen).toEqual([
       { conversationId: seed.conversationId, rootConversationId: seed.conversationId },
       { conversationId: seed.conversationId, rootConversationId: rootConv },
+    ]);
+  });
+
+  it("a withdrawn registration's call gets the withdrawn error; an unloaded instance's, the unloaded one", async () => {
+    // RegistrationWithdrawnError subclasses ExtensionUnloadedError: the subclass is mapped first
+    const evs = await runCalls([
+      { id: "c1", name: "plugin__probe__withdrawn", input: {} },
+      { id: "c2", name: "plugin__probe__unloaded", input: {} },
+    ]);
+    expect(resultsOf(evs)).toMatchObject([
+      { callId: "c1", isError: true, content: PLUGIN_WITHDRAWN_TOOL_ERROR },
+      { callId: "c2", isError: true, content: PLUGIN_UNLOADED_TOOL_ERROR },
     ]);
   });
 

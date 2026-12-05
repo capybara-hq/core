@@ -33,16 +33,17 @@ type NavAudience = "all" | "member" | "admin";
 export type NavLevel = "guest" | "member" | "admin";
 
 /**
- * The work context's navigation (web order §2.1, acceptance 2026-11-07; option B, maintainer
- * decision 2026-11-29): only routes that exist. `primary` items follow New conversation (Agents,
- * Skills · Connectors, Automations, then the org's primary plugin pages; there is no home page: the
- * new conversation at `/` is the home, and `/chat` redirects there); `more` items sit in the More
- * flyout after its plugin pages and one separator (Files, Devices, Channels, Plugins, Extensions,
- * Evals & runs, Organization settings). Search and the inbox are icon buttons in the brand row. Items are hidden
- * by the current org role through `audience` (cosmetic only; the kernel decides). The admin
+ * The work context's navigation (workspace nav spec, maintainer decisions 2026-12-05): only routes
+ * that exist. `primary` items follow New conversation (Agents, Automations, Customize, then the org's
+ * primary plugin pages; there is no home page: the new conversation at `/` is the home, and `/chat`
+ * redirects there); `more` items sit in the More flyout after its plugin pages and one separator
+ * (Files, Devices, Evals & runs). The org settings are the gear after the org switcher
+ * (`AppFrame`), not a nav item. Search and the inbox are icon buttons in the brand row. Items are
+ * hidden by the current org role through `audience` (cosmetic only; the kernel decides). The admin
  * console is the entry above the account row, for super admins. `drawer` places an item in the
- * compact drawer (design spec §6.53): a section entry or its "Skills, connectors, devices…" level; the
- * management items have none and never enter it (mobile layout spec §15, decision 4).
+ * compact drawer (design spec §6.53): a section entry, a first-level row (Customize) or its "Files,
+ * devices…" level; the management items have none and never enter it (mobile layout spec §15,
+ * decision 4).
  */
 const NAV: readonly {
   id: string;
@@ -51,7 +52,7 @@ const NAV: readonly {
   audience: NavAudience;
   icon: IconName;
   section: "primary" | "more";
-  drawer?: "section" | "more";
+  drawer?: "section" | "row" | "more";
   /** Where the entry leads at a level other than its `href` (the merged entry for guests). */
   hrefFor?: Partial<Record<NavLevel, string>>;
   /** Every route the entry stands for (its tabs' routes); just `href` when absent. */
@@ -68,20 +69,6 @@ const NAV: readonly {
     section: "primary",
     drawer: "section",
   },
-  // Skills · Connectors (maintainer decision 2026-11-29, option B): one entry for the two pages,
-  // which are the tabs of one head (`/skills` | `/connectors`); guests, who don't browse skills,
-  // land on the connectors tab
-  {
-    id: "skills-connectors",
-    key: "skillsConnectors",
-    href: "/skills",
-    hrefFor: { guest: "/connectors" },
-    routes: ["/skills", "/connectors"],
-    audience: "all",
-    icon: "skills",
-    section: "primary",
-    drawer: "more",
-  },
   // Automations: a member's own tasks (guests can't create them, spec §10)
   {
     id: "automations",
@@ -91,6 +78,20 @@ const NAV: readonly {
     icon: "clock",
     section: "primary",
     drawer: "section",
+  },
+  // Customize (workspace nav spec §1, maintainer decisions 2026-12-05): one entry for Skills,
+  // Connectors, Channels and Plugins, sibling pages under one section sub-nav; guests, who see
+  // only connectors there, land on that page. A first-level row of the compact drawer.
+  {
+    id: "personalize",
+    key: "personalize",
+    href: "/skills",
+    hrefFor: { guest: "/connectors" },
+    routes: ["/skills", "/connectors", "/channels", "/plugins"],
+    audience: "all",
+    icon: "sliders",
+    section: "primary",
+    drawer: "row",
   },
   // Files: the person's file library (file library spec §6); first in More (option B), in the
   // drawer's "more" level, never a drawer section (the drawer's sections are closed)
@@ -114,26 +115,6 @@ const NAV: readonly {
     section: "more",
     drawer: "more",
   },
-  {
-    id: "channels",
-    key: "channels",
-    href: "/channels",
-    audience: "admin",
-    icon: "channel",
-    section: "more",
-    desktopOnly: true,
-  },
-  // Plugins: the org admin's one management surface for plugins and their extensions (org
-  // usability spec); members ask where they use a capability, never here
-  {
-    id: "plugins",
-    key: "plugins",
-    href: "/plugins",
-    audience: "admin",
-    icon: "catalog",
-    section: "more",
-    desktopOnly: true,
-  },
   // Evals and runs: sets and runs (agent owners reach their runs from the agent page)
   {
     id: "evals",
@@ -141,17 +122,6 @@ const NAV: readonly {
     href: "/evals",
     audience: "admin",
     icon: "evals",
-    section: "more",
-    desktopOnly: true,
-  },
-  // Organization settings (members read General, Members and Sandbox; admins change them);
-  // personal settings are the account menu's
-  {
-    id: "settings",
-    key: "settings",
-    href: "/settings/organization",
-    audience: "member",
-    icon: "settings",
     section: "more",
     desktopOnly: true,
   },
@@ -182,8 +152,26 @@ export function navLevelOf(me: {
  * design system), an extension page, none.
  */
 export function navMessageKey(id: string): string | undefined {
-  if (id === "inbox" || id === "admin") return id;
+  // the gear's org settings and the Customize pages (named by their own page, not by Customize)
+  if (["inbox", "admin", "settings", "skills", "connectors", "channels", "plugins"].includes(id))
+    return id;
   return NAV.find((n) => n.id === id)?.key;
+}
+
+export type PersonalizePage = "skills" | "connectors" | "channels" | "plugins";
+
+/**
+ * The pages of Customize a nav level sees (workspace nav spec §3; cosmetic, the kernel decides):
+ * members and admins all four (members read Plugins and connect their own channels); guests
+ * Connectors.
+ */
+export function personalizePagesOf(level: "guest" | "member" | "admin"): PersonalizePage[] {
+  return level === "guest" ? ["connectors"] : ["skills", "connectors", "channels", "plugins"];
+}
+
+/** The Customize page a path is under (`skills`, `connectors`, `channels`, `plugins`), if any. */
+export function personalizePageOf(pathname: string): string | undefined {
+  return ["skills", "connectors", "channels", "plugins"].find((p) => under(pathname, `/${p}`));
 }
 
 /** How often the inbox count is read again (in the browser; no server state involved). */
@@ -214,12 +202,11 @@ export function activeNavOf(pathname: string): string {
     return `ext:${decode(ext[1])}/${decode(ext[2])}`;
   if (under(pathname, "/settings")) return "settings";
   if (under(pathname, "/agents")) return "agents";
-  if (under(pathname, "/skills") || under(pathname, "/connectors")) return "skills-connectors";
+  if (["/skills", "/connectors", "/channels", "/plugins"].some((r) => under(pathname, r)))
+    return "personalize";
   if (under(pathname, "/inbox")) return "inbox";
-  if (under(pathname, "/channels")) return "channels";
   if (under(pathname, "/evals") || under(pathname, "/trajectories")) return "evals";
   if (under(pathname, "/admin")) return "admin";
-  if (under(pathname, "/plugins")) return "plugins";
   if (under(pathname, "/devices")) return "devices";
   if (under(pathname, "/automations")) return "automations";
   if (under(pathname, "/files")) return "files";
@@ -495,6 +482,21 @@ export function useNav(
   const admin = superAdmin
     ? [{ id: "admin", label: t("nav.admin"), href: "/admin", desktopOnly: true }]
     : [];
+  // ⌘K reaches the Customize pages one by one (readable on touch) and the org settings (the gear,
+  // desktop-only on touch)
+  const subPages = [
+    ...personalizePagesOf(level).map((id) => ({ id, label: t(`nav.${id}`), href: `/${id}` })),
+    ...(level === "guest"
+      ? []
+      : [
+          {
+            id: "settings",
+            label: t("nav.settings"),
+            href: "/settings/organization",
+            desktopOnly: true,
+          },
+        ]),
+  ];
   const commands: CommandGroup[] = [
     {
       label: t("nav.goto"),
@@ -504,6 +506,7 @@ export function useNav(
         // the conversations page: with the native strip the drawer's All conversations is not
         // on screen
         { id: "conversations", label: t("drawer.allConversations"), href: "/conversations" },
+        ...subPages,
         ...more,
         ...admin,
       ].map((n) => ({
@@ -554,11 +557,12 @@ export type DrawerNav = Pick<
 > & { menuBadge?: NavBadge };
 
 /**
- * The compact drawer's navigation (design spec §6.53; mobile touch plan Task 28) from the same
- * `NAV` data and role levels as the sidebar: the sections Inbox (with the pending count), Agents
- * and Automations, and the "Skills, connectors, devices…" level with Skills, Connectors, Devices
- * and the org's extension pages (those not hidden on compact). The management items (Plugins,
- * Extensions, Channels, Evals & runs, Organization settings, the admin console) never enter it: on touch they are managed on a computer.
+ * The compact drawer's navigation (design spec §6.53; workspace nav spec §5) from the same `NAV`
+ * data and role levels as the sidebar: the sections Inbox (with the pending count), Agents and
+ * Automations, then the first-level rows (Customize, then the org's primary plugin pages), and the
+ * "Files, devices…" level with the org's other plugin pages, Files and Devices (those not hidden on
+ * compact). Evals & runs, the org settings and the admin console never enter it: on touch they are
+ * managed on a computer.
  */
 export function useDrawerNav(
   level: NavLevel,
@@ -595,18 +599,17 @@ export function useDrawerNav(
     icon,
   });
   const shown = shownOnCompact(extensions);
-  // the sidebar's order (option B): the main nav's Skills · Connectors, then More's plugin pages,
-  // then More's built-in items (Files, Devices)
-  const drawerMore = visible.filter((n) => n.drawer === "more");
+  // the sidebar's order: More's plugin pages, then More's built-in items (Files, Devices)
   const more: DrawerNav["more"] = [
-    ...drawerMore.filter((n) => n.section === "primary").map((n) => ({ id: n.id, ...item(n) })),
     ...shown.filter((x) => x.section === "more").map((x) => page(x, "extension")),
-    ...drawerMore.filter((n) => n.section === "more").map((n) => ({ id: n.id, ...item(n) })),
+    ...visible.filter((n) => n.drawer === "more").map((n) => ({ id: n.id, ...item(n) })),
   ];
-  // a primary entry carries its own icon among the built-in ones; the More group keeps one icon
-  const primaryExtensions = shown
-    .filter((x) => x.section === "primary")
-    .map((x) => page(x, x.icon));
+  // the first level's rows: Customize, then the primary plugin pages (each with its own icon; the
+  // More group keeps one icon)
+  const primaryExtensions = [
+    ...visible.filter((n) => n.drawer === "row").map((n) => ({ id: n.id, ...item(n) })),
+    ...shown.filter((x) => x.section === "primary").map((x) => page(x, x.icon)),
+  ];
   return {
     sections,
     ...(primaryExtensions.length > 0 ? { primaryExtensions } : {}),

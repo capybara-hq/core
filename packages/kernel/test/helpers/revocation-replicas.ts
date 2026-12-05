@@ -30,6 +30,7 @@ import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js"
 import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import type { KernelOverride } from "../../src/overrides.js";
+import { ToolRegistry } from "../../src/tools/registry.js";
 import { databaseHandles } from "./database.js";
 import { pluginTgz } from "./plugin-packages.js";
 import { runConfig } from "./runs.js";
@@ -51,23 +52,90 @@ const PERMISSIONS: ExtensionPermissionDeclarations = {
   hooks: ["tool.preExecute"],
   policyHooks: ["tool.preExecute"],
 };
+/**
+ * What `inflight: true` adds (plan task 1.5c): two tools and two public streaming routes whose
+ * handlers ignore their signal, so only the kernel can end their in-flight calls.
+ */
+const INFLIGHT_PERMISSIONS: ExtensionPermissionDeclarations = {
+  tools: ["blocked_revoked", "blocked_kept"],
+  http: [
+    { method: "GET", path: "/stream-revoked", access: "public" },
+    { method: "GET", path: "/stream-kept", access: "public" },
+  ],
+};
 const ECHO = {
   name: "echo",
   description: "Echoes its input. Test fixture only.",
   inputSchema: { type: "object" },
 };
 
-declare global {
-  var __revocationCtxs: ExtensionContext[] | undefined;
+/** The in-flight fixture's side of the test (`inflight: true`), shared through `globalThis`. */
+export interface InflightProbe {
+  /** Resolves every blocked tool call made so far and later. */
+  release(): void;
+  /** A blocked tool call started (by tool name). */
+  started(tool: string): void;
+  /** A streaming route's request started, with its `req.signal` (by route path). */
+  streaming(path: string, signal: AbortSignal): void;
+  /** Resolves when the tools are released. */
+  released: Promise<void>;
 }
 
-async function fixture(): Promise<Uint8Array> {
+declare global {
+  var __revocationCtxs: ExtensionContext[] | undefined;
+  var __revocationInflight: InflightProbe | undefined;
+}
+
+const permissionsOf = (inflight: boolean): ExtensionPermissionDeclarations =>
+  inflight
+    ? {
+        ...PERMISSIONS,
+        tools: [...(PERMISSIONS.tools ?? []), ...(INFLIGHT_PERMISSIONS.tools ?? [])],
+        http: INFLIGHT_PERMISSIONS.http ?? [],
+      }
+    : PERMISSIONS;
+
+/** Registered by the `inflight: true` fixture: blocked tools and never-ending streams. */
+const INFLIGHT_SETUP = `
+    for (const name of ["blocked_revoked", "blocked_kept"]) {
+      ctx.tools.register(
+        { name, description: "Blocks until the test releases it. Test fixture only.", inputSchema: { type: "object" } },
+        async () => {
+          globalThis.__revocationInflight.started(name);
+          // ignores its signal: only the kernel's race can end the call early
+          await globalThis.__revocationInflight.released;
+          return { content: [{ type: "text", text: name }] };
+        },
+      );
+    }
+    for (const path of ["/stream-revoked", "/stream-kept"]) {
+      ctx.http.route("GET", path, async (req) => {
+        globalThis.__revocationInflight.streaming(path, req.signal);
+        let timer;
+        // ignores req.signal: it streams until the kernel closes the response
+        const body = new ReadableStream({
+          start(c) {
+            c.enqueue(new TextEncoder().encode("data: 0\\n\\n"));
+            let n = 0;
+            timer = setInterval(() => c.enqueue(new TextEncoder().encode("data: " + ++n + "\\n\\n")), 50);
+          },
+          cancel() {
+            clearInterval(timer);
+          },
+        });
+        return new Response(body, { headers: { "content-type": "text/event-stream" } });
+      });
+    }
+`;
+
+async function fixture(inflight: boolean): Promise<Uint8Array> {
+  const permissions = permissionsOf(inflight);
   const real = defineExtension({
     name: REVOCATION_FIXTURE,
     version: "1.0.0",
     sdk: "^0.1.0-rc.0",
     provides: [],
-    permissions: PERMISSIONS,
+    permissions,
     setup() {},
   });
   const entry = `import { defineExtension } from "@capybara-hq/plugin-sdk";
@@ -76,11 +144,11 @@ export default defineExtension({
   version: "1.0.0",
   sdk: "^0.1.0-rc.0",
   provides: [],
-  permissions: ${JSON.stringify(PERMISSIONS)},
+  permissions: ${JSON.stringify(permissions)},
   setup(ctx) {
     (globalThis.__revocationCtxs ??= []).push(ctx);
     ctx.tools.register(${JSON.stringify(ECHO)}, async () => ({ content: [{ type: "text", text: "echo" }] }));
-    ctx.hooks.on("tool.preExecute", async () => undefined, { mode: "policy" });
+    ctx.hooks.on("tool.preExecute", async () => undefined, { mode: "policy" });${inflight ? INFLIGHT_SETUP : ""}
   },
 });
 `;
@@ -90,7 +158,7 @@ export default defineExtension({
   });
 }
 
-export async function startRevocationReplicas(opts: { enforce: boolean }) {
+export async function startRevocationReplicas(opts: { enforce: boolean; inflight?: boolean }) {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-revocation-dual-"));
   const raw = createDb(postgres.url, 2);
@@ -118,7 +186,7 @@ export async function startRevocationReplicas(opts: { enforce: boolean }) {
     await Promise.all([postgres.stop(), redis.stop(), rm(root, { force: true, recursive: true })]);
   };
   try {
-    const artifact = await fixture();
+    const artifact = await fixture(opts.inflight === true);
     const sha256 = createHash("sha256").update(artifact).digest("hex");
     await asPlatform("stage the revocation fixture", async () => {
       const review = await cli.installs.ingest(null, artifact, { source: "file", ref: "dual" });
@@ -225,10 +293,16 @@ export async function startRevocationReplicas(opts: { enforce: boolean }) {
           }>`SELECT epoch::text AS epoch FROM capybara.extension_grant_epoch`.execute(raw)
         ).rows[0]?.epoch ?? "0",
       );
+    const address = second.getHttpServer().address();
+    if (address === null || typeof address === "string") throw new Error("The sibling listens");
     return {
       revision,
       keys,
       redisUrl: redis.url,
+      /** The sibling's HTTP base URL (it listens on a free port). */
+      siblingUrl: `http://127.0.0.1:${address.port}`,
+      /** The sibling's tool registry (extension tools run through the instance's tracker). */
+      siblingTools: second.get(ToolRegistry),
       revocations: first.get(ExtensionRevocations),
       sibling,
       siblingCtx,

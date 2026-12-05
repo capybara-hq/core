@@ -63,7 +63,7 @@ let orgA: string;
 let orgB: string;
 let rootId: string;
 
-const tgz = (name: string, version = "1.0.0") =>
+const tgz = (name: string, version = "1.0.0", blocked = false) =>
   pluginTgz({
     manifest: { name, version },
     packageName: `@acme/plugin-${name}`,
@@ -73,14 +73,16 @@ const tgz = (name: string, version = "1.0.0") =>
         permissions: {
           network: [{ value: "api.example.com", purpose }],
           kv: { purpose: { zh: "缓存", en: "Caches" } },
+          // a permission without a purpose blocks the review
+          ...(blocked && { secrets: true }),
         },
       } as never,
     },
   });
 
 /** Stores and installs an extension directly (no catalog item). */
-async function installed(name: string, version = "1.0.0") {
-  const bytes = await tgz(name, version);
+async function installed(name: string, version = "1.0.0", blocked = false) {
+  const bytes = await tgz(name, version, blocked);
   const review = await asPlatform("store the package", () =>
     k.app.get(ExtensionInstalls).ingest(null, bytes, { source: "file", ref: `${name}-${version}` }),
   );
@@ -244,6 +246,8 @@ describe("review and approve", () => {
       confirmUrl: "/admin/plugins/extensions/pr-review/permissions",
       // the live isolation state beside the review (not bound by its hash)
       isolation: "not_configured",
+      // where each realm runs on this host: no isolation configured, so the server is in-process
+      placement: { server: "full-access", browser: "none", device: "none" },
       // no private endpoint alias declared, so none to show
       privateEndpoints: { declared: [], undeclared: [] },
     });
@@ -253,6 +257,38 @@ describe("review and approve", () => {
       kind: "handoff",
       target: { type: "link", url: "/admin/plugins/extensions/pr-review/permissions" },
     });
+  });
+
+  it("refuses an acknowledgement of a blocked review, writing nothing; a plain approval keeps the legacy snapshot (#1512)", async () => {
+    const { sha512: digest } = await installed("pr-blocked", "1.0.0", true);
+    const view = await getReview("pr-blocked");
+    expect(view.review.blocked).toContain("missing purposes");
+    const approve = (extra: Record<string, unknown>) =>
+      admin({
+        method: "POST",
+        url: "/api/v1/admin/extension-permissions/pr-blocked/approve",
+        payload: {
+          revision: { version: "1.0.0", sha512: digest },
+          reviewHash: view.review.hash,
+          ...extra,
+        },
+      });
+    const res = await approve({
+      fullAccessAcknowledgement: { reviewHash: view.review.hash, realms: view.review.acknowledge },
+    });
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json()).toMatchObject({ error: { code: "extension.permission_review_blocked" } });
+    expect(
+      await db
+        .selectFrom("extension_revision_grants")
+        .select("plugin")
+        .where("plugin", "=", "pr-blocked")
+        .execute(),
+    ).toEqual([]);
+    // without an acknowledgement: the legacy snapshot (shadow mode), the grant skipped
+    const plain = await approve({});
+    expect(plain.statusCode, plain.body).toBe(200);
+    expect(plain.json()).toMatchObject({ grant: { status: "skipped" } });
   });
 
   it("refuses another revision, another review and a wrong acknowledgement, writing nothing", async () => {

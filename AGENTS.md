@@ -101,8 +101,9 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
 - **Web UI:** page = template + design components, apps/web writes no styles; reads are
   `defineQuery`, writes `useAppMutation`; no size-class branches or box in a box in pages; a page
   or tab draws one section kind, never a `ContentSection` among `FormSection`s (`findMixedSections`);
-  multi-page tables page in the URL (`pnpm check:web-ui`); `/plugins/**` is org admin only, gated in
-  the view and in the route-table prefetch, `/admin/plugins/**` super admin only the same way. [writing-web-ui](.agents/skills/writing-web-ui/SKILL.md#rules-from-agentsmd)
+  multi-page tables page in the URL (`pnpm check:web-ui`); `/plugins/**` is readable by members (no
+  config, secrets, switches or uploads) and managed by org admins only, gated in the view and in
+  the route-table prefetch, `/admin/plugins/**` super admin only the same way. [writing-web-ui](.agents/skills/writing-web-ui/SKILL.md#rules-from-agentsmd)
 - **Mobile and shells:** size classes by window width, adapted only in design templates and the
   shell (`design-breakpoint`); shells detected only through `window.capybaraShell`
   (`web-shell-access`); dangerous shell capabilities are confirmed by the shell in UI the page
@@ -142,7 +143,11 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
 - **Object storage:** key prefixes are added by the kernel; presigned upload size enforced by the store. [writing-object-store-providers](.agents/skills/writing-object-store-providers/SKILL.md)
 - **Connectors:** protocols are connector extensions (`connector@1`); no stdio MCP. [writing-connectors](.agents/skills/writing-connectors/SKILL.md)
 - **Channels, login, directory:** ack only after `onEvent` resolves; long connections held only by
-  the `gateway` role. [writing-channels](.agents/skills/writing-channels/SKILL.md)
+  the `gateway` role. A member (`channels.connect`) connects channels to agents they own, changes
+  and removes only the connections they made and sees the others without config or secrets,
+  unless the org turns `channelsMemberConnect` off (removal stays); the unbound policy, webhook
+  inbound and other people's connections stay `channels.manage`; every write re-checks the rules
+  under the org lock. [writing-channels](.agents/skills/writing-channels/SKILL.md)
 - **Extension UI:** schema views or approved embeds; embed tokens never valid for `/api`. Plugin
   full pages are forwarded design templates plus component queries (`ctx.ui.query`), never embeds. [writing-extension-ui](.agents/skills/writing-extension-ui/SKILL.md)
 - **File sharing:** a share is a snapshot; external links need the platform and org switches; shared

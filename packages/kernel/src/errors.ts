@@ -86,6 +86,8 @@ export const ERROR_CODES = {
    * the Platform tool (only a person turns it on).
    */
   "org.external_sharing_not_allowed": 400,
+  /** Members' channel connections turned on through an API token or the Platform tool. */
+  "org.member_channels_not_allowed": 400,
   /** An org's navigation setting puts more than 3 plugin pages in the primary navigation. */
   "org_settings.nav_primary_limit": 400,
   /** A deployment setting set in the startup config (file, Nacos or env): read-only in the admin console. */
@@ -362,6 +364,8 @@ export const ERROR_CODES = {
   "marketplace.path_unsupported": 422,
   "plugin.review_stale": 409,
   "plugin.full_access_ack_invalid": 409,
+  "extension.full_access_ack_token_refused": 403,
+  "extension.permission_review_blocked": 409,
   "plugin.name_taken": 409,
   "plugin.name_reserved": 409,
   "plugin.dependency_unavailable": 409,
@@ -561,6 +565,12 @@ export const ERROR_CODES = {
   "channel.webhook_unavailable": 409,
   "channel.webhook_retry": 503,
   "channel.guide_changed": 409,
+  /** A member changed a connection they did not make, or named an agent they do not own. */
+  "channel.not_owner": 403,
+  /** The org turned members' channel connections off (`channelsMemberConnect`). */
+  "channel.member_connect_off": 403,
+  /** A member set a field only org admins set (the unbound policy, webhook inbound). */
+  "channel.admin_only_field": 403,
   "ui.not_found": 404,
   "ui.render_failed": 502,
   "ui.action_failed": 502,

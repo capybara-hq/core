@@ -37,6 +37,7 @@ import {
   singleProviderBlockOf,
   uninstallExtension,
 } from "../../lib/admin-extensions";
+import { isPendingRevision } from "../../lib/admin-permission-inventory";
 import { ApiClientError } from "../../lib/api";
 import { capabilitySections, pointName } from "../../lib/capability-sections";
 import { capabilitiesIn, capabilityOfPoint } from "../../lib/extension-capabilities";
@@ -46,6 +47,7 @@ import {
   adminExtensionOrgCountsQuery,
   extensionChangeKeys,
   extensionConfigQuery,
+  permissionInventoryQuery,
 } from "../../lib/query/admin";
 import { retryOnMountOf } from "../../lib/query/client";
 import { keys } from "../../lib/query/keys";
@@ -77,6 +79,7 @@ import {
   ExtensionStatusSection,
   type StatusLine,
 } from "./ExtensionTab";
+import { PendingRevisionCallout } from "./review/PendingRevision";
 
 /** A replica's state → the status word (one set of state words). */
 const REPLICA_STATUS: Partial<Record<string, "enabled" | "disabled" | "failed">> = {
@@ -156,6 +159,12 @@ export function PlatformExtensionTab({
   const counts = useQuery({ ...cq, retry: false, retryOnMount: retryOnMountOf(cq.queryKey) });
   const orgsNeedingConfig = counts.data?.counts.find((c) => c.name === p.name)?.orgsNeedingConfig;
   const capabilities = capabilitiesIn(p.permissions, "all").map(capabilityLabel);
+  // A revision the grant model holds back (even while the legacy approval is fine): the callout
+  // leads to its confirm page (#1512). A section: a failed read shows nothing
+  const iq = permissionInventoryQuery();
+  const inventory = useQuery({ ...iq, retry: false, retryOnMount: retryOnMountOf(iq.queryKey) });
+  const entry = inventory.data?.entries.find((e) => e.plugin === p.name);
+  const pending = entry !== undefined && isPendingRevision(entry) ? entry : undefined;
   // An approval waits: the status says so, or the permissions grew past the approved snapshot
   const approval = p.status === "pending_approval" || p.added.length > 0;
   // The sections: the config form's top-level fields grouped by their capability hint
@@ -194,6 +203,7 @@ export function PlatformExtensionTab({
     .join(" · ");
   return (
     <Stack gap={24}>
+      {pending !== undefined && <PendingRevisionCallout entry={pending} />}
       <DeploymentStatus
         extension={p}
         label={label}

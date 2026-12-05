@@ -20,6 +20,7 @@ import { ErrorFrame } from "../../../components/ErrorFrame";
 import { FormError } from "../../../components/form-error";
 import { NoAccess } from "../../../components/NoAccess";
 import { cardActions, useOnStateLabel } from "../../../components/PluginSwitch";
+import { usePersonalizeNav } from "../../../components/personalize-nav";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
 import { useSession } from "../../../components/shell/session";
 import { type OwnerSide, ownerSide } from "../../../lib/catalog";
@@ -32,7 +33,6 @@ import { orgComponentsQuery } from "../../../lib/query/components";
 import { usePageQuery } from "../../../lib/query/page-query";
 import { skillsQuery } from "../../../lib/query/skills";
 import { useWorkspace } from "../../../lib/query/workspace";
-import { skillsConnectorsTabs } from "../../../lib/skills-connectors-tabs";
 import NotFound from "../not-found";
 import { type SkillUpload, useSkillUpload } from "./use-skill-upload";
 
@@ -62,7 +62,7 @@ function Skills({ orgId }: { orgId: string }) {
   const pw = usePathWord("org");
   const t = useTranslations("skills");
   const locale = labelLocale(useLocale());
-  const tnav = useTranslations();
+  const personalize = usePersonalizeNav();
   const tc = useTranslations("orgComponents");
   const { me } = useSession();
   const admin = canUpdateOrg(me);
@@ -79,7 +79,8 @@ function Skills({ orgId }: { orgId: string }) {
   });
   const stateOf = useComponentState();
   const onStateLabel = useOnStateLabel();
-  const { actionsOf, dialog, error } = useComponentSwitch({ orgId, admin });
+  // the switches and the upload are configuration: absent on a touch device (design §6.72)
+  const { actionsOf, dialog, error } = useComponentSwitch({ orgId, admin, desktopOnly: true });
   const ownerLabel = useOwnerLabel(orgId);
   if (list.kind === "notFound") return <NotFound />;
   if (list.kind === "error") return <ErrorFrame reset={list.retry} />;
@@ -116,6 +117,7 @@ function Skills({ orgId }: { orgId: string }) {
     label: t("upload.open"),
     icon: "upload" as const,
     variant: "primary" as const,
+    desktopOnly: true,
     onSelect: () => {
       up.reset();
       setUploading(true);
@@ -144,12 +146,11 @@ function Skills({ orgId }: { orgId: string }) {
           path: [...scope, pw("skills")],
           title: t("title"),
           description: t("description"),
-          // one sidebar entry, two routed tabs (option B)
-          tabs: skillsConnectorsTabs(tnav),
-          activeTab: "skills",
           ...(admin ? { actions: [upload] } : {}),
         }}
         variant="cards"
+        // one of the Customize pages (workspace nav spec §3)
+        sectionNav={{ nav: personalize, active: "skills" }}
         listLabel={t("listLabel")}
         {...(scopeFilter !== undefined ? { scope: scopeFilter } : {})}
         {...(error !== undefined

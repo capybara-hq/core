@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, CardGrid, Stack, Text } from "@capybara-hq/design";
+import { Button, CardGrid, DesktopOnly, Stack, Text } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { useRouter } from "../i18n/navigation";
 import type { ChannelConnection } from "../lib/channels";
@@ -24,20 +24,31 @@ export function AgentChannels({
   agentId,
   channels,
   loading = false,
+  ownerAccountId,
+  membersConnect = false,
 }: {
   agentId: string;
   channels: ChannelConnection[] | null;
   loading?: boolean;
+  /** The agent's owner: a member connects their own agent (workspace nav spec §4.1). */
+  ownerAccountId?: string;
+  /** The org lets members connect channels (`channelsMemberConnect`). */
+  membersConnect?: boolean;
 }) {
   const t = useTranslations("agents.channels");
   const router = useRouter();
   const { me } = useSession();
   const admin = navLevelOf(me) === "admin";
+  // "Connect channel": an org admin, or the agent's owner while the org lets members connect channels
+  const canConnect = admin || (membersConnect && ownerAccountId === me.account.id);
   if (!loading && channels === null && !admin) return null;
+  // An admin's channel form is configuration, absent on a touch device (design §6.72); the
+  // owner's member form stays
   const connect = {
     label: t("connect"),
     variant: "default" as const,
     onSelect: () => router.push(newChannelHref(agentId)),
+    ...(admin && { desktopOnly: true }),
   };
   const empty = !loading && channels?.length === 0;
   return (
@@ -50,10 +61,18 @@ export function AgentChannels({
               {t("hint")}
             </Text>
           </Stack>
-          {admin && (loading || (channels !== null && !empty)) ? (
-            <Button onClick={connect.onSelect} disabled={loading}>
-              {t("connect")}
-            </Button>
+          {canConnect && (loading || (channels !== null && !empty)) ? (
+            admin ? (
+              <DesktopOnly>
+                <Button onClick={connect.onSelect} disabled={loading}>
+                  {t("connect")}
+                </Button>
+              </DesktopOnly>
+            ) : (
+              <Button onClick={connect.onSelect} disabled={loading}>
+                {t("connect")}
+              </Button>
+            )
           ) : null}
         </Stack>
         {!loading && channels === null ? (
@@ -64,11 +83,11 @@ export function AgentChannels({
             {...(loading ? { loading: 3 } : {})}
             // No connections: the settings area's empty state, carrying 接入渠道 for an org admin
             {...(empty
-              ? { empty: { text: t("empty"), ...(admin ? { action: connect } : {}) } }
+              ? { empty: { text: t("empty"), ...(canConnect ? { action: connect } : {}) } }
               : {})}
           >
             {(channels ?? []).map((c) => (
-              <ChannelCard key={c.id} channel={c} link={admin} />
+              <ChannelCard key={c.id} channel={c} link={admin || c.createdBy === me.account.id} />
             ))}
           </CardGrid>
         )}

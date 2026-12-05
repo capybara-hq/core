@@ -116,6 +116,11 @@ export interface OrgSettings {
    * the platform). The org cannot turn on what the platform turned off.
    */
   promptSuggestions?: "on" | "off";
+  /**
+   * Whether members may connect channels to agents they own (workspace nav spec §4.1); absent =
+   * on. An API token or the Platform tool may only turn it off.
+   */
+  channelsMemberConnect?: "on" | "off";
   /** Where the org's plugin pages sit in the navigation; absent = follow the suggestions. */
   navigation?: NavigationSetting;
 }
@@ -221,6 +226,7 @@ export type OrgSettingsPatch = Partial<
     | "compaction"
     | "promptCache"
     | "promptSuggestions"
+    | "channelsMemberConnect"
     | "navigation"
   >
 > & {
@@ -249,6 +255,7 @@ export type OrgSettingsPatch = Partial<
   promptCache?: { longTtl?: boolean } | null;
   /** null clears it (on again, following the platform). */
   promptSuggestions?: "on" | "off" | null;
+  channelsMemberConnect?: "on" | "off" | null;
 };
 
 const path = (orgId: string) => `/api/v1/orgs/${encodeURIComponent(orgId)}/settings`;
@@ -339,3 +346,7 @@ export function canEditAgent(
   if (role !== "member" && role !== "admin" && role !== "owner") return false;
   return agent.ownerAccountId === me.account.id || canUpdateOrg(me);
 }
+
+/** Whether members of an org with these settings may connect channels (absent = on). */
+export const membersConnectChannels = (s: Pick<OrgSettings, "channelsMemberConnect"> | undefined) =>
+  s?.channelsMemberConnect !== "off";

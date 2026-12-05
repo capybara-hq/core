@@ -1257,14 +1257,18 @@ a.cb-object-name:hover {
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* The meta line is a flex row, so a `::before` would lead it: the separator is ordered after the
+     meta text and before the state (`::after`), drawn only when there is meta text to separate. */
   .cb-object-meta[data-state]:not([data-empty="true"])::before {
     content: " · ";
     flex: none;
+    order: 1;
     white-space: pre;
   }
   .cb-object-meta[data-state]::after {
     content: attr(data-state);
     flex: none;
+    order: 2;
   }
   .cb-object-meta[data-state-tone="ok"]::after {
     color: var(--cb-ok);
@@ -1535,7 +1539,7 @@ a.cb-object-name:hover {
   line-height: var(--cb-type-small-line);
 }
 
-/* CopyField (spec §6.44): a Field's shape (label, value, help) around a CopyCode (§6.58) */
+/* CopyField (spec §6.44): a Field's shape (label, value, help) around a CopyCode (§6.72) */
 .cb-copy-field {
   display: flex;
   flex-direction: column;
@@ -1767,6 +1771,21 @@ a.cb-object-name:hover {
   /* no unsaved / errors text: no empty line (and gap) above the buttons */
   .cb-actionrow .cb-actionrow-info:empty {
     display: none;
+  }
+  /* consent: the checkboxes at body size above the buttons, each line a 44 tap target */
+  .cb-actionrow[data-consent="true"] .cb-actionrow-consent {
+    flex-direction: column;
+    align-items: stretch;
+    row-gap: 0;
+    font-size: var(--cb-type-body-size);
+    line-height: var(--cb-type-body-line);
+  }
+  .cb-actionrow[data-consent="true"] .cb-actionrow-consent > .cb-check {
+    align-items: center;
+    min-height: var(--cb-touch-hit);
+  }
+  .cb-actionrow[data-consent="true"] .cb-actionrow-consent .cb-box {
+    margin-top: 0;
   }
   .cb-actionrow .cb-actionrow-actions {
     flex-direction: column;

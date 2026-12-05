@@ -4,7 +4,12 @@ export {
   type AccountSheetProps,
   type AccountSheetTheme,
 } from "./account-sheet";
-export { ActionRow, type ActionRowProps, type ButtonSpec } from "./action-row";
+export {
+  ActionRow,
+  type ActionRowProps,
+  type ButtonSpec,
+  type ConsentSpec,
+} from "./action-row";
 export { AppShell, type AppShellProps } from "./app-shell";
 export { Body, type BodyProps } from "./body";
 export { type ClassForm, ClassForms, type ClassFormsProps, useClassForm } from "./class-forms";
@@ -17,6 +22,7 @@ export {
   type ConversationListProps,
 } from "./conversation-list";
 export { DecorationLayer } from "./decoration-layer";
+export { DesktopOnly, type DesktopOnlyProps } from "./desktop-only";
 export { CompactFilters, WideFilters } from "./field-filters";
 export {
   backTarget,

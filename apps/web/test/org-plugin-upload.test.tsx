@@ -136,16 +136,14 @@ const LONG =
   "Use when a meeting ends.\nIt writes the minutes, lists the decisions and the follow-ups, and names who owns each one, so nothing said in the room is lost on the way out of it.";
 
 describe("/plugins: 上传插件包", () => {
-  it("org admins see 上传插件包; members have no Plugins page at all", async () => {
+  it("org admins see 上传插件包; members read the list without it", async () => {
     stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [] }) });
     await renderPlugins({ locale: "zh" });
     expect(await screen.findByRole("button", { name: zh.plugins.upload.action })).toBeTruthy();
     cleanup();
     stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [] }) });
     await renderPlugins({ locale: "zh", me: MEMBER });
-    expect(
-      document.querySelector('[data-template="StatusPage"][data-kind="no-access"]'),
-    ).not.toBeNull();
+    expect(document.querySelector('[data-template="StatusPage"]')).toBeNull();
     expect(screen.queryByRole("button", { name: zh.plugins.upload.action })).toBeNull();
   });
 

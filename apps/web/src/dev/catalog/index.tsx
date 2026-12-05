@@ -9,6 +9,7 @@ import { CollabPrototypeCatalog, type CollabPrototypeView } from "./collab-proto
 import { ComponentsCatalog } from "./components";
 import { MemberPageCatalog } from "./member-pages";
 import { OverlayCatalog } from "./overlays";
+import { PackagePrototypeCatalog, type PackagePrototypeView } from "./package-extension-prototype";
 import { RefHydrating } from "./ref-block";
 import { ReferenceCatalog } from "./reference";
 import {
@@ -27,7 +28,6 @@ import { StressCatalog } from "./stress";
 import { SuperAdminPageCatalog } from "./super-admin-pages";
 import { TableCatalog } from "./table";
 import { TemplateCatalog } from "./templates";
-import { NavPrototypeCatalog, type NavPrototypeView } from "./workspace-nav-prototype";
 
 /**
  * The app pages (`pages.tsx`) import real views and the app's query layer: loaded only when one is
@@ -66,9 +66,11 @@ function CatalogContent({ route }: { route: string }) {
     return (
       <CollabPrototypeCatalog view={route.slice("pages/collab-".length) as CollabPrototypeView} />
     );
-  if (route.startsWith("pages/proto-nav-") && isPageRoute(route))
+  if (route.startsWith("pages/proto-pkg-") && isPageRoute(route))
     return (
-      <NavPrototypeCatalog view={route.slice("pages/proto-nav-".length) as NavPrototypeView} />
+      <PackagePrototypeCatalog
+        view={route.slice("pages/proto-pkg-".length) as PackagePrototypeView}
+      />
     );
   if (route.startsWith("pages/member-") && isPageRoute(route))
     return <MemberPageCatalog page={route.slice("pages/member-".length) as MemberPage} />;

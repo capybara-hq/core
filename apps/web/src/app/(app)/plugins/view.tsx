@@ -4,6 +4,7 @@ import {
   CellTitle,
   type Column,
   DataTable,
+  DesktopOnly,
   initialOf,
   ListPage,
   type MenuItem,
@@ -24,8 +25,10 @@ import { NoAccess } from "../../../components/NoAccess";
 import { OrgPluginUploadDialog } from "../../../components/OrgPluginUploadDialog";
 import { useComponentsLabel } from "../../../components/PluginsHead";
 import { PointDefaultsSection } from "../../../components/PointDefaultsSection";
+import { usePersonalizeNav } from "../../../components/personalize-nav";
 import { useExtensionAvailability } from "../../../components/plugins/ExtensionTab";
 import { PluginStatusText, usePluginStatus } from "../../../components/plugins/PluginStatus";
+import { navLevelOf } from "../../../components/shell/nav";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
 import {
   type OrgExtensionRow,
@@ -80,7 +83,8 @@ import NotFound from "../not-found";
  * extensions and the entries on a first load).
  */
 export default function PluginsView({ staging }: { staging: string | null }) {
-  const ws = useWorkspace({ min: "admin", setup: "step" });
+  // members read the list (workspace nav spec §4.2); management stays the org admins'
+  const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   return <Plugins orgId={ws.orgId} me={ws.me} staging={staging} />;
@@ -90,6 +94,9 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("plugins");
+  const manage = navLevelOf(me) === "admin";
+  const personalize = usePersonalizeNav();
+  const sectionNav = { nav: personalize, active: "plugins" };
   const [tab, setTab] = useState<"plugins" | "market">("plugins");
   const [search, setSearch] = useState("");
   const [uploading, setUploading] = useState(staging !== null);
@@ -101,7 +108,13 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
   // The entries (the Marketplace tab). The unfiltered read gives the count and the source options;
   // the grid reads the chosen source.
   const mq = orgMarketplaceEntriesQuery(orgId, "", "");
-  const market = useQuery({ ...mq, retry: false, retryOnMount: retryOnMountOf(mq.queryKey) });
+  // the Marketplace tab is the admins' (catalog.decide)
+  const market = useQuery({
+    ...mq,
+    retry: false,
+    retryOnMount: retryOnMountOf(mq.queryKey),
+    enabled: manage,
+  });
   // The sources the entries come from, by name; the filter shows with two or more. A chosen
   // source that is no longer among them reads as all.
   const sources = market.data === undefined ? [] : sourcesOf(market.data.items);
@@ -128,21 +141,27 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
     chosen !== "" && filtered.data !== undefined
       ? groupMarketplaceEntries(filtered.data.items)
       : entries;
-  const showMarket = entries !== undefined;
+  const showMarket = manage && entries !== undefined;
   const active = showMarket && tab === "market" ? "market" : "plugins";
 
   const header = {
     path: [...scope, pw("plugins")],
     title: t("title"),
     description: t("description"),
-    // Upload (spec §14): a .tgz plugin package, or a skill .zip
-    actions: [
-      {
-        label: t("upload.action"),
-        variant: "primary" as const,
-        onSelect: () => setUploading(true),
-      },
-    ],
+    // Upload (spec §14): a .tgz plugin package, or a skill .zip (org admins)
+    ...(manage
+      ? {
+          actions: [
+            {
+              label: t("upload.action"),
+              variant: "primary" as const,
+              // configuration: absent on a touch device (design §6.72)
+              desktopOnly: true,
+              onSelect: () => setUploading(true),
+            },
+          ],
+        }
+      : {}),
     ...(active === "plugins"
       ? { search: { label: t("search"), value: search, onChange: setSearch } }
       : {}),
@@ -167,7 +186,13 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
       : {}),
   };
   if (list.kind === "loading")
-    return <ListPage header={header} loading={{ table: { label: t("title"), columns } }} />;
+    return (
+      <ListPage
+        header={header}
+        sectionNav={sectionNav}
+        loading={{ table: { label: t("title"), columns } }}
+      />
+    );
   const upload = uploading && (
     <OrgPluginUploadDialog
       orgId={orgId}
@@ -182,6 +207,7 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
         <Market
           orgId={orgId}
           header={header}
+          sectionNav={sectionNav}
           entries={shown ?? []}
           sources={sources}
           source={chosen}
@@ -198,6 +224,8 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
       <PluginList
         orgId={orgId}
         header={header}
+        sectionNav={sectionNav}
+        manage={manage}
         items={items}
         extensions={extensions.data?.extensions}
         search={search}
@@ -235,6 +263,8 @@ function useExtensionHashRedirect(extensions: readonly OrgExtension[] | undefine
 function PluginList({
   orgId,
   header,
+  sectionNav,
+  manage,
   items,
   extensions,
   search,
@@ -242,6 +272,9 @@ function PluginList({
 }: {
   orgId: string;
   header: Parameters<typeof ListPage>[0]["header"];
+  sectionNav: NonNullable<Parameters<typeof ListPage>[0]["sectionNav"]>;
+  /** An org admin: rows open the plugin's detail and the management sections show. */
+  manage: boolean;
   items: OrgCatalogItem[];
   extensions: OrgExtension[] | undefined;
   search: string;
@@ -306,7 +339,19 @@ function PluginList({
       header: tc("status"),
       // its links (setup failed, needs configuration, extension off) go to their own place
       interactive: true,
-      cell: (i) => <PluginStatusText status={status(i)} name={displayNameOf(i, locale)} />,
+      cell: (i) => {
+        const s = status(i);
+        // a member reads the state; its links lead to the admins' pages (desktop only, design
+        // §6.72: a touch device reads the state as a member does)
+        const plain = <Text tone={s.tone}>{s.label}</Text>;
+        return manage ? (
+          <DesktopOnly fallback={plain}>
+            <PluginStatusText status={s} name={displayNameOf(i, locale)} />
+          </DesktopOnly>
+        ) : (
+          plain
+        );
+      },
     },
   ];
   // Extensions without a single canonical plugin in this list
@@ -317,7 +362,7 @@ function PluginList({
     return item === null || !listed.has(item);
   });
   return (
-    <ListPage header={header}>
+    <ListPage header={header} sectionNav={sectionNav}>
       <Stack gap={24}>
         <DataTable<OrgCatalogItem>
           label={t("title")}
@@ -327,24 +372,29 @@ function PluginList({
           rowKey={(i) => i.id}
           rowLabel={(i) => displayNameOf(i, locale)}
           rowHeight="roomy"
-          onOpen={(i) => router.push(`/plugins/${encodeURIComponent(i.id)}`)}
+          {...(manage
+            ? { onOpen: (i: OrgCatalogItem) => router.push(`/plugins/${encodeURIComponent(i.id)}`) }
+            : {})}
           empty={{ title: t("empty") }}
           {...(query !== "" && items.length > 0
             ? { noResults: { description: t("noResults", { query }), onClear: clearSearch } }
             : {})}
         />
-        {deployment.length > 0 && (
+        {manage && deployment.length > 0 && (
           <DeploymentExtensions orgId={orgId} extensions={deployment} search={query} />
         )}
-        {query === "" && <PointDefaultsSection orgId={orgId} />}
-        {query === "" && <FilePreviewersSection orgId={orgId} />}
-        {query === "" && (
-          <Stack direction="row" gap={12} align="center" wrap>
-            <Text variant="prose" tone="muted">
-              {t("arrangementPointer")}
-            </Text>
-            <TextLink href="/settings/appearance">{t("arrangementLink")}</TextLink>
-          </Stack>
+        {manage && query === "" && (
+          // the org's defaults and previewers are configuration: absent on a touch device (§6.72)
+          <DesktopOnly>
+            <PointDefaultsSection orgId={orgId} />
+            <FilePreviewersSection orgId={orgId} />
+            <Stack direction="row" gap={12} align="center" wrap>
+              <Text variant="prose" tone="muted">
+                {t("arrangementPointer")}
+              </Text>
+              <TextLink href="/settings/appearance">{t("arrangementLink")}</TextLink>
+            </Stack>
+          </DesktopOnly>
         )}
       </Stack>
     </ListPage>
@@ -449,6 +499,7 @@ const keyOf = (e: MarketplaceEntry) => `${e.sourceId}/${e.name}/${e.version ?? "
 function Market({
   orgId,
   header,
+  sectionNav,
   entries,
   sources,
   source,
@@ -458,6 +509,7 @@ function Market({
 }: {
   orgId: string;
   header: Parameters<typeof ListPage>[0]["header"];
+  sectionNav: NonNullable<Parameters<typeof ListPage>[0]["sectionNav"]>;
   entries: MarketplacePlugin[];
   sources: { id: string; name: string }[];
   source: string;
@@ -551,7 +603,13 @@ function Market({
         ];
       }
       return requestable(o)
-        ? [{ label: t("market.requestVersion", { version }), onSelect: () => void request(o) }]
+        ? [
+            {
+              label: t("market.requestVersion", { version }),
+              onSelect: () => void request(o),
+              desktopOnly: true,
+            },
+          ]
         : [];
     });
     return items.length > 0 ? [{ label: t("market.otherVersions"), submenu: items }] : [];
@@ -564,6 +622,7 @@ function Market({
   return (
     <ListPage
       header={header}
+      sectionNav={sectionNav}
       variant="cards"
       listLabel={t("market.title")}
       {...(status === "loading" ? { loading: true as const } : {})}
@@ -621,6 +680,7 @@ function Market({
                   primary: {
                     label: t("action.requestImport"),
                     onSelect: () => void request(e),
+                    desktopOnly: true,
                   },
                 }
               : {})}

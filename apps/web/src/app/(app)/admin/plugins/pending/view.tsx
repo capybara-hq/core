@@ -24,13 +24,15 @@ import { ErrorFrame } from "../../../../../components/ErrorFrame";
 import { FormError } from "../../../../../components/form-error";
 import { NoAccess } from "../../../../../components/NoAccess";
 import { useComponentsLabel, usePluginsHead } from "../../../../../components/PluginsHead";
+import { usePendingRevisionText } from "../../../../../components/plugins/review/PendingRevision";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { useRouter } from "../../../../../i18n/navigation";
 import type { AdminExtension } from "../../../../../lib/admin-extensions";
 import {
   hasUnsupportedHost,
-  inventoryPluginHref,
+  inventoryActionHref,
   isPendingRevision,
+  needsRepublish,
   type PermissionInventoryEntry,
 } from "../../../../../lib/admin-permission-inventory";
 import {
@@ -182,6 +184,7 @@ function Pending({
   };
 
   const ti = useTranslations("catalog.admin.permissionInventory");
+  const pendingText = usePendingRevisionText();
   const total = items.length + requests.length + revisions.length;
   return (
     <>
@@ -199,8 +202,8 @@ function Pending({
             key={`revision/${revision.plugin}`}
             mark={{ text: revision.plugin }}
             name={revision.plugin}
-            href={inventoryPluginHref(revision)}
-            description={ti("pendingRevision")}
+            href={inventoryActionHref(revision)}
+            description={pendingText(revision)}
             meta={[versionLabel(revision.candidate?.version ?? revision.revision.version)]}
             state={{
               tone: "warn",
@@ -209,6 +212,10 @@ function Pending({
                 : hasUnsupportedHost(revision)
                   ? ti("unsupportedHost")
                   : ti(`status.${revision.status}`),
+            }}
+            action={{
+              label: needsRepublish(revision) ? ti("need.view") : ti("need.confirm"),
+              href: inventoryActionHref(revision),
             }}
           />
         ))}

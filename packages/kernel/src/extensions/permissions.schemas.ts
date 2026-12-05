@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { PrivateEndpointGap } from "../net/private-endpoint-preflight.js";
 import type { PrivateEndpointReview } from "../net/private-endpoints.js";
 import type { RouteSchemas } from "../platform/route-schemas.js";
-import type { ExecutionDecision } from "./execution-realm.js";
+import type { ExecutionDecision, RealmPlacement } from "./execution-realm.js";
 import type { ShadowPlacement } from "./isolated/tier.js";
 import type { ReviewDisplay } from "./review-hash.js";
 import type { ShadowGrantStatus, ShadowRevisionDecision } from "./revision-approvals.js";
@@ -208,6 +208,13 @@ export interface PermissionReviewView {
    * that runs isolated is unavailable while the supervisor fails).
    */
   isolation: "not_configured" | "available" | "failing" | "unknown";
+  /**
+   * Where each realm of the revision runs on the host now: the execution decision's mode per realm
+   * with the live isolation state (`unknown` counts as failing), so an isolated server realm on a
+   * failing supervisor reads `unavailable`. Display beside the review, not in its hash: the
+   * display's `execution` binds the host profile only.
+   */
+  placement: Record<ExecutionRealm, RealmPlacement["mode"]>;
   /**
    * Private endpoints beside the review (deployment config, not part of its hash): `declared`,
    * per alias the revision declares (`permissions.net.privateEndpoints`), the origin this

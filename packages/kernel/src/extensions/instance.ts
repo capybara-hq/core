@@ -104,6 +104,8 @@ export interface ExtensionInstanceInit {
   entryUrl: string;
   ctx: KernelExtensionContext;
   log: KernelDeps["log"];
+  /** The in-flight tracker the ctx withdraws registrations through (`loadInstance` creates it). */
+  inflight?: InflightTracker;
 }
 
 /**
@@ -152,7 +154,7 @@ export class ExtensionInstance {
     this.entryUrl = init.entryUrl;
     this.ctx = init.ctx;
     this.log = init.log;
-    this.inflight = new InflightTracker(this.name);
+    this.inflight = init.inflight ?? new InflightTracker(this.name);
   }
 
   hasEffectQueue(name: string): boolean {
@@ -427,8 +429,11 @@ export async function setupInstance(
   },
 ): Promise<ExtensionInstance> {
   const live = new LiveConfig(input.config);
+  // one tracker for the instance and its ctx: `withdraw` aborts a withdrawn registration's calls
+  const inflight = new InflightTracker(manifest.name);
   const ctx = createExtensionContext(deps.kernel, manifest, live, deps.objectStore, {
     sha256: input.sha256,
+    inflight,
     ...(input.extensionDb && { db: input.extensionDb }),
     ...(input.inProcess !== undefined && { inProcess: input.inProcess }),
   });
@@ -462,6 +467,7 @@ export async function setupInstance(
     entryUrl: input.entryUrl,
     ctx,
     log: deps.kernel.log,
+    inflight,
   });
 }
 

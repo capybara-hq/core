@@ -74,6 +74,7 @@ const channel = (id: string, name: string, lastError: string | null) => ({
   webhookSupported: false,
   webhookUrl: null,
   lastError,
+  hasError: lastError !== null,
   botUserId: null,
   tenantId: null,
   config: {},

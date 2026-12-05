@@ -1,3 +1,4 @@
+import type { ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import type { Logger, RouteCaller } from "@capybara-hq/plugin-sdk";
@@ -46,11 +47,16 @@ export interface PluginRouteTable {
   revision(): number;
   unavailable(plugin: string): boolean | Promise<boolean>;
   /**
-   * 插件实例变化（撤销 / 替换）的通知：转发层据此中止该插件进行中请求的 `req.signal`
-   * （SSE 等长连接随之收尾，不留在旧实例上）。返回取消订阅函数。
+   * Notified when an extension's routes change: its instance activated, replaced or removed
+   * (`instance`, also when `change` is absent), or its current instance withdrew registrations
+   * whose permission was revoked (`registrations`). The dispatcher then refreshes that
+   * extension's in-progress requests (`refresh`). Returns the unsubscribe function.
    */
-  onChange?(listener: (plugin: string) => void): () => void;
+  onChange?(listener: (plugin: string, change?: RouteChange) => void): () => void;
 }
+
+/** What changed for an extension's routes (see {@link PluginRouteTable.onChange}). */
+export type RouteChange = "instance" | "registrations";
 
 /** 固定的路由列表（测试与只挂一次的调用方）：版本不变、没有不可用的插件。 */
 export function staticRouteTable(routes: Route[]): PluginRouteTable {
@@ -110,8 +116,18 @@ export function createPluginRouter(routes: Route[]): PluginRouter {
  * - the handler gets `(webReq, caller)`; the Web request carries no kernel credential (`cap_at` /
  *   `cap_rt` cookies and an `Authorization` header with a `cap_pat_` / `cap_svc_` token are
  *   removed; an embed token stays);
- * - when an extension instance is revoked or replaced, the `req.signal` of that extension's
- *   in-progress requests is aborted (`abortPlugin`, triggered by the route source's `onChange`);
+ * - a request whose route record stopped being served while its body was read (the extension
+ *   was replaced or removed, or the route withdrawn) answers 503 `extension.unavailable` and
+ *   never reaches the handler;
+ * - when an extension's routes change (the route source's `onChange`), `refresh(plugin, change)`
+ *   handles the in-progress requests whose route record the table no longer serves:
+ *   - `instance` (revoked, replaced; its records are all gone): their `req.signal` is aborted,
+ *     and a handler that still returns has its response sent as usual;
+ *   - `registrations` (a route's permission revoked while the instance stays, plan task 1.5c):
+ *     only the withdrawn route's requests are aborted and their connection closed, whether or
+ *     not the handler honours the signal, and a handler returning afterwards gets 503
+ *     `extension.unavailable` instead of its response. The extension's other requests keep
+ *     running;
  * - a `Request` that cannot be built (e.g. a malformed Host) -> 400 `validation_failed`, not
  *   logged as an error;
  * - `req.signal` aborts only when the client disconnects before the response is written (not on
@@ -138,18 +154,30 @@ export async function registerPluginDispatch(
   getTable: () => PluginRouteTable | undefined,
   log: Logger,
   access: RouteAccessResolver,
-): Promise<{ abortAll(): void; abortPlugin(plugin: string): void }> {
-  /** In-progress request -> its extension (all aborted at shutdown; one extension's when it changes). */
-  const inFlight = new Map<AbortController, string>();
+): Promise<{ abortAll(): void; refresh(plugin: string, change: RouteChange): void }> {
+  /**
+   * In-progress request -> its route record and response (all aborted at shutdown; those of
+   * routes no longer served when an extension's routes change).
+   */
+  const inFlight = new Map<AbortController, Flight>();
   let stopping = false;
   // the route table, cached per route source revision (rebuilt when an extension is revoked / replaced)
-  let cached: { table: PluginRouteTable; revision: number; router: PluginRouter } | undefined;
-  const routerOf = (table: PluginRouteTable): PluginRouter => {
+  let cached:
+    | { table: PluginRouteTable; revision: number; router: PluginRouter; served: Set<Route> }
+    | undefined;
+  const current = (table: PluginRouteTable) => {
     const revision = table.revision();
     if (!cached || cached.table !== table || cached.revision !== revision) {
-      cached = { table, revision, router: createPluginRouter(table.routes()) };
+      const routes = table.routes();
+      cached = { table, revision, router: createPluginRouter(routes), served: new Set(routes) };
     }
-    return cached.router;
+    return cached;
+  };
+  const routerOf = (table: PluginRouteTable): PluginRouter => current(table).router;
+  /** Whether the table still serves this route record (not replaced, removed or withdrawn). */
+  const servesNow = (route: Route): boolean => {
+    const table = getTable();
+    return table !== undefined && current(table).served.has(route);
   };
   /** What `onRequest` established for a request the handler stage may serve. */
   const resolved = new WeakMap<FastifyRequest, { route: Route; caller: RouteCaller }>();
@@ -193,6 +221,14 @@ export async function registerPluginDispatch(
     // onRequest answered every request it did not resolve; this is only a guard
     if (!entry) return reply.code(500).send(errorBody("internal", "Internal error"));
     const { route, caller } = entry;
+    // the route stopped being served while the body was read (onRequest matched it before)
+    if (!servesNow(route)) {
+      return reply
+        .code(503)
+        .send(
+          errorBody("extension.unavailable", `Route ${req.method} ${path} is not available now`),
+        );
+    }
     // the org scope of everything the handler runs (RLS spec §5.1): its caller's org, platform
     // for a super admin's embed, none for a public route until the extension acts for an org
     if ("orgId" in caller && caller.orgId) bindRequestScope({ kind: "org", orgId: caller.orgId });
@@ -203,7 +239,8 @@ export async function registerPluginDispatch(
     // client disconnected): long-lived handlers (SSE) unsubscribe on it. A close after a finished
     // response does not abort (writableFinished is true).
     const ac = new AbortController();
-    inFlight.set(ac, route.plugin);
+    const flight: Flight = { route, withdrawn: false, res: reply.raw };
+    inFlight.set(ac, flight);
     if (stopping) ac.abort();
     reply.raw.once("close", () => {
       inFlight.delete(ac);
@@ -230,6 +267,15 @@ export async function registerPluginDispatch(
       }
       log.error("plugin handler failed", { method: req.method, path: redactPath(path), err });
       return reply.code(500).send(errorBody("internal", "Internal error"));
+    }
+    // its route stopped being served while the handler ran: the response is not passed on
+    if (flight.withdrawn) {
+      await res.body?.cancel().catch(() => {});
+      return reply
+        .code(503)
+        .send(
+          errorBody("extension.unavailable", `Route ${req.method} ${path} is not available now`),
+        );
     }
     reply.code(res.status);
     for (const [name, value] of res.headers) {
@@ -264,10 +310,27 @@ export async function registerPluginDispatch(
       stopping = true;
       for (const ac of [...inFlight.keys()]) ac.abort();
     },
-    abortPlugin(plugin) {
-      for (const [ac, p] of [...inFlight]) if (p === plugin) ac.abort();
+    refresh(plugin, change) {
+      for (const [ac, f] of [...inFlight]) {
+        if (f.route.plugin !== plugin || servesNow(f.route)) continue;
+        ac.abort();
+        if (change !== "registrations") continue;
+        // a withdrawn route (the instance stays): the request ends here, its connection closed
+        // even if the handler ignores the signal, and a late result is not passed on
+        f.withdrawn = true;
+        f.res.destroy();
+      }
     },
   };
+}
+
+/** An in-progress extension request as the dispatcher tracks it. */
+interface Flight {
+  route: Route;
+  /** The raw response (destroyed when its route is withdrawn). */
+  res: ServerResponse;
+  /** Its route was withdrawn (`refresh` with `registrations`): a late result is not passed on. */
+  withdrawn: boolean;
 }
 
 /** `decodeURIComponent`, or undefined for a malformed escape. */

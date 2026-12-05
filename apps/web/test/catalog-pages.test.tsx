@@ -9,6 +9,7 @@ import { defaultSlug, slugOf } from "../src/components/CatalogInstallWizard";
 import { PERMISSION_REVIEW_FIXTURE } from "../src/dev/catalog/permission-review";
 import { SuperAdminPageCatalog } from "../src/dev/catalog/super-admin-pages";
 import { withProductName } from "../src/i18n/product";
+import type { PermissionInventoryEntry } from "../src/lib/admin-permission-inventory";
 import {
   MARKETPLACE_ERROR_KINDS,
   MARKETPLACE_SKIP_REASONS,
@@ -25,7 +26,7 @@ import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME, renderPage } from "./support/render";
 import { expectNoFirstPaintFetch, type Routes } from "./support/server";
 import { NOT_READY } from "./support/shell";
-import { stubWindowWidth } from "./support/width";
+import { stubPointer, stubWindowWidth } from "./support/width";
 
 // the request config fills {product} with the platform name; unset here: the built-in one
 const en = withProductName(enCatalog, null);
@@ -512,8 +513,57 @@ describe("/plugins: the org admin's table of plugins", () => {
     );
   });
 
+  // Workspace nav decision 2026-12-05 (design §6.72): readable on touch, no admin configuration
+  it("on touch an org admin reads the table without upload, status links or the admin sections", async () => {
+    stubPointer(true);
+    const ON = { version: "1.0.0", upgradeAvailable: null };
+    stubApi({
+      [`GET ${ORG}/catalog`]: () =>
+        json(200, {
+          items: [orgItem({ id: "h", name: "broken", state: "needs_config", installed: ON })],
+        }),
+    });
+    await renderPlugins();
+    const table = await screen.findByRole("table", { name: en.plugins.title });
+    expect(within(tableRow(table, "broken")).getByText(en.plugins.status.needsConfig)).toBeTruthy();
+    expect(within(table).queryByRole("link", { name: en.plugins.status.needsConfig })).toBeNull();
+    expect(screen.queryByRole("button", { name: en.plugins.upload.action })).toBeNull();
+    expect(screen.queryByText(en.plugins.arrangementPointer)).toBeNull();
+  });
+
+  it("with a fine pointer an org admin has the upload and the status links", async () => {
+    stubPointer(false);
+    const ON = { version: "1.0.0", upgradeAvailable: null };
+    stubApi({
+      [`GET ${ORG}/catalog`]: () =>
+        json(200, {
+          items: [orgItem({ id: "h", name: "broken", state: "needs_config", installed: ON })],
+        }),
+    });
+    await renderPlugins();
+    const table = await screen.findByRole("table", { name: en.plugins.title });
+    expect(within(table).getByRole("link", { name: en.plugins.status.needsConfig })).toBeTruthy();
+    expect(screen.getByRole("button", { name: en.plugins.upload.action })).toBeTruthy();
+  });
+
+  it("a member reads the table without upload, the market tab, row links or the admin sections", async () => {
+    const browser = stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem()] }) });
+    const { calls } = await renderPlugins({ me: MEMBER });
+    expect(await screen.findByRole("table")).toBeTruthy();
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.queryByRole("button", { name: en.plugins.upload.action })).toBeNull();
+    const nav = document.querySelector('[data-part="settings-nav"]') as HTMLElement;
+    expect(
+      within(nav).getByRole("link", { name: en.nav.plugins }).getAttribute("aria-current"),
+    ).toBe("page");
+    await settle();
+    // the admins' reads stay out: the marketplace entries, default providers and previewers
+    const admin = (c: { url: string }) =>
+      /\/(marketplaces|extension-points|file-previewers)/.test(c.url);
+    expect([...calls, ...browser].filter(admin)).toEqual([]);
+  });
+
   it.each([
-    ["member", MEMBER],
     ["guest", { ...ME, memberships: [{ ...ME.memberships[0], role: "guest" }] } as Me],
   ] as const)("a %s gets the no-access state and the route reads nothing", async (_, me) => {
     const browser = stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem()] }) });
@@ -1835,7 +1885,7 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
     calls.filter((c) => c.url.endsWith("/update-preview"));
 
   it.each(["confirm", "update"] as const)(
-    "binds separate realm acknowledgements to the revision review for %s",
+    "binds one acknowledgement of every realm to the revision review for %s",
     async (operation) => {
       window.history.replaceState(null, "", "/admin/plugins/import?staging=st7");
       const endpoint = `/api/v1/admin/catalog/imports/st7/${operation}`;
@@ -1883,18 +1933,18 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
           (earlier?.compareDocumentPosition(later as Node) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING,
         ).toBeTruthy();
       }
-      const review = screen.getByRole("region", { name: copy.title });
-      const [server, device] = within(review).getAllByRole<HTMLInputElement>("checkbox");
-      expect(server?.checked).toBe(false);
-      expect(device?.checked).toBe(false);
+      // one acknowledgement naming both realms, in the action row beside the confirm (#1512)
+      const ack = screen.getByRole<HTMLInputElement>("checkbox", {
+        name: fill(copy.acknowledgeAll, { realms: "the server and the device" }),
+      });
+      expect(ack.closest('[data-part="action-row"]')).not.toBeNull();
+      expect(ack.checked).toBe(false);
       const confirm = screen.getByRole<HTMLButtonElement>("button", {
         name: updates ? updateTo() : en.catalog.admin.review.confirm,
       });
       expect(confirm.disabled).toBe(true);
       const user = userEvent.setup();
-      await user.click(device as HTMLInputElement);
-      expect(confirm.disabled).toBe(true);
-      await user.click(server as HTMLInputElement);
+      await user.click(ack);
       expect(confirm.disabled).toBe(false);
       await user.click(confirm);
       await waitFor(() => {
@@ -4457,6 +4507,58 @@ describe("permission inventory views", () => {
     expect(screen.getByText("Republish with purposes")).toBeTruthy();
     expect(screen.getByText("Unsupported host")).toBeTruthy();
     expect(screen.queryByText("ticket-triage")).toBeNull();
+  });
+});
+
+describe("/admin/plugins/pending: held-back revisions lead straight to the confirm page (#1512)", () => {
+  const entry = (
+    plugin: string,
+    status: PermissionInventoryEntry["status"],
+    decision: Partial<PermissionInventoryEntry["decision"]> = {},
+  ): PermissionInventoryEntry => ({
+    plugin,
+    revision: { version: "0.1.0-rc.27", sha512: "a".repeat(128) },
+    source: "catalog",
+    catalogItemId: ID,
+    required: false,
+    status,
+    decision: {
+      status,
+      legacy: "approved",
+      wouldServe: false,
+      diverges: true,
+      missingPurposes: [],
+      ...decision,
+    },
+    grant: null,
+    approved: null,
+    candidate: null,
+    executions: [],
+  });
+
+  it("a confirmable revision links to its confirm page; one missing purposes to the plugin", async () => {
+    stubApi({
+      "GET /api/v1/admin/extension-permissions": () =>
+        json(200, {
+          missingRequired: [],
+          entries: [
+            entry("browser", "realm_uncovered", {
+              uncoveredForcing: { server: ["permissions.http:GET /a"] },
+            }),
+            entry("memo", "missing_purposes", { missingPurposes: ["a", "b", "c"] }),
+          ],
+        }),
+    });
+    await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes(), { locale: "zh" });
+    const need = zh.catalog.admin.permissionInventory.need;
+    expect(await screen.findByText(fill(need.fullAccess, { realms: "服务器" }))).toBeTruthy();
+    expect(screen.getByText(fill(need.republish, { count: 3 }))).toBeTruthy();
+    expect(screen.getByRole("link", { name: need.confirm }).getAttribute("href")).toBe(
+      "/admin/plugins/extensions/browser/permissions",
+    );
+    expect(screen.getByRole("link", { name: need.view }).getAttribute("href")).toBe(
+      `/admin/plugins/${ID}`,
+    );
   });
 });
 

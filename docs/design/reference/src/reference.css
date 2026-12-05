@@ -1294,6 +1294,20 @@ textarea {
   min-width: 0;
   color: var(--cb-muted);
 }
+/* Consent (spec §4.4): the checkbox sentence in ink, wrapping; the row grows past 40 only then. */
+.r-actionrow[data-consent] {
+  height: auto;
+  min-height: var(--cb-layout-action-row);
+  padding-block: var(--cb-space-2);
+}
+.r-actionrow-consent {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  row-gap: var(--cb-space-1);
+  min-width: 0;
+  color: var(--cb-ink);
+}
 
 /* ── Table (dense throughout; square) ────────────────────────────────────── */
 

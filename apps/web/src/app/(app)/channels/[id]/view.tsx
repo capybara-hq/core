@@ -6,6 +6,7 @@ import {
   CopyField,
   DangerConfirm,
   DateTime,
+  DesktopOnly,
   DetailPage,
   Field,
   Input,
@@ -20,7 +21,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { AgentSelect, ChannelStatusMark, PolicyRadio } from "../../../../components/ChannelFields";
 import { ConfigForm } from "../../../../components/config-form/ConfigForm";
 import {
@@ -34,6 +35,7 @@ import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { FormError } from "../../../../components/form-error";
 import { NoAccess } from "../../../../components/NoAccess";
 import { SetupGuideSection } from "../../../../components/SetupGuideSection";
+import { navLevelOf } from "../../../../components/shell/nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useRouter } from "../../../../i18n/navigation";
 import type { Agent } from "../../../../lib/agents";
@@ -88,13 +90,30 @@ type Update = (input: UpdateChannelInput) => Promise<ChannelConnection>;
  * not-found state. A change the kernel answers with the connection replaces it in the cache.
  */
 export default function ChannelView({ channelId }: { channelId: string }) {
-  const ws = useWorkspace({ min: "admin", setup: "step" });
+  // members open the connections they made (workspace nav spec §4.1); the kernel checks the rest
+  const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <Channel key={channelId} orgId={ws.orgId} channelId={channelId} />;
+  return (
+    <Channel
+      key={channelId}
+      orgId={ws.orgId}
+      channelId={channelId}
+      // null: an org admin, who manages every connection
+      member={navLevelOf(ws.me) === "admin" ? null : ws.me.account.id}
+    />
+  );
 }
 
-function Channel({ orgId, channelId }: { orgId: string; channelId: string }) {
+function Channel({
+  orgId,
+  channelId,
+  member,
+}: {
+  orgId: string;
+  channelId: string;
+  member: string | null;
+}) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("channels");
@@ -143,6 +162,8 @@ function Channel({ orgId, channelId }: { orgId: string; channelId: string }) {
       />
     );
   }
+  // another person's connection: a member sees it only in the list
+  if (member !== null && read.data.createdBy !== member) return <NoAccess need="admin" />;
   const data: ChannelData = {
     channel: read.data,
     schema: schema.data !== undefined ? schema.data : schema.error !== null ? null : undefined,
@@ -164,21 +185,32 @@ function Channel({ orgId, channelId }: { orgId: string; channelId: string }) {
       facts={<ChannelFacts data={data} />}
     >
       {tab === "overview" ? (
-        <OverviewTab orgId={orgId} channel={data.channel} schema={data.schema} update={update} />
+        <OverviewTab
+          orgId={orgId}
+          channel={data.channel}
+          schema={data.schema}
+          update={update}
+          manage={member === null}
+        />
       ) : tab === "credentials" ? (
         <CredentialsTab
           key={data.channel.updatedAt}
           channel={data.channel}
           schema={data.schema}
           update={update}
+          manage={member === null}
         />
       ) : (
         <SettingsTab
           key={data.channel.updatedAt}
           orgId={orgId}
           channel={data.channel}
-          agents={data.agents}
+          // a member moves their connection only to an agent they own
+          agents={
+            member === null ? data.agents : data.agents.filter((a) => a.ownerAccountId === member)
+          }
           update={update}
+          manage={member === null}
         />
       )}
     </DetailPage>
@@ -213,11 +245,14 @@ function OverviewTab({
   channel,
   schema,
   update,
+  manage,
 }: {
   orgId: string;
   channel: ChannelConnection;
   schema: JsonSchema | null | undefined;
   update: Update;
+  /** An org admin: the inbound mode and the setup guide (a member's connection keeps the defaults). */
+  manage: boolean;
 }) {
   const t = useTranslations("channels");
   const toast = useToast();
@@ -253,29 +288,42 @@ function OverviewTab({
           ) : (
             <Text tone="muted">{t("detail.noError")}</Text>
           )}
-          <Text variant="small" tone="muted">
-            {t(active ? "detail.disableHint" : "detail.enableHint")}
-          </Text>
-          <Stack direction="row">
-            <Button
-              variant={active ? "default" : "primary"}
-              loading={pending}
-              onClick={() => void toggle()}
-            >
-              {t(active ? "detail.disable" : "detail.enable")}
-            </Button>
-          </Stack>
+          <AdminConfig manage={manage}>
+            <Text variant="small" tone="muted">
+              {t(active ? "detail.disableHint" : "detail.enableHint")}
+            </Text>
+            <Stack direction="row">
+              <Button
+                variant={active ? "default" : "primary"}
+                loading={pending}
+                onClick={() => void toggle()}
+              >
+                {t(active ? "detail.disable" : "detail.enable")}
+              </Button>
+            </Stack>
+          </AdminConfig>
         </Stack>
       </Card>
-      <InboundCard key={channel.inboundMode} channel={channel} schema={schema} update={update} />
-      {channel.setupGuide ? (
-        <GuideSection
-          // a mode switch renders the guide of the new mode
-          key={`${channel.inboundMode}-${channel.setupGuide.version}`}
-          orgId={orgId}
-          channel={channel}
-          guide={channel.setupGuide}
-        />
+      {manage ? (
+        <DesktopOnly>
+          <InboundCard
+            key={channel.inboundMode}
+            channel={channel}
+            schema={schema}
+            update={update}
+          />
+        </DesktopOnly>
+      ) : null}
+      {manage && channel.setupGuide ? (
+        <DesktopOnly>
+          <GuideSection
+            // a mode switch renders the guide of the new mode
+            key={`${channel.inboundMode}-${channel.setupGuide.version}`}
+            orgId={orgId}
+            channel={channel}
+            guide={channel.setupGuide}
+          />
+        </DesktopOnly>
       ) : null}
     </Stack>
   );
@@ -474,10 +522,12 @@ function CredentialsTab({
   channel,
   schema,
   update,
+  manage,
 }: {
   channel: ChannelConnection;
   schema: JsonSchema | null | undefined;
   update: Update;
+  manage: boolean;
 }) {
   const t = useTranslations("channels");
   const toast = useToast();
@@ -528,37 +578,66 @@ function CredentialsTab({
   }
 
   return (
-    <Card title={t("detail.credentialsTitle")}>
-      <Stack gap={16}>
-        <Text variant="prose" tone="muted">
-          {t("detail.credentialsHint")}
-        </Text>
-        <ConfigForm
-          schema={modeSchema}
-          value={channel.config ?? {}}
-          meta={channelFormMeta(channel.secrets)}
-          issues={error?.issues ?? []}
-          disabled={pending}
-          onChange={(value, _entries, state) =>
-            setForm({
-              config: channelConfig(value),
-              ok: state.problems.length === 0,
-              dirty: state.dirty,
-            })
-          }
-        />
-        {error !== undefined && <FormError message={error.message} extra={error.extra} />}
-        <Stack direction="row">
-          <Button
-            variant="primary"
-            loading={pending}
-            disabled={!form.dirty || !form.ok}
-            onClick={() => void save()}
-          >
-            {t("detail.saveCredentials")}
-          </Button>
+    <AdminConfig manage={manage} fallback={<OnComputer title={t("detail.credentialsTitle")} />}>
+      <Card title={t("detail.credentialsTitle")}>
+        <Stack gap={16}>
+          <Text variant="prose" tone="muted">
+            {t("detail.credentialsHint")}
+          </Text>
+          <ConfigForm
+            schema={modeSchema}
+            value={channel.config ?? {}}
+            meta={channelFormMeta(channel.secrets)}
+            issues={error?.issues ?? []}
+            disabled={pending}
+            onChange={(value, _entries, state) =>
+              setForm({
+                config: channelConfig(value),
+                ok: state.problems.length === 0,
+                dirty: state.dirty,
+              })
+            }
+          />
+          {error !== undefined && <FormError message={error.message} extra={error.extra} />}
+          <Stack direction="row">
+            <Button
+              variant="primary"
+              loading={pending}
+              disabled={!form.dirty || !form.ok}
+              onClick={() => void save()}
+            >
+              {t("detail.saveCredentials")}
+            </Button>
+          </Stack>
         </Stack>
-      </Stack>
+      </Card>
+    </AdminConfig>
+  );
+}
+
+/**
+ * An org admin's configuration of the connection: absent on a touch device (design §6.72,
+ * workspace nav decision 2026-12-05); a member's own connection keeps it there.
+ */
+function AdminConfig({
+  manage,
+  fallback,
+  children,
+}: {
+  manage: boolean;
+  fallback?: ReactNode;
+  children: ReactNode;
+}) {
+  if (!manage) return <>{children}</>;
+  return <DesktopOnly {...(fallback !== undefined ? { fallback } : {})}>{children}</DesktopOnly>;
+}
+
+/** What a touch device shows an admin in place of a configuration card. */
+function OnComputer({ title }: { title: string }) {
+  const t = useTranslations("channels");
+  return (
+    <Card title={title}>
+      <Text tone="muted">{t("detail.onComputer")}</Text>
     </Card>
   );
 }
@@ -571,18 +650,21 @@ function SettingsTab({
   channel,
   agents,
   update,
+  manage,
 }: {
   orgId: string;
   channel: ChannelConnection;
   agents: Agent[];
   update: Update;
+  /** An org admin: the unbound policy too (a member's connection keeps the org's default). */
+  manage: boolean;
 }) {
   const t = useTranslations("channels");
   const router = useRouter();
   const toast = useToast();
   const errorMessage = useErrorMessage();
   const [name, setName] = useState(channel.name);
-  const [agentId, setAgentId] = useState(channel.agentId);
+  const [agentId, setAgentId] = useState(channel.agentId ?? "");
   const [policy, setPolicy] = useState<UnboundPolicy>(channel.unboundPolicy);
   // null: the default by chat type
   const [process, setProcess] = useState<ProcessDisplay | null>(channel.processDisplay ?? null);
@@ -597,7 +679,7 @@ function SettingsTab({
   });
   const dirty =
     name.trim() !== channel.name ||
-    agentId !== channel.agentId ||
+    agentId !== (channel.agentId ?? "") ||
     policy !== channel.unboundPolicy ||
     process !== (channel.processDisplay ?? null);
 
@@ -607,7 +689,7 @@ function SettingsTab({
     try {
       await update({
         ...(name.trim() !== channel.name ? { name: name.trim() } : {}),
-        ...(agentId !== channel.agentId ? { agentId } : {}),
+        ...(agentId !== "" && agentId !== channel.agentId ? { agentId } : {}),
         ...(policy !== channel.unboundPolicy ? { unboundPolicy: policy } : {}),
         ...(process !== (channel.processDisplay ?? null) ? { processDisplay: process } : {}),
       });
@@ -621,49 +703,51 @@ function SettingsTab({
 
   return (
     <Stack gap={16}>
-      <Card title={t("detail.settingsTitle")}>
-        <Stack gap={12}>
-          <Field label={t("form.nameLabel")} required>
-            <Input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />
-          </Field>
-          <AgentSelect agents={agents} value={agentId} onChange={setAgentId} />
-          <PolicyRadio value={policy} onChange={setPolicy} />
-          <Field label={t("processDisplayLabel")} help={t("processDisplayHint")}>
-            <Select
-              value={process ?? ""}
-              onChange={(e) =>
-                setProcess(e.target.value === "" ? null : (e.target.value as ProcessDisplay))
-              }
-              options={[
-                { value: "", label: t("processDisplay.default") },
-                ...PROCESS_DISPLAYS.map((v) => ({ value: v, label: t(`processDisplay.${v}`) })),
-              ]}
-            />
-          </Field>
-          <Stack direction="row">
-            <Button
-              variant="primary"
-              loading={pending}
-              disabled={!dirty || name.trim() === ""}
-              onClick={() => void save()}
-            >
-              {t("detail.save")}
-            </Button>
+      <AdminConfig manage={manage} fallback={<OnComputer title={t("detail.settingsTitle")} />}>
+        <Card title={t("detail.settingsTitle")}>
+          <Stack gap={12}>
+            <Field label={t("form.nameLabel")} required>
+              <Input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />
+            </Field>
+            <AgentSelect agents={agents} value={agentId} onChange={setAgentId} />
+            {manage ? <PolicyRadio value={policy} onChange={setPolicy} /> : null}
+            <Field label={t("processDisplayLabel")} help={t("processDisplayHint")}>
+              <Select
+                value={process ?? ""}
+                onChange={(e) =>
+                  setProcess(e.target.value === "" ? null : (e.target.value as ProcessDisplay))
+                }
+                options={[
+                  { value: "", label: t("processDisplay.default") },
+                  ...PROCESS_DISPLAYS.map((v) => ({ value: v, label: t(`processDisplay.${v}`) })),
+                ]}
+              />
+            </Field>
+            <Stack direction="row">
+              <Button
+                variant="primary"
+                loading={pending}
+                disabled={!dirty || name.trim() === ""}
+                onClick={() => void save()}
+              >
+                {t("detail.save")}
+              </Button>
+            </Stack>
           </Stack>
-        </Stack>
-      </Card>
-      <Card tone="danger" title={t("detail.dangerTitle")}>
-        <Stack gap={12}>
-          <Text variant="prose" tone="muted">
-            {t("detail.deleteHint")}
-          </Text>
-          <Stack direction="row">
-            <Button variant="danger" onClick={() => setConfirm(true)}>
-              {t("detail.delete")}
-            </Button>
+        </Card>
+        <Card tone="danger" title={t("detail.dangerTitle")}>
+          <Stack gap={12}>
+            <Text variant="prose" tone="muted">
+              {t("detail.deleteHint")}
+            </Text>
+            <Stack direction="row">
+              <Button variant="danger" onClick={() => setConfirm(true)}>
+                {t("detail.delete")}
+              </Button>
+            </Stack>
           </Stack>
-        </Stack>
-      </Card>
+        </Card>
+      </AdminConfig>
       <DangerConfirm
         open={confirm}
         onOpenChange={setConfirm}

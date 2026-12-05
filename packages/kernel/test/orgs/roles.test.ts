@@ -35,6 +35,7 @@ const EXPECTED: Record<OrgAction, OrgRole[]> = {
   "connectors.use": [G, M, A, O],
   "approvals.decide": [G, M, A, O],
   "channels.manage": [A, O],
+  "channels.connect": [M, A, O],
   "skills.read": [M, A, O],
   "skills.manage": [A, O],
   "ui.use": [G, M, A, O],
@@ -60,7 +61,7 @@ describe("roles", () => {
     expect(roleAtLeast("guest", "member")).toBe(false);
   });
 
-  it("ACTION_MIN_ROLE covers all 31 actions", () => {
+  it("ACTION_MIN_ROLE covers all 32 actions", () => {
     expect(Object.keys(ACTION_MIN_ROLE).sort()).toEqual(Object.keys(EXPECTED).sort());
   });
 
@@ -69,8 +70,8 @@ describe("roles", () => {
       (action) => [role, action, EXPECTED[action].includes(role)] as const,
     ),
   );
-  it("the truth table has 4×31 = 124 combinations", () => {
-    expect(cases.length).toBe(124);
+  it("the truth table has 4×32 = 128 combinations", () => {
+    expect(cases.length).toBe(128);
   });
   it.each(cases)("can(%s, %s) = %s", (role, action, allowed) => {
     expect(can(role, action)).toBe(allowed);
@@ -84,6 +85,7 @@ describe("roles", () => {
       "connectors.use",
       "approvals.decide",
       "channels.manage",
+      "channels.connect",
       "ui.use",
       "trajectories.read",
       "evals.manage",

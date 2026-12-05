@@ -1,4 +1,4 @@
-import { Button } from "../controls/index";
+import { Button, Checkbox } from "../controls/index";
 import { useDesignT } from "../provider";
 
 export type ButtonSpec = {
@@ -9,6 +9,14 @@ export type ButtonSpec = {
   disabled?: boolean;
 };
 
+/** One acknowledgement checkbox in the action row's info slot (spec §4.4). */
+export type ConsentSpec = {
+  label: string;
+  checked: boolean;
+  onChange(checked: boolean): void;
+  disabled?: boolean;
+};
+
 export type ActionRowProps = {
   /** Unsaved changes; `0` reads "No unsaved changes", leaving it out shows nothing. */
   unsaved?: number;
@@ -16,6 +24,13 @@ export type ActionRowProps = {
   cancel?: { label: string; onSelect(): void; disabled?: boolean };
   secondary?: ButtonSpec;
   primary: ButtonSpec;
+  /**
+   * Acknowledgements the primary waits on, drawn as checkboxes in the info slot in ink; while
+   * there are any, the unsaved / errors text is not shown (consent wins).
+   */
+  consent?: ConsentSpec[];
+  /** A muted sentence in the info slot when there is no consent and no unsaved / errors text. */
+  note?: string;
 };
 
 function optional(b: ButtonSpec) {
@@ -34,32 +49,69 @@ function optional(b: ButtonSpec) {
  * row lies in the content frame (the page's one width and side padding), so the primary ends where
  * the content ends. On compact (CSS, §4.4) the row is sticky above the bottom inset and the
  * keyboard and stacks: the primary fills the bottom line, the other actions share
- * the line above it.
+ * the line above it. `consent` puts acknowledgement checkboxes in the info slot instead of the
+ * unsaved / errors text (the row grows past its height only when a label wraps); `note` is a
+ * muted sentence there when the row has nothing else to say.
  */
-export function ActionRow({ unsaved, errors = 0, cancel, secondary, primary }: ActionRowProps) {
+export function ActionRow({
+  unsaved,
+  errors = 0,
+  cancel,
+  secondary,
+  primary,
+  consent,
+  note,
+}: ActionRowProps) {
   const t = useDesignT();
   const fill = (key: "shell.unsaved" | "shell.errors", n: number) =>
     t(key).replace("{n}", () => String(n));
-  const dirty = (unsaved ?? 0) > 0;
+  const consents = consent && consent.length > 0 ? consent : null;
+  const dirty = !consents && (unsaved ?? 0) > 0;
+  const failed = !consents && errors > 0;
+  const clean = !consents && unsaved === 0 && errors === 0;
+  const showNote = !consents && !dirty && !failed && !clean && note !== undefined && note !== "";
   return (
-    <section className="cb-actionrow" data-part="action-row" aria-label={t("shell.pending")}>
+    <section
+      className="cb-actionrow"
+      data-part="action-row"
+      data-consent={consents ? "true" : undefined}
+      aria-label={t("shell.pending")}
+    >
       <div className="cb-actionrow-frame" data-part="action-row-frame">
         <span className="cb-actionrow-info">
+          {consents ? (
+            <span className="cb-actionrow-consent" data-part="action-row-consent">
+              {consents.map((c) => (
+                <Checkbox
+                  key={c.label}
+                  label={c.label}
+                  checked={c.checked}
+                  onChange={c.onChange}
+                  {...(c.disabled ? { disabled: true } : {})}
+                />
+              ))}
+            </span>
+          ) : null}
           {dirty ? <span className="cb-actionrow-dot" aria-hidden="true" /> : null}
-          {dirty || errors > 0 ? (
+          {dirty || failed ? (
             <span className="cb-actionrow-text">
               {dirty ? (
                 <span data-part="action-row-unsaved">{fill("shell.unsaved", unsaved ?? 0)}</span>
               ) : null}
-              {dirty && errors > 0 ? " · " : null}
-              {errors > 0 ? (
+              {dirty && failed ? " · " : null}
+              {failed ? (
                 <span className="cb-actionrow-errors" data-part="action-row-errors">
                   {fill("shell.errors", errors)}
                 </span>
               ) : null}
             </span>
           ) : null}
-          {unsaved === 0 && errors === 0 ? <span>{t("shell.clean")}</span> : null}
+          {clean ? <span>{t("shell.clean")}</span> : null}
+          {showNote ? (
+            <span className="cb-actionrow-text" data-part="action-row-note">
+              {note}
+            </span>
+          ) : null}
         </span>
         <span className="cb-actionrow-actions">
           {cancel || secondary ? (

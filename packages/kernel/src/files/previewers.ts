@@ -17,7 +17,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
 import { ExtensionHost } from "../extensions/host.js";
-import type { InflightTracker } from "../extensions/inflight.js";
+import type { KeyedInflight } from "../extensions/inflight.js";
 import { isHtmlType, isSvgType } from "../html/html-type.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -73,7 +73,8 @@ interface PreviewerRegistryDeps {
 interface Loaded {
   plugin: string;
   previewer: FilePreviewer;
-  inflight: InflightTracker;
+  /** The provider's in-flight tracker under its `provides:` key (plan task 1.5c). */
+  inflight: KeyedInflight;
 }
 
 const notFound = () => new ApiError("ui.not_found", "Previewer not found");

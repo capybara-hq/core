@@ -11,6 +11,7 @@ import { ME } from "./support/render";
 import { fieldOptionLabels, optionValues, pickOption } from "./support/select";
 import { expectNoFirstPaintFetch } from "./support/server";
 import { NOT_READY } from "./support/shell";
+import { stubPointer } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -76,6 +77,7 @@ const CHANNEL = {
   webhookSupported: true,
   webhookUrl: "https://hooks.example/channels/webhook/ch1",
   lastError: "connect failed with status 503",
+  hasError: true,
   botUserId: "bot-cli_acme",
   tenantId: "t1",
   config: { platformUrl: "http://im.test", appId: "cli_acme", tenant: "t1" },
@@ -179,6 +181,7 @@ describe("the channels page is a card list (maintainer decision 2026-11-08)", ()
     unboundPolicy: "anonymous",
     status: "active",
     lastError: null,
+    hasError: false,
   };
 
   it.each(["zh", "en"] as const)(
@@ -499,7 +502,7 @@ describe("渠道连接详情（DetailPage）", () => {
     const calls = routes({
       [`PATCH ${BASE}/channels/ch1`]: (c) =>
         json(200, {
-          channel: { ...CHANNEL, ...(bodyOf(c) as object), lastError: null },
+          channel: { ...CHANNEL, ...(bodyOf(c) as object), lastError: null, hasError: false },
         }),
     });
     const { container } = await renderDetail();
@@ -739,8 +742,13 @@ describe("渠道连接详情（DetailPage）", () => {
 describe("the channel pages read from the query cache (web query cache spec §3)", () => {
   const MEMBER = {
     ...ME,
-    account: { ...ME.account, isSuperAdmin: false },
+    account: { ...ME.account, id: "m1", isSuperAdmin: false },
     memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "member" }],
+  };
+  const GUEST = {
+    ...ME,
+    account: { ...ME.account, isSuperAdmin: false },
+    memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "guest" }],
   };
   const routes = {
     [`GET ${BASE}/channels`]: () => json(200, { channels: [CHANNEL] }),
@@ -898,10 +906,10 @@ describe("the channel pages read from the query cache (web query cache spec §3)
     ["/channels/new", true],
     ["/channels/ch1", true],
   ] as const)(
-    "%s: a member gets no access and nothing is read; no org renders nothing; setup",
+    "%s: a guest gets no access and nothing is read; no org renders nothing; setup",
     async (path, step) => {
-      const member = await renderRouteWithCache(path, routes, { me: MEMBER });
-      expect(new Set(member.calls.map((c) => c.url))).toEqual(
+      const guest = await renderRouteWithCache(path, routes, { me: GUEST });
+      expect(new Set(guest.calls.map((c) => c.url))).toEqual(
         new Set(["/api/v1/me", `${BASE}/readiness`]),
       );
       expect(template("StatusPage")?.getAttribute("data-kind")).toBe("no-access");
@@ -922,6 +930,79 @@ describe("the channel pages read from the query cache (web query cache spec §3)
   );
 });
 
+describe("members and channels (workspace nav spec §4.1)", () => {
+  const MEMBER = {
+    ...ME,
+    account: { ...ME.account, id: "m1", isSuperAdmin: false },
+    memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "member" }],
+  };
+  const MINE = { ...CHANNEL, id: "ch2", name: "My Bot", createdBy: "m1" };
+  const OWNED = {
+    ...AGENTS[0],
+    id: "ag2",
+    ownerAccountId: "m1",
+    definition: { ...AGENTS[0]?.definition, name: "Mine" },
+  };
+  const routes = (memberConnect?: "off") => ({
+    [`GET ${BASE}/channels`]: () => json(200, { channels: [CHANNEL, MINE] }),
+    [`GET ${BASE}/channels/ch1`]: () => json(200, { channel: CHANNEL }),
+    [`GET ${BASE}/channels/ch2`]: () => json(200, { channel: MINE }),
+    [`GET ${BASE}/channels/schema/fake-im`]: () => json(200, { plugin: "fake-im", schema: SCHEMA }),
+    [`GET ${BASE}/agents`]: () => json(200, { agents: [...AGENTS, OWNED] }),
+    [`GET ${BASE}/extensions`]: () => json(200, { extensions: PLUGINS }),
+    [`GET ${BASE}/settings`]: () =>
+      json(200, {
+        settings: {
+          toolSearch: "on",
+          locale: "zh",
+          ...(memberConnect ? { channelsMemberConnect: memberConnect } : {}),
+        },
+        deployment: {},
+      }),
+  });
+
+  it("/channels: a member lists every connection, opens only their own, and may connect", async () => {
+    await renderRouteWithCache("/channels", routes(), { me: MEMBER });
+    expect(screen.queryByRole("link", { name: /^Acme Bot/ })).toBeNull();
+    expect(screen.getByText("Acme Bot")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /^My Bot/ }).getAttribute("href")).toBe(
+      "/channels/ch2",
+    );
+    expect(screen.getAllByRole("link", { name: en.channels.new }).length).toBeGreaterThan(0);
+    const nav = document.querySelector('[data-part="settings-nav"]') as HTMLElement;
+    expect(
+      within(nav).getByRole("link", { name: en.nav.channels }).getAttribute("aria-current"),
+    ).toBe("page");
+  });
+
+  it("/channels: with the org switch off a member has no 接入渠道", async () => {
+    await renderRouteWithCache("/channels", routes("off"), { me: MEMBER });
+    expect(screen.getByText("My Bot")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: en.channels.new })).toBeNull();
+  });
+
+  it("/channels/<id>: a member's own connection shows no policy or inbound mode; another's is no access", async () => {
+    await renderRouteWithCache("/channels/ch2", routes(), { me: MEMBER });
+    expect(screen.getByRole("heading", { level: 1, name: "My Bot" })).toBeTruthy();
+    cleanup();
+    await renderRouteWithCache("/channels/ch1", routes(), { me: MEMBER });
+    expect(document.querySelector('[data-template="StatusPage"]')?.getAttribute("data-kind")).toBe(
+      "no-access",
+    );
+  });
+
+  it("/channels/new: a member picks only an agent they own and sets no policy", async () => {
+    await renderRouteWithCache("/channels/new", routes(), { me: MEMBER });
+    expect(
+      screen.queryByRole("radio", { name: new RegExp(`^${en.channels.policy.anonymous}`) }),
+    ).toBeNull();
+    const agent = screen.getByRole("combobox", { name: new RegExp(en.channels.form.agentLabel) });
+    const values = await optionValues(agent);
+    expect(values).toContain("ag2");
+    expect(values).not.toContain("ag1");
+  });
+});
+
 describe("channel mutations update the cache", () => {
   const read = {
     [`GET ${BASE}/channels`]: () => json(200, { channels: [CHANNEL] }),
@@ -938,7 +1019,9 @@ describe("channel mutations update the cache", () => {
     const calls = stubApi({
       ...read,
       [`PATCH ${BASE}/channels/ch1`]: (c) =>
-        json(200, { channel: { ...CHANNEL, ...(bodyOf(c) as object), lastError: null } }),
+        json(200, {
+          channel: { ...CHANNEL, ...(bodyOf(c) as object), lastError: null, hasError: false },
+        }),
     });
     const { client } = await renderDetail();
     // the list is cached (as after a visit to /channels)
@@ -1002,5 +1085,110 @@ describe("channel mutations update the cache", () => {
     unmount();
     expect(client.getQueryState(["org", "o1", "channel", "ch1"])).toBeUndefined();
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([`DELETE ${BASE}/channels/ch1`]);
+  });
+});
+
+// Workspace nav decision 2026-12-05 (design §6.72): the channel pages are readable on touch, an
+// admin's configuration is absent there; a member's own connection keeps its actions.
+describe("channels on a touch device", () => {
+  const MEMBER = {
+    ...ME,
+    account: { ...ME.account, id: "m1", isSuperAdmin: false },
+    memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "member" }],
+  };
+  const MINE = { ...CHANNEL, id: "ch2", name: "My Bot", createdBy: "m1" };
+  const OWNED = {
+    ...AGENTS[0],
+    id: "ag2",
+    ownerAccountId: "m1",
+    definition: { ...AGENTS[0]?.definition, name: "Mine" },
+  };
+  const routes = {
+    [`GET ${BASE}/channels`]: () => json(200, { channels: [CHANNEL, MINE] }),
+    [`GET ${BASE}/channels/ch1`]: () => json(200, { channel: CHANNEL }),
+    [`GET ${BASE}/channels/ch2`]: () => json(200, { channel: MINE }),
+    [`GET ${BASE}/channels/schema/fake-im`]: () => json(200, { plugin: "fake-im", schema: SCHEMA }),
+    [`GET ${BASE}/agents`]: () => json(200, { agents: [...AGENTS, OWNED] }),
+    [`GET ${BASE}/extensions`]: () => json(200, { extensions: PLUGINS }),
+    [`GET ${BASE}/settings`]: () =>
+      json(200, { settings: { toolSearch: "on", locale: "zh" }, deployment: {} }),
+  };
+  const d = en.channels.detail;
+
+  it("/channels: an admin has no Connect channel on touch; a member keeps theirs", async () => {
+    stubPointer(true);
+    await renderRouteWithCache("/channels", routes);
+    expect(screen.getByText("Acme Bot")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: en.channels.new })).toBeNull();
+    cleanup();
+    await renderRouteWithCache("/channels", routes, { me: MEMBER });
+    expect(screen.getAllByRole("link", { name: en.channels.new }).length).toBeGreaterThan(0);
+  });
+
+  it("/channels: an admin has Connect channel with a fine pointer, also in a narrow window", async () => {
+    stubPointer(false, 390);
+    await renderRouteWithCache("/channels", routes);
+    expect(screen.getAllByRole("link", { name: en.channels.new }).length).toBeGreaterThan(0);
+  });
+
+  it("/channels/<id>: an admin reads the connection on touch without its configuration", async () => {
+    stubPointer(true);
+    await renderRouteWithCache("/channels/ch1", routes);
+    expect(await screen.findByText("connect failed with status 503")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: d.disable })).toBeNull();
+    expect(screen.queryByText(d.inboundTitle)).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: d.tabs.credentials }));
+    expect(screen.queryByRole("button", { name: d.saveCredentials })).toBeNull();
+    expect(screen.getByText(d.onComputer)).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: d.tabs.settings }));
+    expect(screen.queryByRole("button", { name: d.save })).toBeNull();
+    expect(screen.queryByRole("button", { name: d.delete })).toBeNull();
+    expect(screen.getByText(d.onComputer)).toBeTruthy();
+  });
+
+  it("/channels/<id>: an admin has the configuration with a fine pointer", async () => {
+    stubPointer(false);
+    await renderRouteWithCache("/channels/ch1", routes);
+    expect(await screen.findByRole("button", { name: d.disable })).toBeTruthy();
+    expect(screen.getByText(d.inboundTitle)).toBeTruthy();
+  });
+
+  it("/channels/new: on touch an admin gets the Manage this on a computer notice, no form", async () => {
+    stubPointer(true);
+    await renderRouteWithCache("/channels/new", routes);
+    expect(screen.getAllByText(en.desktopOnly.title).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: en.desktopOnly.copy })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: en.channels.form.submit })).toBeNull();
+    expect(
+      screen.queryByRole("radio", { name: new RegExp(`^${en.channels.policy.anonymous}`) }),
+    ).toBeNull();
+  });
+
+  it("/channels/new: an admin has the form with a fine pointer", async () => {
+    stubPointer(false);
+    await renderRouteWithCache("/channels/new", routes);
+    expect(screen.queryByText(en.desktopOnly.title)).toBeNull();
+    expect(screen.getByRole("button", { name: en.channels.form.submit })).toBeTruthy();
+  });
+
+  it("/channels/new: a member connects their own agent on touch", async () => {
+    stubPointer(true);
+    await renderRouteWithCache("/channels/new", routes, { me: MEMBER });
+    expect(screen.queryByText(en.desktopOnly.title)).toBeNull();
+    expect(screen.getByRole("button", { name: en.channels.form.submit })).toBeTruthy();
+    const agent = screen.getByRole("combobox", { name: new RegExp(en.channels.form.agentLabel) });
+    expect(await optionValues(agent)).toEqual(expect.arrayContaining(["ag2"]));
+  });
+
+  it("/channels/<id>: a member's own connection keeps its actions on touch", async () => {
+    stubPointer(true);
+    await renderRouteWithCache("/channels/ch2", routes, { me: MEMBER });
+    expect(await screen.findByRole("button", { name: d.disable })).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: d.tabs.settings }));
+    expect(screen.getByRole("button", { name: d.save })).toBeTruthy();
+    expect(screen.getByRole("button", { name: d.delete })).toBeTruthy();
+    expect(screen.queryByText(d.onComputer)).toBeNull();
   });
 });

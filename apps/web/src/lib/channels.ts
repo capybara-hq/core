@@ -26,7 +26,8 @@ export interface ChannelConnection {
    */
   pluginIcon?: string | null;
   name: string;
-  agentId: string;
+  /** Null in a member's view of another person's connection whose agent they cannot see. */
+  agentId: string | null;
   unboundPolicy: UnboundPolicy;
   status: ChannelStatus;
   inboundMode: InboundMode;
@@ -36,7 +37,10 @@ export interface ChannelConnection {
   webhookSupported: boolean;
   /** Callback URL to register with the platform; null without plugin support or webhook base URL. */
   webhookUrl: string | null;
+  /** The last error text; null in a member's view of another person's connection. */
   lastError: string | null;
+  /** The last connect or delivery failed (`lastError` is set), in every view. */
+  hasError: boolean;
   botUserId: string | null;
   tenantId: string | null;
   config: Record<string, unknown>;
@@ -55,11 +59,11 @@ export interface ChannelConnection {
 
 /**
  * A connection is failing when it is not switched off and its last connect or delivery failed
- * (`lastError` set; the kernel clears it once the connection holds again). The kernel never writes
+ * (`hasError`; the kernel clears it once the connection holds again). The kernel never writes
  * the status `error`: a failing connection stays `active` while the supervisor retries.
  */
-export const channelFailing = (c: Pick<ChannelConnection, "status" | "lastError">): boolean =>
-  c.status !== "disabled" && c.lastError !== null;
+export const channelFailing = (c: Pick<ChannelConnection, "status" | "hasError">): boolean =>
+  c.status !== "disabled" && c.hasError;
 
 /** The platform a connection reaches, for people: its plugin's display name, else the plugin id. */
 export const channelPluginLabel = (

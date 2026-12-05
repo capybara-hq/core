@@ -13,6 +13,7 @@ import { ME } from "./support/render";
 import { pickOption } from "./support/select";
 import { expectNoFirstPaintFetch, sessionRoutes } from "./support/server";
 import { NOT_READY } from "./support/shell";
+import { stubPointer } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -645,6 +646,7 @@ describe("the agent page lists its channels (spec 3.3.1)", () => {
     webhookSupported: false,
     webhookUrl: null,
     lastError: null,
+    hasError: false,
     botUserId: null,
     tenantId: null,
     config: {},
@@ -661,7 +663,7 @@ describe("the agent page lists its channels (spec 3.3.1)", () => {
         channel("c1", "Team Slack", "ag1"),
         channel("c2", "Other bot", "ag2"),
         // failing: a last error on a connection not switched off (the kernel keeps it active)
-        { ...channel("c3", "Broken bot", "ag1"), lastError: "invalid_auth" },
+        { ...channel("c3", "Broken bot", "ag1"), lastError: "invalid_auth", hasError: true },
       ],
     }),
   });
@@ -771,12 +773,33 @@ describe("the agent page lists its channels (spec 3.3.1)", () => {
   );
 
   it("members see the cards read-only: no connect button, no links", async () => {
-    stubApi(channelRoutes());
+    // connections another person made, and the org has members' channel connections off: the
+    // owner gets no "Connect channel" either
+    stubApi({
+      ...channelRoutes(),
+      [`GET ${ORG}/channels`]: ok({
+        channels: [{ ...channel("c1", "Team Slack", "ag1"), createdBy: "someone-else" }],
+      }),
+      [`GET ${ORG}/settings`]: ok({
+        settings: { toolSearch: "on", locale: "en", channelsMemberConnect: "off" },
+        deployment: {},
+      }),
+    });
     await renderEditAgent({ me: as("member"), section: "channels" });
     const section = await screen.findByRole("region", { name: en.agents.channels.title });
     await within(section).findByText("Team Slack");
     expect(within(section).queryByRole("button", { name: en.agents.channels.connect })).toBeNull();
     expect(within(section).queryByRole("link")).toBeNull();
+  });
+
+  it("the agent's owner, a member, may connect it while the org lets members connect channels", async () => {
+    stubApi(channelRoutes());
+    await renderEditAgent({ me: as("member"), section: "channels" });
+    const section = await screen.findByRole("region", { name: en.agents.channels.title });
+    await within(section).findByText("Team Slack");
+    expect(within(section).getByRole("button", { name: en.agents.channels.connect })).toBeTruthy();
+    // their own connection opens
+    expect(within(section).getByRole("link", { name: /^Team Slack/ })).toBeTruthy();
   });
 
   it("no connections: the settings area's empty state carries 接入渠道 for an admin, never a loose sentence", async () => {
@@ -793,6 +816,37 @@ describe("the agent page lists its channels (spec 3.3.1)", () => {
     expect(state.contains(buttons[0] as HTMLElement)).toBe(true);
     await userEvent.setup().click(buttons[0] as HTMLElement);
     expect(router.push).toHaveBeenCalledWith("/channels/new?agentId=ag1&returnTo=%2Fagents%2Fag1");
+  });
+
+  it("on touch an admin has no Connect channel (design §6.72); the member owner keeps it", async () => {
+    stubPointer(true);
+    stubApi(channelRoutes());
+    await renderEditAgent({ section: "channels" });
+    let section = await screen.findByRole("region", { name: en.agents.channels.title });
+    await within(section).findByText("Team Slack");
+    expect(within(section).queryByRole("button", { name: en.agents.channels.connect })).toBeNull();
+    cleanup();
+    stubApi(channelRoutes());
+    await renderEditAgent({ me: as("member"), section: "channels" });
+    section = await screen.findByRole("region", { name: en.agents.channels.title });
+    await within(section).findByText("Team Slack");
+    expect(within(section).getByRole("button", { name: en.agents.channels.connect })).toBeTruthy();
+  });
+
+  it("on touch an admin's empty channels state has no Connect channel; a fine pointer has it", async () => {
+    stubPointer(true);
+    stubApi({ ...channelRoutes(), [`GET ${ORG}/channels`]: ok({ channels: [] }) });
+    await renderEditAgent({ section: "channels" });
+    let section = await screen.findByRole("region", { name: en.agents.channels.title });
+    await within(section).findByText(en.agents.channels.empty);
+    expect(within(section).queryByRole("button", { name: en.agents.channels.connect })).toBeNull();
+    cleanup();
+    stubPointer(false);
+    stubApi({ ...channelRoutes(), [`GET ${ORG}/channels`]: ok({ channels: [] }) });
+    await renderEditAgent({ section: "channels" });
+    section = await screen.findByRole("region", { name: en.agents.channels.title });
+    await within(section).findByText(en.agents.channels.empty);
+    expect(within(section).getByRole("button", { name: en.agents.channels.connect })).toBeTruthy();
   });
 
   it("/agents/<id>: channels the kernel fails show the section's own error to an admin", async () => {

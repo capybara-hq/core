@@ -1,9 +1,8 @@
 # Workspace navigation: 个性化 and the org settings gear
 
-Acceptance item #54 (round 3). Prototype: `/dev/ui/pages/proto-nav-<view>?role=admin|member|guest`
-(`apps/web/src/dev/catalog/workspace-nav-prototype.tsx`), views `skills`, `connectors`,
-`channels`, `plugins`, `more`, `settings`, `drawer`. The prototype is built from
-`@capybara-hq/design` and fake data. It calls no kernel and adds no visual spec.
+Acceptance item #54 (round 3). The `/dev/ui/pages/proto-nav-<view>` prototype served the design
+review and was removed with the implementation (plan task W2.4); the shipped pages are the
+reference now.
 
 ## Intent
 
@@ -140,15 +139,25 @@ The maintainer's requirement: a member connects their own agents to an IM.
   - The new action `channels.connect` (`member`) covers four routes: list, get, the plugin schema
     route, and create with an `agentId` the member owns.
   - Update, delete and guide-ack on a connection need `channels.manage`, or `channels.connect`
-    when `createdBy` is the caller.
+    when `createdBy` is the caller. Any edit other than disabling it (status `disabled`) and any
+    guide-ack also need the connection's current agent to be the caller's and the org switch on;
+    a member never changes the inbound mode of a webhook connection.
   - The member list returns every connection of the org without `config` and without `secrets`.
-    A connection the member created also returns its `secrets` set flags and its config.
+    A connection the member created also returns its `secrets` set flags and its config. For
+    another person's connection the error text is replaced by `hasError`, and `agentId` is null
+    unless the member can see that agent (the agent routes' visibility rule).
   - `unboundPolicy` stays an admin decision. A member-created connection takes the org default.
   - `channels.manage` stays `admin` for the rest: other people's connections, the unbound policy
     and webhook mode.
   - An org setting, `channels.memberConnect` (on by default), lets an admin turn member
     connections off. When it is off, `channels.connect` is refused for members and the 接入渠道
     button is hidden.
+  - **Decided (2026-12-05, review of #1515): turning the switch off does not stop existing member
+    connections.** They keep running; admins can disable or remove them. Until the switch is on
+    again, a member may only disable or delete their own connections: every other edit and
+    guide-ack is refused with `channel.member_connect_off`. The same holds once the connection's
+    agent is no longer theirs (an admin moved it, or the agent changed owner), with
+    `channel.not_owner`.
   - The agent page's 渠道 section shows for members: the cards of their own agent's connections,
     and 接入渠道 when they own the agent.
   - Audit: `channel.created` / `updated` / `deleted` keep the actor, as they do now.
@@ -179,6 +188,12 @@ existing identity rules, and the unbound policy decides the rest.
 - **Touch (decided 2026-12-05):** the 个性化 pages are no longer desktop-only. All four render at compact (prototype
   `plugins` at 390). The actions that are desktop-only today stay so: an admin's plugin upload,
   permission review and config forms.
+  - **Decided (2026-12-05, maintainer: 「手机上可以没有管理员的配置操作」):** on a touch device
+    those admin configuration actions are absent, not disabled. Design marks them
+    (`desktopOnly` on head, card, row and menu actions, and `DesktopOnly` for other content;
+    design spec §6.72). The pointer decides, never the width, and pages never branch on it.
+    Members' own actions stay: connecting their own agent to a channel, editing their own
+    connection, connecting their account to a connector. Wave W3 lists what each page hides.
   - The org settings and Evals & runs stay desktop-only (decision 4 of the mobile layout spec is
     unchanged for them).
   - The gear is hidden on touch, like the More entry it replaces.
@@ -253,9 +268,47 @@ question:
 Decision log:
 
 - 2026-12-05: design approved and merged (core#1430); questions 1–5 decided as above.
+- 2026-12-05: implementation follow-up: `/plugins/<name>` stays org admin only for now (members
+  read the list; the plugin's detail and its Extension tab are management), tracked as a
+  follow-up of #1429.
+- 2026-12-05 maintainer: on touch the admins' configuration actions are absent, not disabled
+  (§5 Touch, design spec §6.72; wave W3).
 - 2026-12-05 maintainer: the sub-pages keep their current layouts; the plugins cards variant is
   withdrawn. Each sub-page keeps its own head (title, actions, tabs, search) with the sub-nav
   beside it; the search sits on the section tabs row (`SettingsPage`).
+- 2026-12-05 (review of core#1515): turning `channelsMemberConnect` off leaves member
+  connections running. Until it is on again a member may only disable or delete their own
+  connection; the same holds once its agent is no longer theirs (moved, given to another owner
+  or deleted: `channel.not_owner`). Another person's connection shows `hasError`, not the error
+  text, and its agent only when the member can see that agent (§4.1).
+- 2026-12-05: on touch an admin's `/channels/new` shows "Manage this on a computer" in place of
+  the form: the admin form's setup guide picks the inbound mode, so it cannot run with its admin
+  parts left out. A member's form stays on touch, and the admins' "Connect channel" entries are
+  absent there (design §6.72).
+
+Delivered (#54, tracker summary):
+
+- **Design:** core#1430 (spec and `/dev/ui` prototype) and core#1514 (plan).
+- **Wave K, kernel:** core#1515.
+  - `channels.connect` for members, with the owner and agent checks re-run under the org lock.
+  - The org switch `channelsMemberConnect`, which an API token may only turn off.
+  - The member projection of other people's connections.
+- **Wave W1, web nav:** core#1516.
+  - 个性化 / Customize in the sidebar, rail and drawer, with the section nav on Skills and
+    Connectors.
+  - The org settings gear.
+  - `ListPage.sectionNav`.
+- **Wave W2, Channels and Plugins:** core#1520.
+  - Channels and Plugins inside 个性化, with member views, the organization settings switch and
+    touch-readable pages.
+  - The prototype removed.
+  - The re-review follow-ups.
+- **Wave W3, design marker:** core#1524.
+  - `desktopOnly` / `DesktopOnly` (design spec §6.72).
+  - The admin configuration actions of the four pages absent on touch.
+- **Touch follow-up:** the admin path of `/channels/new` on touch and the agent page's "Connect
+  channel" (this change).
+- **Open follow-up:** `/plugins/<name>` for members (see above).
 
 ## Rollout
 

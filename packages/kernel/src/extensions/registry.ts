@@ -5,9 +5,16 @@ import {
   parseExtensionPoint,
 } from "@capybara-hq/plugin-sdk";
 import { Injectable, Module } from "@nestjs/common";
-import { type InflightTracker, type TrackOptions, trackCalls } from "./inflight.js";
+import { type KeyedInflight, registrationKeys, type TrackOptions, trackCalls } from "./inflight.js";
 import type { ExtensionInstance } from "./instance.js";
 import type { ExtensionSource } from "./sources.js";
+
+/**
+ * What changed for an extension ({@link ExtensionRegistry.onChange}): its instance was activated,
+ * replaced or removed (`instance`), or its current instance withdrew registrations whose
+ * permission was revoked (`registrations`, plan task 1.3e).
+ */
+export type ExtensionChange = "instance" | "registrations";
 
 /** One item of {@link ExtensionRegistry.list}. */
 export interface ExtensionPointEntry {
@@ -18,8 +25,13 @@ export interface ExtensionPointEntry {
   version: string;
   /** 部署配置摘要，见 `deploymentConfigHash`。 */
   configHash: string;
-  /** The provider instance's in-flight tracker (a tracked point's `impl`: connector, sandbox, model-provider, web-search, web-fetch, is already a proxy counted in it). */
-  inflight: InflightTracker;
+  /**
+   * The provider instance's in-flight tracker bound to this point's `provides:<point>` key, so a
+   * call entered through it is aborted when the point's registration is withdrawn (plan task 1.5c).
+   * A tracked point's `impl` (connector, sandbox, model-provider, web-search, web-fetch, ...) is
+   * already a proxy counted in it; untracked points (channels, file previewers) call through it.
+   */
+  inflight: KeyedInflight;
 }
 
 /** 内核消费的提供方能力：调用计入提供方实例的在途计数（撤销 / 升级时排空，C17）。 */
@@ -43,7 +55,7 @@ const TRACKED_EXTENSION_POINTS: Record<string, TrackOptions> = {
 @Injectable()
 export class ExtensionRegistry {
   private readonly instances = new Map<string, ExtensionInstance>();
-  private readonly listeners = new Set<(name: string) => void>();
+  private readonly listeners = new Set<(name: string, change: ExtensionChange) => void>();
   private rev = 0;
   /** The config-declared extension names of this process (the startup config `extensions` list). */
   private declaredNames = new Map<string, ExtensionSource>();
@@ -66,7 +78,7 @@ export class ExtensionRegistry {
   activate(inst: ExtensionInstance): ExtensionInstance | undefined {
     const old = this.instances.get(inst.name);
     this.instances.set(inst.name, inst);
-    this.changed(inst.name);
+    this.changed(inst.name, "instance");
     return old;
   }
 
@@ -75,7 +87,7 @@ export class ExtensionRegistry {
     const old = this.instances.get(name);
     if (!old) return undefined;
     this.instances.delete(name);
-    this.changed(name);
+    this.changed(name, "instance");
     return old;
   }
 
@@ -115,14 +127,19 @@ export class ExtensionRegistry {
           out.push({
             plugin: i.name,
             capability: cap,
-            // 内核消费的提供方调用计入实例在途计数：停用 / 升级时先排空、到时限中止（C17）
+            // provider calls the kernel consumes count in the instance's in-flight tracker:
+            // drained on disable / upgrade and aborted at the limit (C17);
+            // a revoked `provides:<point>` key aborts only this point's calls (plan task 1.5c)
             impl:
               tracked && typeof impl === "object" && impl !== null
-                ? trackCalls(impl, i.inflight, tracked)
+                ? trackCalls(impl, i.inflight, {
+                    ...tracked,
+                    keys: registrationKeys.provider(cap),
+                  })
                 : impl,
             version: i.version,
             configHash: i.configHash,
-            inflight: i.inflight,
+            inflight: i.inflight.keyed(registrationKeys.provider(cap)),
           });
         }
       }
@@ -135,36 +152,38 @@ export class ExtensionRegistry {
     return this.all().map((i) => i.manifest);
   }
 
-  /** 每次激活 / 摘下加一（给按版本缓存的派生视图用，如插件路由表）。 */
+  /** Incremented on every change (for derived views cached by revision, such as the plugin route table). */
   revision(): number {
     return this.rev;
   }
 
   /**
    * An active instance withdrew registrations (a revoked permission, plan task 1.3e): derived views
-   * cached by {@link revision} rebuild and the change listeners refresh (the HTTP dispatcher, the
-   * gateway's channel supervisor and webhook cache), as for a replaced instance.
+   * cached by {@link revision} rebuild and the change listeners refresh (the gateway's channel
+   * supervisor and webhook cache; the HTTP dispatcher aborts only the requests of routes no longer
+   * served, plan task 1.5c). The withdrawn registrations' tracked calls were already aborted
+   * through the instance's in-flight tracker.
    */
   registrationsChanged(name: string): void {
-    this.changed(name);
+    this.changed(name, "registrations");
   }
 
   /**
    * 订阅变化（激活 / 替换 / 摘下，参数为插件名）。只通知本进程的消费方（渠道 supervisor、界面等），不跨副本。
    * 监听函数同步调用，抛错被吞掉（不影响注册表与其他监听方）。返回取消订阅函数。
    */
-  onChange(listener: (name: string) => void): () => void {
+  onChange(listener: (name: string, change: ExtensionChange) => void): () => void {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
     };
   }
 
-  private changed(name: string): void {
+  private changed(name: string, change: ExtensionChange): void {
     this.rev += 1;
     for (const l of [...this.listeners]) {
       try {
-        l(name);
+        l(name, change);
       } catch {
         // 监听方自己记日志；这里不让它影响注册表
       }

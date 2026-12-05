@@ -9,6 +9,7 @@ import {
   buildRevisionReview,
   checkAcknowledgement,
   type RevisionReviewInput,
+  revisionPlacement,
 } from "../../src/extensions/revision-review.js";
 
 /**
@@ -276,5 +277,37 @@ describe("checkAcknowledgement (1.3d)", () => {
       "plugin.full_access_ack_invalid",
     );
     expect(code(() => checkAcknowledgement(c, { reviewHash: c.hash, realms: [] }))).toBe("ok");
+  });
+});
+
+describe("revisionPlacement: where each realm runs on a host (#1512)", () => {
+  const withClient = {
+    manifest: { config: { deployment: [] } },
+    client: { entry: "client/index.js" },
+  } as never;
+  it("follows the host: in-process without isolation, isolated with it, unavailable when failing", () => {
+    expect(revisionPlacement({ section }, setOf(), "not_configured")).toEqual({
+      server: "full-access",
+      browser: "none",
+      device: "none",
+    });
+    expect(revisionPlacement({ section }, setOf(), "available")).toEqual({
+      server: "isolated",
+      browser: "none",
+      device: "none",
+    });
+    expect(revisionPlacement({ section }, setOf(), "failing")).toEqual({
+      server: "unavailable",
+      browser: "none",
+      device: "none",
+    });
+  });
+  it("a forcing key keeps the server in-process on an isolating host; client code needs the browser", () => {
+    expect(revisionPlacement({ section }, setOf({ secrets: true }), "available").server).toBe(
+      "full-access",
+    );
+    expect(revisionPlacement({ section: withClient }, setOf(), "available").browser).toBe(
+      "full-access",
+    );
   });
 });
