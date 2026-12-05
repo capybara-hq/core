@@ -143,8 +143,19 @@ const DEFINE_CALL = /(?<![\w$.])defineExtension\(/g;
  * `withFixturePurposes` (embedded from {@link FIXTURE_PURPOSES_SOURCE}); `undefined` when the code
  * calls no `defineExtension` (an entry that is never loaded as an extension).
  */
+/** An import of `withFixturePurposes` from the testing package, as a checked-in fixture writes it. */
+const FIXTURE_PURPOSES_IMPORT =
+  /^import\s*\{\s*withFixturePurposes\s*\}\s*from\s*["']@capybara-hq\/testing(?:\/fixture-purposes)?["'];?[^\n]*\n/m;
+
 function entryWithFixturePurposes(code: string): string | undefined {
   if (!new RegExp(DEFINE_CALL.source).test(code)) return undefined;
+  if (/\bwithFixturePurposes\b/.test(code)) {
+    // the source already applies it (a checked-in fixture's code): its import of the testing
+    // package does not resolve inside the packed plugin, so the same function is embedded instead,
+    // once (a second declaration of it would not parse)
+    const stripped = code.replace(FIXTURE_PURPOSES_IMPORT, "");
+    return [FIXTURE_PURPOSES_SOURCE, stripped].join("\n");
+  }
   return [
     FIXTURE_PURPOSES_SOURCE,
     "const defineFixtureExtension = (def) => defineExtension(withFixturePurposes(def));",
