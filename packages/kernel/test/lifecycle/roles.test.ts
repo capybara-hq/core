@@ -26,6 +26,7 @@ import { PROMPT_SUGGESTION_QUEUE } from "../../src/conversations/prompt-suggesti
 import { TITLE_QUEUE } from "../../src/conversations/titles.js";
 import { SERVICE_EVENTS_QUEUE } from "../../src/device-access/service-events.js";
 import { EVAL_QUEUE_NAME } from "../../src/evals/jobs.js";
+import { EXTENSION_DB_RECONCILE_QUEUE } from "../../src/extensions/db-login-jobs.js";
 import { LIFECYCLE_QUEUE } from "../../src/extensions/lifecycle-hooks.js";
 import { PLUGINS_RECONCILE_JOB } from "../../src/extensions/lifecycle-topics.js";
 import { PACKAGE_SHA512_BACKFILL_JOB } from "../../src/extensions/package-digest.job.js";
@@ -79,6 +80,7 @@ const KERNEL_QUEUES = [
   TOOL_WATCH_QUEUE,
   SERVICE_EVENTS_QUEUE,
   EXTERNAL_CALLS_QUEUE,
+  EXTENSION_DB_RECONCILE_QUEUE,
 ];
 
 let pgc: TestContainer;

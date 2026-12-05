@@ -117,7 +117,7 @@ describe.each(["pgvector/pgvector:pg17"])("extension database on %s", (image) =>
         password_master_key_id = excluded.password_master_key_id,
         password_sealed = excluded.password_sealed, pending_revision = null,
         pending_master_key_id = null, pending_password_sealed = null, state = 'ready',
-        updated_at = now()`.execute(admin);
+        desired = 'active', error_code = null, updated_at = now()`.execute(admin);
   }
 
   async function stagePending(name: string, secret: string, revision: number) {
@@ -203,6 +203,17 @@ describe.each(["pgvector/pgvector:pg17"])("extension database on %s", (image) =>
         },
       ),
       { [KERNEL_FIXTURE_TRUST]: true },
+    );
+    // The interim operator transfer records no handoff relation; record each as the login
+    // reconcile does, since split mode relays only from the recorded OID and owner.
+    await sql`insert into capybara.extension_handoff_tables (schema_name, handoff_oid, handoff_owner)
+      select n.nspname, c.oid, pg_catalog.pg_get_userbyid(c.relowner)
+      from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+      where c.relname = '_capybara_effect_handoff' and c.relkind = 'r'
+        and n.nspname ~ '^plugin_[a-z][a-z0-9_]{1,40}$'
+      on conflict (schema_name) do update
+        set handoff_oid = excluded.handoff_oid, handoff_owner = excluded.handoff_owner`.execute(
+      admin,
     );
     await sql`create table public.operator_private (id int)`.execute(admin);
   });
@@ -292,7 +303,12 @@ describe.each(["pgvector/pgvector:pg17"])("extension database on %s", (image) =>
       runConfig(
         { pg: url, redis: redis.url },
         {
-          db: { url, mode: "split", rls: "enforce" },
+          db: {
+            url,
+            mode: "split",
+            rls: "enforce",
+            provisionerUrl: roleUrl("capybara_provisioner"),
+          },
           extensions: [fixture, MODEL_FAKE],
           extensionHost: { dir: pluginDir },
           roles: ["api", "worker"],
@@ -506,6 +522,10 @@ describe.each(["pgvector/pgvector:pg17"])("extension database on %s", (image) =>
       }
     } finally {
       await app.close();
+      // The worker's reconcile refuses these operator-made logins (the provisioner holds no
+      // ADMIN on them) after the disable and the refused passwords; later cases need them ready.
+      await stage("db-identity", `${password}-db-identity`);
+      await stage("db-lifecycle", `${password}-db-lifecycle`);
     }
     await expect.poll(sessions).toEqual([]);
     expect(unregistered).toBeGreaterThan(0);

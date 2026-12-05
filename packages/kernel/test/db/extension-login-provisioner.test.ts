@@ -123,6 +123,32 @@ describe("extension login provisioner operations (PostgreSQL 17, no superuser)",
     await container?.stop();
   });
 
+  it("re-applies a byte-identical verifier for the same password and a new one for a new password", async () => {
+    // pg_authid is superuser-only: read as the container superuser
+    const verifier = async (name: string) =>
+      (
+        await admin.query<{ rolpassword: string }>(
+          "select rolpassword from pg_authid where rolname = $1",
+          [loginOf(name)],
+        )
+      ).rows[0]?.rolpassword;
+    await provision("salt-check", "first-password");
+    const first = await verifier("salt-check");
+    expect(first).toMatch(/^SCRAM-SHA-256\$4096:/);
+    await provision("salt-check", "first-password");
+    expect(await verifier("salt-check")).toBe(first);
+    await provision("salt-check", "second-password");
+    const second = await verifier("salt-check");
+    expect(second).not.toBe(first);
+    // the salt differs with the password too, not only the keys
+    expect(second?.split("$")[1]).not.toBe(first?.split("$")[1]);
+    // and the new password authenticates
+    const login = await connect(loginOf("salt-check"), "second-password");
+    expect((await login.query("select current_user as u")).rows).toEqual([
+      { u: loginOf("salt-check") },
+    ]);
+  });
+
   it("provisions the login, schema and handoff table, and a repeat changes nothing", async () => {
     const first = await provision("alpha");
     const login = loginOf("alpha");

@@ -12,10 +12,12 @@ import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { BootstrapFailedError, BootstrapService } from "../../src/extensions/bootstrap.js";
+import { ExtensionDbLogins } from "../../src/extensions/db-logins.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
 import { ReplicaStatusStore } from "../../src/extensions/sources.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { truncateTables } from "../helpers/db.js";
@@ -261,6 +263,11 @@ describe("single-provider extension points: one enabled provider", () => {
       })
       .where("name", "=", "sbx-b")
       .execute();
+    // split mode: such an extension's login is active (the conversion writes it so), not left
+    // disabled by the last disable
+    await asPlatform("desire the login of the extension enabled in PG", () =>
+      k.app.get(TransactionHost).run(() => k.app.get(ExtensionDbLogins).desire("sbx-b", "active")),
+    );
 
     // The running replica converges to the same choice, not to what it happened to load first
     await k.app.get(ExtensionLifecycle).reconcile("test");

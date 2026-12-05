@@ -10,6 +10,7 @@ import { TitleQueue } from "../conversations/titles.js";
 import { ServiceEventProcessor } from "../device-access/service-events.js";
 import { EvalsProcessor } from "../evals/evals.module.js";
 import { EvalWorker } from "../evals/worker.js";
+import { ExtensionDbReconcileProcessor } from "../extensions/db-login-reconcile.processor.js";
 import { LifecycleHooksProcessor } from "../extensions/lifecycle-hooks.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { LockedIntervalScheduler } from "../infra/schedule/locked-interval.js";
@@ -76,6 +77,8 @@ export class WorkerRole {
     @Inject(ToolWatchProcessor) private readonly toolWatchProcessor: ToolWatchProcessor,
     @Inject(ServiceEventProcessor) private readonly serviceEventProcessor: ServiceEventProcessor,
     @Inject(ExternalCallsProcessor) private readonly externalCallsProcessor: ExternalCallsProcessor,
+    @Inject(ExtensionDbReconcileProcessor)
+    private readonly extensionDbReconcileProcessor: ExtensionDbReconcileProcessor,
   ) {
     this.config = config.get();
   }
@@ -104,6 +107,8 @@ export class WorkerRole {
     // device service events, after the extensions registered their handlers
     this.serviceEventProcessor.start();
     this.externalCallsProcessor.start();
+    // extension login reconciles (`cap-extension-db-reconcile`, split mode)
+    this.extensionDbReconcileProcessor.start();
     this.channelOutbound.startWorker(this.channelsProcessor.worker);
     this.usageReport.startWorker(this.usageProcessor.worker);
     this.titles.startWorker(this.titleProcessor.worker);
@@ -155,6 +160,7 @@ export class WorkerRole {
       this.templateConnectorsProcessor.close(),
       this.serviceEventProcessor.close(),
       this.externalCallsProcessor.close(),
+      this.extensionDbReconcileProcessor.close(),
     ]);
   }
 }

@@ -56,6 +56,7 @@ import {
   readBootstrapGitPlugin,
   resolveBootstrapPackages,
 } from "./bootstrap-packages.js";
+import { ExtensionDbLogins } from "./db-logins.js";
 import { ExtensionInstalls } from "./installs.js";
 import { PluginApproveLock } from "./locks.js";
 import { ExtensionPackageError, permissionSetOfPackage, readExtensionPackage } from "./package.js";
@@ -248,6 +249,8 @@ export class BootstrapService {
     @Inject(PluginApproveLock) private readonly approveLock: PluginApproveLock,
     @Inject(ExtensionInstalls) private readonly installs: ExtensionInstalls,
     @Inject(ExtensionAdminOps) private readonly ops: ExtensionAdminOps,
+    /** A bootstrap approve wants the extension's login active (split mode). */
+    @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "desire">,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
     /**
      * Config-declared extension names (an entry of the same name is kept, config wins, and no
@@ -1187,6 +1190,8 @@ export class BootstrapService {
       source: "bootstrap",
       audit: { added, removed, sha256 },
     });
+    // the bootstrap approve wants its database login active (split mode)
+    await this.dbLogins.desire(e.name, "active");
   }
 
   /**

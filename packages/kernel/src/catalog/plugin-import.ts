@@ -24,6 +24,7 @@ import { ExtensionAdminOps, type InstallView } from "../extensions/admin-ops.js"
 import { ExtensionAdmin } from "../extensions/admin-view.js";
 import { writeSnapshot } from "../extensions/approvals.js";
 import { ExtensionBlobs } from "../extensions/blobs.js";
+import { ExtensionDbLogins } from "../extensions/db-logins.js";
 import { ExtensionInstalls } from "../extensions/installs.js";
 import { PluginApproveLock, PluginInstallLock } from "../extensions/locks.js";
 import { unrunMigrations } from "../extensions/migrate-lock.js";
@@ -645,6 +646,8 @@ export class PluginImport {
     /** The item's scope sync, owed by the confirm's commit when it deploys no extension. */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
     @Inject(InvalidationHints) private readonly hints: HintPublisher,
+    /** An approval wants the extension's login active (split mode). */
+    @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "desire">,
   ) {
     this.files = storage;
   }
@@ -1801,6 +1804,8 @@ export class PluginImport {
         app: { name: review.name, version: review.version },
       },
     });
+    // the approval wants its database login active (split mode)
+    await this.dbLogins.desire(p.name, "active");
     return snapRow
       ? {
           version: snapRow.version,

@@ -5,6 +5,7 @@ import { OrgLockModule } from "../orgs/org-lock.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { ExtensionApprovals } from "./approvals.js";
 import { ExtensionBlobs } from "./blobs.js";
+import { ExtensionDbLogins } from "./db-logins.js";
 import { EffectiveConfigs } from "./effective-config.js";
 import { ExtensionInstalls } from "./installs.js";
 import { ExtensionRegistryModule } from "./registry.js";
@@ -34,6 +35,7 @@ import { ExtensionRevisionGrants } from "./revision-grants.js";
     EffectiveConfigs,
     ExtensionRevisionGrants,
     ExtensionRevisionApprovals,
+    ExtensionDbLogins,
   ],
   exports: [
     ExtensionRegistryModule,
@@ -43,6 +45,7 @@ import { ExtensionRevisionGrants } from "./revision-grants.js";
     EffectiveConfigs,
     ExtensionRevisionGrants,
     ExtensionRevisionApprovals,
+    ExtensionDbLogins,
   ],
 })
 export class ExtensionStateModule {}

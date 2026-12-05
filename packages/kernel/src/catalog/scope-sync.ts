@@ -113,6 +113,15 @@ export class PluginScopeSync {
       .where("name", "=", m.name)
       .executeTakeFirst();
     if (install?.desired_state !== "enabled") return true;
+    // Split mode: an enabled extension whose database login the reconcile is still bringing up
+    // (after an enable or approval) is about to load; it waits like a replica still loading it.
+    const login = await this.db
+      .selectFrom("extension_db_logins")
+      .select(["desired", "state"])
+      .where("name", "=", m.name)
+      .executeTakeFirst();
+    const converging =
+      login?.desired === "active" && login.state !== "ready" && login.state !== "failed";
     const staleSeconds =
       STALE_RECONCILE_PERIODS * this.config.get().extensionHost.reconcileIntervalSeconds;
     const ready = await this.db
@@ -123,7 +132,7 @@ export class PluginScopeSync {
       .where("state", "=", "loaded")
       .where("heartbeat_at", ">", sql<Date>`now() - make_interval(secs => ${staleSeconds})`)
       .executeTakeFirst();
-    if (ready && generation !== undefined) {
+    if ((ready || converging) && generation !== undefined) {
       const canDefer = await this.db
         .selectFrom("plugin_effect_work")
         .select("generation")

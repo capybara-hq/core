@@ -163,7 +163,8 @@ export function testHost(
 /** The permission snapshots over `db`. */
 export function approvalsFor(db: Kysely<any>): ExtensionApprovals {
   const h = handlesFor(db);
-  return new ExtensionApprovals(h.db, h.txHost);
+  // single mode (no login rows): an approval desires no extension login
+  return new ExtensionApprovals(h.db, h.txHost, { desire: async () => {} });
 }
 
 /** The package store over `db` (object storage only when `storage` is given). */

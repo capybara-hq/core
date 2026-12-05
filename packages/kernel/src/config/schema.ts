@@ -464,7 +464,7 @@ export const KernelConfigSchema = z.strictObject({
           meta({
             secret: true,
             description:
-              "PostgreSQL connection URL of the capybara_provisioner login that manages extension logins in split mode, for init and the worker role only",
+              "PostgreSQL connection URL of the capybara_provisioner login that manages extension logins in split mode, for init and the worker role only; required by the worker role in split mode",
           }),
         ),
       extensionProvisioningUrl: z
@@ -597,8 +597,8 @@ export const KernelConfigSchema = z.strictObject({
           path: ["provisionerUrl"],
           message: "db.provisionerUrl is only used when db.mode is split",
         });
-      // db.provisionerUrl becomes required in init and the worker in split mode together with
-      // its first consumer (the extension login reconcile).
+      // db.provisionerUrl is required by the worker role in split mode (checked at the kernel
+      // build, which knows the roles: provisionerUrlProblem) and by init (plan task 5).
       if (db.mode === "split" && !URL.canParse(db.url))
         ctx.addIssue({
           code: "custom",

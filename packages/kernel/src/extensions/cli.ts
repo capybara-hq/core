@@ -13,6 +13,7 @@ import { ExtensionApprovals } from "./approvals.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { BootstrapService } from "./bootstrap.js";
 import { type ConfigIssue, toIssues } from "./config-issues.js";
+import { ExtensionDbLogins } from "./db-logins.js";
 import {
   mergeDeploymentConfig,
   readStoredDeploymentConfig,
@@ -61,6 +62,8 @@ export interface ExtensionCli {
   admin: ExtensionAdmin;
   ops: ExtensionAdminOps;
   approvals: ExtensionApprovals;
+  /** Split mode: the extension logins' desired state (`capybara extensions db-login rotate`). */
+  dbLogins: ExtensionDbLogins;
   /** The bootstrap step (`capybara bootstrap`), under the same `lock:bootstrap` as the kernel. */
   bootstrap: BootstrapService;
   /** CLI 本次刚导入的包字节（降级判断等读包时优先用它：包可能存在 CLI 读不到的对象存储里）。 */
@@ -169,6 +172,7 @@ export async function openExtensionCli(
     admin: app.get(ExtensionAdmin),
     ops: app.get(ExtensionAdminOps),
     approvals: app.get(ExtensionApprovals),
+    dbLogins: app.get(ExtensionDbLogins),
     bootstrap: app.get(BootstrapService),
     remember: (sha256, bytes) => blobs.remember(sha256, bytes),
     readPackage: (sha256) => blobs.get(sha256),

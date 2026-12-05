@@ -3,7 +3,10 @@ import { type QueryExecutorProvider, sql } from "kysely";
 import pg from "pg";
 import { pluginSchemaName } from "../ctx/create-ctx.js";
 import { type ExtensionDbConnection, extensionDbPool } from "../db/extension-db.js";
-import { withExtensionCredential } from "../db/extension-db-pool.js";
+import {
+  type ExtensionCredentialRecovery,
+  withExtensionCredential,
+} from "../db/extension-db-pool.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { migrate } from "../db/migrator.js";
 import { pgConnectOptions } from "../db/pool.js";
@@ -38,6 +41,8 @@ export interface MigrateLockDeps {
    * the password (`28P01`), so the migration retries once with the one that authenticates.
    */
   extensionCandidates?: () => Promise<ExtensionDbConnection[]>;
+  /** Split mode: the per-replica bound of that `28P01` path and its owed reconcile. */
+  extensionRecovery?: ExtensionCredentialRecovery;
   connectTimeoutMs?: number | undefined;
   /** 发布 `plugins.migrated`（kernel bus）。 */
   bus: { publish(topic: string, payload: unknown): Promise<void> };
@@ -116,6 +121,7 @@ export async function ensureMigrated(
         if (extensionDb) {
           await withExtensionCredential(extensionDb, d.extensionCandidates, run, {
             connectTimeoutMs: d.connectTimeoutMs,
+            ...(d.extensionRecovery && { recovery: d.extensionRecovery }),
           });
         } else {
           await run(undefined);

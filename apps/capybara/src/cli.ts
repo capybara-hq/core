@@ -14,6 +14,7 @@ import { runAdminGrant } from "./commands/admin-grant.js";
 import { runBootstrap } from "./commands/bootstrap.js";
 import {
   runExtensionsApprove,
+  runExtensionsDbLoginRotate,
   runExtensionsInstall,
   runExtensionsList,
   runExtensionsReview,
@@ -151,6 +152,8 @@ export async function main(
         return runExtensionsInstall({ target: cmd.target, yes: cmd.yes }, log, env, io);
       case "extensions-state":
         return runExtensionsState({ name: cmd.name, action: cmd.action }, log, env, io);
+      case "extensions-db-login-rotate":
+        return runExtensionsDbLoginRotate({ name: cmd.name }, log, env, io);
       case "plugins-list":
         return runPluginsList(log, env, io);
       case "plugins-import":

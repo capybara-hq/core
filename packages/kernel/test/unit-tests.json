@@ -64,6 +64,7 @@
   "extensions/isolated-authorization.test.ts",
   "extensions/revision-decisions.test.ts",
   "extensions/revocation-leases.test.ts",
+  "extensions/db-login-state.test.ts",
   "extensions/isolated-broker.test.ts",
   "extensions/isolated-child.test.ts",
   "extensions/isolated-postgres-gate.test.ts",

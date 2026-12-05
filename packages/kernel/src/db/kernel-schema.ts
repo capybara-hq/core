@@ -1840,6 +1840,14 @@ export interface ExtensionRevisionGrantOrgsTable {
 export interface ExtensionHandoffTablesTable {
   schema_name: string;
   missing: Generated<boolean>;
+  /** 0240: the provisioned handoff relation's OID (split mode; recorded by the reconcile). */
+  handoff_oid: ColumnType<
+    string | null,
+    string | number | null | undefined,
+    string | number | null
+  >;
+  /** 0240: its owner when recorded (`capybara_provisioner`). */
+  handoff_owner: string | null;
 }
 
 export interface ExtensionAdmissionRefusalsTable {
@@ -1873,6 +1881,8 @@ export interface ExtensionDbLoginsTable {
   error_code: string | null;
   provisioned_at: TsNullable;
   updated_at: Ts;
+  /** 0240: the generation the last finished reconcile ran at (none outstanding when equal). */
+  reconciled_generation: Generated<number>;
 }
 
 /** 0239: the super admin's confirmed purge of an extension's data, bound to the login row's generation. */
