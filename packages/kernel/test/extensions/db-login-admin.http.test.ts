@@ -470,7 +470,7 @@ describe("uninstall and delete data", () => {
     const name = "dla-kept";
     const itemId = await enabledPlugin(name);
     await post(`${BASE}/${name}/disable`, 200);
-    // uninstalled on its Extension tab: the plugin stays in the catalog
+    // uninstalled on its extension page: the plugin stays in the catalog
     expect((await root({ method: "DELETE", url: `${BASE}/${name}` })).statusCode).toBe(204);
     expect((await row(name))?.desired).toBe("disabled");
     const kept = (await root({ method: "GET", url: BASE })).json() as {

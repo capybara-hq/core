@@ -762,7 +762,7 @@ describe("an extension waiting for its deployment config", () => {
     'import { z } from "zod";',
     `export default defineExtension({ name: ${JSON.stringify(NAME)}, version: "1.0.0", sdk: "^0.1.0-rc.0", provides: [], permissions: {}, config: { deployment: z.object({ apiKey: platformOnly(secret(z.string().min(1))) }) }, setup() {} });`,
   ].join("\n");
-  const ADMIN_PATH = `Open the Extension tab of ${NAME} in the admin console's Plugins (/admin/plugins/extensions/${encodeURIComponent(NAME)} opens it) → fill in the deployment config`;
+  const ADMIN_PATH = `Open the extension page of ${NAME} in the admin console's Plugins (/admin/plugins/extensions/${encodeURIComponent(NAME)} opens it) → fill in the deployment config`;
   let itemId: string;
 
   /** The Platform tool on the real operations, with the actor facts given. */
