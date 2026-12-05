@@ -15,7 +15,6 @@ import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { ApiError } from "../../src/errors.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
-import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
 import { CLAUDE_CODE_TOOL_MAP } from "../../src/runtime/context/claude-tools.js";
 import type { ExecutionClaim } from "../../src/runtime/run-execution.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
@@ -32,12 +31,12 @@ import { accountsFor } from "../helpers/identity.js";
 import { runClaimed, startClaimedRun } from "../helpers/managed-calls.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
-  buildKernel,
   createOrgWithProviders,
   eventsOf,
   PW,
   runConfig,
   session,
+  startKernelUnscheduled,
   type TestKernel,
   waitFor,
 } from "../helpers/runs.js";
@@ -73,7 +72,8 @@ beforeAll(async () => {
   raw = createDb(pgc.url, 3);
   db = legacyDbFor(raw);
   root = await mkdtemp(join(tmpdir(), "cap-task-tools-"));
-  const built = await buildKernel(
+  // the tests that need the poller run it themselves
+  k = await startKernelUnscheduled(
     runConfig(
       { pg: pgc.url, redis: rd.url },
       {
@@ -85,20 +85,8 @@ beforeAll(async () => {
         tools: { outputSpillChars: SPILL },
       },
     ),
+    [BACKGROUND_POLL_JOB],
   );
-  k = built;
-  const scheduler = k.app.get(LockedIntervalScheduler);
-  const bootstrap = scheduler.onApplicationBootstrap.bind(scheduler);
-  const hook = vi.spyOn(scheduler, "onApplicationBootstrap").mockImplementation(() => {
-    bootstrap();
-    // Stop the epoch-aligned timer before the worker opens the schedule gate.
-    scheduler.stop(BACKGROUND_POLL_JOB);
-  });
-  try {
-    await built.start();
-  } finally {
-    hook.mockRestore();
-  }
   sandbox = k.app.get(SandboxService);
   store = k.app.get(BackgroundTaskStore);
   tools = k.app.get(BuiltinTools).list();

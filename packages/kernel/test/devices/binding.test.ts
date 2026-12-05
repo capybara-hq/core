@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { BackgroundTaskPollJob } from "../../src/background/poll.job.js";
+import { BACKGROUND_POLL_JOB, BackgroundTaskPollJob } from "../../src/background/poll.job.js";
 import { AnonymousGuests } from "../../src/channels/threads.js";
 import { ConversationsService } from "../../src/conversations/conversations.service.js";
 import { EventLog } from "../../src/conversations/event-log.js";
@@ -34,7 +34,7 @@ import {
   type Req,
   runConfig,
   session,
-  startKernel,
+  startKernelUnscheduled,
   type TestKernel,
   waitFor,
   waitForTerminal,
@@ -68,18 +68,19 @@ beforeAll(async () => {
   raw = createDb(pgc.url, 3);
   db = legacyDbFor(raw);
   root = await mkdtemp(join(tmpdir(), "cap-device-bind-"));
-  k = await startKernel(
+  // the test drives the background poll itself (`pollOnce`): the worker's own tick (epoch-aligned,
+  // so at every full hour whatever the period) would finish a task between a step and the poll
+  // that should see it
+  k = await startKernelUnscheduled(
     runConfig(
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker"],
         extensions: [MODEL_FAKE, SANDBOX_FAKE],
         extensionConfig: { "device-fake": { root } },
-        // the test drives the background poll itself (`pollOnce`): the worker's own tick would
-        // finish a task between a step and the poll that should see it
-        sandbox: { background: { pollSeconds: 3600 } },
       },
     ),
+    [BACKGROUND_POLL_JOB],
   );
   ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
     .id;
