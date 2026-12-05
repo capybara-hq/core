@@ -176,7 +176,18 @@ describe("the platform Extension tab of a multi-capability extension (spec §1)"
     const calls = routes(
       {},
       {
-        [`PUT ${API}/config`]: () => json(200, SLACK_CONFIG),
+        // The answer moves only the directory's value and a stored issue outside the login
+        // section; the view's validation state changes with it.
+        [`PUT ${API}/config`]: () =>
+          json(200, {
+            ...SLACK_CONFIG,
+            fields: SLACK_CONFIG.fields.map((f) =>
+              f.path === "directory.teamId" ? { ...f, value: "T2" } : f,
+            ),
+            valid: false,
+            validated: false,
+            issues: [{ path: "apiUrl", segments: ["apiUrl"], message: "expected url" }],
+          }),
       },
     );
     await open();
@@ -197,7 +208,44 @@ describe("the platform Extension tab of a multi-capability extension (spec §1)"
     expect((bodyOf(put) as { values: Record<string, unknown> }).values).toEqual({
       "directory.teamId": "T2",
     });
-    expect(clientId.value).toBe("c1x");
+    // the answer is in the cache: every section now says the config was not validated
+    await vi.waitFor(() =>
+      expect(screen.getAllByText(en.admin.extensions.config.notValidated).length).toBeGreaterThan(
+        0,
+      ),
+    );
+    expect((within(login).getByLabelText("clientId") as HTMLInputElement).value).toBe("c1x");
+  });
+
+  it("a save's issues on another section's fields name the field and its section", async () => {
+    routes(
+      {},
+      {
+        [`PUT ${API}/config`]: () =>
+          json(400, {
+            error: {
+              code: "extension.config_invalid",
+              message: "invalid",
+              details: [{ path: "clientId", segments: ["clientId"], message: "required" }],
+            },
+          }),
+      },
+    );
+    await open();
+    const directory = screen.getByRole("region", { name: C.title.directory });
+    const user = userEvent.setup();
+    const team = within(directory).getByLabelText("teamId") as HTMLInputElement;
+    await user.clear(team);
+    await user.type(team, "T2");
+    await user.click(
+      within(directory).getByRole("button", { name: en.admin.extensions.config.save }),
+    );
+    const line = fill(en.configForm.issueIn, {
+      field: "clientId",
+      section: C.title["identity-source"],
+      message: en.configForm.errors.required,
+    });
+    expect(await within(directory).findByText(line)).toBeTruthy();
   });
 
   it("an unhinted package draws one 配置 section", async () => {

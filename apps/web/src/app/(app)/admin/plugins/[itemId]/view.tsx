@@ -733,12 +733,13 @@ function ComponentsTab({
  */
 function OrgsTab({ item, directory }: { item: CatalogItem; directory: string | null }) {
   const t = useTranslations("catalog.admin.detail");
-  const extra = useDirectoryColumns<AdminOrgRef>(directory, (o) => o.id);
+  const { columns: extra, notice } = useDirectoryColumns<AdminOrgRef>(directory, (o) => o.id);
   return (
     <Stack gap={12}>
       <Text variant="prose" tone="muted">
         {t(`orgsHint.${item.scope}`, { n: item.enabledOrgs })}
       </Text>
+      {notice}
       {item.scope === "all" ? (
         <AllOrgsTable extra={extra} />
       ) : item.scope === "named" ? (

@@ -1,12 +1,22 @@
 "use client";
 
-import { type Column, DataTable, DateTime, FormSection, Stack, Text } from "@capybara-hq/design";
+import {
+  Button,
+  type Column,
+  DataTable,
+  DateTime,
+  FormSection,
+  Stack,
+  Text,
+} from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
+import type { ReactNode } from "react";
 import { useClientPaging } from "../../lib/client-paging";
 import type { DirectorySyncOrgRow } from "../../lib/directory";
 import { retryOnMountOf } from "../../lib/query/client";
 import { platformDirectoryOrgsQuery } from "../../lib/query/directory";
+import { FormError } from "../form-error";
 
 /**
  * Every org's directory sync of one extension (multi-capability extension pages spec §1, §2):
@@ -17,11 +27,16 @@ import { platformDirectoryOrgsQuery } from "../../lib/query/directory";
  * english-comments-ok: quotes the zh UI labels the spec names.
  */
 
-/** The directory columns for rows of another table, joined by org id; none without a directory. */
+/**
+ * The directory columns for rows of another table, joined by org id (none without a directory),
+ * and the line over that table: the read failed (with 重试), or only the first orgs were read
+ * (the others read 未知, never 未启用).
+ * english-comments-ok: quotes the zh UI labels the spec names.
+ */
 export function useDirectoryColumns<T>(
   plugin: string | null,
   orgIdOf: (row: T) => string,
-): Column<T>[] {
+): { columns: Column<T>[]; notice: ReactNode } {
   const t = useTranslations("extensionCapability.directory");
   const q = platformDirectoryOrgsQuery(plugin ?? "");
   const read = useQuery({
@@ -30,11 +45,36 @@ export function useDirectoryColumns<T>(
     retryOnMount: retryOnMountOf(q.queryKey),
   });
   const cells = useDirectoryCells();
-  if (plugin === null) return [];
-  const byOrg = new Map((read.data?.items ?? []).map((r) => [r.orgId, r]));
+  if (plugin === null) return { columns: [], notice: null };
+  const data = read.data;
+  const byOrg = new Map((data?.items ?? []).map((r) => [r.orgId, r]));
   const rowOf = (row: T) => byOrg.get(orgIdOf(row));
-  const blank = read.data === undefined ? "…" : t("notEnabled");
-  return cells.map((c) => ({
+  // An org missing from a complete list does not use the extension; from a cut-off list (or
+  // before / without the list) nothing is known about it.
+  const blank =
+    data === undefined
+      ? read.isError
+        ? "—"
+        : "…"
+      : data.truncated
+        ? t("unknown")
+        : t("notEnabled");
+  const notice: ReactNode =
+    data === undefined && read.isError ? (
+      <Stack gap={8}>
+        <FormError message={t("loadFailed")} />
+        <Stack direction="row">
+          <Button density="dense" onClick={() => void read.refetch()}>
+            {t("retry")}
+          </Button>
+        </Stack>
+      </Stack>
+    ) : data?.truncated === true ? (
+      <Text variant="small" tone="muted">
+        {t("truncatedRows", { n: data.items.length })}
+      </Text>
+    ) : null;
+  const columns = cells.map((c) => ({
     ...c,
     cell: (row: T) => {
       const r = rowOf(row);
@@ -47,6 +87,7 @@ export function useDirectoryColumns<T>(
       );
     },
   }));
+  return { columns, notice };
 }
 
 /** The four directory columns over a directory row. */

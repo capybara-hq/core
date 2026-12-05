@@ -45,6 +45,7 @@ import {
   type ItemDraft,
   type ItemSecretNode,
   isEditedPath,
+  issueLabel,
   itemText,
   itemTitle,
   mapIssues,
@@ -95,6 +96,7 @@ export function ConfigForm({
   disabled = false,
   showRequired = false,
   fields,
+  sectionOf,
   onChange,
 }: {
   schema: JsonSchema | null | undefined;
@@ -110,6 +112,11 @@ export function ConfigForm({
    * value still carries the other keys as they opened, and only these keys' problems count.
    */
   fields?: readonly string[];
+  /**
+   * With `fields`: the title of the page section that draws a top-level key. A server issue on a
+   * field this form does not draw is listed above the form with the field's label and that title.
+   */
+  sectionOf?: (key: string) => string | undefined;
   onChange(value: unknown, secretEntries: ConfigSecretEntry[], state: ConfigFormState): void;
 }) {
   const t = useTranslations("configForm");
@@ -186,10 +193,32 @@ export function ConfigForm({
     x.limit !== undefined ? t(`errors.${x.key}`, { limit: x.limit }) : t(`errors.${x.key}`);
   const issueWordsRef = useRef(issueWords);
   issueWordsRef.current = issueWords;
-  const mapped = useMemo(
-    () => mapIssues(tree, result.value, issues, (x) => issueWordsRef.current(x)),
-    [tree, result, issues],
-  );
+  const sectionOfRef = useRef(sectionOf);
+  sectionOfRef.current = sectionOf;
+  const mapped = useMemo(() => {
+    const words = (x: IssueText) => issueWordsRef.current(x);
+    if (fieldsKey === null) return mapIssues(tree, result.value, issues, words);
+    // Issues on fields another section draws (a failed save names them too): listed above the
+    // form by label and section, never dropped with the fields this form leaves out.
+    const keep = new Set(fieldsKey.split("\n"));
+    const top = (i: ConfigIssue) => String(i.segments?.[0] ?? i.path.split(".")[0]);
+    const mine = issues.filter((i) => keep.has(top(i)));
+    const r = mapIssues(tree, result.value, mine, words);
+    const form = [...r.form];
+    for (const issue of issues) {
+      if (keep.has(top(issue))) continue;
+      const one = mapIssues(tree, result.value, [issue], words);
+      const message = [...one.byNode.values()][0] ?? issue.message;
+      const field = issueLabel(tree, issue);
+      const section = sectionOfRef.current?.(top(issue));
+      form.push(
+        section === undefined
+          ? t("issueAt", { field, message })
+          : t("issueIn", { field, section, message }),
+      );
+    }
+    return { byNode: r.byNode, form };
+  }, [tree, result, issues, fieldsKey, t]);
   const messages = new Map<string, string>();
   for (const [id, message] of mapped.byNode) {
     if (!isEditedPath(id, edited)) messages.set(id, message);

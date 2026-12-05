@@ -22,7 +22,7 @@ const API = "/api/v1/admin/extensions/slack";
 const fill = (s: string, vars: Record<string, string>) =>
   s.replace(/\{(\w+)\}/g, (_, k: string) => String(vars[k]));
 
-function routes() {
+function routes(extra: Record<string, () => Response> = {}) {
   return stubApi({
     "GET /api/v1/admin/platform/icons": () => json(200, { icons: [] }),
     "GET /api/v1/platform/theme": () => json(200, null),
@@ -44,6 +44,7 @@ function routes() {
     [`GET ${API}/config`]: () => json(200, SLACK_CONFIG),
     [`GET ${API}/org-overrides`]: () => json(200, { overrides: [] }),
     [`PUT ${API}/config`]: () => json(200, SLACK_CONFIG),
+    ...extra,
   });
 }
 
@@ -105,5 +106,21 @@ describe("the 登录 Sheet on 部署设置 › 登录方式 (spec §4, decision 
         .getByRole("link", { name: fill(S.openPage, { name: "Slack" }) })
         .getAttribute("href"),
     ).toBe(href);
+  });
+
+  it("the Sheet's login fields say their read failed and read again on 重试", async () => {
+    let fail = true;
+    routes({
+      [`GET ${API}/config`]: () =>
+        fail
+          ? json(500, { error: { code: "internal", message: "boom" } })
+          : json(200, SLACK_CONFIG),
+    });
+    const { sheet, user } = await openSheet();
+    const config = within(sheet).getByRole("region", { name: S.loginConfig });
+    expect(await within(config).findByText(en.admin.extensions.loadFailed)).toBeTruthy();
+    fail = false;
+    await user.click(within(config).getByRole("button", { name: en.admin.extensions.retry }));
+    expect(await within(config).findByLabelText("clientId")).toBeTruthy();
   });
 });

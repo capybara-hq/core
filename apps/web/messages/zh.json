@@ -3269,6 +3269,8 @@
   "configForm": {
     "none": "—",
     "issues": "配置有问题：",
+    "issueAt": "{field}：{message}",
+    "issueIn": "{field}（{section}）：{message}",
     "advanced": "高级",
     "options": "选项",
     "add": "添加",
@@ -8435,7 +8437,6 @@
       "mixed": "每个字段注明组织能否覆盖。"
     },
     "join": "{description}{level}",
-    "listSep": "和",
     "channel": {
       "connections": "渠道连接",
       "connectionsValue": "{connections} 个，分布在 {orgs} 个组织",
@@ -8508,6 +8509,9 @@
         "org": "组织"
       },
       "notEnabled": "未启用",
+      "unknown": "未知",
+      "truncatedRows": "只读取了前 {n} 个组织的同步，其余组织显示「未知」。",
+      "retry": "重试",
       "flushTitle": "各组织的同步",
       "flushDescription": "启用了 {name} 的每个组织：配置来源、人数、上次同步和结果。同步由各组织管理员在组织里发起。",
       "org": {

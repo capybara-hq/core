@@ -36,6 +36,7 @@ export function OrgOverrideSection({
   plugin,
   onDirty,
   fields,
+  sectionOf,
   spansSections = false,
 }: {
   orgId: string;
@@ -48,6 +49,8 @@ export function OrgOverrideSection({
    * first save while following takes all of them, as before.
    */
   fields?: readonly string[];
+  /** With `fields`: the title of the section drawing a top-level key (issues of other sections). */
+  sectionOf?: (key: string) => string | undefined;
   /** The overridable fields span several sections: one line says the copy covers all of them. */
   spansSections?: boolean;
 }) {
@@ -75,6 +78,7 @@ export function OrgOverrideSection({
       view={read.data}
       onDirty={onDirty}
       fields={fields}
+      sectionOf={sectionOf}
       spansSections={spansSections}
     />
   );
@@ -86,6 +90,7 @@ function Loaded({
   view,
   onDirty,
   fields,
+  sectionOf,
   spansSections,
 }: {
   orgId: string;
@@ -93,6 +98,7 @@ function Loaded({
   view: OrgOverrideView;
   onDirty(dirty: boolean): void;
   fields: readonly string[] | undefined;
+  sectionOf: ((key: string) => string | undefined) | undefined;
   spansSections: boolean;
 }) {
   const t = useTranslations("extensions.overrides");
@@ -118,10 +124,25 @@ function Loaded({
   const [comparing, setComparing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<{ message: string; issues: ConfigIssue[] }>();
-  const viewIssues = useMemo(
-    () => nonMissingIssues(view.issues, form.value),
-    [view.issues, form.value],
-  );
+  // The stored config's issues of this section's fields (each section shows its own); a failed
+  // save's issues all reach the form, which lists other sections' by label and section.
+  const viewIssues = useMemo(() => {
+    const all = nonMissingIssues(view.issues, form.value);
+    if (fields === undefined) return all;
+    return all.filter((i) => fields.includes(i.path.split(".")[0] ?? i.path));
+  }, [view.issues, form.value, fields]);
+  // A section starts over only when its own values or issues changed: another section's save
+  // (the first one also turns following into a copy) keeps its unsaved edits.
+  const formKey = useMemo(() => {
+    if (fields === undefined) return `${view.state}:${view.createdAt ?? ""}`;
+    const mine = (path: string) => fields.includes(path.split(".")[0] ?? path);
+    const value = form.value as Record<string, unknown>;
+    return JSON.stringify([
+      form.schema,
+      fields.map((k) => value[k] ?? null),
+      view.issues.filter((i) => mine(i.path)),
+    ]);
+  }, [fields, view, form]);
   const following = view.state === "following";
   const platformUnset =
     view.fields.length > 0 &&
@@ -252,13 +273,14 @@ function Loaded({
         </Text>
       )}
       <ConfigForm
-        key={`${plugin}:${view.state}:${view.createdAt ?? ""}:${rounds}`}
+        key={`${plugin}:${rounds}:${formKey}`}
         schema={form.schema}
         value={form.value}
         meta={form.meta}
         issues={error?.issues ?? viewIssues}
         disabled={busy}
         {...(fields !== undefined && { fields })}
+        {...(sectionOf !== undefined && { sectionOf })}
         onChange={(value, _entries, s) =>
           setCurrent({ value, ok: s.problems.length === 0, dirty: s.dirty })
         }

@@ -17,9 +17,9 @@ import {
   useNow,
   useTimeZone,
 } from "@capybara-hq/design";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import type { ComponentType, ReactNode } from "react";
+import { type ComponentType, type ReactNode, useState } from "react";
 import type { CapabilityGroup } from "../../lib/capability-sections";
 import { channelFailing } from "../../lib/channels";
 import { newChannelForPlatformHref } from "../../lib/channels-preset";
@@ -36,6 +36,7 @@ import { authSourcesQuery } from "../../lib/query/auth";
 import { channelsQuery } from "../../lib/query/channels";
 import { retryOnMountOf } from "../../lib/query/client";
 import {
+  DIRECTORY_QUEUED_POLLS,
   DIRECTORY_RUNNING_POLL_MS,
   directoryStateQuery,
   platformDirectoryOrgsQuery,
@@ -75,8 +76,11 @@ export interface OrgCapabilityParts {
   fields: ReactNode;
   /** The extension runs in the org (on and available): the state blocks show. */
   active: boolean;
-  /** 立即同步 (directory): starts the org's sync. (english-comments-ok: zh UI label) */
-  onSync(): void;
+  /**
+   * 立即同步 (directory): starts the org's sync; true once the kernel queued it.
+   * english-comments-ok: zh UI label
+   */
+  onSync(): Promise<boolean>;
   syncing: boolean;
   busy: boolean;
 }
@@ -470,21 +474,39 @@ function PlatformDirectoryPanel(parts: CapabilityParts) {
 function OrgDirectoryPanel(parts: OrgCapabilityParts) {
   const t = useTranslations("extensionCapability.directory.org");
   const te = useTranslations("extensions");
+  const qc = useQueryClient();
   const q = directoryStateQuery(parts.orgId, parts.ext.plugin);
+  // A sync the kernel queued (202) but no read shows yet: when it was asked for and how many
+  // reads the state had then. The state is read again until the run shows (running, or started
+  // after the click), at most DIRECTORY_QUEUED_POLLS times.
+  const [queued, setQueued] = useState<{ at: number; reads: number } | null>(null);
   const read = useQuery({
     ...q,
     enabled: parts.active,
     retryOnMount: retryOnMountOf(q.queryKey),
-    refetchInterval: (query) =>
-      query.state.data?.running === true ? DIRECTORY_RUNNING_POLL_MS : false,
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (data?.running === true) return DIRECTORY_RUNNING_POLL_MS;
+      if (queued === null) return false;
+      const started = data?.lastStartedAt ? Date.parse(data.lastStartedAt) : Number.NaN;
+      if (started >= queued.at) return false;
+      return query.state.dataUpdateCount - queued.reads < DIRECTORY_QUEUED_POLLS
+        ? DIRECTORY_RUNNING_POLL_MS
+        : false;
+    },
   });
   const state = read.data ?? null;
+  const onSync = async () => {
+    const at = Date.now();
+    const reads = qc.getQueryState(q.queryKey)?.dataUpdateCount ?? 0;
+    if (await parts.onSync()) setQueued({ at, reads });
+  };
   const sync = (
     <Button
       loading={parts.syncing}
       disabled={parts.busy || state?.running === true}
       aria-label={te("syncLabel", { plugin: parts.label })}
-      onClick={parts.onSync}
+      onClick={() => void onSync()}
     >
       {te("sync")}
     </Button>
@@ -495,7 +517,12 @@ function OrgDirectoryPanel(parts: OrgCapabilityParts) {
         (read.data === undefined && read.isPending ? (
           <Skeleton rows={3} />
         ) : (
-          <DirectoryState state={state} sync={sync} onSync={parts.onSync} busy={parts.busy} />
+          <DirectoryState
+            state={state}
+            sync={sync}
+            onSync={() => void onSync()}
+            busy={parts.busy}
+          />
         ))}
       {parts.fields !== null && (
         <Subsection title={t("configTitle", { title: parts.title })} description={t("configHint")}>

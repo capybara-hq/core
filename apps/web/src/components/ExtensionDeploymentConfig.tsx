@@ -43,6 +43,8 @@ interface Options {
    * english-comments-ok: quotes the zh UI labels the spec names.
    */
   fields?: readonly string[];
+  /** With `fields`: the title of the section drawing a top-level key (issues of other sections). */
+  sectionOf?: (key: string) => string | undefined;
   /**
    * Leave the org copies out (a directory merges them into its per-org sync rows, spec §2).
    */
@@ -109,6 +111,7 @@ export function useDeploymentConfig({
   onChanged,
   sheet = false,
   fields,
+  sectionOf,
   noCopies = false,
   copiesSpanSections = false,
 }: Options): DeploymentConfigParts {
@@ -134,13 +137,19 @@ export function useDeploymentConfig({
     return view.fields.filter((f) => keep.includes(f.path.split(".")[0] ?? f.path));
   }, [view, fieldsKey]);
   const usable = view?.configurable === true && own.length > 0;
-  // A section starts over only when its own fields changed: another section's save keeps its
-  // unsaved edits.
+  // A section starts over only when its own fields or their issues changed: another section's
+  // save (which may move the view's validation and its other issues) keeps its unsaved edits.
   const formKey = usable
     ? `${saves}:${
         fieldsKey === null
           ? JSON.stringify(view)
-          : JSON.stringify([view.schema, own, view.validated, view.issues])
+          : JSON.stringify([
+              view.schema,
+              own,
+              view.issues.filter((i) =>
+                fieldsKey.split("\n").includes(i.path.split(".")[0] ?? i.path),
+              ),
+            ])
       }`
     : "";
   const form = useMemo(() => {
@@ -302,6 +311,7 @@ export function useDeploymentConfig({
           issues={error?.issues ?? viewIssues}
           disabled={busy}
           {...(fields !== undefined && { fields })}
+          {...(sectionOf !== undefined && { sectionOf })}
           onChange={(value, entries, state) => setLive({ current: { value, entries, state } })}
         />
         {error !== undefined && <FormError message={error.message} />}

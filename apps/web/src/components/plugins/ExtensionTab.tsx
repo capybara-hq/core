@@ -37,7 +37,11 @@ import { PermissionSummary } from "../PermissionSummary";
 import { type OrgExtensionRow, useOrgExtensionActions } from "../useOrgExtensionActions";
 import { CapabilityFrame, useDirtySections } from "./capability-frame";
 import { CAPABILITY_PANELS, type OrgCapabilityParts } from "./capability-panels";
-import { useCapabilityTitle, useOrgCapabilityDescription } from "./ExtensionCapabilitySection";
+import {
+  sectionOfIn,
+  useCapabilityTitle,
+  useOrgCapabilityDescription,
+} from "./ExtensionCapabilitySection";
 
 /**
  * The Extension tab of the Plugins surface (org usability spec "One Plugins management surface",
@@ -498,7 +502,7 @@ function OrgCapabilitySection({
   schema: JsonSchema | null;
   overrides: boolean;
   active: boolean;
-  onSync(): void;
+  onSync(): Promise<boolean>;
   syncing: boolean;
   busy: boolean;
   onDirty(sectionId: string, dirty: boolean): void;
@@ -515,7 +519,7 @@ function OrgCapabilitySection({
         orgId={orgId}
         plugin={ext.plugin}
         onDirty={report}
-        {...(!copyOnly && { fields: group.fields })}
+        {...(!copyOnly && { fields: group.fields, sectionOf: sectionOfIn(groups, titleOf) })}
         spansSections={groups.filter((g) => g.fields.length > 0).length > 1}
       />
     ) : null;

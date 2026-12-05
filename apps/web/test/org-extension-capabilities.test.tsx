@@ -169,10 +169,50 @@ describe("the org Extension tab of a multi-capability extension (spec §1, §2)"
     const user = userEvent.setup();
     await user.click(within(directory).getByRole("button", { name: C.directory.org.raw }));
     expect(within(directory).getByText(/not_authed/)).toBeTruthy();
-    await user.click(within(directory).getAllByRole("button", { name: en.extensions.sync })[0]!);
+    await user.click(
+      within(directory).getAllByRole("button", { name: en.extensions.sync })[0] as HTMLElement,
+    );
     await vi.waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     expect(findMixedSections(document.body).map(describeMixedSection)).toEqual([]);
+  });
+
+  it("after 立即同步 the state is read again until the run shows, at most 10 times", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let reads = 0;
+      let started = false;
+      routes({
+        [`POST ${BASE}/extensions/slack/directory/sync`]: () => json(202, { jobId: "j1" }),
+        [`GET ${BASE}/extensions/slack/directory`]: () => {
+          reads++;
+          return json(200, {
+            state: started
+              ? { ...FAILED_SYNC, lastStartedAt: new Date().toISOString() }
+              : FAILED_SYNC,
+          });
+        },
+      });
+      const directory = await open();
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      // the failed run's callout offers Sync now
+      const button = () =>
+        within(directory).getAllByRole("button", { name: en.extensions.sync })[0] as HTMLElement;
+      await vi.waitFor(() => expect(button()).toBeTruthy());
+      // the queued run never shows: ten reads after the click, then no more
+      const before = reads;
+      await user.click(button());
+      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(3000);
+      expect(reads - before).toBe(10);
+      // a run that shows (started after the click) ends the reads at once
+      started = true;
+      const again = reads;
+      await user.click(button());
+      for (let i = 0; i < 5; i++) await vi.advanceTimersByTimeAsync(3000);
+      expect(reads - again).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("choosing own value in 通讯录 takes one copy of every overridable field (Review Focus 5)", async () => {
@@ -215,5 +255,69 @@ describe("the org Extension tab of a multi-capability extension (spec §1, §2)"
     // one copy: the shared section now reads it too
     expect(await within(shared).findByText(en.extensions.overrides.ownConfig)).toBeTruthy();
     expect(within(directory).getByText(en.extensions.overrides.ownConfig)).toBeTruthy();
+  });
+
+  it("a save's issues on another section's fields name the field and its section", async () => {
+    routes({
+      [`PUT ${BASE}/extensions/slack/overrides`]: () =>
+        json(400, {
+          error: {
+            code: "extension.config_invalid",
+            message: "invalid",
+            details: [{ path: "apiUrl", segments: ["apiUrl"], message: "invalid url" }],
+          },
+        }),
+    });
+    const directory = await open();
+    const user = userEvent.setup();
+    const team = (await within(directory).findByLabelText("teamId")) as HTMLInputElement;
+    await user.clear(team);
+    await user.type(team, "T2");
+    await user.click(
+      within(directory).getByRole("button", { name: en.extensions.overrides.saveLabel }),
+    );
+    const line = en.configForm.issueIn
+      .replace("{field}", "apiUrl")
+      .replace("{section}", C.title.shared)
+      .replace("{message}", en.configForm.errors.invalid);
+    expect(await within(directory).findByText(line)).toBeTruthy();
+  });
+
+  it("the first save (following to copy) keeps another section's unsaved edit", async () => {
+    let view: unknown = FOLLOWING;
+    const calls = routes({
+      [`GET ${BASE}/extensions/slack/overrides`]: () => json(200, view),
+      [`PUT ${BASE}/extensions/slack/overrides`]: () => {
+        view = {
+          ...FOLLOWING,
+          state: "copy",
+          createdAt: T,
+          fields: FOLLOWING.fields.map((f) => ({
+            ...f,
+            org: { value: f.path === "directory.teamId" ? "T2" : f.platform.value },
+            differs: f.path === "directory.teamId",
+          })),
+        };
+        return json(200, view);
+      },
+    });
+    const directory = await open();
+    const shared = screen.getByRole("region", { name: C.title.shared });
+    const user = userEvent.setup();
+    const team = (await within(directory).findByLabelText("teamId")) as HTMLInputElement;
+    await user.clear(team);
+    await user.type(team, "T2");
+    // a draft in the shared section, not saved
+    const apiUrl = within(shared).getByLabelText("apiUrl") as HTMLInputElement;
+    await user.clear(apiUrl);
+    await user.type(apiUrl, "https://example.test/api");
+    await user.click(
+      within(directory).getByRole("button", { name: en.extensions.overrides.saveLabel }),
+    );
+    await vi.waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+    expect(await within(shared).findByText(en.extensions.overrides.ownConfig)).toBeTruthy();
+    expect((within(shared).getByLabelText("apiUrl") as HTMLInputElement).value).toBe(
+      "https://example.test/api",
+    );
   });
 });

@@ -3281,6 +3281,8 @@
   "configForm": {
     "none": "—",
     "issues": "The config has problems:",
+    "issueAt": "{field}: {message}",
+    "issueIn": "{field} (in {section}): {message}",
     "advanced": "Advanced",
     "options": "Options",
     "add": "Add",
@@ -8431,7 +8433,7 @@
       "directory": "Syncs the {name} members into organization members every hour.",
       "model-provider": "The models {name} provides and the settings needed to reach them.",
       "other": "Settings of the {point} capability.",
-      "shared": "{capabilities} both read these settings.",
+      "shared": "Used by {capabilities}.",
       "sharedNone": "Several capabilities of the extension share these settings.",
       "config": "The extension's deployment configuration."
     },
@@ -8447,7 +8449,6 @@
       "mixed": "Each field says whether organizations may override it."
     },
     "join": "{description} {level}",
-    "listSep": " and ",
     "channel": {
       "connections": "Connections",
       "connectionsValue": "{connections} in {orgs, plural, one {# organization} other {# organizations}}",
@@ -8520,6 +8521,9 @@
         "org": "Organization"
       },
       "notEnabled": "Not in use",
+      "unknown": "Unknown",
+      "truncatedRows": "Only the first {n} organizations' sync was read; the others read Unknown.",
+      "retry": "Retry",
       "flushTitle": "Sync per organization",
       "flushDescription": "Every organization using {name}: where its config comes from, its people, its last sync and the result. Each organization's admins start a sync in the organization.",
       "org": {

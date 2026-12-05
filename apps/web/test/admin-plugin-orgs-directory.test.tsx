@@ -157,4 +157,44 @@ describe("directory sync per org on the plugin's 组织 tab (spec §1, decision 
     expect(window.location.search).toContain("orgsPage=2");
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
+
+  async function openOrgs() {
+    params.current = { itemId: ID };
+    window.history.replaceState(null, "", `${PATH}?tab=orgs`);
+    resetNavigation(`${PATH}?tab=orgs`);
+    await renderRouteWithCache(`${PATH}?tab=orgs`, lastStubRoutes(), { locale: "en" });
+    const table = await screen.findByRole("table", { name: en.catalog.admin.detail.tabs.orgs });
+    return (name: string) =>
+      within(table).getByText(name, { exact: true }).closest("tr") as HTMLElement;
+  }
+
+  it("a cut-off directory list reads Unknown for the orgs it did not reach", async () => {
+    // every page names a next one: the list stops at its page cap
+    routes({
+      "GET /api/v1/admin/extensions/slack/directory/orgs": () =>
+        json(200, { ...SLACK_DIRECTORY_ORGS, next: "more" }),
+    });
+    const row = await openOrgs();
+    await within(row("Acme")).findByText("42");
+    expect(within(row("Beta")).getByText(D.unknown)).toBeTruthy();
+    expect(within(row("Beta")).queryByText(D.notEnabled)).toBeNull();
+  });
+
+  it("a failed directory read says so with 重试 and reads again", async () => {
+    let fail = true;
+    routes({
+      "GET /api/v1/admin/extensions/slack/directory/orgs": () =>
+        fail
+          ? json(500, { error: { code: "internal", message: "boom" } })
+          : json(200, SLACK_DIRECTORY_ORGS),
+    });
+    const row = await openOrgs();
+    expect(await screen.findByText(D.loadFailed)).toBeTruthy();
+    expect(within(row("Beta")).queryByText("…")).toBeNull();
+    fail = false;
+    await userEvent.setup().click(screen.getByRole("button", { name: D.retry }));
+    await within(row("Acme")).findByText("42");
+    expect(within(row("Beta")).getByText(D.notEnabled)).toBeTruthy();
+    expect(screen.queryByText(D.loadFailed)).toBeNull();
+  });
 });

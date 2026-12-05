@@ -28,3 +28,9 @@ export const platformDirectoryOrgsQuery = (plugin: string) =>
 
 /** How often the section reads the state again while a run holds the lock. */
 export const DIRECTORY_RUNNING_POLL_MS = 3000;
+
+/**
+ * Reads of a directory state after a sync was queued (202) while no run shows yet (not running,
+ * last started before the click): about half a minute at the running poll's period, then stop.
+ */
+export const DIRECTORY_QUEUED_POLLS = 10;

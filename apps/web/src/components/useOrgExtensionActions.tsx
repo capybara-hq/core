@@ -229,14 +229,17 @@ export function useOrgExtensionActions({
     setOne(setProblems, plugin, problem);
   }
 
-  async function sync(row: OrgExtensionRow) {
+  /** Starts a directory sync; true once the kernel queued it (202). */
+  async function sync(row: OrgExtensionRow): Promise<boolean> {
     const plugin = row.ext.plugin;
     setOne<Busy>(setBusy, plugin, "sync");
     try {
       await startSync.mutateAsync(plugin);
       toast.success(t("syncStarted"));
+      return true;
     } catch (e) {
       toast.error(errorMessage(e));
+      return false;
     } finally {
       setOne<Busy>(setBusy, plugin, undefined);
     }
@@ -246,7 +249,7 @@ export function useOrgExtensionActions({
   const rowProps = (row: OrgExtensionRow) => ({
     busy: busy[row.ext.plugin],
     onForceDisable: () => void request(row, false, true),
-    onSync: () => void sync(row),
+    onSync: () => sync(row),
   });
 
   const switchOffDialog: ReactNode =

@@ -14,6 +14,7 @@ import { ExtensionStatusMark } from "./AdminExtensionParts";
 import { deploymentForm } from "./config-form/deployment";
 import {
   CapabilitySheetBody,
+  ConfigReadState,
   useCapabilityConfig,
   useCapabilityTitle,
 } from "./plugins/ExtensionCapabilitySection";
@@ -39,11 +40,12 @@ export function ModelServiceSheet({
   const lang = labelLocale(useLocale());
   const titleOf = useCapabilityTitle();
   const fq = extensionConfigQuery(plugin.name);
-  const view = useQuery({
+  const read = useQuery({
     ...fq,
     enabled: plugin.configurable,
     retryOnMount: retryOnMountOf(fq.queryKey),
-  }).data;
+  });
+  const view = read.data;
   const schema = useMemo(
     () => (view?.configurable && view.fields.length > 0 ? deploymentForm(view).schema : null),
     [view],
@@ -89,7 +91,11 @@ export function ModelServiceSheet({
     >
       <Stack gap={16}>
         <ExtensionStatusMark status={plugin.status} orgsNeedingConfig={plugin.orgsNeedingConfig} />
-        <CapabilitySheetBody config={config} title={titleOf(group.id)} />
+        {plugin.configurable && view === undefined ? (
+          <ConfigReadState failed={read.isError} retry={() => void read.refetch()} />
+        ) : (
+          <CapabilitySheetBody config={config} title={titleOf(group.id)} />
+        )}
       </Stack>
     </Sheet>
   );

@@ -1180,6 +1180,23 @@ export function mapIssues(
   return { byNode, form };
 }
 
+/**
+ * The label of the field a server issue names: the deepest object property its path reaches
+ * (`directory.teamId` reads Team ID); the path itself when the schema has no such property.
+ */
+export function issueLabel(root: ObjectNode, issue: ConfigIssue): string {
+  let node: ConfigNode = root;
+  let label: string | null = null;
+  for (const seg of segmentsOf(issue)) {
+    if (node.kind !== "object") break;
+    const next: ConfigNode | undefined = node.children.find((c) => c.key === String(seg));
+    if (next === undefined) break;
+    node = next;
+    label = next.label;
+  }
+  return label ?? issue.path;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Helpers for the form
 

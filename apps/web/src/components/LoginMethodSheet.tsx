@@ -27,7 +27,12 @@ import {
   LoginSwitch,
   useLoginSource,
 } from "./LoginSourceSection";
-import { useCapabilityConfig, useCapabilityTitle } from "./plugins/ExtensionCapabilitySection";
+import {
+  ConfigReadState,
+  useCapabilityConfig,
+  useCapabilityList,
+  useCapabilityTitle,
+} from "./plugins/ExtensionCapabilitySection";
 
 /** The anchor of the 登录 section on the extension page. (english-comments-ok: zh UI label) */
 export const LOGIN_SECTION_ANCHOR = "#capability-identity-source";
@@ -89,14 +94,16 @@ function LoadedSheet({
   onClose(): void;
 }) {
   const t = useTranslations("extensionCapability.sheet");
-  const tc = useTranslations("extensionCapability");
+  const list = useCapabilityList();
   const titleOf = useCapabilityTitle();
   const fq = extensionConfigQuery(ext.name);
-  const config = useQuery({
+  const configRead = useQuery({
     ...fq,
     enabled: ext.configurable,
     retryOnMount: retryOnMountOf(fq.queryKey),
-  }).data;
+  });
+  const config = configRead.data;
+  const configLoading = ext.configurable && config === undefined;
   const schema = useMemo(
     () => (config?.configurable && config.fields.length > 0 ? deploymentForm(config).schema : null),
     [config],
@@ -139,7 +146,7 @@ function LoadedSheet({
           <ExtensionStatusMark status={ext.status} orgsNeedingConfig={ext.orgsNeedingConfig} />
           {others.length > 0 && (
             <Text variant="small" tone="muted">
-              {t("alsoProvides", { name: label, capabilities: others.join(tc("listSep")) })}
+              {t("alsoProvides", { name: label, capabilities: list(others) })}
             </Text>
           )}
         </Stack>
@@ -154,10 +161,19 @@ function LoadedSheet({
             </>
           )}
         </Subsection>
-        {(parts.form !== null || login.kind === "ready") && (
+        {(parts.form !== null || login.kind === "ready" || configLoading) && (
           <Subsection title={t("loginConfig")} description={t("loginConfigHint")} variant="divided">
-            {parts.notice}
-            {parts.form}
+            {configLoading ? (
+              <ConfigReadState
+                failed={configRead.isError}
+                retry={() => void configRead.refetch()}
+              />
+            ) : (
+              <>
+                {parts.notice}
+                {parts.form}
+              </>
+            )}
             {login.kind === "ready" && <LoginCallback source={login.source} />}
           </Subsection>
         )}

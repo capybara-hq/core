@@ -1,8 +1,8 @@
 "use client";
 
-import { Subsection } from "@capybara-hq/design";
+import { Button, Skeleton, Stack, Subsection } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useEffect } from "react";
 import { pointName, sectionIdOf, sharedPoints } from "../../lib/capability-sections";
 import { capabilityOfPoint } from "../../lib/extension-capabilities";
@@ -10,6 +10,7 @@ import { extensionChangeKeys } from "../../lib/query/admin";
 import { keys } from "../../lib/query/keys";
 import { type DeploymentConfigParts, useDeploymentConfig } from "../ExtensionDeploymentConfig";
 import { useCapabilityLabel } from "../ExtensionTabs";
+import { FormError } from "../form-error";
 import {
   type CapabilityContext,
   CapabilityFields,
@@ -44,6 +45,13 @@ export function useCapabilityTitle(): (groupId: string) => string {
   };
 }
 
+/** Capability names as one list in the reader's language (`A, B and C`; zh joins with its own marks). */
+export function useCapabilityList(): (names: readonly string[]) => string {
+  const locale = useLocale() === "zh" ? "zh" : "en";
+  return (names) =>
+    new Intl.ListFormat(locale, { style: "long", type: "conjunction" }).format(names);
+}
+
 /**
  * The section's sentence: what the capability does, then who owns its settings once, when every
  * field drawn has one level (仅平台 / 组织可覆盖).
@@ -55,6 +63,7 @@ export function useCapabilityDescription(): (
 ) => string {
   const t = useTranslations("extensionCapability");
   const title = useCapabilityTitle();
+  const list = useCapabilityList();
   return ({ group, schema, label }, level) => {
     const id = group.id;
     let description: string;
@@ -62,7 +71,7 @@ export function useCapabilityDescription(): (
       const points = sharedPoints(schema, group.fields);
       description =
         points.length > 0
-          ? t("description.shared", { capabilities: points.map(title).join(t("listSep")) })
+          ? t("description.shared", { capabilities: list(points.map(title)) })
           : t("description.sharedNone");
     } else if (id === "config") {
       description = t("description.config");
@@ -94,12 +103,24 @@ export function useOrgCapabilityDescription(): (
   };
 }
 
+/** The title of the section that draws a top-level key (a save's issues on other sections). */
+export function sectionOfIn(
+  groups: readonly { id: string; fields: readonly string[] }[],
+  titleOf: (groupId: string) => string,
+): (key: string) => string | undefined {
+  return (key) => {
+    const g = groups.find((x) => x.fields.includes(key));
+    return g === undefined ? undefined : titleOf(g.id);
+  };
+}
+
 /** The section's deployment fields, their save, and what a save invalidates. */
 export function useCapabilityConfig(
   ctx: CapabilityContext,
   opts: { sheet?: boolean } = {},
 ): DeploymentConfigParts {
   const qc = useQueryClient();
+  const titleOf = useCapabilityTitle();
   const { extension: p, group, groups } = ctx;
   // A directory merges the org copies into its per-org sync rows (spec §2)
   const directory = pointName(group.id) === "directory";
@@ -115,7 +136,7 @@ export function useCapabilityConfig(
     pending: p.status === "pending_config",
     enabled: p.configurable && group.fields.length > 0,
     sheet: opts.sheet === true,
-    ...(!all && { fields: group.fields }),
+    ...(!all && { fields: group.fields, sectionOf: sectionOfIn(groups, titleOf) }),
     noCopies: directory,
     copiesSpanSections: groups.filter((g) => g.fields.length > 0).length > 1,
     // A save changes the extension's state, the org's readiness, the platform guide checks and
@@ -194,5 +215,25 @@ export function CapabilitySheetBody({
       )}
       {config.copies}
     </>
+  );
+}
+
+/**
+ * A Sheet's fields while the deployment config is not read yet: a skeleton, or the failure with
+ * 重试 (the Sheet groups its fields by the config's schema, so nothing else can draw before it).
+ * english-comments-ok: quotes the zh UI labels the spec names.
+ */
+export function ConfigReadState({ failed, retry }: { failed: boolean; retry(): void }) {
+  const t = useTranslations("admin.extensions");
+  if (!failed) return <Skeleton rows={4} />;
+  return (
+    <Stack gap={8}>
+      <FormError message={t("loadFailed")} />
+      <Stack direction="row">
+        <Button density="dense" onClick={retry}>
+          {t("retry")}
+        </Button>
+      </Stack>
+    </Stack>
   );
 }
