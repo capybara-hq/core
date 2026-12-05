@@ -434,10 +434,10 @@ describe("/admin/plugins: deployment extensions, the attention callout and the c
     expect(within(base).queryByRole("switch")).toBeNull();
     expect(
       within(base).getByRole("link", { name: en.plugins.status.extensionOff }).getAttribute("href"),
-    ).toBe("/admin/plugins/b1?tab=extension");
+    ).toBe("/admin/plugins/extensions/preview-ext");
   });
 
-  it("a plugin whose extension waits on the super admin links its status to the Extension tab", async () => {
+  it("a plugin whose extension waits on the super admin links its status to the extension page", async () => {
     const p = en.admin.extensions;
     const own = plugin({ name: "crm-ext", canonicalItemId: ITEM_ID, status: "pending_config" });
     listRoutes([own], [catalogItem(), catalogItem({ id: "b1", name: "base", builtin: true })]);
@@ -445,7 +445,7 @@ describe("/admin/plugins: deployment extensions, the attention callout and the c
     const crm = tableRow("crm");
     expect(
       within(crm).getByRole("link", { name: p.status.pending_config }).getAttribute("href"),
-    ).toBe(`/admin/plugins/${ITEM_ID}?tab=extension`);
+    ).toBe("/admin/plugins/extensions/crm-ext");
     // a built-in plugin: the disabled switch, built in and always on
     const base = tableRow("base");
     expect(
@@ -456,7 +456,7 @@ describe("/admin/plugins: deployment extensions, the attention callout and the c
     expect(within(base).getByText(en.plugins.status.locked)).toBeTruthy();
     // its extension needs attention: the callout's one action opens the tab
     expect(screen.getByRole("link", { name: p.calloutFix }).getAttribute("href")).toBe(
-      `/admin/plugins/${ITEM_ID}?tab=extension`,
+      "/admin/plugins/extensions/crm-ext",
     );
   });
 
@@ -1051,12 +1051,29 @@ function extensionTabOrder() {
   };
 }
 
-describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", () => {
+describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own extension", () => {
   const CONFIG_PATH = "/api/v1/admin/extensions/crm-ext/config";
   const own = plugin({ name: "crm-ext", canonicalItemId: ITEM_ID, sourceItemIds: [ITEM_ID] });
+  const WITH_EXTENSION = {
+    name: "crm",
+    version: "1.0.0",
+    publisher: "Acme",
+    description: "CRM",
+    extension: {
+      manifest: {
+        name: "crm-ext",
+        version: "1.0.0",
+        provides: ["thing@1"],
+        requires: [],
+        optional: [],
+        permissions: {},
+      },
+    },
+  };
   function itemRoutes(
     inventory: unknown = { entries: [], missingRequired: [] },
     extra: Record<string, (c: Call) => Response> = {},
+    opts: { manifest?: unknown; extensions?: unknown[]; displayName?: unknown } = {},
   ) {
     return stubApi({
       ...extra,
@@ -1066,7 +1083,11 @@ describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", ()
       "GET /api/v1/admin/components?kind=agent_template": () => json(200, { components: [] }),
       [`GET /api/v1/admin/catalog/items/${ITEM_ID}`]: () =>
         json(200, {
-          item: { ...catalogItem(), packageName: null, deletedAt: null },
+          item: {
+            ...catalogItem(opts.displayName === undefined ? {} : { displayName: opts.displayName }),
+            packageName: null,
+            deletedAt: null,
+          },
           versions: [
             {
               version: "1.0.0",
@@ -1075,7 +1096,12 @@ describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", ()
               integrity: null,
               contentDigest: null,
               sourceDetail: null,
-              manifest: { name: "crm", version: "1.0.0", publisher: "Acme", description: "CRM" },
+              manifest: opts.manifest ?? {
+                name: "crm",
+                version: "1.0.0",
+                publisher: "Acme",
+                description: "CRM",
+              },
               size: 1024,
               extensionSha256: null,
               importedAt: T,
@@ -1084,7 +1110,8 @@ describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", ()
           hasIcon: false,
         }),
       "GET /api/v1/admin/extension-permissions": () => json(200, inventory),
-      "GET /api/v1/admin/extensions": () => json(200, { extensions: [own], drainSeconds: 30 }),
+      "GET /api/v1/admin/extensions": () =>
+        json(200, { extensions: opts.extensions ?? [own], drainSeconds: 30 }),
       "GET /api/v1/admin/extensions/crm-ext": () => json(200, own),
       "GET /api/v1/admin/extensions/crm-ext/guides": () => json(200, { guides: [] }),
       "GET /api/v1/admin/extensions/crm-ext/org-overrides": () => json(200, { overrides: [] }),
@@ -1111,19 +1138,19 @@ describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", ()
     });
   }
   const open = async () => {
-    const path = `/admin/plugins/${ITEM_ID}?tab=extension`;
-    resetNavigation(`/admin/plugins/${ITEM_ID}`);
+    const path = "/admin/plugins/extensions/crm-ext";
+    resetNavigation(path);
     window.history.replaceState(null, "", path);
     return renderRouteWithCache(path, lastStubRoutes(), { locale: "en" });
   };
 
-  it("the Extension tab holds the deployment switch and the configuration the route table prefetched", async () => {
+  it("the extension page holds the deployment switch and the configuration the route table prefetched; it forwards nowhere", async () => {
     itemRoutes();
     const { calls } = await open();
     // the route table read the deployment configuration on the server
     expect(calls.some((c) => c.method === "GET" && c.url === CONFIG_PATH)).toBe(true);
-    const tab = screen.getByRole("tab", { name: en.catalog.admin.detail.tabs.extension });
-    expect(tab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(router.replace).not.toHaveBeenCalled();
     expect(
       screen.getByRole("switch", {
         name: fill(en.admin.extensions.tab.status.switchLabel, { name: "crm-ext" }),
@@ -1192,33 +1219,56 @@ describe("/admin/plugins/[itemId]?tab=extension: the plugin's own extension", ()
     await open();
     await screen.findByLabelText("baseUrl");
     expect(extensionTabOrder()).toEqual({ ordered: true, factsBefore: 0 });
-    // the plugin's facts stay on its other tabs
+    // the plugin's facts stay on its package page
     expect(screen.queryByText(en.catalog.admin.detail.fields.publisher)).toBeNull();
     expect(screen.queryByText(en.catalog.admin.detail.fields.orgs)).toBeNull();
   });
 
-  it("unsaved deployment configuration: switching tabs asks first", async () => {
-    itemRoutes();
+  it("the nameplate names the plugin package the extension ships in", async () => {
+    itemRoutes(undefined, {}, { displayName: { en: "CRM Suite", zh: "CRM 套件" } });
     await open();
-    const user = userEvent.setup();
-    const field = (await screen.findByLabelText("baseUrl")) as HTMLInputElement;
-    await user.clear(field);
-    await user.type(field, "https://q.example");
-    const components = screen.getByRole("tab", {
-      name: new RegExp(en.catalog.admin.detail.tabs.components),
-    });
-    await user.click(components);
-    const dialog = await screen.findByRole("dialog", { name: en.leaveGuard.title });
-    await user.click(within(dialog).getByRole("button", { name: en.leaveGuard.keep }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect((screen.getByLabelText("baseUrl") as HTMLInputElement).value).toBe("https://q.example");
-    await user.click(components);
-    await user.click(
-      within(await screen.findByRole("dialog")).getByRole("button", {
-        name: en.leaveGuard.discard,
-      }),
+    expect(
+      await screen.findByText(fill(en.extensionPage.inPackage, { package: "CRM Suite" })),
+    ).toBeTruthy();
+    expect(screen.queryByText("Deployment extension")).toBeNull();
+  });
+
+  it("the plugin page's extension row links to the extension page only while it is on the deployment", async () => {
+    itemRoutes(undefined, {}, { manifest: WITH_EXTENSION });
+    const path = `/admin/plugins/${ITEM_ID}`;
+    resetNavigation(path);
+    window.history.replaceState(null, "", path);
+    await renderRouteWithCache(path, lastStubRoutes(), { locale: "en" });
+    const link = await screen.findByRole("link", { name: en.extensionPage.open });
+    expect(link.getAttribute("href")).toBe("/admin/plugins/extensions/crm-ext");
+    cleanup();
+
+    // off the deployment: the row stays, no link to a page that does not exist
+    itemRoutes(undefined, {}, { manifest: WITH_EXTENSION, extensions: [] });
+    resetNavigation(path);
+    await renderRouteWithCache(path, lastStubRoutes(), { locale: "en" });
+    expect(await screen.findAllByText("crm-ext")).not.toHaveLength(0);
+    expect(screen.queryByRole("link", { name: en.extensionPage.open })).toBeNull();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("an old /admin/plugins/<id>?tab=extension link lands on the extension page, its query and hash kept", async () => {
+    itemRoutes();
+    const path = `/admin/plugins/${ITEM_ID}?tab=extension&from=inbox`;
+    resetNavigation(`/admin/plugins/${ITEM_ID}`);
+    window.history.replaceState(null, "", `${path}#capability-directory`);
+    await renderRouteWithCache(path, lastStubRoutes(), { locale: "en" });
+    await vi.waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith(
+        "/admin/plugins/extensions/crm-ext?from=inbox#capability-directory",
+      ),
     );
-    await vi.waitFor(() => expect(screen.queryByLabelText("baseUrl")).toBeNull());
+    // the plugin page has no extension tab
+    expect(
+      screen.queryByRole("tab", { name: new RegExp(en.catalog.admin.detail.tabs.permissions) }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Extension" })).toBeNull();
+    window.history.replaceState(null, "", "/");
   });
 });
 

@@ -7,11 +7,17 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { apiFetch } from "../src/lib/api";
+import { permissionInventoryQuery } from "../src/lib/query/admin";
+import { orgCatalogItemQuery } from "../src/lib/query/catalog";
+import { orgExtensionsQuery } from "../src/lib/query/channels";
 import { makeQueryClient, reviveDehydrated } from "../src/lib/query/client";
+import { orgComponentsQuery } from "../src/lib/query/components";
+import { connectorsQuery } from "../src/lib/query/conversation";
 import { defineQuery } from "../src/lib/query/define";
 import { keys } from "../src/lib/query/keys";
 import { usePageQuery } from "../src/lib/query/page-query";
 import { matchRoute, ROUTES } from "../src/lib/query/routes";
+import { pluginInstallsQuery } from "../src/lib/query/settings";
 import { prefetchRoute } from "../src/lib/server/query";
 import { json, stubApi } from "./support/api";
 import { ME } from "./support/render";
@@ -134,54 +140,73 @@ describe("the route table", () => {
     expect(match.entry.queries?.({ ...ctx, me })).toEqual([]);
   });
 
-  it("the plugin detail's ?tab=extension step prefetches its extension's reads only for super admins", async () => {
-    const match = matchRoute("/admin/plugins/item-1?tab=extension");
-    expect(match?.entry.pattern).toBe("/admin/plugins/[itemId]");
-    if (match === null || match.entry.then === undefined) throw new Error("Missing then step");
-    const ctx = {
-      params: match.params,
-      search: match.search,
-      orgId: "o1",
-      locale: "en" as const,
-      cookie: () => undefined,
-      now: 0,
-    };
+  it("the plugin page has no extension step; ?tab=permissions also reads the permission inventory", () => {
     const deployment = keys.deployment();
-    const seeded = () => {
-      const qc = makeQueryClient();
-      qc.setQueryData(deployment.extensions(), {
-        extensions: [
-          { name: "demo", canonicalItemId: "item-1", permissions: [], provides: [], client: null },
-        ],
-        drainSeconds: 30,
-      });
-      return qc;
+    const keysOf = (path: string) => {
+      const match = matchRoute(path);
+      expect(match?.entry.pattern).toBe("/admin/plugins/[itemId]");
+      if (match === null) throw new Error("Missing plugin page route");
+      expect(match.entry.then).toBeUndefined();
+      const ctx = {
+        params: match.params,
+        search: match.search,
+        orgId: "o1",
+        locale: "en" as const,
+        cookie: () => undefined,
+        now: 0,
+      };
+      const me = { ...ME, account: { ...ME.account, isSuperAdmin: false } };
+      expect(match.entry.queries?.({ ...ctx, me })).toEqual([]);
+      return (match.entry.queries?.({ ...ctx, me: ME }) ?? []).map((x) => x.queryKey);
     };
-    // not a super admin: nothing is read, nothing lands in the cache
-    const calls = stubApi({});
-    const me = { ...ME, account: { ...ME.account, isSuperAdmin: false } };
-    expect(match.entry.queries?.({ ...ctx, me })).toEqual([]);
-    const plain = seeded();
-    await match.entry.then({ ...ctx, me }, plain);
-    expect(calls).toEqual([]);
-    expect(
-      plain
-        .getQueryCache()
-        .getAll()
-        .map((x) => x.queryKey),
-    ).toEqual([deployment.extensions()]);
-    // a super admin: the extension's configuration among the reads
-    stubApi({
-      "GET /api/v1/admin/extensions/demo/config": () => json(200, { plugin: "demo", fields: [] }),
-      "GET /api/v1/admin/extensions/counts/orgs": () => json(200, { counts: [] }),
-      "GET /api/v1/admin/extensions/demo/guides": () => json(200, { guides: [] }),
-    });
-    const admin = seeded();
-    await match.entry.then({ ...ctx, me: ME }, admin);
-    expect(admin.getQueryData(deployment.extensionConfig("demo"))).toEqual({
-      plugin: "demo",
-      fields: [],
-    });
+    // an old ?tab=extension link reads no extension configuration: the extension page does
+    expect(keysOf("/admin/plugins/item-1?tab=extension")).not.toContainEqual(
+      deployment.extensionConfig("demo"),
+    );
+    expect(keysOf("/admin/plugins/item-1")).not.toContainEqual(permissionInventoryQuery().queryKey);
+    expect(keysOf("/admin/plugins/item-1?tab=permissions")).toContainEqual(
+      permissionInventoryQuery().queryKey,
+    );
+  });
+
+  it("the org plugin and extension pages prefetch for org admins only, no extension reads on a plugin page", () => {
+    const asMember = {
+      ...ME,
+      memberships: ME.memberships.map((m) => ({ ...m, role: "member" as const })),
+    };
+    const ctxOf = (path: string) => {
+      const match = matchRoute(path);
+      if (match === null) throw new Error(`Missing route ${path}`);
+      return {
+        match,
+        ctx: {
+          params: match.params,
+          search: match.search,
+          orgId: "o1",
+          locale: "en" as const,
+          cookie: () => undefined,
+          now: 0,
+        },
+      };
+    };
+    // an old ?tab=extension link reads what the plugin page reads: it goes on to the extension page
+    const plugin = ctxOf("/plugins/i1?tab=extension");
+    expect(plugin.match.entry.pattern).toBe("/plugins/[itemId]");
+    expect(plugin.match.entry.queries?.({ ...plugin.ctx, me: asMember })).toEqual([]);
+    expect(plugin.match.entry.queries?.({ ...plugin.ctx, me: ME }).map((x) => x.queryKey)).toEqual([
+      orgCatalogItemQuery("o1", "i1").queryKey,
+      orgComponentsQuery("o1", { itemId: "i1" }).queryKey,
+      connectorsQuery("o1").queryKey,
+      orgExtensionsQuery("o1").queryKey,
+      pluginInstallsQuery("o1").queryKey,
+    ]);
+
+    const page = ctxOf("/plugins/extensions/crm");
+    expect(page.match.entry.pattern).toBe("/plugins/extensions/[name]");
+    expect(page.match.entry.queries?.({ ...page.ctx, me: asMember })).toEqual([]);
+    expect(page.match.entry.queries?.({ ...page.ctx, me: ME }).map((x) => x.queryKey)).toEqual([
+      orgExtensionsQuery("o1").queryKey,
+    ]);
   });
 
   it("prefetches the org model detail for organization admins", () => {

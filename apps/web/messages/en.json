@@ -306,7 +306,7 @@
     },
     "extension": {
       "not_found": "The extension is not installed.",
-      "not_enabled": "The extension is not on in this organization. An org admin turns it on in Plugins, on the plugin's Extension tab.",
+      "not_enabled": "The extension is not on in this organization. An org admin turns it on in Plugins, on the extension's page.",
       "plugin_not_installed": "Its plugin is off in this organization. Turn it on from the Plugins page first.",
       "config_invalid": "The config is invalid:",
       "dependency_missing": "Enable the extensions it depends on first.",
@@ -376,7 +376,7 @@
       "not_shareable": "Its owner organization has not made it shareable, so it cannot be shown or associated with other organizations.",
       "owner_required": "The owner organization cannot be removed from its own item's list.",
       "org_upload_code": "Remove the extension and its browser client code before uploading, or ask a super admin to import the package on the platform.",
-      "extension_enabled": "This plugin's extension still runs on the deployment: turn it off on the plugin's Extension tab first, then delete the plugin.",
+      "extension_enabled": "This plugin's extension still runs on the deployment: turn it off on its extension page first, then delete the plugin.",
       "item_removed": "This plugin has been removed.",
       "preview_stale": "What deleting this plugin does has changed since the preview. Preview it again and confirm.",
       "not_owned": "Only your organization's own skills and agent templates can be shared.",
@@ -3534,7 +3534,7 @@
       "deployment_disabled": "disabled on the platform"
     },
     "unavailableNext": {
-      "superAdmin": "Fix it on the plugin's Extension tab in the admin console's Plugins and it becomes usable.",
+      "superAdmin": "Fix it on the extension's page in the admin console's Plugins and it becomes usable.",
       "orgAdmin": "Only the super admin can fix this; contact them.",
       "member": "Contact an org admin; the super admin fixes it on the platform.",
       "wait": "The platform is loading it; check again in a moment."
@@ -5720,7 +5720,7 @@
             "plugin": "The plugin {plugin} ({owner}) still ships it: delete that plugin first.",
             "builtin": "It is a built-in plugin and cannot be deleted, so neither can this extension's data.",
             "openPlugin": "Open the plugin to delete it",
-            "offFirst": "The extension is on, and a plugin can only be deleted while its extension is off: turn it off on its Extension tab first."
+            "offFirst": "The extension is on, and a plugin can only be deleted while its extension is off: turn it off on its extension page first."
           },
           "disableHint": "It is turned off first: every replica unloads it, extensions that require it unload too, and in-flight tool calls get up to {seconds} seconds to finish.",
           "checking": "Checking what has to go first…",
@@ -5929,8 +5929,8 @@
         "tabs": {
           "versions": "Versions",
           "components": "Components",
-          "extension": "Extension",
-          "orgs": "Organizations"
+          "permissions": "Permissions",
+          "scope": "Scope"
         },
         "deleted": "This plugin was deleted. Organizations can no longer see it; installed components are not affected.",
         "fields": {
@@ -5949,10 +5949,10 @@
           "title": "Delete plugin {name}",
           "hint": "Organizations will no longer see this plugin; installed components are not affected. You can install it again later.",
           "confirm": "Delete",
-          "extensionNote": "A plugin whose extension runs on the platform cannot be deleted: turn the extension off on the plugin's Extension tab first. After the delete the extension stays listed under Deployment extensions on Plugins, where you can uninstall it.",
-          "openExtension": "Turn it off on the Extension tab"
+          "extensionNote": "A plugin whose extension runs on the platform cannot be deleted: turn the extension off on its extension page first. After the delete the extension stays listed under Deployment extensions on Plugins, where you can uninstall it.",
+          "openExtension": "Turn it off on the extension page"
         },
-        "deleteExtensionEnabled": "Turn \"{name}\" off on the Extension tab first, then delete the plugin.",
+        "deleteExtensionEnabled": "Turn \"{name}\" off on its extension page first, then delete the plugin.",
         "deletedToast": "Deleted \"{name}\".",
         "versionColumns": {
           "version": "Version",
@@ -6033,7 +6033,7 @@
         "confirm": "Install",
         "done": "Installed plugin \"{name}\".",
         "deployResult": "Install result",
-        "deployFailed": "{name} {version} was not installed, error code {code}. The plugin is on the platform; retry on its Extension tab in Plugins.",
+        "deployFailed": "{name} {version} was not installed, error code {code}. The plugin is on the platform; retry on its extension page in Plugins.",
         "deployLeftDisabled": "{name} {version} is installed but not enabled, since only one {point} provider can be enabled. Disable {other} first, then enable it.",
         "deployLeftDisabledRequired": "{name} {version} is installed but not enabled, since {point} comes from \"{other}\", a plugin the platform requires, and cannot be replaced.",
         "openEnabled": "Open {name}",
@@ -6160,7 +6160,7 @@
         "unverified": "not verified",
         "noneOf": "No {kinds}.",
         "newMark": "New",
-        "configAfterInstall": "Set up on the plugin's Extension tab after installing",
+        "configAfterInstall": "Set up on the extension page after installing",
         "needsOAuthClient": "Needs an OAuth client",
         "needsOrgCredential": "Needs an organization credential",
         "endpointUnchecked": "Address not checked",
@@ -6176,7 +6176,7 @@
         "endpointDetails": "Address details",
         "orgCanChange": "Org can change",
         "collapse": "Less",
-        "configAfterEnable": "Set up on the plugin's Extension tab after enabling",
+        "configAfterEnable": "Set up on the extension page after enabling",
         "licenseText": "Full text",
         "close": "Close",
         "skillBody": "SKILL.md"
@@ -6473,7 +6473,6 @@
       "deployment": {
         "title": "Deployment extensions",
         "description": "Extensions without a single plugin of their own: declared in the startup configuration, or supplied by several plugins. Their deployment status, permissions and configuration are managed on their own pages.",
-        "subtitle": "Deployment extension",
         "shared": "Supplied by {n} plugins",
         "lockedLabel": "{name} always runs",
         "locked": {
@@ -7165,7 +7164,9 @@
       "tabsLabel": "Plugin views",
       "tabs": {
         "overview": "Overview",
-        "extension": "Extension"
+        "components": "Components",
+        "permissions": "Permissions",
+        "versions": "Versions"
       }
     },
     "upload": {
@@ -7232,8 +7233,7 @@
     },
     "deployment": {
       "title": "Deployment extensions",
-      "description": "Extensions the deployment provides without a single plugin of their own: declared in the startup configuration, or shipped by several plugins.",
-      "subtitle": "Deployment extension"
+      "description": "Extensions the deployment provides without a single plugin of their own: declared in the startup configuration, or shipped by several plugins."
     },
     "bundle": {
       "title": "Plugin",
@@ -8557,7 +8557,6 @@
       "identity-source": "Sign-in",
       "directory": "Directory",
       "model-provider": "Model service",
-      "shared": "Shared settings",
       "config": "Configuration"
     },
     "description": {
@@ -8566,9 +8565,8 @@
       "directory": "Syncs the {name} members into organization members every hour.",
       "model-provider": "The models {name} provides and the settings needed to reach them.",
       "other": "Settings of the {point} capability.",
-      "shared": "Used by {capabilities}.",
-      "sharedNone": "Several capabilities of the extension share these settings.",
-      "config": "The extension's deployment configuration."
+      "config": "Used by {capabilities}.",
+      "configNone": "This extension's settings."
     },
     "orgDescription": {
       "channel": "Lets members talk to agents in {name}. Each connection is a {name} bot bound to one agent.",
@@ -8689,6 +8687,64 @@
       "loginConfig": "Sign-in configuration",
       "loginConfigHint": "Platform only; organizations do not see it.",
       "notFound": "The extension of this login method cannot be found."
+    }
+  },
+  "extensionPage": {
+    "badge": "Extension",
+    "inPackage": "An extension in the plugin package {package}",
+    "runMode": "Runs as",
+    "runModeValue": {
+      "isolated": "Isolated process",
+      "fullAccess": "Kernel process (full access)"
+    },
+    "package": "Plugin package",
+    "newerVersion": "The plugin package has a newer version {version}: ",
+    "newerVersionLink": "update it in the package",
+    "followsPackage": "The extension's version follows its plugin package: update or roll back in the package.",
+    "open": "Open extension page",
+    "runsUnder": "Runs under the grant of {version}",
+    "packagePermissions": "See the package's permissions",
+    "member": {
+      "readOnly": "Organization admins set this extension up; you can see its state.",
+      "channels": "You can create your own connections on the Channels page and connect them to your agents."
+    }
+  },
+  "packagePermissions": {
+    "realms": {
+      "title": "Where it runs",
+      "description": "Where the code of {version} runs and whether it is isolated.",
+      "realm": {
+        "server": "Server",
+        "browser": "Members' browsers",
+        "device": "Devices"
+      },
+      "mode": {
+        "isolated": "Isolated process",
+        "full-access": "Full access",
+        "unavailable": "Cannot run: the host has no isolation",
+        "pending": "Waiting for permission confirmation",
+        "declared": "Runs the plugin's own code"
+      }
+    },
+    "declared": {
+      "title": "Declared permissions",
+      "description": "The permissions {version} declares in its manifest; the ones to read first come first.",
+      "quiet": "{n, plural, one {# other permission} other {# other permissions}}",
+      "none": "This version's extension declares no permissions.",
+      "noExtension": "This plugin package has no extension and declares no permissions.",
+      "noVersion": "The platform runs no version of this plugin yet: its permissions show once it does."
+    },
+    "grants": {
+      "title": "Approval per version",
+      "description": "Each version's permissions are approved on their own, only on the confirm page.",
+      "state": {
+        "pending": "Awaiting confirmation",
+        "approved": "Approved",
+        "partiallyRevoked": "Partially revoked"
+      },
+      "running": "The platform runs it",
+      "confirm": "Confirm permissions",
+      "orgApproved": "The platform approved the permissions of {version}."
     }
   }
 }

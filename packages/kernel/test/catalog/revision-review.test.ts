@@ -688,13 +688,18 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
       payload: { version: "1.0.0", diffHash: p.diffHash },
     });
     expect(res.statusCode, res.body).toBe(200);
-    const result = res.json() as { grant?: unknown; permissionReviewPending?: boolean };
+    const result = res.json() as {
+      name?: string;
+      grant?: unknown;
+      permissionReviewPending?: boolean;
+    };
+    expect(result.name).toBe("rr-wait");
     expect(result.grant).toBeUndefined();
     expect(result.permissionReviewPending).toBe(true);
     const op = k.app.get(PlatformOperations).get("plugins.update");
     expect(op?.handoff?.({ itemId } as never, result, {} as never)).toMatchObject({
       kind: "handoff",
-      target: { type: "link", url: `/admin/plugins/${itemId}?tab=extension` },
+      target: { type: "link", url: "/admin/plugins/extensions/rr-wait" },
     });
   });
 

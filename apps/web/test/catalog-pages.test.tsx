@@ -389,8 +389,8 @@ describe("/plugins: the org admin's table of plugins", () => {
       expect(at("fine")).toBeGreaterThan(at("unset"));
       const link = (row: string, name: string) =>
         within(tableRow(table, row)).getByRole("link", { name }).getAttribute("href");
-      expect(link("stopped", p.status.extensionOff)).toBe("/plugins/b?tab=extension");
-      expect(link("unset", p.status.needsConfig)).toBe("/plugins/c?tab=extension");
+      expect(link("stopped", p.status.extensionOff)).toBe("/plugins/extensions/stopped-ext");
+      expect(link("unset", p.status.needsConfig)).toBe("/plugins/extensions/unset-ext");
       expect(within(tableRow(table, "fine")).getByText(p.status.enabled)).toBeTruthy();
       // a status link goes to its own place, never through the row's open
       await userEvent
@@ -487,7 +487,7 @@ describe("/plugins: the org admin's table of plugins", () => {
     },
   );
 
-  it("an old #plugin=<name> link (the retired /extensions Sheet) goes on to the extension's tab", async () => {
+  it("an old #plugin=<name> link (the retired /extensions Sheet) goes on to the extension's page", async () => {
     stubApi({
       [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem({ name: "crm" })] }),
       [`GET ${ORG}/extensions`]: () =>
@@ -511,9 +511,7 @@ describe("/plugins: the org admin's table of plugins", () => {
     });
     window.history.replaceState(null, "", "/plugins#plugin=crm");
     await renderPlugins();
-    await waitFor(() =>
-      expect(router.replace).toHaveBeenCalledWith(`/plugins/${ID}?tab=extension`),
-    );
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/plugins/extensions/crm"));
   });
 
   // Workspace nav decision 2026-12-05 (design §6.72): readable on touch, no admin configuration
@@ -1138,7 +1136,7 @@ describe("/plugins/[itemId]: the Overview's plugin switch", () => {
   });
 });
 
-describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
+describe("/plugins/extensions/[name]: the extension's own page", () => {
   const EXT = {
     plugin: "crm",
     displayName: null,
@@ -1159,35 +1157,67 @@ describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
     screen.findByRole("switch", {
       name: fill(msgs[locale].plugins.extensionTab.status.switchLabel, { name: "crm" }),
     });
+  const renderExtension = (opts: RenderOpts = {}) => {
+    params.current = { name: "crm" };
+    window.history.replaceState(null, "", "/plugins/extensions/crm");
+    return renderRouteWithCache("/plugins/extensions/crm", lastStubRoutes(), opts);
+  };
 
-  it("the tab row has Overview and Extension; the Extension tab is the switch, then the details", async () => {
-    stubApi({
-      [`GET ${ORG}/catalog/${ID}`]: () => item(),
-      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
-    });
-    await renderDetail({}, "extension");
+  it("the extension page is the switch, then the details, with no tab row", async () => {
+    stubApi({ [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }) });
+    await renderExtension();
     expect(await extSwitch()).toBeTruthy();
-    expect(screen.getByRole("tab", { name: en.plugins.detail.tabs.overview })).toBeTruthy();
-    expect(
-      screen
-        .getByRole("tab", { name: en.plugins.detail.tabs.extension })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
+    expect(screen.queryByRole("tab")).toBeNull();
     expect(
       screen.getByRole("heading", { name: en.plugins.extensionTab.details.title }),
     ).toBeTruthy();
-    // the tab never installs the plugin: the plugin's own section is Overview's
+    // the page never installs the plugin: the plugin's own section is its package page's
     expect(screen.queryByRole("region", { name: en.plugins.bundle.title })).toBeNull();
     expect(screen.getAllByRole("switch")).toHaveLength(1);
   });
 
+  it("the switch and its confirmation name the extension by its plugin's display name, the id only in the facts", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        item({ displayName: { en: "CRM Suite", zh: "CRM 套件" } }),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+    });
+    await renderExtension();
+    const toggle = await screen.findByRole("switch", {
+      name: fill(en.plugins.extensionTab.status.switchLabel, { name: "CRM Suite" }),
+    });
+    expect(screen.getByRole("heading", { name: "CRM Suite", level: 1 })).toBeTruthy();
+    // the nameplate names the package it ships in
+    expect(
+      screen.getByText(fill(en.extensionPage.inPackage, { package: "CRM Suite" })),
+    ).toBeTruthy();
+    const facts = screen.getByRole("region", { name: en.plugins.extensionTab.details.title });
+    expect(within(facts).getByText("crm", { exact: true })).toBeTruthy();
+    await userEvent.setup().click(toggle);
+    expect(
+      await screen.findByRole("dialog", {
+        name: fill(en.extensions.switchOff.title, { name: "CRM Suite" }),
+      }),
+    ).toBeTruthy();
+  });
+
+  it("a plugin whose install failed says so on its extension's page, linking to the plugin page", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => item({ setup: "install_failed" }),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+    });
+    await renderExtension();
+    expect(await screen.findByText(en.plugins.extensionTab.setupFailed)).toBeTruthy();
+    const back = screen.getByRole("link", { name: en.plugins.extensionTab.openOverview });
+    expect(back.getAttribute("href")).toBe(`/plugins/${ID}`);
+  });
+
   it("switching an extension off asks first, with no plugin preview, then writes the switch alone", async () => {
     const calls = stubApi({
-      [`GET ${ORG}/catalog/${ID}`]: () => item(),
       [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
       [`PUT ${ORG}/extensions/crm`]: () => json(200, { extension: { ...EXT, enabled: false } }),
     });
-    await renderDetail({}, "extension");
+    await renderExtension();
     const user = userEvent.setup();
     await user.click(await extSwitch());
     const dialog = await screen.findByRole("dialog");
@@ -1205,8 +1235,6 @@ describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
     "a required extension's switch is read-only and says it is required (%s)",
     async (locale) => {
       const calls = stubApi({
-        [`GET ${ORG}/catalog/${ID}`]: () =>
-          item({ builtin: true, scope: "all", switchable: false }),
         [`GET ${ORG}/extensions`]: () =>
           json(200, {
             extensions: [
@@ -1221,7 +1249,7 @@ describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
             ],
           }),
       });
-      await renderDetail({ locale }, "extension");
+      await renderExtension({ locale });
       const toggle = await extSwitch(locale);
       expect((toggle as HTMLButtonElement).disabled).toBe(true);
       expect(screen.getByText(msgs[locale].plugins.extensionTab.required)).toBeTruthy();
@@ -1234,7 +1262,6 @@ describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
     "an extension of an `all` plugin that is not builtin has a working switch (%s)",
     async (locale) => {
       stubApi({
-        [`GET ${ORG}/catalog/${ID}`]: () => item({ scope: "all" }),
         [`GET ${ORG}/extensions`]: () =>
           json(200, {
             extensions: [
@@ -1242,25 +1269,24 @@ describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
             ],
           }),
       });
-      await renderDetail({ locale }, "extension");
+      await renderExtension({ locale });
       const toggle = await extSwitch(locale);
       expect((toggle as HTMLButtonElement).disabled).toBe(false);
     },
   );
 
-  it.each(LOCALES)("with the plugin off the switch waits for Overview (%s)", async (locale) => {
+  it.each(LOCALES)("with the plugin off the switch waits for the plugin (%s)", async (locale) => {
     stubApi({
-      [`GET ${ORG}/catalog/${ID}`]: () => item({ state: "off", installed: null }),
       [`GET ${ORG}/extensions`]: () =>
         json(200, { extensions: [{ ...EXT, enabled: false, pluginUsable: false }] }),
     });
-    await renderDetail({ locale }, "extension");
+    await renderExtension({ locale });
     expect(((await extSwitch(locale)) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(msgs[locale].plugins.extensionTab.pluginOff)).toBeTruthy();
   });
 
   it.each(LOCALES)(
-    "Overview says when the extension needs configuration or is off, linking to the tab (%s)",
+    "the plugin page says when the extension needs configuration or is off, linking to the extension page (%s)",
     async (locale) => {
       const p = msgs[locale].plugins;
       let ext: Record<string, unknown> = { ...EXT, enabled: false };
@@ -1270,12 +1296,12 @@ describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
       });
       await renderDetail({ locale });
       const off = await screen.findByRole("link", { name: p.status.extensionOff });
-      expect(off.getAttribute("href")).toBe(`/plugins/${ID}?tab=extension`);
+      expect(off.getAttribute("href")).toBe("/plugins/extensions/crm");
       cleanup();
       ext = { ...EXT, needsConfig: true };
       await renderDetail({ locale });
       const needs = await screen.findByRole("link", { name: p.status.needsConfig });
-      expect(needs.getAttribute("href")).toBe(`/plugins/${ID}?tab=extension`);
+      expect(needs.getAttribute("href")).toBe("/plugins/extensions/crm");
     },
   );
 
@@ -1290,7 +1316,7 @@ describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
     expect(screen.getByText(en.plugins.bundle.lockedByPlatform)).toBeTruthy();
   });
 
-  it("?tab=extension never paints Overview first while the extensions are on the way", async () => {
+  it("an old ?tab=extension link waits for the extensions, then goes on to the extension page with its query and hash", async () => {
     let release: () => void = () => {};
     const held = new Promise<void>((r) => {
       release = r;
@@ -1303,19 +1329,28 @@ describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
       },
     });
     params.current = { itemId: ID };
-    window.history.replaceState(null, "", `/plugins/${ID}?tab=extension`);
-    await renderRouteEmptyCache(`/plugins/${ID}?tab=extension`, lastStubRoutes(), {});
+    window.history.replaceState(
+      null,
+      "",
+      `/plugins/${ID}?tab=extension&from=inbox#capability-directory`,
+    );
+    await renderRouteEmptyCache(`/plugins/${ID}?tab=extension&from=inbox`, lastStubRoutes(), {});
     await waitFor(() => expect(document.querySelector('[aria-busy="true"]')).not.toBeNull());
+    // the overview never paints first
     expect(screen.queryByRole("region", { name: en.plugins.bundle.title })).toBeNull();
     release();
-    expect(await extSwitch()).toBeTruthy();
+    await waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith(
+        "/plugins/extensions/crm?from=inbox#capability-directory",
+      ),
+    );
+    window.history.replaceState(null, "", "/");
   });
 
-  it("unsaved org configuration: switching to Overview asks first; its form was prefetched", async () => {
+  it("its org configuration was prefetched by the route table", async () => {
     const OVR = `${ORG}/extensions/crm/overrides`;
     const configurable = { ...EXT, configurable: true, overrideState: "following" };
     stubApi({
-      [`GET ${ORG}/catalog/${ID}`]: () => item(),
       [`GET ${ORG}/extensions`]: () => json(200, { extensions: [configurable] }),
       [`GET ${OVR}`]: () =>
         json(200, {
@@ -1325,49 +1360,12 @@ describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
           fields: [{ path: "baseUrl", secret: false, platform: { value: "https://p.example" } }],
         }),
     });
-    const { calls } = await renderDetail({}, "extension");
+    const { calls } = await renderExtension();
     // the route table read the form's data on the server
     expect(
       calls.some((c) => c.method === "GET" && c.url.endsWith("/extensions/crm/overrides")),
     ).toBe(true);
-    const user = userEvent.setup();
-    const field = (await screen.findByLabelText("baseUrl")) as HTMLInputElement;
-    await user.clear(field);
-    await user.type(field, "https://org.example");
-    await user.click(screen.getByRole("tab", { name: en.plugins.detail.tabs.overview }));
-    const dialog = await screen.findByRole("dialog", { name: en.leaveGuard.title });
-    await user.click(within(dialog).getByRole("button", { name: en.leaveGuard.keep }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect((screen.getByLabelText("baseUrl") as HTMLInputElement).value).toBe(
-      "https://org.example",
-    );
-    await user.click(screen.getByRole("tab", { name: en.plugins.detail.tabs.overview }));
-    await user.click(
-      within(await screen.findByRole("dialog")).getByRole("button", {
-        name: en.leaveGuard.discard,
-      }),
-    );
-    expect(await bundleSwitch("en", "crm")).toBeTruthy();
-  });
-
-  it("the switch and its confirmation name the extension by its plugin's display name, the id only in the facts", async () => {
-    stubApi({
-      [`GET ${ORG}/catalog/${ID}`]: () =>
-        item({ displayName: { en: "CRM Suite", zh: "CRM 套件" } }),
-      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
-    });
-    await renderDetail({}, "extension");
-    const toggle = await screen.findByRole("switch", {
-      name: fill(en.plugins.extensionTab.status.switchLabel, { name: "CRM Suite" }),
-    });
-    const facts = screen.getByRole("region", { name: en.plugins.extensionTab.details.title });
-    expect(within(facts).getByText("crm", { exact: true })).toBeTruthy();
-    await userEvent.setup().click(toggle);
-    expect(
-      await screen.findByRole("dialog", {
-        name: fill(en.extensions.switchOff.title, { name: "CRM Suite" }),
-      }),
-    ).toBeTruthy();
+    expect(await screen.findByLabelText("baseUrl")).toBeTruthy();
   });
 
   it("a deployment extension's switch uses its display name", async () => {
@@ -1394,10 +1392,10 @@ describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
     ).toBeTruthy();
   });
 
-  it("an extension several plugins ship has no tab here: the facts link to its own page", async () => {
+  it("an extension several plugins ship: the plugin page's facts link to its page", async () => {
     stubApi({
       [`GET ${ORG}/catalog/${ID}`]: () => item(),
-      // the kernel's sources: this plugin is one of two, so neither owns the tab
+      // the kernel's sources: this plugin is one of two
       [`GET ${ORG}/extensions`]: () =>
         json(200, {
           extensions: [
@@ -1405,20 +1403,22 @@ describe("/plugins/[itemId]?tab=extension: the extension's own switch", () => {
           ],
         }),
     });
-    await renderDetail({}, "extension");
+    await renderDetail({});
     const link = await screen.findByRole("link", { name: en.plugins.details.sharedExtension });
     expect(link.getAttribute("href")).toBe("/plugins/extensions/crm");
     expect(screen.queryByRole("tab")).toBeNull();
   });
 
-  it("the one source plugin owns the tab and shows no link to a separate page", async () => {
+  it("the one source plugin links to its extension page from the facts; no extension tab", async () => {
     stubApi({
       [`GET ${ORG}/catalog/${ID}`]: () => item(),
       [`GET ${ORG}/extensions`]: () =>
         json(200, { extensions: [{ ...EXT, canonicalItemId: ID, sourceItemIds: [ID] }] }),
     });
-    await renderDetail({}, "overview");
-    expect(await screen.findByRole("tab", { name: en.plugins.detail.tabs.extension })).toBeTruthy();
+    await renderDetail({});
+    const link = await screen.findByRole("link", { name: en.extensionPage.open });
+    expect(link.getAttribute("href")).toBe("/plugins/extensions/crm");
+    expect(screen.queryByRole("tab")).toBeNull();
     expect(screen.queryByRole("link", { name: en.plugins.details.sharedExtension })).toBeNull();
   });
 });
@@ -2724,9 +2724,9 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
     // the extension: what it provides and, since it needs config, the note
     expect(screen.getByText("tools@1")).toBeTruthy();
     expect(screen.getByText(r.configAfterEnable)).toBeTruthy();
-    // the next step names the plugin's Extension tab (the Extensions page is retired)
-    expect(en.catalog.admin.review.configAfterEnable).toContain("Extension tab");
-    expect(zh.catalog.admin.review.configAfterEnable).toContain("「扩展」标签页");
+    // the next step names the extension page (the plugin page has no extension tab)
+    expect(en.catalog.admin.review.configAfterEnable).toContain("extension page");
+    expect(zh.catalog.admin.review.configAfterEnable).toContain("扩展页");
     // the dependencies are installed with it
     expect(screen.getByText(c.dependenciesWith)).toBeTruthy();
     expect(screen.getByText("crm-core")).toBeTruthy();
@@ -2975,8 +2975,8 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
     });
     await renderInstall();
     await userEvent.setup().click(await screen.findByRole("button", { name: t.submit }));
-    // its plugin's Extension tab, where the org configuration is
-    await waitFor(() => expect(router.push).toHaveBeenCalledWith(`/plugins/${ID}?tab=extension`));
+    // its extension's page, where the org configuration is
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith("/plugins/extensions/crm"));
   });
 });
 
@@ -4229,7 +4229,7 @@ describe("/admin/plugins and marketplace entries", () => {
         ).toBeTruthy();
         if (locale === "zh") {
           expect(fill(d.deleteExtensionEnabled, { name: label })).toBe(
-            "请先在扩展标签页停用「Docker 沙箱」，再删除插件。",
+            "请先在扩展页停用「Docker 沙箱」，再删除插件。",
           );
         }
         const link = within(dialog).getByRole("link", { name: d.deleteConfirm.openExtension });
@@ -4241,7 +4241,7 @@ describe("/admin/plugins and marketplace entries", () => {
       },
     );
 
-    it("the plugin's own extension: the link closes the dialog and opens this page's Extension tab", async () => {
+    it("the plugin's own extension: the link closes the dialog and goes to the extension page", async () => {
       params.current = { itemId: ID };
       const d = en.catalog.admin.detail;
       const own = { ...extension("enabled"), canonicalItemId: ID, sourceItemIds: [ID] };
@@ -4256,13 +4256,9 @@ describe("/admin/plugins and marketplace entries", () => {
       await renderRouteWithCache(adminItemPath(), lastStubRoutes(), { locale: "en" });
       const { user, dialog } = await openDelete("en");
       const link = within(dialog).getByRole("link", { name: d.deleteConfirm.openExtension });
-      expect(link.getAttribute("href")).toBe(`/admin/plugins/${ID}?tab=extension`);
+      expect(link.getAttribute("href")).toBe("/admin/plugins/extensions/sandbox-docker");
       await user.click(link);
       await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      expect(
-        screen.getByRole("tab", { name: d.tabs.extension }).getAttribute("aria-selected"),
-      ).toBe("true");
-      expect(router.push).not.toHaveBeenCalled();
     });
 
     it("disabled here but enabled meanwhile: the 409 shows the named message in the dialog", async () => {
@@ -6190,15 +6186,15 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     });
     await renderRouteWithCache(adminItemPath(), lastStubRoutes());
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: new RegExp(P.detail.tabs.orgs) }));
-    const table = await screen.findByRole("table", { name: P.detail.tabs.orgs });
+    await user.click(await screen.findByRole("tab", { name: new RegExp(P.detail.tabs.scope) }));
+    const table = await screen.findByRole("table", { name: P.detail.tabs.scope });
     expect(await within(table).findByText("Beta")).toBeTruthy();
     expect(calls.map((c) => c.url)).toContain("/api/v1/admin/orgs?page=2&size=20");
     // the address's own names stay; Previous goes back to page 1 under them
     await user.click(screen.getByRole("button", { name: /previous/i }));
     expect(await within(table).findByText("Acme")).toBeTruthy();
     // page 1 leaves the address; the open tab stays in it
-    expect(window.location.search).toBe("?tab=orgs");
+    expect(window.location.search).toBe("?tab=scope");
     window.history.replaceState(null, "", "/");
   });
 
@@ -6222,7 +6218,7 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     expect(
       await screen.findByRole("tab", { name: new RegExp(P.detail.tabs.components) }),
     ).toBeTruthy();
-    expect(screen.getByRole("tab", { name: new RegExp(P.detail.tabs.orgs) })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: new RegExp(P.detail.tabs.scope) })).toBeTruthy();
     expect(screen.getByRole("tab", { name: new RegExp(P.detail.tabs.versions) })).toBeTruthy();
     const skills = screen.getByRole("list", { name: en.catalog.components.skills });
     expect(within(skills).getByText("web-research")).toBeTruthy();
@@ -6640,16 +6636,13 @@ describe("/plugins: rows without a configure action, market source filter", () =
     });
     await renderPlugins({ locale: "en" });
     const table = await screen.findByRole("table", { name: p.title });
-    for (const [name, id] of [
-      ["cfg-on", "i"],
-      ["needs", "g"],
-    ] as const) {
+    for (const name of ["cfg-on", "needs"] as const) {
       const row = tableRow(table, name);
       expect(within(row).queryAllByRole("button")).toEqual([]);
-      // the one link is the status: needs configuration, on the plugin's Extension tab
+      // the one link is the status: needs configuration, on the extension's page
       const links = within(row).getAllByRole("link");
       expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
-        [p.status.needsConfig, `/plugins/${id}?tab=extension`],
+        [p.status.needsConfig, `/plugins/extensions/${name}`],
       ]);
     }
     // their extensions belong to these plugins: no Deployment extensions section

@@ -54,6 +54,7 @@ import { retryOnMountOf } from "../../lib/query/client";
 import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
 import { deploymentGuidesQuery } from "../../lib/query/setup";
+import type { RenderedSetupGuide } from "../../lib/setup-guides";
 import { useErrorMessage } from "../../lib/use-error-message";
 import { AdminClientCode } from "../AdminClientCode";
 import { AdminExtensionPermissions, useAdminExtensionLive } from "../AdminExtensionPanels";
@@ -120,9 +121,10 @@ const PENDING_STATUS: Partial<
  * - **权限确认**, while an approval waits: the review and its approval.
  * - **One section per provided capability** in the manifest's order (`ExtensionCapabilitySection`):
  *   its kernel-owned state, its own deployment fields with their own save (decision 1), where it
- *   is used; then **共用设置** (fields several capabilities read). A package whose fields carry no
- *   hint draws them in one 配置 section. Unsaved edits of any section report through `onDirty`.
- * - The platform setup guides (their capability is not in the guides the kernel renders yet).
+ *   is used, with the setup guides that name the capability after its fields (#1509); then
+ *   **配置** (every other field: hinted to several capabilities, to none, or to one the extension
+ *   does not provide). Unsaved edits of any section report through `onDirty`.
+ * - **接入指南**: the platform setup guides that name no provided capability.
  * - **扩展详情**: capabilities, permissions (approved when, folded review), source, the extension
  *   id, the package digest, the database login (split database mode) and the desired state when
  *   it differs; then the interfaces the platform
@@ -190,7 +192,20 @@ export function PlatformExtensionTab({
     () => (config?.configurable && config.fields.length > 0 ? deploymentForm(config).schema : null),
     [config],
   );
-  const groups = useMemo(() => capabilitySections(schema, p.provides), [schema, p.provides]);
+  // The platform setup guides: each one naming a provided capability sits in its section
+  const locale = labelLocale(useLocale());
+  const guides = useQuery(deploymentGuidesQuery(p.name, locale)).data;
+  const guidePoints = useMemo(
+    () =>
+      (guides ?? []).flatMap((g) =>
+        g.capability != null && p.provides.includes(g.capability) ? [g.capability] : [],
+      ),
+    [guides, p.provides],
+  );
+  const groups = useMemo(
+    () => capabilitySections(schema, p.provides, guidePoints),
+    [schema, p.provides, guidePoints],
+  );
   const dirtyOf = useDirtySections(onDirty);
   // `…#capability-identity-source` (the 登录 Sheet's link): the section comes into view once (english-comments-ok: zh UI label)
   // the sections are drawn
@@ -266,6 +281,7 @@ export function PlatformExtensionTab({
           drainSeconds={drainSeconds}
           orgId={orgId}
           orgsHref={orgsHref}
+          guides={(guides ?? []).filter((x) => x.capability === g.id)}
           onDirty={dirtyOf}
         />,
         // no 组织 tab (a deployment extension's page): every org's sync right after 通讯录 (english-comments-ok: zh UI label)
@@ -273,7 +289,12 @@ export function PlatformExtensionTab({
           ? [<DirectoryOrgsSection key={`${g.id}-orgs`} plugin={p.name} label={label} />]
           : []),
       ])}
-      <DeploymentGuides name={p.name} />
+      <DeploymentGuides
+        name={p.name}
+        guides={(guides ?? []).filter(
+          (g) => g.capability == null || !p.provides.includes(g.capability),
+        )}
+      />
       <ExtensionDetailsFacts
         capabilities={capabilities}
         name={p.name}
@@ -782,15 +803,13 @@ function UiDropped({ dropped }: { dropped: AdminExtension["uiDropped"] | undefin
 }
 
 /**
- * The platform's setup guides (place `extension-deployment`): each guide the extension ships for
- * its deployment config, with live check rows run against the saved config. Drawn only when there
- * are some.
+ * 接入指南: the platform's setup guides (place `extension-deployment`) that name no capability the
+ * extension provides, each with live check rows run against the saved config. Drawn only when
+ * there are some.
+ * english-comments-ok: quotes the zh UI label.
  */
-function DeploymentGuides({ name }: { name: string }) {
+function DeploymentGuides({ name, guides }: { name: string; guides: RenderedSetupGuide[] }) {
   const t = useTranslations("setupGuide");
-  const locale = labelLocale(useLocale());
-  const read = useQuery(deploymentGuidesQuery(name, locale));
-  const guides = read.data ?? [];
   if (guides.length === 0) return null;
   return (
     <>

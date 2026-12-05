@@ -10,7 +10,7 @@ import type { JsonSchema } from "../../lib/json-schema";
 /**
  * Slack as the multi-capability extension pages spec draws it (§1): a channel, a login and a
  * directory in one extension. Its deployment fields carry `x-ui.capability` hints: the login's
- * three fields, the directory object, and the API base URL that both read (共用设置). The catalog
+ * three fields, the directory object, and the API base URL that both read (配置). The catalog
  * pages `pages/platform-slack-extension`, `pages/platform-slack-login-sheet` and
  * `pages/org-slack-extension` draw from these.
  * english-comments-ok: quotes the zh UI labels the spec names.

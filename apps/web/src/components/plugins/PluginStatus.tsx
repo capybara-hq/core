@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl";
 import type { AdminExtension } from "../../lib/admin-extensions";
 import type { CatalogItem, OrgCatalogItem } from "../../lib/catalog";
 import type { OrgExtension } from "../../lib/extensions";
-import { canonicalItemOf, EXTENSION_TAB } from "../../lib/plugin-surface";
+import { adminExtensionHref, canonicalItemOf, extensionHref } from "../../lib/plugin-surface";
 import { usePluginState } from "../PluginSwitch";
 import { pluginState } from "../PluginsHead";
 
@@ -18,7 +18,7 @@ import { pluginState } from "../PluginsHead";
 export interface PluginStatus {
   label: string;
   tone: "ok" | "warn" | "fail" | "muted";
-  /** Where the next step is (the detail, or its Extension tab). */
+  /** Where the next step is (the plugin page, or its extension's page). */
   href?: string;
   /** Built in: a disabled switch is drawn beside the label. */
   locked?: boolean;
@@ -37,7 +37,7 @@ export function usePluginStatus(): (
     // Only the plugin's own extension (its one canonical source) speaks for the plugin
     const ext =
       extension !== undefined && canonicalItemOf(extension) === item.id ? extension : undefined;
-    const tab = ext === undefined ? detail : `${detail}?tab=${EXTENSION_TAB}`;
+    const tab = ext === undefined ? detail : extensionHref(ext);
     const needsConfig =
       ext?.needsConfig === true || (item.state === "needs_config" && item.installed !== null);
     if (item.setup === "install_failed")
@@ -75,7 +75,7 @@ const ATTENTION = new Set([
 /**
  * A plugin's status on the super admin's Plugins list: what needs the super admin first (permissions
  * to confirm, its extension waiting for approval or configuration, failed, missing a dependency or
- * in conflict), each linking to where it is fixed (the Pending tab, the Extension tab), then its
+ * in conflict), each linking to where it is fixed (the Pending tab, the extension page), then its
  * extension turned off on the deployment, built in and locked, off, an update available, or running.
  */
 export function usePlatformPluginStatus(): (
@@ -88,7 +88,7 @@ export function usePlatformPluginStatus(): (
   return (item, extension) => {
     const detail = `/admin/plugins/${encodeURIComponent(item.id)}`;
     const ext = extension?.canonicalItemId === item.id ? extension : undefined;
-    const tab = `${detail}?tab=${EXTENSION_TAB}`;
+    const tab = ext === undefined ? detail : adminExtensionHref(ext);
     if (item.pending)
       return { label: t("state.pending"), tone: "warn", href: "/admin/plugins/pending", rank: 0 };
     if (ext !== undefined && ATTENTION.has(ext.status))

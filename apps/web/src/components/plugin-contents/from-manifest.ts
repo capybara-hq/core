@@ -46,6 +46,8 @@ export interface ManifestSlots {
   extensionLines: (client: { files: number } | null, uiComponents: string[]) => ReactNode;
   /** A dependency: found in the catalog (its versions) or not. */
   dependency: (found: CatalogItem | undefined, catalogRead: boolean) => ReactNode;
+  /** The extension's state and the link to its page, by the extension's name. */
+  extension?: (name: string) => ReactNode;
 }
 
 /** The version the platform runs (its manifest is what the contents list). */
@@ -123,6 +125,7 @@ export function fromManifest(
               uiComponents,
             ),
           }),
+          ...(slots.extension !== undefined && { end: slots.extension(ext.name) }),
         };
   const skills: SkillRow[] = (m?.skills ?? []).map((s) => {
     const name = skillNameOf(s.path);

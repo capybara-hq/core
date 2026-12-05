@@ -8,6 +8,7 @@ import {
   ItemList,
   ItemListItem,
   KeyValue,
+  LinkButton,
   Stack,
   Subsection,
   Text,
@@ -163,7 +164,7 @@ export function ExtensionBlock({
   // A subsection, not a card (spec §6.32): the contents sit on pages and in Dialogs, and the
   // permission rows already group with hairlines.
   return (
-    <Subsection title={extension.name} {...rowEnd(extension.mark, undefined)}>
+    <Subsection title={extension.name} {...rowEnd(extension.mark, extension.end)}>
       <Stack gap={8}>
         {extension.keptVersion !== undefined && (
           <Text>{t("action.keep", { version: versionLabel(extension.keptVersion) })}</Text>
@@ -187,6 +188,35 @@ export function ExtensionBlock({
         {extension.trailing}
       </Stack>
     </Subsection>
+  );
+}
+
+/**
+ * The extension slot of a package's contents (plugin package and extension spec §1): the
+ * extension's state words (运行中, 已停用, `2 / 3 副本正常`; the surface words them) and 打开扩展页,
+ * the link to the extension page. english-comments-ok: quotes the zh UI labels the spec names.
+ */
+export function ExtensionRowLink({
+  state,
+  tone,
+  href,
+}: {
+  state?: string;
+  tone?: "ok" | "warn" | "fail" | "muted";
+  href: string;
+}) {
+  const t = useTranslations("extensionPage");
+  return (
+    <Stack direction="row" gap={12} align="center">
+      {state !== undefined && (
+        <Text variant="small" tone={tone ?? "muted"}>
+          {state}
+        </Text>
+      )}
+      <LinkButton density="dense" href={href}>
+        {t("open")}
+      </LinkButton>
+    </Stack>
   );
 }
 

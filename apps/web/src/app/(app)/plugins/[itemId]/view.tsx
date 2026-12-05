@@ -20,19 +20,17 @@ import {
 } from "@capybara-hq/design";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ComponentSection, useOwnerLabel } from "../../../../components/CatalogParts";
 import { ComponentSwitchList, useComponentSwitch } from "../../../../components/ComponentSwitch";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { FormError } from "../../../../components/form-error";
-import { useLeaveGuard } from "../../../../components/LeaveGuard";
 import { NoAccess } from "../../../../components/NoAccess";
 import { OwnedItemDeleteDialog } from "../../../../components/OwnedItemDeleteDialog";
 import { PluginInstallsSection } from "../../../../components/PluginInstallCards";
 import { usePluginActions, usePluginState } from "../../../../components/PluginSwitch";
 import { fromOrgDetail } from "../../../../components/plugin-contents/from-org";
 import { PluginContents } from "../../../../components/plugin-contents/PluginContents";
-import { OrgExtensionTab } from "../../../../components/plugins/ExtensionTab";
 import { PluginStatusText, usePluginStatus } from "../../../../components/plugins/PluginStatus";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useRouter } from "../../../../i18n/navigation";
@@ -47,14 +45,8 @@ import {
 } from "../../../../lib/catalog";
 import { componentLabel } from "../../../../lib/components";
 import { personalConnectors } from "../../../../lib/connectors";
-import { extensionLabel, labelLocale } from "../../../../lib/extension-label";
 import type { OrgExtension } from "../../../../lib/extensions";
-import {
-  canonicalItemOf,
-  deploymentExtensionHref,
-  type PluginDetailTab,
-  parsePluginDetailTab,
-} from "../../../../lib/plugin-surface";
+import { canonicalItemOf, extensionHref, retiredTabTarget } from "../../../../lib/plugin-surface";
 import { orgCatalogItemQuery } from "../../../../lib/query/catalog";
 import { orgExtensionsQuery } from "../../../../lib/query/channels";
 import { retryOnMountOf } from "../../../../lib/query/client";
@@ -64,49 +56,44 @@ import { keys } from "../../../../lib/query/keys";
 import { useAppMutation } from "../../../../lib/query/mutation";
 import { usePageQuery } from "../../../../lib/query/page-query";
 import { useWorkspace } from "../../../../lib/query/workspace";
-import { useUrlTab } from "../../../../lib/url-tab";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 import NotFound from "../../not-found";
 
 /**
  * `/plugins/[itemId]`: a plugin of the org admin's Plugins surface (org usability spec, layout A:
  * the nameplate, then the tabs, one column, the switch and its configuration first, the facts
- * after). Overview: the plugin's own switch (turning it on goes through the review page when the plugin
+ * after). The plugin's own switch (turning it on goes through the review page when the plugin
  * brings an extension or connector templates; turning it off opens the uninstall preview; a builtin plugin's
  * switch is disabled with why; a plugin not offered to the org asks for access), the org's own
  * upload's Shareable switch, the setup state (a failed setup says so and the install below shows the
  * error and the clean-up), then the plugin's facts, this org's installs, connectors, components
- * and the latest version's contents. Extension (`?tab=extension`, only when the plugin is the
- * extension's one canonical plugin): {@link OrgExtensionTab}, the extension's own switch and the
- * org configuration; it never installs the plugin. An extension several plugins ship is managed
- * on its own page, which the facts link to. Members and guests get the no-access state. From the
- * query cache (the layout prefetched it on a first load); a missing item is the not-found state.
+ * and the latest version's contents. Its extension is configured on its own page, which the facts
+ * link to; an old `?tab=extension` link goes on there, its query and hash kept. Members and guests
+ * get the no-access state. From the query cache (the layout prefetched it on a first load); a
+ * missing item is the not-found state.
  */
-export default function PluginItemView({ itemId, tab }: { itemId: string; tab: PluginDetailTab }) {
+export default function PluginItemView({
+  itemId,
+  retiredTab = false,
+}: {
+  itemId: string;
+  /** The URL asked for the retired extension tab (`?tab=extension`): go on to the extension page. */
+  retiredTab?: boolean;
+}) {
   const ws = useWorkspace({ min: "admin", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return (
-    <CatalogItem
-      key={itemId}
-      orgId={ws.orgId}
-      itemId={itemId}
-      superAdmin={ws.me.account.isSuperAdmin}
-      initialTab={tab}
-    />
-  );
+  return <CatalogItem key={itemId} orgId={ws.orgId} itemId={itemId} retiredTab={retiredTab} />;
 }
 
 function CatalogItem({
   orgId,
   itemId,
-  superAdmin,
-  initialTab,
+  retiredTab,
 }: {
   orgId: string;
   itemId: string;
-  superAdmin: boolean;
-  initialTab: PluginDetailTab;
+  retiredTab: boolean;
 }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
@@ -130,26 +117,17 @@ function CatalogItem({
       />
     );
   }
-  return (
-    <CatalogItemDetail
-      orgId={orgId}
-      detail={read.data}
-      superAdmin={superAdmin}
-      initialTab={initialTab}
-    />
-  );
+  return <CatalogItemDetail orgId={orgId} detail={read.data} retiredTab={retiredTab} />;
 }
 
 function CatalogItemDetail({
   orgId,
   detail,
-  superAdmin,
-  initialTab,
+  retiredTab,
 }: {
   orgId: string;
   detail: OrgCatalogDetail;
-  superAdmin: boolean;
-  initialTab: PluginDetailTab;
+  retiredTab: boolean;
 }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
@@ -160,32 +138,26 @@ function CatalogItemDetail({
   const item = detail.item;
   const owned = ownedBy(item, orgId);
   const [deleting, setDeleting] = useState(false);
-  const [tab, setTab] = useUrlTab<PluginDetailTab>(initialTab, parsePluginDetailTab, "overview");
   const eq = orgExtensionsQuery(orgId);
   const extensions = useQuery({ ...eq, retryOnMount: retryOnMountOf(eq.queryKey) });
   const own =
     detail.extension === null
       ? undefined
       : extensions.data?.extensions.find((e) => e.plugin === detail.extension);
-  // The Extension tab belongs to the extension's one canonical plugin
+  // The plugin ships it as its one canonical source (else several plugins ship it)
   const canonical = own !== undefined && canonicalItemOf(own) === item.id;
-  const active: PluginDetailTab = canonical ? tab : "overview";
-  // The switch, its confirmation and the head speak of the extension by a human name: its own
-  // display name, else its plugin's (the raw id stays in the details' Extension fact)
-  const named =
-    own === undefined || own.displayName != null || item.displayName === null
-      ? own
-      : { ...own, displayName: item.displayName };
   const name = displayNameOf(item, locale);
-  const href = `/plugins/${encodeURIComponent(item.id)}`;
-  // Unsaved org configuration on the Extension tab: a tab switch or a link out asks first
-  const guard = useLeaveGuard();
-  // `?tab=extension` while the extensions are on the way: the tab's shape, never Overview first
+  // An old `?tab=extension` link goes on to the extension page, its query and hash kept; the
+  // overview waits for the extensions instead of painting first
+  const forward = retiredTab ? own : undefined;
   const waiting =
-    tab === "extension" &&
-    detail.extension !== null &&
-    extensions.data === undefined &&
-    !extensions.isError;
+    retiredTab && detail.extension !== null && extensions.data === undefined && !extensions.isError;
+  useEffect(() => {
+    if (forward === undefined) return;
+    router.replace(
+      retiredTabTarget(extensionHref(forward), window.location.search, window.location.hash),
+    );
+  }, [forward, router]);
   return (
     <DetailPage
       header={{
@@ -214,44 +186,19 @@ function CatalogItemDetail({
             }
           : {}),
       }}
-      {...(canonical
-        ? {
-            tabs: {
-              label: t("detail.tabsLabel"),
-              items: [
-                { id: "overview", label: t("detail.tabs.overview") },
-                { id: "extension", label: t("detail.tabs.extension") },
-              ],
-              value: active,
-              onChange: (x: string) => guard.attempt(() => setTab(parsePluginDetailTab(x))),
-            },
-          }
-        : {})}
-      {...(waiting
+      {...(waiting || forward !== undefined
         ? {
             loading: {
               content: [
                 { kind: "card" as const, card: { field: { control: "switch" as const } } },
-                { kind: "key-value" as const, rows: 5 },
+                { kind: "key-value" as const, rows: 3 },
+                { kind: "list" as const },
               ],
             },
           }
         : {})}
     >
-      {active === "extension" && named !== undefined ? (
-        <OrgExtensionTab
-          orgId={orgId}
-          extension={named}
-          label={extensionLabel(
-            { name: named.plugin, displayName: named.displayName },
-            labelLocale(locale),
-          )}
-          superAdmin={superAdmin}
-          setupFailed={item.setup === "install_failed"}
-          overviewHref={href}
-          onDirty={guard.setDirty}
-        />
-      ) : (
+      {!waiting && forward === undefined && (
         <Overview
           orgId={orgId}
           detail={detail}
@@ -263,7 +210,6 @@ function CatalogItemDetail({
           }
         />
       )}
-      {guard.dialog}
       {deleting && (
         <OwnedItemDeleteDialog
           orgId={orgId}
@@ -289,13 +235,14 @@ function Overview({
 }: {
   orgId: string;
   detail: OrgCatalogDetail;
-  /** Its own extension (the Extension tab's), when it is the extension's canonical plugin. */
+  /** Its own extension, when it is the extension's canonical plugin. */
   own: OrgExtension | undefined;
   /** Its extension when several plugins ship it (kernel `sourceItemIds`): managed on its own page. */
   shared: OrgExtension | undefined;
 }) {
   const t = useTranslations("catalog.org");
   const tp = useTranslations("plugins");
+  const tx = useTranslations("extensionPage");
   const locale = useLocale();
   const statusOf = usePluginStatus();
   const ownerLabel = useOwnerLabel(orgId);
@@ -324,13 +271,14 @@ function Overview({
               ...(item.setup !== undefined
                 ? [{ k: t("detail.fields.setup"), v: t(`detail.setup.${item.setup}`) }]
                 : []),
-              ...(shared !== undefined
+              // its extension is configured on its own page (one several plugins ship, too)
+              ...(own !== undefined || shared !== undefined
                 ? [
                     {
                       k: tp("details.extension"),
                       v: (
-                        <TextLink href={deploymentExtensionHref(shared.plugin)}>
-                          {tp("details.sharedExtension")}
+                        <TextLink href={extensionHref((own ?? shared) as OrgExtension)}>
+                          {own !== undefined ? tx("open") : tp("details.sharedExtension")}
                         </TextLink>
                       ),
                     },

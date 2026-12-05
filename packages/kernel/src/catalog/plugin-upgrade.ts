@@ -253,6 +253,8 @@ export interface PlatformUpdatePreview {
 /** `PUT /api/v1/admin/catalog/items/:id/update`. */
 export interface PlatformUpdateResult {
   itemId: string;
+  /** The plugin's name, which its extension (when it ships one) has too. */
+  name: string;
   version: string;
   components: PlatformUpdateComponent[];
   extension: PlatformUpdatePreview["extension"];
@@ -926,6 +928,7 @@ export class PlatformPluginUpdater {
       granted = grant !== undefined;
       result = {
         itemId,
+        name: diff.name,
         version: diff.to.version,
         components: diff.components,
         extension: extensionView(diff.extension),

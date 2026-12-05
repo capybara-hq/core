@@ -123,7 +123,7 @@ describe("directory sync per org on the plugin's 组织 tab (spec §1, decision 
     window.history.replaceState(null, "", `${PATH}?tab=orgs`);
     resetNavigation(`${PATH}?tab=orgs`);
     await renderRouteWithCache(`${PATH}?tab=orgs`, lastStubRoutes(), { locale: "en" });
-    const table = await screen.findByRole("table", { name: en.catalog.admin.detail.tabs.orgs });
+    const table = await screen.findByRole("table", { name: en.catalog.admin.detail.tabs.scope });
     const headers = within(table)
       .getAllByRole("columnheader")
       .map((h) => h.textContent);
@@ -163,7 +163,7 @@ describe("directory sync per org on the plugin's 组织 tab (spec §1, decision 
     window.history.replaceState(null, "", `${PATH}?tab=orgs`);
     resetNavigation(`${PATH}?tab=orgs`);
     await renderRouteWithCache(`${PATH}?tab=orgs`, lastStubRoutes(), { locale: "en" });
-    const table = await screen.findByRole("table", { name: en.catalog.admin.detail.tabs.orgs });
+    const table = await screen.findByRole("table", { name: en.catalog.admin.detail.tabs.scope });
     return (name: string) =>
       within(table).getByText(name, { exact: true }).closest("tr") as HTMLElement;
   }

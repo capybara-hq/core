@@ -935,27 +935,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(template("StatusPage")?.getAttribute("data-kind")).toBe("404");
   });
 
-  it("/admin/plugins/extensions/[name]: the forward keeps the incoming query and hash", async () => {
-    const routes = {
-      ...ROUTES,
-      "GET /api/v1/admin/extensions": () =>
-        json(200, { extensions: [ext({ canonicalItemId: ITEM_ID })], drainSeconds: 45 }),
-    };
-    stubApi(routes);
-    window.history.replaceState(null, "", "/admin/plugins/extensions/demo?tab=config&from=inbox#x");
-    try {
-      await renderRouteWithCache("/admin/plugins/extensions/demo", routes);
-      await vi.waitFor(() =>
-        expect(router.replace).toHaveBeenCalledWith(
-          `/admin/plugins/${ITEM_ID}?tab=extension&from=inbox#x`,
-        ),
-      );
-    } finally {
-      window.history.replaceState(null, "", "/");
-    }
-  });
-
-  it("/admin/plugins/extensions/[name]: an extension with a canonical plugin goes on to its Extension tab", async () => {
+  it("/admin/plugins/extensions/[name]: an extension with a canonical plugin draws its own page, no forward", async () => {
     const routes = {
       ...ROUTES,
       "GET /api/v1/admin/extensions": () =>
@@ -963,9 +943,8 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     };
     stubApi(routes);
     await renderRouteWithCache("/admin/plugins/extensions/demo", routes);
-    await vi.waitFor(() =>
-      expect(router.replace).toHaveBeenCalledWith(`/admin/plugins/${ITEM_ID}?tab=extension`),
-    );
+    expect(template("DetailPage")).not.toBeNull();
+    expect(router.replace).not.toHaveBeenCalled();
   });
 
   it("enabling an extension writes it into the cached list and invalidates the org's readiness", async () => {
