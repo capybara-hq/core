@@ -366,9 +366,23 @@ When the enforcing release ships (plan row 1.5a), add:
   non-isolated host needs a grant covering `host.no-isolation` for each in-process revision.
   A configured but failing supervisor fails closed. Drain to isolation and retire the host
   exception once the supervisor can serve the revision.
-- Fence old binaries before enforcing revision grants and making legacy snapshots unusable.
-  Use a rehearsed grant-aware rollback image with exact revision grants. Check required
-  providers and fail-closed policy on every serving role. Keep performance benchmarks advisory.
+- **Stop-the-world upgrade, this release only.** It drops the legacy approval relation, which
+  replicas of the previous image still read: stop every replica, run `capybara migrate` (Compose:
+  `init`), then start the new image. Every other release keeps multi-replica, no-restart upgrades.
+  Rollback means restoring the pre-upgrade database backup; there is no grant-aware rollback image.
+- Check required providers and fail-closed policy on every serving role. Keep performance
+  benchmarks advisory.
+- **Prod runbook (maintainer, in a scheduled downtime window):**
+  1. Take a database backup. Stop the api, worker and gateway replicas.
+  2. Deploy the new image and run `init` (`capybara migrate`, `capybara bootstrap`).
+  3. `capybara bootstrap review`, then `capybara bootstrap approve --review-hash <hash>` with the
+     hash it prints. The published preseed hash does not apply to prod: it binds prod's earlier
+     grants, so the start gate refuses the required pins until this runs.
+  4. Start the serving roles. In the admin console, approve again each plugin that is not a
+     bootstrap plugin and is pending (the alias-declaring upgrades add a key; full access needs
+     its acknowledgement on the permission page).
+  5. Confirm the permission inventory shows nothing pending and the admin health overview shows
+     no undeclared private endpoint alias.
 - Refer operators on the first admission model to the separate
   [rc.166 changelog workstream](https://github.com/capybara-hq/core/issues/1372).
 
