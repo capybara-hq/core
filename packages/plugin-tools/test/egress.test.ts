@@ -939,6 +939,18 @@ describe("extension egress: what the own-code scan and routing must not miss", (
       "has no `handle` method",
     ],
     [
+      "an AWS requestHandler factory returning an object without handle",
+      'import { S3Client } from "@aws-sdk/client-s3";\nfunction handlerOver() { return { requestTimeout: 1 }; }',
+      `void new S3Client({ requestHandler: handlerOver(), ${S3_CREDENTIALS} });`,
+      "has no `handle` method",
+    ],
+    [
+      "an AWS requestHandler factory that returns something else",
+      'import { S3Client } from "@aws-sdk/client-s3";\nfunction handlerOver(h: object) { return h; }',
+      `void new S3Client({ requestHandler: handlerOver({}), ${S3_CREDENTIALS} });`,
+      "does not return an object literal",
+    ],
+    [
       "an AWS requestHandler that is a function",
       'import { S3Client } from "@aws-sdk/client-s3";',
       `void new S3Client({ requestHandler: () => ctx.net.fetch("u"), ${S3_CREDENTIALS} });`,
@@ -1053,6 +1065,18 @@ describe("extension egress: what the own-code scan and routing must not miss", (
       'import { AzureOpenAI } from "openai";',
       "",
       "void new AzureOpenAI({ fetch: ctx.net.fetch });",
+    ],
+    [
+      "an AWS handler built by a function returning { handle } (object-store-s3's form)",
+      'import { S3Client } from "@aws-sdk/client-s3";',
+      'function handlerOver(net: { fetch: typeof fetch }) { return { async handle() { return net.fetch("u"); }, updateHttpClientConfig() {} }; }',
+      `void new S3Client({ requestHandler: handlerOver(ctx.net), ${S3_CREDENTIALS} });`,
+    ],
+    [
+      "an AWS handler built by an arrow function returning { handle }",
+      'import { S3Client } from "@aws-sdk/client-s3";',
+      'const handlerOver = (net: { fetch: typeof fetch }) => ({ handle: async () => net.fetch("u") });',
+      `void new S3Client({ requestHandler: handlerOver(ctx.net), ${S3_CREDENTIALS} });`,
     ],
     [
       "an AWS handler instance with handle",
