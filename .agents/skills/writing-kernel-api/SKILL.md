@@ -40,6 +40,16 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
     `ctx.outbox.add`, `ctx.triggers.emit` and `ctx.inbox.post` take an idempotency key and
     accept that transaction. The kernel relay consumes the committed handoff using separate
     kernel transactions.
+  - Replica-local caches of authority (the isolated broker's grant cache, lane groups) are never
+    the source of truth: each replica reads the grant epoch (`extension_grant_epoch`,
+    `extensions/grant-epoch.ts`) from PostgreSQL every second and fails closed when the read is
+    stale, so a revocation reaches every replica within five seconds even when its notification is
+    missed. A revocation writes its state and audit in one transaction, bumps the epoch, then
+    fences locally after the commit and hints the other replicas.
+  - A per-replica fact other replicas read (supervisor readiness, shadow placements) is a row keyed
+    by the replica id, written after the replica's probe and convergence, refreshed with its
+    heartbeat, pruned when stale and removed on a clean stop (`extension_replica_isolation` beside
+    `extension_replica_status`). Never answer it from one replica's memory behind the load balancer.
 - **Platform tool:** add a route = a Platform operation built from the route's exported schemas, or
   an exclusion with a reason (never `later`); change a route's input = change the shared schema (the
   parity test fails on drift); remove a route = its operation and exclusion go with it. Operations
@@ -49,9 +59,13 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
   operation as a file reference (`platform-op-upload`), and an operation that sends the person to
   confirm, review or decide on the web returns a handoff link card or states `noHandoff`
   (`platform-op-handoff`); an operation that changes a person's own consent declares `personOnly`
-  (always the person's ask, refused unattended).
-  Platform and token writes may only narrow org tool policy, profile availability and project
-  reach. Widening requires the interactive web route and a handoff to its settings page.
+  (always the person's ask, refused unattended). Approving extension permissions (a revision grant,
+  full access included) is a `human security consent` exclusion with no operation, so it is never
+  done unattended; the review operation returns a handoff link card to the web confirm page, and
+  revocation (it only narrows) is an operation.
+  Platform and token writes may only narrow org tool policy, profile availability, project reach
+  and a plugin's scope (`plugin.scope_widening_not_allowed`). Widening requires the interactive web
+  route and a handoff to its settings page.
 
 ## Modules and providers
 

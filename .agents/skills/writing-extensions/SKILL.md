@@ -19,7 +19,13 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
 
 - **Extensions:** exact SHA-512 bootstrap pins and verified official marketplace revisions run
   in-process. Third-party code runs in the supervised Linux isolation tier with a dedicated database
-  login and private RPC. Approval is governance. Only the trusted tier can register policy hooks or
+  login and private RPC. An extension revision (plugin, version and archive sha512) is admitted by
+  its own revision grant: it runs isolated, or with full access in a realm (server, browser,
+  device) the grant names with its forcing keys and a reviewed reason; grants come only from a
+  person's review, the operator (CLI or the bootstrap approval) or development auto-approval. Until
+  the enforcing cutover (plan task 1.5a) grants are minted and decisions computed in shadow mode
+  while the legacy approval snapshot governs admission (see "Permission review, grants and
+  revocation" below). Only the trusted tier can register policy hooks or
   model providers. Failed isolation refuses activation. Lifecycle changes never restart. Migrations
   expand during replica overlap and contract in a later release after old readers and writers are
   fenced and queued work is drained or transferred. Split `ctx.db` pools authenticate directly as
@@ -93,10 +99,69 @@ Only truly read-only constants (such as regex tables or fixed lookup tables) are
   routes, client bundles, embeds or unsupported points. It uses a dedicated database identity and
   obtains outbound network access through `ctx.net`.
   [Extension isolation design](../../../docs/superpowers/specs/2026-12-03-extension-isolation-design.md)
-- **The permission manifest, allowlists and approval are governance, not a sandbox**: what the manifest really blocks is the resources the kernel holds (`ctx.secrets`, `ctx.storage`, tools, routes, extension point consumption, UI); the rest (network domains and so on) is only transparency and audit. Before approving, review the extension as code that can do anything (source, publisher, migration SQL).
+- **Isolation is the boundary; full access is a reviewed exception.** In the isolated tier the
+  sandbox enforces what the manifest declares. A revision that runs in process (or in the page, or
+  outside the device sandbox) has the realm's privileges: its full access is granted per realm with
+  the forcing keys that need it and a reason, and the review shows that org scope cannot confine
+  it. Before approving full access, review the extension as code that can do anything (source,
+  publisher, migration SQL).
 - Review only looks at the static manifest and migration SQL in the package and does not execute extension code; statements in a migration that write outside the extension's own schema, change permissions / roles, create functions / triggers or control transactions (`foreign_schema`), destructive statements (`destructive_migration`) and `DO` blocks (`dynamic_sql`) are listed as sensitive warnings (not rejected). **The digest of the warnings counts toward the permission snapshot** (permission key `migration.warnings:<digest>`, Ruling P4): a new version whose permissions are unchanged but whose migration warnings changed (such as a newly added `GRANT`) also needs re-approval.
 - **Do not run `pnpm pack-plugin` on untrusted source**: packing uses esbuild, resolving against the extension's `node_modules` and bundling dependencies, and then `import`s the bundled entry module to generate the static manifest, so the extension's module top-level code executes on your machine.
 - Unpacking on the kernel side always goes through `extractExtensionPackage` (`packages/kernel/src/extensions/package.ts`, with the same path / type / entry count / unpacked size limits as `readExtensionPackage`; validate with the latter first); do not write your own `tar -x` or use a third-party unpacker.
+
+## Permission review, grants and revocation (shadow mode until 1.5a)
+
+Spec: [extension permission model](../../../docs/superpowers/specs/2026-12-04-extension-permission-model-design.md).
+What ships today; the enforcing cutover (plan task 1.5a) is not current behaviour.
+
+- **Purposes.** Every declared key needs a bilingual purpose: inline `{ value, purpose }` (or
+  `purpose` on a flag) in the manifest, `.meta({ purpose })` on a config field, and
+  `{ dir, tables: [{ value, purpose }] }` for migration tables. A full-access-risk declaration
+  without one fails `capybara-plugin check` (`perm-full-access`); other missing purposes warn
+  (`perm-purpose-missing`) and the revision waits as **Republish with purposes** (no grant).
+- **Execution decision** (`extensions/execution-realm.ts`, the catalog's realm fit): a revision
+  runs isolated, or needs full access per realm, each with its forcing keys: a declaration without
+  an isolated contract, `execution.provider.unsupported:<point>` for a provided point,
+  `execution.config.unsupported` for a deployment config schema outside the isolated subset,
+  `host.no-isolation` on a host without the supervisor; client code needs browser full access and a
+  host service device full access. An unknown key makes the decision unconfirmable.
+- **The review** (`extensions/revision-review.ts`) binds a `review:v1:<sha256>` hash to the
+  revision, every permission and purpose row with its risk, the previous approval and the diff,
+  the org scope, the approver authority, the publisher evidence, the realms and the catalog and
+  contract versions. It binds only the host profile (isolation configured or not); the live
+  supervisor state is shown beside it. Re-consent is anything that is not a continuation of the
+  install's approved grant (a new or broadened key, a changed purpose in either language, a wider
+  scope, full access not covered, another or unverified publisher, a lower version); a continuation
+  carries the approved grant's authority and records `extension.full_access_continued`.
+  `pin_only` evidence gets the same review and never continues.
+- **Acknowledgement.** A review grant that confers full access needs one explicit acknowledgement
+  per realm bound to the review hash (`fullAccessAcknowledgement`). A wrong one is refused (409
+  `plugin.full_access_ack_invalid`); a missing one records no grant while the legacy approval
+  still completes (shadow mode).
+- **Where grants come from:** the catalog import and import-and-update confirms and `POST
+  /api/v1/admin/extension-permissions/:name/approve` (a super admin; the grant and the legacy
+  snapshot in one transaction), `capybara extensions approve <name> --review-hash <hash>
+  [--acknowledge-full-access <realms>]` (`operator_cli`), `capybara bootstrap approve` or a
+  `bootstrap.approvedReviews` preseed (operator), `extensionPermissions.autoApprove` (development
+  only; refused in official images and with `NODE_ENV=production`). An install's approved and
+  candidate revisions follow the deployment (`ExtensionAdminOps.install`; a downgrade is a rollback,
+  served only under its own grant).
+- **Revocation** (`POST …/:name/revoke`, `extensions.revoke-permissions`): keys (a realm's full
+  access is its `execution.full-access:<realm>` key) or the whole grant; a revoked or retired
+  revision comes back only through a new review. In shadow mode the revocation is written, audited
+  and bumps the grant epoch, and every lease computes and reports its decision within five seconds,
+  but nothing is refused or unloaded (`enforced: false`): disable the extension to stop it now.
+  `host.no-isolation` is retired from live grants once the supervisor stays ready.
+- **Reading the state:** `GET /api/v1/admin/extension-permissions` (shadow decisions: `granted`,
+  `partially_revoked`, `missing_grant`, `awaiting_acknowledgement`, `scope_exceeds_grant`,
+  `realm_uncovered`, `missing_purposes`, `unknown_digest`, `unreadable`; grants; per-replica shadow
+  placements), `GET …/:name/review`, `GET /api/v1/admin/extension-isolation` (per replica the first
+  failed supervisor check, the paused plugins, the private endpoint gaps; nothing probed when
+  isolation is not configured). Org admins see a read-only `fullAccessDisclosure` on the org
+  catalog item.
+- **Private endpoints:** an extension's `ctx.net.fetch` outside an org reaches a private
+  destination only through a `net.privateEndpoints` alias that lists the plugin; gaps show in the
+  admin health and the isolation status.
 
 ## Manifest (defineExtension)
 
