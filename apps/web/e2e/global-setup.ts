@@ -749,6 +749,13 @@ export default async function globalSetup(): Promise<Cleanup> {
     if ((await exited(bootstrap)) !== 0) {
       throw new Error(`capybara bootstrap failed:\n${await tail(logs.bootstrap)}`);
     }
+    // Exit 0 also covers "optional or builtin plugins could not be installed" (nothing recorded
+    // as done): the fixture kernel would then rerun the step against the fake catalog registry
+    // and fail with a misleading 404. Require the done line, so the real cause shows here.
+    const bootstrapLog = await readFile(logs.bootstrap, "utf8");
+    if (!/Bootstrap (done|already done)/.test(bootstrapLog)) {
+      throw new Error(`capybara bootstrap did not complete:\n${await tail(logs.bootstrap)}`);
+    }
 
     const { greeterPkg } = (await import(pluginPackagesModule)) as {
       greeterPkg: () => Promise<Uint8Array>;

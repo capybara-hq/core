@@ -9,6 +9,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { ClientBuilds } from "../client/client-builds.service.js";
 import type { KernelConfig } from "../config/schema.js";
+import { createExtensionNet } from "../ctx/net.js";
 import { ApiError } from "../errors.js";
 import { planApprovals, snapshotCovers } from "../extensions/approvals.js";
 import { loadBootstrapManifest } from "../extensions/bootstrap-extra.js";
@@ -43,8 +44,9 @@ export type CliObjectStore = { store: ObjectStore } | { store: undefined; reason
 
 /**
  * Sets up the deployment's object-store extension inside the CLI process. The CLI hosts no
- * extensions, so this runs only the provider's `setup` with a context that offers `config` and
- * `provide` (any other ctx access fails). It uses a provider only when replicas would load it:
+ * extensions, so this runs only the provider's `setup` with a context that offers `config`,
+ * `provide` and `net` (the kernel's guarded client, for the platform only; any other ctx access
+ * fails). It uses a provider only when replicas would load it:
  * - a config-declared one: its permissions are approved and its deployment config is valid;
  * - else an install record desired enabled (e.g. the bootstrap plugin object-store-s3) whose
  *   reviewed manifest provides `object-store@1` and whose name no config-declared extension takes:
@@ -102,6 +104,20 @@ export async function loadCliObjectStore(
         provide(point: string, impl: unknown) {
           if (point === OBJECT_STORE_EXTENSION_POINT) store = impl as ObjectStore;
         },
+        // The kernel's guarded client for the platform's own endpoint (object-store-s3 0.1.0-rc.15
+        // and later reach S3 through it): the same policy as a replica's ctx.net, a
+        // net.privateEndpoints alias granted to the plugin included. The CLI acts for no org.
+        net: createExtensionNet({
+          config: { get: () => cli.config },
+          allowances: {
+            policyFor: async () => {
+              throw new Error("the CLI makes no organization-bound ctx.net request");
+            },
+          },
+          log,
+          plugin: name,
+          signal: new AbortController().signal,
+        }),
       },
       {
         get(target, prop, receiver) {
@@ -115,7 +131,7 @@ export async function loadCliObjectStore(
       await manifest.setup(ctx as any);
     } catch (err) {
       log.warn("the CLI cannot set up the object store extension", { plugin: name, err });
-      reasons.push(`${name} needs more than ctx.config and ctx.provide`);
+      reasons.push(`${name} needs more than ctx.config, ctx.provide and ctx.net`);
       return undefined;
     }
     if (!store) reasons.push(`${name} provided no object store`);
