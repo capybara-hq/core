@@ -42,7 +42,7 @@ import {
 import type { IsolatedInvocationGrant } from "./authorization.js";
 import { type BrokerOptions, createIsolatedBroker } from "./broker.js";
 import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
-import { IsolatedDbCredential } from "./gate-credential.js";
+import { IsolatedDbCredential, refusalWarnings } from "./gate-credential.js";
 import {
   type Invocation,
   type IsolatedExtensionQuota,
@@ -187,8 +187,11 @@ interface RevisionOptions {
   signal: AbortSignal;
   quota: IsolatedExtensionQuota;
   cleanupFault: () => void;
-  /** A lane's gate refused an upstream login (the reason only, never the secret). */
-  onGateRefusal?: ((reason: GateRefusal) => void) | undefined;
+  /**
+   * A lane's gate refused an upstream login (the reason only, never the secret). Rate-limited per
+   * revision and reason; `suppressed` counts the refusals not reported since the last call.
+   */
+  onGateRefusal?: ((reason: GateRefusal, suppressed: number) => void) | undefined;
   onCrash?: ((retryAfterMs: number, cause: "exited" | "start_failed") => void) | undefined;
   onLanes?: ((lanes: IsolatedLanes) => void) | undefined;
   /** Metrics and usage counters of this revision. */
@@ -246,6 +249,8 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       : {
           deployment: isolatedDeploymentSchema(deployment),
         };
+  // one limiter per revision, shared by its lanes' gates
+  const gateRefusal = options.onGateRefusal && refusalWarnings(options.onGateRefusal);
   let lanes: IsolatedLanes | undefined;
   let gateCredential: IsolatedDbCredential | undefined;
   return {
@@ -273,7 +278,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         quota: options.quota,
         cleanupFault: options.cleanupFault,
         ...(options.onCrash && { onCrash: options.onCrash }),
-        ...(options.onGateRefusal && { onGateRefusal: options.onGateRefusal }),
+        ...(gateRefusal && { onGateRefusal: gateRefusal }),
         observer: options.observer,
         broker: createIsolatedBroker({
           ...options.broker,

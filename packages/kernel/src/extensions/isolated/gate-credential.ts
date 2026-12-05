@@ -4,13 +4,34 @@ import {
   type ExtensionDbPoolControl,
   recoverExtensionCredential,
 } from "../../db/extension-db-pool.js";
-import type { GateCredentialSource, GateSecret } from "./postgres-gate.js";
+import type { GateCredentialSource, GateRefusal, GateSecret } from "./postgres-gate.js";
 
 /** At most one recovery per revision credential in this window (plus up to {@link JITTER_MS}). */
 export const RECOVERY_WINDOW_MS = 30_000;
 const JITTER_MS = 5_000;
 /** The probes of one recovery share this deadline, whichever session started it. */
 const RECOVERY_DEADLINE_MS = 10_000;
+
+/**
+ * Rate-limits a revision's gate refusal warnings: at most one line per reason per
+ * {@link RECOVERY_WINDOW_MS}; the next line carries how many were suppressed since the last one.
+ */
+export function refusalWarnings(
+  warn: (reason: GateRefusal, suppressed: number) => void,
+  now: () => number = () => performance.now(),
+): (reason: GateRefusal) => void {
+  const windows = new Map<GateRefusal, { until: number; suppressed: number }>();
+  return (reason) => {
+    const at = now();
+    const window = windows.get(reason);
+    if (window && at < window.until) {
+      window.suppressed++;
+      return;
+    }
+    windows.set(reason, { until: at + RECOVERY_WINDOW_MS, suppressed: 0 });
+    warn(reason, window?.suppressed ?? 0);
+  };
+}
 
 function secretOf(login: string, connection: ExtensionDbConnection): GateSecret {
   const url = URL.canParse(connection.url) ? new URL(connection.url) : undefined;
@@ -37,6 +58,8 @@ export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPo
   private nextRecovery = Number.NEGATIVE_INFINITY;
   private untrack: (() => void) | undefined;
   private closed = false;
+  /** Aborts the probes of a running recovery when the revision is disposed. */
+  private readonly closing = new AbortController();
 
   constructor(
     readonly login: string,
@@ -69,6 +92,7 @@ export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPo
   close(): void {
     this.closed = true;
     this.secret = undefined;
+    this.closing.abort();
     this.untrack?.();
     this.untrack = undefined;
   }
@@ -93,7 +117,10 @@ export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPo
     const now = this.clock.now();
     if (now < this.nextRecovery) return Promise.resolve(undefined);
     this.nextRecovery = now + RECOVERY_WINDOW_MS + this.clock.jitter();
-    const signal = AbortSignal.timeout(RECOVERY_DEADLINE_MS);
+    const signal = AbortSignal.any([
+      AbortSignal.timeout(RECOVERY_DEADLINE_MS),
+      this.closing.signal,
+    ]);
     // the probed secret objects: the one that authenticated keeps its derived keys
     const probed = new Map<ExtensionDbConnection, GateSecret>();
     const recovering = recoverExtensionCredential(credentials, (candidate) => {

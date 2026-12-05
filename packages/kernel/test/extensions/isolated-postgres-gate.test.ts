@@ -8,6 +8,7 @@ import type { ExtensionDbConnection } from "../../src/db/extension-db.js";
 import {
   IsolatedDbCredential,
   RECOVERY_WINDOW_MS,
+  refusalWarnings,
 } from "../../src/extensions/isolated/gate-credential.js";
 import {
   GateTokenLimitError,
@@ -588,4 +589,42 @@ it("bounds live connections to the child lane", async () => {
   third.on("error", () => {});
   await once(third, "close");
   expect(activeUpstream.size).toBe(2);
+});
+
+it("warns once per reason per window and reports the suppressed count with the next line", () => {
+  let now = 0;
+  const lines: [string, number][] = [];
+  const warn = refusalWarnings(
+    (reason, suppressed) => lines.push([reason, suppressed]),
+    () => now,
+  );
+  for (let i = 0; i < 5; i++) warn("verifier_changed");
+  warn("iterations");
+  expect(lines).toEqual([
+    ["verifier_changed", 0],
+    ["iterations", 0],
+  ]);
+  now += RECOVERY_WINDOW_MS;
+  warn("verifier_changed");
+  expect(lines.at(-1)).toEqual(["verifier_changed", 4]);
+});
+
+it("aborts a running recovery's probes when the revision's credential closes", async () => {
+  let probeSignal: AbortSignal | undefined;
+  let started!: () => void;
+  const probing = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const recovery = credential.recover(credential.current(), (_secret, signal) => {
+    probeSignal = signal;
+    started();
+    return new Promise<boolean>((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    });
+  });
+  await probing;
+  expect(probeSignal?.aborted).toBe(false);
+  credential.close();
+  expect(probeSignal?.aborted).toBe(true);
+  await expect(recovery).rejects.toThrow("aborted");
 });

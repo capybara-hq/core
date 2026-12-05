@@ -2987,10 +2987,11 @@ export class ExtensionHost {
               )
               .catch(() => {});
           },
-          onGateRefusal: (reason) => {
+          onGateRefusal: (reason, suppressed) => {
             this.log.warn("Isolated PostgreSQL gate refused an upstream login", {
               plugin: name,
               reason,
+              suppressed,
             });
           },
           cleanupFault: () => {
