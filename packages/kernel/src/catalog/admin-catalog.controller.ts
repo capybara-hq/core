@@ -567,6 +567,9 @@ export class AdminCatalogController {
    * lock; a difference -> 409 `plugin.upgrade_stale`; another update running -> 409
    * `plugin.install_in_progress`). A failure undoes everything -> 502 `plugin.upgrade_failed`.
    * Audits `plugin.platform_updated`. The preview and update require an applied org version.
+   * With `fullAccessAcknowledgement` (the preview's `extension.review`: its `hash` and exactly its
+   * `acknowledge`) the update also approves the target revision in its transaction (result
+   * `grant`); a wrong one -> 409 `plugin.full_access_ack_invalid` before anything is written.
    */
   @Put("items/:id/update")
   update(

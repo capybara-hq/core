@@ -384,6 +384,74 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     expect(await installRow("rr-upd")).toMatchObject({ approved_version: "1.1.0" });
   });
 
+  it("takes the acknowledgement on the catalog item update: refused when wrong, granted in the update (#1512)", async () => {
+    // 1.1.0 deployed and granted; 1.0.0 imported afterwards stays catalog-only with no grant
+    await prepareAndGrant("rr-item", "1.1.0");
+    const older = await prepare(await tgz("rr-item", "1.0.0"));
+    const kept = await confirm(older.stagingId, { reviewHash: older.review.reviewHash });
+    expect(kept.statusCode, kept.body).toBe(201);
+    const itemId = (kept.json() as { item: { id: string } }).item.id;
+    const preview = await admin({
+      method: "POST",
+      url: `/api/v1/admin/catalog/items/${itemId}/update/preview`,
+      payload: { version: "1.0.0" },
+    });
+    expect(preview.statusCode, preview.body).toBe(200);
+    const p = preview.json() as {
+      diffHash: string;
+      extension: { to: string; review: { hash: string; acknowledge: string[]; consent: unknown } };
+    };
+    // a rollback needs its own grant: a review with server full access to acknowledge
+    expect(p.extension).toMatchObject({
+      to: "1.0.0",
+      review: { acknowledge: ["server"], consent: { kind: "review" } },
+    });
+    const update = (fullAccessAcknowledgement: Record<string, unknown>) =>
+      admin({
+        method: "PUT",
+        url: `/api/v1/admin/catalog/items/${itemId}/update`,
+        payload: { version: "1.0.0", diffHash: p.diffHash, fullAccessAcknowledgement },
+      });
+    for (const ack of [
+      { reviewHash: p.extension.review.hash, realms: [] },
+      { reviewHash: `review:v1:${"0".repeat(64)}`, realms: ["server"] },
+    ]) {
+      const refused = await update(ack);
+      expect(refused.statusCode, refused.body).toBe(409);
+      expect(refused.json()).toMatchObject({ error: { code: "plugin.full_access_ack_invalid" } });
+    }
+    // nothing written: still on 1.1.0, and 1.0.0 has no grant
+    expect(await installRow("rr-item")).toMatchObject({
+      version: "1.1.0",
+      approved_version: "1.1.0",
+    });
+    expect((await grantRows("rr-item")).map((g) => g.version)).toEqual(["1.1.0"]);
+    const done = await update({ reviewHash: p.extension.review.hash, realms: ["server"] });
+    expect(done.statusCode, done.body).toBe(200);
+    expect(done.json()).toMatchObject({ version: "1.0.0", grant: { status: "granted" } });
+    expect((await grantRows("rr-item")).map((g) => [g.version, g.source])).toEqual([
+      ["1.0.0", "review"],
+      ["1.1.0", "review"],
+    ]);
+    // as an approval on the confirm page: the installed revision now serves under its own grant
+    expect(await installRow("rr-item")).toMatchObject({ version: "1.0.0" });
+    const decision = (await k.app.get(ExtensionRevisionApprovals).decisions()).find(
+      (d) => d.revision.plugin === "rr-item",
+    );
+    expect(decision).toMatchObject({ status: "granted" });
+    // the grant and the platform update committed together
+    const actions = (
+      await db
+        .selectFrom("audit_events")
+        .select("action")
+        .where("target", "in", ["rr-item", itemId])
+        .where("action", "in", ["extension.revision_granted", "plugin.platform_updated"])
+        .execute()
+    ).map((a) => a.action);
+    expect(actions.filter((a) => a === "plugin.platform_updated")).toHaveLength(1);
+    expect(actions.filter((a) => a === "extension.revision_granted")).toHaveLength(2);
+  });
+
   it("refuses an acknowledgement for a plugin with no extension review", async () => {
     const { stagingId, review } = await (async () => {
       const res = await admin({
