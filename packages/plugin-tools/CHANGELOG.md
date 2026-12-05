@@ -1,5 +1,25 @@
 # @capybara-hq/plugin-tools
 
+## 0.1.0-rc.36
+
+### Minor Changes
+
+- 03fb824: Add the `capability` config UI hint: a top-level deployment field names the extension point (or
+  points) whose capability reads it, so the extension page can draw one section per capability.
+  `validateConfigUi` takes `{ provides }` and refuses a point the extension does not provide, and
+  `fieldExtensionPoints` maps each top-level field to its points. A `plugin.json` `extension-deployment`
+  setup guide may name the `capability` it sets up. `capybara-plugin pack` and `check` refuse a hint
+  or guide naming a point the extension does not provide; the kernel drops such hints at load.
+
+### Patch Changes
+
+- Updated dependencies [03fb824]
+- Updated dependencies [2d8badf]
+- Updated dependencies [409027d]
+- Updated dependencies [339fa5c]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.105
+  - @capybara-hq/kernel@0.1.0-rc.149
+
 ## 0.1.0-rc.35
 
 ### Patch Changes

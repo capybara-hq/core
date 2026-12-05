@@ -51,7 +51,7 @@ name: capybara
 x-images:
   # ${CAPYBARA_IMAGE_PREFIX-...}: unset means ghcr.io; an empty value selects local tags
   # (capybara-api:<version>, as built by compose.build.yaml).
-  api: &api-image ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-api:${CAPYBARA_VERSION:-0.1.0-rc.176}
+  api: &api-image ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-api:${CAPYBARA_VERSION:-0.1.0-rc.178}
 
 x-kernel-env: &kernel-env
   # The serving login (no ownership, no RLS bypass); passwords are hex: they go into URLs. No
@@ -90,6 +90,11 @@ x-kernel-env: &kernel-env
 
   # An unset value selects the bundled proxy. An explicitly empty value leaves the plugin unconfigured.
   CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__ENDPOINT: "${CAPYBARA_DEVICE_DOCKER_ENDPOINT-tcp://sandbox-proxy:2375}"
+  # device-docker defaults to gVisor (runsc), which a stock Docker daemon does not have registered,
+  # so the quickstart runs device containers with runc (every device shares the host kernel: fine
+  # for one organization or a trusted deployment). With gVisor installed and registered as `runsc`
+  # (docker info --format '{{json .Runtimes}}'), set CAPYBARA_DEVICE_DOCKER_RUNTIME=runsc in .env.
+  CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__RUNTIME: "${CAPYBARA_DEVICE_DOCKER_RUNTIME:-runc}"
 
   # The permission review of this release's bootstrap plugins, approved in advance: the batch hashes
   # a fresh deployment of these pins has without and with the isolation host settings (generated at release
@@ -98,7 +103,7 @@ x-kernel-env: &kernel-env
   # needs no approval step. A deployment whose plugins were approved at an earlier revision has
   # another hash: the start logs it with the command to approve it (docs/deploy/upgrade.md). Set
   # CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS='[]' in .env to approve the batch yourself instead.
-  CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS: '${CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS:-["bootstrap:v1:db537a5625574333076acc8a7f870c1fa48c023f7cf5d639eb8ae76f5f27aee6","bootstrap:v1:1135da12ba2baadd175ba5c6a77d067adb44419938d3f0eb63321a67e17609bd"]}'
+  CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS: '${CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS:-["bootstrap:v1:47a63aa6cc5ab5ee8340598a0c4236da20cb1dbbaec0680dbe0787cb09bafe51","bootstrap:v1:9c0859ce9c26146cb88f43798e778a2ba8b22935c0c0748edbedf98966c97dcc"]}'
 
 x-kernel: &kernel
   # An init process forwards signals to node and reaps zombies; the grace period outlasts the
@@ -414,7 +419,7 @@ services:
 
   worker:
     <<: *kernel
-    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-worker:${CAPYBARA_VERSION:-0.1.0-rc.176}
+    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-worker:${CAPYBARA_VERSION:-0.1.0-rc.178}
     environment:
       <<: *kernel-env
       # The worker creates, re-asserts, disables and purges extension logins; api and gateway
@@ -427,7 +432,7 @@ services:
 
   gateway:
     <<: *kernel
-    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-gateway:${CAPYBARA_VERSION:-0.1.0-rc.176}
+    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-gateway:${CAPYBARA_VERSION:-0.1.0-rc.178}
     environment:
       <<: *kernel-env
       # The gateway holds IM long connections and serves channel webhooks. Nothing proxies to it
@@ -459,7 +464,7 @@ services:
       - sandbox
 
   web:
-    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-web:${CAPYBARA_VERSION:-0.1.0-rc.176}
+    image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-web:${CAPYBARA_VERSION:-0.1.0-rc.178}
     init: true
     restart: unless-stopped
     depends_on:
@@ -526,7 +531,7 @@ services:
   # CAPYBARA_SANDBOX__IMAGE and the plugin's egressProxyImage.
   sandbox-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#ecc903f26ba0d949cc17a7f44dade2ca0316973f:plugins/device-docker/image
+    build: https://github.com/capybara-hq/plugins.git#77336d5fbababec22504916b18f15b385a6fccbb:plugins/device-docker/image
     image: capybara-sandbox:latest
     command: ["true"]
     restart: "no"
@@ -534,7 +539,7 @@ services:
 
   sandbox-egress-image:
     profiles: ["sandbox-build"]
-    build: https://github.com/capybara-hq/plugins.git#ecc903f26ba0d949cc17a7f44dade2ca0316973f:plugins/device-docker/egress-proxy
+    build: https://github.com/capybara-hq/plugins.git#77336d5fbababec22504916b18f15b385a6fccbb:plugins/device-docker/egress-proxy
     image: capybara-sandbox-egress:latest
     command: ["node", "-e", "0"]
     restart: "no"

@@ -85,36 +85,33 @@ settings. The maintainer's direction (2026-12-05):
 
 ### 3. The 个性化 page
 
-- **Template:** each of the four pages renders `SettingsPage`. The head title is 个性化, and each
-  page's description and primary action sit in the content column. The sub-nav has one group:
+- **Template:** each of the four pages renders `SettingsPage`. The sub-nav has one group:
   个性化 [技能, 连接器, 渠道, 插件]. Below 600 the template already turns it into the scrolling row
   of items. Skills | Connectors stop being head tabs: the sub-nav replaces them.
-- **Content: the existing cards, unchanged.** The sub-pages keep their card content as it is today
-  and only gain the shared sub-nav wrapper: `/skills` its `ObjectCard`s (owner chip, origin and
-  version meta, on / off state, the admin's switch actions) and the upload `Dialog`; `/connectors`
-  its `ObjectCard`s (auth and slug meta; active, needs configuration, connect your account,
-  connected); `/channels` its `ChannelCard`s. Each stays one `CardGrid` on the page ground (one box
-  per card), the same empty states and callouts. The card grid takes the content column beside the
-  sub-nav from 841 up and the full width under the sub-nav below that.
-- **Plugins: table → cards (maintainer decision 2026-12-05).** `/plugins` is a `DataTable` today;
-  it becomes a `CardGrid` of `ObjectCard`s like the other three, so all four sub-pages read the
-  same:
-  - Package → the card's avatar (the plugin icon), title (display name), description (what it
-    brings) and meta (`<id> · <version>`).
-  - Availability (built in, all organizations, the organization's choice, this organization's
-    upload) → a neutral chip.
-  - Status → the card's state (enabled, off, built in · locked on, setup failed) and its primary
-    action for admins (enable, configure); "needs configuration" → a `warn` chip on an enabled
-    plugin, so it stays visible on a phone's grouped row; a pending request → a `warn` chip.
-  - Opening a row → the card's link to `/plugins/<name>`.
-  - Paging: the org catalog is read whole and paged on the client today; the grid draws every
-    card and keeps the CardGrid's load-more for a list that outgrows one read (object lists keep
-    load-more, AGENTS.md Web UI). The page / size URL keys go away.
-  - Search → the head's search (it leads the content column's filter row when there are no tabs,
-    as `SettingsPage` places it); the Marketplace tab stays a head tab.
-  - Deployment extensions (its own table today) → a second `CardGrid` under its heading, the same
-    card fields; the default providers, file previewers and the appearance pointer stay below as
-    they are.
+- **The head is the sub-page's own** (maintainer, 2026-12-05). The path is
+  `<org> / 个性化 / <page>`; the title row carries the sub-page's title (技能, 连接器, 渠道, 插件)
+  and its own primary actions (上传技能, 添加连接器, 接入渠道, 上传插件包), as on its page today.
+  Everything under the title row belongs to the sub-page and stands in the content column beside
+  the sub-nav: its description, its tabs (the plugins page's 已安装 / 市场, the channels' 全部 /
+  出错, the connectors' 全部 / 已停用 scope), its search and filters (the skills' plugin filter),
+  then its list. 个性化 is the path segment and the sub-nav's group label, not a title.
+- **Search placement** (`SettingsPage`, design package, 2026-12-05): from 600 up the search sits at
+  the right end of the section tabs row it filters; without tabs it leads the content column's
+  filter row (#47, core#1410); the page-wide head never draws it there. Below 600 the head keeps
+  it as its search line, as every list page does. Before this change a `SettingsPage` with
+  section tabs left the search alone in the head, page-wide, far from the tabs it filters.
+- **Content: each sub-page as it is today** (maintainer, 2026-12-05: "只是左侧出现了导航"). The
+  sub-pages keep their current layout and content and only gain the shared sub-nav:
+  - `/skills`: its `ObjectCard` grid (owner chip, origin and version meta, on / off state, the
+    admin's switch actions), its plugin filter and the upload `Dialog`.
+  - `/connectors`: its `ObjectCard` grid (auth and slug meta; active, needs configuration,
+    connect your account, connected, disabled) and its 全部 / 已停用 scope.
+  - `/channels`: its `ChannelCard` grid and its 全部 / 出错 tabs.
+  - `/plugins`: its `DataTable` (插件包, 可用范围, 状态; client paging, the status links), the
+    已安装 / 市场 tabs (市场 stays its card grid with 申请安装 and its source filter), the search
+    on the installed tab, the deployment extensions table and the sections under it.
+  The card grids and tables take the content column beside the sub-nav from 841 up and the full
+  width under the sub-nav below that.
 - **URLs:** they don't change: `/skills`, `/connectors`, `/channels`, `/plugins`. A sub-nav switch
   replaces the history entry, as in settings. Detail pages (`/plugins/<name>`, `/channels/<id>`,
   `/connectors/<id>`, a skill's page) keep their own templates and draw no sub-nav, as settings'
@@ -189,16 +186,18 @@ existing identity rules, and the unbound policy decides the rest.
 
 ## What changes, by package (implementation, after #46)
 
-- **design:** `SidebarOrg.settingsHref` (in this PR) plus its reference block, catalog states and
-  visual baselines.
+- **design:** `SidebarOrg.settingsHref` (core#1430) plus its reference block, catalog states and
+  visual baselines. `SettingsPage` puts the search at the right end of its section tabs row from
+  600 up (in the design PR that recorded the sub-page heads, with tests in
+  `head-search-row.test.tsx`).
 - **web:**
   - `nav.tsx`: the `personalize` entry (routes, `hrefFor` guest); `channels` and `plugins` leave
     More and lose `desktopOnly`; `settings` leaves More.
   - The shell passes `settingsHref` for members and admins.
   - New `components/personalize-nav.ts`, a `useOrgSettingsNav` sibling with a test keeping
     `PERSONALIZE_HREFS` in step.
-  - The four views move to `SettingsPage` with their cards unchanged, and the skills/connectors
-    head tabs go; `/plugins` and its deployment extensions become `CardGrid`s (§3).
+  - The four views move to `SettingsPage` with their content unchanged (the head is the
+    sub-page's own, §3), and the skills/connectors head tabs go.
   - The drawer data gets the 个性化 row.
   - `path.ts` gets the 个性化 path word.
   - Route-table prefetch: `/channels` and `/plugins` open for members.
@@ -254,8 +253,9 @@ question:
 Decision log:
 
 - 2026-12-05: design approved and merged (core#1430); questions 1–5 decided as above.
-- 2026-12-05: the sub-pages keep their existing cards; `/plugins` changes from a table to cards
-  (§3).
+- 2026-12-05 maintainer: the sub-pages keep their current layouts; the plugins cards variant is
+  withdrawn. Each sub-page keeps its own head (title, actions, tabs, search) with the sub-nav
+  beside it; the search sits on the section tabs row (`SettingsPage`).
 
 ## Rollout
 
@@ -278,8 +278,8 @@ Decision log:
   route-table prefetch" becomes: `/plugins/**` is readable by members (no config, secrets,
   switches or uploads); management stays org admin only. `/admin/plugins/**` stays super admin
   only. The workspace nav line gains 个性化 (Skills, Connectors, Channels, Plugins on a settings
-  sub-nav) and the org settings gear. The `/plugins` list is an object list of cards (load-more), no longer a
-  paged DataTable.
+  sub-nav) and the org settings gear. A `SettingsPage` with section tabs places the search at the
+  right end of the tabs row from 600 up (without tabs it leads the filter row, as before).
 - **Mobile and shells:** no rule change. The 个性化 pages are not management pages. The org
   settings and evals stay desktop-only on touch.
 - **Channels, login, directory:** a member may create, edit and remove channel connections for
