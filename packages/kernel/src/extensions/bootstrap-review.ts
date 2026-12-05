@@ -752,7 +752,7 @@ export class BootstrapReviewService {
         }
         throw err;
       }
-      await this.dbLogins?.desireOnGrant(e.name);
+      await this.dbLogins?.desireOnGrant(e.name, { declared: e.origin === "config" });
       await audit(this.kdb.db, {
         action: "extension.permissions_approved",
         target: e.name,
