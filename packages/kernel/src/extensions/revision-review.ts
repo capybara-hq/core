@@ -234,9 +234,9 @@ export class RevisionReviews {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(ExtensionRevisionGrants) private readonly grants: ExtensionRevisionGrants,
-    /** The deployment-wide isolation state a review is built for (plan task 1.4j). */
+    /** The host profile a review binds (plan task 1.4j): configured or not. */
     @Inject(IsolationStatusReader)
-    private readonly isolation: Pick<IsolationStatusReader, "hostIsolation">,
+    private readonly isolation: Pick<IsolationStatusReader, "reviewProfile">,
   ) {}
 
   /** The live grant of the install's approved revision, if any. */
@@ -256,7 +256,7 @@ export class RevisionReviews {
   async prepare(input: Omit<RevisionReviewInput, "host" | "previous">): Promise<RevisionReview> {
     return buildRevisionReview({
       ...input,
-      host: await this.isolation.hostIsolation(),
+      host: this.isolation.reviewProfile(),
       previous: await this.previousGrant(input.revision.plugin),
       own: await this.grants.get(input.revision),
     });
@@ -284,7 +284,7 @@ export class RevisionReviews {
     operator?: boolean | undefined;
   }): Promise<RevisionGrantOutcome | "stale"> {
     const { prepared } = input;
-    const host = await this.isolation.hostIsolation();
+    const host = this.isolation.reviewProfile();
     const previous = await this.previousGrant(prepared.revision.plugin);
     const own = await this.grants.get(prepared.revision);
     const base = {

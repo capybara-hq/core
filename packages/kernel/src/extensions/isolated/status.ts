@@ -43,6 +43,8 @@ export class ReplicaIsolationStore {
 
   async write(replicaId: string, record: ReplicaIsolationRecord): Promise<void> {
     const probe = record.probe;
+    // configured but not probed yet (the first probe runs at load): nothing true to record
+    if (!probe && this.config.get().extensionHost.isolation) return;
     const values = {
       replica_id: replicaId,
       state: !probe
@@ -148,11 +150,31 @@ export class IsolationStatusReader {
    * passed, unknown before any probed; not configured without reading anything.
    */
   async deployment(): Promise<DeploymentIsolation> {
-    if (!this.configured()) return "not_configured";
-    return deploymentOf(await this.rows());
+    const rows = await this.rows();
+    if (!this.deploymentConfigured(rows)) return "not_configured";
+    return deploymentOf(rows);
   }
 
-  /** The host state a permission review is built for: unknown counts as failing. */
+  /**
+   * Whether the deployment runs the supervisor: this replica's config, or any live replica that
+   * probed (a mixed configuration answers the same on every replica).
+   */
+  private deploymentConfigured(rows: readonly { state: string }[]): boolean {
+    return this.configured() || rows.some((row) => row.state !== "not_configured");
+  }
+
+  /**
+   * The host profile a permission review binds: `available` when the supervisor is configured,
+   * `not_configured` otherwise. A grant's realms depend on the profile, not on the supervisor's
+   * readiness at the moment (available and failing need the same grants), so a probe flapping
+   * between prepare and confirm never makes a review stale; the live state is shown beside the
+   * review ({@link deployment}).
+   */
+  reviewProfile(): HostIsolation {
+    return this.configured() ? "available" : "not_configured";
+  }
+
+  /** The live host state the shadow decisions are computed for: unknown counts as failing. */
   async hostIsolation(): Promise<HostIsolation> {
     const state = await this.deployment();
     return state === "unknown" ? "failing" : state;
@@ -164,8 +186,10 @@ export class IsolationStatusReader {
     replicas: ReplicaIsolation[];
     paused: IsolationPausedPlugin[];
   }> {
-    if (!this.configured()) return { state: "not_configured", replicas: [], paused: [] };
     const rows = await this.rows();
+    if (!this.deploymentConfigured(rows)) {
+      return { state: "not_configured", replicas: [], paused: [] };
+    }
     const paused = new Map<string, IsolationPausedPlugin>();
     for (const row of rows) {
       for (const e of shadowOf(row.shadow)) {

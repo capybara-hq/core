@@ -282,6 +282,24 @@ export class OrgCatalogService {
    * agent templates.
    */
   /** The account is an admin (or owner) of the org. */
+  /** The item's scope offers it to the org: `all` / `optional`, or `named` with the org listed. */
+  private async scopeOffers(itemId: string, orgId: string): Promise<boolean> {
+    const item = await this.db
+      .selectFrom("catalog_items")
+      .select("scope")
+      .where("id", "=", itemId)
+      .executeTakeFirst();
+    if (!item) return false;
+    if (item.scope !== "named") return true;
+    const listed = await this.db
+      .selectFrom("catalog_item_scope_orgs")
+      .select("org_id")
+      .where("item_id", "=", itemId)
+      .where("org_id", "=", orgId)
+      .executeTakeFirst();
+    return listed !== undefined;
+  }
+
   private async isOrgAdmin(orgId: string, accountId: string): Promise<boolean> {
     const m = await this.db
       .selectFrom("memberships")
@@ -362,10 +380,10 @@ export class OrgCatalogService {
       templates.map((t) => t.id),
       { kind: "org", orgId, isAdmin },
     );
-    // only the org's admins see it, and only for an item offered to this org (not a named item
-    // merely shown to it)
+    // only the org's admins see it, and only for an item whose scope offers it to this org (not
+    // a named item merely shown to it, whatever its displayed state)
     const fullAccessDisclosure =
-      isAdmin && m.extension && item.state !== "not_offered"
+      isAdmin && m.extension && (await this.scopeOffers(itemId, orgId))
         ? await readFullAccessDisclosure(this.db, this.grants, m.name)
         : null;
     const iconOf = (templateId: string) => icons.get(templateId) ?? null;

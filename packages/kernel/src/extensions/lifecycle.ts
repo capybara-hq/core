@@ -265,6 +265,8 @@ export class ExtensionLifecycle {
     await this.status.heartbeat().catch((err: unknown) => {
       this.log.warn("cannot refresh plugin replica status heartbeats", { err });
     });
+    // the isolation row too: a long convergence must not let it go stale (1.4j)
+    await this.recordIsolation();
     try {
       await this.host.converge();
     } catch (err) {
@@ -297,13 +299,24 @@ export class ExtensionLifecycle {
     } catch (err) {
       this.log.warn("cannot refresh plugin replica status heartbeats", { err });
     }
-    if (!this.isolation) return;
+    // after the probe and the convergence: the isolation status and shadow decisions read it
+    await this.recordIsolation(true);
+  }
+
+  /**
+   * Writes this replica's isolation row (its last probe and shadow placements), and with `prune`
+   * deletes stale replicas' rows. Never after the stop, which removes the row: a convergence still
+   * running then must not bring it back.
+   */
+  private async recordIsolation(prune = false): Promise<void> {
+    if (!this.isolation || this.stopped) return;
     try {
-      // after the probe and the convergence: the isolation status and permission reviews read it
       await this.isolation.write(this.status.replicaId, this.host.isolationRecord());
-      await this.isolation.prune(
-        PRUNE_RECONCILE_PERIODS * this.config.get().extensionHost.reconcileIntervalSeconds,
-      );
+      if (prune) {
+        await this.isolation.prune(
+          PRUNE_RECONCILE_PERIODS * this.config.get().extensionHost.reconcileIntervalSeconds,
+        );
+      }
     } catch (err) {
       this.log.warn("cannot record this replica's isolation status", { err });
     }

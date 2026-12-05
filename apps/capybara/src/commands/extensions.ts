@@ -147,8 +147,11 @@ export async function runExtensionsReview(
           .filter((v) => v.source === "install" && v.error === undefined && installPending(v))
           .map((v) => v.name),
       );
-      const serving = new Set(["granted", "partially_revoked", "scope_exceeds_grant"]);
+      // a scope wider than the grant needs a new review too; bootstrap pins are reviewed by
+      // `capybara bootstrap review` (its offline host profile), not here
+      const serving = new Set(["granted", "partially_revoked"]);
       for (const entry of (await cli.permissions.inventory()).entries) {
+        if (entry.source === "bootstrap") continue;
         if (serving.has(entry.status) && !legacyPending.has(entry.plugin)) continue;
         try {
           const review = await cli.permissions.review(entry.plugin, { operator: true });
@@ -228,6 +231,11 @@ export async function runExtensionsApprove(
       let permissions: Parameters<typeof permissionKeys>[0];
       const sha256: string | null = null;
       if (target) {
+        if (opts.reviewHash !== undefined || opts.acknowledgeFullAccess !== undefined) {
+          return fail(
+            `${target.manifest.name} is declared in the startup config: its revision grant comes from capybara bootstrap approve, so --review-hash and --acknowledge-full-access do not apply`,
+          );
+        }
         ({ name, version } = target.manifest);
         permissions = target.permissions;
       } else {
@@ -463,11 +471,13 @@ export async function runExtensionsState(
 }
 
 /**
- * `capybara extensions approve <name>` for an install record (plan task 1.4a): prints the
- * permission review of its installed revision as the operator approves it, then records an
- * `operator_cli` revision grant for exactly that review (`--review-hash`, printed here and by
- * `extensions review`), full access with each realm acknowledged (`--acknowledge-full-access`),
- * and writes the legacy snapshot, which governs admission until the enforcing cutover (1.5a).
+ * `capybara extensions approve <name>` for an install record (plan task 1.4a). It prints the
+ * permission review of the installed revision as the operator approves it and, after the
+ * confirmation (`--yes` skips it), writes the legacy snapshot, which governs admission until the
+ * enforcing cutover (1.5a), as before. With `--review-hash` (the hash printed here and by
+ * `extensions review`) it also records an `operator_cli` revision grant for exactly that review,
+ * full access with each realm acknowledged (`--acknowledge-full-access`). A review that cannot be
+ * read (digest not recorded yet, package unreadable) still allows the legacy approval.
  */
 async function approveInstall(
   cli: ExtensionCli,
@@ -484,58 +494,91 @@ async function approveInstall(
   fail: (msg: string) => number,
 ): Promise<number> {
   const { name, version, sha256 } = install;
-  let review: Awaited<ReturnType<ExtensionCli["permissions"]["review"]>>;
   let permissions: Parameters<typeof permissionKeys>[0];
   try {
-    review = await cli.permissions.review(name, { operator: true });
     permissions = await cli.packageSet(sha256);
   } catch (e) {
     return fail(
-      `cannot review ${name} ${version}: ${errMsg(e).includes("object storage is not available") ? OBJECT_STORE_HINT : errMsg(e)}`,
+      `cannot read the package of ${name} ${version}: ${errMsg(e).includes("object storage is not available") ? OBJECT_STORE_HINT : errMsg(e)}`,
     );
   }
-  io.stdout.write(`${describeReview(review).join("\n")}\n`);
-  const command = approveCommand(name, review);
-  if (opts.reviewHash === undefined) {
-    return fail(`review the permissions above, then approve exactly this review: ${command}`);
+  let review: Awaited<ReturnType<ExtensionCli["permissions"]["review"]>> | undefined;
+  let unavailable: string | undefined;
+  try {
+    review = await cli.permissions.review(name, { operator: true });
+  } catch (e) {
+    unavailable = errMsg(e);
   }
-  const needed = review.review.acknowledge;
-  const given = [...new Set(opts.acknowledgeFullAccess ?? [])].sort();
-  if (needed.join() !== given.join()) {
-    return fail(
-      needed.length > 0
-        ? `this review needs full access acknowledged for ${needed.join(", ")}: ${command}`
-        : "this review needs no full-access acknowledgement; drop --acknowledge-full-access",
+  const snap = snapshots.get(name);
+  const { added, removed } = diffPermissions(snap?.permissions, permissions);
+  const legacyPending = !snap || blockingKeys(added).length > 0;
+  if (review) io.stdout.write(`${describeReview(review).join("\n")}\n`);
+  else {
+    const isNew = new Set(added);
+    io.stdout.write(
+      `${[
+        `${name} ${version} ${snap ? `(approved: ${snap.version})` : "(not approved yet)"} requests:`,
+        ...permissionKeys(permissions).map((k) => `  ${isNew.has(k) ? "+" : " "} ${mark(k)}`),
+        ...removed.map((k) => `  - ${k}`),
+        `The permission review is not available (${unavailable}); approving writes the legacy approval only.`,
+      ].join("\n")}\n`,
     );
+  }
+  // a revision grant only for exactly the review the operator names
+  let needed: ("server" | "browser" | "device")[] = [];
+  if (opts.reviewHash !== undefined) {
+    if (!review) return fail(`cannot record a revision grant: ${unavailable}`);
+    needed = review.review.acknowledge;
+    const given = [...new Set(opts.acknowledgeFullAccess ?? [])].sort();
+    if (needed.join() !== given.join()) {
+      return fail(
+        needed.length > 0
+          ? `this review needs full access acknowledged for ${needed.join(", ")}: ${approveCommand(name, review)}`
+          : "this review needs no full-access acknowledgement; drop --acknowledge-full-access",
+      );
+    }
+  } else if (opts.acknowledgeFullAccess !== undefined) {
+    return fail("--acknowledge-full-access needs --review-hash");
+  }
+  if (opts.reviewHash === undefined && !legacyPending) {
+    io.stdout.write(
+      `${name} ${version} has no new permissions to approve.${review ? ` To record its revision grant: ${approveCommand(name, review)}` : ""}\n`,
+    );
+    return 0;
   }
   if (!opts.yes) {
-    io.stdout.write(`Approve these permissions for ${name} as the operator? [y/N] `);
+    io.stdout.write(`Approve these permissions for ${name}? [y/N] `);
     const answer = (await readLine(io.stdin))?.trim().toLowerCase();
     if (answer !== "y" && answer !== "yes") {
       io.stdout.write("\nNot approved.\n");
       return 1;
     }
   }
-  const grant = await cli.permissions.approveAsOperator(name, {
-    revision: review.revision,
-    reviewHash: opts.reviewHash,
-    ...(needed.length > 0 && {
-      fullAccessAcknowledgement: { reviewHash: opts.reviewHash, realms: needed },
-    }),
-  });
-  // the legacy snapshot, which governs admission until 1.5a
-  const snap = snapshots.get(name);
-  const { added, removed } = diffPermissions(snap?.permissions, permissions);
-  if (!snap || blockingKeys(added).length > 0) {
+  let grantNote: string;
+  if (opts.reviewHash !== undefined && review) {
+    const grant = await cli.permissions.approveAsOperator(name, {
+      revision: review.revision,
+      reviewHash: opts.reviewHash,
+      ...(needed.length > 0 && {
+        fullAccessAcknowledgement: { reviewHash: opts.reviewHash, realms: needed },
+      }),
+    });
+    grantNote = `revision grant: ${grant.status === "skipped" ? `not recorded, ${grant.reason}` : grant.status}`;
+  } else {
+    grantNote = review
+      ? `no revision grant recorded; to record one: ${approveCommand(name, review)}`
+      : "no revision grant recorded";
+  }
+  if (legacyPending) {
     await cli.approvals.approve(name, version, permissions, {
       source: "cli",
       audit: { added, removed, sha256 },
     });
   }
-  log.info("plugin permissions approved", { plugin: name, version, grant: grant.status });
+  log.info("plugin permissions approved", { plugin: name, version, added, removed });
   const sent = await cli.publishChanged(name);
   io.stdout.write(
-    `Approved ${name} ${version} (revision grant: ${grant.status === "skipped" ? `not recorded, ${grant.reason}` : grant.status}). ${sent ? "Running replicas load it without a restart." : "Running replicas pick it up on their next periodic reconcile (could not notify them now)."}\n`,
+    `Approved ${name} ${version} (${grantNote}). ${sent ? "Running replicas load it without a restart." : "Running replicas pick it up on their next periodic reconcile (could not notify them now)."}\n`,
   );
   return 0;
 }

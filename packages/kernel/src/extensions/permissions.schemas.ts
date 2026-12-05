@@ -70,8 +70,10 @@ export const FullAccessAcknowledgementBody = z
 /**
  * `POST …/:name/approve`: confirms the review `GET …/:name/review` returned for `revision`. The
  * install must still run that revision and the review must still hash to `reviewHash` (else 409
- * `extension.permission_review_stale`); a review that confers full access needs
- * `fullAccessAcknowledgement` (else 409 `plugin.full_access_ack_invalid`).
+ * `extension.permission_review_stale`). A review that confers full access records its revision
+ * grant only with `fullAccessAcknowledgement` naming exactly its realms: a wrong one is refused
+ * (409 `plugin.full_access_ack_invalid`), a missing one returns 200 with the grant `skipped`
+ * (shadow mode; refused from plan task 1.5a). The legacy approval is written either way until 1.5a.
  */
 export const PermissionApproveBody = z
   .object({
@@ -161,7 +163,10 @@ export interface PermissionInventoryEntry {
   plugin: string;
   /** The installed revision. */
   revision: PermissionRevision;
-  /** `catalog`, `npm`, `file` or `bootstrap`; `config` for a config-declared extension. */
+  /**
+   * `catalog`, `npm`, `file` or `bootstrap` (install records only: a config-declared extension's
+   * revision is reviewed by the bootstrap review, plan task 1.3c).
+   */
   source: string;
   catalogItemId: string | null;
   required: boolean;
@@ -194,6 +199,12 @@ export interface PermissionReviewView {
   };
   /** The web confirm page for this review (what the Platform operation's handoff opens). */
   confirmUrl: string;
+  /**
+   * The deployment's isolation state now (`GET /api/v1/admin/extension-isolation`'s `state`): the
+   * review binds only whether the supervisor is configured, so show this beside it (a revision
+   * that runs isolated is unavailable while the supervisor fails).
+   */
+  isolation: "not_configured" | "available" | "failing" | "unknown";
 }
 
 /** `POST …/:name/approve`. */
@@ -214,8 +225,14 @@ export interface PermissionRevokeResult {
   grant: PermissionGrantSummary;
   /** Keys this revocation withdrew. */
   withdrawn: string[];
-  /** Per full-access realm revoked, where the revision goes next. */
+  /** Per full-access realm revoked, where the revision goes next once revocation is enforced. */
   fullAccess: { realm: ExecutionRealm; next: "isolated" | "pending_approval" }[];
+  /**
+   * Whether revocation already changes what runs: false in shadow mode until the enforcing
+   * cutover (plan task 1.5a), when the legacy approval still governs admission and the extension
+   * keeps running as before; disable it to stop it now.
+   */
+  enforced: boolean;
 }
 
 /** A supervisor check that can fail, in the order the kernel runs them. */

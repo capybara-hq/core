@@ -6,13 +6,14 @@ import {
   officialPublisherProofMode,
 } from "../catalog/publisher-policy.js";
 import { ApiError } from "../errors.js";
+import { SuperAdminLock } from "../identity/super-admin.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { readDeploymentPrivateEndpointGaps } from "../net/private-endpoint-preflight.js";
-import { ExtensionAdmin } from "./admin-view.js";
+import { ExtensionAdmin, type LegacyApprovalSubject } from "./admin-view.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { ExtensionInstalls } from "./installs.js";
 import { IsolationStatusReader } from "./isolated/status.js";
@@ -44,7 +45,7 @@ import {
   RevisionReviews,
 } from "./revision-review.js";
 import { ExtensionRevocations } from "./revocation.js";
-import { revocationView } from "./revocation-leases.js";
+import { REVOCATION_ENFORCED, revocationView } from "./revocation-leases.js";
 
 /**
  * The extension permission routes (extension permission model plan task 1.4a; spec "Review,
@@ -58,9 +59,12 @@ import { revocationView } from "./revocation-leases.js";
  * enforce from 1.5a, 1.3e).
  */
 
-/** The web page where a person confirms an install's permission review (plan task 1.4d). */
+/**
+ * The web page where a person confirms an install's permission review: the extension's admin
+ * page; plan task 1.4d points this at its confirm page when that page lands.
+ */
 export const permissionConfirmUrl = (name: string) =>
-  `/admin/plugins/extensions/${encodeURIComponent(name)}/permissions`;
+  `/admin/plugins/extensions/${encodeURIComponent(name)}`;
 
 const notFound = (name: string) =>
   new ApiError("extension.not_found", `Extension ${name} is not installed`);
@@ -123,7 +127,12 @@ export class ExtensionPermissions {
     @Inject(PluginInstallLock) private readonly installLock: PluginInstallLock,
     /** The legacy snapshot an approval still writes until 1.5a. */
     @Inject(ExtensionAdmin)
-    private readonly admin: Pick<ExtensionAdmin, "approve" | "packageReviewHash">,
+    private readonly admin: Pick<
+      ExtensionAdmin,
+      "legacySubject" | "writeLegacyApproval" | "notifyApproved"
+    >,
+    /** Approve and revoke re-check the super admin under the role lock. */
+    @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
   ) {}
 
   /** Every install record with its shadow decision, grants and shadow placements. */
@@ -213,6 +222,7 @@ export class ExtensionPermissions {
         display: review.display,
       },
       confirmUrl: permissionConfirmUrl(name),
+      isolation: await this.isolation.deployment(),
     };
   }
 
@@ -241,26 +251,20 @@ export class ExtensionPermissions {
     const prepared = await this.prepare(installed, false);
     if (prepared.hash !== body.reviewHash) throw stale(name);
     checkAcknowledgement(prepared, body.fullAccessAcknowledgement);
+    const legacy = await this.admin.legacySubject(name);
+    if (!legacy) throw unavailable(name, "its stored package cannot be read");
+    // one transaction: the super admin re-checked, the revision grant and, until 1.5a, the legacy
+    // snapshot that governs admission
     const grant = await this.approveIn(
       actor,
       installed,
       prepared,
       body.fullAccessAcknowledgement,
       opts,
+      false,
+      legacy,
     );
-    // the legacy snapshot, which governs admission until 1.5a (nothing to approve: already done)
-    const legacyHash = await this.admin.packageReviewHash(installed.sha256);
-    if (legacyHash === null) throw unavailable(name, "its stored package cannot be read");
-    try {
-      await this.admin.approve(
-        actor,
-        name,
-        { sha256: installed.sha256, reviewHash: legacyHash },
-        opts,
-      );
-    } catch (err) {
-      if (!(err instanceof ApiError && err.code === "extension.not_pending")) throw err;
-    }
+    await this.admin.notifyApproved(name);
     return {
       plugin: name,
       revision: { version: installed.revision.version, sha512: installed.revision.sha512 },
@@ -302,8 +306,11 @@ export class ExtensionPermissions {
     ack: FullAccessAcknowledgement | undefined,
     opts: { actorTokenId?: string },
     operator = false,
+    legacy?: LegacyApprovalSubject,
   ): Promise<PermissionApproveResult["grant"]> {
     const name = installed.revision.plugin;
+    // still a super admin, under the lock the role changes take (the operator has no account)
+    if (actor !== null) await this.adminLock.lockAndAuthorize(actor);
     // the same lock as an install: the revision cannot move while its grant is recorded
     await this.installLock.lock(name);
     const now = await this.kdb.db
@@ -323,6 +330,11 @@ export class ExtensionPermissions {
       operator,
     });
     if (outcome === "stale") throw stale(name);
+    if (legacy && actor !== null) {
+      await this.admin.writeLegacyApproval(actor, name, legacy, opts.actorTokenId, () =>
+        stale(name),
+      );
+    }
     return outcome;
   }
 
@@ -345,9 +357,7 @@ export class ExtensionPermissions {
     };
     let outcome: Awaited<ReturnType<ExtensionRevocations["revoke"]>>;
     try {
-      outcome = body.keys
-        ? await this.revocations.revokeKeys(revision, body.keys, by)
-        : await this.revocations.revoke(revision, by);
+      outcome = await this.revokeIn(actor, revision, body.keys, by);
     } catch (err) {
       if (err instanceof RevisionGrantError) {
         if (err.code === "unknown_keys") {
@@ -359,6 +369,8 @@ export class ExtensionPermissions {
             `Extension ${name} ${body.revision.version} has no live grant to revoke`,
           );
         }
+        if (err.code === "invalid") throw new ApiError("validation_failed", err.message);
+        throw stale(name);
       }
       throw err;
     }
@@ -368,7 +380,22 @@ export class ExtensionPermissions {
       grant: grantSummary(outcome.grant),
       withdrawn: outcome.withdrawn,
       fullAccess: outcome.view.fullAccess,
+      enforced: REVOCATION_ENFORCED,
     };
+  }
+
+  /** The revocation under the super admin re-check, in one transaction. */
+  @Transactional()
+  private async revokeIn(
+    actor: string,
+    revision: RevisionIdentity,
+    keys: string[] | undefined,
+    by: Parameters<ExtensionRevocations["revoke"]>[1],
+  ): Promise<Awaited<ReturnType<ExtensionRevocations["revoke"]>>> {
+    await this.adminLock.lockAndAuthorize(actor);
+    return keys
+      ? this.revocations.revokeKeys(revision, keys, by)
+      : this.revocations.revoke(revision, by);
   }
 
   /** The deployment-wide isolation status. Not configured: only that, nothing probed or read. */

@@ -60,9 +60,10 @@ export class ExtensionPermissionsController {
   }
 
   /**
-   * A person approves that review (a human security consent: no Platform operation). Another
-   * revision or review -> 409 `extension.permission_review_stale`; a wrong full-access
-   * acknowledgement -> 409 `plugin.full_access_ack_invalid`.
+   * A person approves that review (a human security consent: no Platform operation): the revision
+   * grant and the legacy approval in one transaction. Another revision or review -> 409
+   * `extension.permission_review_stale`; a wrong full-access acknowledgement -> 409
+   * `plugin.full_access_ack_invalid`; a missing one -> 200 with the grant skipped (until 1.5a).
    */
   @Post("extension-permissions/:name/approve")
   @HttpCode(200)

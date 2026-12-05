@@ -93,7 +93,7 @@ export class ExtensionPermissionOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.revoke-permissions",
         description:
-          "Revoke permissions of an installed extension revision's grant on the platform (super admin): listed keys (a realm's full access is its execution.full-access:<realm> key) or the whole grant. Revoking only narrows; restoring needs a new review by a person.",
+          "Revoke permissions of an installed extension revision's grant on the platform (super admin): listed keys (a realm's full access is its execution.full-access:<realm> key) or the whole grant. Revoking only narrows; restoring needs a new review by a person. Until the enforcing cutover the result says enforced: false and the extension keeps running as before: disable it (extensions.platform-disable) to stop it now.",
         input: z.object({ name: NameInput.shape.name, ...PermissionRevokeBody.shape }).strict(),
         example: {
           name: "model-anthropic",
@@ -135,7 +135,19 @@ export class ExtensionPermissionOperations implements OnModuleInit {
         authz: { superAdmin: true },
         mirrors: ["GET /api/v1/admin/extension-isolation"],
         confirm: "read",
-        run: () => this.permissions.isolationStatus(),
+        run: async (_input, ctx) => {
+          const [status, theirs] = await Promise.all([
+            this.permissions.isolationStatus(),
+            otherOrgExtensions(this.kdb.db, ctx.orgId),
+          ]);
+          if (status.state === "not_configured") return status;
+          // another org's own extensions are never named in this org's conversation
+          return {
+            ...status,
+            paused: status.paused.filter((p) => !theirs.has(p.plugin)),
+            privateEndpointGaps: status.privateEndpointGaps.filter((g) => !theirs.has(g.plugin)),
+          };
+        },
       }),
     ]);
   }
