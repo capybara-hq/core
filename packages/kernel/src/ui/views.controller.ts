@@ -24,6 +24,21 @@ import { type UiArrangementSlot, type UiContributionItem, UiViews } from "./view
 
 export const BEARER_RE = /^Bearer\s+(\S+)$/i;
 
+/**
+ * The header the web host's UI calls carry with the client build the page runs (the browser kill
+ * switch, plan task 1.5b): the kernel bridge refuses a killed build's component calls. Set by the
+ * host (`apps/web/src/lib/ui.ts`), never by plugin code; a value that is not a build id is ignored
+ * (the call then takes the conservative rule, `UiViews.bridgeAllows`).
+ */
+export const CLIENT_BUILD_HEADER = "x-capybara-client-build";
+const BUILD_RE = /^[0-9a-f]{64}$/;
+
+/** `{ clientBuild }` from {@link CLIENT_BUILD_HEADER}, or nothing. */
+export function clientBuildOf(req: Pick<FastifyRequest, "headers">): { clientBuild?: string } {
+  const v = req.headers[CLIENT_BUILD_HEADER];
+  return typeof v === "string" && BUILD_RE.test(v) ? { clientBuild: v } : {};
+}
+
 /** 嵌入页的同源代理前缀（网页 `/plugin-ui/<plugin>/<rest>` → 内核 `/plugins/<plugin>/ui/<rest>`）。 */
 export const embedSrc = (plugin: string, path: string) =>
   `/plugin-ui/${plugin}/${path.replace(/^\/ui\//, "")}`;
@@ -113,9 +128,11 @@ export class UiController {
     @CurrentOrg() org: OrgContext,
     @ZParam(UiContributionParamsDto) { plugin, id }: z.infer<typeof ContributionParams>,
     @ZQuery(UiViewQueryDto) q: z.infer<typeof ViewQuery>,
+    @Req() req: FastifyRequest,
   ): Promise<{ view: UiView }> {
     const p = requireUser(principal);
     const view = await this.views.render({
+      ...clientBuildOf(req),
       orgId: org.orgId,
       accountId: p.account.id,
       role: org.role,
@@ -140,10 +157,12 @@ export class UiController {
     @CurrentOrg() org: OrgContext,
     @ZParam(UiContributionParamsDto) { plugin, id }: z.infer<typeof ContributionParams>,
     @ZBody(UiActionBodyDto) body: z.infer<typeof ActionBody>,
+    @Req() req: FastifyRequest,
   ): Promise<UiActionResult> {
     const p = requireUser(principal);
     return this.views.act(
       {
+        ...clientBuildOf(req),
         orgId: org.orgId,
         accountId: p.account.id,
         role: org.role,
@@ -169,10 +188,12 @@ export class UiController {
     @CurrentOrg() org: OrgContext,
     @ZParam(UiContributionParamsDto) { plugin, id }: z.infer<typeof ContributionParams>,
     @ZBody(UiQueryBodyDto) body: z.infer<typeof QueryBody>,
+    @Req() req: FastifyRequest,
   ): Promise<{ data: JsonValue }> {
     const p = requireUser(principal);
     return this.views.query(
       {
+        ...clientBuildOf(req),
         orgId: org.orgId,
         accountId: p.account.id,
         role: org.role,

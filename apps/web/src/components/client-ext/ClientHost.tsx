@@ -31,7 +31,13 @@ import {
   clientExtensionsQuery,
   invalidateClientSets,
 } from "../../lib/query/client-extensions";
-import { type ClientKill, fenceClientPlugin, openUiStream } from "../../lib/ui";
+import { isVisibleReturn, onForeground } from "../../lib/sse";
+import {
+  type ClientKill,
+  fenceClientPlugin,
+  openUiStream,
+  setDocumentClientBuilds,
+} from "../../lib/ui";
 import { useClientBoundary } from "./boundary";
 import { createCrashCounter, disableForSession, isDisabledForSession } from "./crash-budget";
 import { type CapybaraEvent, subscribeClientEvents } from "./events";
@@ -292,35 +298,84 @@ export function ClientHost({
     };
   }, [loaded, docItems]);
 
-  // The browser kill switch (plan task 1.5b): the kernel announces on the UI stream (the org's, or
-  // the platform's in the admin console) that a revision lost browser full access. A document
-  // running one of its builds fences the plugin's kernel bridge, stops the plugin (components
-  // unmount, its sheets go off, listeners drop), marks the client sets stale and reloads: the new
-  // document's shell read no longer lists the killed build, so its code never loads again. The
-  // stream's open and every reconnect re-read the client set (a kill missed while disconnected
-  // withdraws the plugin through the live set).
-  const killedRef = useRef(false);
+  // The browser kill switch (plan task 1.5b). Code that already ran cannot be unloaded, so a
+  // document build that must stop is stopped like this, once per document: its plugin's kernel
+  // bridge is fenced (`lib/ui.ts`), the plugin and its sheets go off, and the page reloads; the new
+  // document's shell read no longer lists the build, so its code never loads again.
+  const stoppedRef = useRef(false);
+  const stop = useCallback((items: readonly ClientExtensionItem[]) => {
+    if (items.length === 0 || stoppedRef.current) return;
+    stoppedRef.current = true;
+    const hrefs = new Set(items.flatMap((i) => i.styles.map((st) => st.url)));
+    for (const i of items) fenceClientPlugin(i.plugin);
+    for (const link of document.querySelectorAll<HTMLLinkElement>(EXTENSION_SHEETS)) {
+      if (hrefs.has(link.getAttribute("href") ?? "")) link.disabled = true;
+    }
+    setRegistry((r) => {
+      const next = { ...r };
+      for (const i of items) next[i.plugin] = { status: "disabled" };
+      return next;
+    });
+    ClientHost.reload();
+  }, []);
+
+  // The UI calls of the document's plugins name the build the page runs, so the bridge refuses a
+  // killed build's calls even while another build of the plugin serves.
+  useLayoutEffect(() => {
+    if (loaded) setDocumentClientBuilds(docItems);
+  }, [loaded, docItems]);
+
+  // Every live read of the client set (the stream's open and reconnects below, the bfcache
+  // restore, a guest's next read, the 30 s freshness, a navigation) compares the document's builds
+  // with the set: a build whose code ran and that the set no longer serves (a kill frame missed
+  // while the stream was down or superseded, an upgrade, a withdrawal) stops as above.
+  useEffect(() => {
+    if (safe || set === null || set === doc) return;
+    const served = new Set(set.enabled ? set.items.map((i) => `${i.plugin}/${i.build}`) : []);
+    stop(docItems.filter((i) => i.entry !== null && !served.has(`${i.plugin}/${i.build}`)));
+  }, [safe, set, doc, docItems, stop]);
+
+  // The kernel announces a kill on the UI stream (the org's, or the platform's in the admin
+  // console): a frame naming a document build stops it at once. The stream's open and every
+  // reconnect re-read the client set; a stream that ends (an access error, the browser giving up)
+  // re-reads it and subscribes again when the page returns to view. A guest holds no org stream
+  // (member and above): the set reads alone stop a guest's page.
+  const [streamRound, setStreamRound] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: streamRound subscribes again after the stream ended
   useEffect(() => {
     if (!loaded || (scope === "org" && orgId === null)) return;
     const recheck = () => void invalidateClientSets(qc);
-    const onClientKill = (k: ClientKill) => {
-      const item = docItems.find((i) => i.plugin === k.plugin && k.builds.includes(i.build));
-      if (item === undefined || killedRef.current) return;
-      killedRef.current = true;
-      fenceClientPlugin(item.plugin);
-      for (const link of document.querySelectorAll<HTMLLinkElement>(EXTENSION_SHEETS)) {
-        if (item.styles.some((s) => s.url === link.getAttribute("href"))) link.disabled = true;
-      }
-      setRegistry((r) => ({ ...r, [item.plugin]: { status: "disabled" } }));
-      recheck();
-      ClientHost.reload();
-    };
-    return openUiStream(scope === "admin" ? null : orgId, {
+    let stopWaiting: (() => void) | undefined;
+    const close = openUiStream(scope === "admin" ? null : orgId, {
       onOpen: recheck,
       onReconnect: recheck,
-      onClientKill,
+      onClientKill: (k: ClientKill) =>
+        stop(docItems.filter((i) => i.plugin === k.plugin && k.builds.includes(i.build))),
+      onError: () => {
+        recheck();
+        stopWaiting = onForeground((e) => {
+          if (!isVisibleReturn(e)) return;
+          stopWaiting?.();
+          stopWaiting = undefined;
+          setStreamRound((r) => r + 1);
+        });
+      },
     });
-  }, [loaded, scope, orgId, docItems, qc]);
+    return () => {
+      stopWaiting?.();
+      close();
+    };
+  }, [loaded, scope, orgId, docItems, qc, stop, streamRound]);
+
+  // A page restored from the back-forward cache missed every frame while frozen: re-read the set.
+  useEffect(() => {
+    if (!loaded) return;
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) void invalidateClientSets(qc);
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, [loaded, qc]);
 
   // Only the stylesheets of active plugins of the document's set apply. React never removes a
   // hoisted sheet itself, and a later layout render (a `router.refresh()`) can hoist new ones: a

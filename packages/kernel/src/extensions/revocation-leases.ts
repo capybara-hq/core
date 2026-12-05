@@ -610,22 +610,28 @@ export class RevisionLeases {
   }
 
   /**
-   * Whether every lease of `plugin` on this replica allows `key` ({@link PermissionLease.check}):
-   * the kernel bridge's check of a revision's browser full access (plan task 1.5b). A refusal or a
-   * failed revalidation of any lease refuses the whole check (fail closed), whatever the other
-   * leases answer; a check that throws counts as a refusal.
+   * Whether every lease of `plugin` on this replica allows `key` ({@link PermissionLease.check}),
+   * only the leases of the instance with package `sha256` when given: the kernel bridge's check of
+   * a revision's browser full access (plan task 1.5b). A refusal or a failed revalidation of any
+   * lease refuses the whole check (fail closed), whatever the other leases answer; a check that
+   * throws counts as a refusal.
    *
-   * True with no lease, which is safe: no lease means no instance of the plugin runs on this
-   * replica, so nothing it registered (a component's `ui.query`, an action) can be dispatched here
-   * and the bridge call is refused as not found on its own. Allowing opens no path.
+   * True with no lease, which is safe: no lease means no instance of the plugin (or of that
+   * package) runs on this replica, so nothing it registered (a component's `ui.query`, an action)
+   * can be dispatched here and the bridge call is refused as not found on its own. Allowing opens
+   * no path.
    */
-  check(plugin: string, key: string): boolean | Promise<boolean> {
-    const answers = [...this.leases].filter((l) => l.plugin === plugin).map((l) => l.check(key));
+  check(plugin: string, key: string, sha256?: string): boolean | Promise<boolean> {
+    const answers = [...this.leases]
+      .filter((l) => l.plugin === plugin && (sha256 === undefined || l.sha256 === sha256))
+      .map((l) => {
+        const a = l.check(key);
+        // settled now, so a pending check that rejects after an early refusal is never unhandled
+        return typeof a === "boolean" ? a : a.catch(() => false);
+      });
     if (answers.includes(false)) return false;
     if (answers.every((a) => a === true)) return true;
-    return Promise.all(answers.map((a) => Promise.resolve(a).catch(() => false))).then((all) =>
-      all.every((a) => a === true),
-    );
+    return Promise.all(answers).then((all) => all.every((a) => a === true));
   }
 
   /** The local fence after a commit, or a fan-out hint: revalidate the plugin's leases now. */

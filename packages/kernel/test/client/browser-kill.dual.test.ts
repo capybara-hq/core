@@ -46,17 +46,24 @@ let streams: { a: SseClient; b: SseClient };
 let dropped: MockInstance;
 let outcome: RevocationOutcome;
 let revokedAt: number;
+let root: Person;
+let platformStream: SseClient;
+let orgBStream: SseClient;
+
+const WHOLE = "cx-kill-whole";
+const UP = "cx-kill-up";
 
 const shell = async (req: Req) => {
   const r = await req({ method: "GET", url: `/api/v1/orgs/${env.orgId}/ui/client` });
   expect(r.statusCode, r.body).toBe(200);
   return (r.json() as { items: { plugin: string; entry: { url: string } | null }[] }).items;
 };
-const query = (req: Req, plugin = KILL) =>
+const query = (req: Req, plugin = KILL, build?: string) =>
   req({
     method: "POST",
     url: `/api/v1/orgs/${env.orgId}/ui/query/${plugin}/board`,
     payload: { query: "items", locale: "en" },
+    ...(build !== undefined && { headers: { "x-capybara-client-build": build } }),
   });
 const errorCode = (r: { json(): unknown }) => (r.json() as { error: { code: string } }).error.code;
 
@@ -66,6 +73,7 @@ beforeAll(async () => {
   });
   orgB = await createOrg(env.root, "B");
   mem = await signIn(env, "mem");
+  root = await signIn(env, "root");
   ({ build, revision } = await importGrantedClientPlugin(env, KILL));
   // replica B: the same deployment, its own package cache
   siblingDir = await mkdtemp(join(tmpdir(), "kernel-browser-kill-sibling-"));
@@ -97,6 +105,8 @@ beforeAll(async () => {
 afterAll(async () => {
   streams?.a.close();
   streams?.b.close();
+  platformStream?.close();
+  orgBStream?.close();
   dropped?.mockRestore();
   await sibling?.close();
   await env?.stop();
@@ -134,7 +144,16 @@ describe("browser kill switch across replicas", () => {
       a: await openSse(url(env.k.port), { cookie: mem.cookie() }),
       b: await openSse(url(sibling.port), { cookie: mem.cookie() }),
     };
-    expect([streams.a.status, streams.b.status]).toEqual([200, 200]);
+    // the platform stream (a super admin's) and the stream of org B, where the plugin is off
+    platformStream = await openSse(`http://127.0.0.1:${sibling.port}/api/v1/admin/ui/stream`, {
+      cookie: root.cookie(),
+    });
+    orgBStream = await openSse(`http://127.0.0.1:${sibling.port}/api/v1/orgs/${orgB}/ui/stream`, {
+      cookie: root.cookie(),
+    });
+    expect([streams.a.status, streams.b.status, platformStream.status, orgBStream.status]).toEqual([
+      200, 200, 200, 200,
+    ]);
     // whenever the hint reaches B, B ignores it: only the grant epoch can refuse there
     dropped = vi
       .spyOn(sibling.app.get(ExtensionHost), "fenceRevocation")
@@ -170,7 +189,7 @@ describe("browser kill switch across replicas", () => {
       generation: outcome.grant.generation,
       builds: [build],
     };
-    for (const stream of [streams.a, streams.b]) {
+    for (const stream of [streams.a, streams.b, platformStream]) {
       await stream.until(
         (ms) => ms.some((m) => m.event === "client-kill"),
         10_000,
@@ -179,6 +198,8 @@ describe("browser kill switch across replicas", () => {
       const frame = stream.messages.find((m) => m.event === "client-kill");
       expect(JSON.parse(frame?.data ?? "{}")).toEqual(expected);
     }
+    // the job publishes to every org topic before the platform one: org B's would be there now
+    expect(orgBStream.messages.some((m) => m.event === "client-kill")).toBe(false);
   });
 
   it("audits the kill in the deployment and in the org running the plugin, not in another org", async () => {
@@ -200,5 +221,40 @@ describe("browser kill switch across replicas", () => {
       keys: [BROWSER_FULL_ACCESS_KEY],
       via: "platform",
     });
+  });
+
+  it("revoking the whole grant refuses the bridge within 5 s and stops serving the build", async () => {
+    const whole = await importGrantedClientPlugin(env, WHOLE);
+    await waitFor(
+      async () => sibling.app.get(ExtensionHost).current(WHOLE)?.version === "1.0.0",
+      30_000,
+      `${WHOLE} loaded on replica B`,
+    );
+    expect((await query(onB, WHOLE)).statusCode).toBe(200);
+    await env.k.app.get(ExtensionRevocations).revoke(whole.revision, { accountId: env.rootId });
+    const startedAt = performance.now();
+    expect((await shell(onB)).map((i) => i.plugin)).not.toContain(WHOLE);
+    await expect
+      .poll(async () => (await query(onB, WHOLE)).statusCode, { timeout: 5_000, interval: 50 })
+      .toBe(404);
+    expect(performance.now() - startedAt).toBeLessThan(5_000);
+  });
+
+  it("refuses a killed build's calls while another build of the plugin serves", async () => {
+    const x = await importGrantedClientPlugin(env, UP);
+    const y = await importGrantedClientPlugin(env, UP, "2.0.0");
+    expect(env.k.app.get(ExtensionHost).current(UP)?.sha256).toBe(y.build);
+    // a page still running build X: allowed while X's grant serves
+    expect((await query(mem.req, UP, x.build)).statusCode).toBe(200);
+    await env.k.app
+      .get(ExtensionRevocations)
+      .revokeKeys(x.revision, [BROWSER_FULL_ACCESS_KEY], { accountId: env.rootId });
+    // the serving instance (Y) still serves browser full access, X's page is refused
+    expect(errorCode(await query(mem.req, UP, x.build))).toBe("ui.query_not_found");
+    expect((await query(mem.req, UP, y.build)).statusCode).toBe(200);
+    // a call without the build: every instance of the plugin here (only Y now) decides
+    expect((await query(mem.req, UP)).statusCode).toBe(200);
+    // a build the plugin has no package of is refused
+    expect((await query(mem.req, UP, "0".repeat(64))).statusCode).toBe(404);
   });
 });

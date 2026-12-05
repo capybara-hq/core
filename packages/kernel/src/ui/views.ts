@@ -24,6 +24,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { isAgentVisibleIn } from "../agents/agent-lookup.js";
 import { BROWSER_FULL_ACCESS_KEY } from "../client/browser-kill.js";
+import { ClientAccess } from "../client/client-access.service.js";
 import { ConversationsService } from "../conversations/conversations.service.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { issuePersonHandle, revokePersonHandle } from "../device-access/person-handles.js";
@@ -122,7 +123,12 @@ export interface UiEmbedTarget {
 }
 
 interface UiViewsDeps {
-  host: Pick<ExtensionHost, "uiContributions" | "checkRevisionKey">;
+  host: Pick<ExtensionHost, "uiContributions" | "checkRevisionKey" | "current">;
+  /**
+   * Whether the client build `build` of `plugin` was killed (the browser kill switch, plan task
+   * 1.5b; `ClientAccess.buildKilled`): true for a build the plugin has no package of.
+   */
+  buildKilled(plugin: string, build: string): Promise<boolean>;
   /**
    * The effective deployment config of an extension for an org (layering spec A §6): passed to
    * `render` / `action` as `config`; when it is not valid the block fails alone (409
@@ -198,6 +204,8 @@ export interface UiOrgTarget {
   item?: string;
   /** An inline card: the tool call it hangs off and its `ToolResult.card.key`. */
   card?: { callId: string; key?: string };
+  /** The client build the calling page runs (`x-capybara-client-build`, set by the web host). */
+  clientBuild?: string;
 }
 
 /** A super admin's request on the org-less admin UI routes (`platform.page` only). */
@@ -207,6 +215,8 @@ export interface UiPlatformTarget {
   plugin: string;
   id: string;
   locale: "zh" | "en";
+  /** The client build the calling page runs (`x-capybara-client-build`, set by the web host). */
+  clientBuild?: string;
 }
 
 /** The caller and target of a view, action or embed: an org route's or the platform's. */
@@ -415,9 +425,11 @@ export class UiViews {
     @Inject(KernelDb) db: KernelDb,
     @Inject(KERNEL_LOGGER) log: Pick<Logger, "warn">,
     @Inject(EffectiveConfigs) effective: Pick<EffectiveConfigs, "get" | "platform">,
+    @Inject(ClientAccess) clientAccess: Pick<ClientAccess, "buildKilled">,
   ) {
     this.d = {
       host,
+      buildKilled: (plugin, build) => clientAccess.buildKilled(plugin, build),
       effective,
       // org config rows plus the required bootstrap plugins
       enabledPlugins: (orgId) => host.enabledPlugins(orgId),
@@ -879,6 +891,31 @@ export class UiViews {
    * args passed to the extension (no signal). Anything refused for a contribution that exists is
    * 404 `ui.not_found`.
    */
+  /**
+   * The browser kill switch (plan task 1.5b, `client/browser-kill.ts`): a component's view, action
+   * and query calls are its client code's kernel bridge, refused once the code lost browser full
+   * access.
+   * - The instance that serves the call: its permission lease on the grant epoch (refused within
+   *   5 s on every replica, failing closed when the epoch cannot be read; shadow mode until plan
+   *   task 1.5a: reported, never refused).
+   * - The build the page runs (`clientBuild`), when it is not the serving instance's package (an
+   *   upgrade in progress): refused when that build was killed, or is not a package of the plugin.
+   * - A call without the build (not from the web host) takes the conservative rule: every
+   *   instance of the plugin on this replica must still serve browser full access, so a draining
+   *   killed revision refuses it too.
+   * Code that already ran in the page keeps the person's session: this fence covers component
+   * calls only, so "no action within 5 s" holds for cooperating code (the host reloads the page).
+   */
+  private async bridgeAllows(t: UiTarget): Promise<boolean> {
+    const host = this.d.host;
+    if (t.clientBuild === undefined) {
+      return host.checkRevisionKey(t.plugin, BROWSER_FULL_ACCESS_KEY);
+    }
+    const serving = host.current(t.plugin)?.sha256 ?? undefined;
+    if (!(await host.checkRevisionKey(t.plugin, BROWSER_FULL_ACCESS_KEY, serving))) return false;
+    return t.clientBuild === serving || !(await this.d.buildKilled(t.plugin, t.clientBuild));
+  }
+
   private async resolve(
     t: UiTarget,
     need: "render" | "action" | "query" | "embed",
@@ -894,15 +931,7 @@ export class UiViews {
             (c.contribution.kind === "view" || c.contribution.kind === "component") &&
             c[need] !== undefined),
     );
-    // The browser kill switch (plan task 1.5b, `client/browser-kill.ts`): a component's calls are
-    // its client code's kernel bridge, refused once the running revision lost browser full access.
-    // The instance's permission lease answers on the grant epoch, so a refusal takes effect within
-    // 5 s on every replica and fails closed when the epoch cannot be read (shadow mode until plan
-    // task 1.5a: reported, never refused).
-    if (
-      entry?.contribution.kind === "component" &&
-      !(await this.d.host.checkRevisionKey(t.plugin, BROWSER_FULL_ACCESS_KEY))
-    ) {
+    if (entry?.contribution.kind === "component" && !(await this.bridgeAllows(t))) {
       throw notFound();
     }
     if (t.scope === "platform") {

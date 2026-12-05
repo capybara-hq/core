@@ -449,3 +449,41 @@ it("allows every key in shadow mode and only reports the computed refusal", asyn
   expect(await owner.check("p", browser)).toBe(true);
   expect(onShadow).toHaveBeenCalledWith("p", { refusedCall: browser });
 });
+
+it("checks only the leases of one package when given, and leaves no rejection unhandled", async () => {
+  const browser = "execution.full-access:browser";
+  const full = grant({ keys: [browser], realms: { browser: ["c"] } });
+  const killed = grant({ ...full, state: "revoked" });
+  const states = new Map<string, LeaseState>([
+    ["a".repeat(64), leaseStateOf(killed)],
+    ["b".repeat(64), leaseStateOf(full)],
+  ]);
+  const owner = new RevisionLeases({
+    epochs: { start: () => {}, fresh: () => "1", ensureFresh: async () => "1" },
+    read: async (sha256s) => new Map(sha256s.map((s) => [s, states.get(s) ?? NO_GRANT])),
+    onUnload: () => {},
+    onRestored: () => {},
+    enforce: true,
+    now: () => 0,
+  });
+  const draining = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: true });
+  const serving = owner.open({ plugin: "p", sha256: "b".repeat(64), inProcess: true });
+  await Promise.all([draining?.revalidate(), serving?.revalidate()]);
+  // the serving package alone decides; a draining killed revision does not refuse it
+  expect(await owner.check("p", browser, "b".repeat(64))).toBe(true);
+  expect(await owner.check("p", browser, "a".repeat(64))).toBe(false);
+  // without a package, every lease of the plugin
+  expect(await owner.check("p", browser)).toBe(false);
+  // no lease of that package here: nothing of it can be dispatched
+  expect(owner.check("p", browser, "c".repeat(64))).toBe(true);
+
+  // an early refusal while another lease's check is pending: a handler is attached to the
+  // pending answer before returning, so its later rejection is never unhandled
+  if (!draining || !serving) throw new Error("Both instances get a lease");
+  vi.spyOn(draining, "check").mockReturnValue(false);
+  const pending = new Promise<boolean>(() => {});
+  const handled = vi.spyOn(pending, "catch");
+  vi.spyOn(serving, "check").mockReturnValue(pending);
+  expect(owner.check("p", browser)).toBe(false);
+  expect(handled).toHaveBeenCalledTimes(1);
+});

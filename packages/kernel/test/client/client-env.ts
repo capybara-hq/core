@@ -274,15 +274,18 @@ export async function setKillSwitch(
 export async function importGrantedClientPlugin(
   env: OrgEnv,
   name: string,
+  /** An upgrade: this version of a plugin already on in the org (default 1.0.0, turned on). */
+  version?: string,
 ): Promise<{ build: string; revision: RevisionIdentity }> {
   const bytes = await clientPlugin({
     name,
+    ...(version !== undefined && { version }),
     components: [{ id: "board", slot: "org.page" }],
     query: "board",
   });
   const build = sha256(bytes);
-  await importClientPlugin(env, bytes, name);
-  await enableExtensions(env.db, env.orgId, name);
+  await importClientPlugin(env, bytes, name, version);
+  if (version === undefined) await enableExtensions(env.db, env.orgId, name);
   const pkg = await env.db
     .selectFrom("extension_packages")
     .select(["version", "sha512"])
@@ -299,7 +302,7 @@ export async function importGrantedClientPlugin(
       en: `Purpose of ${key}`,
     })),
     realms: { browser: ["permissions.client"] },
-    reviewHash: `review-${name}`,
+    reviewHash: `review-${name}-${version ?? "1.0.0"}`,
     approvalScope: { mode: "all" },
     source: "review",
     publisher: { evidence: "none" },

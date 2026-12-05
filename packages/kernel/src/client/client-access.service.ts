@@ -313,6 +313,24 @@ export class ClientAccess {
   }
 
   /**
+   * Whether the client build `build` of `plugin` was killed (the browser kill switch, plan task
+   * 1.5b): its revision lost browser full access ({@link killedBuildCondition}), or the plugin has
+   * no package `build` (a build no host could run). False in shadow mode (until plan task 1.5a).
+   * The kernel bridge asks it only for a page whose build is not the serving instance's (an
+   * upgrade in progress), so the common call reads no table.
+   */
+  async buildKilled(plugin: string, build: string): Promise<boolean> {
+    if (!this.enforced) return false;
+    const row = await this.db.db
+      .selectFrom("extension_packages as p")
+      .select(killedBuildCondition("p").as("killed"))
+      .where("p.name", "=", plugin)
+      .where("p.sha256", "=", build)
+      .executeTakeFirst();
+    return row === undefined || row.killed === true;
+  }
+
+  /**
    * The org's shell read: every extension enabled in the org (`enabled.ts`) with a served client
    * build ({@link listed}: one per extension), in name order, minus the stopped ones; `components`
    * are those whose slot the role may use (`canUseSlot`: its `minRole`, never `platform.page`). An

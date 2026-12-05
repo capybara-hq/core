@@ -27,7 +27,7 @@ import { DESIGN_SUBSET, PLUGIN_CLIENT_EXPORTS } from "../src/lib/client-host/api
 import { clientExtensionsQuery } from "../src/lib/query/client-extensions";
 import { meQuery } from "../src/lib/query/shell";
 import { isClientPluginFenced, postUiQuery } from "../src/lib/ui";
-import { bodyOf, type Call, noContent, stubApi } from "./support/api";
+import { bodyOf, type Call, json, noContent, stubApi } from "./support/api";
 import { FakeEventSource } from "./support/conversation";
 import { pathname, resetNavigation } from "./support/navigation";
 import { currentPageClient, ME, pageElement, renderPage, testQueryClient } from "./support/render";
@@ -455,7 +455,11 @@ describe("ClientHost", () => {
     view.rerender(pageElement(host(setOf(upgraded))));
     const fresh = sheet(newCss);
     await flush();
-    expect([old.disabled, fresh.disabled]).toEqual([false, true]);
+    // the new build never applies in this document; the old one ran and is no longer served, so
+    // it stops and the page reloads into the new build (plan task 1.5b)
+    expect(fresh.disabled).toBe(true);
+    expect(old.disabled).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
     expect(ClientHost.load).toHaveBeenCalledTimes(1);
   });
 
@@ -804,6 +808,108 @@ describe("the browser kill switch", () => {
     generation: 2,
     builds: [BUILD],
     ...over,
+  });
+
+  it("the document's UI calls name the build the page runs", async () => {
+    const hdr = item({ plugin: "hdr", build: "d".repeat(64) });
+    calls = stubApi({
+      [REPORTS]: () => noContent(),
+      "POST /api/v1/orgs/o1/ui/query/hdr/board": () => json(200, { data: null }),
+      "POST /api/v1/orgs/o1/ui/query/other/board": () => json(200, { data: null }),
+    });
+    renderPage(host(setOf(hdr)));
+    await flush();
+    await postUiQuery("o1", "hdr", "board", { query: "q", locale: "en" });
+    await postUiQuery("o1", "other", "board", { query: "q", locale: "en" });
+    const sent = (plugin: string) =>
+      calls
+        .find((c) => c.url.includes(`/query/${plugin}/`))
+        ?.headers.get("x-capybara-client-build");
+    expect(sent("hdr")).toBe("d".repeat(64));
+    expect(sent("other")).toBeNull();
+  });
+
+  /** What the kernel's shell read serves now (the tests change it as the kill happens). */
+  let served: ClientExtensionsResponse = setOf(item());
+  /** The workspace root over the query cache, the kernel serving {@link served}. */
+  const rootServing = async (now: ClientExtensionsResponse) => {
+    ClientHost.load = vi.fn(async () => ext());
+    served = now;
+    calls = stubApi({
+      [REPORTS]: () => noContent(),
+      "GET /api/v1/orgs/o1/ui/client": () => json(200, served),
+    });
+    const client = testQueryClient();
+    client.setQueryData(clientExtensionsQuery("o1").queryKey, setOf(item()));
+    renderPage(
+      <ClientHostRoot source={{ kind: "org", orgId: "o1" }} safe={false} hostReady>
+        <RegistryProbe />
+      </ClientHostRoot>,
+      { client },
+    );
+    await flush();
+    expect(registryText()).toBe("fake-client:ready[hud]");
+    const es = streamOf(ORG_STREAM);
+    expect(es).toBeDefined();
+    return es as FakeEventSource;
+  };
+  const setReads = () => calls.filter((c) => c.url === "/api/v1/orgs/o1/ui/client").length;
+
+  it("a kill missed while superseded: back in view, the reconnect's set read stops and reloads", async () => {
+    const es = await rootServing(setOf(item()));
+    act(() => es.emit("open"));
+    await flush();
+    // superseded by another tab: the stream waits for the page to return to view, and the kill
+    // happens meanwhile (its frame never reaches this page)
+    act(() => es.emit("closed", { reason: "superseded" }));
+    served = setOf();
+    await flush();
+    expect(reload).not.toHaveBeenCalled();
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    const again = FakeEventSource.instances.at(-1);
+    expect(again).not.toBe(es);
+    act(() => again?.emit("open"));
+    await flush();
+    expect(setReads()).toBeGreaterThanOrEqual(1);
+    expect(registryText()).toBe("fake-client:disabled[]");
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a kill missed while disconnected: the reconnect's set read stops and reloads", async () => {
+    const es = await rootServing(setOf(item()));
+    act(() => es.emit("open"));
+    await flush();
+    expect(reload).not.toHaveBeenCalled();
+    served = setOf();
+    act(() => es.emit("open"));
+    await flush();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a stream that ends re-reads the set and subscribes again back in view", async () => {
+    const es = await rootServing(setOf(item()));
+    const reads = setReads();
+    act(() => es.giveUp());
+    await flush();
+    expect(setReads()).toBe(reads + 1);
+    const before = FakeEventSource.instances.length;
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await flush();
+    expect(FakeEventSource.instances.length).toBe(before + 1);
+    // the build is still served: nothing stops
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("a page restored from the back-forward cache re-reads the set", async () => {
+    await rootServing(setOf(item()));
+    served = setOf();
+    act(() => {
+      const e = new Event("pageshow") as Event & { persisted: boolean };
+      Object.defineProperty(e, "persisted", { value: true });
+      window.dispatchEvent(e);
+    });
+    await flush();
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it("a kill of a build the document runs stops the plugin, fences its bridge and reloads", async () => {

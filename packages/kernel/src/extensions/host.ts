@@ -2924,12 +2924,13 @@ export class ExtensionHost {
   }
 
   /**
-   * Whether every instance of the plugin on this replica may still use `key`, on its permission
-   * lease (`RevisionLeases.check`: true with no instance, since nothing of the plugin can then be
-   * dispatched here; fails closed). The kernel bridge's browser kill check (plan task 1.5b).
+   * Whether every instance of the plugin on this replica (only the one with package `sha256` when
+   * given) may still use `key`, on its permission lease (`RevisionLeases.check`: true with no
+   * instance, since nothing of it can then be dispatched here; fails closed). The kernel bridge's
+   * browser kill check (plan task 1.5b).
    */
-  checkRevisionKey(plugin: string, key: string): boolean | Promise<boolean> {
-    return this.revisionLeases.check(plugin, key);
+  checkRevisionKey(plugin: string, key: string, sha256?: string): boolean | Promise<boolean> {
+    return this.revisionLeases.check(plugin, key, sha256);
   }
 
   refreshIsolatedOrgIntent(orgId?: string): Promise<void> {
