@@ -1,5 +1,23 @@
 # @capybara-hq/plugin-tools
 
+## 0.1.0-rc.37
+
+### Patch Changes
+
+- a2e558c: The egress lint follows an AWS SDK `requestHandler` built by a function the plugin defines (a
+  declaration, a const arrow or an import from the plugin's own modules) when that function returns
+  an object literal: the object is judged like an inline handler (it needs a `handle` method the
+  plugin defines). object-store-s3's `s3RequestHandler(ctx.net)` is no longer reported as "cannot
+  tell"; a factory that returns something else is reported as such.
+- 9ade029: `capybara-plugin check` reports `perm-purpose-fixture` (an error) when a package that is not
+  private carries a purpose generated for test fixtures ("Test fixture: …" / "测试夹具：…",
+  `@capybara-hq/testing`'s `withFixturePurposes`): that text must never reach a real review.
+- Updated dependencies [e1db28e]
+- Updated dependencies [9ade029]
+- Updated dependencies [0dc0391]
+- Updated dependencies [c2b89ae]
+  - @capybara-hq/kernel@0.1.0-rc.153
+
 ## 0.1.0-rc.36
 
 ### Minor Changes

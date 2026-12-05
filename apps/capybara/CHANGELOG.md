@@ -1,5 +1,37 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.181
+
+### Patch Changes
+
+- e1db28e: The bootstrap pins move to the official plugins that declare their `net.privateEndpoints` alias
+  (plugins commit fffbf03): object-store-s3 0.1.0-rc.16 (`object-store`), anthropic 0.1.0-rc.16,
+  openai 0.1.0-rc.19, openai-compatible 0.1.0-rc.20, ark 0.1.0-rc.19, bailian 0.1.0-rc.19 and
+  deepseek 0.1.0-rc.18 (`llm-gateway`), jina 0.1.0-rc.14 (`web-gateway`), and device-docker
+  0.1.0-rc.39 (no change); the Compose sandbox build contexts follow the commit. The Compose
+  quickstart's bootstrap review preseed is regenerated. On a deployment that already approved the
+  earlier pins, the batch review changes: approve it with `capybara bootstrap review` and
+  `capybara bootstrap approve --review-hash <hash>`.
+- d104423: A detail page with three or more form sections shows them in two columns again (each section's
+  title beside its card); fewer than three stack. The "stack at every count" change is reverted.
+- ef39363: The web permission reviews show each private endpoint alias (#1536): the permission confirm page,
+  the catalog import review and the update dialog show the origin the deployment configures for each
+  declared alias, or say it is not configured for the plugin and name the config key. An alias that
+  lists the plugin without its declaring it gets a warning: it is admitted in shadow mode only and
+  the enforcing release refuses it. The plugin's Extension tab counts such aliases in its pending
+  notice. The catalog import and update reviews carry `privateEndpoints` (deployment config, never
+  in the review hash).
+- 273ad10: A plugin's setup guide that names its capability (`setupGuides[].capability`) is no longer
+  dropped by the kernel, and the rendered guide carries `capability` (the admin guides route and
+  `extensions.platform-guides`). Kernel and Platform tool texts point at the extension's page. A
+  detail page stacks its form sections at every count (each section's title above its card), so
+  extension pages look the same whatever their number of sections.
+- Updated dependencies [e1db28e]
+- Updated dependencies [9ade029]
+- Updated dependencies [0dc0391]
+- Updated dependencies [c2b89ae]
+  - @capybara-hq/kernel@0.1.0-rc.153
+
 ## 0.1.0-rc.180
 
 ### Minor Changes

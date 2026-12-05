@@ -1,5 +1,50 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.153
+
+### Patch Changes
+
+- e1db28e: The bootstrap pins move to the official plugins that declare their `net.privateEndpoints` alias
+  (plugins commit fffbf03): object-store-s3 0.1.0-rc.16 (`object-store`), anthropic 0.1.0-rc.16,
+  openai 0.1.0-rc.19, openai-compatible 0.1.0-rc.20, ark 0.1.0-rc.19, bailian 0.1.0-rc.19 and
+  deepseek 0.1.0-rc.18 (`llm-gateway`), jina 0.1.0-rc.14 (`web-gateway`), and device-docker
+  0.1.0-rc.39 (no change); the Compose sandbox build contexts follow the commit. The Compose
+  quickstart's bootstrap review preseed is regenerated. On a deployment that already approved the
+  earlier pins, the batch review changes: approve it with `capybara bootstrap review` and
+  `capybara bootstrap approve --review-hash <hash>`.
+- 9ade029: `extensionPermissions.autoApprove` (development and tests only) now also records an `auto`
+  revision grant (source and authority `auto`, audited as `extension.revision_granted` with actor
+  `auto`) for each enabled install whose revision has none, full access included, and promotes it;
+  required (bootstrap) installs keep being granted with their batch by the bootstrap review. A
+  revision without purposes is skipped with a warning. The grant store refuses an `auto` grant in the
+  official images and with `NODE_ENV=production`, in addition to the config refusal. Shadow mode: the
+  legacy snapshot still decides admission.
+- 0dc0391: Browser kill switch (extension permission model plan task 1.5b). Once revocation is enforced (plan
+  task 1.5a), a revocation that takes `execution.full-access:browser` from a revision stops its
+  client code:
+  - the revocation's transaction writes `extension.browser_killed` (deployment audit, copied into
+    each affected org) and owes the `client-kill` outbox job;
+  - the job sends `event: client-kill` (`{ plugin, sha512, generation, builds }`) on the org UI
+    streams of every org running the plugin and on the platform stream;
+  - the shell reads and the client delivery stop serving the killed build at once;
+  - the component's kernel bridge (views, actions, queries) refuses within 5 s. The serving
+    instance's permission lease is checked on the grant epoch, failing closed. When it differs, the
+    page's own build is checked too: the web host sends it as `x-capybara-client-build`.
+  
+  A page running the build fences its calls, stops the plugin and reloads once. The shell reads list
+  the killed builds (`killed`), and every client set read compares the document's builds with the set.
+  That covers the stream's open and reconnects, a back-forward cache restore, a refused bridge call
+  and the 30 s freshness.
+  - A killed build stops the same way: a missed frame, a superseded tab, a guest without a stream.
+  - A build that is only no longer served (an upgrade, a switch-off) gets one "a plugin was updated"
+    notice with a reload action. It is never forced, because composer drafts and unsaved forms are not
+    kept across a reload.
+  
+  In shadow mode a kill is only logged. Code with browser full access shares the page and the
+  session, so the server fence covers component calls only.
+- c2b89ae: Require the reviewed per-realm full-access acknowledgement before confirming a catalog import,
+  applying a platform plugin update, or approving an installed revision.
+
 ## 0.1.0-rc.152
 
 ### Minor Changes
