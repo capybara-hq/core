@@ -18,6 +18,7 @@ import { createHandoffTable } from "../../src/db/extension-handoff-ddl.js";
 import { ensureLocalExtensionHandoff } from "../../src/db/extension-handoff-schema.js";
 import { extensionLoginName } from "../../src/db/extension-login-name.js";
 import { extensionLoginMarker } from "../../src/db/extension-login-provisioner.js";
+import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
@@ -29,6 +30,10 @@ import {
 import { EXTENSION_EFFECT_HANDOFF } from "../../src/infra/database/extension-handoff.js";
 import { KERNEL_MIGRATIONS_DIR, migrateAll } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
+import {
+  declaredFixtureFacts,
+  grantDeclaredRevision,
+} from "../helpers/approve-configured-fixture.js";
 import { runConfig } from "../helpers/runs.js";
 
 // The one-shot conversion from one login to split roles (provisioning spec, "Conversion: single
@@ -253,6 +258,7 @@ describe("the conversion to split roles", () => {
         create table plugin_db_retained.items (id int);
         insert into capybara.extension_name_owners (name, package_name)
           values ('db-retained', '@test/db-retained')`.execute(db.adminDb);
+      await grantDeclaredRevision(kernelDb(db.adminDb), await declaredFixtureFacts(fixture));
       await runRolesSql(db, superuser());
       // a grant on the extension's schema to another login, which the conversion revokes
       await sql`grant usage on schema plugin_db_identity to capybara_owner`.execute(db.adminDb);
