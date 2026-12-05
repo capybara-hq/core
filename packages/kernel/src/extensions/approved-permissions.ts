@@ -12,8 +12,8 @@ import {
   type SqlBool,
   sql,
 } from "kysely";
-import { autoApproveRefusal, isOfficialImage } from "../config/auto-approve.js";
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
+import { autoGrantRefusal } from "./auto-grant.js";
 import { enabledExtensionsQuery } from "./enabled.js";
 import { blockingKeys, permissionKeysOf } from "./permission-diff.js";
 import type { PermissionSet } from "./permission-set.js";
@@ -39,9 +39,7 @@ import type { PermissionSet } from "./permission-set.js";
 type GrantsDb = KernelDatabase & { g: KernelDatabase["extension_revision_grants"] };
 
 /** Whether live `auto` grants count here (they never do in production). */
-const autoGrantsCount = (): boolean =>
-  autoApproveRefusal({ nodeEnv: process.env.NODE_ENV, officialImage: isOfficialImage() }) ===
-  undefined;
+const autoGrantsCount = (): boolean => autoGrantRefusal() === undefined;
 
 /** The live grants (`g`), without the `auto` ones where they do not count. */
 function liveGrant(eb: ExpressionBuilder<GrantsDb, "g">): Expression<SqlBool> {
@@ -51,7 +49,8 @@ function liveGrant(eb: ExpressionBuilder<GrantsDb, "g">): Expression<SqlBool> {
 
 /** `g` serves the key (an SQL text expression): granted, neither revoked nor retired. */
 function servesKey(key: RawBuilder<unknown> | string): RawBuilder<boolean> {
-  const k = typeof key === "string" ? sql`${key}::text` : key;
+  // parenthesized: `?` binds tighter than `||`, so a concatenated key would apply to its left part
+  const k = typeof key === "string" ? sql`${key}::text` : sql`(${key})`;
   return sql<boolean>`(g.keys ? ${k} and not (g.disabled_keys ? ${k}) and not (g.retired_keys ? ${k}))`;
 }
 

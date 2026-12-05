@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { type PluginExtensionSection, SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
-import { autoApproveRefusal, isOfficialImage } from "../config/auto-approve.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { canonicalJson } from "../tools/canonical-json.js";
+import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { executionDecision, type HostIsolation } from "./execution-realm.js";
 import { deploymentConfigIsolatable } from "./isolated/admission.js";
@@ -115,14 +115,6 @@ export interface RevisionStartGate {
   missingRequired: RevisionDecision[];
   /** Every other install that is not admitted (it waits as pending). */
   pending: RevisionDecision[];
-}
-
-/**
- * Why `extensionPermissions.autoApprove` grants are invalid in this process (an official image or
- * NODE_ENV=production), or undefined where they count. Read per call: tests change NODE_ENV.
- */
-export function autoGrantRefusal(): string | undefined {
-  return autoApproveRefusal({ nodeEnv: process.env.NODE_ENV, officialImage: isOfficialImage() });
 }
 
 /**

@@ -117,6 +117,7 @@ import {
   SERVING,
 } from "./approvals.js";
 import { servingKeysOf } from "./approved-permissions.js";
+import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionBlobIntegrityError } from "./blobs.js";
 import { deploymentConfigHash } from "./config-hash.js";
 import { type ConfigIssue, toIssues } from "./config-issues.js";
@@ -190,7 +191,6 @@ import {
   resolveExtensions,
 } from "./resolve.js";
 import {
-  autoGrantRefusal,
   ExtensionRevisionApprovals,
   type RevisionFacts,
   revisionDecision,
