@@ -44,7 +44,13 @@ import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { approveBody } from "../helpers/permissions.js";
-import { bootstrapFixture, lifePkg, packFake, pluginTgz } from "../helpers/plugin-packages.js";
+import {
+  bootstrapFixture,
+  bootstrapPreseed,
+  lifePkg,
+  packFake,
+  pluginTgz,
+} from "../helpers/plugin-packages.js";
 import {
   buildKernel,
   createOrgWithProviders,
@@ -62,8 +68,9 @@ const PERM_A = fileURLToPath(new URL("../fixtures/plugins/perm-a/index.ts", impo
 /**
  * The bootstrap step (package ecosystem spec §7, phase A2 Review Focus 2-4): what each manifest
  * entry turns into, re-runs, a core upgrade, tampered or missing packages, and the required plugins
- * every org gets without config rows. Kernels run with `extensionPermissions.autoApprove: false`, so
- * a loaded bootstrap plugin proves its permissions were pre-approved.
+ * every org gets without config rows. Kernels run with `extensionPermissions.autoApprove` (a test
+ * deployment), which grants the bootstrap batch at start; how the batch is reviewed and approved
+ * otherwise is `bootstrap-review.test.ts`.
  */
 
 let pgc: TestContainer;
@@ -85,7 +92,6 @@ async function boot(
     {
       roles: ["api", "worker"],
       extensionHost: { dir: extensionsDir },
-      extensionPermissions: { autoApprove: false },
       log: { level: "error" },
       ...overrides,
     },
@@ -138,6 +144,20 @@ const audits = (action: string) =>
     .where("action", "=", action)
     .orderBy("id")
     .execute();
+/** The live revision grants of a plugin: version and authority, oldest first. */
+const liveGrants = (plugin: string) =>
+  db
+    .selectFrom("extension_revision_grants")
+    .select(["version", "authority"])
+    .where("plugin", "=", plugin)
+    .where("state", "in", ["approved", "partially_revoked"])
+    .orderBy("approved_at")
+    .execute();
+/** The bootstrap step's own permission audits (the batch grant writes its own, source `auto`). */
+const bootstrapApprovals = async () =>
+  (await audits("extension.permissions_approved")).filter(
+    (a) => (a.detail as { source?: string } | null)?.source === "bootstrap",
+  );
 const snapshot = (plugin: string) =>
   db
     .selectFrom("extension_permission_snapshots")
@@ -220,13 +240,14 @@ describe("a fresh deployment", () => {
         required: false,
       },
     ]);
-    // autoApprove is off: loading proves the bootstrap snapshot
+    // the batch is granted at start (autoApprove in this test deployment) and both load
     expect(k.app.get(ExtensionHost).current("alpha")?.manifest.version).toBe("1.0.0");
     expect(k.app.get(ExtensionHost).current("beta")?.manifest.version).toBe("1.0.0");
+    expect(await liveGrants("alpha")).toEqual([{ version: "1.0.0", authority: "auto" }]);
+    expect(await liveGrants("beta")).toEqual([{ version: "1.0.0", authority: "auto" }]);
     expect(await snapshot("alpha")).toEqual({ version: "1.0.0", source: "bootstrap" });
-    const approved = await audits("extension.permissions_approved");
+    const approved = await bootstrapApprovals();
     expect(approved.map((a) => a.target).sort()).toEqual(["alpha", "beta"]);
-    for (const a of approved) expect(a.detail).toMatchObject({ source: "bootstrap" });
     // The packages are kept in PG (the object store may be a bootstrap plugin itself)
     const pkgs = await db
       .selectFrom("extension_packages")
@@ -302,10 +323,9 @@ describe("a fresh deployment", () => {
     expect(again.json().error.code).toBe("extension.not_pending");
     expect(await snapshot("alpha")).toEqual({ version: "1.0.0", source: "bootstrap" });
     expect(
-      (await audits("extension.permissions_approved"))
-        .filter((a) => a.target === "alpha")
-        .map((a) => a.detail),
+      (await bootstrapApprovals()).filter((a) => a.target === "alpha").map((a) => a.detail),
     ).toEqual([expect.objectContaining({ version: "1.0.0", source: "bootstrap" })]);
+    expect(await liveGrants("alpha")).toEqual([{ version: "1.0.0", authority: "auto" }]);
   });
 
   it("a second run of the same manifest does nothing", async () => {
@@ -342,6 +362,8 @@ describe("a fresh deployment", () => {
         .where("kind", "=", "extension")
         .select("component_id as plugin")
         .where("org_id", "=", orgId)
+        // the org's model providers are switched on by createOrgWithProviders
+        .where("component_id", "in", ["alpha", "beta"])
         .execute(),
     ).toEqual([]);
     const enabled = await withOrgScope(orgId, () => k.app.get(ExtensionHost).enabledPlugins(orgId));
@@ -545,15 +567,13 @@ describe("a core upgrade (Review Focus 3)", () => {
     expect(k.app.get(ExtensionHost).current("delta")).toBeUndefined();
     expect(k.app.get(ExtensionHost).current("epsilon")).toBeUndefined();
     expect(await snapshot("alpha")).toEqual({ version: "1.1.0", source: "bootstrap" });
-    const approved = (await audits("extension.permissions_approved")).filter(
-      (a) => a.target === "alpha",
-    );
+    const approved = (await bootstrapApprovals()).filter((a) => a.target === "alpha");
     expect(approved.at(-1)?.detail).toMatchObject({
       version: "1.1.0",
       source: "bootstrap",
       added: expect.arrayContaining([expect.stringContaining("tool.preExecute")]),
     });
-    // autoApprove is off: the raised version loads with the added permission pre-approved
+    // the raised version is granted with the new batch and loads with the added permission
     expect(k.app.get(ExtensionHost).current("alpha")?.manifest.version).toBe("1.1.0");
     expect(k.app.get(ExtensionHost).current("beta")?.manifest.version).toBe("1.2.0");
     expect(k.app.get(ExtensionHost).current("gamma")?.manifest.version).toBe("1.0.0");
@@ -570,7 +590,13 @@ describe("a builtin plugin moved off its pin (core#1226)", () => {
   it("a version the manifest does not pin with a new permission waits for a person's confirmation", async () => {
     await reset();
     const fx = await fixture([{ bytes: await lifePkg({ name: "alpha", version: "1.0.0" }) }]);
-    const k = await boot(fx);
+    // no automatic grants: the pin is approved as the quickstart's preseed approves it, and the
+    // hand upgrade waits for a person (no config-declared extensions, which the batch would hold)
+    const k = await boot(fx, {
+      extensions: [],
+      extensionPermissions: { autoApprove: false },
+      bootstrap: { approvedReviews: [await bootstrapPreseed(fx)] },
+    });
     await loginAdmin(k);
     expect((await catalogItems(admin)).find((i) => i.name === "alpha")?.pending).toBe(false);
     // The super admin upgrades alpha by hand to a version no manifest pins, asking for more
@@ -603,7 +629,10 @@ describe("a builtin plugin moved off its pin (core#1226)", () => {
     });
     expect(ok.statusCode, ok.body).toBe(200);
     expect(ok.json()).toMatchObject({ pending: false, builtin: true });
-    expect(await snapshot("alpha")).toEqual({ version: "1.2.0", source: "web" });
+    expect(await liveGrants("alpha")).toEqual([
+      { version: "1.0.0", authority: "operator" },
+      { version: "1.2.0", authority: "super_admin" },
+    ]);
   });
 });
 
@@ -764,9 +793,11 @@ describe("a pin whose name an organization holds", () => {
 describe("the confirm's catalog view during bootstrap", () => {
   it("reads only the confirmed plugin's package: another unreadable package logs no admin-view warning", async () => {
     await reset();
+    // beta is optional: a required install whose package cannot be read fails the start gate
+    // closed (its grant cannot be checked against the reviewed surface)
     const v1 = await fixture([
       { bytes: await lifePkg({ name: "alpha", version: "1.0.0" }) },
-      { bytes: await lifePkg({ name: "beta", version: "1.0.0" }) },
+      { bytes: await lifePkg({ name: "beta", version: "1.0.0" }), required: false },
     ]);
     await boot(v1);
     await stopAll();
@@ -779,7 +810,7 @@ describe("the confirm's catalog view during bootstrap", () => {
     await db.deleteFrom("extension_blobs").where("sha256", "=", beta.sha256).execute();
     const v2 = await fixture([
       { bytes: await lifePkg({ name: "alpha", version: "1.1.0" }) },
-      { bytes: await lifePkg({ name: "beta", version: "1.0.0" }) },
+      { bytes: await lifePkg({ name: "beta", version: "1.0.0" }), required: false },
     ]);
     const warns: { msg: string; fields?: Record<string, unknown> }[] = [];
     const base = createLogger("error");
