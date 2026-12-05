@@ -299,8 +299,11 @@ kernel at another database (prod's layout) gets these changes from the same rele
   `init`, `api`, `worker` and `gateway`, and `CAPYBARA_DB__MIGRATION_URL` and
   `CAPYBARA_DB__PROVISIONER_URL` as whole URLs in `.env` (or in the override for `init` and the
   worker). URLs you supply need no `CAPYBARA_DB_*_PASSWORD` variables: interpolation never requires
-  them, and `init` refuses only a URL Compose built from a missing password. `POSTGRES_PASSWORD`
-  still needs a value, as before (the `postgres` and `db-roles` services interpolate it).
+  them. `init` refuses any of its URLs with an empty password (`user:@host`, which is what Compose
+  builds from a missing password variable), naming the variable; a passwordless (trust) login needs
+  a URL without the `:` (`postgres://user@host/db`), or is not supported on the Compose path.
+  `POSTGRES_PASSWORD` still needs a value, as before (the `postgres` and `db-roles` services
+  interpolate it).
 - `CAPYBARA_DB__MODE=split` and `CAPYBARA_DB__RLS=enforce` are now the defaults of every kernel role.
   A deployment that ran `db.rls` off or scoped, or still one login, starts in enforce (and split mode
   refuses a database that was not converted) unless it keeps its values in the override:
@@ -313,7 +316,8 @@ kernel at another database (prod's layout) gets these changes from the same rele
     init:
       environment:
         <<: *db-mode
-        CAPYBARA_DB__PROVISIONER_URL: ""             # init's shell unsets empty URLs
+        CAPYBARA_DB__MIGRATION_URL: ""               # init's shell unsets empty URLs; or your owner URL
+        CAPYBARA_DB__PROVISIONER_URL: ""
         CAPYBARA_DB__EXTENSION_PROVISIONING_URL: ""
     api: { environment: *db-mode }
     worker:
@@ -323,6 +327,8 @@ kernel at another database (prod's layout) gets these changes from the same rele
     gateway: { environment: *db-mode }
   ```
 
+  `CAPYBARA_DB__URL` comes from the URLs bullet above (here your single login's URL, for all four
+  roles): without it, and without the password variables, `init` refuses the URL Compose builds.
   Single mode refuses a provisioner URL, hence the `!reset` (Compose 2.24.4 or newer). Keep all
   of this in the one override file that also sets the URLs: tested with Compose 5.8, a `!reset` in
   a later `-f` file does not remove a key when an earlier override also sets that service's

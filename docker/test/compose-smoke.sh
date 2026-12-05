@@ -296,6 +296,14 @@ if [ "${SKIP_BUILD:-}" != "1" ]; then
   dc -f "$COMPOSE_BUILD" build api worker gateway web
 fi
 
+# init refuses a URL with an empty password (what Compose builds from a missing password
+# variable) before anything connects, naming the variable
+code=0
+missing_out="$(dc run --rm --no-deps -T \
+  -e CAPYBARA_DB__MIGRATION_URL=postgres://capybara_owner:@postgres:5432/capybara init 2>&1)" || code=$?
+[ "$code" = "1" ] && grep -qF "init: set CAPYBARA_DB_OWNER_PASSWORD in .env" <<<"$missing_out" \
+  || fail "init did not refuse an empty password ($code): $missing_out"
+
 # wait_healthy SERVICE...: waits until every container of each SERVICE is healthy.
 wait_healthy() {
   local svc ids id st ok

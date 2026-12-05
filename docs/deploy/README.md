@@ -438,9 +438,10 @@ init, so the passwords stay in `.env`. Setting `CAPYBARA_DB__MIGRATION_URL`,
 replaces the one Compose builds (an external database); an empty
 `CAPYBARA_DB__EXTENSION_PROVISIONING_URL=` leaves the superuser out of `init` once the database is
 converted. A missing password does not fail interpolation (so an override with its own URLs needs
-none of them): `db-roles` refuses to run without the three, and `init` refuses a URL Compose built
-from a missing one, each naming the variable. Use `docker compose config --quiet` to validate
-interpolation without printing the URLs.
+none of them): `db-roles` refuses to run without the three, and `init` refuses any of its URLs with
+an empty password (`user:@host`, what Compose builds from a missing one), each naming the variable.
+A passwordless (trust) login needs a URL without the `:`, or is not supported on the Compose path.
+Use `docker compose config --quiet` to validate interpolation without printing the URLs.
 
 With split roles, `CAPYBARA_DB__URL` is the runtime URL and `CAPYBARA_DB__MODE=split` is set for
 every process (`init`, `api`, `worker`, `gateway` and the CLI). `CAPYBARA_DB__MODE` alone declares
