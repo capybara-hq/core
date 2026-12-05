@@ -163,6 +163,23 @@ describe("withFixturePurposes", () => {
     expect(manifest.config?.deployment?.safeParse({ a: "x", b: "y" }).success).toBe(false);
   });
 
+  it("keeps an object's metadata and each field's own metadata", () => {
+    const deployment = z.object({
+      oauth: z
+        .object({ clientSecret: z.string().meta({ secret: true }) })
+        .meta({ platformOnly: true }),
+    });
+    const out = withFixturePurposes({ ...definition(), config: { deployment } }) as {
+      config: { deployment: typeof deployment };
+    };
+    const oauth = out.config.deployment.shape.oauth;
+    expect(oauth.meta()).toEqual({ platformOnly: true });
+    expect(oauth.shape.clientSecret.meta()).toMatchObject({
+      secret: true,
+      purpose: expect.anything(),
+    });
+  });
+
   it("leaves the input unchanged", () => {
     const def = definition();
     const before = JSON.stringify({ ...def, config: undefined });

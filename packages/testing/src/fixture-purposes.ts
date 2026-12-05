@@ -79,8 +79,12 @@ export const FIXTURE_PURPOSES_SOURCE = String.raw`function withFixturePurposes(d
         shape[key] = next;
         if (next !== f) changed = true;
       }
-      // safeExtend keeps an object's refinements (extend refuses an object that has them)
-      return changed ? (schema.safeExtend || schema.extend).call(schema, shape) : schema;
+      if (!changed) return schema;
+      // safeExtend keeps an object's refinements (extend refuses an object that has them) but not
+      // its metadata (platformOnly, hot, ...): it is put back as it was
+      const extended = (schema.safeExtend || schema.extend).call(schema, shape);
+      const objectMeta = schema.meta() || {};
+      return Object.keys(objectMeta).length > 0 ? extended.meta(objectMeta) : extended;
     }
     // a leaf: its purpose may sit on any wrapper of the chain, read merged like the SDK does
     const meta = schema.meta() || {};
