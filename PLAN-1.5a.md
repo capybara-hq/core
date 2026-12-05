@@ -190,3 +190,84 @@ PR5b、PR5c、PR6、PR7 和 #1536 都合入后发一个 kernel 版本，中间�
 - packages/kernel/test/tools/vision-read.test.ts
 - packages/kernel/test/tools/web-fetch-extract.test.ts
 - packages/kernel/test/ui/m4-segment3.dual.test.ts
+
+## 测试迁移分组（协调者 2026-12-06 拆分）
+
+基线：分支 feat/enforce-revision-grants（已 rebase 到含 #1558 的 main）。Codex 从这个分支开子分支：A = feat/enforce-revision-grants-tests-devices，B = feat/enforce-revision-grants-tests-runtime。
+
+规则：只改本组目录下的测试文件，以及测试 helper 里只属于本组的部分。要改产品代码或共享 helper（packages/testing、packages/kernel/test/helpers、kernel 的 fixtures）先 ping 本会话并抄送协调者。每完成一批就推子分支并 ping 本会话，由本会话合进 feat/enforce-revision-grants 并负责全量重跑。
+
+修法模式：
+- A 类：fixture 缺 purposes → 用 @capybara-hq/testing/fixture-purposes 的 withFixturePurposes 包住 defineExtension 的输入（packages/kernel/test/fixtures 下的签入 fixture）；pluginTgz 拼的包默认已经带 purposes。
+- B 类：测试关掉了 autoApprove，或用了不走 autoApprove 的 bootstrap pin，以前靠旧路径隐式批准 → 启动前用 @capybara-hq/testing 的 approveBootstrapReview 批准批次，或传 bootstrap.approvedReviews；与批准无关的测试直接开 autoApprove（testKernelConfig 和 runConfig 默认就开着）。
+- C 类：测试断言影子行为（只记日志、照常启动，或旧快照审批）→ 改为断言强制执行（启动门拒绝并打印命令；approve 遇到 blocked 返回 409；没有 grant 的修订不加载）。
+- D 类：连锁反应（provider 不可用、返回 500、等待询问超时、bootstrap pin 没装上）→ 先找到是哪个扩展没加载、为什么（查 extension_revision_grants、extension_installs、extension_replica_status，或调高日志级别），再归到 A–C。不要加重试，也不要加固定 sleep。
+
+### 本会话（bootstrap / extensions 及其余目录）：36 个文件
+- packages/kernel/test/admin/m6-segment2.dual.test.ts
+- packages/kernel/test/agents/readiness.http.test.ts
+- packages/kernel/test/catalog/catalog.test.ts
+- packages/kernel/test/catalog/m6-segment3.dual.test.ts
+- packages/kernel/test/catalog/plugin-import.test.ts
+- packages/kernel/test/catalog/revision-review.test.ts
+- packages/kernel/test/client/browser-kill.dual.test.ts
+- packages/kernel/test/client/delivery.http.test.ts
+- packages/kernel/test/client/reports.http.test.ts
+- packages/kernel/test/client/shell.http.test.ts
+- packages/kernel/test/db/extension-login-conversion.test.ts
+- packages/kernel/test/extensions/admin-view.http.test.ts
+- packages/kernel/test/extensions/bootstrap-from-builtin.test.ts
+- packages/kernel/test/extensions/bootstrap-review.test.ts
+- packages/kernel/test/extensions/bootstrap.dual.test.ts
+- packages/kernel/test/extensions/bootstrap.test.ts
+- packages/kernel/test/extensions/deployment-config.dual.test.ts
+- packages/kernel/test/extensions/deployment-config.test.ts
+- packages/kernel/test/extensions/grant-epoch-writers.test.ts
+- packages/kernel/test/extensions/host.test.ts
+- packages/kernel/test/extensions/installs.test.ts
+- packages/kernel/test/extensions/lifecycle.dual.test.ts
+- packages/kernel/test/extensions/org-bound-calls.http.test.ts
+- packages/kernel/test/extensions/org-config-deps.http.test.ts
+- packages/kernel/test/extensions/org-config.http.test.ts
+- packages/kernel/test/extensions/org-config.test.ts
+- packages/kernel/test/extensions/org-overrides.http.test.ts
+- packages/kernel/test/extensions/permission-client.test.ts
+- packages/kernel/test/extensions/permission-routes.test.ts
+- packages/kernel/test/extensions/revocation-enforcing.dual.test.ts
+- packages/kernel/test/extensions/revocation.dual.test.ts
+- packages/kernel/test/extensions/run-lifecycle-hook.test.ts
+- packages/kernel/test/extensions/ui-slots-load.test.ts
+- packages/kernel/test/extensions/withdraw-inflight.dual.test.ts
+- packages/kernel/test/identity/login-sources.test.ts
+- packages/kernel/test/ui/m4-segment3.dual.test.ts
+
+### Codex A（device-access / dial-in / devices / automations）：14 个文件
+- packages/kernel/test/automations/network-grants.test.ts
+- packages/kernel/test/device-access/host-services.test.ts
+- packages/kernel/test/device-access/service-events.test.ts
+- packages/kernel/test/device-access/viewer.dual.test.ts
+- packages/kernel/test/devices/access.test.ts
+- packages/kernel/test/devices/project-files.http.test.ts
+- packages/kernel/test/devices/projects.http.test.ts
+- packages/kernel/test/dial-in/auth.test.ts
+- packages/kernel/test/dial-in/device-tools.test.ts
+- packages/kernel/test/dial-in/gateway.dual.test.ts
+- packages/kernel/test/dial-in/gateway.test.ts
+- packages/kernel/test/dial-in/provider-routing.test.ts
+- packages/kernel/test/dial-in/streams.dual.test.ts
+- packages/kernel/test/dial-in/streams.test.ts
+
+### Codex B（runtime / sandbox / models / conversations / evals / tools）：13 个文件
+- packages/kernel/test/conversations/project-files-send.test.ts
+- packages/kernel/test/runtime/permission-activation.test.ts
+- packages/kernel/test/runtime/subagents/permissions.test.ts
+- packages/kernel/test/runtime/usage-report-outbox.test.ts
+- packages/kernel/test/sandbox/approval-only-profiles.dual.test.ts
+- packages/kernel/test/sandbox/permission-profiles.dual.test.ts
+- packages/kernel/test/sandbox/review-acceptance.test.ts
+- packages/kernel/test/sandbox/review-classifier.test.ts
+- packages/kernel/test/sandbox/review.dual.test.ts
+- packages/kernel/test/tools/network-ask.dual.test.ts
+- packages/kernel/test/tools/network-ask.test.ts
+- packages/kernel/test/tools/vision-read.test.ts
+- packages/kernel/test/tools/web-fetch-extract.test.ts
