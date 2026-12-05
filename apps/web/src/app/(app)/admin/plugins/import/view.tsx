@@ -31,6 +31,7 @@ import { ScopeFields } from "../../../../../components/PluginScopeDialog";
 import { fromReview } from "../../../../../components/plugin-contents/from-review";
 import { PluginContents } from "../../../../../components/plugin-contents/PluginContents";
 import { withUpdateMarks } from "../../../../../components/plugin-contents/update-marks";
+import { PermissionReview } from "../../../../../components/plugins/review/PermissionReview";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { useAdminThemeName } from "../../../../../components/ThemeImpact";
 import { Link, useRouter } from "../../../../../i18n/navigation";
@@ -54,6 +55,10 @@ import {
 } from "../../../../../lib/catalog";
 import { capabilityOfPoint } from "../../../../../lib/extension-capabilities";
 import { extensionLabel, labelLocale } from "../../../../../lib/extension-label";
+import {
+  type FullAccessAcknowledgement,
+  fullAccessAcknowledgement,
+} from "../../../../../lib/permission-review";
 import { adminDeploymentExtensionHref } from "../../../../../lib/plugin-surface";
 import {
   adminOrgsQuery,
@@ -232,6 +237,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
   const [fetchError, setFetchError] = useState<Problem>();
   const [prepared, setPrepared] = useState<PluginPrepared | null>(loaded);
   const [ack, setAck] = useState(false);
+  const [realmChecks, setRealmChecks] = useState<FullAccessAcknowledgement>();
   /** The scope the admin picked; until then the default (see `defaultScope`). */
   const [scopeChoice, setScopeChoice] = useState<{ scope: PluginScope; orgs: string[] }>();
   const [submitting, setSubmitting] = useState(false);
@@ -264,6 +270,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
   const lang = labelLocale(useLocale());
   const qc = useQueryClient();
   // Prepares only stage the import (nothing cached changes until it is confirmed).
+  const prepareFile = useAppMutation({ fn: uploadPluginPackage, invalidates: () => [] });
   const prepareNpm = useAppMutation({
     fn: (v: { pkg: string; version: string }) => preparePluginNpm(v.pkg, v.version),
     invalidates: () => [],
@@ -289,7 +296,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
   // An installed plugin's import and update: the same caches as a confirmed import, and both
   // staged reads are gone
   const confirmUpdate = useAppMutation({
-    fn: (v: { stagingId: string; body: { reviewHash: string; diffHash: string } }) =>
+    fn: (v: { stagingId: string; body: Parameters<typeof confirmImportUpdate>[1] }) =>
       confirmImportUpdate(v.stagingId, v.body),
     invalidates: () => [
       ...pluginScopeChangeKeys(orgId),
@@ -317,6 +324,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
     mode.current = null;
     setPrepared(p);
     setAck(false);
+    setRealmChecks(undefined);
     setUpdateNotice(undefined);
     setStep(1);
   };
@@ -342,7 +350,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
       let p: PluginPrepared;
       if (source === "file") {
         if (file === null) return;
-        p = await uploadPluginPackage(file);
+        p = await prepareFile.mutateAsync(file);
       } else if (source === "npm") {
         p = await prepareNpm.mutateAsync({ pkg: pkg.trim(), version: version.trim() });
       } else {
@@ -366,6 +374,18 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
   };
 
   const review = prepared?.review ?? null;
+  const revision = review?.extension?.revision;
+  const acknowledgement = fullAccessAcknowledgement(revision, realmChecks);
+  const fullAccessPending = !!revision?.acknowledge.length && acknowledgement === undefined;
+  const permissionReview =
+    revision === undefined ? null : (
+      <PermissionReview
+        review={revision}
+        checked={realmChecks}
+        onChange={setRealmChecks}
+        disabled={submitting}
+      />
+    );
   // The catalog decides install or update: a live platform item of the review's name is updated
   // (a section: until it is read the next step waits; a failed read installs, as before)
   const cq = catalogItemsQuery();
@@ -428,7 +448,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
     typeof staged === "object" && staged !== null && "problem" in staged ? staged.problem : null;
 
   const submit = async () => {
-    if (prepared === null) return;
+    if (prepared === null || fullAccessPending) return;
     setSubmitting(true);
     setSubmitError(undefined);
     try {
@@ -436,6 +456,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
         stagingId: prepared.stagingId,
         body: {
           reviewHash: prepared.review.reviewHash,
+          ...(acknowledgement && { fullAccessAcknowledgement: acknowledgement }),
           ...(sendScope && { scope: target.scope }),
           ...(sendScope && target.scope === "named" && { orgs: target.orgs }),
         },
@@ -454,14 +475,19 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
 
   /** Confirms an installed plugin's import and update (see the component comment). */
   const submitUpdate = async () => {
-    if (prepared === null || updatePreview === null || installedItem === null) return;
+    if (prepared === null || updatePreview === null || installedItem === null || fullAccessPending)
+      return;
     setSubmitting(true);
     setSubmitError(undefined);
     setUpdateNotice(undefined);
     try {
       const r = await confirmUpdate.mutateAsync({
         stagingId: prepared.stagingId,
-        body: { reviewHash: prepared.review.reviewHash, diffHash: updatePreview.diffHash },
+        body: {
+          reviewHash: prepared.review.reviewHash,
+          diffHash: updatePreview.diffHash,
+          ...(acknowledgement && { fullAccessAcknowledgement: acknowledgement }),
+        },
       });
       toast.success(tu("done", { name: installedName, version: versionLabel(r.update.version) }));
       if (r.update.extensionLeftDisabled !== undefined) {
@@ -545,6 +571,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
                 result !== null ||
                 requestsPending ||
                 scopeInvalid ||
+                fullAccessPending ||
                 (sensitive && !ack),
             },
           }
@@ -568,6 +595,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
                 submitting ||
                 updatePreview === null ||
                 importedNotUpdated !== null ||
+                fullAccessPending ||
                 (updateSensitive && !ack),
             },
           };
@@ -667,6 +695,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
       )}
       {step === 1 && review !== null && modeKnown && shownUpdating && (
         <Stack gap={16}>
+          {permissionReview}
           <UpdateContents
             review={review}
             installedVersion={installedItem?.latestVersion ?? null}
@@ -730,6 +759,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
             mismatch={prepared?.permissionsMismatch ?? null}
             installedVersion={installedItem?.latestVersion ?? null}
           />
+          {permissionReview}
           {/* An install ends here: the scope, the sensitive ack and the result sit under the
               review */}
           {!modePending && (

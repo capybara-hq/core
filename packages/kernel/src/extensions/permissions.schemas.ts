@@ -199,6 +199,8 @@ export interface PermissionReviewView {
   };
   /** The web confirm page for this review (what the Platform operation's handoff opens). */
   confirmUrl: string;
+  /** Manifest paths and sizes of the client files in the exact revision being reviewed. */
+  clientFiles?: { path: string; size: number }[];
   /**
    * The deployment's isolation state now (`GET /api/v1/admin/extension-isolation`'s `state`): the
    * review binds only whether the supervisor is configured, so show this beside it (a revision

@@ -3510,7 +3510,7 @@
     "openAdmin": "去管理后台处理",
     "enabledToast": "已启用「{plugin}」。",
     "disabledToast": "已停用「{plugin}」。",
-    "dependencyMissing": "请先启用提供以下扩展点的扩展：",
+    "dependencyMissing": "请先启用提供以下平台能力的扩展：",
     "hasDependents": "以下已启用的扩展依赖它，停用后将无法工作：",
     "forceDisable": "仍然停用",
     "switchOff": {
@@ -3645,7 +3645,7 @@
       "ui": "界面",
       "publicRoutes": "公开路由",
       "embedRoutes": "嵌入页路由",
-      "provides": "扩展点"
+      "provides": "平台能力"
     },
     "toolSwitches": {
       "title": "工具",
@@ -4735,7 +4735,7 @@
     },
     "inbox": {
       "title": "收件箱",
-      "description": "等待超级管理员处理的事项：组织提交给平台的申请、等待确认权限的插件、失败的范围同步和平台组件迁移。每一项都在它所在的页面处理。",
+      "description": "等待超级管理员处理的事项：组织提交给平台的申请、等待确认权限的插件、失败的适用组织更新和平台组件迁移。每一项都在它所在的页面处理。",
       "listLabel": "待处理事项",
       "empty": "没有需要处理的事项。",
       "emptyHint": "组织提交给平台的申请、等待确认权限的插件和失败的同步会显示在这里。",
@@ -4770,7 +4770,7 @@
         "hintBuiltin": "这个内置插件的扩展权限等待超级管理员确认，确认前它照常运行。在插件页的待确认中审阅并确认。"
       },
       "sync": {
-        "label": "范围同步失败",
+        "label": "适用组织更新失败",
         "op": {
           "update": "设置更新失败",
           "install": "未能启用",
@@ -4790,7 +4790,7 @@
         "label": "扩展已停用",
         "version": "扩展版本",
         "since": "停用时间",
-        "hint": "这个插件的范围要求它启用，但它的扩展在平台上已停用，所以范围同步不会在还没有它的组织中安装它。在插件页启用扩展（如果另一个已启用的扩展提供同一个单一提供者扩展点，先停用那一个）；启用后会重新同步插件的范围。"
+        "hint": "这个插件的范围要求它启用，但它的扩展在平台上已停用，所以适用组织更新不会在还没有它的组织中安装它。在插件页启用扩展（如果另一个已启用的扩展提供同一个单一提供者平台能力，先停用那一个）；启用后会再次更新插件的适用组织。"
       },
       "transferred": {
         "label": "已转为平台所有",
@@ -4877,7 +4877,7 @@
           "device": "设备",
           "eval": "评测",
           "extension": "扩展",
-          "extension_point": "扩展点",
+          "extension_point": "平台能力",
           "git": "Git",
           "hook": "钩子",
           "identity": "身份绑定",
@@ -5034,7 +5034,7 @@
         "extensionOrgOverrideSaved": "保存了组织的扩展设置",
         "extensionOrgOverrideTaken": "为组织接管了扩展设置",
         "extensionToolSwitched": "开启或关闭了扩展工具",
-        "extensionPointDefaultSet": "设置了扩展点的默认提供方",
+        "extensionPointDefaultSet": "设置了平台能力的默认提供方",
         "gitFetch": "从 git 仓库拉取",
         "gitPush": "推送到 git 仓库",
         "gitPushAdmitted": "批准了 Git 推送",
@@ -5067,7 +5067,7 @@
         "pluginOrgInstallFailed": "插件安装失败",
         "pluginOrgInstalled": "安装了插件",
         "pluginOrgUninstalled": "卸载了插件",
-        "pluginScopeSyncFailed": "插件范围同步失败",
+        "pluginScopeSyncFailed": "插件适用组织更新失败",
         "automationCreated": "创建了自动化",
         "automationDeleted": "删除了自动化",
         "automationGrantsChanged": "修改了自动化的授权",
@@ -5477,6 +5477,7 @@
         "rawDetail": "原始错误"
       },
       "approve": {
+        "configuredApproval": "在启动配置中声明的扩展由运维人员在平台部署环境中批准。",
         "title": "批准权限",
         "hint": "这个版本的权限超出已批准的范围（或还没有批准过），批准后扩展才会加载。",
         "ack": "我已了解敏感项",
@@ -6331,6 +6332,58 @@
           "required": "部署必需 · 始终运行",
           "config": "由启动配置管理"
         }
+      },
+      "permissionReview": {
+        "title": "按风险查看权限",
+        "liveIsolation": {
+          "available": "服务器隔离当前可用。",
+          "not_configured": "平台还没有配置服务器隔离。",
+          "failing": "服务器隔离出现故障。需要在隔离进程中运行的扩展暂时不可用。",
+          "unknown": "服务器隔离的当前状态未知。"
+        },
+        "changes": "与上次批准相比的变化",
+        "broadened": "新增或扩大的权限",
+        "publisherChanged": "发布者或其验证状态已变更。",
+        "scopeWidened": "可以使用插件的组织范围已扩大（{scope}）。",
+        "purposeChanged": "用途已变更",
+        "removed": "已移除的权限",
+        "unchanged": "权限、发布者和适用组织都与上次批准时相同。",
+        "missingPurposes": "有 {count} 项权限缺少中英文用途。请重新发布插件后再授予权限。",
+        "unknownKeys": "有 {count} 项权限无法识别。此版本无法获得权限。",
+        "offeredTo": "本次审查的适用组织：{scope}",
+        "publisherEvidence": "发布者验证：{evidence}",
+        "publisher": {
+          "verified": "已验证",
+          "pin_only": "已校验安装包完整性",
+          "none": "未验证"
+        },
+        "scope": {
+          "named": "指定组织",
+          "optional": "由组织选择",
+          "all": "所有组织"
+        },
+        "realmTitle": "完全访问：{realm}",
+        "acknowledge": "我确认授予{realm}完全访问权限。",
+        "realm": {
+          "server": "服务器",
+          "browser": "浏览器",
+          "device": "设备"
+        },
+        "realmWarning": {
+          "server": "此插件以平台服务器的权限运行，可以访问服务器可用的数据和服务。",
+          "browser": "此插件在应用页面中以已登录用户的浏览器会话运行。",
+          "device": "此插件在设备沙箱外以设备用户的权限运行。"
+        },
+        "hostNoIsolation": "此主机未开启隔离。开启前，请先在主机上运行检查。",
+        "hostGuidance": "查看主机预检指南",
+        "risk": {
+          "informational": "信息",
+          "standard": "常规",
+          "sensitive": "敏感",
+          "custodian": "资源管理",
+          "fullAccess": "完全访问",
+          "unknown": "无法识别"
+        }
       }
     },
     "org": {
@@ -6549,7 +6602,7 @@
       "configExtension": "这个插件的扩展在启动配置里声明（平台运行 {version}），更新不能移动它；请先在启动配置里修改。",
       "configExtensionUnloaded": "这个插件的扩展在启动配置里声明，更新不能移动它；请先在启动配置里修改。",
       "extensionRemoved": "{version} 不带扩展，但平台正在运行它；请先卸载扩展。",
-      "extensionPackage": "{version} 的扩展包不在平台上，不能更新到它；请从市场或插件包重新更新到这个版本。"
+      "extensionPackage": "{version} 的扩展包不在平台上，不能更新到它；请从市场或插件包再次更新到这个版本。"
     },
     "owner": {
       "self": "本组织",

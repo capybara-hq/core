@@ -16,6 +16,7 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { approveConfiguredFixture } from "../helpers/approve-configured-fixture.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -26,7 +27,8 @@ import { enableExtensions, eventsOf, PW, waitFor } from "../helpers/runs.js";
 /**
  * 插件免重启生命周期的双副本验收（T14，C16）：两个独立进程的副本共享 PG / Redis 与插件目录；
  * 安装记录插件 `life`（工具 `wait` 等共享目录里的 `release` 文件；路由 `/version` 报告该副本跑的版本）。
- * 全部操作经 HTTP，只有「丢消息」一步直接改 PG（不发布）。周期 reconcile 设为 2 秒。
+ * The configured provider is approved through the operator snapshot path. Other writes use HTTP,
+ * except for the lost-message step. Periodic reconciliation runs every two seconds.
  *
  * 1. 上传 v1 → 安装（停用）→ 网页批准 → 启用：两个副本都加载 v1；
  * 2. 工具调用在途时停用：在途副本排空（调用照常拿到 v1 的结果），之后两边都卸下；
@@ -105,7 +107,6 @@ describe("插件生命周期双副本验收", () => {
   const upload = async (bytes: Uint8Array) =>
     (await ok(1, "POST", "/api/v1/admin/extensions/packages/file", bytes)) as { sha256: string };
   const approve = async () => {
-    // reviewed on one replica, approved on the other (1.4a)
     const review = await ok(1, "GET", reviewUrl("life"));
     await ok(0, "POST", approveUrl("life"), approveBody(review as never));
   };
@@ -190,13 +191,10 @@ describe("插件生命周期双副本验收", () => {
       100,
     );
 
-    // 配置声明的 model-fake 同样待批准：在一个副本上网页批准，另一个副本经 plugins.changed 收敛
+    // Startup-config extensions are approved by the operator and both replicas converge.
     const mf = (await ok(0, "GET", "/api/v1/admin/extensions/model-fake")) as unknown as View;
     expect(mf.status).toBe("pending_approval");
-    await ok(1, "POST", "/api/v1/admin/extensions/model-fake/approve", {
-      sha256: null,
-      reviewHash: mf.reviewHash,
-    });
+    await approveConfiguredFixture(db, h.redisUrl, MODEL_FAKE);
     await waitFor(
       async () => {
         const v = (await ok(1, "GET", "/api/v1/admin/extensions/model-fake")) as unknown as View;

@@ -3,33 +3,22 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type ExtensionContext, SDK_VERSION } from "@capybara-hq/plugin-sdk";
+import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
-import { PLUGINS_CHANGED_TOPIC } from "../../src/extensions/admin-view.js";
-import { ExtensionHost } from "../../src/extensions/host.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import { reviewHash } from "../../src/extensions/permission-view.js";
 import { ReplicaStatusStore } from "../../src/extensions/sources.js";
-import { KERNEL_BUS } from "../../src/infra/tokens.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { truncateTables } from "../helpers/db.js";
 import { blobsFor } from "../helpers/extensions.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { bootstrapFixture, packFake, pluginTgz } from "../helpers/plugin-packages.js";
-import {
-  PW,
-  type Req,
-  runConfig,
-  session,
-  startKernel,
-  type TestKernel,
-  waitFor,
-} from "../helpers/runs.js";
+import { PW, type Req, runConfig, session, startKernel, type TestKernel } from "../helpers/runs.js";
 
 /** The bootstrap packages: the fake fake-bootstrap-b (object-store@1), required and not configured, as the image carries its object store. */
 let bootstrap: Awaited<ReturnType<typeof bootstrapFixture>>;
@@ -50,7 +39,6 @@ let pluginsDir: string;
 let k: TestKernel;
 let admin: Req;
 let member: Req;
-let adminId: string;
 let demo: Uint8Array;
 let demoHash: string;
 
@@ -104,15 +92,6 @@ const list = async (req: Req = admin) => {
   expect(res.statusCode, res.body).toBe(200);
   return new Map((res.json().extensions as View[]).map((p) => [p.name, p]));
 };
-const approve = (name: string, body: Record<string, unknown>, req: Req = admin) =>
-  req({ method: "POST", url: `/api/v1/admin/extensions/${name}/approve`, payload: body });
-const snapshotOf = (plugin: string) =>
-  db
-    .selectFrom("extension_permission_snapshots")
-    .selectAll()
-    .where("plugin", "=", plugin)
-    .executeTakeFirst();
-
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   await migrate(pgc.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
@@ -152,14 +131,12 @@ beforeAll(async () => {
     { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest },
   );
   const accounts = accountsFor(db);
-  adminId = (
-    await accounts.createLocal({
-      login: "root",
-      password: PW,
-      displayName: "R",
-      superAdmin: true,
-    })
-  ).id;
+  await accounts.createLocal({
+    login: "root",
+    password: PW,
+    displayName: "R",
+    superAdmin: true,
+  });
   await accounts.createLocal({ login: "mem", password: PW, displayName: "M" });
   admin = await session(k, "root");
   member = await session(k, "mem");
@@ -172,12 +149,11 @@ afterAll(async () => {
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
-describe("插件列表与网页批准权限", () => {
-  it("非超级管理员：列表、详情与批准都 403", async () => {
+describe("Deployment extension views", () => {
+  it("requires a super administrator to read the list or detail", async () => {
     for (const res of [
       await member({ method: "GET", url: "/api/v1/admin/extensions" }),
       await member({ method: "GET", url: "/api/v1/admin/extensions/demo-pkg" }),
-      await approve("demo-pkg", { sha256: demoHash, reviewHash: "0".repeat(16) }, member),
     ]) {
       expect(res.statusCode, res.body).toBe(403);
     }
@@ -312,147 +288,6 @@ describe("插件列表与网页批准权限", () => {
     expect(nope.json().error.code).toBe("extension.not_found");
   });
 
-  it("bootstrap plugins are pre-approved: approving returns 409 extension.not_pending; unknown extension 404", async () => {
-    const store = (await list()).get("fake-bootstrap-b") as View;
-    const res = await approve("fake-bootstrap-b", {
-      sha256: store.sha256,
-      reviewHash: store.reviewHash,
-    });
-    expect(res.statusCode).toBe(409);
-    expect(res.json().error.code).toBe("extension.not_pending");
-    const nope = await approve("nope", { sha256: null, reviewHash: "0".repeat(16) });
-    expect(nope.statusCode).toBe(404);
-    expect(nope.json().error.code).toBe("extension.not_found");
-  });
-
-  it("reviewHash or sha256 out of date -> 409 extension.approval_stale, no snapshot; a config-declared extension's sha256 must be null", async () => {
-    const d = (await list()).get("demo-pkg") as View;
-    const stale = await approve("demo-pkg", { sha256: demoHash, reviewHash: "0".repeat(16) });
-    expect(stale.statusCode).toBe(409);
-    expect(stale.json().error.code).toBe("extension.approval_stale");
-    const otherPkg = await approve("demo-pkg", {
-      sha256: "c".repeat(64),
-      reviewHash: d.reviewHash,
-    });
-    expect(otherPkg.statusCode).toBe(409);
-    expect(otherPkg.json().error.code).toBe("extension.approval_stale");
-    const noSha = await approve("demo-pkg", { sha256: null, reviewHash: d.reviewHash });
-    expect(noSha.statusCode).toBe(409);
-    expect(noSha.json().error.code).toBe("extension.approval_stale");
-    const m = (await list()).get("model-fake") as View;
-    const withSha = await approve("model-fake", { sha256: demoHash, reviewHash: m.reviewHash });
-    expect(withSha.statusCode).toBe(400);
-    const bad = await approve("demo-pkg", { sha256: demoHash });
-    expect(bad.statusCode).toBe(400);
-    expect(await snapshotOf("demo-pkg")).toBeUndefined();
-    expect(await snapshotOf("model-fake")).toBeUndefined();
-  });
-
-  it("approving an install record: snapshot source web, audit, kernel.plugins.changed published, this replica loads it; approving again 409 extension.not_pending", async () => {
-    const got: unknown[] = [];
-    const unsubscribe = await k.app
-      .get<ExtensionContext["bus"]>(KERNEL_BUS)
-      .subscribe(PLUGINS_CHANGED_TOPIC, (p) => {
-        got.push(p);
-      });
-    try {
-      const d = (await list()).get("demo-pkg") as View;
-      expect(k.app.get(ExtensionHost).current("demo-pkg")).toBeUndefined();
-      const res = await approve("demo-pkg", { sha256: demoHash, reviewHash: d.reviewHash });
-      expect(res.statusCode, res.body).toBe(200);
-      const view = res.json() as View;
-      expect(view.snapshot).toMatchObject({ version: "1.0.0", approvedBy: adminId, source: "web" });
-      expect(view.added).toEqual([]);
-      expect(view.status).toBe("enabled");
-      expect(await snapshotOf("demo-pkg")).toMatchObject({
-        version: "1.0.0",
-        source: "web",
-        approved_by: adminId,
-      });
-      const audits = await db
-        .selectFrom("audit_events")
-        .select(["actor_account_id", "target", "detail"])
-        .where("action", "=", "extension.permissions_approved")
-        .where("target", "<>", "fake-bootstrap-b")
-        .execute();
-      expect(audits).toEqual([
-        {
-          actor_account_id: adminId,
-          target: "demo-pkg",
-          detail: expect.objectContaining({
-            plugin: "demo-pkg",
-            version: "1.0.0",
-            sha256: demoHash,
-            source: "web",
-            removed: [],
-          }),
-        },
-      ]);
-      await waitFor(async () => got.length > 0);
-      expect(got).toEqual([{ plugin: "demo-pkg" }]);
-      // 本副本：待批准的实例随即加载（跨副本收敛由 T14 的 reconcile 负责）
-      expect(k.app.get(ExtensionHost).current("demo-pkg")?.sha256).toBe(demoHash);
-      expect(
-        k.app
-          .get(ExtensionHost)
-          .pending()
-          .map((p) => p.plugin),
-      ).not.toContain("demo-pkg");
-      const status = await db
-        .selectFrom("extension_replica_status")
-        .select(["state", "reason"])
-        .where("plugin", "=", "demo-pkg")
-        .executeTakeFirstOrThrow();
-      expect(status).toEqual({ state: "loaded", reason: null });
-
-      const again = await approve("demo-pkg", { sha256: demoHash, reviewHash: d.reviewHash });
-      expect(again.statusCode).toBe(409);
-      expect(again.json().error.code).toBe("extension.not_pending");
-    } finally {
-      await unsubscribe();
-    }
-  });
-
-  it("批准停用的安装记录：只写快照，本副本不加载；状态 disabled", async () => {
-    const d = (await list()).get("demo-off") as View;
-    const res = await approve("demo-off", { sha256: d.sha256, reviewHash: d.reviewHash });
-    expect(res.statusCode, res.body).toBe(200);
-    expect(res.json()).toMatchObject({ status: "disabled", snapshot: { source: "web" } });
-    expect(k.app.get(ExtensionHost).current("demo-off")).toBeUndefined();
-  });
-
-  it("启动后被停用的安装记录：批准只写快照，本副本不按启动时的待批准参数加载", async () => {
-    await db
-      .updateTable("extension_installs")
-      .set({ desired_state: "disabled" })
-      .where("name", "=", "demo-late")
-      .execute();
-    const d = (await list()).get("demo-late") as View;
-    const res = await approve("demo-late", { sha256: d.sha256, reviewHash: d.reviewHash });
-    expect(res.statusCode, res.body).toBe(200);
-    expect(k.app.get(ExtensionHost).current("demo-late")).toBeUndefined();
-    expect(await snapshotOf("demo-late")).toMatchObject({ source: "web" });
-  });
-
-  it("配置声明的插件（sha256 null）：依赖待批准时状态 dependency；批准提供方后两者都在本副本加载", async () => {
-    const all = await list();
-    const dep = all.get("perm-dep") as View;
-    const r1 = await approve("perm-dep", { sha256: null, reviewHash: dep.reviewHash });
-    expect(r1.statusCode, r1.body).toBe(200);
-    expect(r1.json()).toMatchObject({ status: "dependency", snapshot: { source: "web" } });
-    expect(k.app.get(ExtensionHost).current("perm-dep")).toBeUndefined();
-
-    const a = all.get("perm-a") as View;
-    const r2 = await approve("perm-a", { sha256: null, reviewHash: a.reviewHash });
-    expect(r2.statusCode, r2.body).toBe(200);
-    expect(k.app.get(ExtensionHost).current("perm-a")).toBeDefined();
-    expect(k.app.get(ExtensionHost).current("perm-dep")).toBeDefined();
-    const after = await list();
-    expect(after.get("perm-a")?.status).toBe("enabled");
-    expect(after.get("perm-dep")?.status).toBe("enabled");
-    expect(after.get("device-fake")?.status).toBe("pending_approval");
-  });
-
   it("安装记录的迁移警告随视图返回（详情页批准前同样高亮）；内置 / 配置声明为空", async () => {
     const bytes = await pluginTgz({
       manifest: { name: "demo-warn" },
@@ -478,7 +313,7 @@ describe("插件列表与网页批准权限", () => {
     expect(one.json().warnings).toEqual(w.warnings);
   });
 
-  it("unreadable package (bytes missing): the list degrades to a failed item (no permissions, error names name, version and sha, uninstallable); details and approval return 409 extension.package_unavailable", async () => {
+  it("unreadable package (bytes missing): the list degrades to a failed item (no permissions, error names name, version and sha, uninstallable); details return 409 extension.package_unavailable", async () => {
     const bytes = await pluginTgz({ manifest: { name: "demo-broken" }, extension: {} });
     await installPkg("demo-broken", bytes, "enabled");
     await db.deleteFrom("extension_blobs").where("sha256", "=", sha(bytes)).execute();
@@ -495,12 +330,9 @@ describe("插件列表与网页批准权限", () => {
     });
     expect(b.error).toContain(`demo-broken 1.0.0 (${sha(bytes)})`);
     // 其余项不受影响
-    expect(all.get("demo-pkg")?.status).toBe("enabled");
+    expect(all.get("demo-pkg")?.status).toBe("pending_approval");
     const got = await admin({ method: "GET", url: "/api/v1/admin/extensions/demo-broken" });
     expect(got.statusCode).toBe(409);
     expect(got.json().error.code).toBe("extension.package_unavailable");
-    const res = await approve("demo-broken", { sha256: sha(bytes), reviewHash: b.reviewHash });
-    expect(res.statusCode).toBe(409);
-    expect(res.json().error.code).toBe("extension.package_unavailable");
   });
 });

@@ -40,6 +40,7 @@ export const PAGE_ROUTES = [
   "pages/admin-overview-isolation-available",
   "pages/admin-overview-isolation-failing",
   "pages/admin-overview-isolation-unknown",
+  "pages/plugin-permission-review",
   "pages/automations-calendar",
   "pages/automations-calendar-month",
   "pages/automations-calendar-admin",

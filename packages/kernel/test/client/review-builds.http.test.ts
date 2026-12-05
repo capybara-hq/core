@@ -91,6 +91,16 @@ describe("the admin catalog item detail", () => {
     });
   });
 
+  it("the revision review lists the exact installed artifact's client files", async () => {
+    const r = await env.root({
+      method: "GET",
+      url: `/api/v1/admin/extension-permissions/${PAGE}/review`,
+    });
+    expect(r.statusCode, r.body).toBe(200);
+    const { files } = await expected(pageSha);
+    expect(r.json().clientFiles).toEqual(files.map(({ path, bytes: size }) => ({ path, size })));
+  });
+
   it("a version without client code has client null", async () => {
     const r = await env.root({ method: "GET", url: "/api/v1/admin/catalog/items" });
     const items = (r.json() as { items: { id: string; name: string }[] }).items;

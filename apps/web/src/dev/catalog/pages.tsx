@@ -28,6 +28,7 @@ import {
 import { meQuery } from "../../lib/query/shell";
 import type { Me } from "../../lib/session";
 import { COMMANDS } from "./fixtures";
+import { PermissionReviewCatalog } from "./permission-review";
 import type { PageRoute } from "./routes";
 import { sidebarProps } from "./shell-fixture";
 
@@ -353,6 +354,8 @@ export function PageCatalog({ route }: { route: PageRoute }) {
       return <AdminOverviewCatalog state="failing" />;
     case "pages/admin-overview-isolation-unknown":
       return <AdminOverviewCatalog state="unknown" />;
+    case "pages/plugin-permission-review":
+      return <PermissionReviewCatalog />;
     default:
       return null;
   }
