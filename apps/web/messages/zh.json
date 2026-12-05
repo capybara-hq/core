@@ -4533,7 +4533,7 @@
         "inboxTypes": {
           "catalog_request": "平台目录申请",
           "permission_confirmation": "权限确认",
-          "scope_sync_failed": "范围同步失败",
+          "scope_sync_failed": "插件启用同步失败",
           "extension_disabled": "扩展已停用",
           "ownership_transferred": "所有权转移",
           "push_auth_failed": "推送凭据无效"
@@ -4666,7 +4666,7 @@
           "subagentRuns": "子智能体运行",
           "channels": "渠道",
           "maintenance": "维护",
-          "pluginScope": "插件范围同步",
+          "pluginScope": "插件启用同步",
           "titles": "会话标题",
           "suggestions": "输入建议",
           "usageReport": "用量上报",

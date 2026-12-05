@@ -331,6 +331,7 @@ const ROUTES: Routes = {
         cost: { amounts: {}, unpricedTokens: 0, historicalUnknownTokens: 0 },
       },
     }),
+  "GET /api/v1/admin/extension-isolation": () => json(200, { state: "not_configured" }),
   "GET /api/v1/admin/overview/health": () =>
     json(200, {
       kernel: { version: "0.1.0" },
@@ -491,6 +492,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(new Set(browser.map((c) => new URL(c.url, "http://x").pathname))).toEqual(
       new Set([
         "/api/v1/admin/overview/attention",
+        "/api/v1/admin/extension-isolation",
         "/api/v1/admin/overview/health",
         "/api/v1/admin/overview/usage",
       ]),
