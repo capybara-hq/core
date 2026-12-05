@@ -79,7 +79,8 @@ function Skills({ orgId }: { orgId: string }) {
   });
   const stateOf = useComponentState();
   const onStateLabel = useOnStateLabel();
-  const { actionsOf, dialog, error } = useComponentSwitch({ orgId, admin });
+  // the switches and the upload are configuration: absent on a touch device (design §6.72)
+  const { actionsOf, dialog, error } = useComponentSwitch({ orgId, admin, desktopOnly: true });
   const ownerLabel = useOwnerLabel(orgId);
   if (list.kind === "notFound") return <NotFound />;
   if (list.kind === "error") return <ErrorFrame reset={list.retry} />;
@@ -116,6 +117,7 @@ function Skills({ orgId }: { orgId: string }) {
     label: t("upload.open"),
     icon: "upload" as const,
     variant: "primary" as const,
+    desktopOnly: true,
     onSelect: () => {
       up.reset();
       setUploading(true);

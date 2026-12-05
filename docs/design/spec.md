@@ -4733,6 +4733,34 @@ States: `default`, `overflow`, `sizes`
 | avatar-stack[data-size=24] avatar-stack-more | sizes | height | 24 |
 | avatar-stack[data-size=24] avatar-stack-more | sizes | font-size | type.small |
 
+### 6.72 Desktop-only actions (DesktopOnly)
+
+Workspace nav decision 2026-12-05 (「手机上可以没有管理员的配置操作」): on a touch device the
+admins' configuration actions are **absent, not disabled**, on pages that are otherwise readable
+there (the 个性化 pages). It extends §6.57, where whole pages are desktop-only.
+
+- **The flag.** `desktopOnly: true` is accepted on:
+  - a head action (`HeaderAction`, buttons, links and the ⋯ kind);
+  - a card's `primary` (`ObjectCardAction`) and a row's `action` (`ObjectRow`);
+  - any `MenuItem` (head, card and row menus, submenus included; an emptied submenu is dropped);
+  - the empty state's `action`.
+- **Arbitrary content.** `DesktopOnly({ children, fallback? })` takes any other content: a form
+  card, an `ActionRow`, a switch in a table cell. On touch it draws `fallback`, a read-only value
+  such as the plain state text, or nothing.
+- **The rule.** The pointer decides (`TOUCH_QUERY`, `useTouch()`), never the width: a narrow
+  desktop window keeps every action, and an iPad at expanded width has none of them.
+  - After hydration, a touch device does not mount desktop-only actions. A head's ⋯ and the
+    "no menu of one" rule (§6.7) see only what remains.
+  - The server render and the hydration render draw desktop-only actions and `DesktopOnly`
+    content inside `data-desktop-only` wrappers, which `touch.css` hides under `TOUCH_QUERY`.
+    Fallbacks sit inside `data-touch-only` wrappers, shown only there. Neither wrapper draws a box
+    (`display: contents`).
+  - Card and row actions are dropped on hydration; their menu items are hidden by CSS before that.
+- **Where it is decided.** Only here. A page marks an action or wraps content; it never branches
+  on a size class or the pointer (`web-ui-size-branch`). It is presentation only: the kernel
+  still decides access.
+- Tests: `packages/design/test/desktop-only-actions.test.tsx`.
+
 ## 7. Copy and internationalization
 - All UI text goes through next-intl, in both Chinese and English. Text shown to the model (prompts, tool descriptions) is always English, and the prompt field in a form must say so.
 - Thousands separators for numbers; amounts `¥412.80`; relative time ("2 hours ago") for lists, absolute time (`10-18 14:02:11`) for records and logs.

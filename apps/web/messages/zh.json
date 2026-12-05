@@ -3433,7 +3433,8 @@
       "saveInbound": "保存接收方式",
       "inboundSaved": "接收方式已保存。",
       "inboundFieldsHint": "切换到{mode}还需要填写下面的字段，会和接收方式一起保存。",
-      "webhookNoUrlWarning": "该渠道处于 Webhook 模式，但部署未配置回调地址（channels.webhookBaseUrl），平台无法把消息送达机器人。请配置该地址，或切回长连接。"
+      "webhookNoUrlWarning": "该渠道处于 Webhook 模式，但部署未配置回调地址（channels.webhookBaseUrl），平台无法把消息送达机器人。请配置该地址，或切回长连接。",
+      "onComputer": "请在电脑上修改这些设置。"
     },
     "inboundMode": {
       "long_connection": "长连接",

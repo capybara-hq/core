@@ -22,7 +22,7 @@ function clipboard(fail = false) {
   return writeText;
 }
 
-describe("CopyCode (spec §6.58)", () => {
+describe("CopyCode (spec §6.72)", () => {
   it("draws the value in a code line with a copy icon button inside the block", () => {
     const { container } = wrap(<CopyCode value={COMMAND} label="安装" />);
     const group = screen.getByRole("group", { name: "安装" });

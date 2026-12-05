@@ -2,6 +2,7 @@ import { type CSSProperties, isValidElement, type ReactElement } from "react";
 import { Button } from "../controls/button";
 import { Icon } from "../icons/icon";
 import { useBrand, useDesignLink } from "../provider";
+import { DesktopOnly } from "../shell/desktop-only";
 import type { HeaderAction } from "../shell/page-header";
 import { brandArtStyle } from "./brand-art";
 import { LogoLine } from "./logo";
@@ -75,17 +76,26 @@ export function EmptyState({ text, hint, action, size = "page" }: EmptyStateProp
       </span>
       {action === undefined ? null : isValidElement(action) ? (
         <span className="cb-empty-state-action">{action}</span>
+      ) : (action as HeaderButtonAction).desktopOnly === true ? (
+        // An admin's configuration action: absent on a touch device (§6.72)
+        <DesktopOnly>
+          <span className="cb-empty-state-action">
+            {renderAction(action as HeaderButtonAction, Link, dense)}
+          </span>
+        </DesktopOnly>
       ) : (
         <span className="cb-empty-state-action">
-          {renderAction(action as Exclude<HeaderAction, { menu: unknown }>, Link, dense)}
+          {renderAction(action as HeaderButtonAction, Link, dense)}
         </span>
       )}
     </div>
   );
 }
 
+type HeaderButtonAction = Exclude<HeaderAction, { menu: unknown }>;
+
 function renderAction(
-  action: Exclude<HeaderAction, { menu: unknown }>,
+  action: HeaderButtonAction,
   Link: ReturnType<typeof useDesignLink>,
   dense: boolean,
 ) {

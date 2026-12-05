@@ -80,7 +80,19 @@ const keyOf = (c: OrgComponent) => `${c.kind}:${c.id}`;
  * it is `all` (previewed with the agents that use it, confirmed with the preview's hash), 查看插件
  * on one whose plugin is off here. Members get no action (the pages are read-only for them).
  */
-export function useComponentSwitch({ orgId, admin }: { orgId: string; admin: boolean }): {
+export function useComponentSwitch({
+  orgId,
+  admin,
+  desktopOnly = false,
+}: {
+  orgId: string;
+  admin: boolean;
+  /**
+   * The actions are configuration on a page readable on touch (the Customize pages): absent on a
+   * touch device (design §6.72, workspace nav decision 2026-12-05).
+   */
+  desktopOnly?: boolean;
+}): {
   actionsOf(c: OrgComponent): ComponentAction[];
   /**
    * Makes the connector of a connector template that is on but has none in the org (one an admin
@@ -194,9 +206,11 @@ export function useComponentSwitch({ orgId, admin }: { orgId: string; admin: boo
   };
 
   const actionsOf = (c: OrgComponent): ComponentAction[] =>
-    baseActions(c).map((a) =>
-      running === keyOf(c) && a.onSelect !== undefined ? { ...a, loading: true } : a,
-    );
+    baseActions(c).map((a) => ({
+      ...a,
+      ...(running === keyOf(c) && a.onSelect !== undefined && { loading: true }),
+      ...(desktopOnly && { desktopOnly: true }),
+    }));
   const baseActions = (c: OrgComponent): ComponentAction[] => {
     if (!admin || c.locked) return [];
     if (!c.pluginOn) {
@@ -230,6 +244,7 @@ export function useComponentSwitch({ orgId, admin }: { orgId: string; admin: boo
           label: t("action.createConnector"),
           onSelect: () => void enable(c, "connectorCreated"),
           ...(running === keyOf(c) && { loading: true }),
+          ...(desktopOnly && { desktopOnly: true }),
         }
       : undefined;
 

@@ -25,7 +25,7 @@ import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME, renderPage } from "./support/render";
 import { expectNoFirstPaintFetch, type Routes } from "./support/server";
 import { NOT_READY } from "./support/shell";
-import { stubWindowWidth } from "./support/width";
+import { stubPointer, stubWindowWidth } from "./support/width";
 
 // the request config fills {product} with the platform name; unset here: the built-in one
 const en = withProductName(enCatalog, null);
@@ -510,6 +510,39 @@ describe("/plugins: the org admin's table of plugins", () => {
     await waitFor(() =>
       expect(router.replace).toHaveBeenCalledWith(`/plugins/${ID}?tab=extension`),
     );
+  });
+
+  // Workspace nav decision 2026-12-05 (design §6.72): readable on touch, no admin configuration
+  it("on touch an org admin reads the table without upload, status links or the admin sections", async () => {
+    stubPointer(true);
+    const ON = { version: "1.0.0", upgradeAvailable: null };
+    stubApi({
+      [`GET ${ORG}/catalog`]: () =>
+        json(200, {
+          items: [orgItem({ id: "h", name: "broken", state: "needs_config", installed: ON })],
+        }),
+    });
+    await renderPlugins();
+    const table = await screen.findByRole("table", { name: en.plugins.title });
+    expect(within(tableRow(table, "broken")).getByText(en.plugins.status.needsConfig)).toBeTruthy();
+    expect(within(table).queryByRole("link", { name: en.plugins.status.needsConfig })).toBeNull();
+    expect(screen.queryByRole("button", { name: en.plugins.upload.action })).toBeNull();
+    expect(screen.queryByText(en.plugins.arrangementPointer)).toBeNull();
+  });
+
+  it("with a fine pointer an org admin has the upload and the status links", async () => {
+    stubPointer(false);
+    const ON = { version: "1.0.0", upgradeAvailable: null };
+    stubApi({
+      [`GET ${ORG}/catalog`]: () =>
+        json(200, {
+          items: [orgItem({ id: "h", name: "broken", state: "needs_config", installed: ON })],
+        }),
+    });
+    await renderPlugins();
+    const table = await screen.findByRole("table", { name: en.plugins.title });
+    expect(within(table).getByRole("link", { name: en.plugins.status.needsConfig })).toBeTruthy();
+    expect(screen.getByRole("button", { name: en.plugins.upload.action })).toBeTruthy();
   });
 
   it("a member reads the table without upload, the market tab, row links or the admin sections", async () => {

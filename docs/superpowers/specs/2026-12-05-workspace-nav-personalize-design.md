@@ -188,6 +188,12 @@ existing identity rules, and the unbound policy decides the rest.
 - **Touch (decided 2026-12-05):** the 个性化 pages are no longer desktop-only. All four render at compact (prototype
   `plugins` at 390). The actions that are desktop-only today stay so: an admin's plugin upload,
   permission review and config forms.
+  - **Decided (2026-12-05, maintainer: 「手机上可以没有管理员的配置操作」):** on a touch device
+    those admin configuration actions are absent, not disabled. Design marks them
+    (`desktopOnly` on head, card, row and menu actions, and `DesktopOnly` for other content;
+    design spec §6.72). The pointer decides, never the width, and pages never branch on it.
+    Members' own actions stay: connecting their own agent to a channel, editing their own
+    connection, connecting their account to a connector. Wave W3 lists what each page hides.
   - The org settings and Evals & runs stay desktop-only (decision 4 of the mobile layout spec is
     unchanged for them).
   - The gear is hidden on touch, like the More entry it replaces.
@@ -265,6 +271,8 @@ Decision log:
 - 2026-12-05: implementation follow-up: `/plugins/<name>` stays org admin only for now (members
   read the list; the plugin's detail and its Extension tab are management), tracked as a
   follow-up of #1429.
+- 2026-12-05 maintainer: on touch the admins' configuration actions are absent, not disabled
+  (§5 Touch, design spec §6.72; wave W3).
 - 2026-12-05 maintainer: the sub-pages keep their current layouts; the plugins cards variant is
   withdrawn. Each sub-page keeps its own head (title, actions, tabs, search) with the sub-nav
   beside it; the search sits on the section tabs row (`SettingsPage`).

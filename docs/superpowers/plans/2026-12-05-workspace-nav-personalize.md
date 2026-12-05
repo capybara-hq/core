@@ -350,6 +350,34 @@ wave adds no migration: the switch lives in the org settings JSON).
 **Wave W2 gate:** rebase on `origin/main` after #46 batch 4; `pnpm verify --fast`; changed tests;
 review of the wave.
 
+## Wave W3 — Admin configuration absent on touch (after W2; one PR)
+
+Maintainer decision 2026-12-05 (「手机上可以没有管理员的配置操作」): on a touch device the admins'
+configuration actions on the 个性化 pages are absent, not disabled. Members' own actions stay.
+
+### Task W3.1: Design — desktop-only actions
+
+**Files:**
+- Create: `packages/design/src/shell/desktop-only.tsx` (`DesktopOnly`, the filters)
+- Modify: `page-header.tsx`, `card-grid.tsx`, `object-list.tsx`, `empty-state.tsx`,
+  `styles/touch.css`, `shell/index.ts`; `docs/design/spec.md` §6.72
+- Test: `packages/design/test/desktop-only-actions.test.tsx`
+
+- [x] `desktopOnly` on head, card, row, menu and empty-state actions; `DesktopOnly` with an
+  optional `fallback` for other content. The pointer decides (`TOUCH_QUERY` / `useTouch`). The
+  server render marks desktop-only content for CSS; after hydration a touch device does not
+  mount it.
+
+### Task W3.2: The 个性化 pages
+
+**Files:** the skills, connectors, channels (list and detail) and plugins views,
+`ComponentSwitch.tsx` (`desktopOnly` option), `PluginSwitch.tsx` (`rowActions` passes it on),
+`ConnectionActions.tsx` (`connectorAdminItem`).
+**Tests:** `channels.test.tsx`, `catalog-pages.test.tsx`, `skills.test.tsx`,
+`connectors.test.tsx` (absent on touch, present with a fine pointer).
+
+- [x] Mark each admin configuration action. The PR body lists them.
+
 ## Order and PRs
 
 | Wave | Starts | Depends on | PR |
@@ -357,5 +385,6 @@ review of the wave.
 | K | now | — | `feat/workspace-nav-kernel` |
 | W1 | now, parallel to K (disjoint files) | — | `feat/workspace-nav-web` |
 | W2 | after #46 batch 4 merges | K, W1 merged | `feat/workspace-nav-channels-plugins` |
+| W3 | after W2 | W2 | `feat/workspace-nav-touch-actions` |
 
 Each PR: `pnpm verify --fast` plus its changed tests, CI green, not merged by the implementer.

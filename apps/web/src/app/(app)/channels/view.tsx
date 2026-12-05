@@ -65,12 +65,18 @@ function Channels({ orgId, me }: { orgId: string; me: Me }) {
   // A tab only when it holds something different from "all".
   const active = tab === "error" && failing.length > 0 ? "error" : "all";
   const rows = active === "error" ? failing : all;
+  // "Connect channel": an admin's form sets the org's policy and inbound mode, so it is absent on a touch
+  // device (design §6.72); a member connecting their own agent keeps it
+  const connectAction = {
+    label: t("new"),
+    variant: "primary" as const,
+    href: "/channels/new",
+    ...(manage && { desktopOnly: true }),
+  };
   const header = {
     path: [...scope, pw("channels")],
     title: t("title"),
-    ...(canConnect
-      ? { actions: [{ label: t("new"), variant: "primary" as const, href: "/channels/new" }] }
-      : {}),
+    ...(canConnect ? { actions: [connectAction] } : {}),
     ...(failing.length > 0
       ? {
           tabs: [
@@ -90,9 +96,7 @@ function Channels({ orgId, me }: { orgId: string; me: Me }) {
     all.length === 0
       ? {
           text: t("empty"),
-          ...(canConnect
-            ? { action: { label: t("new"), variant: "primary" as const, href: "/channels/new" } }
-            : {}),
+          ...(canConnect ? { action: connectAction } : {}),
         }
       : undefined;
   if (list.kind === "loading")

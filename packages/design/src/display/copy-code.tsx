@@ -21,7 +21,7 @@ export type CopyCodeProps = {
 };
 
 /**
- * One line people copy (spec §6.58): the value in the code font in a one-line block, a copy icon
+ * One line people copy (spec §6.72): the value in the code font in a one-line block, a copy icon
  * button inside the block at its right. After copying the button shows a check and "Copied" for two
  * seconds. Without a usable clipboard (an insecure origin, a refused permission) the value is
  * selected and a muted line under the block says to copy it by hand. A long value scrolls

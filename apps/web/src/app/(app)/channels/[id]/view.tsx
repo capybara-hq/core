@@ -6,6 +6,7 @@ import {
   CopyField,
   DangerConfirm,
   DateTime,
+  DesktopOnly,
   DetailPage,
   Field,
   Input,
@@ -20,7 +21,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { AgentSelect, ChannelStatusMark, PolicyRadio } from "../../../../components/ChannelFields";
 import { ConfigForm } from "../../../../components/config-form/ConfigForm";
 import {
@@ -197,6 +198,7 @@ function Channel({
           channel={data.channel}
           schema={data.schema}
           update={update}
+          manage={member === null}
         />
       ) : (
         <SettingsTab
@@ -286,31 +288,42 @@ function OverviewTab({
           ) : (
             <Text tone="muted">{t("detail.noError")}</Text>
           )}
-          <Text variant="small" tone="muted">
-            {t(active ? "detail.disableHint" : "detail.enableHint")}
-          </Text>
-          <Stack direction="row">
-            <Button
-              variant={active ? "default" : "primary"}
-              loading={pending}
-              onClick={() => void toggle()}
-            >
-              {t(active ? "detail.disable" : "detail.enable")}
-            </Button>
-          </Stack>
+          <AdminConfig manage={manage}>
+            <Text variant="small" tone="muted">
+              {t(active ? "detail.disableHint" : "detail.enableHint")}
+            </Text>
+            <Stack direction="row">
+              <Button
+                variant={active ? "default" : "primary"}
+                loading={pending}
+                onClick={() => void toggle()}
+              >
+                {t(active ? "detail.disable" : "detail.enable")}
+              </Button>
+            </Stack>
+          </AdminConfig>
         </Stack>
       </Card>
       {manage ? (
-        <InboundCard key={channel.inboundMode} channel={channel} schema={schema} update={update} />
+        <DesktopOnly>
+          <InboundCard
+            key={channel.inboundMode}
+            channel={channel}
+            schema={schema}
+            update={update}
+          />
+        </DesktopOnly>
       ) : null}
       {manage && channel.setupGuide ? (
-        <GuideSection
-          // a mode switch renders the guide of the new mode
-          key={`${channel.inboundMode}-${channel.setupGuide.version}`}
-          orgId={orgId}
-          channel={channel}
-          guide={channel.setupGuide}
-        />
+        <DesktopOnly>
+          <GuideSection
+            // a mode switch renders the guide of the new mode
+            key={`${channel.inboundMode}-${channel.setupGuide.version}`}
+            orgId={orgId}
+            channel={channel}
+            guide={channel.setupGuide}
+          />
+        </DesktopOnly>
       ) : null}
     </Stack>
   );
@@ -509,10 +522,12 @@ function CredentialsTab({
   channel,
   schema,
   update,
+  manage,
 }: {
   channel: ChannelConnection;
   schema: JsonSchema | null | undefined;
   update: Update;
+  manage: boolean;
 }) {
   const t = useTranslations("channels");
   const toast = useToast();
@@ -563,37 +578,66 @@ function CredentialsTab({
   }
 
   return (
-    <Card title={t("detail.credentialsTitle")}>
-      <Stack gap={16}>
-        <Text variant="prose" tone="muted">
-          {t("detail.credentialsHint")}
-        </Text>
-        <ConfigForm
-          schema={modeSchema}
-          value={channel.config ?? {}}
-          meta={channelFormMeta(channel.secrets)}
-          issues={error?.issues ?? []}
-          disabled={pending}
-          onChange={(value, _entries, state) =>
-            setForm({
-              config: channelConfig(value),
-              ok: state.problems.length === 0,
-              dirty: state.dirty,
-            })
-          }
-        />
-        {error !== undefined && <FormError message={error.message} extra={error.extra} />}
-        <Stack direction="row">
-          <Button
-            variant="primary"
-            loading={pending}
-            disabled={!form.dirty || !form.ok}
-            onClick={() => void save()}
-          >
-            {t("detail.saveCredentials")}
-          </Button>
+    <AdminConfig manage={manage} fallback={<OnComputer title={t("detail.credentialsTitle")} />}>
+      <Card title={t("detail.credentialsTitle")}>
+        <Stack gap={16}>
+          <Text variant="prose" tone="muted">
+            {t("detail.credentialsHint")}
+          </Text>
+          <ConfigForm
+            schema={modeSchema}
+            value={channel.config ?? {}}
+            meta={channelFormMeta(channel.secrets)}
+            issues={error?.issues ?? []}
+            disabled={pending}
+            onChange={(value, _entries, state) =>
+              setForm({
+                config: channelConfig(value),
+                ok: state.problems.length === 0,
+                dirty: state.dirty,
+              })
+            }
+          />
+          {error !== undefined && <FormError message={error.message} extra={error.extra} />}
+          <Stack direction="row">
+            <Button
+              variant="primary"
+              loading={pending}
+              disabled={!form.dirty || !form.ok}
+              onClick={() => void save()}
+            >
+              {t("detail.saveCredentials")}
+            </Button>
+          </Stack>
         </Stack>
-      </Stack>
+      </Card>
+    </AdminConfig>
+  );
+}
+
+/**
+ * An org admin's configuration of the connection: absent on a touch device (design §6.72,
+ * workspace nav decision 2026-12-05); a member's own connection keeps it there.
+ */
+function AdminConfig({
+  manage,
+  fallback,
+  children,
+}: {
+  manage: boolean;
+  fallback?: ReactNode;
+  children: ReactNode;
+}) {
+  if (!manage) return <>{children}</>;
+  return <DesktopOnly {...(fallback !== undefined ? { fallback } : {})}>{children}</DesktopOnly>;
+}
+
+/** What a touch device shows an admin in place of a configuration card. */
+function OnComputer({ title }: { title: string }) {
+  const t = useTranslations("channels");
+  return (
+    <Card title={title}>
+      <Text tone="muted">{t("detail.onComputer")}</Text>
     </Card>
   );
 }
@@ -659,49 +703,51 @@ function SettingsTab({
 
   return (
     <Stack gap={16}>
-      <Card title={t("detail.settingsTitle")}>
-        <Stack gap={12}>
-          <Field label={t("form.nameLabel")} required>
-            <Input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />
-          </Field>
-          <AgentSelect agents={agents} value={agentId} onChange={setAgentId} />
-          {manage ? <PolicyRadio value={policy} onChange={setPolicy} /> : null}
-          <Field label={t("processDisplayLabel")} help={t("processDisplayHint")}>
-            <Select
-              value={process ?? ""}
-              onChange={(e) =>
-                setProcess(e.target.value === "" ? null : (e.target.value as ProcessDisplay))
-              }
-              options={[
-                { value: "", label: t("processDisplay.default") },
-                ...PROCESS_DISPLAYS.map((v) => ({ value: v, label: t(`processDisplay.${v}`) })),
-              ]}
-            />
-          </Field>
-          <Stack direction="row">
-            <Button
-              variant="primary"
-              loading={pending}
-              disabled={!dirty || name.trim() === ""}
-              onClick={() => void save()}
-            >
-              {t("detail.save")}
-            </Button>
+      <AdminConfig manage={manage} fallback={<OnComputer title={t("detail.settingsTitle")} />}>
+        <Card title={t("detail.settingsTitle")}>
+          <Stack gap={12}>
+            <Field label={t("form.nameLabel")} required>
+              <Input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />
+            </Field>
+            <AgentSelect agents={agents} value={agentId} onChange={setAgentId} />
+            {manage ? <PolicyRadio value={policy} onChange={setPolicy} /> : null}
+            <Field label={t("processDisplayLabel")} help={t("processDisplayHint")}>
+              <Select
+                value={process ?? ""}
+                onChange={(e) =>
+                  setProcess(e.target.value === "" ? null : (e.target.value as ProcessDisplay))
+                }
+                options={[
+                  { value: "", label: t("processDisplay.default") },
+                  ...PROCESS_DISPLAYS.map((v) => ({ value: v, label: t(`processDisplay.${v}`) })),
+                ]}
+              />
+            </Field>
+            <Stack direction="row">
+              <Button
+                variant="primary"
+                loading={pending}
+                disabled={!dirty || name.trim() === ""}
+                onClick={() => void save()}
+              >
+                {t("detail.save")}
+              </Button>
+            </Stack>
           </Stack>
-        </Stack>
-      </Card>
-      <Card tone="danger" title={t("detail.dangerTitle")}>
-        <Stack gap={12}>
-          <Text variant="prose" tone="muted">
-            {t("detail.deleteHint")}
-          </Text>
-          <Stack direction="row">
-            <Button variant="danger" onClick={() => setConfirm(true)}>
-              {t("detail.delete")}
-            </Button>
+        </Card>
+        <Card tone="danger" title={t("detail.dangerTitle")}>
+          <Stack gap={12}>
+            <Text variant="prose" tone="muted">
+              {t("detail.deleteHint")}
+            </Text>
+            <Stack direction="row">
+              <Button variant="danger" onClick={() => setConfirm(true)}>
+                {t("detail.delete")}
+              </Button>
+            </Stack>
           </Stack>
-        </Stack>
-      </Card>
+        </Card>
+      </AdminConfig>
       <DangerConfirm
         open={confirm}
         onOpenChange={setConfirm}
