@@ -1,3 +1,5 @@
+import { ApiClientError } from "./api";
+
 // The web projection of the draft permission review contract in core #1474.
 export type ReviewRealm = "server" | "browser" | "device";
 export const REVIEW_REALMS = ["server", "browser", "device"] as const;
@@ -13,6 +15,8 @@ export const REVIEW_RISKS = [
 ] as const;
 
 type Scope = { mode: "named" | "optional" | "all"; orgs: string[] };
+
+export type TargetApprovalScope = { mode: "all" | "optional" } | { mode: "named"; orgs: string[] };
 type PublisherIdentity = {
   issuer: string;
   identity: string;
@@ -69,6 +73,7 @@ export interface ExtensionPermissionReview {
   revision: { version: string; sha512: string };
   review: RevisionPermissionReview;
   confirmUrl: string;
+  scopeOrgNames?: string[];
   clientFiles?: { path: string; size: number }[];
   isolation: "not_configured" | "available" | "failing" | "unknown";
   /** Where each realm runs on the host now (live isolation; not bound by the review hash). */
@@ -94,6 +99,7 @@ export const PRIVATE_ENDPOINT_FAMILY = "permissions.net.privateendpoints";
 export interface ExtensionPermissionApproval {
   revision: ExtensionPermissionReview["revision"];
   reviewHash: string;
+  approvalScope?: TargetApprovalScope;
   fullAccessAcknowledgement?: FullAccessAcknowledgement;
 }
 
@@ -107,8 +113,69 @@ export type ExtensionPermissionApprovalResult = Pick<
     | { status: "skipped"; reason: string };
 };
 
-export const extensionPermissionConfirmHref = (name: string) =>
-  `/admin/plugins/extensions/${encodeURIComponent(name)}/permissions`;
+export function scopeReviewSearch(scope: TargetApprovalScope | undefined): string {
+  if (scope === undefined) return "";
+  const search = new URLSearchParams({ scope: scope.mode });
+  if (scope.mode === "named") {
+    for (const org of [...new Set(scope.orgs)].sort()) search.append("orgs", org);
+  }
+  return `?${search}`;
+}
+
+export function targetApprovalScope(
+  search: Pick<URLSearchParams, "get" | "getAll">,
+): TargetApprovalScope | undefined {
+  const mode = search.get("scope");
+  if (mode === "all" || mode === "optional") return { mode };
+  const orgs = search.getAll("orgs");
+  if (mode === "named" && orgs.length > 0) return { mode, orgs };
+  return undefined;
+}
+
+export function scopeReviewRequired(
+  error: unknown,
+): { plugin: string; approvalScope: TargetApprovalScope } | undefined {
+  if (
+    !(error instanceof ApiClientError) ||
+    error.status !== 409 ||
+    error.code !== "plugin.scope_review_required"
+  )
+    return;
+  const detail = error.rawDetails[0];
+  if (
+    typeof detail !== "object" ||
+    detail === null ||
+    !("plugin" in detail) ||
+    typeof detail.plugin !== "string" ||
+    detail.plugin === "" ||
+    !("approvalScope" in detail)
+  )
+    return;
+  const { plugin, approvalScope } = detail;
+  if (typeof approvalScope !== "object" || approvalScope === null || !("mode" in approvalScope))
+    return;
+  const { mode } = approvalScope;
+  if (mode === "all" || mode === "optional") return { plugin, approvalScope: { mode } };
+  if (mode !== "named" || !("orgs" in approvalScope)) return;
+  const { orgs } = approvalScope;
+  if (
+    Array.isArray(orgs) &&
+    orgs.length > 0 &&
+    orgs.every((org) => typeof org === "string" && org !== "")
+  ) {
+    return { plugin, approvalScope: { mode, orgs } };
+  }
+}
+
+export function extensionPermissionConfirmHref(
+  name: string,
+  scope?: TargetApprovalScope,
+  back?: string,
+): string {
+  const search = new URLSearchParams(scopeReviewSearch(scope));
+  if (back !== undefined) search.set("back", back);
+  return `/admin/plugins/extensions/${encodeURIComponent(name)}/permissions${search.size > 0 ? `?${search}` : ""}`;
+}
 
 export interface FullAccessAcknowledgement {
   reviewHash: string;

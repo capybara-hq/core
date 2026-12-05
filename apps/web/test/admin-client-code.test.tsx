@@ -8,7 +8,7 @@ import { declaredPermissions, type StaticExtensionManifest } from "../src/lib/ca
 import type { ExtensionPermissionReview } from "../src/lib/permission-review";
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
-import { resetNavigation } from "./support/navigation";
+import { resetNavigation, router } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -509,62 +509,94 @@ describe("declaredPermissions (the org-upload confirm)", () => {
 });
 
 describe("客户端代码 with sizes in the reviews", () => {
-  it("the permission confirmation lists the pending build's files with sizes and the total", async () => {
-    const page = "/admin/plugins/extensions/theme-neon/permissions";
-    const review: ExtensionPermissionReview = {
-      plugin: "theme-neon",
-      confirmUrl: page,
-      revision: { version: "2.0.0", sha512: "b".repeat(128) },
-      isolation: "not_configured",
-      placement: { server: "full-access", browser: "full-access", device: "none" },
-      privateEndpoints: { declared: [], undeclared: [] },
-      clientFiles: [
-        { path: "./dist/client/client.mjs", size: 2048 },
-        { path: "./dist/client/styles/neon.css", size: 512 },
-      ],
-      review: {
-        hash: `review:v1:${SHA}`,
-        acknowledge: ["browser"],
-        display: {
-          rows: [
-            {
-              key: "ui.component:brand",
-              family: "ui.component",
-              zh: "显示主题品牌",
-              en: "Displays the theme's brand",
-              risk: "standard",
-              reason: null,
-              change: "added",
-            },
-          ],
-          missingPurposes: [],
-          unknownKeys: [],
-          removed: [],
-          execution: { realms: { browser: ["permissions.client"] } },
-          approvalScope: { mode: "optional", orgs: [] },
-          publisher: { evidence: "none" },
-          previous: null,
+  it.each([false, true])(
+    "the pending build review shows its files (scoped review: %s)",
+    async (scoped) => {
+      const scopeOrg = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
+      const query = scoped ? `?scope=named&orgs=${scopeOrg}` : "";
+      const back = "/admin/plugins/pending";
+      const page =
+        "/admin/plugins/extensions/theme-neon/permissions" +
+        query +
+        (scoped ? `&back=${encodeURIComponent(back)}` : "");
+      const review: ExtensionPermissionReview = {
+        plugin: "theme-neon",
+        confirmUrl: page,
+        ...(scoped && { scopeOrgNames: ["Design"] }),
+        revision: { version: "2.0.0", sha512: "b".repeat(128) },
+        isolation: "not_configured",
+        placement: { server: "full-access", browser: "full-access", device: "none" },
+        privateEndpoints: { declared: [], undeclared: [] },
+        clientFiles: [
+          { path: "./dist/client/client.mjs", size: 2048 },
+          { path: "./dist/client/styles/neon.css", size: 512 },
+        ],
+        review: {
+          hash: `review:v1:${SHA}`,
+          acknowledge: ["browser"],
+          display: {
+            rows: [
+              {
+                key: "ui.component:brand",
+                family: "ui.component",
+                zh: "显示主题品牌",
+                en: "Displays the theme's brand",
+                risk: "standard",
+                reason: null,
+                change: "added",
+              },
+            ],
+            missingPurposes: [],
+            unknownKeys: [],
+            removed: [],
+            execution: { realms: { browser: ["permissions.client"] } },
+            approvalScope: scoped
+              ? { mode: "named", orgs: [scopeOrg] }
+              : { mode: "optional", orgs: [] },
+            publisher: { evidence: "none" },
+            previous: null,
+          },
         },
-      },
-    };
-    resetNavigation(page);
-    stubApi({
-      "GET /api/v1/admin/extension-permissions/theme-neon/review": () => json(200, review),
-      // The extension detail can still report the old build while the upgrade waits for approval.
-      "GET /api/v1/admin/extensions/theme-neon": () =>
-        json(200, ext({ client: { ...CLIENT, files: [{ path: "old.mjs", bytes: 100 }] } })),
-    });
-    await renderRouteWithCache(page, lastStubRoutes());
-    const build = await screen.findByRole("region", { name: en.extensions.category.client });
-    expect(within(build).getByText("· ./dist/client/client.mjs · 2 KB")).toBeTruthy();
-    expect(within(build).getByText("· ./dist/client/styles/neon.css · 512 B")).toBeTruthy();
-    expect(within(build).getByText("2 files, 2.5 KB in total")).toBeTruthy();
-    expect(screen.queryByText(/old\.mjs/)).toBeNull();
-    // nothing needs reading first, so the standard tier is open: the row names its family and key
-    expect(screen.getByText(en.catalog.admin.permissionReview.family.ui_component)).toBeTruthy();
-    expect(screen.getByText("brand")).toBeTruthy();
-    expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
-  });
+      };
+      resetNavigation(page);
+      window.history.replaceState(null, "", page);
+      const calls = stubApi({
+        [`GET /api/v1/admin/extension-permissions/theme-neon/review${query}`]: () =>
+          json(200, review),
+        "POST /api/v1/admin/extension-permissions/theme-neon/approve": () =>
+          json(200, { grant: { status: "granted", generation: 2 } }),
+        // The extension detail can still report the old build while the upgrade waits for approval.
+        "GET /api/v1/admin/extensions/theme-neon": () =>
+          json(200, ext({ client: { ...CLIENT, files: [{ path: "old.mjs", bytes: 100 }] } })),
+      });
+      await renderRouteWithCache(page, lastStubRoutes());
+      const build = await screen.findByRole("region", { name: en.extensions.category.client });
+      expect(within(build).getByText("· ./dist/client/client.mjs · 2 KB")).toBeTruthy();
+      expect(within(build).getByText("· ./dist/client/styles/neon.css · 512 B")).toBeTruthy();
+      expect(within(build).getByText("2 files, 2.5 KB in total")).toBeTruthy();
+      expect(screen.queryByText(/old\.mjs/)).toBeNull();
+      // nothing needs reading first, so the standard tier is open: the row names its family and key
+      expect(screen.getByText(en.catalog.admin.permissionReview.family.ui_component)).toBeTruthy();
+      expect(screen.getByText("brand")).toBeTruthy();
+      expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
+      if (!scoped) return;
+      expect(screen.getByText(en.admin.extensions.approve.targetScope)).toBeTruthy();
+      expect(screen.getByText(`${en.catalog.scope.named} · Design`)).toBeTruthy();
+      const user = userEvent.setup();
+      const approve = screen.getByRole("button", { name: en.admin.extensions.approve.submit });
+      expect((approve as HTMLButtonElement).disabled).toBe(true);
+      await user.click(screen.getByRole("checkbox"));
+      await user.click(approve);
+      await waitFor(() =>
+        expect(bodyOf(calls.find((call) => call.url.endsWith("/approve")))).toMatchObject({
+          approvalScope: { mode: "named", orgs: [scopeOrg] },
+          reviewHash: review.review.hash,
+          fullAccessAcknowledgement: { reviewHash: review.review.hash, realms: ["browser"] },
+        }),
+      );
+      await waitFor(() => expect(router.replace).toHaveBeenCalledWith(back));
+    },
+  );
 
   it("the org Extension tab's permission review lists the running build's files with sizes", async () => {
     resetNavigation("/plugins/extensions/theme-neon");

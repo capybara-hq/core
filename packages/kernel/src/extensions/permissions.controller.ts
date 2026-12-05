@@ -1,5 +1,6 @@
 import { Controller, Get, HttpCode, Inject, Param, Post } from "@nestjs/common";
 import type { z } from "zod";
+import { ApiError } from "../errors.js";
 import {
   CurrentPrincipal,
   type Principal,
@@ -8,12 +9,14 @@ import {
   SuperAdmin,
 } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
-import { ZBody } from "../infra/validation/zod-params.js";
+import { ZBody, ZQuery } from "../infra/validation/zod-params.js";
 import {
   type IsolationStatus,
+  PermissionApprovalScope,
   PermissionApproveBody,
   type PermissionApproveResult,
   type PermissionInventory,
+  PermissionReviewQuery,
   type PermissionReviewView,
   PermissionRevokeBody,
   type PermissionRevokeResult,
@@ -23,6 +26,10 @@ import { ExtensionPermissions } from "./permissions.service.js";
 class PermissionApproveBodyDto extends createZodDto(
   PermissionApproveBody,
   "ExtensionPermissionApproveBody",
+) {}
+class PermissionReviewQueryDto extends createZodDto(
+  PermissionReviewQuery,
+  "ExtensionPermissionReviewQuery",
 ) {}
 class PermissionRevokeBodyDto extends createZodDto(
   PermissionRevokeBody,
@@ -35,6 +42,15 @@ const actorOpts = (actor: ReturnType<typeof requireUser>) => {
   const tokenId = patTokenId(actor);
   return tokenId !== undefined ? { actorTokenId: tokenId } : {};
 };
+
+function requireScopeReviewSession(actor: ReturnType<typeof requireUser>): void {
+  if (patTokenId(actor) !== undefined) {
+    throw new ApiError(
+      "plugin.scope_widening_not_allowed",
+      "Review and approve an extension's wider organization scope in the admin console",
+    );
+  }
+}
 
 /**
  * The extension permission routes (plan task 1.4a; `permissions.schemas.ts` has the contract)
@@ -57,8 +73,18 @@ export class ExtensionPermissionsController {
    * `extension.permission_review_unavailable`.
    */
   @Get("extension-permissions/:name/review")
-  review(@Param("name") name: string): Promise<PermissionReviewView> {
-    return this.permissions.review(name);
+  review(
+    @CurrentPrincipal() principal: Principal,
+    @Param("name") name: string,
+    @ZQuery(PermissionReviewQueryDto) query: z.infer<typeof PermissionReviewQuery>,
+  ): Promise<PermissionReviewView> {
+    if (query.scope === undefined) return this.permissions.review(name);
+    requireScopeReviewSession(requireUser(principal));
+    const approvalScope =
+      query.scope === "named"
+        ? PermissionApprovalScope.parse({ mode: query.scope, orgs: query.orgs })
+        : { mode: query.scope };
+    return this.permissions.review(name, { approvalScope });
   }
 
   /**

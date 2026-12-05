@@ -653,6 +653,7 @@
       "switch_stale": "What this changes moved on before you confirmed; review it again.",
       "builtin": "A built-in plugin's scope cannot be changed and it cannot be disabled.",
       "scope_stale": "The impact changed before you confirmed; preview it again.",
+      "scope_review_required": "Approve permissions for the wider organization scope before applying this change.",
       "scope_widening_not_allowed": "Widening who can use this plugin is done in the admin console, not through the assistant or a token.",
       "imported_not_updated": "The new version was added to the plugin's versions, but the platform update failed; the platform stays on its version. Update again from the plugin's page."
     },
@@ -5555,6 +5556,7 @@
         "descriptionBlocked": "It cannot be approved until its purposes are added; what follows is for reading only.",
         "descriptionFullAccess": "This version needs full access. Read where it runs and the permissions to read, then confirm.",
         "descriptionIsolated": "Read the permissions below, then approve.",
+        "targetScope": "Target organization scope",
         "blockedNote": "This version cannot be approved"
       },
       "config": {
@@ -6402,6 +6404,8 @@
       },
       "rowConfirm": "Confirm permissions",
       "scopeDialog": {
+        "scopeReviewRequired": "Approve permissions for the wider scope before applying this change.",
+        "scopeReviewLink": "Review permissions",
         "title": "Set the scope of {name}",
         "scopeLabel": "Scope",
         "hints": {
@@ -6443,6 +6447,7 @@
         "confirm": "Disable"
       },
       "pending": {
+        "reviewRequired": "Scope review required",
         "listLabel": "Pending",
         "empty": "Nothing is waiting.",
         "emptyHint": "Plugins whose permissions need confirming and organizations' requests appear here.",

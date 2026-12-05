@@ -19,6 +19,7 @@ import {
   ReplicaIsolationStore,
 } from "../../src/extensions/isolated/status.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
+import type { PermissionReviewView } from "../../src/extensions/permissions.schemas.js";
 import { ExtensionPermissions } from "../../src/extensions/permissions.service.js";
 import {
   ExtensionRevisionGrants,
@@ -739,18 +740,19 @@ describe("the isolation rows each replica writes", () => {
 describe("catalog: the org disclosure and the scope edit", () => {
   let itemId: string;
 
-  beforeAll(async () => {
+  async function importScoped(name: string, scope: "named" | "optional"): Promise<string> {
     const prepared = await admin({
       method: "POST",
       url: "/api/v1/admin/catalog/import/file",
       headers: { "content-type": "application/octet-stream" },
-      payload: Buffer.from(await tgz("pr-catalog")),
+      payload: Buffer.from(await tgz(name)),
     });
     expect(prepared.statusCode, prepared.body).toBe(200);
     const { stagingId } = prepared.json();
+    const orgQuery = scope === "named" ? `&orgs=${orgA}` : "";
     const scoped = await admin({
       method: "GET",
-      url: `/api/v1/admin/catalog/imports/${stagingId}?scope=named&orgs=${orgA}`,
+      url: `/api/v1/admin/catalog/imports/${stagingId}?scope=${scope}${orgQuery}`,
     });
     expect(scoped.statusCode, scoped.body).toBe(200);
     const { review } = scoped.json();
@@ -759,8 +761,8 @@ describe("catalog: the org disclosure and the scope edit", () => {
       url: `/api/v1/admin/catalog/imports/${stagingId}/confirm`,
       payload: {
         reviewHash: review.reviewHash,
-        scope: "named",
-        orgs: [orgA],
+        scope,
+        ...(scope === "named" && { orgs: [orgA] }),
         fullAccessAcknowledgement: {
           reviewHash: review.extension.revision.hash,
           realms: review.extension.revision.acknowledge,
@@ -769,7 +771,11 @@ describe("catalog: the org disclosure and the scope edit", () => {
     });
     expect(confirmed.statusCode, confirmed.body).toBe(201);
     expect(confirmed.json()).toMatchObject({ grant: { status: "granted" } });
-    itemId = confirmed.json().item.id;
+    return confirmed.json().item.id;
+  }
+
+  beforeAll(async () => {
+    itemId = await importScoped("pr-catalog", "named");
   });
 
   it("discloses full access to the org's admins only, and nothing to members or other orgs", async () => {
@@ -874,6 +880,251 @@ describe("catalog: the org disclosure and the scope edit", () => {
     });
     expect(viaToken.statusCode, viaToken.body).toBe(403);
     expect(viaToken.json()).toMatchObject({ error: { code: "plugin.scope_widening_not_allowed" } });
+  });
+  it.each(["access", "import"] as const)(
+    "requires a scope review for a pending %s request and refuses PAT approval",
+    async (kind) => {
+      const plugin = `pr-scope-request-${kind}`;
+      const scopedItemId = await importScoped(plugin, "named");
+      const scope = { mode: "named", orgs: [orgA, orgB].sort() } as const;
+      const seedRequest = async () => {
+        const id = crypto.randomUUID();
+        await asPlatform("seed a deployment request for the existing catalog revision", () =>
+          db
+            .insertInto("catalog_requests")
+            .values({
+              id,
+              org_id: orgB,
+              stage: "deployment",
+              kind,
+              ...(kind === "access"
+                ? { item_id: scopedItemId }
+                : { marketplace_id: "official", entry_name: plugin, entry_version: "1.0.0" }),
+              requested_by: rootId,
+            })
+            .execute(),
+        );
+        return `/api/v1/admin/catalog/requests/${id}/decide`;
+      };
+      const url = await seedRequest();
+      const { token } = await k.app
+        .get(ApiTokenService)
+        .createPersonal(rootId, { name: `scope-${kind}` });
+      const viaToken = (url: string, approve: boolean) =>
+        k.http.inject({
+          method: "POST",
+          url,
+          payload: { approve },
+          headers: { authorization: `Bearer ${token}` },
+        });
+      const refused = await viaToken(url, true);
+      expect(refused.statusCode, refused.body).toBe(403);
+      expect(refused.json().error.code).toBe("plugin.scope_widening_not_allowed");
+      const decide = () => admin({ method: "POST", url, payload: { approve: true } });
+      const decision = await decide();
+      expect(decision.statusCode, decision.body).toBe(409);
+      expect(decision.json().error).toMatchObject({
+        code: "plugin.scope_review_required",
+        details: [{ plugin, approvalScope: scope }],
+      });
+      const item = () =>
+        admin({ method: "GET", url: `/api/v1/admin/catalog/items/${scopedItemId}` });
+      expect((await item()).json().item.scopeOrgs).toEqual([orgA]);
+
+      const query = new URLSearchParams([
+        ["scope", "named"],
+        ...scope.orgs.map((org) => ["orgs", org]),
+      ]);
+      const reviewed = await admin({ method: "GET", url: `${reviewUrl(plugin)}?${query}` });
+      expect(reviewed.statusCode, reviewed.body).toBe(200);
+      const grant = await admin({
+        method: "POST",
+        url: approveUrl(plugin),
+        payload: { ...approveBody(reviewed.json() as PermissionReviewView), approvalScope: scope },
+      });
+      expect(grant.statusCode, grant.body).toBe(200);
+      const stillRefused = await viaToken(url, true);
+      expect(stillRefused.statusCode, stillRefused.body).toBe(403);
+      expect((await item()).json().item.scopeOrgs).toEqual([orgA]);
+
+      const retried = await decide();
+      expect(retried.statusCode, retried.body).toBe(200);
+      expect(retried.json().request.status).toBe("approved");
+      expect((await item()).json().item.scopeOrgs).toEqual(scope.orgs);
+
+      const request = await viaToken(await seedRequest(), false);
+      expect(request.statusCode, request.body).toBe(200);
+      expect(request.json().request.status).toBe("rejected");
+    },
+  );
+
+  it.each([
+    ["named", "optional"],
+    ["optional", "all"],
+  ] as const)("requires review to widen the scope from %s to %s", async (from, to) => {
+    const plugin = `pr-scope-${from}`;
+    const id = await importScoped(plugin, from);
+    const url = `/api/v1/admin/catalog/items/${id}`;
+    const preview = await admin({
+      method: "POST",
+      url: `${url}/scope/preview`,
+      payload: { scope: to },
+    });
+    expect(preview.json().scopeReview).toEqual({ plugin, approvalScope: { mode: to, orgs: [] } });
+    const change = await admin({
+      method: "PUT",
+      url: `${url}/scope`,
+      payload: { scope: to, scopeHash: preview.json().scopeHash },
+    });
+    expect(change.statusCode, change.body).toBe(409);
+    expect(change.json().error.code).toBe("plugin.scope_review_required");
+    expect((await admin({ method: "GET", url })).json().item.scope).toBe(from);
+  });
+
+  it("fails closed when the approved revision has no live grant", async () => {
+    const plugin = "pr-scope-no-grant";
+    const id = await importScoped(plugin, "named");
+    const installed = await db
+      .selectFrom("extension_installs")
+      .select(["approved_version", "approved_sha512"])
+      .where("name", "=", plugin)
+      .executeTakeFirstOrThrow();
+    expect(installed.approved_version).toBe("1.0.0");
+    await db
+      .updateTable("extension_revision_grants")
+      .set({ state: "revoked" })
+      .where("plugin", "=", plugin)
+      .execute();
+    const url = `/api/v1/admin/catalog/items/${id}/scope`;
+    const preview = await admin({
+      method: "POST",
+      url: `${url}/preview`,
+      payload: { scope: "all" },
+    });
+    expect(preview.json().scopeReview).toEqual({
+      plugin,
+      approvalScope: { mode: "all", orgs: [] },
+    });
+    const change = await admin({
+      method: "PUT",
+      url,
+      payload: { scope: "all", scopeHash: preview.json().scopeHash },
+    });
+    expect(change.statusCode, change.body).toBe(409);
+    expect(change.json().error.code).toBe("plugin.scope_review_required");
+  });
+
+  it("requires review for an uncovered org even when reducing an already overbroad catalog scope", async () => {
+    const plugin = "pr-scope-legacy";
+    const id = await importScoped(plugin, "named");
+    await db.updateTable("catalog_items").set({ scope: "optional" }).where("id", "=", id).execute();
+    const url = `/api/v1/admin/catalog/items/${id}/scope`;
+    const target = { scope: "named", orgs: [orgB] };
+    const preview = await admin({ method: "POST", url: `${url}/preview`, payload: target });
+    expect(preview.json().scopeReview).toEqual({
+      plugin,
+      approvalScope: { mode: "named", orgs: [orgA, orgB].sort() },
+    });
+    const change = await admin({
+      method: "PUT",
+      url,
+      payload: { ...target, scopeHash: preview.json().scopeHash },
+    });
+    expect(change.statusCode, change.body).toBe(409);
+    expect(change.json().error.code).toBe("plugin.scope_review_required");
+  });
+
+  it("requires a new scoped review before widening a catalog item's live grant", async () => {
+    const scopeUrl = `/api/v1/admin/catalog/items/${itemId}/scope`;
+    const target = { scope: "named", orgs: [orgA, orgB] };
+    const preview = await admin({ method: "POST", url: `${scopeUrl}/preview`, payload: target });
+    expect(preview.statusCode, preview.body).toBe(200);
+    const orgs = [orgA, orgB].sort();
+    expect(preview.json().scopeReview).toEqual({
+      plugin: "pr-catalog",
+      approvalScope: { mode: "named", orgs },
+    });
+    const payload = { ...target, scopeHash: preview.json().scopeHash };
+    const save = () => admin({ method: "PUT", url: scopeUrl, payload });
+    const refused = await save();
+    expect(refused.statusCode, refused.body).toBe(409);
+    expect(refused.json()).toMatchObject({ error: { code: "plugin.scope_review_required" } });
+    const item = () => admin({ method: "GET", url: `/api/v1/admin/catalog/items/${itemId}` });
+    expect((await item()).json().item.scopeOrgs).toEqual([orgA]);
+
+    const query = new URLSearchParams([
+      ["scope", "named"],
+      ["orgs", orgA],
+      ["orgs", orgB],
+    ]);
+    const reviewed = await admin({ method: "GET", url: `${reviewUrl("pr-catalog")}?${query}` });
+    expect(reviewed.statusCode, reviewed.body).toBe(200);
+    const view = reviewed.json() as PermissionReviewView;
+    expect(view.review.display.approvalScope).toEqual({ mode: "named", orgs });
+    expect(view.review.acknowledge).toEqual(["server"]);
+    const body = approveBody(view);
+    const approve = (scopeOrgs: string[]) =>
+      admin({
+        method: "POST",
+        url: approveUrl("pr-catalog"),
+        payload: { ...body, approvalScope: { mode: "named", orgs: scopeOrgs } },
+      });
+    const tokenResponse = await admin({
+      method: "POST",
+      url: "/api/v1/me/tokens",
+      payload: { name: "scoped grant PAT" },
+    });
+    expect([200, 201]).toContain(tokenResponse.statusCode);
+    const headers = { authorization: `Bearer ${tokenResponse.json().token}` };
+    const tokenReview = await k.http.inject({
+      method: "GET",
+      url: `${reviewUrl("pr-catalog")}?${query}`,
+      headers,
+    });
+    expect(tokenReview.statusCode, tokenReview.body).toBe(403);
+    const noAck = {
+      revision: body.revision,
+      reviewHash: body.reviewHash,
+      approvalScope: { mode: "named", orgs },
+    };
+    const tokenApproval = await k.http.inject({
+      method: "POST",
+      url: approveUrl("pr-catalog"),
+      payload: noAck,
+      headers,
+    });
+    expect(tokenApproval.statusCode, tokenApproval.body).toBe(403);
+    expect(tokenApproval.json().error.code).toBe("forbidden");
+    const missingConsent = await admin({
+      method: "POST",
+      url: approveUrl("pr-catalog"),
+      payload: noAck,
+    });
+    expect(missingConsent.statusCode, missingConsent.body).toBe(409);
+    expect(missingConsent.json().error.code).toBe("plugin.full_access_ack_invalid");
+    expect((await item()).json().item.scopeOrgs).toEqual([orgA]);
+
+    const mismatch = await approve([orgA]);
+    expect(mismatch.statusCode, mismatch.body).toBe(409);
+    expect(mismatch.json()).toMatchObject({ error: { code: "extension.permission_review_stale" } });
+    const ok = await approve(orgs);
+    expect(ok.statusCode, ok.body).toBe(200);
+    expect(ok.json()).toMatchObject({ grant: { status: "granted", generation: 2 } });
+    expect((await item()).json().item.scopeOrgs).toEqual([orgA]);
+    const history = await k.app.get(ExtensionRevisionGrants).history({
+      plugin: "pr-catalog",
+      ...view.revision,
+    });
+    expect(
+      history.map(({ generation, state, approvalScope }) => ({ generation, state, approvalScope })),
+    ).toEqual([
+      { generation: 1, state: "retired", approvalScope: { mode: "named", orgs: [orgA] } },
+      { generation: 2, state: "approved", approvalScope: { mode: "named", orgs } },
+    ]);
+
+    const saved = await save();
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(saved.json().scopeOrgs).toEqual(orgs);
   });
 });
 

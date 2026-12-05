@@ -50,6 +50,7 @@ import {
   extensionPermissionConfirmHref,
   type FullAccessAcknowledgement,
   fullAccessAcknowledgement,
+  scopeReviewRequired,
 } from "../../../../../lib/permission-review";
 import {
   adminExtensionsQuery,
@@ -157,6 +158,8 @@ function Pending({
   const [reviewing, setReviewing] = useState<CatalogItem | null>(null);
   const [rejecting, setRejecting] = useState<CatalogRequest | null>(null);
   const [busy, setBusy] = useState<string>();
+  const [reviewLinks, setReviewLinks] = useState<Record<string, string>>({});
+  const scopeText = useTranslations("catalog.admin.scopeDialog");
   // A decision ends the request (an approval may grant the plugin to the org): the requests, the
   // catalog and the overview's count are read again.
   const decide = useAppMutation({
@@ -178,7 +181,17 @@ function Pending({
       if (res.import) router.push(importPageHref(res.import.stagingId));
       else toast.success(t("approved"));
     } catch (e) {
-      toast.error(errorMessage(e));
+      const review = scopeReviewRequired(e);
+      if (review === undefined) {
+        toast.error(errorMessage(e));
+      } else {
+        const href = extensionPermissionConfirmHref(
+          review.plugin,
+          review.approvalScope,
+          "/admin/plugins/pending",
+        );
+        setReviewLinks((links) => ({ ...links, [r.id]: href }));
+      }
     } finally {
       setBusy(undefined);
     }
@@ -251,6 +264,13 @@ function Pending({
         {requests.map((r) => {
           const subject = displayNameOf(requestSubject(r), locale);
           const version = requestVersion(r);
+          const reviewHref = reviewLinks[r.id];
+          const approveAction = {
+            label: t("approve"),
+            onSelect: () => {
+              if (busy === undefined) void approve(r);
+            },
+          };
           return (
             <ObjectRow
               key={r.id}
@@ -266,14 +286,19 @@ function Pending({
                 { person: requesterOf(r) ?? { name: tp("departed"), avatarUrl: null } },
                 ...(version !== null ? [versionLabel(version)] : []),
               ]}
-              state={{ label: t("waiting"), tone: "warn" }}
-              action={{
-                label: t("approve"),
-                onSelect: () => {
-                  if (busy === undefined) void approve(r);
-                },
+              state={{
+                label: reviewHref === undefined ? t("waiting") : t("reviewRequired"),
+                tone: "warn",
               }}
-              menu={[{ label: t("reject"), onSelect: () => setRejecting(r) }]}
+              action={
+                reviewHref === undefined
+                  ? approveAction
+                  : { label: scopeText("scopeReviewLink"), href: reviewHref }
+              }
+              menu={[
+                ...(reviewHref === undefined ? [] : [approveAction]),
+                { label: t("reject"), onSelect: () => setRejecting(r) },
+              ]}
             />
           );
         })}

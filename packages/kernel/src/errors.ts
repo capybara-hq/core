@@ -304,6 +304,7 @@ export const ERROR_CODES = {
   "plugin.switch_stale": 409,
   "plugin.builtin": 409,
   "plugin.scope_stale": 409,
+  "plugin.scope_review_required": 409,
   "plugin.scope_widening_not_allowed": 403,
   "component.not_found": 404,
   "component.version_stale": 409,

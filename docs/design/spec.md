@@ -3482,8 +3482,14 @@ The list covers only the theme-art states; the built-in line art is unchanged an
 
 `Callout({ tone, action?, actions?, children })`: a `role="status"` bar naming what needs action, radius `md`, padding `space.3` / `space.4`: a `circle-alert` icon, the sentence, and one dense button or link (`actions` adds more, in order, for a choice between ways to resolve it: the composer's token warning, §6.16.2). `warn` uses the `warn` tint (15%) and a `warn` icon; `fail` the `fail` tint (12%) and icon. On list pages it sits in the header between the title row and the tabs (`ListPage.callout`). `info` is the quiet form for a standing fact about the page rather than something to fix (the admin overview's "超级管理员不能查看会话内容。"): a `role="note"` on the `panel` ground, `muted` text, a `faint` icon, usually no action; it sits first in the page body, under the head. The tinted bar is a box (§1), so **inside a box it draws its unboxed form by itself**, as a CodeBlock drops its line (§6.9): inside a card, a form card, a Dialog or a Sheet (any `BoxScope`) it is the `warn` / `fail` line with its icon, `data-framed="false"`: no tint, no padding, no radius, the 12 px `circle-alert` on the first line, the sentence in the prose font at `prose-small` in the tone's colour (`info`: `muted`, `faint` icon), the action at the right `space.2` after it, at the line's top, with the first line (sentence and icon) centred on the action's `control.dense` height; still a `status` (`note`). So a panel drawn both on a page and in a Sheet (an extension's failed replicas, its missing config, a plugin's permission mismatch) passes a Callout and gets the tinted bar on the page and the line in the Sheet. A notice about a whole section still stands above the section's card (between the section head and the card on a stacked section, or above the section), never as its first line.
 
+On compact windows (below 600 px), a Callout with actions gives the sentence the full
+line beside its icon. The actions start on the next line, aligned with the sentence,
+and wrap if they need more room. This applies to the tinted bar and the unboxed line.
+The buttons have `space.4` inline padding and the warning icon uses `warn` in both forms.
+On medium and expanded windows the actions stay beside the sentence.
+
 <!-- states: callout -->
-States: `warn`, `info`, `in-box`
+States: `warn`, `info`, `in-box`, `compact`, `compact-in-box`
 
 <!-- size-table: callout -->
 | Part | State | Property | Value |
@@ -3499,6 +3505,17 @@ States: `warn`, `info`, `in-box`
 | callout | in-box | color | color.warn |
 | callout-text | in-box | font-size | type.prose-small |
 | callout-text | in-box | line-height | type.prose-small.line |
+| callout | compact | row-gap | space.2 |
+| callout | compact | column-gap | space.3 |
+| button | compact | margin-inline-start | 0 |
+| button | compact | padding-left | space.4 |
+| icon | compact | color | color.warn |
+| callout | compact-in-box | row-gap | space.2 |
+| callout | compact-in-box | column-gap | space.1 |
+| button | compact-in-box | margin-inline-start | 0 |
+| button | compact-in-box | padding-left | space.4 |
+| icon | compact-in-box | color | color.warn |
+| callout-text | compact-in-box | padding-top | 0 |
 
 ### 6.21 DangerZone
 
