@@ -770,6 +770,7 @@ export const keys = {
         "outboxDead",
         after,
       ],
+      permissionInventory: (): readonly unknown[] => [...all, "permissionInventory"],
       /** The admin overview's 运行状况 (polled while the page shows). */
       adminIsolation: (): readonly unknown[] => [...all, "adminIsolation"],
       adminHealth: (): readonly unknown[] => [...all, "adminHealth"],

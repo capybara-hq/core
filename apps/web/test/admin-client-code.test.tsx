@@ -531,6 +531,8 @@ describe("客户端代码 with sizes in the reviews", () => {
   it("the permission confirmation lists the pending build's files with sizes and the total", async () => {
     resetNavigation("/admin/plugins/pending");
     stubApi({
+      "GET /api/v1/admin/extension-permissions": () =>
+        json(200, { entries: [], missingRequired: [] }),
       "GET /api/v1/admin/catalog/items?pending=true": () =>
         json(200, { items: [pendingItem], nextOffset: null }),
       "GET /api/v1/admin/catalog/requests": () => json(200, { requests: [] }),

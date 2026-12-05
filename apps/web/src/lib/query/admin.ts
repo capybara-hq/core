@@ -25,6 +25,7 @@ import {
 } from "../admin-extensions";
 import { getPlatformInbox, getPlatformInboxCount } from "../admin-inbox";
 import { getAdminIsolation } from "../admin-isolation";
+import { getPermissionInventory } from "../admin-permission-inventory";
 import { PLATFORM_AUDIT_BLANK, type PlatformAuditFilters } from "../audit-filters";
 import {
   getCatalogItem,
@@ -48,6 +49,13 @@ import { keys } from "./keys";
 // `"deployment"` and they are fresh for `deployment` (web query cache spec §5).
 
 const d = () => keys.deployment();
+
+export const permissionInventoryQuery = () =>
+  defineQuery({
+    key: d().permissionInventory(),
+    fn: () => getPermissionInventory(),
+    freshness: "live",
+  });
 
 /** The overview's numbers (`{ orgs, accounts, attentionTotal }`). */
 export const adminOverviewQuery = () =>

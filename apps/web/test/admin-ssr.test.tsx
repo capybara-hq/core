@@ -14,7 +14,6 @@ import {
   hydrateRouteWithCache,
   renderRouteEmptyCache,
   renderRouteWithCache,
-  testQueryClient,
 } from "./support/query";
 import { ME } from "./support/render";
 import { expectNoFirstPaintFetch, type Routes } from "./support/server";
@@ -208,6 +207,7 @@ const ROUTES: Routes = {
       ],
       hasIcon: false,
     }),
+  "GET /api/v1/admin/extension-permissions": () => json(200, { entries: [], missingRequired: [] }),
   "GET /api/v1/admin/catalog/requests": () =>
     json(200, {
       requests: [

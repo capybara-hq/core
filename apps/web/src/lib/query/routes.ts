@@ -72,6 +72,7 @@ import {
   marketplaceEntriesQuery,
   marketplacesQuery,
   pendingPluginsQuery,
+  permissionInventoryQuery,
   platformAuditActorsQuery,
   platformAuditFirstPage,
   platformAuditQuery,
@@ -752,7 +753,17 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     pattern: "/admin/plugins/pending",
     // The plugins waiting for a confirmation and the requests (the page and the head's counts),
     // the items (the head's count).
-    queries: ({ me }) => (superAdmin(me) ? [...pluginsHead(), q(catalogItemsQuery())] : []),
+    queries: ({ me }) =>
+      superAdmin(me)
+        ? [...pluginsHead(), q(catalogItemsQuery()), q(permissionInventoryQuery())]
+        : [],
+  },
+  {
+    pattern: "/admin/plugins/inventory",
+    queries: ({ me }) =>
+      superAdmin(me)
+        ? [...pluginsHead(), q(catalogItemsQuery()), q(permissionInventoryQuery())]
+        : [],
   },
   {
     pattern: "/admin/plugins/sources",

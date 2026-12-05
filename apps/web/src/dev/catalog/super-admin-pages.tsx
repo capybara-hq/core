@@ -11,6 +11,8 @@ import AdminAuditView from "../../app/(app)/admin/audit/view";
 import AdminOrgsView from "../../app/(app)/admin/orgs/view";
 import AdminPluginDetailView from "../../app/(app)/admin/plugins/[itemId]/view";
 import AdminDeploymentExtensionView from "../../app/(app)/admin/plugins/extensions/[name]/view";
+import PermissionInventoryView from "../../app/(app)/admin/plugins/inventory/view";
+import PendingView from "../../app/(app)/admin/plugins/pending/view";
 import AdminPluginsView from "../../app/(app)/admin/plugins/view";
 import AdminSettingsView from "../../app/(app)/admin/settings/view";
 import { ADMIN_PAGES as NAV } from "../../components/admin-nav";
@@ -19,6 +21,7 @@ import { type Session, SessionContext } from "../../components/shell/session";
 import { ADMIN_ORG_BLANK, type AdminOrg, type DeploymentSettings } from "../../lib/admin";
 import type { AdminExtension, DeploymentConfigView } from "../../lib/admin-extensions";
 import type { AdminAgentDetail } from "../../lib/admin-items";
+import type { PermissionInventory, PermissionStatus } from "../../lib/admin-permission-inventory";
 import { PLATFORM_AUDIT_BLANK } from "../../lib/audit-filters";
 import type { CatalogItem, CatalogItemDetail } from "../../lib/catalog";
 import type { ComponentVersion, PlatformComponent } from "../../lib/components";
@@ -37,6 +40,7 @@ import {
   loginSourcesQuery,
   marketplacesQuery,
   pendingPluginsQuery,
+  permissionInventoryQuery,
   platformAuditActorsQuery,
   platformAuditQuery,
 } from "../../lib/query/admin";
@@ -457,6 +461,71 @@ const AUDIT_FILTERED = pagedUrlOf({ actor: "a1" }, PLATFORM_AUDIT_BLANK);
 /** The orgs page's address: the first page, no search. */
 const ORGS_PAGE = pagedUrlOf({}, ADMIN_ORG_BLANK);
 
+const decision = (status: PermissionStatus, wouldServe: boolean) => ({
+  status,
+  legacy: "approved" as const,
+  wouldServe,
+  diverges: !wouldServe,
+  refusedKeys: [],
+  missingPurposes: [],
+});
+
+const revision = { version: "1.2.0", sha512: "a".repeat(128) };
+const inventoryBase = {
+  revision,
+  catalogItemId: null,
+  source: "npm",
+  required: false,
+  candidate: null,
+  grant: null,
+  executions: [],
+};
+const PERMISSION_INVENTORY: PermissionInventory = {
+  missingRequired: [],
+  entries: [
+    {
+      ...inventoryBase,
+      plugin: "team-reports",
+      status: "missing_purposes",
+      decision: {
+        ...decision("missing_purposes", false),
+        missingPurposes: ["permissions.storage"],
+      },
+    },
+    {
+      ...inventoryBase,
+      plugin: "calendar-sync",
+      status: "granted",
+      decision: decision("granted", true),
+      executions: [
+        {
+          replicaId: "gateway-1",
+          host: "not_configured",
+          would: "unavailable",
+          diverges: true,
+        },
+      ],
+    },
+    {
+      ...inventoryBase,
+      plugin: "ticket-triage",
+      status: "partially_revoked",
+      decision: decision("partially_revoked", true),
+      grant: {
+        withdrawn: ["permissions.tools:publish_ticket"],
+        serving: ["permissions.tools:read_ticket"],
+      },
+    },
+    {
+      ...inventoryBase,
+      plugin: "activity-digest",
+      status: "granted",
+      decision: decision("granted", true),
+      candidate: { ...revision, version: "1.3.0" },
+    },
+  ],
+};
+
 function seededSuper(): QueryClient {
   const qc = seeded();
   qc.setQueryData(meQuery().queryKey, SUPER_ME);
@@ -492,6 +561,7 @@ function seededSuper(): QueryClient {
   // the Plugins surface: the installed plugins, the deployment's extensions, one plugin's detail
   qc.setQueryData(catalogItemsQuery().queryKey, { items: PLUGINS, nextOffset: null });
   qc.setQueryData(pendingPluginsQuery().queryKey, { items: [], nextOffset: null });
+  qc.setQueryData(permissionInventoryQuery().queryKey, PERMISSION_INVENTORY);
   qc.setQueryData(deploymentRequestsQuery().queryKey, { requests: [] });
   qc.setQueryData(marketplacesQuery().queryKey, { offline: false, items: [] });
   qc.setQueryData(adminExtensionsQuery().queryKey, { extensions: EXTENSIONS, drainSeconds: 30 });
@@ -516,6 +586,8 @@ const ROUTE: Record<SuperAdminPage, string> = {
   agent: `/admin/agents/${AGENT_ID}`,
   settings: "/admin/settings",
   plugins: "/admin/plugins",
+  "permission-inventory": "/admin/plugins/inventory",
+  "permission-pending": "/admin/plugins/pending",
   "plugin-extension": `/admin/plugins/${MODEL_ITEM}`,
   "deployment-extension": `/admin/plugins/extensions/${DIRECTORY_EXT}`,
   audit: "/admin/audit",
@@ -534,6 +606,10 @@ function Page({ page }: { page: SuperAdminPage }) {
       return <AdminSettingsView />;
     case "plugins":
       return <AdminPluginsView />;
+    case "permission-inventory":
+      return <PermissionInventoryView />;
+    case "permission-pending":
+      return <PendingView />;
     case "plugin-extension":
       return <AdminPluginDetailView itemId={MODEL_ITEM} tab="extension" />;
     case "deployment-extension":
