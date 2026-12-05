@@ -73,20 +73,15 @@ function ids(level: NavLevel, superAdmin: boolean) {
 }
 
 describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
-  // The inbox is the brand row's button (acceptance round 2, B2). No home item: 新会话 is the home;
-  // Skills · Connectors is one entry under Agents (option B, maintainer decision 2026-11-29); a
-  // guest's leads to the connectors tab.
-  const primaryGuest = ["agents", "skills-connectors"];
+  // The inbox is the brand row's button (acceptance round 2, B2). No home item: New conversation is the home.
+  // Customize follows Automations (workspace nav spec §1, 2026-12-05); a guest's leads to connectors.
+  const primaryGuest = ["agents", "personalize"];
   // Automations for members up (guests can't create tasks; automations spec §10)
-  const primary = ["agents", "skills-connectors", "automations"];
-  // Organization settings is shown to members too (read-only for them; user decision, role pass item 8)
-  // Plugins is the org admin's one management surface (org usability spec): members and guests have
-  // no Plugins item, and nobody has an Extensions item (its page became the Extension tab)
-  // 智能体模板 is no item: it is the 模板 tab of 智能体 (ruling P4-14)
-  // Devices sits under More (acceptance 2026-11-12); Files leads More for members up (option B; guests
-  // have no library, file library spec §6)
-  const member = ["files", "devices", "settings"];
-  const admin = ["files", "devices", "channels", "plugins", "evals", "settings"];
+  const primary = ["agents", "automations", "personalize"];
+  // More holds Files, Devices and (admins) Evals & runs; Channels and Plugins are Customize pages and
+  // the org settings are the gear after the org switcher (workspace nav spec §1, §2)
+  const member = ["files", "devices"];
+  const admin = ["files", "devices", "evals"];
   const cases: [NavLevel, boolean, string[], string[]][] = [
     ["guest", false, primaryGuest, ["devices"]],
     ["member", false, primary, member],
@@ -112,11 +107,11 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
       cleanup();
       expect(top).not.toContain("overview");
       expect(more).not.toContain("overview");
-      expect(more).not.toContain("skills-connectors");
+      expect(more).not.toContain("personalize");
     }
   });
 
-  it("the nav reads 智能体 技能 · 连接器 自动化 after 新会话; members see 文件 设备 组织设置 under 更多; org admins also 渠道 插件 评测与运行", () => {
+  it("the nav reads 智能体 自动化 个性化 after 新会话; members see 文件 设备 under 更多; org admins also 评测与运行", () => {
     function Labels({ level }: { level: NavLevel }) {
       const { primary, more } = useNav(0, level, false, false);
       return (
@@ -138,24 +133,19 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
     expect(read("member")).toEqual({
       primary: [
         ["智能体", "agent", "/agents"],
-        ["技能 · 连接器", "skills", "/skills"],
         ["自动化", "clock", "/automations"],
+        ["个性化", "sliders", "/skills"],
       ],
       more: [
         ["文件", "file", "/files"],
         ["设备", "cpu", "/devices"],
-        ["组织设置", "settings", "/settings/organization"],
       ],
     });
     expect(read("admin").primary).toEqual(read("member").primary);
-    // Files, Devices, Channels, Plugins, Evals & runs, Organization settings (option B)
     expect(read("admin").more).toEqual([
       ["文件", "file", "/files"],
       ["设备", "cpu", "/devices"],
-      ["渠道", "channel", "/channels"],
-      ["插件", "catalog", "/plugins"],
       ["评测与运行", "evals", "/evals"],
-      ["组织设置", "settings", "/settings/organization"],
     ]);
   });
 
@@ -342,7 +332,7 @@ describe("the compact drawer's navigation (useDrawerNav, mobile touch plan Task 
     return out as ReturnType<typeof useDrawerNav>;
   }
 
-  it("a member: 收件箱 with the count, 智能体, 自动化; more holds 技能 · 连接器, an org page, 文件 设备", () => {
+  it("a member: 收件箱 with the count, 智能体, 自动化; 个性化 on the first level; more holds an org page, 文件 设备", () => {
     const d = drawer("member", { count: 3, more: false });
     expect(d.sections.map((s) => [s.id, s.label, s.href])).toEqual([
       ["inbox", "收件箱", "/inbox"],
@@ -351,9 +341,12 @@ describe("the compact drawer's navigation (useDrawerNav, mobile touch plan Task 
     ]);
     expect(d.sections[0]?.badge).toEqual({ count: 3 });
     expect(d.menuBadge).toEqual({ count: 3 });
-    // the sidebar's order: the main entry, More's plugin pages, then More's built-in items
-    expect(d.more.map((m) => m.href)).toEqual(["/skills", "/p/acme/board", "/files", "/devices"]);
-    expect(d.moreLabel).toBe("技能、连接器、设备…");
+    // Customize is a first-level row; the more level: More's plugin pages, then Files and Devices
+    expect(d.primaryExtensions?.map((m) => [m.id, m.label, m.href])).toEqual([
+      ["personalize", "个性化", "/skills"],
+    ]);
+    expect(d.more.map((m) => m.href)).toEqual(["/p/acme/board", "/files", "/devices"]);
+    expect(d.moreLabel).toBe("文件、设备…");
     expect(d.allConversations).toEqual({ label: "全部会话", href: "/conversations" });
     expect(d.newConversation).toEqual({ label: "新会话", href: "/" });
   });
@@ -361,7 +354,7 @@ describe("the compact drawer's navigation (useDrawerNav, mobile touch plan Task 
   it("the management items never enter it, whatever the role", () => {
     const d = drawer("admin");
     const hrefs = [...d.sections, ...d.more].map((i) => i.href);
-    for (const managed of ["/plugins", "/channels", "/evals", "/settings"])
+    for (const managed of ["/evals", "/settings"])
       expect(hrefs.some((h) => h.startsWith(managed))).toBe(false);
     expect(hrefs).not.toContain("/admin");
   });
@@ -369,7 +362,8 @@ describe("the compact drawer's navigation (useDrawerNav, mobile touch plan Task 
   it("a guest: no 自动化 and no 技能; nothing pending, no badge", () => {
     const d = drawer("guest");
     expect(d.sections.map((s) => s.id)).toEqual(["inbox", "agents"]);
-    expect(d.more.map((m) => m.href)).toEqual(["/connectors", "/p/acme/board", "/devices"]);
+    expect(d.primaryExtensions?.map((m) => m.href)).toEqual(["/connectors"]);
+    expect(d.more.map((m) => m.href)).toEqual(["/p/acme/board", "/devices"]);
     expect(d.sections[0]?.badge).toBeUndefined();
     expect(d.menuBadge).toBeUndefined();
   });
@@ -498,17 +492,18 @@ describe("activeNavOf", () => {
     ["/agents/a1", "agents"],
     // the template page sits under 智能体 (its 模板 tab; ruling P4-14)
     ["/agents/templates/t1", "agents"],
-    ["/connectors/c1", "skills-connectors"],
-    ["/skills", "skills-connectors"],
+    ["/connectors/c1", "personalize"],
+    ["/skills", "personalize"],
+    ["/channels/c1", "personalize"],
     ["/devices", "devices"],
     ["/devices/e1", "devices"],
     ["/automations", "automations"],
     ["/automations/s1", "automations"],
     ["/files", "files"],
-    ["/plugins", "plugins"],
-    ["/plugins/i1/enable", "plugins"],
+    ["/plugins", "personalize"],
+    ["/plugins/i1/enable", "personalize"],
     // the deployment extension page is part of the Plugins surface
-    ["/plugins/extensions/web-search", "plugins"],
+    ["/plugins/extensions/web-search", "personalize"],
     ["/trajectories/x", "evals"],
     ["/account/connections", ""],
     // the new conversation is the home at `/`: 新会话 is current; `/chat` redirects there first
@@ -593,12 +588,14 @@ describe("AppFrame contexts", () => {
     const foot = document.querySelector('[data-part="menu-foot"]') as HTMLElement;
     expect(foot.textContent).toMatch(/^v9\.9\.9 · UTC[+-−]?\d*/);
     await user.keyboard("{Escape}");
-    // the old footer item 设置 is gone; 组织设置 is in the 更多 flyout
+    // the old footer item Settings is gone; Organization settings is the gear after the org switcher
     const nav = screen.getByRole("navigation", { name: "主导航" });
     expect(within(nav).queryByRole("link", { name: "设置" })).toBeNull();
+    expect(document.querySelector('[data-part="org-settings"]')?.getAttribute("href")).toBe(
+      "/settings/organization",
+    );
     await openMore();
-    expect(screen.getByRole("menuitem", { name: "组织设置" })).toBeTruthy();
-    expect(screen.queryByRole("menuitem", { name: "设置" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "组织设置" })).toBeNull();
   });
 
   it("account menu has 语言 ▸, 个人设置 → /account/profile, 退出登录", async () => {

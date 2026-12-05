@@ -2238,6 +2238,7 @@
     "channels": "Channels",
     "skills": "Skills",
     "skillsConnectors": "Skills · Connectors",
+    "personalize": "Customize",
     "evals": "Evals & runs",
     "settings": "Organization settings",
     "admin": "Admin console",
@@ -2325,7 +2326,7 @@
     "back": "Back to chat"
   },
   "drawer": {
-    "more": "Skills, connectors, devices…",
+    "more": "Files, devices…",
     "switchOrg": "Switch organization",
     "allConversations": "All conversations"
   },

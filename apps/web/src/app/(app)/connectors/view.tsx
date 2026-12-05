@@ -11,6 +11,7 @@ import { useMemberGuides } from "../../../components/ConnectorGuides";
 import { ErrorFrame } from "../../../components/ErrorFrame";
 import { FormError } from "../../../components/form-error";
 import { NoAccess } from "../../../components/NoAccess";
+import { usePersonalizeNav } from "../../../components/personalize-nav";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
 import { componentDescription, componentLabel, type OrgComponent } from "../../../lib/components";
 import {
@@ -29,7 +30,6 @@ import { useAppMutation } from "../../../lib/query/mutation";
 import { usePageQuery } from "../../../lib/query/page-query";
 import { useWorkspace } from "../../../lib/query/workspace";
 import type { Me } from "../../../lib/session";
-import { skillsConnectorsTabs } from "../../../lib/skills-connectors-tabs";
 import { useErrorMessage } from "../../../lib/use-error-message";
 import NotFound from "../not-found";
 
@@ -67,7 +67,9 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("connectors");
-  const tnav = useTranslations();
+  const personalize = usePersonalizeNav();
+  // one of the Customize pages (workspace nav spec §3)
+  const sectionNav = { nav: personalize, active: "connectors" };
   const tc = useTranslations("orgComponents");
   const tn = useTranslations("connections");
   const locale = useLocale();
@@ -130,10 +132,6 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
         : []),
       { label: t("myConnections"), variant: "default" as const, href: "/account/connections" },
     ],
-    // the head's tabs are Skills | Connectors (one sidebar entry, option B); all / disabled is the
-    // list's scope
-    tabs: skillsConnectorsTabs(tnav, !member),
-    activeTab: "connectors",
   };
   const listScope =
     disabled.length > 0
@@ -182,7 +180,8 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
             },
           }
         : {};
-  if (list.kind === "loading") return <ListPage header={header} variant="cards" loading />;
+  if (list.kind === "loading")
+    return <ListPage header={header} variant="cards" sectionNav={sectionNav} loading />;
 
   /** A connector's card: its state, and for a personal one the viewer's own connection. */
   const connectorCard = (c: ConnectorSummary) => {
@@ -315,6 +314,7 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
       <ListPage
         header={header}
         variant="cards"
+        sectionNav={sectionNav}
         {...listScope}
         {...callout}
         {...(empty ? { empty } : {})}
