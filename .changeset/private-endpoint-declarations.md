@@ -22,7 +22,8 @@ reports such undeclared aliases too (kind `undeclared`, never blocking yet).
 
 Shadow mode: aliases still admit the plugins they list; the enforcing cutover (plan task 1.5a)
 admits only a plugin whose revision grant holds the alias key. The manifest fixes the alias name:
-configure exactly `object-store`, `llm-gateway`, `e2b` or `telegram-api` (docs/deploy/upgrade.md).
+configure exactly `object-store`, `llm-gateway`, `e2b`, `telegram-api` or `web-gateway`
+(docs/deploy/upgrade.md).
 
 Upgrade notes: a kernel without this release refuses a plugin version that declares an alias, so
 upgrade the kernel before such plugins. Upgrading a plugin that is not a bootstrap plugin to the

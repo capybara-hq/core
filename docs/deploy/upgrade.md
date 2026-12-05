@@ -146,7 +146,7 @@ A request made for the platform rather than for an organization reaches public a
 unless a `net.privateEndpoints` alias grants its origin to that plugin. Set the alias **before or
 with** the upgrade that brings a plugin's `ctx.net` build whenever the platform points that plugin
 at a private address: an internal S3 or MinIO, an internal model gateway, a self-hosted E2B or
-Telegram Bot API server.
+Telegram Bot API server, an internal proxy for web search and page reading.
 
 | Plugin | Platform setting that may be private | Alias |
 |---|---|---|
@@ -154,6 +154,7 @@ Telegram Bot API server.
 | anthropic, openai, openai-compatible and the other model providers | the platform's base URL | `llm-gateway` |
 | device-e2b | its custom API endpoint | `e2b` |
 | telegram | its custom Bot API server | `telegram-api` |
+| jina | its search and reader API URLs (an internal proxy for web search and page reading) | `web-gateway` |
 
 **The alias name is fixed by the plugin.** Each plugin declares the aliases it may use in its
 manifest (`permissions.net.privateEndpoints`), and its permission review lists them with the
