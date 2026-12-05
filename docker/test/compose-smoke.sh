@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # Smoke test for docker/compose.yaml, run from scratch with locally built images:
-#   1. prepare PostgreSQL roles, then first `up` without an admin password file: init migrates
-#      as the schema owner and unsets the owner URL before bootstrap (downloads the two
-#      plugins bootstrap.json pins from npm and installs them, once) but creates no admin (web setup hint), the
-#      setup wizard is open and requires CAPYBARA_SETUP_TOKEN (refused without it, works with
-#      it), every service becomes healthy, two worker replicas (--scale worker=2);
+#   1. first `up` without an admin password file, on the Compose default: split database roles
+#      with row level security enforced. db-roles creates the logins and closes the bundled
+#      maintenance database to PUBLIC; init migrates as the schema owner and unsets the owner URL
+#      before bootstrap (downloads the plugins bootstrap.json pins from npm and installs them,
+#      once), reconciles every extension login (ready), but creates no admin (web setup hint); the
+#      serving roles connect as capybara_runtime; the setup wizard is open and requires
+#      CAPYBARA_SETUP_TOKEN (refused without it, works with it), every service becomes healthy,
+#      two worker replicas (--scale worker=2);
 #   2. `up` again with the password file: init creates the super admin (bootstrap is already
 #      done and does nothing); log in through web;
-#   3. both workers refuse a model provider installed from a local tgz. The shipped bootstrap
+#   3. model-fake imported from a local tgz through the web API (upload, review, confirm) gets
+#      its database login ready from the worker with no manual step and no init rerun; both
+#      workers then refuse it as a model provider from a local tgz. The shipped bootstrap
 #      provider openai-compatible completes conversation turns against a local echo service;
 #   4. the upgrade order (`run --rm init`, then `up -d`): a failing one-off init exits with its
 #      code and leaves api running untouched, a passing one skips the done bootstrap; then a third
@@ -18,17 +23,25 @@
 #      signed one, like behind a front proxy);
 #   6. networks: web reaches only api, the gateway (device connections) and the S3 gateway; the default sandbox-proxy publishes no port and
 #      only the kernel roles (api, worker, gateway) reach it;
-#   7. PostgreSQL 14 on fresh volumes: init fails with a clear error and api never starts;
+#   7. PostgreSQL 14 on fresh volumes: db-roles fails with a clear error, so init and api never
+#      start;
+#   8. a volume of the earlier single-login layout (one superuser login, no db-roles) with an org
+#      converts on the next `up` with the defaults: db-roles, then init's conversion; the database
+#      records split mode, every extension login is ready, the org reads as capybara_runtime;
+#   and db-roles reruns on every `up` (2, 4) leave the effect relay's grants on extension schemas,
+#   for an enabled and a disabled extension;
 #   and the bootstrap review preseed (plan task 1.3f): the first up applies the release's preseed
 #   (docker/bootstrap-preseed.json) with no approval step, and a stale preseed grants nothing,
 #   leaves init passing (shadow mode) and makes the start log the approve command.
 # (`pnpm check` keeps the inline haproxy config in sync with docker/sandbox-proxy/haproxy.cfg.)
-# Written for bash 3.2 (macOS) too. Needs Docker (Compose v2.23+), node and curl on the host, and
+# Written for bash 3.2 (macOS) too. Needs Docker (Compose v2.24.4+: `!reset` in the single-login
+# overlay), node and curl on the host, and
 # pnpm with dependencies installed unless MODEL_FAKE_TGZ is given; init needs the npm registry.
 #
 # Usage: docker/test/compose-smoke.sh
 #   ISOLATION_CONFIG_ONLY=1   validate the Compose model and the read-only HAProxy container
-#   SKIP_BUILD=1              reuse existing capybara-{api,worker,gateway,web}:test images
+#   SKIP_BUILD=1              reuse existing capybara-{api,worker,gateway,web}:<tag> images
+#   SMOKE_IMAGE_TAG=<tag>     the local image tag (default test)
 #   MODEL_FAKE_TGZ=<path>     use this model-fake package (e.g. from the pack-plugins CI job)
 #                             instead of packing it with pnpm
 set -euo pipefail
@@ -41,6 +54,8 @@ COMPOSE_BUILD="$ROOT/docker/compose.build.yaml"
 SMOKE_MODEL="$ROOT/docker/test/compose-model.yaml"
 PROJECT="capybara-smoke-$$"
 PROJECT14="$PROJECT-pg14"
+PROJECT_OLD="$PROJECT-single"
+TAG="${SMOKE_IMAGE_TAG:-test}"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/capybara-compose-smoke.XXXXXX")"
 ENV_FILE="$TMP/.env"
 PW_FILE="$TMP/admin_password"
@@ -48,7 +63,17 @@ PW="compose-smoke-password-123"
 ADMIN="root"
 
 dc() { docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE" -f "$SMOKE_MODEL" "$@"; }
-dc14() { CAPYBARA_DB__MIGRATION_URL= docker compose -p "$PROJECT14" --env-file "$ENV_FILE" -f "$COMPOSE" -f "$TMP/pg14.yaml" "$@"; }
+dc14() { docker compose -p "$PROJECT14" --env-file "$ENV_FILE" -f "$COMPOSE" -f "$TMP/pg14.yaml" "$@"; }
+# The conversion project: dc_single starts it in the earlier single-login layout, dc_old with the
+# defaults on the same volumes.
+dc_old() { docker compose -p "$PROJECT_OLD" --env-file "$ENV_FILE" -f "$COMPOSE" "$@"; }
+dc_single() { dc_old -f "$TMP/single-login.yaml" "$@"; }
+
+# The overlay's networks of the read-only Engine proxy run (the base file's `down` misses them).
+drop_engine_networks() {
+  docker network rm "${PROJECT}_extension-engine" "${PROJECT}_extension-engine-backend" \
+    >/dev/null 2>&1 || true
+}
 
 cleanup() {
   local code=$?
@@ -57,10 +82,13 @@ cleanup() {
     dc ps -a >&2 2>/dev/null || true
     echo "---- compose logs (tail) ----" >&2
     dc logs --no-color --tail 40 >&2 2>/dev/null || true
-    dc14 logs --no-color --tail 20 init >&2 2>/dev/null || true
+    dc14 logs --no-color --tail 20 db-roles init >&2 2>/dev/null || true
+    dc_old logs --no-color --tail 40 db-roles init api worker >&2 2>/dev/null || true
   fi
   dc down -v --remove-orphans >/dev/null 2>&1 || true
   dc14 down -v --remove-orphans >/dev/null 2>&1 || true
+  dc_old down -v --remove-orphans >/dev/null 2>&1 || true
+  drop_engine_networks
   rm -rf "$TMP"
   exit "$code"
 }
@@ -79,17 +107,16 @@ SETUP_TOKEN="$(hex 16)"
 WEB_PORT="$(node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => {
   console.log(s.address().port); s.close(); });')"
 # Local images: no registry prefix, tag "test" (the tags docker/test/{kernel,web}-image.sh use).
-OWNER_PASSWORD="$(hex 24)"
+# The database values are the quickstart's: compose builds every URL from them.
 cat >"$ENV_FILE" <<EOF
 CAPYBARA_IMAGE_PREFIX=
-CAPYBARA_VERSION=test
+CAPYBARA_VERSION=$TAG
 CAPYBARA_WEB_PORT=$WEB_PORT
 CAPYBARA_PUBLIC_URL=http://localhost:$WEB_PORT
 POSTGRES_PASSWORD=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
-CAPYBARA_DB_OWNER_PASSWORD=$OWNER_PASSWORD
+CAPYBARA_DB_OWNER_PASSWORD=$(hex 24)
 CAPYBARA_DB_RUNTIME_PASSWORD=$(hex 24)
 CAPYBARA_DB_PROVISIONER_PASSWORD=$(hex 24)
-CAPYBARA_DB__MIGRATION_URL=postgres://capybara_owner:$OWNER_PASSWORD@postgres:5432/capybara
 CAPYBARA_MASTER_KEY=$(head -c 32 /dev/urandom | base64)
 CAPYBARA_S3_ACCESS_KEY=$(hex 12)
 CAPYBARA_S3_SECRET_KEY=$(hex 24)
@@ -100,15 +127,43 @@ CAPYBARA_OFFICIAL_MARKETPLACE=false
 EOF
 printf '%s\n' "$PW" >"$PW_FILE"
 printf 'services:\n  postgres:\n    image: postgres:14\n' >"$TMP/pg14.yaml"
+# The single-login layout of earlier releases on this release's images: every role connects as
+# the bundled superuser, db.mode single, no RLS, db-roles never ran (a no-op here), no elevated
+# URLs (init's shell unsets the empty ones; the worker's needs a reset).
+cat >"$TMP/single-login.yaml" <<'EOF'
+x-single-login: &single-login
+  CAPYBARA_DB__URL: postgres://capybara:${POSTGRES_PASSWORD}@postgres:5432/capybara
+  CAPYBARA_DB__MODE: single
+  CAPYBARA_DB__RLS: "off"
+services:
+  db-roles:
+    entrypoint: ["true"]
+  init:
+    environment:
+      <<: *single-login
+      CAPYBARA_DB__MIGRATION_URL: ""
+      CAPYBARA_DB__EXTENSION_PROVISIONING_URL: ""
+      CAPYBARA_DB__PROVISIONER_URL: ""
+  api:
+    environment: *single-login
+  worker:
+    environment:
+      <<: *single-login
+      CAPYBARA_DB__PROVISIONER_URL: !reset null
+  gateway:
+    environment: *single-login
+EOF
 
 echo "==> compose config: published ports and networks"
 CAPYBARA_DB__MIGRATION_URL=postgres://migration-probe@postgres/capybara \
   CAPYBARA_DB__EXTENSION_PROVISIONING_URL=postgres://provisioning-probe@postgres/capybara \
   CAPYBARA_DB__PROVISIONER_URL=postgres://provisioner-probe@postgres/capybara \
   dc config --format json >"$TMP/config.json"
+dc config --format json >"$TMP/config-default.json"
 node -e '
 const assert = require("node:assert/strict");
-const { services } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+const read = (file) => JSON.parse(require("node:fs").readFileSync(file, "utf8")).services;
+const services = read(process.argv[1]);
 for (const [key, login, roles] of [
   ["CAPYBARA_DB__MIGRATION_URL", "migration-probe", ["api", "worker", "gateway", "web"]],
   ["CAPYBARA_DB__EXTENSION_PROVISIONING_URL", "provisioning-probe", ["api", "worker", "gateway", "web"]],
@@ -120,7 +175,28 @@ for (const [key, login, roles] of [
     assert.equal(Object.hasOwn(services[role].environment ?? {}, key), false, `${role} receives ${key}`);
   }
 }
-' "$TMP/config.json"
+assert.equal(services.worker.environment.CAPYBARA_DB__PROVISIONER_URL, "postgres://provisioner-probe@postgres/capybara");
+// The default (no URL in .env): split roles and enforce for every kernel role, serving as
+// capybara_runtime; the elevated URLs come from the quickstart passwords
+const defaults = read(process.argv[2]);
+const login = (url) => decodeURIComponent(new URL(url).username);
+for (const role of ["init", "api", "worker", "gateway"]) {
+  const env = defaults[role].environment;
+  assert.equal(env.CAPYBARA_DB__MODE, "split", role);
+  assert.equal(env.CAPYBARA_DB__RLS, "enforce", role);
+  assert.equal(login(env.CAPYBARA_DB__URL), "capybara_runtime", role);
+  // the bootstrap review preseed (plan task 1.3f) reaches init and every kernel role
+  assert.match(env.CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS, /^\["bootstrap:v1:[0-9a-f]{64}"/, role);
+}
+assert.equal(login(defaults.init.environment.CAPYBARA_DB__MIGRATION_URL), "capybara_owner");
+assert.equal(login(defaults.init.environment.CAPYBARA_DB__EXTENSION_PROVISIONING_URL), "capybara");
+for (const role of ["init", "worker"]) {
+  assert.equal(login(defaults[role].environment.CAPYBARA_DB__PROVISIONER_URL), "capybara_provisioner", role);
+}
+// db-roles runs on every up (no profile), before init
+assert.equal(defaults["db-roles"].profiles, undefined);
+assert.equal(defaults.init.depends_on["db-roles"].condition, "service_completed_successfully");
+' "$TMP/config.json" "$TMP/config-default.json"
 # Only web publishes a port in the default deployment.
 PUBLISHED="$(node -e '
 const cfg = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
@@ -169,6 +245,9 @@ console.log(`${on("frontend")} | ${on("objectstore")} | ${on("devices")} | ${net
       -e EXTENSION_ENGINE_GUARD=127.0.0.1:2376 --entrypoint haproxy extension-engine-proxy \
       -c -f /usr/local/etc/haproxy/haproxy.cfg
 )
+# That run created the overlay's networks, which no `down` below knows: remove them now (Docker
+# has a limited number of address pools).
+drop_engine_networks
 # The guard is on an isolated backend network. Only it receives the extension Engine socket.
 node -e '
 const assert = require("node:assert/strict");
@@ -178,7 +257,7 @@ const on = (network) => Object.entries(services)
   .map(([name]) => name).sort();
 assert.deepEqual(on("extension-engine"), ["api", "extension-engine-proxy", "gateway", "worker"]);
 assert.deepEqual(on("extension-engine-backend"), ["extension-engine-guard", "extension-engine-proxy"]);
-assert.match(services["extension-engine-guard"].image, /capybara-extension-runtime:test@sha256:[a-f0-9]{64}$/);
+assert.match(services["extension-engine-guard"].image, new RegExp(`capybara-extension-runtime:${process.argv[2]}@sha256:[a-f0-9]{64}$`));
 for (const name of ["extension-engine-guard", "extension-engine-proxy"]) {
   assert.equal((services[name].ports ?? []).length, 0, name);
   assert.equal(services[name].read_only, true, name);
@@ -200,8 +279,15 @@ for (const [name, service] of Object.entries(services)) {
   );
   assert.equal(ownsSocket, name === "extension-engine-guard", name);
 }
-' "$TMP/isolation-config.json"
+' "$TMP/isolation-config.json" "$TAG"
 
+
+# A quickstart .env without a login password fails loudly at db-roles, before anything connects
+# (not in interpolation, so an override that sets whole URLs needs no password variables)
+code=0
+missing_out="$(dc run --rm --no-deps -T -e CAPYBARA_DB_RUNTIME_PASSWORD= db-roles 2>&1)" || code=$?
+[ "$code" = "1" ] && grep -qF "db-roles: set CAPYBARA_DB_RUNTIME_PASSWORD in .env" <<<"$missing_out" \
+  || fail "db-roles did not refuse a missing password ($code): $missing_out"
 
 if [ "${ISOLATION_CONFIG_ONLY:-}" = "1" ]; then
   echo "==> validate the base sandbox proxy's inline configuration"
@@ -213,6 +299,14 @@ if [ "${SKIP_BUILD:-}" != "1" ]; then
   echo "==> building the images (compose.build.yaml)"
   dc -f "$COMPOSE_BUILD" build api worker gateway web
 fi
+
+# init refuses a URL with an empty password (what Compose builds from a missing password
+# variable) before anything connects, naming the variable
+code=0
+missing_out="$(dc run --rm --no-deps -T \
+  -e CAPYBARA_DB__MIGRATION_URL=postgres://capybara_owner:@postgres:5432/capybara init 2>&1)" || code=$?
+[ "$code" = "1" ] && grep -qF "init: set CAPYBARA_DB_OWNER_PASSWORD in .env" <<<"$missing_out" \
+  || fail "init did not refuse an empty password ($code): $missing_out"
 
 # wait_healthy SERVICE...: waits until every container of each SERVICE is healthy.
 wait_healthy() {
@@ -239,6 +333,27 @@ admin_count() {
   psql_q "SELECT count(*) FROM capybara.accounts WHERE is_super_admin AND status = 'active'"
 }
 init_exit() { docker inspect -f '{{.State.ExitCode}}' "$(dc ps -a -q init)"; }
+db_roles_exit() { docker inspect -f '{{.State.ExitCode}}' "$(dc ps -a -q db-roles)"; }
+# split_roles WHAT COMPOSE: the database of COMPOSE (dc or dc_old) runs split roles: marker split,
+# every extension login desired active is ready (at least one), the bundled postgres database is
+# closed to PUBLIC.
+split_roles() {
+  local q="$2 exec -T postgres psql -U capybara -d capybara -tAc"
+  [ "$($q "SELECT mode FROM capybara.database_mode" | tr -d '[:space:]')" = "split" ] \
+    || fail "$1: the database is not in split mode"
+  [ "$($q "SELECT count(*) FROM capybara.extension_db_logins WHERE desired = 'active' AND state <> 'ready'" | tr -d '[:space:]')" = "0" ] \
+    || fail "$1: extension logins not ready: $($q "SELECT string_agg(name || ' ' || state || ' ' || coalesce(error_code, ''), ', ') FROM capybara.extension_db_logins WHERE desired = 'active' AND state <> 'ready'")"
+  [ "$($q "SELECT count(*) > 0 FROM capybara.extension_db_logins WHERE desired = 'active'" | tr -d '[:space:]')" = "t" ] \
+    || fail "$1: no extension login desired active"
+  [ "$($q "SELECT count(*) FROM pg_database d, aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a WHERE d.datallowconn AND NOT d.datistemplate AND a.grantee = 0 AND a.privilege_type = 'CONNECT'" | tr -d '[:space:]')" = "0" ] \
+    || fail "$1: a database still admits PUBLIC"
+}
+# relay_kept SCHEMA COMPOSE: the effect relay (capybara_runtime) may use SCHEMA and claim, settle
+# and park rows of its handoff table, and has nothing else in it.
+relay_kept() {
+  local h="$1._capybara_effect_handoff"
+  [ "$($2 exec -T postgres psql -U capybara -d capybara -tAc "SELECT has_schema_privilege('capybara_runtime', '$1', 'USAGE') AND NOT has_schema_privilege('capybara_runtime', '$1', 'CREATE') AND has_table_privilege('capybara_runtime', '$h', 'SELECT,DELETE') AND has_column_privilege('capybara_runtime', '$h', 'attempts', 'UPDATE') AND NOT has_table_privilege('capybara_runtime', '$h', 'INSERT')" | tr -d '[:space:]')" = "t" ]
+}
 # init_log_has TEXT: init's log contains TEXT. Read into a variable first: with pipefail, `dc logs |
 # grep -q` fails when grep exits on an early match and dc logs gets SIGPIPE.
 init_log_has() {
@@ -260,12 +375,18 @@ bootstrap_once() {
     || fail "skills-core is not a builtin catalog item"
 }
 
-echo "==> prepare separate database logins"
-dc --profile db-roles run --rm -T db-roles
-echo "==> first up, no admin password file (init migrates as the owner and bootstraps after unsetting its URL)"
+echo "==> first up, no admin password file (db-roles, then init migrates as the owner and bootstraps after unsetting its URL)"
 dc up -d --scale worker=2
 wait_healthy postgres valkey seaweedfs api worker gateway web
+[ "$(db_roles_exit)" = "0" ] || fail "db-roles exited with $(db_roles_exit)"
 [ "$(init_exit)" = "0" ] || fail "init exited with $(init_exit)"
+split_roles "init" dc
+init_log_has "Every active extension login is ready" || fail "init did not reconcile every extension login"
+# The serving roles hold runtime sessions; init has exited, so nothing connects as the owner
+[ "$(psql_q "SELECT count(*) FILTER (WHERE usename = 'capybara_runtime') > 0 AND count(*) FILTER (WHERE usename = 'capybara_owner') = 0 FROM pg_stat_activity WHERE datname = 'capybara'")" = "t" ] \
+  || fail "the kernel roles do not serve as capybara_runtime"
+relay_kept plugin_object_store_s3 dc || fail "the relay cannot read object-store-s3's effect handoff"
+echo "    split roles, RLS enforced: every login ready, serving as capybara_runtime, postgres database closed"
 init_log_has "web setup page" || fail "init did not print the web setup hint"
 init_log_has "object-store-s3 $(pin object-store-s3): installed" || fail "init did not bootstrap object-store-s3"
 init_log_has "Bootstrap done" || fail "init did not finish bootstrap with the migration URL unset"
@@ -362,7 +483,7 @@ out="$(api POST /api/v1/auth/login "{\"login\":\"$ADMIN\",\"password\":\"$PW\"}"
 [ "${out%% *}" = "200" ] || fail "admin login through web: $out"
 echo "    admin login through web: 200"
 
-echo "==> both workers refuse a locally installed model provider after approval and enablement"
+echo "==> model-fake imported through the web: its login gets ready with no init rerun; both workers refuse it"
 mkdir -p "$TMP/pkg"
 if [ -n "${MODEL_FAKE_TGZ:-}" ]; then
   [ -f "$MODEL_FAKE_TGZ" ] || fail "MODEL_FAKE_TGZ=$MODEL_FAKE_TGZ does not exist"
@@ -374,9 +495,30 @@ TGZ="$(cd "$TMP/pkg" && ls ./*.tgz | head -1)"
 [ -n "$TGZ" ] || fail "no model-fake tgz"
 chmod a+r "$TMP/pkg/$TGZ"
 WORKERS_BEFORE="$(dc ps -q worker | sort | tr '\n' ' ')"
-dc run --rm --no-deps -T -v "$TMP/pkg:/pkg:ro" api extensions install "/pkg/${TGZ#./}" --yes
-dc run --rm --no-deps -T api extensions approve model-fake --yes
-dc run --rm --no-deps -T api extensions enable model-fake
+INIT_RUN="$(docker inspect -f '{{.State.StartedAt}}' "$(dc ps -a -q init)")"
+# As the super admin on the import page: upload the package, then confirm its review (which
+# approves the extension, installs and enables it). No CLI, no password file, no init.
+st="$(curl -sS -o "$TMP/body" -w '%{http_code}' -X POST -b "$JAR" -c "$JAR" \
+  -H 'content-type: application/octet-stream' -H 'x-capybara-csrf: 1' \
+  --data-binary "@$TMP/pkg/${TGZ#./}" "$WEB/api/v1/admin/catalog/import/file")" || st=0
+[ "$st" = "200" ] || fail "upload model-fake through web: $st $(cat "$TMP/body")"
+STAGING="$(json_get stagingId)"
+REVIEW_HASH="$(json_get review.reviewHash)"
+out="$(api POST "/api/v1/admin/catalog/imports/$STAGING/confirm" "{\"reviewHash\":\"$REVIEW_HASH\"}")"
+[ "${out%% *}" = "201" ] || fail "confirm the model-fake import: $out"
+# The approval owed the reconcile of its database login; the worker provisions it
+st=""
+for _ in $(seq 1 90); do
+  st="$(psql_q "SELECT state FROM capybara.extension_db_logins WHERE name = 'model-fake' AND desired = 'active'")"
+  [ "$st" = "ready" ] && break
+  sleep 1
+done
+[ "$st" = "ready" ] || fail "the database login of model-fake is not ready ($st)"
+[ "$(psql_q "SELECT pg_get_userbyid(nspowner) LIKE 'cap\_ext\_%' FROM pg_namespace WHERE nspname = 'plugin_model_fake'")" = "t" ] \
+  || fail "plugin_model_fake does not belong to the extension's own login"
+relay_kept plugin_model_fake dc || fail "the relay cannot read model-fake's effect handoff"
+[ "$(docker inspect -f '{{.State.StartedAt}}' "$(dc ps -a -q init)")" = "$INIT_RUN" ] || fail "init ran again"
+echo "    model-fake imported from the web: its own login ready, provisioned by the worker (no init rerun)"
 [ "$(dc ps -q worker | sort | tr '\n' ' ')" = "$WORKERS_BEFORE" ] || fail "worker containers changed"
 # Each worker replica reports its load result in extension_replica_status (replica id = <hostname>-...).
 for id in $WORKERS_BEFORE; do
@@ -502,14 +644,32 @@ grep -qF "capybara bootstrap approve --review-hash $QUICKSTART_HASH" <<<"$api_lo
 grep -v '^CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS=' "$ENV_FILE" >"$ENV_FILE.tmp" && mv "$ENV_FILE.tmp" "$ENV_FILE"
 echo "    stale preseed: nothing granted, init exits 0, the start names capybara bootstrap approve"
 
-echo "==> third up: init exits 0, still one super admin"
+echo "==> third up with model-fake disabled: db-roles reruns and leaves the relay's grants"
+# Disabled, its login is off and init's reconcile skips it: only db-roles leaving the grants keeps
+# the effects it handed off relayable
+dc run --rm --no-deps -T api extensions disable model-fake >/dev/null
+st=""
+for _ in $(seq 1 90); do
+  st="$(psql_q "SELECT state FROM capybara.extension_db_logins WHERE name = 'model-fake' AND desired = 'disabled'")"
+  [ "$st" = "disabled" ] && break
+  sleep 1
+done
+[ "$st" = "disabled" ] || fail "the database login of model-fake was not disabled ($st)"
+DB_ROLES_RUN="$(docker inspect -f '{{.State.StartedAt}}' "$(dc ps -a -q db-roles)")"
 dc up -d --scale worker=2
 wait_healthy api worker gateway web
+[ "$(docker inspect -f '{{.State.StartedAt}}' "$(dc ps -a -q db-roles)")" != "$DB_ROLES_RUN" ] \
+  || fail "the third up did not run db-roles again"
+[ "$(db_roles_exit)" = "0" ] || fail "db-roles exited with $(db_roles_exit) on the third up"
 [ "$(init_exit)" = "0" ] || fail "init exited with $(init_exit) on the third up"
 init_log_has "already exists; skipped" || fail "init did not skip the admin"
+split_roles "third up" dc
+relay_kept plugin_model_fake dc || fail "a db-roles rerun took the relay's grants on the disabled model-fake"
+relay_kept plugin_object_store_s3 dc || fail "a db-roles rerun took the relay's grants on object-store-s3"
 # The log holds every run of this container; that bootstrap did not run again is the DB count
 bootstrap_once
 [ "$(admin_count)" = "1" ] || fail "expected one super admin after the third up, got $(admin_count)"
+echo "    db-roles reran: relay grants kept for the enabled object-store-s3 and the disabled model-fake"
 
 echo "==> networks: web reaches only api, the gateway and the S3 gateway; sandbox-proxy on the internal network only"
 [ -n "$(dc ps -q sandbox-proxy)" ] || fail "sandbox-proxy did not start with the default services"
@@ -557,14 +717,90 @@ done
 [ "$(probe web /_ping)" = "0" ] || fail "web reaches sandbox-proxy"
 echo "    no published port; api, worker and gateway get /_ping 200, /containers/json 403; web can't reach it"
 
-echo "==> PostgreSQL 14 on fresh volumes: init fails, api does not start"
+# Each project below takes its own networks: free the main project's first (Docker has a limited
+# number of address pools)
+dc down -v --remove-orphans >/dev/null 2>&1
+
+echo "==> PostgreSQL 14 on fresh volumes: db-roles fails, init and api do not start"
 if dc14 up -d >"$TMP/pg14.log" 2>&1; then
   fail "compose up succeeded on PostgreSQL 14"
 fi
-dc14 logs --no-color init | grep -q "PostgreSQL 15 or newer is required (found 14" \
-  || fail "init did not report the PostgreSQL version"
-[ "$(docker inspect -f '{{.State.ExitCode}}' "$(dc14 ps -a -q init)")" != "0" ] || fail "init exited 0"
+# Into a variable first: with pipefail, grep -q exiting on the match fails `dc14 logs | grep -q`
+pg14_log="$(dc14 logs --no-color db-roles)"
+grep -qF "need PostgreSQL 16 or newer (server is 14" <<<"$pg14_log" \
+  || fail "db-roles did not report the PostgreSQL version"
+[ "$(docker inspect -f '{{.State.ExitCode}}' "$(dc14 ps -a -q db-roles)")" != "0" ] || fail "db-roles exited 0"
+# Compose may create the init container, but never starts it
+for id in $(dc14 ps -a -q init); do
+  [ "$(docker inspect -f '{{.State.Status}}' "$id")" = "created" ] || fail "init started after db-roles failed"
+done
 if dc14 ps --status running --services | grep -qx api; then fail "api is running on PostgreSQL 14"; fi
-echo "    init: PostgreSQL 15 or newer is required; api not running"
+echo "    db-roles: PostgreSQL 16 or newer is needed; init and api not started"
+dc14 down -v --remove-orphans >/dev/null 2>&1
+
+echo "==> a single-login volume of an earlier release converts on the next up"
+# The earlier layout on fresh volumes: one superuser login, single mode, no db-roles
+dc_single up -d api
+for _ in $(seq 1 180); do
+  id="$(dc_old ps -q api)"
+  [ -n "$id" ] && [ "$(docker inspect -f '{{.State.Health.Status}}' "$id")" = "healthy" ] && break
+  sleep 1
+done
+[ "$(docker inspect -f '{{.State.Health.Status}}' "$(dc_old ps -q api)")" = "healthy" ] \
+  || fail "the single-login layout did not start"
+old_q() { dc_old exec -T postgres psql -U capybara -d capybara -tAc "$1" | tr -d '[:space:]'; }
+# old_api create NAME | get ID: as the super admin init created (the password file is in .env by
+# now), straight to api inside its container; prints the new org's id, or the org's name.
+old_api() {
+  dc_old exec -T api node -e '
+const [action, arg, login, password] = process.argv.slice(1);
+const base = "http://127.0.0.1:8080";
+const headers = { "content-type": "application/json", "x-capybara-csrf": "1" };
+(async () => {
+  const r = await fetch(`${base}/api/v1/auth/login`, { method: "POST", headers, body: JSON.stringify({ login, password }) });
+  if (!r.ok) throw new Error(`login ${r.status} ${await r.text()}`);
+  headers.cookie = r.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+  const res = action === "create"
+    ? await fetch(`${base}/api/v1/orgs`, { method: "POST", headers, body: JSON.stringify({ name: arg }) })
+    : await fetch(`${base}/api/v1/orgs/${arg}`, { headers });
+  const body = await res.json();
+  if (!res.ok) throw new Error(`${action} ${res.status} ${JSON.stringify(body)}`);
+  console.log(action === "create" ? body.org.id : body.org.name);
+})().catch((e) => { console.error(String(e)); process.exit(1); });' "$1" "$2" "$ADMIN" "$PW"
+}
+[ "$(old_q "SELECT mode FROM capybara.database_mode")" = "single" ] || fail "the old layout is not single"
+[ "$(old_q "SELECT tableowner FROM pg_tables WHERE schemaname = 'capybara' AND tablename = 'orgs'")" = "capybara" ] \
+  || fail "the old layout's kernel tables do not belong to the single login"
+[ "$(old_q "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'capybara\_%' OR rolname LIKE 'cap\_ext\_%'")" = "0" ] \
+  || fail "the old layout has split logins"
+# Data written in the old layout: an org of the super admin
+OLD_ORG="$(old_api create "Before split")" || fail "could not create an org in the single-login layout"
+# The upgrade: the writers stop, then a plain up with the defaults (db-roles, init's conversion)
+dc_old stop api worker gateway
+dc_old up -d api worker gateway
+for svc in api worker gateway; do
+  ok=""
+  for _ in $(seq 1 180); do
+    id="$(dc_old ps -q "$svc")"
+    [ -n "$id" ] && [ "$(docker inspect -f '{{.State.Health.Status}}' "$id")" = "healthy" ] && ok=1 && break
+    sleep 1
+  done
+  [ -n "$ok" ] || fail "$svc did not become healthy after the conversion"
+done
+[ "$(docker inspect -f '{{.State.ExitCode}}' "$(dc_old ps -a -q init)")" = "0" ] || fail "the converting init failed"
+old_init_log="$(dc_old logs --no-color init)"
+grep -qF "Every active extension login is ready" <<<"$old_init_log" \
+  || fail "the converting init did not reconcile every login"
+split_roles "conversion" dc_old
+[ "$(old_q "SELECT tableowner FROM pg_tables WHERE schemaname = 'capybara' AND tablename = 'orgs'")" = "capybara_owner" ] \
+  || fail "the conversion did not hand the kernel tables to capybara_owner"
+[ "$(old_q "SELECT count(*) FROM capybara.extension_db_logins")" = "$(old_q "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'cap\_ext\_%'")" ] \
+  || fail "not every extension login was created"
+[ "$(old_q "SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'plugin\_%' AND pg_get_userbyid(nspowner) NOT LIKE 'cap\_ext\_%'")" = "0" ] \
+  || fail "a plugin schema does not belong to its extension's login"
+relay_kept plugin_object_store_s3 dc_old || fail "the relay cannot read object-store-s3's handoff after the conversion"
+# The org from before reads through the kernel, now as capybara_runtime under enforce
+[ "$(old_api get "$OLD_ORG")" = "Before split" ] || fail "the org from before the conversion is not readable"
+echo "    converted on up: split mode recorded, every login ready, schemas owned by the extension logins"
 
 echo "PASS: compose smoke"

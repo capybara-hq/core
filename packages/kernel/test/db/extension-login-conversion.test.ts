@@ -144,6 +144,34 @@ async function reconcileAll(
   }
 }
 
+/** One extension's reconcile (the worker's job) in a CLI context. */
+async function reconcileOne(config: KernelConfig, name: string) {
+  const { extensionProvisioningUrl: _, migrationUrl: __, ...db } = config.db;
+  const cli = await openExtensionCli({ ...config, db, extensions: [] }, quiet(), {
+    modules: [ExtensionDbLoginReconcileModule],
+  });
+  try {
+    return await cli.app.get(ExtensionDbLoginReconciler).reconcile(name, { lastAttempt: true });
+  } finally {
+    await cli.close();
+  }
+}
+
+/** What the relay (the runtime login) may do in `schema` and on its handoff table. */
+async function relayAccess(db: Database, schema: string) {
+  const handoff = `${schema}.${EXTENSION_EFFECT_HANDOFF}`;
+  const { rows } = await sql<Record<string, boolean>>`select
+      has_schema_privilege('capybara_runtime', ${schema}, 'USAGE') as usage,
+      has_schema_privilege('capybara_runtime', ${schema}, 'CREATE') as create,
+      has_table_privilege('capybara_runtime', ${handoff}, 'SELECT') as select,
+      has_table_privilege('capybara_runtime', ${handoff}, 'DELETE') as delete,
+      has_column_privilege('capybara_runtime', ${handoff}, 'attempts', 'UPDATE') as update`.execute(
+    db.adminDb,
+  );
+  return rows[0];
+}
+const RELAYED = { usage: true, create: false, select: true, delete: true, update: true };
+
 const identityOf = (config: KernelConfig) => {
   const rows = createDb(config.db.url, 1);
   return {
@@ -723,21 +751,32 @@ describe("the conversion to split roles", () => {
         { name: "db-identity", state: "ready", error_code: null },
         { name: "db-zeta", state: "ready", error_code: null },
       ]);
-      // a db-roles.sql rerun revokes the relay's grants on plugin schemas; the pass restores them
-      // (its validator refuses a membership in a login whose marker was changed: restored first)
+      // a db-roles.sql rerun (Compose runs it on every up) leaves the relay's grants on plugin
+      // schemas with a provisioner-owned handoff, and still revokes everything else from runtime
+      // and PUBLIC (its validator refuses a membership in a login whose marker was changed:
+      // restored first)
       await sql`comment on role ${sql.id(broken)} is ${sql.lit(
         extensionLoginMarker(db.name, "db-a-broken"),
       )}`.execute(db.adminDb);
+      await sql`create table plugin_db_zeta.notes (id int);
+        grant select on plugin_db_zeta.notes to capybara_runtime, public;
+        grant insert on plugin_db_zeta._capybara_effect_handoff to public`.execute(db.adminDb);
       await runRolesSql(db, superuser());
-      const relayUsage = () =>
-        sql<{
-          usage: boolean;
-        }>`select has_schema_privilege('capybara_runtime', 'plugin_db_zeta', 'USAGE') as usage`
-          .execute(db.adminDb)
-          .then((r) => r.rows[0]?.usage);
-      expect(await relayUsage()).toBe(false);
-      await reconcileAll(config);
-      expect(await relayUsage()).toBe(true);
+      expect(await relayAccess(db, "plugin_db_zeta")).toEqual(RELAYED);
+      expect(await relayAccess(db, "plugin_db_identity")).toEqual(RELAYED);
+      expect(
+        (
+          await sql<{ runtime: boolean; everyone: boolean; handoff: boolean }>`select
+            has_table_privilege('capybara_runtime', 'plugin_db_zeta.notes', 'SELECT') as runtime,
+            exists (select from pg_catalog.pg_class c, pg_catalog.aclexplode(c.relacl) a
+              where c.oid in ('plugin_db_zeta.notes'::regclass,
+                'plugin_db_zeta._capybara_effect_handoff'::regclass)
+              and a.grantee = 0) as everyone,
+            has_table_privilege('capybara_runtime', 'plugin_db_zeta._capybara_effect_handoff',
+              'INSERT') as handoff`.execute(db.adminDb)
+        ).rows,
+      ).toEqual([{ runtime: false, everyone: false, handoff: false }]);
+      await sql`drop table plugin_db_zeta.notes`.execute(db.adminDb);
       // a role made a member of a login (it could act as it) makes its reconcile refuse
       const zeta = extensionLoginName(db.name, "db-zeta");
       const member = `conversion_member_${db.name}`;
@@ -753,6 +792,16 @@ describe("the conversion to split roles", () => {
         await sql`drop role ${sql.id(member)}`.execute(db.adminDb);
       }
       expect((await reconcileAll(config)).find((r) => r.name === "db-zeta")?.outcome).toBe("ready");
+
+      // a disabled extension: init's pass skips it, so only db-roles.sql leaving the grants keeps
+      // its owed effects relayable
+      await sql`update capybara.extension_db_logins set desired = 'disabled',
+        generation = generation + 1 where name = 'db-zeta'`.execute(db.adminDb);
+      expect(await reconcileOne(config, "db-zeta")).toMatchObject({ outcome: "disabled" });
+      await runRolesSql(db, superuser());
+      expect(await relayAccess(db, "plugin_db_zeta")).toEqual(RELAYED);
+      expect((await reconcileAll(config)).map((r) => r.name)).not.toContain("db-zeta");
+      expect(await relayAccess(db, "plugin_db_zeta")).toEqual(RELAYED);
     } finally {
       await db.drop();
       await dropLogins(db.name, ["db-a-broken", "db-fresh", "db-identity", "db-zeta"]);

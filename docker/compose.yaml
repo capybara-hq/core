@@ -6,17 +6,20 @@
 # Upgrading a running deployment: run init on its own first, so a failing migration or bootstrap
 # leaves the running containers serving (a plain `up -d` replaces them before init has run):
 #   docker compose pull && docker compose run --rm init && docker compose up -d
+# (`run` runs db-roles first). A volume of a release that ran one database login: set the three
+# CAPYBARA_DB_*_PASSWORD values in .env and stop api, worker and gateway before that init, which
+# converts it to split roles (docs/deploy/upgrade.md).
 #
-# This file and .env are all you need on the host. Conversation sandboxes use the host Docker
-# socket through sandbox-proxy and pull their images from ghcr.io on first use.
+# This file, db-roles.sql beside it and .env are all you need on the host. Conversation sandboxes
+# use the host Docker socket through sandbox-proxy and pull their images from ghcr.io on first use.
 # Local build from a checkout instead of pulling:
 #   docker compose -f compose.yaml -f compose.build.yaml build
 # Needs Docker Compose v2.23 or newer (inline `configs: content:`).
 #
-# Services: postgres (17; 15 or newer is required), valkey, seaweedfs + seaweedfs-s3 (S3 for the
-# object-store-s3 plugin, proxied by web on its own origin) and createbuckets; init (one-shot:
-# migrate, bootstrap the plugins pinned in bootstrap.json, reconcile the extension logins in split
-# mode, then create the super admin if needed);
+# Services: postgres (17; 16 or newer is required), valkey, seaweedfs + seaweedfs-s3 (S3 for the
+# object-store-s3 plugin, proxied by web on its own origin) and createbuckets; db-roles (one-shot:
+# the database logins), init (one-shot: migrate, bootstrap the plugins pinned in bootstrap.json,
+# reconcile the extension logins, then create the super admin if needed);
 # api, worker and gateway (the three kernel roles); sandbox-proxy; web (the only published port).
 # Scale workers with `docker compose up -d --scale worker=N`.
 #
@@ -27,7 +30,15 @@
 # trusts one proxy hop: web).
 #
 # Secrets: nothing secret is written here; values come from .env (POSTGRES_PASSWORD,
-# CAPYBARA_MASTER_KEY, CAPYBARA_S3_*) and from the admin password file.
+# CAPYBARA_DB_*_PASSWORD, CAPYBARA_MASTER_KEY, CAPYBARA_S3_*) and from the admin password file.
+#
+# Database: split roles with row level security enforced (db.mode split, db.rls enforce). The
+# kernel roles serve as capybara_runtime, which owns nothing and is subject to the org policies;
+# init migrates as capybara_owner; every extension connects as a login of its own, which the
+# kernel provisions through capybara_provisioner (init and the worker only) with a password it
+# keeps sealed in PostgreSQL. db-roles creates those three logins on the first `up` and validates
+# them on every later one. A database that still runs one login (a volume from an earlier release)
+# is converted by the next init, as the bundled superuser (POSTGRES_USER), in one transaction.
 #
 # Super admin: with CAPYBARA_INIT_ADMIN_PASSWORD_FILE set in .env, init creates the admin
 # (login CAPYBARA_INIT_ADMIN_LOGIN) on the first start and skips on every later start. Without it,
@@ -43,7 +54,12 @@ x-images:
   api: &api-image ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-api:${CAPYBARA_VERSION:-0.1.0-rc.179}
 
 x-kernel-env: &kernel-env
-  CAPYBARA_DB__URL: postgres://capybara:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/capybara
+  # The serving login (no ownership, no RLS bypass); passwords are hex: they go into URLs. No
+  # `:?` here, so an override that sets the whole URL needs no password variable: db-roles and
+  # init refuse to run with a missing one instead.
+  CAPYBARA_DB__URL: postgres://capybara_runtime:${CAPYBARA_DB_RUNTIME_PASSWORD:-}@postgres:5432/capybara
+  CAPYBARA_DB__MODE: split
+  CAPYBARA_DB__RLS: enforce
   CAPYBARA_REDIS__URL: redis://valkey:6379
   CAPYBARA_MASTER_KEY: ${CAPYBARA_MASTER_KEY:?set CAPYBARA_MASTER_KEY in .env (openssl rand -base64 32)}
   # api is reachable only from web (the "frontend" network holds just web and api), so the client
@@ -126,9 +142,17 @@ services:
       timeout: 3s
       retries: 60
 
-  # Prepare the split database identities explicitly before switching serving credentials.
+  # One-shot, on every `up`, before init: docker/db-roles.sql (place it next to this file) as the
+  # bundled superuser. The first run creates capybara_owner, capybara_runtime and
+  # capybara_provisioner with the passwords from .env; every later run validates them, leaves their
+  # passwords alone and re-applies the grants (idempotent). It also closes the bundled cluster's
+  # maintenance database "postgres" to PUBLIC: split roles refuse to start while any database of
+  # the cluster admits PUBLIC (nothing here connects to it; the superuser needs no grant).
+  # It does so only on the bundled host (PGHOST postgres) with CAPYBARA_DB_CLOSE_POSTGRES_DATABASE
+  # true: an override that points it at another cluster never touches that cluster's databases;
+  # their owners close them (docs/deploy/README.md, the cluster rule; docs/deploy/upgrade.md,
+  # External PostgreSQL and overrides).
   db-roles:
-    profiles: ["db-roles"]
     image: pgvector/pgvector:pg17
     depends_on:
       postgres:
@@ -138,6 +162,7 @@ services:
       PGDATABASE: capybara
       PGUSER: capybara
       PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      CAPYBARA_DB_CLOSE_POSTGRES_DATABASE: "true"
       CAPYBARA_DB_LEGACY_ROLE: ${CAPYBARA_DB_LEGACY_ROLE:-capybara}
       CAPYBARA_DB_OWNER_PASSWORD: ${CAPYBARA_DB_OWNER_PASSWORD:-}
       CAPYBARA_DB_RUNTIME_PASSWORD: ${CAPYBARA_DB_RUNTIME_PASSWORD:-}
@@ -151,6 +176,10 @@ services:
       - |
         set -eu
         test -f /db-roles.sql || { echo "Place db-roles.sql next to compose.yaml" >&2; exit 1; }
+        missing() { echo "db-roles: set $$1 in .env (openssl rand -hex 24)" >&2; exit 1; }
+        [ -n "$${CAPYBARA_DB_OWNER_PASSWORD}" ] || missing CAPYBARA_DB_OWNER_PASSWORD
+        [ -n "$${CAPYBARA_DB_RUNTIME_PASSWORD}" ] || missing CAPYBARA_DB_RUNTIME_PASSWORD
+        [ -n "$${CAPYBARA_DB_PROVISIONER_PASSWORD}" ] || missing CAPYBARA_DB_PROVISIONER_PASSWORD
         {
           cat <<'PSQL'
         \getenv legacy_role CAPYBARA_DB_LEGACY_ROLE
@@ -165,6 +194,18 @@ services:
         SELECT pg_catalog.set_config('capybara.bootstrap_provisioner_password', :'provisioner_pw', true) IS NOT NULL AS configured \gset
         SELECT pg_catalog.set_config('capybara.bootstrap_provisioner_connection_limit', :'provisioner_limit', true) IS NOT NULL AS configured \gset
         PSQL
+          if [ "$${CAPYBARA_DB_CLOSE_POSTGRES_DATABASE}" = "true" ] && [ "$${PGHOST}" = "postgres" ]; then
+            cat <<'PSQL'
+        DO $$bundled$$
+        BEGIN
+          IF EXISTS (SELECT FROM pg_catalog.pg_database WHERE datname = 'postgres')
+            AND pg_catalog.current_database() <> 'postgres' THEN
+            REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
+          END IF;
+        END
+        $$bundled$$;
+        PSQL
+          fi
           cat /db-roles.sql
           printf '\nCOMMIT;\n'
         } | psql -X -q -v ON_ERROR_STOP=1
@@ -245,7 +286,9 @@ services:
         || echo "s3.bucket.create -name capybara" | weed shell -master=seaweedfs:9333
     restart: "no"
 
-  # One-shot, on every `up`: migrate (fails on PostgreSQL older than 15), bootstrap, then create the
+  # One-shot, on every `up`, after db-roles: migrate (as capybara_owner; fails on PostgreSQL older
+  # than 16), and, on a database that still runs one login, convert it to split roles as the
+  # bundled superuser first; bootstrap; reconcile the extension logins; then create the
   # super admin if the password file exists and no admin exists yet. A failure here keeps
   # api, worker and gateway from starting (on an upgrade, run `docker compose run --rm init`
   # before `up -d`: see the top of this file). The first bootstrap downloads the pinned plugins from
@@ -272,18 +315,27 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      db-roles:
+        condition: service_completed_successfully
       valkey:
         condition: service_healthy
       createbuckets:
         condition: service_completed_successfully
       seaweedfs-s3:
         condition: service_healthy
+    # The elevated database URLs, built from .env; an operator may set any of these variables in
+    # .env to a whole URL instead (an external database).
     environment:
       <<: *kernel-env
-      CAPYBARA_DB__MIGRATION_URL: ${CAPYBARA_DB__MIGRATION_URL:-}
-      CAPYBARA_DB__EXTENSION_PROVISIONING_URL: ${CAPYBARA_DB__EXTENSION_PROVISIONING_URL:-}
-      # Split roles (db.mode split): the provisioner login init converts and reconciles with.
-      CAPYBARA_DB__PROVISIONER_URL: ${CAPYBARA_DB__PROVISIONER_URL:-}
+      # The schema owner, for capybara migrate only.
+      CAPYBARA_DB__MIGRATION_URL: ${CAPYBARA_DB__MIGRATION_URL:-postgres://capybara_owner:${CAPYBARA_DB_OWNER_PASSWORD:-}@postgres:5432/capybara}
+      # The bootstrap administrator (the bundled superuser), for the one-shot conversion of a
+      # database that still runs one login; on a converted database migrate never connects with
+      # it. Set CAPYBARA_DB__EXTENSION_PROVISIONING_URL= (empty) in .env to leave it out of init
+      # once the database is converted.
+      CAPYBARA_DB__EXTENSION_PROVISIONING_URL: ${CAPYBARA_DB__EXTENSION_PROVISIONING_URL-postgres://capybara:${POSTGRES_PASSWORD:-}@postgres:5432/capybara}
+      # The provisioner login init converts and reconciles with (the worker has it too).
+      CAPYBARA_DB__PROVISIONER_URL: &provisioner-url ${CAPYBARA_DB__PROVISIONER_URL:-postgres://capybara_provisioner:${CAPYBARA_DB_PROVISIONER_PASSWORD:-}@postgres:5432/capybara}
       CAPYBARA_INIT_ADMIN_LOGIN: ${CAPYBARA_INIT_ADMIN_LOGIN:-admin}
       CAPYBARA_INIT_ADMIN_NAME: ${CAPYBARA_INIT_ADMIN_NAME:-Administrator}
     secrets:
@@ -295,6 +347,15 @@ services:
       - -c
       - |
         set -e
+        # A URL built from a password missing in .env has an empty password: refuse before
+        # anything connects (an override's own URLs pass)
+        empty_password() {
+          case "$$1" in *://*:@*) echo "init: set $$2 in .env (openssl rand -hex 24)" >&2; exit 1 ;; esac
+        }
+        empty_password "$${CAPYBARA_DB__URL}" CAPYBARA_DB_RUNTIME_PASSWORD
+        empty_password "$${CAPYBARA_DB__MIGRATION_URL:-}" CAPYBARA_DB_OWNER_PASSWORD
+        empty_password "$${CAPYBARA_DB__PROVISIONER_URL:-}" CAPYBARA_DB_PROVISIONER_PASSWORD
+        empty_password "$${CAPYBARA_DB__EXTENSION_PROVISIONING_URL:-}" POSTGRES_PASSWORD
         if [ -z "$${CAPYBARA_DB__MIGRATION_URL}" ]; then
           unset CAPYBARA_DB__MIGRATION_URL
         fi
@@ -323,10 +384,10 @@ services:
         else
           node /app/bin/capybara.mjs bootstrap approve || echo "init: the bootstrap approval preseed was not applied; approve the batch with capybara bootstrap review and capybara bootstrap approve --review-hash <hash>"
         fi
-        # Split roles: reconcile every extension login desired active, one at a time, so the
-        # replicas start with each login ready (the conversion's logins get fresh sealed passwords).
-        # Another extension whose login is not ready is a warning: it stays off, the others serve.
-        # Only a required bootstrap extension's login that is not ready fails init (after the admin
+        # Reconcile every extension login desired active, one at a time, so the replicas start
+        # with each login ready (the conversion's logins get fresh sealed passwords). Another
+        # extension whose login is not ready is a warning: it stays off, the others serve. Only a
+        # required bootstrap extension's login that is not ready fails init (after the admin
         # step), since the kernel does not serve without it. Single mode: nothing to do.
         logins=0
         node /app/bin/capybara.mjs extensions db-login reconcile || logins=$$?
@@ -361,6 +422,9 @@ services:
     image: ${CAPYBARA_IMAGE_PREFIX-ghcr.io/capybara-hq/}capybara-worker:${CAPYBARA_VERSION:-0.1.0-rc.179}
     environment:
       <<: *kernel-env
+      # The worker creates, re-asserts, disables and purges extension logins; api and gateway
+      # never get this URL.
+      CAPYBARA_DB__PROVISIONER_URL: *provisioner-url
     # "sandbox": only kernel roles can reach sandbox-proxy (worker: tool calls).
     networks:
       - default

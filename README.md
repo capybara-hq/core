@@ -47,13 +47,16 @@ git checkout '<release-tag>'
 cd docker
 {
   echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
+  echo "CAPYBARA_DB_OWNER_PASSWORD=$(openssl rand -hex 24)"         # the database logins
+  echo "CAPYBARA_DB_RUNTIME_PASSWORD=$(openssl rand -hex 24)"
+  echo "CAPYBARA_DB_PROVISIONER_PASSWORD=$(openssl rand -hex 24)"
   echo "CAPYBARA_MASTER_KEY=$(openssl rand -base64 32)"   # encrypts stored secrets: back it up
   echo "CAPYBARA_S3_ACCESS_KEY=$(openssl rand -hex 24)"
   echo "CAPYBARA_S3_SECRET_KEY=$(openssl rand -hex 24)"
   echo "CAPYBARA_SETUP_TOKEN=$(openssl rand -hex 16)"     # the setup page asks for it
 } > .env
 docker compose up -d
-docker compose ps -a     # createbuckets and init exit 0; the other services stay running
+docker compose ps -a     # db-roles, createbuckets and init exit 0; the other services stay running
 ```
 
 1. Open <http://localhost:3000> (use `localhost`: over plain http on another host name, browsers

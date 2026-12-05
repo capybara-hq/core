@@ -442,6 +442,7 @@ jobs:
           notes="Images: ghcr.io/capybara-hq/capybara-{api,worker,gateway,web}:$VERSION
           Isolated extension runtime: ghcr.io/capybara-hq/capybara-extension-runtime:$VERSION
           Compose: https://github.com/$REPO/blob/$tag/docker/compose.yaml
+          Database roles (beside compose.yaml): https://github.com/$REPO/blob/$tag/docker/db-roles.sql
           Isolation overlay: https://github.com/$REPO/blob/$tag/docker/compose.extension-isolation.yaml
           Isolation proxy configuration: https://github.com/$REPO/blob/$tag/docker/extension-engine-proxy/haproxy.cfg
           $preseed

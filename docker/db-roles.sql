@@ -18,7 +18,7 @@ BEGIN
     coalesce(current_setting('capybara.bootstrap_provisioner_password', true), '') <> ''
     OR EXISTS (SELECT FROM pg_roles WHERE rolname = 'capybara_provisioner')
   ) THEN
-    RAISE EXCEPTION 'capybara_provisioner and split extension logins need PostgreSQL 16 or newer (server is %); upgrade PostgreSQL or leave capybara.bootstrap_provisioner_password unset to prepare only the owner and runtime logins',
+    RAISE EXCEPTION 'capybara_provisioner and split extension logins need PostgreSQL 16 or newer (server is %); upgrade PostgreSQL or leave capybara.bootstrap_provisioner_password unset to prepare only the owner and runtime logins (Docker Compose: PostgreSQL 16 or newer; the bundled image is 17)',
       current_setting('server_version');
   END IF;
   IF provisioner_limit NOT BETWEEN 1 AND 1000 THEN
@@ -83,7 +83,8 @@ BEGIN
     -- The provisioner grants CONNECT to each login it creates, and revokes it as the grantor on
     -- purge. temp_file_limit, a role default of every login, is a superuser-only parameter.
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO capybara_provisioner WITH GRANT OPTION', current_database());
-    GRANT SET ON PARAMETER temp_file_limit TO capybara_provisioner;
+    -- Dynamic, so PostgreSQL 14 (no GRANT ON PARAMETER) reaches the version check above.
+    EXECUTE 'GRANT SET ON PARAMETER temp_file_limit TO capybara_provisioner';
     -- Nothing an extension creates in its schema can capture a provisioner call.
     ALTER ROLE capybara_provisioner SET search_path TO pg_catalog, pg_temp;
   END IF;
@@ -321,18 +322,49 @@ ALTER DEFAULT PRIVILEGES FOR ROLE capybara_owner IN SCHEMA capybara
 ALTER DEFAULT PRIVILEGES FOR ROLE capybara_owner IN SCHEMA capybara
   GRANT EXECUTE ON ROUTINES TO capybara_runtime;
 
+-- Runtime gets nothing in plugin schemas, except what the effect relay needs in split mode: the
+-- runtime login relays the effects an extension hands off through the handoff table the
+-- provisioner owns (USAGE on its schema, SELECT, DELETE and UPDATE of the delivery columns on that
+-- table). Those grants stay, so a rerun never strands the owed rows of an extension, a disabled
+-- one included, until its next reconcile.
 DO $plugins$
 DECLARE
-  schema_name text;
+  provisioner oid := to_regrole('capybara_provisioner');
+  plugin_schema record;
+  relation record;
 BEGIN
-  FOR schema_name IN SELECT nspname FROM pg_namespace WHERE nspname LIKE 'plugin\_%'
+  FOR plugin_schema IN
+    SELECT n.oid, n.nspname AS name, EXISTS (
+      SELECT FROM pg_class c
+      WHERE c.relnamespace = n.oid AND c.relname = '_capybara_effect_handoff' AND c.relkind = 'r'
+        AND c.relowner = provisioner
+    ) AS relayed
+    FROM pg_namespace n WHERE n.nspname LIKE 'plugin\_%'
   LOOP
-    EXECUTE format('REVOKE ALL ON SCHEMA %I FROM PUBLIC, capybara_runtime', schema_name);
-    EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM PUBLIC, capybara_runtime', schema_name);
-    EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM PUBLIC, capybara_runtime', schema_name);
-    EXECUTE format('REVOKE ALL ON ALL ROUTINES IN SCHEMA %I FROM PUBLIC, capybara_runtime', schema_name);
-    IF has_schema_privilege('capybara_runtime', schema_name, 'USAGE,CREATE') THEN
-      RAISE EXCEPTION 'The runtime login has access to extension schema %', schema_name;
+    IF plugin_schema.relayed THEN
+      EXECUTE format('REVOKE ALL ON SCHEMA %I FROM PUBLIC', plugin_schema.name);
+      EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM capybara_runtime', plugin_schema.name);
+    ELSE
+      EXECUTE format('REVOKE ALL ON SCHEMA %I FROM PUBLIC, capybara_runtime', plugin_schema.name);
+    END IF;
+    FOR relation IN
+      SELECT c.oid::regclass AS name,
+        c.relname = '_capybara_effect_handoff' AND c.relkind = 'r' AND c.relowner = provisioner
+          AS handoff
+      FROM pg_class c
+      WHERE c.relnamespace = plugin_schema.oid AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+    LOOP
+      IF relation.handoff THEN
+        EXECUTE format('REVOKE ALL ON TABLE %s FROM PUBLIC', relation.name);
+      ELSE
+        EXECUTE format('REVOKE ALL ON TABLE %s FROM PUBLIC, capybara_runtime', relation.name);
+      END IF;
+    END LOOP;
+    EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM PUBLIC, capybara_runtime', plugin_schema.name);
+    EXECUTE format('REVOKE ALL ON ALL ROUTINES IN SCHEMA %I FROM PUBLIC, capybara_runtime', plugin_schema.name);
+    IF has_schema_privilege('capybara_runtime', plugin_schema.oid, 'CREATE')
+      OR (NOT plugin_schema.relayed AND has_schema_privilege('capybara_runtime', plugin_schema.oid, 'USAGE')) THEN
+      RAISE EXCEPTION 'The runtime login has access to extension schema %', plugin_schema.name;
     END IF;
   END LOOP;
 END
