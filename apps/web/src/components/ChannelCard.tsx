@@ -36,7 +36,10 @@ export function ChannelCard({
       title={c.name}
       {...(link ? { href: `/channels/${c.id}` } : {})}
       {...(failing
-        ? { description: c.lastError as string, meta: [platform, ...rest] }
+        ? {
+            description: c.lastError ?? platform,
+            meta: c.lastError === null ? rest : [platform, ...rest],
+          }
         : { description: platform, meta: rest })}
       state={
         c.status === "disabled"

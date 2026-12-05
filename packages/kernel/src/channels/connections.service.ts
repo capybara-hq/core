@@ -13,6 +13,7 @@ import { Inject, Injectable, type OnApplicationShutdown } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { sql } from "kysely";
 import type { z } from "zod";
+import { visibleTo } from "../agents/agent-lookup.js";
 import { configFields, getPath, secretScalars, secretValues } from "../config/fields.js";
 import { queryEnabledPlugins } from "../ctx/create-ctx.js";
 import { createSecrets, type Keyring } from "../ctx/secrets.js";
@@ -95,7 +96,8 @@ export interface ChannelConnectionView {
   orgId: string;
   plugin: string;
   name: string;
-  agentId: string;
+  /** Null only in a member's view of another person's connection whose agent they cannot see. */
+  agentId: string | null;
   unboundPolicy: UnboundPolicy;
   status: ChannelStatus;
   inboundMode: InboundMode;
@@ -108,7 +110,10 @@ export interface ChannelConnectionView {
    * null when the plugin has no webhook support or `channels.webhookBaseUrl` is not configured.
    */
   webhookUrl: string | null;
+  /** The last connection error; null in a member's view of another person's connection. */
   lastError: string | null;
+  /** The connection's last attempt failed (`lastError` is set), in every view. */
+  hasError: boolean;
   botUserId: string | null;
   tenantId: string | null;
   /**
@@ -231,12 +236,18 @@ export const managesChannels = (caller: ChannelCaller): boolean =>
   can(caller.role, "channels.manage");
 
 /**
- * A connection as a member sees one they did not make: who answers and its state, never its
- * config, secrets, callback URL, bot identity or setup record.
+ * A connection as a member sees one they did not make: who answers (when they see that agent) and
+ * whether it works, never its config, secrets, callback URL, bot identity, setup record or error
+ * text (`hasError` stays).
  */
-export function memberView(view: ChannelConnectionView): ChannelConnectionView {
+export function memberView(
+  view: ChannelConnectionView,
+  agentVisible: boolean,
+): ChannelConnectionView {
   return {
     ...view,
+    agentId: agentVisible ? view.agentId : null,
+    lastError: null,
     config: {},
     secrets: [],
     webhookUrl: null,
@@ -246,9 +257,10 @@ export function memberView(view: ChannelConnectionView): ChannelConnectionView {
   };
 }
 
-/** The view the caller may see: the full one for an admin or the connection's maker. */
-export function viewFor(caller: ChannelCaller, view: ChannelConnectionView): ChannelConnectionView {
-  return managesChannels(caller) || view.createdBy === caller.accountId ? view : memberView(view);
+/** Only `status: "disabled"`: the change a member may always make to their own connection. */
+function onlyDisables(patch: UpdateChannelInput): boolean {
+  const set = Object.entries(patch).filter(([, v]) => v !== undefined);
+  return set.length === 1 && patch.status === "disabled";
 }
 
 const notOwner = (message: string) => new ApiError("channel.not_owner", message);
@@ -483,15 +495,21 @@ export class ChannelConnections implements OnApplicationShutdown {
   }
 
   /**
-   * A member's change, guide ack or removal (no-op for an org admin): only a connection they made;
-   * a new agent must be theirs; the unbound policy and webhook inbound stay the admins'. Removal is
-   * allowed with the org's switch off.
+   * A member's change, guide ack or removal (no-op for an org admin), workspace nav spec §4.1:
+   * - only a connection they made (`channel.not_owner`);
+   * - removing it, or only disabling it (`{ status: "disabled" }`), is always allowed, also with
+   *   the org's switch off and after its agent stopped being theirs;
+   * - any other change or a guide ack needs the org's switch on (`channel.member_connect_off`)
+   *   and the connection's current agent to be theirs (`channel.not_owner`); a new agent must be
+   *   theirs too; the unbound policy and webhook inbound (turning it on, or leaving it) stay the
+   *   admins' (`channel.admin_only_field`).
+   * Runs in the controller / Platform precheck and again under the org lock in the write.
    */
   async assertCanChange(
     orgId: string,
     id: string,
     caller: ChannelCaller,
-    patch?: Pick<UpdateChannelInput, "agentId" | "unboundPolicy" | "inboundMode">,
+    change: UpdateChannelInput | "ack" | "remove",
   ): Promise<void> {
     if (managesChannels(caller)) return;
     const row = await this.live(orgId).where("id", "=", id).executeTakeFirst();
@@ -499,12 +517,67 @@ export class ChannelConnections implements OnApplicationShutdown {
     if (row.created_by !== caller.accountId) {
       throw notOwner("A member changes only the channel connections they made");
     }
-    if (patch === undefined) return;
-    if (patch.unboundPolicy !== undefined) throw adminOnly("unboundPolicy");
-    if (patch.inboundMode === "webhook") throw adminOnly("inboundMode");
-    if (patch.agentId !== undefined) {
-      await this.assertOwnAgent(orgId, patch.agentId, caller.accountId);
+    if (change === "remove" || (change !== "ack" && onlyDisables(change))) return;
+    if (!membersConnectChannels(await readOrgSettings(this.db.db, orgId))) {
+      throw new ApiError(
+        "channel.member_connect_off",
+        "This organization does not let members connect channels; a member may only disable or delete their connection",
+      );
     }
+    await this.assertOwnAgent(orgId, row.agent_id, caller.accountId);
+    if (change === "ack") return;
+    if (change.unboundPolicy !== undefined) throw adminOnly("unboundPolicy");
+    if (change.inboundMode === "webhook") throw adminOnly("inboundMode");
+    if (change.inboundMode !== undefined && row.inbound_mode === "webhook") {
+      throw adminOnly("inboundMode");
+    }
+    if (change.agentId !== undefined) {
+      await this.assertOwnAgent(orgId, change.agentId, caller.accountId);
+    }
+  }
+
+  /**
+   * The connections as the caller may see them: the full view for an org admin or the
+   * connection's maker, the member projection ({@link memberView}) for the others, the agent id
+   * kept only when the caller sees that agent (`visibleTo`, the agent routes' rule).
+   */
+  async viewsFor(
+    orgId: string,
+    caller: ChannelCaller,
+    views: ChannelConnectionView[],
+  ): Promise<ChannelConnectionView[]> {
+    if (managesChannels(caller)) return views;
+    const others = views.filter((v) => v.createdBy !== caller.accountId);
+    const agentIds = [
+      ...new Set(others.map((v) => v.agentId).filter((a): a is string => a !== null)),
+    ];
+    const visible = new Set<string>();
+    if (agentIds.length > 0) {
+      const rows = await this.db
+        .selectFrom("agents")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("id", "in", agentIds)
+        .where("deleted_at", "is", null)
+        .where(visibleTo(caller.accountId))
+        .execute();
+      for (const r of rows) visible.add(r.id);
+    }
+    return views.map((v) =>
+      v.createdBy === caller.accountId
+        ? v
+        : memberView(v, v.agentId !== null && visible.has(v.agentId)),
+    );
+  }
+
+  /** {@link viewsFor} for one connection. */
+  async viewFor(
+    orgId: string,
+    caller: ChannelCaller,
+    view: ChannelConnectionView,
+  ): Promise<ChannelConnectionView> {
+    const [shown] = await this.viewsFor(orgId, caller, [view]);
+    return shown ?? memberView(view, false);
   }
 
   private async readSecrets(orgId: string, id: string): Promise<Obj> {
@@ -561,6 +634,7 @@ export class ChannelConnections implements OnApplicationShutdown {
       webhookSupported,
       webhookUrl: webhookSupported && base !== undefined ? webhookUrlOf(base, r.id) : null,
       lastError: r.last_error,
+      hasError: r.last_error !== null,
       botUserId: r.bot_user_id,
       tenantId: r.tenant_id,
       guideAck: r.guide_ack ?? null,
@@ -1006,7 +1080,7 @@ export class ChannelConnections implements OnApplicationShutdown {
     auditDetail: Record<string, unknown> | undefined,
   ) {
     const { role } = await this.orgLock.lockAndAuthorize(orgId, actorAccountId, "channels.connect");
-    await this.assertCanChange(orgId, id, { accountId: actorAccountId, role });
+    await this.assertCanChange(orgId, id, { accountId: actorAccountId, role }, "ack");
     const row = await this.db
       .updateTable("channel_connections")
       .set({ guide_ack: JSON.stringify(ack), updated_at: sql<Date>`now()` })
@@ -1050,7 +1124,7 @@ export class ChannelConnections implements OnApplicationShutdown {
     auditDetail: Record<string, unknown> | undefined,
   ): Promise<void> {
     const { role } = await this.orgLock.lockAndAuthorize(orgId, actorAccountId, "channels.connect");
-    await this.assertCanChange(orgId, id, { accountId: actorAccountId, role });
+    await this.assertCanChange(orgId, id, { accountId: actorAccountId, role }, "remove");
     const r = await this.db
       .updateTable("channel_connections")
       .set({ deleted_at: sql<Date>`now()`, updated_at: sql<Date>`now()` })

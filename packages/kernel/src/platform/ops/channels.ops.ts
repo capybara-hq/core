@@ -11,7 +11,6 @@ import {
   type ChannelCaller,
   ChannelConnections,
   type ChannelConnectionView,
-  viewFor,
 } from "../../channels/connections.service.js";
 import { ApiError } from "../../errors.js";
 import { PluginGuides } from "../../extensions/plugin-guides.js";
@@ -52,6 +51,7 @@ const detail = (c: ChannelConnectionView) => ({
   webhookSupported: c.webhookSupported,
   webhookUrl: c.webhookUrl,
   lastError: c.lastError,
+  hasError: c.hasError,
   config: c.config,
   secrets: c.secrets,
   createdAt: c.createdAt,
@@ -95,7 +95,7 @@ export class ChannelsOperations implements OnModuleInit {
       defineOperation({
         id: "channels.list",
         description:
-          "List the org's channel connections (IM bots), one compact row each (a member sees every connection; the config of one they did not make is never shown): id, name, state (active or disabled), the last error, and the plugin, the agent that answers and the policy for unbound people. Never returns credentials. Pages by 50: pass the returned next as params.cursor. One connection's settings come from channels.get.",
+          "List the org's channel connections (IM bots), one compact row each (a member sees every connection; of one they did not make they never see the config or the error text, only failing: true, and the agent only when they can see it): id, name, state (active or disabled), the last error (reason), and the plugin, the agent that answers and the policy for unbound people. Never returns credentials. Pages by 50: pass the returned next as params.cursor. One connection's settings come from channels.get.",
         input: z.object({ cursor: Cursor.optional() }).strict(),
         example: {},
         authz: { orgAction: "channels.connect" },
@@ -105,17 +105,18 @@ export class ChannelsOperations implements OnModuleInit {
         run: async (input, ctx) => {
           const caller = await this.caller(ctx);
           return pageOf(
-            (await this.channels.list(ctx.orgId))
-              .map((v) => viewFor(caller, v))
-              .map((c) => ({
-                id: c.id,
-                name: c.name,
-                state: c.status,
-                ...(c.lastError !== null && { reason: c.lastError }),
-                plugin: c.plugin,
-                agentId: c.agentId,
-                unboundPolicy: c.unboundPolicy,
-              })),
+            (
+              await this.channels.viewsFor(ctx.orgId, caller, await this.channels.list(ctx.orgId))
+            ).map((c) => ({
+              id: c.id,
+              name: c.name,
+              state: c.status,
+              ...(c.lastError !== null && { reason: c.lastError }),
+              ...(c.hasError && c.lastError === null && { failing: true }),
+              plugin: c.plugin,
+              agentId: c.agentId,
+              unboundPolicy: c.unboundPolicy,
+            })),
             startOf(input.cursor),
             PAGE,
           );
@@ -124,7 +125,7 @@ export class ChannelsOperations implements OnModuleInit {
       defineOperation({
         id: "channels.get",
         description:
-          "Read one channel connection: the agent that answers, the policy for unbound people, state, inbound mode, the last error, its non-secret config and which secrets are set. Credential values are never returned.",
+          "Read one channel connection: the agent that answers, the policy for unbound people, state, inbound mode, the last error (hasError says whether there is one), its non-secret config and which secrets are set. Credential values are never returned. A member reading a connection they did not make gets no config, secrets or error text, and agentId only when they can see that agent.",
         input: ChannelPathParams.strict(),
         example: { connectionId: "00000000-0000-4000-8000-000000000000" },
         authz: { orgAction: "channels.connect" },
@@ -138,7 +139,11 @@ export class ChannelsOperations implements OnModuleInit {
         ],
         run: async (input, ctx) => ({
           channel: detail(
-            viewFor(await this.caller(ctx), await this.channels.get(ctx.orgId, input.connectionId)),
+            await this.channels.viewFor(
+              ctx.orgId,
+              await this.caller(ctx),
+              await this.channels.get(ctx.orgId, input.connectionId),
+            ),
           ),
         }),
       }),
@@ -200,6 +205,18 @@ export class ChannelsOperations implements OnModuleInit {
         extras: ["askPerson"],
         confirm: "org",
         errors: [
+          {
+            code: "channel.not_owner",
+            next: "A member connects only agents they own: pick one of theirs with agents.list, or ask an org admin to connect this agent.",
+          },
+          {
+            code: "channel.member_connect_off",
+            next: "The organization does not let members connect channels; ask an org admin to connect it or to turn the switch on in organization settings.",
+          },
+          {
+            code: "channel.admin_only_field",
+            next: "Leave that field out (the error's path names it): only org admins set the unbound policy or webhook inbound; ask an org admin.",
+          },
           {
             code: "extension.not_found",
             next: "The extension does not provide a channel; pick one that is installed (extensions.list).",
@@ -319,6 +336,14 @@ export class ChannelsOperations implements OnModuleInit {
         rememberable: false,
         errors: [
           {
+            code: "channel.not_owner",
+            next: "A member changes only connections they made whose agent is still theirs (they may still disable or delete their own); ask an org admin to change this one.",
+          },
+          {
+            code: "channel.member_connect_off",
+            next: "The organization turned off member channel connections; a member may only disable or delete their own connection. Ask an org admin to turn the switch back on (organization settings) or to make the change.",
+          },
+          {
             code: "channel.not_found",
             next: "Look the connection up with channels.list and pass its id.",
           },
@@ -334,7 +359,12 @@ export class ChannelsOperations implements OnModuleInit {
         precheck: async (i, ctx) => {
           let current: ChannelConnectionView | undefined;
           const r = await precheckBy(async () => {
-            await this.channels.assertCanChange(ctx.orgId, i.connectionId, await this.caller(ctx));
+            await this.channels.assertCanChange(
+              ctx.orgId,
+              i.connectionId,
+              await this.caller(ctx),
+              "ack",
+            );
             current = await this.channels.get(ctx.orgId, i.connectionId);
           });
           if (!r.ok || current === undefined) return r;
@@ -370,6 +400,7 @@ export class ChannelsOperations implements OnModuleInit {
             ctx.orgId,
             input.connectionId,
             await this.caller(ctx),
+            "ack",
           );
           return {
             channel: detail(
@@ -388,7 +419,7 @@ export class ChannelsOperations implements OnModuleInit {
       defineOperation({
         id: "channels.update",
         description:
-          "Change a channel connection's binding (org admins; a member only a connection they made, to an agent they own, without unboundPolicy or webhook inbound): its name, the agent that answers (agentId), what happens to people not yet bound to an account (unboundPolicy: bind or anonymous), active or disabled, the inbound mode, and how runs show their process in the chat (processDisplay: detailed, brief or off; null for the default, detailed in direct chats and brief in groups). Give only what changes. Credentials and config are changed on the web.",
+          "Change a channel connection's binding (org admins; a member only a connection they made whose agent is theirs, to an agent they own, without unboundPolicy or webhook inbound; with the org's member switch off or once the agent is no longer theirs, a member may only set status disabled): its name, the agent that answers (agentId), what happens to people not yet bound to an account (unboundPolicy: bind or anonymous), active or disabled, the inbound mode, and how runs show their process in the chat (processDisplay: detailed, brief or off; null for the default, detailed in direct chats and brief in groups). Give only what changes. Credentials and config are changed on the web.",
         input: ChannelPatchSchema.omit({ config: true })
           .extend(ChannelPathParams.shape)
           .strict()
@@ -412,6 +443,18 @@ export class ChannelsOperations implements OnModuleInit {
         extras: [],
         confirm: "org",
         errors: [
+          {
+            code: "channel.not_owner",
+            next: "A member changes only connections they made whose agent is still theirs (they may still disable or delete their own); ask an org admin to change this one.",
+          },
+          {
+            code: "channel.member_connect_off",
+            next: "The organization turned off member channel connections; a member may only disable or delete their own connection. Ask an org admin to turn the switch back on (organization settings) or to make the change.",
+          },
+          {
+            code: "channel.admin_only_field",
+            next: "Leave that field out (the error's path names it): only org admins set the unbound policy or webhook inbound; ask an org admin.",
+          },
           {
             code: "channel.not_found",
             next: "Look the connection up with channels.list and pass its id.",
@@ -494,13 +537,22 @@ export class ChannelsOperations implements OnModuleInit {
         confirm: "org",
         errors: [
           {
+            code: "channel.not_owner",
+            next: "A member deletes only connections they made; ask an org admin to delete this one.",
+          },
+          {
             code: "channel.not_found",
             next: "Look the connection up with channels.list and pass its id.",
           },
         ],
         precheck: (i, ctx) =>
           precheckBy(async () => {
-            await this.channels.assertCanChange(ctx.orgId, i.connectionId, await this.caller(ctx));
+            await this.channels.assertCanChange(
+              ctx.orgId,
+              i.connectionId,
+              await this.caller(ctx),
+              "remove",
+            );
           }),
         summary: async (i, ctx) => {
           const name = await this.nameOf(ctx.orgId, i.connectionId);
@@ -514,6 +566,7 @@ export class ChannelsOperations implements OnModuleInit {
             ctx.orgId,
             input.connectionId,
             await this.caller(ctx),
+            "remove",
           );
           await this.channels.remove(
             ctx.orgId,

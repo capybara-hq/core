@@ -109,7 +109,7 @@ function Channels({ orgId, me }: { orgId: string; me: Me }) {
         <ChannelCard
           key={c.id}
           channel={c}
-          agent={agentNames[c.agentId] ?? c.agentId}
+          agent={c.agentId === null ? "—" : (agentNames[c.agentId] ?? c.agentId)}
           // a member opens only the connections they made
           link={manage || c.createdBy === me.account.id}
         />

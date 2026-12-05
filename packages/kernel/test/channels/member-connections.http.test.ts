@@ -1,8 +1,9 @@
 // Members and channel connections (workspace nav spec §4.1, acceptance item #54): a member lists
 // every connection of the org but sees the config of only the ones they made, connects agents
 // they own, changes only their own connections and never sets the unbound policy or webhook
-// inbound; the org's channelsMemberConnect switch stops new member connections (removal stays),
-// and an API token may only turn it off. Members also read the Plugins page (catalog, extensions,
+// inbound; the org's channelsMemberConnect switch stops member writes except disabling or
+// removing their own connections (which keep running), a member edits a connection only while its
+// agent is theirs, and an API token may only turn the switch off. Members also read the Plugins page (catalog, extensions,
 // projected; spec §4.2).
 import { fileURLToPath } from "node:url";
 import {
@@ -304,6 +305,142 @@ describe("members and channel connections", () => {
       await setSwitch(null);
     }
     await connect(bob, bobAgent, "Back on");
+  });
+});
+
+describe("a member's own connection after the switch or its agent changes", () => {
+  const patch = (req: Req, id: string, payload: Record<string, unknown>) =>
+    req({ method: "PATCH", url: `${base()}/${id}`, payload });
+
+  it("with the switch off a member may only disable or delete their connection", async () => {
+    const mine = await connect(alice, aliceAgent, "Alice while off");
+    const aliceAgent2 = await createAgent(alice, orgId);
+    await setSwitch("off");
+    try {
+      for (const payload of [
+        { status: "active" },
+        { name: "Renamed while off" },
+        { config: { appSecret: "rotated-secret-1f3a" } },
+        { agentId: aliceAgent2 },
+        { status: "disabled", name: "Disabled and renamed" },
+      ]) {
+        const res = await patch(alice, mine.id, payload);
+        expect(res.statusCode, JSON.stringify(payload)).toBe(403);
+        expect(errCode(res)).toBe("channel.member_connect_off");
+      }
+      const ack = await alice({
+        method: "POST",
+        url: `${base()}/${mine.id}/guide-ack`,
+        payload: { hash: "a".repeat(64) },
+      });
+      expect(ack.statusCode).toBe(403);
+      expect(errCode(ack)).toBe("channel.member_connect_off");
+      // the connection keeps running until someone disables it
+      const row = await db
+        .selectFrom("channel_connections")
+        .select(["status", "name"])
+        .where("id", "=", mine.id)
+        .executeTakeFirstOrThrow();
+      expect(row).toEqual({ status: "active", name: "Alice while off" });
+      const off = await patch(alice, mine.id, { status: "disabled" });
+      expect(off.statusCode, off.body).toBe(200);
+      const gone = await alice({ method: "DELETE", url: `${base()}/${mine.id}` });
+      expect(gone.statusCode).toBe(204);
+    } finally {
+      await setSwitch(null);
+    }
+  });
+
+  it("after an admin moves it to an agent not theirs, the maker may only disable or delete it", async () => {
+    const mine = await connect(alice, aliceAgent, "Alice moved");
+    const moved = await patch(owner, mine.id, { agentId: ownerAgent });
+    expect(moved.statusCode, moved.body).toBe(200);
+    for (const payload of [
+      { name: "Renamed after move" },
+      { config: { appSecret: "rotated-secret-2c9e" } },
+      { agentId: aliceAgent },
+    ]) {
+      const res = await patch(alice, mine.id, payload);
+      expect(res.statusCode, JSON.stringify(payload)).toBe(403);
+      expect(errCode(res)).toBe("channel.not_owner");
+    }
+    const ack = await alice({
+      method: "POST",
+      url: `${base()}/${mine.id}/guide-ack`,
+      payload: { hash: "a".repeat(64) },
+    });
+    expect(errCode(ack)).toBe("channel.not_owner");
+    expect((await patch(alice, mine.id, { status: "disabled" })).statusCode).toBe(200);
+    const again = await patch(alice, mine.id, { status: "active" });
+    expect(again.statusCode).toBe(403);
+    expect(errCode(again)).toBe("channel.not_owner");
+    expect((await alice({ method: "DELETE", url: `${base()}/${mine.id}` })).statusCode).toBe(204);
+  });
+
+  it("when the agent changes owner, the maker may no longer rotate or re-enable it", async () => {
+    const agent = await createAgent(alice, orgId);
+    const mine = await connect(alice, agent, "Alice handed over");
+    await db
+      .updateTable("agents")
+      .set({ owner_account_id: ownerId })
+      .where("id", "=", agent)
+      .execute();
+    const res = await patch(alice, mine.id, { config: { appSecret: "rotated-secret-7d21" } });
+    expect(res.statusCode).toBe(403);
+    expect(errCode(res)).toBe("channel.not_owner");
+    expect((await patch(alice, mine.id, { status: "disabled" })).statusCode).toBe(200);
+    expect((await alice({ method: "DELETE", url: `${base()}/${mine.id}` })).statusCode).toBe(204);
+  });
+
+  it("a member does not change the inbound mode of a webhook connection", async () => {
+    const mine = await connect(alice, aliceAgent, "Alice webhook");
+    // an admin turned webhook inbound on (chan-mini has no webhook support: set on the row)
+    await db
+      .updateTable("channel_connections")
+      .set({ inbound_mode: "webhook" })
+      .where("id", "=", mine.id)
+      .execute();
+    const res = await patch(alice, mine.id, { inboundMode: "long_connection" });
+    expect(res.statusCode).toBe(403);
+    expect(errCode(res)).toBe("channel.admin_only_field");
+    expect((await alice({ method: "DELETE", url: `${base()}/${mine.id}` })).statusCode).toBe(204);
+  });
+
+  it("another person's connection shows whether it fails, not the error, and its agent only when visible", async () => {
+    const privateAgent = await createAgent(owner, orgId);
+    await db
+      .updateTable("agents")
+      .set({ visibility: "private" })
+      .where("id", "=", privateAgent)
+      .execute();
+    const failing = await connect(owner, privateAgent, "Org failing");
+    expect((await patch(owner, failing.id, { status: "disabled" })).statusCode).toBe(200);
+    await db
+      .updateTable("channel_connections")
+      .set({ last_error: "invalid_auth: token for cli_1" })
+      .where("id", "=", failing.id)
+      .execute();
+    const orgAgent = await createAgent(owner, orgId);
+    await db.updateTable("agents").set({ visibility: "org" }).where("id", "=", orgAgent).execute();
+    const shared = await connect(owner, orgAgent, "Org shared agent");
+    type Seen = Conn & { agentId: string | null; lastError: string | null; hasError: boolean };
+    const seen = async (req: Req, id: string) => {
+      const res = await req({ method: "GET", url: `${base()}/${id}` });
+      expect(res.statusCode).toBe(200);
+      return (res.json() as { channel: Seen }).channel;
+    };
+    const asMember = await seen(alice, failing.id);
+    expect(asMember).toMatchObject({ agentId: null, lastError: null, hasError: true });
+    expect(JSON.stringify(await list(alice))).not.toContain("invalid_auth");
+    expect(await seen(owner, failing.id)).toMatchObject({
+      agentId: privateAgent,
+      lastError: "invalid_auth: token for cli_1",
+      hasError: true,
+    });
+    expect((await seen(alice, shared.id)).agentId).toBe(orgAgent);
+    // their own connection keeps its agent and error text
+    const own = await connect(alice, aliceAgent, "Alice own");
+    expect(await seen(alice, own.id)).toMatchObject({ agentId: aliceAgent, hasError: false });
   });
 });
 

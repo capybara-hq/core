@@ -29,6 +29,7 @@ const channel = (over: Partial<ChannelConnection>): ChannelConnection => ({
   createdBy: "a1",
   createdAt: T,
   updatedAt: T,
+  hasError: (over.lastError ?? null) !== null,
   ...over,
 });
 
@@ -55,6 +56,14 @@ describe("a failing channel connection (the kernel never writes the status error
     expect(screen.getByText(en.channels.status.error)).toBeTruthy();
     expect(screen.getByText("invalid_auth")).toBeTruthy();
     expect(screen.queryByText(en.channels.status.active)).toBeNull();
+  });
+
+  it("another person's failing connection, seen by a member, reads failing without the error text", () => {
+    draw(
+      channel({ lastError: null, hasError: true, pluginDisplayName: { en: "Slack", zh: "Slack" } }),
+    );
+    expect(screen.getByText(en.channels.status.error)).toBeTruthy();
+    expect(screen.queryByText("invalid_auth")).toBeNull();
   });
 
   it("a switched-off connection reads off even with a last error; a healthy one running", () => {
