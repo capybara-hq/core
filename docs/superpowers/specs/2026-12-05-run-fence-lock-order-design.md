@@ -65,21 +65,33 @@ deadlock.
 
 ### 2. Enforcement: a missing declaration throws
 
-A transaction admitted `shared` may lock only tree-level rows and tree-level advisory keys. The
+A transaction admitted `shared` may lock only rows and advisory keys of **its own claimed tree**
+(the root the fence locked). Allowing by table is not enough: two shared transactions of two trees
+that each lock a row of the other's tree, after their own roots, deadlock. The
 existing `assertNotSharedAdmission` (in `OrgLock`, `lockMember`, `XactLock.lock`,
 `PermissionAuthorityLock.acquire`) stays and gains:
 
 - **A statement guard**, a Kysely plugin beside the scoped dialect (`scoped-dialect.ts`, which
   already inspects every statement): inside a shared transaction, a select with a row-lock
-  modifier (`FOR UPDATE`, `NO KEY UPDATE`, `SHARE`, `KEY SHARE`) whose locked tables are not in the
-  tree set throws `SharedAdmissionLockError` before it reaches PostgreSQL. Tree set: `conversations`,
-  `runs`, `conversation_events`, `approvals`, `questions`, `subagent_dispatches`, `lg_checkpoints`,
-  `background_tasks`, `conversation_queue`, the run's machine rows (final list in the plan, derived
-  from the tables carrying `conversation_id`). Raw `sql` row locks are listed by
-  `check:kernel-conventions` and must name their admission.
-- **`XactLock.lockInTree(key)`**: advisory locks keyed by a conversation of the claimed tree (today
-  `background-launch:<conversation>`) are allowed under shared admission, after the root.
-  `XactLock.lock` stays org-level.
+  modifier (`FOR UPDATE`, `NO KEY UPDATE`, `SHARE`, `KEY SHARE`) is checked in two parts:
+  - **By table:** a locked table outside the tree set throws `SharedAdmissionLockError` before it
+    reaches PostgreSQL. The tree set is a hand-kept list beside the guard, each entry naming its
+    tree key (`conversations.id`, else the table's `conversation_id`): `conversations`, `runs`,
+    `conversation_events`, `approvals`, `questions`, `subagent_dispatches`, `lg_checkpoints`,
+    `background_tasks`, `conversation_queue` and the run's machine rows (final list in the plan).
+  - **By tree:** every locked row must belong to the claimed root. The guard first runs the same
+    predicate unlocked for the tree keys, resolves each key's root (`rootConversationOf`, cached per
+    transaction; a row's `conversation_id` and a conversation's ancestry never change) and throws
+    before locking when one is outside the claimed tree. After the locked statement it checks the
+    returned tree keys again (a row inserted between the two reads) and throws, rolling back, on a
+    foreign row; that residual window can only end in PostgreSQL's detected 40P01, never a hang.
+  - A path that must lock rows of another tree (a cross-tree stop, a handback across roots) declares
+    `admission: "org"`, which serializes it on the org row.
+
+  Raw `sql` row locks are listed by `check:kernel-conventions` and must name their admission.
+- **`XactLock.lockInTree(conversationId, purpose)`**: advisory locks keyed by a conversation (today
+  `background-launch:<conversation>`) are allowed under shared admission, after the root, only for
+  a conversation of the claimed tree (checked the same way). `XactLock.lock` stays org-level.
 
 A forgotten `admission: "org"` therefore fails the first test that reaches the path, with the
 opener named in the error, instead of producing a 40P01 under load. The 11-17 review rejected an
@@ -90,7 +102,7 @@ with the guard on): Agent dispatch (agents `FOR SHARE`), the first sandbox tool 
 default device (org and membership `FOR SHARE`), every Platform operation reaching `OrgLock`,
 `lockMember`, the super admin lock or an authority write, an approved org ask's membership lock in
 the tool admission recheck ([pipeline.ts](../../../packages/kernel/src/tools/pipeline.ts#L2800-L2812)),
-watched waits (`watched-waits:<org>:<account>`). A tool whose spec is a Platform operation gets
+watched waits (`watched-waits:<org>:<account>`), and any path that locks rows of another tree. A tool whose spec is a Platform operation gets
 `org` from the operation's declaration, not from the tool step.
 
 ### 3. The authority read prelude under shared admission
@@ -105,7 +117,10 @@ in the same order (platform, org, device, root) and lock a root row only after t
 
 ### 4. Global lock order
 
-One list, in `OrgLock`'s doc comment, `RunExecution`'s and the writing-kernel-api skill:
+This list is the one written lock order for the kernel; other specs reference it (the
+[durable stop intent](2026-12-05-stop-intent-durable-design.md) takes levels 8, 9, 10a and 10b).
+It is restated verbatim in `OrgLock`'s doc comment, `RunExecution`'s and the writing-kernel-api
+skill:
 
 1. `EFFECT_CANDIDATES_LOCK` (when needed)
 2. org admission lock (exclusive: org deletion, offboarding; shared: every fenced transaction)
@@ -117,7 +132,11 @@ One list, in `OrgLock`'s doc comment, `RunExecution`'s and the writing-kernel-ap
    of the changed level)
 8. tree root conversation
 9. conversation
-10. tree-level rows and keys (approvals, questions, runs, machine rows, `lockInTree` keys)
+10. tree-level rows and keys, in this order:
+    1. (10a) decided rows (approvals, questions, the conversation queue)
+    2. (10b) runs
+    3. (10c) machine rows (device service and run machine rows under the conversation)
+    4. (10d) `lockInTree` keys
 
 Rules: a transaction takes locks in increasing position and never upgrades a lock it holds; a
 writer locking several rows of one tree locks the root first; a shared transaction skips 3–6 and
@@ -134,7 +153,8 @@ fenced transaction is open (unchanged).
   waits on the root like any writer. Hazard: today org-row serialization hides an admin writer that
   locks a conversation and then its root (an order violation at 8/9). The plan's lock-order tracer
   (§Tests) checks every transaction in the suites; violations are fixed before the default flips.
-- **Shared vs shared:** same tree, the root first; different trees share no row.
+- **Shared vs shared:** same tree, the root first; different trees lock no row of each other (the
+  guard's tree check), so they share no row.
 - **Authority writer vs shared reader:** both in the level order of 7, then 8.
 - **Foreign key checks** (`KEY SHARE` on the org or account row from an insert) never conflict with
   `NO KEY UPDATE`; nothing locks the org row `FOR UPDATE` (unchanged).
@@ -151,6 +171,11 @@ row. No schema change, no compatibility layer.
 - **Unit** (kernel-unit list): the statement guard on a shared transaction throws for each lock
   modifier on a non-tree table and passes tree tables; `admit` prelude allowed shared, `write`
   refused; `lockInTree` allowed, `lock` refused.
+- **Tree table list, two ways** (integration, against the migrated schema): every listed table has
+  its tree key column; every kernel table with a `conversation_id` column is listed or appears in
+  the guard's exclusion list with a reason.
+- **Guard by tree** (integration): a shared transaction locking a row of another tree of the same
+  org throws before the lock; the same path under `org` completes.
 - **Lock-order tracer** (test-only seam on the Kysely plugin and `XactLock`): records each
   transaction's lock sequence as positions of §4 and fails the test on a decrease. Run over the
   runtime, tools, subagents, orgs, catalog, platform, devices, sandbox and evals integration
@@ -167,21 +192,31 @@ row. No schema change, no compatibility layer.
   - org deletion waits for in-flight tool commits in both modes, then revokes;
   - a skill-change decision (`OrgLock` → agents → conversation) racing a shared tool commit of
     that conversation: no 40P01.
-- **Contention benchmark** (not CI-gated, numbers in the implementation PR): one org, N trees
-  (1, 4, 16), each run making 50 tool calls whose commit holds its transaction ~20 ms. Target:
-  tool-commit throughput at N = 16 at least 10× N = 1 (pool size permitting; today ≈ 1×), and an
-  `OrgLock` admin write's p99 wait under load below 2 tool-commit durations (today it queues
-  behind all of them).
+  - the CI gate for contention: during the two-tree case, no shared tool commit ever waits on the
+    org row (`pg_blocking_pids` of each shared commit never names an org-row holder).
+- **Contention benchmark** (a measurement, not a CI gate; numbers in the implementation PR): one
+  org, N trees (1, 4, 16), each run making 50 tool calls whose commit holds its transaction ~20 ms.
+  Target per pool size: tool-commit throughput at N trees at least 0.6 × min(N, pool − reserve) ×
+  the N = 1 throughput (`reserve` = the connections the replica keeps for non-run work; today ≈ 1×
+  at any N), and an `OrgLock` admin write's p99 wait under load below 2 tool-commit durations.
 
-## Open questions
+## Decisions (maintainer, 2026-12-05)
 
-1. **Mode name.** `org` (what it takes) versus keeping `exclusive`. Recommended: `org`.
-2. **Tree table list.** Derived from `conversation_id` columns, or a hand-kept list beside the
-   guard? Recommended: hand-kept with a test asserting it is a subset of tables with
-   `conversation_id`.
-3. **Terminal write.** Kept `org` here (once per run). Moving it to shared needs the scheduled task
-   and queue rows reclassified as tree-level; worth a follow-up only if the benchmark shows it.
-4. **Benchmark target.** Is 10× at 16 trees the right bar, or should it be stated per pool size?
+1. **Mode name:** `org`.
+2. **Tree table list:** hand-kept beside the guard, with the two-way test (every listed table has
+   its tree key; every table with `conversation_id` is listed or excluded with a reason).
+3. **Terminal write:** stays `org`.
+4. **Benchmark:** stated per pool size, ≥ 0.6 × min(N, pool − reserve); CI gates only on "shared
+   commits never wait on the org row"; the throughput bar is a measurement.
+
+## Follow-ups
+
+- **Agent dispatch under shared admission.** Dispatch is `org` here only because it locks the
+  agent `FOR SHARE` after the root. A read-only prelude taking the agent row `FOR SHARE` before
+  the root, like the authority read prelude, would let dispatch run shared. Agent rows have no
+  level in §4 yet (offboarding takes them after the membership): the follow-up places them after level 4
+  (their position against the device row included) and specifies the prelude, once the benchmark shows dispatch on the org row
+  matters.
 
 ## AGENTS.md rules touched
 
