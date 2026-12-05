@@ -29,7 +29,6 @@ import {
 } from "../../src/db/extension-login-provisioner.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { ExtensionApprovals } from "../../src/extensions/approvals.js";
 import {
   EXTENSION_DB_RECONCILE_QUEUE,
   extensionDbReconcileJobId,
@@ -39,7 +38,6 @@ import { ExtensionDbLoginSweep } from "../../src/extensions/db-login-reconcile.p
 import { EXTENSION_DATA_PURGE_AUDIT, ExtensionDbLogins } from "../../src/extensions/db-logins.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
-import { buildPermissionSet } from "../../src/extensions/permission-set.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { handoffTable } from "../../src/infra/database/extension-handoff.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
@@ -234,17 +232,11 @@ it("owes no reconcile when the writer's transaction rolls back (intent first)", 
   expect(await owed("dbr-rollback")).toEqual([]);
 });
 
-it("desires the login active with an approval, in the approval's transaction", async () => {
+it("desires the login active with a grant, in the grant's transaction", async () => {
   const name = "dbr-approved";
-  await asPlatform("test approval", () =>
-    k.app
-      .get(ExtensionApprovals)
-      .approve(
-        name,
-        "1.0.0",
-        buildPermissionSet({ provides: [], config: { deployment: [] }, tables: [] }),
-        { source: "cli" },
-      ),
+  // what every grant path (a review, the bootstrap approval, autoApprove) runs after recording it
+  await asPlatform("test grant", () =>
+    k.app.get(TransactionHost).run(() => k.app.get(ExtensionDbLogins).desireOnGrant(name)),
   );
   expect(await row(name)).toMatchObject({ desired: "active", state: "pending", generation: 1 });
   expect((await owed(name)).map((o) => o.job_id)).toEqual([extensionDbReconcileJobId(name, 1)]);

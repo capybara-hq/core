@@ -26,6 +26,10 @@ import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { EmbedTokens } from "../../src/ui/embed-token.js";
 import dependentFixture from "../fixtures/plugins/dep-requirer/index.js";
+import {
+  declaredFixtureFacts,
+  grantDeclaredRevision,
+} from "../helpers/approve-configured-fixture.js";
 import { testHost } from "../helpers/extensions.js";
 
 // closefail 插件的 ctx.close() 失败（先真正关闭，避免泄漏连接），验证宿主记 warn
@@ -133,6 +137,8 @@ describe("ExtensionHost", () => {
       name: dependentFixture.name,
       version: dependentFixture.version,
       sha256: "a".repeat(64),
+      sha512: null,
+      catalogItemId: null,
       source: "file",
       required: false,
       migratedSha: null,
@@ -470,10 +476,13 @@ describe("createExtensionContext rules", () => {
 
 describe("ExtensionHost.migrateOnly", () => {
   it("只跑迁移、不调用 setup；返回每个有迁移的插件", async () => {
+    // migrated only once their revisions are granted
+    for (const name of ["fixture", "throws"]) {
+      await grantDeclaredRevision(deps.db, await declaredFixtureFacts(fx(name)));
+    }
     const r = await ExtensionHost.migrateOnly([fx("fixture"), fx("throws")], {
       [KERNEL_FIXTURE_TRUST]: true,
       dbUrl: deps.dbUrl,
-      autoApprove: true,
     });
     expect(r.map((x) => x.plugin)).toEqual(["fixture"]);
     expect(r[0]?.schema).toBe("plugin_fixture");
@@ -484,7 +493,6 @@ describe("ExtensionHost.migrateOnly", () => {
       ExtensionHost.migrateOnly([fx("fixture2"), fx("secretunion")], {
         [KERNEL_FIXTURE_TRUST]: true,
         dbUrl: deps.dbUrl,
-        autoApprove: true,
       }),
     ).rejects.toThrow(
       /plugin secretunion: config\.deployment: secret\(\) at "auth<union#1>\.token"/,
@@ -496,7 +504,6 @@ describe("ExtensionHost.migrateOnly", () => {
       ExtensionHost.migrateOnly([fx("fixture"), fx("fixture")], {
         [KERNEL_FIXTURE_TRUST]: true,
         dbUrl: deps.dbUrl,
-        autoApprove: true,
       }),
     ).rejects.toThrow(/more than once/);
   });

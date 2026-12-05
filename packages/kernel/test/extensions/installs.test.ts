@@ -24,7 +24,7 @@ import { createDb } from "../../src/db/pool.js";
 import { blobKey, ExtensionBlobIntegrityError } from "../../src/extensions/blobs.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
-import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
+import { readExtensionPackage } from "../../src/extensions/package.js";
 import { ReplicaStatusStore } from "../../src/extensions/sources.js";
 import { EXTENSION_EFFECT_HANDOFF } from "../../src/infra/database/extension-handoff.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -32,9 +32,10 @@ import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
+import { grantInstalledRevision } from "../helpers/approve-configured-fixture.js";
 import { truncateTables } from "../helpers/db.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
-import { approvalsFor, blobsFor } from "../helpers/extensions.js";
+import { blobsFor } from "../helpers/extensions.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { bootstrapFixture, legacyTgz, packFake, pluginTgz } from "../helpers/plugin-packages.js";
@@ -469,12 +470,8 @@ describe("启动时加载安装记录", () => {
         desired_state: "enabled",
       })
       .execute();
-    return void (await approvalsFor(db).approve(
-      "fake-tools-ui",
-      "0.1.0",
-      permissionSetOfPackage(pkg),
-      { source: "cli" },
-    ));
+    // the revision's own grant, as a reviewed approval records it
+    await grantInstalledRevision(db, toolsUi);
   }
 
   it("写一条启用的安装记录后启动：fake-tools-ui 从 extensionHost.dir 加载，迁移已执行，组织启用后工具可用", async () => {
@@ -567,8 +564,8 @@ describe("启动时加载安装记录", () => {
     await stopAll();
   });
 
-  it("没有批准快照：不加载，副本状态 pending / approval；包取不到：failed / sync_failed", async () => {
-    await db.deleteFrom("extension_permission_snapshots").execute();
+  it("没有 grant：不加载，副本状态 pending / approval；包取不到：failed / sync_failed", async () => {
+    await sql`TRUNCATE capybara.extension_revision_grants CASCADE`.execute(db);
     const ghost = await pluginTgz({ manifest: { name: "ghost-pkg" }, extension: {} });
     const pkg = await readExtensionPackage(ghost, {
       maxBytes: MAX_BYTES,

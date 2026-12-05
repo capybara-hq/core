@@ -15,7 +15,7 @@ import { createKeyring } from "../../src/ctx/secrets.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
-import { planApprovals } from "../../src/extensions/approvals.js";
+import { type AdmissionGrant, planAdmission, SERVING } from "../../src/extensions/approvals.js";
 import type { ExtensionHost } from "../../src/extensions/host.js";
 import { computePermissionSet, type PermissionSet } from "../../src/extensions/permission-set.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
@@ -114,20 +114,14 @@ describe("没有对象存储提供方", () => {
       permissions: { storage: true },
       setup() {},
     });
-    const sets = new Map([
-      ["s3", await computePermissionSet(store, "/")],
-      ["uu", await computePermissionSet(user, "/")],
-    ]);
-    // u 已批准、提供方 s3 待批准（没有快照）
-    const snap = {
-      plugin: "uu",
-      version: "0.1.0",
-      permissions: sets.get("uu") as PermissionSet,
-      approvedBy: null,
-      approvedAt: new Date(),
-      source: "cli" as const,
-    };
-    const d = planApprovals([store, user], sets, new Map([["uu", snap]]));
+    // uu's own grant serves it; the provider s3 has none
+    const d = planAdmission(
+      [store, user],
+      new Map<string, AdmissionGrant>([
+        ["s3", { status: "missing_grant", wouldServe: false }],
+        ["uu", SERVING],
+      ]),
+    );
     expect(d.find((x) => x.plugin === "uu")).toMatchObject({
       action: "pending",
       pending: {
