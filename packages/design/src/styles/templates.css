@@ -119,7 +119,8 @@
  * FormSection (spec §5.3): the head (the h2 title over a prose-small muted description) above the
  * field card (panel, radius md, space.4 padding, space.3 between fields); sections are separated
  * by spacing (the frame's space.6). Columns by count (spec §5.3): a template holding three or
- * more sibling sections (never a SettingsPage, whose sub-nav is the title column) puts each head
+ * more sibling sections (never a SettingsPage, whose sub-nav is the title column, nor a
+ * DetailPage, an object's page whose sections always stack) puts each head
  * in a 240 column beside its card, while the label column fits (the body leaves content-min for
  * the fields, §4.3 "side columns fit", and always below 841); one or two sections stay stacked.
  */
@@ -129,7 +130,7 @@
   gap: var(--cb-space-3);
 }
 @container cb-body (min-width: 792px) {
-  .cb-template:not([data-template="SettingsPage"]):has(
+  .cb-template:not([data-template="SettingsPage"], [data-template="DetailPage"]):has(
       .cb-form-section ~ .cb-form-section ~ .cb-form-section
     )
     .cb-form-section:not([data-layout="stacked"]) {
@@ -137,7 +138,7 @@
     gap: var(--cb-space-7);
   }
   /* After columned sections the danger zone sits in their field column, not under their titles. */
-  .cb-template:not([data-template="SettingsPage"]):has(
+  .cb-template:not([data-template="SettingsPage"], [data-template="DetailPage"]):has(
       .cb-form-section ~ .cb-form-section ~ .cb-form-section
     )
     .cb-form-section:not([data-layout="stacked"])
@@ -146,14 +147,14 @@
   }
 }
 @media (max-width: 840px) {
-  .cb-template:not([data-template="SettingsPage"]):has(
+  .cb-template:not([data-template="SettingsPage"], [data-template="DetailPage"]):has(
       .cb-form-section ~ .cb-form-section ~ .cb-form-section
     )
     .cb-form-section:not([data-layout="stacked"]) {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--cb-space-3);
   }
-  .cb-template:not([data-template="SettingsPage"]):has(
+  .cb-template:not([data-template="SettingsPage"], [data-template="DetailPage"]):has(
       .cb-form-section ~ .cb-form-section ~ .cb-form-section
     )
     .cb-form-section:not([data-layout="stacked"])

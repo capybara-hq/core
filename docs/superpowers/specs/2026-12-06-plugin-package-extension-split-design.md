@@ -322,6 +322,10 @@ Decision log:
 
 - 2026-12-06: design merged (core#1532, d8dc06893); decisions 1–7 as above. The full-width tab row
   inside section-nav layouts is a separate generic fix (core#1533), outside this design.
+- 2026-12-06 (maintainer, after the plan core#1535): decision 7 is about the models pages' content
+  and entries, not the template's layout rule. A models detail page (`/admin/models/<plugin>`,
+  `/settings/models/<plugin>`) that restacks under "every DetailPage stacks its sections" is fine;
+  its baselines are re-rendered.
 
 ## Rollout
 

@@ -501,7 +501,7 @@ export interface AdminExtensionView {
     source: "cli" | "auto" | "web" | "bootstrap";
   } | null;
   /**
-   * The extension points the manifest provides, in declared order (the Extension tab draws one
+   * The extension points the manifest provides, in declared order (the extension page draws one
    * section per point in this order); empty when the package cannot be read.
    */
   provides: string[];

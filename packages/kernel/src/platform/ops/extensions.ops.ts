@@ -90,7 +90,7 @@ export function copyPersonFields(
   );
 }
 
-/** An extension's state in the org, as the Plugins surface's Extension tab shows it. */
+/** An extension's state in the org, as the org's extension page shows it. */
 function stateOf(v: OrgExtensionView): "on" | "off" | "needs_config" | "unavailable" {
   if (!v.available) return "unavailable";
   if (v.needsConfig) return "needs_config";

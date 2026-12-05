@@ -99,6 +99,12 @@ export interface RenderedSetupGuide {
   template: string | null;
   /** The connector templates a `connector-template` guide covers; empty for other places. */
   templates: string[];
+  /**
+   * The extension point an `extension-deployment` guide belongs to (`identity-source@1`, from the
+   * manifest's `capability`): the extension page draws it in that capability's section. Null for
+   * other places and for a guide that names none (it stays in the page's setup guides section).
+   */
+  capability: string | null;
   /** The document rendered (zh falls back to en). */
   locale: "en" | "zh";
   title: string;
@@ -128,7 +134,9 @@ export interface GuideQuery extends GuideTargetQuery {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GUIDE_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const GUIDE_KEYS = new Set(["id", "place", "templates"]);
+const GUIDE_KEYS = new Set(["id", "place", "templates", "capability"]);
+/** An extension point id, as the SDK's `setupGuides[].capability` takes it. */
+const POINT_ID_RE = /^[a-z][a-z0-9-]*@\d+$/;
 const itemNotFound = () => new ApiError("catalog.item_not_found", "Catalog item not found");
 const guideNotFound = () =>
   new ApiError("catalog.guide_not_found", "The plugin has no such setup guide");
@@ -177,7 +185,9 @@ function isV2Guide(g: unknown): g is PluginSetupGuide {
     (SETUP_GUIDE_PLACES as readonly unknown[]).includes(o.place) &&
     (o.templates === undefined ||
       (Array.isArray(o.templates) &&
-        o.templates.every((t) => typeof t === "string" && GUIDE_ID_RE.test(t))))
+        o.templates.every((t) => typeof t === "string" && GUIDE_ID_RE.test(t)))) &&
+    (o.capability === undefined ||
+      (typeof o.capability === "string" && POINT_ID_RE.test(o.capability)))
   );
 }
 
@@ -715,7 +725,7 @@ export class PluginGuides {
 
   /**
    * The `extension-deployment` guides of an extension, rendered for the platform (the super
-   * admin's Extension tab, `GET /admin/extensions/:name/guides`): the guides of that place in the
+   * admin's extension page, `GET /admin/extensions/:name/guides`): the guides of that place in the
    * latest version of the catalog item of the same name, admin audience, no org and no target.
    * None when the extension has no catalog item; a guide that cannot be rendered is left out and
    * logged.
@@ -834,6 +844,7 @@ export class PluginGuides {
       place: guide.place,
       template: resolution.template,
       templates: guide.templates ?? [],
+      capability: guide.place === "extension-deployment" ? (guide.capability ?? null) : null,
       locale: docs.locale,
       title: doc.title,
       modes: doc.modes,

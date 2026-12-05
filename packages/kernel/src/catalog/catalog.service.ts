@@ -875,9 +875,9 @@ export class CatalogService {
    * them), its themes are soft-deleted (nothing refers to their rows), organizations no longer see
    * it; the same name can later be imported again as a new item. Deleted / missing -> `catalog.item_not_found`. A platform plugin whose extension is
    * still enabled on the deployment -> 409 `catalog.extension_enabled` (details
-   * `[{ extension, displayName }]`): turn it off on the plugin's Extension tab first, as an uninstall
+   * `[{ extension, displayName }]`): turn it off on the extension's page first, as an uninstall
    * requires. A disabled extension keeps its install record (the super admin uninstalls it on the
-   * Extension tab); an org-owned item's extension is taken out by `OwnedPluginCleanup`, the job
+   * extension's page); an org-owned item's extension is taken out by `OwnedPluginCleanup`, the job
    * the removal owes ({@link removeIn}).
    */
   async remove(actor: string, itemId: string, opts: ActorOpts = {}): Promise<void> {
@@ -962,7 +962,7 @@ export class CatalogService {
     if (item.package_name !== null && install.package_name !== item.package_name) return;
     throw new ApiError(
       "catalog.extension_enabled",
-      `The extension "${item.name}" of this plugin is enabled on the deployment; turn it off on the plugin's Extension tab first, then delete the plugin`,
+      `The extension "${item.name}" of this plugin is enabled on the deployment; turn it off on the extension's page first, then delete the plugin`,
       [{ extension: item.name, displayName: item.display_name ?? null }],
     );
   }

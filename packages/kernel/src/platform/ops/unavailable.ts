@@ -34,7 +34,7 @@ const memberNext = (name: string) =>
 
 /** The next step for an unavailable plugin or extension, keyed by role. */
 export function unavailableNext(reason: PluginUnavailableReason, name: string): OperationErrorNext {
-  const adminPath = `Open the Extension tab of ${name} in the admin console's Plugins (/admin/plugins/extensions/${encodeURIComponent(name)} opens it)`;
+  const adminPath = `Open the extension page of ${name} in the admin console's Plugins (/admin/plugins/extensions/${encodeURIComponent(name)} opens it)`;
   switch (reason) {
     case "loading":
     case "pending_migration":

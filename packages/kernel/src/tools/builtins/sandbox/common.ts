@@ -232,10 +232,10 @@ export const ENV_FILES_LOST_TEXT =
  * did not reach the provider, so the call did nothing in the sandbox.
  */
 export const SANDBOX_UNREACHABLE_TEXT =
-  "The sandbox provider can't be reached (the connection failed), so this call did nothing in the sandbox; retrying won't help until a super admin checks the sandbox extension's configuration (Admin console → Plugins → its Extension tab). Continue without the sandbox, or ask the person to have a super admin check it.";
+  "The sandbox provider can't be reached (the connection failed), so this call did nothing in the sandbox; retrying won't help until a super admin checks the sandbox extension's configuration (Admin console → Plugins → its extension page). Continue without the sandbox, or ask the person to have a super admin check it.";
 /** A provider connection that broke during the call: the provider may have acted before it broke. */
 export const SANDBOX_CONNECTION_DROPPED_TEXT =
-  "The connection to the sandbox provider broke during this call, so it may or may not have taken effect; check the sandbox state before retrying. If it fails again, continue without the sandbox and ask the person to have a super admin check the sandbox extension's configuration (Admin console → Plugins → its Extension tab).";
+  "The connection to the sandbox provider broke during this call, so it may or may not have taken effect; check the sandbox state before retrying. If it fails again, continue without the sandbox and ask the person to have a super admin check the sandbox extension's configuration (Admin console → Plugins → its extension page).";
 /** A dial-in device whose machine is not connected (`device.offline`, the SDK's offline error). */
 export const DEVICE_OFFLINE_TEXT =
   "The machine serving this device is offline. Ask the person to connect it again, or to start a new conversation on another device.";
@@ -253,7 +253,7 @@ export const SANDBOX_OPEN_NETWORK_REFUSED_TEXT =
   "The cloud sandbox provider refused to give this device the open public network, so nothing ran in the sandbox and retrying won't help. Ask the person to switch this device to sandbox mode and have an org admin switch the organization's cloud network to an allowlist, or have a super admin use a sandbox provider that offers the open network. Continue without the sandbox meanwhile.";
 /** A cloud provider failed to create the device's sandbox otherwise (`sandbox.create_failed`). */
 export const SANDBOX_CREATE_FAILED_TEXT =
-  "The cloud sandbox provider could not create this device's sandbox, so nothing ran in it. Retry once; if it fails again, continue without the sandbox and ask the person to have a super admin check the sandbox extension's settings (Admin console → Plugins → its Extension tab).";
+  "The cloud sandbox provider could not create this device's sandbox, so nothing ran in it. Retry once; if it fails again, continue without the sandbox and ask the person to have a super admin check the sandbox extension's settings (Admin console → Plugins → its extension page).";
 const LOCK_LOST_TEXT =
   "The sandbox operation was interrupted because the sandbox lock was lost; check the sandbox state and retry.";
 

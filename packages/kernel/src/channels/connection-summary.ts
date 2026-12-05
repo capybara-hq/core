@@ -27,7 +27,7 @@ export interface ChannelConnectionSummary {
 
 /**
  * The deployment-wide channel connection summary of an extension (multi-capability extension pages
- * spec §3): the platform Extension tab's channel section says how many connections exist, in how many
+ * spec §3): the platform extension page's channel section says how many connections exist, in how many
  * orgs, and which fail. Read only; never a connection's config.
  */
 @Injectable()

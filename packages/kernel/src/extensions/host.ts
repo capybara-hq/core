@@ -2703,7 +2703,7 @@ export class ExtensionHost {
         if (this.configReported.get(name) !== report) {
           this.configReported.set(name, report);
           const next =
-            "set it on its Extension tab in Admin → Plugins or in the startup config; it loads without a restart";
+            "set it on its extension page in Admin → Plugins or in the startup config; it loads without a restart";
           this.log[level](
             unconfigured
               ? `optional preinstalled extension is waiting for deployment config (${next})`

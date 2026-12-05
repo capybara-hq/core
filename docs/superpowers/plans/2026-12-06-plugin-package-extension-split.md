@@ -64,8 +64,8 @@ view (decision 7); deleted in Task F2.
 4. **The skeleton for a made-up extension** (`acme-thing`, `provides: ["thing@1"]`, two unhinted
    fields, one guide naming `thing@1`) draws 运行状态 · Thing (fields + guide) · 扩展详情 on both levels;
    no section title or branch keys on the name. Test in W1.
-5. **Decision 7:** after Wave D, the models detail pages render as before or the change is
-   reported to the maintainer before Wave D merges.
+5. **Decision 7** covers the models pages' content and entries only: a models detail page that
+   restacks after Wave D is expected (maintainer, 2026-12-06); its baselines are re-rendered.
 
 ---
 
@@ -109,8 +109,8 @@ view (decision 7); deleted in Task F2.
 - [ ] Red test, then the rule; `pnpm exec vitest run packages/design/test/section-layout.test.tsx apps/web/test/device-page.test.tsx`.
 - [ ] Render every DetailPage route with three or more sections and list the moved ones in the PR
   (expected: the extension pages, the device page's 概览, plugin pages under `/p/**` that use a
-  DetailPage). **If `/admin/models/<plugin>` or `/settings/models/<plugin>` moves, stop and
-  report to the maintainer before merging (decision 7).**
+  DetailPage, `/admin/models/<plugin>` and `/settings/models/<plugin>` if they hold three or more
+  sections; restacking them is accepted, maintainer 2026-12-06).
 - [ ] Changeset; PR "feat(design): a detail page stacks its sections at every count"; the
   `visual-update` workflow renders the moved baselines (list below).
 
@@ -264,7 +264,7 @@ Rendered by the `visual-update` workflow only (never locally). Expected:
 | D | `responsive-platform-plugin-extension`, `responsive-platform-deployment-extension`, `responsive-platform-slack-extension`, `responsive-org-plugin-extension`, `responsive-org-deployment-extension`, `responsive-org-slack-extension` (1440, maybe 768; dark and light); any other DetailPage route the D1 render finds |
 | P | the platform extension routes again (head, ⋯ menu, no 升级, 运行方式 row), new `responsive-platform-extension`, `responsive-platform-plugin`, `responsive-platform-plugin-permissions`; `responsive-platform-plugin-extension` is removed |
 | O | `responsive-org-plugin` (tabs, 概览 sections), new `responsive-org-extension`, `responsive-member-plugin`, `responsive-member-extension`; `responsive-org-plugin-extension` is removed |
-| — | `templates-detail` (no `FormSection`s: no move), the 模型 pages (decision 7: must not move), `plugin-full-access-disclosure`, `admin-permission-inventory` (links only: no move) |
+| — | `templates-detail` (no `FormSection`s: no move), the 模型 detail pages (re-rendered if the D rule restacks them; their content must not change), `plugin-full-access-disclosure`, `admin-permission-inventory` (links only: no move) |
 
 ## Test plan summary
 

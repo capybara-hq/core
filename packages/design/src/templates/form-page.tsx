@@ -107,7 +107,7 @@ export type FormSectionLayout = "stacked";
  * count", {@link SECTION_COLUMNS_MIN}): with one or two sections in the page (or the tab's panel)
  * the head stands above the card across the full width; with three or more, and room for the
  * label column, the head is a 240 column beside the card. A SettingsPage's sections are always
- * stacked (its sub-nav is the title column). Sections are separated by spacing. The card
+ * stacked (its sub-nav is the title column), and so are a DetailPage's (an object's page). Sections are separated by spacing. The card
  * is the one box (spec §1): what it holds groups with headings and hairlines (`Subsection`,
  * `ItemList`), and boxed pieces inside draw their unboxed form (a DataTable unframed, a Repeater
  * divided, a CodeBlock borderless).
