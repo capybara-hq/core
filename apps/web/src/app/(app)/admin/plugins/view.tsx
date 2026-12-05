@@ -24,6 +24,7 @@ import {
   usePluginsHead,
   useScopeLabel,
 } from "../../../../components/PluginsHead";
+import { KeptDataExtensions } from "../../../../components/plugins/ExtensionDbLogin";
 import {
   PluginStatusText,
   usePlatformPluginStatus,
@@ -145,8 +146,8 @@ function AdminPlugins({
   const mq = marketplacesQuery();
   const marketplaces = useQuery({ ...mq, retryOnMount: retryOnMountOf(mq.queryKey) }).data?.items;
   const xq = adminExtensionsQuery();
-  const extensions = useQuery({ ...xq, retryOnMount: retryOnMountOf(xq.queryKey) }).data
-    ?.extensions;
+  const extensionsRead = useQuery({ ...xq, retryOnMount: retryOnMountOf(xq.queryKey) }).data;
+  const extensions = extensionsRead?.extensions;
   const sourceLabel = useSourceLabel(marketplaces ?? []);
   const scopeLabel = useScopeLabel();
   const componentsLabel = useComponentsLabel();
@@ -224,6 +225,12 @@ function AdminPlugins({
     capability,
     (e) => e.permissions,
   ).filter((e) => matchesSearch(needle, extensionLabel(e, lang), e.name));
+  // Uninstalled extensions whose data is kept (split database mode); they run nothing, so a
+  // capability filter leaves them out
+  const kept =
+    capability === "all"
+      ? (extensionsRead?.dataKept ?? []).filter((e) => matchesSearch(needle, e.name))
+      : [];
   // both tables load whole and page on the client; the filters send them back to page 1
   const resetKey = `${capability}|${needle}`;
   const paged = useClientPaging(rows, { resetKey });
@@ -396,6 +403,7 @@ function AdminPlugins({
         {deployment.length > 0 && (
           <DeploymentExtensions extensions={deployment} resetKey={resetKey} />
         )}
+        {kept.length > 0 && <KeptDataExtensions rows={kept} resetKey={resetKey} />}
       </Stack>
     </ListPage>
   );

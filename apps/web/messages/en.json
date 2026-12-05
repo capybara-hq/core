@@ -328,7 +328,7 @@
       "db_login_not_ready": "The extension's database login is not ready yet.",
       "db_login_unavailable": "Database logins are managed only in split database mode.",
       "db_login_not_found": "This extension has no database login yet.",
-      "purge_blocked": "Uninstall the extension and remove it from the catalog before deleting its data.",
+      "purge_blocked": "This extension's data can't be deleted yet: it is declared in the startup configuration, required by the deployment, still installed, or a catalog plugin still ships it.",
       "single_provider_enabled": "Only one extension may provide this; disable the enabled one first, then enable this one.",
       "single_provider_required": "A plugin this deployment requires provides this; it can't be replaced.",
       "package_invalid": "The extension package is invalid:",
@@ -338,7 +338,8 @@
       "field_not_overridable": "This field cannot be set by an organization.",
       "no_org_override": "This organization follows the platform configuration and has none of its own.",
       "tool_not_found": "This extension has no such tool",
-      "needs_config": "This extension needs to be configured in this organization first"
+      "needs_config": "This extension needs to be configured in this organization first",
+      "purge_incomplete": "The extension was turned off, but its uninstall and data deletion did not finish. Run Uninstall and delete data again to resume."
     },
     "bootstrap": {
       "extra_conflict": "A plugin in the deployment's extra bootstrap manifest has the same name as a built-in one.",
@@ -5437,7 +5438,8 @@
           "manifest_mismatch": "The extension module does not match its reviewed declaration",
           "setup_failed": "Extension setup failed",
           "migration_failed": "Extension migration failed",
-          "grant_unavailable": "The revision's grant could not be read; retried at the next convergence"
+          "grant_unavailable": "The revision's grant could not be read; retried at the next convergence",
+          "db_login": "Database login not ready"
         },
         "converging": "The replicas are switching to the new state; the page refreshes by itself",
         "refresh": "Refresh",
@@ -5606,6 +5608,87 @@
           "replicas": "Running replicas",
           "replicasValue": "{ok} / {n}",
           "replicasDiverged": "{ok} / {n} (out of step)"
+        }
+      },
+      "dbLogin": {
+        "notReady": "Database login not ready",
+        "cause": "Cause: {cause}",
+        "retry": "Retry",
+        "retried": "Retry submitted; the database login is being set up again.",
+        "fact": "Database login",
+        "state": {
+          "none": "Not created yet",
+          "ready": "Ready",
+          "pending": "Being set up",
+          "disabled": "Disabled",
+          "failed": "Failed",
+          "purging": "Deleting data"
+        },
+        "causes": {
+          "none": "No database login exists yet; it is created once the extension's permissions are approved.",
+          "pending": "The platform is still setting up the extension's database login.",
+          "disabled": "The extension's database login is disabled.",
+          "purging": "The extension's data is being deleted.",
+          "isolated_auth": "The isolated runtime could not sign in with the extension's database login.",
+          "purge_settling": "Waiting for the extension's queued work to finish before its data is deleted.",
+          "purge_unconfirmed": "The data deletion is not confirmed: the extension is installed or in the catalog again, or the confirmation is missing.",
+          "role_marker": "A database role with this login's name belongs to another database or extension.",
+          "role_unadopted": "The database role exists, but the platform cannot manage it.",
+          "role_attributes": "The database role has attributes or memberships the platform cannot correct.",
+          "connect_grant": "The platform could not give the login access to the database.",
+          "connect_foreign": "Another database role gave this login access to the database; revoke that grant.",
+          "schema_lock_busy": "The extension's schema is locked by another session.",
+          "relay_login": "The platform's relay login is missing or misconfigured.",
+          "schema_owner": "The extension's schema belongs to another database role.",
+          "handoff": "Another object is in the way of the extension's handoff table.",
+          "password": "Setting the login's password failed.",
+          "owned_outside_schema": "The login owns database objects outside its schema.",
+          "sessions_remaining": "Sessions of the login are still open.",
+          "role_dependencies": "The login cannot be removed: another role granted it privileges.",
+          "reconcile_exhausted": "Setting up the login failed repeatedly."
+        },
+        "deleteData": {
+          "action": "Uninstall and delete data",
+          "title": "Uninstall “{name}” and delete its data",
+          "titleKept": "Delete the data of “{name}”",
+          "hint": "The extension is turned off and uninstalled, and its database data (its schema and its database login) is deleted.",
+          "hintKept": "The extension's database data (its schema and its database login) is deleted.",
+          "irreversible": "This cannot be undone.",
+          "confirm": "Uninstall and delete data",
+          "confirmKept": "Delete data",
+          "done": "Deleting the data of “{name}”.",
+          "blocked": {
+            "declared": "It is declared in the startup configuration: remove it there first.",
+            "required": "The deployment requires it, so it cannot be uninstalled.",
+            "plugin": "The plugin {plugin} ({owner}) still ships it: delete that plugin first.",
+            "builtin": "It is a built-in plugin and cannot be deleted, so neither can this extension's data.",
+            "openPlugin": "Open the plugin to delete it",
+            "offFirst": "The extension is on, and a plugin can only be deleted while its extension is off: turn it off on its Extension tab first."
+          },
+          "disableHint": "It is turned off first: every replica unloads it, extensions that require it unload too, and in-flight tool calls get up to {seconds} seconds to finish.",
+          "checking": "Checking what has to go first…",
+          "blockedTitle": "Its data can be deleted once these are gone:",
+          "owner": {
+            "platform": "platform"
+          }
+        },
+        "kept": {
+          "description": "Uninstalled; its data is kept",
+          "title": "Kept data",
+          "sectionDescription": "The extension is uninstalled. Its database data and login are kept, so reinstalling it picks them up again.",
+          "state": {
+            "kept": "Data kept",
+            "purging": "Deleting data"
+          },
+          "keptHint": "Reinstalling the extension picks up its data. Delete the data to remove it for good.",
+          "purgingHint": "The platform deletes the data in the background.",
+          "action": "Delete data",
+          "listTitle": "Uninstalled extensions with kept data",
+          "listDescription": "Their database data is kept until you delete it.",
+          "columns": {
+            "name": "Extension",
+            "state": "State"
+          }
         }
       }
     }

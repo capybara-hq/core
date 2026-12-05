@@ -6,6 +6,11 @@ import { useEffect } from "react";
 import { ErrorFrame } from "../../../../../../components/ErrorFrame";
 import { useLeaveGuard } from "../../../../../../components/LeaveGuard";
 import { NoAccess } from "../../../../../../components/NoAccess";
+import {
+  DELETE_DATA_PARAM,
+  KeptDataStatus,
+} from "../../../../../../components/plugins/ExtensionDbLogin";
+import { ExtensionConfigSection } from "../../../../../../components/plugins/ExtensionTab";
 import { PlatformExtensionTab } from "../../../../../../components/plugins/PlatformExtensionTab";
 import { usePagePath, usePathWord } from "../../../../../../components/shell/path";
 import { useRouter, useSearchParams } from "../../../../../../i18n/navigation";
@@ -32,8 +37,8 @@ const LOADING = {
  * package, install or plugin switch of its own; a built-in, required or config-declared
  * extension's switch is disabled and says why. An extension that has a canonical plugin goes on to
  * that plugin's Extension tab, its query and hash kept (old links to the retired extension page land
- * right). From the
- * deployment's extensions in the query cache.
+ * right). An uninstalled extension whose data is kept (split database mode) shows its login state
+ * and "delete data" instead. From the deployment's extensions in the query cache.
  */
 export default function AdminDeploymentExtensionView({ name }: { name: string }) {
   const gate = useAdmin();
@@ -46,6 +51,7 @@ function DeploymentExtension({ name, orgId }: { name: string; orgId: string | nu
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
   const t = useTranslations("catalog.admin.deployment");
+  const tk = useTranslations("admin.extensions.dbLogin.kept");
   const locale = useLocale();
   const router = useRouter();
   const read = usePageQuery(adminExtensionsQuery());
@@ -55,7 +61,8 @@ function DeploymentExtension({ name, orgId }: { name: string; orgId: string | nu
   const forward =
     ext !== undefined && (ext.canonicalItemId ?? null) !== null ? adminExtensionHref(ext) : null;
   // the incoming query and hash go along (the tab param is the Extension tab's own)
-  const search = useSearchParams().toString();
+  const params = useSearchParams();
+  const search = params.toString();
   useEffect(() => {
     if (forward === null) return;
     const url = new URL(forward, window.location.origin);
@@ -74,7 +81,33 @@ function DeploymentExtension({ name, orgId }: { name: string; orgId: string | nu
       />
     );
   }
-  if (ext === undefined) return <NotFound />;
+  if (ext === undefined) {
+    // uninstalled, its data kept (split database mode): the login state and "delete data"
+    const kept = read.data.dataKept?.find((e) => e.name === name);
+    if (kept === undefined) return <NotFound />;
+    return (
+      <DetailPage
+        header={{
+          path: [...path, { label: name }],
+          avatar: <ObjectMark size={40} text={name} />,
+          title: name,
+          description: tk("description"),
+        }}
+      >
+        <ExtensionConfigSection
+          id="extension-data"
+          title={tk("title")}
+          description={tk("sectionDescription")}
+        >
+          <KeptDataStatus
+            kept={kept}
+            orgId={orgId}
+            initialConfirm={params.get(DELETE_DATA_PARAM) === "1"}
+          />
+        </ExtensionConfigSection>
+      </DetailPage>
+    );
+  }
   const label = extensionLabel(ext, labelLocale(locale));
   return (
     <DetailPage
