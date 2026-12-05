@@ -1085,7 +1085,7 @@ export const KernelConfigSchema = z.strictObject({
         .meta(
           meta({
             description:
-              "Approve extension permissions automatically at startup (development and trials only), including declared full access: each grant is audited with source auto and the start logs a banner naming the approved revisions and realms. Refused (the configuration does not load) in the official images and with NODE_ENV=production. When false, an extension that is new or whose upgrade asks for more permissions is not loaded until an admin approves it (`capybara extensions approve <name>`, `capybara bootstrap approve`)",
+              "Approve extension permissions automatically at startup (development and trials only), including declared full access: each grant is audited with source auto and the start logs a banner naming the approved revisions and realms. It also records an automatic (auto) grant for each enabled install's revision that has none, so a person's review opened meanwhile can become stale (review it again). Refused (the configuration does not load) in the official images and with NODE_ENV=production, and the grant store refuses auto grants there too. When false, an extension that is new or whose upgrade asks for more permissions is not loaded until an admin approves it (`capybara extensions approve <name>`, `capybara bootstrap approve`)",
           }),
         ),
     })

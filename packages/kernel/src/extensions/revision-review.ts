@@ -1,13 +1,13 @@
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import semver from "semver";
 import type { PublisherEvidence } from "../catalog/provenance.js";
-import { autoApproveRefusal, isOfficialImage } from "../config/auto-approve.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import {
   type ExecutionInput,
@@ -448,7 +448,7 @@ export class RevisionReviews {
   }): Promise<RevisionGrantOutcome> {
     const cfg = this.config.get();
     const refused = cfg.extensionPermissions.autoApprove
-      ? autoApproveRefusal({ nodeEnv: process.env.NODE_ENV, officialImage: isOfficialImage() })
+      ? autoGrantRefusal()
       : "extensionPermissions.autoApprove is off";
     if (refused !== undefined) return { status: "skipped", reason: refused };
     const own = await this.grants.get(input.revision);
@@ -468,8 +468,9 @@ export class RevisionReviews {
     const decision = executionDecision({ ...revisionExecutionInput(input.pkg, input.set), host });
     const { rows } = grantPurposeRows(input.set, decision);
     let grant: RevisionGrant;
+    let created: boolean;
     try {
-      grant = await this.grants.record({
+      ({ grant, created } = await this.grants.recordReporting({
         revision: input.revision,
         purposes: rows,
         realms: decision.fullAccess,
@@ -478,11 +479,13 @@ export class RevisionReviews {
         source: "auto",
         publisher: { evidence: "none" },
         approvedBy: null,
-      });
+      }));
     } catch (err) {
       if (err instanceof RevisionGrantError) return { status: "skipped", reason: err.message };
       throw err;
     }
+    // another replica recorded the same automatic grant first: it audited it
+    if (!created) return { status: "kept", generation: grant.generation };
     await this.dbLogins?.desireOnGrant(grant.revision.plugin);
     await audit(this.kdb.db, {
       action: "extension.revision_granted",

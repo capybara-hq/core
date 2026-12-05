@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import {
   defineExtension,
   type ExtensionManifest,
@@ -134,6 +135,17 @@ describe("withFixturePurposes", () => {
     expect(JSON.stringify(filled)).toBe(
       JSON.stringify(staticManifestOf(defineExtension(withFixturePurposes(definition()) as never))),
     );
+  });
+
+  it("the embedded source runs in a fresh context with no helpers around it", () => {
+    const statics = staticManifestOf(defineExtension(definition() as never));
+    const fresh = runInNewContext(
+      `${FIXTURE_PURPOSES_SOURCE}\nwithFixturePurposes(JSON.parse(input));`,
+      { input: JSON.stringify(statics) },
+    );
+    expect(JSON.stringify(fresh)).toBe(JSON.stringify(withFixturePurposes(statics)));
+    // nothing but the checked-in text: no transpiler helper or coverage counter in it
+    expect(FIXTURE_PURPOSES_SOURCE).not.toMatch(/__name|__vite|cov_|\$\{/);
   });
 
   it("leaves the input unchanged", () => {

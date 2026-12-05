@@ -71,12 +71,14 @@ describe("checkTestPlugins", () => {
 });
 
 describe("checkTestingImports", () => {
-  it("reports a package's source importing @capybara-hq/testing, not a comment or a test file", () => {
+  it("reports a package's src, bin or scripts importing @capybara-hq/testing, not a comment or a test file", () => {
     const root = fixture("violations");
     const src = join(root, "packages/core/src/index.ts");
+    const bin = join(root, "packages/core/bin/cli.mjs");
     expect(checkTestingImports(root).map((x) => [x.file, x.rule, x.line])).toEqual([
       [src, "testing-import-in-source", marked(src, "static-import")],
       [src, "testing-import-in-source", marked(src, "dynamic-import")],
+      [bin, "testing-import-in-source", marked(bin, "template-import")],
     ]);
   });
 

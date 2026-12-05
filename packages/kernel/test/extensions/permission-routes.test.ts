@@ -25,6 +25,7 @@ import {
   RevisionGrantError,
 } from "../../src/extensions/revision-grants.js";
 import { RevisionReviews } from "../../src/extensions/revision-review.js";
+import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
@@ -979,6 +980,90 @@ describe("autoApprove (PR5a): grants an install's revision", () => {
       .where("plugin", "=", "aa-blocked")
       .execute();
     expect(status.map((s) => s.state)).toContain("loaded");
+  });
+});
+
+describe("autoApprove (PR5a): when the host does not grant, or grants once", () => {
+  /** Stores and installs a package (disabled), marked as a required install from `source`. */
+  async function requiredInstall(name: string, source: "bootstrap" | "npm") {
+    const bytes = await autoPkg(name, { kv: { purpose: cache } });
+    const ingested = await asPlatform("store the package", () =>
+      k.app.get(ExtensionInstalls).ingest(null, bytes, { source: "file", ref: `${name}-1.0.0` }),
+    );
+    await asPlatform("install it", () =>
+      k.app.get(ExtensionAdminOps).install(name, ingested.sha256, null),
+    );
+    // a required bootstrap plugin: the bootstrap step's pin, or a version a super admin moved it to
+    await db
+      .updateTable("extension_installs")
+      .set({ required: true, source })
+      .where("name", "=", name)
+      .execute();
+    await asPlatform("enable it", () => k.app.get(ExtensionAdminOps).enable(name, null));
+    await k.app.get(ExtensionHost).converge();
+  }
+
+  it("leaves a required install of the bootstrap pin to the bootstrap review's batch", async () => {
+    await requiredInstall("aa-req-pin", "bootstrap");
+    expect(await autoGrantsOf("aa-req-pin")).toEqual([]);
+  });
+
+  it("grants a required install a super admin moved off the pin (not in the batch)", async () => {
+    await requiredInstall("aa-req-moved", "npm");
+    expect((await autoGrantsOf("aa-req-moved")).map((g) => [g.source, g.state])).toEqual([
+      ["auto", "approved"],
+    ]);
+  });
+
+  it("never restores a revoked grant automatically", async () => {
+    const { sha512: digest } = await autoInstallEnabled("aa-revoked", { kv: { purpose: cache } });
+    const revision = { plugin: "aa-revoked", version: "1.0.0", sha512: digest };
+    await asPlatform("revoke the automatic grant", () =>
+      k.app.get(ExtensionRevocations).revoke(revision, { accountId: rootId }),
+    );
+    const bytes = await autoPkg("aa-revoked", { kv: { purpose: cache } });
+    const parsed = await readExtensionPackage(bytes, {
+      maxBytes: MAX_BYTES,
+      hostSdkVersion: SDK_VERSION,
+    });
+    const outcome = await asPlatform("auto grant a revoked revision", () =>
+      k.app.get(RevisionReviews).autoGrant({
+        revision,
+        pkg: parsed,
+        set: permissionSetOfPackage(parsed),
+        approvalScope: { mode: "all" },
+      }),
+    );
+    expect(outcome).toMatchObject({ status: "skipped", reason: expect.stringMatching(/revoked/) });
+    expect((await autoGrantsOf("aa-revoked")).map((g) => g.state)).toEqual(["revoked"]);
+  });
+
+  it("two replicas granting the same revision at once record and audit it once", async () => {
+    const bytes = await autoPkg("aa-race", { kv: { purpose: cache } });
+    const parsed = await readExtensionPackage(bytes, {
+      maxBytes: MAX_BYTES,
+      hostSdkVersion: SDK_VERSION,
+    });
+    const input = {
+      revision: { plugin: "aa-race", version: "1.0.0", sha512: sha512(bytes) },
+      pkg: parsed,
+      set: permissionSetOfPackage(parsed),
+      approvalScope: { mode: "all" as const },
+    };
+    const reviews = k.app.get(RevisionReviews);
+    const outcomes = await Promise.all([
+      asPlatform("auto grant on one replica", () => reviews.autoGrant(input)),
+      asPlatform("auto grant on another replica", () => reviews.autoGrant(input)),
+    ]);
+    expect(outcomes.map((o) => o.status).sort()).toEqual(["granted", "kept"]);
+    expect(await autoGrantsOf("aa-race")).toHaveLength(1);
+    const audits = await db
+      .selectFrom("audit_events")
+      .select("id")
+      .where("target", "=", "aa-race")
+      .where("action", "=", "extension.revision_granted")
+      .execute();
+    expect(audits).toHaveLength(1);
   });
 });
 

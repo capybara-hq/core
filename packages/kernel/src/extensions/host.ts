@@ -1043,7 +1043,7 @@ export class ExtensionHost {
     @Inject(ExtensionRevisionApprovals)
     private readonly revisionApprovals?: Pick<
       ExtensionRevisionApprovals,
-      "startGate" | "installedRevision" | "promote"
+      "startGate" | "installedRevision" | "promoteIfCurrent"
     >,
     /** Kernel tests only: enforce revocation before plan task 1.5a (`REVOCATION_ENFORCEMENT`). */
     @Optional() @Inject(REVOCATION_ENFORCEMENT) revocationEnforcement?: boolean,
@@ -1272,9 +1272,12 @@ export class ExtensionHost {
     if (!this.revisionApprovals || !this.revisionReviews) return;
     try {
       const installed = await this.revisionApprovals.installedRevision(name);
-      // a required (bootstrap) install is granted with its batch by the bootstrap review's start
-      // step (`BootstrapReviewService.atStart`, autoApprove included), not one by one here
-      if (installed === undefined || installed.required) return;
+      // a required install of the bootstrap step's pin is granted with its batch by the bootstrap
+      // review's start step (`BootstrapReviewService.atStart`, autoApprove included); one a super
+      // admin moved to another version (source npm, file or catalog) is not in the batch
+      if (installed === undefined || (installed.required && installed.source === "bootstrap")) {
+        return;
+      }
       const outcome = await this.revisionReviews.autoGrant({
         revision: installed.revision,
         pkg: { section: installed.section },
@@ -1282,9 +1285,8 @@ export class ExtensionHost {
         approvalScope: installed.approvalScope,
       });
       if (outcome.status === "granted" || outcome.status === "kept") {
-        await this.revisionApprovals.promote(installed.revision, {
-          publisher: { evidence: "none" },
-        });
+        // only while the install still runs this revision: a person may have moved it meanwhile
+        await this.revisionApprovals.promoteIfCurrent(installed.revision);
       }
       if (outcome.status === "granted") {
         this.log.warn("revision granted automatically (extensionPermissions.autoApprove)", {
