@@ -59,12 +59,9 @@ import { REVOCATION_ENFORCED, revocationView } from "./revocation-leases.js";
  * enforce from 1.5a, 1.3e).
  */
 
-/**
- * The web page where a person confirms an install's permission review: the extension's admin
- * page; plan task 1.4d points this at its confirm page when that page lands.
- */
+/** The web page where a person confirms the installed revision's permission review. */
 export const permissionConfirmUrl = (name: string) =>
-  `/admin/plugins/extensions/${encodeURIComponent(name)}`;
+  `/admin/plugins/extensions/${encodeURIComponent(name)}/permissions`;
 
 const notFound = (name: string) =>
   new ApiError("extension.not_found", `Extension ${name} is not installed`);
