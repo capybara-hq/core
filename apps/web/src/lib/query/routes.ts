@@ -65,6 +65,7 @@ import {
   adminPurposesQuery,
   catalogItemQuery,
   catalogItemsQuery,
+  channelSummaryQuery,
   deploymentRequestsQuery,
   deploymentSettingsQuery,
   erasureRequestQuery,
@@ -142,6 +143,7 @@ import {
 } from "./conversation";
 import { deviceProvidersQuery, pendingDeviceQuery } from "./device-sign-in";
 import { deviceProjectsQuery, deviceQuery, devicesQuery } from "./devices";
+import { directoryStateQuery, platformDirectoryOrgsQuery } from "./directory";
 import {
   type EvalRunState,
   evalCaseQuery,
@@ -286,13 +288,24 @@ async function prefetchNewConversation(
 }
 
 /**
- * The org configuration of an extension on its Extension tab: only an available extension with
- * overridable fields has one (the overrides read).
+ * What an extension's org Extension tab reads: the org configuration (only an available extension
+ * with overridable fields has one) and its capability sections' state: this org's channel
+ * connections and agents (a channel), the login page's sources (an identity source) and the
+ * directory sync state of a running directory.
  */
-async function prefetchOverrides(qc: QueryClient, orgId: string, ext: OrgExtension) {
-  if (ext.available === false || ext.overrideState === undefined || ext.overrideState === "none")
-    return;
-  await qc.prefetchQuery({ ...q(orgExtensionOverridesQuery(orgId, ext.plugin)), retry: false });
+async function prefetchOrgExtensionTab(qc: QueryClient, orgId: string, ext: OrgExtension) {
+  const has = (point: string) => ext.provides.some((p) => p.split("@")[0] === point);
+  const running = ext.available !== false && ext.enabled;
+  await Promise.all(
+    [
+      ...(ext.available === false || ext.overrideState === undefined || ext.overrideState === "none"
+        ? []
+        : [q(orgExtensionOverridesQuery(orgId, ext.plugin))]),
+      ...(has("channel") ? [q(channelsQuery(orgId)), q(agentsQuery(orgId))] : []),
+      ...(has("identity-source") ? [q(authSourcesQuery())] : []),
+      ...(has("directory") && running ? [q(directoryStateQuery(orgId, ext.plugin))] : []),
+    ].map((o) => qc.prefetchQuery({ ...o, retry: false })),
+  );
 }
 
 /**
@@ -312,6 +325,13 @@ async function prefetchPlatformExtensionTab(
     qc.prefetchQuery({ ...adminExtensionOrgCountsQuery([name]), retry: false }),
     ...(pointsOf(ext.permissions).includes("identity-source")
       ? [qc.prefetchQuery({ ...loginSourcesQuery(), retry: false })]
+      : []),
+    // the capability sections' state: channel connections across orgs, every org's directory sync
+    ...(ext.provides.some((p) => p.startsWith("channel@"))
+      ? [qc.prefetchQuery({ ...channelSummaryQuery(name), retry: false })]
+      : []),
+    ...(ext.provides.some((p) => p.startsWith("directory@"))
+      ? [qc.prefetchQuery({ ...platformDirectoryOrgsQuery(name), retry: false })]
       : []),
     qc
       .prefetchQuery({ ...guidesQuery, retry: false })
@@ -1364,7 +1384,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
           .getQueryData<{ extensions: OrgExtension[] }>(orgExtensionsQuery(orgId).queryKey)
           ?.extensions.find((e) => e.plugin === detail?.extension);
         if (own !== undefined && own.canonicalItemId === params.itemId) {
-          await prefetchOverrides(qc, orgId, own);
+          await prefetchOrgExtensionTab(qc, orgId, own);
         }
       }
       const list = qc.getQueryData<{ connectors: ConnectorSummary[] }>(
@@ -1412,7 +1432,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
       const ext = qc
         .getQueryData<{ extensions: OrgExtension[] }>(orgExtensionsQuery(orgId).queryKey)
         ?.extensions.find((e) => e.plugin === params.name);
-      if (ext !== undefined) await prefetchOverrides(qc, orgId, ext);
+      if (ext !== undefined) await prefetchOrgExtensionTab(qc, orgId, ext);
     },
   },
   {

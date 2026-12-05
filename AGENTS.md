@@ -99,7 +99,8 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
   constructor parameter, config through `KernelConfigService`, DTOs via `createZodDto`
   (`pnpm check:kernel-conventions`). [writing-kernel-api](.agents/skills/writing-kernel-api/SKILL.md)
 - **Web UI:** page = template + design components, apps/web writes no styles; reads are
-  `defineQuery`, writes `useAppMutation`; no size-class branches or box in a box in pages;
+  `defineQuery`, writes `useAppMutation`; no size-class branches or box in a box in pages; a page
+  or tab draws one section kind, never a `ContentSection` among `FormSection`s (`findMixedSections`);
   multi-page tables page in the URL (`pnpm check:web-ui`); `/plugins/**` is readable by members (no
   config, secrets, switches or uploads) and managed by org admins only, gated in the view and in
   the route-table prefetch, `/admin/plugins/**` super admin only the same way. [writing-web-ui](.agents/skills/writing-web-ui/SKILL.md#rules-from-agentsmd)

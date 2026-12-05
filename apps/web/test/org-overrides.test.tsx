@@ -122,12 +122,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** Opens the Extension tab; `sheet` is its Organization configuration section. */
+/** Opens the Extension tab; `sheet` is its 模型服务 section (the org copy of its fields). (english-comments-ok: zh UI label) */
 async function openSheet(locale: "zh" | "en" = "en") {
   await renderRouteWithCache(PAGE, lastStubRoutes(), { locale });
   const user = userEvent.setup();
   const sheet = await screen.findByRole("region", {
-    name: msgs[locale].plugins.extensionTab.config.title,
+    name: msgs[locale].extensionCapability.title["model-provider"],
   });
   return { user, sheet };
 }
@@ -174,9 +174,16 @@ describe("the org form of a two-level extension config (Extension tab)", () => {
       screen
         .getAllByRole("heading", { level: 2 })
         .map((h) => h.textContent)
-        .filter((h) => h === t.status.title || h === t.config.title || h === t.details.title),
-    ).toEqual([t.status.title, t.config.title, t.details.title]);
-    expect(screen.getAllByRole("region", { name: t.config.title })).toHaveLength(1);
+        .filter(
+          (h) =>
+            h === t.status.title ||
+            h === en.extensionCapability.title["model-provider"] ||
+            h === t.details.title,
+        ),
+    ).toEqual([t.status.title, en.extensionCapability.title["model-provider"], t.details.title]);
+    expect(
+      screen.getAllByRole("region", { name: en.extensionCapability.title["model-provider"] }),
+    ).toHaveLength(1);
     for (const el of within(sheet).getAllByRole("textbox"))
       expect((el as HTMLInputElement).readOnly).toBe(false);
   });
@@ -433,7 +440,7 @@ describe("the org form of a two-level extension config (Extension tab)", () => {
       async ({ client }) => {
         const user = userEvent.setup();
         const sheet = await screen.findByRole("region", {
-          name: en.plugins.extensionTab.config.title,
+          name: en.extensionCapability.title["model-provider"],
         });
         const url = (await within(sheet).findByLabelText("baseUrl")) as HTMLInputElement;
         await user.type(url, "/v2");
@@ -609,7 +616,7 @@ describe("unsaved org configuration on /plugins/extensions/[name] (the leave gua
       async ({ client }) => {
         const user = userEvent.setup();
         const sheet = await screen.findByRole("region", {
-          name: en.plugins.extensionTab.config.title,
+          name: en.extensionCapability.title["model-provider"],
         });
         await edit(user, sheet);
         expect(unload()).toBe(true);
@@ -621,7 +628,7 @@ describe("unsaved org configuration on /plugins/extensions/[name] (the leave gua
         });
         await vi.waitFor(() =>
           expect(
-            screen.queryByRole("region", { name: en.plugins.extensionTab.config.title }),
+            screen.queryByRole("region", { name: en.extensionCapability.title["model-provider"] }),
           ).toBeNull(),
         );
         expect(unload()).toBe(false);

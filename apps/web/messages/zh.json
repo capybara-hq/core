@@ -3273,6 +3273,8 @@
   "configForm": {
     "none": "—",
     "issues": "配置有问题：",
+    "issueAt": "{field}：{message}",
+    "issueIn": "{field}（{section}）：{message}",
     "advanced": "高级",
     "options": "选项",
     "add": "添加",
@@ -3705,7 +3707,8 @@
       "resetDone": "已清空组织配置",
       "saveInvalid": "配置不正确，请检查标出的字段。",
       "loadFailed": "无法读取配置。",
-      "retry": "重试"
+      "retry": "重试",
+      "spansSections": "本组织的一份配置覆盖此扩展所有可覆盖的字段，不只本节。"
     },
     "appearanceTitle": "外观",
     "forceDisableLabel": "仍然停用 {name}",
@@ -3782,18 +3785,26 @@
         "label": "回调地址",
         "help": "在身份提供方的应用设置里登记这个地址。",
         "missing": "设置部署的公开地址（http.publicUrl）后，这里显示回调地址。"
+      },
+      "mark": {
+        "shown": "已在登录页显示",
+        "hidden": "未在登录页显示",
+        "needsConfig": "待配置"
       }
     },
     "methods": {
       "title": "登录方式",
-      "description": "登录页按这个顺序显示第三方登录。拖动或上移、下移调整顺序；每种方式的设置在「插件」中它的扩展标签页。",
+      "description": "登录页按这个顺序显示第三方登录。拖动或上移、下移调整顺序；点一种方式查看和修改它的登录设置。",
       "orderLabel": "登录页上的顺序",
       "others": "未在登录页显示",
       "off": "未开启",
       "needsConfig": "待配置",
       "unavailable": "未运行",
       "empty": "还没有提供登录的扩展。",
-      "reordered": "已保存登录顺序。"
+      "reordered": "已保存登录顺序。",
+      "shown": "已显示",
+      "openLabel": "查看 {name} 的登录设置",
+      "open": "设置"
     }
   },
   "bind": {
@@ -5496,7 +5507,8 @@
         "sections": {
           "config": "部署配置"
         },
-        "rawDetail": "原始错误"
+        "rawDetail": "原始错误",
+        "heartbeat": "心跳"
       },
       "approve": {
         "configuredApproval": "在启动配置中声明的扩展由运维人员在平台部署环境中批准。",
@@ -5565,7 +5577,8 @@
         "set": "{path} 已配置",
         "unset": "{path} 未配置",
         "loadFailed": "无法读取组织的配置。",
-        "retry": "重试"
+        "retry": "重试",
+        "spansSections": "组织的一份配置覆盖此扩展所有可覆盖的字段，这里只列出与本节字段的差别。"
       },
       "clientCode": {
         "title": "界面代码",
@@ -5586,28 +5599,19 @@
         "noReports": "此构建没有错误报告。",
         "adminPages": "管理后台页面",
         "deletedOrg": "已删除的组织",
-        "columns": {
-          "path": "文件",
-          "size": "大小",
-          "kind": "类型",
-          "contribution": "组件",
-          "where": "组织",
-          "count": "次数",
-          "last": "最近一次",
-          "message": "消息"
-        },
         "kind": {
           "load": "加载",
           "render": "渲染",
           "event": "事件",
           "api": "API 不支持",
           "budget": "已自动停用"
-        }
+        },
+        "countValue": "{count} 次"
       },
       "tab": {
         "status": {
-          "title": "部署状态",
-          "description": "控制平台是否运行此扩展：{capabilities}。",
+          "title": "运行状态",
+          "description": "平台是否运行此扩展：{capabilities}。停用后，这些能力在所有组织都停止。",
           "descriptionNone": "控制平台是否运行此扩展。",
           "switchLabel": "在平台运行 {name}"
         },
@@ -5629,7 +5633,11 @@
           "replicas": "运行副本",
           "replicasValue": "{ok} / {n}",
           "replicasDiverged": "{ok} / {n}（不一致）"
-        }
+        },
+        "stateKey": "状态",
+        "version": "版本",
+        "replicasHealthy": "{ok} / {n} 正常",
+        "clearHint": "清空这里保存的全部部署配置；启动配置里的值不受影响。"
       },
       "dbLogin": {
         "notReady": "数据库登录尚未就绪",
@@ -8401,5 +8409,145 @@
     "body": "这个页面还有没保存的修改。可以继续编辑，或者放弃修改并离开。",
     "keep": "继续编辑",
     "discard": "放弃修改"
+  },
+  "extensionCapability": {
+    "title": {
+      "channel": "渠道",
+      "identity-source": "登录",
+      "directory": "通讯录",
+      "model-provider": "模型服务",
+      "shared": "共用设置",
+      "config": "配置"
+    },
+    "description": {
+      "channel": "让成员在 {name} 里和智能体对话。机器人令牌按连接填写，在各组织的「渠道」页创建。",
+      "identity-source": "成员用 {name} 账号登录。登录发生在进入组织之前。",
+      "directory": "每小时把 {name} 的成员同步为组织成员。",
+      "model-provider": "{name} 提供的模型和连接它们所需的设置。",
+      "other": "{point}能力的设置。",
+      "shared": "{capabilities}都会用到这些设置。",
+      "sharedNone": "扩展的多项能力共用这些设置。",
+      "config": "扩展的部署配置。"
+    },
+    "orgDescription": {
+      "channel": "让成员在 {name} 里和智能体对话。每个连接是一个 {name} 机器人，绑定一个智能体。",
+      "identity-source": "成员可以用 {name} 账号登录。登录由平台的超级管理员设置，组织没有登录配置。",
+      "directory": "每小时把 {name} 的成员同步为本组织成员；只增删由通讯录加入的成员。",
+      "model-provider": "{name} 提供的模型。本组织可以跟随平台的设置，或保存自己的一份。"
+    },
+    "level": {
+      "platform": "这些设置只属于平台，组织看不到。",
+      "override": "组织可以保存自己的值；没保存的组织跟随这里的值。",
+      "mixed": "每个字段注明组织能否覆盖。"
+    },
+    "join": "{description}{level}",
+    "channel": {
+      "connections": "渠道连接",
+      "connectionsValue": "{connections} 个，分布在 {orgs} 个组织",
+      "none": "还没有组织新建连接",
+      "failing": "出错",
+      "failingRow": "{org} · {name}：{error}",
+      "failingMark": "{n} 个连接出错",
+      "noConfig": "这里没有渠道的部署配置：每个组织在自己的「渠道」页新建 {name} 连接并绑定智能体。",
+      "newInOrg": "在当前组织新建 {name} 连接",
+      "loadFailed": "无法读取渠道连接。",
+      "org": {
+        "running": "{n} 个连接运行中",
+        "failingMark": "{n} 个连接出错",
+        "empty": "本组织还没有 {name} 连接。",
+        "boundTo": "绑定「{agent}」· {state}",
+        "new": "新建 {name} 连接",
+        "open": "打开渠道页"
+      }
+    },
+    "login": {
+      "orderHint": "登录页上各登录方式的顺序在部署设置里调整。",
+      "orderLink": "部署设置：登录方式",
+      "org": {
+        "line": "本组织的成员可以在登录页用 {name} 登录，登录后绑定到自己的账号。",
+        "lineHidden": "登录页现在没有显示 {name}。超级管理员在平台上开启后，本组织的成员就能用它登录。"
+      }
+    },
+    "directory": {
+      "defaults": "平台默认值",
+      "defaultsHint": "组织可覆盖。没保存自己的值的组织用这里的值同步。",
+      "orgsHint": "启用了 {name} 的组织里，上次同步失败或没有完成的。同步由各组织管理员在组织里发起。",
+      "summary": "{orgs} 个组织 · {ok} 个正常 · {failed} 个失败 · 共 {people} 人 · 下次同步约 {next}",
+      "truncated": "（只统计了前 {n} 个组织）",
+      "attention": "需要处理的组织",
+      "attentionEmpty": "所有组织的上次同步都正常。",
+      "orgsLink": "在「组织」标签页查看每个组织的同步",
+      "failedMark": "{n} 个组织同步失败",
+      "partialMark": "{n} 个组织同步未完成",
+      "loadFailed": "无法读取各组织的同步状态。",
+      "peopleValue": "{n} 人",
+      "config": {
+        "platform": "跟随平台",
+        "own": "本组织的值 · {since} 起",
+        "ownShort": "本组织的值，起于"
+      },
+      "outcome": {
+        "synced": "正常",
+        "partial": "部分完成",
+        "removal_blocked": "未移除",
+        "failed": "失败",
+        "none": "未同步"
+      },
+      "code": {
+        "list_failed": "列出成员失败",
+        "page_limit": "成员页数超过上限",
+        "cursor_loop": "成员分页出现重复",
+        "timeout": "同步超时",
+        "member_failures": "部分成员处理失败",
+        "changed_during_sync": "同步期间通讯录有变化",
+        "no_longer_eligible": "同步期间扩展不再可用",
+        "lock_lost": "同步被中断（锁已失效）",
+        "unknown": "原因未知"
+      },
+      "columns": {
+        "config": "通讯录配置",
+        "people": "人数",
+        "last": "上次同步",
+        "result": "结果",
+        "org": "组织"
+      },
+      "notEnabled": "未启用",
+      "unknown": "未知",
+      "truncatedRows": "只读取了前 {n} 个组织的同步，其余组织显示「未知」。",
+      "retry": "重试",
+      "flushTitle": "各组织的同步",
+      "flushDescription": "启用了 {name} 的每个组织：配置来源、人数、上次同步和结果。同步由各组织管理员在组织里发起。",
+      "org": {
+        "running": "同步中",
+        "failedMark": "同步失败",
+        "partialMark": "同步未完成",
+        "syncedMark": "已同步",
+        "never": "还没有同步过。",
+        "failed": "{time} 同步失败：{reason}。",
+        "partial": "{time} 同步没有完成：{reason}。本轮没有移除任何人。",
+        "removalBlocked": "{time} 同步停止：要移除的人数过多，本轮没有移除任何人。",
+        "hintFailed": "检查本组织的通讯录配置，或改回跟随平台。本轮没有移除任何人。",
+        "lastRun": "上次同步",
+        "lastSuccess": "上次成功",
+        "runValue": "{time} · 新增 {added} 人 · 移除 {removed} 人",
+        "people": "通讯录成员",
+        "peopleValue": "{n} 人",
+        "next": "下次同步",
+        "nextValue": "约 {time}",
+        "raw": "原始信息",
+        "configTitle": "{title}配置",
+        "configHint": "本组织的值替代平台默认值，只影响本组织。"
+      },
+      "flushEmpty": "还没有组织启用这个扩展。"
+    },
+    "sheet": {
+      "meta": "{capability} · {version}",
+      "alsoProvides": "{name} 还提供{capabilities}，在扩展页查看全部。",
+      "openPage": "打开 {name} 扩展页",
+      "loginRegion": "登录",
+      "loginConfig": "登录配置",
+      "loginConfigHint": "仅平台，组织看不到。",
+      "notFound": "找不到这个登录方式的扩展。"
+    }
   }
 }

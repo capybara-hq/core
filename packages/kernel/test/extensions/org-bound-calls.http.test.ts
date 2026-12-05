@@ -36,8 +36,9 @@ import {
  * Layering spec A §6: every call the kernel makes for an org carries the extension's effective
  * config for that org (`config`), and an org whose effective config is not valid gets no call.
  * `orgcalls` records what each callback received. Org A follows the platform, org B keeps a copy
- * (`baseUrl` "org-b"), org C's copy lost its secret (not valid: "needs configuration"), and org D's
- * copy sets `baseUrl` "off", which the provider's `configured()` refuses.
+ * (`baseUrl` "org-b"), org C's copy was saved without its secret (not valid: "needs
+ * configuration"; every call path below proves it gets no call), and org D's copy sets `baseUrl`
+ * "off", which the provider's `configured()` refuses.
  */
 
 const fixture = (name: string) =>
@@ -104,15 +105,10 @@ beforeAll(async () => {
     expect(res.statusCode, res.body).toBe(200);
   }
   await copy(orgB, { baseUrl: "org-b", apiKey: "ok-b-Qw72org" });
-  await copy(orgC, { baseUrl: "org-c", apiKey: "ok-c-Lm55org" });
+  // org C saves only its base URL: the copy is stored without its secret (it never takes the
+  // platform's), so its effective config is incomplete and the org needs configuration
+  await copy(orgC, { baseUrl: "org-c" });
   await copy(orgD, { baseUrl: "off", apiKey: "ok-d-Rt66org" });
-  // org C's copy loses its own secret: the copy no longer validates (it never takes the platform's)
-  await raw
-    .deleteFrom("capybara.secrets" as never)
-    .where("org_id" as never, "=", orgC as never)
-    .where("key" as never, "like", "plugin-override:orgcalls:%" as never)
-    .execute();
-  await k.app.get(EffectiveConfigs).invalidate(orgC, "orgcalls");
   const effective = k.app.get(EffectiveConfigs);
   expect((await withOrgScope(orgC, () => effective.get(orgC, "orgcalls"))).ok).toBe(false);
   expect((await withOrgScope(orgB, () => effective.get(orgB, "orgcalls"))).ok).toBe(true);

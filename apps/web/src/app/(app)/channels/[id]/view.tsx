@@ -158,7 +158,7 @@ function Channel({ orgId, channelId }: { orgId: string; channelId: string }) {
           <ObjectMark text={data.channel.name} image={data.channel.pluginIcon ?? null} size={40} />
         ),
         count: channelPluginLabel(data.channel, lang),
-        status: <ChannelStatusMark status={data.channel.status} />,
+        status: <ChannelStatusMark connection={data.channel} />,
       }}
       tabs={tabs}
       facts={<ChannelFacts data={data} />}
@@ -239,7 +239,7 @@ function OverviewTab({
 
   return (
     <Stack gap={16}>
-      <Card title={t("detail.statusTitle")} actions={<ChannelStatusMark status={channel.status} />}>
+      <Card title={t("detail.statusTitle")} actions={<ChannelStatusMark connection={channel} />}>
         <Stack gap={12}>
           {channel.lastError !== null ? (
             <Stack gap={4}>

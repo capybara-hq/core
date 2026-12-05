@@ -45,6 +45,7 @@ import {
   type ItemDraft,
   type ItemSecretNode,
   isEditedPath,
+  issueLabel,
   itemText,
   itemTitle,
   mapIssues,
@@ -94,6 +95,8 @@ export function ConfigForm({
   issues = [],
   disabled = false,
   showRequired = false,
+  fields,
+  sectionOf,
   onChange,
 }: {
   schema: JsonSchema | null | undefined;
@@ -104,6 +107,16 @@ export function ConfigForm({
   disabled?: boolean;
   /** Show missing required values before any edit (a wizard's Next was pressed). */
   showRequired?: boolean;
+  /**
+   * Draw only these top-level keys (one capability section of an extension page). The reported
+   * value still carries the other keys as they opened, and only these keys' problems count.
+   */
+  fields?: readonly string[];
+  /**
+   * With `fields`: the title of the page section that draws a top-level key. A server issue on a
+   * field this form does not draw is listed above the form with the field's label and that title.
+   */
+  sectionOf?: (key: string) => string | undefined;
   onChange(value: unknown, secretEntries: ConfigSecretEntry[], state: ConfigFormState): void;
 }) {
   const t = useTranslations("configForm");
@@ -127,10 +140,21 @@ export function ConfigForm({
       return new Set(prev).add(id);
     });
   }, []);
-  const result = useMemo(
-    () => fromDraft(tree, draft, { secretSet: (p) => metaRef.current[p]?.secretSet === true }),
-    [tree, draft],
-  );
+  const fieldsKey = fields === undefined ? null : fields.join("\n");
+  // The part of the tree this form draws (all of it without `fields`).
+  const shown = useMemo<ObjectNode>(() => {
+    if (fieldsKey === null) return tree;
+    const keep = new Set(fieldsKey.split("\n"));
+    return { ...tree, children: tree.children.filter((c) => keep.has(c.key)) };
+  }, [tree, fieldsKey]);
+  const result = useMemo(() => {
+    const r = fromDraft(tree, draft, {
+      secretSet: (p) => metaRef.current[p]?.secretSet === true,
+    });
+    if (fieldsKey === null) return r;
+    const keep = new Set(fieldsKey.split("\n"));
+    return { ...r, problems: r.problems.filter((p) => keep.has(String(p.segments[0]))) };
+  }, [tree, draft, fieldsKey]);
   const entries = useMemo(
     () => secretEntries(tree, draft, baseline, metaRef.current),
     [tree, draft, baseline],
@@ -169,10 +193,32 @@ export function ConfigForm({
     x.limit !== undefined ? t(`errors.${x.key}`, { limit: x.limit }) : t(`errors.${x.key}`);
   const issueWordsRef = useRef(issueWords);
   issueWordsRef.current = issueWords;
-  const mapped = useMemo(
-    () => mapIssues(tree, result.value, issues, (x) => issueWordsRef.current(x)),
-    [tree, result, issues],
-  );
+  const sectionOfRef = useRef(sectionOf);
+  sectionOfRef.current = sectionOf;
+  const mapped = useMemo(() => {
+    const words = (x: IssueText) => issueWordsRef.current(x);
+    if (fieldsKey === null) return mapIssues(tree, result.value, issues, words);
+    // Issues on fields another section draws (a failed save names them too): listed above the
+    // form by label and section, never dropped with the fields this form leaves out.
+    const keep = new Set(fieldsKey.split("\n"));
+    const top = (i: ConfigIssue) => String(i.segments?.[0] ?? i.path.split(".")[0]);
+    const mine = issues.filter((i) => keep.has(top(i)));
+    const r = mapIssues(tree, result.value, mine, words);
+    const form = [...r.form];
+    for (const issue of issues) {
+      if (keep.has(top(issue))) continue;
+      const one = mapIssues(tree, result.value, [issue], words);
+      const message = [...one.byNode.values()][0] ?? issue.message;
+      const field = issueLabel(tree, issue);
+      const section = sectionOfRef.current?.(top(issue));
+      form.push(
+        section === undefined
+          ? t("issueAt", { field, message })
+          : t("issueIn", { field, section, message }),
+      );
+    }
+    return { byNode: r.byNode, form };
+  }, [tree, result, issues, fieldsKey, t]);
   const messages = new Map<string, string>();
   for (const [id, message] of mapped.byNode) {
     if (!isEditedPath(id, edited)) messages.set(id, message);
@@ -203,11 +249,11 @@ export function ConfigForm({
     return issueWords(p.limit !== undefined ? { key: p.kind, limit: p.limit } : { key: p.kind });
   }
 
-  if (tree.children.length === 0) return null;
+  if (shown.children.length === 0) return null;
   return (
     <Stack gap={16}>
       {mapped.form.length > 0 && <FormError message={t("issues")} extra={mapped.form} />}
-      <Root node={tree} draft={draft} set={setDraft} ctx={ctx} />
+      <Root node={shown} draft={draft} set={setDraft} ctx={ctx} />
     </Stack>
   );
 }

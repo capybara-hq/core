@@ -19,6 +19,7 @@ import { type Session, SessionContext } from "../../components/shell/session";
 import type { AuditEvent, AuditPage } from "../../lib/admin";
 import { AUDIT_BLANK } from "../../lib/audit-filters";
 import type { OrgCatalogDetail, OrgCatalogItem } from "../../lib/catalog";
+import type { ChannelConnection } from "../../lib/channels";
 import {
   EVAL_RUNS_PREFIX,
   type EvalResultRow,
@@ -43,8 +44,13 @@ import {
   orgCatalogQuery,
   orgMarketplaceEntriesQuery,
 } from "../../lib/query/catalog";
-import { orgExtensionOverridesQuery, orgExtensionsQuery } from "../../lib/query/channels";
+import {
+  channelsQuery,
+  orgExtensionOverridesQuery,
+  orgExtensionsQuery,
+} from "../../lib/query/channels";
 import { orgComponentsQuery } from "../../lib/query/components";
+import { directoryStateQuery } from "../../lib/query/directory";
 import {
   type EvalRunState,
   evalResultsQuery,
@@ -69,6 +75,7 @@ import { COMMANDS, firstPage } from "./fixtures";
 import { AGENTS, AUTOMATIONS, ME, ORG, RECENT, seeded, T } from "./member-pages";
 import type { AdminPage } from "./routes";
 import { sidebarProps } from "./shell-fixture";
+import { SLACK, SLACK_ORG_OVERRIDES, SLACK_ORG_SYNC, SLACK_PROVIDES } from "./slack-extension";
 
 /**
  * `/dev/ui/pages/org-<page>`: the org admin pages phase 2 changed (settings members, tokens,
@@ -206,6 +213,45 @@ const DEPLOYMENT_EXTENSION = {
   canonicalItemId: null,
   sourceItemIds: [],
   overrideState: "following",
+} as OrgExtension;
+
+/** The org's Lark and Slack connections (their Extension tabs' 渠道): one failing each. (english-comments-ok: zh UI label) */
+const LARK_CHANNELS: ChannelConnection[] = [
+  ["ch1", "Support bot", null, "lark"],
+  ["ch2", "Sales bot", "app_ticket_invalid", "lark"],
+  ["ch3", "Team Slack", null, SLACK],
+  ["ch4", "Sales Slack", "invalid_auth", SLACK],
+].map(([id, name, lastError, plugin], i) => ({
+  id: id as string,
+  orgId: ORG,
+  plugin: plugin as string,
+  name: name as string,
+  agentId: AGENTS[i % AGENTS.length]?.id ?? "ag1",
+  unboundPolicy: "bind",
+  status: "active",
+  inboundMode: "long_connection",
+  processDisplay: null,
+  webhookSupported: false,
+  webhookUrl: null,
+  lastError: lastError ?? null,
+  botUserId: null,
+  tenantId: null,
+  config: {},
+  secrets: [],
+  createdBy: "a1",
+  createdAt: T,
+  updatedAt: T,
+}));
+
+/** Slack in the org: a channel, a login and a directory, no plugin of its own (spec §1). */
+const SLACK_ORG_EXTENSION = {
+  ...DEPLOYMENT_EXTENSION,
+  plugin: SLACK,
+  displayName: { en: "Slack", zh: "Slack" },
+  version: "1.4.0",
+  required: false,
+  switchable: true,
+  provides: SLACK_PROVIDES,
 } as OrgExtension;
 
 /** The plugin the detail pages draw: Lark, whose extension needs the org's configuration. */
@@ -413,8 +459,10 @@ function seededAdmin(): QueryClient {
     firstPage(AUTOMATIONS),
   );
   qc.setQueryData(orgExtensionsQuery(ORG).queryKey, {
-    extensions: [...EXTENSIONS, DEPLOYMENT_EXTENSION],
+    extensions: [...EXTENSIONS, DEPLOYMENT_EXTENSION, SLACK_ORG_EXTENSION],
   });
+  qc.setQueryData(orgExtensionOverridesQuery(ORG, SLACK).queryKey, SLACK_ORG_OVERRIDES);
+  qc.setQueryData(directoryStateQuery(ORG, SLACK).queryKey, SLACK_ORG_SYNC);
   const lark = CATALOG.find((i) => i.id === DETAIL_ITEM);
   if (lark !== undefined) {
     const detail: OrgCatalogDetail = {
@@ -431,6 +479,7 @@ function seededAdmin(): QueryClient {
   qc.setQueryData(orgComponentsQuery(ORG, { itemId: DETAIL_ITEM }).queryKey, { components: [] });
   qc.setQueryData(pluginInstallsQuery(ORG).queryKey, { installs: [] });
   qc.setQueryData(orgExtensionOverridesQuery(ORG, "lark").queryKey, OVERRIDES);
+  qc.setQueryData(channelsQuery(ORG).queryKey, { channels: LARK_CHANNELS });
   qc.setQueryData(orgExtensionOverridesQuery(ORG, DEPLOYMENT_EXTENSION.plugin).queryKey, {
     ...OVERRIDES,
     valid: true,
@@ -468,6 +517,7 @@ const ROUTE: Record<AdminPage, string> = {
   plugin: `/plugins/${DETAIL_ITEM}`,
   "plugin-extension": `/plugins/${DETAIL_ITEM}`,
   "deployment-extension": "/plugins/extensions/directory-sso",
+  "slack-extension": `/plugins/extensions/${SLACK}`,
   trajectories: "/trajectories",
   evals: "/evals",
   "eval-set": "/evals/s1",
@@ -497,6 +547,8 @@ function Page({ page }: { page: AdminPage }) {
       return <PluginItemView itemId={DETAIL_ITEM} tab="extension" />;
     case "deployment-extension":
       return <DeploymentExtensionView name={DEPLOYMENT_EXTENSION.plugin} />;
+    case "slack-extension":
+      return <DeploymentExtensionView name={SLACK} />;
     case "trajectories":
       return <TrajectoriesView initial={pagedUrlOf({}, TRAJECTORY_BLANK)} />;
     case "evals":

@@ -10,6 +10,7 @@ import {
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
+import { type ZodTypeAny, z } from "zod";
 import { loadConfigWithSources, resolveConfig } from "../../src/config/load.js";
 import { extensionConfigSources } from "../../src/config/sources.js";
 import { createKeyring, createSecrets } from "../../src/ctx/secrets.js";
@@ -343,6 +344,134 @@ describe("部署级插件配置入 PG（审查重点 5）", () => {
     expect(await db.selectFrom("extension_deployment_configs").selectAll().execute()).toEqual([]);
   });
 
+  it("a section save leaves a missing required field it did not touch: saved, the extension stays pending and is never set up", async () => {
+    // endpoint (required) is unset; this save touches only limits.burst
+    const res = await put({ "limits.burst": 7 });
+    expect(res.statusCode, res.body).toBe(200);
+    const v = res.json() as ConfigView;
+    expect(v.valid).toBe(false);
+    expect(v.issues.map((i) => i.path)).toEqual(["endpoint"]);
+    expect(field(v, "limits.burst")).toMatchObject({ source: "db", value: 7 });
+    const ext = await admin({ method: "GET", url: "/api/v1/admin/extensions/deploycfg" });
+    expect(ext.json()).toMatchObject({ status: "pending_config", configValid: false });
+    expect(deploycfgProbe().setups).toBe(0);
+    // a sent value is still validated: an invalid one fails, and so does clearing a required one
+    const bad = await put({ "limits.burst": "not-a-number-xyz" });
+    expect(bad.statusCode, bad.body).toBe(400);
+    expect(bad.json().error.details.map((d: { path: string }) => d.path)).toEqual(["limits.burst"]);
+    const cleared = await put({ endpoint: null });
+    expect(cleared.statusCode, cleared.body).toBe(400);
+    expect(cleared.json().error.details.map((d: { path: string }) => d.path)).toEqual(["endpoint"]);
+    // back to nothing stored, as the next test expects
+    await db.deleteFrom("extension_deployment_configs").execute();
+    await db
+      .deleteFrom("audit_events")
+      .where("action", "=", "extension.deployment_config_updated")
+      .execute();
+  });
+
+  describe("section saves against a fixed schema (no module on this replica)", () => {
+    const rootId = async () =>
+      (
+        await db
+          .selectFrom("accounts")
+          .select("id")
+          .where("display_name", "=", "R")
+          .executeTakeFirstOrThrow()
+      ).id;
+    const service = (schema: ZodTypeAny, fields: string[]) =>
+      schemaOverride(async () => ({
+        version: "1.0.0",
+        schema,
+        fields: fields.map((path) => ({ path, secret: false, hot: false })),
+      }));
+    const refused = async (p: Promise<unknown>): Promise<string[]> => {
+      const err = (await p.then(
+        () => undefined,
+        (e: unknown) => e,
+      )) as { code?: string; details?: { path: string }[] } | undefined;
+      expect(err?.code).toBe("extension.config_invalid");
+      return (err?.details ?? []).map((d) => d.path);
+    };
+    const cleanup = async (plugins: string[]) => {
+      await db.deleteFrom("extension_deployment_configs").where("plugin", "in", plugins).execute();
+      await db.deleteFrom("audit_events").where("target", "in", plugins).execute();
+    };
+    const stored = async (plugin: string) =>
+      (
+        await db
+          .selectFrom("extension_deployment_configs")
+          .select("config")
+          .where("plugin", "=", plugin)
+          .executeTakeFirst()
+      )?.config;
+    afterAll(() => cleanup(["loadedx", "pendingx", "refinex", "pipex"]));
+    const OAUTH = z.object({
+      endpoint: z.string(),
+      oauth: z.object({ clientId: z.string(), clientSecret: z.string() }).optional(),
+    });
+    const OAUTH_FIELDS = ["endpoint", "oauth.clientId", "oauth.clientSecret"];
+
+    it("a config that parses never becomes unparseable: a partial optional object is refused", async () => {
+      const svc = service(OAUTH, OAUTH_FIELDS);
+      const actor = await rootId();
+      await svc.put("loadedx", { endpoint: "https://e.example" }, actor);
+      expect(await stored("loadedx")).toEqual({ endpoint: "https://e.example" });
+      expect(await refused(svc.put("loadedx", { "oauth.clientId": "c1" }, actor))).toEqual([
+        "oauth.clientSecret",
+      ]);
+      await cleanup(["loadedx"]);
+    });
+
+    it("a pending extension's section save still succeeds while another value stays missing", async () => {
+      const svc = service(OAUTH, OAUTH_FIELDS);
+      const actor = await rootId();
+      // endpoint was missing before and is still: the oauth section saves
+      await svc.put("pendingx", { "oauth.clientId": "c1", "oauth.clientSecret": "s" }, actor);
+      expect(await stored("pendingx")).toEqual({ oauth: { clientId: "c1", clientSecret: "s" } });
+      // a value missing only because of this save is still its error
+      await cleanup(["pendingx"]);
+      expect(await refused(svc.put("pendingx", { "oauth.clientId": "c1" }, actor))).toEqual([
+        "oauth.clientSecret",
+      ]);
+      await cleanup(["pendingx"]);
+    });
+
+    it("a refinement over an incomplete object is checked once the object is complete (zod 4)", async () => {
+      const schema = z
+        .object({ endpoint: z.string(), a: z.number(), b: z.number() })
+        .refine((x) => x.a < x.b, { path: ["b"] });
+      const svc = service(schema, ["endpoint", "a", "b"]);
+      const actor = await rootId();
+      // endpoint is missing: zod skips the object's refinement, so a >= b is not reported yet
+      await svc.put("refinex", { a: 5, b: 1 }, actor);
+      expect(await stored("refinex")).toEqual({ a: 5, b: 1 });
+      // once complete, the refinement runs and refuses the save that completes it
+      expect(await refused(svc.put("refinex", { endpoint: "https://e.example" }, actor))).toEqual([
+        "b",
+      ]);
+      await cleanup(["refinex"]);
+    });
+
+    it("a pipe or transform root filters nothing: an invalid sent value is never read as missing", async () => {
+      const schema = z
+        .object({ a: z.string() })
+        .transform((x) => ({ b: x.a }))
+        .pipe(z.object({ b: z.string().url() }));
+      const svc = service(schema, ["a"]);
+      const actor = await rootId();
+      expect(await refused(svc.put("pipex", { a: "not a url" }, actor))).toEqual(["b"]);
+      expect(
+        await db
+          .selectFrom("extension_deployment_configs")
+          .where("plugin", "=", "pipex")
+          .selectAll()
+          .execute(),
+      ).toEqual([]);
+      await cleanup(["pipex"]);
+    });
+  });
+
   it("补上必填字段后不重启即加载；密钥只存 secrets（_deployment），响应、审计与日志里都没有值", async () => {
     const res = await put({ endpoint: "https://one.example", token: TOKEN });
     expect(res.statusCode, res.body).toBe(200);
@@ -591,11 +720,15 @@ describe("部署级插件配置入 PG（审查重点 5）", () => {
     const url = "/api/v1/admin/extensions/orglevels/config";
     const putOrg = (values: Record<string, unknown>) =>
       admin({ method: "PUT", url, payload: { values } });
-    // platform-only fields stay required: saving without host is refused
+    // platform-only fields stay required to load: a save that leaves host empty is stored, but
+    // the extension stays pending configuration until host is given
     const missingHost = await putOrg({ limit: 7 });
-    expect(missingHost.statusCode, missingHost.body).toBe(400);
-    expect(missingHost.json().error.code).toBe("extension.config_invalid");
-    expect(missingHost.json().error.details.map((d: { path: string }) => d.path)).toEqual(["host"]);
+    expect(missingHost.statusCode, missingHost.body).toBe(200);
+    expect(missingHost.json()).toMatchObject({ valid: false });
+    expect(missingHost.json().issues.map((d: { path: string }) => d.path)).toEqual(["host"]);
+    expect(k?.app.get(ExtensionHost).current("orglevels")).toBeUndefined();
+    const pending = await admin({ method: "GET", url: "/api/v1/admin/extensions/orglevels" });
+    expect(pending.json()).toMatchObject({ status: "pending_config", configValid: false });
 
     const saved = await putOrg({ host: "h" });
     expect(saved.statusCode, saved.body).toBe(200);
@@ -605,7 +738,7 @@ describe("部署级插件配置入 PG（审查重点 5）", () => {
       "orglevels loaded",
     );
     // ctx.config is the relaxed parse: the overridable fields are absent
-    expect(k?.app.get(ExtensionHost).current("orglevels")?.config).toEqual({ host: "h", limit: 5 });
+    expect(k?.app.get(ExtensionHost).current("orglevels")?.config).toEqual({ host: "h", limit: 7 });
     await waitFor(async () => {
       const r = await admin({ method: "GET", url: "/api/v1/admin/extensions/orglevels" });
       return r.json().status === "enabled";

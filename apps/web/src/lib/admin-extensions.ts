@@ -135,6 +135,8 @@ export interface AdminExtension {
     approvedBy: string | null;
     source: "cli" | "auto" | "web" | "bootstrap";
   } | null;
+  /** The extension points the manifest provides, in declared order (`channel@1`); empty when unreadable. */
+  provides: string[];
   configurable: boolean;
   configValid: boolean;
   /**
@@ -388,6 +390,26 @@ export const getDeleteDataPreflight = (name: string) =>
 
 export const getExtensionConfig = (name: string) =>
   apiFetch<DeploymentConfigView>(`${one(name)}/config`);
+
+/** One extension's channel connections across orgs (kernel `ChannelConnectionSummary`). */
+export interface ChannelConnectionSummary {
+  /** Live connections. */
+  connections: number;
+  /** Orgs holding at least one. */
+  orgs: number;
+  /** Connections not switched off whose last connect or delivery failed (at most 20). */
+  failing: {
+    orgId: string;
+    orgName: string;
+    connectionId: string;
+    name: string;
+    lastError: string | null;
+  }[];
+}
+
+/** The extension's channel connections across orgs (super admins; never a connection's config). */
+export const getChannelSummary = (name: string) =>
+  apiFetch<ChannelConnectionSummary>(`${one(name)}/channel-connections/summary`);
 
 /** The orgs holding a copy of the extension's overridable config (read only). */
 export const listExtensionOrgOverrides = (name: string) =>

@@ -8,6 +8,7 @@ import { ChannelCard } from "../../../components/ChannelCard";
 import { ErrorFrame } from "../../../components/ErrorFrame";
 import { NoAccess } from "../../../components/NoAccess";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
+import { channelFailing } from "../../../lib/channels";
 import { agentsQuery } from "../../../lib/query/agents";
 import { channelsQuery } from "../../../lib/query/channels";
 import { retryOnMountOf } from "../../../lib/query/client";
@@ -45,7 +46,7 @@ function Channels({ orgId }: { orgId: string }) {
   const agentNames: Record<string, string> = Object.fromEntries(
     (agents?.agents ?? []).map((a) => [a.id, a.definition.name]),
   );
-  const failing = all.filter((c) => c.status === "error");
+  const failing = all.filter(channelFailing);
   // A tab only when it holds something different from "all".
   const active = tab === "error" && failing.length > 0 ? "error" : "all";
   const rows = active === "error" ? failing : all;

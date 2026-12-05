@@ -660,7 +660,8 @@ describe("the agent page lists its channels (spec 3.3.1)", () => {
       channels: [
         channel("c1", "Team Slack", "ag1"),
         channel("c2", "Other bot", "ag2"),
-        channel("c3", "Broken bot", "ag1", "error"),
+        // failing: a last error on a connection not switched off (the kernel keeps it active)
+        { ...channel("c3", "Broken bot", "ag1"), lastError: "invalid_auth" },
       ],
     }),
   });

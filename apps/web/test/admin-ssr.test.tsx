@@ -61,6 +61,7 @@ const SETTINGS = {
 const SHA = "a".repeat(64);
 const ext = (over: Record<string, unknown> = {}) => ({
   name: "demo",
+  provides: [],
   version: "1.0.0",
   source: "install",
   sha256: SHA,

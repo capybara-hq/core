@@ -123,7 +123,8 @@ export function useOrgExtensionActions({
   });
   const startSync = useAppMutation({
     fn: (plugin: string) => syncDirectory(orgId, plugin),
-    invalidates: () => [],
+    // the 202 means a run is queued: the state is read again (and polled while it runs)
+    invalidates: (plugin) => [keys.org(orgId).directoryState(plugin)],
   });
 
   const rows: OrgExtensionRow[] = extensions.map((ext) => {
@@ -228,14 +229,17 @@ export function useOrgExtensionActions({
     setOne(setProblems, plugin, problem);
   }
 
-  async function sync(row: OrgExtensionRow) {
+  /** Starts a directory sync; true once the kernel queued it (202). */
+  async function sync(row: OrgExtensionRow): Promise<boolean> {
     const plugin = row.ext.plugin;
     setOne<Busy>(setBusy, plugin, "sync");
     try {
       await startSync.mutateAsync(plugin);
       toast.success(t("syncStarted"));
+      return true;
     } catch (e) {
       toast.error(errorMessage(e));
+      return false;
     } finally {
       setOne<Busy>(setBusy, plugin, undefined);
     }
@@ -245,7 +249,7 @@ export function useOrgExtensionActions({
   const rowProps = (row: OrgExtensionRow) => ({
     busy: busy[row.ext.plugin],
     onForceDisable: () => void request(row, false, true),
-    onSync: () => void sync(row),
+    onSync: () => sync(row),
   });
 
   const switchOffDialog: ReactNode =
