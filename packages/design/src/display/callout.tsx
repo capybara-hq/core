@@ -27,7 +27,7 @@ export type CalloutAction = { label: string; href?: string; onSelect?(): void };
  * `tone="info"`, a quiet note under the page head (spec §6.19). Inside a box (a card, a form card,
  * a Dialog or Sheet, §1 "One box is enough") it draws its unboxed form by itself: no tint and no
  * padding, the line in its tone with its icon (`warn` / `fail`; `info` muted), the action at the
- * right, as a CodeBlock drops its line there.
+ * right, as a CodeBlock drops its line there. On compact windows the actions move below the text.
  */
 export function Callout({ tone, children, action, actions }: CalloutProps) {
   const Link = useDesignLink();
@@ -46,26 +46,30 @@ export function Callout({ tone, children, action, actions }: CalloutProps) {
         {/* Only the tinted bar is a box; the line form leaves its children in the outer box */}
         {inBox ? children : <BoxScope kind="callout">{children}</BoxScope>}
       </span>
-      {all.map((a) =>
-        a.href !== undefined ? (
-          <Link
-            key={a.label}
-            href={a.href}
-            className="cb-btn cb-btn-link cb-btn-link-default"
-            data-density="dense"
-          >
-            <span className="cb-btn-body">{a.label}</span>
-          </Link>
-        ) : (
-          <Button
-            key={a.label}
-            variant="default"
-            density="dense"
-            {...(a.onSelect ? { onClick: a.onSelect } : {})}
-          >
-            {a.label}
-          </Button>
-        ),
+      {all.length > 0 && (
+        <div className="cb-callout-actions" data-part="callout-actions">
+          {all.map((a) =>
+            a.href !== undefined ? (
+              <Link
+                key={a.label}
+                href={a.href}
+                className="cb-btn cb-btn-link cb-btn-link-default"
+                data-density="dense"
+              >
+                <span className="cb-btn-body">{a.label}</span>
+              </Link>
+            ) : (
+              <Button
+                key={a.label}
+                variant="default"
+                density="dense"
+                {...(a.onSelect ? { onClick: a.onSelect } : {})}
+              >
+                {a.label}
+              </Button>
+            ),
+          )}
+        </div>
       )}
     </section>
   );

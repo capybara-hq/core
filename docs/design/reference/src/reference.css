@@ -5830,6 +5830,9 @@ textarea {
   min-width: 0;
   font-family: var(--cb-font-prose);
 }
+.r-callout-actions {
+  display: contents;
+}
 .r-callout[data-framed="false"] {
   align-items: flex-start;
   gap: var(--cb-space-1);
@@ -5847,16 +5850,51 @@ textarea {
 .r-callout[data-framed="false"] > i {
   margin-top: 4px;
 }
-.r-callout[data-framed="false"] > .r-btn {
+.r-callout[data-framed="false"] > .r-callout-actions > .r-btn {
   align-self: flex-start;
-  margin-left: var(--cb-space-2);
+  margin-inline-start: var(--cb-space-2);
 }
 /* with an action, the first line is centred on the action's height */
-.r-callout[data-framed="false"]:has(> .r-btn) > .r-callout-text {
+.r-callout[data-framed="false"]:has(> .r-callout-actions) > .r-callout-text {
   padding-block: calc((var(--cb-control-dense) - var(--cb-type-prose-small-line)) / 2);
 }
-.r-callout[data-framed="false"]:has(> .r-btn) > i {
+.r-callout[data-framed="false"]:has(> .r-callout-actions) > i {
   margin-top: calc((var(--cb-control-dense) - 12px) / 2);
+}
+
+@media not all and (min-width: 600px) {
+  .r-callout:has(> .r-callout-actions) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: flex-start;
+    row-gap: var(--cb-space-2);
+  }
+  .r-callout:has(> .r-callout-actions) > i {
+    margin-top: calc((var(--cb-type-body-line) - 16px) / 2);
+  }
+  .r-callout[data-framed="false"]:has(> .r-callout-actions) > i {
+    margin-top: calc((var(--cb-type-prose-small-line) - 12px) / 2);
+  }
+  .r-callout[data-framed="false"]:has(> .r-callout-actions) > .r-callout-text {
+    padding-block: 0;
+  }
+  .r-callout-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--cb-space-2);
+    grid-column: 2;
+    min-width: 0;
+  }
+  .r-callout > .r-callout-actions > .r-btn {
+    height: auto;
+    min-height: var(--cb-control-dense);
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .r-callout[data-framed="false"] > .r-callout-actions > .r-btn {
+    margin-inline-start: 0;
+  }
 }
 
 /* CardGrid and ObjectCard (spec §6.34, ruling P4-15): cards on the page ground, one box each. */

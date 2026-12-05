@@ -9,6 +9,7 @@ import type {
   PrivateEndpointReview,
   ReviewRealm,
   RevisionPermissionReview,
+  TargetApprovalScope,
 } from "./permission-review";
 
 /**
@@ -1096,6 +1097,8 @@ export interface ScopePreview {
   conflicts?: ScopeConflict[];
   /** The plugin's themes the change takes away from some orgs. */
   themes?: ThemePreview[];
+  grantScope?: { mode: PluginScope; orgs: string[] };
+  scopeReview?: { plugin: string; approvalScope: TargetApprovalScope };
   scopeHash: string;
 }
 

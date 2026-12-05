@@ -38,6 +38,7 @@ import type { InboxItem } from "../inbox";
 import { INVITES_PREFIX, MEMBER_BLANK, myRole, type OrgRole, roleAtLeast } from "../members";
 import { canEditAgent } from "../org-settings";
 import { NO_FILTERS, pagedArgsOf, pagedUrlOf } from "../paged-url";
+import { targetApprovalScope } from "../permission-review";
 import { EXTENSION_TAB } from "../plugin-surface";
 import { libraryDraftFileIds } from "../routes";
 import type { Me } from "../session";
@@ -670,9 +671,12 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   },
   {
     pattern: "/admin/plugins/extensions/[name]/permissions",
-    queries: ({ me, params }) =>
+    queries: ({ me, params, search }) =>
       superAdmin(me) && params.name !== undefined
-        ? [q(extensionPermissionReviewQuery(params.name)), q(adminExtensionQuery(params.name))]
+        ? [
+            q(extensionPermissionReviewQuery(params.name, targetApprovalScope(search))),
+            q(adminExtensionQuery(params.name)),
+          ]
         : [],
   },
   {

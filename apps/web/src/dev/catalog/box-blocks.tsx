@@ -205,6 +205,11 @@ function subsectionBlocks(): ReactNode {
 }
 
 function calloutBlocks(): ReactNode {
+  const hostWarning = (
+    <Callout tone="warn" action={{ label: "Open host preflight guidance", onSelect: noop }}>
+      Isolation is not enabled on this host. Run the host check before enabling isolation.
+    </Callout>
+  );
   return (
     <>
       {/* On the page ground: the tinted bar, its icon, the sentence and one dense button. */}
@@ -226,6 +231,12 @@ function calloutBlocks(): ReactNode {
             <Input defaultValue="" placeholder="https://" />
           </Field>
         </Card>
+      </RefBlock>
+      <RefBlock id="callout-compact" width={390} pad>
+        {hostWarning}
+      </RefBlock>
+      <RefBlock id="callout-compact-in-box" width={390} pad>
+        <Card title="配置">{hostWarning}</Card>
       </RefBlock>
     </>
   );

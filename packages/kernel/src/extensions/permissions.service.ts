@@ -1,5 +1,6 @@
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import { assertOrgsExist } from "../catalog/catalog-items.js";
 import { officialPublisherIdentity, type PublisherEvidence } from "../catalog/provenance.js";
 import {
   OFFICIAL_MARKETPLACE_ID,
@@ -36,7 +37,7 @@ import type {
   PermissionReviewView,
   PermissionRevokeResult,
 } from "./permissions.schemas.js";
-import { ExtensionRevisionApprovals } from "./revision-approvals.js";
+import { ExtensionRevisionApprovals, scopeWider } from "./revision-approvals.js";
 import {
   type ApprovalScope,
   ExtensionRevisionGrants,
@@ -97,6 +98,7 @@ export interface PreparedApproval {
 export interface InstalledRevision {
   revision: RevisionIdentity;
   sha256: string;
+  catalogItemId: string | null;
   pkg: ExtensionPackage;
   set: PermissionSet;
   approvalScope: ApprovalScope;
@@ -221,8 +223,24 @@ export class ExtensionPermissions {
    * The permission review of the install's current revision; `operator`: as the operator approves
    * it from the CLI (`capybara extensions approve`, authority `operator`).
    */
-  async review(name: string, opts: { operator?: boolean } = {}): Promise<PermissionReviewView> {
-    const installed = await this.installed(name);
+  async review(
+    name: string,
+    opts: { operator?: boolean; approvalScope?: ApprovalScope } = {},
+  ): Promise<PermissionReviewView> {
+    const current = await this.installed(name);
+    const installed = await this.forApprovalScope(current, opts.approvalScope);
+    const scopeOrgNames =
+      opts.approvalScope !== undefined && installed.approvalScope.mode === "named"
+        ? (
+            await this.kdb.db
+              .selectFrom("orgs")
+              .select("name")
+              .where("id", "in", [...installed.approvalScope.orgs])
+              .where("deleted_at", "is", null)
+              .orderBy("name")
+              .execute()
+          ).map((org) => org.name)
+        : undefined;
     const review = await this.prepare(installed, opts.operator === true);
     const client = reviewPackageClient(installed.pkg);
     return {
@@ -236,6 +254,7 @@ export class ExtensionPermissions {
         display: review.display,
       },
       confirmUrl: permissionConfirmUrl(name),
+      ...(scopeOrgNames !== undefined && { scopeOrgNames }),
       ...(client !== undefined && { clientFiles: client.files }),
       isolation: await this.isolation.deployment(),
       placement: revisionPlacement(
@@ -262,12 +281,14 @@ export class ExtensionPermissions {
     body: {
       revision: { version: string; sha512: string };
       reviewHash: string;
+      approvalScope?: ApprovalScope | undefined;
       fullAccessAcknowledgement?: FullAccessAcknowledgement | undefined;
     },
     opts: { actorTokenId?: string } = {},
   ): Promise<PermissionApproveResult> {
     refuseTokenGrantConfirmation(opts.actorTokenId, body.fullAccessAcknowledgement);
-    const installed = await this.installed(name);
+    const current = await this.installed(name);
+    const installed = await this.forApprovalScope(current, body.approvalScope);
     if (
       installed.revision.version !== body.revision.version ||
       installed.revision.sha512 !== body.revision.sha512
@@ -292,7 +313,7 @@ export class ExtensionPermissions {
       installed,
       prepared,
       body.fullAccessAcknowledgement,
-      opts,
+      { ...opts, ...(body.approvalScope !== undefined && { scopeReview: true }) },
       false,
       legacy,
     );
@@ -444,7 +465,7 @@ export class ExtensionPermissions {
     installed: InstalledRevision,
     prepared: RevisionReview,
     ack: FullAccessAcknowledgement | undefined,
-    opts: { actorTokenId?: string },
+    opts: { actorTokenId?: string; scopeReview?: boolean },
     operator = false,
     legacy?: LegacyApprovalSubject,
     operatorLegacy?: () => Promise<unknown>,
@@ -452,14 +473,32 @@ export class ExtensionPermissions {
     const name = installed.revision.plugin;
     // still a super admin, under the lock the role changes take (the operator has no account)
     if (actor !== null) await this.adminLock.lockAndAuthorize(actor);
+    // The item row precedes the install lock, as in a catalog scope write.
+    if (opts.scopeReview) {
+      const id = installed.catalogItemId;
+      if (id === null) throw stale(name);
+      const item = await this.kdb.db
+        .selectFrom("catalog_items")
+        .select("id")
+        .where("id", "=", id)
+        .where("deleted_at", "is", null)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!item) throw stale(name);
+    }
     // the same lock as an install: the revision cannot move while its grant is recorded
     await this.installLock.lock(name);
     const now = await this.kdb.db
       .selectFrom("extension_installs")
-      .select("sha256")
+      .select(["sha256", "catalog_item_id"])
       .where("name", "=", name)
       .executeTakeFirst();
-    if (now?.sha256 !== installed.sha256) throw stale(name);
+    if (
+      now?.sha256 !== installed.sha256 ||
+      (opts.scopeReview && now.catalog_item_id !== installed.catalogItemId)
+    ) {
+      throw stale(name);
+    }
     const outcome = await this.reviews.confirm({
       actor,
       actorTokenId: opts.actorTokenId,
@@ -556,6 +595,26 @@ export class ExtensionPermissions {
     return { state, replicas, paused, privateEndpointGaps };
   }
 
+  private async forApprovalScope(
+    installed: InstalledRevision,
+    approvalScope: ApprovalScope | undefined,
+  ): Promise<InstalledRevision> {
+    if (approvalScope === undefined) return installed;
+    const name = installed.revision.plugin;
+    if (installed.catalogItemId === null) throw unavailable(name, "it has no catalog item");
+    if (approvalScope.mode === "named") {
+      await assertOrgsExist(this.kdb.db, [...approvalScope.orgs]);
+    }
+    const existing = await this.grants.live(installed.revision);
+    if (existing && scopeWider(existing.approvalScope, approvalScope)) {
+      throw new ApiError(
+        "validation_failed",
+        "The reviewed scope must cover the live grant's organizations",
+      );
+    }
+    return { ...installed, approvalScope };
+  }
+
   private prepare(installed: InstalledRevision, operator: boolean): Promise<RevisionReview> {
     return this.reviews.prepare({
       revision: installed.revision,
@@ -597,6 +656,7 @@ export class ExtensionPermissions {
       sha256: row.sha256,
       pkg,
       set: permissionSetOfPackage(pkg),
+      catalogItemId: row.catalog_item_id,
       approvalScope: await this.itemScope(row.catalog_item_id),
       publisher: publisher ?? (await this.publisherOf(row.catalog_item_id, row.sha256)),
     };
@@ -635,6 +695,7 @@ export class ExtensionPermissions {
       sha256: target.sha256,
       pkg,
       set: permissionSetOfPackage(pkg),
+      catalogItemId: target.catalogItemId,
       approvalScope: await this.itemScope(target.catalogItemId),
       publisher: publisher ?? (await this.publisherOf(target.catalogItemId, target.sha256)),
     };

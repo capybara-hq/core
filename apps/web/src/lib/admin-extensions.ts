@@ -8,7 +8,9 @@ import type {
   ExtensionPermissionApproval,
   ExtensionPermissionApprovalResult,
   ExtensionPermissionReview,
+  TargetApprovalScope,
 } from "./permission-review";
+import { scopeReviewSearch } from "./permission-review";
 
 /**
  * Deployment-level extension management (`/api/v1/admin/extensions/*`, kernel
@@ -364,8 +366,10 @@ export const extensionOrgCounts = (names: string[], signal: AbortSignal) =>
 const extensionPermissions = (name: string) =>
   `/api/v1/admin/extension-permissions/${encodeURIComponent(name)}`;
 
-export const getExtensionPermissionReview = (name: string) =>
-  apiFetch<ExtensionPermissionReview>(`${extensionPermissions(name)}/review`);
+export const getExtensionPermissionReview = (name: string, scope?: TargetApprovalScope) =>
+  apiFetch<ExtensionPermissionReview>(
+    `${extensionPermissions(name)}/review${scopeReviewSearch(scope)}`,
+  );
 
 export const approveExtension = (name: string, body: ExtensionPermissionApproval) =>
   apiFetch<ExtensionPermissionApprovalResult>(`${extensionPermissions(name)}/approve`, post(body));

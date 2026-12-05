@@ -2,9 +2,11 @@
 
 import {
   Button,
+  Callout,
   Checkbox,
   ContentSection,
   Stack,
+  Text,
   useToast,
   versionLabel,
   WizardPage,
@@ -24,13 +26,16 @@ import {
   useAcknowledgeLabel,
 } from "../../../../../../../components/plugins/review/PermissionReview";
 import { usePagePath, usePathWord } from "../../../../../../../components/shell/path";
-import { useRouter } from "../../../../../../../i18n/navigation";
+import { useRouter, useSearchParams } from "../../../../../../../i18n/navigation";
 import { approveExtension } from "../../../../../../../lib/admin-extensions";
 import { ApiClientError } from "../../../../../../../lib/api";
 import {
   type ExtensionPermissionApproval,
   type FullAccessAcknowledgement,
   fullAccessAcknowledgement,
+  scopeReviewSearch,
+  type TargetApprovalScope,
+  targetApprovalScope,
 } from "../../../../../../../lib/permission-review";
 import {
   adminExtensionQuery,
@@ -46,15 +51,32 @@ import NotFound from "../../../../../not-found";
 
 export default function ExtensionPermissionConfirmView({ name }: { name: string }) {
   const gate = useAdmin();
+  const scope = targetApprovalScope(useSearchParams());
   if (gate.kind === "pending") return null;
   if (gate.kind === "noAccess") return <NoAccess need={gate.need} />;
-  return <Review key={name} name={name} orgId={gate.me.currentOrgId} />;
+  return (
+    <Review
+      key={`${name}${scopeReviewSearch(scope)}`}
+      name={name}
+      orgId={gate.me.currentOrgId}
+      target={scope}
+    />
+  );
 }
 
-function Review({ name, orgId }: { name: string; orgId: string | null }) {
+function Review({
+  name,
+  orgId,
+  target,
+}: {
+  name: string;
+  orgId: string | null;
+  target: TargetApprovalScope | undefined;
+}) {
   const t = useTranslations("admin.extensions.approve");
   const common = useTranslations("common");
   const extensions = useTranslations("extensions");
+  const scopes = useTranslations("catalog.scope");
   const acknowledgeLabel = useAcknowledgeLabel();
   const path = usePagePath("admin");
   const pw = usePathWord("admin");
@@ -62,7 +84,7 @@ function Review({ name, orgId }: { name: string; orgId: string | null }) {
   const toast = useToast();
   const qc = useQueryClient();
   const errorMessage = useErrorMessage();
-  const query = extensionPermissionReviewQuery(name);
+  const query = extensionPermissionReviewQuery(name, target);
   const read = usePageQuery(query);
   const live = usePageQuery(adminExtensionQuery(name));
   const [checked, setChecked] = useState<FullAccessAcknowledgement>();
@@ -112,6 +134,7 @@ function Review({ name, orgId }: { name: string; orgId: string | null }) {
       await approval.mutateAsync({
         revision: data.revision,
         reviewHash: data.review.hash,
+        ...(target !== undefined && { approvalScope: target }),
         ...(acknowledgement === undefined ? {} : { fullAccessAcknowledgement: acknowledgement }),
       });
       toast.success(t("done"));
@@ -182,6 +205,17 @@ function Review({ name, orgId }: { name: string; orgId: string | null }) {
     >
       {data && review && (
         <Stack gap={16}>
+          {target !== undefined && (
+            <Callout tone="info">
+              <Stack gap={4}>
+                <Text variant="small">{t("targetScope")}</Text>
+                <Text variant="prose">
+                  {scopes(review.display.approvalScope.mode)}
+                  {data.scopeOrgNames?.length ? ` · ${data.scopeOrgNames.join(", ")}` : ""}
+                </Text>
+              </Stack>
+            </Callout>
+          )}
           {error && <FormError message={error.message} />}
           {stale && (
             <Stack direction="row">

@@ -46,6 +46,7 @@ import { listLoginSources } from "../login-sources";
 import { getAdminModels, listAdminPurposes } from "../models";
 import { listAdminOrgNetworkAllowances } from "../org-network";
 import { type NoFilters, type PagedArgs, pagedArgsOf, pagedUrlOf } from "../paged-url";
+import { scopeReviewSearch, type TargetApprovalScope } from "../permission-review";
 import { listPlatformIcons } from "../platform-icons";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
@@ -310,10 +311,10 @@ export const adminExtensionQuery = (name: string) =>
   });
 
 /** The revision-bound permission review displayed to a super administrator. */
-export const extensionPermissionReviewQuery = (name: string) =>
+export const extensionPermissionReviewQuery = (name: string, scope?: TargetApprovalScope) =>
   defineQuery({
-    key: d().extensionPermissionReview(name),
-    fn: () => getExtensionPermissionReview(name),
+    key: d().extensionPermissionReview(name, scopeReviewSearch(scope)),
+    fn: () => getExtensionPermissionReview(name, scope),
     freshness: "deployment",
   });
 

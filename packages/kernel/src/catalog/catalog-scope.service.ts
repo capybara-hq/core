@@ -6,7 +6,8 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { ExtensionAdminOps } from "../extensions/admin-ops.js";
 import { approvedGrant } from "../extensions/full-access-disclosure.js";
-import type { PermissionApproveBody } from "../extensions/permissions.schemas.js";
+import { PluginInstallLock } from "../extensions/locks.js";
+import type { PermissionConfirmBody } from "../extensions/permissions.schemas.js";
 import { ExtensionPermissions } from "../extensions/permissions.service.js";
 import { scopeWider } from "../extensions/revision-approvals.js";
 import { type ApprovalScope, ExtensionRevisionGrants } from "../extensions/revision-grants.js";
@@ -105,10 +106,12 @@ export interface ScopePreview {
   scopeHash: string;
   /**
    * The target scope reaches orgs the live grant of the plugin's approved extension revision was
-   * not approved for (plan task 1.4a): its approval scope; absent otherwise. A review of the
-   * revision for the wider scope is needed (shown in shadow mode, refused from 1.5a).
+   * not approved for: its approval scope, which a scope review must extend before applying the
+   * change. Absent when the target scope is covered.
    */
   grantScope?: { mode: ApprovalScope["mode"]; orgs: string[] };
+  /** The maximum scope the person needs to review before applying this target. */
+  scopeReview?: { plugin: string; approvalScope: ApprovalScope };
 }
 
 /** A scope change (`orgs` only with `named`) or a disable. */
@@ -199,6 +202,7 @@ export class CatalogScopeService {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
     @Inject(ScopeWriter) private readonly scopeWriter: ScopeWriter,
+    @Inject(PluginInstallLock) private readonly installLock: PluginInstallLock,
     @Inject(CatalogService) private readonly catalog: CatalogService,
     @Inject(PluginImport) private readonly pluginImport: PluginImport,
     @Inject(PluginInstaller) private readonly installer: PluginInstaller,
@@ -254,7 +258,7 @@ export class CatalogScopeService {
   async confirmPermissions(
     actor: string,
     itemId: string,
-    body: z.infer<typeof PermissionApproveBody>,
+    body: z.infer<typeof PermissionConfirmBody>,
   ): Promise<CatalogItemView> {
     const { name, version, sha256 } = await this.permissionTarget(itemId);
     const current = await this.db
@@ -333,17 +337,63 @@ export class CatalogScopeService {
     const item = await this.item(itemId, false);
     const t = await this.targetOf(item, target);
     const p = await this.compute(item, t);
+    if (!t.scopeChange) return p;
+    return { ...p, ...(await this.scopeReview(item, await this.listed(itemId), t)) };
+  }
+
+  private async scopeReview(
+    item: Pick<ItemRow, "name" | "scope">,
+    from: string[],
+    target: Pick<Target, "scope" | "orgs">,
+  ): Promise<Pick<ScopePreview, "grantScope" | "scopeReview"> | undefined> {
+    const current: ApprovalScope = { mode: item.scope, orgs: from } as ApprovalScope;
+    const proposed: ApprovalScope = { mode: target.scope, orgs: target.orgs } as ApprovalScope;
+    if (!scopeWider(proposed, current)) return;
     const grant = await approvedGrant(this.db, this.grants, item.name);
-    return grant &&
-      scopeWider({ mode: t.scope, orgs: t.orgs } as ApprovalScope, grant.approvalScope)
-      ? {
-          ...p,
-          grantScope: {
-            mode: grant.approvalScope.mode,
-            orgs: grant.approvalScope.mode === "named" ? [...grant.approvalScope.orgs] : [],
-          },
-        }
-      : p;
+    if (grant && !scopeWider(proposed, grant.approvalScope)) return;
+    if (!grant) {
+      const reviewed = await this.db
+        .selectFrom("extension_installs")
+        .select("name")
+        .where("name", "=", item.name)
+        .where("approved_version", "is not", null)
+        .executeTakeFirst();
+      if (!reviewed) return;
+    }
+    const covered = grant?.approvalScope ?? current;
+    // A named replacement may also remove organizations. The grant review preserves the
+    // organizations already covered until the separate catalog scope change applies.
+    const approvalScope: ApprovalScope =
+      proposed.mode === "named" && covered.mode === "named"
+        ? { mode: "named", orgs: [...new Set([...covered.orgs, ...proposed.orgs])].sort() }
+        : proposed;
+    return {
+      scopeReview: { plugin: item.name, approvalScope },
+      ...(grant && {
+        grantScope: {
+          mode: grant.approvalScope.mode,
+          orgs: grant.approvalScope.mode === "named" ? [...grant.approvalScope.orgs] : [],
+        },
+      }),
+    };
+  }
+
+  private async assertScopeGranted(
+    item: ItemRow,
+    from: string[],
+    target: Pick<Target, "scope" | "orgs">,
+  ): Promise<void> {
+    const current = { mode: item.scope, orgs: from } as ApprovalScope;
+    if (!scopeWider({ mode: target.scope, orgs: target.orgs } as ApprovalScope, current)) return;
+    await this.installLock.lock(item.name);
+    const review = (await this.scopeReview(item, from, target))?.scopeReview;
+    if (review) {
+      throw new ApiError(
+        "plugin.scope_review_required",
+        `Review and approve a wider organization scope for plugin ${item.name} before applying this change`,
+        [review],
+      );
+    }
   }
 
   /** Changes the scope after its preview (`scopeHash`); returns the item. */
@@ -459,6 +509,7 @@ export class CatalogScopeService {
       // The owner stays listed (P3-17); widening goes through the share gate (P3-16)
       assertOwnerListed(item, t);
       assertShareableTarget(item, { scope: item.scope, orgs: from }, t);
+      await this.assertScopeGranted(item, from, t);
       // A scope change sends every theme back to following the plugin (rule 2): each is `all` after
       // only when the plugin is (themes spec §7)
       await this.assertKeepsPlatformDefault(item.id, (c) =>
@@ -613,6 +664,10 @@ export class CatalogScopeService {
     opts: ActorOpts & { requestId?: string } = {},
   ): Promise<boolean> {
     const item = await this.item(itemId, true);
+    if (item.scope === "named") {
+      const from = await this.listed(itemId);
+      await this.assertScopeGranted(item, from, { scope: "named", orgs: [...from, orgId] });
+    }
     const changed = await addScopeOrg(this.db, this.hints, actor, item, orgId, opts);
     if (changed) await this.enqueue(itemId);
     return changed;

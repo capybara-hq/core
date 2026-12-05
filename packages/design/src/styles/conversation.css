@@ -2337,24 +2337,15 @@ button.cb-file-card:focus-visible {
    the field, never a box in it, space.2 in from the field's padding like the text; its two buttons
    go under the sentence when the row is short. */
 .cb-composer-field > .cb-callout {
-  flex-wrap: wrap;
-  row-gap: var(--cb-space-1);
   margin: 0 var(--cb-space-2) var(--cb-space-2);
 }
-.cb-composer-field > .cb-callout > .cb-callout-text {
-  flex: 1 1 60%;
-}
-/* Compact: the buttons always stand under the sentence (the refusal line, inline tokens spec §6). */
-@media not all and (min-width: 600px) {
+@media (min-width: 600px) {
+  .cb-composer-field > .cb-callout {
+    flex-wrap: wrap;
+    row-gap: var(--cb-space-1);
+  }
   .cb-composer-field > .cb-callout > .cb-callout-text {
-    flex-basis: calc(100% - 12px - var(--cb-space-1));
-  }
-  /* the buttons stand under the sentence: nothing to centre the first line on */
-  .cb-composer-field > .cb-callout[data-framed="false"]:has(> .cb-btn) > .cb-callout-text {
-    padding-block: 0;
-  }
-  .cb-composer-field > .cb-callout[data-framed="false"]:has(> .cb-btn) > svg {
-    margin-top: calc((var(--cb-type-prose-small-line) - 12px) / 2);
+    flex: 1 1 60%;
   }
 }
 

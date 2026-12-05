@@ -19,7 +19,7 @@ import type { FastifyReply } from "fastify";
 import { z } from "zod";
 import { type ClientBuildSummary, ClientBuilds } from "../client/client-builds.service.js";
 import { ApiError } from "../errors.js";
-import { PermissionApproveBody } from "../extensions/permissions.schemas.js";
+import { PermissionConfirmBody } from "../extensions/permissions.schemas.js";
 import { PluginGuides, type RenderedSetupGuide } from "../extensions/plugin-guides.js";
 import { PluginIcons } from "../extensions/plugin-icons.js";
 import {
@@ -108,7 +108,7 @@ class CatalogNpmImportBody extends createZodDto(NpmBody, "CatalogNpmImportBody")
 class CatalogScopePreviewBody extends createZodDto(ScopePreviewBody, "CatalogScopePreviewBody") {}
 class CatalogScopeBody extends createZodDto(ScopeBody, "CatalogScopeBody") {}
 class CatalogConfirmPermissionsBody extends createZodDto(
-  PermissionApproveBody,
+  PermissionConfirmBody,
   "CatalogConfirmPermissionsBody",
 ) {}
 class CatalogShownBody extends createZodDto(ShownBody, "CatalogShownBody") {}
@@ -537,7 +537,7 @@ export class AdminCatalogController {
   confirmPermissions(
     @CurrentPrincipal() principal: Principal,
     @Param("id") id: string,
-    @ZBody(CatalogConfirmPermissionsBody) body: z.infer<typeof PermissionApproveBody>,
+    @ZBody(CatalogConfirmPermissionsBody) body: z.infer<typeof PermissionConfirmBody>,
   ): Promise<CatalogItemView> {
     const actor = requireUser(principal);
     refuseTokenGrantConfirmation(patTokenId(actor), body.fullAccessAcknowledgement);
