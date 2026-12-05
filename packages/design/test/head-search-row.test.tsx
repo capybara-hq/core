@@ -312,7 +312,12 @@ describe("section tab rows beside a section nav span the content column", () => 
   const pages: [string, ReactElement][] = [
     [
       "SettingsPage",
-      <SettingsPage key="s" header={head({ tabs, search: undefined })} nav={nav} activeNav="m">
+      <SettingsPage
+        key="s"
+        header={(({ search: _s, ...rest }) => rest)(head({ tabs }))}
+        nav={nav}
+        activeNav="m"
+      >
         <div data-testid="table" />
       </SettingsPage>,
     ],
