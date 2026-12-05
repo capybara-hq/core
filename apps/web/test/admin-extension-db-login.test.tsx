@@ -51,6 +51,7 @@ function plugin(over: View = {}): View {
     status: "enabled",
     desired: { version: "1.0.0", sha256: SHA, state: "enabled" },
     replicas: [],
+    provides: [],
     permissions: [],
     added: [],
     addedItems: [],
