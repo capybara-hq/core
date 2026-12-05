@@ -61,6 +61,7 @@ const config = KernelConfigSchema.parse({
   db: {
     url: runtimeUrl,
     mode: "split",
+    // the worker role reconciles extension logins in split mode
     provisionerUrl: conn("capybara_provisioner"),
     rls: mode === "enforce" ? "enforce" : "off",
     poolMax: 10,

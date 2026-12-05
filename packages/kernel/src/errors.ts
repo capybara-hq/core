@@ -176,10 +176,16 @@ export const ERROR_CODES = {
   /** No login row (`extension_db_logins`) exists for the extension: nothing to retry. */
   "extension.db_login_not_found": 404,
   /**
-   * "Uninstall and delete data" while the extension is still installed, in the catalog or
-   * declared in the startup config (details `[{ reason }]`): remove it there first.
+   * "Uninstall and delete data" while the extension is declared in the startup config, required,
+   * still installed (the purge request) or offered by a live catalog item (details `[{ reason,
+   * … }]`, one `catalog` entry per item): remove it there first.
    */
   "extension.purge_blocked": 409,
+  /**
+   * "Uninstall and delete data" turned the extension off, then failed before its uninstall and
+   * purge confirmation committed (details `[{ done, cause }]`): running it again resumes.
+   */
+  "extension.purge_incomplete": 409,
   /**
    * Another enabled extension provides a single-provider extension point this one provides
    * (details `[{ extensionPoint, enabled: { name, displayName } }]`): disable it first.
