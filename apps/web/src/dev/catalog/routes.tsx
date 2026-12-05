@@ -40,7 +40,6 @@ export const PAGE_ROUTES = [
   "pages/admin-overview-isolation-available",
   "pages/admin-overview-isolation-failing",
   "pages/admin-overview-isolation-unknown",
-  "pages/plugin-full-access-disclosure",
   "pages/automations-calendar",
   "pages/automations-calendar-month",
   "pages/automations-calendar-admin",
@@ -64,6 +63,7 @@ export const PAGE_ROUTES = [
   // the Plugins surface's detail: Overview, the Extension tab, a deployment extension's page
   "pages/org-plugin",
   "pages/org-plugin-extension",
+  "pages/plugin-full-access-disclosure",
   "pages/org-deployment-extension",
   "pages/org-trajectories",
   "pages/org-evals",

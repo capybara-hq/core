@@ -28,7 +28,6 @@ import {
 import { meQuery } from "../../lib/query/shell";
 import type { Me } from "../../lib/session";
 import { COMMANDS } from "./fixtures";
-import { FullAccessDisclosureCatalog } from "./full-access-disclosure";
 import type { PageRoute } from "./routes";
 import { sidebarProps } from "./shell-fixture";
 
@@ -344,7 +343,6 @@ function seeded(state: AdminIsolationStatus["state"]): QueryClient {
 
 /** `/dev/ui/pages/<page>`: one app page in the admin console's shell. */
 export function PageCatalog({ route }: { route: PageRoute }) {
-  if (route === "pages/plugin-full-access-disclosure") return <FullAccessDisclosureCatalog />;
   // the automations pages are drawn by the catalog's index (not lazy)
   switch (route) {
     case "pages/admin-overview":
