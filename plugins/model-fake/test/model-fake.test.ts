@@ -119,6 +119,19 @@ describe("model-fake", () => {
     expect(complete(evs).stopReason).toBe("end_turn");
   });
 
+  it("a long echo streams in at most 256 chunks, so its stream time stays bounded", async () => {
+    // under the request's output cap (1024 tokens, 4096 characters)
+    const long = "x".repeat(4_000);
+    const evs = await run(mk(), req(`echo:${long}`));
+    const deltas = evs.flatMap((e) => (e.type === "text_delta" ? [e.text] : []));
+    expect(deltas.length).toBeLessThanOrEqual(256);
+    expect(deltas[0]).toHaveLength(Math.ceil(4_000 / 256));
+    expect(deltas.join("")).toBe(long);
+    // up to 1024 characters the chunks stay 4 characters long
+    const edge = await run(mk(), req(`echo:${"y".repeat(1024)}`));
+    expect(edge.filter((e) => e.type === "text_delta")).toHaveLength(256);
+  });
+
   it("default reply", async () => {
     const evs = await run(mk(), req("hi"));
     expect(complete(evs).content).toEqual([{ type: "text", text: "You said: hi" }]);
