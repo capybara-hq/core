@@ -20,6 +20,11 @@ x-postgres-socket: &postgres-socket
     create_host_path: false
 
 services:
+  # init runs without the isolation config, so its bootstrap review would be for another host
+  # profile: the kernel start applies the bootstrap review preseed instead (plan task 1.3f)
+  init:
+    environment:
+      CAPYBARA_INIT_BOOTSTRAP_APPROVE: "false"
   api:
     environment: *isolation-env
     volumes: [*postgres-socket]

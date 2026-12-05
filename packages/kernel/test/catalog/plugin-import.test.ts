@@ -31,6 +31,7 @@ import { StorageService } from "../../src/storage/storage.service.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
+import { approveBody, approveUrl, reviewUrl } from "../helpers/permissions.js";
 import { legacyTgz, lifePkg, pluginTgz } from "../helpers/plugin-packages.js";
 import {
   PW,
@@ -721,11 +722,11 @@ describe("deploying the extension at confirm", () => {
       .get(ExtensionInstalls)
       .ingestFile(adminId, pkgs["eps@1.0.0"] as Uint8Array);
     await installDeploymentExtension("eps", rv.sha256);
-    const view = await admin({ method: "GET", url: "/api/v1/admin/extensions/eps" });
+    const review = await admin({ method: "GET", url: reviewUrl("eps") });
     const approved = await admin({
       method: "POST",
-      url: "/api/v1/admin/extensions/eps/approve",
-      payload: { sha256: view.json().sha256, reviewHash: view.json().reviewHash },
+      url: approveUrl("eps"),
+      payload: approveBody(review.json()),
     });
     expect(approved.statusCode, approved.body).toBe(200);
     const before = await db

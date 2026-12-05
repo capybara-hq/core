@@ -3,13 +3,20 @@ import {
   type BootstrapEntryResult,
   BootstrapExtraMismatchError,
   BootstrapFailedError,
+  type BootstrapReview,
+  type BootstrapReviewEntry,
+  BootstrapReviewError,
+  type BootstrapRevisionInput,
+  type BootstrapStartGate,
   bootstrapManifestSha256,
+  type ExtensionCli,
   type ExtraManifestTraces,
   hasExtraManifestTraces,
   type KernelLogger,
   loadBootstrapManifest,
   missingExtraManifestMessage,
   openCatalogCli,
+  openExtensionCli,
 } from "@capybara-hq/kernel";
 import { withOpened } from "./extensions.js";
 
@@ -190,6 +197,216 @@ export async function runBootstrap(
       return 1;
     }
     io.stderr.write(`capybara: bootstrap failed: ${errMsg(e)}\n`);
+    return 1;
+  }
+}
+
+/** The paths of the bootstrap review commands (as for `capybara bootstrap`). */
+export interface BootstrapReviewOpts {
+  dir?: string;
+  manifest?: string;
+  extraManifest?: string;
+}
+
+/**
+ * Opens the CLI context and reads the batch (pins from the package store, the offline directory,
+ * then npm or git; the config-declared archives), then runs `fn` with the review.
+ */
+async function withBatch<T>(
+  opts: BootstrapReviewOpts,
+  log: KernelLogger,
+  env: NodeJS.ProcessEnv,
+  fn: (cli: ExtensionCli, inputs: BootstrapRevisionInput[], review: BootstrapReview) => Promise<T>,
+): Promise<T> {
+  return withOpened(
+    log,
+    env,
+    (config) => openExtensionCli(config, log),
+    async (cli) => {
+      const extraManifest = bootstrapExtraManifestOf(cli.config, opts.extraManifest);
+      const manifest = await loadBootstrapManifest({
+        ...(opts.manifest !== undefined && { manifestFile: opts.manifest }),
+        ...(extraManifest !== undefined && { extraManifest }),
+      });
+      const inputs = await cli.bootstrapReview.collect({
+        manifest,
+        dir: bootstrapDirOf(cli.config, opts.dir),
+        network: true,
+        declared: true,
+      });
+      return fn(cli, inputs, await cli.bootstrapReview.review(inputs));
+    },
+  );
+}
+
+const STATUS_TEXT: Record<BootstrapReviewEntry["status"], string> = {
+  granted: "approved (a live grant of its own)",
+  approvable: "awaiting approval",
+  revoked: "its grant was revoked or retired; approving with --review-hash reviews it again",
+  missing_purposes: "pending: Republish with purposes",
+  unconfirmable: "cannot be approved: permission keys the catalog does not know",
+  declarative: "declarative plugin: no extension, nothing to approve",
+  unavailable: "the archive could not be read",
+};
+
+const REALM_TEXT = {
+  server: "server (runs in the kernel process with the kernel's privileges)",
+  browser: "browser (runs in the app page with the viewer's session)",
+  device: "device (runs outside the device sandbox as the device user)",
+} as const;
+
+/** The review's lines: per revision its identity, status, full access first, then the rows. */
+export function reviewLines(review: BootstrapReview, gate: BootstrapStartGate): string[] {
+  const out = [
+    `Bootstrap review (host profile: ${review.host === "available" ? "isolation supervisor configured" : "no isolation supervisor: every server extension needs full access (host.no-isolation)"})`,
+    "",
+  ];
+  for (const e of review.entries) {
+    const role =
+      e.origin === "config"
+        ? "config-declared"
+        : e.required
+          ? "required"
+          : e.builtin
+            ? "builtin"
+            : `optional, scope ${e.scope}`;
+    const from = e.origin === "extra" ? ", extra manifest" : "";
+    out.push(
+      `${e.name} ${e.version} (${role}${from}; sha512 ${e.sha512.slice(0, 16)}): ${STATUS_TEXT[e.status]}${e.problem !== undefined ? `: ${e.problem}` : ""}`,
+    );
+    const d = e.display;
+    if (!d) continue;
+    for (const [realm, forcing] of Object.entries(d.execution.realms)) {
+      out.push(
+        `  ! FULL ACCESS ${REALM_TEXT[realm as keyof typeof REALM_TEXT]}; org scope cannot confine it. Forced by: ${forcing.join(", ")}`,
+      );
+    }
+    for (const row of d.rows) {
+      const change = d.previous ? ` [${row.change}]` : "";
+      out.push(`  ${row.risk ?? "?"}  ${row.key}${change}: ${row.en}`);
+    }
+    for (const key of d.missingPurposes)
+      out.push(`  ?  ${key}: no purpose (Republish with purposes)`);
+    for (const key of d.removed) out.push(`  -  ${key}`);
+  }
+  out.push("");
+  if (gate.missingRequired.length > 0) {
+    out.push(
+      `Start gate (shadow mode, not enforced yet): missing required approval for ${gate.missingRequired.join(", ")}`,
+    );
+  } else {
+    out.push("Start gate: every required revision has a grant.");
+  }
+  if (!review.complete) {
+    out.push(
+      "Some archives could not be read: put them in the bootstrap directory (--dir, config bootstrap.dir) and review again. An incomplete review cannot be approved.",
+    );
+    return out;
+  }
+  out.push(`Batch hash: ${review.hash}`);
+  if (review.entries.some((e) => e.status === "approvable" || e.status === "revoked")) {
+    out.push(`Approve with: capybara bootstrap approve --review-hash ${review.hash}`);
+  }
+  return out;
+}
+
+/** The preseed entry `--print-review` prints: YAML and the environment variable. */
+export function preseedLines(hash: string): string[] {
+  return [
+    hash,
+    "",
+    "# config file",
+    "bootstrap:",
+    "  approvedReviews:",
+    `    - ${hash}`,
+    "",
+    "# environment",
+    `CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS='${JSON.stringify([hash])}'`,
+  ];
+}
+
+/**
+ * `capybara bootstrap review [--print-review]`: the permission review of the bootstrap batch (every
+ * pin of the merged manifest and every config-declared extension), with the shadow start gate and
+ * the batch hash. `--print-review` prints only the hash and the `bootstrap.approvedReviews` entry.
+ * Reads archives from the package store, the offline directory, then npm or git; writes nothing.
+ * Exit code 0, or 1 when the review cannot be computed (or, with `--print-review`, is incomplete).
+ */
+export async function runBootstrapReview(
+  opts: BootstrapReviewOpts & { printReview: boolean },
+  log: KernelLogger,
+  env: NodeJS.ProcessEnv,
+  io: BootstrapIo = { stdout: process.stdout, stderr: process.stderr },
+): Promise<number> {
+  try {
+    return await withBatch(opts, log, env, async (cli, _inputs, review) => {
+      if (opts.printReview) {
+        if (!review.complete) {
+          io.stderr.write(
+            "capybara: bootstrap review: some archives could not be read; no hash to preseed\n",
+          );
+          return 1;
+        }
+        io.stdout.write(`${preseedLines(review.hash).join("\n")}\n`);
+        return 0;
+      }
+      const gate = await cli.bootstrapReview.gate(review);
+      io.stdout.write(`${reviewLines(review, gate).join("\n")}\n`);
+      return 0;
+    });
+  } catch (e) {
+    io.stderr.write(`capybara: bootstrap review failed: ${errMsg(e)}\n`);
+    return 1;
+  }
+}
+
+/**
+ * `capybara bootstrap approve [--review-hash <hash>]`: grants the reviewed batch in one transaction
+ * (source operator_cli, audited as operator), refusing a stale hash. Without `--review-hash` it
+ * applies the `bootstrap.approvedReviews` preseed that matches the review (source operator_config,
+ * audited as operator (config)). Runs in the migrate init stage, before serving replicas start.
+ * Exit code 0 (also when nothing was left to grant), 1 when refused or failed.
+ */
+export async function runBootstrapApprove(
+  opts: BootstrapReviewOpts & { reviewHash?: string },
+  log: KernelLogger,
+  env: NodeJS.ProcessEnv,
+  io: BootstrapIo = { stdout: process.stdout, stderr: process.stderr },
+): Promise<number> {
+  try {
+    return await withBatch(opts, log, env, async (cli, inputs, review) => {
+      let hash = opts.reviewHash;
+      const via = hash !== undefined ? "cli" : "config";
+      if (hash === undefined) {
+        const preseeded = cli.config.bootstrap.approvedReviews;
+        if (!preseeded.includes(review.hash)) {
+          io.stderr.write(
+            `capybara: bootstrap approve: ${preseeded.length === 0 ? "no --review-hash and no bootstrap.approvedReviews preseed" : `no preseeded hash in bootstrap.approvedReviews matches the review (${review.hash}); the preseed is stale`}. Run capybara bootstrap review and approve with --review-hash\n`,
+          );
+          return 1;
+        }
+        hash = review.hash;
+      }
+      const done = await cli.bootstrapReview.approve(inputs, hash, via);
+      for (const g of done.granted) {
+        io.stdout.write(`${g.name} ${g.version}: approved (grant generation ${g.generation})\n`);
+      }
+      for (const s of done.skipped) {
+        io.stderr.write(
+          `capybara: bootstrap approve: ${s.name} ${s.version}: not approved: ${s.reason}\n`,
+        );
+      }
+      io.stdout.write(
+        `${done.granted.length > 0 ? "Approved" : "Nothing left to approve in"} the bootstrap batch ${done.hash}${via === "config" ? " (operator config)" : ""}.\n`,
+      );
+      return 0;
+    });
+  } catch (e) {
+    if (e instanceof BootstrapReviewError) {
+      io.stderr.write(`capybara: bootstrap approve: ${e.message}\n`);
+      return 1;
+    }
+    io.stderr.write(`capybara: bootstrap approve failed: ${errMsg(e)}\n`);
     return 1;
   }
 }

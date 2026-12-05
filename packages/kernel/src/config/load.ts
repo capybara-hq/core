@@ -1,5 +1,6 @@
 import { webhookBaseUrlProblem } from "../channels/webhook-url.js";
 import { privateEndpointEngineProblem } from "../net/private-endpoints.js";
+import { autoApproveRefusal, isOfficialImage } from "./auto-approve.js";
 import { envOverrides } from "./env.js";
 import { fileSource } from "./file-source.js";
 import { createNacosSource, type NacosSourceOptions } from "./nacos-source.js";
@@ -152,6 +153,18 @@ export function resolveConfig(
   }
   const engineProblem = privateEndpointEngineProblem(result.data);
   if (engineProblem !== null) throw new ConfigError(`invalid configuration:\n  - ${engineProblem}`);
+  // Outside production only: an official image or NODE_ENV=production refuses the setting
+  if (result.data.extensionPermissions.autoApprove) {
+    const refused = autoApproveRefusal({
+      nodeEnv: env.NODE_ENV ?? process.env.NODE_ENV,
+      officialImage: isOfficialImage(),
+    });
+    if (refused !== undefined) {
+      throw new ConfigError(
+        `invalid configuration:\n  - extensionPermissions.autoApprove: ${refused}`,
+      );
+    }
+  }
   return result.data;
 }
 

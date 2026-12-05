@@ -1,13 +1,20 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { readdir, readFile, readlink } from "node:fs/promises";
 import { promisify } from "node:util";
 import {
   AccountsModule,
   AccountsService,
+  type ApprovalScope,
+  asPlatform,
+  type BootstrapApproval,
+  BootstrapReviewService,
+  bootstrapRevisionDisplay,
   type ConversationEvent,
   closeKernelApp,
   createLogger,
+  ExtensionRevisionGrants,
   KERNEL_FIXTURE_TRUST,
   type KernelConfig,
   KernelConfigSchema,
@@ -17,9 +24,15 @@ import {
   kernelAppPort,
   type LogLevel,
   MARKETPLACE_OFFICIAL_URL_DEFAULT,
+  type MergedBootstrapManifest,
   openKernelCliOverPool,
+  type PurposeRow,
+  type RevisionGrant,
+  readExtensionPackage,
+  revisionReviewHash,
   startKernelApp,
 } from "@capybara-hq/kernel";
+import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { type Kysely, sql } from "kysely";
 import { TEST_MASTER_KEY, testDbModeConfig } from "./rls-test-db.js";
 
@@ -98,6 +111,95 @@ export function assertOfflineOfficialMarketplace(config: KernelConfig, allow = f
       `(${MARKETPLACE_OFFICIAL_URL_DEFAULT}): set marketplaces.official.enabled to false, point ` +
       "marketplaces.official.url at a fake, or build the config with testKernelConfig",
   );
+}
+
+/**
+ * Records a revision grant for an exact package revision (extension permission model, plan task
+ * 1.3c): the grant a review or `capybara bootstrap approve` would write, here with source
+ * `operator_cli` by default. `tgz` is the package archive: its revision (name, version, sha512) and
+ * reviewed rows (purposes, the kernel's migration warnings and full-access rows, realms with their
+ * forcing keys for `host`, default `not_configured`) are read from it. Packages that lack purposes
+ * cannot be granted (the store refuses them); pass `purposes` to grant an explicit set instead.
+ */
+export async function grantPackageRevision(
+  app: KernelApp,
+  tgz: Uint8Array,
+  opts: {
+    host?: "available" | "not_configured";
+    approvalScope?: ApprovalScope;
+    source?: "operator_cli" | "operator_config" | "auto" | "review";
+    purposes?: PurposeRow[];
+  } = {},
+): Promise<RevisionGrant> {
+  const pkg = await readExtensionPackage(tgz, {
+    maxBytes: 64 * 1024 * 1024,
+    hostSdkVersion: SDK_VERSION,
+  });
+  const scope = opts.approvalScope ?? { mode: "all" };
+  const revision = {
+    plugin: pkg.section.name,
+    version: pkg.section.version,
+    sha512: createHash("sha512").update(tgz).digest("hex"),
+  };
+  const display = bootstrapRevisionDisplay(
+    {
+      name: revision.plugin,
+      version: revision.version,
+      origin: "manifest",
+      required: false,
+      builtin: false,
+      scope: scope.mode === "named" ? "optional" : scope.mode,
+      sha512: revision.sha512,
+      artifact: { kind: "extension", pkg },
+    },
+    {
+      host: opts.host ?? "not_configured",
+      authority: "operator",
+      previous: undefined,
+      // the hash binds the scope the grant records
+      approvalScope: scope,
+    },
+  );
+  if (opts.purposes === undefined && display.missingPurposes.length > 0) {
+    throw new Error(
+      `grantPackageRevision: ${revision.plugin} lacks purposes for ${display.missingPurposes.join(", ")}; pass purposes`,
+    );
+  }
+  return asPlatform("test fixture records a revision grant", () =>
+    app.get(ExtensionRevisionGrants).record({
+      revision,
+      purposes: opts.purposes ?? display.rows.map(({ key, zh, en }) => ({ key, zh, en })),
+      ...(opts.purposes === undefined && { realms: display.execution.realms }),
+      reviewHash: revisionReviewHash(display),
+      approvalScope: scope,
+      source: opts.source ?? "operator_cli",
+      publisher: { evidence: "pin_only" },
+      approvedBy: null,
+    }),
+  );
+}
+
+/**
+ * Approves a kernel's bootstrap batch as `capybara bootstrap approve --review-hash` would (source
+ * `operator_cli`): reviews `manifest`'s pins (the package store, then the offline `dir`; never the
+ * network) and, with `declared`, the config-declared archives, then exchanges the review's hash for
+ * the grants. Returns what it granted and skipped (revisions without purposes are skipped).
+ */
+export async function approveBootstrapReview(
+  app: KernelApp,
+  opts: { manifest?: MergedBootstrapManifest; dir?: string; declared?: boolean } = {},
+): Promise<BootstrapApproval> {
+  const service = app.get(BootstrapReviewService);
+  return asPlatform("test fixture approves the bootstrap review", async () => {
+    const inputs = await service.collect({
+      manifest: opts.manifest,
+      dir: opts.dir,
+      network: false,
+      declared: opts.declared ?? false,
+    });
+    const review = await service.review(inputs);
+    return service.approve(inputs, review.hash, "cli");
+  });
 }
 
 /** The kernel's Nest application (what `createKernelApp` / `startKernelApp` return). */

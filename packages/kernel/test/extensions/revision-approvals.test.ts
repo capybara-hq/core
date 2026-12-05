@@ -15,11 +15,13 @@ import { PackageDigestBackfillJob } from "../../src/extensions/package-digest.jo
 import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
 import {
   ExtensionRevisionGrants,
+  RevisionGrantError,
   type RevisionIdentity,
 } from "../../src/extensions/revision-grants.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
@@ -188,6 +190,8 @@ describe("shadow decisions", () => {
     await sql`UPDATE capybara.extension_installs SET required = true WHERE name = 'shadow-p'`.execute(
       raw,
     );
+    // a required (bootstrap) install is granted by the bootstrap approval (1.3c), never by an
+    // acknowledged catalog review: it is missing its grant
     expect(await decisionOf("shadow-p")).toMatchObject({
       status: "missing_grant",
       required: true,
@@ -197,10 +201,15 @@ describe("shadow decisions", () => {
       "shadow-p",
     );
 
-    const rows = [{ key: "permissions.network:api.example.com", ...purpose }];
+    // the test host runs without isolation: the grant covers server full access (host.no-isolation)
+    const rows = [
+      { key: "execution.full-access:server", zh: "完全访问", en: "Full access" },
+      { key: "permissions.network:api.example.com", ...purpose },
+    ];
     await grants.record({
       revision,
       purposes: rows,
+      realms: { server: ["host.no-isolation"] },
       reviewHash: "review-shadow",
       approvalScope: { mode: "all" },
       source: "review",
@@ -211,12 +220,89 @@ describe("shadow decisions", () => {
     expect(
       (await approvals.startGate()).missingRequired.map((d) => d.revision.plugin),
     ).not.toContain("shadow-p");
-    // Revoking its only key revokes the grant: the revision waits for review again.
+    // Revoking one key leaves the rest serving; revoking every key revokes the grant and the
+    // revision waits for review again.
     await grants.revokeKeys(revision, ["permissions.network:api.example.com"], null);
+    expect(await decisionOf("shadow-p")).toMatchObject({
+      status: "partially_revoked",
+      refusedKeys: ["permissions.network:api.example.com"],
+      wouldServe: true,
+    });
+    await grants.revokeKeys(revision, ["execution.full-access:server"], null);
     expect(await decisionOf("shadow-p")).toMatchObject({
       status: "missing_grant",
       wouldServe: false,
     });
+  });
+
+  it("does not serve a realm its grant does not cover (1.3b's uncoveredForcing)", async () => {
+    const { revision, sha256 } = await stored("uncovered-p", "1.0.0");
+    await asPlatform("install the fixture", () =>
+      k.app.get(ExtensionAdminOps).install("uncovered-p", sha256, null),
+    );
+    await grants.record({
+      revision,
+      purposes: [{ key: "permissions.network:api.example.com", ...purpose }],
+      reviewHash: "review-uncovered",
+      approvalScope: { mode: "all" },
+      source: "review",
+      publisher,
+      approvedBy: null,
+    });
+    expect(await decisionOf("uncovered-p")).toMatchObject({
+      status: "realm_uncovered",
+      wouldServe: false,
+      uncoveredForcing: { server: ["host.no-isolation"] },
+    });
+  });
+
+  it("leaves the install running when the grant is revoked between its read and the promotion", async () => {
+    const { revision, sha256, bytes } = await stored("race-p", "1.0.0");
+    await asPlatform("install the fixture", () =>
+      k.app.get(ExtensionAdminOps).install("race-p", sha256, null),
+    );
+    await grants.record({
+      revision,
+      purposes: [
+        { key: "execution.full-access:server", zh: "完全访问", en: "Full access" },
+        { key: "permissions.network:api.example.com", ...purpose },
+      ],
+      realms: { server: ["host.no-isolation"] },
+      reviewHash: "review-race",
+      approvalScope: { mode: "all" },
+      source: "review",
+      publisher,
+      approvedBy: null,
+    });
+    const set = permissionSetOfPackage(
+      await readExtensionPackage(bytes, {
+        maxBytes: 64 * 1024 * 1024,
+        hostSdkVersion: SDK_VERSION,
+      }),
+    );
+    // the revocation commits after promoteIn's read: the store's promote then finds no live grant
+    const promote = vi
+      .spyOn(grants, "promote")
+      .mockRejectedValueOnce(
+        new RevisionGrantError("terminal", "The grant of race-p@1.0.0 is revoked"),
+      );
+    try {
+      const outcome = await asPlatform("promote the installed revision", () =>
+        k.app.get(TransactionHost).run(() => approvals.promoteInstalled(revision, set, "upgrade")),
+      );
+      expect(outcome).toEqual({
+        status: "pending",
+        reason: "The grant of race-p@1.0.0 is revoked",
+      });
+    } finally {
+      promote.mockRestore();
+    }
+    const row = await db
+      .selectFrom("extension_installs")
+      .select(["approved_version", "candidate_version"])
+      .where("name", "=", "race-p")
+      .executeTakeFirstOrThrow();
+    expect(row).toEqual({ approved_version: null, candidate_version: "1.0.0" });
   });
 
   it("asks to republish a revision that lacks purposes", async () => {
@@ -239,7 +325,7 @@ describe("shadow decisions", () => {
 });
 
 describe("shadow mode", () => {
-  it("keeps the legacy approval governing while the shadow decision is missing a grant", async () => {
+  it("keeps the legacy approval governing while the shadow decision has no grant", async () => {
     const { sha256, bytes } = await stored("legacy-gov", "1.0.0");
     await asPlatform("install the fixture", () =>
       k.app.get(ExtensionAdminOps).install("legacy-gov", sha256, null),
@@ -252,7 +338,7 @@ describe("shadow mode", () => {
     );
     await writeSnapshot(db, "legacy-gov", "1.0.0", set, { source: "cli" });
     expect(await decisionOf("legacy-gov")).toMatchObject({
-      status: "missing_grant",
+      status: "awaiting_acknowledgement",
       legacy: "approved",
       wouldServe: false,
       diverges: true,
@@ -273,8 +359,15 @@ describe("shadow mode", () => {
       if (sha256 === bad.sha256) throw new Error("storage is down");
       return real(sha256);
     });
-    // the convergence report may have read it already: drop the cached set
-    (approvals as unknown as { sets: Map<string, unknown> }).sets.delete(bad.sha256);
+    // the convergence report may have read it already, and one still running may cache it again:
+    // drop the cached entry and keep it from coming back while the package is unreadable
+    const sets = (approvals as unknown as { sets: Map<string, unknown> }).sets;
+    const cache = vi
+      .spyOn(sets, "set")
+      .mockImplementation((key, value) =>
+        key === bad.sha256 ? sets : Map.prototype.set.call(sets, key, value),
+      );
+    sets.delete(bad.sha256);
     try {
       const all = await approvals.decisions();
       expect(all.find((d) => d.revision.plugin === "unreadable-p")).toMatchObject({
@@ -288,6 +381,7 @@ describe("shadow mode", () => {
       });
     } finally {
       get.mockRestore();
+      cache.mockRestore();
     }
   });
 

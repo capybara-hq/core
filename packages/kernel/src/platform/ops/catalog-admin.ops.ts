@@ -523,7 +523,7 @@ export class CatalogAdminOperations implements OnModuleInit {
       defineOperation({
         id: "plugins.set-scope",
         description:
-          "Change where a platform plugin is on (super admin), for every org at once: pass the scope (and orgs for named) and the scopeHash plugins.scope-preview returned for that same target. Orgs that lose it have it removed by the scope sync; a preview that is out of date is refused.",
+          "Change where a platform plugin is on (super admin), for every org at once: pass the scope (and orgs for named) and the scopeHash plugins.scope-preview returned for that same target. Orgs that lose it have it removed by the scope sync; a preview that is out of date is refused. This operation only narrows: a scope reaching orgs the current one does not is not applied (applied: false) and you widen it yourself in the admin console, where it opens.",
         input: z.object({ itemId: ItemId, ...CatalogScopeBody.shape }).strict(),
         example: {
           itemId: "3f1c2a9e-5b7d-4e21-9c0a-1d2e3f4a5b6c",
@@ -602,17 +602,37 @@ export class CatalogAdminOperations implements OnModuleInit {
             scope: input.scope,
             ...(input.orgs !== undefined && { orgs: input.orgs }),
           };
-          return {
-            item: await this.withoutPluginNames(input.itemId, target, () =>
-              this.scope.setScope(
-                ctx.actorAccountId,
-                input.itemId,
-                { ...target, scopeHash: input.scopeHash },
-                { auditDetail: viaAgent("plugins.set-scope", ctx) },
+          try {
+            return {
+              applied: true,
+              item: await this.withoutPluginNames(input.itemId, target, () =>
+                this.scope.setScope(
+                  ctx.actorAccountId,
+                  input.itemId,
+                  { ...target, scopeHash: input.scopeHash },
+                  // the Platform tool only narrows; widening is the person's, on the web
+                  { auditDetail: viaAgent("plugins.set-scope", ctx), onlyNarrows: true },
+                ),
               ),
-            ),
-          };
+            };
+          } catch (e) {
+            if (e instanceof ApiError && e.code === "plugin.scope_widening_not_allowed") {
+              return { applied: false, code: e.code, message: e.message };
+            }
+            throw e;
+          }
         },
+        handoff: (input, result) =>
+          (result as { applied?: boolean } | null)?.applied === false
+            ? {
+                kind: "handoff",
+                title: {
+                  zh: "在管理后台扩大插件范围",
+                  en: "Widen the plugin's scope in the admin console",
+                },
+                target: { type: "link", url: `/admin/plugins/${encodeURIComponent(input.itemId)}` },
+              }
+            : null,
       }),
       defineOperation({
         id: "plugins.set-disabled",

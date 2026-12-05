@@ -10,6 +10,22 @@ export type Command =
   | { command: "migrate" }
   | { command: "bootstrap"; dir?: string; manifest?: string; extraManifest?: string }
   | {
+      command: "bootstrap-review";
+      dir?: string;
+      manifest?: string;
+      extraManifest?: string;
+      /** Print only the batch hash and the `bootstrap.approvedReviews` entry. */
+      printReview: boolean;
+    }
+  | {
+      command: "bootstrap-approve";
+      dir?: string;
+      manifest?: string;
+      extraManifest?: string;
+      /** The reviewed batch hash; absent: the `bootstrap.approvedReviews` preseed. */
+      reviewHash?: string;
+    }
+  | {
       command: "admin-create";
       login: string;
       displayName: string;
@@ -21,7 +37,15 @@ export type Command =
     }
   | { command: "admin-grant"; login: string; grant: boolean }
   | { command: "extensions-review" }
-  | { command: "extensions-approve"; name: string; yes: boolean }
+  | {
+      command: "extensions-approve";
+      name: string;
+      yes: boolean;
+      /** The review hash `extensions review` printed (an install's revision review). */
+      reviewHash?: string;
+      /** The realms whose full access the review needs, acknowledged one by one. */
+      acknowledgeFullAccess?: ("server" | "browser" | "device")[];
+    }
   | { command: "extensions-list" }
   | { command: "extensions-install"; target: string; yes: boolean }
   | { command: "extensions-state"; name: string; action: "enable" | "disable" | "uninstall" }
@@ -45,6 +69,19 @@ export const USAGE = `Usage:
                                                --extra-manifest (default config
                                                bootstrap.extraManifest) is merged into it. Done
                                                once per manifest: a re-run does nothing
+  capybara bootstrap review [--print-review] [--dir <path>] [--manifest <path>]
+                         [--extra-manifest <path>]
+                                               Show the permission review of the bootstrap pins
+                                               and config-declared extensions (purposes, full
+                                               access and its forcing keys, grant status) and
+                                               its batch hash; --print-review prints only the
+                                               hash and the bootstrap.approvedReviews entry an
+                                               operator can preseed
+  capybara bootstrap approve [--review-hash <hash>] [--dir <path>] [--manifest <path>]
+                         [--extra-manifest <path>]
+                                               Grant the reviewed batch in one transaction (a
+                                               stale hash is refused); without --review-hash,
+                                               the hash preseeded in bootstrap.approvedReviews
   capybara admin create --login <login> --display-name <name> [--email <email>]
                          [--if-none] [--password-file <path>]
                                                Create a super admin; reads the password
@@ -71,7 +108,11 @@ export const USAGE = `Usage:
                                                the permissions they add (runs kernel
                                                migrations first)
   capybara extensions approve <name> [--yes]   Approve an extension's current permissions (asks for
-                                               confirmation unless --yes)
+            [--review-hash <hash>]             confirmation unless --yes). An installed revision
+            [--acknowledge-full-access <realms>]  records an operator grant for the review hash
+                                               extensions review printed; a review that needs
+                                               full access needs each realm acknowledged
+                                               (server, browser, device, comma separated)
                                                The extensions commands write PostgreSQL, then
                                                notify running replicas over Redis (they apply
                                                the change without a restart)
@@ -152,6 +193,19 @@ export function parseCli(argv: string[]): Command {
       if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for bootstrap`);
     }
   }
+  const [bootstrapSub] = command === "bootstrap" ? rest : [];
+  if (v["print-review"] !== undefined && bootstrapSub !== "review") {
+    throw new UsageError("--print-review is only valid for bootstrap review");
+  }
+  const extensionsApprove = command === "extensions" && rest[0] === "approve";
+  if (v["review-hash"] !== undefined && bootstrapSub !== "approve" && !extensionsApprove) {
+    throw new UsageError(
+      "--review-hash is only valid for bootstrap approve and extensions approve",
+    );
+  }
+  if (v["acknowledge-full-access"] !== undefined && !extensionsApprove) {
+    throw new UsageError("--acknowledge-full-access is only valid for extensions approve");
+  }
   if (command === "plugins") {
     const [sub, ...args] = rest;
     const subs = ["list", "import"];
@@ -208,7 +262,27 @@ export function parseCli(argv: string[]): Command {
     if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
     if (sub === "install")
       return { command: "extensions-install", target: name, yes: v.yes === true };
-    if (sub === "approve") return { command: "extensions-approve", name, yes: v.yes === true };
+    if (sub === "approve") {
+      const realms = v["acknowledge-full-access"]
+        ?.split(",")
+        .map((r) => r.trim())
+        .filter((r) => r !== "");
+      const unknown = realms?.find((r) => r !== "server" && r !== "browser" && r !== "device");
+      if (unknown !== undefined) {
+        throw new UsageError(
+          `--acknowledge-full-access takes server, browser and device, not "${unknown}"`,
+        );
+      }
+      return {
+        command: "extensions-approve",
+        name,
+        yes: v.yes === true,
+        ...(v["review-hash"] !== undefined && { reviewHash: v["review-hash"] }),
+        ...(realms !== undefined && {
+          acknowledgeFullAccess: realms as ("server" | "browser" | "device")[],
+        }),
+      };
+    }
     return { command: "extensions-state", name, action: sub as "enable" | "disable" | "uninstall" };
   }
   if (command === "secrets") {
@@ -260,6 +334,28 @@ export function parseCli(argv: string[]): Command {
       ...(passwordFile !== undefined && { passwordFile }),
     };
   }
+  if (command === "bootstrap" && (bootstrapSub === "review" || bootstrapSub === "approve")) {
+    if (rest.length > 1) throw new UsageError(`unexpected argument "${rest[1]}"`);
+    if (v.role !== undefined) throw new UsageError("--role is only valid for start");
+    for (const opt of ADMIN_CREATE_OPTIONS) {
+      if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
+    }
+    const paths = bootstrapPaths(v);
+    if (bootstrapSub === "review") {
+      return { command: "bootstrap-review", ...paths, printReview: v["print-review"] === true };
+    }
+    const reviewHash = v["review-hash"];
+    if (reviewHash !== undefined && !/^bootstrap:v1:[0-9a-f]{64}$/.test(reviewHash)) {
+      throw new UsageError(
+        "--review-hash needs the hash capybara bootstrap review prints (bootstrap:v1:<64 hex>)",
+      );
+    }
+    return {
+      command: "bootstrap-approve",
+      ...paths,
+      ...(reviewHash !== undefined && { reviewHash }),
+    };
+  }
   if (rest.length > 0) throw new UsageError(`unexpected argument "${rest[0]}"`);
   for (const opt of ADMIN_CREATE_OPTIONS) {
     if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
@@ -267,17 +363,7 @@ export function parseCli(argv: string[]): Command {
   if (command === "migrate" || command === "bootstrap") {
     if (parsed.values.role !== undefined) throw new UsageError("--role is only valid for start");
     if (command === "migrate") return { command: "migrate" };
-    for (const opt of ["dir", "manifest", "extra-manifest"] as const) {
-      if (v[opt] !== undefined && v[opt].trim() === "") {
-        throw new UsageError(`--${opt} needs a path`);
-      }
-    }
-    return {
-      command: "bootstrap",
-      ...(v.dir !== undefined && { dir: v.dir }),
-      ...(v.manifest !== undefined && { manifest: v.manifest }),
-      ...(v["extra-manifest"] !== undefined && { extraManifest: v["extra-manifest"] }),
-    };
+    return { command: "bootstrap", ...bootstrapPaths(v) };
   }
   if (command === "start") {
     const raw = parsed.values.role;
@@ -295,6 +381,24 @@ export function parseCli(argv: string[]): Command {
     return { command: "start", roles: [...new Set(roles)] as Role[], ...activation };
   }
   throw new UsageError(`unknown command "${command}"`);
+}
+
+/** The bootstrap commands' `--dir`, `--manifest` and `--extra-manifest`; an empty one is refused. */
+function bootstrapPaths(v: ReturnType<typeof parse>["values"]): {
+  dir?: string;
+  manifest?: string;
+  extraManifest?: string;
+} {
+  for (const opt of ["dir", "manifest", "extra-manifest"] as const) {
+    if (v[opt] !== undefined && v[opt].trim() === "") {
+      throw new UsageError(`--${opt} needs a path`);
+    }
+  }
+  return {
+    ...(v.dir !== undefined && { dir: v.dir }),
+    ...(v.manifest !== undefined && { manifest: v.manifest }),
+    ...(v["extra-manifest"] !== undefined && { extraManifest: v["extra-manifest"] }),
+  };
 }
 
 function parse(argv: string[]) {
@@ -317,6 +421,9 @@ function parse(argv: string[]) {
       dir: { type: "string" },
       manifest: { type: "string" },
       "extra-manifest": { type: "string" },
+      "print-review": { type: "boolean" },
+      "review-hash": { type: "string" },
+      "acknowledge-full-access": { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });

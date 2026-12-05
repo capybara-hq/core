@@ -17,6 +17,7 @@ import { EmbedTokensModule } from "../ui/embed-token.js";
 import { ExtensionAdminOps } from "./admin-ops.js";
 import { ExtensionAdmin } from "./admin-view.js";
 import { BootstrapService } from "./bootstrap.js";
+import { BootstrapReviewService } from "./bootstrap-review.js";
 import { ExtensionDeploymentConfigService } from "./deployment-config.js";
 import { ExtensionDisplayNames } from "./display-name.js";
 import { ExtensionHost } from "./host.js";
@@ -29,10 +30,12 @@ import {
 } from "./locks.js";
 import { OrgExtensionConfigs } from "./org-config.js";
 import { OrgOverrides } from "./org-overrides.js";
+import { ExtensionPermissions } from "./permissions.service.js";
 import { PluginGuides } from "./plugin-guides.js";
 import { PluginIcons } from "./plugin-icons.js";
 import { ExtensionPointDefaults } from "./point-defaults.js";
 import { ExtensionPointServingModule } from "./point-serving.js";
+import { HostReasonRetirement } from "./realm-retirement.js";
 import { ExtensionRegistryModule } from "./registry.js";
 import { ExtensionRevocations } from "./revocation.js";
 import { SingleProviderGuard } from "./single-provider.js";
@@ -88,6 +91,8 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ExtensionEffectKeys,
     ExtensionLifecycle,
     ExtensionRevocations,
+    ExtensionPermissions,
+    HostReasonRetirement,
     ExtensionAdmin,
     ExtensionAdminOps,
     ExtensionDisplayNames,
@@ -98,6 +103,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     OrgOverrides,
     ExtensionPointDefaults,
     BootstrapService,
+    BootstrapReviewService,
     ExtensionAvailability,
   ],
   exports: [
@@ -112,6 +118,8 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     ExtensionEffectKeys,
     ExtensionLifecycle,
     ExtensionRevocations,
+    ExtensionPermissions,
+    HostReasonRetirement,
     ExtensionAdmin,
     ExtensionAdminOps,
     ExtensionDisplayNames,
@@ -122,6 +130,7 @@ import { UsageSubscribersModule } from "./usage-subscribers.js";
     OrgOverrides,
     ExtensionPointDefaults,
     BootstrapService,
+    BootstrapReviewService,
     ExtensionAvailability,
     SingleProviderGuard,
   ],

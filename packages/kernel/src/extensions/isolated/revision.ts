@@ -36,6 +36,7 @@ import { packagePath } from "../../packages/tgz.js";
 import {
   assertIsolatedSection,
   assertIsolatedToolSchema,
+  type IsolatedSectionGrant,
   isolatedDeploymentSchema,
 } from "./admission.js";
 import type { IsolatedInvocationGrant } from "./authorization.js";
@@ -165,6 +166,8 @@ interface RevisionOptions {
   manifest: ExtensionManifest;
   revision: string;
   section: PluginExtensionSection;
+  /** What the revision's grant admits beside the isolated server (its browser full access). */
+  grant?: IsolatedSectionGrant | undefined;
   sandbox: Omit<ExtensionSandboxOptions, "signal" | "stagingDir" | "sandboxId">;
   identity: ExtensionDbConnection;
   socketDir: string;
@@ -211,7 +214,7 @@ async function verifyDatabase(options: RevisionOptions, socket: string): Promise
 
 /** A manifest whose setup only installs reviewed kernel adapters and whose dispose closes its lanes. */
 export async function isolatedRevision(options: RevisionOptions): Promise<ExtensionManifest> {
-  assertIsolatedSection(options.section);
+  assertIsolatedSection(options.section, options.grant);
   const { identity, sandbox, section, manifest } = options;
   const socket = sandbox.postgresSocket;
   if (!identity.dedicated || !socket) {

@@ -341,11 +341,29 @@ describe("parity with today's isolated admission", () => {
     expect(decided(section)).toBe(admitted(section));
   });
 
+  it.each<[string, Record<string, unknown>]>([
+    [
+      "a trigger source declared with its purpose",
+      {
+        provides: [
+          { value: "trigger-source@1", purpose: { zh: "提供触发事件", en: "Provides events" } },
+        ],
+      },
+    ],
+    ["a required isolated point", { requires: ["trigger-source@1"] }],
+    ["an optional point without an isolated contract", { optional: ["channel@1"] }],
+  ])("isolated points come from the catalog: %s", (_name, manifest) => {
+    const section = sectionOf(manifest);
+    expect(decided(section)).toBe(admitted(section));
+  });
+
   it("keeps the one intended divergence: a client entry beside an isolated server (plan task 1.3b)", () => {
     const section = sectionOf({ permissions: { kv: true } }, {
       client: { entry: "./dist/client.mjs" },
     } as never);
     expect(admitted(section)).toBe(false);
+    // admission follows the decision once the revision's grant covers browser full access
+    expect(() => assertIsolatedSection(section, { browserFullAccess: true })).not.toThrow();
     expect(
       executionDecision({
         keys: permissionKeys(permissionSetOfSection(section, [])),

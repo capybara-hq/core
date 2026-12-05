@@ -285,7 +285,7 @@ CREATE TABLE IF NOT EXISTS capybara._migrations (
   applied_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE capybara._migrations OWNER TO capybara_owner;
--- The persisted database mode, as migration 0239 defines it. Only the one-shot conversion
+-- The persisted database mode, as migration 0240 defines it. Only the one-shot conversion
 -- writes it, so it is provisioned here too and runtime gets SELECT only.
 CREATE TABLE IF NOT EXISTS capybara.database_mode (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
