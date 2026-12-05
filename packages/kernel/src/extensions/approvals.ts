@@ -179,15 +179,7 @@ export function withPreApproved(
   return out;
 }
 
-/** 快照是否已覆盖该权限集合（没有需要批准的新增；F-N：「待批准」只看这一条，与期望状态无关）。 */
-export function snapshotCovers(
-  snap: Pick<PermissionSnapshot, "permissions"> | undefined,
-  set: PermissionSet,
-): boolean {
-  return (
-    snap !== undefined && blockingKeys(diffPermissions(snap.permissions, set).added).length === 0
-  );
-}
+export { snapshotCovers } from "./permission-diff.js";
 
 /**
  * Writes (adds or overwrites) a snapshot on `db` (the caller's transaction); with `audit`, the

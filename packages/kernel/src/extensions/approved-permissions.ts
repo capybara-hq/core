@@ -1,7 +1,8 @@
 import { deviceServiceId } from "@capybara-hq/plugin-sdk";
-import { type ExpressionBuilder, sql } from "kysely";
+import { type Expression, type ExpressionBuilder, type SqlBool, sql } from "kysely";
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
 import { enabledExtensionsQuery } from "./enabled.js";
+import { snapshotCovers } from "./permission-diff.js";
 import type { PermissionSet } from "./permission-set.js";
 
 /**
@@ -15,7 +16,8 @@ import type { PermissionSet } from "./permission-set.js";
  * hand approval rows to callers; single declarations are tested by predicates a canonical
  * permission key (`permissionKeys`) can answer later. The module stays free of runtime imports
  * of the approval path (`approvals.ts`, `permission-set.ts`): `StorageService` imports it, and
- * those modules reach storage through `ctx`, which would close an import cycle.
+ * those modules reach storage through `ctx`, which would close an import cycle; the pure
+ * comparisons it needs live in `permission-diff.ts`.
  */
 
 /**
@@ -176,21 +178,23 @@ export async function queryDeclaredDeviceServices(db: KernelSchemaDb): Promise<s
 }
 
 /**
- * The approved permission set of `plugin` as admitted for one invocation, read in one statement
- * under the caller's org scope; `undefined` when nothing is admitted. With `installedSha`, the
- * plugin's enabled install must be of that package (`null`: no install, never admitted); with
- * `orgId`, the org must be live and have the plugin enabled.
+ * Whether the deployment's approval of `plugin`, as admitted for one invocation, covers `required`
+ * (it adds nothing that needs approval), read in one statement under the caller's org scope. With
+ * `installedSha`, the plugin's enabled install must be of that package (`null`: no install, never
+ * admitted); with `orgId`, the org must be live and have the plugin enabled. False when nothing is
+ * admitted.
  */
-export async function admittedApprovedPermissions(
+export async function admittedApprovalCovers(
   db: KernelSchemaDb,
   admission: {
     plugin: string;
     installedSha: string | null | undefined;
     orgId: string | undefined;
   },
-): Promise<PermissionSet | undefined> {
+  required: PermissionSet,
+): Promise<boolean> {
   const { plugin, installedSha, orgId } = admission;
-  if (installedSha === null) return undefined;
+  if (installedSha === null) return false;
   let query = db
     .selectFrom("extension_permission_snapshots")
     .select("permissions")
@@ -219,7 +223,7 @@ export async function admittedApprovedPermissions(
     );
   }
   const approved = await query.executeTakeFirst();
-  return (approved as { permissions: PermissionSet } | undefined)?.permissions;
+  return snapshotCovers(approved as { permissions: PermissionSet } | undefined, required);
 }
 
 /**
@@ -239,12 +243,57 @@ export async function approvedPluginNames(
 }
 
 /**
- * The approved permission set of each plugin with an approved record, as a relation (columns
- * `plugin` and `permissions`, the normalized permission set of `permission-set.ts`) to join in
- * queries that test approved declarations in SQL.
+ * Whether the deployment approved serving the client build of package `packageShaRef` for plugin
+ * `pluginRef` (column references of the caller's query): the approval grants client code
+ * (`permissions.client`, key `permissions.client`) and every UI component the package declares
+ * (`ui.components`, inline `value` / `covers` forms included; key `ui.component:<id>`). A
+ * malformed component declaration is never covered. A predicate for the caller's `where`.
  */
-export function approvedPermissionSetsQuery(db: KernelSchemaDb) {
-  return db.selectFrom("extension_permission_snapshots").select(["plugin", "permissions"]);
+export function approvedClientBuild<DB, TB extends keyof DB>(
+  eb: ExpressionBuilder<DB, TB>,
+  pluginRef: string,
+  packageShaRef: string,
+): Expression<SqlBool> {
+  const declared = sql`cp.section -> 'manifest' -> 'permissions' -> 'ui' -> 'components'`;
+  const approved = sql`coalesce(s.permissions -> 'permissions' -> 'ui' -> 'components', '[]'::jsonb)`;
+  // The package retains authored declarations. The approval names the component IDs.
+  const componentsCovered = sql<boolean>`
+      not exists (
+        select 1 from jsonb_array_elements(
+          case
+            when ${declared} is null then '[]'::jsonb
+            when jsonb_typeof(${declared}) = 'array' then ${declared}
+            else '[null]'::jsonb
+          end
+        ) as declared(entry)
+        where not coalesce(
+          ${approved} @> case
+            when jsonb_typeof(declared.entry) = 'string'
+              then jsonb_build_array(declared.entry)
+            when jsonb_typeof(declared.entry -> 'value') = 'string'
+              and not (declared.entry ? 'covers')
+              then jsonb_build_array(declared.entry -> 'value')
+            when jsonb_typeof(declared.entry -> 'covers') = 'array'
+              and not (declared.entry ? 'value')
+              and declared.entry -> 'covers' <> '[]'::jsonb
+              then declared.entry -> 'covers'
+          end,
+          false
+        )
+      )
+    `;
+  const k = eb as unknown as ExpressionBuilder<KernelDatabase, never>;
+  return k.exists(
+    k
+      .selectFrom("extension_permission_snapshots as s")
+      .innerJoin("extension_packages as cp", (join) =>
+        join.on(sql<boolean>`cp.sha256 = ${sql.ref(packageShaRef)}`),
+      )
+      .select(sql`1`.as("one"))
+      .where(sql<boolean>`s.plugin = ${sql.ref(pluginRef)}`)
+      .where(sql<boolean>`s.permissions -> 'permissions' -> 'client' = 'true'::jsonb`)
+      .where(componentsCovered),
+  ) as unknown as Expression<SqlBool>;
 }
 
 /**

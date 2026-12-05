@@ -2,7 +2,6 @@ import type { AvailableHook, HookHandler, HookPayloads } from "@capybara-hq/plug
 import { OnWorkerEvent, Processor, WorkerHost } from "@nestjs/bullmq";
 import { Inject, Injectable, Module } from "@nestjs/common";
 import type { Job, Worker } from "bullmq";
-import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { withOrgScope } from "../infra/database/org-scope.js";

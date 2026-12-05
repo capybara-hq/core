@@ -1,6 +1,5 @@
 import type { KernelSchemaDb } from "../../db/kernel-schema.js";
-import { snapshotCovers } from "../approvals.js";
-import { admittedApprovedPermissions } from "../approved-permissions.js";
+import { admittedApprovalCovers } from "../approved-permissions.js";
 import type { PermissionSet } from "../permission-set.js";
 
 /** All broker grants are checked against one database snapshot, under the invocation's org scope. */
@@ -13,11 +12,7 @@ export async function readIsolatedGrant(
     orgId: string | undefined;
   },
 ): Promise<boolean> {
-  const approved = await admittedApprovedPermissions(db, grant);
-  return snapshotCovers(
-    approved === undefined ? undefined : { permissions: approved },
-    grant.permissions,
-  );
+  return admittedApprovalCovers(db, grant, grant.permissions);
 }
 
 export interface IsolatedInvocationGrant {

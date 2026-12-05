@@ -1,5 +1,4 @@
 import type { RunLifecycleDeclineReason, RunLifecyclePayload } from "@capybara-hq/plugin-sdk";
-import { sql } from "kysely";
 import type { ConversationSubject, KernelSchemaDb } from "../db/kernel-schema.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { deployedPluginDeclaresHook } from "./approved-permissions.js";
