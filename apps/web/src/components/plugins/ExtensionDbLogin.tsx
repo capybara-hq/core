@@ -140,12 +140,15 @@ function useClearDeleteDataParam(): () => void {
 }
 
 /** What blocks the deletion, each with where to resolve it (a plugin's own page and delete). */
-function Blockers({ blockers }: { blockers: DeleteDataBlocker[] }) {
+function Blockers({ blockers, enabled }: { blockers: DeleteDataBlocker[]; enabled: boolean }) {
   const t = useTranslations("admin.extensions.dbLogin.deleteData");
   const lang = labelLocale(useLocale());
+  // a plugin's own delete is refused while its extension is on
+  const offFirst = enabled && blockers.some((b) => b.reason === "catalog" && !b.builtin);
   return (
     <Stack gap={8}>
       <Text tone="warn">{t("blockedTitle")}</Text>
+      {offFirst && <Text>{t("blocked.offFirst")}</Text>}
       {blockers.map((b) =>
         b.reason === "catalog" ? (
           <Stack key={b.itemId} gap={4}>
@@ -240,7 +243,9 @@ export function DeleteDataConfirm({
             </Text>
           )}
           {preflight.isError && <FormError message={errorMessage(preflight.error)} />}
-          {pre !== undefined && pre.blockers.length > 0 && <Blockers blockers={pre.blockers} />}
+          {pre !== undefined && pre.blockers.length > 0 && (
+            <Blockers blockers={pre.blockers} enabled={pre.enabled} />
+          )}
           <Text tone="warn">{t("irreversible")}</Text>
         </Stack>
       }

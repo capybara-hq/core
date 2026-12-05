@@ -193,20 +193,20 @@ export class ExtensionDataPurge {
       );
     }
     const pre = await this.preflight(name);
-    if (pre.blockers.length > 0) {
-      throw new ApiError(
-        "extension.purge_blocked",
-        `Extension ${name} cannot have its data deleted: ${pre.blockers
-          .map((b) => (b.reason === "catalog" ? `catalog plugin ${b.name}` : b.reason))
-          .join(", ")}`,
-        pre.blockers,
-      );
-    }
+    if (pre.blockers.length > 0) throw blocked(name, pre.blockers);
     if (!pre.enabled) return this.finish(name, actor, pre.installed);
     await this.ops.disable(name, actor);
     try {
       return await this.finish(name, actor, pre.installed);
     } catch (err) {
+      // a plugin appeared after the preflight: still the refusal, saying the disable stands
+      if (err instanceof ApiError && err.code === "extension.purge_blocked") {
+        throw new ApiError(
+          "extension.purge_blocked",
+          `${err.message}. Extension ${name} was turned off; delete that plugin first, then run "uninstall and delete data" again`,
+          err.details,
+        );
+      }
       const cause = err instanceof ApiError ? err.code : "internal";
       throw new ApiError(
         "extension.purge_incomplete",
@@ -218,13 +218,19 @@ export class ExtensionDataPurge {
     }
   }
 
-  /** The uninstall and the confirmation commit together. */
+  /**
+   * The uninstall and the confirmation commit together. The catalog is read again inside the
+   * transaction: a plugin imported after the preflight refuses with `extension.purge_blocked`
+   * (its `catalog` entries) and nothing of this step commits.
+   */
   @Transactional()
   private async finish(
     name: string,
     actor: string,
     installed: boolean,
   ): Promise<{ generation: number }> {
+    const appeared = await offeringItems(this.db, name);
+    if (appeared.length > 0) throw blocked(name, appeared);
     if (installed) await this.ops.uninstall(name, actor);
     return this.dbLogins.requestPurge(name, actor);
   }
@@ -272,6 +278,16 @@ export class ExtensionDataPurge {
       }));
   }
 }
+
+/** The refusal of "uninstall and delete data", its details the blockers. */
+const blocked = (name: string, blockers: readonly ExtensionDeleteDataBlocker[]) =>
+  new ApiError(
+    "extension.purge_blocked",
+    `Extension ${name} cannot have its data deleted: ${blockers
+      .map((b) => (b.reason === "catalog" ? `catalog plugin ${b.name}` : b.reason))
+      .join(", ")}`,
+    [...blockers],
+  );
 
 const notFound = (name: string) =>
   new ApiError("extension.not_found", `Extension ${name} is not known to this deployment`);

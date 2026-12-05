@@ -5662,7 +5662,8 @@
             "required": "The deployment requires it, so it cannot be uninstalled.",
             "plugin": "The plugin {plugin} ({owner}) still ships it: delete that plugin first.",
             "builtin": "It is a built-in plugin and cannot be deleted, so neither can this extension's data.",
-            "openPlugin": "Open the plugin to delete it"
+            "openPlugin": "Open the plugin to delete it",
+            "offFirst": "The extension is on, and a plugin can only be deleted while its extension is off: turn it off on its Extension tab first."
           },
           "disableHint": "It is turned off first: every replica unloads it, extensions that require it unload too, and in-flight tool calls get up to {seconds} seconds to finish.",
           "checking": "Checking what has to go first…",

@@ -299,6 +299,8 @@ describe("the extension page: uninstall and delete data", () => {
       await user.click(await screen.findByRole("button", { name: d.action }));
       const dialog = await screen.findByRole("dialog");
       expect(await within(dialog).findByText(d.blockedTitle)).toBeTruthy();
+      // it is on: its plugins' delete needs it off first
+      expect(within(dialog).getByText(d.blocked.offFirst)).toBeTruthy();
       expect(
         within(dialog).getAllByText(
           fill(d.blocked.plugin, { plugin: "demo", owner: d.owner.platform }),

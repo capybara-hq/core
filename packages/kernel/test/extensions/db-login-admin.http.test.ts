@@ -7,6 +7,7 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { ExtensionDataPurge } from "../../src/extensions/data-purge.js";
 import {
   EXTENSION_DB_RECONCILE_QUEUE,
   extensionDbReconcileJobId,
@@ -443,6 +444,26 @@ describe("uninstall and delete data", () => {
     const res = await deleteData(name);
     expect(res.statusCode, res.body).toBe(202);
     expect((await row(name))?.desired).toBe("purged");
+  });
+
+  it("a plugin that appears after the preflight is caught inside the final transaction", async () => {
+    const name = "dla-race";
+    const itemId = await enabledPlugin(name);
+    // the preflight ran before the plugin was imported
+    const spy = vi
+      .spyOn(k.app.get(ExtensionDataPurge), "preflight")
+      .mockResolvedValueOnce({ blockers: [], installed: true, enabled: true });
+    const res = await deleteData(name);
+    spy.mockRestore();
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json().error.code).toBe("extension.purge_blocked");
+    expect(res.json().error.details).toMatchObject([{ reason: "catalog", itemId }]);
+    expect(res.json().error.message).toContain("was turned off");
+    // the disable stands; nothing of the final step committed
+    expect((await installOf(name))?.desired_state).toBe("disabled");
+    expect(await audits(name, "extension.uninstalled")).toEqual([]);
+    expect(await audits(name, EXTENSION_DATA_PURGE_AUDIT)).toEqual([]);
+    expect((await row(name))?.desired).toBe("disabled");
   });
 
   it("an extension already uninstalled: the kept data is listed and deleted once its plugin is gone", async () => {
