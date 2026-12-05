@@ -92,6 +92,25 @@ describe("packPlugin: setup guides v2 with an extension", () => {
     expect(f[0]?.severity).toBeUndefined();
   }, 60_000);
 
+  it("packs a source plugin whose deployment guide names a point the extension provides", async () => {
+    // The source plugin.json has no extension: the capability check runs on the packed manifest.
+    const r = await packPlugin(fixture("guides-capability"), out);
+    expect(r.manifest.setupGuides).toEqual([
+      { id: "directory", place: "extension-deployment", capability: "directory@1" },
+    ]);
+    const pkg = await readPluginPackage(new Uint8Array(await readFile(r.file)), {
+      maxBytes: 20 * 1024 * 1024,
+      hostSdkVersion: SDK_VERSION,
+    });
+    expect(pkg.manifest.setupGuides?.[0]?.capability).toBe("directory@1");
+  }, 60_000);
+
+  it("pack fails when the deployment guide names a point the extension does not provide", async () => {
+    await expect(packPlugin(fixture("guides-capability-unprovided"), out)).rejects.toThrow(
+      /setupGuides\[0\]\.capability "identity-source@1" is not a point this extension provides/,
+    );
+  }, 60_000);
+
   it("fake-im ships its guide and the packed plugin passes the kernel's reader", async () => {
     const r = await packPlugin(join(repo, "packages/testing/fixtures/extensions/fake-im"), out);
     const entries = await readTgz(r.file);

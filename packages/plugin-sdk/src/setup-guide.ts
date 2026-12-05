@@ -150,6 +150,13 @@ export interface PluginSetupGuide {
    * for.
    */
   templates?: string[];
+  /**
+   * Only for `extension-deployment`: the extension point (`"identity-source@1"`) whose capability
+   * the guide sets up; it must be one the plugin's extension provides. The extension page links
+   * the guide from that capability's section instead of drawing it as a section of its own
+   * (multi-capability extension pages spec §6).
+   */
+  capability?: string;
 }
 
 /** The package path of a guide's document: `guides/<id>.md` (en) or `guides/<id>.zh.md` (zh). */

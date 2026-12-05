@@ -386,7 +386,7 @@ export async function checkConfigClassification(pluginDirs: string[]): Promise<F
     } catch {
       continue;
     }
-    const schema = extensionConfigSchemas(ext.config).schemas.deployment;
+    const schema = extensionConfigSchemas(ext.config, ext.provides ?? []).schemas.deployment;
     const keys = overridableKeys(schema);
     if (keys.length === 0) continue;
 

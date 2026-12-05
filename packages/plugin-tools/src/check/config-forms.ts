@@ -37,13 +37,13 @@ export async function checkConfigForms(pluginDirs: string[]): Promise<Finding[]>
   for (const dir of pluginDirs) {
     const file = join(dir, "src/index.ts");
     if (!existsSync(file)) continue;
-    let config: Awaited<ReturnType<typeof importPluginExtension>>["config"];
+    let ext: Awaited<ReturnType<typeof importPluginExtension>>;
     try {
-      config = (await importPluginExtension(dir)).config;
+      ext = await importPluginExtension(dir);
     } catch {
       continue;
     }
-    const { schemas, problems } = extensionConfigSchemas(config);
+    const { schemas, problems } = extensionConfigSchemas(ext.config, ext.provides ?? []);
     for (const p of problems) {
       findings.push({
         file,

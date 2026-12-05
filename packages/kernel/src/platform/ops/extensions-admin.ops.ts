@@ -1,12 +1,14 @@
 import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
 import { z } from "zod";
 import {
+  AdminExtensionChannelSummaryParams,
   AdminExtensionConfigBody,
   AdminExtensionNamePathParams,
   AdminExtensionOrgCountsQuery,
   EXTENSION_ORG_COUNT_PAGE_SIZE,
 } from "../../admin/extensions.schemas.js";
 import { type CatalogItemView, CatalogService } from "../../catalog/catalog.service.js";
+import { ChannelConnectionSummaries } from "../../channels/connection-summary.js";
 import { ApiError } from "../../errors.js";
 import { ExtensionAdminOps } from "../../extensions/admin-ops.js";
 import { ExtensionAdmin } from "../../extensions/admin-view.js";
@@ -26,6 +28,11 @@ import { unavailableReason } from "../../extensions/unavailable.js";
 import { LoginSourcesService } from "../../identity/login-sources.js";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
+import {
+  AdminDirectoryOrgsParams,
+  AdminDirectoryOrgsQuery,
+} from "../../orgs/directory-sync.schemas.js";
+import { DirectorySyncStates } from "../../orgs/directory-sync-state.js";
 import {
   DeploymentCheckPathParams,
   DeploymentCheckRunBody,
@@ -241,6 +248,10 @@ export class ExtensionsAdminOperations implements OnModuleInit {
     private readonly checks: Pick<SetupChecksService, "deploymentStates" | "deploymentRun">,
     @Inject(LoginSourcesService)
     private readonly loginSources: Pick<LoginSourcesService, "providesIdentitySource">,
+    @Inject(DirectorySyncStates)
+    private readonly directoryStates: Pick<DirectorySyncStates, "listForPlugin">,
+    @Inject(ChannelConnectionSummaries)
+    private readonly channelSummaries: Pick<ChannelConnectionSummaries, "forPlugin">,
   ) {}
 
   /** The view of `name` for a precheck, or the refusal (unknown, startup-declared). */
@@ -783,6 +794,39 @@ export class ExtensionsAdminOperations implements OnModuleInit {
             viaAgent("extensions.platform-clear-config", ctx),
           );
           return { config: view };
+        },
+      }),
+      defineOperation({
+        id: "extensions.platform-channel-summary",
+        description:
+          "Summarize the channel connections of an extension that provides channel@1 across the platform (super admin): how many live connections there are, in how many orgs, and the failing ones (org, connection id and name, last error; at most 20, most recently updated first). Never a connection's config. Each org creates its connections itself (channels.create in that org).",
+        input: AdminExtensionChannelSummaryParams.strict(),
+        example: { name: "slack" },
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/extensions/:name/channel-connections/summary"],
+        confirm: "read",
+        run: async (input, ctx) => {
+          await assertExtensionNotOtherOrgs(this.kdb.db, input.name, ctx.orgId);
+          await this.admin.assertKnown(input.name);
+          return this.channelSummaries.forPlugin(input.name);
+        },
+      }),
+      defineOperation({
+        id: "extensions.platform-directory-status",
+        description:
+          "List the orgs where an extension that provides directory@1 is enabled, with their directory sync (super admin), by org name: whether the org follows the platform's config (config.kind platform) or keeps its own copy (own, since when), how many members the directory added (people), when the last run finished, its outcome (synced, partial, removal_blocked, failed, null before any run) and the kernel's reason code with the extension's message (secrets masked). attention: \"1\" keeps the orgs whose last run failed, was partial or was removal_blocked. Read only: a sync adds and removes an org's members, so only that org's admins start one; the super admin cannot. Pass the returned next as params.cursor.",
+        input: AdminDirectoryOrgsParams.extend(AdminDirectoryOrgsQuery.shape).strict(),
+        example: { name: "slack", attention: "1" },
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/extensions/:name/directory/orgs"],
+        confirm: "read",
+        run: async (input, ctx) => {
+          await assertExtensionNotOtherOrgs(this.kdb.db, input.name, ctx.orgId);
+          await this.admin.assertKnown(input.name);
+          return this.directoryStates.listForPlugin(input.name, {
+            cursor: input.cursor,
+            attention: input.attention === "1",
+          });
         },
       }),
       defineOperation({

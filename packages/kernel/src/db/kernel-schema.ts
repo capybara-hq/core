@@ -1121,6 +1121,43 @@ export interface DirectoryExclusionsTable {
   created_by: string | null;
 }
 
+/** The counts of the last directory sync run (`directory_sync_state.last_counts`). */
+export interface DirectorySyncCountsJson {
+  added: number;
+  removed: number;
+  failed: number;
+  total: number;
+  skippedLastOwner: number;
+}
+
+/**
+ * 0240_directory_sync_state.sql: the directory sync state of one (org, directory extension),
+ * written by `DirectorySync` (`orgs/directory-sync-state.ts`).
+ */
+export interface DirectorySyncStateTable {
+  org_id: string;
+  plugin: string;
+  running_since: TsNullable;
+  last_started_at: TsNullable;
+  last_finished_at: TsNullable;
+  last_trigger: "schedule" | "changed" | "manual" | null;
+  last_outcome: "synced" | "partial" | "removal_blocked" | "failed" | null;
+  last_counts: ColumnType<DirectorySyncCountsJson | null, string | null | undefined, string | null>;
+  last_error_code:
+    | "list_failed"
+    | "page_limit"
+    | "cursor_loop"
+    | "timeout"
+    | "member_failures"
+    | "changed_during_sync"
+    | "no_longer_eligible"
+    | "lock_lost"
+    | null;
+  last_error: string | null;
+  last_success_at: TsNullable;
+  consecutive_failures: Generated<number>;
+}
+
 /** 0022_attachments.sql：对话附件（字节在对象存储，见 conversations/attachments.service.ts）。 */
 export interface AttachmentsTable {
   id: string;
@@ -2539,6 +2576,7 @@ export interface KernelDatabase {
   channel_card_messages: ChannelCardMessagesTable;
   org_anonymous_accounts: OrgAnonymousAccountsTable;
   directory_exclusions: DirectoryExclusionsTable;
+  directory_sync_state: DirectorySyncStateTable;
   attachments: AttachmentsTable;
   devices: DevicesTable;
   device_instances: DeviceInstancesTable;

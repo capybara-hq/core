@@ -2,6 +2,7 @@ import { secret, ui } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
+  checkConfigUi,
   configFormSchema,
   configToJsonSchema,
   stripConfigUi,
@@ -110,6 +111,37 @@ describe("configFormSchema", () => {
         "x-ui": { type: "string" },
         list: { type: "array", items: { type: "string" } },
       },
+    });
+  });
+});
+
+describe("capability hints", () => {
+  const schema = z.object({
+    clientId: ui(z.string().optional(), {
+      label: label("Client ID"),
+      capability: "identity-source@1",
+    }),
+  });
+
+  it("checkConfigUi strips a bad capability hint and keeps the load", () => {
+    const js = configToJsonSchema(schema);
+    const problems = checkConfigUi(js, "deployment", { provides: ["channel@1"] });
+    expect(problems).toEqual([
+      {
+        path: "clientId",
+        message: 'capability "identity-source@1" is not a point this extension provides',
+      },
+    ]);
+    // invalid hints never reach a form: the schema stays, its x-ui is gone
+    expect(JSON.stringify(js)).not.toContain("x-ui");
+    expect((js as unknown as Props).properties.clientId?.type).toBe("string");
+  });
+
+  it("configFormSchema keeps a capability the extension provides", () => {
+    const r = configFormSchema(schema, "deployment", { provides: ["identity-source@1"] });
+    expect(r.problems).toEqual([]);
+    expect((r.schema as unknown as Props).properties.clientId?.["x-ui"]).toMatchObject({
+      capability: "identity-source@1",
     });
   });
 });

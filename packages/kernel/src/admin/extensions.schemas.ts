@@ -36,6 +36,9 @@ export const AdminExtensionConfigBody = z.object({
   secretEntries: z.array(AdminExtensionSecretEntry).max(200).optional(),
 });
 
+/** `:name` of `GET /admin/extensions/:name/channel-connections/summary`. */
+export const AdminExtensionChannelSummaryParams = z.object({ name: z.string().min(1).max(64) });
+
 export const EXTENSION_ORG_COUNT_PAGE_SIZE = 20;
 
 export const AdminExtensionOrgCountsQuery = z
@@ -65,4 +68,8 @@ export const ADMIN_EXTENSION_ROUTES: readonly RouteSchemas[] = [
     body: AdminExtensionConfigBody,
   },
   { route: "DELETE /api/v1/admin/extensions/:name/config", params: AdminExtensionNamePathParams },
+  {
+    route: "GET /api/v1/admin/extensions/:name/channel-connections/summary",
+    params: AdminExtensionChannelSummaryParams,
+  },
 ];
