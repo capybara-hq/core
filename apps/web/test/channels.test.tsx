@@ -519,6 +519,21 @@ describe("渠道连接详情（DetailPage）", () => {
     expect(screen.getByText(d.noError)).toBeTruthy();
   });
 
+  it("an active connection with a last error reads failing in its status marks", async () => {
+    routes({
+      [`GET ${BASE}/channels/ch1`]: () => json(200, { channel: { ...CHANNEL, status: "active" } }),
+    });
+    const { container } = await renderDetail();
+    await screen.findByText("connect failed with status 503");
+    // the facts row and the status card's head
+    const marks = [...container.querySelectorAll("[data-status]")];
+    expect(marks.length).toBeGreaterThan(0);
+    for (const mark of marks) {
+      expect(mark.getAttribute("data-status")).toBe("failed");
+      expect(mark.textContent).toContain(en.channels.status.error);
+    }
+  });
+
   it("inbound mode: switching to webhook shows the callback URL and PATCHes inboundMode", async () => {
     const calls = routes({
       [`PATCH ${BASE}/channels/ch1`]: (c) =>

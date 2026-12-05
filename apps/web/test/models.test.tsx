@@ -321,6 +321,36 @@ describe("Admin model services and provider details", () => {
     },
   );
 
+  it("the model service Sheet says its config read failed and reads again on 重试", async () => {
+    let fail = true;
+    const config = {
+      plugin: "own",
+      version: "1.0.0",
+      configurable: true,
+      schema: { type: "object", properties: { endpoint: { type: "string", title: "Endpoint" } } },
+      fields: [{ path: "endpoint", secret: false, hot: true, source: "unset", readonly: false }],
+      valid: true,
+      validated: true,
+      issues: [],
+    };
+    adminRoutes({
+      "GET /api/v1/admin/extensions/own/config": () =>
+        fail ? json(500, { error: { code: "internal", message: "boom" } }) : json(200, config),
+      "GET /api/v1/admin/extensions/own/org-overrides": () => json(200, { overrides: [] }),
+    });
+    resetNavigation("/admin/models/own");
+    await renderRouteWithCache("/admin/models/own", lastStubRoutes(), { locale: "en" });
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: en.models.admin.detail.configurePlatform }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "own" });
+    expect(await within(dialog).findByText(en.admin.extensions.loadFailed)).toBeTruthy();
+    fail = false;
+    await user.click(within(dialog).getByRole("button", { name: en.admin.extensions.retry }));
+    expect(await within(dialog).findByRole("textbox", { name: /Endpoint/ })).toBeTruthy();
+  });
+
   it.each(["unknown", "market-only"])(
     "returns not-found for an uninstalled provider: %s",
     async (plugin) => {
