@@ -117,6 +117,7 @@
   "models/purposes.unit.test.ts",
   "net/network-classes-parity.test.ts",
   "net/public-address.test.ts",
+  "orgs/directory-sync-redact.test.ts",
   "orgs/roles.test.ts",
   "orgs/security-settings.test.ts",
   "platform/agent-docs.test.ts",

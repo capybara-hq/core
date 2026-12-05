@@ -9,8 +9,9 @@ import {
   Stack,
   Text,
 } from "@capybara-hq/design";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import type { PackageWarning } from "../lib/admin-extensions";
+import { labelLocale } from "../lib/extension-label";
 import type { PermissionGroup, PermissionItem } from "../lib/extensions";
 
 /**
@@ -46,6 +47,7 @@ export function PermissionReview({
   clientFiles?: { path: string; bytes: number }[];
 }) {
   const t = useTranslations("extensions");
+  const locale = labelLocale(useLocale());
   const label = (category: string) =>
     t.has(`category.${category}`) ? t(`category.${category}`) : category;
   function itemText(item: PermissionItem): string {
@@ -58,6 +60,10 @@ export function PermissionReview({
         return t("review.siteAccessItem");
       case "device_host_service":
         return t("review.hostServiceItem", { service: item.value.replace(/^host:/, "") });
+      case "raw_egress":
+        return item.purpose
+          ? t("review.rawEgressPurpose", { purpose: item.purpose[locale] })
+          : t("review.rawEgressItem");
       default:
         return item.value;
     }

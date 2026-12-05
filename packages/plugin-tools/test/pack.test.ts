@@ -525,6 +525,20 @@ describe("packPlugin: config schemas (extension config forms spec §4.5)", () =>
     ]);
   }, 60_000);
 
+  it("packs raw egress with its purpose into the static manifest and the permission set", async () => {
+    const r = await packPlugin(fixture("raw-egress-pack"), out);
+    const m = manifestOf(await readTgz(r.file));
+    const purpose = {
+      zh: "通过 node:http2 连接推送服务",
+      en: "Connects to the push service over node:http2",
+    };
+    expect(m.extension?.manifest.permissions.fullAccess).toEqual({ rawEgress: { purpose } });
+    const ext = m.extension as NonNullable<PluginManifest["extension"]>;
+    const section = { ...ext, name: m.name, version: m.version };
+    const p = { sha256: "", size: 0, packageJson: {}, section, files: [], migrationSql: [] };
+    expect(permissionKeys(permissionSetOfPackage(p))).toEqual(["permissions.fullaccess.rawegress"]);
+  }, 60_000);
+
   it("a plugin without config schemas gets no configSchemas", async () => {
     const r = await packPlugin(fixture("metadata"), out);
     expect(manifestOf(await readTgz(r.file)).extension?.configSchemas).toBeUndefined();

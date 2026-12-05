@@ -1,5 +1,15 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.148
+
+### Patch Changes
+
+- 45bdb51: Accept `permissions.fullAccess.rawEgress` in extension packages and legacy approval. The approved
+  snapshot records it with its purpose as one sensitive, blocking key (`raw_egress`, its own
+  "fullAccess" review group), `capybara extensions review` / `approve` print it with the purpose, and
+  the execution decision forces the server realm into full access with it. `capybara-plugin pack`
+  and `check` accept it with a purpose.
+
 ## 0.1.0-rc.147
 
 ### Minor Changes

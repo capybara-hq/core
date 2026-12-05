@@ -840,6 +840,13 @@ export const keys = {
       adminPurposes: (): readonly unknown[] => [...all, "adminPurposes"],
       /** The deployment's extensions (with the drain time limit). */
       extensions: (): readonly unknown[] => [...all, "extensions"],
+      /** What blocks "uninstall and delete data" of one extension (under the extensions prefix). */
+      extensionDeleteData: (name: string): readonly unknown[] => [
+        ...all,
+        "extensions",
+        "delete-data",
+        name,
+      ],
       extensionOrgCounts: (names: string[]): readonly unknown[] => [
         ...all,
         "extensions",

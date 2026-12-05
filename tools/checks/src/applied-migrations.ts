@@ -78,6 +78,18 @@ export const RENUMBERED_MIGRATIONS: readonly Renumbered[] = [
     reason:
       "main's #1474 took 0239; the integration branch feat/extension-login-provisioning was never released",
   },
+  {
+    from: "packages/kernel/src/migrations/0240_extension_db_logins.sql",
+    to: "packages/kernel/src/migrations/0241_extension_db_logins.sql",
+    reason:
+      "main took 0240 (directory_sync_state); the integration branch feat/extension-login-provisioning was never released",
+  },
+  {
+    from: "packages/kernel/src/migrations/0241_extension_db_login_reconcile.sql",
+    to: "packages/kernel/src/migrations/0242_extension_db_login_reconcile.sql",
+    reason:
+      "main took 0240 (directory_sync_state); the integration branch feat/extension-login-provisioning was never released",
+  },
 ];
 
 /** Drops the `R100` lines of `nameStatus` that match an entry of `renumbered` exactly. */

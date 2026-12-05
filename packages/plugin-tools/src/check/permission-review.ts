@@ -53,8 +53,11 @@ export function reviewSetFindings(
   set: PermissionSet,
   opts: { client: boolean; configSchemaIsolatable: boolean },
 ): Finding[] {
-  const purposes = new Map(Object.entries(set.purposes ?? {}));
-  const { errors, warnings } = lintPermissionPurposes(set, purposes);
+  // the lint adds the raw egress purpose, which the set keeps on its declaration
+  const { errors, warnings, purposes } = lintPermissionPurposes(
+    set,
+    new Map(Object.entries(set.purposes ?? {})),
+  );
   const finding = (rule: string, message: string, severity?: "warning"): Finding => ({
     file,
     line: 1,

@@ -1,4 +1,5 @@
 import { Module } from "@nestjs/common";
+import { ExtensionDataPurge } from "../extensions/data-purge.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { ExtensionRegistryModule } from "../extensions/registry.js";
 import { SuperAdminLockModule } from "../identity/super-admin.js";
@@ -84,6 +85,8 @@ const MAINTENANCE_QUEUE_MODULE = QueueModule.registerQueue(MAINTENANCE_QUEUE_NAM
     OwnedItems,
     PlatformImportUpdate,
     TemplateConnectorEnsurer,
+    // "uninstall and delete data" (the extension, its catalog items, the confirmed purge)
+    ExtensionDataPurge,
   ],
   exports: [
     PLUGIN_EFFECT_QUEUE_MODULE,
@@ -101,6 +104,7 @@ const MAINTENANCE_QUEUE_MODULE = QueueModule.registerQueue(MAINTENANCE_QUEUE_NAM
     OwnedItems,
     PlatformImportUpdate,
     TemplateConnectorEnsurer,
+    ExtensionDataPurge,
   ],
 })
 export class CatalogModule {}

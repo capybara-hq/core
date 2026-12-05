@@ -586,6 +586,8 @@ export interface DeclaredExtensionInfo {
   configValid: boolean;
   /** The plugin.json `displayName` of the module's plugin directory, if any. */
   displayName: LocalizedName | null;
+  /** The extension points the manifest provides, in declared order. */
+  provides: string[];
 }
 
 /** The extension sources of {@link ExtensionHost.load}, loaded in this order (see {@link ExtensionSource}). */
@@ -2491,7 +2493,9 @@ export class ExtensionHost {
       const schema = manifest.config?.[level];
       if (!schema) continue;
       try {
-        const { problems } = configFormSchema(schema as z.ZodTypeAny, level);
+        const { problems } = configFormSchema(schema as z.ZodTypeAny, level, {
+          provides: manifest.provides,
+        });
         if (problems.length > 0) parts.push(describeConfigUiProblems(level, problems));
       } catch (err) {
         parts.push(
@@ -2884,6 +2888,7 @@ export class ExtensionHost {
           this.configValidity.get(name) ??
           (schema ? parseLoadGate(schema, this.extensionConfig[name] ?? {}).success : true),
         displayName: this.declaredDisplayNames.get(name) ?? null,
+        provides: extensionPointRefs(d.manifest.provides),
       };
     });
   }
@@ -3499,12 +3504,14 @@ export class ExtensionHost {
    */
   deploymentSchema(
     plugin: string,
-  ): { version: string; schema: core.$ZodType | undefined } | undefined {
+  ):
+    | { version: string; schema: core.$ZodType | undefined; provides: readonly string[] }
+    | undefined {
     const m =
       this.registry.current(plugin)?.manifest ??
       this.declaredInfo.get(plugin)?.manifest ??
       this.importedManifests.get(plugin)?.manifest;
-    return m && { version: m.version, schema: m.config?.deployment };
+    return m && { version: m.version, schema: m.config?.deployment, provides: m.provides };
   }
 
   /** 在本副本生效、声明了部署级配置的插件。 */

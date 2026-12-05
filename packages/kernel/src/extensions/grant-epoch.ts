@@ -16,7 +16,9 @@ import { KERNEL_APPLICATION_NAME } from "../db/pool.js";
  * ({@link FENCE_SLACK_MS}, 1 s) never push a refusal past the bound. For a revocation that commits
  * after the start `t` of the last read that saw the old epoch (that read's snapshot predates the
  * commit):
- * - admissions: a cached grant is trusted only until `t + maxAgeMs` (3 s by default);
+ * - admissions: a cached grant is trusted only until `t + maxAgeMs` (3 s by default), and a caller
+ *   waiting for a fresh read is answered by `t + 4 s` at the latest ({@link GrantEpoch.ensureFresh}):
+ *   a hung read never holds a refusal past the fence deadline;
  * - in-flight work: when a later read sees the change, work not revalidated at the new epoch is
  *   fenced at `t + 4 s` ({@link GrantEpochOptions.onSettleDeadline}), at once if that time has
  *   passed, however slow the reads in between were;
@@ -183,9 +185,27 @@ export class GrantEpoch {
     return Math.max(0, this.now() - this.readAt) / 1000;
   }
 
-  /** The fresh epoch, reading PostgreSQL first when needed; undefined when that read fails. */
+  /**
+   * The fresh epoch, reading PostgreSQL first when needed; undefined when that read fails. After a
+   * successful read at `t`, a caller never waits past `t + FENCE_DEADLINE_MS`: the read may run
+   * until its own timeout, which can end at `t + 2 * maxAgeMs - pollMs` (the 5 s bound at the
+   * default age, past it with a larger one), so
+   * the wait is cut at the fence deadline, and past it the caller is refused at once. The read is
+   * still started (or joined) so the next caller sees the epoch as soon as PostgreSQL answers.
+   */
   async ensureFresh(): Promise<string | undefined> {
-    return this.fresh() ?? (await this.refresh());
+    const fresh = this.fresh();
+    if (fresh !== undefined) return fresh;
+    const reading = this.refresh();
+    // never read on this replica: nothing was trusted, so there is no deadline to keep
+    if (this.readAt === Number.NEGATIVE_INFINITY) return reading;
+    const left = this.readAt + FENCE_DEADLINE_MS - this.now();
+    if (left <= 0) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<undefined>((resolve) => {
+      timer = this.timer(() => resolve(undefined), left);
+    });
+    return Promise.race([reading, deadline]).finally(() => clearTimeout(timer));
   }
 
   /** One read at a time; concurrent callers share it. It settles within the read timeout. */

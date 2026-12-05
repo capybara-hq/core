@@ -305,6 +305,10 @@ describe("parity with today's isolated admission", () => {
     ["loopback ports", { permissions: { deviceAccess: { services: ["s"], loopbackPorts: true } } }],
     ["site access", { permissions: { deviceAccess: { services: ["s"], siteAccess: true } } }],
     ["a host service", { permissions: { deviceAccess: { services: ["s"], hostServices: ["s"] } } }],
+    [
+      "raw egress",
+      { permissions: { fullAccess: { rawEgress: { purpose: { zh: "原因", en: "Why" } } } } },
+    ],
     ["a model provider", { provides: ["model-provider@2"] }],
     ["a required channel", { requires: ["channel@1"] }],
   ])("%s: the decision agrees with admission", (_name, manifest) => {

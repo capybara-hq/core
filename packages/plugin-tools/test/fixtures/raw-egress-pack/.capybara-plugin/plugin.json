@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "name": "fixture-raw-egress-pack",
+  "displayName": { "zh": "原始网络示例", "en": "Raw egress" },
+  "version": "0.1.0",
+  "publisher": "Capybara",
+  "description": "Fixture: an extension that declares raw network egress"
+}

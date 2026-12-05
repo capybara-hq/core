@@ -1,8 +1,18 @@
 import { Controller, Delete, Get, HttpCode, Inject, Param, Post, Put, Req } from "@nestjs/common";
 import { z } from "zod";
+import {
+  ChannelConnectionSummaries,
+  type ChannelConnectionSummary,
+} from "../channels/connection-summary.js";
 import { ApiError } from "../errors.js";
 import { ExtensionAdminOps } from "../extensions/admin-ops.js";
 import { ExtensionAdmin } from "../extensions/admin-view.js";
+import {
+  type DataKeptExtension,
+  type DeleteDataPreflight,
+  ExtensionDataPurge,
+} from "../extensions/data-purge.js";
+import { ExtensionDbLogins } from "../extensions/db-logins.js";
 import {
   type DeploymentConfigView,
   ExtensionDeploymentConfigService,
@@ -16,12 +26,18 @@ import {
   type Principal,
   patTokenId,
   requireUser,
+  SessionOnly,
   SuperAdmin,
 } from "../identity/principal.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { Throttled } from "../infra/throttler/throttler.guard.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
+import {
+  AdminDirectoryOrgsParams,
+  AdminDirectoryOrgsQuery,
+} from "../orgs/directory-sync.schemas.js";
+import { type DirectorySyncOrgRow, DirectorySyncStates } from "../orgs/directory-sync-state.js";
 import type { SetupCheckState } from "../setup/setup-check-registry.js";
 import {
   DeploymentCheckPathParams,
@@ -31,7 +47,13 @@ import {
   DeploymentGuidesQuery,
 } from "../setup/setup-checks.schemas.js";
 import { SetupChecksService } from "../setup/setup-checks.service.js";
-import { AdminExtensionConfigBody, AdminExtensionOrgCountsQuery } from "./extensions.schemas.js";
+import {
+  AdminExtensionChannelSummaryParams,
+  AdminExtensionConfigBody,
+  AdminExtensionDeleteDataBody,
+  AdminExtensionNamePathParams,
+  AdminExtensionOrgCountsQuery,
+} from "./extensions.schemas.js";
 
 const InstallSchema = z.object({
   /** 包存储里的包（上传 / npm 导入返回的 sha256）。 */
@@ -50,9 +72,29 @@ class ExtensionOrgCountsQuery extends createZodDto(
   "ExtensionOrgCountsQuery",
 ) {}
 class ExtensionNpmImportBody extends createZodDto(NpmSchema, "ExtensionNpmImportBody") {}
+class ExtensionDeleteDataBody extends createZodDto(
+  AdminExtensionDeleteDataBody,
+  "ExtensionDeleteDataBody",
+) {}
+class AdminExtensionPathParamsDto extends createZodDto(
+  AdminExtensionNamePathParams,
+  "AdminExtensionPathParams",
+) {}
 /** The `:name` route parameter of the org-overrides list (decision R20). */
 const NameParams = z.object({ name: z.string().min(1).max(64) });
 class AdminExtensionNameParamsDto extends createZodDto(NameParams, "AdminExtensionNameParams") {}
+class AdminExtensionChannelSummaryParamsDto extends createZodDto(
+  AdminExtensionChannelSummaryParams,
+  "AdminExtensionChannelSummaryParams",
+) {}
+class AdminDirectoryOrgsParamsDto extends createZodDto(
+  AdminDirectoryOrgsParams,
+  "AdminDirectoryOrgsParams",
+) {}
+class AdminDirectoryOrgsQueryDto extends createZodDto(
+  AdminDirectoryOrgsQuery,
+  "AdminDirectoryOrgsQuery",
+) {}
 class DeploymentGuidesParamsDto extends createZodDto(
   DeploymentGuidesPathParams,
   "DeploymentGuidesPathParams",
@@ -95,17 +137,30 @@ export class AdminExtensionsController {
     @Inject(OrgOverrides) private readonly orgOverrides: OrgOverrides,
     @Inject(PluginGuides) private readonly pluginGuides: PluginGuides,
     @Inject(SetupChecksService) private readonly setupChecks: SetupChecksService,
+    @Inject(ExtensionDbLogins) private readonly dbLogins: ExtensionDbLogins,
+    @Inject(ExtensionDataPurge) private readonly dataPurge: ExtensionDataPurge,
+    @Inject(DirectorySyncStates) private readonly directoryStates: DirectorySyncStates,
+    @Inject(ChannelConnectionSummaries)
+    private readonly channelSummaries: ChannelConnectionSummaries,
   ) {}
 
   /**
-   * 部署上的全部插件（内置、配置声明、安装记录）及其状态、权限与快照；`drainSeconds` 为停用 / 升级时
-   * 在途工具调用最多等待的秒数（`extensionHost.drainSeconds`，界面提示用）。
+   * Every extension on the deployment (built in, config-declared, install records) with its state,
+   * permissions and snapshot; `drainSeconds` is how long in-flight tool calls may drain on a
+   * disable or upgrade (`extensionHost.drainSeconds`, for the UI's hint). `dataKept` (split
+   * database mode; empty otherwise): uninstalled extensions whose data the deployment still keeps,
+   * with their login state (a data purge in progress included).
    */
   @Get()
-  async list(): Promise<{ extensions: AdminExtensionView[]; drainSeconds: number }> {
+  async list(): Promise<{
+    extensions: AdminExtensionView[];
+    drainSeconds: number;
+    dataKept: DataKeptExtension[];
+  }> {
     return {
       extensions: await this.admin.list(),
       drainSeconds: this.kernelConfig.get().extensionHost.drainSeconds,
+      dataKept: await this.dataPurge.dataKept(),
     };
   }
 
@@ -142,6 +197,41 @@ export class AdminExtensionsController {
     @ZParam(AdminExtensionNameParamsDto) { name }: z.infer<typeof NameParams>,
   ): Promise<{ overrides: OrgOverrideSummary[] }> {
     return { overrides: await this.orgOverrides.listForPlugin(name) };
+  }
+
+  /**
+   * The extension's channel connections across orgs (multi-capability extension pages spec §3):
+   * how many, in how many orgs, and the failing ones (org, name, last error; at most 20). Never a
+   * connection's config. Connections are created per org on its channels page. Unknown -> 404
+   * `extension.not_found`.
+   */
+  @Get(":name/channel-connections/summary")
+  async channelSummary(
+    @ZParam(AdminExtensionChannelSummaryParamsDto)
+    { name }: z.infer<typeof AdminExtensionChannelSummaryParams>,
+  ): Promise<ChannelConnectionSummary> {
+    await this.admin.assertKnown(name);
+    return this.channelSummaries.forPlugin(name);
+  }
+
+  /**
+   * The orgs where the extension is enabled, with their directory sync state (multi-capability
+   * extension pages spec §3), by org name: whether each follows the platform's config or keeps its
+   * own copy, its directory members, the last run's outcome and reason. `attention=1` keeps the
+   * orgs whose last run failed, was partial or was removal-blocked. Paged by `cursor` (the
+   * previous page's `next`). Read only: the super admin cannot start an org's sync (decision 2).
+   * Unknown -> 404 `extension.not_found`.
+   */
+  @Get(":name/directory/orgs")
+  async directoryOrgs(
+    @ZParam(AdminDirectoryOrgsParamsDto) { name }: z.infer<typeof AdminDirectoryOrgsParams>,
+    @ZQuery(AdminDirectoryOrgsQueryDto) q: z.infer<typeof AdminDirectoryOrgsQuery>,
+  ): Promise<{ items: DirectorySyncOrgRow[]; next: string | null }> {
+    await this.admin.assertKnown(name);
+    return this.directoryStates.listForPlugin(name, {
+      cursor: q.cursor,
+      attention: q.attention === "1",
+    });
   }
 
   /**
@@ -286,6 +376,57 @@ export class AdminExtensionsController {
   ): Promise<AdminExtensionView> {
     const actor = requireUser(principal);
     return this.ops.disable(name, actor.account.id, patTokenId(actor));
+  }
+
+  /**
+   * Split database mode: retries the extension's login reconcile (a new generation, one owed
+   * reconcile; audited `extension.db_login.retry_requested`). No login row -> 404
+   * `extension.db_login_not_found`; single mode -> 409 `extension.db_login_unavailable`.
+   */
+  @Post(":name/db-login/retry")
+  @HttpCode(200)
+  retryDbLogin(
+    @CurrentPrincipal() principal: Principal,
+    @ZParam(AdminExtensionPathParamsDto) { name }: z.infer<typeof AdminExtensionNamePathParams>,
+  ): Promise<{ generation: number }> {
+    const actor = requireUser(principal);
+    return this.dbLogins.retry(name, actor.account.id, patTokenId(actor));
+  }
+
+  /**
+   * What "uninstall and delete data" would do and what blocks it (split database mode, read
+   * only): declared, required, or each live catalog item of any owner still offering it; whether
+   * it is installed and on. Unknown -> 404 `extension.not_found`.
+   */
+  @Get(":name/delete-data")
+  deleteDataPreflight(
+    @ZParam(AdminExtensionPathParamsDto) { name }: z.infer<typeof AdminExtensionNamePathParams>,
+  ): Promise<DeleteDataPreflight> {
+    return this.dataPurge.preflight(name);
+  }
+
+  /**
+   * "Uninstall and delete data" (split database mode), confirmed by the super admin in a human
+   * session with the extension's name typed (`confirm`; a different name -> 400): turns the
+   * extension off, then uninstalls it and writes the purge confirmation together; the worker
+   * drops the schema and the login afterwards ({@link ExtensionDataPurge}). 202 with the
+   * confirmation's generation. Anything the preflight lists -> 409 `extension.purge_blocked`
+   * before anything changes (catalog plugins are deleted through their own flow first); a
+   * failure after the disable -> 409 `extension.purge_incomplete` (run it again to resume).
+   */
+  @Post(":name/delete-data")
+  @SessionOnly()
+  @HttpCode(202)
+  deleteData(
+    @CurrentPrincipal() principal: Principal,
+    @ZParam(AdminExtensionPathParamsDto) { name }: z.infer<typeof AdminExtensionNamePathParams>,
+    @ZBody(ExtensionDeleteDataBody) body: z.infer<typeof AdminExtensionDeleteDataBody>,
+  ): Promise<{ generation: number }> {
+    return this.dataPurge.uninstallAndDeleteData(
+      name,
+      requireUser(principal).account.id,
+      body.confirm,
+    );
   }
 
   /** Uninstall (must be disabled first, otherwise 409 `extension.not_disabled`); data is kept. */

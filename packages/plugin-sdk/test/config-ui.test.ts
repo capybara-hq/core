@@ -5,6 +5,7 @@ import {
   CONFIG_UI_LIMITS,
   type ConfigUiHints,
   configJsonSchema,
+  fieldExtensionPoints,
   inboundModeFields,
   isSecret,
   type JsonSchema,
@@ -685,5 +686,112 @@ describe("inboundModes (channel inbound mode fields spec §2)", () => {
         () => false,
       ),
     ).toEqual([]);
+  });
+});
+
+describe("capability (multi-capability extension pages spec §6)", () => {
+  /** Slack's deployment config shape, with its capability hints. */
+  const slack = z.object({
+    apiUrl: platformOnly(
+      ui(z.string().url().default("https://slack.com/api"), {
+        label: T("API 地址", "API URL"),
+        capability: ["channel@1", "directory@1"],
+      }),
+    ),
+    clientId: platformOnly(ui(z.string().min(1).optional(), { capability: "identity-source@1" })),
+    clientSecret: platformOnly(
+      ui(secret(z.string().min(1).optional()), { capability: "identity-source@1" }),
+    ),
+    directory: ui(z.object({ teamId: z.string() }).partial().optional(), {
+      capability: "directory@1",
+    }),
+    plain: z.string().optional(),
+  });
+  const SLACK_PROVIDES = ["channel@1", "identity-source@1", "directory@1"];
+
+  it("accepts capability on top-level deployment fields", () => {
+    expect(problems(slack)).toEqual([]);
+    expect(
+      validateConfigUi(configJsonSchema(slack), "deployment", { provides: SLACK_PROVIDES }),
+    ).toEqual([]);
+  });
+
+  it("rejects capability on a nested field", () => {
+    const s = z.object({
+      o: z.object({ n: ui(z.string().optional(), { capability: "directory@1" }) }),
+    });
+    expect(problems(s)).toEqual([
+      { path: "o.n", message: "capability is only allowed on a top-level field of the config" },
+    ]);
+    const root = ui(z.object({ a: z.string() }), { capability: "directory@1" });
+    expect(paths(root)).toEqual([""]);
+  });
+
+  it("rejects capability at the connection level", () => {
+    const s = z.object({ a: ui(z.string().optional(), { capability: "channel@1" }) });
+    expect(problems(s, "connection")).toEqual([
+      { path: "a", message: "capability is only allowed at the deployment level, not connection" },
+    ]);
+  });
+
+  it("rejects a malformed, empty or duplicated capability", () => {
+    const s = z.object({
+      bad: ui(z.string().optional(), { capability: "Directory" }),
+      empty: ui(z.string().optional(), { capability: [] }),
+      twice: ui(z.string().optional(), { capability: ["channel@1", "channel@1"] }),
+      num: ui(z.string().optional(), { capability: 3 as unknown as string }),
+    });
+    const msg = "capability must be a point id or a non-empty array of point ids";
+    expect(problems(s)).toEqual([
+      { path: "bad", message: msg },
+      { path: "empty", message: msg },
+      { path: "twice", message: 'capability "channel@1" is listed twice' },
+      { path: "num", message: msg },
+    ]);
+  });
+
+  it("rejects a point not provided", () => {
+    expect(
+      validateConfigUi(configJsonSchema(slack), "deployment", { provides: ["channel@1"] }),
+    ).toEqual([
+      {
+        path: "apiUrl",
+        message: 'capability "directory@1" is not a point this extension provides',
+      },
+      {
+        path: "clientId",
+        message: 'capability "identity-source@1" is not a point this extension provides',
+      },
+      {
+        path: "clientSecret",
+        message: 'capability "identity-source@1" is not a point this extension provides',
+      },
+      {
+        path: "directory",
+        message: 'capability "directory@1" is not a point this extension provides',
+      },
+    ]);
+  });
+
+  it("fieldExtensionPoints groups keys", () => {
+    expect(fieldExtensionPoints(configJsonSchema(slack))).toEqual({
+      apiUrl: ["channel@1", "directory@1"],
+      clientId: ["identity-source@1"],
+      clientSecret: ["identity-source@1"],
+      directory: ["directory@1"],
+      plain: [],
+    });
+    expect(fieldExtensionPoints(configJsonSchema(z.object({})))).toEqual({});
+  });
+
+  it("fieldExtensionPoints drops entries that are not point ids", () => {
+    const schema = {
+      type: "object",
+      properties: {
+        a: { type: "string", "x-ui": { capability: ["directory@1", "Bad", "channel", 3] } },
+        b: { type: "string", "x-ui": { capability: "not a point" } },
+      },
+    };
+    expect(fieldExtensionPoints(schema)).toEqual({ a: ["directory@1"], b: [] });
   });
 });

@@ -328,7 +328,7 @@
       "db_login_not_ready": "该扩展的数据库登录尚未就绪。",
       "db_login_unavailable": "只有分离数据库角色模式才管理扩展的数据库登录。",
       "db_login_not_found": "该扩展还没有数据库登录。",
-      "purge_blocked": "请先卸载该扩展并从平台目录移除，再删除它的数据。",
+      "purge_blocked": "暂时无法删除该扩展的数据：它在启动配置中声明、为部署所必需、仍处于安装状态，或仍有目录插件附带它。",
       "single_provider_enabled": "只能启用一个提供方：请先停用已启用的那一个，再启用这个。",
       "single_provider_required": "这个能力由部署必需的插件提供，不能替换。",
       "package_invalid": "扩展包不合法：",
@@ -338,7 +338,8 @@
       "field_not_overridable": "这个字段不能由组织设置。",
       "no_org_override": "本组织正在跟随平台的配置，没有自己的配置。",
       "tool_not_found": "这个扩展没有这个工具",
-      "needs_config": "这个扩展需要先在本组织完成配置"
+      "needs_config": "这个扩展需要先在本组织完成配置",
+      "purge_incomplete": "扩展已停用，但卸载和删除数据没有完成。再次执行“卸载并删除数据”即可继续。"
     },
     "bootstrap": {
       "extra_conflict": "部署的额外引导清单里有插件与内置插件重名。",
@@ -3550,7 +3551,8 @@
       "inbox": "个人收件箱事项",
       "agents": "成员可用的智能体",
       "conversations": "自有主题的对话",
-      "people": "成员的姓名与头像"
+      "people": "成员的姓名与头像",
+      "fullAccess": "完全访问"
     },
     "configFirstHint": "需在下方填写本组织自己的配置副本，此扩展才能在本组织使用",
     "sync": "立即同步",
@@ -3563,6 +3565,8 @@
       "loopbackItem": "设备上的本地端口（回环）",
       "siteAccessItem": "经批准的网站操作",
       "hostServiceItem": "在主人的电脑上以沙箱外方式运行 {service}",
+      "rawEgressItem": "绕过平台网络网关的原始网络连接",
+      "rawEgressPurpose": "原始网络连接：{purpose}",
       "added": "新增的权限",
       "removed": "减少的权限",
       "none": "没有声明任何权限。",
@@ -3586,7 +3590,8 @@
         "device_access": "在会话的设备里运行自己的常驻服务",
         "device_loopback_ports": "其设备服务可被授权访问本人设备上的本地端口",
         "device_host_service": "其设备服务可在本人的电脑上以沙箱外方式运行",
-        "device_site_access": "其设备服务可请求运行脚本或读写网站数据，由对话的权限配置决定是否批准"
+        "device_site_access": "其设备服务可请求运行脚本或读写网站数据，由对话的权限配置决定是否批准",
+        "raw_egress": "自行建立网络连接，不经过平台的网络规则（服务端完全访问）"
       },
       "warnings": "迁移警告",
       "warningsHint": "扩展迁移只能做增量变更：新旧版本会在不同副本上同时运行，破坏性迁移可能让旧版本出错或丢数据。",
@@ -4943,6 +4948,14 @@
         "extensionPackageUploaded": "上传了扩展包",
         "extensionPermissionsApproved": "确认了扩展权限",
         "extensionGrantRevoked": "撤回了扩展版本的授权",
+        "extensionDbLoginProvisioned": "创建了扩展的数据库登录",
+        "extensionDbLoginDisabled": "停用了扩展的数据库登录",
+        "extensionDbLoginPurged": "删除了扩展的数据库登录与数据",
+        "extensionDbLoginRotationRequested": "为扩展的数据库登录申请了新密码",
+        "extensionDbLoginRotated": "轮换了扩展的数据库登录密码",
+        "extensionDbLoginRetryRequested": "重试了扩展的数据库登录",
+        "extensionDbLoginVerifierReasserted": "恢复了扩展的数据库登录密码",
+        "extensionDataPurgeConfirmed": "确认删除扩展的数据",
         "extensionRevisionGranted": "审阅权限后授权了扩展版本",
         "extensionFullAccessContinued": "为扩展的新版本延续了完全访问",
         "extensionFullAccessRetired": "撤除了扩展版本因主机无隔离而需的完全访问",
@@ -5441,7 +5454,8 @@
           "manifest_mismatch": "扩展模块与审阅过的声明不一致",
           "setup_failed": "扩展初始化失败",
           "migration_failed": "扩展迁移失败",
-          "grant_unavailable": "暂时读不到该版本的授权，下次收敛时重试"
+          "grant_unavailable": "暂时读不到该版本的授权，下次收敛时重试",
+          "db_login": "数据库登录尚未就绪"
         },
         "converging": "各副本正在切换到新的状态，页面会自动刷新",
         "refresh": "刷新",
@@ -5611,6 +5625,87 @@
           "replicas": "运行副本",
           "replicasValue": "{ok} / {n}",
           "replicasDiverged": "{ok} / {n}（不一致）"
+        }
+      },
+      "dbLogin": {
+        "notReady": "数据库登录尚未就绪",
+        "cause": "原因：{cause}",
+        "retry": "重试",
+        "retried": "已提交重试，正在重新配置数据库登录。",
+        "fact": "数据库登录",
+        "state": {
+          "none": "尚未创建",
+          "ready": "就绪",
+          "pending": "配置中",
+          "disabled": "已停用",
+          "failed": "失败",
+          "purging": "正在删除数据"
+        },
+        "causes": {
+          "none": "还没有数据库登录；扩展的权限获批后才会创建。",
+          "pending": "平台仍在为扩展配置专属数据库登录。",
+          "disabled": "扩展的数据库登录已停用。",
+          "purging": "正在删除扩展的数据。",
+          "isolated_auth": "隔离运行环境无法用扩展的数据库登录登录。",
+          "purge_settling": "正在等待扩展排队中的工作完成，之后再删除它的数据。",
+          "purge_unconfirmed": "数据删除未经确认：扩展已重新安装或重新进入目录，或缺少确认记录。",
+          "role_marker": "同名的数据库角色属于另一个数据库或扩展。",
+          "role_unadopted": "数据库角色已存在，但平台无法管理它。",
+          "role_attributes": "数据库角色带有平台无法纠正的属性或成员关系。",
+          "connect_grant": "平台无法授予该登录访问数据库的权限。",
+          "connect_foreign": "另一个数据库角色授予了该登录访问数据库的权限，请撤销那项授权。",
+          "schema_lock_busy": "扩展的 schema 被另一个会话锁住。",
+          "relay_login": "平台的转发登录缺失或配置有误。",
+          "schema_owner": "扩展的 schema 属于另一个数据库角色。",
+          "handoff": "有其他对象挡住了扩展的交接表。",
+          "password": "设置登录密码失败。",
+          "owned_outside_schema": "该登录在自己的 schema 之外拥有数据库对象。",
+          "sessions_remaining": "该登录仍有未结束的会话。",
+          "role_dependencies": "无法移除该登录：另一个角色授予了它权限。",
+          "reconcile_exhausted": "多次配置登录均失败。"
+        },
+        "deleteData": {
+          "action": "卸载并删除数据",
+          "title": "卸载「{name}」并删除其数据",
+          "titleKept": "删除「{name}」的数据",
+          "hint": "扩展将被停用并卸载，它的数据库数据（schema 与专属数据库登录）将被删除。",
+          "hintKept": "扩展的数据库数据（schema 与专属数据库登录）将被删除。",
+          "irreversible": "此操作无法撤销。",
+          "confirm": "卸载并删除数据",
+          "confirmKept": "删除数据",
+          "done": "正在删除「{name}」的数据。",
+          "blocked": {
+            "declared": "它在启动配置中声明，请先在那里移除。",
+            "required": "部署要求它始终运行，无法卸载。",
+            "plugin": "插件 {plugin}（{owner}）仍附带它，请先删除该插件。",
+            "builtin": "这是内置插件，无法删除，因此也无法删除该扩展的数据。",
+            "openPlugin": "打开插件以删除它",
+            "offFirst": "该扩展仍在运行，而插件只能在其扩展停用后删除：请先在扩展页停用它。"
+          },
+          "disableHint": "会先停用它：所有副本卸下它，依赖它的扩展也一并卸下，在途工具调用最多等待 {seconds} 秒。",
+          "checking": "正在检查需要先处理的内容…",
+          "blockedTitle": "处理完以下各项后才能删除它的数据：",
+          "owner": {
+            "platform": "平台"
+          }
+        },
+        "kept": {
+          "description": "已卸载，数据保留",
+          "title": "保留的数据",
+          "sectionDescription": "扩展已卸载，它的数据库数据和登录仍保留，重新安装时会继续使用。",
+          "state": {
+            "kept": "数据保留",
+            "purging": "正在删除数据"
+          },
+          "keptHint": "重新安装扩展会继续使用这些数据。删除数据可将其彻底移除。",
+          "purgingHint": "平台正在后台删除数据。",
+          "action": "删除数据",
+          "listTitle": "已卸载但保留数据的扩展",
+          "listDescription": "在你删除之前，它们的数据库数据会一直保留。",
+          "columns": {
+            "name": "扩展",
+            "state": "状态"
+          }
         }
       }
     }

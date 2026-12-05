@@ -386,15 +386,26 @@ describe("the conversion to split roles", () => {
       // a second init: the conversion does nothing, the pass leaves every login ready
       const again: unknown[] = [];
       await migrateAll(config, { ...trust, onConversion: (report) => again.push(report) });
-      expect(again).toEqual([
+      // a converted database never connects with the administrator URL: an unreachable one (a
+      // stale or default value that does not reach this cluster) changes nothing
+      await migrateAll(
         {
-          alreadySplit: true,
-          extensions: [],
-          revokedForeignGrants: [],
-          revokedSchemaGrants: [],
-          revokedMembers: [],
+          ...config,
+          db: {
+            ...config.db,
+            extensionProvisioningUrl: "postgres://nobody:wrong@127.0.0.1:1/none",
+          },
         },
-      ]);
+        { ...trust, onConversion: (report) => again.push(report) },
+      );
+      const skipped = {
+        alreadySplit: true,
+        extensions: [],
+        revokedForeignGrants: [],
+        revokedSchemaGrants: [],
+        revokedMembers: [],
+      };
+      expect(again).toEqual([skipped, skipped]);
       const before = (
         await sql`select name, generation, password_revision from capybara.extension_db_logins
           order by name`.execute(kdb)
@@ -691,9 +702,23 @@ describe("the conversion to split roles", () => {
       // a login whose marker another hand changed: its reconcile refuses it
       const broken = extensionLoginName(db.name, "db-a-broken");
       await sql`comment on role ${sql.id(broken)} is 'not ours'`.execute(db.adminDb);
+      // an approval of an extension whose role does not exist yet
+      await sql`insert into capybara.extension_db_logins (name, desired) values ('db-fresh', 'active')`.execute(
+        db.adminDb,
+      );
       let active = 0;
       let peak = 0;
+      const probed: string[] = [];
       const results = await reconcileAll(config, (reconciler) => {
+        // the pending-password login probe runs only for a role that exists
+        const target = reconciler as unknown as {
+          authenticates(name: string, password: string): Promise<boolean>;
+        };
+        const authenticates = target.authenticates.bind(reconciler);
+        target.authenticates = (name, password) => {
+          probed.push(name);
+          return authenticates(name, password);
+        };
         const reconcile = reconciler.reconcile.bind(reconciler);
         reconciler.reconcile = async (name, opts) => {
           active++;
@@ -708,9 +733,12 @@ describe("the conversion to split roles", () => {
       expect(peak).toBe(1);
       expect(results.map(({ name, outcome, attempts }) => ({ name, outcome, attempts }))).toEqual([
         { name: "db-a-broken", outcome: "failed", attempts: 1 },
+        { name: "db-fresh", outcome: "ready", attempts: 1 },
         { name: "db-identity", outcome: "ready", attempts: 1 },
         { name: "db-zeta", outcome: "ready", attempts: 1 },
       ]);
+      expect(probed).not.toContain("db-fresh");
+      expect(probed).toContain("db-identity");
       expect(results[0]).toMatchObject({ code: "role_marker" });
       expect(
         (
@@ -719,6 +747,7 @@ describe("the conversion to split roles", () => {
         ).rows,
       ).toEqual([
         { name: "db-a-broken", state: "failed", error_code: "role_marker" },
+        { name: "db-fresh", state: "ready", error_code: null },
         { name: "db-identity", state: "ready", error_code: null },
         { name: "db-zeta", state: "ready", error_code: null },
       ]);
@@ -775,7 +804,7 @@ describe("the conversion to split roles", () => {
       expect(await relayAccess(db, "plugin_db_zeta")).toEqual(RELAYED);
     } finally {
       await db.drop();
-      await dropLogins(db.name, ["db-a-broken", "db-identity", "db-zeta"]);
+      await dropLogins(db.name, ["db-a-broken", "db-fresh", "db-identity", "db-zeta"]);
     }
   });
 });

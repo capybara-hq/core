@@ -279,6 +279,32 @@ describe("reviewDisplay", () => {
     expect(fullAccessPurpose("server").en).not.toContain("host.no-isolation");
   });
 
+  it("shows raw egress with its purpose as server full access, its forcing key", () => {
+    const purpose = { zh: "WebSocket 长连接", en: "WebSocket long connection" };
+    const set = buildPermissionSet({
+      provides: [],
+      config: { deployment: [] },
+      tables: [],
+      permissions: { fullAccess: { rawEgress: { purpose } } },
+    });
+    const display = reviewDisplay(input({ set }));
+    expect(display.missingPurposes).toEqual([]);
+    expect(display.execution.server).toBe("full-access");
+    expect(display.execution.realms).toEqual({ server: ["permissions.fullaccess.rawegress"] });
+    expect(display.rows.map((row) => [row.key, row.risk, row.en])).toEqual([
+      ["execution.full-access:server", "fullAccess", fullAccessPurpose("server").en],
+      ["permissions.fullaccess.rawegress", "fullAccess", purpose.en],
+    ]);
+    // the purpose is part of what the approver confirms
+    const other = buildPermissionSet({
+      provides: [],
+      config: { deployment: [] },
+      tables: [],
+      permissions: { fullAccess: { rawEgress: { purpose: { ...purpose, en: "Other" } } } },
+    });
+    expect(hash({ set })).not.toBe(hash({ set: other }));
+  });
+
   it("lists declarations without a purpose", () => {
     const set = buildPermissionSet({
       provides: [],

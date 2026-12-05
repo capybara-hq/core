@@ -29,6 +29,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   CONFIG_SCHEMA_UNSUPPORTED_KEY,
+  executionDecision,
   HOST_NO_ISOLATION_KEY,
 } from "../../src/extensions/execution-realm.js";
 import {
@@ -753,7 +754,7 @@ describe("versioned permission catalog", () => {
     expect(parsePluginManifest({ ...source, permissionPurposes: [] })).toHaveProperty("errors");
   });
 
-  it("returns purpose text unchanged for rendering and refuses full access in legacy approval", async () => {
+  it("returns purpose text unchanged for rendering", async () => {
     expect(validatePermissions("demo", { fullAccess: { rawEgress: true } })).toEqual([
       "permissions.fullAccess.rawEgress needs a purpose with nonempty zh/en text",
     ]);
@@ -765,11 +766,52 @@ describe("versioned permission catalog", () => {
     });
     const { rows } = reviewPermissionRows(await computePermissionSet(annotated, dir));
     expect(rows[0]?.purpose).toEqual(text);
-    const fullAccess = { rawEgress: { purpose: text } };
+  });
+
+  it("legacy approval takes raw egress as a sensitive, blocking key with its purpose", async () => {
+    const purpose = { zh: "Docker Engine 走 node:http", en: "Docker Engine over node:http" };
+    const fullAccess = { rawEgress: { purpose } };
     expect(validatePermissions("demo", { fullAccess })).toEqual([]);
-    await expect(
-      computePermissionSet(defineExtension({ ...source, permissions: { fullAccess } }), dir),
-    ).rejects.toThrow("permissions.fullAccess is not yet supported by extension approval");
+    const set = await computePermissionSet(
+      defineExtension({ ...mf(), permissions: { kv: true, fullAccess } }),
+      dir,
+    );
+    expect(set.permissions.fullAccess).toEqual({ rawEgress: { purpose } });
+    expect(permissionKeys(set)).toContain(RAW_EGRESS_PERMISSION_KEY);
+    // an approved snapshot without it leaves the upgrade pending on exactly that key
+    const before = await computePermissionSet(
+      defineExtension({ ...mf(), permissions: { kv: true } }),
+      dir,
+    );
+    const { added } = diffPermissions(before, set);
+    expect(blockingKeys(added)).toEqual([RAW_EGRESS_PERMISSION_KEY]);
+    expect(diffPermissions(set, set)).toEqual({ added: [], removed: [] });
+    expect(isSensitivePermissionKey(RAW_EGRESS_PERMISSION_KEY)).toBe(true);
+    expect(permissionKeyItems([RAW_EGRESS_PERMISSION_KEY])).toEqual([
+      { value: RAW_EGRESS_PERMISSION_KEY, sensitive: true, reason: "raw_egress" },
+    ]);
+    expect(permissionGroups(set).find((g) => g.category === "fullAccess")).toEqual({
+      category: "fullAccess",
+      sensitive: true,
+      items: ["raw network egress"],
+      entries: [{ value: "raw network egress", sensitive: true, reason: "raw_egress", purpose }],
+    });
+    // the review row carries the full-access risk and the declared purpose
+    const { rows, errors, warnings } = reviewPermissionRows(set);
+    expect(errors).toEqual([]);
+    expect(warnings.filter((w) => w.includes("rawegress"))).toEqual([]);
+    expect(rows.find((r) => r.key === RAW_EGRESS_PERMISSION_KEY)).toMatchObject({
+      risk: "fullAccess",
+      purpose,
+    });
+    // the execution decision forces the server realm with it
+    const decision = executionDecision({
+      keys: permissionKeys(set),
+      server: true,
+      host: "available",
+    });
+    expect(decision.fullAccess).toEqual({ server: [RAW_EGRESS_PERMISSION_KEY] });
+    expect(decision.confirmable).toBe(true);
   });
 
   it("validates every checked-in fixture manifest and model-fake against its actual declarations", async () => {

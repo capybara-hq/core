@@ -6280,6 +6280,48 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     });
   });
 
+  it("pending: raw egress shows its own sensitive reason and the declared purpose", async () => {
+    const base = detail(PENDING);
+    const [version] = base.versions;
+    if (!version) throw new Error("detail has a version");
+    const purpose = { zh: "WebSocket 长连接", en: "WebSocket long connection" };
+    const withRawEgress = {
+      ...base,
+      versions: [
+        {
+          ...version,
+          manifest: {
+            ...version.manifest,
+            extension: {
+              ...version.manifest.extension,
+              manifest: {
+                ...version.manifest.extension.manifest,
+                permissions: { fullAccess: { rawEgress: { purpose } } },
+              },
+            },
+          },
+        },
+      ],
+    };
+    stubApi({
+      ...listRoutes,
+      [`GET /api/v1/admin/catalog/items/${PENDING.id}`]: () => json(200, withRawEgress),
+    });
+    await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes());
+    const user = userEvent.setup();
+    const list = await screen.findByRole("list", { name: P.pending.listLabel });
+    const s3 = within(list).getByText("object-store-s3").closest("li") as HTMLElement;
+    await user.click(within(s3).getByRole("button", { name: P.pending.review }));
+    const dialog = await screen.findByRole("dialog");
+    const grants = await within(dialog).findByRole("region", { name: P.pending.grantsTitle });
+    const copy = en.extensions.review;
+    expect(within(grants).getByText(copy.reason.raw_egress)).toBeTruthy();
+    expect(
+      within(grants).getByText(copy.rawEgressPurpose.replace("{purpose}", purpose.en)),
+    ).toBeTruthy();
+    expect(within(grants).queryByText(copy.reason.ui_component)).toBeNull();
+  });
+
   it("import review: a staging prepared for an org's request defaults to 指定组织 = that org; a lower version says it only joins the catalog", async () => {
     window.history.replaceState(null, "", "/admin/plugins/import?staging=st8");
     const calls = stubApi({

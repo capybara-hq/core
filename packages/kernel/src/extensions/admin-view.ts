@@ -1,4 +1,4 @@
-import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
+import { extensionPointRefs, SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { EXTENSION_ORG_COUNT_PAGE_SIZE } from "../admin/extensions.schemas.js";
@@ -78,6 +78,8 @@ interface Subject {
   version: string;
   set: PermissionSet;
   install: ExtensionInstallRow | null;
+  /** The extension points the manifest provides, in declared order (empty when unreadable). */
+  provides: string[];
   configurable: boolean;
   /** 配置声明：宿主按 schema 校验的结果；安装记录：看副本行。 */
   configValid: boolean | null;
@@ -115,7 +117,7 @@ function assertReadable(s: Subject): void {
 export class ExtensionAdmin {
   private readonly packageSets = new Map<
     string,
-    { set: PermissionSet; warnings: PackageWarning[] }
+    { set: PermissionSet; warnings: PackageWarning[]; provides: string[] }
   >();
 
   constructor(
@@ -181,6 +183,16 @@ export class ExtensionAdmin {
     const [view] = await this.views([s]);
     const [counts] = await this.orgCountsForSubjects([s]);
     return { ...view, ...counts } as AdminExtensionView;
+  }
+
+  /**
+   * Refuses a name this deployment does not know (`extension.not_found`) without reading its
+   * package: for reads keyed by the name that need nothing of the package.
+   */
+  async assertKnown(name: string): Promise<void> {
+    if (this.host.declaredPlugins().some((p) => p.name === name)) return;
+    if ((await this.installs.list()).some((r) => r.name === name)) return;
+    throw new ApiError("extension.not_found", `Extension ${name} is not known to this deployment`);
   }
 
   /**
@@ -366,6 +378,7 @@ export class ExtensionAdmin {
         version: p.version,
         set: p.permissions,
         install: null,
+        provides: p.provides,
         configurable: p.configurable,
         configValid: p.configValid,
         warnings: [],
@@ -373,7 +386,12 @@ export class ExtensionAdmin {
     if (only !== undefined && out.length > 0) return out;
     const rows = (await this.installs.list()).filter((r) => !taken.has(r.name) && wanted(r.name));
     for (const r of rows) {
-      let info: { set: PermissionSet; configurable: boolean; warnings: PackageWarning[] };
+      let info: {
+        set: PermissionSet;
+        configurable: boolean;
+        warnings: PackageWarning[];
+        provides: string[];
+      };
       try {
         info = await this.packageInfo(r.sha256);
       } catch (err) {
@@ -392,6 +410,7 @@ export class ExtensionAdmin {
           version: r.version,
           set: EMPTY_SET,
           install: r,
+          provides: [],
           configurable: false,
           configValid: null,
           broken: detail,
@@ -399,13 +418,14 @@ export class ExtensionAdmin {
         });
         continue;
       }
-      const { set, configurable, warnings } = info;
+      const { set, configurable, warnings, provides } = info;
       out.push({
         name: r.name,
         source: "install",
         version: r.version,
         set,
         install: r,
+        provides,
         configurable,
         configValid: null,
         warnings,
@@ -417,9 +437,12 @@ export class ExtensionAdmin {
   /**
    * 包的权限集合（静态清单 + 迁移 SQL，与上传时的审阅相同）、迁移审阅警告与是否有部署级配置字段；按 sha256 缓存。
    */
-  private async packageInfo(
-    sha256: string,
-  ): Promise<{ set: PermissionSet; configurable: boolean; warnings: PackageWarning[] }> {
+  private async packageInfo(sha256: string): Promise<{
+    set: PermissionSet;
+    configurable: boolean;
+    warnings: PackageWarning[];
+    provides: string[];
+  }> {
     let cached = this.packageSets.get(sha256);
     if (!cached) {
       const pkg = await readExtensionPackage(await this.blobs.get(sha256), {
@@ -429,6 +452,7 @@ export class ExtensionAdmin {
       cached = {
         set: permissionSetOfPackage(pkg),
         warnings: migrationWarnings(pkg.migrationSql, pkg.section.manifest.name),
+        provides: extensionPointRefs(pkg.section.manifest.provides),
       };
       if (this.packageSets.size >= PACKAGE_SET_CACHE_MAX) this.packageSets.clear();
       this.packageSets.set(sha256, cached);
@@ -593,6 +617,7 @@ export class ExtensionAdmin {
           sensitive: false,
           warnings: [],
           snapshot: snapshotView(snap),
+          provides: s.provides,
           configurable: false,
           configValid,
           removable: install?.required !== true,
@@ -647,6 +672,7 @@ export class ExtensionAdmin {
         sensitive: permissions.some((g) => g.sensitive),
         warnings: s.warnings,
         snapshot: snapshotView(snap),
+        provides: s.provides,
         configurable: s.configurable,
         configValid,
         removable: s.source === "install" && install?.required !== true,

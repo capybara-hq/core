@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import {
   type LocalizedName,
   lintPermissionPurposes,
+  type PermissionPurpose,
   permissionCatalogMatches,
+  RAW_EGRESS_PERMISSION_KEY,
   type UiDropReason,
 } from "@capybara-hq/plugin-sdk";
 import type { PluginScope } from "../catalog/scope.js";
@@ -28,6 +30,14 @@ import {
   WARNINGS_KEY_PREFIX,
 } from "./permission-set.js";
 import type { ExtensionSource } from "./sources.js";
+
+/**
+ * The declared purpose of each permission key of a snapshot (inline purposes plus the raw egress
+ * purpose), for the legacy listings (`capybara extensions approve`, `review`). Plain text.
+ */
+export function permissionPurposes(set: PermissionSet): Map<string, PermissionPurpose> {
+  return lintPermissionPurposes(set, new Map(Object.entries(set.purposes ?? {}))).purposes;
+}
 
 /** Review data contains plain purpose text. Renderers escape it as text on output. */
 export function reviewPermissionRows(set: PermissionSet) {
@@ -93,10 +103,11 @@ export interface PermissionGroup {
     | "inbox"
     | "agents"
     | "conversations"
-    | "people";
+    | "people"
+    | "fullAccess";
   /**
    * Sensitive category: secrets, public routes, tools, hooks, client components, client code,
-   * device services; also
+   * device services, raw egress; also
    * the "provides" group when it holds one of {@link SENSITIVE_EXTENSION_POINTS}, and the "UI" group
    * (views and embeds) when it holds an embedded app (embed: the extension's own page in an iframe).
    */
@@ -135,6 +146,7 @@ export type SensitiveReason =
   | "device_loopback_ports"
   | "device_site_access"
   | "device_host_service"
+  | "raw_egress"
   | "migration_warnings";
 
 /** 权限清单里的一项（分组里的一项，或 `added` 里的一个权限键）。 */
@@ -143,6 +155,8 @@ export interface PermissionItem {
   sensitive: boolean;
   /** 敏感时的原因码。 */
   reason?: SensitiveReason;
+  /** The declared purpose, on the raw egress item (the publisher's text, rendered as text). */
+  purpose?: PermissionPurpose;
 }
 
 /**
@@ -181,6 +195,9 @@ const SITE_ACCESS_ITEM = "profile-approved actions on websites";
 /** Item prefix of a host service (`permissions.deviceAccess.hostServices`): `host:<service>`. */
 const HOST_ITEM_PREFIX = "host:";
 
+/** The one item of the "fullAccess" group (`permissions.fullAccess.rawEgress`). */
+const RAW_EGRESS_ITEM = "raw network egress";
+
 /** The one item of the "inbox" group (collaboration spec §4.9). */
 const INBOX_ITEM = "personal inbox items";
 
@@ -199,6 +216,7 @@ const ALWAYS_SENSITIVE: ReadonlySet<Category> = new Set<Category>([
   "components",
   "client",
   "deviceAccess",
+  "fullAccess",
 ]);
 
 const CATEGORY_REASON: Partial<Record<Category, SensitiveReason>> = {
@@ -210,6 +228,7 @@ const CATEGORY_REASON: Partial<Record<Category, SensitiveReason>> = {
   components: "ui_component",
   client: "client_code",
   deviceAccess: "device_access",
+  fullAccess: "raw_egress",
 };
 
 /**
@@ -253,6 +272,7 @@ function keyItem(key: string): { category: Category; item: string } | null {
   if (key === "permissions.secrets") return { category: "secrets", item: "secret store" };
   if (key === CLIENT_KEY) return { category: "client", item: CLIENT_ITEM };
   if (key === INBOX_KEY) return { category: "inbox", item: INBOX_ITEM };
+  if (key === RAW_EGRESS_PERMISSION_KEY) return { category: "fullAccess", item: RAW_EGRESS_ITEM };
   if (key === DEVICE_LOOPBACK_PORTS_KEY)
     return { category: "deviceAccess", item: LOOPBACK_PORTS_ITEM };
   if (key === DEVICE_SITE_ACCESS_KEY) return { category: "deviceAccess", item: SITE_ACCESS_ITEM };
@@ -374,11 +394,19 @@ export function permissionGroups(set: PermissionSet): PermissionGroup[] {
       items: p.conversations?.subjects === true ? [CONVERSATIONS_ITEM] : [],
     },
     { category: "people", items: p.people?.read === true ? [PEOPLE_ITEM] : [] },
+    // traffic outside ctx.net (sensitive: full access for the server realm)
+    { category: "fullAccess", items: p.fullAccess?.rawEgress ? [RAW_EGRESS_ITEM] : [] },
   ];
+  const rawEgressPurpose = p.fullAccess?.rawEgress.purpose;
   return groups
     .filter((g) => g.items.length > 0)
     .map((g) => {
-      const entries = g.items.map((i) => itemOf(g.category, i));
+      const entries = g.items.map((i) => {
+        const item = itemOf(g.category, i);
+        return g.category === "fullAccess" && rawEgressPurpose
+          ? { ...item, purpose: rawEgressPurpose }
+          : item;
+      });
       return { ...g, sensitive: entries.some((e) => e.sensitive), entries };
     });
 }
@@ -457,6 +485,11 @@ export interface AdminExtensionView {
     approvedBy: string | null;
     source: "cli" | "auto" | "web" | "bootstrap";
   } | null;
+  /**
+   * The extension points the manifest provides, in declared order (the Extension tab draws one
+   * section per point in this order); empty when the package cannot be read.
+   */
+  provides: string[];
   /** 有部署级配置字段。 */
   configurable: boolean;
   configValid: boolean;

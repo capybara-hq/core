@@ -206,3 +206,47 @@ it("refuses a maximum age that is not between the poll interval and the revocati
   expect(() => new GrantEpoch({ ...options, maxAgeMs: FENCE_DEADLINE_MS })).toThrow(RangeError);
   expect(FENCE_DEADLINE_MS).toBeLessThan(REVOCATION_BOUND_MS);
 });
+
+it("answers a caller waiting on a hung read by the fence deadline of the last successful read", async () => {
+  // The CI timeline of #1492: the last good read starts at t = 0; the next read hangs. A caller
+  // that misses `fresh()` just after maxAge joins a read that would only time out at t = 5 s.
+  const { epoch, read } = epochOf(["7", never]);
+  epoch.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(epoch.fresh()).toBe("7");
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(epoch.fresh()).toBeUndefined();
+  let settled: string | undefined | "open" = "open";
+  void epoch.ensureFresh().then((value) => {
+    settled = value;
+  });
+  await vi.advanceTimersByTimeAsync(FENCE_DEADLINE_MS - 3_000 - 1);
+  expect(settled).toBe("open");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(settled).toBeUndefined();
+  expect(read.mock.calls.length).toBeGreaterThan(1);
+  epoch.stop();
+});
+
+it("refuses at once past the fence deadline, still starting a read so it recovers", async () => {
+  const script: (string | Error | typeof never)[] = ["7", never];
+  const { epoch, read } = epochOf(script);
+  await epoch.ensureFresh();
+  vi.advanceTimersByTime(FENCE_DEADLINE_MS);
+  const calls = read.mock.calls.length;
+  let settled: string | undefined | "open" = "open";
+  void epoch.ensureFresh().then((value) => {
+    settled = value;
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(settled).toBeUndefined();
+  expect(read).toHaveBeenCalledTimes(calls + 1);
+  // once PostgreSQL answers again, the read a refused caller starts lands at once, and the next
+  // caller sees the epoch without waiting for a poll
+  await vi.advanceTimersByTimeAsync(2_000);
+  script.splice(0, script.length, "7");
+  await expect(epoch.ensureFresh()).resolves.toBeUndefined();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(epoch.fresh()).toBe("7");
+  await expect(epoch.ensureFresh()).resolves.toBe("7");
+});

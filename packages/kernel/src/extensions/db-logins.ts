@@ -165,12 +165,14 @@ export class ExtensionDbLogins {
    * The super admin's manual retry: bumps `generation` only (the confirmation of a pending purge
    * moves with it) and owes a reconcile with the new, never reused job id. Audited
    * `extension.db_login.retry_requested`. `actor` null: the kernel or the CLI (not checked).
+   * `auditDetail` is merged into the audit detail (a retry made through the Platform tool).
    */
   @Transactional()
   async retry(
     name: string,
     actor: string | null,
     actorTokenId?: string,
+    auditDetail?: Record<string, unknown>,
   ): Promise<{ generation: number }> {
     if (actor !== null) await this.adminLock.lockAndAuthorize(actor);
     this.assertSplit();
@@ -192,7 +194,7 @@ export class ExtensionDbLogins {
       ...(actorTokenId !== undefined && { actorTokenId }),
       action: "extension.db_login.retry_requested",
       target: name,
-      detail: { name, login: this.login(name), generation },
+      detail: { ...auditDetail, name, login: this.login(name), generation },
     });
     await oweExtensionDbReconcile(this.outbox, name, generation);
     return { generation };

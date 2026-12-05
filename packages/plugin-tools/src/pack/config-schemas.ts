@@ -73,18 +73,20 @@ function secretValueHints(schema: unknown): ConfigUiProblem[] {
 
 /**
  * The JSON Schema (`configJsonSchema`) of an extension's deployment config, with every problem of
- * its hints: `validateConfigUi`, plus value hints on secrets ({@link secretValueHints}). The
- * packer refuses a plugin with problems.
+ * its hints: `validateConfigUi` (a `capability` hint must name one of `provides`, the extension's
+ * points), plus value hints on secrets ({@link secretValueHints}). The packer refuses a plugin
+ * with problems.
  */
 export function extensionConfigSchemas(
   config: ExtensionManifest["config"] | undefined,
+  provides: readonly string[],
 ): ExtensionConfigSchemas {
   const zod = config?.deployment;
   if (zod === undefined) return { schemas: {}, problems: [] };
   const schema = configJsonSchema(zod);
   return {
     schemas: { deployment: schema },
-    problems: [...validateConfigUi(schema, "deployment"), ...secretValueHints(zod)],
+    problems: [...validateConfigUi(schema, "deployment", { provides }), ...secretValueHints(zod)],
   };
 }
 

@@ -19,5 +19,5 @@ or replaced table raises the health alert and owes a repair. A refused password 
 once per extension every 30 seconds on a replica, and when neither password works the reconcile
 re-asserts the verifier (`extension.db_login.verifier_reasserted`). Data is purged only with a
 super admin's confirmation bound to the login's generation, after the owed handoff rows settle.
-Migration `0241` adds the reconcile and handoff columns. `@capybara-hq/testing` provisions test
+Migration `0242` adds the reconcile and handoff columns. `@capybara-hq/testing` provisions test
 logins through the provisioner and returns its URL with the split-mode config.

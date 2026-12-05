@@ -2,16 +2,17 @@
 
 import {
   AppShell,
+  Button,
   Callout,
-  CellTitle,
-  type Column,
-  DataTable,
+  CardGrid,
+  Dialog,
   type DrawerNavData,
   Field,
+  FilePicker,
   FormSection,
   Input,
-  type MenuItem,
   NavDrawer,
+  ObjectCard,
   PageLevelContext,
   RadioGroup,
   Segmented,
@@ -19,12 +20,13 @@ import {
   type SidebarNavItem,
   type SidebarProps,
   Stack,
-  StatusMark,
   Text,
   TextLink,
 } from "@capybara-hq/design";
 import { EXTENSION_PAGES_FIXTURE, ORG_SWITCHER_FIXTURE } from "@capybara-hq/design/fixtures";
 import { type ComponentProps, useEffect, useState } from "react";
+import { ChannelCard } from "../../components/ChannelCard";
+import type { ChannelConnection } from "../../lib/channels";
 import { COMMANDS } from "./fixtures";
 import { sidebarProps } from "./shell-fixture";
 
@@ -197,233 +199,429 @@ function personalizeNav(role: Role): SettingsNavGroup[] {
   ];
 }
 
-// ---------- the four pages ----------
+// ---------- the four pages: the real pages' cards ----------
 
-type Skill = { id: string; name: string; desc: string; source: string; used: number };
+/**
+ * The cards follow the real pages (`apps/web/src/app/(app)/{skills,connectors,channels}/view.tsx`):
+ * the same `ObjectCard` fields and states in a `CardGrid`, the channel connections through the real
+ * `ChannelCard`. Plugins, a DataTable today, becomes a grid of the same cards (spec §3).
+ */
+
+type Skill = {
+  id: string;
+  name: string;
+  description: string;
+  owner: "org" | "platform";
+  plugin: string | null;
+  version: string;
+  updatedAt?: string;
+  on: boolean;
+};
 const SKILLS: Skill[] = [
-  { id: "pdf", name: "pdf", desc: "读取、填写和生成 PDF", source: "平台 · skills-core", used: 6 },
-  { id: "xlsx", name: "xlsx", desc: "电子表格的读写与公式", source: "平台 · skills-core", used: 4 },
-  { id: "brand", name: "brand-voice", desc: "按品牌语气改写文案", source: "本组织", used: 2 },
-  { id: "weekly", name: "weekly-report", desc: "从工单生成周报", source: "本组织", used: 1 },
+  {
+    id: "pdf",
+    name: "pdf",
+    description: "读取、填写和生成 PDF：表单字段、合并拆分、提取文本与表格。",
+    owner: "platform",
+    plugin: "skills-core",
+    version: "1.4.0",
+    on: true,
+  },
+  {
+    id: "xlsx",
+    name: "xlsx",
+    description: "电子表格的读写、公式与图表，保留原有格式。",
+    owner: "platform",
+    plugin: "skills-core",
+    version: "1.2.1",
+    on: true,
+  },
+  {
+    id: "brand-voice",
+    name: "brand-voice",
+    description: "按品牌语气改写营销文案和公告。",
+    owner: "org",
+    plugin: null,
+    version: "3",
+    updatedAt: "2026-12-03 16:20",
+    on: true,
+  },
+  {
+    id: "frontend-design",
+    name: "frontend-design",
+    description: "做出有设计感的前端界面，避免千篇一律的模板风格。",
+    owner: "platform",
+    plugin: "design-skills",
+    version: "0.3.0",
+    on: false,
+  },
 ];
+
+function SkillCards({ role }: { role: Role }) {
+  const admin = role === "admin";
+  return (
+    <CardGrid label="技能">
+      {SKILLS.map((s) => {
+        const chips = [{ label: s.owner === "org" ? "本组织" : "平台" }];
+        const meta = [
+          s.plugin === null ? "本组织上传" : `来自 ${s.plugin}`,
+          `版本 ${s.version}`,
+          ...(s.updatedAt !== undefined ? [s.updatedAt] : []),
+        ];
+        if (!s.on) {
+          // a platform skill that is off here: admins switch it on, members don't see off items
+          return admin ? (
+            <ObjectCard
+              key={s.id}
+              avatar={{ image: null }}
+              title={s.name}
+              mono
+              chips={chips}
+              description={s.description}
+              meta={meta}
+              state={{ label: "已关闭", tone: "muted" }}
+              primary={{ label: "开启", onSelect: noop }}
+            />
+          ) : null;
+        }
+        return (
+          <ObjectCard
+            key={s.id}
+            avatar={{ image: null }}
+            title={s.name}
+            href="#"
+            mono
+            chips={chips}
+            description={s.description}
+            meta={meta}
+            state={{ label: "已开启", tone: "ok" }}
+            {...(admin && s.owner === "platform"
+              ? { menu: [{ label: "在本组织关闭", danger: true, onSelect: noop }] }
+              : {})}
+          />
+        );
+      })}
+    </CardGrid>
+  );
+}
+
+/** The skills page's upload, in its Dialog as on `/skills` (admins). */
+function SkillUploadDialog({ open, onClose }: { open: boolean; onClose(): void }) {
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => (o ? null : onClose())}
+      title="上传技能"
+      size={640}
+      footer={<Button onClick={onClose}>关闭</Button>}
+    >
+      <Stack gap={12}>
+        <Stack gap={8}>
+          <Text variant="small" tone="muted">
+            一个 .zip，根目录或唯一的子目录里有 SKILL.md。
+          </Text>
+          <Text variant="small" tone="muted">
+            最大 20 MB，解压后最多 500 个文件。
+          </Text>
+        </Stack>
+        <FilePicker
+          label="选择 .zip"
+          hint="或把文件拖到这里"
+          dropLabel="松开以上传"
+          accept=".zip,application/zip"
+          onFiles={noop}
+        />
+      </Stack>
+    </Dialog>
+  );
+}
 
 type Connector = {
   id: string;
   name: string;
-  kind: string;
-  state: "ok" | "needs" | "mine";
-  agents: number;
+  slug: string;
+  description: string;
+  auth: string;
+  state: "active" | "needsConfig" | "connect" | "connected" | "off";
 };
 const CONNECTORS: Connector[] = [
-  { id: "github", name: "GitHub", kind: "MCP", state: "ok", agents: 3 },
-  { id: "notion", name: "Notion", kind: "MCP", state: "mine", agents: 2 },
-  { id: "jira", name: "Jira", kind: "OpenAPI", state: "needs", agents: 0 },
-  { id: "linear", name: "Linear", kind: "MCP", state: "ok", agents: 1 },
+  {
+    id: "github",
+    name: "GitHub",
+    slug: "github",
+    description: "仓库、议题和拉取请求。",
+    auth: "OAuth（每人）",
+    state: "connected",
+  },
+  {
+    id: "notion",
+    name: "Notion",
+    slug: "notion",
+    description: "读写 Notion 页面和数据库。",
+    auth: "OAuth（每人）",
+    state: "connect",
+  },
+  {
+    id: "jira",
+    name: "Jira",
+    slug: "jira",
+    description: "Atlassian Jira 的议题与看板。",
+    auth: "API 令牌（组织）",
+    state: "needsConfig",
+  },
+  {
+    id: "search",
+    name: "网页搜索",
+    slug: "web-search",
+    description: "公开网页搜索。",
+    auth: "无需凭据",
+    state: "active",
+  },
 ];
 
-type Channel = {
+function ConnectorCards({ role }: { role: Role }) {
+  const manage = role === "admin";
+  return (
+    <CardGrid label="连接器">
+      {CONNECTORS.map((c) => {
+        const base = {
+          avatar: { image: null },
+          title: c.name,
+          description: c.description,
+          href: "#",
+          meta: [c.auth, c.slug],
+          ...(manage
+            ? {
+                menu: [
+                  { label: "凭据", onSelect: noop },
+                  { label: "删除", danger: true, onSelect: noop },
+                ],
+              }
+            : {}),
+        };
+        if (c.state === "needsConfig") {
+          return manage ? (
+            <ObjectCard
+              key={c.id}
+              {...base}
+              state={{ label: "待配置", tone: "warn" }}
+              primary={{ label: "配置", onSelect: noop }}
+            />
+          ) : (
+            <ObjectCard key={c.id} {...base} state={{ label: "等管理员配置", tone: "warn" }} />
+          );
+        }
+        if (c.state === "connect") {
+          return (
+            <ObjectCard
+              key={c.id}
+              {...base}
+              state={{ label: "未连接你的账号", tone: "warn" }}
+              primary={{ label: "连接", onSelect: noop }}
+            />
+          );
+        }
+        if (c.state === "connected") {
+          return (
+            <ObjectCard
+              key={c.id}
+              {...base}
+              state={{ label: "已连接", tone: "ok" }}
+              oneButton
+              menu={[{ label: "断开连接", onSelect: noop }, ...(base.menu ?? [])]}
+            />
+          );
+        }
+        return <ObjectCard key={c.id} {...base} state={{ label: "可用", tone: "ok" }} />;
+      })}
+    </CardGrid>
+  );
+}
+
+const channel = (
+  c: Pick<ChannelConnection, "id" | "name" | "plugin" | "status" | "lastError" | "unboundPolicy"> &
+    Partial<ChannelConnection>,
+): ChannelConnection =>
+  ({
+    orgId: "org",
+    agentId: "agent",
+    inboundMode: "long_connection",
+    processDisplay: null,
+    webhookSupported: false,
+    webhookUrl: null,
+    botUserId: null,
+    tenantId: null,
+    config: {},
+    secrets: [],
+    pluginIcon: null,
+    ...c,
+  }) as ChannelConnection;
+
+/** The org's connections, with who made each (a member edits only their own). */
+const CHANNELS: { c: ChannelConnection; agent: string; mine: boolean }[] = [
+  {
+    c: channel({
+      id: "slack-support",
+      name: "客服机器人",
+      plugin: "slack",
+      pluginDisplayName: { zh: "Slack", en: "Slack" },
+      status: "active",
+      lastError: null,
+      unboundPolicy: "bind",
+    }),
+    agent: "客服助手",
+    mine: false,
+  },
+  {
+    c: channel({
+      id: "lark-me",
+      name: "我的飞书助手",
+      plugin: "lark",
+      pluginDisplayName: { zh: "飞书", en: "Lark" },
+      status: "active",
+      lastError: null,
+      unboundPolicy: "bind",
+    }),
+    agent: "Stella",
+    mine: true,
+  },
+  {
+    c: channel({
+      id: "tg-ops",
+      name: "运维值班",
+      plugin: "telegram",
+      pluginDisplayName: { zh: "Telegram", en: "Telegram" },
+      status: "error",
+      lastError: "机器人令牌已失效：在 BotFather 重新生成后更新。",
+      unboundPolicy: "anonymous",
+    }),
+    agent: "运维助手",
+    mine: false,
+  },
+];
+
+function ChannelCards({ role }: { role: Role }) {
+  // an admin opens every connection; a member opens the ones they made, the rest are read-only
+  return (
+    <CardGrid label="渠道">
+      {CHANNELS.map(({ c, agent, mine }) => (
+        <ChannelCard key={c.id} channel={c} agent={agent} link={role === "admin" || mine} />
+      ))}
+    </CardGrid>
+  );
+}
+
+type Plugin = {
   id: string;
   name: string;
-  platform: string;
-  agent: string;
-  owner: string;
-  mine: boolean;
-  state: "ok" | "failed";
+  version: string;
+  brings: string;
+  availability: string;
+  state: "on" | "off" | "needsConfig" | "failed" | "builtin";
 };
-const CHANNELS: Channel[] = [
+const PLUGINS: Plugin[] = [
   {
-    id: "slack-support",
-    name: "客服机器人",
-    platform: "Slack",
-    agent: "客服助手",
-    owner: "组织",
-    mine: false,
-    state: "ok",
+    id: "slack",
+    name: "Slack",
+    version: "0.1.0-rc.21",
+    brings: "渠道 · 登录 · 通讯录",
+    availability: "所有组织",
+    state: "needsConfig",
   },
   {
-    id: "lark-me",
-    name: "我的飞书助手",
-    platform: "飞书",
-    agent: "Stella",
-    owner: "我",
-    mine: true,
-    state: "ok",
+    id: "github",
+    name: "GitHub",
+    version: "0.1.0-rc.6",
+    brings: "连接器 · 技能 ×2",
+    availability: "组织自选",
+    state: "on",
   },
   {
-    id: "tg-ops",
-    name: "运维值班",
-    platform: "Telegram",
-    agent: "运维助手",
-    owner: "张三",
-    mine: false,
+    id: "skills-core",
+    name: "skills-core",
+    version: "0.1.0-rc.4",
+    brings: "技能 ×6",
+    availability: "内置",
+    state: "builtin",
+  },
+  {
+    id: "memory",
+    name: "记忆",
+    version: "0.1.0-rc.4",
+    brings: "扩展 · 技能",
+    availability: "组织自选",
     state: "failed",
   },
+  {
+    id: "collab",
+    name: "协作",
+    version: "0.1.0-rc.3",
+    brings: "扩展 · 页面",
+    availability: "本组织上传",
+    state: "off",
+  },
 ];
 
-type Plugin = { id: string; name: string; version: string; parts: string; on: boolean };
-const PLUGINS: Plugin[] = [
-  { id: "slack", name: "Slack", version: "0.1.0-rc.21", parts: "渠道 · 登录 · 通讯录", on: true },
-  { id: "github", name: "GitHub", version: "0.1.0-rc.6", parts: "连接器 · 技能 ×2", on: true },
-  { id: "memory", name: "记忆", version: "0.1.0-rc.4", parts: "扩展 · 技能", on: true },
-  { id: "collab", name: "协作", version: "0.1.0-rc.3", parts: "扩展 · 页面", on: false },
-];
+const PLUGIN_STATE: Record<
+  Plugin["state"],
+  { label: string; tone: "ok" | "warn" | "fail" | "muted" }
+> = {
+  on: { label: "已开启", tone: "ok" },
+  builtin: { label: "内置 · 始终开启", tone: "ok" },
+  off: { label: "已关闭", tone: "muted" },
+  needsConfig: { label: "待配置", tone: "warn" },
+  failed: { label: "启动失败", tone: "fail" },
+};
 
-function SkillsTable({ role }: { role: Role }) {
-  const columns: Column<Skill>[] = [
-    {
-      key: "name",
-      header: "技能",
-      compact: "title",
-      cell: (r) => <CellTitle title={r.name} description={r.desc} />,
-    },
-    { key: "source", header: "来源", compact: "subtitle", tone: "muted", cell: (r) => r.source },
-    {
-      key: "used",
-      header: "智能体",
-      compact: "trailing",
-      tone: "muted",
-      fit: true,
-      cell: (r) => `${r.used} 个`,
-    },
-  ];
-  const menu = (_: Skill): MenuItem[] =>
-    role === "admin"
-      ? [
-          { label: "上传新版本", onSelect: noop },
-          { label: "删除", danger: true, onSelect: noop },
-        ]
-      : [];
+function PluginCards({ role }: { role: Role }) {
+  const admin = role === "admin";
   return (
-    <DataTable
-      label="技能"
-      columns={columns}
-      rows={SKILLS}
-      rowKey={(r) => r.id}
-      rowLabel={(r) => r.name}
-      {...(role === "admin" ? { rowMenu: menu } : {})}
-    />
-  );
-}
-
-function ConnectorsTable({ role }: { role: Role }) {
-  const columns: Column<Connector>[] = [
-    {
-      key: "name",
-      header: "连接器",
-      compact: "title",
-      cell: (r) => <CellTitle title={r.name} trailing={r.kind} />,
-    },
-    {
-      key: "state",
-      header: "状态",
-      compact: "subtitle",
-      cell: (r) =>
-        r.state === "ok" ? (
-          <StatusMark status="success" label="可用" />
-        ) : r.state === "mine" ? (
-          <StatusMark status="waiting" label="需要连接你的账号" />
-        ) : (
-          <StatusMark status="queued" label={role === "admin" ? "待配置" : "等管理员配置"} />
-        ),
-    },
-    {
-      key: "agents",
-      header: "智能体",
-      compact: "trailing",
-      tone: "muted",
-      fit: true,
-      cell: (r) => `${r.agents} 个`,
-    },
-  ];
-  return (
-    <DataTable
-      label="连接器"
-      columns={columns}
-      rows={CONNECTORS}
-      rowKey={(r) => r.id}
-      rowLabel={(r) => r.name}
-      onOpen={noop}
-    />
-  );
-}
-
-function ChannelsTable({ role }: { role: Role }) {
-  const columns: Column<Channel>[] = [
-    {
-      key: "name",
-      header: "渠道连接",
-      compact: "title",
-      cell: (r) => <CellTitle title={r.name} trailing={r.platform} />,
-    },
-    { key: "agent", header: "智能体", compact: "subtitle", cell: (r) => r.agent },
-    { key: "owner", header: "接入人", compact: "meta", tone: "muted", cell: (r) => r.owner },
-    {
-      key: "state",
-      header: "状态",
-      compact: "trailing",
-      fit: true,
-      cell: (r) =>
-        r.state === "ok" ? (
-          <StatusMark status="success" label="已连接" />
-        ) : (
-          <StatusMark status="failed" label="连接失败" />
-        ),
-    },
-  ];
-  // a member edits and removes only the connections they made; an admin every one
-  const menu = (r: Channel): MenuItem[] =>
-    role === "admin" || r.mine
-      ? [
-          { label: "编辑", onSelect: noop },
-          { label: "删除", danger: true, onSelect: noop },
-        ]
-      : [];
-  return (
-    <DataTable
-      label="渠道"
-      columns={columns}
-      rows={CHANNELS}
-      rowKey={(r) => r.id}
-      rowLabel={(r) => r.name}
-      rowMenu={menu}
-    />
-  );
-}
-
-function PluginsTable({ role }: { role: Role }) {
-  const columns: Column<Plugin>[] = [
-    {
-      key: "name",
-      header: "插件",
-      compact: "title",
-      cell: (r) => <CellTitle title={r.name} trailing={r.version} />,
-    },
-    { key: "parts", header: "包含", compact: "subtitle", tone: "muted", cell: (r) => r.parts },
-    {
-      key: "on",
-      header: "本组织",
-      compact: "trailing",
-      fit: true,
-      cell: (r) =>
-        r.on ? (
-          <StatusMark status="success" label="已开启" />
-        ) : (
-          <StatusMark status="cancelled" label="已关闭" />
-        ),
-    },
-  ];
-  const menu = (r: Plugin): MenuItem[] =>
-    role === "admin" ? [{ label: r.on ? "关闭" : "开启", onSelect: noop }] : [];
-  return (
-    <DataTable
-      label="插件"
-      columns={columns}
-      rows={PLUGINS}
-      rowKey={(r) => r.id}
-      rowLabel={(r) => r.name}
-      onOpen={noop}
-      {...(role === "admin" ? { rowMenu: menu } : {})}
-    />
+    <Stack gap={24}>
+      <CardGrid label="插件">
+        {PLUGINS.filter((p) => admin || p.state !== "off").map((p) => (
+          <ObjectCard
+            key={p.id}
+            avatar={{ image: null }}
+            title={p.name}
+            href="#"
+            chips={[
+              { label: p.availability },
+              ...(p.state === "needsConfig" ? [{ label: "待配置", tone: "warn" as const }] : []),
+            ]}
+            description={p.brings}
+            meta={[p.id, p.version]}
+            state={PLUGIN_STATE[p.state]}
+            {...(admin && p.state === "needsConfig"
+              ? { primary: { label: "配置", onSelect: noop } }
+              : admin && p.state === "off"
+                ? { primary: { label: "开启", onSelect: noop } }
+                : {})}
+          />
+        ))}
+      </CardGrid>
+      {admin ? (
+        <Stack gap={8}>
+          <Text variant="h2" as="h2">
+            部署扩展
+          </Text>
+          <Text variant="prose" tone="muted">
+            写在启动配置里、或由多个插件提供的扩展。
+          </Text>
+          <CardGrid label="部署扩展">
+            <ObjectCard
+              avatar={{ image: null }}
+              title="object-store-s3"
+              mono
+              href="#"
+              chips={[{ label: "部署管理" }]}
+              description="对象存储（S3 兼容）"
+              meta={["object-store-s3", "0.1.0-rc.9"]}
+              state={{ label: "运行中", tone: "ok" }}
+            />
+          </CardGrid>
+        </Stack>
+      ) : null}
+    </Stack>
   );
 }
 
@@ -479,32 +677,58 @@ function PersonalizePage({ sub, role, onRole }: { sub: Sub; role: Role; onRole(r
   const shown: Sub = subsOf(role).includes(sub) ? sub : "connectors";
   const page = PAGE[shown];
   const action = page.action?.(role) ?? null;
+  const [uploading, setUploading] = useState(false);
+  const [search, setSearch] = useState("");
   return (
-    <SettingsPage
-      header={{
-        path: [{ label: "Capybara", href: "#" }, { label: "个性化" }, { label: page.title }],
-        title: "个性化",
-        description: page.description(role),
-        ...(action !== null
-          ? { actions: [{ label: action, variant: "primary" as const, onSelect: noop }] }
-          : {}),
-      }}
-      nav={personalizeNav(role)}
-      activeNav={shown}
-    >
-      <Stack gap={16}>
-        <RoleNote role={role} onRole={onRole} note={page.note(role)} />
-        {shown === "skills" ? (
-          <SkillsTable role={role} />
-        ) : shown === "connectors" ? (
-          <ConnectorsTable role={role} />
-        ) : shown === "channels" ? (
-          <ChannelsTable role={role} />
-        ) : (
-          <PluginsTable role={role} />
-        )}
-      </Stack>
-    </SettingsPage>
+    <>
+      <SettingsPage
+        header={{
+          path: [{ label: "Capybara", href: "#" }, { label: "个性化" }, { label: page.title }],
+          title: "个性化",
+          description: page.description(role),
+          ...(action !== null
+            ? {
+                actions: [
+                  {
+                    label: action,
+                    variant: "primary" as const,
+                    onSelect: shown === "skills" ? () => setUploading(true) : noop,
+                  },
+                ],
+              }
+            : {}),
+          // the plugins page keeps its Marketplace tab (admins) and its search
+          ...(shown === "plugins" && role === "admin"
+            ? {
+                tabs: [
+                  { id: "plugins", label: "插件", count: PLUGINS.length },
+                  { id: "market", label: "插件市场", count: 12, href: "#" },
+                ],
+                activeTab: "plugins",
+              }
+            : {}),
+          ...(shown === "plugins"
+            ? { search: { label: "搜索插件", value: search, onChange: setSearch } }
+            : {}),
+        }}
+        nav={personalizeNav(role)}
+        activeNav={shown}
+      >
+        <Stack gap={16}>
+          <RoleNote role={role} onRole={onRole} note={page.note(role)} />
+          {shown === "skills" ? (
+            <SkillCards role={role} />
+          ) : shown === "connectors" ? (
+            <ConnectorCards role={role} />
+          ) : shown === "channels" ? (
+            <ChannelCards role={role} />
+          ) : (
+            <PluginCards role={role} />
+          )}
+        </Stack>
+      </SettingsPage>
+      <SkillUploadDialog open={uploading} onClose={() => setUploading(false)} />
+    </>
   );
 }
 

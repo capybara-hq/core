@@ -455,6 +455,23 @@ describe("the channel form opened from an agent page", () => {
     );
   });
 
+  it("?platform= preselects an enabled channel extension and ignores any other", async () => {
+    routes();
+    await renderNew({ query: { platform: "fake-im" } });
+    const pick = () =>
+      screen.getByRole("combobox", {
+        name: new RegExp(`^${en.channels.form.pluginLabel}`),
+      }) as HTMLButtonElement;
+    await screen.findByRole("textbox", { name: /^platformUrl/ });
+    expect(pick().value).toBe("fake-im");
+    cleanup();
+    routes();
+    await renderNew({ query: { platform: "not-a-channel" } });
+    await screen.findByRole("combobox", { name: new RegExp(`^${en.channels.form.pluginLabel}`) });
+    expect(pick().value).toBe("");
+    expect(screen.getByText(en.channels.form.pickPluginFirst)).toBeTruthy();
+  });
+
   it.each(["//evil.example/x", "https://evil.example", "agents/ag1", "/a\\b"])(
     "a returnTo that is not a same-origin relative path (%s) is ignored",
     async (bad) => {

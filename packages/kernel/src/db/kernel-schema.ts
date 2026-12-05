@@ -1121,6 +1121,43 @@ export interface DirectoryExclusionsTable {
   created_by: string | null;
 }
 
+/** The counts of the last directory sync run (`directory_sync_state.last_counts`). */
+export interface DirectorySyncCountsJson {
+  added: number;
+  removed: number;
+  failed: number;
+  total: number;
+  skippedLastOwner: number;
+}
+
+/**
+ * 0240_directory_sync_state.sql: the directory sync state of one (org, directory extension),
+ * written by `DirectorySync` (`orgs/directory-sync-state.ts`).
+ */
+export interface DirectorySyncStateTable {
+  org_id: string;
+  plugin: string;
+  running_since: TsNullable;
+  last_started_at: TsNullable;
+  last_finished_at: TsNullable;
+  last_trigger: "schedule" | "changed" | "manual" | null;
+  last_outcome: "synced" | "partial" | "removal_blocked" | "failed" | null;
+  last_counts: ColumnType<DirectorySyncCountsJson | null, string | null | undefined, string | null>;
+  last_error_code:
+    | "list_failed"
+    | "page_limit"
+    | "cursor_loop"
+    | "timeout"
+    | "member_failures"
+    | "changed_during_sync"
+    | "no_longer_eligible"
+    | "lock_lost"
+    | null;
+  last_error: string | null;
+  last_success_at: TsNullable;
+  consecutive_failures: Generated<number>;
+}
+
 /** 0022_attachments.sql：对话附件（字节在对象存储，见 conversations/attachments.service.ts）。 */
 export interface AttachmentsTable {
   id: string;
@@ -1840,13 +1877,13 @@ export interface ExtensionRevisionGrantOrgsTable {
 export interface ExtensionHandoffTablesTable {
   schema_name: string;
   missing: Generated<boolean>;
-  /** 0241: the provisioned handoff relation's OID (split mode; recorded by the reconcile). */
+  /** 0242: the provisioned handoff relation's OID (split mode; recorded by the reconcile). */
   handoff_oid: ColumnType<
     string | null,
     string | number | null | undefined,
     string | number | null
   >;
-  /** 0241: its owner when recorded (`capybara_provisioner`). */
+  /** 0242: its owner when recorded (`capybara_provisioner`). */
   handoff_owner: string | null;
 }
 
@@ -1855,7 +1892,7 @@ export interface ExtensionAdmissionRefusalsTable {
   sha256: string;
 }
 
-/** 0240: the persisted database mode (one row); only the one-shot conversion writes `split`. */
+/** 0241: the persisted database mode (one row); only the one-shot conversion writes `split`. */
 export interface DatabaseModeTable {
   singleton: Generated<boolean>;
   mode: "single" | "split";
@@ -1863,7 +1900,7 @@ export interface DatabaseModeTable {
 }
 
 /**
- * 0240: the desired state of an extension's dedicated login in split mode. The login name is
+ * 0241: the desired state of an extension's dedicated login in split mode. The login name is
  * derived from the database and `name`, never stored. Sealed with the master keyring, AAD
  * `extensionDbLoginAad(name, login, revision)`.
  */
@@ -1881,17 +1918,17 @@ export interface ExtensionDbLoginsTable {
   error_code: string | null;
   provisioned_at: TsNullable;
   updated_at: Ts;
-  /** 0241: the generation the last finished reconcile ran at (none outstanding when equal). */
+  /** 0242: the generation the last finished reconcile ran at (none outstanding when equal). */
   reconciled_generation: Generated<number>;
-  /** 0241: the generation at which `desired` last changed. */
+  /** 0242: the generation at which `desired` last changed. */
   desired_generation: Generated<number>;
 }
 
-/** 0240: the super admin's confirmed purge of an extension's data, bound to the login row's generation. */
+/** 0241: the super admin's confirmed purge of an extension's data, bound to the login row's generation. */
 export interface ExtensionDataPurgesTable {
   name: string;
   generation: number;
-  /** 0241: the generation the purge was confirmed at (`generation` moves on; this stays). */
+  /** 0242: the generation the purge was confirmed at (`generation` moves on; this stays). */
   confirmed_generation: number | null;
   /** The confirming super admin; cleared by account erasure (the audit event remains). */
   requested_by: string | null;
@@ -2591,6 +2628,7 @@ export interface KernelDatabase {
   channel_card_messages: ChannelCardMessagesTable;
   org_anonymous_accounts: OrgAnonymousAccountsTable;
   directory_exclusions: DirectoryExclusionsTable;
+  directory_sync_state: DirectorySyncStateTable;
   attachments: AttachmentsTable;
   devices: DevicesTable;
   device_instances: DeviceInstancesTable;

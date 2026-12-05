@@ -298,6 +298,12 @@ const setupGuide = z.strictObject({
     .min(1)
     .max(SETUP_GUIDE_LIMITS.templatesPerGuide)
     .optional(),
+  capability: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]*@\d+$/, {
+      message: 'capability must be an extension point id such as "identity-source@1"',
+    })
+    .optional(),
 });
 
 const clientSection = z
@@ -491,6 +497,23 @@ const schema = z
         }
       } else if (g.templates !== undefined) {
         issue(["setupGuides", i, "templates"], "templates is only for connector-template guides");
+      }
+      if (g.capability !== undefined) {
+        if (g.place !== "extension-deployment") {
+          issue(
+            ["setupGuides", i, "capability"],
+            "capability is only for extension-deployment guides",
+          );
+        } else if (
+          // A source plugin.json has no extension: pack and import check the packed manifest.
+          m.extension !== undefined &&
+          !extensionPointRefs(m.extension.manifest.provides).includes(g.capability)
+        ) {
+          issue(
+            ["setupGuides", i, "capability"],
+            `setupGuides[${i}].capability "${g.capability}" is not a point this extension provides`,
+          );
+        }
       }
       if (g.place === "channel-connection") {
         channelGuides++;

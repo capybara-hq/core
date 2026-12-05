@@ -223,6 +223,46 @@ describe("extension login provisioner operations (PostgreSQL 17, no superuser)",
     await extension.end();
   });
 
+  it("serializes CONNECT grants of concurrent provisions of different extensions", async () => {
+    // Each grant rewrites the database's pg_database row: without the advisory lock, concurrent
+    // sessions fail with "tuple concurrently updated".
+    const names = Array.from({ length: 8 }, (_, i) => `concurrent-${i}`);
+    const sessions = await Promise.all(names.map(() => connect("capybara_provisioner")));
+    const results = await Promise.all(
+      names.map((name, i) =>
+        provisionExtensionLogin(sessions[i] as pg.Client, {
+          name,
+          password: `${name}-password`,
+          limits,
+          relayLogin,
+        }),
+      ),
+    );
+    expect(results.map((r) => r.created)).toEqual(names.map(() => true));
+    for (const name of names) {
+      expect((await roleState(loginOf(name)))?.connect).toBe(true);
+    }
+    // a repeat finds the provisioner's grant and leaves the database ACL alone
+    const acl = async () =>
+      (
+        await admin.query("select datacl::text as acl from pg_database where datname = $1", [
+          database,
+        ])
+      ).rows[0]?.acl;
+    const before = await acl();
+    await Promise.all(
+      names.map((name, i) =>
+        provisionExtensionLogin(sessions[i] as pg.Client, {
+          name,
+          password: `${name}-password`,
+          limits,
+          relayLogin,
+        }),
+      ),
+    );
+    expect(await acl()).toBe(before);
+  });
+
   it("keeps the handoff append-only for the login and writable for the relay", async () => {
     await provision("alpha");
     const extension = await connect(loginOf("alpha"), "alpha-password");

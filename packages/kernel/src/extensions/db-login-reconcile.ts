@@ -240,8 +240,12 @@ export class ExtensionDbLoginReconciler {
     let password: string;
     if (passwords.pending) {
       // Rotation step 4: the pending password wins. After a crash between ALTER ROLE and the
-      // promotion it already works: promote it first; otherwise apply its verifier below.
-      if (await this.authenticates(name, passwords.pending.password)) {
+      // promotion it already works: promote it first; otherwise apply its verifier below. A role
+      // that does not exist yet cannot (and the probe would only log a failed login).
+      if (
+        (await this.roleExists(name)) &&
+        (await this.authenticates(name, passwords.pending.password))
+      ) {
         held(lost);
         await this.promote(name, passwords.pending.revision);
       } else {
@@ -361,6 +365,15 @@ export class ExtensionDbLoginReconciler {
       confirmation.org_id === null &&
       confirmation.is_super_admin
     );
+  }
+
+  /** Whether the extension's derived login exists (`pg_roles` is readable by every login). */
+  private async roleExists(name: string): Promise<boolean> {
+    const login = extensionLoginName(databaseOf(this.config.get().db.url), name);
+    const { rows } = await sql<{ present: boolean }>`
+      select exists (select from pg_catalog.pg_roles where rolname = ${login}) as present
+    `.execute(this.db);
+    return rows[0]?.present === true;
   }
 
   /** Whether the login accepts `password` (any failure, a disabled login included, is `false`). */

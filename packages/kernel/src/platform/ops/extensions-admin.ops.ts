@@ -1,15 +1,19 @@
 import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
 import { z } from "zod";
 import {
+  AdminExtensionChannelSummaryParams,
   AdminExtensionConfigBody,
   AdminExtensionNamePathParams,
   AdminExtensionOrgCountsQuery,
   EXTENSION_ORG_COUNT_PAGE_SIZE,
 } from "../../admin/extensions.schemas.js";
 import { type CatalogItemView, CatalogService } from "../../catalog/catalog.service.js";
+import { ChannelConnectionSummaries } from "../../channels/connection-summary.js";
 import { ApiError } from "../../errors.js";
 import { ExtensionAdminOps } from "../../extensions/admin-ops.js";
 import { ExtensionAdmin } from "../../extensions/admin-view.js";
+import { ExtensionDataPurge } from "../../extensions/data-purge.js";
+import { ExtensionDbLogins } from "../../extensions/db-logins.js";
 import {
   type DeploymentConfigView,
   ExtensionDeploymentConfigService,
@@ -26,6 +30,11 @@ import { unavailableReason } from "../../extensions/unavailable.js";
 import { LoginSourcesService } from "../../identity/login-sources.js";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
+import {
+  AdminDirectoryOrgsParams,
+  AdminDirectoryOrgsQuery,
+} from "../../orgs/directory-sync.schemas.js";
+import { DirectorySyncStates } from "../../orgs/directory-sync-state.js";
 import {
   DeploymentCheckPathParams,
   DeploymentCheckRunBody,
@@ -241,6 +250,13 @@ export class ExtensionsAdminOperations implements OnModuleInit {
     private readonly checks: Pick<SetupChecksService, "deploymentStates" | "deploymentRun">,
     @Inject(LoginSourcesService)
     private readonly loginSources: Pick<LoginSourcesService, "providesIdentitySource">,
+    @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "retry">,
+    @Inject(ExtensionDataPurge)
+    private readonly dataPurge: Pick<ExtensionDataPurge, "preflight" | "dataKept">,
+    @Inject(DirectorySyncStates)
+    private readonly directoryStates: Pick<DirectorySyncStates, "listForPlugin">,
+    @Inject(ChannelConnectionSummaries)
+    private readonly channelSummaries: Pick<ChannelConnectionSummaries, "forPlugin">,
   ) {}
 
   /** The view of `name` for a precheck, or the refusal (unknown, startup-declared). */
@@ -265,6 +281,19 @@ export class ExtensionsAdminOperations implements OnModuleInit {
       };
     }
     return { ok: true, view: v };
+  }
+
+  /** An extension's label for a card; its name when it has no view (uninstalled, data kept). */
+  private async labelOf(name: string): Promise<{ zh: string; en: string }> {
+    try {
+      const v = await this.admin.get(name, { allowUnreadable: true });
+      return localized(v.displayName, v.name);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "extension.not_found") {
+        return { zh: name, en: name };
+      }
+      throw err;
+    }
   }
 
   onModuleInit(): void {
@@ -433,7 +462,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.platform-get",
         description:
-          "Read one extension on the platform (super admin): status with the reason and your next step, each replica's last report, its permissions and what changed since they were approved, whether its deployment config is valid (never the values), scope and how many orgs have it on.",
+          "Read one extension on the platform (super admin): status with the reason and your next step, each replica's last report, its permissions and what changed since they were approved, whether its deployment config is valid (never the values), scope and how many orgs have it on, and in split database mode its database login (dbLogin: desired, state, cause). An uninstalled extension whose data is kept returns installed: false with its dbLogin (a data deletion in progress included).",
         input: NameInput,
         example: EXAMPLE,
         authz: { superAdmin: true },
@@ -451,7 +480,23 @@ export class ExtensionsAdminOperations implements OnModuleInit {
         ],
         run: async (input, ctx) => {
           await assertExtensionNotOtherOrgs(this.kdb.db, input.name, ctx.orgId);
-          return detail(await this.admin.get(input.name));
+          try {
+            return detail(await this.admin.get(input.name));
+          } catch (err) {
+            if (!(err instanceof ApiError && err.code === "extension.not_found")) throw err;
+            // uninstalled, its data kept (split database mode)
+            const [kept] = await this.dataPurge.dataKept(input.name);
+            if (kept === undefined) throw err;
+            return {
+              name: kept.name,
+              installed: false,
+              dbLogin: kept.dbLogin,
+              next:
+                kept.dbLogin.desired === "purged"
+                  ? "Its data is being deleted in the background."
+                  : "Its data is kept; reinstalling picks it up. Deleting it is confirmed by a person on the web (extensions.delete-data).",
+            };
+          }
         },
       }),
       defineOperation({
@@ -649,6 +694,90 @@ export class ExtensionsAdminOperations implements OnModuleInit {
         },
       }),
       defineOperation({
+        id: "extensions.retry-db-login",
+        description:
+          "Retry the provisioning of an extension's dedicated database login (super admin, split database mode): the worker reconciles the login again, e.g. after its cause was fixed. The extension stays off while its login is not ready; extensions.platform-get shows the login state (dbLogin) and its cause.",
+        input: NameInput,
+        example: EXAMPLE,
+        authz: { superAdmin: true },
+        mirrors: ["POST /api/v1/admin/extensions/:name/db-login/retry"],
+        confirm: "platform",
+        errors: [
+          {
+            code: "extension.db_login_not_found",
+            next: "The extension has no database login yet (it gets one once its permissions are approved); check the name with extensions.platform-list.",
+          },
+          {
+            code: "extension.db_login_unavailable",
+            next: "This deployment runs every extension on one database login (db.mode single); there is nothing to retry.",
+          },
+        ],
+        summary: async (i) => {
+          const n = await this.labelOf(i.name);
+          return {
+            zh: `重试扩展「${n.zh}」的数据库登录`,
+            en: `Retry the database login of extension "${n.en}"`,
+          };
+        },
+        run: async (input, ctx) => {
+          await assertExtensionNotOtherOrgs(this.kdb.db, input.name, ctx.orgId);
+          const r = await this.dbLogins.retry(
+            input.name,
+            ctx.actorAccountId,
+            undefined,
+            viaAgent("extensions.retry-db-login", ctx),
+          );
+          return {
+            ...r,
+            next: "The worker reconciles the login in the background; check its state with extensions.platform-get.",
+          };
+        },
+      }),
+      defineOperation({
+        id: "extensions.delete-data",
+        description:
+          "Check whether an extension's data can be deleted (super admin, split database mode) and open its page in the admin console, where a person confirms uninstalling it and permanently deleting its data: its database schema and login. blockers lists what must go first: declared in the startup config, required, or each catalog plugin (any owner) that still ships it; the person deletes those plugins through their own delete flow, this never deletes a plugin. Only a person confirms the deletion on the web; this never deletes anything.",
+        input: NameInput,
+        example: EXAMPLE,
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/extensions/:name/delete-data"],
+        confirm: "read",
+        personOnly: true,
+        errors: [
+          {
+            code: "extension.not_found",
+            next: "Check the extension name with extensions.platform-list.",
+          },
+          {
+            code: "extension.db_login_unavailable",
+            next: "This deployment runs every extension on one database login (db.mode single); its data is not deleted this way.",
+          },
+        ],
+        run: async (input, ctx) => {
+          await assertExtensionNotOtherOrgs(this.kdb.db, input.name, ctx.orgId);
+          const pre = await this.dataPurge.preflight(input.name);
+          return {
+            name: input.name,
+            ...pre,
+            next:
+              pre.blockers.length > 0
+                ? "Nothing was deleted. The page lists what must go first; the person removes it, then confirms there."
+                : "Nothing was deleted. The person reviews and confirms on the extension's page.",
+          };
+        },
+        handoff: (input) => ({
+          kind: "handoff",
+          title: {
+            zh: "确认卸载扩展并删除其数据",
+            en: "Confirm uninstalling the extension and deleting its data",
+          },
+          target: {
+            type: "link",
+            url: `/admin/plugins/extensions/${encodeURIComponent(input.name)}?deleteData=1`,
+          },
+        }),
+      }),
+      defineOperation({
         id: "extensions.platform-config",
         description:
           "Read an extension's deployment config (super admin): each field's source (env, file or nacos: read-only here; db: saved here; default; unset), the effective value of non-secret fields, whether each secret field is set (never its value), the form's JSON Schema (secret fields carry x-secret), whether the config is valid and the problems (paths only), the overridable fields every org must fill in itself (orgMustConfigure), and the platform setup guides the extension ships (guides: id and title in locale, the person's language; read them with extensions.platform-guides). next names that operation when a guide exists and the config needs setting up; for an identity-source@1 extension, next also points to login-sources.update.",
@@ -783,6 +912,39 @@ export class ExtensionsAdminOperations implements OnModuleInit {
             viaAgent("extensions.platform-clear-config", ctx),
           );
           return { config: view };
+        },
+      }),
+      defineOperation({
+        id: "extensions.platform-channel-summary",
+        description:
+          "Summarize the channel connections of an extension that provides channel@1 across the platform (super admin): how many live connections there are, in how many orgs, and the failing ones (org, connection id and name, last error; at most 20, most recently updated first). Never a connection's config. Each org creates its connections itself (channels.create in that org).",
+        input: AdminExtensionChannelSummaryParams.strict(),
+        example: { name: "slack" },
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/extensions/:name/channel-connections/summary"],
+        confirm: "read",
+        run: async (input, ctx) => {
+          await assertExtensionNotOtherOrgs(this.kdb.db, input.name, ctx.orgId);
+          await this.admin.assertKnown(input.name);
+          return this.channelSummaries.forPlugin(input.name);
+        },
+      }),
+      defineOperation({
+        id: "extensions.platform-directory-status",
+        description:
+          "List the orgs where an extension that provides directory@1 is enabled, with their directory sync (super admin), by org name: whether the org follows the platform's config (config.kind platform) or keeps its own copy (own, since when), how many members the directory added (people), when the last run finished, its outcome (synced, partial, removal_blocked, failed, null before any run) and the kernel's reason code with the extension's message (secrets masked). attention: \"1\" keeps the orgs whose last run failed, was partial or was removal_blocked. Read only: a sync adds and removes an org's members, so only that org's admins start one; the super admin cannot. Pass the returned next as params.cursor.",
+        input: AdminDirectoryOrgsParams.extend(AdminDirectoryOrgsQuery.shape).strict(),
+        example: { name: "slack", attention: "1" },
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/extensions/:name/directory/orgs"],
+        confirm: "read",
+        run: async (input, ctx) => {
+          await assertExtensionNotOtherOrgs(this.kdb.db, input.name, ctx.orgId);
+          await this.admin.assertKnown(input.name);
+          return this.directoryStates.listForPlugin(input.name, {
+            cursor: input.cursor,
+            attention: input.attention === "1",
+          });
         },
       }),
       defineOperation({

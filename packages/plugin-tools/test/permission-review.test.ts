@@ -81,6 +81,19 @@ describe("permissionReviewFindings", () => {
     );
   });
 
+  it("passes raw egress with a purpose and prints it as the server's forcing key", () => {
+    const findings = permissionReviewFindings(
+      "plugin.json",
+      packageOf({ fullAccess: { rawEgress: { purpose } } }),
+    );
+    expect(findings.map((f) => [f.rule, f.severity ?? "error"])).toEqual([
+      ["perm-execution", "warning"],
+    ]);
+    expect(findings[0]?.message).toContain(
+      "server: full access (forced by permissions.fullaccess.rawegress)",
+    );
+  });
+
   it("prints the provider contract that forces server full access", () => {
     const findings = permissionReviewFindings(
       "plugin.json",
@@ -143,10 +156,11 @@ describe("reviewSetFindings: sets no valid manifest produces", () => {
 
 describe("permissionReviewFindings: an extension the kernel cannot review", () => {
   it("is a perm-review error, not a crash", () => {
-    const findings = permissionReviewFindings(
-      "plugin.json",
-      packageOf({ fullAccess: { rawEgress: { purpose } } }),
-    );
+    const broken = packageOf({});
+    const findings = permissionReviewFindings("plugin.json", {
+      ...broken,
+      section: { ...broken.section, manifest: null } as unknown as ExtensionPackage["section"],
+    });
     expect(findings.map((f) => [f.rule, f.severity ?? "error"])).toEqual([
       ["perm-review", "error"],
     ]);
