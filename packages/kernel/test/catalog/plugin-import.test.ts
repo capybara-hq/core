@@ -720,7 +720,7 @@ describe("deploying the extension at confirm", () => {
     );
   });
 
-  it("an upgrade that fails to install: the item is committed, the result says failed, the snapshot is restored", async () => {
+  it("an upgrade that fails to install: the item is committed, the result says failed, the previous revision keeps its grant", async () => {
     const rv = await k.app
       .get(ExtensionInstalls)
       .ingestFile(adminId, pkgs["eps@1.0.0"] as Uint8Array);
@@ -732,11 +732,15 @@ describe("deploying the extension at confirm", () => {
       payload: approveBody(review.json()),
     });
     expect(approved.statusCode, approved.body).toBe(200);
-    const before = await db
-      .selectFrom("extension_permission_snapshots")
-      .selectAll()
-      .where("plugin", "=", "eps")
-      .executeTakeFirstOrThrow();
+    const previousGrant = () =>
+      db
+        .selectFrom("extension_revision_grants")
+        .selectAll()
+        .where("plugin", "=", "eps")
+        .where("version", "=", "1.0.0")
+        .executeTakeFirstOrThrow();
+    const before = await previousGrant();
+    expect(before.state).toBe("approved");
     const s = await prepared(pkgs["eps@1.1.0"] as Uint8Array);
     const spy = vi.spyOn(k.app.get(ExtensionAdminOps), "install").mockImplementation(async () => {
       throw new ApiError("extension.package_not_found", "simulated failure");
@@ -758,19 +762,14 @@ describe("deploying the extension at confirm", () => {
     } finally {
       spy.mockRestore();
     }
-    const after = await db
-      .selectFrom("extension_permission_snapshots")
-      .selectAll()
-      .where("plugin", "=", "eps")
-      .executeTakeFirstOrThrow();
-    expect(after).toEqual(before);
-    const restored = await db
-      .selectFrom("audit_events")
-      .select("detail")
-      .where("action", "=", "extension.permissions_restored")
-      .execute();
-    expect(restored).toHaveLength(1);
-    expect(restored[0]?.detail).toMatchObject({ restoredVersion: "1.0.0" });
+    expect(await previousGrant()).toEqual(before);
+    expect(
+      await db
+        .selectFrom("extension_installs")
+        .select(["version", "sha256"])
+        .where("name", "=", "eps")
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ version: "1.0.0", sha256: rv.sha256 });
   });
 
   it("a second provider of a single-provider point is installed disabled, and the result says why", async () => {
