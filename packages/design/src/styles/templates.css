@@ -1535,7 +1535,7 @@ a.cb-object-name:hover {
   line-height: var(--cb-type-small-line);
 }
 
-/* CopyField (spec §6.44): a Field's shape (label, value, help) around a CopyCode (§6.58) */
+/* CopyField (spec §6.44): a Field's shape (label, value, help) around a CopyCode (§6.72) */
 .cb-copy-field {
   display: flex;
   flex-direction: column;

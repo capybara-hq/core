@@ -1313,7 +1313,7 @@ export const SHARE_FIXTURE: {
   ].join(""),
 };
 
-/** CopyCode (spec §6.58): a command, its card title, and a value too long for its block. */
+/** CopyCode (spec §6.72): a command, its card title, and a value too long for its block. */
 export const COPY_CODE_FIXTURE: {
   label: string;
   command: string;

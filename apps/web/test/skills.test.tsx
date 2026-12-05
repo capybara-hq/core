@@ -11,7 +11,7 @@ import { ME } from "./support/render";
 import { pickOption } from "./support/select";
 import { expectNoFirstPaintFetch } from "./support/server";
 import { NOT_READY } from "./support/shell";
-import { stubWindowWidth } from "./support/width";
+import { stubPointer, stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -268,6 +268,21 @@ describe("技能库列表（ListPage）", () => {
     await pickOption(filter, "plug-c", userEvent.setup());
     expect(within(list).getAllByRole("listitem")).toHaveLength(1);
     expect(within(list).getByText("skill-c")).toBeTruthy();
+  });
+
+  it("on touch an org admin has no upload; with a fine pointer they do (design §6.72)", async () => {
+    stubPointer(true);
+    stubApi({ [`GET ${BASE}`]: () => json(200, { skills: [skill("s1", "pdf-tools")] }) });
+    await renderSkills();
+    await screen.findByText("pdf-tools");
+    expect(screen.queryByRole("button", { name: en.skills.upload.open })).toBeNull();
+    cleanup();
+    stubPointer(false);
+    await renderSkills();
+    await screen.findByText("pdf-tools");
+    expect(screen.getAllByRole("button", { name: en.skills.upload.open }).length).toBeGreaterThan(
+      0,
+    );
   });
 
   it("成员只能查看：没有上传入口", async () => {

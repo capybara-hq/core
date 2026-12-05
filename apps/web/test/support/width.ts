@@ -47,6 +47,23 @@ export function stubWindowWidth(width: number) {
   };
 }
 
+/**
+ * Stubs `window.matchMedia` for a touch device (`coarse`: a coarse pointer, no fine one) or a
+ * desktop (a fine pointer), `width` px wide: the pointer queries of design's `TOUCH_QUERY`, the
+ * width queries as {@link stubWindowWidth}.
+ */
+export function stubPointer(coarse: boolean, width = 1024) {
+  vi.stubGlobal("matchMedia", (q: string) => {
+    const t = q.trim();
+    const matches = /pointer/.test(t)
+      ? t === "(any-pointer: fine)"
+        ? !coarse
+        : coarse
+      : matchesAt(q, width);
+    return { matches, media: q, addEventListener() {}, removeEventListener() {} };
+  });
+}
+
 /** Stubs an IntersectionObserver that reports every observed element as in view at once. */
 export function stubInView() {
   vi.stubGlobal(

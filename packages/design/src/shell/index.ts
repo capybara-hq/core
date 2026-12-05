@@ -17,6 +17,7 @@ export {
   type ConversationListProps,
 } from "./conversation-list";
 export { DecorationLayer } from "./decoration-layer";
+export { DesktopOnly, type DesktopOnlyProps } from "./desktop-only";
 export { CompactFilters, WideFilters } from "./field-filters";
 export {
   backTarget,

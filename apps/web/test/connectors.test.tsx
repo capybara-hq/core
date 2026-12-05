@@ -15,6 +15,7 @@ import { ME } from "./support/render";
 import { pickOption } from "./support/select";
 import { expectNoFirstPaintFetch, onServer, type renderRoute } from "./support/server";
 import { NOT_READY, renderFrame, shellOf } from "./support/shell";
+import { stubPointer } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("../src/lib/browser", () => ({ navigateBrowser: vi.fn() }));
@@ -218,6 +219,29 @@ describe("/connectors: a card per connector and per template of a plugin on in t
       expect(browser).toEqual([]);
     },
   );
+
+  // Workspace nav decision 2026-12-05 (design §6.72): readable on touch, no admin configuration
+  it("on touch an org admin has no New, Enable or configuration items; a fine pointer has them", async () => {
+    const routes = {
+      "GET /api/v1/orgs/o1/connectors": () => json(200, { connectors: [summary()] }),
+      [COMPONENTS]: () => json(200, { components: [template()] }),
+    };
+    stubPointer(true);
+    await renderRouteWithCache("/connectors", routes);
+    const card = await cardOf("Slack workspace");
+    expect(within(card).queryByRole("button", { name: en.orgComponents.action.enable })).toBeNull();
+    expect(screen.queryByRole("link", { name: en.connectors.new })).toBeNull();
+    expect(screen.queryByRole("button", { name: en.connectors.settings.delete })).toBeNull();
+    expect(screen.queryByRole("button", { name: /More|更多/ })).toBeNull();
+    cleanup();
+    stubPointer(false);
+    await renderRouteWithCache("/connectors", routes);
+    const again = await cardOf("Slack workspace");
+    expect(
+      within(again).getByRole("button", { name: en.orgComponents.action.enable }),
+    ).toBeTruthy();
+    expect(screen.getByRole("link", { name: en.connectors.new })).toBeTruthy();
+  });
 
   it("template cards sort by the page's locale, not the runtime's (server and browser agree)", async () => {
     // Under the zh (pinyin) collation the Sheets name sorts first; in code point order Drive does.

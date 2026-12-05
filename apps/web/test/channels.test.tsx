@@ -11,6 +11,7 @@ import { ME } from "./support/render";
 import { fieldOptionLabels, optionValues, pickOption } from "./support/select";
 import { expectNoFirstPaintFetch } from "./support/server";
 import { NOT_READY } from "./support/shell";
+import { stubPointer } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -1084,5 +1085,83 @@ describe("channel mutations update the cache", () => {
     unmount();
     expect(client.getQueryState(["org", "o1", "channel", "ch1"])).toBeUndefined();
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([`DELETE ${BASE}/channels/ch1`]);
+  });
+});
+
+// Workspace nav decision 2026-12-05 (design §6.72): the channel pages are readable on touch, an
+// admin's configuration is absent there; a member's own connection keeps its actions.
+describe("channels on a touch device", () => {
+  const MEMBER = {
+    ...ME,
+    account: { ...ME.account, id: "m1", isSuperAdmin: false },
+    memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "member" }],
+  };
+  const MINE = { ...CHANNEL, id: "ch2", name: "My Bot", createdBy: "m1" };
+  const OWNED = {
+    ...AGENTS[0],
+    id: "ag2",
+    ownerAccountId: "m1",
+    definition: { ...AGENTS[0]?.definition, name: "Mine" },
+  };
+  const routes = {
+    [`GET ${BASE}/channels`]: () => json(200, { channels: [CHANNEL, MINE] }),
+    [`GET ${BASE}/channels/ch1`]: () => json(200, { channel: CHANNEL }),
+    [`GET ${BASE}/channels/ch2`]: () => json(200, { channel: MINE }),
+    [`GET ${BASE}/channels/schema/fake-im`]: () => json(200, { plugin: "fake-im", schema: SCHEMA }),
+    [`GET ${BASE}/agents`]: () => json(200, { agents: [...AGENTS, OWNED] }),
+    [`GET ${BASE}/extensions`]: () => json(200, { extensions: PLUGINS }),
+    [`GET ${BASE}/settings`]: () =>
+      json(200, { settings: { toolSearch: "on", locale: "zh" }, deployment: {} }),
+  };
+  const d = en.channels.detail;
+
+  it("/channels: an admin has no Connect channel on touch; a member keeps theirs", async () => {
+    stubPointer(true);
+    await renderRouteWithCache("/channels", routes);
+    expect(screen.getByText("Acme Bot")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: en.channels.new })).toBeNull();
+    cleanup();
+    await renderRouteWithCache("/channels", routes, { me: MEMBER });
+    expect(screen.getAllByRole("link", { name: en.channels.new }).length).toBeGreaterThan(0);
+  });
+
+  it("/channels: an admin has Connect channel with a fine pointer, also in a narrow window", async () => {
+    stubPointer(false, 390);
+    await renderRouteWithCache("/channels", routes);
+    expect(screen.getAllByRole("link", { name: en.channels.new }).length).toBeGreaterThan(0);
+  });
+
+  it("/channels/<id>: an admin reads the connection on touch without its configuration", async () => {
+    stubPointer(true);
+    await renderRouteWithCache("/channels/ch1", routes);
+    expect(await screen.findByText("connect failed with status 503")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: d.disable })).toBeNull();
+    expect(screen.queryByText(d.inboundTitle)).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: d.tabs.credentials }));
+    expect(screen.queryByRole("button", { name: d.saveCredentials })).toBeNull();
+    expect(screen.getByText(d.onComputer)).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: d.tabs.settings }));
+    expect(screen.queryByRole("button", { name: d.save })).toBeNull();
+    expect(screen.queryByRole("button", { name: d.delete })).toBeNull();
+    expect(screen.getByText(d.onComputer)).toBeTruthy();
+  });
+
+  it("/channels/<id>: an admin has the configuration with a fine pointer", async () => {
+    stubPointer(false);
+    await renderRouteWithCache("/channels/ch1", routes);
+    expect(await screen.findByRole("button", { name: d.disable })).toBeTruthy();
+    expect(screen.getByText(d.inboundTitle)).toBeTruthy();
+  });
+
+  it("/channels/<id>: a member's own connection keeps its actions on touch", async () => {
+    stubPointer(true);
+    await renderRouteWithCache("/channels/ch2", routes, { me: MEMBER });
+    expect(await screen.findByRole("button", { name: d.disable })).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: d.tabs.settings }));
+    expect(screen.getByRole("button", { name: d.save })).toBeTruthy();
+    expect(screen.getByRole("button", { name: d.delete })).toBeTruthy();
+    expect(screen.queryByText(d.onComputer)).toBeNull();
   });
 });

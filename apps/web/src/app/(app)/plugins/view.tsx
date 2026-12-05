@@ -4,6 +4,7 @@ import {
   CellTitle,
   type Column,
   DataTable,
+  DesktopOnly,
   initialOf,
   ListPage,
   type MenuItem,
@@ -154,6 +155,8 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
             {
               label: t("upload.action"),
               variant: "primary" as const,
+              // configuration: absent on a touch device (design §6.72)
+              desktopOnly: true,
               onSelect: () => setUploading(true),
             },
           ],
@@ -338,11 +341,15 @@ function PluginList({
       interactive: true,
       cell: (i) => {
         const s = status(i);
-        // a member reads the state; its links lead to the admins' pages
+        // a member reads the state; its links lead to the admins' pages (desktop only, design
+        // §6.72: a touch device reads the state as a member does)
+        const plain = <Text tone={s.tone}>{s.label}</Text>;
         return manage ? (
-          <PluginStatusText status={s} name={displayNameOf(i, locale)} />
+          <DesktopOnly fallback={plain}>
+            <PluginStatusText status={s} name={displayNameOf(i, locale)} />
+          </DesktopOnly>
         ) : (
-          <Text tone={s.tone}>{s.label}</Text>
+          plain
         );
       },
     },
@@ -376,15 +383,18 @@ function PluginList({
         {manage && deployment.length > 0 && (
           <DeploymentExtensions orgId={orgId} extensions={deployment} search={query} />
         )}
-        {manage && query === "" && <PointDefaultsSection orgId={orgId} />}
-        {manage && query === "" && <FilePreviewersSection orgId={orgId} />}
         {manage && query === "" && (
-          <Stack direction="row" gap={12} align="center" wrap>
-            <Text variant="prose" tone="muted">
-              {t("arrangementPointer")}
-            </Text>
-            <TextLink href="/settings/appearance">{t("arrangementLink")}</TextLink>
-          </Stack>
+          // the org's defaults and previewers are configuration: absent on a touch device (§6.72)
+          <DesktopOnly>
+            <PointDefaultsSection orgId={orgId} />
+            <FilePreviewersSection orgId={orgId} />
+            <Stack direction="row" gap={12} align="center" wrap>
+              <Text variant="prose" tone="muted">
+                {t("arrangementPointer")}
+              </Text>
+              <TextLink href="/settings/appearance">{t("arrangementLink")}</TextLink>
+            </Stack>
+          </DesktopOnly>
         )}
       </Stack>
     </ListPage>
@@ -593,7 +603,13 @@ function Market({
         ];
       }
       return requestable(o)
-        ? [{ label: t("market.requestVersion", { version }), onSelect: () => void request(o) }]
+        ? [
+            {
+              label: t("market.requestVersion", { version }),
+              onSelect: () => void request(o),
+              desktopOnly: true,
+            },
+          ]
         : [];
     });
     return items.length > 0 ? [{ label: t("market.otherVersions"), submenu: items }] : [];
@@ -664,6 +680,7 @@ function Market({
                   primary: {
                     label: t("action.requestImport"),
                     onSelect: () => void request(e),
+                    desktopOnly: true,
                   },
                 }
               : {})}

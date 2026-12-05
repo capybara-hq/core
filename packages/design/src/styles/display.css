@@ -1091,7 +1091,7 @@
   border-bottom: 0;
 }
 
-/* CopyCode (spec §6.58): one line to copy, the copy button inside the block at its right. Framed
+/* CopyCode (spec §6.72): one line to copy, the copy button inside the block at its right. Framed
    on the page ground like a CodeBlock; inside a box a panel-2 tint, no line. A long value scrolls
    sideways inside the block, so the block never grows past its container. */
 .cb-copy-code {

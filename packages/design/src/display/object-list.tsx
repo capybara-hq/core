@@ -17,6 +17,8 @@ import { Menu, type MenuItem, menuActions, menuLone } from "../overlays/index";
 import { useLongPress } from "../overlays/long-press";
 import { LinkPendingMark, useDesignLink, useDesignT } from "../provider";
 import { ClassForms, useClassForm } from "../shell/class-forms";
+import { menuWithoutDesktopOnly } from "../shell/desktop-only";
+import { useTouch } from "../shell/touch";
 import { Avatar, type AvatarValue } from "./avatar";
 import { ListEnd, ListMoreButton, type ListMoreProps } from "./list-end";
 import { MarkImage } from "./object-mark";
@@ -63,7 +65,15 @@ export type ObjectRowProps = {
    * The row's most common action, always a secondary (`default`) button or link: the page head
    * holds the one primary of the screen (spec §6.17); urgency is the row's `state`.
    */
-  action?: { label: string; href?: string; onSelect?(): void; loading?: boolean };
+  action?: {
+    label: string;
+    href?: string;
+    onSelect?(): void;
+    loading?: boolean;
+    /** An admin's configuration action: absent on a touch device (§6.72). */
+    desktopOnly?: boolean;
+  };
+  /** Items marked `desktopOnly` are absent on a touch device (§6.72). */
   menu?: MenuItem[];
   /**
    * An action of the row is running (spec §6.17): every button of the row is disabled until it
@@ -214,12 +224,16 @@ export function ObjectRow({
   meta,
   state,
   trailing,
-  action,
-  menu,
+  action: givenAction,
+  menu: givenMenu,
   busy,
 }: ObjectRowProps) {
   const Link = useDesignLink();
   const t = useDesignT();
+  // A touch device gets no desktop-only action or menu item (§6.72)
+  const touch = useTouch();
+  const action = givenAction?.desktopOnly === true && touch === true ? undefined : givenAction;
+  const menu = givenMenu === undefined ? undefined : menuWithoutDesktopOnly(givenMenu, touch);
   // No menu of one (spec §6.7): a lone safe item is drawn as a second row action; a lone
   // destructive one stays in the menu; none, no menu.
   const actions = menuActions(menu ?? []);
