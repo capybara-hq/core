@@ -7,6 +7,8 @@ import {
   type TestContainer,
   type TestS3,
 } from "@capybara-hq/testing";
+import { getQueueToken } from "@nestjs/bullmq";
+import type { Queue } from "bullmq";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_ATTACHMENT_EXTENSIONS } from "../../src/config/schema.js";
@@ -44,6 +46,7 @@ import {
   session,
   startKernel,
   type TestKernel,
+  waitFor,
 } from "../helpers/runs.js";
 
 /**
@@ -229,11 +232,22 @@ const owed = (jobId: string) =>
   db.selectFrom("outbox").selectAll().where("job_id", "=", jobId).execute();
 const store = () => k.app.get(StorageService).kernel(orgId);
 
-/** Makes the owed rows due now and delivers them (the maintenance queue runs them). */
+/**
+ * Makes the owed rows due now, delivers them and waits until the maintenance queue ran the job
+ * `jobId`: the relay only adds it, and the worker may pick it up much later on a loaded machine.
+ * Its jobs are `removeOnComplete`, so once added, a job gone from the queue has completed (a
+ * failed one stays, retrying or failed, and the wait times out).
+ */
 async function deliverOwed(jobId: string): Promise<void> {
   failMaintenance = false;
   await sql`UPDATE capybara.outbox SET next_attempt_at = now(), run_at = NULL`.execute(raw);
   await drainOutbox(k.app, { jobId });
+  const queue = k.app.get<Queue>(getQueueToken(MAINTENANCE_QUEUE_NAME));
+  await waitFor(
+    async () => (await queue.getJob(jobId)) === undefined,
+    30_000,
+    `the maintenance job ${jobId} completed`,
+  );
 }
 
 describe("limits and admission", () => {
@@ -582,7 +596,8 @@ describe("discard and the draft cleanup", () => {
     // the deferred release frees the lone blob and keeps the shared one
     await deliverOwed(fileReleaseJobId(lone));
     await deliverOwed(fileReleaseJobId(shared));
-    await expect.poll(async () => (await blobRow(loneBlob))?.status ?? "gone").not.toBe("ready");
+    // released: deleting, or already gone if a relay pass ran its owed deletion too
+    expect((await blobRow(loneBlob))?.status ?? "gone").not.toBe("ready");
     expect(await fileRow(lone)).toMatchObject({ blob_id: null });
     expect((await blobRow(sharedBlob))?.status).toBe("ready");
     expect(await fileRow(shared)).toMatchObject({ blob_id: sharedBlob });
@@ -621,7 +636,8 @@ describe("discard and the draft cleanup", () => {
     await expect
       .poll(() => store().head(`uploads/${pending.file.id}`), { timeout: 20_000 })
       .toBeNull();
-    await expect.poll(async () => (await blobRow(draftBlob))?.status ?? "gone").not.toBe("ready");
+    // released: deleting, or already gone if a relay pass ran its owed deletion too
+    expect((await blobRow(draftBlob))?.status ?? "gone").not.toBe("ready");
     await deliverOwed(blobDeleteJobId(draftBlob));
     await expect.poll(() => blobRow(draftBlob), { timeout: 20_000 }).toBeUndefined();
     const keptBlob = (await fileRow(kept)).blob_id as string;
