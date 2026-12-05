@@ -33,15 +33,6 @@ import {
 import { SetupChecksService } from "../setup/setup-checks.service.js";
 import { AdminExtensionConfigBody, AdminExtensionOrgCountsQuery } from "./extensions.schemas.js";
 
-const ApproveSchema = z.object({
-  /** 安装记录的包（审阅时的 sha256）；配置声明的插件为 null。 */
-  sha256: z
-    .string()
-    .regex(/^[0-9a-f]{64}$/)
-    .nullable(),
-  reviewHash: z.string().regex(/^[0-9a-f]{16}$/),
-});
-
 const InstallSchema = z.object({
   /** 包存储里的包（上传 / npm 导入返回的 sha256）。 */
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
@@ -52,7 +43,6 @@ const NpmSchema = z.object({
   version: z.string().min(1).max(256).optional(),
 });
 
-class ExtensionApproveBody extends createZodDto(ApproveSchema, "ExtensionApproveBody") {}
 class ExtensionInstallBody extends createZodDto(InstallSchema, "ExtensionInstallBody") {}
 class ExtensionConfigBody extends createZodDto(AdminExtensionConfigBody, "ExtensionConfigBody") {}
 class ExtensionOrgCountsQuery extends createZodDto(
@@ -251,29 +241,6 @@ export class AdminExtensionsController {
   ): Promise<DeploymentConfigView> {
     const actor = requireUser(principal);
     return this.deploymentConfigs.clear(name, actor.account.id, patTokenId(actor));
-  }
-
-  /**
-   * Web approval: writes the snapshot (source web), audits `extension.permissions_approved` and
-   * publishes `kernel.plugins.changed`. Package or
-   * permissions changed after the review -> 409 `extension.approval_stale`; nothing to approve ->
-   * 409 `extension.not_pending`.
-   */
-  @Post(":name/approve")
-  @HttpCode(200)
-  async approve(
-    @CurrentPrincipal() principal: Principal,
-    @Param("name") name: string,
-    @ZBody(ExtensionApproveBody) body: z.infer<typeof ApproveSchema>,
-  ): Promise<AdminExtensionView> {
-    const actor = requireUser(principal);
-    const tokenId = patTokenId(actor);
-    return this.admin.approve(
-      actor.account.id,
-      name,
-      body,
-      tokenId !== undefined ? { actorTokenId: tokenId } : {},
-    );
   }
 
   /**

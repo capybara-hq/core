@@ -26,6 +26,7 @@ import { NoAccess } from "../../../../../components/NoAccess";
 import { useComponentsLabel, usePluginsHead } from "../../../../../components/PluginsHead";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { useRouter } from "../../../../../i18n/navigation";
+import type { AdminExtension } from "../../../../../lib/admin-extensions";
 import {
   hasUnsupportedHost,
   inventoryPluginHref,
@@ -45,7 +46,9 @@ import {
   requestSubject,
   requestVersion,
 } from "../../../../../lib/catalog";
+import { extensionPermissionConfirmHref } from "../../../../../lib/permission-review";
 import {
+  adminExtensionsQuery,
   catalogItemQuery,
   deploymentRequestsQuery,
   pendingPluginsQuery,
@@ -64,8 +67,9 @@ import NotFound from "../../../not-found";
 /**
  * `/admin/plugins/pending`: what waits for a super admin (ListPage, tab 待确认; spec §4, §5.1, Ruling
  * I). First the plugins whose extension permissions are not confirmed (a built-in plugin keeps
- * running meanwhile): 审阅权限 opens the permission set, and confirming sends the item's
- * `permissionsHash` (which also installs an extension that was never deployed). Then the
+ * running meanwhile). Installed extensions that are waiting to run open their revision review.
+ * A plugin still to be deployed uses the catalog confirmation, which also installs or enables it.
+ * Then the
  * organizations' requests (`access`: use a plugin shown to them; `import`: bring in a marketplace
  * entry): 批准 takes effect at once, except an `import` request, whose approval stages the entry and
  * opens its import review (the scope defaults to the requesting org there); 拒绝 asks for an optional
@@ -85,12 +89,17 @@ function PendingRead({ orgId }: { orgId: string | null }) {
   const head = usePluginsHead("pending");
   const read = usePageQuery(pendingPluginsQuery());
   const inventory = usePageQuery(permissionInventoryQuery());
+  const extensions = usePageQuery(adminExtensionsQuery());
   const rq = deploymentRequestsQuery();
   const requests = useQuery({ ...rq, retryOnMount: retryOnMountOf(rq.queryKey) });
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
+  if (extensions.kind === "error" && read.kind === "ready" && read.data.items.length > 0) {
+    return <ErrorFrame reset={extensions.retry} />;
+  }
   if (
     read.kind === "loading" ||
+    (read.kind === "ready" && read.data.items.length > 0 && extensions.kind === "loading") ||
     inventory.kind === "loading" ||
     (requests.data === undefined && requests.isPending)
   ) {
@@ -110,6 +119,7 @@ function PendingRead({ orgId }: { orgId: string | null }) {
       items={read.data.items}
       requests={requests.data?.requests ?? []}
       revisions={inventory.kind === "ready" ? inventory.data.entries.filter(isPendingRevision) : []}
+      extensions={extensions.kind === "ready" ? extensions.data.extensions : []}
       orgId={orgId}
     />
   );
@@ -119,11 +129,13 @@ function Pending({
   items,
   requests,
   revisions,
+  extensions,
   orgId,
 }: {
   items: CatalogItem[];
   requests: CatalogRequest[];
   revisions: PermissionInventoryEntry[];
+  extensions: AdminExtension[];
   orgId: string | null;
 }) {
   const scope = usePagePath("admin");
@@ -201,6 +213,9 @@ function Pending({
         ))}
         {items.map((i) => {
           const name = displayNameOf(i, locale);
+          const installed = extensions.find((extension) => extension.name === i.name);
+          const revisionReview = installed !== undefined && installed.desired?.state !== "disabled";
+
           return (
             <ObjectRow
               key={i.id}
@@ -211,7 +226,11 @@ function Pending({
               description={i.builtin ? t("builtinDescription") : t("permissionsDescription")}
               meta={[versionLabel(i.latestVersion), i.name, componentsLabel(i.componentCounts)]}
               state={{ label: t("waiting"), tone: "warn" }}
-              action={{ label: t("review"), onSelect: () => setReviewing(i) }}
+              action={
+                revisionReview
+                  ? { label: t("review"), href: extensionPermissionConfirmHref(i.name) }
+                  : { label: t("review"), onSelect: () => setReviewing(i) }
+              }
             />
           );
         })}

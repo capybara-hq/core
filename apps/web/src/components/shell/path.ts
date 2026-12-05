@@ -183,6 +183,7 @@ export const APP_PAGES: readonly string[] = [
   "/admin/plugins",
   "/admin/plugins/[itemId]",
   "/admin/plugins/extensions/[name]",
+  "/admin/plugins/extensions/[name]/permissions",
   "/admin/plugins/import",
   "/admin/plugins/market",
   "/admin/plugins/pending",

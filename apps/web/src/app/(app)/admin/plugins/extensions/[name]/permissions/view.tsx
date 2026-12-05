@@ -1,0 +1,184 @@
+"use client";
+
+import { Button, Checkbox, Stack, useToast, versionLabel, WizardPage } from "@capybara-hq/design";
+import { useQueryClient } from "@tanstack/react-query";
+import { useTranslations } from "next-intl";
+import { useState } from "react";
+import { ErrorFrame } from "../../../../../../../components/ErrorFrame";
+import { FormError } from "../../../../../../../components/form-error";
+import { NoAccess } from "../../../../../../../components/NoAccess";
+import { PermissionReview as LegacyPermissionDetails } from "../../../../../../../components/PermissionReview";
+import { PermissionReview } from "../../../../../../../components/plugins/review/PermissionReview";
+import { usePagePath, usePathWord } from "../../../../../../../components/shell/path";
+import { useRouter } from "../../../../../../../i18n/navigation";
+import { approveExtension } from "../../../../../../../lib/admin-extensions";
+import { ApiClientError } from "../../../../../../../lib/api";
+import {
+  type ExtensionPermissionApproval,
+  type FullAccessAcknowledgement,
+  fullAccessAcknowledgement,
+} from "../../../../../../../lib/permission-review";
+import {
+  adminExtensionQuery,
+  extensionChangeKeys,
+  extensionPermissionReviewQuery,
+} from "../../../../../../../lib/query/admin";
+import { keys } from "../../../../../../../lib/query/keys";
+import { useAppMutation } from "../../../../../../../lib/query/mutation";
+import { usePageQuery } from "../../../../../../../lib/query/page-query";
+import { useAdmin } from "../../../../../../../lib/query/workspace";
+import { useErrorMessage } from "../../../../../../../lib/use-error-message";
+import NotFound from "../../../../../not-found";
+
+export default function ExtensionPermissionConfirmView({ name }: { name: string }) {
+  const gate = useAdmin();
+  if (gate.kind === "pending") return null;
+  if (gate.kind === "noAccess") return <NoAccess need={gate.need} />;
+  return <Review key={name} name={name} orgId={gate.me.currentOrgId} />;
+}
+
+function Review({ name, orgId }: { name: string; orgId: string | null }) {
+  const t = useTranslations("admin.extensions.approve");
+  const common = useTranslations("common");
+  const path = usePagePath("admin");
+  const pw = usePathWord("admin");
+  const router = useRouter();
+  const toast = useToast();
+  const qc = useQueryClient();
+  const errorMessage = useErrorMessage();
+  const query = extensionPermissionReviewQuery(name);
+  const read = usePageQuery(query);
+  const live = usePageQuery(adminExtensionQuery(name));
+  const [checked, setChecked] = useState<FullAccessAcknowledgement>();
+  const [warningsReadAt, setWarningsReadAt] = useState<string>();
+  const [error, setError] = useState<{ code: string; message: string }>();
+  const back = `/admin/plugins/extensions/${encodeURIComponent(name)}`;
+  const approval = useAppMutation({
+    fn: (body: ExtensionPermissionApproval) => approveExtension(name, body),
+    invalidates: () => [
+      keys.deployment().extension(name),
+      keys.deployment().extensions(),
+      keys.deployment().catalog(),
+      ...extensionChangeKeys(orgId),
+    ],
+  });
+
+  if (read.kind === "notFound" || live.kind === "notFound") return <NotFound />;
+  if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
+  if (live.kind === "error") return <ErrorFrame reset={live.retry} />;
+
+  const data = read.kind === "ready" && live.kind === "ready" ? read.data : undefined;
+  const review = data?.review;
+  const warnings = live.kind === "ready" ? live.data.warnings : [];
+  const warningKey =
+    live.kind === "ready" && review ? `${review.hash}:${live.data.reviewHash}` : undefined;
+  const warningsPending =
+    warnings.some((warning) => warning.sensitive) && warningsReadAt !== warningKey;
+  const acknowledgement = fullAccessAcknowledgement(review, checked);
+  const stale =
+    error?.code === "extension.permission_review_stale" ||
+    error?.code === "plugin.full_access_ack_invalid";
+
+  const submit = async () => {
+    if (
+      data === undefined ||
+      warningsPending ||
+      (data.review.acknowledge.length > 0 && acknowledgement === undefined)
+    )
+      return;
+    setError(undefined);
+    try {
+      await approval.mutateAsync({
+        revision: data.revision,
+        reviewHash: data.review.hash,
+        ...(acknowledgement === undefined ? {} : { fullAccessAcknowledgement: acknowledgement }),
+      });
+      toast.success(t("done"));
+      router.replace(back);
+    } catch (cause) {
+      const code = cause instanceof ApiClientError ? cause.code : "unknown";
+      setError({
+        code,
+        message: code === "extension.permission_review_stale" ? t("stale") : errorMessage(cause),
+      });
+    }
+  };
+
+  return (
+    <WizardPage
+      header={{
+        path: [
+          ...path,
+          pw("plugins", "/admin/plugins"),
+          { label: name, href: back },
+          { label: t("title") },
+        ],
+        title: data ? `${name} · ${versionLabel(data.revision.version)}` : t("title"),
+      }}
+      steps={[t("title")]}
+      current={0}
+      actionRow={{
+        cancel: { label: common("cancel"), onSelect: () => router.push(back) },
+        primary: {
+          label: t("submit"),
+          onSelect: () => void submit(),
+          loading: approval.isPending,
+          disabled:
+            data === undefined ||
+            read.kind !== "ready" ||
+            read.refreshing ||
+            (live.kind === "ready" && live.refreshing) ||
+            stale ||
+            warningsPending ||
+            (data.review.acknowledge.length > 0 && acknowledgement === undefined),
+        },
+      }}
+      {...(data === undefined && { loading: { content: [{ kind: "lines" as const, lines: 4 }] } })}
+    >
+      {review && (
+        <Stack gap={16}>
+          {error && <FormError message={error.message} />}
+          {stale && (
+            <Stack direction="row">
+              <Button
+                loading={read.kind === "ready" && read.refreshing}
+                onClick={() => {
+                  setChecked(undefined);
+                  setWarningsReadAt(undefined);
+                  void Promise.all([
+                    qc.refetchQueries({ queryKey: query.queryKey }, { throwOnError: true }),
+                    qc.refetchQueries(
+                      { queryKey: adminExtensionQuery(name).queryKey },
+                      { throwOnError: true },
+                    ),
+                  ])
+                    .then(() => setError(undefined))
+                    .catch(() => {});
+                }}
+              >
+                {t("refresh")}
+              </Button>
+            </Stack>
+          )}
+          {warnings.length > 0 && (
+            <LegacyPermissionDetails plugin={name} groups={[]} warnings={warnings} />
+          )}
+          {warnings.some((warning) => warning.sensitive) && (
+            <Checkbox
+              label={t("ack")}
+              checked={!warningsPending}
+              disabled={approval.isPending}
+              onChange={(value) => setWarningsReadAt(value ? warningKey : undefined)}
+            />
+          )}
+          <PermissionReview
+            review={review}
+            checked={checked}
+            onChange={setChecked}
+            disabled={approval.isPending}
+          />
+        </Stack>
+      )}
+    </WizardPage>
+  );
+}

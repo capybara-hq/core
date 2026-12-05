@@ -20,6 +20,7 @@ import {
   extensionOrgCounts,
   getAdminExtension,
   getExtensionConfig,
+  getExtensionPermissionReview,
   listAdminExtensions,
   listExtensionOrgOverrides,
 } from "../admin-extensions";
@@ -290,6 +291,14 @@ export const adminExtensionQuery = (name: string) =>
   defineQuery({
     key: d().extension(name),
     fn: () => getAdminExtension(name),
+    freshness: "deployment",
+  });
+
+/** The revision-bound permission review displayed to a super administrator. */
+export const extensionPermissionReviewQuery = (name: string) =>
+  defineQuery({
+    key: d().extensionPermissionReview(name),
+    fn: () => getExtensionPermissionReview(name),
     freshness: "deployment",
   });
 

@@ -52,6 +52,32 @@ export interface RevisionPermissionReview {
   };
 }
 
+export interface ExtensionPermissionReview {
+  plugin: string;
+  revision: { version: string; sha512: string };
+  review: RevisionPermissionReview;
+  confirmUrl: string;
+}
+
+export interface ExtensionPermissionApproval {
+  revision: ExtensionPermissionReview["revision"];
+  reviewHash: string;
+  fullAccessAcknowledgement?: FullAccessAcknowledgement;
+}
+
+export type ExtensionPermissionApprovalResult = Pick<
+  ExtensionPermissionReview,
+  "plugin" | "revision"
+> & {
+  grant:
+    | { status: "granted" | "kept"; generation: number }
+    | { status: "continued"; generation: number; fullAccess: ReviewRealm[] }
+    | { status: "skipped"; reason: string };
+};
+
+export const extensionPermissionConfirmHref = (name: string) =>
+  `/admin/plugins/extensions/${encodeURIComponent(name)}/permissions`;
+
 export interface FullAccessAcknowledgement {
   reviewHash: string;
   realms: ReviewRealm[];

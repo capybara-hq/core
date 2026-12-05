@@ -25,8 +25,8 @@ import { anonymousGuestsFor } from "../helpers/channels.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
-import { approveBody, approveUrl, reviewUrl } from "../helpers/permissions.js";
 import { bootstrapFixture, deviceFakePkg, packFake } from "../helpers/plugin-packages.js";
+import { revisionApprovalBody } from "../helpers/revision-approval.js";
 import { enableExtensions, eventsOf, PW, waitFor, waitForTerminal } from "../helpers/runs.js";
 
 /**
@@ -138,18 +138,9 @@ describe("M6 第二段双副本验收（管理后台与免重启插件生命周�
   const listPlugins = async (i: 0 | 1) =>
     ((await ok(i, "GET", "/api/v1/admin/extensions")).extensions as View[]) ?? [];
   const approve = async (i: 0 | 1, name: string) => {
-    const v = await view(name, i);
-    // a config-declared extension: the legacy approval (its grant is the bootstrap approval's)
-    if ((v as { source?: string }).source === "config") {
-      await ok(i, "POST", `/api/v1/admin/extensions/${name}/approve`, {
-        sha256: v.sha256,
-        reviewHash: v.reviewHash,
-      });
-      return;
-    }
-    // an install: its revision's permission review, approved as a super admin would (1.4a)
-    const review = await ok(i, "GET", reviewUrl(name));
-    await ok(i, "POST", approveUrl(name), approveBody(review as never));
+    const url = `/api/v1/admin/extension-permissions/${name}`;
+    const review = await ok(i, "GET", `${url}/review`);
+    await ok(i, "POST", `${url}/approve`, revisionApprovalBody(review));
   };
   /** 副本 id → 序号。 */
   const replicaIndex = (replicaId: string): 0 | 1 | undefined => {

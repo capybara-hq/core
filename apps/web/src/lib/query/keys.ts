@@ -883,6 +883,12 @@ export const keys = {
       ): readonly unknown[] => [...all, "plugin-query", plugin, contribution, query, params, rest],
       /** One extension (the detail page's poll while it converges). */
       extension: (name: string): readonly unknown[] => [...all, "extension", name],
+      extensionPermissionReview: (name: string): readonly unknown[] => [
+        ...all,
+        "extension",
+        name,
+        "permissionReview",
+      ],
       /** Every extension's deployment config (an invalidation prefix). */
       extensionConfigsAll: (): readonly unknown[] => [...all, "extensionConfig"],
       /** One extension's deployment config. */
