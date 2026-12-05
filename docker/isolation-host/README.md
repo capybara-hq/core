@@ -139,7 +139,9 @@ reach the registry, use `--image-source default`. `CAPYBARA_IMAGE_PREFIX` in `.e
 
 `extensionHost.isolation.postgresSocket` is the upstream PostgreSQL Unix socket. The serving
 roles mount its directory read-only at the same path; each sandbox gets only a per-lane gate
-socket in `stage` that pins its login and database.
+socket in `stage` that pins its login and database. The sandbox holds no database password: it
+proves itself to the gate with a single-use token of its lane, and the gate logs in upstream by
+SCRAM-SHA-256 with the password the kernel keeps sealed (no TLS on the Unix socket).
 
 - The socket must not accept password-less logins. The official PostgreSQL image initializes
   `local all all trust`, which would make anything that reaches the socket a database superuser.

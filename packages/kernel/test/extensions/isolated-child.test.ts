@@ -95,7 +95,7 @@ it("keeps bootstrap separate from invocation and rejects writable setup capabili
   await expect(handle("initialize", initialize, signal)).rejects.toThrow("already");
 });
 
-it("refuses policy hook registration and a database credential outside an org lane", async () => {
+it("refuses policy hook registration and a database endpoint outside an org lane", async () => {
   const first = await fixture(`
     export default {
       name: "test-plugin", version: "1.0.0", sdk: "*", provides: [],
@@ -118,7 +118,22 @@ it("refuses policy hook registration and a database credential outside an org la
       },
       signal,
     ),
-  ).rejects.toThrow("credentials");
+  ).rejects.toThrow("organization lane");
+  if (root) await rm(root, { recursive: true, force: true });
+  // the gate authenticates upstream: an endpoint carrying a password is refused outright
+  const third = await fixture("export default {}");
+  await expect(
+    third.handle(
+      "initialize",
+      {
+        ...initialize,
+        mode: "org",
+        orgId: "org-a",
+        db: { login: "test_plugin", url: "postgres://test_plugin:password@localhost/db" },
+      },
+      signal,
+    ),
+  ).rejects.toThrow(/invalid input|Invalid input/);
 });
 
 it("expires broker authority when the callback returns", async () => {

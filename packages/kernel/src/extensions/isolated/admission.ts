@@ -1,4 +1,8 @@
-import type { PluginExtensionSection } from "@capybara-hq/plugin-sdk";
+import {
+  extensionPointRefs,
+  ISOLATED_EXTENSION_POINTS,
+  type PluginExtensionSection,
+} from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import { unreachableSecrets } from "../../config/fields.js";
 import type { OfficialNpmRevision } from "../../packages/official-publisher.js";
@@ -193,17 +197,39 @@ export function deploymentConfigIsolatable(section: PluginExtensionSection): boo
   }
 }
 
-export function assertIsolatedSection(section: PluginExtensionSection): void {
+/** What the isolated server admission takes from a revision's grant. */
+export interface IsolatedSectionGrant {
+  /**
+   * The revision's live grant covers browser full access (`execution.full-access:browser`): its
+   * client entry, client permission and UI components run in the page beside the isolated server
+   * (plan task 1.3b; the one divergence the execution-realm parity test records).
+   */
+  browserFullAccess?: boolean;
+}
+
+/**
+ * Whether the server part of a section fits the isolated tier. The extension points come from the
+ * capability catalog's `ISOLATED_EXTENSION_POINTS` (marked per point on evidence, never by a codec
+ * landing). Client code is browser realm: it is admitted beside an isolated server only under a
+ * browser full-access grant, since the isolated client realm does not exist yet.
+ */
+export function assertIsolatedSection(
+  section: PluginExtensionSection,
+  grant: IsolatedSectionGrant = {},
+): void {
   const { manifest, client } = section;
   const permissions = manifest.permissions;
+  const isolatedPoint = (point: string) => ISOLATED_EXTENSION_POINTS.includes(point);
+  const inPage = grant.browserFullAccess === true;
   if (
-    client !== undefined ||
-    permissions?.client ||
+    (!inPage && (client !== undefined || permissions?.client)) ||
     permissions?.secrets ||
-    manifest.provides.some((point) => point !== "trigger-source@1") ||
-    (manifest.requires ?? []).some((point) => point !== "trigger-source@1") ||
-    (manifest.optional ?? []).some((point) => point !== "trigger-source@1") ||
-    manifest.ui?.some((entry) => entry.kind !== "view") ||
+    !extensionPointRefs(manifest.provides).every(isolatedPoint) ||
+    !extensionPointRefs(manifest.requires ?? []).every(isolatedPoint) ||
+    !extensionPointRefs(manifest.optional ?? []).every(isolatedPoint) ||
+    manifest.ui?.some(
+      (entry) => entry.kind !== "view" && !(inPage && entry.kind === "component"),
+    ) ||
     permissions?.http ||
     permissions?.dialIn ||
     permissions?.deviceAccess ||

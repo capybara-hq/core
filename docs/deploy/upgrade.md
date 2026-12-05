@@ -254,6 +254,24 @@ fails, nothing was replaced: read its output, fix the cause (the registry, a mir
 schema in the meantime, which the one-version compatibility rule above allows; when you skip
 versions, stop them first as described there.
 
+**The bootstrap review preseed matches fresh installs only.** Each release's `compose.yaml`
+preseeds `bootstrap.approvedReviews` with the batch hash a fresh deployment of its pins has, and
+`init` applies it (`capybara bootstrap approve`). The hash binds each plugin's previous approval: on
+a deployment where a pinned plugin already has a live grant on another revision (an earlier release's approval), the
+batch has another hash, so the preseed grants nothing. `init` prints that and goes on, and the
+start logs the current hash with the command. Review and approve it yourself once `up -d` has
+started the new api:
+
+```bash
+docker compose exec api node /app/bin/capybara.mjs bootstrap review
+docker compose exec api node /app/bin/capybara.mjs bootstrap approve --review-hash <hash>
+```
+
+(or record that hash in `CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS` in `.env` as a JSON list). Until the
+enforcing release this changes nothing about what loads; after it, a required plugin without a grant
+keeps the deployment from serving. `CAPYBARA_BOOTSTRAP_APPROVED_REVIEWS='[]'` turns the preseed off.
+On an isolation host (`docker/isolation-host`), init leaves the preseed to the kernel start, whose review includes the isolation supervisor (api has it, so the two commands above review the right host profile). `extensionPermissions.autoApprove` is refused in the official images.
+
 The bootstrap step retries each package download a few times (about 8 seconds per package) when the
 registry fails transiently (a dropped connection, a timeout, HTTP 5xx); a 404, a refused connection
 or a package that differs from its pin fails at once.

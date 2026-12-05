@@ -1,8 +1,9 @@
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { SessionService } from "../../src/identity/sessions.js";
 import {
   acctTopic,
   type InvalidationTopic,
@@ -178,15 +179,35 @@ describe("me/stream (two replicas)", () => {
 
   it("a member removed through replica A loses the stream on replica B", async () => {
     const { orgId, owner, who } = await orgWith("member");
-    const s = await streamOn(b, orgId, who);
-    const del = await owner.req({
-      method: "DELETE",
-      url: `/api/v1/orgs/${orgId}/members/${who.id}`,
+    const sessions = b.app.get(SessionService);
+    const readSession = sessions.get.bind(sessions);
+    let releaseRecheck!: () => void;
+    const removed = new Promise<void>((resolve) => {
+      releaseRecheck = resolve;
     });
-    expect(del.statusCode).toBe(204);
-    await ended(s);
-    // removal offboards the person (their sessions are revoked), and the credential is checked first
-    expect(errorsIn(s.messages)).toEqual([{ code: "auth.session_revoked" }]);
+    // Let the stream open, then check the credential after removal commits. A recheck spanning
+    // the commit can see a valid session followed by a missing membership and close with org.not_found.
+    const read = vi
+      .spyOn(sessions, "get")
+      .mockImplementation(async (sessionId) => {
+        await removed;
+        return readSession(sessionId);
+      })
+      .mockImplementationOnce(readSession);
+    try {
+      const s = await streamOn(b, orgId, who);
+      const del = await owner.req({
+        method: "DELETE",
+        url: `/api/v1/orgs/${orgId}/members/${who.id}`,
+      });
+      expect(del.statusCode).toBe(204);
+      releaseRecheck();
+      await ended(s);
+      expect(errorsIn(s.messages)).toEqual([{ code: "auth.session_revoked" }]);
+    } finally {
+      releaseRecheck();
+      read.mockRestore();
+    }
   });
 
   it("an admin demoted through replica A stops getting admin hints on replica B", async () => {

@@ -16,10 +16,6 @@ import {
 } from "../../src/db/extension-db.js";
 import { isAuthenticationFailure } from "../../src/db/extension-db-pool.js";
 import { extensionLoginName } from "../../src/db/extension-login-name.js";
-import {
-  assertIsolatedDatabaseAuth,
-  IsolatedAuthError,
-} from "../../src/extensions/isolated/split-auth.js";
 
 const keyring = createKeyring(randomBytes(32), []);
 const url =
@@ -212,18 +208,5 @@ describe("the extension-db-login-changed hint", () => {
       false,
     );
     expect(isAuthenticationFailure(new Error("other"))).toBe(false);
-  });
-});
-
-describe("isolated extensions in split mode", () => {
-  it("refuses activation with isolated_auth in split mode only", () => {
-    expect(() => assertIsolatedDatabaseAuth("single")).not.toThrow();
-    expect(() => assertIsolatedDatabaseAuth("split")).toThrow(IsolatedAuthError);
-    try {
-      assertIsolatedDatabaseAuth("split");
-    } catch (error) {
-      expect(error).toMatchObject({ code: "isolated_auth" });
-      expect((error as Error).message).toMatch(/^isolated_auth: /);
-    }
   });
 });

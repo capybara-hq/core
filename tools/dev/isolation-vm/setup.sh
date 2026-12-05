@@ -448,9 +448,8 @@ done
   >"$work_dir/db-roles.log" 2>&1 || die "Database bootstrap failed. Inspect $work_dir/db-roles.log privately."
 
 # Extension logins and their sealed passwords are the kernel's (extension_db_logins); the
-# reconcile that provisions them follows in the extension login provisioning plan. Until the
-# isolated gate authenticates for the child, split mode refuses isolated extensions
-# (isolated_auth).
+# reconcile that provisions them follows in the extension login provisioning plan. The isolated
+# gate authenticates upstream for the child, which never holds the password.
 mkdir -p "$work_dir/archives"
 fixture=isolation-load-connector
 pnpm exec tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source \

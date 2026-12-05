@@ -104,6 +104,9 @@ RUN groupadd --system --gid 10001 capybara \
 
 # Owned by root: the app is read-only for the runtime user. Shared by the three role images.
 COPY --from=build /out /app
+# The official image's build marker (config/auto-approve.ts): extensionPermissions.autoApprove is
+# refused in this image whatever the environment says. Root-owned, so the runtime user cannot drop it.
+RUN printf 'capybara official kernel image\n' > /app/.capybara-official-image
 
 # Default roles of this image: comma-separated or a JSON array (the config accepts both); default
 # all three. Declared after the large layers so the three role images share them.

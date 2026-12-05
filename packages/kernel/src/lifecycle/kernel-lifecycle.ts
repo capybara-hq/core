@@ -14,6 +14,7 @@ import { MarketplacesService } from "../catalog/marketplaces.service.js";
 import { PlatformComponents } from "../catalog/platform-components.js";
 import { PluginImport } from "../catalog/plugin-import.js";
 import { PlatformPluginUpdater } from "../catalog/plugin-upgrade.js";
+import { officialPublisherProofMode } from "../catalog/publisher-policy.js";
 import { ChannelJobs } from "../channels/jobs.js";
 import { ChannelOutbound } from "../channels/outbound.js";
 import type { KernelConfig } from "../config/schema.js";
@@ -35,9 +36,15 @@ import {
   missingExtraManifestMessage,
   syncExtraMarketplaces,
 } from "../extensions/bootstrap-extra.js";
+import { BootstrapReviewService } from "../extensions/bootstrap-review.js";
 import { ExtensionHost } from "../extensions/host.js";
 import { ExtensionInstalls } from "../extensions/installs.js";
-import { installedExtensionTier } from "../extensions/isolated/tier.js";
+import {
+  installedExtensionTier,
+  type PinOnlyAdmission,
+  REVIEWED_GRANTS,
+  type ReviewedGrants,
+} from "../extensions/isolated/tier.js";
 import { ExtensionLifecycle } from "../extensions/lifecycle.js";
 import { ensureMigrated } from "../extensions/migrate-lock.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
@@ -155,6 +162,7 @@ export class KernelLifecycle
     @Inject(ReplicaStatusStore) private readonly replicaStatus: ReplicaStatusStore,
     @Inject(BootstrapService) private readonly bootstrap: BootstrapService,
     @Inject(BootstrapDefaultsService) private readonly bootstrapDefaults: BootstrapDefaultsService,
+    @Inject(BootstrapReviewService) private readonly bootstrapReview: BootstrapReviewService,
     @Inject(MarketplacesService) private readonly marketplaces: MarketplacesService,
     @Inject(PluginImport) private readonly pluginImport: PluginImport,
     @Inject(PlatformPluginUpdater) private readonly pluginUpdater: PlatformPluginUpdater,
@@ -173,8 +181,25 @@ export class KernelLifecycle
     // present exactly when its role is (checked at the start)
     @Optional() @Inject(WorkerRole) private readonly worker?: WorkerRole,
     @Optional() @Inject(GatewayRole) private readonly gateway?: GatewayRole,
+    /**
+     * The human-reviewed grant of an exact revision (`ExtensionRevisionApprovals`, plan task 1.3a):
+     * admits a proofless official revision under pin-only (#1368) and places an extra-manifest
+     * pin under its reviewed full-access grant (#1371). Absent where the extension state module is
+     * not loaded, which keeps the pin-only refusal and leaves an extra pin isolated.
+     */
+    @Optional() @Inject(REVIEWED_GRANTS) private readonly reviewedGrants?: ReviewedGrants,
   ) {
     this.config = configService.get();
+  }
+
+  /** Pin-only admission of proofless official revisions, once the reviewed-grant lookup exists. */
+  private pinOnlyAdmission(): PinOnlyAdmission | undefined {
+    const grants = this.reviewedGrants;
+    if (!grants) return undefined;
+    return {
+      mode: () => officialPublisherProofMode(this.kdb.db),
+      reviewedGrant: (revision) => grants.reviewedGrant(revision),
+    };
   }
 
   /** The kernel HTTP application (set up by `buildKernelApp` before `init()`). */
@@ -313,7 +338,16 @@ export class KernelLifecycle
       installs: {
         desired: () => this.installs.desired(),
         tier: (d, verifyBytes) =>
-          installedExtensionTier(d, () => this.manifest(), this.blobs, verifyBytes),
+          installedExtensionTier(
+            d,
+            () => this.manifest(),
+            this.blobs,
+            verifyBytes,
+            this.pinOnlyAdmission(),
+            // #1371: the extra pin's own grant, from the same reviewed-grant lookup as pin-only
+            // admission (extraPinTier still rechecks a live human-made grant covering the server)
+            this.reviewedGrants,
+          ),
         sync: (d) =>
           syncPackage(cfg().extensionHost.dir, d.name, d.sha256, this.blobs, {
             maxBytes: cfg().packages.maxBytes,
@@ -374,6 +408,22 @@ export class KernelLifecycle
       // start loads them itself before it goes on (the template connectors plan against them) and
       // serves (an org's first request sees the builtin plugin's tools)
       await this.extensionLifecycle.reconcile("bootstrap");
+      this.checkpoint();
+    }
+    // The bootstrap review's start gate (shadow mode until plan task 1.5a): a matching
+    // `bootstrap.approvedReviews` preseed and `autoApprove` grant the batch; a missing required
+    // approval is logged with the batch hash and the command, and never refuses the start
+    const reviewed = await this.bootstrapReview.atStart({
+      manifest: opts.bootstrap !== undefined && !mismatch ? await this.manifest() : undefined,
+      dir: opts.bootstrap?.dir,
+      declared: !opts[KERNEL_FIXTURE_TRUST],
+      resolveFrom: opts.resolveFrom,
+    });
+    this.checkpoint();
+    if (reviewed !== undefined && reviewed.granted > 0) {
+      // Grants made now (a preseed, autoApprove) reach admission in this start: an extra-manifest
+      // pin's tier reads them (#1371)
+      await this.extensionLifecycle.reconcile("bootstrap-review");
       this.checkpoint();
     }
     // The extra manifest's defaults (the platform default theme), at every start whether or not

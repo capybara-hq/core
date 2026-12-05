@@ -259,6 +259,14 @@ export async function sweepExtensionSandboxOrphans(engineUrl: string): Promise<v
   }
 }
 
+/**
+ * The supervisor's readiness, read-only: the same Engine and image checks a sandbox start runs
+ * ({@link checkEngine}), under the Engine deadline. Throws when isolation is not usable.
+ */
+export async function probeExtensionSandbox(engineUrl: string, image: string): Promise<void> {
+  await checkEngine(new Engine(engineUrl), image, deadline());
+}
+
 async function checkEngine(engine: Engine, image: string, signal?: AbortSignal): Promise<void> {
   const info = await engine.json<EngineInfo>("GET", "/info", [200], undefined, signal);
   const security = new Set(info?.SecurityOptions ?? []);

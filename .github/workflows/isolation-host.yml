@@ -52,12 +52,18 @@ jobs:
           CAPYBARA_EXTENSION_POSTGRES_SOCKET: /srv/capyiso/pg/.s.PGSQL.5432
           CAPYBARA_EXTENSION_POSTGRES_SOCKET_DIR: /srv/capyiso/pg
         run: |
+          # The guard image needs a release version; use the one this checkout's compose.yaml pins
+          # (the deployment sets it in .env), so the check runs on every branch.
+          CAPYBARA_VERSION=$(sed -n 's/.*capybara-api:\${CAPYBARA_VERSION:-\([^}]*\)}.*/\1/p' docker/compose.yaml | head -n 1)
+          [[ -n $CAPYBARA_VERSION ]] || { echo '::error::no release version in docker/compose.yaml'; exit 1; }
+          export CAPYBARA_VERSION
           docker compose -f docker/compose.yaml -f docker/compose.extension-isolation.yaml \
             -f docker/isolation-host/compose.isolation-host.yaml \
             -f docker/isolation-host/compose.isolation-postgres.yaml \
             --profile extension-isolation config --format json |
-            jq -e '
+            jq -e --arg version "$CAPYBARA_VERSION" '
               .services as $s |
+              ($s["extension-engine-guard"].image | contains("capybara-extension-runtime:" + $version + "@sha256:")) and
               (["api", "worker", "gateway"] | all(. as $r |
                 $s[$r].environment.CAPYBARA_EXTENSION_HOST__ISOLATION__ENGINE_URL == "http://extension-engine-proxy:2375" and
                 $s[$r].environment.CAPYBARA_EXTENSION_HOST__ISOLATION__IMAGE == "sha256:0000000000000000000000000000000000000000000000000000000000000002" and

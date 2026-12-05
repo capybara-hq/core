@@ -341,6 +341,7 @@ export const ERROR_CODES = {
   "marketplace.host_not_allowed": 403,
   "marketplace.path_unsupported": 422,
   "plugin.review_stale": 409,
+  "plugin.full_access_ack_invalid": 409,
   "plugin.name_taken": 409,
   "plugin.name_reserved": 409,
   "plugin.dependency_unavailable": 409,

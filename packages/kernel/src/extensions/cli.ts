@@ -12,6 +12,7 @@ import { ExtensionAdmin, type PublishBus } from "./admin-view.js";
 import { ExtensionApprovals } from "./approvals.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { BootstrapService } from "./bootstrap.js";
+import { BootstrapReviewService } from "./bootstrap-review.js";
 import { type ConfigIssue, toIssues } from "./config-issues.js";
 import {
   mergeDeploymentConfig,
@@ -63,6 +64,8 @@ export interface ExtensionCli {
   approvals: ExtensionApprovals;
   /** The bootstrap step (`capybara bootstrap`), under the same `lock:bootstrap` as the kernel. */
   bootstrap: BootstrapService;
+  /** The bootstrap review and its approval (`capybara bootstrap review | approve`). */
+  bootstrapReview: BootstrapReviewService;
   /** CLI 本次刚导入的包字节（降级判断等读包时优先用它：包可能存在 CLI 读不到的对象存储里）。 */
   remember(sha256: string, bytes: Uint8Array): void;
   /** 安装记录包的权限集合（与后台审阅相同）；包在对象存储里时 CLI 读不到，抛错。 */
@@ -170,6 +173,7 @@ export async function openExtensionCli(
     ops: app.get(ExtensionAdminOps),
     approvals: app.get(ExtensionApprovals),
     bootstrap: app.get(BootstrapService),
+    bootstrapReview: app.get(BootstrapReviewService),
     remember: (sha256, bytes) => blobs.remember(sha256, bytes),
     readPackage: (sha256) => blobs.get(sha256),
     async packageSet(sha256) {

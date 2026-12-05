@@ -11,7 +11,7 @@ import {
 import { type Command, parseCli, USAGE, UsageError } from "./args.js";
 import { type PasswordInput, runAdminCreate } from "./commands/admin-create.js";
 import { runAdminGrant } from "./commands/admin-grant.js";
-import { runBootstrap } from "./commands/bootstrap.js";
+import { runBootstrap, runBootstrapApprove, runBootstrapReview } from "./commands/bootstrap.js";
 import {
   runExtensionsApprove,
   runExtensionsInstall,
@@ -126,6 +126,10 @@ export async function main(
           env,
           io,
         );
+      case "bootstrap-review":
+        return runBootstrapReview(cmd, log, env, io);
+      case "bootstrap-approve":
+        return runBootstrapApprove(cmd, log, env, io);
       case "admin-create":
         return runAdminCreate(
           {

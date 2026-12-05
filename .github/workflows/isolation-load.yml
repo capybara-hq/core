@@ -155,14 +155,6 @@ jobs:
             const r = require(process.argv[1]);
             const fail = (m) => { console.log(`::error::${m}`); process.exit(1); };
             if (r.status !== "completed") fail(`The run did not complete: ${r.skipReason ?? r.status}`);
-            // Re-enable with task 3b: the harness gates the isolated arm off (isolated_auth) until
-            // the isolated gate authenticates for the child; only the control arm runs meanwhile.
-            const gated = (r.isolation?.reason ?? "").includes("re-enable with task 3b");
-            if (gated) {
-              if (!r.arms?.control) fail("The control arm must run");
-              console.log(`::warning::${r.isolation.reason}`);
-              process.exit(0);
-            }
             if (!r.arms?.control || !r.arms?.isolated) fail("Both arms must run");
             if (r.revocation?.status === "skipped") fail(`Revocation skipped: ${r.revocation.reason}`);
           ' "$OUT/report.json"

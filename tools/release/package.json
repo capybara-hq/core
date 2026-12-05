@@ -11,6 +11,8 @@
     "build": "tsc -b"
   },
   "devDependencies": {
+    "@capybara-hq/kernel": "workspace:*",
+    "@capybara-hq/plugin-sdk": "workspace:*",
     "@capybara-hq/plugin-tools": "workspace:*",
     "yaml": "^2.9.1"
   }

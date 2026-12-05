@@ -135,11 +135,11 @@ describe("release candidate first (0.1.0-rc.0, then 0.1.0)", () => {
     expect(r).toMatchObject({ published: [], publishes: [] });
   });
 
-  it("the manual first release publishes every package at the rc under the dist-tag next", async () => {
+  it("the manual first release publishes every package at the rc under latest (no stable yet)", async () => {
     await core(RC);
     const r = await release({}, scope);
     expect(r.publishes).toHaveLength(5);
-    for (const p of r.publishes) expect(p).toMatch(/-0\.1\.0-rc\.0\.tgz --tag next$/);
+    for (const p of r.publishes) expect(p).toMatch(/-0\.1\.0-rc\.0\.tgz --tag latest$/);
   });
 
   const ON_NPM = {
@@ -150,11 +150,11 @@ describe("release candidate first (0.1.0-rc.0, then 0.1.0)", () => {
     "@capybara-hq/plugin-kept": [RC],
   };
 
-  it("after the rc, a push publishes a further rc under next", async () => {
+  it("after the rc, a push publishes a further rc under latest while no stable exists", async () => {
     await core("0.1.0-rc.1");
     const rc1 = await release(ON_NPM, { ...scope, auto: true });
     expect(rc1.publishes).toHaveLength(5);
-    for (const p of rc1.publishes) expect(p).toMatch(/-0\.1\.0-rc\.1\.tgz --tag next$/);
+    for (const p of rc1.publishes) expect(p).toMatch(/-0\.1\.0-rc\.1\.tgz --tag latest$/);
   });
 
   it("a push never promotes the rc to 0.1.0: promotion is a manual run, which takes latest", async () => {

@@ -5,13 +5,6 @@ The acceptance harness of the [isolation capacity design](../../../../docs/super
 today's per-lane PostgreSQL gate) and compares each value with the D3 budgets. Plan task 1.1d
 built the `ci` profile and the hook for the `full` profile.
 
-**The isolated arm is gated off for now.** Split database mode refuses isolated extensions
-(`isolated_auth`) and single mode gives them no dedicated login until the isolated gate
-authenticates to PostgreSQL for the child (extension login provisioning plan, task 3b). Until then
-the harness runs the control arm only and reports the isolated budgets `SKIPPED` with that reason
-(`ISOLATED_ARM_GATED` in `run.ts`); the Isolation load workflow accepts it with a warning.
-Re-enable with task 3b.
-
 The isolated arm runs with `extensionHost.capacity` (plan task 1.2c): by default nothing is set,
 which is the `standard` preset, equal to the isolated host's limits before presets existed.
 `--capacity` passes a preset or explicit fields to compare. No lane-model change (C2, C3) has

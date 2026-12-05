@@ -18,12 +18,29 @@ export const ISOLATED_MAX_CALLBACKS = 256;
 
 const boundedId = z.string().min(1).max(256);
 
+/**
+ * The child asks its org lane's PostgreSQL gate for a single-use connection token, sent as its
+ * password to the gate. It is not a database credential: the child never holds one.
+ */
+export const ISOLATED_GATE_TOKEN = "gate.token";
+export const ISOLATED_GATE_TOKEN_MAX = 128;
+
 export const childInitSchema = z.strictObject({
   entry: z.string().refine(isSafePackagePath),
   nonce: boundedId,
   mode: z.enum(["registration", "org", "deployment", "setupCheck"]),
   orgId: boundedId.optional(),
-  db: z.strictObject({ login: boundedId, url: z.string().min(1).max(8192) }).optional(),
+  db: z
+    .strictObject({
+      login: boundedId,
+      // the gate's endpoint, never a password (the gate authenticates upstream for the child)
+      url: z
+        .string()
+        .min(1)
+        .max(8192)
+        .refine((url) => !URL.canParse(url) || new URL(url).password === ""),
+    })
+    .optional(),
   rls: z.enum(["off", "scoped", "enforce"]).optional(),
 });
 
