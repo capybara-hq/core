@@ -1,7 +1,8 @@
 # Isolation capacity
 
 **Status:** Approved. Maintainer decisions of 2026-12-04 recorded under "Maintainer decisions".
-The four recommendations were accepted. Companion to the
+The four recommendations were accepted. D4 was amended on 2026-12-05: the step 4 gate is derived
+from hardware (single-node capacity, linear scaling, a sizing table), not a literal 100k run (§8). Companion to the
 [extension permission model](2026-12-04-extension-permission-model-design.md) (draft PR #1373),
 which makes the isolated tier the default execution realm for every plugin with an isolated
 contract. The [isolation design](2026-12-03-extension-isolation-design.md) keeps the process,
@@ -133,12 +134,13 @@ plus four 5k orgs**: 3,600 concurrent streams, 720 tool invocations/s and 240 in
 | Lane cold start (no warm process) | p95 ≤ 1.5 s, p99 ≤ 3 s from admission to `initialize` returning | New. Lane starts sit outside the per-call budget, so prewarming (§3) must keep them off the hot path. |
 | Calls that wait on a lane cold start | ≤ 0.1% of invocations of a hot extension over 10 min at steady load | New. This is what keeps lane starts out of the p99. |
 | Rejections (`overloaded`) at target load | 0 | Backpressure queues within the deadline. Rejection is for overload beyond the configured capacity. |
-| Per-replica throughput (4 vCPU / 8 GiB kernel container, sandboxes on the same node) | 500 concurrent isolated streams, 25,000 delta frames/s, 300 unary invocations/s, 900 broker callbacks/s | Kernel-side isolation cost ≤ 1 vCPU at that load. |
-| Horizontal scale | Throughput linear within 15% from 2 to 16 replicas | No cross-replica coordination on the call path (§5). |
+| Per-replica throughput, planning estimate (4 vCPU / 8 GiB kernel container, sandboxes on the same node) | 500 concurrent isolated streams, 25,000 delta frames/s, 300 unary invocations/s, 900 broker callbacks/s | Kernel-side isolation cost ≤ 1 vCPU at that load. An estimate for §4 only: the measured single-node capacity of §8 replaces it in sizing. |
+| Horizontal scale | Sustainable capacity of N replicas on N reference hosts ≥ 0.8 × N × the single-node capacity, for N = 2 and 3 | No cross-replica coordination on the call path (§5). Measured by the §8 `scale` profile. |
 | Revocation | ≤ 5 s after commit on every replica | The #1373 bound, unchanged. |
 
-The reference large deployment then needs about 8 worker replicas for streams (3,600 / 500,
-with 10% headroom), 3 API replicas and 2 gateway replicas.
+By the planning estimate, the reference large deployment needs about 8 worker replicas for
+streams (3,600 / 500, with 10% headroom), 3 API replicas and 2 gateway replicas. Actual sizing
+comes from the measured table of §8, not from this estimate.
 
 ## 2. Lane model (maintainer decision D1)
 
@@ -493,9 +495,10 @@ fixes target what surrounds the IPC:
    payloads as credit streams or kernel handles. The RPC in-flight limit (`rpc.ts:71`, 32)
    becomes the lane class's unary plus stream limits.
 
-If after these changes the platform-following warm path still misses 5 ms at the target load,
-the profile from the acceptance harness decides the next step. The budget itself is not raised
-without a maintainer ruling.
+If after these changes the platform-following warm path misses 5 ms below the §1 planning
+load on the reference hardware (the §8 `capacity` run's sustainable load falls short of it), the
+profile from that run decides the next step. The budget itself is not raised without a maintainer
+ruling.
 
 ## 7. Observability
 
@@ -556,14 +559,40 @@ few heavy users and automations). Every run reports p50, p95 and p99 added overh
 in-process control arm with identical config work, cold-wait ratio, rejections, lane counts,
 memory, CPU and PostgreSQL backends.
 
+Capacity is derived from hardware, not asserted on one box. A run states its reference hardware:
+the kernel and sandbox node class (**reference class: 4 vCPU / 16 GiB**, the class of a typical
+production host; a host within 10% of either figure counts), the PostgreSQL and Redis hosts and
+their sizes, and the kernel, image and supervisor versions. A smaller host (for example 4 vCPU /
+7 GiB) serves the `ci` profile and self-tests only; a larger one records its own row in the
+sizing table and never replaces the reference row.
+
 | Profile | Where | Scale | Pass |
 | --- | --- | --- | --- |
 | `ci` | Linux runners with the isolation profile, on PRs touching `extensions/isolated` and nightly on `main` | 2 replicas, 1k-member org plus one heavy principal, 5 min | Warm p95 ≤ 5 ms, cold p95 ≤ 20 ms, zero rejections, the heavy principal's queue time does not raise other members' p95 by more than 20%, revocation within 5 s on the sibling replica. Misses are advisory benchmark alerts, as ruled 2026-12-04 |
-| `full` | Manual workflow on reference hardware (documented node sizes) | The 10k and 100k orgs of §1 and the reference large deployment; 2, 4, 8 and 16 replicas; 30 min steady plus a burst; a rolling upgrade and a revision cutover during the run | All §1 budgets, linear scaling within 15%, lane counts and memory within 20% of §4, no `overloaded` rejections at target load |
+| `capacity` | Manual workflow, one replica on one reference-class host | Ramp mode: load rises in steps (each held 5 min at steady state, then a 3% burst step) per workload mix until a §1 budget is missed; the last step that meets every budget is the sustainable load | Records, per mix: sustainable concurrent isolated calls and streams, invocations/s and callbacks/s, lane count, memory per lane and per node, kernel CPU, PostgreSQL backends, and the members that load maps to under the §1 model (sustainable concurrent runs ÷ 2% steady, ÷ 3% burst; the smaller is the rating). Lanes and memory per lane within 20% of §4, or §4 is updated with the measured figures in the same PR. Zero `overloaded` rejections at the sustainable load |
+| `scale` | Manual workflow, N replicas on N reference-class hosts, N = 2 and 3 | The same ramp for the reference mix, across the replicas; 30 min steady at the sustainable load plus a burst; a rolling upgrade and a revision cutover during the run | Sustainable load ≥ 0.8 × N × the `capacity` result for that mix. At that load: revocation ≤ 5 s after commit on every replica, the grant epoch fence holds through an epoch outage (refusals and fences within 5 s, recovery after), fair queuing holds (a heavy principal or org raises others' p95 by at most 20%), every §1 latency budget holds, zero `overloaded` rejections |
 
-**Gate:** #1373 step 4 (moving model and channel providers to isolation) requires a passing
-`full` run of the reference large deployment on the release candidate, attached to the release
-PR. The `ci` profile protects against regressions afterwards.
+The workload mixes are the §1 ratios (the reference mix) plus three skewed mixes: model-stream
+heavy (×3 streams), channel heavy (×3 inbound and sends) and connector heavy (×3 tool invocations
+and callbacks). Every run reports p50, p95 and p99 added overhead against the in-process control
+arm, as above.
+
+**Sizing table.** The deliverable of `capacity` and `scale` is a table in
+`docs/deploy/isolation-capacity.md`: per workload mix on the reference class, members per vCPU and
+per GiB of the kernel and sandbox node, the sustainable concurrent calls and lanes behind them,
+the measured scaling ratio for N = 2 and 3, and the PostgreSQL and Redis sizes the run used. A
+deployment is sized from it: the members of each org under its expected mix, summed, divided by
+the members per reference host (taking the tighter of CPU and memory), rounded up, plus one host
+of headroom; the scaling ratio is applied for more than one host. The reference large deployment
+(one 100k org plus four 5k orgs) and a 4 × 5k deployment are worked examples in that document
+("N hosts of class X"). A literal run at 100k members is optional: it is done only when a customer
+needs that size and provides the environment, and its result is added to the table as a
+validation row.
+
+**Gate (D4, amended 2026-12-05):** #1373 step 4 (moving model and channel providers to isolation)
+requires passing `capacity` and `scale` runs on the release candidate on reference-class hardware,
+with the sizing table published, attached to the release PR. The `ci` profile protects against
+regressions afterwards.
 
 ## 9. Roadmap
 
@@ -574,7 +603,7 @@ This slots into #1373's roadmap. Capacity work lands before or with step 4.
 | C1 | **Required:** the grant epoch in `authorization.ts`, replacing the 60 s TTL so revocation meets #1373's 5 s bound, with its dual-replica test. Also `extensionHost.capacity` config and presets, metrics, usage counters, and the `ci` harness profile with today's limits as its baseline | With step 1 |
 | C2 | Lane groups with role per invocation, lane classes, hierarchical fair queuing, scale up and down, prewarm and demand record, per-lane Unix socket transport, class-sized frame budgets, config by version | Before step 2 (codecs make more traffic isolated) |
 | C3 | PostgreSQL multiplexer replacing per-lane gates, guard per node with configurable launches, sandboxes and node budget, Kubernetes DaemonSet and Compose docs | Before step 3 (connectors and HTTP surfaces) |
-| C4 | Stream coalescing and batched credit, pooled groups for eligible revisions (`auto`), the `full` harness profile and its passing run | Gate for step 4 |
+| C4 | Stream coalescing and batched credit, pooled groups for eligible revisions (`auto`), the `capacity` and `scale` harness profiles, their passing runs and the sizing table | Gate for step 4 |
 
 ## Future SaaS profile
 
@@ -608,9 +637,16 @@ All four open questions were resolved by accepting the recommendations.
    isolated tool calls per run per second) and the budgets: added warm p95 ≤ 5 ms and cold-grant
    p95 ≤ 20 ms, p99 ≤ 10 ms warm and ≤ 40 ms cold, lane cold start p95 ≤ 1.5 s (p99 ≤ 3 s), and
    at most 0.1% of a hot extension's invocations waiting on a lane cold start (§1).
-4. **D4 gate:** a passing `full` harness run of the reference large deployment (one 100k org plus
-   four 5k orgs) on the release candidate is a hard gate for #1373 step 4. Misses in the `ci`
-   profile stay advisory benchmark alerts, as ruled earlier on 2026-12-04 (§8).
+4. **D4 gate:** derived from hardware (amended 2026-12-05; the original gate was a literal
+   `full` run of one 100k org plus four 5k orgs on one deployment). The hard gate for #1373 step 4
+   is (1) a `capacity` run on reference-class hardware (4 vCPU / 16 GiB) that ramps each workload
+   mix until a §1 budget is missed and records the sustainable load, lanes, memory per lane and
+   the members it maps to, published as a sizing table; and (2) a `scale` run on 2 and 3 such hosts
+   showing sustainable load ≥ 0.8 × N of the single-node result, with revocation ≤ 5 s, the epoch
+   fence and fair queuing holding at that load. Large deployments (100k, 4 × 5k) are then sized
+   from the table; a literal 100k run is optional, only when a customer needs it and provides the
+   environment. Misses in the `ci` profile stay advisory benchmark alerts, as ruled earlier on
+   2026-12-04 (§8).
 
 ## AGENTS.md rules touched
 
@@ -632,7 +668,7 @@ All four open questions were resolved by accepting the recommendations.
 - **Platform tool:** the capacity override routes get Platform operations built from their
   shared schemas.
 - **Tests:** the `isolation-load` harness joins the container portfolio list in the same change
-  (`ci` profile); the `full` profile is a manual workflow.
+  (`ci` profile); the `capacity` and `scale` profiles are manual workflows.
 - **Before 0.1.0:** the per-lane gate, the fixed constants and the attach transport are replaced
   directly, with no compatibility path.
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
