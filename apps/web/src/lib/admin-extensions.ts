@@ -194,8 +194,26 @@ export interface ExtensionDbLogin {
 export interface DataKeptExtension {
   name: string;
   dbLogin: ExtensionDbLogin;
-  /** Live catalog plugins that still ship it: deleting the data deletes them too. */
-  pluginItemIds?: string[];
+}
+
+/** What stands in the way of "uninstall and delete data" (kernel `ExtensionDeleteDataBlocker`). */
+export type DeleteDataBlocker =
+  | { reason: "declared" }
+  | { reason: "required" }
+  | {
+      reason: "catalog";
+      itemId: string;
+      name: string;
+      displayName: LocalizedName | null;
+      owner: { kind: "platform" } | { kind: "org"; orgId: string; name: string | null };
+      builtin: boolean;
+    };
+
+/** What the confirmation shows before anything is sent (kernel `DeleteDataPreflight`). */
+export interface DeleteDataPreflight {
+  blockers: DeleteDataBlocker[];
+  installed: boolean;
+  enabled: boolean;
 }
 
 /**
@@ -351,11 +369,14 @@ export const uninstallExtension = (name: string) => apiFetch<void>(one(name), { 
 export const retryExtensionDbLogin = (name: string) =>
   apiFetch<{ generation: number }>(`${one(name)}/db-login/retry`, post());
 /**
- * "Uninstall and delete data" (split database mode, a human session only): turns the extension
- * off, deletes the catalog plugins shipping it, uninstalls it and confirms the data purge.
+ * "Uninstall and delete data" (split database mode, a human session only), confirmed with the
+ * extension's name: turns the extension off, uninstalls it and confirms the data purge.
  */
 export const deleteExtensionData = (name: string) =>
-  apiFetch<{ generation: number }>(`${one(name)}/delete-data`, post({ confirm: true as const }));
+  apiFetch<{ generation: number }>(`${one(name)}/delete-data`, post({ confirm: name }));
+/** What "uninstall and delete data" would do and what blocks it (read only). */
+export const getDeleteDataPreflight = (name: string) =>
+  apiFetch<DeleteDataPreflight>(`${one(name)}/delete-data`);
 
 export const getExtensionConfig = (name: string) =>
   apiFetch<DeploymentConfigView>(`${one(name)}/config`);

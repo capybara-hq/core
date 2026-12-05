@@ -328,7 +328,7 @@
       "db_login_not_ready": "The extension's database login is not ready yet.",
       "db_login_unavailable": "Database logins are managed only in split database mode.",
       "db_login_not_found": "This extension has no database login yet.",
-      "purge_blocked": "This extension's data can't be deleted: it is declared in the startup configuration, required by the deployment, shipped by a built-in plugin, or still installed or in the catalog.",
+      "purge_blocked": "This extension's data can't be deleted yet: it is declared in the startup configuration, required by the deployment, still installed, or a catalog plugin still ships it.",
       "single_provider_enabled": "Only one extension may provide this; disable the enabled one first, then enable this one.",
       "single_provider_required": "A plugin this deployment requires provides this; it can't be replaced.",
       "package_invalid": "The extension package is invalid:",
@@ -338,7 +338,8 @@
       "field_not_overridable": "This field cannot be set by an organization.",
       "no_org_override": "This organization follows the platform configuration and has none of its own.",
       "tool_not_found": "This extension has no such tool",
-      "needs_config": "This extension needs to be configured in this organization first"
+      "needs_config": "This extension needs to be configured in this organization first",
+      "purge_incomplete": "The extension was turned off, but its uninstall and data deletion did not finish. Run Uninstall and delete data again to resume."
     },
     "bootstrap": {
       "extra_conflict": "A plugin in the deployment's extra bootstrap manifest has the same name as a built-in one.",
@@ -5644,7 +5645,6 @@
           "titleKept": "Delete the data of “{name}”",
           "hint": "The extension is turned off and uninstalled, and its database data (its schema and its database login) is deleted.",
           "hintKept": "The extension's database data (its schema and its database login) is deleted.",
-          "hintPlugins": "The catalog plugins that ship it are deleted from the platform too, with their skills, templates and connectors.",
           "irreversible": "This cannot be undone.",
           "confirm": "Uninstall and delete data",
           "confirmKept": "Delete data",
@@ -5652,9 +5652,15 @@
           "blocked": {
             "declared": "It is declared in the startup configuration: remove it there first.",
             "required": "The deployment requires it, so it cannot be uninstalled.",
-            "builtin": "A built-in plugin ships it, so it cannot be uninstalled.",
-            "installed": "It is still installed.",
-            "catalog": "A catalog plugin still ships it: delete that plugin first."
+            "plugin": "The plugin {plugin} ({owner}) still ships it: delete that plugin first.",
+            "builtin": "It is a built-in plugin and cannot be deleted, so neither can this extension's data.",
+            "openPlugin": "Open the plugin to delete it"
+          },
+          "disableHint": "It is turned off first: every replica unloads it, extensions that require it unload too, and in-flight tool calls get up to {seconds} seconds to finish.",
+          "checking": "Checking what has to go first…",
+          "blockedTitle": "Its data can be deleted once these are gone:",
+          "owner": {
+            "platform": "platform"
           }
         },
         "kept": {

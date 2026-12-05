@@ -3,7 +3,11 @@ import { z } from "zod";
 import { ApiError } from "../errors.js";
 import { ExtensionAdminOps } from "../extensions/admin-ops.js";
 import { ExtensionAdmin } from "../extensions/admin-view.js";
-import { type DataKeptExtension, ExtensionDataPurge } from "../extensions/data-purge.js";
+import {
+  type DataKeptExtension,
+  type DeleteDataPreflight,
+  ExtensionDataPurge,
+} from "../extensions/data-purge.js";
 import { ExtensionDbLogins } from "../extensions/db-logins.js";
 import {
   type DeploymentConfigView,
@@ -363,12 +367,25 @@ export class AdminExtensionsController {
   }
 
   /**
+   * What "uninstall and delete data" would do and what blocks it (split database mode, read
+   * only): declared, required, or each live catalog item of any owner still offering it; whether
+   * it is installed and on. Unknown -> 404 `extension.not_found`.
+   */
+  @Get(":name/delete-data")
+  deleteDataPreflight(
+    @ZParam(AdminExtensionPathParamsDto) { name }: z.infer<typeof AdminExtensionNamePathParams>,
+  ): Promise<DeleteDataPreflight> {
+    return this.dataPurge.preflight(name);
+  }
+
+  /**
    * "Uninstall and delete data" (split database mode), confirmed by the super admin in a human
-   * session: turns the extension off, deletes the catalog items that ship it, uninstalls it and
-   * writes the purge confirmation; the worker drops the schema and the login afterwards
-   * ({@link ExtensionDataPurge}). 202 with the confirmation's generation. Declared in the startup
-   * config, required or shipped by a built-in plugin -> 409 `extension.purge_blocked` before
-   * anything changes; unknown -> 404 `extension.not_found`.
+   * session with the extension's name typed (`confirm`; a different name -> 400): turns the
+   * extension off, then uninstalls it and writes the purge confirmation together; the worker
+   * drops the schema and the login afterwards ({@link ExtensionDataPurge}). 202 with the
+   * confirmation's generation. Anything the preflight lists -> 409 `extension.purge_blocked`
+   * before anything changes (catalog plugins are deleted through their own flow first); a
+   * failure after the disable -> 409 `extension.purge_incomplete` (run it again to resume).
    */
   @Post(":name/delete-data")
   @SessionOnly()
@@ -376,9 +393,13 @@ export class AdminExtensionsController {
   deleteData(
     @CurrentPrincipal() principal: Principal,
     @ZParam(AdminExtensionPathParamsDto) { name }: z.infer<typeof AdminExtensionNamePathParams>,
-    @ZBody(ExtensionDeleteDataBody) _body: z.infer<typeof AdminExtensionDeleteDataBody>,
+    @ZBody(ExtensionDeleteDataBody) body: z.infer<typeof AdminExtensionDeleteDataBody>,
   ): Promise<{ generation: number }> {
-    return this.dataPurge.uninstallAndDeleteData(name, requireUser(principal).account.id);
+    return this.dataPurge.uninstallAndDeleteData(
+      name,
+      requireUser(principal).account.id,
+      body.confirm,
+    );
   }
 
   /** Uninstall (must be disabled first, otherwise 409 `extension.not_disabled`); data is kept. */

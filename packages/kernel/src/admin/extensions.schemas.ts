@@ -38,9 +38,9 @@ export const AdminExtensionConfigBody = z.object({
 
 /**
  * `POST /admin/extensions/:name/delete-data`: the super admin's confirmation of "uninstall and
- * delete data" (the web asks them to type the extension's name first).
+ * delete data": `confirm` is the extension's name as they typed it (compared by the kernel).
  */
-export const AdminExtensionDeleteDataBody = z.strictObject({ confirm: z.literal(true) });
+export const AdminExtensionDeleteDataBody = z.strictObject({ confirm: z.string().min(1).max(64) });
 
 export const EXTENSION_ORG_COUNT_PAGE_SIZE = 20;
 
@@ -73,6 +73,10 @@ export const ADMIN_EXTENSION_ROUTES: readonly RouteSchemas[] = [
   { route: "DELETE /api/v1/admin/extensions/:name/config", params: AdminExtensionNamePathParams },
   {
     route: "POST /api/v1/admin/extensions/:name/db-login/retry",
+    params: AdminExtensionNamePathParams,
+  },
+  {
+    route: "GET /api/v1/admin/extensions/:name/delete-data",
     params: AdminExtensionNamePathParams,
   },
   {

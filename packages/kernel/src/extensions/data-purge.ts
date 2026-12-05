@@ -1,7 +1,6 @@
 import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
-import { CatalogService } from "../catalog/catalog.service.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -14,11 +13,36 @@ import type { AdminExtensionView } from "./permission-view.js";
 import { ExtensionRegistry } from "./registry.js";
 
 /**
- * Why "uninstall and delete data" refuses before changing anything (`extension.purge_blocked`
- * details `[{ reason, itemId? }]`): declared in the startup config, a required bootstrap plugin,
- * or shipped by a built-in plugin (bootstrap imports it again at every start).
+ * What stands in the way of "uninstall and delete data" (`extension.purge_blocked` details): the
+ * extension is declared in the startup config, required by the deployment, or still offered by a
+ * live catalog item of any owner (`catalog`, one entry per item). The action never deletes a
+ * catalog item itself (ruling R30): the super admin deletes each plugin through its own delete
+ * flow, with that flow's own confirmation, and the action is available once none is left.
  */
-export type ExtensionDeleteDataBlocker = "declared" | "required" | "builtin";
+export type ExtensionDeleteDataBlocker =
+  | { reason: "declared" }
+  | { reason: "required" }
+  | {
+      reason: "catalog";
+      itemId: string;
+      /** The plugin's name and display name (null without one). */
+      name: string;
+      displayName: { zh: string; en: string } | null;
+      /** Who owns the item: the platform, or an org (its name, null once deleted). */
+      owner: { kind: "platform" } | { kind: "org"; orgId: string; name: string | null };
+      /** A built-in plugin: it cannot be deleted, so neither can this extension's data. */
+      builtin: boolean;
+    };
+
+/** What the confirmation shows before anything is sent (`GET …/delete-data`). */
+export interface DeleteDataPreflight {
+  /** Empty: the action can run. */
+  blockers: ExtensionDeleteDataBlocker[];
+  /** Still installed: the action also turns it off (when on) and uninstalls it. */
+  installed: boolean;
+  /** Turned on on the platform: the action disables it first (replicas drain, dependents unload). */
+  enabled: boolean;
+}
 
 /**
  * An uninstalled extension whose data the deployment still keeps (split database mode): its
@@ -28,19 +52,32 @@ export type ExtensionDeleteDataBlocker = "declared" | "required" | "builtin";
 export interface DataKeptExtension {
   name: string;
   dbLogin: NonNullable<AdminExtensionView["dbLogin"]>;
-  /** Live catalog items that still ship it: deleting the data deletes them too. */
-  pluginItemIds: string[];
 }
 
-/** The live catalog items that offer the extension (the purge refuses while any is left). */
+type OfferingRow = {
+  id: string;
+  name: string;
+  display_name: { zh: string; en: string } | null;
+  builtin: boolean;
+  owner_org_id: string | null;
+  owner_name: string | null;
+};
+
+/**
+ * The live catalog items of any owner that offer the extension: linked to it (its install's item,
+ * its `extension_catalog_sources`) or carrying its package in a version. The same set
+ * `purgeBlockers` counts, so a purge the preflight allows is never refused for the catalog.
+ */
 async function offeringItems(
   db: KernelSchemaDb,
   name: string,
-): Promise<{ id: string; builtin: boolean }[]> {
+): Promise<Extract<ExtensionDeleteDataBlocker, { reason: "catalog" }>[]> {
   // org-filter: deployment-wide: the catalog items of any owner that ship this extension
-  const r = await asPlatform("Find the catalog items an extension data purge removes", () =>
-    sql<{ id: string; builtin: boolean }>`
-      select i.id, i.builtin from capybara.catalog_items i
+  const r = await asPlatform("Find the catalog items that still offer an extension", () =>
+    sql<OfferingRow>`
+      select i.id, i.name, i.display_name, i.builtin, i.owner_org_id, o.name as owner_name
+      from capybara.catalog_items i
+      left join capybara.orgs o on o.id = i.owner_org_id
       where i.deleted_at is null and (
         i.id in (
           select s.item_id from capybara.extension_catalog_sources s where s.plugin = ${name}
@@ -57,24 +94,34 @@ async function offeringItems(
       order by i.id
     `.execute(db),
   );
-  return r.rows;
+  return r.rows.map((i) => ({
+    reason: "catalog" as const,
+    itemId: i.id,
+    name: i.name,
+    displayName: i.display_name,
+    owner:
+      i.owner_org_id === null
+        ? { kind: "platform" as const }
+        : { kind: "org" as const, orgId: i.owner_org_id, name: i.owner_name },
+    builtin: i.builtin,
+  }));
 }
 
 /**
  * The super admin's confirmed "uninstall and delete data" (provisioning spec, "Purge needs a
  * separate durable confirmation"), composed from the existing services so nothing is decided
- * twice. Everything that would refuse for good is checked before the first write. Then each step
- * commits on its own and leaves a state the admin pages show and the same action resumes:
+ * twice. Everything that refuses ({@link ExtensionDeleteDataBlocker}) is checked before the first
+ * write; catalog items are never deleted here (ruling R30). Then:
  *
- * 1. turn the extension off on the platform (`ExtensionAdminOps.disable`), when it is on;
- * 2. delete each live catalog item that ships it (`CatalogService.remove`, which refuses while
- *    the extension is on); the extension stays installed and keeps its own page;
- * 3. in one transaction: uninstall it (`ExtensionAdminOps.uninstall`) and write the confirmation
+ * 1. turn the extension off on the platform (`ExtensionAdminOps.disable`), when it is on; this
+ *    commits on its own and leaves the extension installed and off, with its own page;
+ * 2. in one transaction: uninstall it (`ExtensionAdminOps.uninstall`) and write the confirmation
  *    (`ExtensionDbLogins.requestPurge`: its audit event, the `extension_data_purges` row bound to
  *    the new generation, `desired = purged`, the owed reconcile). The uninstall never commits
  *    without the confirmation, so the extension never vanishes from the pages half done.
  *
- * Each service re-checks the super admin under its lock and audits its own step.
+ * A failure after step 1 says so (`extension.purge_incomplete`) and running the action again
+ * resumes. Each service re-checks the super admin under its lock and audits its own step.
  */
 @Injectable()
 export class ExtensionDataPurge {
@@ -82,7 +129,6 @@ export class ExtensionDataPurge {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(ExtensionAdminOps) private readonly ops: ExtensionAdminOps,
-    @Inject(CatalogService) private readonly catalog: CatalogService,
     @Inject(ExtensionDbLogins) private readonly dbLogins: ExtensionDbLogins,
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
   ) {}
@@ -92,12 +138,11 @@ export class ExtensionDataPurge {
   }
 
   /**
-   * Runs "uninstall and delete data" for `actor` (a super admin, in a human session: the route is
-   * session-only). Returns the generation the confirmation is bound to. Errors before any write:
-   * 409 `extension.db_login_unavailable` (single database mode), 404 `extension.not_found` (no
-   * install and no login row), 409 `extension.purge_blocked` (details `[{ reason, itemId? }]`).
+   * What the confirmation needs to know, read only: the blockers, whether it is installed and on.
+   * 409 `extension.db_login_unavailable` in single database mode; 404 `extension.not_found` for a
+   * name with no install, no login row and no declaration.
    */
-  async uninstallAndDeleteData(name: string, actor: string): Promise<{ generation: number }> {
+  async preflight(name: string): Promise<DeleteDataPreflight> {
     if (!this.dbLogins.split) {
       throw new ApiError(
         "extension.db_login_unavailable",
@@ -117,25 +162,63 @@ export class ExtensionDataPurge {
       .executeTakeFirst();
     const declared = this.registry.declared().get(name) === "config";
     if (!install && !login && !declared) throw notFound(name);
-    const items = await offeringItems(this.db, name);
-    const blockers: { reason: ExtensionDeleteDataBlocker; itemId?: string }[] = [
-      ...(declared ? [{ reason: "declared" as const }] : []),
-      ...(install?.required === true ? [{ reason: "required" as const }] : []),
-      ...items.filter((i) => i.builtin).map((i) => ({ reason: "builtin" as const, itemId: i.id })),
-    ];
-    if (blockers.length > 0) {
-      throw new ApiError(
-        "extension.purge_blocked",
-        `Extension ${name} cannot have its data deleted: ${blockers.map((b) => b.reason).join(", ")}`,
-        blockers,
-      );
-    }
-    if (install?.desired_state === "enabled") await this.ops.disable(name, actor);
-    for (const item of items) await this.catalog.remove(actor, item.id);
-    return this.finish(name, actor, install !== undefined);
+    return {
+      blockers: [
+        ...(declared ? [{ reason: "declared" as const }] : []),
+        ...(install?.required === true ? [{ reason: "required" as const }] : []),
+        ...(await offeringItems(this.db, name)),
+      ],
+      installed: install !== undefined,
+      enabled: install?.desired_state === "enabled",
+    };
   }
 
-  /** Step 3: the uninstall and the confirmation commit together. */
+  /**
+   * Runs "uninstall and delete data" for `actor` (a super admin, in a human session: the route is
+   * session-only), who typed `confirmName`. Returns the generation the confirmation is bound to.
+   * Before any write: a name that differs -> 400 `validation_failed`; the {@link preflight}
+   * errors; any blocker -> 409 `extension.purge_blocked` (details: the blockers). After the
+   * disable: a failure -> 409 `extension.purge_incomplete` (details `[{ done: ["disabled"],
+   * cause }]`); running it again resumes.
+   */
+  async uninstallAndDeleteData(
+    name: string,
+    actor: string,
+    confirmName: string,
+  ): Promise<{ generation: number }> {
+    if (confirmName !== name) {
+      throw new ApiError(
+        "validation_failed",
+        `Type the extension's name (${name}) to confirm deleting its data`,
+      );
+    }
+    const pre = await this.preflight(name);
+    if (pre.blockers.length > 0) {
+      throw new ApiError(
+        "extension.purge_blocked",
+        `Extension ${name} cannot have its data deleted: ${pre.blockers
+          .map((b) => (b.reason === "catalog" ? `catalog plugin ${b.name}` : b.reason))
+          .join(", ")}`,
+        pre.blockers,
+      );
+    }
+    if (!pre.enabled) return this.finish(name, actor, pre.installed);
+    await this.ops.disable(name, actor);
+    try {
+      return await this.finish(name, actor, pre.installed);
+    } catch (err) {
+      const cause = err instanceof ApiError ? err.code : "internal";
+      throw new ApiError(
+        "extension.purge_incomplete",
+        `Extension ${name} was turned off, but its uninstall and data deletion did not finish (${
+          err instanceof Error ? err.message : String(err)
+        }); run "uninstall and delete data" again to resume`,
+        [{ done: ["disabled"], cause }],
+      );
+    }
+  }
+
+  /** The uninstall and the confirmation commit together. */
   @Transactional()
   private async finish(
     name: string,
@@ -148,12 +231,13 @@ export class ExtensionDataPurge {
 
   /**
    * The uninstalled extensions whose data is kept: login rows without an install record or a
-   * startup-config declaration (split mode; empty in single mode), by name.
+   * startup-config declaration (split mode; empty in single mode), by name. With `name`, only
+   * that one.
    */
-  async dataKept(): Promise<DataKeptExtension[]> {
+  async dataKept(name?: string): Promise<DataKeptExtension[]> {
     if (!this.dbLogins.split) return [];
     const declared = this.registry.declared();
-    const rows = await this.db
+    let q = this.db
       .selectFrom("extension_db_logins as l")
       .select([
         "l.name",
@@ -171,13 +255,12 @@ export class ExtensionDataPurge {
               .whereRef("x.name", "=", "l.name"),
           ),
         ),
-      )
-      .orderBy("l.name")
-      .execute();
-    const out: DataKeptExtension[] = [];
-    for (const r of rows) {
-      if (declared.get(r.name) === "config") continue;
-      out.push({
+      );
+    if (name !== undefined) q = q.where("l.name", "=", name);
+    const rows = await q.orderBy("l.name").execute();
+    return rows
+      .filter((r) => declared.get(r.name) !== "config")
+      .map((r) => ({
         name: r.name,
         dbLogin: {
           desired: r.desired,
@@ -186,10 +269,7 @@ export class ExtensionDataPurge {
           generation: r.generation,
           provisionedAt: r.provisioned_at?.toISOString() ?? null,
         },
-        pluginItemIds: (await offeringItems(this.db, r.name)).map((i) => i.id),
-      });
-    }
-    return out;
+      }));
   }
 }
 

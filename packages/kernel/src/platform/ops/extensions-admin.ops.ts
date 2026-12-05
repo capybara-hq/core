@@ -10,6 +10,7 @@ import { type CatalogItemView, CatalogService } from "../../catalog/catalog.serv
 import { ApiError } from "../../errors.js";
 import { ExtensionAdminOps } from "../../extensions/admin-ops.js";
 import { ExtensionAdmin } from "../../extensions/admin-view.js";
+import { ExtensionDataPurge } from "../../extensions/data-purge.js";
 import { ExtensionDbLogins } from "../../extensions/db-logins.js";
 import {
   type DeploymentConfigView,
@@ -243,6 +244,8 @@ export class ExtensionsAdminOperations implements OnModuleInit {
     @Inject(LoginSourcesService)
     private readonly loginSources: Pick<LoginSourcesService, "providesIdentitySource">,
     @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "retry">,
+    @Inject(ExtensionDataPurge)
+    private readonly dataPurge: Pick<ExtensionDataPurge, "preflight" | "dataKept">,
   ) {}
 
   /** The view of `name` for a precheck, or the refusal (unknown, startup-declared). */
@@ -274,8 +277,11 @@ export class ExtensionsAdminOperations implements OnModuleInit {
     try {
       const v = await this.admin.get(name, { allowUnreadable: true });
       return localized(v.displayName, v.name);
-    } catch {
-      return { zh: name, en: name };
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "extension.not_found") {
+        return { zh: name, en: name };
+      }
+      throw err;
     }
   }
 
@@ -445,7 +451,7 @@ export class ExtensionsAdminOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.platform-get",
         description:
-          "Read one extension on the platform (super admin): status with the reason and your next step, each replica's last report, its permissions and what changed since they were approved, whether its deployment config is valid (never the values), scope and how many orgs have it on.",
+          "Read one extension on the platform (super admin): status with the reason and your next step, each replica's last report, its permissions and what changed since they were approved, whether its deployment config is valid (never the values), scope and how many orgs have it on, and in split database mode its database login (dbLogin: desired, state, cause). An uninstalled extension whose data is kept returns installed: false with its dbLogin (a data deletion in progress included).",
         input: NameInput,
         example: EXAMPLE,
         authz: { superAdmin: true },
@@ -463,7 +469,23 @@ export class ExtensionsAdminOperations implements OnModuleInit {
         ],
         run: async (input, ctx) => {
           await assertExtensionNotOtherOrgs(this.kdb.db, input.name, ctx.orgId);
-          return detail(await this.admin.get(input.name));
+          try {
+            return detail(await this.admin.get(input.name));
+          } catch (err) {
+            if (!(err instanceof ApiError && err.code === "extension.not_found")) throw err;
+            // uninstalled, its data kept (split database mode)
+            const [kept] = await this.dataPurge.dataKept(input.name);
+            if (kept === undefined) throw err;
+            return {
+              name: kept.name,
+              installed: false,
+              dbLogin: kept.dbLogin,
+              next:
+                kept.dbLogin.desired === "purged"
+                  ? "Its data is being deleted in the background."
+                  : "Its data is kept; reinstalling picks it up. Deleting it is confirmed by a person on the web (extensions.delete-data).",
+            };
+          }
         },
       }),
       defineOperation({
@@ -688,7 +710,12 @@ export class ExtensionsAdminOperations implements OnModuleInit {
         },
         run: async (input, ctx) => {
           await assertExtensionNotOtherOrgs(this.kdb.db, input.name, ctx.orgId);
-          const r = await this.dbLogins.retry(input.name, ctx.actorAccountId);
+          const r = await this.dbLogins.retry(
+            input.name,
+            ctx.actorAccountId,
+            undefined,
+            viaAgent("extensions.retry-db-login", ctx),
+          );
           return {
             ...r,
             next: "The worker reconciles the login in the background; check its state with extensions.platform-get.",
@@ -698,18 +725,33 @@ export class ExtensionsAdminOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.delete-data",
         description:
-          "Open the extension's page in the admin console so a super admin can review and confirm uninstalling it and permanently deleting its data (split database mode): its database schema and login, and the catalog plugins that ship it. Only a person confirms this on the web; opening the link never deletes anything.",
+          "Check whether an extension's data can be deleted (super admin, split database mode) and open its page in the admin console, where a person confirms uninstalling it and permanently deleting its data: its database schema and login. blockers lists what must go first: declared in the startup config, required, or each catalog plugin (any owner) that still ships it; the person deletes those plugins through their own delete flow, this never deletes a plugin. Only a person confirms the deletion on the web; this never deletes anything.",
         input: NameInput,
         example: EXAMPLE,
         authz: { superAdmin: true },
-        mirrors: [],
+        mirrors: ["GET /api/v1/admin/extensions/:name/delete-data"],
         confirm: "read",
         personOnly: true,
+        errors: [
+          {
+            code: "extension.not_found",
+            next: "Check the extension name with extensions.platform-list.",
+          },
+          {
+            code: "extension.db_login_unavailable",
+            next: "This deployment runs every extension on one database login (db.mode single); its data is not deleted this way.",
+          },
+        ],
         run: async (input, ctx) => {
           await assertExtensionNotOtherOrgs(this.kdb.db, input.name, ctx.orgId);
+          const pre = await this.dataPurge.preflight(input.name);
           return {
             name: input.name,
-            next: "Nothing was deleted. The person reviews and confirms on the extension's page.",
+            ...pre,
+            next:
+              pre.blockers.length > 0
+                ? "Nothing was deleted. The page lists what must go first; the person removes it, then confirms there."
+                : "Nothing was deleted. The person reviews and confirms on the extension's page.",
           };
         },
         handoff: (input) => ({

@@ -509,7 +509,7 @@ function DeploymentStatus({
             if (!open) setConfirm(null);
           }}
           installed
-          withPlugins={(p.sourceItemIds ?? []).length > 0}
+          drainSeconds={drainSeconds}
           orgId={orgId}
         />
       )}

@@ -328,7 +328,7 @@
       "db_login_not_ready": "该扩展的数据库登录尚未就绪。",
       "db_login_unavailable": "只有分离数据库角色模式才管理扩展的数据库登录。",
       "db_login_not_found": "该扩展还没有数据库登录。",
-      "purge_blocked": "无法删除该扩展的数据：它在启动配置中声明、为部署所必需、由内置插件附带，或仍处于安装状态或仍在目录中。",
+      "purge_blocked": "暂时无法删除该扩展的数据：它在启动配置中声明、为部署所必需、仍处于安装状态，或仍有目录插件附带它。",
       "single_provider_enabled": "只能启用一个提供方：请先停用已启用的那一个，再启用这个。",
       "single_provider_required": "这个能力由部署必需的插件提供，不能替换。",
       "package_invalid": "扩展包不合法：",
@@ -338,7 +338,8 @@
       "field_not_overridable": "这个字段不能由组织设置。",
       "no_org_override": "本组织正在跟随平台的配置，没有自己的配置。",
       "tool_not_found": "这个扩展没有这个工具",
-      "needs_config": "这个扩展需要先在本组织完成配置"
+      "needs_config": "这个扩展需要先在本组织完成配置",
+      "purge_incomplete": "扩展已停用，但卸载和删除数据没有完成。再次执行“卸载并删除数据”即可继续。"
     },
     "bootstrap": {
       "extra_conflict": "部署的额外引导清单里有插件与内置插件重名。",
@@ -5632,7 +5633,6 @@
           "titleKept": "删除「{name}」的数据",
           "hint": "扩展将被停用并卸载，它的数据库数据（schema 与专属数据库登录）将被删除。",
           "hintKept": "扩展的数据库数据（schema 与专属数据库登录）将被删除。",
-          "hintPlugins": "附带它的目录插件也会从平台删除，连同其中的技能、模板和连接器。",
           "irreversible": "此操作无法撤销。",
           "confirm": "卸载并删除数据",
           "confirmKept": "删除数据",
@@ -5640,9 +5640,15 @@
           "blocked": {
             "declared": "它在启动配置中声明，请先在那里移除。",
             "required": "部署要求它始终运行，无法卸载。",
-            "builtin": "它由内置插件附带，无法卸载。",
-            "installed": "它仍处于安装状态。",
-            "catalog": "仍有目录插件附带它，请先删除那个插件。"
+            "plugin": "插件 {plugin}（{owner}）仍附带它，请先删除该插件。",
+            "builtin": "这是内置插件，无法删除，因此也无法删除该扩展的数据。",
+            "openPlugin": "打开插件以删除它"
+          },
+          "disableHint": "会先停用它：所有副本卸下它，依赖它的扩展也一并卸下，在途工具调用最多等待 {seconds} 秒。",
+          "checking": "正在检查需要先处理的内容…",
+          "blockedTitle": "处理完以下各项后才能删除它的数据：",
+          "owner": {
+            "platform": "平台"
           }
         },
         "kept": {

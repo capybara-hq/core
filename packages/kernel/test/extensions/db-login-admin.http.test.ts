@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,9 +13,12 @@ import {
 } from "../../src/extensions/db-login-jobs.js";
 import { EXTENSION_DB_LOGIN_SWEEP_JOB } from "../../src/extensions/db-login-reconcile.processor.js";
 import { EXTENSION_DATA_PURGE_AUDIT, ExtensionDbLogins } from "../../src/extensions/db-logins.js";
+import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { OUTBOX_RELAY_JOB } from "../../src/infra/outbox/outbox.relay.js";
 import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
+import type { OperationContext } from "../../src/platform/operation.js";
+import { PlatformOperations } from "../../src/platform/registry.js";
 import { accountsFor } from "../helpers/identity.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import {
@@ -27,6 +31,7 @@ import {
   startKernel,
   type TestKernel,
 } from "../helpers/runs.js";
+import { inTestOperationScope } from "../platform/operation-scope.js";
 
 /**
  * The super admin's routes for extension database logins in split mode (provisioning plan task
@@ -48,6 +53,8 @@ let k: TestKernel;
 let root: Req;
 let boss: Req;
 let rootId: string;
+let rootOrg: string;
+let bossOrg: string;
 
 const row = (name: string) =>
   db.selectFrom("extension_db_logins").selectAll().where("name", "=", name).executeTakeFirst();
@@ -103,12 +110,53 @@ async function enabledPlugin(name: string): Promise<string> {
     .select("desired_state")
     .where("name", "=", name)
     .executeTakeFirstOrThrow();
-  if (install.desired_state !== "enabled") {
-    const e = await root({ method: "POST", url: `${BASE}/${name}/enable` });
-    expect(e.statusCode, e.body).toBe(200);
-  }
+  if (install.desired_state !== "enabled") await post(`${BASE}/${name}/enable`, 200);
   expect((await row(name))?.desired).toBe("active");
   return itemId;
+}
+
+/**
+ * An enabled extension whose plugin was deleted through the plugin's own flow (off, delete the
+ * plugin, on again): installed, no live catalog item offers it.
+ */
+async function standalone(name: string): Promise<string> {
+  const itemId = await enabledPlugin(name);
+  await post(`${BASE}/${name}/disable`, 200);
+  const removed = await root({ method: "DELETE", url: `/api/v1/admin/catalog/items/${itemId}` });
+  expect(removed.statusCode, removed.body).toBeLessThan(300);
+  await post(`${BASE}/${name}/enable`, 200);
+  return itemId;
+}
+
+async function post(url: string, status: number, payload?: unknown) {
+  const res = await root({ method: "POST", url, ...(payload !== undefined && { payload }) });
+  expect(res.statusCode, res.body).toBe(status);
+  return res;
+}
+
+const deleteData = (name: string, confirm = name) =>
+  root({ method: "POST", url: `${BASE}/${name}/delete-data`, payload: { confirm } });
+
+const installOf = (name: string) =>
+  db
+    .selectFrom("extension_installs")
+    .select("desired_state")
+    .where("name", "=", name)
+    .executeTakeFirst();
+
+/** Runs a Platform operation the way the tool does after the person approved its card. */
+async function runOp(id: string, input: unknown): Promise<unknown> {
+  const op = k.app.get(PlatformOperations).get(id);
+  if (op === null) throw new Error(`no operation ${id}`);
+  const ctx: OperationContext = {
+    orgId: rootOrg,
+    actorAccountId: rootId,
+    agentId: randomUUID(),
+    conversationId: randomUUID(),
+    runId: randomUUID(),
+    signal: new AbortController().signal,
+  };
+  return inTestOperationScope(op, ctx, () => op.run(op.input.parse(input), ctx));
 }
 
 beforeAll(async () => {
@@ -146,7 +194,8 @@ beforeAll(async () => {
   root = await session(k, "root");
   boss = await session(k, "boss");
   // boss administers an org of their own, and is no super admin
-  await createOrg(boss, "Boss Org");
+  bossOrg = await createOrg(boss, "Boss Org");
+  rootOrg = await createOrg(root, "Root Org");
 });
 
 afterAll(async () => {
@@ -158,29 +207,50 @@ afterAll(async () => {
 
 describe("access", () => {
   it("only a super admin reaches the retry and delete-data routes; an org admin is refused", async () => {
-    await enabledPlugin("dla-access");
+    await standalone("dla-access");
     const before = await row("dla-access");
-    for (const [url, payload] of [
-      [`${BASE}/dla-access/db-login/retry`, undefined],
-      [`${BASE}/dla-access/delete-data`, { confirm: true }],
+    for (const [method, url, payload] of [
+      ["POST", `${BASE}/dla-access/db-login/retry`, undefined],
+      ["GET", `${BASE}/dla-access/delete-data`, undefined],
+      ["POST", `${BASE}/dla-access/delete-data`, { confirm: "dla-access" }],
     ] as const) {
-      const res = await boss({ method: "POST", url, ...(payload && { payload }) });
+      const res = await boss({ method, url, ...(payload && { payload }) });
       expect(res.statusCode, res.body).toBe(403);
     }
     // nothing moved
     expect((await row("dla-access"))?.generation).toBe(before?.generation);
-    expect(
-      await db
-        .selectFrom("extension_installs")
-        .select("name")
-        .where("name", "=", "dla-access")
-        .execute(),
-    ).toHaveLength(1);
+    expect((await installOf("dla-access"))?.desired_state).toBe("enabled");
   });
 
-  it("the delete-data route needs the explicit confirmation in its body", async () => {
-    const res = await root({ method: "POST", url: `${BASE}/dla-access/delete-data`, payload: {} });
-    expect(res.statusCode, res.body).toBe(400);
+  it("a super admin's personal token is refused on delete-data (a human session only); nothing changes", async () => {
+    const before = await row("dla-access");
+    const { token } = await k.app.get(ApiTokenService).createPersonal(rootId, { name: "purge" });
+    const res = await k.http.inject({
+      method: "POST",
+      url: `${BASE}/dla-access/delete-data`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { confirm: "dla-access" },
+    });
+    expect(res.statusCode, res.body).toBe(403);
+    expect(res.json().error.code).toBe("auth.session_required");
+    expect(await row("dla-access")).toEqual(before);
+    expect((await installOf("dla-access"))?.desired_state).toBe("enabled");
+    expect(await audits("dla-access", EXTENSION_DATA_PURGE_AUDIT)).toEqual([]);
+  });
+
+  it("the confirmation must carry the extension's name as typed", async () => {
+    const before = await row("dla-access");
+    const empty = await root({
+      method: "POST",
+      url: `${BASE}/dla-access/delete-data`,
+      payload: {},
+    });
+    expect(empty.statusCode, empty.body).toBe(400);
+    const wrong = await deleteData("dla-access", "dla-other");
+    expect(wrong.statusCode, wrong.body).toBe(400);
+    expect(wrong.json().error.code).toBe("validation_failed");
+    expect(await row("dla-access")).toEqual(before);
+    expect((await installOf("dla-access"))?.desired_state).toBe("enabled");
   });
 });
 
@@ -190,8 +260,7 @@ describe("retry", () => {
     const before = await row("dla-retry");
     if (!before) throw new Error("no login row");
     const jobsBefore = await owed("dla-retry");
-    const res = await root({ method: "POST", url: `${BASE}/dla-retry/db-login/retry` });
-    expect(res.statusCode, res.body).toBe(200);
+    const res = await post(`${BASE}/dla-retry/db-login/retry`, 200);
     expect(res.json()).toEqual({ generation: before.generation + 1 });
     expect((await row("dla-retry"))?.generation).toBe(before.generation + 1);
     expect(await owed("dla-retry")).toEqual([
@@ -207,40 +276,113 @@ describe("retry", () => {
     });
   });
 
+  it("through the Platform tool: the audit says it was the agent", async () => {
+    const before = await row("dla-retry");
+    if (!before) throw new Error("no login row");
+    expect(await runOp("extensions.retry-db-login", { name: "dla-retry" })).toMatchObject({
+      generation: before.generation + 1,
+    });
+    const audit = await audits("dla-retry", "extension.db_login.retry_requested");
+    expect(audit.at(-1)?.detail).toMatchObject({
+      via: "agent",
+      operation: "extensions.retry-db-login",
+      generation: before.generation + 1,
+    });
+  });
+
   it("an extension without a login row: 404, nothing owed", async () => {
-    const res = await root({ method: "POST", url: `${BASE}/dla-none/db-login/retry` });
-    expect(res.statusCode, res.body).toBe(404);
+    const res = await post(`${BASE}/dla-none/db-login/retry`, 404);
     expect(res.json().error.code).toBe("extension.db_login_not_found");
     expect(await owed("dla-none")).toEqual([]);
   });
 });
 
 describe("uninstall and delete data", () => {
-  it("turns it off, deletes its catalog plugin, uninstalls it and writes the confirmation bound to the generation", async () => {
-    const name = "dla-purge";
+  it("refuses while a catalog plugin of any owner still ships it, listing each; never deletes one", async () => {
+    const name = "dla-blocked";
     const itemId = await enabledPlugin(name);
-    const res = await root({
-      method: "POST",
-      url: `${BASE}/${name}/delete-data`,
-      payload: { confirm: true },
-    });
-    expect(res.statusCode, res.body).toBe(202);
-    const { generation } = res.json() as { generation: number };
-    // the steps, each through its own service and audited there
-    expect(
-      await db.selectFrom("extension_installs").select("name").where("name", "=", name).execute(),
-    ).toEqual([]);
+    const before = await row(name);
+    const platformEntry = {
+      reason: "catalog",
+      itemId,
+      name,
+      displayName: null,
+      owner: { kind: "platform" },
+      builtin: false,
+    };
+    const pre = await root({ method: "GET", url: `${BASE}/${name}/delete-data` });
+    expect(pre.statusCode, pre.body).toBe(200);
+    expect(pre.json()).toEqual({ blockers: [platformEntry], installed: true, enabled: true });
+    const refused = await deleteData(name);
+    expect(refused.statusCode, refused.body).toBe(409);
+    expect(refused.json().error.code).toBe("extension.purge_blocked");
+    expect(refused.json().error.details).toEqual([platformEntry]);
+    // another org's item names its owner
+    await db
+      .updateTable("catalog_items")
+      .set({ owner_org_id: bossOrg })
+      .where("id", "=", itemId)
+      .execute();
+    try {
+      const theirs = await deleteData(name);
+      expect(theirs.statusCode, theirs.body).toBe(409);
+      expect(theirs.json().error.details).toEqual([
+        { ...platformEntry, owner: { kind: "org", orgId: bossOrg, name: "Boss Org" } },
+      ]);
+    } finally {
+      await db
+        .updateTable("catalog_items")
+        .set({ owner_org_id: null })
+        .where("id", "=", itemId)
+        .execute();
+    }
+    // a built-in plugin says so
+    await db.updateTable("catalog_items").set({ builtin: true }).where("id", "=", itemId).execute();
+    const builtin = await deleteData(name);
+    expect(builtin.json().error.details).toEqual([{ ...platformEntry, builtin: true }]);
+    await db
+      .updateTable("catalog_items")
+      .set({ builtin: false })
+      .where("id", "=", itemId)
+      .execute();
+    // nothing changed: still on, the plugin live, the login active at its generation
+    expect((await installOf(name))?.desired_state).toBe("enabled");
     const item = await db
       .selectFrom("catalog_items")
       .select("deleted_at")
       .where("id", "=", itemId)
       .executeTakeFirstOrThrow();
-    expect(item.deleted_at).not.toBeNull();
-    expect(await audits(name, "extension.disabled")).toHaveLength(1);
+    expect(item.deleted_at).toBeNull();
+    expect(await row(name)).toMatchObject({ desired: "active", generation: before?.generation });
+    expect(await audits(name, "extension.disabled")).toEqual([]);
+  });
+
+  it("once the plugin is gone: turns it off, uninstalls it and writes the confirmation bound to the generation", async () => {
+    const name = "dla-blocked";
+    // the person deletes the plugin through its own flow, then turns the extension back on
+    const itemId = (
+      await db
+        .selectFrom("catalog_items")
+        .select("id")
+        .where("name", "=", name)
+        .where("deleted_at", "is", null)
+        .executeTakeFirstOrThrow()
+    ).id;
+    await post(`${BASE}/${name}/disable`, 200);
+    const removed = await root({ method: "DELETE", url: `/api/v1/admin/catalog/items/${itemId}` });
+    expect(removed.statusCode, removed.body).toBeLessThan(300);
+    await post(`${BASE}/${name}/enable`, 200);
+    const pre = await root({ method: "GET", url: `${BASE}/${name}/delete-data` });
+    expect(pre.json()).toEqual({ blockers: [], installed: true, enabled: true });
+    const disabledBefore = (await audits(name, "extension.disabled")).length;
+    const res = await deleteData(name);
+    expect(res.statusCode, res.body).toBe(202);
+    const { generation } = res.json() as { generation: number };
+    expect(await installOf(name)).toBeUndefined();
+    expect(await audits(name, "extension.disabled")).toHaveLength(disabledBefore + 1);
     expect(await audits(name, "extension.uninstalled")).toHaveLength(1);
     // the login is desired purged at the returned generation, its reconcile owed with that id
-    const login = await row(name);
-    expect(login).toMatchObject({ desired: "purged", state: "pending", generation });
+    expect(await row(name)).toMatchObject({ desired: "purged", state: "pending", generation });
     expect(await owed(name)).toContain(extensionDbReconcileJobId(name, generation));
     // the durable confirmation: bound to that generation, naming the super admin's audit event
     const confirmation = await db
@@ -257,10 +399,8 @@ describe("uninstall and delete data", () => {
     expect(confirmed).toHaveLength(1);
     expect(confirmed[0]?.id).toBe(confirmation.audit_id);
     expect(confirmed[0]?.actor_account_id).toBe(rootId);
-    // the list keeps showing it, with the deletion in progress
-    const list = await root({ method: "GET", url: BASE });
-    expect(list.statusCode, list.body).toBe(200);
-    const body = list.json() as {
+    // the list keeps showing it, with the deletion in progress; so does the Platform read
+    const body = (await root({ method: "GET", url: BASE })).json() as {
       extensions: { name: string }[];
       dataKept: { name: string; dbLogin: { desired: string; generation: number } }[];
     };
@@ -269,28 +409,29 @@ describe("uninstall and delete data", () => {
       desired: "purged",
       generation,
     });
+    expect(await runOp("extensions.platform-get", { name })).toMatchObject({
+      name,
+      installed: false,
+      dbLogin: { desired: "purged", generation },
+    });
   });
 
-  it("a failure at the confirmation keeps it installed and off, and the same action resumes", async () => {
+  it("a failure after the disable says what happened; it stays installed and off, and the same action resumes", async () => {
     const name = "dla-resume";
-    const itemId = await enabledPlugin(name);
+    await standalone(name);
     const spy = vi
       .spyOn(k.app.get(ExtensionDbLogins), "requestPurge")
       .mockRejectedValueOnce(new Error("lost the connection"));
-    const failed = await root({
-      method: "POST",
-      url: `${BASE}/${name}/delete-data`,
-      payload: { confirm: true },
-    });
+    const failed = await deleteData(name);
     spy.mockRestore();
-    expect(failed.statusCode).toBe(500);
+    expect(failed.statusCode, failed.body).toBe(409);
+    expect(failed.json().error).toMatchObject({
+      code: "extension.purge_incomplete",
+      details: [{ done: ["disabled"], cause: "internal" }],
+    });
+    expect(failed.json().error.message).toContain("again to resume");
     // the uninstall rolled back with the confirmation: still installed (off), its page stays
-    const install = await db
-      .selectFrom("extension_installs")
-      .select("desired_state")
-      .where("name", "=", name)
-      .executeTakeFirstOrThrow();
-    expect(install.desired_state).toBe("disabled");
+    expect((await installOf(name))?.desired_state).toBe("disabled");
     expect(await audits(name, "extension.uninstalled")).toEqual([]);
     expect(
       await db
@@ -299,38 +440,36 @@ describe("uninstall and delete data", () => {
         .where("name", "=", name)
         .execute(),
     ).toEqual([]);
-    // the committed earlier step stands (the plugin is gone); the retry finishes the rest
-    const item = await db
-      .selectFrom("catalog_items")
-      .select("deleted_at")
-      .where("id", "=", itemId)
-      .executeTakeFirstOrThrow();
-    expect(item.deleted_at).not.toBeNull();
-    const res = await root({
-      method: "POST",
-      url: `${BASE}/${name}/delete-data`,
-      payload: { confirm: true },
-    });
+    const res = await deleteData(name);
     expect(res.statusCode, res.body).toBe(202);
     expect((await row(name))?.desired).toBe("purged");
   });
 
-  it("deletes the data of an extension already uninstalled, and the plugin still shipping it", async () => {
+  it("an extension already uninstalled: the kept data is listed and deleted once its plugin is gone", async () => {
     const name = "dla-kept";
     const itemId = await enabledPlugin(name);
-    expect((await root({ method: "POST", url: `${BASE}/${name}/disable` })).statusCode).toBe(200);
+    await post(`${BASE}/${name}/disable`, 200);
     // uninstalled on its Extension tab: the plugin stays in the catalog
     expect((await root({ method: "DELETE", url: `${BASE}/${name}` })).statusCode).toBe(204);
     expect((await row(name))?.desired).toBe("disabled");
     const kept = (await root({ method: "GET", url: BASE })).json() as {
-      dataKept: { name: string; pluginItemIds: string[] }[];
+      dataKept: { name: string }[];
     };
-    expect(kept.dataKept.find((e) => e.name === name)?.pluginItemIds).toEqual([itemId]);
-    const res = await root({
-      method: "POST",
-      url: `${BASE}/${name}/delete-data`,
-      payload: { confirm: true },
+    expect(kept.dataKept.map((e) => e.name)).toContain(name);
+    expect(await runOp("extensions.platform-get", { name })).toMatchObject({
+      installed: false,
+      dbLogin: { desired: "disabled" },
     });
+    const pre = (await runOp("extensions.delete-data", { name })) as {
+      blockers: { itemId?: string }[];
+      installed: boolean;
+    };
+    expect(pre.installed).toBe(false);
+    expect(pre.blockers.map((b) => b.itemId)).toEqual([itemId]);
+    expect((await deleteData(name)).statusCode).toBe(409);
+    const removed = await root({ method: "DELETE", url: `/api/v1/admin/catalog/items/${itemId}` });
+    expect(removed.statusCode, removed.body).toBeLessThan(300);
+    const res = await deleteData(name);
     expect(res.statusCode, res.body).toBe(202);
     const { generation } = res.json() as { generation: number };
     expect(await row(name)).toMatchObject({ desired: "purged", generation });
@@ -343,22 +482,12 @@ describe("uninstall and delete data", () => {
           .executeTakeFirstOrThrow()
       ).generation,
     ).toBe(generation);
-    const item = await db
-      .selectFrom("catalog_items")
-      .select("deleted_at")
-      .where("id", "=", itemId)
-      .executeTakeFirstOrThrow();
-    expect(item.deleted_at).not.toBeNull();
   });
 
   it("refuses a config-declared extension before anything changes", async () => {
     // model-fake is declared in the startup config
     const before = await row("model-fake");
-    const res = await root({
-      method: "POST",
-      url: `${BASE}/model-fake/delete-data`,
-      payload: { confirm: true },
-    });
+    const res = await deleteData("model-fake");
     expect(res.statusCode, res.body).toBe(409);
     expect(res.json().error.code).toBe("extension.purge_blocked");
     expect(res.json().error.details).toEqual([{ reason: "declared" }]);
@@ -366,32 +495,8 @@ describe("uninstall and delete data", () => {
     expect(await audits("model-fake", EXTENSION_DATA_PURGE_AUDIT)).toEqual([]);
   });
 
-  it("refuses a plugin shipped by a built-in catalog item before anything changes", async () => {
-    const name = "dla-builtin";
-    const itemId = await enabledPlugin(name);
-    await db.updateTable("catalog_items").set({ builtin: true }).where("id", "=", itemId).execute();
-    const res = await root({
-      method: "POST",
-      url: `${BASE}/${name}/delete-data`,
-      payload: { confirm: true },
-    });
-    expect(res.statusCode, res.body).toBe(409);
-    expect(res.json().error.details).toEqual([{ reason: "builtin", itemId }]);
-    const install = await db
-      .selectFrom("extension_installs")
-      .select("desired_state")
-      .where("name", "=", name)
-      .executeTakeFirstOrThrow();
-    expect(install.desired_state).toBe("enabled");
-    expect((await row(name))?.desired).toBe("active");
-  });
-
   it("an unknown extension: 404", async () => {
-    const res = await root({
-      method: "POST",
-      url: `${BASE}/dla-unknown/delete-data`,
-      payload: { confirm: true },
-    });
+    const res = await deleteData("dla-unknown");
     expect(res.statusCode, res.body).toBe(404);
     expect(res.json().error.code).toBe("extension.not_found");
     expect(await row("dla-unknown")).toBeUndefined();

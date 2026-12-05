@@ -10,22 +10,26 @@ import {
   initialOf,
   Stack,
   Text,
+  TextLink,
   useToast,
 } from "@capybara-hq/design";
-import { useTranslations } from "next-intl";
+import { useQuery } from "@tanstack/react-query";
+import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
-import { useRouter } from "../../i18n/navigation";
+import { usePathname, useRouter, useSearchParams } from "../../i18n/navigation";
 import {
   type AdminExtension,
   type DataKeptExtension,
+  type DeleteDataBlocker,
   deleteExtensionData,
   type ExtensionDbLogin,
   retryExtensionDbLogin,
 } from "../../lib/admin-extensions";
 import { ApiClientError } from "../../lib/api";
 import { useClientPaging } from "../../lib/client-paging";
+import { extensionLabel, labelLocale } from "../../lib/extension-label";
 import { adminDeploymentExtensionHref } from "../../lib/plugin-surface";
-import { extensionChangeKeys } from "../../lib/query/admin";
+import { adminDeleteDataPreflightQuery, extensionChangeKeys } from "../../lib/query/admin";
 import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
 import { useErrorMessage } from "../../lib/use-error-message";
@@ -121,32 +125,73 @@ export function DbLoginNotice({ name, login }: { name: string; login: ExtensionD
   );
 }
 
-/** The words of a `extension.purge_blocked` refusal, by reason; else the error's own message. */
-function useDeleteError(): (e: unknown) => string {
-  const t = useTranslations("admin.extensions.dbLogin.deleteData.blocked");
-  const errorMessage = useErrorMessage();
-  return (e) => {
-    if (e instanceof ApiClientError && e.code === "extension.purge_blocked") {
-      const reasons = e.rawDetails
-        .map((d) => (d as { reason?: unknown }).reason)
-        .filter((r): r is string => typeof r === "string" && t.has(r));
-      if (reasons.length > 0) return [...new Set(reasons)].map((r) => t(r)).join(" ");
-    }
-    return errorMessage(e);
+/** The search without `?deleteData=1` (the dialog it opened was closed). */
+function useClearDeleteDataParam(): () => void {
+  const router = useRouter();
+  const pathname = usePathname();
+  const params = useSearchParams();
+  return () => {
+    if (params.get(DELETE_DATA_PARAM) === null) return;
+    const rest = new URLSearchParams(params.toString());
+    rest.delete(DELETE_DATA_PARAM);
+    const q = rest.toString();
+    router.replace(q === "" ? pathname : `${pathname}?${q}`);
   };
+}
+
+/** What blocks the deletion, each with where to resolve it (a plugin's own page and delete). */
+function Blockers({ blockers }: { blockers: DeleteDataBlocker[] }) {
+  const t = useTranslations("admin.extensions.dbLogin.deleteData");
+  const lang = labelLocale(useLocale());
+  return (
+    <Stack gap={8}>
+      <Text tone="warn">{t("blockedTitle")}</Text>
+      {blockers.map((b) =>
+        b.reason === "catalog" ? (
+          <Stack key={b.itemId} gap={4}>
+            <Text>
+              {t("blocked.plugin", {
+                plugin: extensionLabel(b, lang),
+                owner:
+                  b.owner.kind === "platform"
+                    ? t("owner.platform")
+                    : (b.owner.name ?? b.owner.orgId),
+              })}
+            </Text>
+            {b.builtin ? (
+              <Text variant="small" tone="muted">
+                {t("blocked.builtin")}
+              </Text>
+            ) : (
+              <Text>
+                <TextLink href={`/admin/plugins/${encodeURIComponent(b.itemId)}`}>
+                  {t("blocked.openPlugin")}
+                </TextLink>
+              </Text>
+            )}
+          </Stack>
+        ) : (
+          <Text key={b.reason}>{t(`blocked.${b.reason}`)}</Text>
+        ),
+      )}
+    </Stack>
+  );
 }
 
 /**
  * The destructive confirmation of "uninstall and delete data" (or "delete data" of an extension
- * already uninstalled), typed by the extension's name. On success the extension's page shows the
- * deletion's progress (the kept-data view).
+ * already uninstalled), typed by the extension's name. It reads what blocks the deletion when it
+ * opens: a catalog plugin of any owner that still ships the extension is listed with a link to
+ * its own page, where its delete has its own confirmation (this action never deletes a plugin),
+ * and the confirm stays off until none is left. A disable first says what disabling does. On
+ * success the extension's page shows the deletion's progress (the kept-data view).
  */
 export function DeleteDataConfirm({
   name,
   open,
   onOpenChange,
   installed,
-  withPlugins,
+  drainSeconds,
   orgId,
 }: {
   name: string;
@@ -154,15 +199,19 @@ export function DeleteDataConfirm({
   onOpenChange(open: boolean): void;
   /** Still installed: the action also turns it off and uninstalls it. */
   installed: boolean;
-  /** Catalog plugins ship it: they are deleted from the platform too. */
-  withPlugins: boolean;
+  /** How long in-flight tool calls drain when it is turned off (the disable's limit). */
+  drainSeconds: number | null;
   /** The super admin's current org (what an extension change invalidates there). */
   orgId: string | null;
 }) {
   const t = useTranslations("admin.extensions.dbLogin.deleteData");
   const toast = useToast();
   const router = useRouter();
-  const deleteError = useDeleteError();
+  const errorMessage = useErrorMessage();
+  const clearParam = useClearDeleteDataParam();
+  const pq = adminDeleteDataPreflightQuery(name);
+  const preflight = useQuery({ ...pq, enabled: open, retry: false });
+  const pre = preflight.data;
   const purge = useAppMutation({
     fn: () => deleteExtensionData(name),
     invalidates: () => [
@@ -174,21 +223,39 @@ export function DeleteDataConfirm({
   return (
     <DangerConfirm
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(next) => {
+        if (!next) clearParam();
+        onOpenChange(next);
+      }}
       title={t(installed ? "title" : "titleKept", { name })}
       description={
         <Stack gap={8}>
           <Text>{t(installed ? "hint" : "hintKept")}</Text>
-          {withPlugins && <Text>{t("hintPlugins")}</Text>}
+          {pre?.enabled === true && (
+            <Text tone="warn">{t("disableHint", { seconds: drainSeconds ?? 0 })}</Text>
+          )}
+          {preflight.isPending && open && (
+            <Text variant="small" tone="muted">
+              {t("checking")}
+            </Text>
+          )}
+          {preflight.isError && <FormError message={errorMessage(preflight.error)} />}
+          {pre !== undefined && pre.blockers.length > 0 && <Blockers blockers={pre.blockers} />}
           <Text tone="warn">{t("irreversible")}</Text>
         </Stack>
       }
       confirmName={name}
       confirmLabel={t(installed ? "confirm" : "confirmKept")}
+      confirmDisabled={pre === undefined || pre.blockers.length > 0}
       onConfirm={async () => {
-        await purge.mutateAsync(undefined).catch((e: unknown) => {
-          throw new Error(deleteError(e));
-        });
+        try {
+          await purge.mutateAsync(undefined);
+        } catch (e) {
+          // a plugin came back meanwhile: the list shows it again
+          if (e instanceof ApiClientError && e.code === "extension.purge_blocked")
+            void preflight.refetch();
+          throw new Error(errorMessage(e));
+        }
         toast.success(t("done", { name }));
         onOpenChange(false);
         router.push(adminDeploymentExtensionHref(name));
@@ -246,7 +313,7 @@ export function KeptDataStatus({
         open={confirm}
         onOpenChange={setConfirm}
         installed={false}
-        withPlugins={(kept.pluginItemIds ?? []).length > 0}
+        drainSeconds={null}
         orgId={orgId}
       />
     </Stack>

@@ -98,6 +98,17 @@ function routes(
       names.flatMap((n) => [
         [`GET /api/v1/admin/extensions/${n}/guides`, () => json(200, { guides: [] })],
         [
+          `GET /api/v1/admin/extensions/${n}/delete-data`,
+          () => {
+            const installed = extensions.find((e) => e.name === n);
+            return json(200, {
+              blockers: [],
+              installed: installed !== undefined,
+              enabled: (installed?.desired as { state?: string } | null)?.state === "enabled",
+            });
+          },
+        ],
+        [
           `GET /api/v1/admin/extensions/${n}/config`,
           () =>
             extensions.some((e) => e.name === n)
@@ -235,19 +246,16 @@ describe("the extension page: uninstall and delete data", () => {
     "typed by the name, it confirms once and opens the extension's page for the progress (%s)",
     async (locale) => {
       const d = msgs[locale].admin.extensions.dbLogin.deleteData;
-      const calls = routes(
-        [plugin({ sourceItemIds: ["11111111-1111-4111-8111-111111111111"] })],
-        [],
-        {
-          "POST /api/v1/admin/extensions/demo/delete-data": () => json(202, { generation: 5 }),
-        },
-      );
+      const calls = routes([plugin()], [], {
+        "POST /api/v1/admin/extensions/demo/delete-data": () => json(202, { generation: 5 }),
+      });
       await renderRouteWithCache(pageOf("demo"), lastStubRoutes(), { locale });
       const user = userEvent.setup();
       await user.click(await screen.findByRole("button", { name: d.action }));
       const dialog = await screen.findByRole("dialog");
       expect(within(dialog).getByText(fill(d.title, { name: "demo" }))).toBeTruthy();
-      expect(within(dialog).getByText(d.hintPlugins)).toBeTruthy();
+      // it is on: the dialog says what turning it off does, as the plain disable does
+      expect(await within(dialog).findByText(fill(d.disableHint, { seconds: 30 }))).toBeTruthy();
       expect(within(dialog).getByText(d.irreversible)).toBeTruthy();
       const confirm = within(dialog).getByRole("button", { name: d.confirm });
       expect(confirm).toHaveProperty("disabled", true);
@@ -258,19 +266,70 @@ describe("the extension page: uninstall and delete data", () => {
       );
       const posts = calls.filter((c) => c.method === "POST" && c.url.endsWith("/demo/delete-data"));
       expect(posts).toHaveLength(1);
-      expect(bodyOf(posts[0])).toEqual({ confirm: true });
+      expect(bodyOf(posts[0])).toEqual({ confirm: "demo" });
     },
   );
 
-  it("a refusal stays in the dialog with its reasons in words", async () => {
+  it.each(LOCALES)(
+    "a catalog plugin of any owner still ships it: listed with a link to its own page, the confirm stays off (%s)",
+    async (locale) => {
+      const d = msgs[locale].admin.extensions.dbLogin.deleteData;
+      const entry = (itemId: string, owner: View, builtin = false) => ({
+        reason: "catalog",
+        itemId,
+        name: "demo",
+        displayName: null,
+        owner,
+        builtin,
+      });
+      const calls = routes([plugin()], [], {
+        "GET /api/v1/admin/extensions/demo/delete-data": () =>
+          json(200, {
+            blockers: [
+              entry("i-platform", { kind: "platform" }),
+              entry("i-theirs", { kind: "org", orgId: "o2", name: "Globex" }),
+              entry("i-builtin", { kind: "platform" }, true),
+            ],
+            installed: true,
+            enabled: true,
+          }),
+      });
+      await renderRouteWithCache(pageOf("demo"), lastStubRoutes(), { locale });
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: d.action }));
+      const dialog = await screen.findByRole("dialog");
+      expect(await within(dialog).findByText(d.blockedTitle)).toBeTruthy();
+      expect(
+        within(dialog).getAllByText(
+          fill(d.blocked.plugin, { plugin: "demo", owner: d.owner.platform }),
+        ),
+      ).toHaveLength(2);
+      expect(
+        within(dialog).getByText(fill(d.blocked.plugin, { plugin: "demo", owner: "Globex" })),
+      ).toBeTruthy();
+      expect(within(dialog).getByText(d.blocked.builtin)).toBeTruthy();
+      const links = within(dialog)
+        .getAllByRole("link", { name: d.blocked.openPlugin })
+        .map((a) => a.getAttribute("href"));
+      expect(links).toEqual(["/admin/plugins/i-platform", "/admin/plugins/i-theirs"]);
+      await user.type(within(dialog).getByRole("textbox"), "demo");
+      expect(within(dialog).getByRole("button", { name: d.confirm })).toHaveProperty(
+        "disabled",
+        true,
+      );
+      expect(calls.some((c) => c.method === "POST")).toBe(false);
+    },
+  );
+
+  it("a refusal stays in the dialog in words", async () => {
     const d = en.admin.extensions.dbLogin.deleteData;
     routes([plugin()], [], {
       "POST /api/v1/admin/extensions/demo/delete-data": () =>
         json(409, {
           error: {
-            code: "extension.purge_blocked",
-            message: "blocked",
-            details: [{ reason: "catalog" }],
+            code: "extension.purge_incomplete",
+            message: "half",
+            details: [{ done: ["disabled"], cause: "internal" }],
           },
         }),
     });
@@ -280,7 +339,7 @@ describe("the extension page: uninstall and delete data", () => {
     const dialog = await screen.findByRole("dialog");
     await user.type(within(dialog).getByRole("textbox"), "demo");
     await user.click(within(dialog).getByRole("button", { name: d.confirm }));
-    expect(await within(dialog).findByText(d.blocked.catalog)).toBeTruthy();
+    expect(await within(dialog).findByText(en.errors.extension.purge_incomplete)).toBeTruthy();
     expect(router.push).not.toHaveBeenCalled();
   });
 
@@ -293,6 +352,9 @@ describe("the extension page: uninstall and delete data", () => {
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText(fill(d.title, { name: "demo" }))).toBeTruthy();
     expect(calls.some((c) => c.method === "POST")).toBe(false);
+    // closing it takes the parameter out of the address
+    await userEvent.setup().click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(router.replace).toHaveBeenCalledWith("/admin/plugins/extensions/demo");
   });
 
   it.each([
@@ -320,7 +382,7 @@ describe("an uninstalled extension whose data is kept", () => {
     async (locale) => {
       const k = msgs[locale].admin.extensions.dbLogin.kept;
       const d = msgs[locale].admin.extensions.dbLogin.deleteData;
-      const calls = routes([], [{ ...kept(), pluginItemIds: ["i1"] }], {
+      const calls = routes([], [kept()], {
         "POST /api/v1/admin/extensions/gone/delete-data": () => json(202, { generation: 7 }),
       });
       await renderRouteWithCache(pageOf("gone"), lastStubRoutes(), { locale });
@@ -330,8 +392,7 @@ describe("an uninstalled extension whose data is kept", () => {
       await user.click(screen.getByRole("button", { name: k.action }));
       const dialog = await screen.findByRole("dialog");
       expect(within(dialog).getByText(fill(d.titleKept, { name: "gone" }))).toBeTruthy();
-      // a plugin still ships it: the confirmation says it goes too
-      expect(within(dialog).getByText(d.hintPlugins)).toBeTruthy();
+      expect(within(dialog).queryByText(fill(d.disableHint, { seconds: 30 }))).toBeNull();
       await user.type(within(dialog).getByRole("textbox"), "gone");
       await user.click(within(dialog).getByRole("button", { name: d.confirmKept }));
       await vi.waitFor(() =>
