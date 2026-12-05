@@ -81,7 +81,7 @@ export const BROKERED_ENDPOINT_PINS: readonly BrokeredEndpointPin[] = [
     alias: "object-store",
     methods: ["GET", "HEAD", "PUT", "POST", "DELETE"],
     target: s3Target,
-    ctxNetFrom: undefined,
+    ctxNetFrom: "0.1.0-rc.15",
   },
 ];
 

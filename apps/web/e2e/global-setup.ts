@@ -647,8 +647,20 @@ export default async function globalSetup(): Promise<Cleanup> {
       // The platform's default device provider: a person's default device (and a new device that
       // names no provider) is made on device-fake once an org switches it on (signIn does)
       devices: { defaultProvider: "device-fake" },
-      // Extensions' ctx.net.fetch may reach the fake servers on loopback http
-      net: { allowInsecureLoopback: true },
+      // Extensions' ctx.net.fetch may reach the fake servers on loopback http. object-store-s3
+      // reaches its endpoint through ctx.net (from 0.1.0-rc.15): the loopback S3 container needs
+      // the object-store alias, as the compose files ship it (the bootstrap preflight refuses
+      // without it)
+      net: {
+        allowInsecureLoopback: true,
+        privateEndpoints: {
+          "object-store": {
+            origin: new URL(s3.endpoint).origin,
+            plugins: ["object-store-s3"],
+            allowLoopback: true,
+          },
+        },
+      },
       // The official marketplace points at the fake one; extension packages and plugins download
       // from the fake npm registry (all local http)
       packages: { npmRegistry: catalogFixtures.registryUrl },
