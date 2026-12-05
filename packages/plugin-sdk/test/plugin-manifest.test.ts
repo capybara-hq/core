@@ -161,6 +161,8 @@ describe("parsePluginManifest", () => {
     expect(errorsOf(withNet({ privateEndpoints: [{ alias: "s3" }] }))).not.toEqual([]);
     expect(errorsOf(withNet({ privateEndpoints: [] }))).not.toEqual([]);
     expect(errorsOf(withNet({ other: true }))).not.toEqual([]);
+    expect(errorsOf(withNet({}))).not.toEqual([]);
+    expect(errorsOf(withNet({ privateEndpoints: [{ alias: "a--b", purpose }] }))).not.toEqual([]);
   });
 
   it("accepts $schema", () => {

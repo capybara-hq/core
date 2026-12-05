@@ -137,6 +137,8 @@ export interface StaticExtensionManifest {
     conversations?: { subjects: true };
     people?: { read: true };
     fullAccess?: { rawEgress?: { purpose: { zh: string; en: string } } };
+    /** The private endpoint aliases it may be granted (SDK `net.privateEndpoints`). */
+    net?: { privateEndpoints: { alias: string; purpose: { zh: string; en: string } }[] };
   };
   /** The config fields the extension declares (SDK `StaticConfigField`). */
   config?: { deployment: StaticConfigField[] };
@@ -1858,6 +1860,11 @@ export function declaredPermissions(
     },
     { category: "models", items: (p.models ?? []).map((x) => x.purpose) },
     { category: "network", items: p.network ?? [] },
+    {
+      category: "privateEndpoints",
+      items: (p.net?.privateEndpoints ?? []).map((e) => e.alias),
+      sensitive: true,
+    },
     { category: "ui", items: [...(p.ui?.views ?? []), ...(p.ui?.embeds ?? [])] },
     { category: "components", items: p.ui?.components ?? [], sensitive: true },
     {

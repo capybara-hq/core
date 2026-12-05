@@ -109,6 +109,13 @@ beforeAll(async () => {
       roles: ["api", "worker"],
       extensionHost: { dir: pluginsDir },
       packages: { maxBytes: MAX_BYTES },
+      // pr-alias declares object-store; the operator also lists it under minio
+      net: {
+        privateEndpoints: {
+          "object-store": { origin: "http://store.internal:9000", plugins: ["pr-alias"] },
+          minio: { origin: "http://minio.internal:9000", plugins: ["pr-alias"] },
+        },
+      } as never,
     },
   );
   k = await startKernel(config, { env: {} });
@@ -175,6 +182,57 @@ describe("access", () => {
   });
 });
 
+describe("private endpoints beside the review", () => {
+  it("shows the declared alias's origin and flags an alias the plugin does not declare", async () => {
+    const bytes = await pluginTgz({
+      manifest: { name: "pr-alias", version: "1.0.0" },
+      packageName: "@acme/plugin-pr-alias",
+      extension: {
+        entry: "export default {}",
+        manifest: {
+          permissions: {
+            net: {
+              privateEndpoints: [
+                { alias: "object-store", purpose: { zh: "访问内部存储", en: "Reach the store" } },
+              ],
+            },
+          },
+        } as never,
+      },
+    });
+    const ingested = await asPlatform("store the package", () =>
+      k.app.get(ExtensionInstalls).ingest(null, bytes, { source: "file", ref: "pr-alias-1.0.0" }),
+    );
+    await asPlatform("install it", () =>
+      k.app.get(ExtensionAdminOps).install("pr-alias", ingested.sha256, null),
+    );
+    const view = await getReview("pr-alias");
+    expect(view.privateEndpoints).toEqual({
+      declared: [{ alias: "object-store", origin: "http://store.internal:9000" }],
+      undeclared: [{ alias: "minio", origin: "http://minio.internal:9000" }],
+    });
+    // the declared alias is a reviewed row; its origin is not (deployment config)
+    expect(
+      view.review.display.rows.find(
+        (r: { key: string }) => r.key === "permissions.net.privateendpoints:object-store",
+      ),
+    ).toMatchObject({ risk: "sensitive", en: "Reach the store" });
+    // the health scan reads enabled installs (as the replicas run them)
+    await db
+      .updateTable("extension_installs")
+      .set({ desired_state: "enabled" })
+      .where("name", "=", "pr-alias")
+      .execute();
+    const health = await admin({ method: "GET", url: "/api/v1/admin/overview/health" });
+    expect(health.statusCode, health.body).toBe(200);
+    expect(
+      (health.json().privateEndpointGaps as { plugin: string; kind: string; alias: string }[])
+        .filter((g) => g.plugin === "pr-alias")
+        .map(({ kind, alias }) => ({ kind, alias })),
+    ).toEqual([{ kind: "undeclared", alias: "minio" }]);
+  });
+});
+
 describe("review and approve", () => {
   it("reviews the installed revision and hands the Platform tool off to the confirm page", async () => {
     const { sha512: digest } = await installed("pr-review");
@@ -187,7 +245,7 @@ describe("review and approve", () => {
       // the live isolation state beside the review (not bound by its hash)
       isolation: "not_configured",
       // no private endpoint alias declared, so none to show
-      privateEndpoints: [],
+      privateEndpoints: { declared: [], undeclared: [] },
     });
     expect(view.review.hash).toMatch(/^review:v1:[0-9a-f]{64}$/);
     const op = k.app.get(PlatformOperations).get("extensions.permission-review");

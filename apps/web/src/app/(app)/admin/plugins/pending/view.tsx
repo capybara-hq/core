@@ -392,7 +392,9 @@ function ConfirmPermissionsDialog({
                               ? "device_access"
                               : g.category === "fullAccess"
                                 ? "raw_egress"
-                                : "ui_component"
+                                : g.category === "privateEndpoints"
+                                  ? "private_endpoint"
+                                  : "ui_component"
                         }`,
                       )}
                     </Text>

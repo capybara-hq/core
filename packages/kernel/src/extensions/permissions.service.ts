@@ -13,7 +13,7 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { readDeploymentPrivateEndpointGaps } from "../net/private-endpoint-preflight.js";
-import { declaredPrivateEndpointOrigins } from "../net/private-endpoints.js";
+import { privateEndpointReview } from "../net/private-endpoints.js";
 import { ExtensionAdmin, type LegacyApprovalSubject } from "./admin-view.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { ExtensionInstalls } from "./installs.js";
@@ -25,7 +25,7 @@ import {
   readExtensionPackage,
   reviewPackageClient,
 } from "./package.js";
-import type { PermissionSet } from "./permission-set.js";
+import { type PermissionSet, permissionKeys } from "./permission-set.js";
 import type {
   IsolationStatus,
   PermissionApproveResult,
@@ -228,9 +228,9 @@ export class ExtensionPermissions {
       confirmUrl: permissionConfirmUrl(name),
       ...(client !== undefined && { clientFiles: client.files }),
       isolation: await this.isolation.deployment(),
-      privateEndpoints: declaredPrivateEndpointOrigins(
+      privateEndpoints: privateEndpointReview(
         name,
-        review.display.rows.map((row) => row.key),
+        permissionKeys(installed.set),
         this.config.get().net.privateEndpoints ?? {},
       ),
     };

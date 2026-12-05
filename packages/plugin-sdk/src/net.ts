@@ -9,12 +9,14 @@
  */
 
 /**
- * A `net.privateEndpoints` alias: lower-case letters, digits and hyphens, starting with a letter
- * (`object-store`, `llm-gateway`). The same rule names the alias in the kernel config
- * (`net.privateEndpoints.<alias>`, env `CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__…` for
- * `object-store`) and in a plugin's `permissions.net.privateEndpoints` declaration.
+ * A `net.privateEndpoints` alias: at most 63 characters, lower-case letters and digits in words
+ * joined by single hyphens, starting with a letter (`object-store`, `llm-gateway`). The same rule
+ * names the alias in the kernel config (`net.privateEndpoints.<alias>`) and in a plugin's
+ * `permissions.net.privateEndpoints` declaration; every such alias has an environment form
+ * (`CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__…` for `object-store`), which a trailing or
+ * doubled hyphen would not.
  */
-export const PRIVATE_ENDPOINT_ALIAS_RE = /^[a-z][a-z0-9-]{0,62}$/;
+export const PRIVATE_ENDPOINT_ALIAS_RE = /^(?=.{1,63}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 
 /** At most this many aliases in one extension's `permissions.net.privateEndpoints`. */
 export const PRIVATE_ENDPOINT_DECLARATIONS_MAX = 10;

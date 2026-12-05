@@ -219,23 +219,45 @@ export function aliasNetPolicy(
   return { origin: match.origin, allowLoopback: match.allowLoopback };
 }
 
-/**
- * What a permission review shows beside each declared private endpoint key
- * (`permissions.net.privateendpoints:<alias>`): the origin the deployment's alias of that name
- * points at when it lists `plugin`, else null (not configured for this plugin). Deployment config,
- * not part of the reviewed surface: the review hash never includes it.
- */
-export function declaredPrivateEndpointOrigins(
-  plugin: string,
-  keys: readonly string[],
-  endpoints: Readonly<Record<string, Pick<PrivateEndpoint, "origin" | "plugins">>>,
-): { alias: string; origin: string | null }[] {
+/** The private endpoint aliases of a permission review (deployment config, not reviewed). */
+export type PrivateEndpointReview = {
+  /** Each declared alias with the origin this deployment's alias of that name grants the plugin. */
+  declared: { alias: string; origin: string | null }[];
+  /**
+   * Aliases that list the plugin but that it does not declare: admitted in shadow mode only. From
+   * the enforcing cutover (plan task 1.5a) they no longer admit it.
+   */
+  undeclared: { alias: string; origin: string }[];
+};
+
+/** The aliases a set of canonical permission keys declares (`permissions.net.privateendpoints:<alias>`). */
+export function declaredPrivateEndpointAliases(keys: readonly string[]): string[] {
   return keys
     .filter((key) => key.startsWith(PRIVATE_ENDPOINT_KEY_PREFIX))
     .map((key) => key.slice(PRIVATE_ENDPOINT_KEY_PREFIX.length))
-    .sort()
-    .map((alias) => {
+    .sort();
+}
+
+/**
+ * What a permission review shows about private endpoints, from the revision's canonical keys and
+ * the deployment's `net.privateEndpoints`: per declared alias the origin of the alias of that name
+ * when it lists `plugin` (else null: not configured for it), and the aliases that list `plugin`
+ * without its declaring them. Deployment config: the review hash never includes it.
+ */
+export function privateEndpointReview(
+  plugin: string,
+  keys: readonly string[],
+  endpoints: Readonly<Record<string, Pick<PrivateEndpoint, "origin" | "plugins">>>,
+): PrivateEndpointReview {
+  const declared = declaredPrivateEndpointAliases(keys);
+  return {
+    declared: declared.map((alias) => {
       const endpoint = Object.hasOwn(endpoints, alias) ? endpoints[alias] : undefined;
       return { alias, origin: endpoint?.plugins.includes(plugin) ? endpoint.origin : null };
-    });
+    }),
+    undeclared: Object.entries(endpoints)
+      .filter(([alias, e]) => e.plugins.includes(plugin) && !declared.includes(alias))
+      .map(([alias, e]) => ({ alias, origin: e.origin }))
+      .sort((a, b) => (a.alias < b.alias ? -1 : a.alias > b.alias ? 1 : 0)),
+  };
 }

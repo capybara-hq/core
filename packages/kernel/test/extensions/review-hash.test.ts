@@ -10,6 +10,7 @@ import {
   revisionReviewHash,
 } from "../../src/extensions/review-hash.js";
 import type { RevisionGrant } from "../../src/extensions/revision-grants.js";
+import { privateEndpointReview } from "../../src/net/private-endpoints.js";
 
 /**
  * The reviewed display and its hash (plan task 1.2e): stable for the same review, different when
@@ -73,6 +74,31 @@ const previousOf = (rows: ReturnType<typeof grantPurposeRows>["rows"]): Revision
 });
 
 describe("revisionReviewHash", () => {
+  it("binds a private endpoint alias and its purpose, never the alias's configured origin", () => {
+    const store = { zh: "访问内部存储", en: "Reach the internal store" };
+    const aliased = (alias: string, purpose = store) =>
+      buildPermissionSet({
+        provides: [],
+        config: { deployment: [] },
+        tables: [],
+        permissions: { net: { privateEndpoints: [{ alias, purpose }] } },
+      });
+    const base = hash({ set: aliased("object-store") });
+    // another purpose or another alias is another review
+    expect(hash({ set: aliased("object-store", { ...store, en: "Reach the bucket" }) })).not.toBe(
+      base,
+    );
+    expect(hash({ set: aliased("s3-store") })).not.toBe(base);
+    // the origin an operator configures is shown beside the review but is no input of its hash
+    const keys = permissionKeys(aliased("object-store"));
+    const shown = (origin: string) =>
+      privateEndpointReview("p", keys, { "object-store": { origin, plugins: ["p"] } });
+    expect(shown("http://a.internal:9000")).not.toEqual(shown("http://b.internal:9000"));
+    const display = reviewDisplay(input({ set: aliased("object-store") }));
+    expect(JSON.stringify(display)).not.toMatch(/internal:9000/);
+    expect(revisionReviewHash(display)).toBe(base);
+  });
+
   it("is stable for the same review, whatever the order of named orgs", () => {
     expect(hash()).toMatch(/^review:v1:[0-9a-f]{64}$/);
     expect(hash()).toBe(hash());

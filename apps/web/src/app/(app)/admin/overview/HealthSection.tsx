@@ -180,15 +180,17 @@ function PrivateEndpointGaps({ gaps, t }: { gaps: AdminPrivateEndpointGap[]; t: 
                 plugin: g.field === undefined ? g.plugin : `${g.plugin} (${g.field})`,
                 origin: g.origin,
                 alias: g.alias,
-              })}{" "}
-              {t(
-                g.ctxNet === null
-                  ? "privateEndpoints.maybe"
-                  : g.ctxNet
-                    ? "privateEndpoints.now"
-                    : "privateEndpoints.upcoming",
-                { plugin: g.plugin },
-              )}
+              })}
+              {/* an undeclared alias is about the plugin's manifest, not its transport */}
+              {g.kind !== "undeclared" &&
+                ` ${t(
+                  g.ctxNet === null
+                    ? "privateEndpoints.maybe"
+                    : g.ctxNet
+                      ? "privateEndpoints.now"
+                      : "privateEndpoints.upcoming",
+                  { plugin: g.plugin },
+                )}`}
             </Text>
             {g.env !== "" && <CodeBlock language="sh" text={g.env} copyable />}
           </Fragment>

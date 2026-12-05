@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { PrivateEndpointGap } from "../net/private-endpoint-preflight.js";
+import type { PrivateEndpointReview } from "../net/private-endpoints.js";
 import type { RouteSchemas } from "../platform/route-schemas.js";
 import type { ExecutionDecision } from "./execution-realm.js";
 import type { ShadowPlacement } from "./isolated/tier.js";
@@ -208,11 +209,13 @@ export interface PermissionReviewView {
    */
   isolation: "not_configured" | "available" | "failing" | "unknown";
   /**
-   * Per declared private endpoint alias (`permissions.net.privateEndpoints`), the origin this
-   * deployment's `net.privateEndpoints.<alias>` points at for the plugin, or null when that alias
-   * is not configured for it. Deployment config shown beside the review, not part of its hash.
+   * Private endpoints beside the review (deployment config, not part of its hash): `declared`,
+   * per alias the revision declares (`permissions.net.privateEndpoints`), the origin this
+   * deployment's `net.privateEndpoints.<alias>` grants the plugin, or null when that alias is not
+   * configured for it; `undeclared`, the aliases that list the plugin without its declaring them,
+   * admitted in shadow mode only (the enforcing cutover, plan task 1.5a, no longer admits them).
    */
-  privateEndpoints: { alias: string; origin: string | null }[];
+  privateEndpoints: PrivateEndpointReview;
 }
 
 /** `POST …/:name/approve`. */

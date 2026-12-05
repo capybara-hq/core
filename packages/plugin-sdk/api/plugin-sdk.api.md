@@ -2262,7 +2262,7 @@ export interface ExtensionPermissions {
         };
     }[];
     net?: {
-        privateEndpoints?: {
+        privateEndpoints: {
             alias: string;
             purpose: PermissionPurpose;
         }[];

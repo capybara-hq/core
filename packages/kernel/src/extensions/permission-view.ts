@@ -3,6 +3,7 @@ import {
   type LocalizedName,
   lintPermissionPurposes,
   type PermissionPurpose,
+  PRIVATE_ENDPOINT_KEY_PREFIX,
   permissionCatalogMatches,
   RAW_EGRESS_PERMISSION_KEY,
   type UiDropReason,
@@ -94,6 +95,7 @@ export interface PermissionGroup {
     | "hooks"
     | "models"
     | "network"
+    | "privateEndpoints"
     | "ui"
     | "components"
     | "client"
@@ -147,6 +149,7 @@ export type SensitiveReason =
   | "device_site_access"
   | "device_host_service"
   | "raw_egress"
+  | "private_endpoint"
   | "migration_warnings";
 
 /** 权限清单里的一项（分组里的一项，或 `added` 里的一个权限键）。 */
@@ -198,9 +201,6 @@ const HOST_ITEM_PREFIX = "host:";
 /** The one item of the "fullAccess" group (`permissions.fullAccess.rawEgress`). */
 const RAW_EGRESS_ITEM = "raw network egress";
 
-/** Item prefix of a private endpoint alias in the "network" group (`permissions.net.privateEndpoints`). */
-const PRIVATE_ENDPOINT_ITEM_PREFIX = "private endpoint:";
-
 /** The one item of the "inbox" group (collaboration spec §4.9). */
 const INBOX_ITEM = "personal inbox items";
 
@@ -219,6 +219,7 @@ const ALWAYS_SENSITIVE: ReadonlySet<Category> = new Set<Category>([
   "components",
   "client",
   "deviceAccess",
+  "privateEndpoints",
   "fullAccess",
 ]);
 
@@ -231,6 +232,7 @@ const CATEGORY_REASON: Partial<Record<Category, SensitiveReason>> = {
   components: "ui_component",
   client: "client_code",
   deviceAccess: "device_access",
+  privateEndpoints: "private_endpoint",
   fullAccess: "raw_egress",
 };
 
@@ -298,6 +300,7 @@ function keyItem(key: string): { category: Category; item: string } | null {
     [DEVICE_ACCESS_KEY_PREFIX, "deviceAccess", ""],
     [DEVICE_HOST_KEY_PREFIX, "deviceAccess", HOST_ITEM_PREFIX],
     [TRIGGERS_KEY_PREFIX, "triggers", ""],
+    [PRIVATE_ENDPOINT_KEY_PREFIX, "privateEndpoints", ""],
   ];
   for (const [prefix, category, itemPrefix] of table) {
     const rest = after(prefix);
@@ -366,12 +369,11 @@ export function permissionGroups(set: PermissionSet): PermissionGroup[] {
       category: "models",
       items: p.models.map((m) => `${m.purpose} (${m.kind})`),
     },
+    { category: "network", items: p.network },
+    // private origins an operator's alias grants (sensitive; enforced from plan task 1.5a)
     {
-      category: "network",
-      items: [
-        ...p.network,
-        ...(p.net?.privateEndpoints ?? []).map((e) => `${PRIVATE_ENDPOINT_ITEM_PREFIX}${e.alias}`),
-      ],
+      category: "privateEndpoints",
+      items: (p.net?.privateEndpoints ?? []).map((e) => e.alias),
     },
     {
       category: "ui",
@@ -407,18 +409,13 @@ export function permissionGroups(set: PermissionSet): PermissionGroup[] {
     { category: "fullAccess", items: p.fullAccess?.rawEgress ? [RAW_EGRESS_ITEM] : [] },
   ];
   const rawEgressPurpose = p.fullAccess?.rawEgress.purpose;
-  const aliasPurposes = new Map(
-    (p.net?.privateEndpoints ?? []).map((e) => [
-      `${PRIVATE_ENDPOINT_ITEM_PREFIX}${e.alias}`,
-      e.purpose,
-    ]),
-  );
+  const aliasPurposes = new Map((p.net?.privateEndpoints ?? []).map((e) => [e.alias, e.purpose]));
   return groups
     .filter((g) => g.items.length > 0)
     .map((g) => {
       const entries = g.items.map((i) => {
         const item = itemOf(g.category, i);
-        const aliasPurpose = g.category === "network" ? aliasPurposes.get(i) : undefined;
+        const aliasPurpose = g.category === "privateEndpoints" ? aliasPurposes.get(i) : undefined;
         return g.category === "fullAccess" && rawEgressPurpose
           ? { ...item, purpose: rawEgressPurpose }
           : aliasPurpose

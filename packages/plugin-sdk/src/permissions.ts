@@ -33,7 +33,7 @@ export interface ExtensionPermissions {
    * review. The alias name is fixed here: the operator configures exactly this alias
    * (`net.privateEndpoints.<alias>` with this plugin in its `plugins`). One reviewed key per alias.
    */
-  net?: { privateEndpoints?: { alias: string; purpose: PermissionPurpose }[] };
+  net?: { privateEndpoints: { alias: string; purpose: PermissionPurpose }[] };
   /** ctx.secrets */
   secrets?: boolean;
   /** Namespaced kernel capabilities declared for permission review. */
@@ -226,7 +226,7 @@ function privateEndpointErrors(net: unknown): string[] {
     return ["permissions.net accepts only privateEndpoints"];
   }
   const list = net.privateEndpoints;
-  if (list === undefined) return [];
+  if (list === undefined) return ["permissions.net needs privateEndpoints"];
   const label = "permissions.net.privateEndpoints";
   if (!Array.isArray(list) || list.length === 0) return [`${label} must be a nonempty array`];
   if (list.length > PRIVATE_ENDPOINT_DECLARATIONS_MAX) {
@@ -245,7 +245,7 @@ function privateEndpointErrors(net: unknown): string[] {
     }
     if (!PRIVATE_ENDPOINT_ALIAS_RE.test(row.alias)) {
       errs.push(
-        `${label} alias "${row.alias}" must be lower-case letters, digits and hyphens, starting with a letter`,
+        `${label} alias "${row.alias}" must be lower-case words of letters and digits joined by single hyphens, starting with a letter (at most 63 characters)`,
       );
     } else if (seen.has(row.alias)) errs.push(`${label} has duplicate alias "${row.alias}"`);
     seen.add(row.alias);

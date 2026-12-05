@@ -861,9 +861,20 @@ describe("versioned permission catalog", () => {
       risk: "sensitive",
       purpose,
     });
-    expect(permissionGroups(set).find((g) => g.category === "network")?.entries).toEqual([
-      { value: "private endpoint:llm-gateway", sensitive: false, purpose: other },
-      { value: "private endpoint:object-store", sensitive: false, purpose },
+    // sensitive in the legacy view too: the import page asks for the sensitive confirmation and
+    // the CLI marks it
+    expect(permissionGroups(set).find((g) => g.category === "privateEndpoints")).toEqual({
+      category: "privateEndpoints",
+      sensitive: true,
+      items: ["llm-gateway", "object-store"],
+      entries: [
+        { value: "llm-gateway", sensitive: true, reason: "private_endpoint", purpose: other },
+        { value: "object-store", sensitive: true, reason: "private_endpoint", purpose },
+      ],
+    });
+    expect(isSensitivePermissionKey(key)).toBe(true);
+    expect(permissionKeyItems([key])).toEqual([
+      { value: key, sensitive: true, reason: "private_endpoint" },
     ]);
     // it runs isolated: no full access for it
     const decision = executionDecision({
@@ -880,6 +891,19 @@ describe("versioned permission catalog", () => {
     expect(validatePermissions("demo", { net: { other: [] } })).toEqual([
       "permissions.net accepts only privateEndpoints",
     ]);
+    expect(validatePermissions("demo", { net: {} })).toEqual([
+      "permissions.net needs privateEndpoints",
+    ]);
+    for (const alias of ["a-", "a--b", "-a", "1a", "a".repeat(64)]) {
+      expect(
+        validatePermissions("demo", { net: { privateEndpoints: [{ alias, purpose }] } }),
+      ).toHaveLength(1);
+    }
+    expect(
+      validatePermissions("demo", {
+        net: { privateEndpoints: [{ alias: `a${"-b".repeat(31)}`, purpose }] },
+      }),
+    ).toEqual([]);
     expect(validatePermissions("demo", { net: { privateEndpoints: [] } })).toEqual([
       "permissions.net.privateEndpoints must be a nonempty array",
     ]);
@@ -895,7 +919,7 @@ describe("versioned permission catalog", () => {
         },
       }),
     ).toEqual([
-      'permissions.net.privateEndpoints alias "Object_Store" must be lower-case letters, digits and hyphens, starting with a letter',
+      'permissions.net.privateEndpoints alias "Object_Store" must be lower-case words of letters and digits joined by single hyphens, starting with a letter (at most 63 characters)',
       'permissions.net.privateEndpoints alias "s3" needs a purpose with nonempty zh/en text',
       'permissions.net.privateEndpoints has duplicate alias "s3"',
       "permissions.net.privateEndpoints entries must be { alias, purpose: { zh, en } }",

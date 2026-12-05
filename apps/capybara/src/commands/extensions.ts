@@ -623,9 +623,13 @@ function describeReview(
     ),
     ...display.removed.map((key) => `  - ${key}`),
     ...display.missingPurposes.map((key) => `  ? ${key} (no purpose)`),
-    ...review.privateEndpoints.map(
+    ...review.privateEndpoints.declared.map(
       (e) =>
         `Private endpoint alias ${e.alias}: ${e.origin ?? `not configured for ${review.plugin} (net.privateEndpoints.${e.alias})`}`,
+    ),
+    ...review.privateEndpoints.undeclared.map(
+      (e) =>
+        `UNDECLARED private endpoint alias ${e.alias} (${e.origin}) lists ${review.plugin}, which does not declare it: admitted in shadow mode only, refused from the enforcing release. Rename it to an alias the plugin declares.`,
     ),
   ];
   if (review.review.blocked !== undefined) {

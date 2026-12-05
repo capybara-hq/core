@@ -289,8 +289,7 @@ const staticExtensionManifest = z.strictObject({
             }),
           )
           .min(1)
-          .max(PRIVATE_ENDPOINT_DECLARATIONS_MAX)
-          .optional(),
+          .max(PRIVATE_ENDPOINT_DECLARATIONS_MAX),
       })
       .optional(),
   }),
