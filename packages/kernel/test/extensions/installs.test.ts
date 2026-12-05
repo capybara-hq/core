@@ -675,8 +675,13 @@ describe("安装记录：迁移目录只认审阅过的 capybara.migrations，�
         manifest: { name: "mig-dir" },
         files: MIGRATIONS,
         extension: {
+          // the reviewed table is declared (with its fixture purpose) on both sides
+          manifest: { tables: ["reviewed"] },
           section: { migrations: "./migrations" },
-          entry: entry("mig-dir", 'permissions: {}, migrations: "../evil"'),
+          entry: entry(
+            "mig-dir",
+            'permissions: {}, migrations: { path: "../evil", tables: ["reviewed"] }',
+          ),
         },
       }),
     );

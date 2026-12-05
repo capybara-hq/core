@@ -314,7 +314,12 @@ export async function resetOrgCatalog(env: OrgEnv): Promise<void> {
   await enableModelProviders(env.k, env.orgId);
 }
 
-/** Imports a plugin tgz as the super admin (prepare -> confirm); returns the item id. */
+/**
+ * Imports a plugin tgz as the super admin (prepare -> confirm); returns the item id. When the
+ * confirm deployed an extension, the host converges before it returns: the automatic revision
+ * grant (`extensionPermissions.autoApprove`) is recorded by then, so a review prepared next (say,
+ * of the following version) does not race it and turn stale.
+ */
 export async function importPlugin(env: OrgEnv, bytes: Uint8Array): Promise<string> {
   const r = await env.root({
     method: "POST",
@@ -329,7 +334,9 @@ export async function importPlugin(env: OrgEnv, bytes: Uint8Array): Promise<stri
     payload: { reviewHash: r.json().review.reviewHash },
   });
   expect(c.statusCode, c.body).toBe(201);
-  return (c.json() as { item: { id: string } }).item.id;
+  const done = c.json() as { item: { id: string }; deploy?: unknown };
+  if (done.deploy) await env.k.app.get(ExtensionHost).converge();
+  return done.item.id;
 }
 
 type Policy = "allow" | "needs_approval" | "disabled";

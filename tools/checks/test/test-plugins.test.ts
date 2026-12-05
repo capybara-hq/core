@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { checkTestPlugins } from "../src/test-plugins.js";
+import { checkTestingImports, checkTestPlugins } from "../src/test-plugins.js";
 
 /** The fixtures below predate the official-plugin rule: their plugins count as core-allowed. */
 const LEGACY = { allowedInCore: ["alpha", "beta", "gamma"] };
@@ -67,5 +67,21 @@ describe("checkTestPlugins", () => {
 
   it("the real repo passes", () => {
     expect(checkTestPlugins(repoRoot)).toEqual([]);
+  });
+});
+
+describe("checkTestingImports", () => {
+  it("reports a package's source importing @capybara-hq/testing, not a comment or a test file", () => {
+    const root = fixture("violations");
+    const src = join(root, "packages/core/src/index.ts");
+    expect(checkTestingImports(root).map((x) => [x.file, x.rule, x.line])).toEqual([
+      [src, "testing-import-in-source", marked(src, "static-import")],
+      [src, "testing-import-in-source", marked(src, "dynamic-import")],
+    ]);
+  });
+
+  it("passes a source that only mentions it, and the real repo", () => {
+    expect(checkTestingImports(fixture("clean"))).toEqual([]);
+    expect(checkTestingImports(repoRoot)).toEqual([]);
   });
 });

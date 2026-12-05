@@ -800,6 +800,18 @@ describe("deploying the extension at confirm", () => {
   it("an older version than the deployed one: recorded in the catalog only, the deployment keeps v2 (ruling H)", async () => {
     const v2 = await imported(pkgs["zeta@2.0.0"] as Uint8Array);
     expect(v2.deploy).toMatchObject({ name: "zeta", action: "install", result: "enabled" });
+    // the host records v2's automatic grant after the deploy; the review of 1.0.0 shows it as the
+    // previous grant, so it is prepared once the grant is there
+    await waitFor(
+      async () =>
+        (await db
+          .selectFrom("extension_revision_grants")
+          .select("version")
+          .where("plugin", "=", "zeta")
+          .executeTakeFirst()) !== undefined,
+      15_000,
+      "zeta 2.0.0 auto grant",
+    );
     const s = await prepared(pkgs["zeta@1.0.0"] as Uint8Array);
     expect(s.review.extension).toMatchObject({
       action: "keep",

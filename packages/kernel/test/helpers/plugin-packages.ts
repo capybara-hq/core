@@ -22,6 +22,11 @@ import {
 // Type only: the web e2e loads this module by path, and importing @capybara-hq/testing's index
 // would pull the kernel source into that loader (see packFake)
 import type { FakeExtensionName } from "@capybara-hq/testing";
+// The subpath has no imports, so it is safe for that loader too
+import {
+  FIXTURE_PURPOSES_SOURCE,
+  withFixturePurposes,
+} from "@capybara-hq/testing/fixture-purposes";
 import { pack as tarPack } from "tar-stream";
 import { readPluginPackage } from "../../src/catalog/plugin-package.js";
 
@@ -123,6 +128,28 @@ export interface ExtensionTgzOpts {
   section?: Record<string, unknown>;
   /** The entry module's code (replaces the default entry, which exports a no-op defineExtension). */
   entry?: string;
+  /**
+   * `false` keeps the declarations as written: no generated fixture purposes (for the tests of
+   * how a revision without purposes is reviewed, blocked or skipped). See {@link pluginTgz}.
+   */
+  purposes?: boolean;
+}
+
+/** A call of `defineExtension(` in entry code (not a member call, not a longer identifier). */
+const DEFINE_CALL = /(?<![\w$.])defineExtension\(/g;
+
+/**
+ * The entry code with every `defineExtension(input)` call taking its input through
+ * `withFixturePurposes` (embedded from {@link FIXTURE_PURPOSES_SOURCE}); `undefined` when the code
+ * calls no `defineExtension` (an entry that is never loaded as an extension).
+ */
+function entryWithFixturePurposes(code: string): string | undefined {
+  if (!new RegExp(DEFINE_CALL.source).test(code)) return undefined;
+  return [
+    FIXTURE_PURPOSES_SOURCE,
+    "const defineFixtureExtension = (def) => defineExtension(withFixturePurposes(def));",
+    code.replace(DEFINE_CALL, "defineFixtureExtension("),
+  ].join("\n");
 }
 
 /**
@@ -132,6 +159,13 @@ export interface ExtensionTgzOpts {
  * relative to the package root). With `extension` the plugin has an extension: `dist/index.mjs`
  * (`extension.entry`) exports `defineExtension` with the plugin's name and version, and the static
  * manifest in plugin.json matches it; without it the plugin is declarative (no peerDependencies).
+ *
+ * Fixture purposes: unless `extension.purposes` is `false`, every declaration without a purpose
+ * gets a generated one (`withFixturePurposes` of `@capybara-hq/testing`), so the revision is
+ * grantable under `extensionPermissions.autoApprove`. It is applied to both sides the kernel
+ * compares at load (`manifest_mismatch`): the static manifest in plugin.json and each
+ * `defineExtension(…)` call of the entry. An entry that calls no `defineExtension` is left as it
+ * is, and so is its static manifest.
  */
 export async function pluginTgz(opts: {
   manifest: Partial<PluginManifest> & { name: string };
@@ -157,20 +191,20 @@ export async function pluginTgz(opts: {
       permissions: {},
       setup() {},
     });
+    const code =
+      ext.entry ??
+      [
+        'import { defineExtension } from "@capybara-hq/plugin-sdk";',
+        `export default defineExtension({ name: ${JSON.stringify(name)}, version: ${JSON.stringify(version)}, sdk: "^0.1.0-rc.0", provides: [], permissions: {}, setup() {} });`,
+      ].join("\n");
+    const withPurposes = ext.purposes === false ? undefined : entryWithFixturePurposes(code);
+    const statics = { ...staticManifestOf(real), ...ext.manifest };
     extension = {
       entry: "./dist/index.mjs",
-      manifest: { ...staticManifestOf(real), ...ext.manifest },
+      manifest: withPurposes === undefined ? statics : withFixturePurposes(statics),
       ...ext.section,
     };
-    entries.push({
-      name: "package/dist/index.mjs",
-      data:
-        ext.entry ??
-        [
-          'import { defineExtension } from "@capybara-hq/plugin-sdk";',
-          `export default defineExtension({ name: ${JSON.stringify(name)}, version: ${JSON.stringify(version)}, sdk: "^0.1.0-rc.0", provides: [], permissions: {}, setup() {} });`,
-        ].join("\n"),
-    });
+    entries.push({ name: "package/dist/index.mjs", data: withPurposes ?? code });
   }
   const manifest = {
     schemaVersion: 1,
@@ -260,7 +294,11 @@ export interface LifePkgOptions {
   optional?: string[];
   /** package.json 的 npm 包名（默认 `@test/plugin-<name>`）。 */
   packageName?: string;
-  /** SQL under `migrations/` in the package (declares `extension.migrations` when present). */
+  /**
+   * SQL under `migrations/` in the package (declares `extension.migrations` when present). The
+   * tables its `CREATE TABLE` statements create are declared too (`migrations.tables`, where
+   * their fixture purposes go), as a packed plugin declares them.
+   */
   migrations?: { file: string; sql: string }[];
   /**
    * A `tool.preExecute` policy hook (declared in `permissions.hooks` / `policyHooks`): input
@@ -299,6 +337,17 @@ export async function lifePkg(o: LifePkgOptions): Promise<Uint8Array> {
     annotations: { readOnlyHint: true },
   };
   const { z } = await import("zod");
+  const migrations = o.migrations ?? [];
+  const tables = [
+    ...new Set(
+      migrations.flatMap((m) =>
+        [...m.sql.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][\w$]*)/gi)].map(
+          (t) => t[1] as string,
+        ),
+      ),
+    ),
+  ];
+  const declared = tables.length > 0 ? { path: "../migrations", tables } : undefined;
   const perms = {
     tools: ["wait"],
     http: [{ method: "GET" as const, path: "/version", access: "public" as const }],
@@ -316,6 +365,7 @@ export async function lifePkg(o: LifePkgOptions): Promise<Uint8Array> {
     optional: optional as never,
     permissions: perms,
     config: { deployment: z.object({ dir: z.string().default("") }).default({ dir: "" }) },
+    ...(declared && { migrations: declared }),
     setup() {},
   });
   const entry = `import { defineExtension } from "@capybara-hq/plugin-sdk";
@@ -335,7 +385,9 @@ export default defineExtension({
   requires: ${JSON.stringify(requires)},
   optional: ${JSON.stringify(optional)},
   permissions: ${JSON.stringify(perms)},
-  config: { deployment: z.object({ dir: z.string().default("") }).default({ dir: "" }) },
+  config: { deployment: z.object({ dir: z.string().default("") }).default({ dir: "" }) },${
+    declared ? `\n  migrations: ${JSON.stringify(declared)},` : ""
+  }
   async setup(ctx) {
     if (${JSON.stringify(o.policy === true)}) {
       ctx.hooks.on(
@@ -401,7 +453,6 @@ export default defineExtension({
   },
 });
 `;
-  const migrations = o.migrations ?? [];
   const skills = o.skills ?? [];
   return pluginTgz({
     manifest: {

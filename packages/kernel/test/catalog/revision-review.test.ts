@@ -91,6 +91,7 @@ const tgzBlocked = (name: string, version: string) =>
     manifest: { name, version },
     packageName: `@acme/plugin-${name}`,
     extension: {
+      purposes: false,
       entry: "export default {}",
       manifest: {
         permissions: {
