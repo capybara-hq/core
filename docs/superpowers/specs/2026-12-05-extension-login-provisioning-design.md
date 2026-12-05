@@ -293,7 +293,9 @@ operator CLI in the worker or init context) or by reconcile re-enabling a disabl
   another login.
 
 **Isolated tier.** Authentication lives in the gate, so **the child never holds a database
-password**:
+password**. That means never the kernel's password: the child can still set its own login's
+password (`ALTER ROLE CURRENT_USER PASSWORD`), which stays harmless only while the sandbox has no
+route to PostgreSQL other than its gate.
 - The child connects to its lane's gate socket and authenticates to the gate with a lane token:
   32 random bytes the gate issues in the host process, handed to the child over the private RPC
   (`gate.token`) only while one of its calls is live. A token is single use, unused ones expire

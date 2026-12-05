@@ -18,7 +18,15 @@ import {
   startPostgresGate,
 } from "../../src/extensions/isolated/postgres-gate.js";
 
-type Mode = "scram" | "bad-signature" | "extension" | "trust" | "md5" | "cleartext" | "plus-only";
+type Mode =
+  | "scram"
+  | "bad-signature"
+  | "extension"
+  | "hangup"
+  | "trust"
+  | "md5"
+  | "cleartext"
+  | "plus-only";
 
 const LOGIN = "extension_alpha";
 const DB = "capybara";
@@ -119,6 +127,10 @@ function serve(socket: Socket) {
           return;
         }
         startupMessages.push(packet.subarray(8).toString());
+        if (mode === "hangup") {
+          socket.destroy();
+          return;
+        }
         if (mode === "trust") {
           socket.write(ready());
           phase = "ready";
@@ -626,5 +638,43 @@ it("aborts a running recovery's probes when the revision's credential closes", a
   expect(probeSignal?.aborted).toBe(false);
   credential.close();
   expect(probeSignal?.aborted).toBe(true);
-  await expect(recovery).rejects.toThrow("aborted");
+  // an aborted probe is no verdict; a closed credential recovers nothing
+  await expect(recovery).resolves.toBeUndefined();
+});
+
+it("warns when an upstream login fails without a refusal, never silently", async () => {
+  mode = "hangup";
+  const failed = await child(gate.issueToken());
+  expect(failed.outcome).toBe("closed");
+  expect(refusals).toEqual(["upstream_failed"]);
+});
+
+it("tries the pending password after a transient error on the current one", async () => {
+  candidates = [connection(SECOND, 2), connection(THIRD, 3)];
+  const tried: (number | undefined)[] = [];
+  const found = await credential.recover(credential.current(), async (secret) => {
+    tried.push(secret.revision);
+    if (secret.revision === 2) throw new Error("connect ECONNRESET");
+    return true;
+  });
+  expect(tried).toEqual([2, 3]);
+  expect(found?.revision).toBe(3);
+  expect(credential.revision).toBe(3);
+});
+
+it("leaves the recovery window open when the probes only erred", async () => {
+  candidates = [connection(SECOND, 2)];
+  const erring = async () => {
+    throw new Error("timeout");
+  };
+  await expect(credential.recover(credential.current(), erring)).resolves.toBeUndefined();
+  expect(candidateReads).toBe(1);
+  // no verdict: the next failing login recovers again at once, and this time succeeds
+  await expect(credential.recover(credential.current(), async () => true)).resolves.toMatchObject({
+    revision: 2,
+  });
+  expect(candidateReads).toBe(2);
+  // a verdict consumed the window
+  await expect(credential.recover(credential.current(), async () => true)).resolves.toBeUndefined();
+  expect(candidateReads).toBe(2);
 });

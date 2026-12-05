@@ -50,7 +50,9 @@ function secretOf(login: string, connection: ExtensionDbConnection): GateSecret 
  * Recovery (a refused password or a replaced verifier) runs at most once per
  * {@link RECOVERY_WINDOW_MS} with jitter: a child can make its own logins fail (it can change its
  * login's password), and every recovery reads the row and logs in upstream. Within the window a
- * failing secret gets the cached failure, without a row read or a probe.
+ * failing secret gets the cached failure, without a row read or a probe. Only verdicts consume
+ * the window: a recovery whose probes merely erred (connection, timeout, another server error)
+ * or whose row read failed leaves it open.
  */
 export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPoolControl {
   private secret: GateSecret | undefined;
@@ -116,7 +118,9 @@ export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPo
     if (this.recovering) return this.recovering;
     const now = this.clock.now();
     if (now < this.nextRecovery) return Promise.resolve(undefined);
-    this.nextRecovery = now + RECOVERY_WINDOW_MS + this.clock.jitter();
+    // a probe that errs (connection, timeout, another SQLSTATE) is no verdict on the password:
+    // the next candidate is still tried, and the window is consumed only by verdicts
+    let transient = false;
     const signal = AbortSignal.any([
       AbortSignal.timeout(RECOVERY_DEADLINE_MS),
       this.closing.signal,
@@ -126,9 +130,14 @@ export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPo
     const recovering = recoverExtensionCredential(credentials, (candidate) => {
       const secret = secretOf(this.login, candidate);
       probed.set(candidate, secret);
-      return authenticates(secret, signal);
+      return authenticates(secret, signal).catch(() => {
+        transient = true;
+        return false;
+      });
     })
       .then((found) => {
+        // a row that could not be read rejects before this: no verdict either
+        if (found || !transient) this.nextRecovery = now + RECOVERY_WINDOW_MS + this.clock.jitter();
         const secret = found && probed.get(found);
         if (!secret || this.closed) return undefined;
         // never back to an older revision than one a concurrent refresh installed; the same

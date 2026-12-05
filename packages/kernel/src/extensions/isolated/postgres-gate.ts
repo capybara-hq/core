@@ -63,7 +63,9 @@ export type GateRefusal =
   | "scram_extension"
   | "server_signature"
   | "iterations"
-  | "verifier_changed";
+  | "verifier_changed"
+  /** Not a refusal: the upstream login or recovery failed (connection, timeout, server error). */
+  | "upstream_failed";
 
 /** An upstream login the gate refused itself; its message names the reason, never the secret. */
 export class GateAuthError extends Error {
@@ -661,7 +663,11 @@ function forwardSession(
     if (end !== next.body.length - 1 || !tokens.consume(next.body.subarray(0, end))) {
       return refuse(errorResponse("28000", "The isolated PostgreSQL gate refused the token"));
     }
-    void authenticated().catch(stop);
+    void authenticated().catch(() => {
+      // a failure the session did not cause by closing: the reason only, rate-limited by the host
+      if (!closing) options.onRefusal?.("upstream_failed");
+      stop();
+    });
   };
   const receive = (bytes: Buffer) => {
     if (used + bytes.length > packet.length) return stop();
