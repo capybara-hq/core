@@ -26,7 +26,7 @@ import {
   safeConfigFormSchema,
 } from "../extensions/config-json-schema.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
-import type { InflightTracker } from "../extensions/inflight.js";
+import type { KeyedInflight } from "../extensions/inflight.js";
 import { type GuideAck, PluginGuides } from "../extensions/plugin-guides.js";
 import { type ExtensionPointEntry, ExtensionRegistry } from "../extensions/registry.js";
 import { audit } from "../identity/audit.js";
@@ -1270,8 +1270,11 @@ export class ChannelConnections implements OnApplicationShutdown {
     row: ChannelConnectionRow;
     channel: Channel;
     config: unknown;
-    /** The plugin instance's in-flight count (webhook calls enter it, so an upgrade drains them). */
-    inflight?: InflightTracker;
+    /**
+     * The plugin instance's in-flight count under the channel's `provides:` key (webhook calls
+     * enter it: an upgrade drains them, a withdrawn registration aborts them).
+     */
+    inflight?: KeyedInflight;
   }> {
     const row = await this.row(id);
     if (!row) throw notFound();

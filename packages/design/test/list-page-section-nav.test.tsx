@@ -1,7 +1,8 @@
 // ListPage with a section sub-nav (workspace nav spec §3, acceptance item #54: the Customize pages):
 // the head keeps the path, the title and the actions; the section nav stands beside the content
 // from 841 up, above it from 600 and as a scrolling row below 600; the head's description,
-// callout and tabs (the search at the tabs row's right end) open the content column; below 600
+// callout and tabs (alone on their row; the search leads the filter row under the description,
+// option A) open the content column; below 600
 // the compact bar keeps the search and the tabs. Without `sectionNav` nothing changes.
 import { cleanup, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
@@ -80,7 +81,7 @@ const head = (c: HTMLElement) =>
 
 describe("ListPage with a section nav", () => {
   it.each([1280, 720])(
-    "at %i the nav and the content column; tabs and search in the column",
+    "at %i the nav and the content column; the tabs alone, the search in the filter row",
     (w) => {
       const { container } = renderAtClass(w, records());
       const navEl = container.querySelector('[data-part="settings-nav"]') as HTMLElement;
@@ -90,12 +91,12 @@ describe("ListPage with a section nav", () => {
       expect(navEl.closest(".cb-settings-grid")).not.toBeNull();
       const col = column(container);
       const tabRow = col.querySelector('[data-part="settings-tabs"]') as HTMLElement;
-      const field = within(tabRow).getByRole("searchbox", { name: "搜索插件" });
-      expect(
-        within(tabRow).getByRole("tablist").compareDocumentPosition(field) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(within(col).getByText("平台提供给本组织的插件。")).toBeTruthy();
+      expect(within(tabRow).getByRole("tablist")).toBeTruthy();
+      expect(within(tabRow).queryByRole("searchbox")).toBeNull();
+      const row = col.querySelector('[data-part="list-filters"]') as HTMLElement;
+      const field = within(row).getByRole("searchbox", { name: "搜索插件" });
+      const desc = within(col).getByText("平台提供给本组织的插件。");
+      expect(desc.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(within(col).getByRole("table")).toBeTruthy();
       // the head keeps the title and the actions, not the tabs, search or description
       expect(within(head(container)).getByRole("heading", { name: "插件" })).toBeTruthy();
@@ -131,7 +132,7 @@ describe("ListPage with a section nav", () => {
     expect(within(row).getByRole("searchbox", { name: "搜索插件" })).toBeTruthy();
   });
 
-  it("without sectionNav ListPage renders as before", () => {
+  it("without sectionNav no grid; the tabs stay in the head and the search leads the filter row", () => {
     const { container } = renderAtClass(
       1280,
       <ListPage header={header()}>
@@ -140,6 +141,9 @@ describe("ListPage with a section nav", () => {
     );
     expect(container.querySelector('[data-part="settings-nav"]')).toBeNull();
     expect(container.querySelector(".cb-settings-grid")).toBeNull();
-    expect(within(head(container)).getByRole("searchbox", { name: "搜索插件" })).toBeTruthy();
+    expect(within(head(container)).getByRole("tablist")).toBeTruthy();
+    expect(within(head(container)).queryByRole("searchbox")).toBeNull();
+    const row = container.querySelector('[data-part="list-filters"]') as HTMLElement;
+    expect(within(row).getByRole("searchbox", { name: "搜索插件" })).toBeTruthy();
   });
 });

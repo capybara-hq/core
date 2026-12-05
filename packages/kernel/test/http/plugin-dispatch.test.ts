@@ -1,3 +1,4 @@
+import { request } from "node:http";
 import type { RouteCaller } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Route } from "../../src/ctx/create-ctx.js";
@@ -7,6 +8,7 @@ import {
   createPluginRouter,
   type PluginRouteTable,
   type RouteAccessResolver,
+  type RouteChange,
   stripKernelAuthorization,
 } from "../../src/http/plugin-dispatch.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
@@ -610,5 +612,187 @@ describe("route access in the dispatch", () => {
     const now = await a.inject({ method: "GET", url: "/plugins/p/orgs/o9/x" });
     expect(now.json().caller).toEqual(member("o9"));
     expect(calls.map((c) => c.access)).toEqual(["public", "member"]);
+  });
+});
+
+describe("refresh after an extension's routes change (plan task 1.5c)", () => {
+  /** A streaming route that never ends on its own and ignores `req.signal`. */
+  const streaming = (path: string, signals: Map<string, AbortSignal>) =>
+    route("GET", path, async (req) => {
+      signals.set(path, req.signal);
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new TextEncoder().encode("data: hi\n\n"));
+        },
+      });
+      return new Response(body, { headers: { "content-type": "text/event-stream" } });
+    });
+  /** Reads the first chunk, then resolves with how the stream ended ("done" or "error"). */
+  const open = async (url: string) => {
+    const res = await fetch(url);
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error("A streaming response has a body");
+    await reader.read();
+    const ended = (async () => {
+      try {
+        while (!(await reader.read()).done) {}
+        return "done";
+      } catch {
+        return "error";
+      }
+    })();
+    return { ended, cancel: () => reader.cancel().catch(() => {}) };
+  };
+  /** A mutable route table whose `change` notifies the dispatcher. */
+  const mutableTable = (initial: Route[]) => {
+    let routes = initial;
+    let revision = 0;
+    const listeners = new Set<(plugin: string, change?: RouteChange) => void>();
+    const table: PluginRouteTable = {
+      routes: () => routes,
+      revision: () => revision,
+      unavailable: () => false,
+      onChange: (l) => {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+    };
+    return {
+      table,
+      change(next: Route[], change: RouteChange, plugin = "p") {
+        routes = next;
+        revision += 1;
+        for (const l of listeners) l(plugin, change);
+      },
+    };
+  };
+  const gate = () => {
+    let open: () => void = () => {};
+    const opened = new Promise<void>((r) => {
+      open = r;
+    });
+    return { open, opened };
+  };
+
+  it("a withdrawn route: only its requests end, their connection closed", async () => {
+    const signals = new Map<string, AbortSignal>();
+    const revoked = streaming("/plugins/p/revoked", signals);
+    const kept = streaming("/plugins/p/kept", signals);
+    const t = mutableTable([revoked, kept]);
+    const a = await app();
+    a.mountPlugins(t.table);
+    const port = await a.listen(0);
+    const r1 = await open(`http://127.0.0.1:${port}/plugins/p/revoked`);
+    const k1 = await open(`http://127.0.0.1:${port}/plugins/p/kept`);
+
+    t.change([kept], "registrations");
+    expect(await r1.ended).toBe("error");
+    expect(signals.get("/plugins/p/revoked")?.aborted).toBe(true);
+    expect(signals.get("/plugins/p/kept")?.aborted).toBe(false);
+
+    // the instance is replaced (new records): the remaining request's signal aborts, as before
+    t.change([streaming("/plugins/p/kept", new Map())], "instance");
+    expect(signals.get("/plugins/p/kept")?.aborted).toBe(true);
+    await k1.cancel();
+  });
+
+  it("leaves the requests of other extensions alone", async () => {
+    const signals = new Map<string, AbortSignal>();
+    const other = { ...streaming("/plugins/q/s", signals), plugin: "q" };
+    const t = mutableTable([other]);
+    const a = await app();
+    a.mountPlugins(t.table);
+    const port = await a.listen(0);
+    const s = await open(`http://127.0.0.1:${port}/plugins/q/s`);
+    t.change([other], "registrations", "p");
+    expect(signals.get("/plugins/q/s")?.aborted).toBe(false);
+    await s.cancel();
+  });
+
+  /** A route whose handler waits for `release`, then answers 200. */
+  const slowRoute = () => {
+    const entered = gate();
+    const release = gate();
+    const r = route("GET", "/plugins/p/slow", async () => {
+      entered.open();
+      await release.opened;
+      return Response.json({ ok: true });
+    });
+    return { route: r, entered: entered.opened, release: release.open };
+  };
+
+  it("a handler returning after its route was withdrawn answers 503 extension.unavailable", async () => {
+    const slow = slowRoute();
+    const t = mutableTable([slow.route]);
+    const a = await app();
+    a.mountPlugins(t.table);
+    const res = a.inject({ method: "GET", url: "/plugins/p/slow" });
+    await slow.entered;
+    t.change([], "registrations");
+    slow.release();
+    const r = await res;
+    expect(r.statusCode).toBe(503);
+    expect(r.json().error.code).toBe("extension.unavailable");
+  });
+
+  it("a handler returning after its instance was replaced still has its response sent", async () => {
+    const slow = slowRoute();
+    const t = mutableTable([slow.route]);
+    const a = await app();
+    a.mountPlugins(t.table);
+    const res = a.inject({ method: "GET", url: "/plugins/p/slow" });
+    await slow.entered;
+    t.change([slowRoute().route], "instance");
+    slow.release();
+    const r = await res;
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual({ ok: true });
+  });
+
+  it("a route withdrawn while the request body is uploading answers 503 and never runs", async () => {
+    let ran = false;
+    const upload = route("POST", "/plugins/p/upload", async () => {
+      ran = true;
+      return Response.json({ ok: true });
+    });
+    const t = mutableTable([upload]);
+    const matched = gate();
+    const a = await app(undefined, {
+      async resolve() {
+        matched.open();
+        return { access: "public" };
+      },
+    });
+    a.mountPlugins(t.table);
+    const port = await a.listen(0);
+    const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = request(
+        {
+          host: "127.0.0.1",
+          port,
+          method: "POST",
+          path: "/plugins/p/upload",
+          headers: { "content-type": "application/octet-stream", "content-length": "10" },
+        },
+        (res) => {
+          let body = "";
+          res.on("data", (c: Buffer) => {
+            body += c.toString();
+          });
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+        },
+      );
+      req.on("error", reject);
+      req.write("12345");
+      // the access check ran (onRequest matched the route); the body is still uploading
+      void matched.opened.then(() => {
+        t.change([], "registrations");
+        req.end("67890");
+      });
+    });
+    const res = await response;
+    expect(res.status).toBe(503);
+    expect(JSON.parse(res.body).error.code).toBe("extension.unavailable");
+    expect(ran).toBe(false);
   });
 });

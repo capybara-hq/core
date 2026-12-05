@@ -12,7 +12,7 @@ import {
 import type { KernelConfig } from "../config/schema.js";
 import type { LockService } from "../infra/lock/lock.service.js";
 import { type EffectiveConfig, NEEDS_CONFIG_REASON } from "./effective-config.js";
-import { ExtensionUnloadedError, type InflightTracker } from "./inflight.js";
+import { ExtensionUnloadedError, type InflightTracker, registrationKeys } from "./inflight.js";
 
 /** Default of `hooks.timeoutMs` (used when a host is built without kernel config, e.g. in tests). */
 export const DEFAULT_HOOK_TIMEOUT_MS = 5000;
@@ -302,11 +302,15 @@ export class HookRegistry {
     return this.entries(mount).map(({ src, hook }) => ({
       plugin: src.name,
       handler: (payload, signal) =>
-        src.inflight.run(signal, async (s) => {
-          const effective = await this.d.effectiveConfig(payload.orgId, src.name);
-          if (!effective.ok) throw new HookNeedsConfigError(src.name);
-          await hook.handler(payload, s, { config: effective.config });
-        }),
+        src.inflight.run(
+          signal,
+          async (s) => {
+            const effective = await this.d.effectiveConfig(payload.orgId, src.name);
+            if (!effective.ok) throw new HookNeedsConfigError(src.name);
+            await hook.handler(payload, s, { config: effective.config });
+          },
+          registrationKeys.hook(hook.mount, hook.mode),
+        ),
     }));
   }
 
@@ -322,9 +326,13 @@ export class HookRegistry {
     return this.entries(mount).map(({ src, hook }) => ({
       plugin: src.name,
       handler: (payload, signal) =>
-        src.inflight.run(signal, async (s) => {
-          await hook.handler(payload, s, { config: src.config });
-        }),
+        src.inflight.run(
+          signal,
+          async (s) => {
+            await hook.handler(payload, s, { config: src.config });
+          },
+          registrationKeys.hook(hook.mount, hook.mode),
+        ),
     }));
   }
 
@@ -521,7 +529,11 @@ export class HookRegistry {
       if (signal.aborted) throw signal.reason;
       let r: CallResult;
       try {
-        r = await src.inflight.run(signal, (s) => this.call(hook, payload, call, s, timeoutMs));
+        r = await src.inflight.run(
+          signal,
+          (s) => this.call(hook, payload, call, s, timeoutMs),
+          registrationKeys.hook(hook.mount, hook.mode),
+        );
       } catch (err) {
         if (signal.aborted) throw signal.reason;
         if (err instanceof ExtensionUnloadedError) {
@@ -589,8 +601,10 @@ export class HookRegistry {
     this.observing.set(plugin, n + 1);
     void (async () => {
       try {
-        const r = await src.inflight.run(signal, (s) =>
-          this.call(hook, payload, call, s, timeoutMs),
+        const r = await src.inflight.run(
+          signal,
+          (s) => this.call(hook, payload, call, s, timeoutMs),
+          registrationKeys.hook(hook.mount, hook.mode),
         );
         if (r.kind === "error" || r.kind === "timeout") {
           await this.warnOnce(

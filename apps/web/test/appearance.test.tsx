@@ -96,6 +96,7 @@ const orgRoutes = (
   "GET /api/v1/platform/theme": () => json(200, platformDefault),
   [`GET ${O}/settings`]: () => json(200, orgSettingsReply({ settings: { locale: "zh" } })),
   [`GET ${O}/ui/arrangement`]: () => json(200, { slots: [] }),
+  [`GET ${O}/file-previewers`]: () => json(200, { items: [] }),
 });
 
 beforeEach(() => resetNavigation("/"));

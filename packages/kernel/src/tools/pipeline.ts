@@ -60,7 +60,12 @@ import { EffectiveConfigs, NEEDS_CONFIG_REASON } from "../extensions/effective-c
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { clipText } from "../extensions/hooks.js";
 import { ExtensionHost } from "../extensions/host.js";
-import { ExtensionUnloadedError, PLUGIN_UNLOADED_TOOL_ERROR } from "../extensions/inflight.js";
+import {
+  ExtensionUnloadedError,
+  PLUGIN_UNLOADED_TOOL_ERROR,
+  PLUGIN_WITHDRAWN_TOOL_ERROR,
+  RegistrationWithdrawnError,
+} from "../extensions/inflight.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { audit } from "../identity/audit.js";
 import { sha256Hex } from "../identity/hash.js";
@@ -5252,6 +5257,14 @@ export class ToolPipeline {
         e.code === "model.budget_unavailable")
     ) {
       return { kind: "error", message: e.message };
+    }
+    // the permission of the tool's registration was revoked mid-call (plan task 1.5c)
+    if (e instanceof RegistrationWithdrawnError) {
+      this.deps.log.warn("tool call aborted: registration withdrawn", {
+        toolKey: key,
+        plugin: e.plugin,
+      });
+      return { kind: "error", message: PLUGIN_WITHDRAWN_TOOL_ERROR };
     }
     // 提供工具的插件实例在调用进行中被撤销（停用 / 升级），排空时限到后中止（C17）
     if (e instanceof ExtensionUnloadedError) {

@@ -46,6 +46,7 @@ function api(source: UiArrangementListSlot["source"] = "none", extra: UiArrangem
     "GET /api/v1/platform/theme": () => json(200, null),
     [`GET ${BASE}/ui/arrangement`]: () => json(200, { slots: [slot(source), ...extra] }),
     [`GET ${BASE}/ui/contributions`]: () => json(200, { items: [] }),
+    [`GET ${BASE}/file-previewers`]: () => json(200, { items: [] }),
     [`PATCH ${BASE}/settings`]: () => json(200, { settings: {} }),
     "GET /api/v1/auth/sources": () => json(200, { sources: [] }),
   });
@@ -194,7 +195,7 @@ describe("界面位置 on /settings/appearance (组织设置 › 外观)", () =>
   });
 });
 
-describe("/plugins points to 外观", () => {
+describe("/plugins carries no arrangement", () => {
   function pluginsApi() {
     return stubApi({
       [`GET ${BASE}/catalog`]: () => json(200, { items: [] }),
@@ -208,29 +209,19 @@ describe("/plugins points to 外观", () => {
     });
   }
 
-  it("an org admin finds one line with a link to 组织设置 › 外观, not the arrangement", async () => {
+  // Workspace nav decision 2026-12-05: the pointer to Appearance is gone, with no replacement copy
+  it("an org admin finds neither the arrangement nor a pointer to 组织设置 › 外观", async () => {
     resetNavigation("/plugins");
     const calls = pluginsApi();
     await renderRouteWithCache("/plugins", lastStubRoutes(), { locale: "zh", me: as("admin") });
-    const link = await screen.findByRole("link", { name: zh.plugins.arrangementLink });
-    expect(link.getAttribute("href")).toBe("/settings/appearance");
-    expect(screen.getByText(zh.plugins.arrangementPointer)).toBeTruthy();
+    await screen.findByText(zh.plugins.empty);
+    expect(
+      screen.queryAllByRole("link").some((l) => l.getAttribute("href") === "/settings/appearance"),
+    ).toBe(false);
     expect(screen.queryByRole("region", { name: zh.uiArrangement.title })).toBeNull();
     expect(screen.queryByRole("table", { name: zh.uiArrangement.replaceTitle })).toBeNull();
     // the page does not read the arrangement
     expect(calls.some((c) => c.url === `${BASE}/ui/arrangement`)).toBe(false);
-  });
-
-  it("a search hides the pointer", async () => {
-    resetNavigation("/plugins");
-    pluginsApi();
-    await renderRouteWithCache("/plugins", lastStubRoutes(), { me: as("admin") });
-    const user = userEvent.setup();
-    await screen.findByRole("link", { name: en.plugins.arrangementLink });
-    await user.type(screen.getByRole("searchbox"), "x");
-    await waitFor(() =>
-      expect(screen.queryByRole("link", { name: en.plugins.arrangementLink })).toBeNull(),
-    );
   });
 });
 
@@ -280,6 +271,7 @@ describe("a hidden org page", () => {
   it("still renders at its direct URL (hidden means not listed)", async () => {
     stubApi({
       [`GET ${BASE}/ui/contributions`]: () => json(200, { items: [] }),
+      [`GET ${BASE}/file-previewers`]: () => json(200, { items: [] }),
       [`GET ${BASE}/ui/arrangement`]: () =>
         json(200, { slots: [{ ...slot("org"), items: [item("ext-a", "one", "Alpha", true)] }] }),
       [`GET ${BASE}/ui/views/ext-a/one`]: () =>
@@ -294,6 +286,7 @@ describe("a hidden org page", () => {
   it("an unknown page is still not found", async () => {
     stubApi({
       [`GET ${BASE}/ui/contributions`]: () => json(200, { items: [] }),
+      [`GET ${BASE}/file-previewers`]: () => json(200, { items: [] }),
       [`GET ${BASE}/ui/arrangement`]: () => json(200, { slots: [slot("none")] }),
     });
     vi.stubGlobal("EventSource", FakeEventSource);

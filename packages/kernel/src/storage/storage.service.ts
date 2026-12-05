@@ -10,6 +10,7 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import type { Keyring } from "../ctx/secrets.js";
 import { ApiError } from "../errors.js";
+import { approvedPluginNames } from "../extensions/approved-permissions.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { KEYRING } from "../infra/tokens.js";
@@ -251,11 +252,8 @@ export class StorageService extends PrefixedStorage {
         return { store, identity };
       },
       plugins: async () => {
-        const rows = await db
-          .selectFrom("extension_permission_snapshots")
-          .select("plugin")
-          .execute();
-        return [...rows.map((r) => r.plugin), ...registry.manifests().map((m) => m.name)];
+        const approved = await approvedPluginNames(db);
+        return [...approved, ...registry.manifests().map((m) => m.name)];
       },
     });
   }

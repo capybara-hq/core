@@ -83,7 +83,10 @@ export type PageHeaderProps = {
   }[];
   /** The selected tab's id. */
   activeTab?: string;
-  /** The search field at the right end of the tabs row. */
+  /**
+   * The page's search. A bare PageHeader draws it at the right end of the tabs row; the page
+   * templates take it out from 600 and lead their filter row with it (spec §4.2 row 4, §5.1).
+   */
   search?: { label: string; value: string; onChange(v: string): void };
   /**
    * The page's data is on its way (spec §4.2, §6.29). `title`: the title is not known yet, a

@@ -78,6 +78,7 @@ import type { DialInAccess } from "../dial-in/access.js";
 import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { checkHookRegistration, type RegisteredHook } from "../extensions/hooks.js";
+import { InflightTracker } from "../extensions/inflight.js";
 import { RegistrationLedger } from "../extensions/ledger.js";
 import type { LeaseOptions, PermissionLease } from "../extensions/revocation-leases.js";
 import { audit } from "../identity/audit.js";
@@ -557,9 +558,15 @@ export function createExtensionContext(
     db?: Kysely<any>;
     /** The instance runs in the kernel process (default); false for an isolated instance. */
     inProcess?: boolean;
+    /**
+     * The instance's in-flight tracker (`loadInstance` passes the instance's own): `withdraw`
+     * aborts the in-flight calls of the withdrawn registrations through it (plan task 1.5c).
+     */
+    inflight?: InflightTracker;
   } = { sha256: null },
 ): KernelExtensionContext {
   const name = manifest.name;
+  const inflight = identity.inflight ?? new InflightTracker(name);
   const live =
     deploymentConfig instanceof LiveConfig ? deploymentConfig : new LiveConfig(deploymentConfig);
   const routes: Route[] = [];
@@ -1259,7 +1266,10 @@ export function createExtensionContext(
    * Withdraws what revoked keys back (plan task 1.3e; called only once revocation is enforced,
    * plan task 1.5a). Registrations: new dispatch finds them gone, and the registry's change
    * listeners (the HTTP dispatcher, the gateway's channel supervisor and webhook cache) refresh.
-   * Their ledger entries stay (their dispose is then a no-op). A policy hook on a mount whose
+   * Their ledger entries stay (their dispose is then a no-op). Only their in-flight work is
+   * aborted (plan task 1.5c): tool, hook and provider calls entered under a withdrawn key through
+   * the instance's {@link InflightTracker}, and, by the HTTP dispatcher's refresh, the requests of
+   * a withdrawn route with their response streams; the instance's other calls keep running. A policy hook on a mount whose
    * policy or observe key is revoked stays registered and denies every call, so a required policy
    * mount fails closed and the hook sees no payload. Handles held under a revoked capability (bus
    * subscriptions, queue workers, `ctx.lock` leases) are disposed from the ledger.
@@ -1289,7 +1299,17 @@ export function createExtensionContext(
       }
     };
     const disposals: Promise<void>[] = [];
+    // registration keys whose in-flight calls run through the tracker (routes: the dispatcher)
+    const aborted: string[] = [];
     for (const key of keys) {
+      if (
+        key.startsWith("permissions.tools:") ||
+        key.startsWith("permissions.hooks:") ||
+        key.startsWith(POLICY_HOOK_KEY_PREFIX) ||
+        key.startsWith("provides:")
+      ) {
+        aborted.push(key);
+      }
       const http = /^permissions\.http(?:\.[a-z]+)?:(\S+) (.+)$/.exec(key);
       if (http) {
         const [, method, path] = http;
@@ -1344,6 +1364,7 @@ export function createExtensionContext(
         remove(serviceEventHandlers, key.slice(DEVICE_HOST_KEY_PREFIX.length));
       }
     }
+    inflight.withdraw(aborted);
     if (changed) {
       deps.log.warn("extension registrations withdrawn: their permission was revoked", {
         plugin: name,

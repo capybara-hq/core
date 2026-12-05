@@ -6,7 +6,7 @@ import {
 import { Inject, Injectable, Module } from "@nestjs/common";
 import { sql } from "kysely";
 import { isUnreachable } from "../background/stop.js";
-import { queryDeclaredDeviceServices } from "../extensions/deployed-snapshots.js";
+import { queryDeclaredDeviceServices } from "../extensions/approved-permissions.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";

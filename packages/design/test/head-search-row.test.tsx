@@ -1,8 +1,7 @@
-// A head without tabs gives its search to the filter row (design spec §4.2 row 4, §5.1 "Filters",
-// SettingsPage §5.8 "Filters"; maintainer decision 2026-12-05, acceptance item #47): from 600 the
-// search is the row's first item and the head draws no tab row; below 600 nothing changes. A
-// ListPage head with tabs, or with a scope, keeps the search in the head's tab row; a SettingsPage
-// with section tabs puts it at the end of its tabs row in the content column (item #54).
+// The search leads the filter row (design spec §4.2 row 4, §5.1 "Filters", SettingsPage §5.8
+// "Filters"; maintainer decisions 2026-12-05, acceptance items #47 and #54 option A): from 600 the
+// search is the row's first item, left-aligned above the list, and never in a tab row; tabs stay
+// alone on theirs (a head without tabs draws none). Below 600 nothing changes.
 import { cleanup, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { renderToString } from "react-dom/server";
@@ -146,23 +145,67 @@ describe("ListPage: a head without tabs and without a scope", () => {
   });
 });
 
-describe("ListPage: heads that keep their tab row", () => {
-  it("with tabs the search stays at the tab row's end and the filters row has no search", () => {
-    const tabs = [
-      { id: "a", label: "已安装", count: 4 },
-      { id: "b", label: "市场" },
-    ];
-    const { container } = renderAtClass(1440, list({ header: head({ tabs, activeTab: "a" }) }));
-    const tabRow = container.querySelector('[data-part="page-header-tabs"]') as HTMLElement;
-    expect(within(tabRow).getByRole("searchbox", { name: "搜索对象" })).toBeTruthy();
-    expect(items(row(container) as HTMLElement)).toEqual(["时间", "操作者", "清除筛选"]);
+describe("ListPage: a head with tabs or a scope", () => {
+  const tabs = [
+    { id: "a", label: "已安装", count: 4 },
+    { id: "b", label: "市场" },
+  ];
+
+  it.each([768, 1440])(
+    "at %i the tabs are alone on their row; the search leads the filter row",
+    (w) => {
+      const { container } = renderAtClass(w, list({ header: head({ tabs, activeTab: "a" }) }));
+      const tabRow = container.querySelector('[data-part="page-header-tabs"]') as HTMLElement;
+      expect(within(tabRow).getByRole("tablist")).toBeTruthy();
+      expect(within(tabRow).queryByRole("searchbox")).toBeNull();
+      expect(items(row(container) as HTMLElement)).toEqual([
+        "search",
+        "时间",
+        "操作者",
+        "清除筛选",
+      ]);
+      expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+    },
+  );
+
+  it("with a scope the search leads the scope row and the head draws no tab row", () => {
+    const { container } = renderAtClass(1440, list({ filters: undefined, scope }));
+    expect(container.querySelector('[data-part="page-header-tabs"]')).toBeNull();
+    const scopeRow = container.querySelector('[data-part="list-scope"]') as HTMLElement;
+    expect(scopeRow.firstElementChild?.getAttribute("data-part")).toBe("list-search");
+    expect(within(scopeRow).getByRole("radiogroup", { name: "范围" })).toBeTruthy();
+    // one row: the search beside the scope, not above it
+    expect(scopeRow.getAttribute("data-search")).toBe("true");
+    const rules = parseCss(css("templates.css")).filter((r) => r.at === null);
+    expect(
+      rules.find((r) => r.selector.split(/,\s*/).includes('.cb-list-scope[data-search="true"]'))
+        ?.decls,
+    ).toMatchObject({ display: "flex", "flex-wrap": "wrap" });
+    expect(screen.getAllByRole("searchbox")).toHaveLength(1);
   });
 
-  it("with a scope the search stays in the head's tab row", () => {
-    const { container } = renderAtClass(1440, list({ filters: undefined, scope }));
-    const tabRow = container.querySelector('[data-part="page-header-tabs"]') as HTMLElement;
-    expect(within(tabRow).getByRole("searchbox", { name: "搜索对象" })).toBeTruthy();
-    expect(container.querySelector('[data-part="list-search"]')).toBeNull();
+  it("with a section nav the tabs row holds only the tabs; the search follows the description", () => {
+    const { container } = renderAtClass(
+      1440,
+      list({
+        filters: undefined,
+        header: head({ tabs, activeTab: "a" }),
+        sectionNav: {
+          nav: [{ group: "个性化", items: [{ id: "p", label: "插件", href: "/plugins" }] }],
+          active: "p",
+        },
+      }),
+    );
+    const tabRow = container.querySelector('[data-part="settings-tabs"]') as HTMLElement;
+    expect(within(tabRow).queryByRole("searchbox")).toBeNull();
+    const desc = container.querySelector('[data-part="settings-description"]') as HTMLElement;
+    const r = row(container) as HTMLElement;
+    expect(items(r)).toEqual(["search"]);
+    expect(tabRow.compareDocumentPosition(desc)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(desc.compareDocumentPosition(r)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(r.compareDocumentPosition(screen.getByTestId("table"))).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
   });
 });
 
@@ -213,7 +256,7 @@ describe("SettingsPage without section tabs", () => {
   });
 });
 
-describe("SettingsPage with section tabs (item #54)", () => {
+describe("SettingsPage with section tabs (item #54, option A)", () => {
   const tabs = [
     { id: "a", label: "插件" },
     { id: "b", label: "插件市场" },
@@ -224,32 +267,87 @@ describe("SettingsPage with section tabs (item #54)", () => {
       filters: undefined,
     });
 
-  it.each([768, 1440])("at %i the search sits at the right end of the tabs row", (w) => {
-    const { container } = renderAtClass(w, withTabs());
-    expect(within(pageHeader(container)).queryByRole("searchbox")).toBeNull();
-    const tabRow = container.querySelector('[data-part="settings-tabs"]') as HTMLElement;
-    expect(tabRow.closest(".cb-settings-content")).not.toBeNull();
-    const field = within(tabRow).getByRole("searchbox", { name: "搜索对象" });
-    // after the tabs, in the same row
-    const tabList = within(tabRow).getByRole("tablist");
-    expect(tabList.compareDocumentPosition(field)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(row(container)).toBeNull();
-    expect(screen.getAllByRole("searchbox")).toHaveLength(1);
-  });
+  it.each([768, 1440])(
+    "at %i the tabs are alone; the search leads the row under the description",
+    (w) => {
+      const { container } = renderAtClass(w, withTabs());
+      expect(within(pageHeader(container)).queryByRole("searchbox")).toBeNull();
+      const tabRow = container.querySelector('[data-part="settings-tabs"]') as HTMLElement;
+      expect(tabRow.closest(".cb-settings-content")).not.toBeNull();
+      expect(within(tabRow).queryByRole("searchbox")).toBeNull();
+      const desc = container.querySelector('[data-part="settings-description"]') as HTMLElement;
+      const r = row(container) as HTMLElement;
+      expect(items(r)).toEqual(["search"]);
+      expect(desc.compareDocumentPosition(r)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+    },
+  );
 
   it("below 600 the head keeps the search line", () => {
     const { container } = renderAtClass(390, withTabs());
     const head = container.querySelector('[data-part="template-head"]') as HTMLElement;
     expect(within(head).getByRole("searchbox", { name: "搜索对象" })).toBeTruthy();
-    expect(container.querySelector('[data-part="settings-tabs-search"]')).toBeNull();
+    expect(row(container)).toBeNull();
     expect(screen.getAllByRole("searchbox")).toHaveLength(1);
   });
 
-  it("the tabs row's search is 240 wide at the row's end", () => {
+  it("the tabs fill their row, so the divider spans the whole content column", () => {
     const rules = parseCss(css("templates.css")).filter((r) => r.at === null);
-    expect(rules.find((r) => r.selector === ".cb-settings-tabs-search")?.decls).toMatchObject({
-      width: "240px",
-      "margin-left": "auto",
+    expect(rules.find((r) => r.selector === ".cb-settings-tabs > .cb-tabs")?.decls).toMatchObject({
+      flex: "1 1 auto",
+    });
+    expect(rules.some((r) => r.selector.includes("cb-settings-tabs-search"))).toBe(false);
+  });
+});
+
+// Maintainer 2026-12-05: in any page with a section nav on the left, a section's tab row spans
+// the content column with its divider. Both templates draw it as one `.cb-settings-tabs` row whose
+// direct child is the tablist, which the stylesheet stretches across the row.
+describe("section tab rows beside a section nav span the content column", () => {
+  const tabs = [
+    { id: "a", label: "模型" },
+    { id: "b", label: "用途默认" },
+  ];
+  const nav = [{ group: "组织", items: [{ id: "m", label: "模型", href: "/settings/models" }] }];
+  const pages: [string, ReactElement][] = [
+    [
+      "SettingsPage",
+      <SettingsPage
+        key="s"
+        header={(({ search: _s, ...rest }) => rest)(head({ tabs }))}
+        nav={nav}
+        activeNav="m"
+      >
+        <div data-testid="table" />
+      </SettingsPage>,
+    ],
+    [
+      "ListPage with a section nav",
+      <ListPage key="l" header={head({ tabs })} sectionNav={{ nav, active: "m" }}>
+        <div data-testid="table" />
+      </ListPage>,
+    ],
+  ];
+
+  it.each(pages)("%s: the tablist is the tab row's only child, in the content column", (_n, ui) => {
+    for (const w of [720, 1280]) {
+      const { container } = renderAtClass(w, ui);
+      const tabRow = container.querySelector('[data-part="settings-tabs"]') as HTMLElement;
+      expect(tabRow.closest(".cb-settings-content")).not.toBeNull();
+      expect([...tabRow.children].map((c) => c.getAttribute("role"))).toEqual(["tablist"]);
+      expect(tabRow.firstElementChild?.classList.contains("cb-tabs")).toBe(true);
+      cleanup();
+    }
+  });
+
+  it("the stylesheet stretches the tablist across its row", () => {
+    const rules = parseCss(css("templates.css")).filter((r) => r.at === null);
+    expect(rules.find((r) => r.selector === ".cb-settings-tabs")?.decls).toMatchObject({
+      display: "flex",
+    });
+    expect(rules.find((r) => r.selector === ".cb-settings-tabs > .cb-tabs")?.decls).toMatchObject({
+      flex: "1 1 auto",
+      "min-width": "0",
     });
   });
 });

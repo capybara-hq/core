@@ -39,6 +39,7 @@
   "extensions/permission-client.test.ts",
   "extensions/revocation-enforcing.dual.test.ts",
   "extensions/revocation.dual.test.ts",
+  "extensions/withdraw-inflight.dual.test.ts",
   "files/blob-sweep.dual.test.ts",
   "files/finalize.dual.test.ts",
   "git/gateway.test.ts",

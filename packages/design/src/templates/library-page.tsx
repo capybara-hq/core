@@ -61,14 +61,14 @@ export type LibraryLoading = boolean | { rows?: number };
 export type LibraryPageProps = {
   /**
    * The head: `path`, `title`, the origin views as `tabs` (all / delivered by agents / my uploads,
-   * each with `onSelect`; `activeTab`) and the `search`. From 600 the head draws the tabs and the
-   * search in its tab row; below 600 the tabs are a full-width Segmented and the search an icon
-   * that expands.
+   * each with `onSelect`; `activeTab`) and the `search`. From 600 the head draws the tabs alone in
+   * its tab row and the search leads the filter row above the panes (design spec §5.1 "Filters");
+   * below 600 the tabs are a full-width Segmented and the search an icon that expands.
    */
   header: PageHeaderProps;
   /** The head's actions (the upload, `variant: "primary"`): added after `header.actions`. */
   actions?: HeaderAction[];
-  /** Field filters (agent and type Selects): a row above the panes from 600, else a sheet. */
+  /** Field filters (agent and type Selects): a row above the panes from 600 (after the search), else a sheet. */
   filters?: ReactNode;
   /** How many `filters` are active: the count on the compact Filter button. */
   filterCount?: number;
@@ -275,8 +275,8 @@ function CompactSearch({ search }: { search: NonNullable<PageHeaderProps["search
 
 /**
  * T15 Library (spec §5.13): the person's files, a list beside a preview. The head carries the
- * origin views (`header.tabs`), the search and the upload (`actions`); the field `filters` stand in
- * a row above the panes; the list (a `ListDetailList`, grouped by time) and the selected file's
+ * origin views (`header.tabs`) and the upload (`actions`); the search, then the field `filters`
+ * stand in a row above the panes (from 600); the list (a `ListDetailList`, grouped by time) and the selected file's
  * preview with its details are one `ListDetail` (list 320, preview at least 360), each pane its own
  * card from 600; `usage` is a line under the list. `empty` draws one EmptyState in place of the
  * panes (the head and the filters stay, so a filter can be undone); `loading` keeps the head and
@@ -379,7 +379,10 @@ export function LibraryPage({
     const { tabs: _t, search: _s, activeTab: _a, ...rest } = head;
     return rest;
   };
-  const shownHead = form === "compact" && hasBar ? compactHead() : head;
+  // From 600 the search leads the filter row above the panes, never the head's tab row (design
+  // spec §5.1 "Filters"; maintainer decision 2026-12-05, #54 option A).
+  const wideHead: PageHeaderProps = search ? (({ search: _s, ...rest }) => rest)(head) : head;
+  const shownHead = form === "compact" && hasBar ? compactHead() : wideHead;
   const compactBar = hasBar ? (
     <div className="cb-library-compact-bar" data-part="library-compact-bar">
       {tabItems.length > 0 ? (
@@ -491,12 +494,17 @@ export function LibraryPage({
       </div>
       <div className="cb-library-frame" data-part="library-frame">
         <div className="cb-library-content" data-part="content" data-width="content">
-          {hasFilters ? (
+          {hasFilters || search ? (
             <ClassForms
               compact={null}
               wide={
                 <div className="cb-library-filters" data-part="library-filters">
-                  {filters}
+                  {search ? (
+                    <div className="cb-list-search" data-part="list-search">
+                      <HeadSearch search={search} />
+                    </div>
+                  ) : null}
+                  {hasFilters ? filters : null}
                 </div>
               }
             />

@@ -400,13 +400,16 @@ describe("/plugins: the org admin's table of plugins", () => {
     },
   );
 
-  it("the appearance pointer links to the organization's Appearance settings", async () => {
+  // Workspace nav decision 2026-12-05: no pointer to the Appearance settings under the sections
+  it("the page carries no pointer to the organization's Appearance settings", async () => {
     stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem({ id: "a" })] }) });
     await renderPlugins();
-    expect(await screen.findByText(en.plugins.arrangementPointer)).toBeTruthy();
+    await screen.findByRole("table", { name: en.plugins.title });
     expect(
-      screen.getByRole("link", { name: en.plugins.arrangementLink }).getAttribute("href"),
-    ).toMatch(/\/settings\/appearance$/);
+      screen
+        .queryAllByRole("link")
+        .some((l) => /\/settings\/appearance$/.test(l.getAttribute("href") ?? "")),
+    ).toBe(false);
   });
 
   it("the search filters the rows by name", async () => {
@@ -528,7 +531,7 @@ describe("/plugins: the org admin's table of plugins", () => {
     expect(within(tableRow(table, "broken")).getByText(en.plugins.status.needsConfig)).toBeTruthy();
     expect(within(table).queryByRole("link", { name: en.plugins.status.needsConfig })).toBeNull();
     expect(screen.queryByRole("button", { name: en.plugins.upload.action })).toBeNull();
-    expect(screen.queryByText(en.plugins.arrangementPointer)).toBeNull();
+    expect(screen.queryByText(en.filePreviewers.title)).toBeNull();
   });
 
   it("with a fine pointer an org admin has the upload and the status links", async () => {
@@ -3560,7 +3563,7 @@ describe("marketplaces: the two tabs share one head", () => {
   const head = () => document.querySelector('[data-part="page-header"]') as HTMLElement;
 
   it.each(LOCALES)(
-    "sources has its description and the search in its filter row; the market tab has the Plugins head with its counts (%s)",
+    "sources and the market tab lead their filter rows with the search; the market tab has the Plugins head with its counts (%s)",
     async (locale) => {
       const m = msgs[locale].catalog.admin;
       stubApi({
@@ -3591,7 +3594,10 @@ describe("marketplaces: the two tabs share one head", () => {
         `${m.tabs.pending}0`,
         m.tabs.inventory,
       ]);
-      expect(within(entriesHead).getByRole("searchbox", { name: m.entries.search })).toBeTruthy();
+      // with tabs too the search leads the filter row; the tabs stay alone (#54 option A)
+      expect(within(entriesHead).queryByRole("searchbox")).toBeNull();
+      const field = screen.getByRole("searchbox", { name: m.entries.search });
+      expect(field.closest('[data-part="list-search"]')).not.toBeNull();
     },
   );
 

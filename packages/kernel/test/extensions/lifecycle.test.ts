@@ -470,7 +470,11 @@ describe("插件生命周期（单副本，不重启）", () => {
       .get(ExtensionHost)
       .list("connector")
       .find((e) => e.plugin === "conn");
-    expect(entry?.inflight).toBe(inst.inflight);
+    // the entry's tracker is the instance's, bound to the point's provides: key (plan task 1.5c)
+    const probe = entry?.inflight.enter(new AbortController().signal);
+    expect(inst.inflight.size).toBe(1);
+    probe?.leave();
+    expect(inst.inflight.size).toBe(0);
     type Session = { callTool(): Promise<{ content: { text: string }[] }>; close(): Promise<void> };
     const impl = entry?.impl as { kind: string; open(): Promise<Session> };
     expect(impl.kind).toBe("conn");

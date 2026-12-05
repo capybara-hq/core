@@ -1,5 +1,6 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { everApprovedDataCapability } from "../extensions/approved-permissions.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 
 export const externalDispositionBlockers = [
@@ -8,16 +9,8 @@ export const externalDispositionBlockers = [
 ] as const;
 
 export async function hasOpaqueExtensionHistory(db: KernelSchemaDb) {
-  // Permission snapshots stay after uninstall. A live install list cannot rule out old data.
-  const historical = await db
-    .selectFrom("extension_permission_snapshots")
-    .select("plugin")
-    .where(
-      sql<boolean>`permissions -> 'permissions' ?| ARRAY['db','kv','queue','secrets','net','storage']`,
-    )
-    .limit(1)
-    .executeTakeFirst();
-  return historical !== undefined;
+  // Approval records stay after uninstall. A live install list cannot rule out old data.
+  return everApprovedDataCapability(db);
 }
 
 export async function hasExternalDisposition(
