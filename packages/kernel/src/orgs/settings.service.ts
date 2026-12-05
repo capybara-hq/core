@@ -342,6 +342,12 @@ export const OrgSettingsSchema = z.object({
    * reads as `off`. The platform's switch must be on too ({@link effectivePromptSuggestions}).
    */
   promptSuggestions: PromptSuggestionsSetting.optional().catch("off"),
+  /**
+   * Whether members may connect channels to agents they own (workspace nav spec §4.1); absent =
+   * on. An invalid stored value reads as `off` (never wider). Read it with
+   * {@link membersConnectChannels}.
+   */
+  channelsMemberConnect: z.enum(["on", "off"]).optional().catch("off"),
 });
 
 export const OrgSecurityCeilingsPatchSchema = z.object({
@@ -417,6 +423,11 @@ export const OrgSettingsPatchSchema = z
     externalSharing: ExternalSharingSetting.nullable().optional(),
     /** The org's prompt suggestions switch (on or off); null clears it (follow the platform). */
     promptSuggestions: PromptSuggestionsSetting.nullable().optional(),
+    /**
+     * Whether members may connect channels to agents they own; null clears it (on). Through the
+     * Platform tool or an API token it may only be turned off (`org.member_channels_not_allowed`).
+     */
+    channelsMemberConnect: z.enum(["on", "off"]).nullable().optional(),
   })
   .strict();
 
@@ -547,6 +558,13 @@ const networkNotAllowed = (message: string, field: "default" | "ceiling"): ApiEr
 
 const externalSharingNotAllowed = (message: string): ApiError =>
   new ApiError("org.external_sharing_not_allowed", message);
+
+/** Whether members of an org with these settings may connect channels (absent = on). */
+export function membersConnectChannels(
+  settings: Pick<OrgSettings, "channelsMemberConnect">,
+): boolean {
+  return settings.channelsMemberConnect !== "off";
+}
 
 /** Whether a stored settings object holds an `externalSharing` this version reads as `off`. */
 export function invalidStoredExternalSharing(raw: unknown): boolean {
@@ -1040,6 +1058,7 @@ export class OrgSettingsService {
    *   ({@link deviceNetworkModeWidens}, `org.network_not_allowed`) or wider hosts
    *   ({@link deviceNetworkHostsWiden}, `org.sandbox_egress_not_allowed`);
    * - `externalSharing`: `on` where the org is off (absent = off).
+   * - `channelsMemberConnect`: `on` or cleared (on) where the org has it off.
    */
   async assertOnlyNarrows(before: OrgSettings, patch: OrgSettingsPatch): Promise<void> {
     if (patch.outsideSandbox !== undefined) {
@@ -1078,6 +1097,15 @@ export class OrgSettingsService {
     if (patch.externalSharing === "on" && before.externalSharing !== "on") {
       throw externalSharingNotAllowed(
         "Turning external sharing on needs a person in the organization settings on the web; an API token or the Platform tool may only turn it off.",
+      );
+    }
+    if (
+      (patch.channelsMemberConnect === "on" || patch.channelsMemberConnect === null) &&
+      !membersConnectChannels(before)
+    ) {
+      throw new ApiError(
+        "org.member_channels_not_allowed",
+        "Letting members connect channels needs a person in the organization settings on the web; an API token or the Platform tool may only turn it off.",
       );
     }
   }
@@ -1181,6 +1209,7 @@ export class OrgSettingsService {
     if (after.promptCache === undefined) delete after.promptCache;
     if (after.externalSharing === undefined) delete after.externalSharing;
     if (after.promptSuggestions === undefined) delete after.promptSuggestions;
+    if (after.channelsMemberConnect === undefined) delete after.channelsMemberConnect;
     const clearsStoredBudget = patch.modelBudgets === null && Object.hasOwn(stored, "modelBudgets");
     if (!repairsRetention && !clearsStoredBudget && sameSettings(before, after)) return before;
     // Lock order: the org row (orgLock above), then the theme's catalog item and its row FOR
@@ -1208,6 +1237,7 @@ export class OrgSettingsService {
       promptCache: _oldPromptCache,
       externalSharing: _oldExternalSharing,
       promptSuggestions: _oldPromptSuggestions,
+      channelsMemberConnect: _oldChannelsMemberConnect,
       ...rest
     } = stored;
     const written: Record<string, unknown> = { ...rest, ...after };

@@ -38,8 +38,8 @@ import { KERNEL_BUS, KERNEL_LOGGER, KEYRING, REDIS } from "../infra/tokens.js";
 import { createRedactor, type KernelLogger } from "../log.js";
 import { isForbiddenAddress, isLoopbackHost, normalizeHost } from "../net/public-address.js";
 import { OrgLock } from "../orgs/org-lock.js";
-import type { OrgRole } from "../orgs/roles.js";
-import { readOrgSettings } from "../orgs/settings.service.js";
+import { can, type OrgRole } from "../orgs/roles.js";
+import { membersConnectChannels, readOrgSettings } from "../orgs/settings.service.js";
 import { adaptTarget, adaptToFeatures, type ProcessDisplay } from "./features.js";
 import { ChannelJobs } from "./jobs.js";
 import type { ChannelLocale } from "./phrases.js";
@@ -216,6 +216,45 @@ function split(schema: z.ZodTypeAny, full: Obj): { plain: Obj; secrets: Obj } {
 
 const notFound = () => new ApiError("channel.not_found", "Channel connection not found");
 
+/**
+ * Who acts on the org's connections: an org admin (`channels.manage`) manages every one; a member
+ * (`channels.connect`) connects agents they own and changes only the connections they made
+ * (workspace nav spec §4.1).
+ */
+export interface ChannelCaller {
+  accountId: string;
+  role: OrgRole;
+}
+
+/** Whether the caller manages every connection of the org (an org admin). */
+export const managesChannels = (caller: ChannelCaller): boolean =>
+  can(caller.role, "channels.manage");
+
+/**
+ * A connection as a member sees one they did not make: who answers and its state, never its
+ * config, secrets, callback URL, bot identity or setup record.
+ */
+export function memberView(view: ChannelConnectionView): ChannelConnectionView {
+  return {
+    ...view,
+    config: {},
+    secrets: [],
+    webhookUrl: null,
+    botUserId: null,
+    tenantId: null,
+    guideAck: null,
+  };
+}
+
+/** The view the caller may see: the full one for an admin or the connection's maker. */
+export function viewFor(caller: ChannelCaller, view: ChannelConnectionView): ChannelConnectionView {
+  return managesChannels(caller) || view.createdBy === caller.accountId ? view : memberView(view);
+}
+
+const notOwner = (message: string) => new ApiError("channel.not_owner", message);
+const adminOnly = (field: string) =>
+  new ApiError("channel.admin_only_field", `Only org admins set ${field}`, [{ path: field }]);
+
 const COLUMNS = [
   "id",
   "org_id",
@@ -237,10 +276,13 @@ const COLUMNS = [
 ] as const;
 
 /**
- * 组织的渠道连接（spec：渠道连接属于组织，bot 凭据 + 绑定的 agent）。框架无关。
- * 非密钥配置存 `channel_connections.config`；密钥字段整体加密存 `capybara.secrets`
- * （命名空间 `kernel`，键 `channels:<id>:config`）。写操作在组织行锁内实时复核 `channels.manage`，写审计；
- * 改动提交后经内核 bus 广播 `channel.changed`，持有该连接的副本据此断开（下一轮扫描按新配置重连）。
+ * The org's channel connections (a connection belongs to the org: bot credentials and the agent
+ * it is bound to). Framework-free. Non-secret config is stored in `channel_connections.config`;
+ * the secret fields are encrypted together in `capybara.secrets` (namespace `kernel`, key
+ * `channels:<id>:config`). Writes re-check `channels.connect` and the member rules
+ * (`assertCanCreate` / `assertCanChange`) under the org row lock and write an audit row; after
+ * the commit the kernel bus broadcasts `channel.changed`, and the replica holding the connection
+ * drops it (the next scan reconnects with the new config).
  */
 @Injectable()
 export class ChannelConnections implements OnApplicationShutdown {
@@ -401,6 +443,68 @@ export class ChannelConnections implements OnApplicationShutdown {
       .where("deleted_at", "is", null)
       .executeTakeFirst();
     if (!a) throw new ApiError("agent.not_found", "Agent not found");
+  }
+
+  /** Refuses an agent the account does not own in the org (`channel.not_owner`). */
+  private async assertOwnAgent(orgId: string, agentId: string, accountId: string): Promise<void> {
+    const a = await this.db
+      .selectFrom("agents")
+      .select("owner_account_id")
+      .where("id", "=", agentId)
+      .where("org_id", "=", orgId)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    if (!a) throw new ApiError("agent.not_found", "Agent not found");
+    if (a.owner_account_id !== accountId) {
+      throw notOwner("A member connects channels only to agents they own");
+    }
+  }
+
+  /**
+   * A member's create (no-op for an org admin): the org lets members connect channels, the agent
+   * is theirs, and they set neither the unbound policy nor webhook inbound (the org default and
+   * long connection apply).
+   */
+  async assertCanCreate(
+    orgId: string,
+    input: Pick<CreateChannelInput, "agentId" | "unboundPolicy" | "inboundMode">,
+    caller: ChannelCaller,
+  ): Promise<void> {
+    if (managesChannels(caller)) return;
+    if (!membersConnectChannels(await readOrgSettings(this.db.db, orgId))) {
+      throw new ApiError(
+        "channel.member_connect_off",
+        "This organization does not let members connect channels",
+      );
+    }
+    if (input.unboundPolicy !== undefined) throw adminOnly("unboundPolicy");
+    if (input.inboundMode === "webhook") throw adminOnly("inboundMode");
+    await this.assertOwnAgent(orgId, input.agentId, caller.accountId);
+  }
+
+  /**
+   * A member's change, guide ack or removal (no-op for an org admin): only a connection they made;
+   * a new agent must be theirs; the unbound policy and webhook inbound stay the admins'. Removal is
+   * allowed with the org's switch off.
+   */
+  async assertCanChange(
+    orgId: string,
+    id: string,
+    caller: ChannelCaller,
+    patch?: Pick<UpdateChannelInput, "agentId" | "unboundPolicy" | "inboundMode">,
+  ): Promise<void> {
+    if (managesChannels(caller)) return;
+    const row = await this.live(orgId).where("id", "=", id).executeTakeFirst();
+    if (!row) throw notFound();
+    if (row.created_by !== caller.accountId) {
+      throw notOwner("A member changes only the channel connections they made");
+    }
+    if (patch === undefined) return;
+    if (patch.unboundPolicy !== undefined) throw adminOnly("unboundPolicy");
+    if (patch.inboundMode === "webhook") throw adminOnly("inboundMode");
+    if (patch.agentId !== undefined) {
+      await this.assertOwnAgent(orgId, patch.agentId, caller.accountId);
+    }
   }
 
   private async readSecrets(orgId: string, id: string): Promise<Obj> {
@@ -604,8 +708,11 @@ export class ChannelConnections implements OnApplicationShutdown {
     auditDetail: Record<string, unknown> | undefined;
   }) {
     const { orgId, id, input, actorAccountId, actorTokenId } = a;
-    await this.orgLock.lockAndAuthorize(orgId, actorAccountId, "channels.manage");
+    const { role } = await this.orgLock.lockAndAuthorize(orgId, actorAccountId, "channels.connect");
     await this.assertAgent(orgId, input.agentId);
+    // the member rules again under the org lock: a demotion or the switch turned off since the
+    // request's first check wins
+    await this.assertCanCreate(orgId, input, { accountId: actorAccountId, role });
     if (Object.keys(a.secrets).length > 0) {
       await createSecrets(this.db.db, this.keyring, SECRETS_NAMESPACE).set(
         orgId,
@@ -792,7 +899,8 @@ export class ChannelConnections implements OnApplicationShutdown {
     auditDetail: Record<string, unknown> | undefined;
   }) {
     const { orgId, id, patch, rotated, verified, actorAccountId, actorTokenId, auditDetail } = a;
-    await this.orgLock.lockAndAuthorize(orgId, actorAccountId, "channels.manage");
+    const { role } = await this.orgLock.lockAndAuthorize(orgId, actorAccountId, "channels.connect");
+    await this.assertCanChange(orgId, id, { accountId: actorAccountId, role }, patch);
     if (patch.agentId !== undefined) await this.assertAgent(orgId, patch.agentId);
     if (rotated) {
       const secrets = createSecrets(this.db.db, this.keyring, SECRETS_NAMESPACE);
@@ -897,7 +1005,8 @@ export class ChannelConnections implements OnApplicationShutdown {
     actorTokenId: string | undefined,
     auditDetail: Record<string, unknown> | undefined,
   ) {
-    await this.orgLock.lockAndAuthorize(orgId, actorAccountId, "channels.manage");
+    const { role } = await this.orgLock.lockAndAuthorize(orgId, actorAccountId, "channels.connect");
+    await this.assertCanChange(orgId, id, { accountId: actorAccountId, role });
     const row = await this.db
       .updateTable("channel_connections")
       .set({ guide_ack: JSON.stringify(ack), updated_at: sql<Date>`now()` })
@@ -940,7 +1049,8 @@ export class ChannelConnections implements OnApplicationShutdown {
     actorTokenId: string | undefined,
     auditDetail: Record<string, unknown> | undefined,
   ): Promise<void> {
-    await this.orgLock.lockAndAuthorize(orgId, actorAccountId, "channels.manage");
+    const { role } = await this.orgLock.lockAndAuthorize(orgId, actorAccountId, "channels.connect");
+    await this.assertCanChange(orgId, id, { accountId: actorAccountId, role });
     const r = await this.db
       .updateTable("channel_connections")
       .set({ deleted_at: sql<Date>`now()`, updated_at: sql<Date>`now()` })

@@ -24,9 +24,12 @@ import {
   ChannelPatchSchema as PatchBody,
 } from "./channels.schemas.js";
 import {
+  type ChannelCaller,
   ChannelConnections,
   type ChannelConnectionView,
   type ChannelInboundInfo,
+  managesChannels,
+  viewFor,
 } from "./connections.service.js";
 
 class ChannelCreateBody extends createZodDto(CreateBody, "ChannelCreateBody") {}
@@ -47,8 +50,11 @@ export type ChannelConnectionPage = ChannelConnectionView &
   };
 
 /**
- * 组织的渠道连接（`/api/v1/orgs/:orgId/channels`），全部需要 `channels.manage`（admin，仅限人）。
- * 响应只回显非密钥配置与密钥是否已设置。
+ * The org's channel connections (`/api/v1/orgs/:orgId/channels`, people only). Every route takes
+ * `channels.connect` (members): an org admin (`channels.manage`) manages every connection; a member
+ * lists all of them, sees the ones they did not make without config or secrets, connects agents
+ * they own and changes only their own (the service checks; workspace nav spec §4.1). Responses
+ * echo only non-secret config and which secrets are set.
  */
 @Controller("api/v1/orgs/:orgId/channels")
 export class ChannelConnectionsController {
@@ -59,18 +65,25 @@ export class ChannelConnectionsController {
     @Inject(PluginGuides) private readonly guides: PluginGuides,
   ) {}
 
-  /** The connections with their plugins' display names, icons and guides (batched reads). */
+  /**
+   * The connections as the caller may see them, with their plugins' display names, icons and
+   * guides (batched reads). A connection the caller may not manage is projected
+   * (`viewFor`) and gets no guide state.
+   */
   private async withPlugins(
     org: OrgContext,
+    caller: ChannelCaller,
     views: ChannelConnectionView[],
   ): Promise<ChannelConnectionPage[]> {
-    const plugins = views.map((v) => v.plugin);
+    const shown = views.map((v) => viewFor(caller, v));
+    const full = views.filter((v) => managesChannels(caller) || v.createdBy === caller.accountId);
+    const plugins = shown.map((v) => v.plugin);
     const [names, icons, guides] = await Promise.all([
       this.displayNames.many(plugins),
       this.icons.many(plugins, orgIconScope(org)),
-      this.guides.connectionStates(views, org),
+      this.guides.connectionStates(full, org),
     ]);
-    return views.map((v) => ({
+    return shown.map((v) => ({
       ...v,
       pluginDisplayName: names.get(v.plugin) ?? null,
       pluginIcon: icons.get(v.plugin) ?? null,
@@ -81,16 +94,21 @@ export class ChannelConnectionsController {
 
   private async withPlugin(
     org: OrgContext,
+    caller: ChannelCaller,
     view: ChannelConnectionView,
   ): Promise<ChannelConnectionPage> {
-    const [page] = await this.withPlugins(org, [view]);
+    const [page] = await this.withPlugins(org, caller, [view]);
     return page as ChannelConnectionPage;
   }
 
   @Get()
-  @OrgAction("channels.manage")
-  async list(@CurrentOrg() org: OrgContext): Promise<{ channels: ChannelConnectionPage[] }> {
-    return { channels: await this.withPlugins(org, await this.channels.list(org.orgId)) };
+  @OrgAction("channels.connect")
+  async list(
+    @CurrentPrincipal() principal: Principal,
+    @CurrentOrg() org: OrgContext,
+  ): Promise<{ channels: ChannelConnectionPage[] }> {
+    const caller = callerOf(principal, org);
+    return { channels: await this.withPlugins(org, caller, await this.channels.list(org.orgId)) };
   }
 
   /**
@@ -99,7 +117,7 @@ export class ChannelConnectionsController {
    * connections can use webhook inbound (`inbound`, channel inbound mode fields spec §4).
    */
   @Get("schema/:plugin")
-  @OrgAction("channels.manage")
+  @OrgAction("channels.connect")
   async schema(
     @CurrentOrg() org: OrgContext,
     @Param("plugin") plugin: string,
@@ -116,32 +134,37 @@ export class ChannelConnectionsController {
   }
 
   @Post()
-  @OrgAction("channels.manage")
+  @OrgAction("channels.connect")
   async create(
     @CurrentPrincipal() principal: Principal,
     @CurrentOrg() org: OrgContext,
     @ZBody(ChannelCreateBody) body: z.infer<typeof CreateBody>,
   ): Promise<{ channel: ChannelConnectionPage }> {
     const p = requireUser(principal);
+    const caller = callerOf(principal, org);
+    await this.channels.assertCanCreate(org.orgId, body, caller);
     return {
       channel: await this.withPlugin(
         org,
+        caller,
         await this.channels.create(org.orgId, body, p.account.id, patTokenId(p)),
       ),
     };
   }
 
   @Get(":connectionId")
-  @OrgAction("channels.manage")
+  @OrgAction("channels.connect")
   async get(
+    @CurrentPrincipal() principal: Principal,
     @CurrentOrg() org: OrgContext,
     @Param("connectionId") id: string,
   ): Promise<{ channel: ChannelConnectionPage }> {
-    return { channel: await this.withPlugin(org, await this.channels.get(org.orgId, id)) };
+    const caller = callerOf(principal, org);
+    return { channel: await this.withPlugin(org, caller, await this.channels.get(org.orgId, id)) };
   }
 
   @Patch(":connectionId")
-  @OrgAction("channels.manage")
+  @OrgAction("channels.connect")
   async update(
     @CurrentPrincipal() principal: Principal,
     @CurrentOrg() org: OrgContext,
@@ -149,10 +172,12 @@ export class ChannelConnectionsController {
     @ZBody(ChannelPatchBody) body: z.infer<typeof PatchBody>,
   ): Promise<{ channel: ChannelConnectionPage; verifySkipped: boolean }> {
     const p = requireUser(principal);
+    const caller = callerOf(principal, org);
+    await this.channels.assertCanChange(org.orgId, id, caller, body);
     // verifySkipped: with the plugin off in the org, rotated credentials are not verified by the
     // plugin (it connects with them once it is on again)
     const r = await this.channels.update(org.orgId, id, body, p.account.id, patTokenId(p));
-    return { ...r, channel: await this.withPlugin(org, r.channel) };
+    return { ...r, channel: await this.withPlugin(org, caller, r.channel) };
   }
 
   /**
@@ -162,7 +187,7 @@ export class ChannelConnectionsController {
    */
   @Post(":connectionId/guide-ack")
   @HttpCode(200)
-  @OrgAction("channels.manage")
+  @OrgAction("channels.connect")
   async ackGuide(
     @CurrentPrincipal() principal: Principal,
     @CurrentOrg() org: OrgContext,
@@ -170,6 +195,8 @@ export class ChannelConnectionsController {
     @ZBody(ChannelGuideAckBody) body: z.infer<typeof GuideAckBody>,
   ): Promise<{ channel: ChannelConnectionPage }> {
     const p = requireUser(principal);
+    const caller = callerOf(principal, org);
+    await this.channels.assertCanChange(org.orgId, id, caller);
     const view = await this.channels.ackGuide(
       { orgId: org.orgId, role: org.role },
       id,
@@ -177,18 +204,24 @@ export class ChannelConnectionsController {
       p.account.id,
       patTokenId(p),
     );
-    return { channel: await this.withPlugin(org, view) };
+    return { channel: await this.withPlugin(org, caller, view) };
   }
 
   @Delete(":connectionId")
   @HttpCode(204)
-  @OrgAction("channels.manage")
+  @OrgAction("channels.connect")
   async remove(
     @CurrentPrincipal() principal: Principal,
     @CurrentOrg() org: OrgContext,
     @Param("connectionId") id: string,
   ): Promise<void> {
     const p = requireUser(principal);
+    await this.channels.assertCanChange(org.orgId, id, callerOf(principal, org));
     await this.channels.remove(org.orgId, id, p.account.id, patTokenId(p));
   }
+}
+
+/** The person acting on the org's connections (the routes are people only). */
+function callerOf(principal: Principal, org: OrgContext): ChannelCaller {
+  return { accountId: requireUser(principal).account.id, role: org.role };
 }

@@ -258,6 +258,21 @@ The kernel hands model-controllable text to extensions and relies on them for th
 - **Credentials stay out of logs and errors** (`last_error` included). The kernel registers deployment-level `secret()` fields and a channel connection's secret fields for redaction, but redaction is only a backstop.
 - All credentials are passed in by the kernel from config, so a channel extension **doesn't need `permissions.secrets`**.
 
+## Who manages connections (`channels.manage` / `channels.connect`)
+
+Org admins (`channels.manage`) manage every connection of the org. Members (`channels.connect`,
+workspace nav spec §4.1) list every connection, but one they did not make comes back projected by
+`memberView` (no `config`, `secrets`, `webhookUrl`, `botUserId`, `tenantId`, `guideAck`, guide
+state). They connect only an agent they own (`agents.owner_account_id`), change, ack and remove
+only connections whose `created_by` is theirs, and never set `unboundPolicy` or webhook inbound
+(`channel.not_owner`, `channel.admin_only_field`). The org switch `channelsMemberConnect`
+(absent = on; an API token or the Platform tool may only turn it off) stops new member connections
+(`channel.member_connect_off`); removal still works. The controller checks first; every
+transactional write re-checks the role and the rules under the org lock (`assertCanCreate`,
+`assertCanChange`), and the Platform operations call the same checks. Tests:
+`packages/kernel/test/channels/member-connections.http.test.ts` (also the switch and the
+members' plugin reads).
+
 ## What the kernel owns (extensions must not do these)
 
 - **Long connection and leader election**: runs only on the gateway role (outbound delivery and inbound jobs stay on the worker role). Each channel connection in long-connection mode is held by only one replica at any moment (Redis lease `capk:channel-lease:<id>`, TTL `channels.leaseTtlMs` default 30s, a `LockService` lease renewed every TTL/3 and once per heartbeat round; heartbeats and scans every `channels.scanIntervalMs` default 10s; a renewal that keeps failing until the key would expire counts as lost and drops the connection); if the holder dies, another replica takes over after the lease expires; when a connection is disabled, deleted or has its credentials rotated, the holder disconnects and reconnects with the new config. **Fair sharing**: gateway replicas heartbeat into `capk:gateway-replicas:<plugin>` (per extension, so a gateway that cannot load the extension does not count). Each scan, a replica claims connections only up to its target, `floor(runnable / live)` (the remainder goes to the lowest replica ids) plus `channels.shareSlack` (default 1); above the target it hands back one connection per scan round (the most recently connected) with a short handoff marker so it does not re-claim it. The lease alone still guarantees one holder; sharing only decides who claims, so adding gateways spreads connections but adds no throughput (work happens on the worker role). The extension's `connect` handles just one connection and doesn't decide "whether I should connect". **When an extension is disabled, uninstalled or upgraded to a new instance while running (C17)**, the kernel's `ChannelSupervisor.pluginChanged` hands back all of that extension's long connections held on this replica: it aborts the `signal` of the old instance's `connect`, waits for it to return, then releases the lease; if the extension is still there (a new instance), the next scan has any replica run leader election again for the new instance, and revoked ones no longer connect. So `connect` must respond to `signal` promptly and return, and must not swallow the abort and keep reconnecting.

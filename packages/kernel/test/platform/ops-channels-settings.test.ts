@@ -174,10 +174,11 @@ describe("channels", () => {
     expect(JSON.stringify([list, got])).not.toContain(SECRET);
   });
 
-  it("refuses a member and an unknown connection with the next step", async () => {
+  it("refuses a guest and an unknown connection with the next step", async () => {
+    // members use the channel operations (their own connections; the service checks the rest)
     for (const id of ["channels.list", "channels.get", "channels.update", "channels.delete"]) {
-      const a = availability(op(id), await facts("member"));
-      expect(a.ok, id).toBe(false);
+      expect(availability(op(id), await facts("guest")).ok, id).toBe(false);
+      expect(availability(op(id), await facts("member")).ok, id).toBe(true);
     }
     expect(availability(op("channels.update"), await facts("admin")).ok).toBe(true);
     await expect(run("channels.get", { connectionId: "nope" })).rejects.toThrow(/channels\.list/);
