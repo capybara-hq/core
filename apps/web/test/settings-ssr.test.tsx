@@ -518,22 +518,43 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     await renderRouteWithCache("/plugins", {
       ...ROUTES,
       [`GET ${O}/extensions`]: () => json(200, { extensions: [EXTENSION] }),
-      [`GET ${O}/file-previewers`]: () => json(200, { items: [PREVIEWER] }),
     });
     // an extension without a canonical plugin is a deployment extension's row
     expect(screen.getByRole("row", { name: /Todo/ })).toBeTruthy();
+    await settle();
+    expect(browser).toEqual([]);
+  });
+
+  // File previewers live on Org settings › Appearance (workspace nav decision 2026-12-05)
+  const APPEARANCE: Routes = {
+    ...ROUTES,
+    [`GET ${O}/themes`]: () =>
+      json(200, { themes: [], resolved: null, org: { id: null, personal: "allowed" } }),
+    [`GET ${O}/components?kind=theme`]: () => json(200, { components: [] }),
+    "GET /api/v1/platform/theme": () => json(200, null),
+  };
+
+  it("/settings/appearance: the file previewers come from the hydrated cache", async () => {
+    resetNavigation("/settings/appearance");
+    const browser = expectNoFirstPaintFetch();
+    await renderRouteWithCache("/settings/appearance", {
+      ...APPEARANCE,
+      [`GET ${O}/file-previewers`]: () => json(200, { items: [PREVIEWER] }),
+    });
     expect(screen.getByRole("switch", { name: /Markdown/ })).toBeTruthy();
     await settle();
     expect(browser).toEqual([]);
   });
 
-  it("/plugins: previewers the kernel fails only hide their block (not read again on mount)", async () => {
+  it("/settings/appearance: previewers the kernel fails only hide their block (not read again on mount)", async () => {
+    resetNavigation("/settings/appearance");
     const browser = expectNoFirstPaintFetch();
-    await renderRouteWithCache("/plugins", {
-      ...ROUTES,
+    await renderRouteWithCache("/settings/appearance", {
+      ...APPEARANCE,
       [`GET ${O}/file-previewers`]: failing,
     });
-    expect(screen.getByText(en.plugins.empty)).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: en.appearance.title })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: en.filePreviewers.title })).toBeNull();
     await settle();
     expect(browser).toEqual([]);
   });

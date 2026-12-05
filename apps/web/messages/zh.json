@@ -6884,7 +6884,10 @@
     "enableLabel": "启用 {name}",
     "moveUp": "上移 {name}",
     "moveDown": "下移 {name}",
-    "source": "来自 {plugin}"
+    "source": "来自 {plugin}",
+    "descriptionReadonly": "在会话里预览文件的扩展，按此顺序选用。只有组织管理员可以修改。",
+    "on": "已启用",
+    "off": "已关闭"
   },
   "subagents": {
     "open": "打开",
@@ -7208,8 +7211,6 @@
       "description": "部署直接提供、不属于单个插件的扩展：在启动配置中声明，或由多个插件提供。",
       "subtitle": "部署扩展"
     },
-    "arrangementPointer": "扩展界面的替换、显示、隐藏和顺序在组织设置的外观页调整。",
-    "arrangementLink": "界面位置在 组织设置 → 外观",
     "bundle": {
       "title": "插件",
       "description": "启用插件会把它连同全部组件安装到本组织；停用即卸载。",

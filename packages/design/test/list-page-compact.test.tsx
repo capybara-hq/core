@@ -21,8 +21,8 @@ import { renderAtClass } from "./width";
 // §5.1, §6.62, §6.63, §6.65): below 600 the template is the one scroller; the search, the head
 // tabs (segmented for 2–3) and the scope chips are one quick-return bar, a direct child of the
 // scroller; the head's primary is the FAB (none while the empty state carries it); field filters
-// sit in the Filter bottom sheet. From 600 the head keeps its tab row with the search and the
-// scope is a Segmented in the filters row.
+// sit in the Filter bottom sheet. From 600 the head keeps its tab row with the tabs alone, and the
+// search leads the filters row, then the scope as a Segmented.
 
 const real = window.matchMedia;
 let frames: FrameRequestCallback[] = [];
@@ -352,18 +352,23 @@ describe("ListPage at 390", () => {
 });
 
 describe("ListPage at 768 and 1440", () => {
-  it.each([768, 1440])("at %i the head keeps its primary, tabs and Segmented scope", (width) => {
-    const { container } = renderAtClass(width, agents());
-    expect(bar(container)).toBeNull();
-    const head = container.querySelector('[data-part="page-header"]') as HTMLElement;
-    expect(within(head).getByRole("link", { name: "新建智能体" })).toBeTruthy();
-    expect(within(head).getByRole("button", { name: "导入" })).toBeTruthy();
-    expect(within(head).getByRole("tablist")).toBeTruthy();
-    expect(within(head).getByRole("searchbox", { name: "搜索智能体" })).toBeTruthy();
-    const seg = screen.getByRole("radiogroup", { name: "范围" });
-    expect(seg.className).toContain("cb-segmented");
-    expect(seg.closest(".cb-list-filters")).not.toBeNull();
-  });
+  it.each([768, 1440])(
+    "at %i the head keeps its primary and tabs; the search leads the scope row",
+    (width) => {
+      const { container } = renderAtClass(width, agents());
+      expect(bar(container)).toBeNull();
+      const head = container.querySelector('[data-part="page-header"]') as HTMLElement;
+      expect(within(head).getByRole("link", { name: "新建智能体" })).toBeTruthy();
+      expect(within(head).getByRole("button", { name: "导入" })).toBeTruthy();
+      expect(within(head).getByRole("tablist")).toBeTruthy();
+      expect(within(head).queryByRole("searchbox")).toBeNull();
+      const seg = screen.getByRole("radiogroup", { name: "范围" });
+      expect(seg.className).toContain("cb-segmented");
+      const row = seg.closest(".cb-list-filters") as HTMLElement;
+      expect(row.firstElementChild?.getAttribute("data-part")).toBe("list-search");
+      expect(within(row).getByRole("searchbox", { name: "搜索智能体" })).toBeTruthy();
+    },
+  );
 
   it("more than 5 options without avatars render one select, not a tab row", () => {
     renderAtClass(1440, agents({ scope: scopeWith(30) }));

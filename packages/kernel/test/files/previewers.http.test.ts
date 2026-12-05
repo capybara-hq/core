@@ -237,7 +237,12 @@ describe("file-preview@1", () => {
     ]);
     expect((await previewers(docx)).body.previewers.map((p) => p.id)).toEqual(["docx-page"]);
     expect(errCode(await preview(docx, "docx"))).toBe("ui.not_found");
-    // members cannot change the order
+    // members read the order (Org settings › Appearance) but cannot change it
+    const read = await other({ method: "GET", url });
+    expect(read.statusCode, read.body).toBe(200);
+    expect((read.json() as { items: { id: string }[] }).items.map((i) => i.id)[0]).toBe(
+      "docx-page",
+    );
     const denied = await other({ method: "PUT", url, payload: { items: [] } });
     expect(denied.statusCode).toBe(403);
     // an unknown previewer is refused

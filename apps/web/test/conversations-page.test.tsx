@@ -185,15 +185,18 @@ describe("/conversations", () => {
     expect(waiting.querySelector('[data-part="convlist-time"]')?.textContent).toBe("Yesterday");
   });
 
-  it("the head: the title with a count, no description; the search and a chip per agent", async () => {
+  it("the head: the title with a count, no description; the scope row: the search and a chip per agent", async () => {
     await renderRouteWithCache("/conversations", ROUTES);
     const head = document.querySelector('[data-part="page-header"]') as HTMLElement;
     expect(within(head).getByRole("heading", { level: 1 }).textContent).toBe(C.title);
     // more pages to come: the exact total the first page carries
     expect(head.querySelector(".cb-pageheader-count")?.textContent).toBe("4");
     expect(head.querySelector('[data-part="page-header-description"]')).toBeNull();
-    expect(within(head).getByRole("searchbox", { name: C.search })).toBeTruthy();
+    // from 600 the search leads the scope row, before the agent chips (design spec §5.1)
+    expect(within(head).queryByRole("searchbox")).toBeNull();
     const chips = screen.getByRole("radiogroup", { name: C.byAgent });
+    const scopeRow = chips.closest('[data-part="list-scope"]') as HTMLElement;
+    expect(within(scopeRow).getByRole("searchbox", { name: C.search })).toBeTruthy();
     const chipLabel = (r: HTMLElement) => r.querySelector(".cb-scope-chip-label")?.textContent;
     expect(within(chips).getAllByRole("radio").map(chipLabel)).toEqual([
       C.all,

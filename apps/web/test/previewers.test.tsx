@@ -13,6 +13,7 @@ import { type OrgFilePreviewer, reorder } from "../src/lib/previewers";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
+import { ME } from "./support/render";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -161,28 +162,38 @@ describe("reorder", () => {
   });
 });
 
-beforeEach(() => resetNavigation("/plugins"));
+beforeEach(() => resetNavigation("/settings/appearance"));
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
 
-describe("org file previewers section on /plugins", () => {
+// Workspace nav decision 2026-12-05: file previewers live on Org settings › Appearance, not on /plugins
+const appearanceRoutes = (items: OrgFilePreviewer[]) => ({
+  [`GET ${BASE}/themes`]: () =>
+    json(200, { themes: [], resolved: null, org: { id: null, personal: "allowed" } }),
+  [`GET ${BASE}/components`]: () => json(200, { components: [] }),
+  "GET /api/v1/platform/theme": () => json(200, { theme: null }),
+  [`GET ${BASE}/ui/arrangement`]: () => json(200, { slots: [] }),
+  [`GET ${BASE}/file-previewers`]: () => json(200, { items }),
+});
+const member = {
+  ...ME,
+  account: { ...ME.account, isSuperAdmin: false },
+  memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "member" as const }],
+};
+
+describe("org file previewers section on 组织设置 › 外观", () => {
   it.each(["zh", "en"] as const)("moves and disables previewers with PUT (%s)", async (locale) => {
     const m = (locale === "zh" ? zh : en).filePreviewers;
     const calls = stubApi({
-      [`GET ${BASE}/catalog`]: () => json(200, { items: [] }),
-      [`GET ${BASE}/marketplaces/entries`]: () => json(200, { items: [] }),
-      [`GET ${BASE}/extensions`]: () => json(200, { extensions: [] }),
-      [`GET ${BASE}/extension-points`]: () => json(200, { points: [] }),
-      [`GET ${BASE}/file-previewers`]: () => json(200, { items: [P("a", 0), P("b", 1)] }),
-      [`GET ${BASE}/ui/arrangement`]: () => json(200, { slots: [] }),
+      ...appearanceRoutes([P("a", 0), P("b", 1)]),
       [`PUT ${BASE}/file-previewers`]: (c) => {
         const items = (bodyOf(c) as { items: { id: string; disabled: boolean }[] }).items;
         return json(200, { items: items.map((i, n) => P(i.id, n, i.disabled)) });
       },
     });
-    await renderRouteWithCache("/plugins", lastStubRoutes(), { locale });
+    await renderRouteWithCache("/settings/appearance", lastStubRoutes(), { locale });
     const section = await screen.findByRole("region", { name: m.title });
     const user = userEvent.setup();
     await user.click(
@@ -212,14 +223,41 @@ describe("org file previewers section on /plugins", () => {
     );
   });
 
+  it("a member reads the order and each state, without a switch or a move", async () => {
+    stubApi(appearanceRoutes([P("a", 0), P("b", 1, true)]));
+    await renderRouteWithCache("/settings/appearance", lastStubRoutes(), {
+      locale: "en",
+      me: member,
+    });
+    const m = en.filePreviewers;
+    const section = await screen.findByRole("region", { name: m.title });
+    expect(within(section).getByText(m.descriptionReadonly)).toBeTruthy();
+    expect(
+      within(section)
+        .getAllByText(/^En-/)
+        .map((n) => n.textContent),
+    ).toEqual(["En-a", "En-b"]);
+    expect(within(section).getByText(m.on)).toBeTruthy();
+    expect(within(section).getByText(m.off)).toBeTruthy();
+    expect(within(section).queryByRole("switch")).toBeNull();
+    expect(within(section).queryByRole("button")).toBeNull();
+  });
+
   it("is hidden when no enabled extension provides a previewer", async () => {
+    stubApi(appearanceRoutes([]));
+    await renderRouteWithCache("/settings/appearance", lastStubRoutes(), { locale: "en" });
+    await screen.findByRole("heading", { name: en.appearance.title, level: 1 });
+    expect(screen.queryByRole("region", { name: en.filePreviewers.title })).toBeNull();
+  });
+
+  it("/plugins no longer carries it", async () => {
+    resetNavigation("/plugins");
     stubApi({
       [`GET ${BASE}/catalog`]: () => json(200, { items: [] }),
       [`GET ${BASE}/marketplaces/entries`]: () => json(200, { items: [] }),
       [`GET ${BASE}/extensions`]: () => json(200, { extensions: [] }),
       [`GET ${BASE}/extension-points`]: () => json(200, { points: [] }),
-      [`GET ${BASE}/file-previewers`]: () => json(200, { items: [] }),
-      [`GET ${BASE}/ui/arrangement`]: () => json(200, { slots: [] }),
+      [`GET ${BASE}/file-previewers`]: () => json(200, { items: [P("a", 0)] }),
     });
     await renderRouteWithCache("/plugins", lastStubRoutes(), { locale: "en" });
     await screen.findByText(en.plugins.empty);

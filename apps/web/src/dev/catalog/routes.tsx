@@ -48,6 +48,8 @@ export const PAGE_ROUTES = [
   "pages/member-agents",
   "pages/member-skills",
   "pages/member-connectors",
+  "pages/member-plugins",
+  "pages/member-appearance",
   "pages/member-automations",
   "pages/member-files",
   "pages/member-conversations",
@@ -61,6 +63,8 @@ export const PAGE_ROUTES = [
   "pages/org-automations",
   "pages/org-audit",
   "pages/org-plugins",
+  "pages/org-appearance",
+  "pages/org-models",
   // the Plugins surface's detail: Overview, the Extension tab, a deployment extension's page
   "pages/org-plugin",
   "pages/org-plugin-extension",

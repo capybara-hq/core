@@ -48,6 +48,7 @@ function api(single: UiArrangementSingleSlot) {
         ],
       }),
     [`GET ${BASE}/ui/contributions`]: () => json(200, { items: [] }),
+    [`GET ${BASE}/file-previewers`]: () => json(200, { items: [] }),
     [`GET ${BASE}/ui/client`]: () => json(200, { enabled: true, apiVersion: 1, items: [] }),
     [`PATCH ${BASE}/settings`]: () => json(200, { settings: {} }),
     "GET /api/v1/auth/sources": () => json(200, { sources: [] }),

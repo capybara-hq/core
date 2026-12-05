@@ -94,11 +94,13 @@ settings. The maintainer's direction (2026-12-05):
   the sub-nav: its description, its tabs (the plugins page's 已安装 / 市场, the channels' 全部 /
   出错, the connectors' 全部 / 已停用 scope), its search and filters (the skills' plugin filter),
   then its list. 个性化 is the path segment and the sub-nav's group label, not a title.
-- **Search placement** (`SettingsPage`, design package, 2026-12-05): from 600 up the search sits at
-  the right end of the section tabs row it filters; without tabs it leads the content column's
-  filter row (#47, core#1410); the page-wide head never draws it there. Below 600 the head keeps
-  it as its search line, as every list page does. Before this change a `SettingsPage` with
-  section tabs left the search alone in the head, page-wide, far from the tabs it filters.
+- **Search placement** (design package; maintainer chose option A, 2026-12-05): from 600 up the
+  tabs sit alone on their row, with the divider across the whole content column, and the search
+  leads the filter row below the description and above the list, left-aligned, as on the other
+  list pages (#47, core#1410). The page-wide head never draws it. Below 600 the head keeps it as
+  its search line, as every list page does. The rule holds for every template with tabs and a
+  search (`ListPage`, its section-nav form, `SettingsPage`, `LibraryPage`; design spec §4.2,
+  §5.1 "Filters"). It replaces the first placement at the right end of the tabs row (core#1496).
 - **Content: each sub-page as it is today** (maintainer, 2026-12-05: "只是左侧出现了导航"). The
   sub-pages keep their current layout and content and only gain the shared sub-nav:
   - `/skills`: its `ObjectCard` grid (owner chip, origin and version meta, on / off state, the
@@ -202,9 +204,9 @@ existing identity rules, and the unbound policy decides the rest.
 ## What changes, by package (implementation, after #46)
 
 - **design:** `SidebarOrg.settingsHref` (core#1430) plus its reference block, catalog states and
-  visual baselines. `SettingsPage` puts the search at the right end of its section tabs row from
-  600 up (in the design PR that recorded the sub-page heads, with tests in
-  `head-search-row.test.tsx`).
+  visual baselines. From 600 up the search leads the filter row on every template with tabs and
+  a search, the tabs alone on their row (option A, which replaced core#1496's search at the tabs
+  row's right end; tests in `head-search-row.test.tsx`).
 - **web:**
   - `nav.tsx`: the `personalize` entry (routes, `hrefFor` guest); `channels` and `plugins` leave
     More and lose `desktopOnly`; `settings` leaves More.
@@ -275,7 +277,7 @@ Decision log:
   (§5 Touch, design spec §6.72; wave W3).
 - 2026-12-05 maintainer: the sub-pages keep their current layouts; the plugins cards variant is
   withdrawn. Each sub-page keeps its own head (title, actions, tabs, search) with the sub-nav
-  beside it; the search sits on the section tabs row (`SettingsPage`).
+  beside it; the search sits on the section tabs row (`SettingsPage`; replaced by option A below).
 - 2026-12-05 (review of core#1515): turning `channelsMemberConnect` off leaves member
   connections running. Until it is on again a member may only disable or delete their own
   connection; the same holds once its agent is no longer theirs (moved, given to another owner
@@ -285,6 +287,22 @@ Decision log:
   the form: the admin form's setup guide picks the inbound mode, so it cannot run with its admin
   parts left out. A member's form stays on touch, and the admins' "Connect channel" entries are
   absent there (design §6.72).
+- 2026-12-05 maintainer (acceptance of /plugins): **option A** for the 插件 / 市场 head. The tabs
+  sit alone on their row with the divider across the content column; the search moves below the
+  description, above the table, left-aligned (the filter-row position, #47 / core#1410). This
+  applies to every page with tabs and a search (design spec §4.2, §5.1) and retires the search at
+  the right end of the tabs row (core#1496). The pointer to 组织设置 → 外观 under the plugins
+  page is removed with no replacement copy.
+- 2026-12-05 maintainer: **文件预览 moves to 组织设置 → 外观** (`/settings/appearance`) as its own
+  section after 界面位置, editable by org admins like the rest of that page and read-only for
+  members (who read 外观 today; the kernel's `GET …/file-previewers` is `ui.use` for that, the
+  `PUT` stays `org.extensions.manage`). `/plugins` keeps no section or pointer for it. The
+  platform has no previewer order of its own (the order is per org; `/admin` has no such
+  section).
+- 2026-12-05 maintainer: a section's tab row beside a section nav spans the content column with
+  its divider on every such page (组织设置 › 模型's 模型 / 用途默认, the 个性化 pages): one rule in
+  the design templates (`.cb-settings-tabs`, shared by `SettingsPage` and `ListPage.sectionNav`),
+  not per page.
 
 Delivered (#54, tracker summary):
 
@@ -307,7 +325,9 @@ Delivered (#54, tracker summary):
   - `desktopOnly` / `DesktopOnly` (design spec §6.72).
   - The admin configuration actions of the four pages absent on touch.
 - **Touch follow-up:** the admin path of `/channels/new` on touch and the agent page's "Connect
-  channel" (this change).
+  channel" (core#1529).
+- **Acceptance fixes on /plugins:** option A search placement across the templates, the
+  appearance pointer removed and 文件预览 moved to 组织设置 → 外观 (this change).
 - **Open follow-up:** `/plugins/<name>` for members (see above).
 
 ## Rollout
@@ -331,8 +351,8 @@ Delivered (#54, tracker summary):
   route-table prefetch" becomes: `/plugins/**` is readable by members (no config, secrets,
   switches or uploads); management stays org admin only. `/admin/plugins/**` stays super admin
   only. The workspace nav line gains 个性化 (Skills, Connectors, Channels, Plugins on a settings
-  sub-nav) and the org settings gear. A `SettingsPage` with section tabs places the search at the
-  right end of the tabs row from 600 up (without tabs it leads the filter row, as before).
+  sub-nav) and the org settings gear. From 600 up the search leads the filter row on every page
+  with tabs and a search; the tabs stay alone on their row (option A).
 - **Mobile and shells:** no rule change. The 个性化 pages are not management pages. The org
   settings and evals stay desktop-only on touch.
 - **Channels, login, directory:** a member may create, edit and remove channel connections for

@@ -98,8 +98,14 @@ for (const theme of THEMES) {
             above = above.previousElementSibling;
           }
           const frame = b.querySelector('[data-part="content"]');
-          // the first child with a box (the wizard's step count is display: none above 599 px)
-          const first = Array.from(frame?.children ?? []).find(
+          // the first child with a box (the wizard's step count is display: none above 599 px); a
+          // `display: contents` wrapper (ClassForms around a list's filter row) stands for its
+          // children
+          const boxed = (els: Element[]): Element[] =>
+            els.flatMap((el) =>
+              getComputedStyle(el).display === "contents" ? boxed(Array.from(el.children)) : [el],
+            );
+          const first = boxed(Array.from(frame?.children ?? [])).find(
             (el) => el.getBoundingClientRect().height > 0,
           );
           const firsts = [first, b.querySelector('[data-part="rail"]')]
