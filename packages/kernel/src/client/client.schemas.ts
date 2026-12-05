@@ -38,6 +38,13 @@ export interface ClientExtensionsResponse {
   /** The host's `CLIENT_API_VERSION`, echoed for diagnostics. */
   apiVersion: number;
   items: ClientExtensionItem[];
+  /**
+   * The killed client builds (package sha256s) of the set's extensions: their revision lost
+   * browser full access (the browser kill switch, plan task 1.5b). A page still running one stops
+   * it and reloads; a build that is only no longer served (an upgrade, a switch-off) gets a reload
+   * notice instead. Empty until revocation is enforced (plan task 1.5a).
+   */
+  killed: string[];
 }
 
 /** The most characters of a report's `message` (spec §10.4): longer is refused, not truncated. */

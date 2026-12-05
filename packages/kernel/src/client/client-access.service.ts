@@ -331,6 +331,29 @@ export class ClientAccess {
   }
 
   /**
+   * The killed client builds of the installed extensions `plugins` selects (the browser kill
+   * switch, plan task 1.5b): the shell reads' `killed`. None in shadow mode.
+   */
+  private async killedBuilds(
+    plugins: (
+      q: ReturnType<ClientAccess["killedQuery"]>,
+    ) => ReturnType<ClientAccess["killedQuery"]>,
+  ): Promise<string[]> {
+    if (!this.enforced) return [];
+    const rows = await plugins(this.killedQuery()).execute();
+    return rows.map((r) => r.build).sort();
+  }
+
+  private killedQuery() {
+    return this.db.db
+      .selectFrom("extension_installs as i")
+      .innerJoin("extension_client_builds as b", "b.plugin", "i.name")
+      .innerJoin("extension_packages as p", "p.sha256", "b.package_sha256")
+      .where(killedBuildCondition("p"))
+      .select("b.package_sha256 as build");
+  }
+
+  /**
    * The org's shell read: every extension enabled in the org (`enabled.ts`) with a served client
    * build ({@link listed}: one per extension), in name order, minus the stopped ones; `components`
    * are those whose slot the role may use (`canUseSlot`: its `minRole`, never `platform.page`). An
@@ -343,11 +366,14 @@ export class ClientAccess {
     signInId: (plugin: string) => string,
   ): Promise<ClientExtensionsResponse> {
     const db = this.db.db;
-    const [kill, rows] = await Promise.all([
+    const [kill, rows, killed] = await Promise.all([
       readClientExtensions(db, this.log),
       this.listed(db).where("i.name", "in", enabledExtensionsQuery(db, orgId)).execute(),
+      this.killedBuilds((q) => q.where("i.name", "in", enabledExtensionsQuery(db, orgId))),
     ]);
-    if (!kill.enabled) return { enabled: false, apiVersion: CLIENT_API_VERSION, items: [] };
+    if (!kill.enabled) {
+      return { enabled: false, apiVersion: CLIENT_API_VERSION, items: [], killed };
+    }
     const items = rows
       .filter((r) => !stopped(kill, r.plugin) && supported(r))
       .map(
@@ -362,7 +388,7 @@ export class ClientAccess {
           signInId: signInId(r.plugin),
         }),
       );
-    return { enabled: true, apiVersion: CLIENT_API_VERSION, items };
+    return { enabled: true, apiVersion: CLIENT_API_VERSION, items, killed };
   }
 
   /**
@@ -377,8 +403,14 @@ export class ClientAccess {
     const db = this.db.db;
     let q = this.listed(db);
     if (plugin !== undefined) q = q.where("i.name", "=", plugin);
-    const [kill, rows] = await Promise.all([readClientExtensions(db, this.log), q.execute()]);
-    if (!kill.enabled) return { enabled: false, apiVersion: CLIENT_API_VERSION, items: [] };
+    const [kill, rows, killed] = await Promise.all([
+      readClientExtensions(db, this.log),
+      q.execute(),
+      this.killedBuilds((k) => (plugin === undefined ? k : k.where("i.name", "=", plugin))),
+    ]);
+    if (!kill.enabled) {
+      return { enabled: false, apiVersion: CLIENT_API_VERSION, items: [], killed };
+    }
     const items = rows.flatMap((r): ClientExtensionItem[] => {
       if (stopped(kill, r.plugin) || !supported(r) || r.entry === null) return [];
       const components = componentsOf(r.section)
@@ -396,6 +428,6 @@ export class ClientAccess {
         },
       ];
     });
-    return { enabled: true, apiVersion: CLIENT_API_VERSION, items };
+    return { enabled: true, apiVersion: CLIENT_API_VERSION, items, killed };
   }
 }

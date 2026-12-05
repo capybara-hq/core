@@ -35,6 +35,7 @@ import { isVisibleReturn, onForeground } from "../../lib/sse";
 import {
   type ClientKill,
   fenceClientPlugin,
+  onClientBridgeRefused,
   openUiStream,
   setDocumentClientBuilds,
 } from "../../lib/ui";
@@ -325,16 +326,6 @@ export function ClientHost({
     if (loaded) setDocumentClientBuilds(docItems);
   }, [loaded, docItems]);
 
-  // Every live read of the client set (the stream's open and reconnects below, the bfcache
-  // restore, a guest's next read, the 30 s freshness, a navigation) compares the document's builds
-  // with the set: a build whose code ran and that the set no longer serves (a kill frame missed
-  // while the stream was down or superseded, an upgrade, a withdrawal) stops as above.
-  useEffect(() => {
-    if (safe || set === null || set === doc) return;
-    const served = new Set(set.enabled ? set.items.map((i) => `${i.plugin}/${i.build}`) : []);
-    stop(docItems.filter((i) => i.entry !== null && !served.has(`${i.plugin}/${i.build}`)));
-  }, [safe, set, doc, docItems, stop]);
-
   // The kernel announces a kill on the UI stream (the org's, or the platform's in the admin
   // console): a frame naming a document build stops it at once. The stream's open and every
   // reconnect re-read the client set; a stream that ends (an access error, the browser giving up)
@@ -420,12 +411,58 @@ export function ClientHost({
       .sort()
       .join("\n");
   }, [safe, set, docItems]);
+  // Every live read of the client set (the stream's open and reconnects below, the bfcache
+  // restore, a refused bridge call, a guest's next read, the 30 s freshness, a navigation) compares
+  // the document's builds with the set. A build whose entry ran and that the set no longer serves:
+  // - killed (`killed`: its revision lost browser full access; a frame missed while the stream was
+  //   down or superseded, or a guest without a stream): stops as above, the page reloads;
+  // - only no longer served (an upgrade, a switch-off): one notice offers the reload, never forced,
+  //   since a reload would lose what the person is typing (composer drafts and unsaved forms are
+  //   not kept); an upgraded build keeps working until then, a switched-off one is refused.
+  // Otherwise client code the document lacks gets the "client set changed" notice. Not in safe mode.
   const notified = useRef("");
+  const staleNotified = useRef("");
   useEffect(() => {
+    if (safe || set === null) return;
+    if (set !== doc) {
+      const served = new Set(set.enabled ? set.items.map((i) => `${i.plugin}/${i.build}`) : []);
+      const killed = new Set(set.killed ?? []);
+      const gone = docItems.filter(
+        (i) => i.entry !== null && !served.has(`${i.plugin}/${i.build}`),
+      );
+      const killedGone = gone.filter((i) => killed.has(i.build));
+      if (killedGone.length > 0) {
+        stop(killedGone);
+        return;
+      }
+      const stale = gone
+        .map((i) => `${i.plugin}/${i.build}`)
+        .sort()
+        .join("\n");
+      if (stale !== "") {
+        if (stale !== staleNotified.current) {
+          staleNotified.current = stale;
+          // one notice: the new build of an upgrade is the addition this reload brings too
+          notified.current = added;
+          toast.success(t("stale"), {
+            actionLabel: t("reload"),
+            onAction: () => ClientHost.reload(),
+          });
+        }
+        return;
+      }
+    }
     if (added === "" || added === notified.current) return;
     notified.current = added;
     toast.success(t("changed"), { actionLabel: t("reload"), onAction: () => ClientHost.reload() });
-  }, [added, toast, t]);
+  }, [safe, set, doc, docItems, stop, added, toast, t]);
+
+  // A refused bridge call of a document plugin (a killed build, a switched-off plugin) re-reads
+  // the client set, so the notice or the stop above follows at once.
+  useEffect(() => {
+    if (!loaded) return;
+    return onClientBridgeRefused(() => void invalidateClientSets(qc));
+  }, [loaded, qc]);
 
   const controls = useMemo<ClientHostControls>(
     () => ({

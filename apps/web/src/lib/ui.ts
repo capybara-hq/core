@@ -276,6 +276,35 @@ export function setDocumentClientBuilds(items: readonly { plugin: string; build:
   for (const i of items) documentBuilds.set(i.plugin, i.build);
 }
 
+/** Listeners of a document plugin's UI call the kernel refused as not found. */
+const refusalListeners = new Set<(plugin: string) => void>();
+
+/**
+ * Calls `listener` when the kernel refuses a UI call of a plugin this document runs as not found
+ * (the bridge of a killed build, or a plugin switched off): the client host re-reads the client
+ * set then. Returns the unsubscribe.
+ */
+export function onClientBridgeRefused(listener: (plugin: string) => void): () => void {
+  refusalListeners.add(listener);
+  return () => refusalListeners.delete(listener);
+}
+
+/** `call`, reporting a not-found refusal of a document plugin's call to the client host. */
+async function bridged<T>(plugin: string, call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (e) {
+    if (
+      documentBuilds.has(plugin) &&
+      e instanceof ApiClientError &&
+      (e.code === "ui.not_found" || e.code === "ui.query_not_found")
+    ) {
+      for (const l of [...refusalListeners]) l(plugin);
+    }
+    throw e;
+  }
+}
+
 /** The header naming the calling page's client build (`views.controller.ts` on the kernel). */
 export const CLIENT_BUILD_HEADER = "x-capybara-client-build";
 
@@ -317,10 +346,13 @@ export async function getUiView(
   const timeout = AbortSignal.timeout(UI_VIEW_TIMEOUT_MS);
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   try {
-    return await apiFetch<{ view: UiView }>(`${base(orgId)}/views/${target(plugin, id)}?${q}`, {
-      signal,
-      headers: buildHeaders(plugin),
-    });
+    return await bridged(
+      plugin,
+      apiFetch<{ view: UiView }>(`${base(orgId)}/views/${target(plugin, id)}?${q}`, {
+        signal,
+        headers: buildHeaders(plugin),
+      }),
+    );
   } catch (e) {
     if (timeout.aborted && !opts.signal?.aborted)
       throw new ApiClientError(504, "ui.timeout", "The view took too long");
@@ -336,11 +368,14 @@ export const postUiAction = (
 ) =>
   fencedPlugins.has(plugin)
     ? Promise.reject(fenced())
-    : apiFetch<UiActionResult>(`${base(orgId)}/actions/${target(plugin, id)}`, {
-        method: "POST",
-        body: JSON.stringify(body),
-        headers: buildHeaders(plugin),
-      });
+    : bridged(
+        plugin,
+        apiFetch<UiActionResult>(`${base(orgId)}/actions/${target(plugin, id)}`, {
+          method: "POST",
+          body: JSON.stringify(body),
+          headers: buildHeaders(plugin),
+        }),
+      );
 
 /**
  * Runs a component's named query (`POST .../ui/query/:plugin/:id`, plugin full pages spec §4.1;
@@ -362,25 +397,31 @@ export const postUiQuery = (
 ) => {
   if (fencedPlugins.has(plugin)) return Promise.reject(fenced());
   if (orgId === null) {
-    return apiFetch<{ data: unknown }>(`/api/v1/admin/ui/query/${target(plugin, id)}`, {
-      method: "POST",
-      body: JSON.stringify({
-        query: body.query,
-        ...(body.params !== undefined && { params: body.params }),
-        locale: body.locale,
+    return bridged(
+      plugin,
+      apiFetch<{ data: unknown }>(`/api/v1/admin/ui/query/${target(plugin, id)}`, {
+        method: "POST",
+        body: JSON.stringify({
+          query: body.query,
+          ...(body.params !== undefined && { params: body.params }),
+          locale: body.locale,
+        }),
+        headers: buildHeaders(plugin),
+        ...(signal !== undefined && { signal }),
       }),
-      headers: buildHeaders(plugin),
-      ...(signal !== undefined && { signal }),
-    });
+    );
   }
-  return apiFetch<{ data: unknown }>(
-    `/api/v1/orgs/${encodeURIComponent(orgId)}/ui/query/${target(plugin, id)}`,
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-      headers: buildHeaders(plugin),
-      ...(signal !== undefined && { signal }),
-    },
+  return bridged(
+    plugin,
+    apiFetch<{ data: unknown }>(
+      `/api/v1/orgs/${encodeURIComponent(orgId)}/ui/query/${target(plugin, id)}`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: buildHeaders(plugin),
+        ...(signal !== undefined && { signal }),
+      },
+    ),
   );
 };
 

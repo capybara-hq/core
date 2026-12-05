@@ -455,11 +455,10 @@ describe("ClientHost", () => {
     view.rerender(pageElement(host(setOf(upgraded))));
     const fresh = sheet(newCss);
     await flush();
-    // the new build never applies in this document; the old one ran and is no longer served, so
-    // it stops and the page reloads into the new build (plan task 1.5b)
-    expect(fresh.disabled).toBe(true);
-    expect(old.disabled).toBe(true);
-    expect(reload).toHaveBeenCalledTimes(1);
+    // the new build never applies in this document; the old one keeps running until the person
+    // takes the offered reload (an upgrade is not a kill: no forced reload)
+    expect([old.disabled, fresh.disabled]).toEqual([false, true]);
+    expect(reload).not.toHaveBeenCalled();
     expect(ClientHost.load).toHaveBeenCalledTimes(1);
   });
 
@@ -483,19 +482,24 @@ describe("ClientHost", () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it("a new build of a loaded plugin offers the notice; a withdrawal or a set without code does not", async () => {
+  it("a withdrawal or an upgrade offers the update notice, a new plugin the changed one; nothing is forced", async () => {
     ClientHost.load = vi.fn(async () => ext());
     const view = renderPage(host(setOf(item())));
-    await flush();
-    // withdrawn, then listed again with the same build: nothing new to load
-    view.rerender(pageElement(host(setOf())));
-    await flush();
-    view.rerender(pageElement(host(setOf(item()))));
     await flush();
     // a plugin without code (components only, no entry or stylesheet) carries nothing to load
     view.rerender(pageElement(host(setOf(item(), item({ plugin: "bare", entry: null })))));
     await flush();
     expect(screen.queryByText(en.clientExtensions.changed)).toBeNull();
+    expect(screen.queryByText(en.clientExtensions.stale)).toBeNull();
+    // another plugin's new code: the "client set changed" notice
+    const other = item({
+      plugin: "other",
+      build: "f".repeat(64),
+      entry: { url: `/api/v1/client/other/${"f".repeat(64)}/client.mjs`, integrity: "o" },
+    });
+    view.rerender(pageElement(host(setOf(item(), other))));
+    expect(await screen.findByText(en.clientExtensions.changed)).toBeTruthy();
+    // an upgrade: the running build is no longer served (not killed): the update notice
     const next = "e".repeat(64);
     view.rerender(
       pageElement(
@@ -505,11 +509,15 @@ describe("ClientHost", () => {
               build: next,
               entry: { url: `/api/v1/client/fake-client/${next}/client.mjs`, integrity: "y" },
             }),
+            other,
           ),
         ),
       ),
     );
-    expect(await screen.findByText(en.clientExtensions.changed)).toBeTruthy();
+    expect(await screen.findByText(en.clientExtensions.stale)).toBeTruthy();
+    // a reload is offered, never forced; the old build keeps rendering until then
+    expect(reload).not.toHaveBeenCalled();
+    expect(registryText()).toBe("fake-client:ready[hud]");
   });
 
   it("safe mode offers no reload notice", async () => {
@@ -855,6 +863,31 @@ describe("the browser kill switch", () => {
   };
   const setReads = () => calls.filter((c) => c.url === "/api/v1/orgs/o1/ui/client").length;
 
+  it("a refused bridge call of a document plugin re-reads the set at once", async () => {
+    const es = await rootServing(setOf(item()));
+    act(() => es.emit("open"));
+    await flush();
+    served = { ...setOf(), killed: [BUILD] };
+    calls.length = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        calls.push({ url, method: "GET", body: undefined, headers: new Headers() });
+        return url.endsWith("/ui/client")
+          ? json(200, served)
+          : json(404, { error: { code: "ui.query_not_found", message: "not found" } });
+      }),
+    );
+    await expect(
+      postUiQuery("o1", "fake-client", "hud", { query: "q", locale: "en" }),
+    ).rejects.toMatchObject({ code: "ui.query_not_found" });
+    await flush();
+    // the refusal re-read the set, which names the build killed: it stops and reloads
+    expect(setReads()).toBe(1);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
   it("a kill missed while superseded: back in view, the reconnect's set read stops and reloads", async () => {
     const es = await rootServing(setOf(item()));
     act(() => es.emit("open"));
@@ -862,7 +895,7 @@ describe("the browser kill switch", () => {
     // superseded by another tab: the stream waits for the page to return to view, and the kill
     // happens meanwhile (its frame never reaches this page)
     act(() => es.emit("closed", { reason: "superseded" }));
-    served = setOf();
+    served = { ...setOf(), killed: [BUILD] };
     await flush();
     expect(reload).not.toHaveBeenCalled();
     act(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -880,10 +913,21 @@ describe("the browser kill switch", () => {
     act(() => es.emit("open"));
     await flush();
     expect(reload).not.toHaveBeenCalled();
-    served = setOf();
+    served = { ...setOf(), killed: [BUILD] };
     act(() => es.emit("open"));
     await flush();
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a build only no longer served (not killed): the reconnect's read offers the reload, never forces it", async () => {
+    const es = await rootServing(setOf(item()));
+    act(() => es.emit("open"));
+    await flush();
+    served = setOf();
+    act(() => es.emit("open"));
+    await flush();
+    expect(await screen.findByText(en.clientExtensions.stale)).toBeTruthy();
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it("a stream that ends re-reads the set and subscribes again back in view", async () => {
@@ -902,7 +946,7 @@ describe("the browser kill switch", () => {
 
   it("a page restored from the back-forward cache re-reads the set", async () => {
     await rootServing(setOf(item()));
-    served = setOf();
+    served = { ...setOf(), killed: [BUILD] };
     act(() => {
       const e = new Event("pageshow") as Event & { persisted: boolean };
       Object.defineProperty(e, "persisted", { value: true });

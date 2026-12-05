@@ -53,11 +53,15 @@ let orgBStream: SseClient;
 const WHOLE = "cx-kill-whole";
 const UP = "cx-kill-up";
 
-const shell = async (req: Req) => {
+const shellRead = async (req: Req) => {
   const r = await req({ method: "GET", url: `/api/v1/orgs/${env.orgId}/ui/client` });
   expect(r.statusCode, r.body).toBe(200);
-  return (r.json() as { items: { plugin: string; entry: { url: string } | null }[] }).items;
+  return r.json() as {
+    items: { plugin: string; entry: { url: string } | null }[];
+    killed: string[];
+  };
 };
+const shell = async (req: Req) => (await shellRead(req)).items;
 const query = (req: Req, plugin = KILL, build?: string) =>
   req({
     method: "POST",
@@ -167,7 +171,10 @@ describe("browser kill switch across replicas", () => {
 
   it("stops listing and delivering the killed build at once on both replicas", async () => {
     for (const req of [mem.req, onB]) {
-      expect((await shell(req)).map((i) => i.plugin)).not.toContain(KILL);
+      const read = await shellRead(req);
+      expect(read.items.map((i) => i.plugin)).not.toContain(KILL);
+      // named killed, so a page still running it reloads (an upgrade only gets a notice)
+      expect(read.killed).toContain(build);
       expect((await req({ method: "GET", url: entry })).statusCode).toBe(404);
     }
   });

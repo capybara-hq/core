@@ -40,6 +40,7 @@ interface Shell {
   enabled: boolean;
   apiVersion: number;
   items: Item[];
+  killed: string[];
 }
 
 beforeAll(async () => {
@@ -121,6 +122,8 @@ describe("client shell reads", () => {
     expect(s).toEqual({
       enabled: true,
       apiVersion: 1,
+      // no killed builds: revocation is not enforced (the browser kill switch, plan task 1.5b)
+      killed: [],
       items: [
         {
           plugin: PAGE,
@@ -263,8 +266,9 @@ describe("client shell reads", () => {
 
   it("enabled false under the kill switch with no items", async () => {
     await setKillSwitch(env.root, { enabled: false });
-    expect(await orgRead(env.mem)).toEqual({ enabled: false, apiVersion: 1, items: [] });
-    expect(await adminRead()).toEqual({ enabled: false, apiVersion: 1, items: [] });
+    const off = { enabled: false, apiVersion: 1, items: [], killed: [] };
+    expect(await orgRead(env.mem)).toEqual(off);
+    expect(await adminRead()).toEqual(off);
     await setKillSwitch(env.root, { enabled: true, disabled: [PLAIN] });
     expect((await orgRead(env.mem)).items.map((i) => i.plugin)).toEqual([PAGE]);
     await setKillSwitch(env.root, { disabled: [PAGE] });
@@ -285,12 +289,9 @@ describe("client shell reads", () => {
       components: [{ id: "page", slot: "platform.page" }],
       signInId: SIGN_IN_ID,
     };
-    expect(await adminRead()).toEqual({ enabled: true, apiVersion: 1, items: [expected] });
-    expect(await adminRead(`?plugin=${PAGE}`)).toEqual({
-      enabled: true,
-      apiVersion: 1,
-      items: [expected],
-    });
+    const listed = { enabled: true, apiVersion: 1, items: [expected], killed: [] };
+    expect(await adminRead()).toEqual(listed);
+    expect(await adminRead(`?plugin=${PAGE}`)).toEqual(listed);
     expect((await adminRead(`?plugin=${PLAIN}`)).items).toEqual([]);
     expect((await adminRead("?plugin=no-such")).items).toEqual([]);
     const bad = await env.root({ method: "GET", url: "/api/v1/admin/ui/client?plugin=Bad%20Name" });

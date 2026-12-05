@@ -15,9 +15,14 @@ client code:
   instance's permission lease is checked on the grant epoch, failing closed. When it differs, the
   page's own build is checked too: the web host sends it as `x-capybara-client-build`.
 
-A page running the build fences its calls, stops the plugin and reloads once. Every client set read
-(the stream's open and reconnects, a back-forward cache restore, the 30 s freshness) compares the
-document's builds with the set. A build whose code ran and that is no longer served stops the same
-way: a missed frame, an upgrade or a withdrawal reloads the page. In shadow mode a kill is only
-logged. Code with browser full access shares the page and the session, so the server fence covers
-component calls only.
+A page running the build fences its calls, stops the plugin and reloads once. The shell reads list
+the killed builds (`killed`), and every client set read compares the document's builds with the set.
+That covers the stream's open and reconnects, a back-forward cache restore, a refused bridge call
+and the 30 s freshness.
+- A killed build stops the same way: a missed frame, a superseded tab, a guest without a stream.
+- A build that is only no longer served (an upgrade, a switch-off) gets one "a plugin was updated"
+  notice with a reload action. It is never forced, because composer drafts and unsaved forms are not
+  kept across a reload.
+
+In shadow mode a kill is only logged. Code with browser full access shares the page and the
+session, so the server fence covers component calls only.
