@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -21,7 +21,7 @@ import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
-import { enableExtensions, startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
+import { enableExtensions, startKernel, type TestKernel } from "../helpers/runs.js";
 
 // `GET /api/v1/orgs/:orgId/readiness` (acceptance round 2, finding 2): whether the org can run
 // (extension state first, then the model lists of the providers past that gate, as the agent form
@@ -68,6 +68,10 @@ beforeAll(async () => {
   accounts = accountsFor(db);
   members = testMembers(db);
 });
+afterEach(async () => {
+  // Each test closes its kernel first. CASCADE also clears bootstrapped catalog and install rows.
+  await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.audit_events");
+});
 afterAll(async () => {
   redis?.disconnect();
   await raw?.destroy();
@@ -80,7 +84,7 @@ async function boot(
   bootstrap?: Awaited<ReturnType<typeof bootstrapFixture>>,
 ) {
   await redis.flushdb();
-  const k = await startKernel(
+  return startKernel(
     KernelConfigSchema.parse({
       db: { url: pgc.url, poolMax: 5 },
       redis: { url: rd.url },
@@ -99,8 +103,6 @@ async function boot(
         : {}),
     },
   );
-  await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.audit_events");
-  return k;
 }
 
 type Req = ReturnType<typeof asUser>;
@@ -314,19 +316,20 @@ describe("org readiness", () => {
     try {
       const k = await boot([DEVICE], { "device-fake": { root } }, bootstrap);
       try {
+        // Startup awaits bootstrap. Check that the optional pin was installed before opting in.
+        const install = await db
+          .selectFrom("extension_installs")
+          .select(["catalog_item_id", "desired_state"])
+          .where("name", "=", local)
+          .executeTakeFirst();
+        expect(install).toEqual({ catalog_item_id: expect.any(String), desired_state: "enabled" });
         const { owner, req, orgId } = await ownerOrg(k);
         const otherOrg = await createOrg(req, "Beta");
         await enableExtensions(raw, orgId, local);
         await enableExtensions(raw, otherOrg, local);
         const providers = k.app.get(DeviceProviderSelection);
-        await waitFor(
-          async () =>
-            withOrgScope(orgId, async () =>
-              (await providers.onInOrg(orgId)).find((provider) => provider.plugin === local),
-            ),
-          15_000,
-          "the optional dial-in provider to serve the org",
-        );
+        const serving = await withOrgScope(orgId, () => providers.onInOrg(orgId));
+        expect(serving.map((provider) => provider.plugin)).toContain(local);
         expect((await readiness(req, orgId)).optional.sandbox).toBe(false);
 
         const peer = await accounts.createLocal({

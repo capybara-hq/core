@@ -11,6 +11,7 @@ import { InstallFailure, PluginInstaller, planActions } from "../../src/catalog/
 import { ApiError } from "../../src/errors.js";
 import { enabledExtensionsQuery } from "../../src/extensions/enabled.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { ExtensionRevisionGrants, fullAccessKey } from "../../src/extensions/revision-grants.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { runOutsideTransaction } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
@@ -323,6 +324,116 @@ describe("org plugin install", () => {
     });
     expect(del.statusCode).toBe(404);
     expect(del.json().error.code).toBe("plugin.install_not_found");
+  });
+});
+
+describe("full-access disclosure on enablement (plan task 1.4c)", () => {
+  /**
+   * Gives `fake-tools-ui` an installed revision (a package row and an install record of the seeded
+   * item) with a live grant conferring server full access; returns the cleanup.
+   */
+  async function withFullAccessRevision(itemId: string): Promise<() => Promise<void>> {
+    const sha256 = "f".repeat(64);
+    const sha512 = "e".repeat(128);
+    await sql`INSERT INTO capybara.extension_packages
+        (sha256, name, package_name, version, size, section, blob_store, source, source_ref, sha512)
+      VALUES (${sha256}, 'fake-tools-ui', '@fixture/fake-tools-ui', '1.0.0', 1, '{}', 'pg', 'file',
+        'fixture', ${sha512})`.execute(env.db);
+    await sql`INSERT INTO capybara.extension_installs
+        (name, sha256, version, source, required, catalog_item_id)
+      VALUES ('fake-tools-ui', ${sha256}, '1.0.0', 'catalog', false, ${itemId})`.execute(env.db);
+    await env.k.app.get(ExtensionRevisionGrants).record({
+      revision: { plugin: "fake-tools-ui", version: "1.0.0", sha512 },
+      purposes: [
+        { key: fullAccessKey("server"), zh: "在内核进程中运行", en: "Runs in the kernel process" },
+      ],
+      realms: { server: ["host.no-isolation"] },
+      reviewHash: "review-fake-tools-ui",
+      approvalScope: { mode: "all" },
+      source: "review",
+      publisher: { evidence: "pin_only" },
+      approvedBy: env.rootId,
+    });
+    return async () => {
+      await env.db.deleteFrom("extension_installs").where("name", "=", "fake-tools-ui").execute();
+      await env.db.deleteFrom("extension_packages").where("sha256", "=", sha256).execute();
+      await env.db
+        .deleteFrom("extension_revision_grants")
+        .where("plugin", "=", "fake-tools-ui")
+        .execute();
+    };
+  }
+  const disclosures = () =>
+    env.db
+      .selectFrom("audit_events")
+      .select(["org_id", "detail", "actor_account_id"])
+      .where("action", "=", "extension.full_access_enabled")
+      .where("target", "=", "fake-tools-ui")
+      .orderBy("id")
+      .execute();
+
+  it("an org install and the org's switch from off to on write it in the org and the deployment audit", async () => {
+    const itemId = await seedPlugin(env, { name: "fake-tools-ui", extension: true });
+    const cleanup = await withFullAccessRevision(itemId);
+    try {
+      await env.db
+        .deleteFrom("audit_events")
+        .where("action", "=", "extension.full_access_enabled")
+        .execute();
+      const r = await installConfigured(env.boss, env, itemId);
+      expect(r.statusCode, r.body).toBe(201);
+      let rows = await disclosures();
+      expect(rows.map((row) => row.org_id).sort()).toEqual([env.orgId, null].sort());
+      expect(rows.find((row) => row.org_id === null)?.detail).toMatchObject({
+        orgId: env.orgId,
+        via: "org",
+        realms: { server: ["host.no-isolation"] },
+      });
+      expect(rows.find((row) => row.org_id === env.orgId)?.detail).toMatchObject({
+        via: "org",
+        plugin: "fake-tools-ui",
+      });
+      expect(rows.every((row) => row.actor_account_id === env.bossId)).toBe(true);
+
+      // the org's switch: off writes nothing, back on writes the disclosure again
+      for (const enabled of [false, true]) {
+        const sw = await env.boss({
+          method: "PUT",
+          url: `/api/v1/orgs/${env.orgId}/extensions/fake-tools-ui`,
+          payload: { enabled },
+        });
+        expect(sw.statusCode, sw.body).toBe(200);
+      }
+      rows = await disclosures();
+      expect(rows.filter((row) => row.org_id === env.orgId)).toHaveLength(2);
+      expect(rows.filter((row) => row.org_id === null)).toHaveLength(2);
+
+      // the org's audit log shows it to its admins only; a member without audit rights gets 403
+      const url = `/api/v1/orgs/${env.orgId}/audit?action=extension.full_access_enabled`;
+      const asAdmin = await env.boss({ method: "GET", url });
+      expect(asAdmin.statusCode, asAdmin.body).toBe(200);
+      const items = (asAdmin.json() as { items: { action: string; target: string }[] }).items;
+      expect(items.map((item) => [item.action, item.target])).toEqual([
+        ["extension.full_access_enabled", "fake-tools-ui"],
+        ["extension.full_access_enabled", "fake-tools-ui"],
+      ]);
+      expect(JSON.stringify(asAdmin.json())).not.toContain("deploymentEventId");
+      const asMember = await env.mem({ method: "GET", url });
+      expect(asMember.statusCode, asMember.body).toBe(403);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("a plugin without full access writes no disclosure", async () => {
+    const itemId = await seedPlugin(env, { name: "fake-tools-ui", extension: true });
+    await env.db
+      .deleteFrom("audit_events")
+      .where("action", "=", "extension.full_access_enabled")
+      .execute();
+    const r = await installConfigured(env.boss, env, itemId);
+    expect(r.statusCode, r.body).toBe(201);
+    expect(await disclosures()).toEqual([]);
   });
 });
 

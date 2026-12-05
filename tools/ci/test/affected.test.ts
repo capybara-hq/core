@@ -191,6 +191,14 @@ describe("planFromFiles: by diff", () => {
     expect(plan("packages/kernel/src/kernel.ts")).toMatchObject({ e2e: true, web: false });
   });
 
+  it("kernel sources also run the web tests, whose audit-action test scans them", () => {
+    const src = plan("packages/kernel/src/extensions/realm-retirement.ts");
+    expect(src.testDirs).toContain("apps/web");
+    expect(src).toMatchObject({ web: false, visual: false });
+    // a kernel test or migration-only change reads no audit literal the web test scans
+    expect(plan("packages/kernel/test/kernel.test.ts").testDirs).not.toContain("apps/web");
+  });
+
   it("docker: the images' inputs (CLI and web closures) and the plugin the smoke test installs", () => {
     for (const f of [
       "apps/capybara/src/cli.ts",

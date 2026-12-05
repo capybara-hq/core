@@ -1,0 +1,383 @@
+import { Inject, Injectable } from "@nestjs/common";
+import semver from "semver";
+import type { PublisherEvidence } from "../catalog/provenance.js";
+import { ApiError } from "../errors.js";
+import { audit } from "../identity/audit.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
+import { TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
+import { executionDecision, type HostIsolation } from "./execution-realm.js";
+import { deploymentConfigIsolatable } from "./isolated/admission.js";
+import type { ExtensionPackage } from "./package.js";
+import { type PermissionSet, permissionKeys } from "./permission-set.js";
+import { provisionalHostIsolation } from "./provisional-host-isolation.js";
+import {
+  grantPurposeRows,
+  type ReviewDisplay,
+  reviewDisplay,
+  revisionReviewHash,
+} from "./review-hash.js";
+import { scopeWider } from "./revision-approvals.js";
+import {
+  type ApprovalScope,
+  continuityProblem,
+  type ExecutionRealm,
+  ExtensionRevisionGrants,
+  isLive,
+  type RevisionGrant,
+  RevisionGrantError,
+  type RevisionIdentity,
+} from "./revision-grants.js";
+
+/**
+ * The permission review of one extension revision at catalog prepare and confirm (extension
+ * permission model spec, "Review, updates and provenance"; plan tasks 1.3a and 1.3d).
+ *
+ * Prepare binds the 1.2e display and its `review:v1:` hash: identity, every permission and purpose
+ * row, the previous approval and the diff against it, the org scope, the approver authority, the
+ * risk contract version, the publisher evidence and the execution realms. It also decides whether
+ * a confirmation re-consents (a `review` grant, `super_admin`) or continues the install's approved
+ * grant (a `continuity` grant carrying its authority): re-consent is exactly "not a continuation"
+ * (the store's `continuityProblem`): a new or broadened key, informational rows included, a
+ * changed purpose in either language, a widened org scope, full access not covered by the
+ * approved grant, or a publisher that is not the same verified one (pin-only and unverified
+ * evidence never continue, #1368: they get the same review and decision with no continuity).
+ *
+ * Confirm recomputes the display with the prepared scope: any drift (the approved grant revoked
+ * or replaced, the host's isolation, the evidence) makes the review stale. The grant binds the
+ * display with the scope actually chosen.
+ *
+ * Shadow mode until plan task 1.5a: the grant is minted and the decisions computed while the
+ * legacy snapshot keeps governing admission, so a confirmation that cannot mint a grant still
+ * completes the import; the result says why. A full-access review grant needs one explicit
+ * acknowledgement per affected realm bound to the review hash (1.3d): a missing one only skips the
+ * grant until 1.5a, a wrong one (another hash, a missing or extra realm) refuses the confirm.
+ */
+
+export interface RevisionReview {
+  revision: RevisionIdentity;
+  publisher: PublisherEvidence;
+  evidenceDigest: string | null;
+  /** The org scope the display was prepared with; confirm rechecks against it. */
+  preparedScope: ApprovalScope;
+  display: ReviewDisplay;
+  /** `review:v1:<sha256>` of {@link display}: what a full-access acknowledgement binds. */
+  hash: string;
+  /**
+   * `granted`: this exact revision has a live grant already, which a confirmation keeps;
+   * `continuity`: a confirmation continues the install's approved grant, with no re-consent;
+   * `review`: it records a new review grant, `reason` says why it is not a continuation.
+   */
+  consent:
+    | { kind: "granted"; generation: number }
+    | { kind: "continuity" }
+    | { kind: "review"; reason: string };
+  /** The realms whose full access a review grant needs acknowledged, sorted ([] for continuity). */
+  acknowledge: ExecutionRealm[];
+  /** Why no grant can be minted from this review (missing purposes, unknown keys). */
+  blocked?: string;
+}
+
+/** The per-realm acknowledgement a confirm sends (1.3d). */
+export interface FullAccessAcknowledgement {
+  /** The {@link RevisionReview.hash} the approver confirmed. */
+  reviewHash: string;
+  realms: ExecutionRealm[];
+}
+
+/** What a confirmation did with the grant. */
+export type RevisionGrantOutcome =
+  | { status: "granted"; generation: number }
+  | { status: "kept"; generation: number }
+  | { status: "continued"; generation: number; fullAccess: ExecutionRealm[] }
+  | { status: "skipped"; reason: string };
+
+export interface RevisionReviewInput {
+  revision: RevisionIdentity;
+  pkg: Pick<ExtensionPackage, "section">;
+  set: PermissionSet;
+  host: HostIsolation;
+  approvalScope: ApprovalScope;
+  publisher: PublisherEvidence;
+  evidenceDigest?: string | undefined;
+  /** The live grant of the install's approved revision, if any. */
+  previous?: RevisionGrant | undefined;
+  /** The newest grant of this exact revision in any state, if any. */
+  own?: RevisionGrant | undefined;
+}
+
+const sortedScope = (scope: ApprovalScope): ApprovalScope =>
+  scope.mode === "named" ? { mode: "named", orgs: [...new Set(scope.orgs)].sort() } : scope;
+
+/** The review of one revision. Pure. */
+export function buildRevisionReview(input: RevisionReviewInput): RevisionReview {
+  const approvalScope = sortedScope(input.approvalScope);
+  const server = true;
+  const client = input.pkg.section.client !== undefined ? {} : undefined;
+  const configSchemaIsolatable = deploymentConfigIsolatable(input.pkg.section as never);
+  const decision = executionDecision({
+    keys: permissionKeys(input.set),
+    server,
+    client,
+    host: input.host,
+    configSchemaIsolatable,
+  });
+  const { rows } = grantPurposeRows(input.set, decision);
+  const { own, previous } = input;
+  const ownLive = own !== undefined && isLive(own.state);
+  const lower =
+    previous !== undefined &&
+    semver.valid(input.revision.version) !== null &&
+    semver.valid(previous.revision.version) !== null &&
+    semver.lt(input.revision.version, previous.revision.version);
+  const problem =
+    // A revoked or retired revision comes back only through a fresh human review, never continuity
+    own !== undefined && !ownLive
+      ? `its grant is ${own.state}; only a new review restores it`
+      : ownLive && scopeWider(approvalScope, own.approvalScope)
+        ? `the live grant of this revision covers the ${own.approvalScope.mode} scope only; revoke it to review the ${approvalScope.mode} scope`
+        : // a rollback is served only under the selected revision's own grant, never continuity
+          lower
+          ? "a version below the approved one is a rollback: it needs its own grant"
+          : previous
+            ? continuityProblem(previous, {
+                purposes: rows,
+                realms: decision.fullAccess,
+                approvalScope,
+                publisher: input.publisher,
+              })
+            : "there is no approved revision to continue";
+  const consent: RevisionReview["consent"] =
+    ownLive && !scopeWider(approvalScope, own.approvalScope)
+      ? { kind: "granted", generation: own.generation }
+      : problem === undefined
+        ? { kind: "continuity" }
+        : { kind: "review", reason: problem };
+  // The display shows the authority the confirm exercises: a continuation carries its source's
+  const authority =
+    consent.kind === "continuity" && previous
+      ? previous.authority
+      : consent.kind === "granted" && own
+        ? own.authority
+        : "super_admin";
+  const display = reviewDisplay({
+    revision: input.revision,
+    set: input.set,
+    host: input.host,
+    server,
+    client,
+    configSchemaIsolatable,
+    approvalScope,
+    authority,
+    publisher: input.publisher,
+    evidenceDigest: input.evidenceDigest,
+    previous,
+  });
+  const blocked =
+    display.missingPurposes.length > 0
+      ? `missing purposes: ${display.missingPurposes.join(", ")}; republish with purposes`
+      : !display.execution.confirmable
+        ? `unknown permission keys: ${display.unknownKeys.join(", ")}`
+        : undefined;
+  return {
+    revision: { ...input.revision },
+    publisher: input.publisher,
+    evidenceDigest: input.evidenceDigest ?? null,
+    preparedScope: approvalScope,
+    display,
+    hash: revisionReviewHash(display),
+    consent,
+    acknowledge:
+      consent.kind === "review"
+        ? (Object.keys(decision.fullAccess) as ExecutionRealm[]).sort()
+        : [],
+    ...(blocked !== undefined && { blocked }),
+  };
+}
+
+/**
+ * Checks a full-access acknowledgement sent with a confirm against the prepared review (1.3d).
+ * Absent is allowed until plan task 1.5a (the grant is skipped); present, it must name the
+ * review's hash and exactly the realms the review needs acknowledged, else 409
+ * `plugin.full_access_ack_invalid`.
+ */
+export function checkAcknowledgement(
+  review: RevisionReview,
+  ack: FullAccessAcknowledgement | undefined,
+): void {
+  if (ack === undefined) return;
+  const invalid = (why: string) =>
+    new ApiError(
+      "plugin.full_access_ack_invalid",
+      `The full-access acknowledgement does not match this review: ${why}; review it again and acknowledge each realm`,
+      [{ reason: why }],
+    );
+  if (ack.reviewHash !== review.hash) throw invalid("it was given for another review");
+  const given = [...new Set(ack.realms)].sort();
+  const needed = review.acknowledge;
+  const missing = needed.filter((realm) => !given.includes(realm));
+  const extra = given.filter((realm) => !needed.includes(realm));
+  if (missing.length > 0)
+    throw invalid(`full access for ${missing.join(", ")} is not acknowledged`);
+  if (extra.length > 0) throw invalid(`${extra.join(", ")} needs no full-access acknowledgement`);
+}
+
+/** Prepare and confirm of revision reviews, and the grant a confirmation records. */
+@Injectable()
+export class RevisionReviews {
+  constructor(
+    @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(ExtensionRevisionGrants) private readonly grants: ExtensionRevisionGrants,
+    @Inject(KernelConfigService) private readonly config: KernelConfigService,
+  ) {}
+
+  /** The live grant of the install's approved revision, if any. */
+  async previousGrant(plugin: string): Promise<RevisionGrant | undefined> {
+    let approved: RevisionIdentity | undefined;
+    try {
+      ({ approved } = await this.grants.installRevisions(plugin));
+    } catch (err) {
+      // not installed yet: nothing to continue
+      if (err instanceof RevisionGrantError && err.code === "not_found") return undefined;
+      throw err;
+    }
+    return approved ? this.grants.live(approved) : undefined;
+  }
+
+  /** The review of a revision as prepare shows it. */
+  async prepare(input: Omit<RevisionReviewInput, "host" | "previous">): Promise<RevisionReview> {
+    return buildRevisionReview({
+      ...input,
+      host: provisionalHostIsolation(this.config.get()),
+      previous: await this.previousGrant(input.revision.plugin),
+      own: await this.grants.get(input.revision),
+    });
+  }
+
+  /**
+   * At confirm, in the confirm's transaction (under the extension's install lock): rechecks the
+   * prepared review against the current previous grant and host, then records the grant for the
+   * chosen scope. Returns `stale` when the review no longer holds; never throws for a grant that
+   * cannot be recorded in shadow mode (the outcome says why).
+   */
+  @Transactional({ propagation: "mandatory" })
+  async confirm(input: {
+    actor: string | null;
+    actorTokenId?: string | undefined;
+    prepared: RevisionReview;
+    pkg: Pick<ExtensionPackage, "section">;
+    set: PermissionSet;
+    approvalScope: ApprovalScope;
+    ack: FullAccessAcknowledgement | undefined;
+  }): Promise<RevisionGrantOutcome | "stale"> {
+    const { prepared } = input;
+    const host = provisionalHostIsolation(this.config.get());
+    const previous = await this.previousGrant(prepared.revision.plugin);
+    const own = await this.grants.get(prepared.revision);
+    const base = {
+      revision: prepared.revision,
+      pkg: input.pkg,
+      set: input.set,
+      host,
+      publisher: prepared.publisher,
+      evidenceDigest: prepared.evidenceDigest ?? undefined,
+      previous,
+      own,
+    };
+    const again = buildRevisionReview({ ...base, approvalScope: prepared.preparedScope });
+    if (again.hash !== prepared.hash) return "stale";
+    const chosen = buildRevisionReview({ ...base, approvalScope: input.approvalScope });
+    // A kept grant the person saw must still be there: revoked since prepare, the review is stale
+    // (checked at the prepared scope: a scope widened at confirm is a review its acknowledgement
+    // does not cover, skipped below, not a stale review)
+    if (prepared.consent.kind === "granted" && again.consent.kind !== "granted") return "stale";
+    if (chosen.consent.kind === "granted") {
+      return { status: "kept", generation: chosen.consent.generation };
+    }
+    if (input.actor === null) {
+      return { status: "skipped", reason: "only a person's review records a grant" };
+    }
+    if (chosen.blocked !== undefined) return { status: "skipped", reason: chosen.blocked };
+    const decision = executionDecision({
+      keys: permissionKeys(input.set),
+      server: true,
+      client: input.pkg.section.client !== undefined ? {} : undefined,
+      host,
+      configSchemaIsolatable: deploymentConfigIsolatable(input.pkg.section as never),
+    });
+    const { rows } = grantPurposeRows(input.set, decision);
+    const continuing = chosen.consent.kind === "continuity" && previous !== undefined;
+    // The acknowledgement binds the prepared hash; the scope chosen after it does not widen what
+    // full access reaches (org scope cannot confine it)
+    // A review grant needs every realm it confers acknowledged. The acknowledgement was checked
+    // against the prepared review; the scope chosen at confirm can still turn a continuation into
+    // a review (a wider scope), whose realms it then does not cover: no grant until 1.5a
+    if (!continuing) {
+      const acknowledged = new Set(input.ack?.realms ?? []);
+      const missing = chosen.acknowledge.filter((realm) => !acknowledged.has(realm));
+      if (missing.length > 0) {
+        return {
+          status: "skipped",
+          reason: `waits for an acknowledged review: full access for ${missing.join(", ")}`,
+        };
+      }
+    }
+    let grant: RevisionGrant;
+    try {
+      grant = await this.grants.record({
+        revision: prepared.revision,
+        purposes: rows,
+        realms: decision.fullAccess,
+        reviewHash: chosen.hash,
+        approvalScope: input.approvalScope,
+        source: continuing ? "continuity" : "review",
+        publisher: prepared.publisher,
+        ...(continuing && { continuedFrom: previous.revision }),
+        approvedBy: input.actor,
+      });
+    } catch (err) {
+      if (err instanceof RevisionGrantError) return { status: "skipped", reason: err.message };
+      throw err;
+    }
+    const fullAccess = Object.keys(grant.realms) as ExecutionRealm[];
+    const detail = {
+      plugin: grant.revision.plugin,
+      version: grant.revision.version,
+      sha512: grant.revision.sha512,
+      generation: grant.generation,
+      reviewHash: grant.reviewHash,
+      realms: grant.realms,
+      authority: grant.authority,
+      publisherEvidence: grant.publisherEvidence,
+    };
+    if (continuing) {
+      if (fullAccess.length > 0) {
+        await audit(this.kdb.db, {
+          actorAccountId: input.actor,
+          ...(input.actorTokenId !== undefined && { actorTokenId: input.actorTokenId }),
+          action: "extension.full_access_continued",
+          target: grant.revision.plugin,
+          detail: { ...detail, continuedFrom: grant.continuedFrom },
+        });
+      }
+      return { status: "continued", generation: grant.generation, fullAccess };
+    }
+    await audit(this.kdb.db, {
+      actorAccountId: input.actor,
+      ...(input.actorTokenId !== undefined && { actorTokenId: input.actorTokenId }),
+      action: "extension.revision_granted",
+      target: grant.revision.plugin,
+      // the acknowledgement binds the prepared display; the grant binds the display with the scope
+      // chosen at confirm (org scope cannot confine full access), and the audit links the two
+      detail: {
+        ...detail,
+        acknowledged: input.ack?.realms ?? [],
+        acknowledgedReviewHash: input.ack?.reviewHash ?? null,
+        preparedReviewHash: prepared.hash,
+      },
+    });
+    return { status: "granted", generation: grant.generation };
+  }
+}

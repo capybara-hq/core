@@ -69,7 +69,13 @@ import {
 } from "./marketplaces.service.js";
 import type { Owner } from "./ownership.js";
 import { switchOffItemConnectors } from "./plugin-connectors.js";
-import { PluginImport, type PluginReview, type ReviewProvenance } from "./plugin-import.js";
+import {
+  PluginImport,
+  type PluginReview,
+  type ReviewProvenance,
+  type ReviewPublisher,
+} from "./plugin-import.js";
+import { officialPublisherIdentity } from "./provenance.js";
 import { OFFICIAL_MARKETPLACE_ID, officialPublisherProofMode } from "./publisher-policy.js";
 import { cancelPendingRequests } from "./request-rules.js";
 import type { PluginScope } from "./scope.js";
@@ -457,6 +463,10 @@ export class CatalogService {
       let ref: string;
       let detail: SourceDetail;
       let provenance: ReviewProvenance | undefined;
+      // The revision's publisher evidence for its permission review (plan task 1.3a): the
+      // official proof under require, pin-only under the official pin-only policy (#1368), the
+      // attestations verified as any publisher elsewhere; none for an archive
+      let publisher: ReviewPublisher | undefined;
       if ("npm" in src) {
         got = await this.installs.fetchMarketplacePackage(
           { package: src.npm.package, version: src.npm.version, integrity: src.npm.integrity },
@@ -472,7 +482,12 @@ export class CatalogService {
           );
           detail.publisherProof = publisherProof;
           provenance = { provenance: publisherProof };
+          publisher = {
+            evidence: { evidence: "verified", identity: officialPublisherIdentity() },
+            digest: publisherProof.evidenceDigest,
+          };
         } else if (official) {
+          publisher = { evidence: { evidence: "pin_only" } };
           provenance = {
             provenance: {
               checked: false,
@@ -481,10 +496,16 @@ export class CatalogService {
             },
           };
         } else {
-          const p = await this.installs.fetchProvenance(
-            { package: src.npm.package, version: src.npm.version, integrity: got.integrity },
+          const revision = {
+            package: src.npm.package,
+            version: src.npm.version,
+            integrity: got.integrity,
+          };
+          const { provenance: p, publisher: evidence } = await this.installs.npmEvidence(
+            revision,
             opts.signal,
           );
+          publisher = evidence;
           // A git marketplace may point to packages built in a different repository.
           const mismatch =
             p.checked &&
@@ -510,6 +531,7 @@ export class CatalogService {
         {
           ...prepareOpts,
           ...(provenance !== undefined && { provenance }),
+          ...(publisher !== undefined && { publisher }),
           // an archive without plugin.json may be skills only (named by the entry, spec §5.3)
           ...("archive" in src && {
             fallback: {

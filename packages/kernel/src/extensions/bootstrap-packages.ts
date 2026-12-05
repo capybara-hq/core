@@ -291,7 +291,7 @@ function registryOrigin(registry: string): string {
  * The `*.tgz` files directly in `dir` by their sha512 integrity. A missing directory is an empty
  * one; a file larger than `maxBytes` is skipped with a warning.
  */
-async function scanOfflineDir(
+export async function scanOfflineDir(
   dir: string,
   maxBytes: number,
   log: Pick<Logger, "warn"> | undefined,

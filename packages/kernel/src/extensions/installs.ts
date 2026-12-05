@@ -3,6 +3,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { core } from "zod";
 import { marketplaceNetPolicy } from "../catalog/marketplace-fetch.js";
+import { classifyPublisherEvidence, type PublisherEvidence } from "../catalog/provenance.js";
 import { configFields } from "../config/fields.js";
 import type { Keyring } from "../ctx/secrets.js";
 import { ApiError, type ErrorCode } from "../errors.js";
@@ -20,6 +21,7 @@ import {
   NpmFetchError,
   PackageTooLargeError,
 } from "../packages/npm.js";
+import { fetchAttestationEvidence } from "../packages/official-publisher.js";
 import {
   fetchProvenance,
   PROVENANCE_TIMEOUT_MS,
@@ -413,6 +415,43 @@ export class ExtensionInstalls {
       signal ? AbortSignal.any([signal, timeout]) : timeout,
       input.integrity !== undefined ? { integrity: input.integrity } : {},
     );
+  }
+
+  /**
+   * One attestations fetch of an npm revision outside the official marketplace's policies: the
+   * review's display provenance (as {@link fetchProvenance}) and the publisher evidence, its
+   * attestations verified as any GitHub Actions publisher (`verified` with the normalized
+   * identity), else `none`. Never throws; the bytes were already checked against `integrity`.
+   */
+  async npmEvidence(
+    input: { package: string; version: string; integrity: string },
+    signal?: AbortSignal,
+  ): Promise<{
+    provenance: ProvenanceResult;
+    publisher: { evidence: PublisherEvidence; digest?: string };
+  }> {
+    const c = this.config.get();
+    const cfg: NpmFetchConfig = {
+      registry: c.packages.npmRegistry,
+      maxBytes: c.packages.maxBytes,
+      net: marketplaceNetPolicy(c),
+      ...(c.packages.npmToken !== undefined && { token: c.packages.npmToken }),
+    };
+    const { provenance, attestation } = await fetchAttestationEvidence(
+      cfg,
+      { name: input.package, version: input.version, integrity: input.integrity },
+      signal,
+    );
+    const outcome = classifyPublisherEvidence({ integrity: "match", attestation });
+    if (outcome.outcome !== "accepted")
+      return { provenance, publisher: { evidence: { evidence: "none" } } };
+    return {
+      provenance,
+      publisher: {
+        evidence: outcome.publisher,
+        ...(outcome.evidenceDigest !== undefined && { digest: outcome.evidenceDigest }),
+      },
+    };
   }
 
   private async fetchVerified(

@@ -3,6 +3,7 @@ import type { NamedCheck } from "@capybara-hq/plugin-tools";
 import { checkAgentDocs } from "../agent-docs.js";
 import { checkAgentDocsBudget } from "../agent-docs-budget.js";
 import { BOOTSTRAP_COMPOSE_FILES, checkBootstrap } from "../bootstrap.js";
+import { checkBootstrapPreseed } from "../bootstrap-preseed.js";
 import { checkComposeHaproxyRepo } from "../compose-haproxy.js";
 import { checkConfigDocs } from "../config-docs.js";
 import {
@@ -42,11 +43,14 @@ export const RUNNERS: Record<string, NamedCheck> = {
   "package-schemas": { name: "Package JSON Schema", run: () => checkPackageSchemas() },
   bootstrap: {
     name: "Bootstrap manifest",
-    run: () =>
-      checkBootstrap(join(root, "packages/kernel/bootstrap.json"), root, {
+    run: async () => [
+      ...(await checkBootstrap(join(root, "packages/kernel/bootstrap.json"), root, {
         fixedSet: true,
         composeFiles: BOOTSTRAP_COMPOSE_FILES.map((f) => join(root, f)),
-      }),
+      })),
+      // the Compose quickstart's review preseed was computed for these pins (plan task 1.3f)
+      ...(await checkBootstrapPreseed(root)),
+    ],
   },
   i18n: {
     name: "UI copy",

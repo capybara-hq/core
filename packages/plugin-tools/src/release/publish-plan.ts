@@ -29,14 +29,19 @@ export interface PublishStep {
 }
 
 /**
- * The npm dist-tag a version is published under, following the image `latest` rule: a prerelease
- * goes to `next`; a stable version below the highest stable version already on the registry (a
+ * The npm dist-tag a version is published under: a prerelease goes to `next` once a stable version
+ * of the package is on the registry, and to `latest` before any (pre-0.1.0, the newest release
+ * candidate is what an install without a version should get); a stable version below the highest stable version already on the registry (a
  * backport) goes to `release-<major>.<minor>`, so `latest` never moves back (and npm >= 11, which
- * refuses an untagged publish below `latest`, accepts it); anything else is `latest`. Installing
- * `npm:@capybara-hq/plugin-x` without a version therefore never picks up an rc or a backport.
+ * refuses an untagged publish below `latest`, accepts it); anything else is `latest`. Once a stable
+ * version exists, installing `npm:@capybara-hq/plugin-x` without a version never picks up an rc or
+ * a backport.
  */
 export function distTagFor(version: string, published: readonly string[]): string {
-  if (isPrerelease(version)) return "next";
+  if (isPrerelease(version)) {
+    const stable = published.some((v) => SEMVER_RE.test(v) && !isPrerelease(v));
+    return stable ? "next" : "latest";
+  }
   const below = published.some(
     (v) => SEMVER_RE.test(v) && !isPrerelease(v) && compareSemver(version, v) < 0,
   );
