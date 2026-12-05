@@ -4,7 +4,8 @@ name: Release
 # dispatch.
 #
 # How a release happens (P-16, R8):
-# - First release (the release candidate 0.1.0-rc.0, npm dist-tag `next`, images without `latest`):
+# - First release (the release candidate 0.1.0-rc.0, npm dist-tag `latest` while no stable exists,
+#   images without `latest`):
 #   only by running this workflow manually (workflow_dispatch) on main, once the prerequisites in
 #   docs/deploy/release.md are confirmed. Pushes never publish it: `pnpm release --auto` refuses while
 #   none of our packages is on npm yet (so merging the release preparation publishes nothing).
