@@ -171,9 +171,12 @@ describe("trigger coverage", () => {
     }));
     const byTable = new Map(triggers.map((row) => [row.name, row]));
     expect(read).toContain("orgs");
-    expect(read).toContain("extension_permission_snapshots");
+    expect(read).toContain("extension_revision_grants");
     expect(read.filter((name) => !byTable.has(name))).toEqual([]);
     const text = queries.join("\n");
+    const packageColumns = new Set(
+      [...text.matchAll(/"p"\."([a-z_]+)"/g)].map((match) => match[1]),
+    );
     for (const table of read) {
       const trigger = byTable.get(table);
       if (!trigger) continue;
@@ -189,13 +192,18 @@ describe("trigger coverage", () => {
       });
       if (table !== "orgs")
         expect({ table, insert: (trigger.type & 4) !== 0 }).toEqual({ table, insert: true });
-      // A column the trigger ignores, or a column list restricting UPDATE, is never read.
-      for (const column of [...trigger.args, ...(table === "orgs" ? [] : trigger.columns)])
-        expect({ table, column, read: new RegExp(`"?${column}"?\\b`).test(text) }).toEqual({
-          table,
-          column,
-          read: false,
-        });
+      // A column ignored by the trigger function is never read by the grant check.
+      for (const column of trigger.args) {
+        const isRead =
+          table === "extension_packages"
+            ? packageColumns.has(column)
+            : new RegExp(`"?${column}"?\\b`).test(text);
+        expect({ table, column, read: isRead }).toEqual({ table, column, read: false });
+      }
+      if (table === "extension_packages")
+        expect(
+          [...packageColumns].filter((column) => !trigger.columns.includes(column ?? "")),
+        ).toEqual([]);
     }
     const truncating = (
       await sql<{ name: string }>`
@@ -203,8 +211,17 @@ describe("trigger coverage", () => {
         WHERE t.tgname = 'grant_epoch_truncate'`.execute(raw)
     ).rows.map((row) => row.name);
     expect(read.filter((name) => !truncating.includes(name))).toEqual([]);
-    // orgs fires on UPDATE OF exactly the columns the check reads.
-    expect(byTable.get("orgs")?.columns).toEqual(["deleted_at"]);
+    expect(
+      Object.fromEntries(
+        read.flatMap((name) => {
+          const columns = byTable.get(name)?.columns ?? [];
+          return columns.length > 0 ? [[name, [...columns].sort()]] : [];
+        }),
+      ),
+    ).toEqual({
+      extension_packages: ["section", "sha256", "sha512", "version"],
+      orgs: ["deleted_at"],
+    });
   });
 });
 
@@ -218,6 +235,24 @@ describe("table semantics", () => {
         }),
       ),
     ).toBe(1n);
+  });
+
+  it("bumps when a package digest is backfilled, but leaves unrelated updates alone", async () => {
+    const name = `epoch-package-${randomUUID().slice(0, 8)}`;
+    const bytes = await pluginTgz({ manifest: { name }, extension: {} });
+    const { sha256 } = await asPlatform("ingest the package epoch fixture", () =>
+      k.app.get(ExtensionInstalls).ingest(null, bytes, { source: "file", ref: "epoch" }),
+    );
+    const packageRow = db.selectFrom("extension_packages").where("sha256", "=", sha256);
+    const { sha512 } = await packageRow.select("sha512").executeTakeFirstOrThrow();
+    expect(sha512).toMatch(/^[a-f0-9]{128}$/);
+    const writePackage = () => db.updateTable("extension_packages").where("sha256", "=", sha256);
+    await writePackage().set({ sha512: null }).execute();
+    expect(await moved(() => writePackage().set({ source_ref: "updated" }).execute())).toBe(0n);
+    expect(await moved(() => writePackage().set({ sha512 }).execute())).toBe(1n);
+    expect(
+      await moved(() => writePackage().set({ sha512, source_ref: "updated again" }).execute()),
+    ).toBe(0n);
   });
 
   it("bumps for a TRUNCATE, which fires no row triggers", async () => {
