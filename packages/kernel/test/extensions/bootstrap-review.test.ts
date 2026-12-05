@@ -16,6 +16,7 @@ import {
   bootstrapPinInputs,
   freshBootstrapReview,
 } from "../../src/extensions/bootstrap-review.js";
+import { ExtensionDbLogins } from "../../src/extensions/db-logins.js";
 import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
@@ -179,8 +180,37 @@ describe("bootstrap review and approve", () => {
   it("approves offline from the bootstrap directory in one batch, audited as operator", async () => {
     const { k } = await boot();
     const { service, inputs, review: r } = await review(k);
+    // split mode: the start's legacy bootstrap approval already asked for the logins; forget them
+    // so only the batch's grants can ask again
+    await db
+      .deleteFrom("extension_db_logins")
+      .where("name", "in", ["rv-alpha", "rv-beta"])
+      .execute();
     const done = await asPlatform("test approves", () => service.approve(inputs, r.hash, "cli"));
     expect(done.granted.map((g) => g.name)).toEqual(["rv-alpha", "rv-beta"]);
+    if (k.app.get(ExtensionDbLogins).split) {
+      // each grant desires its login active (generation 1: the reconcile `…-1` is owed), the
+      // optional preinstall only once the deployment enables it
+      const enabled = await db
+        .selectFrom("extension_installs")
+        .select("name")
+        .where("desired_state", "=", "enabled")
+        .execute();
+      const desired = await db
+        .selectFrom("extension_db_logins")
+        .select(["name", "desired", "generation"])
+        .where("name", "in", ["rv-alpha", "rv-beta"])
+        .orderBy("name")
+        .execute();
+      expect(enabled.map((e) => e.name)).toContain("rv-alpha");
+      expect(desired).toEqual(
+        enabled
+          .map((e) => e.name)
+          .filter((name) => name.startsWith("rv-"))
+          .sort()
+          .map((name) => ({ name, desired: "active", generation: 1 })),
+      );
+    }
     expect(await grants()).toEqual([
       {
         plugin: "rv-alpha",

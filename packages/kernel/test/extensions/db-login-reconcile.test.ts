@@ -742,6 +742,30 @@ it("rotates the login when a purge is cancelled", async () => {
   expect(await asLogin(name, async () => true)).toBe(true);
 });
 
+it("still purges after the sweep moved a pending purge to a new generation", async () => {
+  const name = "dbr-swept-purge";
+  await provisioned(name);
+  const { generation } = await logins.requestPurge(name, adminId);
+  // its job was lost: overdue, so the sweep gives it a new generation and id
+  await db
+    .updateTable("extension_db_logins")
+    .set({ updated_at: sql<Date>`now() - interval '2 hours'` })
+    .where("name", "=", name)
+    .execute();
+  expect(await k.app.get(ExtensionDbLoginSweep).oweOverdue()).toContain(name);
+  expect(await row(name)).toMatchObject({ generation: generation + 1 });
+  expect(
+    await db
+      .selectFrom("extension_data_purges")
+      .select(["generation", "confirmed_generation"])
+      .where("name", "=", name)
+      .executeTakeFirst(),
+  ).toEqual({ generation: generation + 1, confirmed_generation: generation });
+  expect(await reconciler.reconcile(name)).toEqual({ outcome: "purged" });
+  expect(await row(name)).toBeUndefined();
+  expect(await roleExists(name)).toBe(false);
+});
+
 it("records a retryable outcome as failed on the job's last attempt, and only then", async () => {
   const name = "dbr-exhaust";
   await desire(name, "active");

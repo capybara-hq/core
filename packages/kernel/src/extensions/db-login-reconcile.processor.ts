@@ -94,8 +94,13 @@ export class ExtensionDbReconcileProcessor extends WorkerHost<Worker<ExtensionDb
   }
 }
 
-/** A reconcile outstanding this long is owed again by {@link ExtensionDbLoginSweep}. */
-export const EXTENSION_DB_RECONCILE_OVERDUE_MS = 15 * 60_000;
+/**
+ * A reconcile outstanding this long is owed again by {@link ExtensionDbLoginSweep}. Above the
+ * job's own retry window, so the sweep never runs a second job beside one still in backoff: the
+ * registry gives 10 attempts with exponential backoff from 5 s, 9 waits of 5 s * (2^9 - 1) = 2555 s
+ * (about 43 minutes) plus the attempts themselves.
+ */
+export const EXTENSION_DB_RECONCILE_OVERDUE_MS = 60 * 60_000;
 export const EXTENSION_DB_LOGIN_SWEEP_JOB = "extension-db-login-sweep";
 
 /**

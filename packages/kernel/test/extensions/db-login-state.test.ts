@@ -17,6 +17,7 @@ import {
   dbLoginGate,
   type ExtensionDbLoginState,
 } from "../../src/extensions/db-login-state.js";
+import { IsolatedDbCredential } from "../../src/extensions/isolated/gate-credential.js";
 import type { KernelLogger } from "../../src/log.js";
 
 /**
@@ -184,5 +185,63 @@ describe("the reconcile job", () => {
       ["model-fake", { lastAttempt: false }],
       ["model-fake", { lastAttempt: true }],
     ]);
+  });
+});
+
+describe("a probe that errs is no verdict", () => {
+  const connection = (revision: number): ExtensionDbConnection => ({
+    login: "cap_ext_x",
+    url: `postgres://cap_ext_x:pw-${revision}@db/capybara`,
+    separate: true,
+    dedicated: true,
+    revision,
+  });
+  const candidates = async () => [connection(1), connection(2)];
+
+  it("owes the reassert only when every candidate was refused", async () => {
+    const recovery = { admit: () => true, exhausted: vi.fn(async () => {}) };
+    const transient = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+    // the pool path: an erring probe ends the recovery and owes nothing
+    await expect(
+      recoverExtensionCredential({ candidates, recovery }, async () => {
+        throw transient;
+      }),
+    ).rejects.toBe(transient);
+    // continuing past it: one refused, one erred, still nothing owed
+    let calls = 0;
+    expect(
+      await recoverExtensionCredential(
+        { candidates, recovery },
+        async () => {
+          calls++;
+          if (calls === 1) return false;
+          throw transient;
+        },
+        { continueOnError: true },
+      ),
+    ).toBeUndefined();
+    expect(calls).toBe(2);
+    expect(recovery.exhausted).not.toHaveBeenCalled();
+    expect(
+      await recoverExtensionCredential({ candidates, recovery }, async () => false, {
+        continueOnError: true,
+      }),
+    ).toBeUndefined();
+    expect(recovery.exhausted).toHaveBeenCalledOnce();
+  });
+
+  it("the isolated gate's recovery owes nothing after transient probe errors", async () => {
+    const recovery = { admit: () => true, exhausted: vi.fn(async () => {}) };
+    const credential = new IsolatedDbCredential("cap_ext_x", connection(1), {
+      candidates,
+      recovery,
+    });
+    expect(
+      await credential.recover(credential.current(), async () => {
+        throw new Error("connect ETIMEDOUT");
+      }),
+    ).toBeUndefined();
+    expect(recovery.exhausted).not.toHaveBeenCalled();
+    credential.close();
   });
 });

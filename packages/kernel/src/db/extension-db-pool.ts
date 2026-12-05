@@ -87,25 +87,39 @@ export interface ExtensionDbCredentials {
  * current password first, then the pending one; `undefined` when neither does.
  *
  * With `recovery` it is bounded: past the per-replica bound it tries nothing, reports the
- * extension degraded and returns `undefined` (the caller rethrows the `28P01`); when no password
- * authenticates it owes the reconcile that re-asserts the verifier.
+ * extension degraded and returns `undefined` (the caller rethrows the `28P01`); when every
+ * password was refused it owes the reconcile that re-asserts the verifier.
+ *
+ * A probe that throws is no verdict on the password: by default it ends the recovery (the error
+ * propagates); with `continueOnError` the next candidate is tried. Either way a recovery with a
+ * probe that erred never owes the reassert, which is only for passwords PostgreSQL refused.
  */
 export async function recoverExtensionCredential(
   credentials: Pick<ExtensionDbCredentials, "candidates" | "recovery">,
   authenticates: (connection: ExtensionDbConnection) => Promise<boolean>,
+  opts: { continueOnError?: boolean } = {},
 ): Promise<ExtensionDbConnection | undefined> {
   const { recovery } = credentials;
   if (recovery && !recovery.admit()) {
     recovery.degraded?.();
     return undefined;
   }
+  let transient = false;
   for (const candidate of await credentials.candidates()) {
-    if (await authenticates(candidate)) {
+    let accepted: boolean;
+    try {
+      accepted = await authenticates(candidate);
+    } catch (error) {
+      if (!opts.continueOnError) throw error;
+      transient = true;
+      continue;
+    }
+    if (accepted) {
       recovery?.recovered?.();
       return candidate;
     }
   }
-  await recovery?.exhausted?.();
+  if (!transient) await recovery?.exhausted?.();
   return undefined;
 }
 

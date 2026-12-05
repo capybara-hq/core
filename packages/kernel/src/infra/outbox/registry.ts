@@ -490,7 +490,7 @@ export const OUTBOX_JOBS = {
     idempotent:
       "Re-reads the login row under the extension's lock and converges the role, schema and handoff to its current desired state, so a duplicate or stale job repeats the same idempotent steps",
     processedIn: "packages/kernel/src/extensions/db-login-reconcile.processor.ts",
-    // 10 attempts, 5 s doubling (about 85 minutes) for retryable outcomes: a migration holding the
+    // 10 attempts, 5 s doubling (9 waits, about 43 minutes) for retryable outcomes: a migration holding the
     // schema lock, surviving sessions, a lost provisioner connection; each generation has its own
     // id, so finished and failed jobs are removed
     opts: {
