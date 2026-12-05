@@ -131,8 +131,8 @@ describe("the Extension tab: the extension's own switch", () => {
         ]),
       );
       await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      // never the plugin's switch
-      expect(calls.some((c) => c.url.includes("/catalog/"))).toBe(false);
+      // never the plugin's switch (its package is only read, for the head)
+      expect(calls.some((c) => c.method !== "GET" && c.url.includes("/catalog/"))).toBe(false);
     },
   );
 

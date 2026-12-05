@@ -559,7 +559,7 @@ function PluginDetail({
                   </TextLink>
                 </Text>
               )}
-              <ComponentsTab detail={detail} catalog={catalog} extension={own} />
+              <ComponentsTab detail={detail} catalog={catalog} extension={own ?? shared} />
             </>
           ) : tab === "permissions" ? (
             <PlatformPackagePermissions release={platformRelease} />
@@ -674,7 +674,7 @@ function ComponentsTab({
   detail: CatalogItemDetail;
   /** The deployment catalog; `null` when it could not be read (dependencies are then unchecked). */
   catalog: CatalogItem[] | null;
-  /** Its extension on the deployment (its state), when this plugin ships it. */
+  /** Its extension on the deployment (its state): the one it ships or shares; none off it. */
   extension: AdminExtension | undefined;
 }) {
   const t = useTranslations("catalog.admin.detail");
@@ -721,13 +721,12 @@ function ComponentsTab({
             {t("dependencyMissing")}
           </Text>
         ) : null,
-      // the extension is configured on its own page: its deployment state and the link there
-      extension: (name) => (
-        <ExtensionRowLink
-          href={adminExtensionHref({ name })}
-          {...(extension !== undefined && { state: tx(extension.status) })}
-        />
-      ),
+      // the extension is configured on its own page: its deployment state and the link there,
+      // only while it is on the deployment (an extension page exists for it)
+      extension: (name) =>
+        extension?.name === name ? (
+          <ExtensionRowLink href={adminExtensionHref({ name })} state={tx(extension.status)} />
+        ) : null,
     },
   });
   return <PluginContents model={model} audience="platform" stage="detail" />;

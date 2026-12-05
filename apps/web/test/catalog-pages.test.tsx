@@ -1176,6 +1176,42 @@ describe("/plugins/extensions/[name]: the extension's own page", () => {
     expect(screen.getAllByRole("switch")).toHaveLength(1);
   });
 
+  it("the switch and its confirmation name the extension by its plugin's display name, the id only in the facts", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        item({ displayName: { en: "CRM Suite", zh: "CRM 套件" } }),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+    });
+    await renderExtension();
+    const toggle = await screen.findByRole("switch", {
+      name: fill(en.plugins.extensionTab.status.switchLabel, { name: "CRM Suite" }),
+    });
+    expect(screen.getByRole("heading", { name: "CRM Suite", level: 1 })).toBeTruthy();
+    // the nameplate names the package it ships in
+    expect(
+      screen.getByText(fill(en.extensionPage.inPackage, { package: "CRM Suite" })),
+    ).toBeTruthy();
+    const facts = screen.getByRole("region", { name: en.plugins.extensionTab.details.title });
+    expect(within(facts).getByText("crm", { exact: true })).toBeTruthy();
+    await userEvent.setup().click(toggle);
+    expect(
+      await screen.findByRole("dialog", {
+        name: fill(en.extensions.switchOff.title, { name: "CRM Suite" }),
+      }),
+    ).toBeTruthy();
+  });
+
+  it("a plugin whose install failed says so on its extension's page, linking to the plugin page", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () => item({ setup: "install_failed" }),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+    });
+    await renderExtension();
+    expect(await screen.findByText(en.plugins.extensionTab.setupFailed)).toBeTruthy();
+    const back = screen.getByRole("link", { name: en.plugins.extensionTab.openOverview });
+    expect(back.getAttribute("href")).toBe(`/plugins/${ID}`);
+  });
+
   it("switching an extension off asks first, with no plugin preview, then writes the switch alone", async () => {
     const calls = stubApi({
       [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),

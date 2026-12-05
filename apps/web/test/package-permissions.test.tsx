@@ -9,6 +9,7 @@ import {
   declaredOfRelease,
   declaredOfView,
   PackagePermissions,
+  PlatformPackagePermissions,
   realmsOfDisclosure,
   realmsOfEntry,
   revisionGrants,
@@ -58,17 +59,7 @@ const entry = (over: Partial<PermissionInventoryEntry> = {}): PermissionInventor
   grant: null,
   approved: null,
   candidate: null,
-  executions: [
-    {
-      replicaId: "web-1",
-      version: "1.1.0",
-      host: "available",
-      would: "isolated",
-      diverges: false,
-      uncovered: {},
-      hostReasonRetired: false,
-    },
-  ],
+  executions: [EXECUTION],
   ...over,
 });
 
@@ -156,6 +147,13 @@ describe("the package's permission parts (plugin package and extension spec §4)
     expect(revisionGrants(entry({ status: "partially_revoked" }))[0]?.state).toBe(
       "partiallyRevoked",
     );
+    // a host that cannot isolate it: still waiting, but no confirm page to send anyone to
+    const noHost = entry({
+      executions: [EXECUTION, { ...EXECUTION, replicaId: "web-2", would: "unavailable" }],
+    });
+    expect(revisionGrants(noHost)).toEqual([
+      { version: "1.1.0", state: "pending", running: false },
+    ]);
     expect(revisionGrants(undefined)).toEqual([]);
   });
 
@@ -214,6 +212,11 @@ describe("the package's permission parts (plugin package and extension spec §4)
     expect(screen.getByRole("region", { name: Z.declared.title })).toBeTruthy();
     expect(screen.getByText(fill(Z.grants.orgApproved, { version: "v1.0.0" }))).toBeTruthy();
     expect(screen.queryByRole("link", { name: Z.grants.confirm })).toBeNull();
+  });
+
+  it("the platform without a version it runs says so instead of an empty tab", () => {
+    renderPage(<PlatformPackagePermissions release={undefined} />);
+    expect(screen.getByText(P.declared.noVersion)).toBeTruthy();
   });
 
   it("a package without an extension says it declares nothing", () => {

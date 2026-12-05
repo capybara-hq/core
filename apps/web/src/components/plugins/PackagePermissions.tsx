@@ -14,6 +14,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import {
+  hasUnsupportedHost,
   isPendingRevision,
   type PermissionInventoryEntry,
 } from "../../lib/admin-permission-inventory";
@@ -145,11 +146,15 @@ export function realmsOfDisclosure(
 /**
  * Each revision's grant state from the inventory entry: the approved revision the platform keeps
  * running while another waits, the installed revision (approved, partially revoked or waiting),
- * then a candidate waiting for review.
+ * then a candidate waiting for review. A waiting revision links to its confirm page unless a
+ * replica's host cannot run it at all (then consent would change nothing).
  */
 export function revisionGrants(entry: PermissionInventoryEntry | undefined): RevisionGrant[] {
   if (entry === undefined) return [];
-  const confirmHref = extensionPermissionConfirmHref(entry.plugin);
+  // a host that cannot isolate it: no consent can let it run there, so no confirm link
+  const confirm = hasUnsupportedHost(entry)
+    ? {}
+    : { confirmHref: extensionPermissionConfirmHref(entry.plugin) };
   const out: RevisionGrant[] = [];
   const pending = isPendingRevision(entry);
   if (entry.approved !== null)
@@ -163,10 +168,10 @@ export function revisionGrants(entry: PermissionInventoryEntry | undefined): Rev
         ? "partiallyRevoked"
         : "approved",
     running: entry.approved === null && !installedWaits,
-    ...(installedWaits && { confirmHref }),
+    ...(installedWaits && confirm),
   });
   if (entry.candidate !== null && entry.candidate.version !== entry.revision.version)
-    out.push({ version: entry.candidate.version, state: "pending", running: false, confirmHref });
+    out.push({ version: entry.candidate.version, state: "pending", running: false, ...confirm });
   return out;
 }
 
@@ -302,16 +307,24 @@ export function PackagePermissions({
 /**
  * The platform package's permissions for the version the platform runs: its declarations from
  * the catalog, its placement and every revision's grant from the permission inventory (a section
- * read: until it answers, or when it fails, the declarations alone).
+ * read: until it answers, or when it fails, the declarations alone); without a version the
+ * platform runs, a line that says so.
  */
 export function PlatformPackagePermissions({
   release,
 }: {
   release: CatalogItemVersion | undefined;
 }) {
+  const t = useTranslations("packagePermissions");
   const iq = permissionInventoryQuery();
   const inventory = useQuery({ ...iq, retry: false, retryOnMount: retryOnMountOf(iq.queryKey) });
-  if (release === undefined) return null;
+  if (release === undefined) {
+    return (
+      <FormSection id="package-permissions" title={t("declared.title")}>
+        <Text tone="muted">{t("declared.noVersion")}</Text>
+      </FormSection>
+    );
+  }
   const declared = declaredOfRelease(release);
   const name = release.manifest.extension?.manifest.name;
   const entry =

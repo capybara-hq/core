@@ -66,8 +66,8 @@ test("admin extensions: import the plugin tgz -> review (acknowledge sensitive i
   // A successful confirm opens the plugin's page; wait for it before leaving
   await expect(page).toHaveURL(/\/admin\/plugins\/[0-9a-f-]{36}$/);
   const itemId = new URL(page.url()).pathname.split("/").at(-1) as string;
-  // The plugin's Extension tab (its deployment status, then its deployment configuration)
-  await page.goto(`/admin/plugins/${itemId}?tab=extension`);
+  // The extension's page (its deployment status, then its deployment configuration)
+  await page.goto("/admin/plugins/extensions/greeter");
   await expect(page.locator('[data-template="DetailPage"]')).toBeVisible();
   // Replicas converge to enabled (the page re-reads while converging)
   await expect(page.getByText(P.status.enabled).first()).toBeVisible({ timeout: 60_000 });
@@ -119,7 +119,7 @@ test("admin extensions: import the plugin tgz -> review (acknowledge sensitive i
   await expect(first.reply).toHaveText(/bonjour from greeter/);
 
   // 6. Turning the deployment switch off asks first with the drain time limit; then disabled
-  await page.goto(`/admin/plugins/${itemId}?tab=extension`);
+  await page.goto("/admin/plugins/extensions/greeter");
   await page
     .getByRole("switch", { name: P.tab.status.switchLabel.replace("{name}", "greeter") })
     .click();

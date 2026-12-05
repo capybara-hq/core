@@ -1,6 +1,7 @@
 "use client";
 
 import { DetailPage, ObjectMark } from "@capybara-hq/design";
+import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { ErrorFrame } from "../../../../../../components/ErrorFrame";
 import { useLeaveGuard } from "../../../../../../components/LeaveGuard";
@@ -13,8 +14,10 @@ import { ExtensionConfigSection } from "../../../../../../components/plugins/Ext
 import { PlatformExtensionTab } from "../../../../../../components/plugins/PlatformExtensionTab";
 import { usePagePath, usePathWord } from "../../../../../../components/shell/path";
 import { useSearchParams } from "../../../../../../i18n/navigation";
+import { displayNameOf } from "../../../../../../lib/catalog";
 import { extensionLabel, labelLocale } from "../../../../../../lib/extension-label";
-import { adminExtensionsQuery } from "../../../../../../lib/query/admin";
+import { adminExtensionsQuery, catalogItemQuery } from "../../../../../../lib/query/admin";
+import { retryOnMountOf } from "../../../../../../lib/query/client";
 import { usePageQuery } from "../../../../../../lib/query/page-query";
 import { useAdmin } from "../../../../../../lib/query/workspace";
 import NotFound from "../../../../not-found";
@@ -30,8 +33,9 @@ const LOADING = {
 /**
  * `/admin/plugins/extensions/[name]`: the extension page of the super admin's Plugins surface
  * (plugin package and extension spec §1, §3), for every extension, whatever plugin ships it: the
- * nameplate, then one column of sections ({@link PlatformExtensionTab}: the deployment switch,
- * the capabilities with their configuration, the setup guides and the facts), no tab row; a
+ * nameplate (with the plugin package it ships in), then its sections ({@link PlatformExtensionTab}:
+ * the deployment switch, the capabilities with their configuration, the setup guides and the
+ * facts), no tab row; a
  * built-in, required or config-declared extension's switch is disabled and says why. An
  * uninstalled extension whose data is kept (split database mode) shows its login state and
  * "delete data" instead. From the deployment's extensions in the query cache.
@@ -46,7 +50,7 @@ export default function AdminDeploymentExtensionView({ name }: { name: string })
 function DeploymentExtension({ name, orgId }: { name: string; orgId: string | null }) {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
-  const t = useTranslations("catalog.admin.deployment");
+  const t = useTranslations("extensionPage");
   const tk = useTranslations("admin.extensions.dbLogin.kept");
   const locale = useLocale();
   const read = usePageQuery(adminExtensionsQuery());
@@ -54,6 +58,15 @@ function DeploymentExtension({ name, orgId }: { name: string; orgId: string | nu
   const guard = useLeaveGuard();
   const ext = read.kind === "ready" ? read.data.extensions.find((e) => e.name === name) : undefined;
   const params = useSearchParams();
+  // The package the extension ships in (its canonical item), for the nameplate: a section read
+  const canonicalId = ext?.canonicalItemId ?? null;
+  const iq = catalogItemQuery(canonicalId ?? "");
+  const pkg = useQuery({
+    ...iq,
+    enabled: canonicalId !== null,
+    retry: false,
+    retryOnMount: retryOnMountOf(iq.queryKey),
+  }).data?.item;
   const path = [...scope, pw("plugins", "/admin/plugins")];
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
@@ -99,7 +112,10 @@ function DeploymentExtension({ name, orgId }: { name: string; orgId: string | nu
         path: [...path, { label }],
         avatar: <ObjectMark size={40} text={label} image={ext.icon ?? null} />,
         title: label,
-        description: t("subtitle"),
+        ...(canonicalId !== null &&
+          pkg !== undefined && {
+            description: t("inPackage", { package: displayNameOf(pkg, locale) }),
+          }),
       }}
     >
       <PlatformExtensionTab

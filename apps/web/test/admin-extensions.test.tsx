@@ -1054,9 +1054,26 @@ function extensionTabOrder() {
 describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own extension", () => {
   const CONFIG_PATH = "/api/v1/admin/extensions/crm-ext/config";
   const own = plugin({ name: "crm-ext", canonicalItemId: ITEM_ID, sourceItemIds: [ITEM_ID] });
+  const WITH_EXTENSION = {
+    name: "crm",
+    version: "1.0.0",
+    publisher: "Acme",
+    description: "CRM",
+    extension: {
+      manifest: {
+        name: "crm-ext",
+        version: "1.0.0",
+        provides: ["thing@1"],
+        requires: [],
+        optional: [],
+        permissions: {},
+      },
+    },
+  };
   function itemRoutes(
     inventory: unknown = { entries: [], missingRequired: [] },
     extra: Record<string, (c: Call) => Response> = {},
+    opts: { manifest?: unknown; extensions?: unknown[]; displayName?: unknown } = {},
   ) {
     return stubApi({
       ...extra,
@@ -1066,7 +1083,11 @@ describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own
       "GET /api/v1/admin/components?kind=agent_template": () => json(200, { components: [] }),
       [`GET /api/v1/admin/catalog/items/${ITEM_ID}`]: () =>
         json(200, {
-          item: { ...catalogItem(), packageName: null, deletedAt: null },
+          item: {
+            ...catalogItem(opts.displayName === undefined ? {} : { displayName: opts.displayName }),
+            packageName: null,
+            deletedAt: null,
+          },
           versions: [
             {
               version: "1.0.0",
@@ -1075,7 +1096,12 @@ describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own
               integrity: null,
               contentDigest: null,
               sourceDetail: null,
-              manifest: { name: "crm", version: "1.0.0", publisher: "Acme", description: "CRM" },
+              manifest: opts.manifest ?? {
+                name: "crm",
+                version: "1.0.0",
+                publisher: "Acme",
+                description: "CRM",
+              },
               size: 1024,
               extensionSha256: null,
               importedAt: T,
@@ -1084,7 +1110,8 @@ describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own
           hasIcon: false,
         }),
       "GET /api/v1/admin/extension-permissions": () => json(200, inventory),
-      "GET /api/v1/admin/extensions": () => json(200, { extensions: [own], drainSeconds: 30 }),
+      "GET /api/v1/admin/extensions": () =>
+        json(200, { extensions: opts.extensions ?? [own], drainSeconds: 30 }),
       "GET /api/v1/admin/extensions/crm-ext": () => json(200, own),
       "GET /api/v1/admin/extensions/crm-ext/guides": () => json(200, { guides: [] }),
       "GET /api/v1/admin/extensions/crm-ext/org-overrides": () => json(200, { overrides: [] }),
@@ -1195,6 +1222,34 @@ describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own
     // the plugin's facts stay on its package page
     expect(screen.queryByText(en.catalog.admin.detail.fields.publisher)).toBeNull();
     expect(screen.queryByText(en.catalog.admin.detail.fields.orgs)).toBeNull();
+  });
+
+  it("the nameplate names the plugin package the extension ships in", async () => {
+    itemRoutes(undefined, {}, { displayName: { en: "CRM Suite", zh: "CRM 套件" } });
+    await open();
+    expect(
+      await screen.findByText(fill(en.extensionPage.inPackage, { package: "CRM Suite" })),
+    ).toBeTruthy();
+    expect(screen.queryByText("Deployment extension")).toBeNull();
+  });
+
+  it("the plugin page's extension row links to the extension page only while it is on the deployment", async () => {
+    itemRoutes(undefined, {}, { manifest: WITH_EXTENSION });
+    const path = `/admin/plugins/${ITEM_ID}`;
+    resetNavigation(path);
+    window.history.replaceState(null, "", path);
+    await renderRouteWithCache(path, lastStubRoutes(), { locale: "en" });
+    const link = await screen.findByRole("link", { name: en.extensionPage.open });
+    expect(link.getAttribute("href")).toBe("/admin/plugins/extensions/crm-ext");
+    cleanup();
+
+    // off the deployment: the row stays, no link to a page that does not exist
+    itemRoutes(undefined, {}, { manifest: WITH_EXTENSION, extensions: [] });
+    resetNavigation(path);
+    await renderRouteWithCache(path, lastStubRoutes(), { locale: "en" });
+    expect(await screen.findAllByText("crm-ext")).not.toHaveLength(0);
+    expect(screen.queryByRole("link", { name: en.extensionPage.open })).toBeNull();
+    window.history.replaceState(null, "", "/");
   });
 
   it("an old /admin/plugins/<id>?tab=extension link lands on the extension page, its query and hash kept", async () => {

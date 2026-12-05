@@ -688,7 +688,14 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
       const ext = qc
         .getQueryData<{ extensions: AdminExtension[] }>(adminExtensionsQuery().queryKey)
         ?.extensions.find((e) => e.name === name);
-      if (ext !== undefined) await prefetchPlatformExtensionTab(qc, ext, locale);
+      if (ext === undefined) return;
+      await Promise.all([
+        prefetchPlatformExtensionTab(qc, ext, locale),
+        // the package it ships in: the nameplate's line
+        ...(ext.canonicalItemId == null
+          ? []
+          : [qc.prefetchQuery({ ...catalogItemQuery(ext.canonicalItemId), retry: false })]),
+      ]);
     },
   },
   {
@@ -1400,7 +1407,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/plugins/extensions/[name]",
     // Org admins: an extension's page (every extension, whatever plugin ships it) reads its one
-    // entry of the org's extensions, then its org configuration and capability state.
+    // entry of the org's extensions, then its org configuration, capability state and package.
     queries: ({ orgId, me, params }) =>
       orgId === null || params.name === undefined || !atLeast(me, "admin")
         ? []
@@ -1411,7 +1418,19 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
       const ext = qc
         .getQueryData<{ extensions: OrgExtension[] }>(orgExtensionsQuery(orgId).queryKey)
         ?.extensions.find((e) => e.plugin === params.name);
-      if (ext !== undefined) await prefetchOrgExtensionTab(qc, orgId, ext);
+      if (ext === undefined) return;
+      await Promise.all([
+        prefetchOrgExtensionTab(qc, orgId, ext),
+        // the package it ships in: its name (the extension's when it has none) and a failed install
+        ...(ext.canonicalItemId == null
+          ? []
+          : [
+              qc.prefetchQuery({
+                ...orgCatalogItemQuery(orgId, ext.canonicalItemId),
+                retry: false,
+              }),
+            ]),
+      ]);
     },
   },
   {

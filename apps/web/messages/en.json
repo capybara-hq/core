@@ -6473,7 +6473,6 @@
       "deployment": {
         "title": "Deployment extensions",
         "description": "Extensions without a single plugin of their own: declared in the startup configuration, or supplied by several plugins. Their deployment status, permissions and configuration are managed on their own pages.",
-        "subtitle": "Deployment extension",
         "shared": "Supplied by {n} plugins",
         "lockedLabel": "{name} always runs",
         "locked": {
@@ -7234,8 +7233,7 @@
     },
     "deployment": {
       "title": "Deployment extensions",
-      "description": "Extensions the deployment provides without a single plugin of their own: declared in the startup configuration, or shipped by several plugins.",
-      "subtitle": "Deployment extension"
+      "description": "Extensions the deployment provides without a single plugin of their own: declared in the startup configuration, or shipped by several plugins."
     },
     "bundle": {
       "title": "Plugin",
@@ -8733,7 +8731,8 @@
       "description": "The permissions {version} declares in its manifest; the ones to read first come first.",
       "quiet": "{n, plural, one {# other permission} other {# other permissions}}",
       "none": "This version's extension declares no permissions.",
-      "noExtension": "This plugin package has no extension and declares no permissions."
+      "noExtension": "This plugin package has no extension and declares no permissions.",
+      "noVersion": "The platform runs no version of this plugin yet: its permissions show once it does."
     },
     "grants": {
       "title": "Approval per version",
