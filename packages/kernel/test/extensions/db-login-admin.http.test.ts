@@ -128,7 +128,7 @@ async function standalone(name: string): Promise<string> {
   return itemId;
 }
 
-async function post(url: string, status: number, payload?: unknown) {
+async function post(url: string, status: number, payload?: Record<string, unknown>) {
   const res = await root({ method: "POST", url, ...(payload !== undefined && { payload }) });
   expect(res.statusCode, res.body).toBe(status);
   return res;
