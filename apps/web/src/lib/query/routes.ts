@@ -1347,8 +1347,8 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/plugins",
     // Members read the catalog and the org's extensions (workspace nav spec §4.2); org admins also
-    // the marketplace entries (the Marketplace tab; a 404 when browsing is off), the default
-    // providers and the file previewers (sections). Guests read nothing here.
+    // the marketplace entries (the Marketplace tab; a 404 when browsing is off) and the default
+    // providers (a section). Guests read nothing here.
     queries: ({ orgId, me }) =>
       orgId === null || !atLeast(me, "member")
         ? []
@@ -1359,7 +1359,6 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
               q(orgExtensionsQuery(orgId)),
               q(orgMarketplaceEntriesQuery(orgId, "", "")),
               q(extensionPointDefaultsQuery(orgId)),
-              q(orgFilePreviewersQuery(orgId)),
             ],
   },
   {
@@ -1596,7 +1595,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/settings/appearance",
     // Members read it: the org's themes and setting, the theme components with their switches,
-    // and the arrangement of extension UI (替换, 界面位置).
+    // the arrangement of extension UI (替换, 界面位置) and the file previewers (文件预览).
     queries: ({ orgId, me }) =>
       orgId === null || !atLeast(me, "member")
         ? []
@@ -1606,6 +1605,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
             // 跟随平台's swatches
             q(platformThemeQuery()),
             q(uiArrangementQuery(orgId)),
+            q(orgFilePreviewersQuery(orgId)),
           ],
   },
   {

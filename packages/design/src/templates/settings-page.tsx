@@ -3,10 +3,8 @@ import { SkeletonGroup } from "../display/skeleton";
 import { Tabs } from "../display/tabs";
 import { Stack } from "../layout/index";
 import { useDesignT } from "../provider";
-import { ClassForms } from "../shell/class-forms";
 import { CompactFilters, WideFilters } from "../shell/field-filters";
 import { ActionRow, type ActionRowProps, Body, type PageHeaderProps } from "../shell/index";
-import { HeadSearch } from "../shell/page-header";
 import { LoadingFormSection } from "./form-page";
 import {
   type FieldShape,
@@ -64,9 +62,9 @@ export type SettingsNavGroup = {
  * 600 one wrapping row in the content column (after the description, above the children), below
  * 600 the Filter button with the active count there, opening one bottom sheet with the filters one
  * per line. Kept while loading. The head's search belongs to the section, not the settings frame:
- * from 600 it sits at the right end of the section `tabs` row (the tabs it filters), or without
- * tabs leads that filter row as its first item (a row of the search alone without filters); the
- * head never draws it there. Below 600 the head keeps it as its search line.
+ * from 600 it leads that filter row as its first item, left-aligned under the description (a row
+ * of the search alone without filters), and the section `tabs` stay alone on their row; the head
+ * never draws it there. Below 600 the head keeps it as its search line.
  */
 export function SettingsPage({
   header,
@@ -101,13 +99,12 @@ export function SettingsPage({
   // The tabs and the description belong to this section, not to the settings frame: both open
   // the content column, beside the sub-nav, so the head keeps one height on every settings page.
   const { description, tabs, activeTab, ...fullHead } = header;
-  // The search is never the head's from 600: it sits at the right end of the section tabs row,
-  // or without tabs leads the content column's filter row (a row of the search alone without
-  // filters); below 600 the head keeps it as its search line (spec §5.8 "Filters"; maintainer
-  // decisions 2026-12-05).
+  // The search is never the head's from 600: it leads the content column's filter row, under the
+  // description and above the children (a row of the search alone without filters), and the
+  // section tabs stay alone on their row; below 600 the head keeps it as its search line (spec
+  // §5.8 "Filters"; maintainer decisions 2026-12-05, #54 option A).
   const search = fullHead.search;
   const hasTabs = tabs !== undefined && tabs.length > 0;
-  const rowSearch = hasTabs ? undefined : search;
   const head = search ? (({ search: _s, ...rest }) => rest)(fullHead) : fullHead;
   const hasFilters = filters != null && filters !== false;
   const t = useDesignT();
@@ -132,16 +129,6 @@ export function SettingsPage({
                   value={activeTab ?? tabs[0]?.id ?? ""}
                   onChange={(id) => tabs.find((x) => x.id === id)?.onSelect?.()}
                 />
-                {search ? (
-                  <ClassForms
-                    compact={null}
-                    wide={
-                      <div className="cb-settings-tabs-search" data-part="settings-tabs-search">
-                        <HeadSearch search={search} />
-                      </div>
-                    }
-                  />
-                ) : null}
               </div>
             ) : null}
             {description ? (
@@ -149,11 +136,8 @@ export function SettingsPage({
                 {description}
               </p>
             ) : null}
-            {hasFilters || rowSearch ? (
-              <WideFilters
-                {...(hasFilters ? { filters } : {})}
-                {...(rowSearch ? { search: rowSearch } : {})}
-              />
+            {hasFilters || search ? (
+              <WideFilters {...(hasFilters ? { filters } : {})} {...(search ? { search } : {})} />
             ) : null}
             {hasFilters ? (
               <CompactFilters

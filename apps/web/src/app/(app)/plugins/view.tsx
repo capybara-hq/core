@@ -12,7 +12,6 @@ import {
   Stack,
   Switch,
   Text,
-  TextLink,
   versionLabel,
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
@@ -20,7 +19,6 @@ import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 import { useCatalogErrorLines } from "../../../components/CatalogParts";
 import { ErrorFrame } from "../../../components/ErrorFrame";
-import { FilePreviewersSection } from "../../../components/FilePreviewersSection";
 import { NoAccess } from "../../../components/NoAccess";
 import { OrgPluginUploadDialog } from "../../../components/OrgPluginUploadDialog";
 import { useComponentsLabel } from "../../../components/PluginsHead";
@@ -75,9 +73,8 @@ import NotFound from "../not-found";
  * the plugin's detail, where Overview owns the plugin's switch and the Extension tab the
  * extension's. Under it, Deployment extensions: the extensions without a single canonical plugin
  * (declared in the startup configuration, or shipped by several plugins), each opening its own page
- * (`/plugins/extensions/<name>`); then the org's default providers, its file previewers and a
- * pointer to the arrangement of extension UI (Org settings → Appearance). The head keeps Upload and the
- * Marketplace tab (spec §5.1; left out while the deployment keeps the entries from orgs). An old link to
+ * (`/plugins/extensions/<name>`); then the org's default providers (its file previewers are on 组织设置 › 外观). The
+ * head keeps Upload and the Marketplace tab (spec §5.1; left out while the deployment keeps the entries from orgs). An old link to
  * an extension (`#plugin=<name>`, the retired `/extensions` page's Sheet, which redirects here)
  * goes on to that extension's tab. From the query cache (the layout prefetched the catalog, the
  * extensions and the entries on a first load).
@@ -384,16 +381,9 @@ function PluginList({
           <DeploymentExtensions orgId={orgId} extensions={deployment} search={query} />
         )}
         {manage && query === "" && (
-          // the org's defaults and previewers are configuration: absent on a touch device (§6.72)
+          // the org's defaults are configuration: absent on a touch device (§6.72)
           <DesktopOnly>
             <PointDefaultsSection orgId={orgId} />
-            <FilePreviewersSection orgId={orgId} />
-            <Stack direction="row" gap={12} align="center" wrap>
-              <Text variant="prose" tone="muted">
-                {t("arrangementPointer")}
-              </Text>
-              <TextLink href="/settings/appearance">{t("arrangementLink")}</TextLink>
-            </Stack>
           </DesktopOnly>
         )}
       </Stack>

@@ -80,11 +80,6 @@ export type ListScope = {
   onChange(value: string): void;
 };
 
-/** The head's tabs, loaded or placeholders (`loading.tabs`): a head with none draws no tab row. */
-function tabsOf(header: PageHeaderProps): number {
-  return (header.tabs?.length ?? 0) + (header.loading?.tabs ?? 0);
-}
-
 /** The most options a wide `scope` draws as a Segmented (responsive system spec §2.2). */
 const SEGMENTED_MAX = 5;
 
@@ -135,9 +130,10 @@ function assertScope(scope: ListScope | undefined, filters: ReactNode): void {
  * and slid away while the frame reports `barHidden`. The two placements go through `ClassForms`
  * (one search field after hydration); before hydration the compact stylesheet hides the head's
  * tab row. The field `filters` join the rail in the Body's Filter bottom sheet. Medium and
- * expanded keep the search and tabs in the head's tab row, the scope as a Segmented and the
- * filters inline above the list; a head without tabs and without a scope draws no tab row, and
- * its search leads the filters row instead (the row of the search alone without filters). A list that mounts on a back traversal gets its scroll position
+ * expanded keep the tabs alone in the head's tab row (none without tabs), and the search leads the
+ * filter row above the list, left-aligned, then the scope as a Segmented and the field filters
+ * (the row of the search alone without either; design spec §5.1 "Filters", maintainer decision
+ * 2026-12-05). A list that mounts on a back traversal gets its scroll position
  * back (see `useScrollRestore`, list-scroll.ts).
  */
 export function ListPage({
@@ -184,8 +180,8 @@ export function ListPage({
    * The page is one of several sibling pages under a section sub-nav (workspace nav spec §3, the
    * Customize pages): the {@link SectionNav} beside the content from 841 up, above it from 600, a
    * scrolling row below 600. The head keeps the path, the title and the actions; the head's
-   * description, callout, tabs (with the search at the row's right end) and the scope and filters
-   * open the content column beside the nav.
+   * description, callout, tabs (alone on their row) and the filter row (the search, the scope and
+   * the filters) open the content column beside the nav.
    */
   sectionNav?: { nav: SettingsNavGroup[]; active: string };
   children?: ReactNode;
@@ -250,17 +246,14 @@ export function ListPage({
   const sectioned = sectionNav !== undefined;
   const head =
     callout && !sectioned ? { ...onePrimary, notice: <Callout {...callout} /> } : onePrimary;
-  // A head without tabs and without a scope keeps no tab row from 600: its search leads the filter
-  // row above the list (design spec §4.2, §5.1 "Filters"; maintainer decision 2026-12-05). Below
-  // 600 the search stays in the quick-return bar, as on every list.
-  const searchInRow =
-    (sectioned || scope === undefined) && tabsOf(header) === 0 && head.search !== undefined;
+  // From 600 the search is never in the head's tab row: it leads the filter row above the list,
+  // left-aligned, before the scope and the field filters; the tabs stay alone on their row
+  // (design spec §4.2, §5.1 "Filters"; maintainer decisions 2026-12-05, #47 and #54 option A).
+  // Below 600 the search stays in the quick-return bar, as on every list.
   // With a section nav the head keeps the path, title and actions; the rest opens the column
   const wideHead = sectioned
     ? (({ search: _s, tabs: _t, activeTab: _a, description: _d, ...rest }) => rest)(head)
-    : searchInRow
-      ? (({ search: _s, ...rest }) => rest)(head)
-      : head;
+    : (({ search: _s, ...rest }) => rest)(head);
 
   // One Select for a scope of more than SEGMENTED_MAX options, wide and compact alike (its filter
   // input from ten options); a scope whose options carry avatars stays chips (§6.63).
@@ -416,7 +409,6 @@ export function ListPage({
           {...(sectionNav ? { sectionNav } : {})}
           tabs={sectioned ? head.tabs : undefined}
           activeTab={head.activeTab}
-          search={sectioned && !searchInRow ? head.search : undefined}
           description={sectioned ? header.description : undefined}
           callout={sectioned ? callout : undefined}
         >
@@ -432,7 +424,7 @@ export function ListPage({
                     data-part="list-scope"
                     data-filters={hasFilters ? "true" : undefined}
                   >
-                    {sectioned && searchInRow && search ? (
+                    {search ? (
                       <div className="cb-list-search" data-part="list-search">
                         <HeadSearch search={search} />
                       </div>
@@ -442,11 +434,8 @@ export function ListPage({
                   </div>
                 }
               />
-            ) : hasFilters || searchInRow ? (
-              <WideFilters
-                {...(hasFilters ? { filters } : {})}
-                {...(searchInRow && search ? { search } : {})}
-              />
+            ) : hasFilters || search ? (
+              <WideFilters {...(hasFilters ? { filters } : {})} {...(search ? { search } : {})} />
             ) : null}
             {content}
           </WithStats>
@@ -472,14 +461,13 @@ export function ListPage({
 
 /**
  * A sectioned list's content column (`ListPage.sectionNav`): the section nav, then the head's tabs
- * with the search at the row's right end (from 600; below 600 the compact bar holds them), the
- * description, the callout and the list. Without `sectionNav` the children as they are.
+ * alone on their row (from 600; below 600 the compact bar holds them), the description, the
+ * callout and the list (whose filter row leads with the search). Without `sectionNav` the children as they are.
  */
 function SectionColumn({
   sectionNav,
   tabs,
   activeTab,
-  search,
   description,
   callout,
   children,
@@ -487,7 +475,6 @@ function SectionColumn({
   sectionNav?: { nav: SettingsNavGroup[]; active: string };
   tabs: PageHeaderProps["tabs"] | undefined;
   activeTab: string | undefined;
-  search: PageHeaderProps["search"] | undefined;
   description: string | undefined;
   callout: CalloutProps | undefined;
   children: ReactNode;
@@ -511,11 +498,6 @@ function SectionColumn({
                   value={activeTab ?? items[0]?.id ?? ""}
                   onChange={(id) => items.find((x) => x.id === id)?.onSelect?.()}
                 />
-                {search ? (
-                  <div className="cb-settings-tabs-search" data-part="settings-tabs-search">
-                    <HeadSearch search={search} />
-                  </div>
-                ) : null}
               </div>
             }
           />

@@ -17,6 +17,8 @@ import ConnectorsView from "../../app/(app)/connectors/view";
 import ConversationsView from "../../app/(app)/conversations/view";
 import FilesView from "../../app/(app)/files/view";
 import InboxView from "../../app/(app)/inbox/view";
+import PluginsView from "../../app/(app)/plugins/view";
+import AppearanceSettingsView from "../../app/(app)/settings/appearance/view";
 import SkillsView from "../../app/(app)/skills/view";
 import { useSelection } from "../../components/conversation/useSelection";
 import { pathLevel } from "../../components/shell/levels";
@@ -25,11 +27,13 @@ import { type Session, SessionContext } from "../../components/shell/session";
 import { useEnableAsk } from "../../components/use-enable-ask";
 import type { Agent, ModelInfo, ProviderModels } from "../../lib/agents";
 import type { AutomationListItem } from "../../lib/automations";
+import type { OrgCatalogItem } from "../../lib/catalog";
 import type { ConnectorSummary } from "../../lib/connectors";
 import type { Conversation, ConversationListRow } from "../../lib/conversations";
 import type { InboxItem } from "../../lib/inbox";
 import type { LibraryFileView } from "../../lib/library-files";
 import { NO_FILTERS, pagedArgsOf, pagedUrlOf } from "../../lib/paged-url";
+import type { OrgFilePreviewer } from "../../lib/previewers";
 import { agentsQuery, agentTemplatesQuery } from "../../lib/query/agents";
 import { authSourcesQuery } from "../../lib/query/auth";
 import {
@@ -37,12 +41,14 @@ import {
   automationsPageQuery,
   automationsQuery,
 } from "../../lib/query/automations";
+import { orgCatalogQuery, orgMarketplaceEntriesQuery } from "../../lib/query/catalog";
+import { orgExtensionsQuery } from "../../lib/query/channels";
 import { orgComponentsQuery } from "../../lib/query/components";
 import { connectorsQuery, modelsQuery } from "../../lib/query/conversation";
 import { inboxQuery } from "../../lib/query/inbox";
 import { libraryFilesQuery, libraryUsageQuery } from "../../lib/query/library";
 import { membersQuery } from "../../lib/query/members";
-import { orgSettingsQuery } from "../../lib/query/settings";
+import { orgFilePreviewersQuery, orgSettingsQuery } from "../../lib/query/settings";
 import {
   conversationGroupsQuery,
   conversationListQuery,
@@ -50,6 +56,8 @@ import {
   readinessQuery,
 } from "../../lib/query/shell";
 import { skillsQuery } from "../../lib/query/skills";
+import { orgThemesQuery, platformThemeQuery } from "../../lib/query/themes";
+import { uiArrangementQuery } from "../../lib/query/ui";
 import type { Me } from "../../lib/session";
 import type { SkillSummary } from "../../lib/skills";
 import { COMMANDS, firstPage } from "./fixtures";
@@ -372,6 +380,67 @@ const SESSION: Session = {
   switchOrg: async () => {},
 };
 
+/**
+ * The Plugins surface's rows: a builtin locked row, on, off and a failed setup (the mockups); the
+ * admin pages' and the member's plugins page.
+ */
+export const PLUGIN_CATALOG: OrgCatalogItem[] = (
+  [
+    ["skills-core", "Core skills", true, "on", undefined],
+    ["search-web", "Web search", false, "on", undefined],
+    ["lark", "Lark", false, "on", undefined],
+    ["model-fake", "Scripted model", false, "off", undefined],
+    ["memory", "Memory", false, "on", "install_failed"],
+  ] as const
+).map(([name, en, builtin, state, setup]) => ({
+  id: `item-${name}`,
+  name,
+  publisher: "capybara",
+  displayName: { en, zh: en },
+  description: "",
+  descriptionZh: null,
+  scope: builtin ? "all" : "optional",
+  builtin,
+  disabled: false,
+  owner: { kind: "platform" },
+  shareable: false,
+  latestVersion: "1.0.0",
+  versions: ["1.0.0"],
+  source: "bootstrap",
+  contentChanged: false,
+  componentCounts: {
+    extension: builtin ? 0 : 1,
+    skills: builtin ? 4 : 0,
+    connectorTemplates: 0,
+    agentTemplates: 0,
+    themes: 0,
+  },
+  sourceFormat: "capybara",
+  updatedAt: RECENT,
+  state,
+  switchable: !builtin,
+  notDeployed: false,
+  ...(setup !== undefined ? { setup } : {}),
+  installed:
+    state === "on"
+      ? { pluginInstallId: `pi-${name}`, version: "1.0.0", upgradeAvailable: null }
+      : null,
+  request: null,
+})) as OrgCatalogItem[];
+
+/** The org's file previewers (组织设置 › 外观 › 文件预览): a document and a page previewer. */
+const PREVIEWERS: OrgFilePreviewer[] = [
+  { id: "docx", title: { zh: "Word 文档", en: "Word document" }, disabled: false },
+  { id: "html-page", title: { zh: "网页", en: "Web page" }, disabled: true },
+].map((p, position) => ({
+  ...p,
+  plugin: "file-preview",
+  kind: "view",
+  accepts: { extensions: [".docx", ".html"] },
+  maxBytes: 10_000_000,
+  position,
+}));
+
 export function seeded(): QueryClient {
   const qc = new QueryClient({
     defaultOptions: { queries: { staleTime: Number.POSITIVE_INFINITY, retry: false } },
@@ -429,6 +498,20 @@ export function seeded(): QueryClient {
   });
   qc.setQueryData(inboxQuery(ORG).queryKey, { items: INBOX_ITEMS, truncated: false });
   qc.setQueryData(libraryFilesQuery(ORG).queryKey, { files: LIBRARY, next: null });
+  // the member's plugins page reads the list (no switches, uploads or admin sections)
+  qc.setQueryData(orgCatalogQuery(ORG).queryKey, { items: PLUGIN_CATALOG });
+  qc.setQueryData(orgExtensionsQuery(ORG).queryKey, { extensions: [] });
+  qc.setQueryData(orgMarketplaceEntriesQuery(ORG, "", "").queryKey, { items: [] });
+  // 组织设置 › 外观: the built-in theme only, no arrangement, two file previewers (one off)
+  qc.setQueryData(orgThemesQuery(ORG).queryKey, {
+    themes: [],
+    resolved: null,
+    org: { id: null, personal: "allowed" },
+  });
+  qc.setQueryData(orgComponentsQuery(ORG, { kind: "theme" }).queryKey, { components: [] });
+  qc.setQueryData(platformThemeQuery().queryKey, null);
+  qc.setQueryData(uiArrangementQuery(ORG).queryKey, []);
+  qc.setQueryData(orgFilePreviewersQuery(ORG).queryKey, { items: PREVIEWERS });
   qc.setQueryData(libraryUsageQuery(ORG).queryKey, {
     bytes: LIBRARY.reduce((n, f) => n + f.size, 0),
     files: LIBRARY.length,
@@ -441,6 +524,8 @@ const ROUTE: Record<MemberPage, string> = {
   agents: "/agents",
   skills: "/skills",
   connectors: "/connectors",
+  plugins: "/plugins",
+  appearance: "/settings/appearance",
   automations: "/automations",
   files: "/files",
   conversations: "/conversations",
@@ -457,6 +542,10 @@ function Page({ page }: { page: MemberPage }) {
       return <SkillsView />;
     case "connectors":
       return <ConnectorsView />;
+    case "plugins":
+      return <PluginsView staging={null} />;
+    case "appearance":
+      return <AppearanceSettingsView />;
     case "automations":
       return (
         <AutomationsView
@@ -481,9 +570,12 @@ function Page({ page }: { page: MemberPage }) {
 export function MemberPageCatalog({ page }: { page: MemberPage }) {
   const [client] = useState(seeded);
   const { onOpenCommands: _, ...sidebar } = sidebarProps(
-    // the merged Skills · Connectors entry is current on both pages (option B)
+    // the fixture sidebar's merged Skills · Connectors entry stands for the 个性化 sub-pages
     {
-      active: page === "skills" || page === "connectors" ? "skills-connectors" : page,
+      active:
+        page === "skills" || page === "connectors" || page === "plugins"
+          ? "skills-connectors"
+          : page,
       level: "guest",
     },
     () => "#",

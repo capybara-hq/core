@@ -70,8 +70,9 @@ class SkillFilePreviewQueryDto extends createZodDto(
  *   skill file browser spec): the same for one file of a skill version, visibility as
  *   `GET /skills/:id` (404 `skill.not_found`, `skill.file_not_found`; a changed object 409
  *   `skill.file_changed`); an embed previewer's token takes `{ skillId, version, path }`;
- * - `GET / PUT /api/v1/orgs/:orgId/file-previewers` (`org.extensions.manage`) → `{ items }`: the
- *   org's order; PUT lists `{ plugin, id, disabled }` first-to-last, the rest follow.
+ * - `GET /api/v1/orgs/:orgId/file-previewers` (`ui.use`: members read it on 组织设置 › 外观, as the
+ *   UI arrangement) and `PUT` (`org.extensions.manage`) → `{ items }`: the org's order; PUT lists
+ *   `{ plugin, id, disabled }` first-to-last, the rest follow.
  */
 @Controller("api/v1/orgs/:orgId")
 export class FilePreviewersController {
@@ -188,7 +189,7 @@ export class FilePreviewersController {
   }
 
   @Get("file-previewers")
-  @OrgAction("org.extensions.manage")
+  @OrgAction("ui.use")
   async list(@CurrentOrg() org: OrgContext): Promise<{ items: OrgPreviewerItem[] }> {
     return { items: await this.previewers.list(org.orgId) };
   }

@@ -37,10 +37,10 @@ export class PreviewersOperations implements OnModuleInit {
       defineOperation({
         id: "extensions.previewers",
         description:
-          "List the file previewers of the org's enabled extensions in the org's order (org admins): which extension provides each, its kind and whether the org switched it off. The first previewer that takes a file opens it.",
+          "List the file previewers of the org's enabled extensions in the org's order: which extension provides each, its kind and whether the org switched it off. The first previewer that takes a file opens it.",
         input: z.object({}).strict(),
         example: {},
-        authz: { orgAction: "org.extensions.manage" },
+        authz: { orgAction: "ui.use" },
         mirrors: ["GET /api/v1/orgs/:orgId/file-previewers"],
         confirm: "read",
         run: async (_input, ctx) => {

@@ -9,6 +9,7 @@ import EvalSetsView from "../../app/(app)/evals/view";
 import PluginItemView from "../../app/(app)/plugins/[itemId]/view";
 import DeploymentExtensionView from "../../app/(app)/plugins/extensions/[name]/view";
 import PluginsView from "../../app/(app)/plugins/view";
+import AppearanceSettingsView from "../../app/(app)/settings/appearance/view";
 import AuditView from "../../app/(app)/settings/audit/view";
 import AutomationSettingsView from "../../app/(app)/settings/automations/view";
 import MembersView from "../../app/(app)/settings/members/view";
@@ -72,7 +73,7 @@ import { trajectoriesQuery } from "../../lib/query/trajectories";
 import type { Me } from "../../lib/session";
 import { TRAJECTORY_BLANK, type TrajectoryListItem } from "../../lib/trajectories";
 import { COMMANDS, firstPage } from "./fixtures";
-import { AGENTS, AUTOMATIONS, ME, ORG, RECENT, seeded, T } from "./member-pages";
+import { AGENTS, AUTOMATIONS, ME, ORG, PLUGIN_CATALOG, RECENT, seeded, T } from "./member-pages";
 import type { AdminPage } from "./routes";
 import { sidebarProps } from "./shell-fixture";
 import { SLACK, SLACK_ORG_OVERRIDES, SLACK_ORG_SYNC, SLACK_PROVIDES } from "./slack-extension";
@@ -269,51 +270,6 @@ const OVERRIDES = {
   ],
 };
 
-/** The Plugins surface's rows: a builtin locked row, on, off and a failed setup (the mockups). */
-const CATALOG: OrgCatalogItem[] = (
-  [
-    ["skills-core", "Core skills", true, "on", undefined],
-    ["search-web", "Web search", false, "on", undefined],
-    ["lark", "Lark", false, "on", undefined],
-    ["model-fake", "Scripted model", false, "off", undefined],
-    ["memory", "Memory", false, "on", "install_failed"],
-  ] as const
-).map(([name, en, builtin, state, setup]) => ({
-  id: `item-${name}`,
-  name,
-  publisher: "capybara",
-  displayName: { en, zh: en },
-  description: "",
-  descriptionZh: null,
-  scope: builtin ? "all" : "optional",
-  builtin,
-  disabled: false,
-  owner: { kind: "platform" },
-  shareable: false,
-  latestVersion: "1.0.0",
-  versions: ["1.0.0"],
-  source: "bootstrap",
-  contentChanged: false,
-  componentCounts: {
-    extension: builtin ? 0 : 1,
-    skills: builtin ? 4 : 0,
-    connectorTemplates: 0,
-    agentTemplates: 0,
-    themes: 0,
-  },
-  sourceFormat: "capybara",
-  updatedAt: RECENT,
-  state,
-  switchable: !builtin,
-  notDeployed: false,
-  ...(setup !== undefined ? { setup } : {}),
-  installed:
-    state === "on"
-      ? { pluginInstallId: `pi-${name}`, version: "1.0.0", upgradeAvailable: null }
-      : null,
-  request: null,
-})) as OrgCatalogItem[];
-
 const RUN_STATUSES = ["completed", "failed", "running", "completed", "aborted"] as const;
 
 const TRAJECTORIES: TrajectoryListItem[] = RUN_STATUSES.map((status, i) => {
@@ -464,7 +420,7 @@ function seededAdmin(): QueryClient {
   });
   qc.setQueryData(orgExtensionOverridesQuery(ORG, SLACK).queryKey, SLACK_ORG_OVERRIDES);
   qc.setQueryData(directoryStateQuery(ORG, SLACK).queryKey, SLACK_ORG_SYNC);
-  const lark = CATALOG.find((i) => i.id === DETAIL_ITEM);
+  const lark = PLUGIN_CATALOG.find((i) => i.id === DETAIL_ITEM);
   if (lark !== undefined) {
     const detail: OrgCatalogDetail = {
       item: { ...lark, description: "Chat with your agents in Lark groups and direct messages." },
@@ -485,7 +441,7 @@ function seededAdmin(): QueryClient {
     ...OVERRIDES,
     valid: true,
   });
-  qc.setQueryData(orgCatalogQuery(ORG).queryKey, { items: CATALOG });
+  qc.setQueryData(orgCatalogQuery(ORG).queryKey, { items: PLUGIN_CATALOG });
   qc.setQueryData(orgMarketplaceEntriesQuery(ORG, "", "").queryKey, { items: [] });
   qc.setQueryData(
     trajectoriesQuery(ORG, FIRST(TRAJECTORY_BLANK)).queryKey,
@@ -515,6 +471,7 @@ const ROUTE: Record<AdminPage, string> = {
   automations: "/settings/automations",
   audit: "/settings/audit",
   plugins: "/plugins",
+  appearance: "/settings/appearance",
   plugin: `/plugins/${DETAIL_ITEM}`,
   "plugin-extension": `/plugins/${DETAIL_ITEM}`,
   "deployment-extension": "/plugins/extensions/directory-sso",
@@ -542,6 +499,8 @@ function Page({ page }: { page: AdminPage }) {
       return <AuditView initial={pagedUrlOf({}, AUDIT_BLANK)} />;
     case "plugins":
       return <PluginsView staging={null} />;
+    case "appearance":
+      return <AppearanceSettingsView />;
     case "plugin":
       return <PluginItemView itemId={DETAIL_ITEM} tab="overview" />;
     case "plugin-extension":

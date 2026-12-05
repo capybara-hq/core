@@ -12,14 +12,15 @@ import { uiLocale } from "../lib/ui";
 import { useErrorMessage } from "../lib/use-error-message";
 
 /**
- * The org's file previewers (`file-preview@1`, UI refresh B Task 11) on the org extensions page:
- * one row per previewer of an enabled extension, in the org's order, with up / down and an enable
- * switch; every change is saved at once (PUT). Hidden when no enabled extension provides one or the
- * list cannot be read.
+ * The org's file previewers (`file-preview@1`, UI refresh B Task 11) on 组织设置 › 外观 (workspace
+ * nav decision 2026-12-05): one row per previewer of an enabled extension, in the org's order; for
+ * an org admin (`canEdit`) with up / down and an enable switch, every change saved at once (PUT);
+ * for a member the same rows read-only, each with its state. Hidden when no enabled extension
+ * provides one or the list cannot be read.
  * From the query cache (a section of the page's prefetch: hidden while it loads and when it could
  * not be read); a change writes the answer into the cache.
  */
-export function FilePreviewersSection({ orgId }: { orgId: string }) {
+export function FilePreviewersSection({ orgId, canEdit }: { orgId: string; canEdit: boolean }) {
   const t = useTranslations("filePreviewers");
   const locale = uiLocale(useLocale());
   const toast = useToast();
@@ -51,9 +52,28 @@ export function FilePreviewersSection({ orgId }: { orgId: string }) {
     list.map((p) => ({ plugin: p.plugin, id: p.id, disabled: p.disabled }));
 
   return (
-    <FormSection id="file-previewers" title={t("title")} description={t("description")}>
+    <FormSection
+      id="file-previewers"
+      title={t("title")}
+      description={canEdit ? t("description") : t("descriptionReadonly")}
+    >
       {items.map((p, i) => {
         const name = p.title[locale];
+        if (!canEdit) {
+          return (
+            <Stack key={`${p.plugin}/${p.id}`} direction="row" gap={8} align="center">
+              <Stack gap={0}>
+                <Text>{name}</Text>
+                <Text variant="small" tone="muted">
+                  {t("source", { plugin: p.plugin })}
+                </Text>
+              </Stack>
+              <Text variant="small" tone="muted">
+                {p.disabled ? t("off") : t("on")}
+              </Text>
+            </Stack>
+          );
+        }
         return (
           <Stack key={`${p.plugin}/${p.id}`} direction="row" gap={8} align="center">
             <Switch

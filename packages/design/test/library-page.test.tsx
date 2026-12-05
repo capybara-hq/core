@@ -148,13 +148,17 @@ describe("ListDetailList groups", () => {
 });
 
 describe("LibraryPage expanded (two panes)", () => {
-  it("draws the head's views and search, the filter row, the grouped list and the preview card", () => {
+  it("draws the head's views, the filter row led by the search, the grouped list and the preview card", () => {
     const { container } = renderAtClass(1280, <LibraryPage {...props()} />);
     const root = container.querySelector('[data-template="LibraryPage"]');
     expect(root).toBeTruthy();
-    expect(part("page-header-tabs")).toBeTruthy();
-    expect(screen.getByRole("searchbox", { name: "搜索文件" })).toBeTruthy();
-    expect(part("library-filters")).toBeTruthy();
+    // the views alone in the head's tab row; the search leads the filter row (#54 option A)
+    const tabRow = part("page-header-tabs") as HTMLElement;
+    expect(within(tabRow).queryByRole("searchbox")).toBeNull();
+    const filters = part("library-filters") as HTMLElement;
+    expect(filters.firstElementChild?.getAttribute("data-part")).toBe("list-search");
+    expect(within(filters).getByRole("searchbox", { name: "搜索文件" })).toBeTruthy();
+    expect(screen.getAllByRole("searchbox")).toHaveLength(1);
     expect(part("library-compact-bar")).toBeNull();
     expect(screen.getByRole("heading", { level: 3, name: "今天" })).toBeTruthy();
     expect(part("library-usage")?.textContent).toBe("已用 12.4 MB");
