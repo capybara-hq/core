@@ -1889,6 +1889,18 @@ export interface ExtensionUsageBatchesTable {
   flushed_at: Generated<Date>;
 }
 
+/** 0239: each replica's isolation supervisor readiness and shadow placements (plan task 1.4j). */
+export interface ExtensionReplicaIsolationTable {
+  replica_id: string;
+  state: "available" | "failing" | "not_configured";
+  failed_check: "guard_reachability" | "engine_runtime" | "image" | "postgres_socket" | null;
+  message: string | null;
+  shadow: ColumnType<unknown[], string | undefined, string>;
+  http_replica_id: string | null;
+  probed_at: TsNullable;
+  heartbeat_at: Generated<Date>;
+}
+
 export interface ExtensionReplicaStatusTable {
   replica_id: string;
   plugin: string;
@@ -2577,6 +2589,7 @@ export interface KernelDatabase {
   extension_revision_grants: ExtensionRevisionGrantsTable;
   extension_revision_grant_orgs: ExtensionRevisionGrantOrgsTable;
   extension_replica_status: ExtensionReplicaStatusTable;
+  extension_replica_isolation: ExtensionReplicaIsolationTable;
   extension_grant_epoch: ExtensionGrantEpochTable;
   extension_usage: ExtensionUsageTable;
   extension_usage_batches: ExtensionUsageBatchesTable;

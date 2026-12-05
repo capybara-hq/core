@@ -141,7 +141,12 @@ import {
 import { IsolatedExtensionQuota, type IsolatedLanes } from "./isolated/lanes.js";
 import { IsolationObserver, OrgLabels, observeGrantEpochLag } from "./isolated/metrics.js";
 import { isolatedRevision } from "./isolated/revision.js";
-import { probeExtensionSandbox, sweepExtensionSandboxOrphans } from "./isolated/sandbox.js";
+import {
+  probeExtensionSandboxChecks,
+  type SandboxProbe,
+  sweepExtensionSandboxOrphans,
+} from "./isolated/sandbox.js";
+import type { ReplicaIsolationRecord } from "./isolated/status.js";
 import {
   type ExtensionTier,
   GrantReadError,
@@ -1410,15 +1415,24 @@ export class ExtensionHost {
     const isolation = this.config.get().extensionHost.isolation;
     if (!isolation) {
       this.isolationState = undefined;
+      this.lastProbe = undefined;
       return "not_configured";
     }
-    try {
-      await probeExtensionSandbox(isolation.engineUrl, isolation.image);
-      this.isolationState = "available";
-    } catch {
-      this.isolationState = "failing";
-    }
+    const result = await probeExtensionSandboxChecks(isolation);
+    this.lastProbe = { result, at: new Date() };
+    this.isolationState = result.ok ? "available" : "failing";
     return this.isolationState;
+  }
+
+  /** The last probe with its named checks (plan task 1.4j), undefined before any or unconfigured. */
+  private lastProbe: { result: SandboxProbe; at: Date } | undefined;
+
+  /**
+   * What this replica records for the isolation status projection (`ReplicaIsolationStore`): its
+   * last probe and the shadow placements of its last convergence.
+   */
+  isolationRecord(): ReplicaIsolationRecord {
+    return { probe: this.lastProbe, shadow: this.executions };
   }
 
   /**

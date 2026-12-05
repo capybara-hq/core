@@ -3,15 +3,14 @@ import semver from "semver";
 import type { PublisherEvidence } from "../catalog/provenance.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
-import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { executionDecision, type HostIsolation } from "./execution-realm.js";
 import { deploymentConfigIsolatable } from "./isolated/admission.js";
+import { IsolationStatusReader } from "./isolated/status.js";
 import type { ExtensionPackage } from "./package.js";
 import { type PermissionSet, permissionKeys } from "./permission-set.js";
-import { provisionalHostIsolation } from "./provisional-host-isolation.js";
 import {
   grantPurposeRows,
   type ReviewDisplay,
@@ -230,7 +229,9 @@ export class RevisionReviews {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(ExtensionRevisionGrants) private readonly grants: ExtensionRevisionGrants,
-    @Inject(KernelConfigService) private readonly config: KernelConfigService,
+    /** The deployment-wide isolation state a review is built for (plan task 1.4j). */
+    @Inject(IsolationStatusReader)
+    private readonly isolation: Pick<IsolationStatusReader, "hostIsolation">,
   ) {}
 
   /** The live grant of the install's approved revision, if any. */
@@ -250,7 +251,7 @@ export class RevisionReviews {
   async prepare(input: Omit<RevisionReviewInput, "host" | "previous">): Promise<RevisionReview> {
     return buildRevisionReview({
       ...input,
-      host: provisionalHostIsolation(this.config.get()),
+      host: await this.isolation.hostIsolation(),
       previous: await this.previousGrant(input.revision.plugin),
       own: await this.grants.get(input.revision),
     });
@@ -273,7 +274,7 @@ export class RevisionReviews {
     ack: FullAccessAcknowledgement | undefined;
   }): Promise<RevisionGrantOutcome | "stale"> {
     const { prepared } = input;
-    const host = provisionalHostIsolation(this.config.get());
+    const host = await this.isolation.hostIsolation();
     const previous = await this.previousGrant(prepared.revision.plugin);
     const own = await this.grants.get(prepared.revision);
     const base = {

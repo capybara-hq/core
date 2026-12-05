@@ -9,6 +9,7 @@ import type { KernelLogger } from "../log.js";
 import { ExtensionHost } from "./host.js";
 import { ExtensionInstalls } from "./installs.js";
 import type { IsolatedRevocation } from "./isolated/authorization.js";
+import { ReplicaIsolationStore } from "./isolated/status.js";
 import {
   ISOLATED_REVOKED_TOPIC,
   PLUGIN_DEPLOYMENT_CONFIG_TOPIC,
@@ -74,6 +75,10 @@ export class ExtensionLifecycle {
     @Optional()
     @Inject(HostReasonRetirement)
     private readonly retirement?: Pick<HostReasonRetirement, "retireAll">,
+    /** This replica's isolation probe and shadow placements, read deployment-wide (1.4j). */
+    @Optional()
+    @Inject(ReplicaIsolationStore)
+    private readonly isolation?: Pick<ReplicaIsolationStore, "write" | "prune">,
   ) {}
 
   /** 订阅三个主题（订阅失败只记 error：周期任务的消息同样收不到时，下次启动再来）。 */
@@ -291,6 +296,16 @@ export class ExtensionLifecycle {
       await this.status.prune(keep, PRUNE_RECONCILE_PERIODS * period);
     } catch (err) {
       this.log.warn("cannot refresh plugin replica status heartbeats", { err });
+    }
+    if (!this.isolation) return;
+    try {
+      // after the probe and the convergence: the isolation status and permission reviews read it
+      await this.isolation.write(this.status.replicaId, this.host.isolationRecord());
+      await this.isolation.prune(
+        PRUNE_RECONCILE_PERIODS * this.config.get().extensionHost.reconcileIntervalSeconds,
+      );
+    } catch (err) {
+      this.log.warn("cannot record this replica's isolation status", { err });
     }
   }
 }

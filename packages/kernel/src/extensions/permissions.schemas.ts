@@ -146,6 +146,8 @@ export interface PermissionGrantSummary {
 /** Where one replica would place the revision on its last convergence (1.3b, shadow). */
 export interface PermissionShadowExecution {
   replicaId: string;
+  /** The revision that replica placed (it may still be converging to the installed one). */
+  version: string;
   host: "available" | "not_configured" | "failing";
   decision: Pick<ExecutionDecision, "kind" | "fullAccess" | "unknownKeys" | "confirmable">;
   uncovered: Partial<Record<ExecutionRealm, string[]>>;
