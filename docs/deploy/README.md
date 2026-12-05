@@ -420,7 +420,11 @@ purges these logins through `capybara_provisioner`, so in split mode it needs
 `CAPYBARA_DB__PROVISIONER_URL` (it refuses to start without it); `api` and `gateway` never get that
 URL. Approving or enabling an extension owes a reconcile of its login; disabling or uninstalling it
 (its data kept) disables the login. An extension whose login is not ready stays off (the start
-gate, shown on its Extension tab) and never falls back to another login. `capybara extensions
+gate, shown on its Extension tab as "Database login not ready" with the cause and a Retry for the
+super admin) and never falls back to another login. An uninstalled extension's data stays until
+the super admin confirms "Uninstall and delete data" on its page (typing its name), which is
+refused while a catalog plugin still ships it (delete the plugin first); the worker then drops its
+schema and login. `capybara extensions
 db-login rotate <name>` seals a new password that the worker applies and promotes. A replica
 follows a rotated password on the next connection: through a bus hint, or by retrying once with
 the current and then the pending password when PostgreSQL refuses the old one (at most once per

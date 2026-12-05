@@ -90,6 +90,12 @@ export const PLATFORM_EXCLUSIONS: readonly {
       "Points an extension at a package from the package store (a new install or a version change); the package comes from an npm import or a stored package whose permissions a person reviews, and new permissions wait for that person's approval, so the install stays with the review the person confirms",
   },
   {
+    route: "POST /api/v1/admin/extensions/:name/delete-data",
+    category: "human-only",
+    reason:
+      "A super admin confirms the irreversible deletion of an extension's data in a human session (session-only route). The extensions.delete-data operation opens the extension's page with the confirmation.",
+  },
+  {
     route: "POST /api/v1/admin/extensions/packages/npm",
     category: "human-only",
     reason:

@@ -21,7 +21,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
-import { useRouter } from "../../i18n/navigation";
+import { useRouter, useSearchParams } from "../../i18n/navigation";
 import {
   type AdminExtension,
   disableExtension,
@@ -58,6 +58,13 @@ import { LoginSourceSection } from "../LoginSourceSection";
 import { PermissionReview } from "../PermissionReview";
 import { PermissionSummary } from "../PermissionSummary";
 import { SetupGuideSection } from "../SetupGuideSection";
+import {
+  DbLoginNotice,
+  DELETE_DATA_PARAM,
+  DeleteDataConfirm,
+  dbLoginNotReady,
+  dbLoginWord,
+} from "./ExtensionDbLogin";
 import {
   ExtensionConfigSection,
   ExtensionDetailsFacts,
@@ -96,7 +103,10 @@ const PENDING_STATUS: Partial<
  *   single-provider block or conflict (linking to the other extension), a package that cannot be
  *   read, converging replicas (with Refresh) and each failed replica (the raw text one click away);
  *   Upgrade opens the import page and Uninstall (only while disabled) is confirmed by typing the
- *   name.
+ *   name. In split database mode a login that keeps the extension off says "Database login not
+ *   ready" with its cause and Retry, and "Uninstall and delete data" (typed by the name, also from
+ *   the Platform handoff link `?deleteData=1`) turns it off, deletes the plugins shipping it,
+ *   uninstalls it and confirms the data purge.
  * - **Permissions**, while an approval waits: the review and its approval (sensitive items
  *   acknowledged first).
  * - **Deployment configuration**: the one config form, its save and clear, the orgs holding their
@@ -125,6 +135,7 @@ export function PlatformExtensionTab({
 }) {
   const t = useTranslations("admin.extensions");
   const tt = useTranslations("admin.extensions.tab");
+  const tl = useTranslations("admin.extensions.dbLogin");
   const capabilityLabel = useCapabilityLabel();
   const { moving, changed } = useAdminExtensionLive(extension.name, orgId, extension);
   const p = extension;
@@ -213,6 +224,10 @@ export function PlatformExtensionTab({
               ]
             : []),
           ...(sha !== null ? [{ k: t("detail.fields.sha"), v: sha, mono: true }] : []),
+          // split database mode: the extension's own database login
+          ...(p.dbLogin !== undefined
+            ? [{ k: tl("fact"), v: tl(`state.${dbLoginWord(p.dbLogin)}`) }]
+            : []),
         ]}
       >
         <Replicas extension={p} />
@@ -247,6 +262,7 @@ function DeploymentStatus({
 } & ReturnType<typeof useAdminExtensionLive>["changed"]) {
   const t = useTranslations("admin.extensions");
   const tt = useTranslations("admin.extensions.tab");
+  const tl = useTranslations("admin.extensions.dbLogin");
   const lang = labelLocale(useLocale());
   const capabilityLabel = useCapabilityLabel();
   const toast = useToast();
@@ -254,10 +270,18 @@ function DeploymentStatus({
   const errorMessage = useErrorMessage();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const [confirm, setConfirm] = useState<"disable" | "uninstall" | null>(null);
+  const installed = p.source === "install";
+  // "Uninstall and delete data" (split database mode): not for a required extension or one a
+  // built-in plugin ships (bootstrap imports it again), which the kernel refuses
+  const canDeleteData =
+    installed && p.dbLogin !== undefined && p.removable && !p.required && p.builtin !== true;
+  // the Platform handoff link opens the confirmation (opening it never deletes anything)
+  const askDelete = useSearchParams().get(DELETE_DATA_PARAM) === "1";
+  const [confirm, setConfirm] = useState<"disable" | "uninstall" | "deleteData" | null>(
+    canDeleteData && askDelete ? "deleteData" : null,
+  );
   /** An enable the kernel refused for a single-provider point (before the list caught up). */
   const [refused, setRefused] = useState<SingleProviderBlock>();
-  const installed = p.source === "install";
   const desiredState = p.desired?.state;
   const on = desiredState === undefined ? p.status !== "disabled" : desiredState === "enabled";
   // A single-provider point another enabled extension provides: the switch stays off and the
@@ -344,6 +368,7 @@ function DeploymentStatus({
         lines={lines}
         problem={
           <>
+            {dbLoginNotReady(p) && <DbLoginNotice name={p.name} login={p.dbLogin ?? null} />}
             {error !== undefined && <FormError message={error} />}
             {blocked !== undefined && (
               <Callout
@@ -423,6 +448,11 @@ function DeploymentStatus({
                   {t("detail.actions.uninstall")}
                 </Button>
               )}
+              {canDeleteData && (
+                <Button variant="danger" disabled={busy} onClick={() => setConfirm("deleteData")}>
+                  {tl("deleteData.action")}
+                </Button>
+              )}
             </Stack>
             {desiredState !== "disabled" && !p.required && (
               <Text variant="small" tone="muted">
@@ -471,6 +501,18 @@ function DeploymentStatus({
           router.push("/admin/plugins");
         }}
       />
+      {canDeleteData && (
+        <DeleteDataConfirm
+          name={p.name}
+          open={confirm === "deleteData"}
+          onOpenChange={(open) => {
+            if (!open) setConfirm(null);
+          }}
+          installed
+          drainSeconds={drainSeconds}
+          orgId={orgId}
+        />
+      )}
     </>
   );
 }
