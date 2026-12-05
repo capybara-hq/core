@@ -464,7 +464,16 @@ export class ExtensionRevisionGrants {
     const { purposes, realms, keys } = normalize(input);
     const { revision } = input;
     const live = await this.liveRow(revision, "update");
-    if (live) return { grant: await this.sameReview(live, input.reviewHash), created: false };
+    if (live && live.authority === "auto" && REVIVING_SOURCES.has(input.source)) {
+      // A person's review supersedes an automatic grant that does not count here (production or
+      // an official image): the automatic one is retired and the review opens the next generation.
+      if (autoGrantRefusal() === undefined) {
+        return { grant: await this.sameReview(live, input.reviewHash), created: false };
+      }
+      await this.update(live, input.approvedBy, { state: "retired" });
+    } else if (live) {
+      return { grant: await this.sameReview(live, input.reviewHash), created: false };
+    }
     const newest = await this.get(revision);
     if (newest && !REVIVING_SOURCES.has(input.source)) {
       // A revoked or retired revision comes back only through a fresh human review, never

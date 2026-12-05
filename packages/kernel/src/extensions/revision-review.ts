@@ -114,6 +114,11 @@ export interface RevisionReviewInput {
   /** The newest grant of this exact revision in any state, if any. */
   own?: RevisionGrant | undefined;
   /**
+   * Why an `auto` grant does not count here ({@link autoGrantRefusal}); absent: it counts. A
+   * refused `auto` grant is neither kept nor continued: a person reviews the revision in full.
+   */
+  autoRefused?: string | undefined;
+  /**
    * The authority a review grant would exercise: `super_admin` (a person on the web, default),
    * `operator` (`capybara extensions approve`) or `auto` (`extensionPermissions.autoApprove`,
    * outside production only, {@link RevisionReviews.autoGrant}). The display binds it.
@@ -162,8 +167,13 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
   const { server, client, configSchemaIsolatable } = execution;
   const decision = executionDecision({ ...execution, host: input.host });
   const { rows } = grantPurposeRows(input.set, decision);
-  const { own, previous } = input;
-  const ownLive = own !== undefined && isLive(own.state);
+  const { own } = input;
+  const refusedAuto = (grant: RevisionGrant | undefined): boolean =>
+    grant !== undefined && grant.authority === "auto" && input.autoRefused !== undefined;
+  // an automatic grant that does not count here is no continuity source
+  const previous = refusedAuto(input.previous) ? undefined : input.previous;
+  const ownAutoRefused = own !== undefined && isLive(own.state) && refusedAuto(own);
+  const ownLive = own !== undefined && isLive(own.state) && !ownAutoRefused;
   const scopeWidened = ownLive && scopeWider(approvalScope, own.approvalScope);
   const lower =
     previous !== undefined &&
@@ -172,21 +182,25 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
     semver.lt(input.revision.version, previous.revision.version);
   const problem =
     // A revoked or retired revision comes back only through a fresh human review, never continuity
-    own !== undefined && !ownLive
-      ? `its grant is ${own.state}; only a new review restores it`
-      : scopeWidened
-        ? `the live grant of this revision covers the ${own.approvalScope.mode} scope only; review the ${approvalScope.mode} scope`
-        : // a rollback is served only under the selected revision's own grant, never continuity
-          lower
-          ? "a version below the approved one is a rollback: it needs its own grant"
-          : previous
-            ? continuityProblem(previous, {
-                purposes: rows,
-                realms: decision.fullAccess,
-                approvalScope,
-                publisher: input.publisher,
-              })
-            : "there is no approved revision to continue";
+    ownAutoRefused
+      ? `its grant was made by automatic approval, which does not count here (${input.autoRefused}); review it`
+      : own !== undefined && !ownLive
+        ? `its grant is ${own.state}; only a new review restores it`
+        : scopeWidened
+          ? `the live grant of this revision covers the ${own.approvalScope.mode} scope only; review the ${approvalScope.mode} scope`
+          : // a rollback is served only under the selected revision's own grant, never continuity
+            lower
+            ? "a version below the approved one is a rollback: it needs its own grant"
+            : previous
+              ? continuityProblem(previous, {
+                  purposes: rows,
+                  realms: decision.fullAccess,
+                  approvalScope,
+                  publisher: input.publisher,
+                })
+              : refusedAuto(input.previous)
+                ? `the approved revision's grant was made by automatic approval, which does not count here (${input.autoRefused})`
+                : "there is no approved revision to continue";
   const consent: RevisionReview["consent"] =
     ownLive && !scopeWider(approvalScope, own.approvalScope)
       ? { kind: "granted", generation: own.generation }
@@ -318,6 +332,7 @@ export class RevisionReviews {
       host: await this.isolation.reviewProfile(),
       previous: await this.previousGrant(input.revision.plugin),
       own: await this.grants.get(input.revision),
+      autoRefused: autoGrantRefusal(),
     });
   }
 
@@ -350,7 +365,9 @@ export class RevisionReviews {
     const host = await this.isolation.reviewProfile();
     const previous = await this.previousGrant(prepared.revision.plugin);
     const own = await this.grants.get(prepared.revision);
+    const autoRefused = autoGrantRefusal();
     const base = {
+      autoRefused,
       revision: prepared.revision,
       pkg: input.pkg,
       set: input.set,
@@ -398,6 +415,8 @@ export class RevisionReviews {
       input.replaceScope &&
       own &&
       isLive(own.state) &&
+      chosen.consent.kind === "review" &&
+      !(own.authority === "auto" && autoRefused !== undefined) &&
       scopeWider(input.approvalScope, own.approvalScope)
         ? own
         : undefined;
