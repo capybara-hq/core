@@ -188,7 +188,8 @@ export class GrantEpoch {
   /**
    * The fresh epoch, reading PostgreSQL first when needed; undefined when that read fails. After a
    * successful read at `t`, a caller never waits past `t + FENCE_DEADLINE_MS`: the read may run
-   * until its own timeout, which can end at `t + maxAgeMs + readTimeout` (the bound itself), so
+   * until its own timeout, which can end at `t + 2 * maxAgeMs - pollMs` (the 5 s bound at the
+   * default age, past it with a larger one), so
    * the wait is cut at the fence deadline, and past it the caller is refused at once. The read is
    * still started (or joined) so the next caller sees the epoch as soon as PostgreSQL answers.
    */
