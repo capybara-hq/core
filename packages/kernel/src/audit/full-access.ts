@@ -132,11 +132,17 @@ export function orgDetail(
 
 /**
  * Inserts one audit row as given (no fan-out); returns its id. A deployment row (no org) is written
- * in the platform scope; an org's row only in that org's own scope, so `rls_admits` admits it for
- * exactly that org and the write never relies on the caller's scope (an org's, or the platform's
- * unrestricted one).
+ * in the platform scope. An org's row is written in the caller's scope (`caller`: every event an
+ * `audit()` call writes, so RLS still refuses a caller writing into another org), except the
+ * kernel's own copies of a deployment event (`copy`): each is computed by this registry from a
+ * deployment-level source event and written in its target org's own scope, so `rls_admits` admits
+ * it for exactly that org whatever scope the source event was raised in.
  */
-async function insertRow(db: KernelSchemaDb, e: AuditEventInput): Promise<string> {
+async function insertRow(
+  db: KernelSchemaDb,
+  e: AuditEventInput,
+  write: "caller" | "copy",
+): Promise<string> {
   const query = db
     .insertInto("audit_events")
     .values({
@@ -148,13 +154,16 @@ async function insertRow(db: KernelSchemaDb, e: AuditEventInput): Promise<string
       detail: JSON.stringify(e.detail ?? {}),
     })
     .returning("id");
+  const orgId = e.orgId;
   const row =
-    e.orgId === undefined
+    orgId === undefined
       ? // org-filter: deployment-wide audit events have no org and may originate inside an org call.
         await asPlatform("Record an audit event without an org", () =>
           query.executeTakeFirstOrThrow(),
         )
-      : await withOrgScope(e.orgId, () => query.executeTakeFirstOrThrow());
+      : write === "copy"
+        ? await withOrgScope(orgId, () => query.executeTakeFirstOrThrow())
+        : await query.executeTakeFirstOrThrow();
   return String(row.id);
 }
 
@@ -164,7 +173,7 @@ async function insertRow(db: KernelSchemaDb, e: AuditEventInput): Promise<string
  * they commit or roll back with the write they record.
  */
 export async function writeAuditEvent(db: KernelSchemaDb, e: AuditEventInput): Promise<void> {
-  const id = await insertRow(db, e);
+  const id = await insertRow(db, e, "caller");
   const detail = e.detail ?? {};
   const surfaced = REVISION_EVENTS[e.action];
   if (surfaced && e.orgId === undefined && surfaced(detail)) {
@@ -188,14 +197,18 @@ async function copyToAffectedOrgs(
   const copy = orgDetail(detail, deploymentEventId);
   // one insert per org, each in that org's own scope: a copy is admitted for exactly its org
   for (const orgId of orgs) {
-    await insertRow(db, {
-      actorAccountId: e.actorAccountId ?? null,
-      ...(e.actorTokenId !== undefined && { actorTokenId: e.actorTokenId }),
-      orgId,
-      action: e.action,
-      target: e.target ?? plugin,
-      detail: copy,
-    });
+    await insertRow(
+      db,
+      {
+        actorAccountId: e.actorAccountId ?? null,
+        ...(e.actorTokenId !== undefined && { actorTokenId: e.actorTokenId }),
+        orgId,
+        action: e.action,
+        target: e.target ?? plugin,
+        detail: copy,
+      },
+      "copy",
+    );
   }
 }
 
@@ -345,18 +358,26 @@ export async function auditFullAccessEnabled(
     actorAccountId: e.actorAccountId,
     ...(e.actorTokenId !== undefined && { actorTokenId: e.actorTokenId }),
   };
-  const deploymentId = await insertRow(db, {
-    ...actor,
-    action: FULL_ACCESS_ENABLED_ACTION,
-    target: plugin,
-    detail: { ...revision, orgId, via: e.via },
-  });
-  await insertRow(db, {
-    ...actor,
-    orgId,
-    action: FULL_ACCESS_ENABLED_ACTION,
-    target: plugin,
-    // `via: "org"` for the org's own action; a copy of a platform action says `platform`
-    detail: { ...orgDetail(revision, deploymentId), via: e.via },
-  });
+  const deploymentId = await insertRow(
+    db,
+    {
+      ...actor,
+      action: FULL_ACCESS_ENABLED_ACTION,
+      target: plugin,
+      detail: { ...revision, orgId, via: e.via },
+    },
+    "caller",
+  );
+  await insertRow(
+    db,
+    {
+      ...actor,
+      orgId,
+      action: FULL_ACCESS_ENABLED_ACTION,
+      target: plugin,
+      // `via: "org"` for the org's own action; a copy of a platform action says `platform`
+      detail: { ...orgDetail(revision, deploymentId), via: e.via },
+    },
+    "copy",
+  );
 }

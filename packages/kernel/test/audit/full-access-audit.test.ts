@@ -337,6 +337,18 @@ describe("RLS: each copy is admitted for exactly its org", () => {
     }
   });
 
+  it("an ordinary audit() keeps the caller's scope: org-a cannot audit into org-b", async () => {
+    // only the registry's own copies switch scope; an enablement event is no exception
+    for (const action of ["org.member.added", "component.org_switched", "plugin.org_installed"]) {
+      await expect(
+        withOrgScope("org-a", () =>
+          audit(kernelDb(app), { orgId: "org-b", action, target: "fa-x", detail: {} }),
+        ),
+        action,
+      ).rejects.toThrow(/row-level security/);
+    }
+  });
+
   it("the runtime login cannot write org-b's audit row in org-a's scope, nor read it", async () => {
     await expect(
       withOrgScope("org-a", () =>
