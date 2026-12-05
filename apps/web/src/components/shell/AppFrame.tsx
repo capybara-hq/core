@@ -878,7 +878,14 @@ function ShellFrame({
       }
     : {
         kind: "work",
-        org: sidebarOrg(orgItems),
+        // the org settings' gear after the switcher (workspace nav spec §2): members read the
+        // pages they may read, admins change them; guests have no org settings
+        org: (() => {
+          const org = sidebarOrg(orgItems);
+          return org !== null && level !== "guest"
+            ? { ...org, settingsHref: "/settings/organization" }
+            : org;
+        })(),
         primary,
         more,
         ...(primaryExtensions.length > 0 ? { primaryExtensions } : {}),
