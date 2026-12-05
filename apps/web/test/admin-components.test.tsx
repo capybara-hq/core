@@ -4,6 +4,7 @@
 // plugin update preview (spec §7.1), and the plugin scope preview's replaced and conflicting items.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createTranslator } from "next-intl";
@@ -1138,7 +1139,7 @@ describe("admin plugin detail: components and the platform update", () => {
     expect(within(dialog).getByRole("button", { name: en.catalog.update.confirm })).toBeTruthy();
   });
 
-  it("更新到 to a version that needs full access asks for the acknowledgement and sends it with the update (#1512)", async () => {
+  it("更新到 to a version that needs full access shows its review and warnings, gates on both, and sends the acknowledgement (#1512)", async () => {
     const hash = `review:v1:${"c".repeat(64)}`;
     const calls = await open(
       `/admin/plugins/${ITEM}`,
@@ -1163,6 +1164,35 @@ describe("admin plugin detail: components and the platform update", () => {
                 hash,
                 acknowledge: ["server"],
                 consent: { kind: "review", reason: "a rollback needs its own grant" },
+                display: {
+                  rows: [
+                    {
+                      key: "permissions.secrets",
+                      family: "permissions.secrets",
+                      zh: "读取令牌",
+                      en: "Reads the API token",
+                      risk: "sensitive",
+                      reason: null,
+                      change: "added",
+                    },
+                  ],
+                  missingPurposes: [],
+                  unknownKeys: [],
+                  removed: [],
+                  execution: { realms: { server: ["host.no-isolation"] }, server: "full-access" },
+                  approvalScope: { mode: "optional", orgs: [] },
+                  publisher: { evidence: "none" },
+                  previous: null,
+                },
+                warnings: [
+                  {
+                    kind: "destructive_migration",
+                    sensitive: true,
+                    file: "0002_drop.sql",
+                    line: 1,
+                    statement: "DROP TABLE plugin_x.old",
+                  },
+                ],
               },
             },
           }),
@@ -1195,9 +1225,19 @@ describe("admin plugin detail: components and the platform update", () => {
     const ack = await within(dialog).findByRole("checkbox", {
       name: fill(en.catalog.admin.permissionReview.acknowledgeAll, { realms: "the server" }),
     });
+    // the review the acknowledgement binds, as the confirm page shows it, and the warnings
+    expect(within(dialog).getByText(en.catalog.admin.permissionReview.placementTitle)).toBeTruthy();
+    expect(within(dialog).getByText("Reads the API token")).toBeTruthy();
+    expect(within(dialog).getByText("DROP TABLE plugin_x.old")).toBeTruthy();
+    expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     const confirm = within(dialog).getByRole("button", { name: en.catalog.update.confirm });
     expect(confirm).toHaveProperty("disabled", true);
     await user.click(ack);
+    // the warnings are read first, like the confirm page
+    expect(confirm).toHaveProperty("disabled", true);
+    await user.click(
+      within(dialog).getByRole("checkbox", { name: en.admin.extensions.approve.ack }),
+    );
     expect(confirm).toHaveProperty("disabled", false);
     await user.click(confirm);
     await waitFor(() =>

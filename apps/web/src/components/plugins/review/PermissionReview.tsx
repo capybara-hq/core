@@ -16,6 +16,7 @@ import {
   versionLabel,
 } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
+import type { ReactNode } from "react";
 import {
   type ExtensionPermissionReview,
   type ForcingReason,
@@ -33,21 +34,7 @@ import {
   type RiskTier,
 } from "../../../lib/permission-review";
 
-/**
- * A revision's permission review (option A, spec 2026-12-05-permission-confirm-option-a): one
- * column by risk. Where it runs (each realm and why), the changes since the last approval, the
- * permissions to read (full access, custodian, sensitive: grouped by family and purpose, open),
- * the other permissions (standard and informational folded with their counts), then the source.
- * The acknowledgement is not
- * here: the page puts it into its ActionRow (`consent`), beside the button it unlocks.
- */
-export function PermissionReview({
-  review,
-  placement,
-  isolation,
-  version,
-  clientFiles,
-}: {
+type ReviewProps = {
   review: RevisionPermissionReview;
   /** The live placement (the confirm page); without it the review display's own modes. */
   placement?: ReviewPlacement | undefined;
@@ -55,7 +42,69 @@ export function PermissionReview({
   isolation?: ExtensionPermissionReview["isolation"] | undefined;
   version?: string | undefined;
   clientFiles?: { path: string; size: number }[] | undefined;
-}) {
+};
+
+/** One part of the review: a titled block the frame draws as a card or as a section. */
+interface ReviewPart {
+  id: string;
+  title: string;
+  body: ReactNode;
+}
+
+/**
+ * A revision's permission review (option A, spec 2026-12-05-permission-confirm-option-a): one
+ * column by risk. Where it runs (each realm and why), the changes since the last approval, the
+ * permissions to read (full access, custodian, sensitive: grouped by family and purpose, open),
+ * the other permissions (standard and informational folded with their counts), then the source.
+ * The acknowledgement is not here: the page puts it into its ActionRow (`consent`), beside the
+ * button it unlocks. On a page each part is a card; inside a box (the update dialog) use
+ * {@link PermissionReviewSections}, the same parts as headed sections.
+ */
+export function PermissionReview(props: ReviewProps) {
+  const { blocked, parts } = usePermissionReviewParts(props);
+  return (
+    <Stack gap={16}>
+      {blocked}
+      {parts.map((part) =>
+        // the changes since the last approval stay a section on the page ground, as before
+        part.id === "changes" ? (
+          <ContentSection key={part.id} title={part.title}>
+            {part.body}
+          </ContentSection>
+        ) : (
+          <Card key={part.id} title={part.title}>
+            {part.body}
+          </Card>
+        ),
+      )}
+    </Stack>
+  );
+}
+
+/** {@link PermissionReview} inside a box (a Dialog): the same parts under h3 headings. */
+export function PermissionReviewSections(props: ReviewProps) {
+  const { blocked, parts } = usePermissionReviewParts(props);
+  return (
+    <Stack gap={16}>
+      {blocked}
+      {parts.map((part) => (
+        <Stack key={part.id} gap={8}>
+          <Text variant="h3">{part.title}</Text>
+          {part.body}
+        </Stack>
+      ))}
+    </Stack>
+  );
+}
+
+/** The review's parts, built once for both frames from the one view model. */
+function usePermissionReviewParts({
+  review,
+  placement,
+  isolation,
+  version,
+  clientFiles,
+}: ReviewProps): { blocked: ReactNode; parts: ReviewPart[] } {
   const t = useTranslations("catalog.admin.permissionReview");
   const zh = useLocale().startsWith("zh");
   const { display } = review;
@@ -71,131 +120,152 @@ export function PermissionReview({
   const tierTitle = (tier: RiskTier) => t(`risk.${tier.risk}`);
   const clientBytes = (clientFiles ?? []).reduce((n, f) => n + f.size, 0);
 
-  return (
-    <Stack gap={16}>
-      {review.blocked !== undefined && (
-        <Callout tone="fail">
-          <Stack gap={4}>
-            {display.missingPurposes.length > 0 && (
-              <Text variant="prose">
-                {t("missingPurposes", { count: display.missingPurposes.length })}
-              </Text>
-            )}
-            {display.unknownKeys.length > 0 && (
-              <Text variant="prose">{t("unknownKeys", { count: display.unknownKeys.length })}</Text>
-            )}
-          </Stack>
-        </Callout>
-      )}
-      <Card title={t("placementTitle")}>
+  const blocked =
+    review.blocked !== undefined ? (
+      <Callout tone="fail">
+        <Stack gap={4}>
+          {display.missingPurposes.length > 0 && (
+            <Text variant="prose">
+              {t("missingPurposes", { count: display.missingPurposes.length })}
+            </Text>
+          )}
+          {display.unknownKeys.length > 0 && (
+            <Text variant="prose">{t("unknownKeys", { count: display.unknownKeys.length })}</Text>
+          )}
+        </Stack>
+      </Callout>
+    ) : null;
+
+  const parts: ReviewPart[] = [
+    {
+      id: "placement",
+      title: t("placementTitle"),
+      body: (
         <ItemList label={t("placementTitle")}>
           {model.realms.map((row) => (
             <RealmItem key={row.realm} row={row} isolation={isolation} familyLabel={familyLabel} />
           ))}
         </ItemList>
-      </Card>
-      {diff && (
-        <ContentSection title={t("changes")}>
-          <Stack gap={8}>
-            {diff.broadened.length > 0 && <Text variant="h3">{t("broadened")}</Text>}
-            {diff.broadened.map((row) => (
-              <Text key={row.key} variant="prose">
-                {purpose(row)}
+      ),
+    },
+  ];
+  if (diff) {
+    parts.push({
+      id: "changes",
+      title: t("changes"),
+      body: (
+        <Stack gap={8}>
+          {diff.broadened.length > 0 && <Text variant="h3">{t("broadened")}</Text>}
+          {diff.broadened.map((row) => (
+            <Text key={row.key} variant="prose">
+              {purpose(row)}
+            </Text>
+          ))}
+          {diff.publisherChanged && <Callout tone="warn">{t("publisherChanged")}</Callout>}
+          {diff.scopeWidened && (
+            <Callout tone="warn">
+              {t("scopeWidened", { scope: t(`scope.${display.approvalScope.mode}`) })}
+            </Callout>
+          )}
+          {diff.changed.length > 0 && <Text variant="h3">{t("purposeChanged")}</Text>}
+          {diff.changed.map((row) => (
+            <Text key={row.key} variant="prose">
+              {purpose(row)}
+            </Text>
+          ))}
+          {diff.removed.length > 0 && <Text variant="h3">{t("removed")}</Text>}
+          {diff.removed.map((key) => (
+            <Text key={key} variant="small" pre>
+              {key}
+            </Text>
+          ))}
+          {diff.broadened.length === 0 &&
+            !diff.publisherChanged &&
+            !diff.scopeWidened &&
+            diff.changed.length === 0 &&
+            diff.removed.length === 0 && (
+              <Text variant="prose" tone="muted">
+                {t("unchanged")}
               </Text>
-            ))}
-            {diff.publisherChanged && <Callout tone="warn">{t("publisherChanged")}</Callout>}
-            {diff.scopeWidened && (
-              <Callout tone="warn">
-                {t("scopeWidened", { scope: t(`scope.${display.approvalScope.mode}`) })}
-              </Callout>
             )}
-            {diff.changed.length > 0 && <Text variant="h3">{t("purposeChanged")}</Text>}
-            {diff.changed.map((row) => (
-              <Text key={row.key} variant="prose">
-                {purpose(row)}
-              </Text>
-            ))}
-            {diff.removed.length > 0 && <Text variant="h3">{t("removed")}</Text>}
-            {diff.removed.map((key) => (
-              <Text key={key} variant="small" pre>
-                {key}
-              </Text>
-            ))}
-            {diff.broadened.length === 0 &&
-              !diff.publisherChanged &&
-              !diff.scopeWidened &&
-              diff.changed.length === 0 &&
-              diff.removed.length === 0 && (
-                <Text variant="prose" tone="muted">
-                  {t("unchanged")}
-                </Text>
-              )}
-          </Stack>
-        </ContentSection>
-      )}
-      {model.attention.length > 0 && (
-        <Card title={t("attentionTitle")}>
-          <Stack gap={16}>
-            {model.attention.map((tier) => (
-              <Subsection key={tier.risk} title={tierTitle(tier)} count={tier.count}>
-                <GroupList
-                  label={tierTitle(tier)}
-                  groups={tier.groups}
-                  familyLabel={familyLabel}
-                  zh={zh}
-                />
-              </Subsection>
-            ))}
-          </Stack>
-        </Card>
-      )}
-      {model.quiet.length > 0 && (
-        <Card title={model.attention.length > 0 ? t("otherTitle") : t("permissionsTitle")}>
-          <Stack gap={8}>
-            {model.quiet.map((tier) => (
-              <Disclosure
-                key={tier.risk}
-                defaultOpen={model.attention.length === 0}
-                summary={t("tierSummary", {
-                  tier: tierTitle(tier),
-                  count: tier.count,
-                  purposes: tier.purposes,
-                })}
-              >
-                <GroupList
-                  label={tierTitle(tier)}
-                  groups={tier.groups}
-                  familyLabel={familyLabel}
-                  zh={zh}
-                />
-              </Disclosure>
-            ))}
-          </Stack>
-        </Card>
-      )}
-      <Card title={t("sourceTitle")}>
-        <KeyValue
-          keyWidth="10ch"
-          rows={[
-            { k: t("publisherKey"), v: t(`publisher.${display.publisher.evidence}`) },
-            { k: t("scopeKey"), v: t(`scope.${display.approvalScope.mode}`) },
-            ...(clientFiles !== undefined && clientFiles.length > 0
-              ? [
-                  {
-                    k: t("clientKey"),
-                    v: t("clientValue", {
-                      files: clientFiles.length,
-                      kb: Math.max(1, Math.round(clientBytes / 1024)),
-                    }),
-                  },
-                ]
-              : []),
-            ...(version !== undefined ? [{ k: t("versionKey"), v: versionLabel(version) }] : []),
-          ]}
-        />
-      </Card>
-    </Stack>
-  );
+        </Stack>
+      ),
+    });
+  }
+  if (model.attention.length > 0) {
+    parts.push({
+      id: "attention",
+      title: t("attentionTitle"),
+      body: (
+        <Stack gap={16}>
+          {model.attention.map((tier) => (
+            <Subsection key={tier.risk} title={tierTitle(tier)} count={tier.count}>
+              <GroupList
+                label={tierTitle(tier)}
+                groups={tier.groups}
+                familyLabel={familyLabel}
+                zh={zh}
+              />
+            </Subsection>
+          ))}
+        </Stack>
+      ),
+    });
+  }
+  if (model.quiet.length > 0) {
+    parts.push({
+      id: "other",
+      title: model.attention.length > 0 ? t("otherTitle") : t("permissionsTitle"),
+      body: (
+        <Stack gap={8}>
+          {model.quiet.map((tier) => (
+            <Disclosure
+              key={tier.risk}
+              defaultOpen={model.attention.length === 0}
+              summary={t("tierSummary", {
+                tier: tierTitle(tier),
+                count: tier.count,
+                purposes: tier.purposes,
+              })}
+            >
+              <GroupList
+                label={tierTitle(tier)}
+                groups={tier.groups}
+                familyLabel={familyLabel}
+                zh={zh}
+              />
+            </Disclosure>
+          ))}
+        </Stack>
+      ),
+    });
+  }
+  parts.push({
+    id: "source",
+    title: t("sourceTitle"),
+    body: (
+      <KeyValue
+        keyWidth="10ch"
+        rows={[
+          { k: t("publisherKey"), v: t(`publisher.${display.publisher.evidence}`) },
+          { k: t("scopeKey"), v: t(`scope.${display.approvalScope.mode}`) },
+          ...(clientFiles !== undefined && clientFiles.length > 0
+            ? [
+                {
+                  k: t("clientKey"),
+                  v: t("clientValue", {
+                    files: clientFiles.length,
+                    kb: Math.max(1, Math.round(clientBytes / 1024)),
+                  }),
+                },
+              ]
+            : []),
+          ...(version !== undefined ? [{ k: t("versionKey"), v: versionLabel(version) }] : []),
+        ]}
+      />
+    ),
+  });
+  return { blocked, parts };
 }
 
 /**

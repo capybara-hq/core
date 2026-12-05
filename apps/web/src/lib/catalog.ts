@@ -1221,6 +1221,10 @@ export interface PlatformUpdatePreview {
         | { kind: "continuity" }
         | { kind: "review"; reason: string };
       blocked?: string;
+      /** What the person reads before acknowledging (the confirm page's display). */
+      display: RevisionPermissionReview["display"];
+      /** The target package's risky migration statements, read before acknowledging. */
+      warnings: PackageWarning[];
     };
   } | null;
   connectorOrgs: PlatformUpdateConnectorOrg[];
@@ -1252,6 +1256,8 @@ export interface PlatformUpdateResult {
    * provides is held by another enabled extension (`required`: by a required plugin).
    */
   extensionLeftDisabled?: SingleProviderNote;
+  /** The moved revision still waits for a person's permission review. */
+  permissionReviewPending?: true;
   /** What the update did with the target revision's grant (sent with an acknowledgement). */
   grant?:
     | { status: "granted" | "kept"; generation: number }

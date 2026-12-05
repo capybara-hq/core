@@ -31,7 +31,7 @@ import {
 } from "../lib/catalog";
 import { capabilityOfPoint } from "../lib/extension-capabilities";
 import { extensionLabel, labelLocale } from "../lib/extension-label";
-import type { FullAccessAcknowledgement } from "../lib/permission-review";
+import type { FullAccessAcknowledgement, RevisionPermissionReview } from "../lib/permission-review";
 import { adminOrgsQuery } from "../lib/query/admin";
 import { pluginScopeChangeKeys } from "../lib/query/catalog";
 import { retryOnMountOf } from "../lib/query/client";
@@ -41,7 +41,8 @@ import { useErrorMessage } from "../lib/use-error-message";
 import { useCatalogErrorLines } from "./CatalogParts";
 import { useCapabilityLabel } from "./ExtensionTabs";
 import { FormError } from "./form-error";
-import { useAcknowledgeLabel } from "./plugins/review/PermissionReview";
+import { PermissionReview as LegacyPermissionDetails } from "./PermissionReview";
+import { PermissionReviewSections, useAcknowledgeLabel } from "./plugins/review/PermissionReview";
 import { useAdminThemeName, useThemeImpactGroup } from "./ThemeImpact";
 
 const optVersion = (v: string | null) => (v === null ? "—" : versionLabel(v));
@@ -68,6 +69,7 @@ export function PlatformUpdateDialog({
 }) {
   const adminThemeName = useAdminThemeName();
   const t = useTranslations("catalog.update");
+  const ta = useTranslations("admin.extensions.approve");
   const locale = useLocale();
   const toast = useToast();
   const leftDisabledLine = useLeftDisabledLine();
@@ -99,14 +101,23 @@ export function PlatformUpdateDialog({
     ],
   });
   const acknowledgeLabel = useAcknowledgeLabel();
-  // The target revision needs full access acknowledged: asked here, granted with the update (#1512)
-  const review = preview?.extension?.review;
-  const needsAck =
-    review !== undefined &&
-    review.blocked === undefined &&
-    review.consent.kind === "review" &&
-    review.acknowledge.length > 0;
+  // The target revision needs full access acknowledged: confirmed here, in the update, as on the
+  // confirm page (#1512): its review (the same view model and parts), its risky migration
+  // statements read first, then the acknowledgement; the update grants it in its transaction
+  const target = preview?.extension?.review;
+  const review: RevisionPermissionReview | undefined =
+    target !== undefined &&
+    target.blocked === undefined &&
+    target.consent.kind === "review" &&
+    target.acknowledge.length > 0
+      ? { hash: target.hash, acknowledge: target.acknowledge, display: target.display }
+      : undefined;
+  const needsAck = review !== undefined;
+  const warnings = target?.warnings ?? [];
   const [acked, setAcked] = useState<string>();
+  const [warningsReadFor, setWarningsReadFor] = useState<string>();
+  const warningsPending =
+    needsAck && warnings.some((w) => w.sensitive) && warningsReadFor !== review.hash;
   const acknowledged = needsAck && acked === review.hash;
   const { mutateAsync: ask } = previewIt;
   const load = useCallback(
@@ -129,7 +140,7 @@ export function PlatformUpdateDialog({
     try {
       const r = await update.mutateAsync({
         diffHash: preview.diffHash,
-        ...(needsAck &&
+        ...(review !== undefined &&
           acknowledged && {
             fullAccessAcknowledgement: { reviewHash: review.hash, realms: review.acknowledge },
           }),
@@ -164,7 +175,11 @@ export function PlatformUpdateDialog({
           <Button
             variant="primary"
             loading={update.isPending}
-            disabled={preview === null || update.isPending || (needsAck && !acknowledged)}
+            disabled={
+              preview === null ||
+              update.isPending ||
+              (needsAck && (!acknowledged || warningsPending))
+            }
             onClick={() => void confirm()}
           >
             {t("confirm")}
@@ -187,11 +202,30 @@ export function PlatformUpdateDialog({
             themeName={adminThemeName}
           />
         )}
-        {needsAck && (
-          <Stack gap={8}>
+        {review !== undefined && (
+          <Stack gap={12}>
             <Callout tone="warn">
               {t("fullAccess", { realms: acknowledgeLabel.realms(review.acknowledge) })}
             </Callout>
+            <PermissionReviewSections
+              review={review}
+              version={preview?.extension?.to ?? undefined}
+            />
+            {warnings.length > 0 && (
+              <LegacyPermissionDetails
+                plugin={preview?.name ?? ""}
+                groups={[]}
+                warnings={warnings}
+              />
+            )}
+            {warnings.some((w) => w.sensitive) && (
+              <Checkbox
+                label={ta("ack")}
+                checked={!warningsPending}
+                disabled={update.isPending}
+                onChange={(value) => setWarningsReadFor(value ? review.hash : undefined)}
+              />
+            )}
             <Checkbox
               label={acknowledgeLabel(review.acknowledge)}
               checked={acknowledged}
@@ -200,7 +234,7 @@ export function PlatformUpdateDialog({
             />
           </Stack>
         )}
-        {review?.blocked !== undefined && <Callout tone="warn">{t("fullAccessBlocked")}</Callout>}
+        {target?.blocked !== undefined && <Callout tone="warn">{t("fullAccessBlocked")}</Callout>}
         {error !== undefined && <FormError message={error.message} extra={error.extra} />}
       </Stack>
     </Dialog>
