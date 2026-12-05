@@ -183,7 +183,10 @@ describe("withFixturePurposes", () => {
   it("reaches the fields of an object behind prefault, keeping the prefault and its value", () => {
     const deployment = z.object({
       webhook: z
-        .object({ path: z.string().default("/hook"), token: z.string().meta({ secret: true }) })
+        .object({
+          path: z.string().default("/hook"),
+          token: z.string().meta({ secret: true }).default("t"),
+        })
         .prefault({}),
     });
     const out = withFixturePurposes({ ...definition(), config: { deployment } }) as {
@@ -191,7 +194,7 @@ describe("withFixturePurposes", () => {
     };
     const manifest = defineExtension(out as never);
     expect(lint(manifest).warnings).toEqual([]);
-    expect(out.config.deployment.parse({ webhook: { token: "t" } })).toEqual({
+    expect(out.config.deployment.parse({})).toEqual({
       webhook: { path: "/hook", token: "t" },
     });
   });
