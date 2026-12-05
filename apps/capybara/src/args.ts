@@ -49,6 +49,7 @@ export type Command =
   | { command: "extensions-list" }
   | { command: "extensions-install"; target: string; yes: boolean }
   | { command: "extensions-state"; name: string; action: "enable" | "disable" | "uninstall" }
+  | { command: "extensions-db-login-rotate"; name: string }
   | { command: "plugins-list" }
   | { command: "plugins-import"; target: string; yes: boolean }
   | { command: "secrets-rewrap" }
@@ -113,6 +114,9 @@ export const USAGE = `Usage:
                                                extensions review printed; a review that needs
                                                full access needs each realm acknowledged
                                                (server, browser, device, comma separated)
+  capybara extensions db-login rotate <name>   Split database mode: seal a new password for the
+                                               extension's login; the worker's reconcile applies
+                                               and promotes it (refused while one is pending)
                                                The extensions commands write PostgreSQL, then
                                                notify running replicas over Redis (they apply
                                                the change without a restart)
@@ -233,7 +237,16 @@ export function parseCli(argv: string[]): Command {
   }
   if (command === "extensions") {
     const [sub, ...args] = rest;
-    const subs = ["list", "install", "enable", "disable", "uninstall", "review", "approve"];
+    const subs = [
+      "list",
+      "install",
+      "enable",
+      "disable",
+      "uninstall",
+      "review",
+      "approve",
+      "db-login",
+    ];
     if (sub === undefined) {
       throw new UsageError(`missing extensions command (expected one of ${subs.join(", ")})`);
     }
@@ -250,6 +263,17 @@ export function parseCli(argv: string[]): Command {
     if (sub === "review" || sub === "list") {
       if (args.length > 0) throw new UsageError(`unexpected argument "${args[0]}"`);
       return { command: sub === "review" ? "extensions-review" : "extensions-list" };
+    }
+    if (sub === "db-login") {
+      const [action, login, ...more] = args;
+      if (action !== "rotate") {
+        throw new UsageError("extensions db-login needs an action (expected rotate)");
+      }
+      if (login === undefined || login.trim() === "") {
+        throw new UsageError("extensions db-login rotate needs an extension name");
+      }
+      if (more.length > 0) throw new UsageError(`unexpected argument "${more[0]}"`);
+      return { command: "extensions-db-login-rotate", name: login };
     }
     const [name, ...extra] = args;
     if (name === undefined || name.trim() === "") {

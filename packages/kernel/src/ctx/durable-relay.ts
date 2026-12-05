@@ -6,9 +6,11 @@ import {
   type ExtensionDbIdentity,
   pluginSchemaName,
 } from "../db/extension-db.js";
+import { ExtensionDbLogins } from "../extensions/db-logins.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import {
   EXTENSION_EFFECT_HANDOFF,
+  type HandoffGuard,
   type HandoffRow,
   handoffReference,
   handoffTable,
@@ -45,6 +47,13 @@ const BATCH = 32;
 const PARK_BUDGET = 4;
 const LAST_RETRY = 19;
 const HANDOFF_MISSING = "handoff_missing: The extension handoff table is missing";
+const HANDOFF_FOREIGN = "handoff_foreign: The extension handoff table is not the provisioned one";
+/** The replica status notes of a handoff health fault, by failure code. */
+const HANDOFF_FAULTS = {
+  handoff_missing: HANDOFF_MISSING,
+  handoff_foreign: HANDOFF_FOREIGN,
+} as const;
+type HandoffFault = keyof typeof HANDOFF_FAULTS;
 
 @Injectable()
 export class ExtensionEffectRelay {
@@ -57,6 +66,9 @@ export class ExtensionEffectRelay {
     @Inject(KernelConfigService) readonly config: KernelConfigService,
     @Inject(LockService) readonly lockService: LockService,
     @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
+    /** Split mode: a missing or foreign handoff table owes the reconcile that restores it. */
+    @Inject(ExtensionDbLogins)
+    private readonly dbLogins: Pick<ExtensionDbLogins, "oweHandoffRepair">,
   ) {}
 
   @LockedInterval(EXTENSION_HANDOFF_RELAY, () => 2000)
@@ -80,7 +92,10 @@ export class ExtensionEffectRelay {
           and n.nspname ~ '^plugin_[a-z][a-z0-9_]{1,40}$'
         on conflict do nothing
       `.execute(this.db.db);
-      return this.db.db.selectFrom("extension_handoff_tables").select("schema_name").execute();
+      return this.db.db
+        .selectFrom("extension_handoff_tables")
+        .select(["schema_name", "handoff_oid", "handoff_owner"])
+        .execute();
     });
     let loaded: ReturnType<ExtensionEffectKeys["forVerification"]> | undefined;
     let loadedAt = 0;
@@ -106,7 +121,7 @@ export class ExtensionEffectRelay {
       }
       return keys;
     };
-    for (const { schema_name: schema } of tables) {
+    for (const { schema_name: schema, handoff_oid: oid, handoff_owner: owner } of tables) {
       if (signal?.aborted) return;
       const plugin = schema.slice("plugin_".length).replaceAll("_", "-");
       if (!EXTENSION_NAME_RE.test(plugin) || pluginSchemaName(plugin) !== schema) continue;
@@ -128,23 +143,47 @@ export class ExtensionEffectRelay {
             "The extension handoff table is missing",
           );
         const identity = this.identity.login(plugin);
-        const login = identity.separate ? identity.login : null;
+        // Split mode checks every claim against the relation the reconcile recorded: its OID and
+        // its owner; an unrecorded one (not provisioned yet) claims nothing either
+        if (identity.separate && (oid === null || owner === null)) {
+          throw new ExtensionEffectFailure(
+            "handoff_foreign",
+            "The extension handoff table is not recorded as provisioned",
+          );
+        }
+        const guard: HandoffGuard = identity.separate
+          ? { login: identity.login, expected: { oid: String(oid), owner: String(owner) } }
+          : { login: null };
         await asPlatform("Relay extension handoffs and their outbox references", async () => {
-          await this.redrive(plugin, login, ring, active);
-          await this.ingest(plugin, login, ring, active);
-          await this.cleanup(plugin, login, ring, active);
+          await this.redrive(plugin, guard, ring, active);
+          await this.ingest(plugin, guard, ring, active);
+          await this.cleanup(plugin, guard, ring, active);
         });
-        if (!active.aborted) await this.handoffHealth(schema, plugin, false);
+        if (!active.aborted) await this.handoffHealth(schema, plugin, null);
       } catch (error) {
         if (active.aborted) continue;
         const failure = classifyEffectFailure(error);
-        if (failure.code === "handoff_missing") {
-          if (await this.handoffHealth(schema, plugin, true)) {
+        if (failure.code === "handoff_missing" || failure.code === "handoff_foreign") {
+          // split mode: a login not ready yet (a new extension before its first reconcile, a
+          // disabled or failed one) has no provisioned handoff to fault on; its reconcile records it
+          if (this.identity.login(plugin).separate && !(await this.loginReady(plugin))) {
+            // a fault raised while it was ready does not linger once the login left ready
+            await this.handoffHealth(schema, plugin, null);
+            continue;
+          }
+          if (await this.handoffHealth(schema, plugin, failure.code)) {
             this.log.error("Extension handoff health fault", {
               plugin,
               code: failure.code,
               message: failure.message,
             });
+          }
+          // split mode: the reconcile restores the provisioned table (once per generation)
+          if (
+            this.identity.login(plugin).separate &&
+            (await this.dbLogins.oweHandoffRepair(plugin))
+          ) {
+            this.log.warn("Extension handoff repair owed", { plugin, code: failure.code });
           }
         } else {
           this.log.warn("Extension handoff relay failed", { plugin, code: failure.code });
@@ -155,7 +194,26 @@ export class ExtensionEffectRelay {
     }
   }
 
-  private async handoffHealth(schema: string, plugin: string, missing: boolean): Promise<boolean> {
+  /** Whether the extension's split-mode login row is desired active and ready. */
+  private async loginReady(plugin: string): Promise<boolean> {
+    const row = await this.db.db
+      .selectFrom("extension_db_logins")
+      .select(["desired", "state"])
+      .where("name", "=", plugin)
+      .executeTakeFirst();
+    return row?.desired === "active" && row.state === "ready";
+  }
+
+  /**
+   * Records the handoff health (`missing` marks any fault) and returns whether it changed, so a
+   * fault is logged once. The replica status note names the fault.
+   */
+  private async handoffHealth(
+    schema: string,
+    plugin: string,
+    fault: HandoffFault | null,
+  ): Promise<boolean> {
+    const missing = fault !== null;
     const transition = await this.db.db
       .updateTable("extension_handoff_tables")
       .set({ missing })
@@ -164,19 +222,22 @@ export class ExtensionEffectRelay {
       .returning("schema_name")
       .executeTakeFirst();
     // Admission and setup errors take precedence over the handoff note.
+    const notes = Object.values(HANDOFF_FAULTS);
     await this.db.db
       .updateTable("extension_replica_status")
-      .set({ detail: missing ? HANDOFF_MISSING : null })
+      .set({ detail: fault === null ? null : HANDOFF_FAULTS[fault] })
       .where("plugin", "=", plugin)
-      .$if(missing, (query) => query.where("detail", "is", null))
-      .$if(!missing, (query) => query.where("detail", "=", HANDOFF_MISSING))
+      .$if(missing, (query) =>
+        query.where((eb) => eb.or([eb("detail", "is", null), eb("detail", "in", notes)])),
+      )
+      .$if(!missing, (query) => query.where("detail", "in", notes))
       .execute();
     return transition !== undefined;
   }
 
   private async redrive(
     plugin: string,
-    login: string | null,
+    guard: HandoffGuard,
     ring: (row: HandoffRow) => ReturnType<ExtensionEffectKeys["forVerification"]>,
     signal: AbortSignal,
   ): Promise<void> {
@@ -200,7 +261,7 @@ export class ExtensionEffectRelay {
         if (typeof reference.rowId !== "string" || typeof reference.hash !== "string") {
           throw new ExtensionEffectFailure("handoff_changed", "The redrive reference is invalid");
         }
-        const source = await readHandoffRow(this.db.pool, plugin, login, reference.rowId);
+        const source = await readHandoffRow(this.db.pool, plugin, guard, reference.rowId);
         if (!source || handoffReference(plugin, source).hash !== reference.hash) {
           throw new ExtensionEffectFailure(
             "handoff_changed",
@@ -217,7 +278,7 @@ export class ExtensionEffectRelay {
         await withOrgScope(body.orgId, () => this.effects.deliver(body));
         // org-filter: the deployment relay settles the redrive row by its kernel-owned ID.
         await this.db.db.deleteFrom("outbox").where("id", "=", row.id).execute();
-        await settleHandoff(this.db.pool, plugin, login, source.id);
+        await settleHandoff(this.db.pool, plugin, guard, source.id);
       } catch (error) {
         if (!(error instanceof ExtensionEnvelopeClockSkew))
           await this.dispatcher.deferDirect(
@@ -230,11 +291,11 @@ export class ExtensionEffectRelay {
 
   private async ingest(
     plugin: string,
-    login: string | null,
+    guard: HandoffGuard,
     ring: (row: HandoffRow) => ReturnType<ExtensionEffectKeys["forVerification"]>,
     signal: AbortSignal,
   ): Promise<void> {
-    const rows = await readHandoff(this.db.pool, plugin, login, BATCH);
+    const rows = await readHandoff(this.db.pool, plugin, guard, BATCH);
     let parks = 0;
     for (const row of rows) {
       if (signal.aborted) return;
@@ -262,33 +323,33 @@ export class ExtensionEffectRelay {
         failure = classifyEffectFailure(error);
         const reason = effectFailureMessage(failure);
         if ((verified && row.attempts < LAST_RETRY) || parks >= PARK_BUDGET) {
-          await retryHandoff(this.db.pool, plugin, login, row, reason);
+          await retryHandoff(this.db.pool, plugin, guard, row, reason);
           continue;
         }
         const reference = handoffReference(plugin, row);
         const org = verified ? body?.orgId : undefined;
         const jobId = `extension-handoff-${effectHash([plugin, row.id])}`;
         if (!(await this.effects.park(org, jobId, reference, reason, row.attempts + 1))) {
-          await retryHandoff(this.db.pool, plugin, login, row, reason);
+          await retryHandoff(this.db.pool, plugin, guard, row, reason);
           continue;
         }
         parks++;
         if (verified) {
-          await markHandoffParked(this.db.pool, plugin, login, row.id, reason);
+          await markHandoffParked(this.db.pool, plugin, guard, row.id, reason);
           continue;
         }
       }
-      await settleHandoff(this.db.pool, plugin, login, row.id);
+      await settleHandoff(this.db.pool, plugin, guard, row.id);
     }
   }
 
   private async cleanup(
     plugin: string,
-    login: string | null,
+    guard: HandoffGuard,
     ring: (row: HandoffRow) => ReturnType<ExtensionEffectKeys["forVerification"]>,
     signal: AbortSignal,
   ): Promise<void> {
-    for (const row of await readUnreferencedParks(this.db.pool, plugin, login, BATCH)) {
+    for (const row of await readUnreferencedParks(this.db.pool, plugin, guard, BATCH)) {
       if (signal.aborted) return;
       const body = await this.effects.verify(row.envelope, await ring(row));
       if (body.plugin !== plugin)
@@ -297,7 +358,7 @@ export class ExtensionEffectRelay {
           "The parked row belongs to a different extension",
         );
       const cancelled = await withOrgScope(body.orgId, () => this.effects.cancelIfDeleted(body));
-      if (cancelled || !row.has_reference) await settleHandoff(this.db.pool, plugin, login, row.id);
+      if (cancelled || !row.has_reference) await settleHandoff(this.db.pool, plugin, guard, row.id);
     }
   }
 }

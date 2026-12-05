@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { CatalogItemView } from "../../src/catalog/catalog.service.js";
 import { PluginScopeSync } from "../../src/catalog/scope-sync.js";
@@ -11,6 +12,7 @@ import { addPushAuthNotice } from "../../src/inbox/platform-notices.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { SkillsService } from "../../src/skills/skills.service.js";
+import { waitFor } from "../helpers/runs.js";
 import { SKILL_MD } from "../skills/zip.js";
 import {
   effectFailure,
@@ -436,6 +438,24 @@ describe("platform inbox", () => {
     // enabled again: gone
     await asPlatform("enable the fixture extension", () => ops.enable("switched-off", null));
     expect(await ofType("extension_disabled")).toEqual([]);
-    expect(await count()).toBe(0);
+    // split mode: the re-enabled extension loads once the reconcile the enable owed brought its
+    // database login back; the scope sync defers meanwhile instead of failing, and its recovery
+    // (owed again when the pair stays pending) applies it once the extension runs
+    await waitFor(
+      async () => {
+        await env.db
+          .updateTable("plugin_effect_work")
+          .set({ updated_at: sql<Date>`now() - interval '3 minutes'` })
+          .where("item_id", "=", itemId)
+          .where("state", "=", "pending")
+          .execute();
+        await asPlatform("recover the deferred pair", () =>
+          env.k.app.get(PluginScopeSync).recover(),
+        );
+        return (await count()) === 0;
+      },
+      30_000,
+      "the platform inbox emptied",
+    );
   });
 });

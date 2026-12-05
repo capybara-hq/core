@@ -546,6 +546,21 @@ export interface AdminExtensionView {
    * are then empty.
    */
   error?: string;
+  /**
+   * Split database mode only (absent in single mode): the extension's dedicated login
+   * (`extension_db_logins`); null while it has no row yet. Only `desired: active` with `state:
+   * ready` passes the start gate; otherwise the replicas report `reason: db_login` with the cause
+   * in `detail` (`failed: isolated_auth` included). Never a login name or a password.
+   */
+  dbLogin?: {
+    desired: "active" | "disabled" | "purged";
+    state: "pending" | "ready" | "disabled" | "failed";
+    /** The cause of `failed` (a provisioner code, `purge_unconfirmed`) or `purge_settling`. */
+    errorCode: string | null;
+    /** Bumped by every desired-state change and every retry. */
+    generation: number;
+    provisionedAt: string | null;
+  } | null;
 }
 
 /** Input of {@link deriveExtensionStatus}. */

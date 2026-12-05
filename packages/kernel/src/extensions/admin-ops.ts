@@ -33,6 +33,7 @@ import type { KernelLogger } from "../log.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { ExtensionAdmin, type PublishBus } from "./admin-view.js";
 import { ExtensionBlobs } from "./blobs.js";
+import { ExtensionDbLogins } from "./db-logins.js";
 import { ExtensionLifecycle, PLUGINS_CHANGED_TOPIC } from "./lifecycle.js";
 import { PluginInstallLock } from "./locks.js";
 import { unrunMigrations } from "./migrate-lock.js";
@@ -134,6 +135,11 @@ export class ExtensionAdminOps {
     /** The install's approved / candidate revision (shadow mode, plan task 1.3a). */
     @Inject(ExtensionRevisionApprovals)
     private readonly revisions: Pick<ExtensionRevisionApprovals, "promoteInstalled">,
+    /**
+     * The extension's login follows the deployment state in split mode: enabled wants it active,
+     * disabled and an uninstall that keeps data want it disabled.
+     */
+    @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "desire">,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -426,6 +432,7 @@ export class ExtensionAdminOps {
           .where("name", "=", name)
           .execute();
         publishPlatformCapabilities(this.hints);
+        await this.dbLogins.desire(name, "disabled");
         await this.audit(actor, actorTokenId, "extension.disabled", name, row.version, row.sha256, {
           singleProvider: block,
           ...ownerDetail(opts.owner),
@@ -583,6 +590,8 @@ export class ExtensionAdminOps {
       );
     }
     await db.deleteFrom("extension_installs").where("name", "=", name).execute();
+    // the data stays, so the login stays too, without LOGIN (split mode)
+    await this.dbLogins.desire(name, "disabled");
     // 来源条目随安装记录一起删：之后不经目录重新安装时不再受旧条目的策略约束（T26 裁决）
     await db.deleteFrom("extension_catalog_sources").where("plugin", "=", name).execute();
     await this.audit(actor, actorTokenId, "extension.uninstalled", name, row.version, row.sha256, {
@@ -641,6 +650,8 @@ export class ExtensionAdminOps {
       .execute();
     // switched on or off for the whole platform: every org's members refetch
     publishPlatformCapabilities(this.hints);
+    // its database login follows (split mode): an enabled extension keeps its grant
+    await this.dbLogins.desire(name, state === "enabled" ? "active" : "disabled");
     if (state === "disabled") {
       await revokeSiteGrantsOfExtensionEverywhere(db, name);
       // its host services stop on every machine that runs one (local agents spec, call 5)

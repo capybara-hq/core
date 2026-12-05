@@ -637,3 +637,29 @@ function approveCommand(
   const ack = review.review.acknowledge;
   return `capybara extensions approve ${name} --review-hash ${review.review.hash}${ack.length > 0 ? ` --acknowledge-full-access ${ack.join(",")}` : ""}`;
 }
+
+/**
+ * `capybara extensions db-login rotate <name>` (split database mode): rotation step 1, sealing a new
+ * password as the pending revision and owing the reconcile, which the worker runs (it applies the
+ * pending verifier and promotes it). Never prints a password. Refused while a pending password
+ * exists. Exit code 0 on success, 1 on failure.
+ */
+export async function runExtensionsDbLoginRotate(
+  opts: { name: string },
+  log: KernelLogger,
+  env: NodeJS.ProcessEnv,
+  io: ExtensionsIo = defaultIo(),
+): Promise<number> {
+  try {
+    return await withCli(log, env, async (cli) => {
+      const { revision } = await cli.dbLogins.rotate(opts.name);
+      io.stdout.write(
+        `Sealed revision ${revision} of the database login of ${opts.name}; the worker applies and promotes it.\n`,
+      );
+      return 0;
+    });
+  } catch (e) {
+    io.stderr.write(`capybara: extensions db-login rotate failed: ${errMsg(e)}\n`);
+    return 1;
+  }
+}

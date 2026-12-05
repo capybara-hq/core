@@ -1,17 +1,15 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import {
   createKeyring,
-  createProvisionedExtensionSchema,
   extensionConnectionUrl,
   extensionLoginName,
   generateExtensionDbPassword,
   KERNEL_MIGRATIONS_DIR,
   type KernelConfig,
   migrate,
-  pluginSchemaName,
-  provisionExtensionHandoff,
-  provisionExtensionRole,
+  provisionExtensionLogin,
   sealExtensionDbPassword,
 } from "@capybara-hq/kernel";
 import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
@@ -24,7 +22,7 @@ const PASSWORD = "disposable-db-role-test";
  * `testKernelConfig`. A kernel started on a prepared database must use the sealing key.
  */
 export const TEST_MASTER_KEY = Buffer.alloc(32, 7).toString("base64");
-type RuntimeDb = Pick<KernelConfig["db"], "url" | "mode" | "rls">;
+type RuntimeDb = Pick<KernelConfig["db"], "url" | "mode" | "rls" | "provisionerUrl">;
 
 /** One prepared database: its runtime config, extension passwords and sealing key. */
 interface PreparedDb {
@@ -41,21 +39,28 @@ const setupByUrl = new Map<string, Promise<PreparedDb>>();
 const preparedByUrl = new Map<string, RuntimeDb>();
 
 /**
- * The split-mode db fields (`mode`) of a database {@link prepareRlsTestDb} prepared, addressed by
- * its admin or runtime URL; `{}` for any other database, which stays in single mode. A process
+ * The split-mode db fields (`mode`, and `provisionerUrl` for the worker's login reconcile) of a
+ * database {@link prepareRlsTestDb} prepared, addressed by its admin or runtime URL; `{}` for any
+ * other database, which stays in single mode. A process
  * configured for a prepared database without them is refused (there is no downgrade from split
  * to single roles). Its master key must be the database's sealing key ({@link TEST_MASTER_KEY}
  * unless the preparation named another) to unseal the extension logins.
  */
-export function testDbModeConfig(url: string): Partial<Pick<KernelConfig["db"], "mode">> {
+export function testDbModeConfig(
+  url: string,
+): Partial<Pick<KernelConfig["db"], "mode" | "provisionerUrl">> {
   const prepared = preparedByUrl.get(url);
-  return prepared ? { mode: prepared.mode } : {};
+  return prepared?.provisionerUrl !== undefined
+    ? { mode: prepared.mode, provisionerUrl: prepared.provisionerUrl }
+    : {};
 }
 
 /** {@link testDbModeConfig} as `CAPYBARA_DB__*` variables, for a spawned `capybara` command. */
 export function testDbModeEnv(url: string): Record<string, string> {
   const db = testDbModeConfig(url);
-  return db.mode !== undefined ? { CAPYBARA_DB__MODE: db.mode } : {};
+  return db.mode !== undefined && db.provisionerUrl !== undefined
+    ? { CAPYBARA_DB__MODE: db.mode, CAPYBARA_DB__PROVISIONER_URL: db.provisionerUrl }
+    : {};
 }
 
 const fixtureNames = new Set<string>();
@@ -84,6 +89,35 @@ function asLogin(url: string, login: string): string {
   return target.toString();
 }
 
+/** The name of a prepared database's own provisioner login (see {@link prepare}). */
+function testProvisionerRole(adminUrl: string): string {
+  const database = new pg.Client({ connectionString: adminUrl }).database ?? "";
+  return `capybara_test_provisioner_${createHash("sha256").update(database).digest("hex").slice(0, 12)}`;
+}
+
+/**
+ * Creates `role` like db-roles.sql creates `capybara_provisioner` (PostgreSQL 16+): `CREATEROLE`
+ * with no other elevated attribute, `NOINHERIT`, a connection limit, `CONNECT` with grant option and
+ * `CREATE` on this database, `SET` on `temp_file_limit`, and a capture-proof search path.
+ */
+function provisionerClone(role: string): string {
+  const id = `"${role}"`;
+  return `
+    DO $clone$
+    BEGIN
+      IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${role}') THEN
+        CREATE ROLE ${id} LOGIN NOSUPERUSER CREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS
+          NOINHERIT CONNECTION LIMIT 64 PASSWORD '${PASSWORD}';
+      END IF;
+      EXECUTE format('GRANT CONNECT ON DATABASE %I TO ${id} WITH GRANT OPTION', current_database());
+      EXECUTE format('GRANT CREATE ON DATABASE %I TO ${id}', current_database());
+    END
+    $clone$;
+    GRANT SET ON PARAMETER temp_file_limit TO ${id};
+    ALTER ROLE ${id} SET search_path TO pg_catalog, pg_temp;
+  `;
+}
+
 type AfterMigrate = (runtime: RuntimeDb) => Promise<void>;
 
 const keyringOf = (masterKey: string) => createKeyring(Buffer.from(masterKey, "base64"), []);
@@ -106,7 +140,12 @@ async function prepare(
   const admin = new pg.Client({ connectionString: adminUrl });
   const ownerUrl = asLogin(adminUrl, "capybara_owner");
   const runtimeUrl = asLogin(adminUrl, "capybara_runtime");
-  const runtime: RuntimeDb = { url: runtimeUrl, mode: "split", rls: "enforce" };
+  // A provisioner of this database only: on a server shared by several test databases,
+  // `capybara_provisioner` may own objects in one database only (db-roles.sql refuses otherwise).
+  // Same attributes and grants; the provisioner operations act as whoever connects.
+  const provisioner = testProvisionerRole(adminUrl);
+  const provisionerUrl = asLogin(adminUrl, provisioner);
+  const runtime: RuntimeDb = { url: runtimeUrl, mode: "split", rls: "enforce", provisionerUrl };
   await lock.connect();
   try {
     try {
@@ -121,6 +160,7 @@ async function prepare(
         [PASSWORD],
       );
       await admin.query(bootstrap);
+      await admin.query(provisionerClone(provisioner));
       await admin.query("COMMIT");
     } finally {
       await lock.end();
@@ -153,33 +193,39 @@ async function prepare(
         if (!ready) {
           ready = (async () => {
             const password = generateExtensionDbPassword();
-            const login = extensionLoginName(database, name);
+            // The non-superuser provisioner creates the login, its schema and the handoff it
+            // owns, as the worker's reconcile does; the row records it as reconciled and ready.
+            const provisioner = new pg.Client({ connectionString: provisionerUrl });
+            let provisioned: Awaited<ReturnType<typeof provisionExtensionLogin>>;
+            try {
+              await provisioner.connect();
+              provisioned = await provisionExtensionLogin(provisioner, {
+                name,
+                password,
+                limits,
+                relayLogin: "capybara_runtime",
+              });
+            } finally {
+              await provisioner.end();
+            }
             const connection = new pg.Client({ connectionString: adminUrl });
             try {
               await connection.connect();
               await connection.query("BEGIN");
-              // The superuser creates the restricted, marked login with a client-side SCRAM
-              // verifier, its CONNECT grant and session defaults, then its schema and handoff.
-              await provisionExtensionRole(
-                connection,
-                name,
-                {
-                  login,
-                  url: extensionConnectionUrl(runtimeUrl, login, password),
-                  separate: true,
-                  dedicated: true,
-                },
-                limits,
-              );
-              const schema = pluginSchemaName(name);
-              await createProvisionedExtensionSchema(connection, schema, login);
-              await provisionExtensionHandoff(connection, schema, login, "capybara_runtime");
               const { sealed, masterKeyId } = seal(name, password);
               await connection.query(
                 `INSERT INTO capybara.extension_db_logins (name, desired, generation,
-                   password_revision, password_master_key_id, password_sealed, state, provisioned_at)
-                 VALUES ($1, 'active', 1, 1, $2, $3, 'ready', now())`,
+                   password_revision, password_master_key_id, password_sealed, state, provisioned_at,
+                   reconciled_generation)
+                 VALUES ($1, 'active', 1, 1, $2, $3, 'ready', now(), 1)`,
                 [name, masterKeyId, sealed],
+              );
+              await connection.query(
+                `INSERT INTO capybara.extension_handoff_tables (schema_name, handoff_oid, handoff_owner)
+                 VALUES ($1, $2, $3)
+                 ON CONFLICT (schema_name) DO UPDATE
+                   SET handoff_oid = excluded.handoff_oid, handoff_owner = excluded.handoff_owner`,
+                [provisioned.schema, provisioned.handoff.oid, provisioned.handoff.owner],
               );
               await connection.query("COMMIT");
               passwords.set(name, password);

@@ -20,6 +20,8 @@ import {
   writeSnapshot,
 } from "./approvals.js";
 import { ExtensionBlobs } from "./blobs.js";
+import { readExtensionDbLoginStates } from "./db-login-state.js";
+import { ExtensionDbLogins } from "./db-logins.js";
 import { ExtensionDeploymentConfigService } from "./deployment-config.js";
 import { ExtensionDisplayNames } from "./display-name.js";
 import { EffectiveConfigs } from "./effective-config.js";
@@ -144,6 +146,8 @@ export class ExtensionAdmin {
     @Inject(PluginIcons) private readonly icons: PluginIcons,
     /** The plugin scope sync an approval of an enabled extension owes. */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
+    /** An approval wants the extension's login active; the view reads its state (split mode). */
+    @Inject(ExtensionDbLogins) private readonly dbLogins: ExtensionDbLogins,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -341,6 +345,8 @@ export class ExtensionAdmin {
       ...(actorTokenId !== undefined && { actorTokenId }),
       audit: { added, removed, sha256: s.install?.sha256 ?? null },
     });
+    // the approval wants its database login active (split mode)
+    await this.dbLogins.desireOnGrant(name);
     // Approving an enabled (or config-declared) extension lets replicas load it: a deploy, which
     // owes its plugin's scope sync
     if (enabled) await oweDeployedExtensionSync(this.outbox, db, name);
@@ -523,11 +529,24 @@ export class ExtensionAdmin {
       if (block) blocked.set(s.name, block);
     }
     const { clients, reports } = await this.clientsOf(subjects, rows);
+    const logins = this.dbLogins.split ? await readExtensionDbLoginStates(this.db, names) : null;
     return subjects.map((s) => {
       const of = items.get(s.name);
+      const login = logins?.get(s.name);
       const clientFields = {
         client: clients.get(s.name) ?? null,
         clientReports: reports.get(s.name) ?? [],
+        ...(logins && {
+          dbLogin: login
+            ? {
+                desired: login.desired,
+                state: login.state,
+                errorCode: login.error_code,
+                generation: login.generation,
+                provisionedAt: login.provisioned_at?.toISOString() ?? null,
+              }
+            : null,
+        }),
       };
       const builtin = of?.some((i) => i.builtin) === true || s.install?.required === true;
       const scopeInfo = {

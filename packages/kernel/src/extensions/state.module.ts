@@ -5,6 +5,7 @@ import { OrgLockModule } from "../orgs/org-lock.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { ExtensionApprovals } from "./approvals.js";
 import { ExtensionBlobs } from "./blobs.js";
+import { ExtensionDbLogins } from "./db-logins.js";
 import { EffectiveConfigs } from "./effective-config.js";
 import { ExtensionInstalls } from "./installs.js";
 import { IsolationStatusReader, ReplicaIsolationStore } from "./isolated/status.js";
@@ -42,6 +43,7 @@ import { RevisionReviews } from "./revision-review.js";
     RevisionReviews,
     ReplicaIsolationStore,
     IsolationStatusReader,
+    ExtensionDbLogins,
   ],
   exports: [
     ExtensionRegistryModule,
@@ -55,6 +57,7 @@ import { RevisionReviews } from "./revision-review.js";
     RevisionReviews,
     ReplicaIsolationStore,
     IsolationStatusReader,
+    ExtensionDbLogins,
   ],
 })
 export class ExtensionStateModule {}

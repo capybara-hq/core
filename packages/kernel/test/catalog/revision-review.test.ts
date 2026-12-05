@@ -19,6 +19,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
+import { ExtensionDbLogins } from "../../src/extensions/db-logins.js";
 import { executionDecision } from "../../src/extensions/execution-realm.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
@@ -263,11 +264,35 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
   it("with it records a review grant bound to the chosen scope, then approves the deployed revision", async () => {
     const bytes = await tgz("rr-grant", "1.0.0");
     const { stagingId, review, permission } = await prepare(bytes);
-    const res = await confirm(stagingId, {
-      reviewHash: review.reviewHash,
-      scope: "all",
-      fullAccessAcknowledgement: { reviewHash: permission.hash, realms: ["server"] },
+    // the confirm's grant asks for the extension's login itself (split mode), not only the
+    // legacy approval beside it
+    const logins = k.app.get(ExtensionDbLogins);
+    const desireOnGrant = logins.desireOnGrant.bind(logins);
+    const callers: string[] = [];
+    const spy = vi.spyOn(logins, "desireOnGrant").mockImplementation(async (name) => {
+      callers.push(new Error().stack ?? "");
+      return desireOnGrant(name);
     });
+    let res: Awaited<ReturnType<typeof confirm>>;
+    try {
+      res = await confirm(stagingId, {
+        reviewHash: review.reviewHash,
+        scope: "all",
+        fullAccessAcknowledgement: { reviewHash: permission.hash, realms: ["server"] },
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(callers.some((stack) => stack.includes("src/extensions/revision-review.ts"))).toBe(true);
+    if (k.app.get(ExtensionDbLogins).split) {
+      expect(
+        await db
+          .selectFrom("extension_db_logins")
+          .select("desired")
+          .where("name", "=", "rr-grant")
+          .executeTakeFirst(),
+      ).toEqual({ desired: "active" });
+    }
     expect(res.statusCode, res.body).toBe(201);
     expect(res.json()).toMatchObject({ grant: { status: "granted", generation: 1 } });
     const [grant] = await grantRows("rr-grant");

@@ -64,6 +64,8 @@ import {
   extensionDbPool,
 } from "../db/extension-db.js";
 import {
+  CredentialRecoveryBound,
+  type ExtensionCredentialRecovery,
   type ExtensionDbCredentials,
   type ExtensionDbPoolControl,
   withExtensionCredential,
@@ -113,6 +115,13 @@ import { ExtensionBlobIntegrityError } from "./blobs.js";
 import { deploymentConfigHash } from "./config-hash.js";
 import { type ConfigIssue, toIssues } from "./config-issues.js";
 import { configFormSchema, describeConfigUiProblems } from "./config-json-schema.js";
+import {
+  DB_LOGIN_DEGRADED,
+  dbLoginFailureOf,
+  dbLoginGate,
+  readExtensionDbLoginState,
+} from "./db-login-state.js";
+import { ExtensionDbLogins } from "./db-logins.js";
 import { EffectiveConfigs } from "./effective-config.js";
 import type { HostIsolation } from "./execution-realm.js";
 import { GrantEpoch, grantEpochReader, grantEpochReadTimeoutMs } from "./grant-epoch.js";
@@ -819,6 +828,9 @@ export class ExtensionHost {
   private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
   /** This replica's live `ctx.db` pools by extension, for the `extension-db-login-changed` hint. */
   private readonly dbPools = new Map<string, Set<ExtensionDbPoolControl>>();
+  /** The `28P01` path's bound on this replica (per replica by design) and who is degraded here. */
+  private readonly credentialRecoveries = new CredentialRecoveryBound();
+  private readonly degradedLogins = new Set<string>();
   private readonly isolatedGrants: IsolatedInvocationGrants;
   /** The permission leases of this replica's instances (revocation, plan task 1.3e). */
   private readonly revisionLeases: RevisionLeases;
@@ -1008,6 +1020,10 @@ export class ExtensionHost {
     private readonly revisionApprovals?: Pick<ExtensionRevisionApprovals, "startGate">,
     /** Kernel tests only: enforce revocation before plan task 1.5a (`REVOCATION_ENFORCEMENT`). */
     @Optional() @Inject(REVOCATION_ENFORCEMENT) revocationEnforcement?: boolean,
+    /** Split mode: the `28P01` path owes the reconcile that re-asserts a changed verifier. */
+    @Optional()
+    @Inject(ExtensionDbLogins)
+    private readonly dbLogins?: Pick<ExtensionDbLogins, "oweVerifierReassert">,
   ) {
     const c = config.get();
     this.hooks = new HookRegistry({
@@ -2546,7 +2562,7 @@ export class ExtensionHost {
       } else {
         this.logFailure(name, a.sha256, reason, e, { version: manifest.version });
       }
-      await this.writeStatus({ ...base, state: "failed", reason, detail });
+      await this.writeStatus({ ...base, state: "failed", reason, detail, ...dbLoginFailureOf(e) });
       if (a.fatal && a.isolated && admission?.refuseDeclaration) {
         throw new Error(`Configured extension ${name} was refused: ${errMsg(e)}`, { cause: e });
       }
@@ -2679,6 +2695,17 @@ export class ExtensionHost {
       this.reportSecrets(schema, config);
     }
     if (this.closed) throw new Error(CLOSED_DURING_LOAD);
+    // The start gate (split mode): without a ready login the extension stays off, before its
+    // migration step, with the cause in its status; it never falls back to another login
+    const gate =
+      this.dbIdentity.mode === "split"
+        ? dbLoginGate(await readExtensionDbLoginState(kernelDb(this.deps.db), name))
+        : undefined;
+    if (gate) {
+      retryLater();
+      await this.writeStatus({ ...base, ...gate });
+      return undefined;
+    }
     // The isolated runner must be available before an isolated revision can migrate or activate.
     if (a.isolated && !this.config.get().extensionHost.isolation) {
       return failSoft(
@@ -2725,7 +2752,10 @@ export class ExtensionHost {
                 this.deps.connectTimeoutMs,
                 signal,
               ),
-            { connectTimeoutMs: this.deps.connectTimeoutMs },
+            {
+              connectTimeoutMs: this.deps.connectTimeoutMs,
+              ...(this.dbIdentity.mode === "split" && { recovery: this.credentialRecovery(name) }),
+            },
           );
         });
     this.migrating = migrating;
@@ -3121,6 +3151,7 @@ export class ExtensionHost {
   private dbCredentials(name: string): ExtensionDbCredentials {
     return {
       candidates: () => this.dbIdentity.candidates(name),
+      recovery: this.credentialRecovery(name),
       track: (pool) => {
         let pools = this.dbPools.get(name);
         if (!pools) {
@@ -3132,6 +3163,40 @@ export class ExtensionHost {
           pools.delete(pool);
           if (pools.size === 0 && this.dbPools.get(name) === pools) this.dbPools.delete(name);
         };
+      },
+    };
+  }
+
+  /**
+   * The bounds of the `28P01` path for `name` on this replica: one recovery per 30 s with jitter
+   * (past it the extension is noted degraded in this replica's status), and when neither password
+   * works one owed reconcile that re-asserts the verifier (deduplicated by generation).
+   */
+  credentialRecovery(name: string): ExtensionCredentialRecovery {
+    return {
+      admit: () => this.credentialRecoveries.admit(name),
+      degraded: () => {
+        if (this.degradedLogins.has(name)) return;
+        this.degradedLogins.add(name);
+        this.log.warn("extension database login refused again within the recovery bound", {
+          plugin: name,
+        });
+        this.status.note(name, DB_LOGIN_DEGRADED).catch(() => {});
+      },
+      exhausted: async () => {
+        try {
+          if (await this.dbLogins?.oweVerifierReassert(name)) {
+            this.log.warn("extension database login refused both passwords; reconcile owed", {
+              plugin: name,
+            });
+          }
+        } catch (err) {
+          this.log.warn("cannot owe the extension database login reconcile", { plugin: name, err });
+        }
+      },
+      recovered: () => {
+        if (!this.degradedLogins.delete(name)) return;
+        this.status.clearNote(name, DB_LOGIN_DEGRADED).catch(() => {});
       },
     };
   }

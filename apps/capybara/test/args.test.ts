@@ -241,6 +241,15 @@ describe("parseCli", () => {
         /only valid for extensions approve and extensions install/,
       );
     }
+    expect(parseCli(["extensions", "db-login", "rotate", "life"])).toEqual({
+      command: "extensions-db-login-rotate",
+      name: "life",
+    });
+    expect(() => parseCli(["extensions", "db-login"])).toThrow(/expected rotate/);
+    expect(() => parseCli(["extensions", "db-login", "rotate"])).toThrow(/extension name/);
+    expect(() => parseCli(["extensions", "db-login", "rotate", "a", "b"])).toThrow(
+      /unexpected argument/,
+    );
     expect(() => parseCli(["extensions", "install"])).toThrow(/needs a package/);
     expect(() => parseCli(["extensions", "list", "x"])).toThrow(/unexpected argument/);
   });

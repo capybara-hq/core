@@ -26,6 +26,49 @@ export interface ExtensionDbPoolControl {
   refresh(revision: number): Promise<void>;
 }
 
+/**
+ * The bounds of the `28P01` path for one extension on this replica (provisioning spec, "Replicas"):
+ * at most one recovery per window, and what happens past it or when no password works.
+ */
+export interface ExtensionCredentialRecovery {
+  /** Whether a recovery may run now; `false` past the per-replica bound. */
+  admit(): boolean;
+  /** {@link admit} refused: the extension is degraded on this replica (no retry loop). */
+  degraded?(): void;
+  /**
+   * Neither the current nor the pending password authenticates (the extension may have changed
+   * its own): owe the reconcile that re-asserts the verifier. Never throws.
+   */
+  exhausted?(): Promise<void>;
+  /** A credential authenticated again. */
+  recovered?(): void;
+}
+
+/**
+ * The per-replica bound of the `28P01` path: one recovery per extension per 30 s plus a jitter of
+ * up to a quarter of that, so replicas that lost the same hint do not retry in step. In-process
+ * state on purpose: the bound is per replica by design (each replica limits its own retries), and
+ * nothing else reads it.
+ */
+export class CredentialRecoveryBound {
+  private readonly next = new Map<string, number>();
+
+  constructor(
+    private readonly windowMs = 30_000,
+    private readonly now: () => number = () => Date.now(),
+    private readonly random: () => number = Math.random,
+  ) {}
+
+  /** Admits one recovery of `name` and closes its window; `false` while the window is open. */
+  admit(name: string): boolean {
+    const at = this.now();
+    const until = this.next.get(name);
+    if (until !== undefined && at < until) return false;
+    this.next.set(name, at + this.windowMs + Math.floor(this.random() * (this.windowMs / 4)));
+    return true;
+  }
+}
+
 /** Where a pool re-reads its credentials (`ExtensionDbIdentity.candidates` for one extension). */
 export interface ExtensionDbCredentials {
   /** The current credential, then the pending one during a rotation; re-read on every call. */
@@ -35,23 +78,48 @@ export interface ExtensionDbCredentials {
    * never needs ending); the returned function runs when the pool ends.
    */
   track?(pool: ExtensionDbPoolControl): () => void;
+  /** Split mode: the per-replica bound and the owed reconcile of the `28P01` path. */
+  recovery?: ExtensionCredentialRecovery;
 }
 
 /**
  * The `28P01` path: re-read the row and return the first credential that authenticates, the
  * current password first, then the pending one; `undefined` when neither does.
  *
- * The seam for the bounded retry: at most one recovery per extension per replica per 30 s with
- * jitter (past the bound the extension is reported degraded), and one owed reconcile when both
- * passwords fail, belong here (plan task 4).
+ * With `recovery` it is bounded: past the per-replica bound it tries nothing, reports the
+ * extension degraded and returns `undefined` (the caller rethrows the `28P01`); when every
+ * password was refused it owes the reconcile that re-asserts the verifier.
+ *
+ * A probe that throws is no verdict on the password: by default it ends the recovery (the error
+ * propagates); with `continueOnError` the next candidate is tried. Either way a recovery with a
+ * probe that erred never owes the reassert, which is only for passwords PostgreSQL refused.
  */
 export async function recoverExtensionCredential(
-  credentials: Pick<ExtensionDbCredentials, "candidates">,
+  credentials: Pick<ExtensionDbCredentials, "candidates" | "recovery">,
   authenticates: (connection: ExtensionDbConnection) => Promise<boolean>,
+  opts: { continueOnError?: boolean } = {},
 ): Promise<ExtensionDbConnection | undefined> {
-  for (const candidate of await credentials.candidates()) {
-    if (await authenticates(candidate)) return candidate;
+  const { recovery } = credentials;
+  if (recovery && !recovery.admit()) {
+    recovery.degraded?.();
+    return undefined;
   }
+  let transient = false;
+  for (const candidate of await credentials.candidates()) {
+    let accepted: boolean;
+    try {
+      accepted = await authenticates(candidate);
+    } catch (error) {
+      if (!opts.continueOnError) throw error;
+      transient = true;
+      continue;
+    }
+    if (accepted) {
+      recovery?.recovered?.();
+      return candidate;
+    }
+  }
+  if (!transient) await recovery?.exhausted?.();
   return undefined;
 }
 
@@ -86,14 +154,15 @@ export async function withExtensionCredential<T>(
   first: ExtensionDbConnection,
   candidates: (() => Promise<ExtensionDbConnection[]>) | undefined,
   work: (connection: ExtensionDbConnection) => Promise<T>,
-  opts: { connectTimeoutMs?: number | undefined } = {},
+  opts: { connectTimeoutMs?: number | undefined; recovery?: ExtensionCredentialRecovery } = {},
 ): Promise<T> {
   try {
     return await work(first);
   } catch (error) {
     if (!candidates || !isAuthenticationFailure(error)) throw error;
-    const found = await recoverExtensionCredential({ candidates }, (candidate) =>
-      authenticatesExtensionCredential(candidate, opts),
+    const found = await recoverExtensionCredential(
+      { candidates, ...(opts.recovery && { recovery: opts.recovery }) },
+      (candidate) => authenticatesExtensionCredential(candidate, opts),
     );
     if (!found) throw error;
     return work(found);

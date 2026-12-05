@@ -29,6 +29,7 @@ let txHost: ReturnType<typeof databaseHandles>["txHost"];
 let revocations: ExtensionRevocations;
 const fenceRevocation = vi.fn(async (_plugin: string) => {});
 const publish = vi.fn(async (_topic: string, _payload: unknown) => {});
+const desire = vi.fn(async (_name: string, _desired: "active" | "disabled") => {});
 let hint: ((payload: unknown) => void) | undefined;
 
 const revision = (plugin: string): RevisionIdentity => ({
@@ -94,6 +95,7 @@ beforeAll(async () => {
       },
     },
     log,
+    { desire },
   );
   await revocations.start();
   await sql`INSERT INTO capybara.accounts (id, display_name) VALUES ('admin', 'Admin')`.execute(
@@ -179,6 +181,8 @@ it("records what revoking server full access leads to", async () => {
   await expect(revocations.revoke(rev, { accountId: null })).rejects.toMatchObject({
     code: "terminal",
   });
+  // shadow mode (until plan task 1.5a): no revocation disables the extension's database login
+  expect(desire).not.toHaveBeenCalled();
 });
 
 it("leaves no state, audit, epoch bump, fence or hint when the transaction rolls back", async () => {

@@ -100,3 +100,16 @@ export async function checkDatabaseMode(
     await pool.destroy();
   }
 }
+
+/**
+ * Why this process cannot serve with its roles, or undefined: in split mode the worker role runs
+ * the extension login reconcile, so it needs `db.provisionerUrl`. `api` and `gateway` never use it
+ * (they only read the login rows for the start gate). Init's requirement is checked by init.
+ */
+export function provisionerUrlProblem(
+  config: Pick<KernelConfig, "roles"> & { db: Pick<KernelConfig["db"], "mode" | "provisionerUrl"> },
+): string | undefined {
+  if (config.db.mode !== "split" || !config.roles.includes("worker")) return undefined;
+  if (config.db.provisionerUrl !== undefined) return undefined;
+  return "db.provisionerUrl is required for the worker role in split mode: the worker provisions the extension logins";
+}

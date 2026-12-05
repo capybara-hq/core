@@ -133,14 +133,20 @@ export class IsolatedDbCredential implements GateCredentialSource, ExtensionDbPo
     ]);
     // the probed secret objects: the one that authenticated keeps its derived keys
     const probed = new Map<ExtensionDbConnection, GateSecret>();
-    const recovering = recoverExtensionCredential(credentials, (candidate) => {
-      const secret = secretOf(this.login, candidate);
-      probed.set(candidate, secret);
-      return authenticates(secret, signal).catch(() => {
-        transient = true;
-        return false;
-      });
-    })
+    const recovering = recoverExtensionCredential(
+      credentials,
+      (candidate) => {
+        const secret = secretOf(this.login, candidate);
+        probed.set(candidate, secret);
+        return authenticates(secret, signal).catch((error: unknown) => {
+          transient = true;
+          throw error;
+        });
+      },
+      // an erring probe is no verdict: the next candidate is tried, and no verifier reassert is
+      // owed unless every candidate was refused
+      { continueOnError: true },
+    )
       .then(
         (found) => {
           this.nextRecovery =

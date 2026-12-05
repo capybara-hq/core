@@ -111,6 +111,11 @@ export {
 export { provisionExtensionHandoff } from "./db/extension-handoff-schema.js";
 export { extensionLoginName } from "./db/extension-login-name.js";
 export {
+  ExtensionLoginError,
+  type ExtensionLoginLimits,
+  provisionExtensionLogin,
+} from "./db/extension-login-provisioner.js";
+export {
   createProvisionedExtensionSchema,
   provisionExtensionRole,
 } from "./db/extension-role-provision.js";
@@ -188,6 +193,12 @@ export {
   integrityHex,
 } from "./extensions/bootstrap-review.js";
 export { type ExtensionCli, openExtensionCli } from "./extensions/cli.js";
+export {
+  ExtensionDbLoginReconcileModule,
+  ExtensionDbLoginReconciler,
+  type ExtensionDbReconcileOutcome,
+} from "./extensions/db-login-reconcile.js";
+export { ExtensionDbLogins } from "./extensions/db-logins.js";
 export {
   DEPLOYMENT_SECRETS_ORG,
   type DeploymentConfigField,
