@@ -10,6 +10,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
+import { approvedPermissionSetsQuery } from "../extensions/approved-permissions.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { STALE_RECONCILE_PERIODS } from "../extensions/lifecycle-topics.js";
 import {
@@ -222,7 +223,7 @@ export class ClientAccess {
       .selectFrom("extension_installs as i")
       .innerJoin("extension_client_builds as b", "b.plugin", "i.name")
       .innerJoin("extension_packages as p", "p.sha256", "b.package_sha256")
-      .innerJoin("extension_permission_snapshots as s", "s.plugin", "i.name")
+      .innerJoin(approvedPermissionSetsQuery(db).as("s"), "s.plugin", "i.name")
       .where("i.desired_state", "=", "enabled")
       .where(sql<boolean>`s.permissions -> 'permissions' -> 'client' = 'true'::jsonb`)
       .where(componentApproval)

@@ -5,6 +5,7 @@ import { type CatalogItemView, CatalogService } from "../catalog/catalog.service
 import { CatalogRequestsService, type CatalogRequestView } from "../catalog/requests.service.js";
 import type { ScopeSyncOp } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
+import { approvedPluginsQuery } from "../extensions/approved-permissions.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import type { HintPublisher } from "../invalidation/audiences.js";
 import { PLATFORM_ADMINS_TOPIC } from "../invalidation/hints.js";
@@ -388,7 +389,7 @@ export class PlatformInboxService {
 /**
  * The rows of {@link ExtensionDisabledView}: a live, usable, not builtin, not disabled item whose
  * scope is not `optional`, joined to its extension's install record (same name) that is disabled
- * and approved (a permission snapshot exists; an unapproved one is a permission confirmation).
+ * and approved (an approved permission record exists; an unapproved one is a permission confirmation).
  */
 function disabledExtensionRows(kdb: KernelDb) {
   return kdb.db
@@ -399,14 +400,7 @@ function disabledExtensionRows(kdb: KernelDb) {
     .where("i.disabled", "=", false)
     .where("i.scope", "<>", "optional")
     .where("e.desired_state", "=", "disabled")
-    .where((eb) =>
-      eb.exists(
-        eb
-          .selectFrom("extension_permission_snapshots as s")
-          .select("s.plugin")
-          .whereRef("s.plugin", "=", "e.name"),
-      ),
-    );
+    .where("e.name", "in", approvedPluginsQuery(kdb.db));
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

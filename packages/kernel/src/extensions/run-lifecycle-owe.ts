@@ -2,7 +2,7 @@ import type { RunLifecycleDeclineReason, RunLifecyclePayload } from "@capybara-h
 import { sql } from "kysely";
 import type { ConversationSubject, KernelSchemaDb } from "../db/kernel-schema.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
-import { deployedSnapshot } from "./deployed-snapshots.js";
+import { deployedPluginDeclaresHook } from "./approved-permissions.js";
 import { isExtensionEnabled } from "./enabled.js";
 
 /** Queue of lifecycle hook deliveries (no `:` in the name); also carries `run.lifecycle`. */
@@ -28,15 +28,8 @@ export async function subscribesToRunLifecycle(
   orgId: string,
   plugin: string,
 ): Promise<boolean> {
-  const declared = await db
-    .selectFrom("extension_permission_snapshots as s")
-    .select("s.plugin")
-    .where("s.plugin", "=", plugin)
-    .where(sql<boolean>`s.permissions -> 'permissions' -> 'hooks' ? 'run.lifecycle'`)
-    .where(deployedSnapshot)
-    .limit(1)
-    .executeTakeFirst();
-  return declared !== undefined && (await isExtensionEnabled(db, orgId, plugin));
+  const declared = await deployedPluginDeclaresHook(db, plugin, "run.lifecycle");
+  return declared && (await isExtensionEnabled(db, orgId, plugin));
 }
 
 /** The deterministic job id of a delivery (no `:`; kernel ids carry none). */

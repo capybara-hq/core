@@ -13,7 +13,7 @@ import { QueueModule } from "../infra/queue/queue.module.js";
 import { runJob } from "../infra/queue/run-job.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import { deployedSnapshot } from "./deployed-snapshots.js";
+import { deployedPluginsDeclaringHook } from "./approved-permissions.js";
 import { isExtensionEnabled } from "./enabled.js";
 import { ExtensionsModule } from "./extensions.module.js";
 import { deepFreeze, errMsg, HookNeedsConfigError, type LifecycleHook } from "./hooks.js";
@@ -77,15 +77,7 @@ export async function queryLifecycleSubscribers(
   db: KernelSchemaDb,
   mount: LifecycleHook,
 ): Promise<string[]> {
-  const rows = await db
-    .selectFrom("extension_permission_snapshots as s")
-    .select("s.plugin")
-    .distinct()
-    .where(sql<boolean>`s.permissions -> 'permissions' -> 'hooks' ? ${mount}`)
-    .where(deployedSnapshot)
-    .orderBy("s.plugin")
-    .execute();
-  return rows.map((r) => r.plugin);
+  return deployedPluginsDeclaringHook(db, mount);
 }
 
 /**
