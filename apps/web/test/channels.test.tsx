@@ -1154,6 +1154,33 @@ describe("channels on a touch device", () => {
     expect(screen.getByText(d.inboundTitle)).toBeTruthy();
   });
 
+  it("/channels/new: on touch an admin gets the Manage this on a computer notice, no form", async () => {
+    stubPointer(true);
+    await renderRouteWithCache("/channels/new", routes);
+    expect(screen.getAllByText(en.desktopOnly.title).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: en.desktopOnly.copy })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: en.channels.form.submit })).toBeNull();
+    expect(
+      screen.queryByRole("radio", { name: new RegExp(`^${en.channels.policy.anonymous}`) }),
+    ).toBeNull();
+  });
+
+  it("/channels/new: an admin has the form with a fine pointer", async () => {
+    stubPointer(false);
+    await renderRouteWithCache("/channels/new", routes);
+    expect(screen.queryByText(en.desktopOnly.title)).toBeNull();
+    expect(screen.getByRole("button", { name: en.channels.form.submit })).toBeTruthy();
+  });
+
+  it("/channels/new: a member connects their own agent on touch", async () => {
+    stubPointer(true);
+    await renderRouteWithCache("/channels/new", routes, { me: MEMBER });
+    expect(screen.queryByText(en.desktopOnly.title)).toBeNull();
+    expect(screen.getByRole("button", { name: en.channels.form.submit })).toBeTruthy();
+    const agent = screen.getByRole("combobox", { name: new RegExp(en.channels.form.agentLabel) });
+    expect(await optionValues(agent)).toEqual(expect.arrayContaining(["ag2"]));
+  });
+
   it("/channels/<id>: a member's own connection keeps its actions on touch", async () => {
     stubPointer(true);
     await renderRouteWithCache("/channels/ch2", routes, { me: MEMBER });

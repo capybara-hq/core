@@ -13,6 +13,7 @@ import { ME } from "./support/render";
 import { pickOption } from "./support/select";
 import { expectNoFirstPaintFetch, sessionRoutes } from "./support/server";
 import { NOT_READY } from "./support/shell";
+import { stubPointer } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -815,6 +816,37 @@ describe("the agent page lists its channels (spec 3.3.1)", () => {
     expect(state.contains(buttons[0] as HTMLElement)).toBe(true);
     await userEvent.setup().click(buttons[0] as HTMLElement);
     expect(router.push).toHaveBeenCalledWith("/channels/new?agentId=ag1&returnTo=%2Fagents%2Fag1");
+  });
+
+  it("on touch an admin has no Connect channel (design §6.72); the member owner keeps it", async () => {
+    stubPointer(true);
+    stubApi(channelRoutes());
+    await renderEditAgent({ section: "channels" });
+    let section = await screen.findByRole("region", { name: en.agents.channels.title });
+    await within(section).findByText("Team Slack");
+    expect(within(section).queryByRole("button", { name: en.agents.channels.connect })).toBeNull();
+    cleanup();
+    stubApi(channelRoutes());
+    await renderEditAgent({ me: as("member"), section: "channels" });
+    section = await screen.findByRole("region", { name: en.agents.channels.title });
+    await within(section).findByText("Team Slack");
+    expect(within(section).getByRole("button", { name: en.agents.channels.connect })).toBeTruthy();
+  });
+
+  it("on touch an admin's empty channels state has no Connect channel; a fine pointer has it", async () => {
+    stubPointer(true);
+    stubApi({ ...channelRoutes(), [`GET ${ORG}/channels`]: ok({ channels: [] }) });
+    await renderEditAgent({ section: "channels" });
+    let section = await screen.findByRole("region", { name: en.agents.channels.title });
+    await within(section).findByText(en.agents.channels.empty);
+    expect(within(section).queryByRole("button", { name: en.agents.channels.connect })).toBeNull();
+    cleanup();
+    stubPointer(false);
+    stubApi({ ...channelRoutes(), [`GET ${ORG}/channels`]: ok({ channels: [] }) });
+    await renderEditAgent({ section: "channels" });
+    section = await screen.findByRole("region", { name: en.agents.channels.title });
+    await within(section).findByText(en.agents.channels.empty);
+    expect(within(section).getByRole("button", { name: en.agents.channels.connect })).toBeTruthy();
   });
 
   it("/agents/<id>: channels the kernel fails show the section's own error to an admin", async () => {

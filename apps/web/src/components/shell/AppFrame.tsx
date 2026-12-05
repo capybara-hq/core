@@ -67,6 +67,7 @@ import { usePluginPendingCount } from "../PluginsHead";
 import { ACCOUNT_HOME } from "../settings-nav";
 import { useResolvedTheme } from "../theme-root";
 import { noOrgConversations, useConversationGroups, useDrawerRecent } from "./conversations";
+import { useDesktopOnlyNotice } from "./desktop-only-notice";
 import { pathLevel } from "./levels";
 import {
   activeAdminOf,
@@ -170,18 +171,6 @@ function useCapState(): string {
 function GatedChildren({ children }: { children: ReactNode }) {
   const touch = useTouch();
   return <IsRestoringProvider value={touch !== false}>{children}</IsRestoringProvider>;
-}
-
-/**
- * The page's full URL for the desktop-only notice: the path in the server render and the first
- * hydration (the server does not know the origin), `location.href` afterwards.
- */
-function usePageUrl(pathname: string): string {
-  return useSyncExternalStore(
-    noSubscribe,
-    () => window.location.href,
-    () => pathname,
-  );
 }
 
 /**
@@ -464,28 +453,9 @@ function ShellFrame({
       ? commands.map((g) => ({ ...g, items: g.items.filter((i) => i.desktopOnly !== true) }))
       : commands;
   // A management page is desktop-only on touch (plan Task 29): the shell shows the notice there.
-  const pageUrl = usePageUrl(pathname);
+  const notice = useDesktopOnlyNotice(pathname);
   const desktopOnly: DesktopOnlyNoticeProps | undefined =
-    matchRoute(pathname)?.entry.desktopOnly === true
-      ? {
-          title: t("desktopOnly.title"),
-          description: t("desktopOnly.body"),
-          url: pageUrl,
-          copyLabel: t("desktopOnly.copy"),
-          backLabel: t("desktopOnly.back"),
-          backHref: HOME_PATH,
-          onCopy: () => {
-            void (async () => {
-              try {
-                await navigator.clipboard.writeText(pageUrl);
-                toast.success(t("desktopOnly.copied"));
-              } catch (e) {
-                toast.error(errorMessage(e));
-              }
-            })();
-          },
-        }
-      : undefined;
+    matchRoute(pathname)?.entry.desktopOnly === true ? notice : undefined;
 
   const [switching, setSwitching] = useState(false);
   const [refreshing, startRefresh] = useTransition();

@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  DesktopOnly,
+  DesktopOnlyNotice,
   EmptyState,
   Field,
   FormPage,
@@ -13,7 +15,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { AgentSelect, PolicyRadio } from "../../../../components/ChannelFields";
 import { ConfigForm } from "../../../../components/config-form/ConfigForm";
 import { channelConfig, channelSchemaForMode } from "../../../../components/config-form/channel";
@@ -21,6 +23,7 @@ import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { FormError } from "../../../../components/form-error";
 import { NoAccess } from "../../../../components/NoAccess";
 import { SetupGuideSection } from "../../../../components/SetupGuideSection";
+import { useDesktopOnlyNotice } from "../../../../components/shell/desktop-only-notice";
 import { navLevelOf } from "../../../../components/shell/nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useRouter } from "../../../../i18n/navigation";
@@ -64,7 +67,7 @@ export default function NewChannelView({ preset }: { preset: ChannelPreset }) {
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
   const manage = navLevelOf(ws.me) === "admin";
-  return (
+  const form = (
     <NewChannel
       orgId={ws.orgId}
       preset={preset}
@@ -73,6 +76,15 @@ export default function NewChannelView({ preset }: { preset: ChannelPreset }) {
       member={manage ? null : { accountId: ws.me.account.id }}
     />
   );
+  // An admin's form sets the org's policy and inbound mode (its setup guide picks the mode):
+  // configuration, so a touch device gets the "Manage this on a computer" notice in its place
+  // (design §6.72, workspace nav decision 2026-12-05). A member's form stays on touch.
+  return manage ? <AdminForm>{form}</AdminForm> : form;
+}
+
+function AdminForm({ children }: { children: ReactNode }) {
+  const notice = useDesktopOnlyNotice("/channels/new");
+  return <DesktopOnly fallback={<DesktopOnlyNotice {...notice} />}>{children}</DesktopOnly>;
 }
 
 type ChannelPreset = {
