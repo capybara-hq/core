@@ -132,7 +132,6 @@ describe("a deployment from before bootstrap (built-in extensions, no install re
         // Only the bootstrap plugins, as in a deployment from the image
         extensions: [],
         extensionHost: { dir: extensionsDir },
-        extensionPermissions: { autoApprove: false },
         // The secrets come from the startup config (env in a real deployment); the rest is the
         // deployment config stored in PG before the upgrade
         extensionConfig: {
