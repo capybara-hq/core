@@ -21,9 +21,10 @@ import {
   platformUrlGaps,
   privateEndpointGaps,
   s3Target,
+  undeclaredAliasGaps,
   urlFields,
 } from "../../src/net/private-endpoint-preflight.js";
-import type { PrivateEndpoint } from "../../src/net/private-endpoints.js";
+import { type PrivateEndpoint, privateEndpointReview } from "../../src/net/private-endpoints.js";
 import { proxyAgent } from "../../src/net/proxy.js";
 import type { LookupFn } from "../../src/net/public-address.js";
 import { selfSigned } from "../net/self-signed.js";
@@ -800,5 +801,76 @@ describe("the generic platform URL check (warnings only)", () => {
         lookup,
       }),
     ).toEqual([]);
+  });
+});
+
+describe("declared private endpoint aliases", () => {
+  const endpoints = {
+    "object-store": { origin: "http://seaweedfs-s3:8333", plugins: ["object-store-s3"] },
+    "llm-gateway": { origin: "https://llm.internal", plugins: ["openai"] },
+    minio: { origin: "http://minio.internal:9000", plugins: ["object-store-s3", "other"] },
+  };
+
+  it("shows each declared alias's origin for the plugin, and the aliases it does not declare", () => {
+    const keys = [
+      "permissions.kv",
+      "permissions.net.privateendpoints:object-store",
+      "permissions.net.privateendpoints:llm-gateway",
+      "permissions.net.privateendpoints:e2b",
+    ];
+    expect(privateEndpointReview("object-store-s3", keys, endpoints)).toEqual({
+      declared: [
+        { alias: "e2b", origin: null },
+        { alias: "llm-gateway", origin: null },
+        { alias: "object-store", origin: "http://seaweedfs-s3:8333" },
+      ],
+      // listed by the operator under another name: admitted in shadow mode only
+      undeclared: [{ alias: "minio", origin: "http://minio.internal:9000" }],
+    });
+    expect(privateEndpointReview("openai", ["permissions.kv"], endpoints)).toEqual({
+      declared: [],
+      undeclared: [{ alias: "llm-gateway", origin: "https://llm.internal" }],
+    });
+  });
+
+  it("matches the alias the compose default derives (OBJECT_STORE -> object-store)", () => {
+    const overrides = envOverrides({
+      CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN: "http://seaweedfs-s3:8333",
+      CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__PLUGINS: '["object-store-s3"]',
+    }) as { net: { privateEndpoints: Record<string, PrivateEndpoint> } };
+    expect(
+      privateEndpointReview(
+        "object-store-s3",
+        ["permissions.net.privateendpoints:object-store"],
+        overrides.net.privateEndpoints,
+      ),
+    ).toEqual({
+      declared: [{ alias: "object-store", origin: "http://seaweedfs-s3:8333" }],
+      undeclared: [],
+    });
+  });
+
+  it("reports an alias listing an installed plugin that does not declare it, never blocking", () => {
+    const config = { net: { privateEndpoints: endpoints } } as never;
+    const gaps = undeclaredAliasGaps({
+      config,
+      extensions: [
+        { name: "object-store-s3", version: "0.2.0", privateEndpoints: ["object-store"] },
+        { name: "other", version: "1.0.0" },
+        { name: "openai", version: "1.0.0", privateEndpoints: ["llm-gateway"] },
+      ],
+    });
+    expect(
+      gaps.map(({ plugin, alias, kind, blocking }) => ({ plugin, alias, kind, blocking })),
+    ).toEqual([
+      { plugin: "object-store-s3", alias: "minio", kind: "undeclared", blocking: false },
+      { plugin: "other", alias: "minio", kind: "undeclared", blocking: false },
+    ]);
+    // a plugin declaring another alias gets the lines that move the origin to it
+    expect(gaps[0]?.env).toBe(
+      "CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN=http://minio.internal:9000\nCAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__PLUGINS='[\"object-store-s3\"]'",
+    );
+    expect(gaps[0]?.message).toMatch(/Shadow mode admits it; the enforcing release refuses it/);
+    expect(gaps[1]?.env).toBe("");
   });
 });

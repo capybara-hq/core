@@ -431,6 +431,15 @@ describe("declaredPermissions (the org-upload confirm)", () => {
     ]);
   });
 
+  it("private endpoint aliases are a sensitive group of their own", () => {
+    const purpose = { zh: "访问内部存储", en: "Reach the store" };
+    expect(
+      declaredPermissions(
+        manifest({ net: { privateEndpoints: [{ alias: "object-store", purpose }] } }),
+      ),
+    ).toEqual([{ category: "privateEndpoints", items: ["object-store"], sensitive: true }]);
+  });
+
   it("personal inbox items are a group of their own, not sensitive", () => {
     expect(declaredPermissions(manifest({ inbox: true }))).toEqual([
       { category: "inbox", items: ["personal inbox items"], sensitive: false },

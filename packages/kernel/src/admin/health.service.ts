@@ -136,7 +136,7 @@ export interface AdminHealth {
   privateEndpointGaps:
     | {
         plugin: string;
-        kind: "missing" | "narrow" | "address" | "unresolved";
+        kind: "missing" | "narrow" | "address" | "unresolved" | "undeclared";
         origin: string;
         alias: string;
         ctxNet: boolean | null;

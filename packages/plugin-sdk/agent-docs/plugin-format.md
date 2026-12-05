@@ -65,6 +65,14 @@ Rules that the schema cannot show:
   Missing purposes are warnings during rollout.
 - `permissions.fullAccess.rawEgress` uses the same `{ purpose: { zh, en } }` form.
   Legacy kernels on the current approval path refuse a package that declares full access.
+- `permissions.net.privateEndpoints: [{ alias, purpose: { zh, en } }]` names the
+  `net.privateEndpoints` aliases (at most 10, `PRIVATE_ENDPOINT_ALIAS_RE`: lower-case words joined
+  by single hyphens) a super admin may grant for the extension's requests made outside an
+  organization. The alias name is fixed by the manifest; the operator configures exactly that
+  alias. One sensitive key `permissions.net.privateendpoints:<alias>` per alias. A kernel whose SDK
+  predates the field refuses the manifest (unknown permissions key `net`): set
+  `extension.manifest.sdk` to a range that starts at the SDK release adding it, so such a kernel
+  reports an unmet SDK range instead.
 - `agents`: at most 64 templates (see `agent-templates`).
 - `themes`: at most 10 `<id>.json` files; the id is the file's base name. A theme file is checked
   by `parseThemeFile` (schema `https://capybarahq.com/schemas/theme.v1.schema.json`).

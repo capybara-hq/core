@@ -13,6 +13,7 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { readDeploymentPrivateEndpointGaps } from "../net/private-endpoint-preflight.js";
+import { privateEndpointReview } from "../net/private-endpoints.js";
 import { ExtensionAdmin, type LegacyApprovalSubject } from "./admin-view.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { IsolationStatusReader } from "./isolated/status.js";
@@ -23,7 +24,7 @@ import {
   readExtensionPackage,
   reviewPackageClient,
 } from "./package.js";
-import type { PermissionSet } from "./permission-set.js";
+import { type PermissionSet, permissionKeys } from "./permission-set.js";
 import { migrationWarnings, type PackageWarning } from "./permission-view.js";
 import type {
   IsolationStatus,
@@ -253,6 +254,11 @@ export class ExtensionPermissions {
         installed.pkg,
         installed.set,
         await this.isolation.hostIsolation(),
+      ),
+      privateEndpoints: privateEndpointReview(
+        name,
+        permissionKeys(installed.set),
+        this.config.get().net.privateEndpoints ?? {},
       ),
     };
   }

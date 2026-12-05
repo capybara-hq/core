@@ -91,9 +91,11 @@ export const PRIVATE_ENDPOINTS_DOC = "docs/deploy/upgrade.md#private-endpoints-f
  * Why `ctx.net` would refuse the pin's requests: no alias for a private origin (`missing`), an
  * alias whose path prefix or methods do not admit them (`narrow`), an alias whose origin resolves
  * to an address it may not reach (`address`: loopback without `allowLoopback`, link-local,
- * metadata, the Engine's port), or the host does not resolve where the check runs (`unresolved`).
+ * metadata, the Engine's port), the host does not resolve where the check runs (`unresolved`), or
+ * an alias lists a plugin that does not declare it in `permissions.net.privateEndpoints`
+ * (`undeclared`: admitted in shadow mode only; the enforcing cutover, plan task 1.5a, refuses it).
  */
-export type PrivateEndpointGapKind = "missing" | "narrow" | "address" | "unresolved";
+export type PrivateEndpointGapKind = "missing" | "narrow" | "address" | "unresolved" | "undeclared";
 
 /** A brokered pin whose platform endpoint `ctx.net` would not admit (or cannot be checked). */
 export type PrivateEndpointGap = {
@@ -437,7 +439,47 @@ export type ScannedExtension = {
   schema: unknown;
   /** Its deployment config stored in PG (non-secret fields), if any. */
   stored: Readonly<Record<string, unknown>> | undefined;
+  /** The aliases its manifest declares (`permissions.net.privateEndpoints`), sorted; none when absent. */
+  privateEndpoints?: string[];
 };
+
+/**
+ * The aliases of `net.privateEndpoints` that list an extension which does not declare them in its
+ * manifest (`permissions.net.privateEndpoints`). Shadow mode admits them; the enforcing cutover
+ * (plan task 1.5a) admits an alias only for a plugin whose revision grant holds its key, so these
+ * requests would be refused there. Never blocking now. When the plugin declares other aliases, the
+ * env lines move the origin to the first of them.
+ */
+export function undeclaredAliasGaps(o: {
+  config: Pick<KernelConfig, "net">;
+  extensions: readonly Pick<ScannedExtension, "name" | "version" | "privateEndpoints">[];
+}): PrivateEndpointGap[] {
+  const gaps: PrivateEndpointGap[] = [];
+  const endpoints = Object.entries(o.config.net.privateEndpoints ?? {}).sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  for (const ext of o.extensions) {
+    for (const [alias, e] of endpoints) {
+      const aliases = ext.privateEndpoints ?? [];
+      if (!e.plugins.includes(ext.name) || aliases.includes(alias)) continue;
+      const declared = aliases[0];
+      gaps.push({
+        plugin: ext.name,
+        version: ext.version,
+        kind: "undeclared",
+        origin: e.origin,
+        alias,
+        ctxNet: null,
+        blocking: false,
+        message:
+          `The net.privateEndpoints alias ${alias} (${e.origin}) lists ${ext.name}, but ${ext.name} ${ext.version} does not declare it (permissions.net.privateEndpoints${declared === undefined ? "" : `: ${aliases.join(", ")}`}). ` +
+          `Shadow mode admits it; the enforcing release refuses it. ${declared === undefined ? `Remove ${ext.name} from the alias, or upgrade ${ext.name} to a version that declares it.` : `Rename the alias to ${declared}.`} See ${PRIVATE_ENDPOINTS_DOC}.`,
+        env: declared === undefined ? "" : aliasEnvLines(declared, e.origin, ext.name),
+      });
+    }
+  }
+  return gaps;
+}
 
 /**
  * The generic platform URL check (warnings only, never a refusal): every URL field of an enabled
@@ -522,7 +564,25 @@ export async function enabledExtensionsForScan(db: KernelSchemaDb): Promise<Scan
     schema: (r.section as { configSchemas?: { deployment?: unknown } } | null)?.configSchemas
       ?.deployment,
     stored: (r.stored as Record<string, unknown> | null) ?? undefined,
+    privateEndpoints: declaredAliasesOf(r.section),
   }));
+}
+
+/**
+ * The aliases a stored extension section's static manifest declares
+ * (`manifest.permissions.net.privateEndpoints`), sorted.
+ */
+function declaredAliasesOf(section: unknown): string[] {
+  const list = (
+    section as {
+      manifest?: { permissions?: { net?: { privateEndpoints?: { alias?: unknown }[] } } };
+    } | null
+  )?.manifest?.permissions?.net?.privateEndpoints;
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((e) => e?.alias)
+    .filter((a): a is string => typeof a === "string")
+    .sort();
 }
 
 /** The bootstrap step refused: a brokered pin's private endpoint has no alias (see the header). */
@@ -574,7 +634,10 @@ export async function readDeploymentPrivateEndpointGaps(
       pins: installed,
       storedConfig: (plugin) => storedDeploymentConfig(db, plugin),
     }),
-    enabledExtensionsForScan(db).then((extensions) => platformUrlGaps({ config, extensions })),
+    enabledExtensionsForScan(db).then(async (extensions) => [
+      ...(await platformUrlGaps({ config, extensions })),
+      ...undeclaredAliasGaps({ config, extensions }),
+    ]),
   ]);
   return [...pinned, ...generic];
 }

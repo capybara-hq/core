@@ -1292,6 +1292,36 @@ describe("/admin 概览（OverviewPage）", () => {
     expect(screen.getAllByText(/CAPYBARA_NET__PRIVATE_ENDPOINTS__/)).toHaveLength(2);
   });
 
+  it("shows an alias that lists a plugin which does not declare it, admitted in shadow mode only", async () => {
+    stubApi(
+      overviewRoutes({
+        "GET /api/v1/admin/overview/health": () =>
+          json(200, {
+            ...HEALTH,
+            privateEndpointGaps: [
+              {
+                plugin: "object-store-s3",
+                kind: "undeclared",
+                origin: "http://minio.internal:9000",
+                alias: "minio",
+                ctxNet: null,
+                blocking: false,
+                message: "...",
+                env: "CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN=http://minio.internal:9000",
+              },
+            ],
+          }),
+      }),
+    );
+    await renderRouteWithCache("/admin", lastStubRoutes());
+    const line = await screen.findByText(
+      /The net\.privateEndpoints alias minio \(http:\/\/minio\.internal:9000\) lists object-store-s3, but object-store-s3 does not declare it.*shadow mode only/,
+    );
+    // about the manifest, not the transport: no phase sentence
+    expect(line.textContent).not.toMatch(/guarded client/);
+    expect(screen.getByText(/CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN/)).toBeTruthy();
+  });
+
   /** The 用量 section once loaded. */
   const usageBox = async (title: string) =>
     vi.waitFor(

@@ -148,6 +148,23 @@ describe("parsePluginManifest", () => {
     expect(errorsOf(withConfig({ deployment: [], org: [{ path: "x" }] })).join()).toMatch(/org/);
   });
 
+  it("reads private endpoint declarations in the static manifest and refuses malformed ones", () => {
+    const purpose = { zh: "访问内部对象存储", en: "Reach the internal object store" };
+    const withNet = (net: unknown) =>
+      withExtension({}, { permissions: { net } as StaticExtensionManifest["permissions"] });
+    expect(errorsOf(withNet({ privateEndpoints: [{ alias: "object-store", purpose }] }))).toEqual(
+      [],
+    );
+    expect(
+      errorsOf(withNet({ privateEndpoints: [{ alias: "Object_Store", purpose }] })),
+    ).not.toEqual([]);
+    expect(errorsOf(withNet({ privateEndpoints: [{ alias: "s3" }] }))).not.toEqual([]);
+    expect(errorsOf(withNet({ privateEndpoints: [] }))).not.toEqual([]);
+    expect(errorsOf(withNet({ other: true }))).not.toEqual([]);
+    expect(errorsOf(withNet({}))).not.toEqual([]);
+    expect(errorsOf(withNet({ privateEndpoints: [{ alias: "a--b", purpose }] }))).not.toEqual([]);
+  });
+
   it("accepts $schema", () => {
     expect(
       errorsOf(skillsOnly({ $schema: "https://capybarahq.com/schemas/plugin.v1.schema.json" })),

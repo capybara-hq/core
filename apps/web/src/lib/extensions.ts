@@ -27,6 +27,7 @@ export type SensitiveReason =
   | "device_site_access"
   | "device_host_service"
   | "raw_egress"
+  | "private_endpoint"
   | "context"
   | "migration_warnings";
 

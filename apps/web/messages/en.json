@@ -3579,6 +3579,7 @@
       "agents": "Agents a member may use",
       "conversations": "Conversations of its own subjects",
       "people": "Members' names and avatars",
+      "privateEndpoints": "Private endpoints",
       "fullAccess": "Full access"
     },
     "configFirstHint": "This extension won't work in the organization until you fill in the organization's own copy of its configuration below",
@@ -3618,7 +3619,8 @@
         "device_loopback_ports": "its device services may be granted local ports of the person's own device",
         "device_host_service": "its device services may run on the person's own machine outside the sandbox",
         "device_site_access": "its device services may ask to run scripts or read or change site data, subject to the conversation's permission profile",
-        "raw_egress": "opens network connections itself, outside the platform's network rules (full access on the server)"
+        "raw_egress": "opens network connections itself, outside the platform's network rules (full access on the server)",
+        "private_endpoint": "reaches a private address an operator's alias grants it, outside organizations"
       },
       "warnings": "Migration warnings",
       "warningsHint": "Extension migrations should only expand: old and new versions run side by side on different replicas, so destructive migrations can break the old version or lose data.",
@@ -4667,7 +4669,8 @@
             "missing": "{plugin}'s endpoint {origin} is a private address and no net.privateEndpoints alias grants it to {plugin}. Add the alias {alias} with the lines below.",
             "narrow": "The net.privateEndpoints alias {alias} has {origin} but does not allow every method or path {plugin} uses there. Widen it with the lines below.",
             "address": "{plugin}'s endpoint {origin} resolves to an address the alias {alias} may not reach. Set the line below if there is one; otherwise point {plugin} at another address.",
-            "unresolved": "{plugin}'s endpoint {origin} does not resolve on the kernel, so it cannot tell whether {plugin} needs an alias. If the address is private, add the alias {alias} with the lines below."
+            "unresolved": "{plugin}'s endpoint {origin} does not resolve on the kernel, so it cannot tell whether {plugin} needs an alias. If the address is private, add the alias {alias} with the lines below.",
+            "undeclared": "The net.privateEndpoints alias {alias} ({origin}) lists {plugin}, but {plugin} does not declare it in its manifest. It is admitted in shadow mode only: the enforcing release refuses it. Rename the alias to one {plugin} declares (the lines below), or remove {plugin} from it."
           },
           "now": "The installed {plugin} version reaches it through the kernel's guarded client.",
           "upcoming": "The next {plugin} version reaches it through the kernel's guarded client: fix this before upgrading.",

@@ -144,6 +144,12 @@ export interface PermissionSet {
      * forces the server realm into full access for it. Absent when not declared.
      */
     fullAccess?: { rawEgress: { purpose: PermissionPurpose } };
+    /**
+     * The `net.privateEndpoints` aliases the extension may be granted
+     * (`permissions.net.privateEndpoints`), sorted by alias, with their declared purposes. One
+     * sensitive, blocking key per alias. Absent when not declared.
+     */
+    net?: { privateEndpoints: { alias: string; purpose: PermissionPurpose }[] };
   };
   /**
    * 安装记录包迁移警告的摘要（`warningsDigest`，Ruling P4）；没有警告或不是安装记录时省略。
@@ -319,6 +325,16 @@ export function buildPermissionSet(input: {
       // only when declared: raw egress (its purpose kept for the review); one blocking key
       ...(p.fullAccess?.rawEgress
         ? { fullAccess: { rawEgress: { purpose: p.fullAccess.rawEgress.purpose } } }
+        : {}),
+      // only when declared: the private endpoint aliases (purposes kept for the review)
+      ...(p.net?.privateEndpoints?.length
+        ? {
+            net: {
+              privateEndpoints: p.net.privateEndpoints
+                .map((e) => ({ alias: e.alias, purpose: { zh: e.purpose.zh, en: e.purpose.en } }))
+                .sort((a, b) => cmp(a.alias, b.alias)),
+            },
+          }
         : {}),
     },
     ...(input.warningsDigest ? { warningsDigest: input.warningsDigest } : {}),

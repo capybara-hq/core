@@ -584,6 +584,56 @@
                     }
                   },
                   "additionalProperties": false
+                },
+                "net": {
+                  "type": "object",
+                  "properties": {
+                    "privateEndpoints": {
+                      "minItems": 1,
+                      "maxItems": 10,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "alias": {
+                            "type": "string",
+                            "pattern": "^(?=.{1,63}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+                          },
+                          "purpose": {
+                            "type": "object",
+                            "properties": {
+                              "zh": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024,
+                                "pattern": "\\S"
+                              },
+                              "en": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024,
+                                "pattern": "\\S"
+                              }
+                            },
+                            "required": [
+                              "zh",
+                              "en"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "alias",
+                          "purpose"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "privateEndpoints"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "additionalProperties": {}

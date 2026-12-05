@@ -157,7 +157,7 @@ export type AdminHealthSource = "redis" | "database";
  */
 export interface AdminPrivateEndpointGap {
   plugin: string;
-  kind: "missing" | "narrow" | "address" | "unresolved";
+  kind: "missing" | "narrow" | "address" | "unresolved" | "undeclared";
   origin: string;
   alias: string;
   /** null: the kernel cannot tell (a URL field of any enabled plugin). */
