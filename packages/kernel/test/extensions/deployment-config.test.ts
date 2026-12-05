@@ -757,6 +757,8 @@ describe("部署级插件配置入 PG（审查重点 5）", () => {
       limit: "override",
       baseUrl: "override",
       apiKey: "override",
+      "oauth.clientId": "override",
+      "oauth.clientSecret": "override",
     });
     expect(field(v, "host")).toMatchObject({ level: "platform" });
 

@@ -20,6 +20,7 @@ describe("org field levels (spec A §5.1, §5.4a)", () => {
       limit: "override",
       baseUrl: "override",
       apiKey: "override",
+      oauth: "override",
     });
   });
 
