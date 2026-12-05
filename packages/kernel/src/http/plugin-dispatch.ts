@@ -47,12 +47,16 @@ export interface PluginRouteTable {
   revision(): number;
   unavailable(plugin: string): boolean | Promise<boolean>;
   /**
-   * Notified when an extension's routes change (its instance revoked / replaced, or a registration
-   * withdrawn): the dispatcher then aborts the in-progress requests of that extension whose route
-   * record is no longer served (`refresh`). Returns the unsubscribe function.
+   * Notified when an extension's routes change: its instance activated, replaced or removed
+   * (`instance`, also when `change` is absent), or its current instance withdrew registrations
+   * whose permission was revoked (`registrations`). The dispatcher then refreshes that
+   * extension's in-progress requests (`refresh`). Returns the unsubscribe function.
    */
-  onChange?(listener: (plugin: string) => void): () => void;
+  onChange?(listener: (plugin: string, change?: RouteChange) => void): () => void;
 }
+
+/** What changed for an extension's routes (see {@link PluginRouteTable.onChange}). */
+export type RouteChange = "instance" | "registrations";
 
 /** 固定的路由列表（测试与只挂一次的调用方）：版本不变、没有不可用的插件。 */
 export function staticRouteTable(routes: Route[]): PluginRouteTable {
@@ -112,13 +116,18 @@ export function createPluginRouter(routes: Route[]): PluginRouter {
  * - the handler gets `(webReq, caller)`; the Web request carries no kernel credential (`cap_at` /
  *   `cap_rt` cookies and an `Authorization` header with a `cap_pat_` / `cap_svc_` token are
  *   removed; an embed token stays);
- * - when an extension's routes change (the route source's `onChange`), `refresh(plugin)` aborts
- *   the `req.signal` of each in-progress request whose route record the table no longer serves:
- *   all of them when the instance is revoked or replaced (its records are gone), only those of a
- *   withdrawn route when one registration's permission is revoked (plan task 1.5c); a response
- *   already streaming is closed too (its body stream destroyed, the response ended), whether or
- *   not the handler honours the signal, and a handler returning afterwards gets its response
- *   replaced by 503 `extension.unavailable`. The extension's other requests keep running;
+ * - a request whose route record stopped being served while its body was read (the extension
+ *   was replaced or removed, or the route withdrawn) answers 503 `extension.unavailable` and
+ *   never reaches the handler;
+ * - when an extension's routes change (the route source's `onChange`), `refresh(plugin, change)`
+ *   handles the in-progress requests whose route record the table no longer serves:
+ *   - `instance` (revoked, replaced; its records are all gone): their `req.signal` is aborted,
+ *     and a handler that still returns has its response sent as usual;
+ *   - `registrations` (a route's permission revoked while the instance stays, plan task 1.5c):
+ *     only the withdrawn route's requests are aborted and their connection closed, whether or
+ *     not the handler honours the signal, and a handler returning afterwards gets 503
+ *     `extension.unavailable` instead of its response. The extension's other requests keep
+ *     running;
  * - a `Request` that cannot be built (e.g. a malformed Host) -> 400 `validation_failed`, not
  *   logged as an error;
  * - `req.signal` aborts only when the client disconnects before the response is written (not on
@@ -145,21 +154,30 @@ export async function registerPluginDispatch(
   getTable: () => PluginRouteTable | undefined,
   log: Logger,
   access: RouteAccessResolver,
-): Promise<{ abortAll(): void; refresh(plugin: string): void }> {
+): Promise<{ abortAll(): void; refresh(plugin: string, change: RouteChange): void }> {
   /**
-   * In-progress request -> its route record and its response body once streaming (all aborted at
-   * shutdown; those of routes no longer served when an extension's routes change).
+   * In-progress request -> its route record and response (all aborted at shutdown; those of
+   * routes no longer served when an extension's routes change).
    */
   const inFlight = new Map<AbortController, Flight>();
   let stopping = false;
   // the route table, cached per route source revision (rebuilt when an extension is revoked / replaced)
-  let cached: { table: PluginRouteTable; revision: number; router: PluginRouter } | undefined;
-  const routerOf = (table: PluginRouteTable): PluginRouter => {
+  let cached:
+    | { table: PluginRouteTable; revision: number; router: PluginRouter; served: Set<Route> }
+    | undefined;
+  const current = (table: PluginRouteTable) => {
     const revision = table.revision();
     if (!cached || cached.table !== table || cached.revision !== revision) {
-      cached = { table, revision, router: createPluginRouter(table.routes()) };
+      const routes = table.routes();
+      cached = { table, revision, router: createPluginRouter(routes), served: new Set(routes) };
     }
-    return cached.router;
+    return cached;
+  };
+  const routerOf = (table: PluginRouteTable): PluginRouter => current(table).router;
+  /** Whether the table still serves this route record (not replaced, removed or withdrawn). */
+  const servesNow = (route: Route): boolean => {
+    const table = getTable();
+    return table !== undefined && current(table).served.has(route);
   };
   /** What `onRequest` established for a request the handler stage may serve. */
   const resolved = new WeakMap<FastifyRequest, { route: Route; caller: RouteCaller }>();
@@ -203,6 +221,14 @@ export async function registerPluginDispatch(
     // onRequest answered every request it did not resolve; this is only a guard
     if (!entry) return reply.code(500).send(errorBody("internal", "Internal error"));
     const { route, caller } = entry;
+    // the route stopped being served while the body was read (onRequest matched it before)
+    if (!servesNow(route)) {
+      return reply
+        .code(503)
+        .send(
+          errorBody("extension.unavailable", `Route ${req.method} ${path} is not available now`),
+        );
+    }
     // the org scope of everything the handler runs (RLS spec §5.1): its caller's org, platform
     // for a super admin's embed, none for a public route until the extension acts for an org
     if ("orgId" in caller && caller.orgId) bindRequestScope({ kind: "org", orgId: caller.orgId });
@@ -261,9 +287,7 @@ export async function registerPluginDispatch(
       await res.body.cancel().catch(() => {});
       return reply.send();
     }
-    const body = Readable.fromWeb(res.body as NodeReadableStream<Uint8Array>);
-    flight.body = body;
-    return reply.send(body);
+    return reply.send(Readable.fromWeb(res.body as NodeReadableStream<Uint8Array>));
   };
 
   await fastify.register(async (scope) => {
@@ -286,23 +310,15 @@ export async function registerPluginDispatch(
       stopping = true;
       for (const ac of [...inFlight.keys()]) ac.abort();
     },
-    refresh(plugin) {
-      const affected = [...inFlight].filter(([, f]) => f.route.plugin === plugin);
-      if (affected.length === 0) return;
-      const table = getTable();
-      const served = new Set(table ? table.routes() : []);
-      for (const [ac, f] of affected) {
-        if (served.has(f.route)) continue;
-        f.withdrawn = true;
+    refresh(plugin, change) {
+      for (const [ac, f] of [...inFlight]) {
+        if (f.route.plugin !== plugin || servesNow(f.route)) continue;
         ac.abort();
-        // a streaming response is closed: its body stream is destroyed (cancelling the handler's
-        // stream) and the response ended, so the client sees it end even if the handler ignores
-        // the signal
-        if (f.body !== undefined) {
-          f.body.unpipe(f.res);
-          f.body.destroy();
-          if (!f.res.writableEnded) f.res.end();
-        }
+        if (change !== "registrations") continue;
+        // a withdrawn route (the instance stays): the request ends here, its connection closed
+        // even if the handler ignores the signal, and a late result is not passed on
+        f.withdrawn = true;
+        f.res.destroy();
       }
     },
   };
@@ -311,11 +327,9 @@ export async function registerPluginDispatch(
 /** An in-progress extension request as the dispatcher tracks it. */
 interface Flight {
   route: Route;
-  /** The response body being streamed, once the handler returned one. */
-  body?: Readable;
-  /** The raw response (ended with a withdrawn streaming body). */
+  /** The raw response (destroyed when its route is withdrawn). */
   res: ServerResponse;
-  /** Its route stopped being served (`refresh`): the request is aborted and its stream closed. */
+  /** Its route was withdrawn (`refresh` with `registrations`): a late result is not passed on. */
   withdrawn: boolean;
 }
 

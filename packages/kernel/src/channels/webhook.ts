@@ -299,8 +299,9 @@ export class ChannelWebhooks {
     const webhook = runtime.channel.webhook;
     if (webhook === undefined) return notFound();
 
-    // The call counts toward the plugin instance's in-flight work, so disabling or upgrading the
-    // plugin drains it before `dispose` (and aborts it past extensionHost.drainSeconds).
+    // The call counts toward the plugin instance's in-flight work under the channel's `provides:`
+    // key, so disabling or upgrading the plugin drains it before `dispose` (and aborts it past
+    // extensionHost.drainSeconds), and withdrawing the channel registration aborts it.
     let inflight: InflightEntry | undefined;
     try {
       inflight = runtime.inflight?.enter(deadline);

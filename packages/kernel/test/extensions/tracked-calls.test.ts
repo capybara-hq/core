@@ -228,6 +228,23 @@ describe("withdrawn registration keys (plan task 1.5c)", () => {
     expect(() => revoked.call(caller.signal)).toThrow(RegistrationWithdrawnError);
   });
 
+  it("keyed: a consumer's calls through the bound tracker are withdrawn with the key", async () => {
+    const t = new InflightTracker("p");
+    const channel = t.keyed(["provides:channel@1"]);
+    const preview = t.keyed(["provides:file-preview@1"]);
+    const entry = channel.enter(new AbortController().signal);
+    const p = channel.run(new AbortController().signal, never);
+    const kept = preview.run(new AbortController().signal, () => later(50, "kept"));
+    t.withdraw(["provides:channel@1"]);
+    expect(entry.signal.aborted).toBe(true);
+    expect(channel.signal.aborted).toBe(true);
+    await expect(p).rejects.toBeInstanceOf(RegistrationWithdrawnError);
+    expect(() => channel.enter(new AbortController().signal)).toThrow(RegistrationWithdrawnError);
+    expect(await kept).toBe("kept");
+    entry.leave();
+    expect(t.size).toBe(0);
+  });
+
   it("trackCalls caches one proxy per implementation and keys", () => {
     const t = new InflightTracker("p");
     const impl = { m: async () => 1 };

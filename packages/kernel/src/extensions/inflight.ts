@@ -13,7 +13,7 @@ export const PLUGIN_UNLOADED_TOOL_ERROR =
  * Model-visible text, always English.
  */
 export const PLUGIN_WITHDRAWN_TOOL_ERROR =
-  "The permission for this tool was revoked while the call was running, so the call was aborted. The tool is no longer available.";
+  "The permission behind this tool was revoked while the call was running, so the call was aborted; it may have partly completed, so verify its effect. The tool is no longer available.";
 
 /** 调用落在已撤销（或正在撤销）的插件实例上。 */
 export class ExtensionUnloadedError extends Error {
@@ -61,6 +61,17 @@ export interface InflightEntry {
 }
 
 /**
+ * An instance's in-flight tracker bound to one registration's keys ({@link InflightTracker.keyed}):
+ * calls entered through it abort when the instance aborts or the registration is withdrawn.
+ */
+export interface KeyedInflight {
+  /** Aborted when the instance aborts or one of the registration's keys is withdrawn. */
+  readonly signal: AbortSignal;
+  enter(signal: AbortSignal): InflightEntry;
+  run<T>(signal: AbortSignal, fn: (signal: AbortSignal) => Promise<T>): Promise<T>;
+}
+
+/**
  * 一个插件实例的在途调用计数（本进程内、只跟踪本进程发起的调用）。撤销时：
  * `close()` 停止接新的 → `drain(ms)` 等在途的结束（或到时限）→ `abort()` 中止余下的。
  *
@@ -76,10 +87,12 @@ export class InflightTracker {
   private idle: (() => void)[] = [];
   /** Registration key -> the controller its calls abort with (created on first use). */
   private readonly scopes = new Map<string, AbortController>();
+  /** Keys joined -> their combined signal ({@link signalFor}; bounded by the registrations). */
+  private readonly combined = new Map<string, AbortSignal>();
 
   constructor(private readonly plugin: string) {}
 
-  /** 进行中的调用数。 */
+  /** The number of calls in progress. */
   get size(): number {
     return this.n;
   }
@@ -95,7 +108,25 @@ export class InflightTracker {
    */
   signalFor(keys: readonly string[] = []): AbortSignal {
     if (keys.length === 0) return this.ac.signal;
-    return AbortSignal.any([this.ac.signal, ...keys.map((k) => this.scope(k).signal)]);
+    const id = keys.join("\n");
+    let combined = this.combined.get(id);
+    if (combined === undefined) {
+      combined = AbortSignal.any([this.ac.signal, ...keys.map((k) => this.scope(k).signal)]);
+      this.combined.set(id, combined);
+    }
+    return combined;
+  }
+
+  /**
+   * This tracker bound to a registration's keys: what a consumer of an extension point entry gets
+   * (`ExtensionPointEntry.inflight`), so every call it makes is withdrawn with the registration.
+   */
+  keyed(keys: readonly string[]): KeyedInflight {
+    return {
+      signal: this.signalFor(keys),
+      enter: (signal) => this.enter(signal, keys),
+      run: (signal, fn) => this.run(signal, fn, keys),
+    };
   }
 
   /**
@@ -316,10 +347,10 @@ function wrapMethods<T extends object>(
   });
 }
 
-/** 永不中止的信号（{@link InflightTracker.enter} 需要一个调用方信号；这里的中止由参数里的信号负责）。 */
+/** A signal that never aborts ({@link InflightTracker.enter} needs a caller signal; the abort here comes from the argument signals). */
 const NEVER = new AbortController().signal;
 
-/** 普通结果：Promise settle 时离开（与中止竞速）；AsyncIterable 迭代结束时离开；其余立即离开。 */
+/** A plain result: a Promise leaves when it settles (racing the abort), an AsyncIterable when it finishes, anything else at once. */
 function settle(abort: AbortSignal, entry: InflightEntry, r: unknown): unknown {
   if (isPromiseLike(r)) {
     return raceAbort(abort, r).finally(() => entry.leave());
@@ -344,9 +375,10 @@ function raceAbort<V>(signal: AbortSignal, p: PromiseLike<V>): Promise<V> {
 }
 
 /**
- * A stream: each `next` races the abort; the call leaves on done / return / throw / an error. An
- * abort also closes the source
- * iterator (`return()`), so the provider's stream ends even if it ignores the signal.
+ * A stream: each `next` races the abort; the call leaves on done / return / throw / an error. The
+ * consumer stops waiting at once on an abort, and the source iterator is asked to close
+ * (`return()`, best effort: an async generator suspended in a pending `next` only runs it once that
+ * settles, so a provider that ignores the signal may keep working in the background).
  */
 function wrapIterable(
   src: AsyncIterable<unknown>,

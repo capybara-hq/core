@@ -300,7 +300,7 @@ export async function createHttpApp(
       table = t;
       // an extension's routes changed (instance revoked / replaced, a registration withdrawn):
       // abort its in-progress requests whose route is no longer served (SSE included)
-      unwatch = t.onChange?.((plugin) => dispatch?.refresh(plugin));
+      unwatch = t.onChange?.((plugin, change) => dispatch?.refresh(plugin, change ?? "instance"));
     },
     async listen(port) {
       await app.listen(port, "0.0.0.0");
