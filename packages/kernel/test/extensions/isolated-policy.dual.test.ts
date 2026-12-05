@@ -5,12 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { defineExtension, staticManifestOf } from "@capybara-hq/plugin-sdk";
-import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import { grantPackageRevision, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, KERNEL_FIXTURE_TRUST, startKernelApp } from "../../src/app.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { writeSnapshot } from "../../src/extensions/approvals.js";
 import { ExtensionBlobs } from "../../src/extensions/blobs.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
@@ -54,9 +53,8 @@ it("both replicas enforce an approved policy through startup, reclassification a
       asPlatform("test deployment policy installs", async () => {
         const review = await cli.installs.ingest(null, artifact, { source: "file", ref: "policy" });
         await cli.ops.install(name, review.sha256, null);
-        await writeSnapshot(db, name, review.version, await cli.packageSet(review.sha256), {
-          source: "auto",
-        });
+        // admission reads the revision's own grant
+        await grantPackageRevision(cli.app as never, artifact, { host: "not_configured" });
       });
     await install(isolated);
     await asPlatform("test deployment policy enablement", () => cli.ops.enable(name, null));

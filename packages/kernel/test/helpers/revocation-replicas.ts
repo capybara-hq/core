@@ -16,7 +16,6 @@ import { vi } from "vitest";
 import { closeKernelApp, KERNEL_FIXTURE_TRUST, startKernelApp } from "../../src/app.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { writeSnapshot } from "../../src/extensions/approvals.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import {
@@ -191,10 +190,6 @@ export async function startRevocationReplicas(opts: { enforce: boolean; inflight
     await asPlatform("stage the revocation fixture", async () => {
       const review = await cli.installs.ingest(null, artifact, { source: "file", ref: "dual" });
       await cli.ops.install(REVOCATION_FIXTURE, review.sha256, null);
-      // the legacy snapshot governs admission until the enforcing cutover
-      await writeSnapshot(db, REVOCATION_FIXTURE, review.version, await cli.packageSet(sha256), {
-        source: "auto",
-      });
       await cli.ops.enable(REVOCATION_FIXTURE, null);
     });
     const pkg = await db

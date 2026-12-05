@@ -1,5 +1,6 @@
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import { oweDeployedExtensionSync } from "../catalog/effect-work.js";
 import { officialPublisherIdentity, type PublisherEvidence } from "../catalog/provenance.js";
 import {
   OFFICIAL_MARKETPLACE_ID,
@@ -12,10 +13,11 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { readDeploymentPrivateEndpointGaps } from "../net/private-endpoint-preflight.js";
 import { type PrivateEndpointReview, privateEndpointReview } from "../net/private-endpoints.js";
 import { refuseTokenGrantConfirmation } from "./ack-token.js";
-import { ExtensionAdmin, type LegacyApprovalSubject } from "./admin-view.js";
+import { ExtensionAdmin } from "./admin-view.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import { PluginInstallLock } from "./locks.js";
@@ -63,9 +65,8 @@ import { REVOCATION_ENFORCED, revocationView } from "./revocation-leases.js";
  * approval of it (a revision grant, full access with one acknowledgement per realm), revocation
  * of keys or a whole grant, and the deployment-wide isolation status.
  *
- * Shadow mode until plan task 1.5a: an approval records the revision grant and also writes the
- * legacy snapshot, which keeps governing admission; a revocation changes the grant (its leases
- * enforce from 1.5a, 1.3e).
+ * An approval records the revision grant, which admission reads (plan task 1.5a); nothing writes
+ * the legacy snapshot any more. A revocation changes the grant (its leases enforce it, 1.3e).
  */
 
 /** The web page where a person confirms the installed revision's permission review. */
@@ -90,7 +91,6 @@ export interface PreparedApproval {
   installed: InstalledRevision;
   prepared: RevisionReview;
   ack: FullAccessAcknowledgement;
-  legacy: LegacyApprovalSubject;
 }
 
 /** The installed revision of one install record, read for a review. */
@@ -138,17 +138,16 @@ export class ExtensionPermissions {
     @Inject(ExtensionRevocations) private readonly revocations: ExtensionRevocations,
     @Inject(IsolationStatusReader) private readonly isolation: IsolationStatusReader,
     @Inject(PluginInstallLock) private readonly installLock: PluginInstallLock,
-    /** The legacy snapshot an approval still writes until 1.5a. */
+    /** After an approval committed: the other replicas are told, this one reconciles. */
     @Inject(ExtensionAdmin)
-    private readonly admin: Pick<
-      ExtensionAdmin,
-      "legacySubject" | "writeLegacyApproval" | "notifyApproved"
-    >,
+    private readonly admin: Pick<ExtensionAdmin, "notifyApproved">,
     /** Approve and revoke re-check the super admin under the role lock. */
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
+    /** The plugin scope sync an approval of an enabled extension owes (it now loads). */
+    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
   ) {}
 
-  /** Every install record with its shadow decision, grants and shadow placements. */
+  /** Every install record with its admission decision, grants and shadow placements. */
   async inventory(): Promise<PermissionInventory> {
     const db = this.kdb.db;
     const rows = await db
@@ -253,8 +252,9 @@ export class ExtensionPermissions {
 
   /**
    * A person approves the review of the install's current revision: the revision grant (full
-   * access needs `ack`), then the legacy snapshot until 1.5a. The revision must still be the one
-   * reviewed and the review must still hash the same, else 409 `extension.permission_review_stale`.
+   * access needs `ack`). The revision must still be the one reviewed and the review must still
+   * hash the same, else 409 `extension.permission_review_stale`; a blocked review is refused
+   * (409 `extension.permission_review_blocked`).
    */
   async approve(
     actor: string,
@@ -278,15 +278,7 @@ export class ExtensionPermissions {
     if (prepared.hash !== body.reviewHash) throw stale(name);
     assertReviewConfirmable(prepared);
     checkAcknowledgement(prepared, body.fullAccessAcknowledgement);
-    const legacy = await this.admin.legacySubject(name);
-    if (!legacy) {
-      throw unavailable(
-        name,
-        "it has no legacy approval to write here (a configured extension of the same name takes precedence, or its stored package cannot be read)",
-      );
-    }
-    // one transaction: the super admin re-checked, the revision grant and, until 1.5a, the legacy
-    // snapshot that governs admission
+    // one transaction: the super admin re-checked and the revision grant
     const grant = await this.approveIn(
       actor,
       installed,
@@ -294,7 +286,6 @@ export class ExtensionPermissions {
       body.fullAccessAcknowledgement,
       opts,
       false,
-      legacy,
     );
     await this.admin.notifyApproved(name);
     return {
@@ -307,7 +298,7 @@ export class ExtensionPermissions {
   /**
    * The operator approves the review `review(name, { operator: true })` printed, from the CLI: an
    * `operator_cli` revision grant under the same checks (the revision, the review hash, one
-   * acknowledgement per full-access realm). The CLI writes the legacy snapshot itself.
+   * acknowledgement per full-access realm); a blocked review is refused.
    */
   async approveAsOperator(
     name: string,
@@ -316,8 +307,6 @@ export class ExtensionPermissions {
       reviewHash: string;
       fullAccessAcknowledgement?: FullAccessAcknowledgement | undefined;
     },
-    /** The CLI's legacy snapshot write, run in the grant's transaction (it joins it). */
-    legacy?: () => Promise<unknown>,
   ): Promise<PermissionApproveResult["grant"]> {
     const installed = await this.installed(name);
     if (
@@ -328,17 +317,9 @@ export class ExtensionPermissions {
     }
     const prepared = await this.prepare(installed, true);
     if (prepared.hash !== body.reviewHash) throw stale(name);
+    assertReviewConfirmable(prepared);
     checkAcknowledgement(prepared, body.fullAccessAcknowledgement);
-    return this.approveIn(
-      null,
-      installed,
-      prepared,
-      body.fullAccessAcknowledgement,
-      {},
-      true,
-      undefined,
-      legacy,
-    );
+    return this.approveIn(null, installed, prepared, body.fullAccessAcknowledgement, {}, true);
   }
 
   /**
@@ -400,19 +381,12 @@ export class ExtensionPermissions {
     const prepared = await this.prepare(installed, false);
     assertReviewConfirmable(prepared);
     checkAcknowledgement(prepared, ack);
-    const legacy = await this.admin.legacySubject(name);
-    if (!legacy) {
-      throw unavailable(
-        name,
-        "it has no legacy approval to write here (a configured extension of the same name takes precedence, or its stored package cannot be read)",
-      );
-    }
-    return { installed, prepared, ack, legacy };
+    return { installed, prepared, ack };
   }
 
   /**
    * Writes a {@link prepareApproval} in the caller's transaction, as `approve` writes its own:
-   * the super admin re-checked, the revision grant, the legacy snapshot until 1.5a. A review that
+   * the super admin re-checked and the revision grant. A review that
    * no longer holds throws (409 `extension.permission_review_stale`), rolling the caller back. The
    * caller runs {@link notifyApproved} after its commit.
    */
@@ -422,15 +396,7 @@ export class ExtensionPermissions {
     approval: PreparedApproval,
     opts: { actorTokenId?: string } = {},
   ): Promise<PermissionApproveResult["grant"]> {
-    return this.approveIn(
-      actor,
-      approval.installed,
-      approval.prepared,
-      approval.ack,
-      opts,
-      false,
-      approval.legacy,
-    );
+    return this.approveIn(actor, approval.installed, approval.prepared, approval.ack, opts, false);
   }
 
   /** The after-commit hint of an approval written by {@link approvePrepared}. */
@@ -446,8 +412,6 @@ export class ExtensionPermissions {
     ack: FullAccessAcknowledgement | undefined,
     opts: { actorTokenId?: string },
     operator = false,
-    legacy?: LegacyApprovalSubject,
-    operatorLegacy?: () => Promise<unknown>,
   ): Promise<PermissionApproveResult["grant"]> {
     const name = installed.revision.plugin;
     // still a super admin, under the lock the role changes take (the operator has no account)
@@ -456,7 +420,7 @@ export class ExtensionPermissions {
     await this.installLock.lock(name);
     const now = await this.kdb.db
       .selectFrom("extension_installs")
-      .select("sha256")
+      .select(["sha256", "desired_state"])
       .where("name", "=", name)
       .executeTakeFirst();
     if (now?.sha256 !== installed.sha256) throw stale(name);
@@ -473,12 +437,15 @@ export class ExtensionPermissions {
       replaceScope: true,
     });
     if (outcome === "stale") throw stale(name);
-    if (legacy && actor !== null) {
-      await this.admin.writeLegacyApproval(actor, name, legacy, opts.actorTokenId, () =>
-        stale(name),
-      );
+    if (outcome.status !== "skipped") {
+      // the granted revision becomes the install's approved one (continuity's source later)
+      await this.grants.promote(installed.revision);
+      // a new grant of an enabled extension lets replicas load it: a deploy, which owes its
+      // plugin's scope sync
+      if (outcome.status !== "kept" && now.desired_state === "enabled") {
+        await oweDeployedExtensionSync(this.outbox, this.kdb.db, name);
+      }
     }
-    if (operatorLegacy) await operatorLegacy();
     return outcome;
   }
 

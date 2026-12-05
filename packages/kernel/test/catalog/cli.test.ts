@@ -7,7 +7,7 @@ import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { loadCliObjectStore } from "../../src/catalog/cli.js";
-import type { PermissionSnapshot } from "../../src/extensions/approvals.js";
+import { type AdmissionGrant, planAdmission } from "../../src/extensions/approvals.js";
 import type { ExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import type { DesiredExtension } from "../../src/extensions/installs.js";
@@ -61,6 +61,8 @@ async function installedStore(
       name,
       sha256: pkg.sha256,
       version: "1.0.0",
+      sha512: createHash("sha512").update(bytes).digest("hex"),
+      catalogItemId: null,
       source: "catalog",
       catalogEvidence: {
         marketplaceId: "official",
@@ -78,11 +80,15 @@ async function installedStore(
   };
 }
 
-/** A CLI context over config-declared fixtures and install records (no database): only what loadCliObjectStore reads. */
+/**
+ * A CLI context over config-declared fixtures and install records (no database): only what
+ * loadCliObjectStore reads. `granted` names the plugins whose revision has a serving grant (with
+ * `grantAll`, every one: what `extensionPermissions.autoApprove` records before admission).
+ */
 async function cliOf(
   plugins: string[],
-  snapshots: string[] = [],
-  autoApprove = false,
+  granted: string[] = [],
+  grantAll = false,
   installed: Installed[] = [],
 ): Promise<Parameters<typeof loadCliObjectStore>[0]> {
   const inspected = await ExtensionHost.inspect(plugins, { [KERNEL_FIXTURE_TRUST]: true });
@@ -94,40 +100,25 @@ async function cliOf(
         hostSdkVersion: SDK_VERSION,
       }),
     );
-  const approved = new Map<string, PermissionSnapshot>(
-    inspected
-      .filter((p) => snapshots.includes(p.manifest.name))
-      .map((p) => [
-        p.manifest.name,
-        {
-          plugin: p.manifest.name,
-          version: p.manifest.version,
-          permissions: p.permissions,
-          approvedBy: null,
-          approvedAt: new Date(),
-          source: "cli" as const,
-        },
-      ]),
-  );
-  for (const i of installed) {
-    if (!snapshots.includes(i.desired.name)) continue;
-    approved.set(i.desired.name, {
-      plugin: i.desired.name,
-      version: i.desired.version,
-      permissions: await packageSet(i.desired.sha256),
-      approvedBy: null,
-      approvedAt: new Date(),
-      source: "bootstrap",
-    });
-  }
+  const grantOf = (plugin: string): AdmissionGrant =>
+    grantAll || granted.includes(plugin)
+      ? { status: "granted", wouldServe: true }
+      : { status: "missing_grant", wouldServe: false, detail: `${plugin} has no grant` };
   return {
     inspected,
     deploymentConfigs: new Map(),
     deploymentConfigOf: async () => ({ ok: true, value: {} }),
     configIssues: new Map(),
-    approvals: { all: async () => approved } as unknown as ExtensionCli["approvals"],
+    declaredAdmission: async () =>
+      planAdmission(
+        inspected.map((p) => p.manifest),
+        new Map(inspected.map((p) => [p.manifest.name, grantOf(p.manifest.name)])),
+      ),
+    revisionApprovals: {
+      decideRevision: async (facts: { revision: { plugin: string } }) =>
+        grantOf(facts.revision.plugin),
+    } as unknown as ExtensionCli["revisionApprovals"],
     config: {
-      extensionPermissions: { autoApprove },
       packages: { maxBytes: 16 * 1024 * 1024 },
       net: { privateEndpoints: {} },
     } as unknown as ExtensionCli["config"],
@@ -146,7 +137,7 @@ describe("loadCliObjectStore", () => {
     expect(r).toMatchObject({ reason: "mem-store awaits permission approval" });
   });
 
-  it("uses it once approved (snapshot or autoApprove)", async () => {
+  it("uses it once its revision is granted", async () => {
     expect(
       (await loadCliObjectStore(await cliOf([fixture("mem-store")], ["mem-store"]), log, syncDir))
         .store,
@@ -164,7 +155,7 @@ describe("loadCliObjectStore", () => {
   it("uses a verified official install record once its permissions are approved", async () => {
     const s3 = await installedStore("store-inst");
     const pending = await loadCliObjectStore(await cliOf([], [], false, [s3]), log, syncDir);
-    expect(pending).toMatchObject({ reason: "store-inst awaits permission approval" });
+    expect(pending).toMatchObject({ reason: "store-inst awaits permission approval (missing_grant)" });
     const approved = await loadCliObjectStore(
       await cliOf([], ["store-inst"], false, [s3]),
       log,
@@ -192,7 +183,7 @@ describe("loadCliObjectStore", () => {
     });
   });
 
-  it("refuses an unverified package even with automatic approval", async () => {
+  it("refuses an unverified package even with a grant", async () => {
     const store = await installedStore("unsigned-store");
     store.desired.source = "file";
     expect(

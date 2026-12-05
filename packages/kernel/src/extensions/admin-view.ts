@@ -1,4 +1,8 @@
-import { extensionPointRefs, SDK_VERSION } from "@capybara-hq/plugin-sdk";
+import {
+  extensionPointRefs,
+  type PluginExtensionSection,
+  SDK_VERSION,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { EXTENSION_ORG_COUNT_PAGE_SIZE } from "../admin/extensions.schemas.js";
@@ -19,6 +23,7 @@ import {
   snapshotCovers,
   writeSnapshot,
 } from "./approvals.js";
+import { servingKeysOf } from "./approved-permissions.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { readExtensionDbLoginStates } from "./db-login-state.js";
 import { ExtensionDbLogins } from "./db-logins.js";
@@ -31,7 +36,12 @@ import { type ExtensionInstallRow, ExtensionInstalls } from "./installs.js";
 import { ExtensionLifecycle, PLUGINS_CHANGED_TOPIC, STALE_RECONCILE_PERIODS } from "./lifecycle.js";
 import { PluginApproveLock } from "./locks.js";
 import { ExtensionPackageError, permissionSetOfPackage, readExtensionPackage } from "./package.js";
-import { buildPermissionSet, diffPermissions, type PermissionSet } from "./permission-set.js";
+import {
+  buildPermissionSet,
+  diffPermissions,
+  type PermissionSet,
+  permissionKeys,
+} from "./permission-set.js";
 import type { ExtensionOrgCounts } from "./permission-view.js";
 import {
   type AdminExtensionView,
@@ -45,6 +55,7 @@ import {
 import { PluginIcons } from "./plugin-icons.js";
 import { pluginItemsOf, sourceFields } from "./plugin-items.js";
 import { parseProviderConflict } from "./resolve.js";
+import { ExtensionRevisionApprovals, type RevisionFacts } from "./revision-approvals.js";
 import { type SingleProviderBlock, SingleProviderGuard } from "./single-provider.js";
 import type { ExtensionSource } from "./sources.js";
 
@@ -85,6 +96,10 @@ interface Subject {
   configValid: boolean | null;
   /** Why the install record's package cannot be read (`set` is then empty). */
   broken?: string;
+  /** The reviewed section of the install record's package (its admission reads it). */
+  section?: PluginExtensionSection;
+  /** A config-declared extension's revision as its grant is keyed ({@link ExtensionHost}). */
+  facts?: RevisionFacts;
   /** 安装记录包里迁移 SQL 的审阅警告（配置声明为空）。 */
   warnings: PackageWarning[];
 }
@@ -117,7 +132,12 @@ function assertReadable(s: Subject): void {
 export class ExtensionAdmin {
   private readonly packageSets = new Map<
     string,
-    { set: PermissionSet; warnings: PackageWarning[]; provides: string[] }
+    {
+      set: PermissionSet;
+      warnings: PackageWarning[];
+      provides: string[];
+      section: PluginExtensionSection;
+    }
   >();
 
   constructor(
@@ -150,6 +170,9 @@ export class ExtensionAdmin {
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add" | "addMany">,
     /** An approval wants the extension's login active; the view reads its state (split mode). */
     @Inject(ExtensionDbLogins) private readonly dbLogins: ExtensionDbLogins,
+    /** Whether each extension's revision is admitted by its own grant (`pending_approval`). */
+    @Inject(ExtensionRevisionApprovals)
+    private readonly revisionApprovals: Pick<ExtensionRevisionApprovals, "decideRevision">,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -382,6 +405,7 @@ export class ExtensionAdmin {
         configurable: p.configurable,
         configValid: p.configValid,
         warnings: [],
+        facts: p.facts,
       }));
     if (only !== undefined && out.length > 0) return out;
     const rows = (await this.installs.list()).filter((r) => !taken.has(r.name) && wanted(r.name));
@@ -391,6 +415,7 @@ export class ExtensionAdmin {
         configurable: boolean;
         warnings: PackageWarning[];
         provides: string[];
+        section: PluginExtensionSection;
       };
       try {
         info = await this.packageInfo(r.sha256);
@@ -418,7 +443,7 @@ export class ExtensionAdmin {
         });
         continue;
       }
-      const { set, configurable, warnings, provides } = info;
+      const { set, configurable, warnings, provides, section } = info;
       out.push({
         name: r.name,
         source: "install",
@@ -429,6 +454,7 @@ export class ExtensionAdmin {
         configurable,
         configValid: null,
         warnings,
+        section,
       });
     }
     return out;
@@ -442,6 +468,7 @@ export class ExtensionAdmin {
     configurable: boolean;
     warnings: PackageWarning[];
     provides: string[];
+    section: PluginExtensionSection;
   }> {
     let cached = this.packageSets.get(sha256);
     if (!cached) {
@@ -453,6 +480,7 @@ export class ExtensionAdmin {
         set: permissionSetOfPackage(pkg),
         warnings: migrationWarnings(pkg.migrationSql, pkg.section.manifest.name),
         provides: extensionPointRefs(pkg.section.manifest.provides),
+        section: pkg.section,
       };
       if (this.packageSets.size >= PACKAGE_SET_CACHE_MAX) this.packageSets.clear();
       this.packageSets.set(sha256, cached);
@@ -554,6 +582,7 @@ export class ExtensionAdmin {
     }
     const { clients, reports } = await this.clientsOf(subjects, rows);
     const logins = this.dbLogins.split ? await readExtensionDbLoginStates(this.db, names) : null;
+    const { admitted, approvedKeys } = await this.admitted(subjects);
     return subjects.map((s) => {
       const of = items.get(s.name);
       const login = logins?.get(s.name);
@@ -584,7 +613,13 @@ export class ExtensionAdmin {
       };
       const replicas = rows.filter((r) => r.plugin === s.name);
       const snap = snapshots.get(s.name);
-      const { added, removed } = diffPermissions(snap?.permissions, s.set);
+      // against what the grants approved (the revision's own, else the install's approved one)
+      const approvedSet = new Set(approvedKeys.get(s.name) ?? []);
+      const keys = permissionKeys(s.set);
+      const added = keys.filter((k) => !approvedSet.has(k));
+      const removed = [...approvedSet].filter(
+        (k) => !keys.includes(k) && !k.startsWith("execution.full-access:"),
+      );
       const target = s.install?.sha256 ?? null;
       const configValid =
         s.configValid ??
@@ -633,7 +668,7 @@ export class ExtensionAdmin {
       const status = deriveExtensionStatus({
         source: s.source,
         desired: install && { sha256: install.sha256, state: install.desiredState },
-        pendingApproval: !snapshotCovers(snap, s.set),
+        pendingApproval: admitted.get(s.name) !== true,
         configValid,
         migratedSha: install?.migratedSha ?? null,
         replicas: replicas.map((r) => ({ state: r.state, reason: r.reason, sha256: r.sha256 })),
@@ -683,6 +718,82 @@ export class ExtensionAdmin {
         ...clientFields,
       };
     });
+  }
+
+  /**
+   * Whether each readable subject's revision is admitted by its own grant (the host's admission
+   * rule, {@link ExtensionRevisionApprovals.decideRevision}): an install's current revision, a
+   * config-declared extension's revision as the host keys it. Not admitted → `pending_approval`.
+   * Also the keys each subject's permissions are compared with (`added` / `removed`): its own live
+   * grant's serving keys, else the live grant of the install's approved revision; none: all added.
+   */
+  private async admitted(
+    subjects: Subject[],
+  ): Promise<{ admitted: Map<string, boolean>; approvedKeys: Map<string, string[]> }> {
+    const admitted = new Map<string, boolean>();
+    const approvedKeys = new Map<string, string[]>();
+    const installs = subjects.filter((s) => s.install !== null && s.broken === undefined);
+    const rows =
+      installs.length === 0
+        ? []
+        : await this.db
+            .selectFrom("extension_installs as i")
+            .innerJoin("extension_packages as p", "p.sha256", "i.sha256")
+            .select([
+              "i.name",
+              "i.catalog_item_id",
+              "i.approved_version",
+              "i.approved_sha512",
+              "p.sha512",
+            ])
+            .where(
+              "i.name",
+              "in",
+              installs.map((s) => s.name),
+            )
+            .execute();
+    const byName = new Map(rows.map((r) => [r.name, r]));
+    const own: { plugin: string; version: string; sha512: string }[] = [];
+    const approved: { plugin: string; version: string; sha512: string }[] = [];
+    for (const s of subjects) {
+      if (s.broken !== undefined) continue;
+      if (s.install === null) {
+        if (!s.facts) continue;
+        admitted.set(s.name, (await this.revisionApprovals.decideRevision(s.facts)).wouldServe);
+        const { revision } = s.facts;
+        if (revision.sha512 !== null) own.push({ ...revision, sha512: revision.sha512 });
+        continue;
+      }
+      const row = byName.get(s.name);
+      if (!row || !s.section) continue;
+      const decision = await this.revisionApprovals.decideRevision(
+        {
+          revision: { plugin: s.name, version: s.install.version, sha512: row.sha512 },
+          set: s.set,
+          section: s.section,
+          required: s.install.required,
+        },
+        { catalogItemId: row.catalog_item_id },
+      );
+      admitted.set(s.name, decision.wouldServe);
+      if (row.sha512 !== null) {
+        own.push({ plugin: s.name, version: s.install.version, sha512: row.sha512 });
+      }
+      if (row.approved_version !== null && row.approved_sha512 !== null) {
+        approved.push({
+          plugin: s.name,
+          version: row.approved_version,
+          sha512: row.approved_sha512,
+        });
+      }
+    }
+    const [ownKeys, approvedOnes] = await Promise.all([
+      servingKeysOf(this.db, own),
+      servingKeysOf(this.db, approved),
+    ]);
+    for (const [plugin, keys] of approvedOnes) approvedKeys.set(plugin, keys);
+    for (const [plugin, keys] of ownKeys) approvedKeys.set(plugin, keys);
+    return { admitted, approvedKeys };
   }
 
   /**

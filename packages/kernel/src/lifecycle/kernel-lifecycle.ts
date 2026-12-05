@@ -336,6 +336,18 @@ export class KernelLifecycle
     const bootstrapAgain =
       opts.bootstrap !== undefined && !mismatch && (await this.runBootstrap(opts.bootstrap.dir));
     this.checkpoint();
+    // The bootstrap review's grants before the host loads (plan task 1.5a): a matching
+    // `bootstrap.approvedReviews` preseed or `autoApprove` grants the batch now, so the
+    // config-declared extensions and required pins it covers are admitted in this start. The gate
+    // itself is enforced at the end of the start, after the second bootstrap pass
+    const reviewInput = async () => ({
+      manifest: opts.bootstrap !== undefined && !mismatch ? await this.manifest() : undefined,
+      dir: opts.bootstrap?.dir,
+      declared: !opts[KERNEL_FIXTURE_TRUST],
+      resolveFrom: opts.resolveFrom,
+    });
+    await this.bootstrapReview.atStart(await reviewInput());
+    this.checkpoint();
     // 配置声明 → 安装记录（C15 / C13）。安装记录的包在本副本同步到 extensionHost.dir 后导入，
     // 与运行中的 reconcile 走同一条路径；迁移由一个副本持锁执行（ensureMigrated，C16）
     await this.host.load({
@@ -416,14 +428,12 @@ export class KernelLifecycle
       await this.extensionLifecycle.reconcile("bootstrap");
       this.checkpoint();
     }
-    // The bootstrap review's start gate (shadow mode until plan task 1.5a): a matching
-    // `bootstrap.approvedReviews` preseed and `autoApprove` grant the batch; a missing required
-    // approval is logged with the batch hash and the command, and never refuses the start
+    // The bootstrap review's start gate (plan task 1.5a): a matching `bootstrap.approvedReviews`
+    // preseed and `autoApprove` grant what the second pass added; a required revision without a
+    // serving grant refuses the start with the batch hash and the command, before it serves
     const reviewed = await this.bootstrapReview.atStart({
-      manifest: opts.bootstrap !== undefined && !mismatch ? await this.manifest() : undefined,
-      dir: opts.bootstrap?.dir,
-      declared: !opts[KERNEL_FIXTURE_TRUST],
-      resolveFrom: opts.resolveFrom,
+      ...(await reviewInput()),
+      enforce: true,
     });
     this.checkpoint();
     if (reviewed !== undefined && reviewed.granted > 0) {

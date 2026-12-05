@@ -9,7 +9,13 @@ import { KERNEL_BUS, KEYRING } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { ExtensionAdminOps } from "./admin-ops.js";
 import { ExtensionAdmin, type PublishBus } from "./admin-view.js";
-import { ExtensionApprovals } from "./approvals.js";
+import {
+  type AdmissionGrant,
+  type ApprovalDecision,
+  admissionGrantOf,
+  ExtensionApprovals,
+  planAdmission,
+} from "./approvals.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { BootstrapService } from "./bootstrap.js";
 import { BootstrapReviewService } from "./bootstrap-review.js";
@@ -34,6 +40,7 @@ import {
 } from "./package.js";
 import type { PermissionSet } from "./permission-set.js";
 import { ExtensionPermissions } from "./permissions.service.js";
+import { ExtensionRevisionApprovals } from "./revision-approvals.js";
 
 /** {@link openExtensionCli} 的结果：CLI 的 `capybara extensions *` 共用。 */
 export interface ExtensionCli {
@@ -63,7 +70,15 @@ export interface ExtensionCli {
   installs: ExtensionInstalls;
   admin: ExtensionAdmin;
   ops: ExtensionAdminOps;
+  /** The legacy permission snapshots (read only; their display goes with plan task 1.5a's PR6). */
   approvals: ExtensionApprovals;
+  /** Each revision's decision against its own grant (the one admission rule). */
+  revisionApprovals: ExtensionRevisionApprovals;
+  /**
+   * The admission of the config-declared extensions as a replica decides it at start: each by its
+   * own grant, then the dependency rules (`planAdmission`), in dependency order.
+   */
+  declaredAdmission(): Promise<ApprovalDecision[]>;
   /** The revision review and operator approval of an install (plan task 1.4a). */
   permissions: ExtensionPermissions;
   /** Split mode: the extension logins' desired state (`capybara extensions db-login rotate`). */
@@ -167,6 +182,7 @@ export async function openExtensionCli(
       new Map(inspected.map((p) => [p.manifest.name, !configIssues.has(p.manifest.name)])),
     );
   const bus = app.get<PublishBus>(KERNEL_BUS);
+  const revisionApprovals = app.get(ExtensionRevisionApprovals);
   return {
     config,
     app,
@@ -178,6 +194,20 @@ export async function openExtensionCli(
     admin: app.get(ExtensionAdmin),
     ops: app.get(ExtensionAdminOps),
     approvals: app.get(ExtensionApprovals),
+    revisionApprovals,
+    async declaredAdmission() {
+      const grants = new Map<string, AdmissionGrant>();
+      for (const p of inspected) {
+        grants.set(
+          p.manifest.name,
+          admissionGrantOf(await revisionApprovals.decideRevision(p.facts)),
+        );
+      }
+      return planAdmission(
+        inspected.map((p) => p.manifest),
+        grants,
+      );
+    },
     permissions: app.get(ExtensionPermissions),
     dbLogins: app.get(ExtensionDbLogins),
     bootstrap: app.get(BootstrapService),

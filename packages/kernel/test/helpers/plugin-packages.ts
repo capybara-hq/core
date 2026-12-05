@@ -775,3 +775,24 @@ export async function bootstrapFixture(
     cleanup: () => rm(dir, { recursive: true, force: true }),
   };
 }
+
+/**
+ * The `bootstrap.approvedReviews` preseed of a fresh deployment for a bootstrap fixture (no grant
+ * on another revision of a pinned plugin yet): the batch hash `capybara bootstrap review` prints,
+ * so a test kernel without `extensionPermissions.autoApprove` passes the start gate with its pins
+ * granted as operator (config), as the quickstart does (plan task 1.3f).
+ */
+export async function bootstrapPreseed(
+  fixture: { manifest: BootstrapManifest; packages: { name: string; tgz: Uint8Array }[] },
+  host: "available" | "not_configured" = "not_configured",
+): Promise<string> {
+  const { bootstrapPinInputs, freshBootstrapReview } = await import(
+    "../../src/extensions/bootstrap-review.js"
+  );
+  // the packages are in the manifest's order (their names are the npm names)
+  const archives = new Map(
+    fixture.manifest.plugins.map((e, i) => [e.name, fixture.packages[i]?.tgz as Uint8Array]),
+  );
+  const inputs = await bootstrapPinInputs(fixture.manifest, archives, 64 * 1024 * 1024);
+  return freshBootstrapReview(inputs, host).hash;
+}

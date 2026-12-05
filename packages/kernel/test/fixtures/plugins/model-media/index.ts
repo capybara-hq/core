@@ -5,6 +5,7 @@ import {
   type ModelProvider,
   type ModelRequest,
 } from "@capybara-hq/plugin-sdk";
+import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 
 /** 测试用模型供应商（M5 T3 附件）：`see-1` 支持图片与文档，`blind-1` 都不支持。 */
 const info = (id: string, media: boolean): ModelInfo => ({
@@ -27,27 +28,29 @@ export interface MediaProvider extends ModelProvider {
   requests: ModelRequest[];
 }
 
-export default defineExtension({
-  name: "model-media",
-  version: "0.1.0",
-  sdk: "^0.1.0-rc.0",
-  provides: [MODEL_PROVIDER_EXTENSION_POINT_V2],
-  setup(ctx) {
-    const provider: MediaProvider = {
-      requests: [],
-      async listModels() {
-        return [info("see-1", true), info("blind-1", false)];
-      },
-      async *stream(req) {
-        provider.requests.push(structuredClone(req));
-        yield {
-          type: "message_complete",
-          content: [{ type: "text", text: "ok" }],
-          stopReason: "end_turn",
-          usage: { inputTokens: 10, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
-        };
-      },
-    };
-    ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, provider);
-  },
-});
+export default defineExtension(
+  withFixturePurposes({
+    name: "model-media",
+    version: "0.1.0",
+    sdk: "^0.1.0-rc.0",
+    provides: [MODEL_PROVIDER_EXTENSION_POINT_V2],
+    setup(ctx) {
+      const provider: MediaProvider = {
+        requests: [],
+        async listModels() {
+          return [info("see-1", true), info("blind-1", false)];
+        },
+        async *stream(req) {
+          provider.requests.push(structuredClone(req));
+          yield {
+            type: "message_complete",
+            content: [{ type: "text", text: "ok" }],
+            stopReason: "end_turn",
+            usage: { inputTokens: 10, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          };
+        },
+      };
+      ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2, provider);
+    },
+  }),
+);
