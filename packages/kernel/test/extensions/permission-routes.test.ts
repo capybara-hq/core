@@ -332,6 +332,8 @@ describe("review and approve", () => {
       privateEndpoints: { declared: [], undeclared: [] },
       // where each realm runs on this host: no isolation configured, so the server is in-process
       placement: { server: "full-access", browser: "none", device: "none" },
+      // no private endpoint alias declared, so none to show
+      privateEndpoints: { declared: [], undeclared: [] },
     });
     expect(view.review.hash).toMatch(/^review:v1:[0-9a-f]{64}$/);
     const op = k.app.get(PlatformOperations).get("extensions.permission-review");

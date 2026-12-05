@@ -260,6 +260,11 @@ export class ExtensionPermissions {
         installed.set,
         await this.isolation.hostIsolation(),
       ),
+      privateEndpoints: privateEndpointReview(
+        name,
+        permissionKeys(installed.set),
+        this.config.get().net.privateEndpoints ?? {},
+      ),
     };
   }
 

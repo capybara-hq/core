@@ -223,6 +223,14 @@ export interface PermissionReviewView {
    * display's `execution` binds the host profile only.
    */
   placement: Record<ExecutionRealm, RealmPlacement["mode"]>;
+  /**
+   * Private endpoints beside the review (deployment config, not part of its hash): `declared`,
+   * per alias the revision declares (`permissions.net.privateEndpoints`), the origin this
+   * deployment's `net.privateEndpoints.<alias>` grants the plugin, or null when that alias is not
+   * configured for it; `undeclared`, the aliases that list the plugin without its declaring them,
+   * admitted in shadow mode only (the enforcing cutover, plan task 1.5a, no longer admits them).
+   */
+  privateEndpoints: PrivateEndpointReview;
 }
 
 /** `POST …/:name/approve`. */
