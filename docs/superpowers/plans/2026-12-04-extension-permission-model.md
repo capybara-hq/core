@@ -71,15 +71,48 @@ it, then core bumps the pins and cuts the kernel release. Core cuts no release c
 the SDK rc and the pin bump for that contract. Each codec task names its train. Capacity-only
 changes (C2–C4) ship in ordinary kernel releases.
 
+Trains are **batched**: one SDK release candidate and one plugin republish per phase where the
+contracts allow it, not one train per point.
+
+## No compatibility, milestone upgrades (maintainer decision 2026-12-06)
+
+Capybara has never been publicly released and prod is a demo deployment. This plan therefore does
+no work only to carry existing deployments across a change. Where a row below says otherwise, this
+section wins:
+- **Breaking, one-step changes.** Legacy tables, columns, paths and switches are deleted directly:
+  no archive, no rename to fail old images closed, no rollback-image tests, no rollback notes beyond
+  "restore the pre-upgrade backup".
+- **No prod-only preparation steps.** A train is not split so that prod can take an intermediate
+  release first. Prod upgrades at a milestone (the phase 1 enforcing cutover, then each phase's
+  end) and is fixed on the spot if needed; intermediate releases are verified on CI and locally.
+- **1.5a, simplified:** the private-endpoint declarations ship with the enforcing release (SDK rc →
+  plugins republish → one kernel release carrying the pin bumps and enforcement; no separate core
+  release and no prod import before it). The init-stage preflight is dropped: the start gate
+  already refuses a missing required grant and prints the command. The migration drops the legacy
+  approval relation and its columns. The remaining legacy approval surfaces (CLI and routes),
+  compatibility branches for earlier installs and the lint warnings that were to become errors are
+  deleted or made errors in the same release.
+- **Mark tasks (2.5, 3.3, 4.4, phase 5):** marking a point isolatable moves the existing full-access
+  grants of its providers to pending review; an administrator approves the isolated placement once.
+  There is no automatic drain, no automatic retirement of full-access grants and no "unmark"
+  rollback path. The evidence gates themselves stay (P2.1/P2.2, the 4.3 hard gate, the S3 proof):
+  they prove correctness, they are not compatibility.
+- **Phase 5 storage:** switch the required pin directly once the S3 startup and recovery proof
+  passes; no period with the previous pin and grant kept alongside.
+- **Kept, because they are product requirements and not compatibility:** multi-replica, no-restart
+  upgrades (including expand-then-contract extension migrations), fail-closed authority, evidence
+  before marking a point isolatable, and full access with acknowledgement on hosts without
+  isolation.
+
 ## Roadmap mapping
 
 | Phase | #1373 roadmap step | #1385 step | Exit gate | Rollback |
 | --- | --- | --- | --- | --- |
-| 1 | 1: vocabulary, review, revision grants, bootstrap approvals, provenance, point removal, #1371, #1368 | C1: **grant epoch first**, capacity config, metrics, usage counters, `ci` harness | The P1.4 runbook completes on prod and the inventory shows nothing pending, then 1.5a deploys | Before 1.5a: any earlier image. After 1.5a: only to the shadow image or later; older images fail closed (1.5a) |
-| 2 | 2: scoped secrets, CSS-only clients, single-response codecs | C2: lane groups, classes, fair queuing, scaling, prewarm, socket transport, config by version | P2.1 verifies sign-in isolated, then 2.5a marks identity isolatable | Unmark the point in the catalog (a release); in-process full-access grants stay valid until retired |
-| 3 | 3: egress upgrades, secret references, HTTP routes, embeds, connectors, web-fetch | C3: PostgreSQL multiplexer, guard per node, node budget | Slack/Lark long connections validated; connectors and search providers qualify and are marked isolatable | Unmark per point; the multiplexer has no rollback switch (Before 0.1.0), so roll back the image |
-| 4 | 4: device controls and dial-in, fail-closed policy RPC, model and channel streams | C4: coalescing, batched credit, pooled `auto` groups, `capacity` and `scale` harness profiles | **Hard gate (D4, amended 2026-12-05): 4.3a single-node capacity and 4.3b linear scaling on reference-class hardware, with the 4.3c sizing table, on the RC and attached to the release PR, before 4.4a/4.4b mark models and channels isolatable** | Unmark model and channel points; providers return to their full-access grants |
-| 5 | 5: remote rendering (own plan), device-provider streams, storage startup, conversation-target, device access | — | S3 startup and recovery proof before the required pin switch | Keep the previous S3 pin and grant until the proof passes |
+| 1 | 1: vocabulary, review, revision grants, bootstrap approvals, provenance, point removal, #1371, #1368 | C1: **grant epoch first**, capacity config, metrics, usage counters, `ci` harness | The enforcing release (1.5a) passes CI; prod upgrades to it at the phase 1 milestone and the inventory shows nothing pending | Restore the pre-upgrade backup (no compatibility, 2026-12-06) |
+| 2 | 2: scoped secrets, CSS-only clients, single-response codecs | C2: lane groups, classes, fair queuing, scaling, prewarm, socket transport, config by version | P2.1 verifies sign-in isolated, then 2.5a marks identity isolatable | Restore the pre-upgrade backup (no unmark path, 2026-12-06) |
+| 3 | 3: egress upgrades, secret references, HTTP routes, embeds, connectors, web-fetch | C3: PostgreSQL multiplexer, guard per node, node budget | Slack/Lark long connections validated; connectors and search providers qualify and are marked isolatable | Restore the pre-upgrade backup (no unmark path, 2026-12-06) |
+| 4 | 4: device controls and dial-in, fail-closed policy RPC, model and channel streams | C4: coalescing, batched credit, pooled `auto` groups, `capacity` and `scale` harness profiles | **Hard gate (D4, amended 2026-12-05): 4.3a single-node capacity and 4.3b linear scaling on reference-class hardware, with the 4.3c sizing table, on the RC and attached to the release PR, before 4.4a/4.4b mark models and channels isolatable** | Restore the pre-upgrade backup (no unmark path, 2026-12-06) |
+| 5 | 5: remote rendering (own plan), device-provider streams, storage startup, conversation-target, device access | — | S3 startup and recovery proof before the required pin switch | Restore the pre-upgrade backup (direct switch, 2026-12-06) |
 | Parallel | Supervisor availability ([#1347](https://github.com/capybara-hq/core/issues/1347)) | — | Inventory keeps unsupported hosts and affected providers visible | — |
 
 **Isolatable is marked per point, on evidence.** A codec landing never moves a provider by itself.
