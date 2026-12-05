@@ -20,11 +20,14 @@ import { createKeyring } from "../../src/ctx/secrets.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { ExtensionHost } from "../../src/extensions/host.js";
-import { type PermissionSet, permissionKeys } from "../../src/extensions/permission-set.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { EmbedTokens } from "../../src/ui/embed-token.js";
+import {
+  declaredFixtureFacts,
+  grantDeclaredRevision,
+} from "../helpers/approve-configured-fixture.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { testHost } from "../helpers/extensions.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -39,10 +42,8 @@ import { openSse, type SseClient, uiFrames } from "../helpers/sse.js";
  *  1. 扩展视图跨副本实时刷新（假扩展 fake-tools-ui）：`plugin__fake-tools-ui__write` 在某个副本的 worker 上执行，**两个**副本上打开的对话 SSE
  *     都收到 `event: ui`（所以另一个副本一定是经 Redis bus 收到的），两个副本取到的 `tasks` 视图
  *     都是新的 badge 与 checklist。
- *  2. view / embed 的批准规则（spec §4.1、§5.4，审查重点 5）：副本以 ui-a 0.1.0 运行（快照已写入共享 PG），
- *     模拟滚动升级中重启的副本（同一个库，`autoApprove` 关闭）：
- *     - 升级到只多一个 view 的 0.2.0 → 不需要批准照常加载，快照补上 `ui.view:tasks`；
- *     - 再升级到多一个 embed 的 0.3.0 → 待批准、不加载、快照不变；`capybara extensions review` 把它列出并标 `(sensitive)`。
+ *  2. A restarted replica requires a grant for each configured UI revision. The view can load
+ *     after approval, an unapproved embed stays pending, and CLI review gives the approval command.
  *  3. 嵌入令牌（假扩展 fake-embed）：副本 0 签发的令牌在副本 1 上只对签给的插件有效（签给 ui-probe 的令牌 fake-embed 不认）；
  *     组织停用插件后立即失效；当 Bearer 调内核 `/api` 一律 401。
  */
@@ -242,21 +243,22 @@ describe("M4 第三段验收（双副本）", () => {
     ]);
   });
 
-  it("批准规则：升级只多 view 照常加载、快照补上；多 embed 待批准，extensions review 标 (sensitive)", async () => {
-    // 两个副本以 ui-a 0.1.0 运行（harness 默认 autoApprove，快照已写入共享库）
-    const snapshot = async () =>
+  it("requires each configured UI revision's grant on a restarted replica", async () => {
+    const grants = () =>
       db
-        .selectFrom("extension_permission_snapshots")
-        .selectAll()
+        .selectFrom("extension_revision_grants")
+        .select(["version", "keys", "state"])
         .where("plugin", "=", "ui-a")
-        .executeTakeFirstOrThrow();
-    const before = await snapshot();
-    expect(before.version).toBe("0.1.0");
-    expect(permissionKeys(before.permissions as PermissionSet)).toEqual([
-      "permissions.http.public:GET /ui/board",
+        .orderBy("version")
+        .execute();
+    expect(await grants()).toEqual([
+      {
+        version: "0.1.0",
+        keys: expect.arrayContaining(["permissions.http.public:GET /ui/board"]),
+        state: "approved",
+      },
     ]);
 
-    // 滚动升级中重启的副本：同一个库与 Redis，生产配置（autoApprove 关闭）
     const redis = new Redis(rdc.url);
     const sub = createBusSubscriber(() => new Redis(rdc.url));
     const deps: KernelDeps = {
@@ -281,34 +283,32 @@ describe("M4 第三段验收（双副本）", () => {
       return host;
     };
     try {
-      // 只多一个 view：不卡加载，快照补上 ui.view:tasks（来源不变）
-      const upgraded = await boot(UI_A_VIEW);
-      expect(upgraded.manifests().map((m) => `${m.name}@${m.version}`)).toEqual(["ui-a@0.2.0"]);
-      expect(upgraded.pending()).toEqual([]);
-      const afterView = await snapshot();
-      expect(afterView.version).toBe("0.2.0");
-      expect(afterView.source).toBe(before.source);
-      expect(permissionKeys(afterView.permissions as PermissionSet)).toEqual([
-        "permissions.http.public:GET /ui/board",
-        "ui.view:tasks",
+      const pendingView = await boot(UI_A_VIEW);
+      expect(pendingView.manifests()).toEqual([]);
+      expect(pendingView.pending()).toEqual([
+        expect.objectContaining({ plugin: "ui-a", version: "0.2.0", reason: "grant" }),
       ]);
-      // 另外两个副本（仍是 0.1.0）不受影响，照常服务
-      const still = await at(1, "GET", `${base}/ui/contributions`);
-      expect(still.status).toBe(200);
 
-      // 多一个 embed：待批准、不加载，快照不变
-      const blocked = await boot(UI_A_EMBED);
-      expect(blocked.manifests()).toEqual([]);
-      expect(blocked.pending()).toEqual([
-        {
-          plugin: "ui-a",
-          version: "0.3.0",
-          reason: "added",
-          added: ["ui.embed:board"],
-          removed: [],
-        },
+      await grantDeclaredRevision(db, await declaredFixtureFacts(UI_A_VIEW));
+      const approvedView = await boot(UI_A_VIEW);
+      expect(approvedView.manifests().map((m) => `${m.name}@${m.version}`)).toEqual(["ui-a@0.2.0"]);
+      expect(approvedView.pending()).toEqual([]);
+      // The two running replicas still serve the earlier revision under its own grant.
+      expect((await at(1, "GET", `${base}/ui/contributions`)).status).toBe(200);
+
+      const pendingEmbed = await boot(UI_A_EMBED);
+      expect(pendingEmbed.manifests()).toEqual([]);
+      expect(pendingEmbed.pending()).toEqual([
+        expect.objectContaining({ plugin: "ui-a", version: "0.3.0", reason: "grant" }),
       ]);
-      expect((await snapshot()).version).toBe("0.2.0");
+      expect(await grants()).toEqual([
+        {
+          version: "0.1.0",
+          keys: expect.arrayContaining(["permissions.http.public:GET /ui/board"]),
+          state: "approved",
+        },
+        { version: "0.2.0", keys: expect.arrayContaining(["ui.view:tasks"]), state: "approved" },
+      ]);
     } finally {
       await Promise.all(hosts.map((x) => x.close()));
       await sub.close();
@@ -319,21 +319,10 @@ describe("M4 第三段验收（双副本）", () => {
     const dir = await mkdtemp(join(tmpdir(), "capybara-ui-review-"));
     onTestFinished(() => rm(dir, { recursive: true, force: true }));
     const embedArchive = await writeStaticReviewFixture(UI_A_EMBED, join(dir, "embed"));
-    const viewArchive = await writeStaticReviewFixture(UI_A_VIEW, join(dir, "view"));
-    // The deployment CLI reports the proposed embed as a sensitive permission.
     const review = await runCli(["extensions", "review"], [embedArchive]);
     expect(review.code, review.stderr).toBe(0);
-    expect(review.stdout).toContain(
-      "ui-a 0.3.0: awaiting approval (permissions added since the approved snapshot)",
-    );
-    expect(review.stdout).toContain("  + ui.embed:board  (sensitive)");
-    // 已经进了快照的 view 不再列出
-    expect(review.stdout).not.toContain("ui.view:tasks");
-
-    // A version that only adds a view: extensions review has nothing awaiting approval
-    const viewOnly = await runCli(["extensions", "review"], [viewArchive]);
-    expect(viewOnly.code, viewOnly.stderr).toBe(0);
-    expect(viewOnly.stdout).toContain("No extensions await permission approval.");
+    expect(review.stdout).toContain("ui-a 0.3.0: awaiting approval");
+    expect(review.stdout).toContain("capybara bootstrap approve --review-hash");
   });
 
   it("嵌入令牌：副本 0 签发、副本 1 只对本插件有效；停用插件后失效；调 /api 得 401", async () => {

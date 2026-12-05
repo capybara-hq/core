@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { CLIENT_KEY, UI_COMPONENT_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { type ExtensionLoadStatus, ReplicaStatusStore } from "../../src/extensions/sources.js";
@@ -251,40 +253,36 @@ describe("client delivery", () => {
   });
 
   it("serves annotated components only while every component is approved", async () => {
-    const snapshot = () =>
+    const sha512 = createHash("sha512").update(pageBytes).digest("hex");
+    const grant = await env.db
+      .selectFrom("extension_revision_grants")
+      .select(["generation", "disabled_keys"])
+      .where("plugin", "=", PAGE)
+      .where("sha512", "=", sha512)
+      .where("state", "=", "approved")
+      .executeTakeFirstOrThrow();
+    const build = url(PAGE, pageSha, "client.mjs");
+    const write = (disabledKeys: string[], state: "approved" | "partially_revoked") =>
       env.db
-        .selectFrom("extension_permission_snapshots")
-        .select("permissions")
+        .updateTable("extension_revision_grants")
+        .set({ disabled_keys: JSON.stringify(disabledKeys), state })
         .where("plugin", "=", PAGE)
-        .executeTakeFirstOrThrow();
-    const before = (await snapshot()).permissions as {
-      permissions: { client: boolean; ui: { components: string[] } };
-    };
-    const write = (permissions: unknown) =>
-      env.db
-        .updateTable("extension_permission_snapshots")
-        .set({ permissions: JSON.stringify(permissions) })
-        .where("plugin", "=", PAGE)
+        .where("sha512", "=", sha512)
+        .where("generation", "=", grant.generation)
         .execute();
+    expect((await rawGet(env, build, mem.cookie())).status).toBe(200);
     try {
-      // the client key is not approved
-      await write({ ...before, permissions: { ...before.permissions, client: false } });
-      const noClient = await rawGet(env, url(PAGE, pageSha, "client.mjs"), mem.cookie());
+      await write([CLIENT_KEY], "partially_revoked");
+      const noClient = await rawGet(env, build, mem.cookie());
       expectNotFound(noClient, rawCode(noClient));
-      // a component key is not approved
-      await write({
-        ...before,
-        permissions: {
-          ...before.permissions,
-          ui: { ...before.permissions.ui, components: ["page"] },
-        },
-      });
-      const noComponent = await rawGet(env, url(PAGE, pageSha, "client.mjs"), mem.cookie());
+
+      await write([`${UI_COMPONENT_KEY_PREFIX}hud`], "partially_revoked");
+      const noComponent = await rawGet(env, build, mem.cookie());
       expectNotFound(noComponent, rawCode(noComponent));
     } finally {
-      await write(before);
+      await write(grant.disabled_keys ?? [], "approved");
     }
-    expect((await rawGet(env, url(PAGE, pageSha, "client.mjs"), mem.cookie())).status).toBe(200);
+    expect((await rawGet(env, build, mem.cookie())).status).toBe(200);
   });
 
   it("an old build is 404 after the upgrade", async () => {
@@ -312,7 +310,7 @@ describe("client delivery", () => {
 
   it("an upgrade awaiting approval keeps delivering and listing the build that runs", async () => {
     const v1 = await clientPlugin({ name: "cx-wait", components: [HUD] });
-    // 2.0.0 adds a component: a blocking key the snapshot has not approved
+    // The new package adds a component and does not have a serving grant yet.
     const v2 = await clientPlugin({
       name: "cx-wait",
       version: "2.0.0",
