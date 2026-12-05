@@ -119,3 +119,74 @@ PR5b、PR5c、PR6、PR7 和 #1536 都合入后发一个 kernel 版本，中间�
 - 2026-12-06：#1554 已合入。PR5b part 1 的 WIP 已 rebase 到 main（9ade02981 之上），typecheck、lint、check 都过；修了 withFixturePurposes 对带 refinement 的对象改用 safeExtend；desireOnGrant 根治完成（5cfa7fce5，含两个测试）。全量集成测试在本地跑，结果写在 /tmp/pr5b-full.log（会被清空，结论会记到这里）。
 - PR5b part 1 追加（#1558 复核）：autoGrantRefusal() 生效时（官方镜像或 NODE_ENV=production），auto grant 既不能作为 continuity 的来源（continuityProblem / buildRevisionReview 的 previous），也不算 granted（own 为 auto 时审阅要求人工确认，acknowledge 照常算出；approve 不能返回 kept），否则这个修订永远拿不到人工 grant。要加测试。rebase 时注意 PR7a 新增的 permissions.service.ts prepareTargetReview 和 admin-ops.ts checkTargetConsent。
 - 已回协调者 PR7b 的接口对齐：服务中的 revision 走 seam 的 deployedGrant，org 启用走 enabledExtensionsQuery，generation 走 liveGrant 或 ExtensionRevisionGrants.live，named 组织建议 PR7b 在 seam 里加 grantReachesOrg 和 deployedGrantServesOrg。part 1 待办：seam 的 autoGrantsCount 改用 autoGrantRefusal()。
+
+## PR5b part 1 测试迁移（2026-12-06）
+第三轮重跑后还剩 63 个文件、175 个用例失败（kernel-integration、container、capybara）。修法模式：
+- A：fixture 缺 purposes → 用 withFixturePurposes 包一层（已修 hooks-probe/src、fake-device-access）；
+- B：测试关掉了 autoApprove（例如 bootstrap.test.ts 的 boot），以前靠旧路径隐式批准 bootstrap pin → 启动前用 @capybara-hq/testing 的 approveBootstrapReview 批准批次，或传 bootstrap.approvedReviews 预填哈希；与批准无关的测试直接开 autoApprove；
+- C：测试断言影子行为（只记日志、照常启动）→ 改为断言强制执行（启动门拒绝并打印命令）；
+- D：其他（返回 500、dial-in provider 不可用、等待询问超时等），多半是上面几类的连锁反应，逐个核对。
+剩余失败文件：
+- packages/kernel/test/admin/m6-segment2.dual.test.ts
+- packages/kernel/test/agents/readiness.http.test.ts
+- packages/kernel/test/automations/network-grants.test.ts
+- packages/kernel/test/catalog/catalog.test.ts
+- packages/kernel/test/catalog/m6-segment3.dual.test.ts
+- packages/kernel/test/catalog/plugin-import.test.ts
+- packages/kernel/test/catalog/revision-review.test.ts
+- packages/kernel/test/client/browser-kill.dual.test.ts
+- packages/kernel/test/client/delivery.http.test.ts
+- packages/kernel/test/client/reports.http.test.ts
+- packages/kernel/test/client/shell.http.test.ts
+- packages/kernel/test/conversations/project-files-send.test.ts
+- packages/kernel/test/db/extension-login-conversion.test.ts
+- packages/kernel/test/device-access/host-services.test.ts
+- packages/kernel/test/device-access/service-events.test.ts
+- packages/kernel/test/device-access/viewer.dual.test.ts
+- packages/kernel/test/devices/access.test.ts
+- packages/kernel/test/devices/project-files.http.test.ts
+- packages/kernel/test/devices/projects.http.test.ts
+- packages/kernel/test/dial-in/auth.test.ts
+- packages/kernel/test/dial-in/device-tools.test.ts
+- packages/kernel/test/dial-in/gateway.dual.test.ts
+- packages/kernel/test/dial-in/gateway.test.ts
+- packages/kernel/test/dial-in/provider-routing.test.ts
+- packages/kernel/test/dial-in/streams.dual.test.ts
+- packages/kernel/test/dial-in/streams.test.ts
+- packages/kernel/test/extensions/admin-view.http.test.ts
+- packages/kernel/test/extensions/bootstrap-from-builtin.test.ts
+- packages/kernel/test/extensions/bootstrap-review.test.ts
+- packages/kernel/test/extensions/bootstrap.dual.test.ts
+- packages/kernel/test/extensions/bootstrap.test.ts
+- packages/kernel/test/extensions/deployment-config.dual.test.ts
+- packages/kernel/test/extensions/deployment-config.test.ts
+- packages/kernel/test/extensions/grant-epoch-writers.test.ts
+- packages/kernel/test/extensions/host.test.ts
+- packages/kernel/test/extensions/installs.test.ts
+- packages/kernel/test/extensions/lifecycle.dual.test.ts
+- packages/kernel/test/extensions/org-bound-calls.http.test.ts
+- packages/kernel/test/extensions/org-config-deps.http.test.ts
+- packages/kernel/test/extensions/org-config.http.test.ts
+- packages/kernel/test/extensions/org-config.test.ts
+- packages/kernel/test/extensions/org-overrides.http.test.ts
+- packages/kernel/test/extensions/permission-client.test.ts
+- packages/kernel/test/extensions/permission-routes.test.ts
+- packages/kernel/test/extensions/revocation-enforcing.dual.test.ts
+- packages/kernel/test/extensions/revocation.dual.test.ts
+- packages/kernel/test/extensions/run-lifecycle-hook.test.ts
+- packages/kernel/test/extensions/ui-slots-load.test.ts
+- packages/kernel/test/extensions/withdraw-inflight.dual.test.ts
+- packages/kernel/test/identity/login-sources.test.ts
+- packages/kernel/test/runtime/permission-activation.test.ts
+- packages/kernel/test/runtime/subagents/permissions.test.ts
+- packages/kernel/test/runtime/usage-report-outbox.test.ts
+- packages/kernel/test/sandbox/approval-only-profiles.dual.test.ts
+- packages/kernel/test/sandbox/permission-profiles.dual.test.ts
+- packages/kernel/test/sandbox/review-acceptance.test.ts
+- packages/kernel/test/sandbox/review-classifier.test.ts
+- packages/kernel/test/sandbox/review.dual.test.ts
+- packages/kernel/test/tools/network-ask.dual.test.ts
+- packages/kernel/test/tools/network-ask.test.ts
+- packages/kernel/test/tools/vision-read.test.ts
+- packages/kernel/test/tools/web-fetch-extract.test.ts
+- packages/kernel/test/ui/m4-segment3.dual.test.ts
