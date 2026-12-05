@@ -180,6 +180,22 @@ describe("withFixturePurposes", () => {
     });
   });
 
+  it("reaches the fields of an object behind prefault, keeping the prefault and its value", () => {
+    const deployment = z.object({
+      webhook: z
+        .object({ path: z.string().default("/hook"), token: z.string().meta({ secret: true }) })
+        .prefault({}),
+    });
+    const out = withFixturePurposes({ ...definition(), config: { deployment } }) as {
+      config: { deployment: z.ZodType };
+    };
+    const manifest = defineExtension(out as never);
+    expect(lint(manifest).warnings).toEqual([]);
+    expect(out.config.deployment.parse({ webhook: { token: "t" } })).toEqual({
+      webhook: { path: "/hook", token: "t" },
+    });
+  });
+
   it("leaves the input unchanged", () => {
     const def = definition();
     const before = JSON.stringify({ ...def, config: undefined });
