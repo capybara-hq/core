@@ -3,8 +3,10 @@ import { SkeletonGroup } from "../display/skeleton";
 import { edgeAttrs, Tabs, useScrollEdges } from "../display/tabs";
 import { Stack } from "../layout/index";
 import { LinkPendingMark, useDesignLink, useDesignT } from "../provider";
+import { ClassForms } from "../shell/class-forms";
 import { CompactFilters, WideFilters } from "../shell/field-filters";
 import { ActionRow, type ActionRowProps, Body, type PageHeaderProps } from "../shell/index";
+import { HeadSearch } from "../shell/page-header";
 import { LoadingFormSection } from "./form-page";
 import {
   type FieldShape,
@@ -60,9 +62,10 @@ export type SettingsNavGroup = {
  * §5.1 "Filters"): the field filters ListPage takes, drawn the same way with the same parts: from
  * 600 one wrapping row in the content column (after the description, above the children), below
  * 600 the Filter button with the active count there, opening one bottom sheet with the filters one
- * per line. Kept while loading. Without section `tabs` the head's search joins that row as its first
- * item from 600 (a row of the search alone without filters) and the head draws no tab row there;
- * below 600 the head keeps it as its search line.
+ * per line. Kept while loading. The head's search belongs to the section, not the settings frame:
+ * from 600 it sits at the right end of the section `tabs` row (the tabs it filters), or without
+ * tabs leads that filter row as its first item (a row of the search alone without filters); the
+ * head never draws it there. Below 600 the head keeps it as its search line.
  */
 export function SettingsPage({
   header,
@@ -97,10 +100,13 @@ export function SettingsPage({
   // The tabs and the description belong to this section, not to the settings frame: both open
   // the content column, beside the sub-nav, so the head keeps one height on every settings page.
   const { description, tabs, activeTab, ...fullHead } = header;
-  // Without section tabs the search is not the head's from 600: it leads the content column's
-  // filter row (a row of the search alone without filters); below 600 the head keeps it as its
-  // search line (spec §5.8 "Filters"; maintainer decision 2026-12-05).
-  const search = (tabs?.length ?? 0) === 0 ? fullHead.search : undefined;
+  // The search is never the head's from 600: it sits at the right end of the section tabs row,
+  // or without tabs leads the content column's filter row (a row of the search alone without
+  // filters); below 600 the head keeps it as its search line (spec §5.8 "Filters"; maintainer
+  // decisions 2026-12-05).
+  const search = fullHead.search;
+  const hasTabs = tabs !== undefined && tabs.length > 0;
+  const rowSearch = hasTabs ? undefined : search;
   const head = search ? (({ search: _s, ...rest }) => rest)(fullHead) : fullHead;
   const hasFilters = filters != null && filters !== false;
   const Link = useDesignLink();
@@ -192,7 +198,7 @@ export function SettingsPage({
         <div className="cb-settings-grid">
           {rail}
           <div className="cb-settings-content">
-            {tabs !== undefined && tabs.length > 0 ? (
+            {hasTabs ? (
               <div className="cb-settings-tabs" data-part="settings-tabs">
                 <Tabs
                   look="segmented-compact"
@@ -201,6 +207,16 @@ export function SettingsPage({
                   value={activeTab ?? tabs[0]?.id ?? ""}
                   onChange={(id) => tabs.find((x) => x.id === id)?.onSelect?.()}
                 />
+                {search ? (
+                  <ClassForms
+                    compact={null}
+                    wide={
+                      <div className="cb-settings-tabs-search" data-part="settings-tabs-search">
+                        <HeadSearch search={search} />
+                      </div>
+                    }
+                  />
+                ) : null}
               </div>
             ) : null}
             {description ? (
@@ -208,8 +224,11 @@ export function SettingsPage({
                 {description}
               </p>
             ) : null}
-            {hasFilters || search ? (
-              <WideFilters {...(hasFilters ? { filters } : {})} {...(search ? { search } : {})} />
+            {hasFilters || rowSearch ? (
+              <WideFilters
+                {...(hasFilters ? { filters } : {})}
+                {...(rowSearch ? { search: rowSearch } : {})}
+              />
             ) : null}
             {hasFilters ? (
               <CompactFilters
