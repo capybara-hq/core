@@ -60,8 +60,8 @@ test("MCP 连接器 → agent 引用 → destructive 工具触发审批 → 批�
   await signIn(page);
 
   // 1. Install the unauthenticated MCP connector and check that the destructive tool is enabled.
-  // Skills · Connectors is one entry (option B); its head's Connectors tab opens /connectors
-  await (await mainNavLink(page, zh.nav.skillsConnectors)).click();
+  // Customize opens /skills; its section nav's Connectors link opens /connectors
+  await (await mainNavLink(page, zh.nav.personalize)).click();
   await expect(page).toHaveURL(/\/skills$/);
   await page.getByRole("link", { name: zh.nav.connectors, exact: true }).click();
   await expect(page).toHaveURL(/\/connectors$/);
