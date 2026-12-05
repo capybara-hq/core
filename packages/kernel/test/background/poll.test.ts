@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { BackgroundTaskFinisher } from "../../src/background/finish.js";
 import { newTaskId } from "../../src/background/launch.js";
 import {
+  BACKGROUND_POLL_JOB,
   BACKGROUND_PRUNE_JOB,
   BackgroundTaskPollJob,
   launchAbandonedAfterMs,
@@ -59,7 +60,7 @@ import {
   type Req,
   runConfig,
   session,
-  startKernel,
+  startKernelUnscheduled,
   type TestKernel,
   waitFor,
   waitForTerminal,
@@ -72,7 +73,7 @@ import { seedConversation } from "../helpers/tool-fixtures.js";
  * Polling, finishing and stopping background tasks (spec 2026-11-05-background-bash-design §4.3)
  * on one kernel with the fake sandbox. Tasks are started with the launch script directly (as the
  * `Bash` launch does), except in the sub-agent test, where a scripted child launches one. The
- * scheduled poll runs hourly here; the tests call its body (`pollOnce`).
+ * scheduled poll never runs here; the tests call its body (`pollOnce`).
  */
 
 const fixture = (name: string) =>
@@ -155,16 +156,18 @@ beforeAll(async () => {
   raw = createDb(pgc.url, 3);
   db = legacyDbFor(raw);
   root = await mkdtemp(join(tmpdir(), "cap-bg-poll-"));
-  k = await startKernel(
+  // the tests call the poll's body (`pollOnce`) and count what it finished: the scheduled poll
+  // never runs (its hourly tick is epoch-aligned, so it would land in a test at the full hour)
+  k = await startKernelUnscheduled(
     runConfig(
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker"],
         extensions: [MODEL_FAKE, MODEL_SCRIPT, SANDBOX_FAKE],
         extensionConfig: { "model-script": { rules: RULES }, "device-fake": { root } },
-        sandbox: { background: { pollSeconds: 3600 } },
       },
     ),
+    [BACKGROUND_POLL_JOB],
   );
   sandbox = k.app.get(SandboxService);
   store = k.app.get(BackgroundTaskStore);

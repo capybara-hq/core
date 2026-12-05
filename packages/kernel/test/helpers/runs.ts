@@ -7,7 +7,7 @@ import {
 } from "@capybara-hq/testing";
 import type { NestFastifyApplication } from "@nestjs/platform-fastify";
 import { type Kysely, sql } from "kysely";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import {
   buildKernelApp,
   closeKernelApp,
@@ -29,6 +29,7 @@ import { ExtensionHost } from "../../src/extensions/host.js";
 import type { KernelHttp } from "../../src/http/app.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { LockedIntervalScheduler } from "../../src/infra/schedule/locked-interval.js";
 import { createLogger } from "../../src/log.js";
 import { runJobId } from "../../src/runtime/run-queue.js";
 import { builtinsOff } from "./disabled-tools.js";
@@ -280,6 +281,35 @@ export async function startKernel(
     { signals: new EventEmitter() },
   );
   return testKernelOf(app);
+}
+
+/**
+ * Like {@link startKernel}, with the named `@LockedInterval` jobs never run by their timers: they
+ * are stopped at bootstrap, before the worker opens the schedule gate. Interval ticks are
+ * epoch-aligned, so even an hourly job fires at every full hour of the wall clock; a test that
+ * calls a job's body itself and counts what it did would race the tick that lands in it.
+ */
+export async function startKernelUnscheduled(
+  config: KernelConfig,
+  jobs: readonly string[],
+  opts: TestKernelOptions = {},
+): Promise<TestKernel> {
+  const built = await buildKernel(config, opts);
+  const scheduler = built.app.get(LockedIntervalScheduler);
+  const bootstrap = scheduler.onApplicationBootstrap.bind(scheduler);
+  const hook = vi.spyOn(scheduler, "onApplicationBootstrap").mockImplementation(() => {
+    bootstrap();
+    for (const job of jobs) {
+      if (scheduler.periodOf(job) === undefined) throw new Error(`no @LockedInterval job ${job}`);
+      scheduler.stop(job);
+    }
+  });
+  try {
+    await built.start();
+  } finally {
+    hook.mockRestore();
+  }
+  return built;
 }
 
 export type Req = ReturnType<typeof asUser>;
