@@ -148,6 +148,21 @@ describe("withFixturePurposes", () => {
     expect(FIXTURE_PURPOSES_SOURCE).not.toMatch(/__name|__vite|cov_|\$\{/);
   });
 
+  it("keeps a refined config object's refinements", () => {
+    const refined = {
+      ...definition(),
+      config: {
+        deployment: z
+          .object({ a: z.string().default(""), b: z.string().default("") })
+          .refine((v) => v.a === v.b, "a and b must match")
+          .default({ a: "", b: "" }),
+      },
+    };
+    const manifest = defineExtension(withFixturePurposes(refined) as never);
+    expect(lint(manifest).warnings).toEqual([]);
+    expect(manifest.config?.deployment?.safeParse({ a: "x", b: "y" }).success).toBe(false);
+  });
+
   it("leaves the input unchanged", () => {
     const def = definition();
     const before = JSON.stringify({ ...def, config: undefined });
