@@ -1131,7 +1131,7 @@ export interface DirectorySyncCountsJson {
 }
 
 /**
- * 0238_directory_sync_state.sql: the directory sync state of one (org, directory extension),
+ * 0240_directory_sync_state.sql: the directory sync state of one (org, directory extension),
  * written by `DirectorySync` (`orgs/directory-sync-state.ts`).
  */
 export interface DirectorySyncStateTable {

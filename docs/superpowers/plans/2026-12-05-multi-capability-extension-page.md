@@ -74,7 +74,7 @@ reference for Part 4 and are deleted in Task 12.
 ### Task 1: Directory sync state table and writes
 
 **Files:**
-- Create: `packages/kernel/src/migrations/0238_directory_sync_state.sql` (take the next free number
+- Create: `packages/kernel/src/migrations/0240_directory_sync_state.sql` (take the next free number
   at implementation time)
 - Create: `packages/kernel/src/orgs/directory-sync-state.ts`
 - Modify: `packages/kernel/src/orgs/directory-sync.ts` (`run`, the lock path in `sync`, the listing
