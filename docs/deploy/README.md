@@ -484,8 +484,9 @@ releases before this one did) to split roles. It is a one-time step:
    table of the administrator, a previous kernel login or the provisioner stops the conversion
    with nothing of it changed; review the named object first. A database already in split mode is
    left alone.
-5. Start the deployment (`docker compose up -d`), then remove the bootstrap administrator URL and,
-   if any, the old credentials directory.
+5. Start the deployment (`docker compose up -d`), then set the bootstrap administrator URL to an
+   empty value in `.env` (an `init` on a converted database never connects with it) and remove
+   the old credentials directory, if any.
 
 The conversion cannot be undone in place: restore the database dump with the previous release.
 Prod's full procedure, with checks and failure codes, is in
