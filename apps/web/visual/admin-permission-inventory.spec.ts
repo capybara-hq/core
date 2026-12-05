@@ -18,8 +18,25 @@ for (const [locale, messages] of [
         await page.setViewportSize({ width, height: heightFor(width) });
         await openInteractive(page, `/dev/ui/pages/platform-permission-${view}`);
         await page.evaluate(() => document.fonts.ready);
-        await expect(page.getByText(copy.status.missing_purposes, { exact: true })).toBeVisible();
-        await expect(page.getByText(copy.unsupportedHost, { exact: true })).toBeVisible();
+        if (view === "pending" && width === 390) {
+          for (const [name, status] of [
+            ["team-reports", copy.status.missing_purposes],
+            ["calendar-sync", copy.unsupportedHost],
+          ] as const) {
+            const meta = page
+              .getByRole("listitem")
+              .filter({ has: page.getByRole("link", { name, exact: true }) })
+              .locator("[data-state]");
+            await expect(meta).toBeVisible();
+            await expect(meta).toHaveAttribute("data-state", status);
+            expect(await meta.evaluate((el) => getComputedStyle(el, "::after").content)).toBe(
+              JSON.stringify(status),
+            );
+          }
+        } else {
+          await expect(page.getByText(copy.status.missing_purposes, { exact: true })).toBeVisible();
+          await expect(page.getByText(copy.unsupportedHost, { exact: true })).toBeVisible();
+        }
         if (view === "inventory") {
           await expect(page.getByText(/gateway-1 · v1\.1\.0 ·/)).toBeVisible();
           await expect(page.getByText(copy.hostReasonRetired, { exact: true })).toBeVisible();
