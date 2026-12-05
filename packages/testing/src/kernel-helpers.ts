@@ -611,21 +611,37 @@ const KEPT_ON_TRUNCATE = ["capybara.extension_revision_grants"];
 
 /**
  * Before a `TRUNCATE ... CASCADE` (in its transaction): drops the `ON DELETE SET NULL` foreign keys
- * of {@link KEPT_ON_TRUNCATE} that point at a truncated table and nulls their columns, as a DELETE
- * would. Returns the statements that add the constraints back, unchanged
- * (`pg_get_constraintdef`), to run after the TRUNCATE.
+ * of {@link KEPT_ON_TRUNCATE} that point at a table the TRUNCATE empties and nulls their columns,
+ * as a DELETE would. The emptied tables are the cascade's transitive closure (every table with a
+ * foreign key to an emptied one), not just the listed ones: `accounts.last_org_id` references
+ * `orgs`, so truncating `orgs` empties `accounts` too. Returns the statements that add the
+ * constraints back, unchanged (`pg_get_constraintdef`), to run after the TRUNCATE.
  */
 async function detachKeptReferences<DB>(t: Kysely<DB>, tables: string): Promise<string[]> {
-  const truncated = tables.split(",").map((name) => name.trim());
-  if (truncated.some((name) => KEPT_ON_TRUNCATE.includes(name))) return [];
+  const regclasses = (names: readonly string[]) =>
+    sql.raw(`ARRAY[${names.map((n) => `'${n}'::regclass`).join(",")}]::oid[]`);
+  const listed = tables.split(",").map((name) => name.trim());
   const { rows } = await sql<{ tbl: string; name: string; column: string; def: string }>`
-    SELECT c.conrelid::regclass::text AS tbl, c.conname AS name, a.attname AS column,
+    WITH RECURSIVE kept_fk AS (
+      SELECT c.oid FROM pg_constraint c
+      WHERE c.contype = 'f' AND c.confdeltype = 'n' AND cardinality(c.conkey) = 1
+        AND c.conrelid = ANY(${regclasses(KEPT_ON_TRUNCATE)})
+    ), emptied(rel) AS (
+      SELECT unnest(${regclasses(listed)})
+      UNION
+      SELECT c.conrelid FROM pg_constraint c JOIN emptied e ON c.confrelid = e.rel
+      WHERE c.contype = 'f' AND c.oid NOT IN (SELECT oid FROM kept_fk)
+    )
+    SELECT format('%I.%I', n.nspname, r.relname) AS tbl, c.conname AS name, a.attname AS column,
       pg_get_constraintdef(c.oid) AS def
     FROM pg_constraint c
+    JOIN pg_class r ON r.oid = c.conrelid
+    JOIN pg_namespace n ON n.oid = r.relnamespace
     JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
-    WHERE c.contype = 'f' AND c.confdeltype = 'n' AND cardinality(c.conkey) = 1
-      AND c.conrelid = ANY(${sql.raw(`ARRAY[${KEPT_ON_TRUNCATE.map((n) => `'${n}'::regclass`).join(",")}]`)})
-      AND c.confrelid = ANY(${sql.raw(`ARRAY[${truncated.map((n) => `'${n}'::regclass`).join(",")}]`)})
+    WHERE c.oid IN (SELECT oid FROM kept_fk)
+      AND c.confrelid IN (SELECT rel FROM emptied)
+      -- a kept table the TRUNCATE reaches anyway (listed, or by another foreign key) is emptied
+      AND c.conrelid NOT IN (SELECT rel FROM emptied)
   `.execute(t);
   if (rows.length === 0) return [];
   // the UPDATE fires deferred triggers (`grant_epoch`); ALTER TABLE refuses a table with pending
@@ -633,11 +649,9 @@ async function detachKeptReferences<DB>(t: Kysely<DB>, tables: string): Promise<
   await sql`SET CONSTRAINTS ALL IMMEDIATE`.execute(t);
   const restore: string[] = [];
   for (const row of rows) {
-    // regclass text is unqualified when the schema is on the search path
-    const table = row.tbl.includes(".") ? row.tbl : `capybara.${row.tbl}`;
-    await sql.raw(`ALTER TABLE ${table} DROP CONSTRAINT "${row.name}"`).execute(t);
-    await sql.raw(`UPDATE ${table} SET "${row.column}" = NULL`).execute(t);
-    restore.push(`ALTER TABLE ${table} ADD CONSTRAINT "${row.name}" ${row.def}`);
+    await sql.raw(`ALTER TABLE ${row.tbl} DROP CONSTRAINT "${row.name}"`).execute(t);
+    await sql.raw(`UPDATE ${row.tbl} SET "${row.column}" = NULL`).execute(t);
+    restore.push(`ALTER TABLE ${row.tbl} ADD CONSTRAINT "${row.name}" ${row.def}`);
   }
   return restore;
 }
