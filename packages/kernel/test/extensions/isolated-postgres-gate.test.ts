@@ -578,6 +578,28 @@ it("forwards PostgreSQL's refusal when no candidate authenticates", async () => 
   expectNoPassword(refused);
 });
 
+it("owes the verifier reassert through the host's recovery when no candidate authenticates", async () => {
+  const exhausted = vi.fn(async () => {});
+  const owed = new IsolatedDbCredential(LOGIN, connection(FIRST, 1), {
+    candidates: async () => [connection(SECOND, 2)],
+    // the host's split-mode recovery (`ExtensionHost.credentialRecovery`): its bound and the
+    // owed reconcile that re-asserts the verifier
+    recovery: { admit: () => true, exhausted },
+  });
+  const other = await startPostgresGate({
+    directory,
+    upstreamSocket,
+    login: LOGIN,
+    database: DB,
+    credential: owed,
+  });
+  extraGates.push(other);
+  accepted = new Set();
+  const refused = await child(other.issueToken(), other);
+  expect(refused.error?.code).toBe("28P01");
+  expect(exhausted).toHaveBeenCalledOnce();
+});
+
 it("never recovers without a credential source (single mode)", async () => {
   const fixed = new IsolatedDbCredential(LOGIN, connection(FIRST, 1));
   await fixed.refresh(5);

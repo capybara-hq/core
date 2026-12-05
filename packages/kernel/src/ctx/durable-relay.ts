@@ -166,7 +166,11 @@ export class ExtensionEffectRelay {
         if (failure.code === "handoff_missing" || failure.code === "handoff_foreign") {
           // split mode: a login not ready yet (a new extension before its first reconcile, a
           // disabled or failed one) has no provisioned handoff to fault on; its reconcile records it
-          if (this.identity.login(plugin).separate && !(await this.loginReady(plugin))) continue;
+          if (this.identity.login(plugin).separate && !(await this.loginReady(plugin))) {
+            // a fault raised while it was ready does not linger once the login left ready
+            await this.handoffHealth(schema, plugin, null);
+            continue;
+          }
           if (await this.handoffHealth(schema, plugin, failure.code)) {
             this.log.error("Extension handoff health fault", {
               plugin,

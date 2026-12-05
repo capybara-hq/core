@@ -100,9 +100,10 @@ export const EXTENSION_DB_LOGIN_SWEEP_JOB = "extension-db-login-sweep";
 
 /**
  * Belt and braces for lost reconcile jobs (a lost outbox row, a dead job): every 5 minutes, once
- * across replicas, the rows whose generation has been outstanding (`generation >
- * reconciled_generation`) for {@link EXTENSION_DB_RECONCILE_OVERDUE_MS} owe their reconcile again
- * under the same id, which BullMQ ignores while that job still exists. Worker role only.
+ * across replicas, a row whose generation has been outstanding (`generation >
+ * reconciled_generation`) for {@link EXTENSION_DB_RECONCILE_OVERDUE_MS} gets a new generation, like
+ * the super admin's retry (a pending purge's confirmation moves with it; `desired_generation`
+ * stays), and owes the reconcile under that new, never reused id. Worker role only.
  */
 @Injectable()
 export class ExtensionDbLoginSweep {
@@ -121,16 +122,20 @@ export class ExtensionDbLoginSweep {
     if (owed.length > 0) this.log.warn("overdue extension login reconciles owed again", { owed });
   }
 
-  /** One pass: re-owes the overdue rows (at most 100) and returns their names. */
+  /** One pass: bumps the overdue rows (at most 100), owes their new ids, returns their names. */
   @Transactional()
   async oweOverdue(overdueMs = EXTENSION_DB_RECONCILE_OVERDUE_MS): Promise<string[]> {
-    const rows = await this.kdb.db
+    const db = this.kdb.db;
+    const rows = await db
       .updateTable("extension_db_logins")
-      .set({ updated_at: sql<Date>`now()` as unknown as Date })
+      .set({
+        generation: sql<number>`generation + 1`,
+        updated_at: sql<Date>`now()` as unknown as Date,
+      })
       .where(
         "name",
         "in",
-        this.kdb.db
+        db
           .selectFrom("extension_db_logins")
           .select("name")
           .whereRef("generation", ">", "reconciled_generation")
@@ -142,7 +147,14 @@ export class ExtensionDbLoginSweep {
       )
       .returning(["name", "generation"])
       .execute();
-    for (const row of rows) await oweExtensionDbReconcile(this.outbox, row.name, row.generation);
+    for (const row of rows) {
+      await db
+        .updateTable("extension_data_purges")
+        .set({ generation: row.generation })
+        .where("name", "=", row.name)
+        .execute();
+      await oweExtensionDbReconcile(this.outbox, row.name, row.generation);
+    }
     return rows.map((row) => row.name);
   }
 }

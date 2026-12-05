@@ -55,7 +55,7 @@ export class CredentialRecoveryBound {
 
   constructor(
     private readonly windowMs = 30_000,
-    private readonly now: () => number = Date.now,
+    private readonly now: () => number = () => Date.now(),
     private readonly random: () => number = Math.random,
   ) {}
 

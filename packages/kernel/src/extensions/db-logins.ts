@@ -107,7 +107,8 @@ export class ExtensionDbLogins {
    * passes a login whose desired state moved on). Leaving `purged` deletes the purge confirmation
    * in the same transaction, so a stale confirmation never applies to a later purge. Re-enabling a
    * disabled login rotates its password (spec "Rotation"): a new pending revision is sealed in the
-   * same transaction, and the reconcile applies and promotes it. The same desired state again
+   * same transaction, and the reconcile applies and promotes it; so does cancelling a purge
+   * (`purged` → `active`), which had already disabled the login. The same desired state again
    * changes nothing.
    */
   @Transactional({ propagation: "mandatory" })
@@ -126,8 +127,9 @@ export class ExtensionDbLogins {
       generation = inserted.generation;
     } else {
       if (row.desired === desired) return;
+      // the login of a disabled or cancelled purge is NOLOGIN: re-enabling it rotates
       const rotate =
-        row.desired === "disabled" &&
+        (row.desired === "disabled" || row.desired === "purged") &&
         desired === "active" &&
         row.password_sealed !== null &&
         row.pending_revision === null;

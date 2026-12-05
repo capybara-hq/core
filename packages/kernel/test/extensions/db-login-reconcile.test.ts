@@ -421,6 +421,15 @@ it("re-asserts the verifier and the role defaults when an extension changes its 
   // the bound, not the deduplication, holds it back
   expect(await recoverExtensionCredential(credentials, check)).toBeUndefined();
   expect(reads).toBe(1);
+  // past the window (30 s plus at most 7.5 s jitter) the next refusal recovers again
+  const later = Date.now() + 40_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+  try {
+    expect(await recoverExtensionCredential(credentials, check)).toMatchObject({ revision: 1 });
+  } finally {
+    clock.mockRestore();
+  }
+  expect(reads).toBe(2);
   // the owed reconcile reset every default the login set on itself and re-applied the four
   expect(await defaults()).toEqual(asserted);
   expect(asserted).toHaveLength(4);
@@ -717,6 +726,22 @@ it("drops the purge confirmation when the desired state leaves purged", async ()
   });
 });
 
+it("rotates the login when a purge is cancelled", async () => {
+  const name = "dbr-cancel";
+  await provisioned(name);
+  await logins.requestPurge(name, adminId);
+  await desire(name, "active");
+  expect(await row(name)).toMatchObject({
+    desired: "active",
+    state: "pending",
+    password_revision: 1,
+    pending_revision: 2,
+  });
+  expect(await reconciler.reconcile(name)).toEqual({ outcome: "ready" });
+  expect(await row(name)).toMatchObject({ password_revision: 2, pending_revision: null });
+  expect(await asLogin(name, async () => true)).toBe(true);
+});
+
 it("records a retryable outcome as failed on the job's last attempt, and only then", async () => {
   const name = "dbr-exhaust";
   await desire(name, "active");
@@ -775,17 +800,20 @@ it("owes an overdue reconcile again (the sweep)", async () => {
     .where("name", "=", name)
     .execute();
   expect(await sweep.oweOverdue()).toContain(name);
-  expect((await owed(name)).map((o) => o.job_id)).toEqual([extensionDbReconcileJobId(name, 1)]);
+  // a new generation like a retry: the id is never reused
+  expect(await row(name)).toMatchObject({ generation: 2, desired_generation: 1 });
+  expect((await owed(name)).map((o) => o.job_id)).toEqual([extensionDbReconcileJobId(name, 2)]);
   // once owed again it waits another bound
   expect(await sweep.oweOverdue()).not.toContain(name);
 });
 
-it("raises no handoff fault for a login that is not ready yet", async () => {
+it("raises no handoff fault for a login that is not ready, and clears a stale one", async () => {
   const name = "dbr-unready";
   await desire(name, "active");
+  // a fault left from when it was ready
   await db
     .insertInto("extension_handoff_tables")
-    .values({ schema_name: pluginSchemaName(name) })
+    .values({ schema_name: pluginSchemaName(name), missing: true })
     .execute();
   const generation = (await row(name))?.generation;
   await k.app.get(ExtensionEffectRelay).relayOnce();

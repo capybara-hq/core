@@ -1,3 +1,4 @@
+import type { Job } from "bullmq";
 import { describe, expect, it, vi } from "vitest";
 import { provisionerUrlProblem } from "../../src/db/database-mode.js";
 import type { ExtensionDbConnection } from "../../src/db/extension-db.js";
@@ -5,12 +6,18 @@ import {
   CredentialRecoveryBound,
   recoverExtensionCredential,
 } from "../../src/db/extension-db-pool.js";
-import { extensionDbReconcileJobId } from "../../src/extensions/db-login-jobs.js";
+import {
+  EXTENSION_DB_RECONCILE_JOB,
+  type ExtensionDbReconcileJobData,
+  extensionDbReconcileJobId,
+} from "../../src/extensions/db-login-jobs.js";
+import { ExtensionDbReconcileProcessor } from "../../src/extensions/db-login-reconcile.processor.js";
 import {
   dbLoginFailureOf,
   dbLoginGate,
   type ExtensionDbLoginState,
 } from "../../src/extensions/db-login-state.js";
+import type { KernelLogger } from "../../src/log.js";
 
 /**
  * The pure parts of the extension login reconcile (provisioning spec): the start gate's cause, the
@@ -154,5 +161,28 @@ describe("the worker's provisioner URL", () => {
         db: { mode: "single", provisionerUrl: undefined },
       }),
     ).toBeUndefined();
+  });
+});
+
+describe("the reconcile job", () => {
+  const job = (attemptsMade: number) =>
+    ({
+      id: "extension-db-reconcile-model-fake-3",
+      name: EXTENSION_DB_RECONCILE_JOB,
+      data: { name: "model-fake" },
+      attemptsMade,
+      opts: { attempts: 10 },
+    }) as unknown as Job<ExtensionDbReconcileJobData>;
+
+  it("tells the reconciler about the last attempt only", async () => {
+    const reconcile = vi.fn(async () => ({ outcome: "ready" as const }));
+    const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as KernelLogger;
+    const processor = new ExtensionDbReconcileProcessor({ reconcile }, log);
+    await processor.process(job(8));
+    await processor.process(job(9));
+    expect(reconcile.mock.calls).toEqual([
+      ["model-fake", { lastAttempt: false }],
+      ["model-fake", { lastAttempt: true }],
+    ]);
   });
 });
