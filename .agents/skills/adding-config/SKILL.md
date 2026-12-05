@@ -21,6 +21,14 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
   a field or the whole schema platform-only (hidden from orgs); there is no `config.org`: orgs
   follow the platform until they save a copy of the overridable fields, and every org-bound
   extension call carries the effective config for the org.
+  Permission and isolation fields: `extensionPermissions.autoApprove` grants declared permissions,
+  full access included, for development only (a startup banner, grants with source `auto`) and is
+  refused in official images and with `NODE_ENV=production`; `bootstrap.approvedReviews` records
+  the operator's consent to a bootstrap review hash, never more than the hash covers;
+  `extensionHost.isolation` decides the host profile a permission review binds (configured on any
+  live replica or not, never its readiness); `extensionHost.capacity` takes a preset and an
+  invalid capacity value or override falls back to the preset; `net.privateEndpoints` aliases are the only private
+  destinations an extension's `ctx.net` reaches outside an org.
 
 ## Steps
 
