@@ -313,7 +313,15 @@ describe("capybara plugins list / import", () => {
   it("a plugin with an extension: the review lists permissions; the snapshot is written with source cli, and it is installed and enabled", async () => {
     const file = join(work, "withext.tgz");
     await writeFile(file, await pluginTgz({ manifest: { name: "withext" }, extension: {} }));
-    const r = await run(["plugins", "import", file, "--yes"]);
+    const declined = await run(["plugins", "import", file, "--yes"], "yes\n");
+    expect(declined.code, declined.stderr).toBe(1);
+    expect(declined.stdout).toContain("Full access in the server realm");
+    expect(declined.stdout).toContain("host.no-isolation");
+    expect(declined.stdout).toContain('type "acknowledge server"');
+    expect(declined.stdout).toContain("Not imported");
+    expect((await run(["plugins", "list"])).stdout).not.toContain("withext");
+
+    const r = await run(["plugins", "import", file, "--yes"], "acknowledge server\n");
     expect(r.code, r.stderr).toBe(0);
     expect(r.stdout).toContain("Extension withext 1.0.0: not installed on this deployment");
     expect(r.stdout).toContain("permissions");
@@ -338,7 +346,13 @@ describe("capybara plugins list / import", () => {
 
   it("a plugin with client code stores its client build in the CLI's object store", async () => {
     const packed = await packFixture("fake-client", work);
-    const r = await run(["plugins", "import", packed.file, "--yes"]);
+    const incomplete = await run(["plugins", "import", packed.file], "acknowledge browser\n");
+    expect(incomplete.code, incomplete.stderr).toBe(1);
+    expect(incomplete.stdout).toContain("Full access in the browser realm");
+    expect(incomplete.stdout).toContain('type "acknowledge browser server"');
+    expect(incomplete.stdout).toContain("Not imported");
+
+    const r = await run(["plugins", "import", packed.file], "acknowledge browser server\n");
     expect(r.code, r.stderr).toBe(0);
     const row = await query((db) =>
       db

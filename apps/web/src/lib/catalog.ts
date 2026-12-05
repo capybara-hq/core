@@ -1001,9 +1001,26 @@ export const chosenByDefault = (c: OrgCatalogTemplate): boolean => !c.defaultOff
 /** A connector reference or described need for the org's plugin review. */
 export type OrgCatalogAgentConnectorNeed = { template: string } | { label: string; host?: string };
 
+/** Org admin projection of the active grant, from the draft shared permission schemas. */
+export interface FullAccessDisclosure {
+  approvedRevision: { version: string };
+  realms: ("server" | "browser" | "device")[];
+  reasons: (
+    | "host_no_isolation"
+    | "provider_contract"
+    | "client_code"
+    | "device_host"
+    | "declared"
+  )[];
+  approverAuthority: "super_admin" | "operator" | "auto";
+  approvedAt: string;
+}
+
 /** `GET /orgs/:orgId/catalog/:itemId` (kernel `OrgCatalogDetail`, latest version). */
 export interface OrgCatalogDetail {
   item: OrgCatalogItem;
+  /** Null for members and other orgs. Older responses omit the projection. */
+  fullAccessDisclosure?: FullAccessDisclosure | null;
   hasIcon: boolean;
   /** The plugin's extension (its name), null without one. */
   extension: string | null;

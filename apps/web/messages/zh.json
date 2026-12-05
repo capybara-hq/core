@@ -5700,6 +5700,30 @@
     "invalidHint": "请联系邀请你的组织管理员重新发送邀请。",
     "goHome": "进入 {product}"
   },
+  "pluginFullAccessDisclosure": {
+    "title": "已批准的完整访问权限",
+    "revision": "已批准的版本",
+    "realms": "完整访问权限适用于",
+    "realm": {
+      "server": "服务器",
+      "browser": "浏览器",
+      "device": "设备"
+    },
+    "approvedBy": "审批方",
+    "authority": {
+      "super_admin": "超级管理员",
+      "operator": "平台运维人员",
+      "auto": "自动批准"
+    },
+    "approvedAt": "批准时间",
+    "reason": {
+      "host_no_isolation": "主机没有配置隔离服务，因此扩展在平台的服务器进程中运行。",
+      "provider_contract": "扩展提供的一项能力需要访问平台的服务器进程。",
+      "client_code": "扩展在平台的浏览器页面中运行代码，可以访问该页面。",
+      "device_host": "扩展在设备沙箱之外运行一项服务。",
+      "declared": "扩展声明了一项需要平台服务器进程权限的能力。"
+    }
+  },
   "catalog": {
     "scope": {
       "all": "全部组织",
