@@ -306,6 +306,7 @@ Two small kernel changes come from the issues this design settles, not from the 
    the extension pages for every extension, the skeleton (配置 name, guides in sections), the
    package tabs (权限, 范围), redirects and hrefs, member read views; (c) kernel: the guide
    `capability` field and its Platform operation. Then the prototype is removed.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
 
 ## Test plan
 
