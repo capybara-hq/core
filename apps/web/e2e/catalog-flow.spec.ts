@@ -89,7 +89,16 @@ test("catalog: refresh the official marketplace -> import a dependency plugin wi
     // The scope sits under the review; confirming installs the extension; it defaults to the org's own choice (the optional scope)
     await expect(page.getByText(D.admin.review.deployOn)).toBeVisible();
     await expect(page.getByRole("radio", { name: new RegExp(D.scope.optional) })).toBeChecked();
-    await page.getByRole("button", { name: D.admin.review.confirm }).click();
+    const permissions = D.admin.permissionReview;
+    const fullAccess = page.getByRole("region", { name: permissions.title }).getByRole("checkbox", {
+      name: fill(permissions.acknowledge, { realm: permissions.realm.server }),
+    });
+    const confirm = page.getByRole("button", { name: D.admin.review.confirm });
+    await expect(fullAccess).not.toBeChecked();
+    await expect(confirm).toBeDisabled();
+    await fullAccess.check();
+    await expect(confirm).toBeEnabled();
+    await confirm.click();
     await expect(page).toHaveURL(/\/admin\/plugins\/[0-9a-f-]{36}$/, { timeout: 60_000 });
 
     // 4. Import crm: one review of its skill, template and dependency (resolved to crm-core 1.0.0)
