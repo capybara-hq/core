@@ -79,6 +79,24 @@ describe("the split-mode cluster preflight message", () => {
     expect(publicConnectMessage([{ name: "postgres", capybara: false }])).not.toContain(
       "The Capybara database",
     );
+    // a PUBLIC grant another role made is revoked as that role
+    const foreign = publicConnectMessage([
+      {
+        name: "argus",
+        capybara: false,
+        grantors: [
+          { role: "argus", owner: true },
+          { role: "team lead", owner: false },
+        ],
+      },
+      { name: "capybara", capybara: true, grantors: [{ role: "ops", owner: false }] },
+    ]);
+    expect(foreign).toContain(
+      'then run: REVOKE CONNECT ON DATABASE "argus" FROM PUBLIC; SET ROLE "team lead"; REVOKE CONNECT ON DATABASE "argus" FROM PUBLIC; RESET ROLE;',
+    );
+    expect(foreign).toContain(
+      'The Capybara database "capybara" still grants CONNECT to PUBLIC, also through a role other than its owner: run SET ROLE "ops"; REVOKE CONNECT ON DATABASE "capybara" FROM PUBLIC; RESET ROLE; then docker/db-roles.sql',
+    );
   });
 
   it("requires the provisioner URL for init in split mode only", () => {

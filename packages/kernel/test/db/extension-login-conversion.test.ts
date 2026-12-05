@@ -792,9 +792,14 @@ describe("the split-mode cluster preflight", () => {
             set role ${sql.id(grantorRole)};
             grant connect on database ${sql.id(plain)} to public;
             reset role`.execute(root);
+          // named with its grantor: a plain REVOKE as the owner would leave this grant
           await expect(assertDatabaseMode(pool, split, { converting: true })).rejects.toThrow(
-            `REVOKE CONNECT ON DATABASE "${plain}" FROM PUBLIC;`,
+            `SET ROLE "${grantorRole}"; REVOKE CONNECT ON DATABASE "${plain}" FROM PUBLIC; RESET ROLE;`,
           );
+          await sql`set role ${sql.id(grantorRole)};
+            revoke connect on database ${sql.id(plain)} from public;
+            reset role`.execute(root);
+          await assertDatabaseMode(pool, split, { converting: true });
         } finally {
           await sql`drop database if exists ${sql.id(plain)} with (force)`.execute(root);
           await sql`drop role if exists ${sql.id(grantorRole)}`.execute(root);

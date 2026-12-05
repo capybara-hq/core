@@ -21,14 +21,35 @@ export interface PublicConnectDatabase {
   name: string;
   /** The Capybara database itself (the one the process connects to). */
   capybara: boolean;
+  /**
+   * Who granted PUBLIC its CONNECT: the database owner (also for the default ACL) and any other
+   * role holding the grant option. Absent means the owner only.
+   */
+  grantors?: { role: string; owner: boolean }[];
 }
 
 const quoteIdent = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
 /**
+ * The statements that take PUBLIC's CONNECT away: a plain REVOKE removes the owner's grant (a
+ * superuser revokes as the owner); a grant another role made is revoked as that role.
+ */
+function revokePublic(database: PublicConnectDatabase): string {
+  const db = quoteIdent(database.name);
+  const grantors = database.grantors ?? [{ role: "", owner: true }];
+  return grantors
+    .map((g) =>
+      g.owner
+        ? `REVOKE CONNECT ON DATABASE ${db} FROM PUBLIC;`
+        : `SET ROLE ${quoteIdent(g.role)}; REVOKE CONNECT ON DATABASE ${db} FROM PUBLIC; RESET ROLE;`,
+    )
+    .join(" ");
+}
+
+/**
  * The refusal when databases of the cluster still admit PUBLIC: extension logins are cluster-wide
  * roles, so every such database is open to each of them. It names each database with the exact
- * statements; no setting skips the check.
+ * statements, as each grantor; no setting skips the check.
  */
 export function publicConnectMessage(databases: readonly PublicConnectDatabase[]): string {
   const parts = [
@@ -37,15 +58,18 @@ export function publicConnectMessage(databases: readonly PublicConnectDatabase[]
   const own = databases.find((d) => d.capybara);
   if (own) {
     const db = quoteIdent(own.name);
+    const foreign = (own.grantors ?? []).some((g) => !g.owner);
     parts.push(
-      `The Capybara database ${db} still grants CONNECT to PUBLIC: run docker/db-roles.sql as the bootstrap administrator, or run REVOKE CONNECT ON DATABASE ${db} FROM PUBLIC; GRANT CONNECT ON DATABASE ${db} TO "capybara_owner", "capybara_runtime"; GRANT CONNECT ON DATABASE ${db} TO "capybara_provisioner" WITH GRANT OPTION;`,
+      foreign
+        ? `The Capybara database ${db} still grants CONNECT to PUBLIC, also through a role other than its owner: run ${revokePublic(own)} then docker/db-roles.sql as the bootstrap administrator.`
+        : `The Capybara database ${db} still grants CONNECT to PUBLIC: run docker/db-roles.sql as the bootstrap administrator, or run REVOKE CONNECT ON DATABASE ${db} FROM PUBLIC; GRANT CONNECT ON DATABASE ${db} TO "capybara_owner", "capybara_runtime"; GRANT CONNECT ON DATABASE ${db} TO "capybara_provisioner" WITH GRANT OPTION;`,
     );
   }
   const others = databases.filter((d) => !d.capybara);
   if (others.length > 0) {
     parts.push(
       `Other databases grant CONNECT to PUBLIC; as their administrator, grant CONNECT explicitly to the roles that use them, then run: ${others
-        .map((d) => `REVOKE CONNECT ON DATABASE ${quoteIdent(d.name)} FROM PUBLIC;`)
+        .map(revokePublic)
         .join(" ")}`,
     );
   }
@@ -57,22 +81,30 @@ export function publicConnectMessage(databases: readonly PublicConnectDatabase[]
 
 /**
  * The databases of the cluster that accept connections and grant CONNECT to PUBLIC, the Capybara
- * database included. A NULL ACL is the default one, which grants PUBLIC CONNECT; templates and
- * databases that refuse connections are skipped.
+ * database included, with who granted it. A NULL ACL is the default one, which grants PUBLIC
+ * CONNECT as the owner; templates and databases that refuse connections are skipped.
  */
 export async function publicConnectDatabases(
   pool: QueryExecutorProvider,
 ): Promise<PublicConnectDatabase[]> {
-  const { rows } = await sql<PublicConnectDatabase>`
-    select d.datname as name, d.datname = pg_catalog.current_database() as capybara
+  const { rows } = await sql<{
+    name: string;
+    capybara: boolean;
+    grantors: { role: string; owner: boolean }[];
+  }>`
+    select d.datname as name, d.datname = pg_catalog.current_database() as capybara,
+      pg_catalog.jsonb_agg(
+        pg_catalog.jsonb_build_object(
+          'role', pg_catalog.pg_get_userbyid(acl.grantor), 'owner', acl.grantor = d.datdba
+        ) order by acl.grantor <> d.datdba, pg_catalog.pg_get_userbyid(acl.grantor)
+      ) as grantors
     from pg_catalog.pg_database d
+    cross join lateral pg_catalog.aclexplode(
+      coalesce(d.datacl, pg_catalog.acldefault('d', d.datdba))
+    ) acl
     where not d.datistemplate and d.datallowconn
-      and exists (
-        select from pg_catalog.aclexplode(
-          coalesce(d.datacl, pg_catalog.acldefault('d', d.datdba))
-        ) acl
-        where acl.grantee = 0 and acl.privilege_type = 'CONNECT'
-      )
+      and acl.grantee = 0 and acl.privilege_type = 'CONNECT'
+    group by d.datname, d.oid
     order by d.datname
   `.execute(pool);
   return rows;

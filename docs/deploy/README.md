@@ -488,8 +488,11 @@ Prod's full procedure, with checks and failure codes, is in
 [the conversion runbook](runbooks/2026-12-extension-login-conversion.md).
 
 Schedule `docker/extension-db-watchdog.sql` on the target database using a database operator with
-permission to inspect and terminate extension sessions. Run it independently of the kernel and
-child processes. It uses the 60-second statement and 30-second idle transaction limits by default.
+permission to inspect and terminate extension sessions: a login (with `CONNECT` on the database)
+that holds the predefined roles `pg_read_all_stats` (to see other sessions' state) and
+`pg_signal_backend` (to terminate them), or a superuser. Never make it a member of an extension
+login: the conversion revokes such memberships and the reconcile refuses a login that has one. Run
+it independently of the kernel and child processes. It uses the 60-second statement and 30-second idle transaction limits by default.
 When changing those budgets, configure the watchdog session's
 `capybara.extension_watchdog.statement_ms` and `capybara.extension_watchdog.idle_transaction_ms`
 settings to match. An extension login can change its own `statement_timeout` and password. The
