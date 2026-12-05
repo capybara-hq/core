@@ -149,24 +149,10 @@ PR5b、PR5c、PR6、PR7 和 #1536 都合入后发一个 kernel 版本，中间�
 - packages/kernel/test/extensions/bootstrap-review.test.ts
 - packages/kernel/test/extensions/bootstrap.dual.test.ts
 - packages/kernel/test/extensions/bootstrap.test.ts
-- packages/kernel/test/extensions/deployment-config.dual.test.ts
-- packages/kernel/test/extensions/deployment-config.test.ts
-- packages/kernel/test/extensions/grant-epoch-writers.test.ts
-- packages/kernel/test/extensions/host.test.ts
-- packages/kernel/test/extensions/installs.test.ts
-- packages/kernel/test/extensions/lifecycle.dual.test.ts
-- packages/kernel/test/extensions/org-bound-calls.http.test.ts
-- packages/kernel/test/extensions/org-config-deps.http.test.ts
-- packages/kernel/test/extensions/org-config.http.test.ts
-- packages/kernel/test/extensions/org-config.test.ts
 - packages/kernel/test/extensions/org-overrides.http.test.ts
-- packages/kernel/test/extensions/permission-client.test.ts
 - packages/kernel/test/extensions/permission-routes.test.ts
 - packages/kernel/test/extensions/revocation-enforcing.dual.test.ts
 - packages/kernel/test/extensions/revocation.dual.test.ts
-- packages/kernel/test/extensions/run-lifecycle-hook.test.ts
-- packages/kernel/test/extensions/ui-slots-load.test.ts
-- packages/kernel/test/extensions/withdraw-inflight.dual.test.ts
 - packages/kernel/test/runtime/permission-activation.test.ts
 - packages/kernel/test/runtime/subagents/permissions.test.ts
 - packages/kernel/test/runtime/usage-report-outbox.test.ts
@@ -192,23 +178,19 @@ PR5b、PR5c、PR6、PR7 和 #1536 都合入后发一个 kernel 版本，中间�
 - C 类：测试断言影子行为（只记日志、照常启动，或旧快照审批）→ 改为断言强制执行（启动门拒绝并打印命令；approve 遇到 blocked 返回 409；没有 grant 的修订不加载）。
 - D 类：连锁反应（provider 不可用、返回 500、等待询问超时、bootstrap pin 没装上）→ 先找到是哪个扩展没加载、为什么（查 extension_revision_grants、extension_installs、extension_replica_status，或调高日志级别），再归到 A–C。不要加重试，也不要加固定 sleep。
 
-### 本会话（extensions + catalog/revision-review）：24 个文件
-- packages/kernel/test/admin/m6-segment2.dual.test.ts
-- packages/kernel/test/agents/readiness.http.test.ts
-- packages/kernel/test/catalog/catalog.test.ts
-- packages/kernel/test/catalog/m6-segment3.dual.test.ts
-- packages/kernel/test/catalog/plugin-import.test.ts
+### 本会话（bootstrap / review / revocation / admin-view / permission-routes + catalog/revision-review）：10 个文件（org-overrides.http 已通过，留作复核）
 - packages/kernel/test/catalog/revision-review.test.ts
-- packages/kernel/test/client/browser-kill.dual.test.ts
-- packages/kernel/test/client/delivery.http.test.ts
-- packages/kernel/test/client/reports.http.test.ts
-- packages/kernel/test/client/shell.http.test.ts
-- packages/kernel/test/db/extension-login-conversion.test.ts
 - packages/kernel/test/extensions/admin-view.http.test.ts
 - packages/kernel/test/extensions/bootstrap-from-builtin.test.ts
 - packages/kernel/test/extensions/bootstrap-review.test.ts
 - packages/kernel/test/extensions/bootstrap.dual.test.ts
 - packages/kernel/test/extensions/bootstrap.test.ts
+- packages/kernel/test/extensions/org-overrides.http.test.ts
+- packages/kernel/test/extensions/permission-routes.test.ts
+- packages/kernel/test/extensions/revocation-enforcing.dual.test.ts
+- packages/kernel/test/extensions/revocation.dual.test.ts
+
+### Codex 第三批（2026-12-06 从本会话划出；extensions/ 下与 bootstrap、审核、撤销无关的部分）：14 个文件
 - packages/kernel/test/extensions/deployment-config.dual.test.ts
 - packages/kernel/test/extensions/deployment-config.test.ts
 - packages/kernel/test/extensions/grant-epoch-writers.test.ts
@@ -219,16 +201,10 @@ PR5b、PR5c、PR6、PR7 和 #1536 都合入后发一个 kernel 版本，中间�
 - packages/kernel/test/extensions/org-config-deps.http.test.ts
 - packages/kernel/test/extensions/org-config.http.test.ts
 - packages/kernel/test/extensions/org-config.test.ts
-- packages/kernel/test/extensions/org-overrides.http.test.ts
 - packages/kernel/test/extensions/permission-client.test.ts
-- packages/kernel/test/extensions/permission-routes.test.ts
-- packages/kernel/test/extensions/revocation-enforcing.dual.test.ts
-- packages/kernel/test/extensions/revocation.dual.test.ts
 - packages/kernel/test/extensions/run-lifecycle-hook.test.ts
 - packages/kernel/test/extensions/ui-slots-load.test.ts
 - packages/kernel/test/extensions/withdraw-inflight.dual.test.ts
-- packages/kernel/test/identity/login-sources.test.ts
-- packages/kernel/test/ui/m4-segment3.dual.test.ts
 
 ### Codex A 第二批（2026-12-06 从本会话划出；admin / agents / catalog / client / db / identity / ui）：12 个文件
 - packages/kernel/test/admin/m6-segment2.dual.test.ts
