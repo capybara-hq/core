@@ -3,18 +3,27 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import {
   createKeyring,
+  createLogger,
+  ExtensionDbLoginReconcileModule,
+  ExtensionDbLoginReconciler,
   extensionConnectionUrl,
   extensionLoginName,
-  generateExtensionDbPassword,
   KERNEL_MIGRATIONS_DIR,
   type KernelConfig,
+  KernelConfigSchema,
   migrate,
-  provisionExtensionLogin,
+  openExtensionCli,
   sealExtensionDbPassword,
+  unsealExtensionDbPassword,
 } from "@capybara-hq/kernel";
 import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
-import { isDisposableTestDatabase, sharedPgAdminUrl } from "./containers.js";
+import {
+  isDisposableTestDatabase,
+  sharedPgAdminUrl,
+  startTestRedis,
+  type TestContainer,
+} from "./containers.js";
 
 const PASSWORD = "disposable-db-role-test";
 /**
@@ -120,6 +129,52 @@ function provisionerClone(role: string): string {
 
 type AfterMigrate = (runtime: RuntimeDb) => Promise<void>;
 
+/**
+ * The Valkey database of this process's login reconciles (their `LockService` lock and bus): a
+ * database of the run's shared Valkey, or one container for the process when sharing is off.
+ * Never a test kernel's own: a reconcile here publishes nothing a kernel under test sees.
+ */
+let reconcileRedis: Promise<TestContainer> | undefined;
+
+/**
+ * Provisions `names` the way the worker does: init's reconcile path (`ExtensionDbLoginReconciler`
+ * in a CLI context with `ExtensionDbLoginReconcileModule`) through the database's own non-superuser
+ * provisioner, one extension at a time. The reconcile seals each first password with `masterKey`
+ * (intent first), provisions the login, its schema and the handoff the provisioner owns, records
+ * the handoff and turns the row `ready`. Anything but `ready` fails the fixture.
+ */
+async function reconcileThroughWorkerPath(
+  runtime: RuntimeDb,
+  masterKey: string,
+  names: string[],
+): Promise<void> {
+  reconcileRedis ??= startTestRedis({ shared: true });
+  const redis = await reconcileRedis;
+  const config = KernelConfigSchema.parse({
+    db: { ...runtime, poolMax: 2 },
+    redis: { url: redis.url },
+    masterKey,
+    extensions: [],
+    marketplaces: { official: { enabled: false } },
+  });
+  const cli = await openExtensionCli(config, createLogger("error"), {
+    modules: [ExtensionDbLoginReconcileModule],
+  });
+  try {
+    const reconciler = cli.app.get(ExtensionDbLoginReconciler);
+    for (const name of names) {
+      const result = await reconciler.reconcile(name);
+      if (result.outcome !== "ready") {
+        throw new Error(
+          `The test login of extension ${name} did not become ready: ${JSON.stringify(result)}`,
+        );
+      }
+    }
+  } finally {
+    await cli.close();
+  }
+}
+
 const keyringOf = (masterKey: string) => createKeyring(Buffer.from(masterKey, "base64"), []);
 
 async function prepare(
@@ -176,88 +231,86 @@ async function prepare(
     } = await admin.query<{ database: string }>("SELECT current_database() AS database");
     if (!current) throw new Error("Cannot read the test database name");
     const { database } = current;
-    const limits = {
-      extensionConnectionLimit: 32,
-      extensionStatementTimeoutMs: 60_000,
-      extensionIdleTransactionTimeoutMs: 30_000,
-      extensionTempFileLimitKb: 65_536,
-    };
     let sealingKey = masterKey;
+    /** Plaintext of each provisioned login's current password and its revision. */
+    const currentPasswords = new Map<string, { password: string; revision: number }>();
     const passwords = new Map<string, string>();
-    const seal = (name: string, password: string) =>
-      sealExtensionDbPassword(keyringOf(sealingKey), { database, name, revision: 1 }, password);
-    const pending = new Map<string, Promise<void>>();
-    const provision = async (names: Iterable<string>) => {
-      for (const name of names) {
-        let ready = pending.get(name);
-        if (!ready) {
-          ready = (async () => {
-            const password = generateExtensionDbPassword();
-            // The non-superuser provisioner creates the login, its schema and the handoff it
-            // owns, as the worker's reconcile does; the row records it as reconciled and ready.
-            const provisioner = new pg.Client({ connectionString: provisionerUrl });
-            let provisioned: Awaited<ReturnType<typeof provisionExtensionLogin>>;
-            try {
-              await provisioner.connect();
-              provisioned = await provisionExtensionLogin(provisioner, {
-                name,
-                password,
-                limits,
-                relayLogin: "capybara_runtime",
-              });
-            } finally {
-              await provisioner.end();
-            }
-            const connection = new pg.Client({ connectionString: adminUrl });
-            try {
-              await connection.connect();
-              await connection.query("BEGIN");
-              const { sealed, masterKeyId } = seal(name, password);
-              await connection.query(
-                `INSERT INTO capybara.extension_db_logins (name, desired, generation,
-                   password_revision, password_master_key_id, password_sealed, state, provisioned_at,
-                   reconciled_generation)
-                 VALUES ($1, 'active', 1, 1, $2, $3, 'ready', now(), 1)`,
-                [name, masterKeyId, sealed],
-              );
-              await connection.query(
-                `INSERT INTO capybara.extension_handoff_tables (schema_name, handoff_oid, handoff_owner)
-                 VALUES ($1, $2, $3)
-                 ON CONFLICT (schema_name) DO UPDATE
-                   SET handoff_oid = excluded.handoff_oid, handoff_owner = excluded.handoff_owner`,
-                [provisioned.schema, provisioned.handoff.oid, provisioned.handoff.owner],
-              );
-              await connection.query("COMMIT");
-              passwords.set(name, password);
-            } finally {
-              await connection.end();
-            }
-          })();
-          pending.set(name, ready);
-        }
-        await ready;
-      }
+    // One reconcile batch at a time per database: concurrent `GRANT CONNECT`s on one database
+    // fail with "tuple concurrently updated" (init's pass is serial for the same reason).
+    let queue: Promise<unknown> = Promise.resolve();
+    const serially = <T>(work: () => Promise<T>): Promise<T> => {
+      const run = queue.then(work);
+      queue = run.catch(() => {});
+      return run;
     };
-    const useMasterKey = async (next: string) => {
-      if (next === sealingKey) return;
-      sealingKey = next;
-      await Promise.allSettled(pending.values());
+    const batches = new Map<string, Promise<void>>();
+    const reconcileLogins = async (names: string[]) => {
       const connection = new pg.Client({ connectionString: adminUrl });
       try {
         await connection.connect();
-        for (const [name, password] of passwords) {
-          const { sealed, masterKeyId } = seal(name, password);
-          await connection.query(
-            `UPDATE capybara.extension_db_logins
-             SET password_master_key_id = $2, password_sealed = $3, updated_at = now()
-             WHERE name = $1 AND password_revision = 1`,
-            [name, masterKeyId, sealed],
+        // An approval's desired state; the reconcile seals and provisions everything else.
+        await connection.query(
+          `INSERT INTO capybara.extension_db_logins (name, desired)
+           SELECT unnest($1::text[]), 'active' ON CONFLICT (name) DO NOTHING`,
+          [names],
+        );
+        await reconcileThroughWorkerPath(runtime, sealingKey, names);
+        const { rows } = await connection.query<{
+          name: string;
+          password_revision: number;
+          password_master_key_id: string;
+          password_sealed: Buffer;
+        }>(
+          `SELECT name, password_revision, password_master_key_id, password_sealed
+           FROM capybara.extension_db_logins WHERE name = ANY($1::text[])`,
+          [names],
+        );
+        for (const row of rows) {
+          const password = unsealExtensionDbPassword(
+            keyringOf(sealingKey),
+            { database, name: row.name, revision: row.password_revision },
+            { sealed: row.password_sealed, masterKeyId: row.password_master_key_id },
           );
+          currentPasswords.set(row.name, { password, revision: row.password_revision });
+          passwords.set(row.name, password);
         }
       } finally {
         await connection.end();
       }
     };
+    const provision = async (names: Iterable<string>) => {
+      const wanted = [...new Set(names)];
+      const fresh = wanted.filter((name) => !batches.has(name));
+      if (fresh.length > 0) {
+        const batch = serially(() => reconcileLogins(fresh));
+        for (const name of fresh) batches.set(name, batch);
+      }
+      await Promise.all(wanted.map((name) => batches.get(name)));
+    };
+    const useMasterKey = (next: string) =>
+      serially(async () => {
+        if (next === sealingKey) return;
+        sealingKey = next;
+        const connection = new pg.Client({ connectionString: adminUrl });
+        try {
+          await connection.connect();
+          for (const [name, { password, revision }] of currentPasswords) {
+            const { sealed, masterKeyId } = sealExtensionDbPassword(
+              keyringOf(sealingKey),
+              { database, name, revision },
+              password,
+            );
+            await connection.query(
+              `UPDATE capybara.extension_db_logins
+               SET password_master_key_id = $2, password_sealed = $3, updated_at = now()
+               WHERE name = $1 AND password_revision = $4`,
+              [name, masterKeyId, sealed, revision],
+            );
+          }
+        } finally {
+          await connection.end();
+        }
+      });
     await provision(fixtureNames);
     fixtureDatabases.set(adminUrl, provision);
     return { runtime, passwords, provision, useMasterKey };
@@ -268,8 +321,9 @@ async function prepare(
 
 /**
  * Prepare a disposable test database once. Its admin URL remains available to seed and inspect
- * fixtures. Extension logins are provisioned as the container superuser, each with a `ready`
- * row in `extension_db_logins` whose password is sealed with `opts.masterKey` (default
+ * fixtures. Each registered extension's login is provisioned through the worker's reconcile path
+ * by the database's own non-superuser provisioner (as init's pass does), with a `ready` row in
+ * `extension_db_logins` whose password is sealed with `opts.masterKey` (default
  * {@link TEST_MASTER_KEY}): pass the master key of the kernel that will run on the database.
  */
 export async function prepareRlsTestDb(
