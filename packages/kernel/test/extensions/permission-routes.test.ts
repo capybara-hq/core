@@ -186,6 +186,8 @@ describe("review and approve", () => {
       confirmUrl: "/admin/plugins/extensions/pr-review/permissions",
       // the live isolation state beside the review (not bound by its hash)
       isolation: "not_configured",
+      // no private endpoint alias declared, so none to show
+      privateEndpoints: [],
     });
     expect(view.review.hash).toMatch(/^review:v1:[0-9a-f]{64}$/);
     const op = k.app.get(PlatformOperations).get("extensions.permission-review");

@@ -23,7 +23,10 @@ import {
   s3Target,
   urlFields,
 } from "../../src/net/private-endpoint-preflight.js";
-import type { PrivateEndpoint } from "../../src/net/private-endpoints.js";
+import {
+  declaredPrivateEndpointOrigins,
+  type PrivateEndpoint,
+} from "../../src/net/private-endpoints.js";
 import { proxyAgent } from "../../src/net/proxy.js";
 import type { LookupFn } from "../../src/net/public-address.js";
 import { selfSigned } from "../net/self-signed.js";
@@ -800,5 +803,40 @@ describe("the generic platform URL check (warnings only)", () => {
         lookup,
       }),
     ).toEqual([]);
+  });
+});
+
+describe("declared private endpoint aliases", () => {
+  it("shows the origin of each declared alias configured for the plugin, null otherwise", () => {
+    const endpoints = {
+      "object-store": { origin: "http://seaweedfs-s3:8333", plugins: ["object-store-s3"] },
+      "llm-gateway": { origin: "https://llm.internal", plugins: ["openai"] },
+    };
+    const keys = [
+      "permissions.kv",
+      "permissions.net.privateendpoints:object-store",
+      "permissions.net.privateendpoints:llm-gateway",
+      "permissions.net.privateendpoints:e2b",
+    ];
+    expect(declaredPrivateEndpointOrigins("object-store-s3", keys, endpoints)).toEqual([
+      { alias: "e2b", origin: null },
+      { alias: "llm-gateway", origin: null },
+      { alias: "object-store", origin: "http://seaweedfs-s3:8333" },
+    ]);
+    expect(declaredPrivateEndpointOrigins("openai", ["permissions.kv"], endpoints)).toEqual([]);
+  });
+
+  it("matches the alias the compose default derives (OBJECT_STORE -> object-store)", () => {
+    const overrides = envOverrides({
+      CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__ORIGIN: "http://seaweedfs-s3:8333",
+      CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__PLUGINS: '["object-store-s3"]',
+    }) as { net: { privateEndpoints: Record<string, PrivateEndpoint> } };
+    expect(
+      declaredPrivateEndpointOrigins(
+        "object-store-s3",
+        ["permissions.net.privateendpoints:object-store"],
+        overrides.net.privateEndpoints,
+      ),
+    ).toEqual([{ alias: "object-store", origin: "http://seaweedfs-s3:8333" }]);
   });
 });

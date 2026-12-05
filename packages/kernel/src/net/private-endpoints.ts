@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { PRIVATE_ENDPOINT_ALIAS_RE, PRIVATE_ENDPOINT_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
 import {
   isLinkLocalAddress,
   isLoopbackHost,
@@ -32,7 +33,8 @@ export type PrivateEndpoint = {
   allowLoopback: boolean;
 };
 
-export const PRIVATE_ENDPOINT_ALIAS_RE = /^[a-z][a-z0-9-]{0,62}$/;
+/** The alias rule, shared with the SDK's `permissions.net.privateEndpoints` declarations. */
+export { PRIVATE_ENDPOINT_ALIAS_RE };
 
 export const PRIVATE_ENDPOINT_METHODS = [
   "GET",
@@ -215,4 +217,25 @@ export function aliasNetPolicy(
     );
   }
   return { origin: match.origin, allowLoopback: match.allowLoopback };
+}
+
+/**
+ * What a permission review shows beside each declared private endpoint key
+ * (`permissions.net.privateendpoints:<alias>`): the origin the deployment's alias of that name
+ * points at when it lists `plugin`, else null (not configured for this plugin). Deployment config,
+ * not part of the reviewed surface: the review hash never includes it.
+ */
+export function declaredPrivateEndpointOrigins(
+  plugin: string,
+  keys: readonly string[],
+  endpoints: Readonly<Record<string, Pick<PrivateEndpoint, "origin" | "plugins">>>,
+): { alias: string; origin: string | null }[] {
+  return keys
+    .filter((key) => key.startsWith(PRIVATE_ENDPOINT_KEY_PREFIX))
+    .map((key) => key.slice(PRIVATE_ENDPOINT_KEY_PREFIX.length))
+    .sort()
+    .map((alias) => {
+      const endpoint = Object.hasOwn(endpoints, alias) ? endpoints[alias] : undefined;
+      return { alias, origin: endpoint?.plugins.includes(plugin) ? endpoint.origin : null };
+    });
 }

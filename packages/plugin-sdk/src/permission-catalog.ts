@@ -24,6 +24,14 @@ export const WARNINGS_KEY_PREFIX = "migration.warnings:";
 export const RAW_EGRESS_PERMISSION_KEY = "permissions.fullaccess.rawegress";
 
 /**
+ * Key prefix of a private endpoint alias (`permissions.net.privateEndpoints[].alias`): sensitive.
+ * A `net.privateEndpoints` alias admits only an extension whose revision grant holds this key for
+ * it. Lower-case letters and dots before the colon, as catalog permission keys require
+ * (`PERMISSION_KEY_RE`).
+ */
+export const PRIVATE_ENDPOINT_KEY_PREFIX = "permissions.net.privateendpoints:";
+
+/**
  * Key prefix of a policy hook mount (manifest `permissions.policyHooks`): needs approval like any hook.
  * Lower-case letters and dots only, as catalog permission keys require (`PERMISSION_KEY_RE`).
  */
@@ -147,14 +155,17 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
   if (p.people?.read === true) keys.push(PEOPLE_KEY);
   if (s.warningsDigest) keys.push(`${WARNINGS_KEY_PREFIX}${s.warningsDigest}`);
   if (p.fullAccess?.rawEgress) keys.push(RAW_EGRESS_PERMISSION_KEY);
+  for (const e of p.net?.privateEndpoints ?? [])
+    keys.push(`${PRIVATE_ENDPOINT_KEY_PREFIX}${e.alias}`);
   return [...new Set(keys)].sort();
 }
 
 /**
  * Version of the canonical families, their review risks and their realm fit (2: realm fit, the
- * provider contracts' forcing keys and the isolated points joined the catalog).
+ * provider contracts' forcing keys and the isolated points joined the catalog; 3: private
+ * endpoint aliases).
  */
-export const PERMISSION_CATALOG_VERSION = 2;
+export const PERMISSION_CATALOG_VERSION = 3;
 
 /** Risk levels shown during permission review. */
 export type PermissionRisk =
@@ -291,6 +302,11 @@ export const PERMISSION_CATALOG = {
     pattern: /^permissions\.network:(.+)$/,
     risk: "sensitive",
     reason: "Sends requests and data to this destination.",
+  },
+  "permissions.net.privateendpoints": {
+    pattern: /^permissions\.net\.privateendpoints:(.+)$/,
+    risk: "sensitive",
+    reason: "Reaches the private origin an operator configured under this alias.",
   },
   "permissions.client": {
     pattern: /^permissions\.client$/,
@@ -452,6 +468,7 @@ export const PERMISSION_REALM_FIT: Readonly<Record<PermissionFamily, PermissionR
     "permissions.hooks.policy": "server",
     "permissions.models": "isolated",
     "permissions.network": "isolated",
+    "permissions.net.privateendpoints": "isolated",
     "permissions.client": "browser",
     "ui.view": "isolated",
     "ui.embed": "server",
@@ -510,6 +527,9 @@ export function lintPermissionPurposes(
   const purposes = new Map(inline);
   const raw = input.permissions?.fullAccess?.rawEgress;
   if (raw) purposes.set(RAW_EGRESS_PERMISSION_KEY, raw.purpose);
+  for (const e of input.permissions?.net?.privateEndpoints ?? []) {
+    purposes.set(`${PRIVATE_ENDPOINT_KEY_PREFIX}${e.alias}`, e.purpose);
+  }
   const errors = [...purposes.keys()]
     .filter((key) => !keys.has(key) || key.startsWith(WARNINGS_KEY_PREFIX))
     .map((key) => `Purpose does not match a declaration: ${key}`);

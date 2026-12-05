@@ -14,6 +14,7 @@ import {
   PERMISSION_FAMILIES,
   type PermissionPurpose,
   PLUGIN_MANIFEST_FILE,
+  PRIVATE_ENDPOINT_KEY_PREFIX,
   PROVIDER_CONTRACTS,
   parseMarketplaceManifest,
   parsePluginManifest,
@@ -653,6 +654,7 @@ describe("versioned permission catalog", () => {
       conversations: { subjects: true },
       people: { read: true },
       fullAccess: { rawEgress: { purpose } },
+      net: { privateEndpoints: [{ alias: "object-store", purpose }] },
     } satisfies Required<NonNullable<ExtensionManifest["permissions"]>>;
     expect(Object.keys(permissions).sort()).toEqual([...PERMISSION_DECLARATION_KEYS].sort());
     const set = {
@@ -812,6 +814,92 @@ describe("versioned permission catalog", () => {
     });
     expect(decision.fullAccess).toEqual({ server: [RAW_EGRESS_PERMISSION_KEY] });
     expect(decision.confirmable).toBe(true);
+  });
+
+  it("takes each private endpoint alias as a sensitive, isolatable, blocking key with its purpose", async () => {
+    const purpose = { zh: "访问内部对象存储", en: "Reach the internal object store" };
+    const other = { zh: "访问内部模型网关", en: "Reach the internal model gateway" };
+    const net = {
+      privateEndpoints: [
+        { alias: "object-store", purpose },
+        { alias: "llm-gateway", purpose: other },
+      ],
+    };
+    expect(validatePermissions("demo", { net })).toEqual([]);
+    const set = await computePermissionSet(
+      defineExtension({ ...mf(), permissions: { kv: true, net } }),
+      dir,
+    );
+    // sorted by alias, purposes kept for the review
+    expect(set.permissions.net).toEqual({
+      privateEndpoints: [
+        { alias: "llm-gateway", purpose: other },
+        { alias: "object-store", purpose },
+      ],
+    });
+    const key = `${PRIVATE_ENDPOINT_KEY_PREFIX}object-store`;
+    expect(permissionKeys(set)).toEqual(
+      expect.arrayContaining([key, `${PRIVATE_ENDPOINT_KEY_PREFIX}llm-gateway`]),
+    );
+    // an approval without the alias leaves the upgrade pending on exactly its key
+    const before = await computePermissionSet(
+      defineExtension({
+        ...mf(),
+        permissions: {
+          kv: true,
+          net: { privateEndpoints: [{ alias: "llm-gateway", purpose: other }] },
+        },
+      }),
+      dir,
+    );
+    expect(blockingKeys(diffPermissions(before, set).added)).toEqual([key]);
+    const { rows, errors, warnings } = reviewPermissionRows(set);
+    expect(errors).toEqual([]);
+    expect(warnings.filter((w) => w.includes("privateendpoints"))).toEqual([]);
+    expect(rows.find((r) => r.key === key)).toMatchObject({
+      family: "permissions.net.privateendpoints",
+      risk: "sensitive",
+      purpose,
+    });
+    expect(permissionGroups(set).find((g) => g.category === "network")?.entries).toEqual([
+      { value: "private endpoint:llm-gateway", sensitive: false, purpose: other },
+      { value: "private endpoint:object-store", sensitive: false, purpose },
+    ]);
+    // it runs isolated: no full access for it
+    const decision = executionDecision({
+      keys: permissionKeys(set),
+      server: true,
+      host: "available",
+    });
+    expect(decision.fullAccess).toEqual({});
+    expect(decision.confirmable).toBe(true);
+  });
+
+  it("refuses malformed private endpoint declarations", () => {
+    const purpose = { zh: "用途", en: "Purpose" };
+    expect(validatePermissions("demo", { net: { other: [] } })).toEqual([
+      "permissions.net accepts only privateEndpoints",
+    ]);
+    expect(validatePermissions("demo", { net: { privateEndpoints: [] } })).toEqual([
+      "permissions.net.privateEndpoints must be a nonempty array",
+    ]);
+    expect(
+      validatePermissions("demo", {
+        net: {
+          privateEndpoints: [
+            { alias: "Object_Store", purpose },
+            { alias: "s3", purpose: { zh: "", en: "x" } },
+            { alias: "s3", purpose },
+            { alias: "x", purpose, origin: "http://a" },
+          ],
+        },
+      }),
+    ).toEqual([
+      'permissions.net.privateEndpoints alias "Object_Store" must be lower-case letters, digits and hyphens, starting with a letter',
+      'permissions.net.privateEndpoints alias "s3" needs a purpose with nonempty zh/en text',
+      'permissions.net.privateEndpoints has duplicate alias "s3"',
+      "permissions.net.privateEndpoints entries must be { alias, purpose: { zh, en } }",
+    ]);
   });
 
   it("validates every checked-in fixture manifest and model-fake against its actual declarations", async () => {

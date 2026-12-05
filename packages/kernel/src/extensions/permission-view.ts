@@ -198,6 +198,9 @@ const HOST_ITEM_PREFIX = "host:";
 /** The one item of the "fullAccess" group (`permissions.fullAccess.rawEgress`). */
 const RAW_EGRESS_ITEM = "raw network egress";
 
+/** Item prefix of a private endpoint alias in the "network" group (`permissions.net.privateEndpoints`). */
+const PRIVATE_ENDPOINT_ITEM_PREFIX = "private endpoint:";
+
 /** The one item of the "inbox" group (collaboration spec §4.9). */
 const INBOX_ITEM = "personal inbox items";
 
@@ -363,7 +366,13 @@ export function permissionGroups(set: PermissionSet): PermissionGroup[] {
       category: "models",
       items: p.models.map((m) => `${m.purpose} (${m.kind})`),
     },
-    { category: "network", items: p.network },
+    {
+      category: "network",
+      items: [
+        ...p.network,
+        ...(p.net?.privateEndpoints ?? []).map((e) => `${PRIVATE_ENDPOINT_ITEM_PREFIX}${e.alias}`),
+      ],
+    },
     {
       category: "ui",
       items: [...ui.views.map((v) => `view:${v}`), ...ui.embeds.map((e) => `embed:${e}`)],
@@ -398,14 +407,23 @@ export function permissionGroups(set: PermissionSet): PermissionGroup[] {
     { category: "fullAccess", items: p.fullAccess?.rawEgress ? [RAW_EGRESS_ITEM] : [] },
   ];
   const rawEgressPurpose = p.fullAccess?.rawEgress.purpose;
+  const aliasPurposes = new Map(
+    (p.net?.privateEndpoints ?? []).map((e) => [
+      `${PRIVATE_ENDPOINT_ITEM_PREFIX}${e.alias}`,
+      e.purpose,
+    ]),
+  );
   return groups
     .filter((g) => g.items.length > 0)
     .map((g) => {
       const entries = g.items.map((i) => {
         const item = itemOf(g.category, i);
+        const aliasPurpose = g.category === "network" ? aliasPurposes.get(i) : undefined;
         return g.category === "fullAccess" && rawEgressPurpose
           ? { ...item, purpose: rawEgressPurpose }
-          : item;
+          : aliasPurpose
+            ? { ...item, purpose: aliasPurpose }
+            : item;
       });
       return { ...g, sensitive: entries.some((e) => e.sensitive), entries };
     });

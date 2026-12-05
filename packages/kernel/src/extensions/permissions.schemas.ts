@@ -207,6 +207,12 @@ export interface PermissionReviewView {
    * that runs isolated is unavailable while the supervisor fails).
    */
   isolation: "not_configured" | "available" | "failing" | "unknown";
+  /**
+   * Per declared private endpoint alias (`permissions.net.privateEndpoints`), the origin this
+   * deployment's `net.privateEndpoints.<alias>` points at for the plugin, or null when that alias
+   * is not configured for it. Deployment config shown beside the review, not part of its hash.
+   */
+  privateEndpoints: { alias: string; origin: string | null }[];
 }
 
 /** `POST …/:name/approve`. */

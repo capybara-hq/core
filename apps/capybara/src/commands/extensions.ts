@@ -623,6 +623,10 @@ function describeReview(
     ),
     ...display.removed.map((key) => `  - ${key}`),
     ...display.missingPurposes.map((key) => `  ? ${key} (no purpose)`),
+    ...review.privateEndpoints.map(
+      (e) =>
+        `Private endpoint alias ${e.alias}: ${e.origin ?? `not configured for ${review.plugin} (net.privateEndpoints.${e.alias})`}`,
+    ),
   ];
   if (review.review.blocked !== undefined) {
     lines.push(

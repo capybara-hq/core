@@ -2,6 +2,7 @@ import { DEVICE_PROVIDER_EXTENSION_POINT, DEVICE_SERVICE_NAME_RE } from "./devic
 import { DIAL_IN_PROTOCOL_RE } from "./dial-in.js";
 import { POLICY_HOOKS, type PolicyHook } from "./hooks.js";
 import { HTTP_ACCESS, type HttpPermission } from "./http-access.js";
+import { PRIVATE_ENDPOINT_ALIAS_RE, PRIVATE_ENDPOINT_DECLARATIONS_MAX } from "./net.js";
 import {
   normalizePermissionDeclarations,
   validPermissionPurpose,
@@ -24,6 +25,15 @@ export const PERMISSION_PURPOSE_MAX_CHARS = 1024;
 export interface ExtensionPermissions {
   /** Capabilities that require an explicitly approved privileged execution realm. */
   fullAccess?: { rawEgress?: { purpose: PermissionPurpose } };
+  /**
+   * `ctx.net` destinations beyond public addresses. `privateEndpoints` lists the
+   * `net.privateEndpoints` aliases (at most {@link PRIVATE_ENDPOINT_DECLARATIONS_MAX}, each
+   * matching {@link PRIVATE_ENDPOINT_ALIAS_RE}) whose private origin a super admin may grant to
+   * this extension for its requests made outside an organization, each with the purpose shown in
+   * review. The alias name is fixed here: the operator configures exactly this alias
+   * (`net.privateEndpoints.<alias>` with this plugin in its `plugins`). One reviewed key per alias.
+   */
+  net?: { privateEndpoints?: { alias: string; purpose: PermissionPurpose }[] };
   /** ctx.secrets */
   secrets?: boolean;
   /** Namespaced kernel capabilities declared for permission review. */
@@ -177,6 +187,7 @@ export class ExtensionPointUnavailableError extends Error {
 
 export const PERMISSION_DECLARATION_KEYS = [
   "fullAccess",
+  "net",
   "kv",
   "lock",
   "bus",
@@ -208,6 +219,42 @@ const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The errors of `permissions.net` (only `privateEndpoints`, each alias once with a purpose). */
+function privateEndpointErrors(net: unknown): string[] {
+  if (!isObj(net) || Object.keys(net).some((key) => key !== "privateEndpoints")) {
+    return ["permissions.net accepts only privateEndpoints"];
+  }
+  const list = net.privateEndpoints;
+  if (list === undefined) return [];
+  const label = "permissions.net.privateEndpoints";
+  if (!Array.isArray(list) || list.length === 0) return [`${label} must be a nonempty array`];
+  if (list.length > PRIVATE_ENDPOINT_DECLARATIONS_MAX) {
+    return [`${label} has more than ${PRIVATE_ENDPOINT_DECLARATIONS_MAX} entries`];
+  }
+  const errs: string[] = [];
+  const seen = new Set<string>();
+  for (const row of list) {
+    if (
+      !isObj(row) ||
+      Object.keys(row).some((key) => key !== "alias" && key !== "purpose") ||
+      typeof row.alias !== "string"
+    ) {
+      errs.push(`${label} entries must be { alias, purpose: { zh, en } }`);
+      continue;
+    }
+    if (!PRIVATE_ENDPOINT_ALIAS_RE.test(row.alias)) {
+      errs.push(
+        `${label} alias "${row.alias}" must be lower-case letters, digits and hyphens, starting with a letter`,
+      );
+    } else if (seen.has(row.alias)) errs.push(`${label} has duplicate alias "${row.alias}"`);
+    seen.add(row.alias);
+    if (!validPermissionPurpose(row.purpose)) {
+      errs.push(`${label} alias "${row.alias}" needs a purpose with nonempty zh/en text`);
+    }
+  }
+  return errs;
+}
 
 function strList(label: string, v: unknown, errs: string[]): string[] {
   if (!Array.isArray(v)) {
@@ -264,6 +311,7 @@ function validateNormalizedPermissions(
       }
     }
   }
+  if (p.net !== undefined) errs.push(...privateEndpointErrors(p.net));
   for (const k of [
     "secrets",
     "storage",

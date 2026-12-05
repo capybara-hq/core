@@ -8,6 +8,17 @@
  * the plugin as a `net.privateEndpoints` alias.
  */
 
+/**
+ * A `net.privateEndpoints` alias: lower-case letters, digits and hyphens, starting with a letter
+ * (`object-store`, `llm-gateway`). The same rule names the alias in the kernel config
+ * (`net.privateEndpoints.<alias>`, env `CAPYBARA_NET__PRIVATE_ENDPOINTS__OBJECT_STORE__…` for
+ * `object-store`) and in a plugin's `permissions.net.privateEndpoints` declaration.
+ */
+export const PRIVATE_ENDPOINT_ALIAS_RE = /^[a-z][a-z0-9-]{0,62}$/;
+
+/** At most this many aliases in one extension's `permissions.net.privateEndpoints`. */
+export const PRIVATE_ENDPOINT_DECLARATIONS_MAX = 10;
+
 /** Why `ctx.net.fetch` refused a request (the codes of the kernel's guarded client). */
 export type NetDeniedCode =
   | "net.insecure_url"

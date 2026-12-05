@@ -9,6 +9,7 @@ import {
   type ExtensionDefinition,
 } from "./define-extension.js";
 import { GitSourceSchema } from "./git-hosts.js";
+import { PRIVATE_ENDPOINT_ALIAS_RE, PRIVATE_ENDPOINT_DECLARATIONS_MAX } from "./net.js";
 import { extensionPointRefs } from "./permission-declarations.js";
 import { PERMISSION_PURPOSE_MAX_CHARS } from "./permissions.js";
 import {
@@ -277,6 +278,20 @@ const staticExtensionManifest = z.strictObject({
   permissions: z.looseObject({
     fullAccess: z
       .strictObject({ rawEgress: z.strictObject({ purpose: permissionPurpose }).optional() })
+      .optional(),
+    net: z
+      .strictObject({
+        privateEndpoints: z
+          .array(
+            z.strictObject({
+              alias: z.string().regex(PRIVATE_ENDPOINT_ALIAS_RE),
+              purpose: permissionPurpose,
+            }),
+          )
+          .min(1)
+          .max(PRIVATE_ENDPOINT_DECLARATIONS_MAX)
+          .optional(),
+      })
       .optional(),
   }),
   tables: z.array(inlineString).optional(),
