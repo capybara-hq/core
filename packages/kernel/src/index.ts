@@ -235,6 +235,9 @@ export {
   type InflightEntry,
   InflightTracker,
   PLUGIN_UNLOADED_TOOL_ERROR,
+  PLUGIN_WITHDRAWN_TOOL_ERROR,
+  RegistrationWithdrawnError,
+  registrationKeys,
   type TrackOptions,
   trackCalls,
 } from "./extensions/inflight.js";

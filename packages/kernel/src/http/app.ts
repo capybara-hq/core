@@ -298,8 +298,9 @@ export async function createHttpApp(
       // 先建一次：路径不在 /plugins/ 下的立即报错
       createPluginRouter(t.routes());
       table = t;
-      // 插件实例撤销 / 替换：中止它进行中的请求（SSE 等长连接不留在旧实例上）
-      unwatch = t.onChange?.((plugin) => dispatch?.abortPlugin(plugin));
+      // an extension's routes changed (instance revoked / replaced, a registration withdrawn):
+      // abort its in-progress requests whose route is no longer served (SSE included)
+      unwatch = t.onChange?.((plugin, change) => dispatch?.refresh(plugin, change ?? "instance"));
     },
     async listen(port) {
       await app.listen(port, "0.0.0.0");
