@@ -255,4 +255,43 @@ describe("diffAppliedMigrations (a real git repository)", () => {
       "packages/kernel/src/migrations/0001_init.sql",
     ]);
   });
+  describe("a PR into an integration branch that merged main", () => {
+    // main took 0004; the integration branch took 0005 without it; a feature branch off the
+    // integration branch merges main, so main's 0004 is "added" and lower than the base's highest
+    const setup = (withMainRef: boolean) => {
+      const start = commit("base");
+      git("checkout", "-q", "-b", "integ");
+      write("packages/kernel/src/migrations/0005_integ.sql", sql);
+      const integHead = commit("integration branch migration");
+      git("checkout", "-q", "main");
+      write("packages/kernel/src/migrations/0004_main.sql", sql);
+      const mainHead = commit("main migration");
+      if (withMainRef) git("update-ref", "refs/remotes/origin/main", mainHead);
+      git("checkout", "-q", "-b", "feature", integHead);
+      git("merge", "-q", "--no-edit", mainHead);
+      return start;
+    };
+    const behind = [
+      ["packages/kernel/src/migrations/0004_main.sql", "migration-number-behind-base"],
+    ];
+
+    it("does not report a file main already has", () => {
+      setup(true);
+      expect(diffNewMigrationNumbers(dir, "integ").map((f) => [f.file, f.rule])).toEqual([]);
+    });
+
+    it("still reports a file the PR adds that main does not have", () => {
+      setup(true);
+      write("packages/kernel/src/migrations/0003_pr.sql", sql);
+      commit("the PR's own migration, behind the integration branch's highest");
+      expect(diffNewMigrationNumbers(dir, "integ").map((f) => [f.file, f.rule])).toEqual([
+        ["packages/kernel/src/migrations/0003_pr.sql", "migration-number-behind-base"],
+      ]);
+    });
+
+    it("behaves as before when origin/main does not resolve", () => {
+      setup(false);
+      expect(diffNewMigrationNumbers(dir, "integ").map((f) => [f.file, f.rule])).toEqual(behind);
+    });
+  });
 });

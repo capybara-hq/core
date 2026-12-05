@@ -1,9 +1,11 @@
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
-import { cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import type { ExtensionPermissionReview } from "../src/lib/permission-review";
+import { extensionPermissionReviewQuery } from "../src/lib/query/admin";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi as stubFetch } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
@@ -35,6 +37,35 @@ const fill = (s: string, vars: Record<string, string | number>) =>
 
 const SHA = "a".repeat(64);
 const HEARTBEAT = "2026-10-22T08:00:00.000Z";
+const APPROVE_PAGE = "/admin/plugins/extensions/demo/permissions";
+const PERMISSION_API = "/api/v1/admin/extension-permissions/demo";
+const revision = { version: "1.0.0", sha512: "a".repeat(128) };
+const permissionHash = `review:v1:${"b".repeat(64)}`;
+
+function permissionReview(
+  acknowledge: ExtensionPermissionReview["review"]["acknowledge"] = [],
+): ExtensionPermissionReview {
+  return {
+    plugin: "demo",
+    revision,
+    confirmUrl: APPROVE_PAGE,
+    isolation: "available",
+    review: {
+      hash: permissionHash,
+      acknowledge,
+      display: {
+        rows: [],
+        missingPurposes: [],
+        unknownKeys: [],
+        removed: [],
+        execution: { realms: Object.fromEntries(acknowledge.map((realm) => [realm, []])) },
+        approvalScope: { mode: "optional", orgs: [] },
+        publisher: { evidence: "none" },
+        previous: null,
+      },
+    },
+  };
+}
 
 type View = Record<string, unknown>;
 
@@ -955,39 +986,29 @@ describe("/admin/plugins/extensions/[name]: the Extension tab's content", () => 
     expect(screen.getByText(p.config.saveInvalid)).toBeTruthy();
   });
 
-  it("an approval waiting: the permission review section with the approval; approving POSTs", async () => {
+  it("an approval waiting links to the revision-bound review", async () => {
     const tt = en.admin.extensions.tab;
     const pending = plugin({
       status: "pending_approval",
       snapshot: null,
       ...addedOf(["echo"], { echo: "tools" }),
     });
-    const calls = detailRoutes(pending, {
-      "POST /api/v1/admin/extensions/demo/approve": () => json(200, plugin({ status: "enabled" })),
-    });
+    detailRoutes(pending);
     await renderRouteWithCache(detailPage(), lastStubRoutes());
     expect(await screen.findByRole("heading", { name: tt.permissions.title })).toBeTruthy();
     expect(screen.getByText(en.admin.extensions.approve.notApproved)).toBeTruthy();
-    // the facts say the approval waits
     expect(screen.getByText(en.admin.extensions.approve.pendingShort)).toBeTruthy();
-    const approval = screen.getByRole("region", { name: en.admin.extensions.approve.title });
-    expect(approval.getAttribute("data-part")).toBe("subsection");
+    expect(
+      screen.getByRole("link", { name: en.admin.extensions.approve.title }).getAttribute("href"),
+    ).toBe(APPROVE_PAGE);
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
-    const user = userEvent.setup();
-    const submit = screen.getByRole("button", { name: en.admin.extensions.approve.submit });
-    expect(submit).toHaveProperty("disabled", true);
-    await user.click(screen.getByRole("checkbox", { name: en.admin.extensions.approve.ack }));
-    await user.click(submit);
-    await vi.waitFor(() =>
-      expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
-        sha256: SHA,
-        reviewHash: "0123456789abcdef",
-      }),
-    );
-    // the answer replaces the extension: no approval waits any more
-    await vi.waitFor(() =>
-      expect(screen.queryByRole("heading", { name: tt.permissions.title })).toBeNull(),
-    );
+  });
+
+  it("shows the operator command when a startup-config extension needs approval", async () => {
+    detailRoutes(plugin({ source: "config", status: "pending_approval", snapshot: null }));
+    await renderRouteWithCache(detailPage(), lastStubRoutes());
+    expect(await screen.findByText("capybara extensions approve demo")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: en.admin.extensions.approve.title })).toBeNull();
   });
 
   it("at 390 the page holds no box inside a box and its switch is usable", async () => {
@@ -1439,43 +1460,75 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     );
   });
 
-  it("an approval waiting: approve stays off until the sensitive items are acknowledged; a stale approval offers a refresh that reads again", async () => {
-    const pending = plugin({
-      status: "pending_approval",
-      snapshot: null,
-      ...addedOf(["permissions.tools:echo"], { "permissions.tools:echo": "tools" }),
+  it("approves the exact revision and requires a separate acknowledgement for each realm", async () => {
+    const calls = detailRoutes(plugin(), {
+      "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
+      [`GET ${PERMISSION_API}/review`]: () => json(200, permissionReview(["server", "device"])),
+      [`POST ${PERMISSION_API}/approve`]: () =>
+        json(200, { plugin: "demo", revision, grant: { status: "granted", generation: 1 } }),
     });
-    const calls = detailRoutes(pending, {
-      "POST /api/v1/admin/extensions/demo/approve": () =>
-        json(409, { error: { code: "extension.approval_stale", message: "stale" } }),
-    });
-    await renderRouteWithCache(detailPage(), lastStubRoutes(), { locale: "zh" });
-    const p = zh.admin.extensions;
+    const { client } = await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
+    const submit = await screen.findByRole("button", { name: en.admin.extensions.approve.submit });
     const user = userEvent.setup();
-    const submit = await screen.findByRole("button", { name: p.approve.submit });
-    expect(submit.hasAttribute("disabled")).toBe(true);
-    await user.click(screen.getByRole("checkbox", { name: p.approve.ack }));
-    expect(submit.hasAttribute("disabled")).toBe(false);
+    const checks = screen.getAllByRole("checkbox");
+    expect(submit).toHaveProperty("disabled", true);
+    await user.click(checks[0] as HTMLElement);
+    expect(submit).toHaveProperty("disabled", true);
+    await user.click(checks[1] as HTMLElement);
+    const isolation = en.catalog.admin.permissionReview.liveIsolation;
+    expect(screen.getByText(isolation.available)).toBeTruthy();
+    for (const state of ["failing", "unknown", "not_configured"] as const) {
+      await act(async () => {
+        client.setQueryData(extensionPermissionReviewQuery("demo").queryKey, {
+          ...permissionReview(["server", "device"]),
+          isolation: state,
+        });
+      });
+      expect(await screen.findByText(isolation[state])).toBeTruthy();
+      expect(checks.every((check) => (check as HTMLInputElement).checked)).toBe(true);
+      expect(submit).toHaveProperty("disabled", false);
+    }
     await user.click(submit);
-    expect(await screen.findByText(new RegExp(escapeRe(p.approve.stale)))).toBeTruthy();
-    expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
-      sha256: SHA,
-      reviewHash: "0123456789abcdef",
+    await vi.waitFor(() => {
+      expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
+        revision,
+        reviewHash: permissionHash,
+        fullAccessAcknowledgement: { reviewHash: permissionHash, realms: ["server", "device"] },
+      });
     });
-    // the refresh reads the list again (in the browser: the cache's entry is invalidated)
-    const lists = () => calls.filter((c) => c.url === "/api/v1/admin/extensions").length;
-    const before = lists();
-    await user.click(screen.getByRole("button", { name: p.approve.refresh }));
-    await vi.waitFor(() => expect(lists()).toBeGreaterThan(before));
+    await vi.waitFor(() =>
+      expect(router.replace).toHaveBeenCalledWith("/admin/plugins/extensions/demo"),
+    );
   });
 
-  it("an approval waiting with migration warnings (no sensitive permission): the page lists them and approval needs the acknowledgement too", async () => {
+  it("a stale approval refreshes the review and clears its acknowledgement", async () => {
+    const pending = plugin({ status: "pending_approval", snapshot: null });
+    const calls = detailRoutes(pending, {
+      "GET /api/v1/admin/extensions/demo": () => json(200, pending),
+      [`GET ${PERMISSION_API}/review`]: () => json(200, permissionReview(["server"])),
+      [`POST ${PERMISSION_API}/approve`]: () =>
+        json(409, { error: { code: "extension.permission_review_stale", message: "stale" } }),
+    });
+    await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes(), { locale: "zh" });
+    const p = zh.admin.extensions.approve;
+    const user = userEvent.setup();
+    const submit = await screen.findByRole("button", { name: p.submit });
+    const check = screen.getByRole("checkbox");
+    expect(submit).toHaveProperty("disabled", true);
+    await user.click(check);
+    await user.click(submit);
+    expect(await screen.findByText(new RegExp(escapeRe(p.stale)))).toBeTruthy();
+    const reviews = () => calls.filter((c) => c.url === `${PERMISSION_API}/review`).length;
+    const before = reviews();
+    await user.click(screen.getByRole("button", { name: p.refresh }));
+    await vi.waitFor(() => expect(reviews()).toBeGreaterThan(before));
+    expect(check).toHaveProperty("checked", false);
+    expect(submit).toHaveProperty("disabled", true);
+  });
+
+  it("still requires acknowledgement of a destructive migration warning", async () => {
     const pending = plugin({
       status: "pending_approval",
-      snapshot: null,
-      permissions: [group("tables", ["notes"])],
-      sensitive: false,
-      ...addedOf(["tables:notes"]),
       warnings: [
         {
           kind: "destructive_migration",
@@ -1486,15 +1539,18 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
         },
       ],
     });
-    detailRoutes(pending);
-    await renderRouteWithCache(detailPage(), lastStubRoutes());
-    const p = en.admin.extensions;
+    detailRoutes(pending, {
+      "GET /api/v1/admin/extensions/demo": () => json(200, pending),
+      [`GET ${PERMISSION_API}/review`]: () => json(200, permissionReview()),
+    });
+    await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
+    const p = en.admin.extensions.approve;
     const user = userEvent.setup();
     expect(await screen.findByText("DROP TABLE plugin_demo.old")).toBeTruthy();
-    const submit = screen.getByRole("button", { name: p.approve.submit });
-    expect(submit.hasAttribute("disabled")).toBe(true);
-    await user.click(screen.getByRole("checkbox", { name: p.approve.ack }));
-    expect(submit.hasAttribute("disabled")).toBe(false);
+    const submit = screen.getByRole("button", { name: p.submit });
+    expect(submit).toHaveProperty("disabled", true);
+    await user.click(screen.getByRole("checkbox", { name: p.ack }));
+    expect(submit).toHaveProperty("disabled", false);
   });
 
   it("added permissions are marked from the kernel's per-item flags with the reason's words (the UI decides nothing)", async () => {

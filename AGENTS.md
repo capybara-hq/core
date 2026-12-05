@@ -61,8 +61,8 @@ boundary and the `device` edge are checked automatically (`pnpm check:deps`); th
 
 ## Multi-replica discipline (production runs multiple replicas)
 
-- No state in process memory: `ctx` gives no timers or shared objects, every `ctx.kv` write has a
-  TTL, and state read in another request or process lives in Redis / PG.
+- No process-memory state: `ctx` has no timers or shared objects, `ctx.kv` writes have a TTL, shared
+  state lives in Redis / PG; cached extension authority fails closed past the 5 s grant epoch.
 - Every query on a kernel table with `org_id` runs under an org scope, set only at entry points (org
   guard, `runJob`, run claims, gateway events), or inside `asPlatform(reason)` with a
   `// org-filter: deployment-wide …` marker (`check:org-filter`).
@@ -110,21 +110,21 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
   model sees goes into the log, and history sent to the model is append-only; new model-visible
   input needs a `DriftReason`. Run the zero-drift fixture tests before and after changing request
   building. [replay-evals](.agents/skills/replay-evals/SKILL.md)
-- **Extensions:** pinned or verified official code runs in-process, third-party code in supervised
-  isolation. Only the trusted tier can register policy hooks or model providers. Failed isolation
-  refuses activation. Lifecycle changes never restart; migrations expand, then contract; hooks
-  observe or deny, policy hooks fail closed; an org call carries its effective config. [writing-extensions](.agents/skills/writing-extensions/SKILL.md#rules-from-agentsmd)
+- **Extensions:** each revision runs under its own grant, isolated or full access per reviewed realm
+  (shadow until 1.5a: the legacy approval governs); only the trusted tier registers policy hooks or
+  model providers; failed isolation refuses activation; no restarts; migrations expand, then contract;
+  hooks observe or deny, policy hooks fail closed; an org call carries its effective config. [writing-extensions](.agents/skills/writing-extensions/SKILL.md#rules-from-agentsmd)
 - **Device access (`ctx.deviceAccess`):** only the conversation's owner on their own personal
   device; approvals and grants are bound and short-lived, never for unattended runs; host services
   only for platform plugins, after on-machine consent, their stop owed transactionally. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md#rules-from-agentsmd)
-- **Plugins and the catalog:** downloads verified against recorded integrity and attestations; URLs
-  through `packages/kernel/src/net` or `ctx.net`; org uploads declarative only; install collects no
-  input (`needs_config`); platform components never copied into orgs. [writing-plugins](.agents/skills/writing-plugins/SKILL.md#rules-from-agentsmd)
+- **Plugins and the catalog:** downloads verified against recorded integrity and attestations; the
+  review binds the revision grant (full access acknowledged per realm); URLs through `net` / `ctx.net`;
+  org uploads declarative only; installs ask nothing (`needs_config`); platform components never copied. [writing-plugins](.agents/skills/writing-plugins/SKILL.md#rules-from-agentsmd)
 - **Platform tool:** every route is an operation built from its exported schemas or an exclusion
   with a reason (`pnpm check:platform-ops`, `platform-parity.test.ts`); secrets are secure input,
-  uploads file references, web decisions handoffs. Platform and token writes may only narrow org
-  tool policy, profile availability and project reach; widening requires the interactive web route
-  and a handoff. [writing-kernel-api](.agents/skills/writing-kernel-api/SKILL.md#rules-from-agentsmd)
+  uploads file references, web decisions handoffs, extension approval a human security consent
+  exclusion. Platform and token writes may only narrow org tool policy, profile availability,
+  project reach and plugin scope; widening requires the interactive web route and a handoff. [writing-kernel-api](.agents/skills/writing-kernel-api/SKILL.md#rules-from-agentsmd)
 - **Tools, sub-agents, web tools, skills:** English descriptions and actionable errors; tool keys
   contain no dots. [writing-tools](.agents/skills/writing-tools/SKILL.md)
 - **Model providers:** no retries inside the extension; only `chat`, `embedding` and

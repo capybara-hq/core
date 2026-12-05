@@ -165,7 +165,7 @@ export function PlatformExtensionTab({
           title={tt("permissions.title")}
           description={tt("permissions.description")}
         >
-          <AdminExtensionPermissions plugin={p} {...changed} />
+          <AdminExtensionPermissions plugin={p} />
         </ExtensionConfigSection>
       )}
       {p.configurable && (

@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import enCatalog from "../messages/en.json";
 import zhCatalog from "../messages/zh.json";
 import { defaultSlug, slugOf } from "../src/components/CatalogInstallWizard";
+import { PERMISSION_REVIEW_FIXTURE } from "../src/dev/catalog/permission-review";
+import { SuperAdminPageCatalog } from "../src/dev/catalog/super-admin-pages";
 import { withProductName } from "../src/i18n/product";
 import {
   MARKETPLACE_ERROR_KINDS,
@@ -52,6 +54,7 @@ const ADMIN_DEFAULTS: Routes = {
   "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
   "GET /api/v1/admin/catalog/items": () => json(200, { items: [], nextOffset: null }),
   "GET /api/v1/admin/catalog/items?pending=true": () => json(200, { items: [], nextOffset: null }),
+  "GET /api/v1/admin/extension-permissions": () => json(200, { entries: [], missingRequired: [] }),
   "GET /api/v1/admin/catalog/requests": () => json(200, { requests: [] }),
   // The org 插件 pages: the org's extensions (org admins; their config) and the marketplace
   // entries (org admins; the 市场 tab)
@@ -1831,6 +1834,82 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
   const previewReads = (calls: { method: string; url: string }[]) =>
     calls.filter((c) => c.url.endsWith("/update-preview"));
 
+  it.each(["confirm", "update"] as const)(
+    "binds separate realm acknowledgements to the revision review for %s",
+    async (operation) => {
+      window.history.replaceState(null, "", "/admin/plugins/import?staging=st7");
+      const endpoint = `/api/v1/admin/catalog/imports/st7/${operation}`;
+      const updates = operation === "update";
+      const calls = stubApi(
+        updateRoutes({
+          ...(!updates && {
+            "GET /api/v1/admin/catalog/items": () => json(200, { items: [], nextOffset: null }),
+          }),
+          "GET /api/v1/admin/catalog/imports/st7": () =>
+            json(200, {
+              stagingId: "st7",
+              review: {
+                ...REVIEW2,
+                sensitive: false,
+                extension: {
+                  ...REVIEW2.extension,
+                  action: "keep",
+                  sensitive: false,
+                  revision: PERMISSION_REVIEW_FIXTURE,
+                },
+              },
+            }),
+          [`POST ${endpoint}`]: () =>
+            json(200, {
+              item: { id: ID, name: "crm" },
+              deploy: null,
+              update: { version: "2.0.0" },
+            }),
+        }),
+      );
+      await renderRouteWithCache(importPath(), lastStubRoutes(), { locale: "en" });
+      const copy = en.catalog.admin.permissionReview;
+      const changes = await screen.findByRole("region", { name: copy.changes });
+      const lines = [
+        within(changes).getByText(copy.broadened),
+        within(changes).getByText(copy.publisherChanged),
+        within(changes).getByText(
+          "The plugin is now offered to a wider set of organizations (Organizations choose).",
+        ),
+        within(changes).getByText(copy.purposeChanged),
+      ];
+      for (const [earlier, later] of lines.slice(1).map((line, i) => [lines[i], line])) {
+        expect(
+          (earlier?.compareDocumentPosition(later as Node) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+      }
+      const review = screen.getByRole("region", { name: copy.title });
+      const [server, device] = within(review).getAllByRole<HTMLInputElement>("checkbox");
+      expect(server?.checked).toBe(false);
+      expect(device?.checked).toBe(false);
+      const confirm = screen.getByRole<HTMLButtonElement>("button", {
+        name: updates ? updateTo() : en.catalog.admin.review.confirm,
+      });
+      expect(confirm.disabled).toBe(true);
+      const user = userEvent.setup();
+      await user.click(device as HTMLInputElement);
+      expect(confirm.disabled).toBe(true);
+      await user.click(server as HTMLInputElement);
+      expect(confirm.disabled).toBe(false);
+      await user.click(confirm);
+      await waitFor(() => {
+        const posted = calls.find((call) => call.method === "POST" && call.url === endpoint);
+        expect(bodyOf(posted)).toMatchObject({
+          reviewHash: REVIEW2.reviewHash,
+          fullAccessAcknowledgement: {
+            reviewHash: PERMISSION_REVIEW_FIXTURE.hash,
+            realms: ["server", "device"],
+          },
+        });
+      });
+    },
+  );
+
   /** The update's one primary: "Update to v2.0.0". */
   const updateTo = (locale: "en" | "zh" = "en") =>
     fill(msgs[locale].catalog.update.confirmTo, { version: "v2.0.0" });
@@ -2426,6 +2505,48 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
         json(200, { components: reads.components ?? [] }),
       [`PUT ${ORG}/catalog/${ID}/switch`]: answer,
     });
+
+  it.each([
+    { scope: "optional", approved: true, visible: true },
+    { scope: "optional", approved: false, visible: false },
+    { scope: "all", approved: true, visible: false },
+    { scope: "named", approved: false, visible: false },
+  ])(
+    "shows the disclosure only for an optional plugin with an approval ($scope, $approved)",
+    async ({ scope, approved, visible }) => {
+      params.current = { itemId: ID };
+      const copy = en.pluginFullAccessDisclosure;
+      const calls = stubReview([], {
+        item: orgItem({
+          scope,
+          ...(scope === "named" && { disabled: true, state: "unavailable", switchable: false }),
+        }),
+        extension: "pdf-tools",
+        fullAccessDisclosure: approved
+          ? {
+              approvedRevision: { version: "2.0.0" },
+              realms: ["browser", "device"],
+              reasons: ["client_code", "device_host"],
+              approverAuthority: "super_admin",
+              approvedAt: "2026-12-05T00:00:00.000Z",
+            }
+          : null,
+      });
+      await renderInstall();
+      await screen.findByRole("button", { name: en.catalog.org.install.submit });
+      if (visible) {
+        const region = screen.getByRole("region", { name: copy.title });
+        expect(within(region).getByText("v2.0.0")).toBeTruthy();
+        expect(within(region).getByText(copy.reason.client_code)).toBeTruthy();
+        expect(within(region).getByText(copy.reason.device_host)).toBeTruthy();
+        expect(within(region).getByText(copy.authority.super_admin)).toBeTruthy();
+        expect(within(region).queryByRole("checkbox")).toBeNull();
+      } else {
+        expect(screen.queryByRole("region", { name: copy.title })).toBeNull();
+      }
+      expect(calls.some((call) => call.method === "PUT")).toBe(false);
+    },
+  );
 
   it("enabling is one review page: the templates it creates with their needs and icons, 启用 and no input", async () => {
     params.current = { itemId: ID };
@@ -3351,7 +3472,12 @@ describe("marketplaces: the two tabs share one head", () => {
       )
         .getAllByRole("link")
         .map((a) => a.textContent);
-      expect(tabs).toEqual([`${m.tabs.installed}0`, m.tabs.market, `${m.tabs.pending}0`]);
+      expect(tabs).toEqual([
+        `${m.tabs.installed}0`,
+        m.tabs.market,
+        `${m.tabs.pending}0`,
+        m.tabs.inventory,
+      ]);
       expect(within(entriesHead).getByRole("searchbox", { name: m.entries.search })).toBeTruthy();
     },
   );
@@ -4296,6 +4422,40 @@ describe("安装向导的默认 slug", () => {
     expect(defaultSlug({ id: "crm-mcp" }, "crm")).toBe("crm_mcp");
     expect(slugOf("中文")).toBe("");
     expect(slugOf("a".repeat(30))).toHaveLength(24);
+  });
+});
+
+describe("permission inventory views", () => {
+  it("shows shadow placement and the keys that still serve after partial revocation", async () => {
+    stubApi({});
+    renderPage(<SuperAdminPageCatalog page="permission-inventory" />, { locale: "en" });
+    expect(await screen.findByText("Republish with purposes")).toBeTruthy();
+    expect(screen.getByText("Unsupported host")).toBeTruthy();
+    expect(screen.getByText("gateway-1 has no isolation supervisor")).toBeTruthy();
+    expect(screen.getByText("gateway-1 · v1.1.0 · Unavailable")).toBeTruthy();
+    expect(screen.getByText("Server permissions that need approval")).toBeTruthy();
+    expect(screen.getByText("host.no-isolation")).toBeTruthy();
+    expect(screen.getByText("Partially revoked")).toBeTruthy();
+    expect(screen.getByText("permissions.tools:publish_ticket")).toBeTruthy();
+    expect(
+      screen.getByText(/The platform still uses the previous approval to decide what runs\./),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole("link", { name: "Open extension settings to disable it" })
+        .getAttribute("href"),
+    ).toBe("/admin/plugins/extensions/ticket-triage");
+    expect(screen.getByText("permissions.tools:read_ticket")).toBeTruthy();
+  });
+
+  it("shows candidate revisions and excludes revisions that can serve in the pending queue", async () => {
+    stubApi({});
+    renderPage(<SuperAdminPageCatalog page="permission-pending" />, { locale: "en" });
+    expect(await screen.findByText("activity-digest")).toBeTruthy();
+    expect(screen.getByText("v1.3.0")).toBeTruthy();
+    expect(screen.getByText("Republish with purposes")).toBeTruthy();
+    expect(screen.getByText("Unsupported host")).toBeTruthy();
+    expect(screen.queryByText("ticket-triage")).toBeNull();
   });
 });
 
@@ -5725,6 +5885,7 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     hasIcon: false,
   });
   const listRoutes = {
+    "GET /api/v1/admin/extensions": () => json(200, { extensions: [], drainSeconds: 30 }),
     "GET /api/v1/admin/catalog/items": () =>
       json(200, {
         items: [
@@ -6060,6 +6221,28 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     expect(calls.some((c) => c.method === "PUT" && c.url.endsWith("/scope"))).toBe(false);
     expect(bodyOf(calls.find((c) => c.url.endsWith("/shown")))).toEqual({ shownToOthers: false });
   });
+
+  it.each([
+    { source: "install", suffix: "/permissions" },
+    { source: "config", suffix: "" },
+  ])(
+    "pending: extensions waiting to run link to their $source approval flow",
+    async ({ source, suffix }) => {
+      stubApi({
+        ...listRoutes,
+        "GET /api/v1/admin/extensions": () =>
+          json(200, {
+            extensions: [{ name: PENDING.name, source, desired: { state: "enabled" } }],
+            drainSeconds: 30,
+          }),
+      });
+      await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes());
+      const review = await screen.findByRole("link", { name: P.pending.review });
+      expect(review.getAttribute("href")).toBe(
+        `/admin/plugins/extensions/object-store-s3${suffix}`,
+      );
+    },
+  );
 
   it("pending: confirming permissions sends the permissionsHash; rejecting a request sends the reason", async () => {
     const calls = stubApi({

@@ -124,16 +124,6 @@ describe("M7 segment 2: plugin hooks and usage.report (dual replica)", () => {
   const view = async (name: string, i: 0 | 1 = 0) =>
     (await ok(i, "GET", `/api/v1/admin/extensions/${name}`)) as unknown as View;
   const approve = async (i: 0 | 1, name: string) => {
-    const v = await view(name, i);
-    // a config-declared extension: the legacy approval (its grant is the bootstrap approval's)
-    if ((v as { source?: string }).source === "config") {
-      await ok(i, "POST", `/api/v1/admin/extensions/${name}/approve`, {
-        sha256: v.sha256,
-        reviewHash: v.reviewHash,
-      });
-      return;
-    }
-    // an install: its revision's permission review, approved as a super admin would (1.4a)
     const review = await ok(i, "GET", reviewUrl(name));
     await ok(i, "POST", approveUrl(name), approveBody(review as never));
   };

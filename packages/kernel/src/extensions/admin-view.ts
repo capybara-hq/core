@@ -53,7 +53,7 @@ export { PLUGINS_CHANGED_TOPIC };
 /** 内容寻址的包 → 权限集合（包不可变，缓存安全；只作缓存，不是跨副本状态）。 */
 const PACKAGE_SET_CACHE_MAX = 256;
 
-/** The web approval request body (`POST /api/v1/admin/extensions/:name/approve`). */
+/** Legacy snapshot input used while revision grant enforcement is in shadow mode. */
 export interface ApproveBody {
   /** 安装记录的包；配置声明的插件为 null。 */
   sha256: string | null;

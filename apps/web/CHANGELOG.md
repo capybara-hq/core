@@ -1,5 +1,12 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.175
+
+### Patch Changes
+
+- 54898be: Show extension isolation status, paused plugins, and a copyable host precheck on the platform admin overview.
+- d309bec: Add a platform plugin permission inventory and show revisions awaiting review on the Pending page.
+
 ## 0.1.0-rc.174
 
 ### Patch Changes

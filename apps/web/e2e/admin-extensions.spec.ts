@@ -21,7 +21,7 @@ async function callGreet(page: Page, convId: string) {
   return { reply: replies(page).last() };
 }
 
-test("admin extensions: import the plugin tgz -> review (acknowledge sensitive items) -> confirm installs and enables the extension -> edit deployment config -> call the tool in a conversation -> tool unavailable after disabling (no restart)", async ({
+test("admin extensions: import the plugin tgz -> review (acknowledge sensitive items and server access) -> confirm installs and enables the extension -> edit deployment config -> call the tool in a conversation -> tool unavailable after disabling (no restart)", async ({
   page,
 }) => {
   const tgz = process.env.CAPYBARA_E2E_GREETER_TGZ;
@@ -49,11 +49,18 @@ test("admin extensions: import the plugin tgz -> review (acknowledge sensitive i
   await expect(review.getByText(zh.extensions.review.reason.tools)).toBeVisible();
   await expect(review.getByText("· greet")).toBeVisible();
 
-  // 3. Confirm (the same step as the review): not possible before the sensitive ack; confirming
-  // installs and enables the extension on the deployment
+  // 3. Confirm requires both the sensitive permission acknowledgement and server full access.
   const confirm = page.getByRole("button", { name: zh.catalog.admin.review.confirm });
+  const permissions = zh.catalog.admin.permissionReview;
+  const fullAccess = page.getByRole("region", { name: permissions.title }).getByRole("checkbox", {
+    name: permissions.acknowledge.replace("{realm}", permissions.realm.server),
+  });
   await expect(confirm).toBeDisabled();
+  await expect(fullAccess).not.toBeChecked();
   await page.getByRole("checkbox", { name: zh.catalog.admin.review.ack }).check();
+  await expect(confirm).toBeDisabled();
+  await fullAccess.check();
+  await expect(confirm).toBeEnabled();
   await confirm.click();
   // A successful confirm opens the plugin's page; wait for it before leaving
   await expect(page).toHaveURL(/\/admin\/plugins\/[0-9a-f-]{36}$/);

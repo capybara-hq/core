@@ -3514,7 +3514,7 @@
     "openAdmin": "去管理后台处理",
     "enabledToast": "已启用「{plugin}」。",
     "disabledToast": "已停用「{plugin}」。",
-    "dependencyMissing": "请先启用提供以下扩展点的扩展：",
+    "dependencyMissing": "请先启用提供以下平台能力的扩展：",
     "hasDependents": "以下已启用的扩展依赖它，停用后将无法工作：",
     "forceDisable": "仍然停用",
     "switchOff": {
@@ -3527,8 +3527,8 @@
     "permissionsLabel": "{plugin} 的权限",
     "sensitive": "敏感",
     "category": {
-      "provides": "提供的扩展点",
-      "requires": "依赖的扩展点",
+      "provides": "提供的能力",
+      "requires": "依赖的能力",
       "optional": "可选依赖",
       "config": "配置项",
       "tables": "数据库表",
@@ -3649,7 +3649,7 @@
       "ui": "界面",
       "publicRoutes": "公开路由",
       "embedRoutes": "嵌入页路由",
-      "provides": "扩展点"
+      "provides": "平台能力"
     },
     "toolSwitches": {
       "title": "工具",
@@ -4537,7 +4537,7 @@
         "inboxTypes": {
           "catalog_request": "平台目录申请",
           "permission_confirmation": "权限确认",
-          "scope_sync_failed": "范围同步失败",
+          "scope_sync_failed": "插件启用同步失败",
           "extension_disabled": "扩展已停用",
           "ownership_transferred": "所有权转移",
           "push_auth_failed": "推送凭据无效"
@@ -4572,6 +4572,30 @@
           "hint": "Redis 丢失了数据（请检查其持久化配置），相关运行已重新排入队列。最后一次丢失后保留一周。"
         },
         "retry": "重试"
+      },
+      "isolation": {
+        "title": "扩展隔离",
+        "failed": "无法读取隔离状态。",
+        "states": {
+          "not_configured": "未开启隔离",
+          "available": "已开启隔离",
+          "failing": "隔离检查失败",
+          "unknown": "正在等待隔离检查"
+        },
+        "checks": {
+          "guard_reachability": "无法连接隔离守护进程",
+          "engine_runtime": "专用容器引擎运行时检查失败",
+          "image": "运行时镜像检查失败",
+          "postgres_socket": "PostgreSQL 套接字检查失败",
+          "unknown": "隔离检查失败"
+        },
+        "replicaNotConfigured": "副本 {replica} 未配置隔离守护进程",
+        "lastChecked": "最近检查",
+        "replicaFailure": "副本 {replica} · {check}",
+        "paused": "已暂停的插件",
+        "pausedPlugin": "{plugin} {version} · {replicas}",
+        "postgres": "若 PostgreSQL 在 Compose 部署之外运行，请添加 {external}。若使用随部署提供的 PostgreSQL，请添加 {bundled}。",
+        "preflight": "宿主机预检"
       },
       "health": {
         "title": "运行状况",
@@ -4646,7 +4670,7 @@
           "subagentRuns": "子智能体运行",
           "channels": "渠道",
           "maintenance": "维护",
-          "pluginScope": "插件范围同步",
+          "pluginScope": "插件启用同步",
           "titles": "会话标题",
           "suggestions": "输入建议",
           "usageReport": "用量上报",
@@ -4715,7 +4739,7 @@
     },
     "inbox": {
       "title": "收件箱",
-      "description": "等待超级管理员处理的事项：组织提交给平台的申请、等待确认权限的插件、失败的范围同步和平台组件迁移。每一项都在它所在的页面处理。",
+      "description": "等待超级管理员处理的事项：组织提交给平台的申请、等待确认权限的插件、失败的适用组织更新和平台组件迁移。每一项都在它所在的页面处理。",
       "listLabel": "待处理事项",
       "empty": "没有需要处理的事项。",
       "emptyHint": "组织提交给平台的申请、等待确认权限的插件和失败的同步会显示在这里。",
@@ -4750,7 +4774,7 @@
         "hintBuiltin": "这个内置插件的扩展权限等待超级管理员确认，确认前它照常运行。在插件页的待确认中审阅并确认。"
       },
       "sync": {
-        "label": "范围同步失败",
+        "label": "适用组织更新失败",
         "op": {
           "update": "设置更新失败",
           "install": "未能启用",
@@ -4770,7 +4794,7 @@
         "label": "扩展已停用",
         "version": "扩展版本",
         "since": "停用时间",
-        "hint": "这个插件的范围要求它启用，但它的扩展在平台上已停用，所以范围同步不会在还没有它的组织中安装它。在插件页启用扩展（如果另一个已启用的扩展提供同一个单一提供者扩展点，先停用那一个）；启用后会重新同步插件的范围。"
+        "hint": "这个插件的范围要求它启用，但它的扩展在平台上已停用，所以适用组织更新不会在还没有它的组织中安装它。在插件页启用扩展（如果另一个已启用的扩展提供同一个单一提供者平台能力，先停用那一个）；启用后会再次更新插件的适用组织。"
       },
       "transferred": {
         "label": "已转为平台所有",
@@ -4857,7 +4881,7 @@
           "device": "设备",
           "eval": "评测",
           "extension": "扩展",
-          "extension_point": "扩展点",
+          "extension_point": "平台能力",
           "git": "Git",
           "hook": "钩子",
           "identity": "身份绑定",
@@ -5014,7 +5038,7 @@
         "extensionOrgOverrideSaved": "保存了组织的扩展设置",
         "extensionOrgOverrideTaken": "为组织接管了扩展设置",
         "extensionToolSwitched": "开启或关闭了扩展工具",
-        "extensionPointDefaultSet": "设置了扩展点的默认提供方",
+        "extensionPointDefaultSet": "设置了平台能力的默认提供方",
         "gitFetch": "从 git 仓库拉取",
         "gitPush": "推送到 git 仓库",
         "gitPushAdmitted": "批准了 Git 推送",
@@ -5047,7 +5071,7 @@
         "pluginOrgInstallFailed": "插件安装失败",
         "pluginOrgInstalled": "安装了插件",
         "pluginOrgUninstalled": "卸载了插件",
-        "pluginScopeSyncFailed": "插件范围同步失败",
+        "pluginScopeSyncFailed": "插件适用组织更新失败",
         "automationCreated": "创建了自动化",
         "automationDeleted": "删除了自动化",
         "automationGrantsChanged": "修改了自动化的授权",
@@ -5457,6 +5481,7 @@
         "rawDetail": "原始错误"
       },
       "approve": {
+        "configuredApproval": "在启动配置中声明的扩展由运维人员在平台部署环境中批准。",
         "title": "批准权限",
         "hint": "这个版本的权限超出已批准的范围（或还没有批准过），批准后扩展才会加载。",
         "ack": "我已了解敏感项",
@@ -5679,6 +5704,30 @@
     "invalidTitle": "邀请链接已失效",
     "invalidHint": "请联系邀请你的组织管理员重新发送邀请。",
     "goHome": "进入 {product}"
+  },
+  "pluginFullAccessDisclosure": {
+    "title": "已批准的完整访问权限",
+    "revision": "已批准的版本",
+    "realms": "完整访问权限适用于",
+    "realm": {
+      "server": "服务器",
+      "browser": "浏览器",
+      "device": "设备"
+    },
+    "approvedBy": "审批方",
+    "authority": {
+      "super_admin": "超级管理员",
+      "operator": "平台运维人员",
+      "auto": "自动批准"
+    },
+    "approvedAt": "批准时间",
+    "reason": {
+      "host_no_isolation": "主机没有配置隔离服务，因此扩展在平台的服务器进程中运行。",
+      "provider_contract": "扩展提供的一项能力需要访问平台的服务器进程。",
+      "client_code": "扩展在平台的浏览器页面中运行代码，可以访问该页面。",
+      "device_host": "扩展在设备沙箱之外运行一项服务。",
+      "declared": "扩展声明了一项需要平台服务器进程权限的能力。"
+    }
   },
   "catalog": {
     "scope": {
@@ -6122,7 +6171,63 @@
       "tabs": {
         "installed": "已安装",
         "market": "市场",
-        "pending": "待确认"
+        "pending": "待确认",
+        "inventory": "权限清单"
+      },
+      "permissionInventory": {
+        "title": "权限清单",
+        "plugin": "插件",
+        "statusTitle": "权限状态",
+        "shadowTitle": "影子判定",
+        "empty": "暂无已安装版本。",
+        "unavailable": "无法读取权限清单。",
+        "required": "必需",
+        "requiredWaiting": "以下必需插件将等待审批：{plugins}",
+        "pendingRevision": "等待权限审阅的版本",
+        "candidate": "待确认版本 {version}",
+        "legacy": "现行审批：{status}",
+        "legacyApproved": "已批准",
+        "legacyPending": "待确认",
+        "wouldServe": "将提供服务",
+        "wouldWait": "将等待审阅",
+        "differs": "与现行审批不同",
+        "replica": "{replica} · {version} · {placement}",
+        "replicaNoSupervisor": "副本 {replica} 未配置隔离守护进程",
+        "placementDiffers": "与当前运行方式不同",
+        "hostReasonRetired": "此前允许无隔离运行的权限已收回，请重新审核此版本。",
+        "uncovered": "{realm}端待批准的权限",
+        "realm": {
+          "server": "服务",
+          "browser": "浏览器",
+          "device": "设备"
+        },
+        "replicaFailing": "副本 {replica} 未通过隔离检查",
+        "unsupportedHost": "宿主机不受支持",
+        "artifact": "版本详情",
+        "source": "来源：{source}",
+        "shadowRevocation": "权限撤销目前处于影子模式。平台仍按原有审批决定扩展能否运行。",
+        "disableExtension": "前往扩展设置停用",
+        "serving": "仍有效的权限",
+        "withdrawn": "已撤销 {count} 项权限",
+        "status": {
+          "granted": "已授权",
+          "partially_revoked": "部分撤销",
+          "missing_grant": "待审阅",
+          "awaiting_acknowledgement": "待确认完全访问权限",
+          "scope_exceeds_grant": "审批范围不足",
+          "realm_uncovered": "需要批准完全访问权限",
+          "missing_purposes": "补充用途后重新发布",
+          "unknown_digest": "等待软件包摘要",
+          "unreadable": "软件包不可用"
+        },
+        "placement": {
+          "in_process": "进程内",
+          "isolated": "隔离运行",
+          "unavailable": "不可用",
+          "pending_review": "待审阅",
+          "client_only": "仅客户端",
+          "declarative": "仅声明"
+        }
       },
       "search": "搜索插件",
       "description": "插件是一包扩展、技能、连接器模板和智能体模板。从市场安装或上传，确认权限后即装好。",
@@ -6230,6 +6335,58 @@
         "locked": {
           "required": "部署必需 · 始终运行",
           "config": "由启动配置管理"
+        }
+      },
+      "permissionReview": {
+        "title": "按风险查看权限",
+        "liveIsolation": {
+          "available": "服务器隔离当前可用。",
+          "not_configured": "平台还没有配置服务器隔离。",
+          "failing": "服务器隔离出现故障。需要在隔离进程中运行的扩展暂时不可用。",
+          "unknown": "服务器隔离的当前状态未知。"
+        },
+        "changes": "与上次批准相比的变化",
+        "broadened": "新增或扩大的权限",
+        "publisherChanged": "发布者或其验证状态已变更。",
+        "scopeWidened": "可以使用插件的组织范围已扩大（{scope}）。",
+        "purposeChanged": "用途已变更",
+        "removed": "已移除的权限",
+        "unchanged": "权限、发布者和适用组织都与上次批准时相同。",
+        "missingPurposes": "有 {count} 项权限缺少中英文用途。请重新发布插件后再授予权限。",
+        "unknownKeys": "有 {count} 项权限无法识别。此版本无法获得权限。",
+        "offeredTo": "本次审查的适用组织：{scope}",
+        "publisherEvidence": "发布者验证：{evidence}",
+        "publisher": {
+          "verified": "已验证",
+          "pin_only": "已校验安装包完整性",
+          "none": "未验证"
+        },
+        "scope": {
+          "named": "指定组织",
+          "optional": "由组织选择",
+          "all": "所有组织"
+        },
+        "realmTitle": "完全访问：{realm}",
+        "acknowledge": "我确认授予{realm}完全访问权限。",
+        "realm": {
+          "server": "服务器",
+          "browser": "浏览器",
+          "device": "设备"
+        },
+        "realmWarning": {
+          "server": "此插件以平台服务器的权限运行，可以访问服务器可用的数据和服务。",
+          "browser": "此插件在应用页面中以已登录用户的浏览器会话运行。",
+          "device": "此插件在设备沙箱外以设备用户的权限运行。"
+        },
+        "hostNoIsolation": "此主机未开启隔离。开启前，请先在主机上运行检查。",
+        "hostGuidance": "查看主机预检指南",
+        "risk": {
+          "informational": "信息",
+          "standard": "常规",
+          "sensitive": "敏感",
+          "custodian": "资源管理",
+          "fullAccess": "完全访问",
+          "unknown": "无法识别"
         }
       }
     },
@@ -6449,7 +6606,7 @@
       "configExtension": "这个插件的扩展在启动配置里声明（平台运行 {version}），更新不能移动它；请先在启动配置里修改。",
       "configExtensionUnloaded": "这个插件的扩展在启动配置里声明，更新不能移动它；请先在启动配置里修改。",
       "extensionRemoved": "{version} 不带扩展，但平台正在运行它；请先卸载扩展。",
-      "extensionPackage": "{version} 的扩展包不在平台上，不能更新到它；请从市场或插件包重新更新到这个版本。"
+      "extensionPackage": "{version} 的扩展包不在平台上，不能更新到它；请从市场或插件包再次更新到这个版本。"
     },
     "owner": {
       "self": "本组织",

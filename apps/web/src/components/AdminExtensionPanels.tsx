@@ -1,39 +1,23 @@
 "use client";
 
 import {
-  Button,
-  Checkbox,
+  CodeBlock,
   formatDateTime,
+  LinkButton,
   Stack,
-  Subsection,
   Text,
   useTimeZone,
-  useToast,
   versionLabel,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
-import { type AdminExtension, approveExtension, reviewSensitive } from "../lib/admin-extensions";
-import { ApiClientError } from "../lib/api";
-import { adminExtensionQuery, adminExtensionsQuery, extensionChangeKeys } from "../lib/query/admin";
-import { keys } from "../lib/query/keys";
-import { useAppMutation } from "../lib/query/mutation";
-import { useErrorMessage } from "../lib/use-error-message";
-import { FormError } from "./form-error";
+import type { AdminExtension } from "../lib/admin-extensions";
+import { extensionPermissionConfirmHref } from "../lib/permission-review";
+import { adminExtensionQuery, adminExtensionsQuery } from "../lib/query/admin";
 import { PermissionReview } from "./PermissionReview";
 
-/**
- * The parts of a deployment extension (super admins) the platform Extension tab
- * (`components/plugins/PlatformExtensionTab.tsx`) draws:
- *
- * - `useAdminExtensionLive`: the extension as it is now. An action's answer replaces that one in
- *   the cached list; while it converges only this extension is polled (`refetchInterval`), each
- *   answer written into the list.
- * - `AdminExtensionPermissions`: the same review component as the install confirmation;
- *   approvable while pending (sensitive items must be acknowledged first).
- */
-
+/** Live deployment-extension state and the link to its revision permission review. */
 export type ExtensionList = { extensions: AdminExtension[]; drainSeconds: number };
 
 /** 收敛中自动重读的间隔与次数上限（只是浏览器里的轮询）。 */
@@ -110,47 +94,9 @@ export function useAdminExtensionLive(
   return { moving, changed: { orgId, onChanged: replace, onRefresh: refresh } };
 }
 
-export function AdminExtensionPermissions({
-  plugin,
-  orgId,
-  onChanged,
-  onRefresh,
-}: {
-  plugin: AdminExtension;
-} & AdminExtensionChanged) {
+export function AdminExtensionPermissions({ plugin }: { plugin: AdminExtension }) {
   const timeZone = useTimeZone();
   const t = useTranslations("admin.extensions.approve");
-  const toast = useToast();
-  const errorMessage = useErrorMessage();
-  const [ack, setAck] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<{ code: string; message: string }>();
-  // 待批准：状态为待批准，或权限超出快照（状态被失败等更高优先级的状态盖住时也能批准）
-  const pending = plugin.status === "pending_approval" || plugin.added.length > 0;
-  const sensitive = reviewSensitive(plugin);
-  const approval = useAppMutation({
-    fn: (body: { sha256: string | null; reviewHash: string }) =>
-      approveExtension(plugin.name, body),
-    invalidates: () => [keys.deployment().catalog(), ...extensionChangeKeys(orgId)],
-    onSuccess: onChanged,
-  });
-
-  const approve = async () => {
-    setBusy(true);
-    setError(undefined);
-    try {
-      await approval.mutateAsync({ sha256: plugin.sha256, reviewHash: plugin.reviewHash });
-      toast.success(t("done"));
-    } catch (e) {
-      const code = e instanceof ApiClientError ? e.code : "unknown";
-      setError({
-        code,
-        message: code === "extension.approval_stale" ? t("stale") : errorMessage(e),
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <Stack gap={16}>
@@ -173,41 +119,15 @@ export function AdminExtensionPermissions({
         warnings={plugin.warnings}
         {...(plugin.client != null && { clientFiles: plugin.client.files })}
       />
-      {/* The approval is a subsection under the review, not a card: the permissions sit in the
-          list's Sheet too (spec §6.7, §6.32) */}
-      {pending && (
-        <Subsection title={t("title")} description={t("hint")}>
-          {sensitive && <Checkbox checked={ack} onChange={setAck} label={t("ack")} />}
-          {error !== undefined && (
-            <Stack gap={8}>
-              <FormError message={error.message} />
-              {error.code === "extension.approval_stale" && (
-                <Stack direction="row">
-                  <Button
-                    density="dense"
-                    onClick={() => {
-                      setError(undefined);
-                      setAck(false);
-                      onRefresh();
-                    }}
-                  >
-                    {t("refresh")}
-                  </Button>
-                </Stack>
-              )}
-            </Stack>
-          )}
-          <Stack direction="row">
-            <Button
-              variant="primary"
-              loading={busy}
-              disabled={busy || (sensitive && !ack)}
-              onClick={() => void approve()}
-            >
-              {t("submit")}
-            </Button>
-          </Stack>
-        </Subsection>
+      {plugin.source === "config" ? (
+        <Stack gap={8}>
+          <Text variant="prose">{t("configuredApproval")}</Text>
+          <CodeBlock text={`capybara extensions approve ${plugin.name}`} language="sh" copyable />
+        </Stack>
+      ) : (
+        <Stack direction="row">
+          <LinkButton href={extensionPermissionConfirmHref(plugin.name)}>{t("title")}</LinkButton>
+        </Stack>
       )}
     </Stack>
   );

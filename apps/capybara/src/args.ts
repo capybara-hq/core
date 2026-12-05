@@ -133,8 +133,9 @@ export const USAGE = `Usage:
                                                (source, content digest, provenance, extension
                                                permissions, skills, connector templates,
                                                dependencies) and asks for confirmation unless
-                                               --yes; confirming also installs and enables the
-                                               plugin's extension on the deployment.
+                                               --yes. Full access always needs an explicit
+                                               acknowledgement. Confirming also installs and
+                                               enables the plugin's extension on the deployment.
                                                git: reads a folder of an https repository (or
                                                owner/repo on GitHub) at a branch, tag or commit,
                                                under the marketplaces.* network rules

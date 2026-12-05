@@ -55,6 +55,7 @@ import {
   accountErasureQuery,
   adminAccountsQuery,
   adminExtensionOrgCountsQuery,
+  adminExtensionQuery,
   adminExtensionsQuery,
   adminInboxQuery,
   adminModelsQuery,
@@ -68,10 +69,12 @@ import {
   deploymentSettingsQuery,
   erasureRequestQuery,
   extensionConfigQuery,
+  extensionPermissionReviewQuery,
   loginSourcesQuery,
   marketplaceEntriesQuery,
   marketplacesQuery,
   pendingPluginsQuery,
+  permissionInventoryQuery,
   platformAuditActorsQuery,
   platformAuditFirstPage,
   platformAuditQuery,
@@ -644,6 +647,13 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
         : [],
   },
   {
+    pattern: "/admin/plugins/extensions/[name]/permissions",
+    queries: ({ me, params }) =>
+      superAdmin(me) && params.name !== undefined
+        ? [q(extensionPermissionReviewQuery(params.name)), q(adminExtensionQuery(params.name))]
+        : [],
+  },
+  {
     pattern: "/admin/plugins/extensions/[name]",
     // A deployment extension's page: the deployment's extensions (it is found in them) and its
     // deployment configuration, then what its Extension tab shows.
@@ -751,8 +761,23 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
   {
     pattern: "/admin/plugins/pending",
     // The plugins waiting for a confirmation and the requests (the page and the head's counts),
-    // the items (the head's count).
-    queries: ({ me }) => (superAdmin(me) ? [...pluginsHead(), q(catalogItemsQuery())] : []),
+    // the items, revision inventory and installed extensions for review links.
+    queries: ({ me }) =>
+      superAdmin(me)
+        ? [
+            ...pluginsHead(),
+            q(catalogItemsQuery()),
+            q(permissionInventoryQuery()),
+            q(adminExtensionsQuery()),
+          ]
+        : [],
+  },
+  {
+    pattern: "/admin/plugins/inventory",
+    queries: ({ me }) =>
+      superAdmin(me)
+        ? [...pluginsHead(), q(catalogItemsQuery()), q(permissionInventoryQuery())]
+        : [],
   },
   {
     pattern: "/admin/plugins/sources",

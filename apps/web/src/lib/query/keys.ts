@@ -770,7 +770,9 @@ export const keys = {
         "outboxDead",
         after,
       ],
+      permissionInventory: (): readonly unknown[] => [...all, "permissionInventory"],
       /** The admin overview's 运行状况 (polled while the page shows). */
+      adminIsolation: (): readonly unknown[] => [...all, "adminIsolation"],
       adminHealth: (): readonly unknown[] => [...all, "adminHealth"],
       /** The admin overview's 用量 in the reader's zone (the days are calendar days in it). */
       adminUsage: (tz: string): readonly unknown[] => [...all, "adminUsage", tz],
@@ -881,6 +883,12 @@ export const keys = {
       ): readonly unknown[] => [...all, "plugin-query", plugin, contribution, query, params, rest],
       /** One extension (the detail page's poll while it converges). */
       extension: (name: string): readonly unknown[] => [...all, "extension", name],
+      extensionPermissionReview: (name: string): readonly unknown[] => [
+        ...all,
+        "extension",
+        name,
+        "permissionReview",
+      ],
       /** Every extension's deployment config (an invalidation prefix). */
       extensionConfigsAll: (): readonly unknown[] => [...all, "extensionConfig"],
       /** One extension's deployment config. */

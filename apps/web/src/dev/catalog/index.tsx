@@ -38,6 +38,9 @@ import { NavPrototypeCatalog, type NavPrototypeView } from "./workspace-nav-prot
  * opened, so the rest of the catalog stays free of them.
  */
 const PageCatalog = lazy(() => import("./pages").then((m) => ({ default: m.PageCatalog })));
+const FullAccessDisclosureCatalog = lazy(() =>
+  import("./full-access-disclosure").then((m) => ({ default: m.FullAccessDisclosureCatalog })),
+);
 
 /** Dispatches /dev/ui routes. An empty route shows the catalog home. */
 export function Catalog({ route }: { route: string }) {
@@ -83,6 +86,13 @@ function CatalogContent({ route }: { route: string }) {
     return <AdminPageCatalog page={route.slice("pages/org-".length) as AdminPage} />;
   if (route.startsWith("pages/platform-") && isPageRoute(route))
     return <SuperAdminPageCatalog page={route.slice("pages/platform-".length) as SuperAdminPage} />;
+  if (route === "pages/plugin-full-access-disclosure") {
+    return (
+      <Suspense fallback={null}>
+        <FullAccessDisclosureCatalog />
+      </Suspense>
+    );
+  }
   if (isPageRoute(route)) {
     return (
       <Suspense fallback={null}>

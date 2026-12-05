@@ -1,5 +1,62 @@
 # @capybara-hq/plugin-tools
 
+## 0.1.0-rc.34
+
+### Minor Changes
+
+- ef971e9: `net.privateEndpoints`: named private destinations a super admin grants to plugins. An extension's
+  `ctx.net.fetch` made outside an organization may reach an alias's exact origin, under its path
+  prefix and with its methods, when the alias names the plugin. The host is still resolved, checked
+  and pinned. Link-local and metadata addresses stay closed, loopback needs `allowLoopback`, and the
+  isolation Engine API is never reachable. Alias requests bypass `net.httpsProxy`, and redirects are
+  not followed. Organization requests keep their own allowances. A refused platform request names the
+  alias variables to add. `capybara bootstrap` and a starting kernel warn (and, once object-store-s3's
+  pin is its `ctx.net` build, refuse before installing) when object-store-s3's private endpoint has no
+  alias. The admin health overview shows the same gap. The compose file ships the `object-store` alias
+  for the bundled SeaweedFS.
+  
+  `configUrlFetch` (plugin SDK) no longer returns the global `fetch` for the platform's own URL: it
+  routes it through `ctx.net.fetch` without `orgId`, so a `net.privateEndpoints` alias granted to the
+  plugin can admit a private platform endpoint, while an org's own URL keeps its `orgId`. The plugin
+  egress lint (`capybara-plugin check`) accepts `configUrlFetch(ctx.net, { url, platform, orgId })` as
+  routed; a global `fetch` fallback is still reported.
+
+### Patch Changes
+
+- 6ac99b7: The extension egress check judges the plugin's own server code and its routing instead of
+  reporting bundled vendor internals. A vendor SDK with a supported ctx.net route (the `fetch`
+  option of openai and Anthropic, an AWS client's `requestHandler`, the MCP HTTP transports' `fetch`,
+  lark's `httpInstance`, jose's `createRemoteJWKSet` `[customFetch]`) passes when the plugin constructs it with that option backed by ctx.net,
+  following options through subclasses and factories. Clients without a routed transport, other
+  dependencies that bundle raw egress (one finding at the import), and raw egress in the plugin's
+  own code are still reported. The `permissions.fullAccess.rawEgress` declaration is also read
+  through a top-level const exported as default, and an unreadable manifest is reported as such.
+  Importing only pure helpers of node's network modules (such as `isIP` from `node:net`) is no
+  longer reported.
+  The own-code scan also refuses aliases and non-literal members of the global object, eval,
+  `Function`, code-loading `process` members and builtins outside a safe list; a route counts only
+  when its value is visible (const or inline, ctx.net of the extension context, no later mutation),
+  AWS clients need a `handle`-bearing handler and explicit credentials, every configUrlFetch call is
+  checked, and SDKs are recognised by their installed package path.
+- c598596: Before a package has a stable version, `capybara-plugin release` publishes prereleases under the
+  npm dist-tag `latest` (then `next` once a stable exists), so an install without a version gets the
+  newest release candidate. The device upgrade hints no longer name `@next`.
+- Updated dependencies [97c0c0b]
+- Updated dependencies [eb0be64]
+- Updated dependencies [b8ff1ca]
+- Updated dependencies [df905ac]
+- Updated dependencies [c42dfe2]
+- Updated dependencies [8512d2c]
+- Updated dependencies [e20fb64]
+- Updated dependencies [ef971e9]
+- Updated dependencies [c598596]
+- Updated dependencies [96f5648]
+- Updated dependencies [21edf63]
+- Updated dependencies [7fc41c1]
+- Updated dependencies [1c11032]
+  - @capybara-hq/kernel@0.1.0-rc.147
+  - @capybara-hq/plugin-sdk@0.1.0-rc.104
+
 ## 0.1.0-rc.33
 
 ### Minor Changes

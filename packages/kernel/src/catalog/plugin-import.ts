@@ -31,8 +31,10 @@ import { unrunMigrations } from "../extensions/migrate-lock.js";
 import {
   type ExtensionPackage,
   ExtensionPackageError,
+  type PackageClientReview,
   permissionSetOfPackage,
   readExtensionPackage,
+  reviewPackageClient,
 } from "../extensions/package.js";
 import {
   diffPermissions,
@@ -241,17 +243,7 @@ export interface PluginReviewExtension {
    * the review: every file of `extension.client` by its manifest key with its size, checked
    * against its integrity when the import was prepared. Absent without client code.
    */
-  client?: PluginReviewClient;
-}
-
-/** The client code of an extension in a review. */
-export interface PluginReviewClient {
-  /** Entry, styles and assets in that order; `path` is the manifest key (`./dist/client/...`). */
-  files: { path: string; size: number }[];
-  /** Total bytes. */
-  totalBytes: number;
-  /** The client API version the bundle was built against. */
-  apiVersion: number;
+  client?: PackageClientReview;
 }
 
 /** One connector template in a review. */
@@ -2475,6 +2467,7 @@ export class PluginImport {
     const warnings = migrationWarnings(pkg.migrationSql, name);
     const { added, removed } = diffPermissions(snap?.permissions as PermissionSet | undefined, set);
     const permissions = permissionGroups(set);
+    const client = reviewPackageClient(pkg);
     return {
       name,
       version: pkg.section.version,
@@ -2487,7 +2480,7 @@ export class PluginImport {
       warnings,
       reviewHash: extensionReviewHash(set, warnings),
       sensitive: permissions.some((g) => g.sensitive) || warnings.length > 0,
-      ...(pkg.section.client !== undefined && { client: reviewClient(pkg) }),
+      ...(client !== undefined && { client }),
     };
   }
 
@@ -2669,27 +2662,6 @@ function reviewIcon(
   if (data === undefined) return null;
   const type = /\.png$/i.test(icon) ? "image/png" : "image/svg+xml";
   return `data:${type};base64,${Buffer.from(data).toString("base64")}`;
-}
-
-/** The client code of a read extension package for its review (sizes from the package's files). */
-function reviewClient(pkg: ExtensionPackage): PluginReviewClient {
-  const c = pkg.section.client as NonNullable<ExtensionPackage["section"]["client"]>;
-  const sizes = new Map(pkg.files.map((f) => [f.path, f.size]));
-  const files = [
-    ...(c.entry !== undefined ? [c.entry] : []),
-    ...(c.styles ?? []),
-    ...(c.assets ?? []),
-  ].map((path) => {
-    // checkClientFiles ran first: every listed file is in the package
-    const size = sizes.get(path.slice(2));
-    if (size === undefined) throw new Error(`client file ${path} is not in the package`);
-    return { path, size };
-  });
-  return {
-    files,
-    totalBytes: files.reduce((n, f) => n + f.size, 0),
-    apiVersion: c.apiVersion,
-  };
 }
 
 /**
