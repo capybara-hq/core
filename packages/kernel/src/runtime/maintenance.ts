@@ -16,6 +16,8 @@ import {
 } from "../automations/job-ids.js";
 import { BackgroundModule } from "../background/background.module.js";
 import { BG_WAKE_JOB, type BgWakeJobData } from "../background/wake-rules.js";
+import { CLIENT_KILL_JOB, ClientKillJob, type ClientKillJobData } from "../client/browser-kill.js";
+import { ClientModule } from "../client/client.module.js";
 import { EventLogModule } from "../conversations/event-log.js";
 import { resolveConversationOrg, resolveRunOrg } from "../conversations/job-org.js";
 import {
@@ -135,7 +137,7 @@ export const MAINTENANCE_CONCURRENCY = 5;
  * `platform-icon-delete` →
  * {@link PlatformIconObjects}, `device-conversation-notice` → {@link ConversationNoticeDelivery},
  * `idle-compaction` → {@link IdleCompactionJob}, `device-loopback-refresh` → {@link LoopbackGrants}, `device-host-services-stop` →
- * {@link HostServiceAccess}, `git-fetch-audit` → {@link GitRunEnd}). The name of a periodic job (a `@LockedCron` / `@LockedInterval` job,
+ * {@link HostServiceAccess}, `git-fetch-audit` → {@link GitRunEnd}, `client-kill` → {@link ClientKillJob}). The name of a periodic job (a `@LockedCron` / `@LockedInterval` job,
  * such as `sandbox-suspend-idle`) runs that job's body once ({@link ScheduledRuns.runNow}), as the
  * maintenance handlers did when those jobs were schedulers on this queue: an operator's or a
  * test's one-off run, not a second schedule (decision R23 of the Nest kernel spec). Any other
@@ -188,6 +190,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(RetentionWorker) private readonly retention: Pick<RetentionWorker, "run">,
     @Inject(ErasureWorker) private readonly erasure: Pick<ErasureWorker, "run">,
     @Inject(GitRunEnd) private readonly gitRunEnd: Pick<GitRunEnd, "writeFetchSummaries">,
+    @Inject(ClientKillJob) private readonly clientKill: Pick<ClientKillJob, "run">,
   ) {
     super();
   }
@@ -422,6 +425,10 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         );
         return;
       }
+      // a browser kill's fan-out to open pages, owed by the revocation (plan task 1.5b)
+      case CLIENT_KILL_JOB:
+        await this.clientKill.run(job.data as ClientKillJobData);
+        return;
       default:
         if (await this.scheduled.runNow(job.name)) return;
         // never completed unrun: in a rolling deploy an old worker meets a job a newer replica
@@ -477,6 +484,8 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     ExtensionDeviceAccessModule,
     // a finished run's git fetch summaries
     GitModule,
+    // a browser kill's fan-out to open pages
+    ClientModule,
     QueueModule.registerQueue(MAINTENANCE_QUEUE_NAME),
   ],
   providers: [

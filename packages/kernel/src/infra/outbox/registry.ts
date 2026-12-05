@@ -177,6 +177,15 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     opts: { attempts: 5, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
   },
+  // `client/browser-kill.ts` CLIENT_KILL_JOB: owed by a revocation that takes browser full access
+  // from a revision (`ExtensionRevocations`, plan task 1.5b), under `clientKillJobId`
+  "client-kill": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "Publishes the kill of one grant generation to the UI streams; a page reloads at most once per kill, so a repeat is harmless",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: { attempts: 5, backoff: { type: "exponential", delay: 1000 }, removeOnComplete: true },
+  },
   "permission-approval-recheck": {
     queue: "cap-kernel-maintenance",
     idempotent:

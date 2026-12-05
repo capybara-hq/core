@@ -22,8 +22,14 @@ import { extensionPagesQuery, meQuery } from "../src/lib/query/shell";
 import { adminUiContributionsQuery } from "../src/lib/query/ui";
 import type { UiContributionItem, UiSlotId } from "../src/lib/ui";
 import { noContent, stubApi } from "./support/api";
+import { FakeEventSource } from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
 import { ME, renderPage, testQueryClient } from "./support/render";
+
+// The client host listens to the UI stream for browser kills (plan task 1.5b).
+beforeEach(() => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+});
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 const { reloadDocument } = vi.hoisted(() => ({ reloadDocument: vi.fn() }));

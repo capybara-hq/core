@@ -26,7 +26,9 @@ import type { ClientExtensionItem, ClientExtensionsResponse } from "../src/lib/c
 import { DESIGN_SUBSET, PLUGIN_CLIENT_EXPORTS } from "../src/lib/client-host/api.generated";
 import { clientExtensionsQuery } from "../src/lib/query/client-extensions";
 import { meQuery } from "../src/lib/query/shell";
+import { isClientPluginFenced, postUiQuery } from "../src/lib/ui";
 import { bodyOf, type Call, noContent, stubApi } from "./support/api";
+import { FakeEventSource } from "./support/conversation";
 import { pathname, resetNavigation } from "./support/navigation";
 import { currentPageClient, ME, pageElement, renderPage, testQueryClient } from "./support/render";
 
@@ -121,6 +123,8 @@ beforeEach(() => {
   ClientHost.reload = reload as unknown as typeof ClientHost.reload;
   controls = null;
   delete (globalThis as Record<string, unknown>).__CAPYBARA_CLIENT_HOST__;
+  FakeEventSource.instances = [];
+  vi.stubGlobal("EventSource", FakeEventSource);
 });
 afterEach(() => {
   cleanup();
@@ -787,5 +791,82 @@ describe("the error boundaries", () => {
     cleanup();
     renderPage(<ErrorFrame reset={() => {}} />);
     expect(screen.queryByRole("button", { name: "Reload in safe mode" })).toBeNull();
+  });
+});
+
+// Last in the file: a kill fences its plugin's bridge for the rest of the document.
+describe("the browser kill switch", () => {
+  const ORG_STREAM = "/api/v1/orgs/o1/ui/stream";
+  const streamOf = (url: string) => FakeEventSource.instances.find((e) => e.url === url);
+  const kill = (over: Record<string, unknown> = {}) => ({
+    plugin: "fake-client",
+    sha512: "f".repeat(128),
+    generation: 2,
+    builds: [BUILD],
+    ...over,
+  });
+
+  it("a kill of a build the document runs stops the plugin, fences its bridge and reloads", async () => {
+    ClientHost.load = vi.fn(async () => ext());
+    const sheet = document.createElement("link");
+    sheet.rel = "stylesheet";
+    sheet.dataset.precedence = "extensions";
+    sheet.setAttribute("href", "/api/v1/client/fake-client/b/styles/a.css");
+    document.head.append(sheet);
+    const styled = item({
+      styles: [{ url: "/api/v1/client/fake-client/b/styles/a.css", integrity: "sha384-s" }],
+    });
+    renderPage(host(setOf(styled)));
+    await flush();
+    expect(registryText()).toBe("fake-client:ready[hud]");
+    const es = streamOf(ORG_STREAM);
+    expect(es).toBeDefined();
+
+    act(() => es?.emit("client-kill", kill()));
+    await flush();
+    expect(registryText()).toBe("fake-client:disabled[]");
+    expect(sheet.disabled).toBe(true);
+    expect(isClientPluginFenced("fake-client")).toBe(true);
+    await expect(
+      postUiQuery("o1", "fake-client", "hud", { query: "q", locale: "en" }),
+    ).rejects.toMatchObject({
+      code: "ui.not_found",
+    });
+    expect(reload).toHaveBeenCalledTimes(1);
+    // a second frame of the same kill reloads once only
+    act(() => es?.emit("client-kill", kill()));
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a kill of another build or another plugin changes nothing", async () => {
+    ClientHost.load = vi.fn(async () => ext());
+    renderPage(host(setOf(item())));
+    await flush();
+    const es = streamOf(ORG_STREAM);
+    act(() => es?.emit("client-kill", kill({ builds: ["c".repeat(64)] })));
+    act(() => es?.emit("client-kill", kill({ plugin: "other" })));
+    act(() => es?.emit("client-kill", { plugin: "fake-client" }));
+    await flush();
+    expect(registryText()).toBe("fake-client:ready[hud]");
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("the stream's open and each reconnect re-read the client set", async () => {
+    ClientHost.load = vi.fn(async () => ext());
+    const qc = testQueryClient();
+    qc.setQueryData(clientExtensionsQuery("o1").queryKey, setOf(item()));
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    renderPage(host(setOf(item())), { client: qc });
+    await flush();
+    const es = streamOf(ORG_STREAM);
+    act(() => es?.emit("open"));
+    act(() => es?.emit("open"));
+    expect(invalidate).toHaveBeenCalledTimes(2);
+  });
+
+  it("a document without client code holds no stream", async () => {
+    renderPage(host(setOf()));
+    await flush();
+    expect(streamOf(ORG_STREAM)).toBeUndefined();
   });
 });

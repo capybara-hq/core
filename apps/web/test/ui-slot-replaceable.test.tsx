@@ -20,9 +20,15 @@ import { contributionsQuery } from "../src/lib/query/conversation";
 import { meQuery } from "../src/lib/query/shell";
 import type { UiContributionItem, UiSlotId } from "../src/lib/ui";
 import { bodyOf, type Call, noContent, stubApi } from "./support/api";
+import { FakeEventSource } from "./support/conversation";
 import { Link, resetNavigation } from "./support/navigation";
 import { ME, pageElement, renderPage, testQueryClient } from "./support/render";
 import { shellClient, shellOf } from "./support/shell";
+
+// The client host listens to the UI stream for browser kills (plan task 1.5b).
+beforeEach(() => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+});
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 

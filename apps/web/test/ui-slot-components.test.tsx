@@ -17,6 +17,11 @@ import { CONV, FakeEventSource, renderChatRoute, userMsg } from "./support/conve
 import { resetNavigation } from "./support/navigation";
 import { ME, renderPage, testQueryClient } from "./support/render";
 
+// The client host listens to the UI stream for browser kills (plan task 1.5b).
+beforeEach(() => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+});
+
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({ useParams: () => ({ conversationId: "c1" }) }));
 

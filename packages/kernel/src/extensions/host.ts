@@ -2923,6 +2923,15 @@ export class ExtensionHost {
     return this.revisionLeases.statesOf(plugin);
   }
 
+  /**
+   * Whether every instance of the plugin on this replica may still use `key`, on its permission
+   * lease (`RevisionLeases.check`: true with no instance, since nothing of the plugin can then be
+   * dispatched here; fails closed). The kernel bridge's browser kill check (plan task 1.5b).
+   */
+  checkRevisionKey(plugin: string, key: string): boolean | Promise<boolean> {
+    return this.revisionLeases.check(plugin, key);
+  }
+
   refreshIsolatedOrgIntent(orgId?: string): Promise<void> {
     return this.isolatedGrants.refreshOrgIntent(orgId);
   }

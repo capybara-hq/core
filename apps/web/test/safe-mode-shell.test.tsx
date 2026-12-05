@@ -6,9 +6,15 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClientHost } from "../src/components/client-ext/ClientHost";
 import type { ClientExtensionsResponse } from "../src/lib/client-extensions";
+import { FakeEventSource } from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
 import { ME } from "./support/render";
 import { NOT_READY, renderFrame, shellOf } from "./support/shell";
+
+// The client host listens to the UI stream for browser kills (plan task 1.5b).
+beforeEach(() => {
+  vi.stubGlobal("EventSource", FakeEventSource);
+});
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 

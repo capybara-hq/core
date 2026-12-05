@@ -26,6 +26,7 @@
   "channels/file-delivery.test.ts",
   "channels/progress.unit.test.ts",
   "channels/public-https.test.ts",
+  "client/browser-kill.test.ts",
   "config/auth-trust.test.ts",
   "config/channels-webhook.test.ts",
   "config/database-mode.test.ts",

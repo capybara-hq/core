@@ -29,7 +29,9 @@ import { retryOnMountOf } from "../../lib/query/client";
 import {
   adminClientExtensionsQuery,
   clientExtensionsQuery,
+  invalidateClientSets,
 } from "../../lib/query/client-extensions";
+import { type ClientKill, fenceClientPlugin, openUiStream } from "../../lib/ui";
 import { useClientBoundary } from "./boundary";
 import { createCrashCounter, disableForSession, isDisabledForSession } from "./crash-budget";
 import { type CapybaraEvent, subscribeClientEvents } from "./events";
@@ -289,6 +291,36 @@ export function ClientHost({
       window.removeEventListener("unhandledrejection", onRejection);
     };
   }, [loaded, docItems]);
+
+  // The browser kill switch (plan task 1.5b): the kernel announces on the UI stream (the org's, or
+  // the platform's in the admin console) that a revision lost browser full access. A document
+  // running one of its builds fences the plugin's kernel bridge, stops the plugin (components
+  // unmount, its sheets go off, listeners drop), marks the client sets stale and reloads: the new
+  // document's shell read no longer lists the killed build, so its code never loads again. The
+  // stream's open and every reconnect re-read the client set (a kill missed while disconnected
+  // withdraws the plugin through the live set).
+  const killedRef = useRef(false);
+  useEffect(() => {
+    if (!loaded || (scope === "org" && orgId === null)) return;
+    const recheck = () => void invalidateClientSets(qc);
+    const onClientKill = (k: ClientKill) => {
+      const item = docItems.find((i) => i.plugin === k.plugin && k.builds.includes(i.build));
+      if (item === undefined || killedRef.current) return;
+      killedRef.current = true;
+      fenceClientPlugin(item.plugin);
+      for (const link of document.querySelectorAll<HTMLLinkElement>(EXTENSION_SHEETS)) {
+        if (item.styles.some((s) => s.url === link.getAttribute("href"))) link.disabled = true;
+      }
+      setRegistry((r) => ({ ...r, [item.plugin]: { status: "disabled" } }));
+      recheck();
+      ClientHost.reload();
+    };
+    return openUiStream(scope === "admin" ? null : orgId, {
+      onOpen: recheck,
+      onReconnect: recheck,
+      onClientKill,
+    });
+  }, [loaded, scope, orgId, docItems, qc]);
 
   // Only the stylesheets of active plugins of the document's set apply. React never removes a
   // hoisted sheet itself, and a later layout render (a `router.refresh()`) can hoist new ones: a

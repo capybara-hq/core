@@ -246,6 +246,24 @@ export const getAdminUiArrangement = () =>
 export const UI_VIEW_TIMEOUT_MS = 10_000;
 
 /**
+ * Plugins whose client code the kernel killed in this document (the browser kill switch, plan task
+ * 1.5b): their view, action and query calls are refused here at once, until the reload the client
+ * host starts replaces the document. The kernel refuses them too; this is the host's own fence.
+ */
+const fencedPlugins = new Set<string>();
+
+/** Fences the kernel bridge of `plugin` for the rest of this document ({@link fencedPlugins}). */
+export function fenceClientPlugin(plugin: string): void {
+  fencedPlugins.add(plugin);
+}
+
+/** Whether `plugin`'s bridge is fenced in this document. */
+export const isClientPluginFenced = (plugin: string): boolean => fencedPlugins.has(plugin);
+
+/** The refusal of a fenced plugin's call: the same answer as a contribution that is not there. */
+const fenced = () => new ApiClientError(404, "ui.not_found", "UI contribution not found");
+
+/**
  * 取视图：对话视图带 `conversationId`，组织页面不带。`item` is the open target's item (a panel
  * scrolled to it); `card` names the tool call an inline card hangs off. Gives up after
  * {@link UI_VIEW_TIMEOUT_MS} with `ui.timeout`, and on `signal` (an unmount).
@@ -264,6 +282,7 @@ export async function getUiView(
     signal?: AbortSignal;
   },
 ) {
+  if (fencedPlugins.has(plugin)) throw fenced();
   const q = new URLSearchParams();
   if (opts.conversationId !== undefined) q.set("conversationId", opts.conversationId);
   if (opts.agentId !== undefined) q.set("agentId", opts.agentId);
@@ -292,10 +311,12 @@ export const postUiAction = (
   id: string,
   body: UiActionRequest & { conversationId?: string; agentId?: string; locale: UiLocale },
 ) =>
-  apiFetch<UiActionResult>(`${base(orgId)}/actions/${target(plugin, id)}`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  fencedPlugins.has(plugin)
+    ? Promise.reject(fenced())
+    : apiFetch<UiActionResult>(`${base(orgId)}/actions/${target(plugin, id)}`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
 
 /**
  * Runs a component's named query (`POST .../ui/query/:plugin/:id`, plugin full pages spec §4.1;
@@ -315,6 +336,7 @@ export const postUiQuery = (
   },
   signal?: AbortSignal,
 ) => {
+  if (fencedPlugins.has(plugin)) return Promise.reject(fenced());
   if (orgId === null) {
     return apiFetch<{ data: unknown }>(`/api/v1/admin/ui/query/${target(plugin, id)}`, {
       method: "POST",
@@ -391,8 +413,32 @@ export function parseUiRefresh(data: unknown): UiRefresh | undefined {
     : undefined;
 }
 
+/**
+ * The SSE `event: client-kill` frame (the browser kill switch, plan task 1.5b): the revision
+ * `sha512` of `plugin` lost browser full access in grant generation `generation`; a page running
+ * one of its client `builds` (package sha256s) must stop it and reload.
+ */
+export interface ClientKill {
+  plugin: string;
+  sha512: string;
+  generation: number;
+  builds: string[];
+}
+
+/** Parses the data of an `event: client-kill` frame; undefined when the shape is wrong. */
+export function parseClientKill(data: unknown): ClientKill | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { plugin, sha512, generation, builds } = data as Record<string, unknown>;
+  if (typeof plugin !== "string" || typeof sha512 !== "string") return undefined;
+  if (typeof generation !== "number") return undefined;
+  if (!Array.isArray(builds) || !builds.every((b) => typeof b === "string")) return undefined;
+  return { plugin, sha512, generation, builds: builds as string[] };
+}
+
 export interface UiStreamHandlers {
-  onUi(r: UiRefresh): void;
+  onUi?(r: UiRefresh): void;
+  /** A browser kill ({@link ClientKill}). */
+  onClientKill?(k: ClientKill): void;
   /** The first successful open (a caller that read before subscribing reads once more). */
   onOpen?(): void;
   onReconnect?(): void;
@@ -457,7 +503,22 @@ function connectUiStream(entry: SharedUiStream): void {
     }
     if (!r) return;
     for (const sub of [...entry.subscribers]) {
-      if (!sub.closed) sub.handlers.onUi(r);
+      if (!sub.closed) sub.handlers.onUi?.(r);
+    }
+  });
+
+  es.addEventListener("client-kill", (e) => {
+    if (entry.es !== es || !(e instanceof MessageEvent) || typeof e.data !== "string") return;
+    let k: ClientKill | undefined;
+    try {
+      k = parseClientKill(JSON.parse(e.data));
+    } catch {
+      // Non-JSON frame: ignore.
+      return;
+    }
+    if (!k) return;
+    for (const sub of [...entry.subscribers]) {
+      if (!sub.closed) sub.handlers.onClientKill?.(k);
     }
   });
 
@@ -498,6 +559,7 @@ function connectUiStream(entry: SharedUiStream): void {
  * the underlying connection closes when the last subscriber unsubscribes or the stream ends.
  * A superseded connection retains its subscribers and reconnects when the page returns to view.
  * - `onUi`: receives parsed `event: ui` frames.
+ * - `onClientKill`: receives parsed `event: client-kill` frames (the browser kill switch).
  * - `onOpen`: fires once when the stream first opens (or on a microtask if already open).
  * - `onReconnect`: fires after the browser reconnects (callers refetch in case frames were missed).
  * - `onError`: fires when the stream terminates (`code` from server `event: error`, empty if the

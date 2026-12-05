@@ -23,6 +23,7 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { isAgentVisibleIn } from "../agents/agent-lookup.js";
+import { BROWSER_FULL_ACCESS_KEY } from "../client/browser-kill.js";
 import { ConversationsService } from "../conversations/conversations.service.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { issuePersonHandle, revokePersonHandle } from "../device-access/person-handles.js";
@@ -121,7 +122,7 @@ export interface UiEmbedTarget {
 }
 
 interface UiViewsDeps {
-  host: Pick<ExtensionHost, "uiContributions">;
+  host: Pick<ExtensionHost, "uiContributions" | "checkRevisionKey">;
   /**
    * The effective deployment config of an extension for an org (layering spec A §6): passed to
    * `render` / `action` as `config`; when it is not valid the block fails alone (409
@@ -893,6 +894,17 @@ export class UiViews {
             (c.contribution.kind === "view" || c.contribution.kind === "component") &&
             c[need] !== undefined),
     );
+    // The browser kill switch (plan task 1.5b, `client/browser-kill.ts`): a component's calls are
+    // its client code's kernel bridge, refused once the running revision lost browser full access.
+    // The instance's permission lease answers on the grant epoch, so a refusal takes effect within
+    // 5 s on every replica and fails closed when the epoch cannot be read (shadow mode until plan
+    // task 1.5a: reported, never refused).
+    if (
+      entry?.contribution.kind === "component" &&
+      !(await this.d.host.checkRevisionKey(t.plugin, BROWSER_FULL_ACCESS_KEY))
+    ) {
+      throw notFound();
+    }
     if (t.scope === "platform") {
       const found = platformEntry(entry);
       return { entry: found, args: this.platformArgs(t, found) };

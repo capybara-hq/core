@@ -1,12 +1,22 @@
 import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
+import { BROWSER_KILLED_ACTION } from "../audit/full-access.js";
+import {
+  BROWSER_FULL_ACCESS_KEY,
+  browserKilledBy,
+  CLIENT_KILL_JOB,
+  type ClientKillJobData,
+  clientKillJobId,
+} from "../client/browser-kill.js";
 import { audit } from "../identity/audit.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import { ExtensionHost } from "./host.js";
 import {
@@ -17,6 +27,7 @@ import {
 } from "./revision-grants.js";
 import {
   REVOCATION_ENFORCED,
+  REVOCATION_ENFORCEMENT,
   type RevocationView,
   revocationView,
   unrevocableKeys,
@@ -90,7 +101,16 @@ export class ExtensionRevocations {
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     /** Enforcing only (plan task 1.5a): a whole-grant revocation disables the extension's login. */
     @Inject(ExtensionDbLogins) private readonly dbLogins: Pick<ExtensionDbLogins, "desire">,
-  ) {}
+    /** The browser kill's fan-out to open pages (plan task 1.5b), owed in the revocation. */
+    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
+    /** Kernel tests only: enforce revocation before plan task 1.5a (`REVOCATION_ENFORCEMENT`). */
+    @Optional() @Inject(REVOCATION_ENFORCEMENT) revocationEnforcement?: boolean,
+  ) {
+    this.enforced = REVOCATION_ENFORCED || revocationEnforcement === true;
+  }
+
+  /** Whether revocation is enforced (false until plan task 1.5a, outside the kernel test seam). */
+  private readonly enforced: boolean;
 
   /**
    * Every replica takes the hints of the others (and its own, a no-op after the local fence).
@@ -220,6 +240,7 @@ export class ExtensionRevocations {
     if (REVOCATION_ENFORCED && after.state === "revoked") {
       await this.dbLogins.desire(plugin, "disabled");
     }
+    if (browserKilledBy(before, after)) await this.killBrowser(after, by);
     afterCommit(async () => {
       // The local fence first: this replica revalidates its leases of the plugin at once.
       await this.host
@@ -235,6 +256,39 @@ export class ExtensionRevocations {
       }
     });
     return { grant: after, withdrawn, view };
+  }
+
+  /**
+   * The browser kill switch (plan task 1.5b, `client/browser-kill.ts`): the revision lost browser
+   * full access, so its client code stops. Enforcing: the `extension.browser_killed` audit event
+   * (deployment audit, copied into each affected org) and the fan-out job to open pages, both in
+   * this transaction. Shadow mode: only logged.
+   */
+  private async killBrowser(after: RevisionGrant, by: RevocationActor): Promise<void> {
+    const { plugin, version, sha512 } = after.revision;
+    const data: ClientKillJobData = { plugin, version, sha512, generation: after.generation };
+    if (!this.enforced) {
+      this.log.warn("browser kill computed (shadow mode, not enforced)", { ...data });
+      return;
+    }
+    await audit(this.kdb.db, {
+      actorAccountId: by.accountId,
+      ...(by.tokenId !== undefined && { actorTokenId: by.tokenId }),
+      action: BROWSER_KILLED_ACTION,
+      target: plugin,
+      detail: {
+        ...data,
+        state: after.state,
+        keys: [BROWSER_FULL_ACCESS_KEY],
+        realms: after.realms,
+      },
+    });
+    await this.outbox.add({
+      queue: MAINTENANCE_QUEUE_NAME,
+      name: CLIENT_KILL_JOB,
+      jobId: clientKillJobId(data),
+      data,
+    });
   }
 
   private fence(plugin: string): void {

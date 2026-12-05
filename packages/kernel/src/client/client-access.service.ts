@@ -6,13 +6,14 @@ import {
   type UiSlotSpec,
   validateUiContributions,
 } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { approvedClientBuild } from "../extensions/approved-permissions.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { STALE_RECONCILE_PERIODS } from "../extensions/lifecycle-topics.js";
+import { REVOCATION_ENFORCED, REVOCATION_ENFORCEMENT } from "../extensions/revocation-leases.js";
 import {
   CLIENT_EXTENSIONS_SETTING,
   type ClientExtensionsKillSwitch,
@@ -27,6 +28,7 @@ import type { KernelLogger } from "../log.js";
 import type { OrgRole } from "../orgs/roles.js";
 import { StorageService } from "../storage/storage.service.js";
 import { canUseSlot } from "../ui/registry.js";
+import { killedBuildCondition } from "./browser-kill.js";
 import type {
   ClientExtensionItem,
   ClientExtensionsResponse,
@@ -153,6 +155,12 @@ const supported = (r: { api_version: number }) => r.api_version === CLIENT_API_V
  * one is not, until a replica serves it; with no live replica nothing is (fails closed). An org
  * upload awaiting the super admin has no install, so nothing of it is served. The kill switch
  * (`clientExtensions`) then stops all builds or those of the listed plugins.
+ *
+ * A build whose revision lost browser full access (the browser kill switch, plan task 1.5b,
+ * `browser-kill.ts`) is not served either, once revocation is enforced (plan task 1.5a, or the
+ * `REVOCATION_ENFORCEMENT` test seam). The condition is part of the query every read already runs,
+ * so a reload right after the kill, a reconnect's set read or a navigation never loads the revoked
+ * code, with no extra round trip.
  */
 @Injectable()
 export class ClientAccess {
@@ -161,7 +169,14 @@ export class ClientAccess {
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
     @Inject(StorageService) private readonly storage: StorageService,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
-  ) {}
+    /** Kernel tests only: enforce revocation before plan task 1.5a (`REVOCATION_ENFORCEMENT`). */
+    @Optional() @Inject(REVOCATION_ENFORCEMENT) revocationEnforcement?: boolean,
+  ) {
+    this.enforced = REVOCATION_ENFORCED || revocationEnforcement === true;
+  }
+
+  /** Whether a browser kill stops serving a build (revocation enforced). */
+  private readonly enforced: boolean;
 
   /**
    * The client file a delivery request names (`path`: the raw path after `/api/v1/client/`, see
@@ -191,7 +206,7 @@ export class ClientAccess {
   private served(db: KernelSchemaDb) {
     const staleSeconds =
       STALE_RECONCILE_PERIODS * this.config.get().extensionHost.reconcileIntervalSeconds;
-    return db
+    const query = db
       .selectFrom("extension_installs as i")
       .innerJoin("extension_client_builds as b", "b.plugin", "i.name")
       .innerJoin("extension_packages as p", "p.sha256", "b.package_sha256")
@@ -222,6 +237,8 @@ export class ClientAccess {
         "b.object_prefix as object_prefix",
         "b.api_version as api_version",
       ]);
+    // the browser kill switch: a revision that lost browser full access is not served
+    return this.enforced ? query.where(sql<boolean>`not ${killedBuildCondition("p")}`) : query;
   }
 
   /**

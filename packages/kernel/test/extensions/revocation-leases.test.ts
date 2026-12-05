@@ -385,3 +385,67 @@ it("unloads the generation when the whole grant is revoked", async () => {
   expect(onFullAccessRevoked).toHaveBeenCalledWith("p");
   expect(await lease?.check("permissions.kv")).toBe(false);
 });
+
+it("checks a key across every lease of a plugin: all must allow, none allows, any failure refuses", async () => {
+  const browser = "execution.full-access:browser";
+  const full = grant({ keys: ["permissions.client", browser], realms: { browser: ["c"] } });
+  const killed = grant({ ...full, state: "partially_revoked", disabledKeys: [browser] });
+  const states = new Map<string, LeaseState>([
+    ["a".repeat(64), leaseStateOf(full)],
+    ["b".repeat(64), leaseStateOf(full)],
+  ]);
+  let epoch: string | undefined = "1";
+  const failing = new Set<string>();
+  const owner = new RevisionLeases({
+    epochs: { start: () => {}, fresh: () => epoch, ensureFresh: async () => epoch },
+    read: async (sha256s) => {
+      if (sha256s.some((s) => failing.has(s))) throw new Error("database unavailable");
+      return new Map(sha256s.map((s) => [s, states.get(s) ?? NO_GRANT]));
+    },
+    onUnload: () => {},
+    onRestored: () => {},
+    enforce: true,
+    now: () => 0,
+  });
+  // no lease: no instance of the plugin runs here, nothing of it can be dispatched
+  expect(owner.check("p", browser)).toBe(true);
+  const one = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: true });
+  const two = owner.open({ plugin: "p", sha256: "b".repeat(64), inProcess: true });
+  await Promise.all([one?.revalidate(), two?.revalidate()]);
+  expect(await owner.check("p", browser)).toBe(true);
+  // another plugin's leases never answer for this one
+  expect(owner.check("other", browser)).toBe(true);
+
+  // one lease refuses: the check refuses whatever the other answers
+  states.set("b".repeat(64), leaseStateOf(killed));
+  await owner.fence("p");
+  expect(await owner.check("p", browser)).toBe(false);
+
+  // one lease cannot be confirmed (its revalidation read fails at a new epoch): refused, not
+  // outvoted by the lease that still allows
+  states.set("b".repeat(64), leaseStateOf(full));
+  await owner.fence("p");
+  expect(await owner.check("p", browser)).toBe(true);
+  epoch = "2";
+  failing.add("b".repeat(64));
+  expect(await owner.check("p", browser)).toBe(false);
+  failing.clear();
+  expect(await owner.check("p", browser)).toBe(true);
+
+  // the epoch cannot be read at all: refused
+  epoch = undefined;
+  owner.fenceAll();
+  expect(await owner.check("p", browser)).toBe(false);
+});
+
+it("allows every key in shadow mode and only reports the computed refusal", async () => {
+  const browser = "execution.full-access:browser";
+  const { owner, onShadow } = leases(
+    leaseStateOf(grant({ keys: [browser], state: "partially_revoked", disabledKeys: [browser] })),
+    false,
+  );
+  const lease = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: true });
+  await lease?.revalidate();
+  expect(await owner.check("p", browser)).toBe(true);
+  expect(onShadow).toHaveBeenCalledWith("p", { refusedCall: browser });
+});
