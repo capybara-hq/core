@@ -113,3 +113,5 @@ PR5b、PR5c、PR6、PR7 和 #1536 都合入后发一个 kernel 版本，中间�
 - 待办：审 WIP → 补完 part 1 → 开 PR；然后做 part 2、PR6（drop 表清单先发协调者）、PR7、plugins 仓库的 plugin-tools bump。
 - PR5b part 1 追加：desireOnGrant 在 install 行锁下判断，只有 install 存在且 enabled 才置 active；没有 install 行时，只有调用方声明是配置声明扩展（bootstrap-review origin=config）才置 active；之后删掉 autoGrant 里那段专门的检查（#1554 复核追问）。
 - 协调者确认（2026-12-06）：按上面的方案根治 desireOnGrant；补两个测试：未安装的可选 pin 不建登录；人工确认与卸载并发时登录保持关闭。
+- 2026-12-06：PR7（confirm 缺按 realm 的确认整体拒绝；scope 超出 grant 拒绝）改由 Codex 会话"1.5a PR7 confirm/scope refusals"负责，基于 origin/main 独立做，不碰 host.ts、approvals.ts、revision-approvals.ts、revocation-leases.ts、create-ctx.ts；要动 revision-review.ts 先经协调者协调。PR5b 会动 revision-review.ts（去掉 autoGrant 里的登录检查）和 permissions.service.ts（approve 拒绝 blocked），和 PR7 可能重叠，后合的一方 rebase。
+- 如果本会话中途停下，PR5b 的后备是 Codex，按本文件和远端分支接手。
